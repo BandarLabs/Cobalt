@@ -110,6 +110,10 @@ impl Customs {
             false => self.clone(),
         }
     }
+    /// What tells one set from another without a look at each value.
+    pub fn marks(&self) -> [u128; 2] {
+        self.marks
+    }
     pub fn get(&self, name: &str) -> Option<Rc<str>> {
         if let Some(v) = self.own.get(name) {
             return v.clone();

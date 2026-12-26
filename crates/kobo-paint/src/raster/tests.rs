@@ -388,12 +388,32 @@ fn filters_masks_and_multiplying_change_only_what_is_there() {
     let wide = vec![box_of(at(0.0, 0.0, 9.0, 9.0), BLACK)];
     assert_eq!(rows(3, 1, layer(l, wide)), [[255, 0, 255]]);
     let l = Layer {
-        multiply: true,
+        blend: Blend::Multiply,
         ..Layer::default()
     };
     let mut all = vec![box_of(at(0.0, 0.0, 1.0, 1.0), grey(128))];
     all.extend(layer(l, vec![box_of(at(0.0, 0.0, 2.0, 1.0), grey(128))]));
     assert_eq!(rows(3, 1, all), [[64, 128, 255]]);
+}
+#[test]
+fn masks_are_taken_from_each_other_and_cut_by_each_other() {
+    for (blend, want) in [
+        (Blend::Erase, [0, 255, 0, 255]),
+        (Blend::Keep, [255, 0, 255, 255]),
+    ] {
+        let l = Layer {
+            blend,
+            ..Layer::default()
+        };
+        let mut mask = vec![box_of(at(0.0, 0.0, 3.0, 1.0), WHITE)];
+        mask.extend(layer(l, vec![box_of(at(1.0, 0.0, 1.0, 1.0), WHITE)]));
+        let l = Layer {
+            mask: Some(mask.into()),
+            ..Layer::default()
+        };
+        let wide = vec![box_of(at(0.0, 0.0, 9.0, 9.0), BLACK)];
+        assert_eq!(rows(4, 1, layer(l, wide)), [want], "{blend:?}");
+    }
 }
 #[test]
 fn what_is_in_a_layer_casts_its_shadow_where_nothing_covers_it() {
@@ -665,6 +685,8 @@ fn things_that_make_no_sense_are_painted_without_harm() {
                 fake_bold: true,
                 fake_italic: true,
                 blur: b.clamp(-9.0, 40.0),
+                stroke: a.clamp(-9.0, 40.0),
+                edged: false,
             }));
             items.push(Item::layer(Layer {
                 matrix: Some([a, b, b, a, a, b]),

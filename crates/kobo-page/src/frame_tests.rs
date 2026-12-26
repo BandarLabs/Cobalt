@@ -246,3 +246,49 @@ fn a_page_is_not_shown_in_itself() {
     assert_eq!(asked, Vec::<String>::new());
     assert_eq!(ask(&mut p, "a.contentDocument.URL"), "about:blank");
 }
+
+const OPENS: &str = "<p>Shop</p><button id=b>Sign in with the other site</button><script>
+    var said = []; addEventListener('message', e => said.push(e.origin + ' ' + e.data));
+    b.onclick = () => { w = open('https://login.example/ask', 'login', 'width=300,height=300') }
+    </script>";
+const ASKS: &str =
+    "<title>Sign in</title><p id=ask>Who are you?</p><button id=yes>It is me</button>
+    <script>yes.onclick = () => { opener.postMessage('it is them', '*'); close() }</script>";
+
+#[test]
+fn a_window_that_the_reader_opens_lies_over_the_page_until_it_closes_itself() {
+    let options = Options {
+        popups: true,
+        shows_windows: true,
+        fonts: Some(Rc::new(kobo_flow::Average)),
+        ..Options::default()
+    };
+    let (mut p, _) = shown_with(options, OPENS, ASKS);
+    // A page that opens one by itself gets none.
+    assert_eq!(ask(&mut p, "String(open('https://ads.example/'))"), "null");
+    assert!(p.window().is_none());
+    let doc = p.page().doc();
+    let b = p.page().dom.by_id(doc, &"b".into()).expect("a button");
+    p.tap(b.raw());
+    p.run(Duration::from_millis(200));
+    let (address, title) = p.window().expect("a window");
+    assert_eq!(
+        (&*address, &*title),
+        ("https://login.example/ask", "Sign in")
+    );
+    let front = crate::frame::popup::front_doc(p.page());
+    let yes = p.page().dom.by_id(front, &"yes".into()).expect("a button");
+    p.tap(yes.raw());
+    p.run(Duration::from_millis(200));
+    assert!(p.window().is_none());
+    assert_eq!(
+        ask(&mut p, "said.join()"),
+        "https://login.example it is them"
+    );
+    // The reader may close one as well.
+    p.tap(b.raw());
+    p.run(Duration::from_millis(200));
+    assert!(p.close_window());
+    p.run(Duration::from_millis(200));
+    assert_eq!(ask(&mut p, "String(w.closed)"), "true");
+}

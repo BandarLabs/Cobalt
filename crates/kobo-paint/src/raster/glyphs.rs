@@ -111,6 +111,7 @@ impl Glyphs {
             at: [f32::from(key.quarter) / 4.0, 0.0],
             bold: key.bold,
             slanted: key.slanted,
+            stroke: 0.0,
         };
         let Some((cover, area)) = shape.cover(fonts, None) else {
             return Some(Slot::default());
@@ -151,11 +152,25 @@ pub struct Letter {
     pub at: [f32; 2],
     pub bold: bool,
     pub slanted: bool,
+    /// How wide the line along its edges is, if only that is wanted.
+    pub stroke: f32,
 }
 impl Letter {
     /// Its outline and the pixels it touches, of those in `within`.
     pub fn cover(&self, fonts: &FontBook, within: Option<Area>) -> Option<(Cover, Area)> {
         let path = fonts.outline(self.face, self.id)?;
+        let edges;
+        let path = match self.stroke > 0.0 && self.size[1] > 0.0 {
+            true => {
+                let line = tiny_skia::Stroke {
+                    width: self.stroke / self.size[1],
+                    ..tiny_skia::Stroke::default()
+                };
+                edges = path.stroke(&line, self.size[1].clamp(1.0, 1e4))?;
+                &edges
+            }
+            false => &path,
+        };
         let slant = if self.slanted { -0.25 } else { 0.0 };
         // Strokes grow by about a sixteenth of the letter's size when it is
         // small and by less when it is large, as families with both have it.

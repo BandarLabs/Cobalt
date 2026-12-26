@@ -160,6 +160,22 @@ const DECLARATIONS: &[&str] = &[
     "border-collapse:collapse",
     "zoom:$n",
     "color:$c",
+    "background-attachment:fixed;background-blend-mode:difference",
+    "mix-blend-mode:luminosity",
+    "mask:$i $l $l/$l $l $r,$i;mask-composite:exclude",
+    "mask:url(#m)",
+    "clip-path:url(#c)",
+    "-webkit-text-stroke:$l $c;-webkit-text-fill-color:$c",
+    "columns:$l;column-gap:$l;column-rule:$l $s $c;orphans:3",
+    "columns:2;height:$l;column-fill:auto",
+    "float:left;shape-outside:circle($l at $l $l);shape-margin:$l",
+    "float:right;shape-outside:polygon($l $l,$l $l,$p $p) border-box",
+    "float:left;shape-outside:inset($l $l $l $l round $l)",
+    "overflow:auto;scroll-snap-type:both mandatory;scroll-padding:$l",
+    "scroll-snap-align:end center;scroll-margin:$l",
+    "list-style:own inside",
+    "list-style-image:$i",
+    "background:rgb(from $c calc(r*$n) g b/$n)",
 ];
 
 /// Tells which page it was if painting it ends in a panic.
@@ -191,7 +207,15 @@ impl Decoder for Dots {
 }
 
 fn page(d: &mut Dice) -> String {
-    let mut html = String::from("<!DOCTYPE html><body>");
+    let (a, b, c) = (d.number("px"), d.number(""), d.number(""));
+    let begin = d.number("");
+    let mut html = format!(
+        "<!DOCTYPE html><style>li::marker{{font-size:{a};color:red}}p::first-line{{color:red}}
+         @counter-style own{{system:fixed {begin};symbols:a b;pad:{b} 'x'}}</style>
+         <body><svg width=9 height=9><mask id=m><rect width='{b}' height='{c}' /></mask><clipPath
+         id=c><circle r='{c}'><animate attributeName=r to='{b}' fill=freeze /></circle></clipPath>
+         <foreignObject x='{b}' width='{c}' height=9>words of it</foreignObject></svg>"
+    );
     let tags = [
         "div",
         "div",
@@ -201,6 +225,8 @@ fn page(d: &mut Dice) -> String {
         "a href=x",
         "button",
         "li",
+        "math><mfrac><msqrt><mi>x</mi></msqrt><mi>y</mi></mfrac><mrow",
+        "math display=block><mrow><mo>(</mo><mfrac><mi>x</mi><mi>y</mi></mfrac><mo",
     ];
     for _ in 0..1 + d.next() % 5 {
         let tag = d.of(&tags);

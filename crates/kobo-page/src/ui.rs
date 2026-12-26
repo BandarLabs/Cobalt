@@ -1653,7 +1653,7 @@ pub fn knows(p: &Page, n: NodeId, s: State) -> Option<bool> {
 
 /// The elements that are in the states [`knows`] tells of. They are few, and
 /// styles ask about every element there is.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Touched {
     hover: Vec<NodeId>,
     active: Vec<NodeId>,
@@ -1697,6 +1697,11 @@ impl Touched {
             around(at, &mut t.within);
         }
         t
+    }
+    /// Whether it alone gives the answer about this state, for any element.
+    pub fn tells_of(s: State) -> bool {
+        use State::{Active, Focus, FocusVisible, FocusWithin, Hover};
+        matches!(s, Hover | Active | Focus | FocusVisible | FocusWithin)
     }
     fn knows(&self, n: NodeId, s: State) -> Option<bool> {
         let list = match s {

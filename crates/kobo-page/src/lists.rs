@@ -6,6 +6,7 @@
 use crate::conv;
 use crate::idl::{need, op, ro, Interface, INTERFACE};
 use crate::page::{page, wrap, wrap_or_null, Page, LIST};
+use kobo_dom::select::has_word;
 use kobo_dom::{local_name, ns, Dom, LocalName, Namespace, NodeId, Text};
 use kobo_js::atom::{sym, Atom};
 use kobo_js::data::Kind;
@@ -428,6 +429,11 @@ pub fn by_class(vm: &mut Vm, root: NodeId, names: &Text) -> Value {
                 let quirks = d
                     .document(d.node(n).doc)
                     .is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks);
+                // Every element of the tree is asked, so nothing is made for
+                // the usual few names.
+                if names.len() <= 8 {
+                    return names.iter().all(|w| has_word(own, w, quirks));
+                }
                 let mut own = own.words();
                 let wanted = match quirks {
                     true => {
@@ -436,10 +442,7 @@ pub fn by_class(vm: &mut Vm, root: NodeId, names: &Text) -> Value {
                     }
                     false => &names,
                 };
-                if wanted.len() > 8 {
-                    let own: HashSet<Text> = own.into_iter().collect();
-                    return wanted.iter().all(|w| own.contains(w));
-                }
+                let own: HashSet<Text> = own.into_iter().collect();
                 wanted.iter().all(|w| own.contains(w))
             }),
         ),

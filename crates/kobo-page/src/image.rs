@@ -701,7 +701,10 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
         }
         return Ok(());
     };
-    let Some(full) = full(vm, n, &url) else {
+    let doc = page(vm).dom.node(n).doc;
+    let full = full(vm, n, &url)
+        .filter(|f| crate::csp::may_use(vm, doc, crate::csp::What::Picture, f, false));
+    let Some(full) = full else {
         let i = images(vm).all.entry(n).or_default();
         i.url = url;
         i.phase = Phase::Broken;

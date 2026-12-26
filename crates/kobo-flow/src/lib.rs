@@ -238,6 +238,9 @@ struct Rare {
     /// How far down its lines come, from its upper edge, if that is further
     /// than there is room for them.
     lined: f32,
+    /// The middle of each gap between two columns, where it begins and how
+    /// long it is, from the corner of what is in it.
+    between: Vec<[f32; 3]>,
 }
 impl Node {
     fn done(&self) -> Option<Done> {
@@ -1026,6 +1029,12 @@ impl Flow {
             Kind::Replaced(_) | Kind::Anonymous => false,
             Kind::Box => n.look.display == Display::Inline && !n.look.is_out() && !n.look.floats(),
         }
+    }
+    /// The middle of each gap between two columns of a text, where that begins
+    /// and how long it is, from the corner of the contents.
+    pub fn between_columns(&self, id: Id) -> &[[f32; 3]] {
+        let rare = self.node(id).rare.as_deref();
+        rare.map_or(&[], |r| &r.between)
     }
     /// The rectangles of a box along lines, from the corner of its holder. Where
     /// a block stands in it, the box goes all the way across there.

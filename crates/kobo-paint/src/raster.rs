@@ -6,6 +6,7 @@
 
 mod area;
 mod bands;
+mod blend;
 mod blur;
 mod border;
 mod budget;
@@ -20,6 +21,7 @@ mod surface;
 
 pub use area::Area;
 pub use bands::Bands;
+pub use blend::Blend;
 pub use picture::Drawings;
 
 use crate::fonts::FontBook;
@@ -436,7 +438,7 @@ impl<const N: usize> Job<'_, N> {
             || layer.shadow.is_some()
             || layer.blur > 0.0
             || layer.mask.is_some()
-            || layer.multiply;
+            || layer.blend != Blend::Normal;
         // Of layers that others are seen through only the words are left when
         // the screen has been painted over so often.
         let is_enough = self.is_enough();
@@ -529,12 +531,12 @@ impl<const N: usize> Job<'_, N> {
         let Some(mut top) = self.finish() else {
             return;
         };
+        let layer = end.layer;
         // A page may have thousands of layers with nothing in them on this
         // screen, and each would be gone through pixel by pixel.
-        if top.laid.is_empty() {
+        if top.laid.is_empty() && layer.blend != Blend::Keep {
             return;
         }
-        let layer = end.layer;
         if let Some(f) = &layer.filter {
             filter(&mut top, f);
         }
@@ -577,6 +579,9 @@ impl<const N: usize> Job<'_, N> {
             top = turned(&top, m, &within);
             seen = top.area;
         }
+        if layer.blend.is_of_masks() {
+            return self.sheet().thinned(&top, layer.blend == Blend::Keep);
+        }
         let opacity = layer.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
         let amount = (opacity * 255.0 + 0.5) as u8;
         let under = self.sheet();
@@ -597,23 +602,16 @@ impl<const N: usize> Job<'_, N> {
             let left = seen.left + from as i32;
             let alpha = top.alpha.as_ref().map(|a| &a[at..at + count]);
             let color = &mut top.color[at..at + count];
-            if layer.multiply && y >= under.area.top && y < under.area.bottom {
+            if layer.blend != Blend::Normal && y >= under.area.top && y < under.area.bottom {
                 for (i, c) in color.iter_mut().enumerate() {
                     let x = left + i as i32;
                     if x < under.area.left || x >= under.area.right {
                         continue;
                     }
-                    if alpha.is_some_and(|a| a[i] == 0) {
-                        continue;
-                    }
                     let n = under.at(x, y);
                     let back = under.alpha.as_ref().map_or(255, |b| b[n]);
-                    let behind = under.color[n];
-                    // Where there is something behind, the two are multiplied.
-                    // Where there is not, it stays as it is.
-                    *c = std::array::from_fn(|k| {
-                        of(c[k], 255 - back).saturating_add(of(c[k], behind[k]))
-                    });
+                    let own = alpha.map_or(255, |a| a[i]);
+                    *c = layer.blend.over(*c, own, under.color[n], back);
                 }
             }
             under.lay(
@@ -976,16 +974,20 @@ impl<const N: usize> Job<'_, N> {
         }
         let first = place(run.glyphs[0].at);
         let last = place(run.glyphs[run.glyphs.len() - 1].at);
-        let ink = self.apart(
-            ink,
-            Area::new(
-                whole(first.0.min(last.0)),
-                whole(base - size[1] * 0.4),
-                whole(first.0.max(last.0) + size[0] * 0.5),
-                whole(base),
-            ),
-            TEXT_APART,
-        );
+        let ink = if run.edged {
+            ink
+        } else {
+            self.apart(
+                ink,
+                Area::new(
+                    whole(first.0.min(last.0)),
+                    whole(base - size[1] * 0.4),
+                    whole(first.0.max(last.0) + size[0] * 0.5),
+                    whole(base),
+                ),
+                TEXT_APART,
+            )
+        };
         let Job {
             painter,
             sheets,
@@ -994,7 +996,8 @@ impl<const N: usize> Job<'_, N> {
         } = self;
         let sheet = sheets.last_mut().expect("the screen is always there");
         let area = sheet.area.and(&clip.area);
-        let even = (size[0] - size[1]).abs() < 0.01 && size[1] <= glyphs::LARGE;
+        let stroke = run.stroke * space.even();
+        let even = (size[0] - size[1]).abs() < 0.01 && size[1] <= glyphs::LARGE && stroke == 0.0;
         // Letters that are not kept go straight to where they belong.
         let draw = |sheet: &mut Surface<N>, x: f32, y: f32, id: u16| {
             let letter = Letter {
@@ -1004,6 +1007,7 @@ impl<const N: usize> Job<'_, N> {
                 at: [x, y],
                 bold: run.fake_bold,
                 slanted: run.fake_italic,
+                stroke,
             };
             if let Some((c, _)) = letter.cover(fonts, Some(area)) {
                 c.each(|y, x, count, amount| {
@@ -1080,6 +1084,7 @@ impl<const N: usize> Job<'_, N> {
                 at: [x, y],
                 bold: run.fake_bold,
                 slanted: run.fake_italic,
+                stroke: run.stroke * space.even(),
             };
             if let Some((c, _)) = letter.cover(self.fonts, Some(area)) {
                 shadow::fill(&mut mask, c);
@@ -1259,9 +1264,11 @@ impl<const N: usize> Job<'_, N> {
         // paint each of those again and again.
         let each = first.width().min(seen.width()) * first.height().min(seen.height());
         let all = seen.pixels();
-        if count > all.saturating_mul(4).max(16)
-            || count.saturating_mul(each) > all.saturating_mul(16)
-        {
+        // A few are never too many, and the count has some at the edges that
+        // are not seen.
+        let is_much =
+            count > all.saturating_mul(4) || count.saturating_mul(each) > all.saturating_mul(16);
+        if count > 36 && is_much {
             return;
         }
         let many = count > 1;
@@ -1380,6 +1387,29 @@ impl Clip {
 }
 
 impl<const N: usize> Surface<N> {
+    /// Leaves of what is here only as much as another one covers, or as much
+    /// as it does not.
+    fn thinned(&mut self, by: &Surface<N>, keeps: bool) {
+        for y in self.area.top..self.area.bottom {
+            for x in self.area.left..self.area.right {
+                let is_in = x >= by.area.left
+                    && x < by.area.right
+                    && y >= by.area.top
+                    && y < by.area.bottom;
+                let covered = match (&by.alpha, is_in) {
+                    (_, false) => 0,
+                    (Some(a), true) => a[by.at(x, y)],
+                    (None, true) => 255,
+                };
+                let left = if keeps { covered } else { 255 - covered };
+                let n = self.at(x, y);
+                self.color[n] = self.color[n].map(|c| of(c, left));
+                if let Some(a) = &mut self.alpha {
+                    a[n] = of(a[n], left);
+                }
+            }
+        }
+    }
     /// Puts pixels that are done somewhere else, moved by so much.
     fn patch(&mut self, clip: &Clip, p: &Patch<N>, by: [i32; 2]) {
         for y in p.area.top..p.area.bottom {

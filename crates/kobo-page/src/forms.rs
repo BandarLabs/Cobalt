@@ -223,8 +223,14 @@ pub fn is_listed(dom: &Dom, n: NodeId) -> bool {
     dom.element(n).is_some_and(|e| {
         e.name.ns == ns!(html)
             && (matches!(
-                &*e.name.local,
-                "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea"
+                e.name.local,
+                local_name!("button")
+                    | local_name!("fieldset")
+                    | local_name!("input")
+                    | local_name!("object")
+                    | local_name!("output")
+                    | local_name!("select")
+                    | local_name!("textarea")
             ) || is_form_associated(dom, n))
     })
 }

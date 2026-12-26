@@ -250,6 +250,13 @@ pub fn look(vm: &mut Vm, text: &str) {
         if media.is_some_and(|m| !sheets::is_for_screen(vm, &m)) {
             continue;
         }
+        let what = match wanted {
+            Wanted::Sheet { .. } => crate::csp::What::Sheet,
+            Wanted::Script { .. } => crate::csp::What::Script,
+        };
+        if !crate::csp::is_worth_asking(vm, what, &url) {
+            continue;
+        }
         let mut request = match wanted {
             Wanted::Sheet { across, .. } => sheets::request(vm, &url, across),
             Wanted::Script { across, .. } => crate::script::request(vm, &url, across),

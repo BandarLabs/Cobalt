@@ -45,6 +45,31 @@ pub fn font_size(t: &str, outer: &Env) -> f64 {
 /// No letters are larger. Each element may be a multiple of the one around it,
 /// which would soon be more than there are numbers for.
 const LARGEST: f64 = 33_554_432.0;
+/// How many times as large `zoom` makes things.
+pub fn zoom(t: &str) -> f64 {
+    let by = match v::single(t) {
+        Some((n, u)) if u.is_empty() => n,
+        Some((n, u)) if u == "%" => n / 100.0,
+        _ => 1.0,
+    };
+    if by > 0.0 {
+        by.clamp(0.01, 100.0)
+    } else {
+        1.0
+    }
+}
+/// A value with all lengths in it so many times as large, but for those that
+/// hang on the font, which is as large already.
+fn zoomed(t: &str, by: f64) -> String {
+    rewrite(t, |c| match c.next()? {
+        Token::Dimension(n, u) => match v::unit(u)? {
+            ("em" | "ex" | "ch" | "cap" | "ic" | "lh", _) => None,
+            (u, v::Kind::Length) => Some(number(n.value * by) + u),
+            _ => None,
+        },
+        _ => None,
+    })
+}
 /// A length with percentages of a whole, in pixels.
 pub fn share(t: &str, env: &Env, whole: f64) -> Option<f64> {
     let t = resolve_math(t, env);
@@ -166,6 +191,14 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     let around = Around {
         current: b.color,
         dark: b.dark,
+    };
+    let larger;
+    let t = match b.zoom == 1.0 {
+        true => t,
+        false => {
+            larger = zoomed(t, b.zoom);
+            &larger
+        }
     };
     match name {
         "font-size" => return number(b.env.em) + "px",

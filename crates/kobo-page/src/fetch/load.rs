@@ -297,6 +297,10 @@ impl Load {
         if url.port.is_some_and(|p| BAD_PORTS.contains(&p)) {
             return Err("the port is not allowed".into());
         }
+        let sent_on = self.urls.len() > 1;
+        if !crate::csp::may_use_here(vm, crate::csp::What::Connect, &url.href(), sent_on) {
+            return Err("the page's own rules do not allow the address".into());
+        }
         if self.secure && !is_trustworthy(&url) {
             return Err("a secure page cannot load from an address that is not".into());
         }

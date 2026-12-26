@@ -146,6 +146,8 @@ impl Dice {
             color: self.color(),
             fake_bold: self.is(3),
             fake_italic: self.is(3),
+            stroke: if self.is(6) { self.number() } else { 0.0 },
+            edged: self.is(6),
             blur: if self.is(2) { 0.0 } else { self.number() },
         }
     }
@@ -163,7 +165,10 @@ impl Dice {
             }),
             corners: self.is(4).then(|| (0..4).map(|_| self.numbers()).collect()),
             mask: self.is(4).then(|| self.items(deep + 1).into()),
-            multiply: self.is(4),
+            blend: match self.is(4) {
+                true => Blend::Difference,
+                false => Blend::Normal,
+            },
             stick: self.is(4).then(|| Stick {
                 top: self.is(2).then(|| self.number()),
                 bottom: self.is(2).then(|| self.number()),

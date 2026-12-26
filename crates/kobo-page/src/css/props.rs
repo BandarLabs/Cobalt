@@ -235,7 +235,7 @@ const LONG: &[Long] = longs! {
     "marker-mid" "i" "none" "none | <url>";
     "marker-start" "i" "none" "none | <url>";
     "mask-clip" "" "border-box" "[ <geometry-box> | no-clip | text | border | padding | content ]#";
-    "mask-composite" "" "add" "[ add | subtract | intersect | exclude ]#";
+    "mask-composite" "" "add" "[ add | subtract | intersect | exclude | source-over | source-out | source-in | xor ]#";
     "mask-image" "c" "none" "[ none | <image> ]#";
     "mask-mode" "" "match-source" "[ alpha | luminance | match-source ]#";
     "mask-origin" "" "border-box" "[ <geometry-box> | border | padding | content ]#";
@@ -433,6 +433,72 @@ const EXTRA: &[(&str, &str)] = &[
     ("background-position", "<bg-position>"),
     ("transition-layer-property", "none | all | <name>"),
 ];
+
+/// Properties that are read, so that a script gets back what it has set, while
+/// nothing is laid out or painted by them. Whoever asks for one with
+/// `@supports` is told no, and then does without it. Those about movement,
+/// pointers and bars for scrolling are not among them: there is nothing here
+/// that they would change, and what a page does in their place only costs time.
+/// Nor is `margin-trim`: a common toolkit tells by it which browsers do not know
+/// `@property`, and gives those dozens of variables for each element.
+const IDLE: &[&str] = &[
+    "baseline-source",
+    "field-sizing",
+    "font-palette",
+    "font-variant-emoji",
+    "hanging-punctuation",
+    "image-orientation",
+    "initial-letter",
+    "interpolate-size",
+    "mask-mode",
+    "math-depth",
+    "math-shift",
+    "math-style",
+    "offset-anchor",
+    "offset-distance",
+    "offset-path",
+    "offset-position",
+    "offset-rotate",
+    "overflow-anchor",
+    "overflow-clip-margin",
+    "position-visibility",
+    "resize",
+    "ruby-align",
+    "ruby-position",
+    "shape-image-threshold",
+    "text-combine-upright",
+    "text-emphasis-color",
+    "text-emphasis-position",
+    "text-emphasis-style",
+    "text-justify",
+    "text-orientation",
+    "text-spacing-trim",
+    "text-underline-position",
+    "user-select",
+    "-webkit-text-security",
+];
+/// Values of others for which the same holds.
+const IDLE_VALUES: &[(&str, &str)] = &[
+    ("background-image", "element("),
+    ("shape-outside", "url("),
+    ("shape-outside", "linear-gradient("),
+    ("background-image", "paint("),
+];
+/// Whether a property with this value makes no difference to a page.
+pub fn is_idle(p: Prop, value: &str) -> bool {
+    let idle = |i: u16| IDLE.contains(&long(i).name);
+    let value = value.trim().to_ascii_lowercase();
+    let same = |i: u16| {
+        let name = long(i).name;
+        IDLE_VALUES
+            .iter()
+            .any(|v| v.0 == name && value.starts_with(v.1))
+    };
+    match p {
+        Prop::Long(i) => idle(i) || same(i),
+        Prop::Short(s) => longs_of(s).iter().all(|i| idle(*i)),
+    }
+}
 
 /// How a shorthand is taken apart and put together.
 #[derive(Clone, Copy, PartialEq)]
@@ -634,6 +700,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("-webkit-margin-start", "margin-inline-start"),
     ("-webkit-mask", "mask"),
     ("-webkit-mask-clip", "mask-clip"),
+    ("-webkit-mask-composite", "mask-composite"),
     ("-webkit-mask-image", "mask-image"),
     ("-webkit-mask-origin", "mask-origin"),
     ("-webkit-mask-position", "mask-position"),

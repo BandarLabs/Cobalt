@@ -336,6 +336,23 @@ fn the_bar_is_as_large_as_people_know_it_and_changes_its_sign_while_it_plays() {
 }
 
 #[test]
+fn a_title_too_long_for_the_bar_is_never_cut_through_a_letter() {
+    let long = "A long name that does not fit in here. ".repeat(9);
+    let mut p = open(&format!(
+        "<audio controls src=1.mp3 title='{long}'></audio>"
+    ));
+    let scene = p.scene().expect("a page");
+    // Where text is cut at an edge, a layer does that.
+    assert!(!scene.items.iter().any(|i| matches!(i, Item::Push(_))));
+    let letters = |i: &Item| match i {
+        Item::Text(run) => run.glyphs.len(),
+        _ => 0,
+    };
+    let letters: usize = scene.items.iter().map(letters).sum();
+    assert!((15..60).contains(&letters), "{letters}");
+}
+
+#[test]
 fn a_program_that_plays_nothing_says_so_as_before() {
     let mut p = LivePage::new(
         "https://example.com/",

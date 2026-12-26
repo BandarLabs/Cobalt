@@ -110,6 +110,14 @@ impl Page {
             false => front(self, realm_around(self, n)),
         };
         request.from = origin(self, from);
+        if request.method == "POST" {
+            // Servers know by it a form that another site has made up.
+            let from = match &*request.from {
+                "" => "null",
+                from => from,
+            };
+            request.headers.push(("Origin".into(), from.into()));
+        }
         Signed(request)
     }
 }

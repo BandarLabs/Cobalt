@@ -1,7 +1,7 @@
 //! Colors: reading, mixing and writing them.
 
 use super::value::{is_math, number, Calc, Cur, Env, Kind};
-use kobo_dom::token::Token;
+use kobo_dom::token::{Num, Tok, Token};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Space {
@@ -65,6 +65,9 @@ pub enum Color {
         all: Vec<(Color, Option<f64>)>,
     },
     LightDark(Box<(Color, Color)>),
+    /// One made from the parts of another, `rgb(from red r g calc(b + 9))`:
+    /// the function, the other color, and what comes after it.
+    From(&'static str, Box<Color>, String),
     /// Something with a part that only the element knows, kept as text.
     Text(String),
 }
@@ -372,7 +375,13 @@ impl Color {
                 let name = s.to_ascii_lowercase();
                 match &*name {
                     "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch"
-                    | "color" => known(&name, cur.enter()?),
+                    | "color" => {
+                        let mut inner = cur.enter()?;
+                        match inner.take_word("from") {
+                            true => from_other(&name, inner),
+                            false => known(&name, inner),
+                        }
+                    }
                     "color-mix" => mix(cur.enter()?),
                     "light-dark" => {
                         let mut inner = cur.enter()?;
@@ -419,6 +428,9 @@ impl Color {
                     .collect::<Option<Vec<_>>>()?;
                 blend(*space, hue, &all)?
             }
+            Color::From(name, base, rest) => {
+                made_from(name, base.resolve(around)?, &super::value::tokens(rest))?
+            }
             Color::Text(_) => return None,
         })
     }
@@ -427,6 +439,7 @@ impl Color {
             Color::Word(w) => (*w).into(),
             Color::Known(c) => c.write(),
             Color::LightDark(b) => format!("light-dark({}, {})", b.0.write(), b.1.write()),
+            Color::From(name, base, rest) => format!("{name}(from {} {rest})", base.write()),
             Color::Text(s) => s.clone(),
             Color::Mix { space, hue, all } => {
                 let name = NAMED_SPACES
@@ -654,6 +667,94 @@ fn known(name: &str, mut cur: Cur) -> Option<Color> {
         }));
     }
     Some(Color::Known(c))
+}
+
+/// The functions that take the parts of another color, with what they call
+/// them.
+const PARTS_OF: &[(&str, Space, [&str; 3])] = &[
+    ("rgb", Rgb, ["r", "g", "b"]),
+    ("hsl", Hsl, ["h", "s", "l"]),
+    ("hwb", Hwb, ["h", "w", "b"]),
+    ("lab", Lab, ["l", "a", "b"]),
+    ("lch", Lch, ["l", "c", "h"]),
+    ("oklab", Oklab, ["l", "a", "b"]),
+    ("oklch", Oklch, ["l", "c", "h"]),
+    ("color", Srgb, ["r", "g", "b"]),
+];
+/// What comes after `from`: the other color, and then parts that may be told
+/// by the names of its own.
+fn from_other(name: &str, mut cur: Cur) -> Option<Color> {
+    let name = match name {
+        "rgba" => "rgb",
+        "hsla" => "hsl",
+        n => n,
+    };
+    let name = PARTS_OF.iter().find(|p| p.0 == name)?.0;
+    let base = Color::read(&mut cur)?;
+    let rest = &cur.toks[cur.at..];
+    // Whether it can be read does not hang on the color it is made from.
+    made_from(name, BLACK, rest)?;
+    let rest = super::grammar::plain(rest);
+    Some(Color::From(name, Box::new(base), rest))
+}
+/// The names of the parts are replaced by what the color has there, and then
+/// it reads like any other.
+fn made_from(name: &str, base: Rgba, rest: &[Tok]) -> Option<Rgba> {
+    let &(_, mut space, mut parts) = PARTS_OF.iter().find(|p| p.0 == name)?;
+    if name == "color" {
+        let first = Cur::new(rest).word()?;
+        space = NAMED_SPACES.iter().find(|s| s.0 == first)?.1;
+        if matches!(space, XyzD50 | XyzD65) {
+            parts = ["x", "y", "z"];
+        }
+    }
+    let base = base.to(space);
+    let known_as = |word: &str| {
+        let i = parts.iter().position(|p| word.eq_ignore_ascii_case(p));
+        let part = match i {
+            Some(i) => base.parts[i],
+            None if word.eq_ignore_ascii_case("alpha") => base.alpha,
+            None => return None,
+        };
+        // Sums leave tiny rests behind that would only be read as noise.
+        Some((part.unwrap_or(0.0) * 1e10).round() / 1e10)
+    };
+    let mut toks = rest.to_vec();
+    for t in &mut toks {
+        if let Some(value) = match &t.t {
+            Token::Ident(w) => known_as(w),
+            _ => None,
+        } {
+            t.t = Token::Number(Num {
+                value,
+                int: false,
+                signed: false,
+            });
+        }
+    }
+    // Commas are the old way of writing, which has none of this.
+    let mut c = Cur::new(rest);
+    while !c.done() {
+        if c.take(&Token::Comma) {
+            return None;
+        }
+        if c.enter().is_none() {
+            c.at += 1;
+        }
+    }
+    let made = match known(name, Cur::new(&toks))? {
+        Color::Known(c) => c,
+        // A part that only the element can work out is taken as it is there.
+        _ => return Some(base),
+    };
+    Some(match made.space {
+        Rgb => Rgba {
+            space: Srgb,
+            parts: made.parts.map(|p| p.map(|p| p / 255.0)),
+            ..made
+        },
+        _ => made,
+    })
 }
 
 fn mix(mut cur: Cur) -> Option<Color> {
@@ -1250,6 +1351,48 @@ mod tests {
         assert_eq!(
             shown("color-mix(in hsl, red 30%, blue 70%)"),
             "color-mix(in hsl, red 30%, blue)"
+        );
+    }
+
+    #[test]
+    fn a_color_can_be_made_from_the_parts_of_another() {
+        for (s, is) in [
+            ("rgb(from red r g b)", "color(srgb 1 0 0)"),
+            (
+                "rgb(from #336699 b g r / 50%)",
+                "color(srgb 0.6 0.4 0.2 / 0.5)",
+            ),
+            (
+                "rgb(from red calc(r / 2 + 0.5) max(g, 51) 0)",
+                "color(srgb 0.501961 0.2 0)",
+            ),
+            (
+                "rgba(from rgb(0 0 0 / .4) r g b / calc(alpha / 2))",
+                "color(srgb 0 0 0 / 0.2)",
+            ),
+            ("hsl(from red calc(h + 120) s l)", "color(srgb 0 1 0)"),
+            (
+                "oklch(from oklch(.5 .1 40) calc(l + .2) c none)",
+                "oklch(0.7 0.1 none)",
+            ),
+            (
+                "color(from color(xyz .1 .2 .3) xyz z y x)",
+                "color(xyz-d65 0.3 0.2 0.1)",
+            ),
+            ("rgb(from rgb(from lime b g r) r g b)", "color(srgb 0 1 0)"),
+        ] {
+            assert_eq!(computed(s), is, "{s}");
+        }
+        for s in [
+            "rgb(from red r, g, b)",
+            "rgb(from r g b)",
+            "hsl(from red r s l)",
+        ] {
+            assert_eq!(shown(s), "bad", "{s}");
+        }
+        assert_eq!(
+            shown("RGB(from Red r g calc(b*2) / alpha)"),
+            "rgb(from red r g calc(b*2) / alpha)"
         );
     }
 

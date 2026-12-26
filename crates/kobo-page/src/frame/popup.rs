@@ -15,10 +15,11 @@ use super::{Frame, NodeId, Rules, MOST_WINDOWS};
 use crate::ask::Navigation;
 use crate::event::{fire, Target, QUIET};
 use crate::focus::integer;
-use crate::page::{page, Page};
+use crate::page::{page, Page, Part};
 use crate::windows::{seen_from, Origin, MAIN};
 use kobo_dom::Text;
 use kobo_js::{RealmId, Res, Value, Vm};
+use std::any::Any;
 
 /// What sets a window apart from a frame.
 pub struct Popup {
@@ -162,6 +163,49 @@ pub fn top_of(p: &Page, own: Option<NodeId>) -> Option<NodeId> {
     Some(at)
 }
 
+/// The windows that were opened, in that order.
+#[derive(Default)]
+struct Order(Vec<NodeId>);
+impl Part for Order {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.0.retain(|&n| !gone(n));
+    }
+}
+/// The window that lies over the page, for a program that shows them: the last
+/// one that was opened. While it still waits for its page there is nothing to
+/// see in it, and what is below stays in front.
+pub fn front(p: &Page) -> Option<NodeId> {
+    if !p.options.shows_windows {
+        return None;
+    }
+    let all = &p.part_ref::<Order>()?.0;
+    all.iter().rev().copied().find(|&n| {
+        let Some(f) = frame(p, n) else { return false };
+        let open = f.popup.as_ref().is_some_and(|w| !w.closing);
+        let body = || p.dom.body(f.doc).and_then(|b| p.dom.first(b));
+        open && (!f.first || body().is_some())
+    })
+}
+/// The document in it, or that of the page.
+pub fn front_doc(p: &Page) -> NodeId {
+    let own = front(p).and_then(|n| frame(p, n));
+    own.map_or_else(|| p.main_doc(), |f| f.doc)
+}
+/// Closes the window in front, as somebody does who has seen enough of it.
+pub fn close_front(vm: &mut Vm) -> bool {
+    let Some(n) = front(page(vm)) else {
+        return false;
+    };
+    close(vm, n);
+    true
+}
+
 /// Opens a window from the one of a realm. It goes to the address in `to`, or
 /// stays empty when there is none. Nothing opens when a sandbox forbids it or
 /// the program wants no other windows.
@@ -177,6 +221,7 @@ pub fn open(
     if !p.options.popups || !may_open(p, from) || super::windows(p).len() > MOST_WINDOWS {
         return None;
     }
+    let shown = p.options.shows_windows;
     let own = frame_at(p, from);
     let (base, address) = vm.in_realm(from, |vm| {
         let doc = page(vm).doc();
@@ -189,7 +234,13 @@ pub fn open(
         Some(f) if !f.rules.escapes => f.rules,
         _ => Rules::FREE,
     };
-    let place = features.place(p);
+    let mut place = features.place(p);
+    if shown {
+        // It covers the page, however small it wants to be.
+        (place.left, place.top) = (0, 0);
+        place.width = p.options.width as i32;
+        place.height = p.options.height as i32;
+    }
     let origin = if alone { super::new_origin(vm) } else { origin };
     let popup = Popup {
         opener: (!alone).then(|| own.map_or(Opener::Page, Opener::Frame)),
@@ -209,6 +260,7 @@ pub fn open(
     let holder = kobo_dom::tree::html_name("iframe");
     let n = page(vm).dom.make_element(main, holder);
     begin_empty(vm, n, false, Some(Box::new(popup)));
+    page(vm).part::<Order>().0.push(n);
     if !name.eq_ignore_ascii_case("_blank") {
         super::set_name(vm, n, name.into());
     }

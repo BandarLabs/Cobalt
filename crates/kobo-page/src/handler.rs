@@ -1,6 +1,7 @@
 //! `onclick` and its like, as properties and as attributes in the HTML.
 
 use crate::conv;
+use crate::csp::What;
 use crate::event::{data, Target};
 use crate::idl::{rw, Attr};
 use crate::page::{page, Listener};
@@ -352,6 +353,9 @@ fn compile(vm: &mut Vm, o: Obj, kind: Atom) -> Res<Value> {
             image || crate::forms::is_listed(&p.dom, node)
         });
     let body = body.to_str();
+    if !crate::csp::may_run(vm, Some(node), What::Handler, &body) {
+        return Ok(Value::NULL);
+    }
     // Alone first, so that a body cannot close the braces it is put between.
     let key = vm.intern("Function");
     let maker = vm.get(vm.global, key)?;
@@ -359,7 +363,8 @@ fn compile(vm: &mut Vm, o: Obj, kind: Atom) -> Res<Value> {
     let Some(function) = maker.as_object() else {
         return Ok(Value::NULL);
     };
-    if let Err(t) = vm.construct(function, &[a, b], function) {
+    let made = crate::csp::as_asked(vm, |vm| vm.construct(function, &[a, b], function));
+    if let Err(t) = made {
         if t.is_stopped() {
             return Err(t);
         }

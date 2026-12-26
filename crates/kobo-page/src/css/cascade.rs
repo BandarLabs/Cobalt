@@ -32,7 +32,7 @@ use kobo_flow::Fonts;
 use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::any::Any;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -51,6 +51,8 @@ pub struct Base {
     pub dark: bool,
     pub mode: Mode,
     pub weight: f64,
+    /// How many times as large as usual all is, by `zoom` here and around it.
+    pub zoom: f64,
     /// So many times that of the font is the height of lines, and is so for
     /// what is within too. `None` where it is a length.
     lines: Option<f64>,
@@ -61,6 +63,7 @@ struct OwnFont {
     family: Rc<str>,
     weight: f64,
     size: Size,
+    zoom: f64,
 }
 /// How the size of a font was told.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -163,11 +166,16 @@ pub struct Styles {
     pub(super) by_text: HashSet<NodeId>,
     /// Elements for which there are rules that ask a container, whether the
     /// answer was the right one or not, and those whose animations go by custom
-    /// properties. Their rules hang on values from further out.
-    pub(super) asking: HashSet<NodeId>,
+    /// properties. Their rules hang on values from further out. Where it is only
+    /// the animations, with the marks of the properties they went by.
+    pub(super) asking: HashMap<NodeId, Option<[u128; 2]>>,
     /// The elements the person points at or that have the focus.
     pub(super) touched: Option<Rc<Touched>>,
+    /// The same as it was when all answers that hang on it alone were given.
+    pub(super) answered: Option<Rc<Touched>>,
     pub(super) blooms: RefCell<QuickMap<NodeId, Bloom>>,
+    /// The marks of the element asked for last.
+    pub(super) marked: Cell<Option<(NodeId, u64)>>,
     pub(super) asks: Asks,
     /// Custom properties by the rules they are from and what is further out.
     /// Both are held, so that no others get their places.
@@ -176,6 +184,8 @@ pub struct Styles {
     pub(super) made: HashMap<*const Group, Made>,
     /// See [`read_filled`].
     read: HashMap<(Prop, String), Option<Rc<decl::Set>>>,
+    /// See [`put_in`]. By the property and the place of the text.
+    put_in: HashMap<(Prop, *const u8), PutIn>,
     /// Work that a script was ended in.
     pub(super) owed: Option<Owed>,
     /// Set while somebody looks at the page as it was a moment ago.
@@ -213,7 +223,7 @@ impl Part for Styles {
         }
         self.known.retain(|n, _| !gone(*n));
         self.by_text.retain(|n| !gone(*n));
-        self.asking.retain(|n| !gone(*n));
+        self.asking.retain(|n, _| !gone(*n));
         self.top.retain(|n| !gone(*n));
         if let Some(t) = &mut self.turned {
             t.retain(|n| !gone(*n));
@@ -223,6 +233,7 @@ impl Part for Styles {
         self.alike.clear();
         self.made.clear();
         self.blooms.get_mut().clear();
+        self.marked.set(None);
         self.shown.clear();
         self.styled = None;
     }
@@ -239,7 +250,9 @@ impl Styles {
         self.by_text.clear();
         self.asking.clear();
         self.blooms.get_mut().clear();
+        self.marked.set(None);
         self.asks.clear();
+        self.answered = None;
         self.touched = None;
         self.alike.clear();
         self.made.clear();
@@ -293,6 +306,18 @@ pub fn pseudo_name(vm: &mut Vm, i: u16) -> Option<Rc<PseudoElement>> {
     let i = usize::from(i).checked_sub(1)?;
     styles(vm).pseudos.get(i).cloned()
 }
+/// The key of a pseudo-element that some rule is about, for one element.
+pub fn styled_part(vm: &mut Vm, n: NodeId, name: &str) -> Option<Key> {
+    fresh(vm);
+    // On most pages no sheet speaks of it at all.
+    let all = &styles(vm).pseudos;
+    let i = all
+        .iter()
+        .position(|p| &*p.name == name && p.arg.is_none())?;
+    let k = (n, u16::try_from(i + 1).ok()?);
+    let is_there = groups(vm, n).iter().any(|g| g.0 == k.1);
+    is_there.then_some(k)
+}
 fn group(vm: &mut Vm, k: Key) -> Rc<Group> {
     let all = groups(vm, k.0);
     let own = all.iter().find(|g| g.0 == k.1);
@@ -311,6 +336,45 @@ fn no_rules() -> Rc<Group> {
 pub fn held(vm: &mut Vm, k: Key) -> Rc<dyn Any> {
     fresh(vm);
     done(vm, k)
+}
+/// The same if nothing has happened to it since somebody asked.
+pub fn held_already(vm: &mut Vm, k: Key) -> Option<Rc<dyn Any>> {
+    fresh(vm);
+    let d = styles(vm).done_of(k)?.clone();
+    Some(d)
+}
+/// The rules of an element and the marks of its custom properties. `None` where
+/// a script may write into one of the rules without another taking its place.
+pub fn ruled_by(vm: &mut Vm, k: Key) -> Option<(Rc<dyn Any>, [u128; 2])> {
+    let group = done(vm, k).group.clone();
+    let is_open = |h: &Hit| matches!(h.source, Source::Inline(_));
+    if group.hits.iter().any(is_open) {
+        return None;
+    }
+    let marks = customs(vm, k).marks();
+    Some((group, marks))
+}
+/// All that the animations of an element in the tree of a document go by: its
+/// rules, by their place, the marks of its custom properties, the document and
+/// the sheets.
+pub type Looks = (usize, [u128; 2], NodeId, (u64, u32, u32));
+/// Those of an element, and its rules to be held as long as anybody remembers
+/// their place. `None` where there is more to it.
+pub fn looks_of(vm: &mut Vm, k: Key) -> Option<(Looks, Rc<dyn Any>)> {
+    let dom = &page(vm).dom;
+    let root = dom.root(k.0);
+    // In and around a shadow tree keyframes come from more than one place.
+    if dom.shadow(root).is_some() || dom.element(k.0).is_some_and(|e| e.shadow.is_some()) {
+        return None;
+    }
+    let (rules, marks) = ruled_by(vm, k)?;
+    let place = Rc::as_ptr(&rules).cast::<u8>() as usize;
+    let of = styles(vm).of;
+    Some(((place, marks, root, (of.2, of.3, of.4)), rules))
+}
+/// Whether an element has this longhand from the one around it.
+pub fn is_taken_over(vm: &mut Vm, k: Key, p: u16) -> bool {
+    matches!(raw(vm, k, p), Raw::Inherit)
 }
 fn done(vm: &mut Vm, k: Key) -> Rc<Done> {
     if let Some(d) = styles(vm).done_of(k) {
@@ -461,6 +525,11 @@ pub fn position_try(vm: &mut Vm, doc: NodeId, name: &str) -> Option<Rc<Rule>> {
     fresh(vm);
     let all = rules_of(vm, doc);
     all.iter().rev().find_map(|r| r.tries.get(name).cloned())
+}
+/// The `@counter-style` rule with a name that is in force in a document.
+pub fn counter_style(vm: &mut Vm, doc: NodeId, name: &str) -> Option<Rc<Rule>> {
+    let all = rules_of(vm, doc);
+    all.iter().rev().find_map(|r| r.counts.get(name).cloned())
 }
 /// The number of what the sheets and the window are now.
 pub fn sheets_now(vm: &mut Vm) -> (u64, u32, u32) {
@@ -631,9 +700,24 @@ impl Group {
                     }
                 });
             }
+            EVER.with(|e| {
+                let mut all = e.get();
+                all.0.iter_mut().zip(out.0).for_each(|(a, o)| *a |= o);
+                e.set(all);
+            });
             out
         })
     }
+}
+thread_local! {
+    /// What the styles of any element were about so far.
+    static EVER: std::cell::Cell<Names> = const { std::cell::Cell::new(Names([0; 8])) };
+}
+/// Whether the styles of any element that was looked at, and with it all those
+/// around it, were ever about one of these.
+pub fn was_named(all: &[u16]) -> bool {
+    let names = EVER.with(std::cell::Cell::get);
+    all.iter().any(|p| names.has(*p))
 }
 /// Whether a sheet or the `style` attribute of the page says something about
 /// one of these, which attributes such as `width` do not count as.
@@ -681,20 +765,16 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
             Val::Text(t) => Some(t.clone()),
             Val::Var(t) => {
                 let map = customs(vm, k);
-                filled(t, &map)
-                    .and_then(|t| read_filled(vm, Prop::Long(p), t))
-                    .and_then(|s| first_text(s.iter(), p))
+                put_in(vm, Prop::Long(p), t, &map).and_then(|s| first_text(s.iter(), p))
             }
             Val::Pending(short, t) => {
                 let map = customs(vm, k);
-                filled(t, &map)
-                    .and_then(|t| read_filled(vm, Prop::Short(*short), t))
-                    .and_then(|s| {
-                        // The shorthand may speak of the same side by its
-                        // other name.
-                        let is_it = |i: u16| names.iter().any(|n| *n == Name::Long(i));
-                        first_text(s.iter().filter(|x| x.0 == p || is_it(x.0)), p)
-                    })
+                put_in(vm, Prop::Short(*short), t, &map).and_then(|s| {
+                    // The shorthand may speak of the same side by its other
+                    // name.
+                    let is_it = |i: u16| names.iter().any(|n| *n == Name::Long(i));
+                    first_text(s.iter().filter(|x| x.0 == p || is_it(x.0)), p)
+                })
             }
         };
         // What cannot be read once everything is put in is as if unset.
@@ -811,8 +891,56 @@ fn first_text<'a>(set: impl Iterator<Item = &'a (u16, Val)>, p: u16) -> Option<R
 const ALIKE: usize = 1024;
 /// How many texts are remembered, and how long the longest may be.
 const READ: (usize, usize) = (1024, 512);
-/// What a declaration says once its custom properties are put in. Many elements
-/// come to the same text, and a shorthand is asked for each of its longhands.
+/// So many different answers are remembered for each declaration.
+const ANSWERS: usize = 8;
+/// What a declaration has come to where custom properties were put in.
+struct PutIn {
+    /// Held, so that no other text gets its place.
+    _text: Rc<str>,
+    /// The custom properties that were looked at, and what they had to say.
+    answers: Vec<(Vec<(Rc<str>, Option<Rc<str>>)>, Option<Rc<decl::Set>>)>,
+}
+/// What a declaration says with these custom properties. One shorthand is asked
+/// for each of its longhands, and again at every element that has it, so what
+/// it came to is kept with all it hangs on.
+fn put_in(vm: &mut Vm, p: Prop, text: &Rc<str>, map: &Rc<Customs>) -> Option<Rc<decl::Set>> {
+    let key = (p, Rc::as_ptr(text).cast::<u8>());
+    if let Some(known) = styles(vm).put_in.get(&key) {
+        let fits =
+            |asked: &[(Rc<str>, Option<Rc<str>>)]| asked.iter().all(|(n, v)| map.get(n) == *v);
+        if let Some(a) = known.answers.iter().find(|a| fits(&a.0)) {
+            return a.1.clone();
+        }
+    }
+    let mut asked: Vec<(Rc<str>, Option<Rc<str>>)> = Vec::new();
+    let mut look = |n: &str| {
+        let v = map.get(n);
+        if asked.iter().all(|a| *a.0 != *n) {
+            asked.push((n.into(), v.clone()));
+        }
+        v.map_or(Look::Missing, Look::Is)
+    };
+    let whole = fill(text, &mut look).ok();
+    // Large ones are rare, and are not worth the room.
+    let is_small = whole.as_ref().is_none_or(|t| t.len() <= READ.1);
+    let set = whole.and_then(|t| read_filled(vm, p, t));
+    if is_small {
+        let all = &mut styles(vm).put_in;
+        if all.len() >= READ.0 && !all.contains_key(&key) {
+            all.clear();
+        }
+        let known = all.entry(key).or_insert_with(|| PutIn {
+            _text: text.clone(),
+            answers: Vec::new(),
+        });
+        if known.answers.len() >= ANSWERS {
+            known.answers.remove(0);
+        }
+        known.answers.push((asked, set.clone()));
+    }
+    set
+}
+/// Many elements come to the same text once all is put in.
 fn read_filled(vm: &mut Vm, p: Prop, text: String) -> Option<Rc<decl::Set>> {
     if text.len() > READ.1 {
         return decl::parse(p, &text).map(Rc::new);
@@ -928,7 +1056,7 @@ pub(super) fn renew_known(vm: &mut Vm) -> bool {
 }
 /// The custom properties of an element. All of its ancestors' are there when
 /// this is asked, so it never goes further than one step out.
-fn customs(vm: &mut Vm, k: Key) -> Rc<Customs> {
+pub(super) fn customs(vm: &mut Vm, k: Key) -> Rc<Customs> {
     if let Some(c) = done(vm, k).customs() {
         return c;
     }
@@ -1428,6 +1556,16 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
         Raw::Initial => Some(None),
         Raw::Inherit => None,
     };
+    let own = match given("zoom") {
+        Some(Some(t)) => compute::zoom(&t),
+        _ => 1.0,
+    };
+    let around = up.map_or(1.0, |b| b.zoom);
+    let zoom = (own * around).clamp(0.01, 100.0);
+    // The size is worked out as if there were no zoom.
+    let mut plain = *outer;
+    plain.em /= around;
+    let outer = &plain;
     let mut env = *outer;
     let family = match given("font-family") {
         Some(t) => t.unwrap_or_default(),
@@ -1461,16 +1599,18 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
         (Size::Share, false) if changes => env.em * 16.0 / 13.0,
         _ => env.em,
     };
+    env.em *= zoom;
     if up.is_none() {
-        env.rem = env.em;
+        env.rem = env.em / zoom;
     }
     // Lines are as high as the font asks for unless it is said.
-    let mut length = outer.lh;
+    let mut length = outer.lh * own;
     let lines = match given("line-height") {
         // A number stays one, as a font without a size has no share of it.
         Some(Some(t)) => compute::lines(&t, &env).or_else(|| {
             let given = compute::line_height(&t, &env);
-            length = given.unwrap_or(0.0);
+            let by = if t.contains("px") { zoom } else { 1.0 };
+            length = given.unwrap_or(0.0) * by;
             given.is_none().then_some(USUAL)
         }),
         Some(None) => Some(USUAL),
@@ -1478,7 +1618,7 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
     };
     env.lh = lines.map_or(length, |n| n * env.em);
     if up.is_none() {
-        env.rlh = env.lh;
+        env.rlh = env.lh / zoom;
     }
     let weight = match given("font-weight") {
         Some(Some(t)) => compute::font_weight(&t, up.map_or(400.0, |b| b.weight)),
@@ -1495,6 +1635,7 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
         family,
         weight,
         size,
+        zoom,
     };
     (env, lines, font)
 }
@@ -1558,6 +1699,7 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         lines,
         family: font.family,
         size: font.size,
+        zoom: font.zoom,
     }
 }
 

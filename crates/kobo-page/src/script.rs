@@ -1,6 +1,7 @@
 //! `script` elements: which run, when, and what becomes of their errors.
 
 use crate::conv;
+use crate::csp::What;
 use crate::event::{fire, Target, ERROR_EVENT, PROMISE_REJECTION_EVENT, QUIET};
 use crate::idl::{op, rw, Attr, Method};
 use crate::modules::{Found, Type};
@@ -541,6 +542,10 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     };
     let base = crate::document::base_url(vm, doc);
     let Some(src) = src else {
+        let text = source.to_str();
+        if !crate::csp::may_run(vm, Some(n), What::Script, &text) {
+            return Ok(());
+        }
         if sort == Sort::Module {
             if parsed.is_some() && !is_async {
                 page(vm).scripts.defer(stream, job);
@@ -575,6 +580,11 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         crate::task::queue(vm, |vm, v| fire_at(vm, v, "error"), v);
         return Ok(());
     };
+    if !crate::csp::may_bring(vm, n, &url, parsed.is_some(), false) {
+        let v = crate::page::wrap(vm, n);
+        crate::task::queue(vm, |vm, v| fire_at(vm, v, "error"), v);
+        return Ok(());
+    }
     let is_waited_for = !is_async && parsed.is_some() && !defer && sort != Sort::Module;
     let scripts = &mut page(vm).scripts;
     if is_async {

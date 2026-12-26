@@ -3,7 +3,8 @@
 use super::pictures::{Art, Gallery};
 use super::read::{is_clear, Picture, Shadow, Size};
 use super::skin::{Area, BorderPicture, Cut, Fit, Layer as Back, Reach, Repeat, Skin, Slice};
-use kobo_paint::scene::{Brush, Image, Item, Layer, LineStyle, Rect, Shape};
+use kobo_paint::raster::Blend;
+use kobo_paint::scene::{Brush, Image, Item, Layer, LineStyle, Rect, Shape, Stick};
 use std::rc::Rc;
 
 /// Things to paint, the lowest first, and where to put the pictures among
@@ -13,6 +14,9 @@ pub struct Sink {
     pub items: Vec<Item>,
     /// The place in the list, and the address.
     pub pictures: Vec<(usize, Rc<str>)>,
+    /// How large the screens are that go over the page, for what stays in its
+    /// place on them. `None` where nothing goes over it.
+    pub view: Option<[f32; 2]>,
 }
 impl Sink {
     pub fn push(&mut self, i: Item) {
@@ -426,6 +430,21 @@ pub fn layer(out: &mut Sink, l: &Back, room: Rect, shown: Shape, art: &mut dyn G
     if shown.rect.size.iter().any(|x| *x <= 0.0) {
         return;
     }
+    if l.blend != Blend::Normal {
+        out.push(Item::layer(Layer {
+            blend: l.blend,
+            ..Layer::default()
+        }));
+        let same = Back {
+            blend: Blend::Normal,
+            ..l.clone()
+        };
+        layer(out, &same, room, shown, art);
+        return out.push(Item::Pop);
+    }
+    if let Some(view) = out.view.filter(|_| l.still) {
+        return still(out, l, view, shown, art);
+    }
     let found = match &l.picture {
         Picture::None => return,
         Picture::Gradient(_) => None,
@@ -518,6 +537,36 @@ pub fn layer(out: &mut Sink, l: &Back, room: Rect, shown: Shape, art: &mut dyn G
         }
         _ => {}
     }
+}
+/// One that stays in its place on the screen. What sticks to both of its
+/// edges does just that, and where there are no screens it is at the upper
+/// edge of its box.
+fn still(out: &mut Sink, l: &Back, size: [f32; 2], shown: Shape, art: &mut dyn Gallery) {
+    let (top, high) = (shown.rect.at[1], shown.rect.size[1]);
+    let clip = Layer {
+        clip: Some(shown),
+        ..Layer::default()
+    };
+    let stick = Layer {
+        stick: Some(Stick {
+            top: Some(top),
+            bottom: Some(top + size[1]),
+            least: -size[1],
+            most: high,
+        }),
+        ..Layer::default()
+    };
+    out.items.extend([Item::layer(clip), Item::layer(stick)]);
+    let room = Rect {
+        at: [0.0, top],
+        size,
+    };
+    let same = Back {
+        still: false,
+        ..l.clone()
+    };
+    layer(out, &same, room, plain(room), art);
+    out.items.extend([Item::Pop, Item::Pop]);
 }
 fn tiles(out: &mut Sink, one: Item, tile: Rect, step: [f32; 2], shown: Shape) {
     out.push(Item::Tiles {
@@ -678,6 +727,10 @@ mod tests {
             repeat: [Repeat::No; 2],
             origin: Area::Padding,
             clip: Area::Border,
+            nth: 0,
+            still: false,
+            blend: Blend::Normal,
+            less: false,
         };
         struct One;
         impl Gallery for One {

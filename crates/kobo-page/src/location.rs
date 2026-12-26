@@ -1,5 +1,7 @@
 //! `location`, `history` and `navigator`.
 
+mod passage;
+
 use crate::ask::{ask, Ask, Navigation};
 use crate::boxes::scroll::Rest;
 use crate::cloning::Message;
@@ -424,7 +426,7 @@ pub fn pointed_at(p: &crate::page::Page) -> Option<NodeId> {
 /// The element in the page that an address points to after the `#`.
 fn place_in(p: &crate::page::Page, url: &str) -> Option<NodeId> {
     let doc = p.document?;
-    let (_, name) = url.split_once('#')?;
+    let (_, name) = passage::plain(url).split_once('#')?;
     let find = |name: &Text| {
         let by_id = p.dom.by_id(doc, name);
         by_id.or_else(|| {
@@ -450,17 +452,22 @@ fn place_in(p: &crate::page::Page, url: &str) -> Option<NodeId> {
 }
 /// Brings the reader to what the address of a page just read points to.
 pub fn show_first(vm: &mut Vm) -> Res<()> {
-    if pointed_at(page(vm)).is_none() {
+    let url = crate::handler::page_url(vm);
+    if pointed_at(page(vm)).is_none() && passage::find(page(vm), &url).is_none() {
         return Ok(());
     }
-    let url = crate::handler::page_url(vm);
     show_fragment(vm, &url)
 }
 /// Brings the reader to what the new address points to. A listener that hears
 /// of the address may have given the page another by now.
 fn show_fragment(vm: &mut Vm, url: &str) -> Res<()> {
-    let Some(n) = place_in(page(vm), url) else {
-        let name = url.split_once('#').map_or("", |x| x.1);
+    let place = |p: &crate::page::Page| match passage::find(p, url) {
+        // Text has no box of its own that could be asked for.
+        Some(n) => p.dom.parent(n),
+        None => place_in(p, url),
+    };
+    let Some(n) = place(page(vm)) else {
+        let name = passage::plain(url).split_once('#').map_or("", |x| x.1);
         if name.is_empty() || name.eq_ignore_ascii_case("top") {
             // A program that did not say where the reader is is asked as well.
             if vm.realm() == MAIN && crate::ui::is_at_top(vm) {
@@ -472,7 +479,7 @@ fn show_fragment(vm: &mut Vm, url: &str) -> Res<()> {
     };
     crate::reveal::reveal(vm, n)?;
     // Scripts that heard of it may have put something else there.
-    let Some(n) = place_in(page(vm), url) else {
+    let Some(n) = place(page(vm)) else {
         return Ok(());
     };
     let rest = [Rest::Nearest, Rest::Start];
@@ -585,6 +592,9 @@ pub fn run_address(vm: &mut Vm, address: &str) -> Res<Option<String>> {
     let code = address.split_once(':').map_or("", |x| x.1);
     let code = crate::url::percent_decode(code.as_bytes());
     let code = String::from_utf8_lossy(&code).into_owned();
+    if !crate::csp::may_run(vm, None, crate::csp::What::Handler, &code) {
+        return Ok(None);
+    }
     let url = crate::handler::page_url(vm);
     let given = match vm.eval_script(&code, &url) {
         Err(t) if t.is_stopped() => return Err(t),

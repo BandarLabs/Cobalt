@@ -75,8 +75,15 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
     let e = dom.element(n)?;
     let by_text = e.name.ns == ns!(html) && crate::global::goes_by_text(dom, n);
     let is_cell = matches!(&*e.name.local, "td" | "th");
+    let is_math = super::math::is_part(dom, n);
     let centers = e.name.ns == ns!(html) && &*e.name.local == "center";
-    if e.attrs.is_empty() && !by_text && !is_cell && !centers && crate::image::measured(p, n) == n {
+    if e.attrs.is_empty()
+        && !by_text
+        && !is_cell
+        && !centers
+        && !is_math
+        && crate::image::measured(p, n) == n
+    {
         return None;
     }
     let mut b = Block::new(Holds::Properties);
@@ -114,6 +121,9 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
                 }
             }
         }
+    }
+    if is_math {
+        super::math::hints(&mut b, dom, n);
     }
     if e.name.ns == ns!(html) && matches!(&*e.name.local, "td" | "th") {
         in_table(&mut b, dom, n);

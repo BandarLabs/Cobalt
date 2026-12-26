@@ -127,7 +127,14 @@ pub fn go(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
         true => v.max(low).min(high),
         false => 0.0,
     };
-    let to = (fit(to.0, x), fit(to.1, y));
+    let mut to = (fit(to.0, x), fit(to.1, y));
+    if let Pane::Element(n) = pane {
+        if to != position(p, pane) {
+            to = snapped(vm, n, to);
+            to = (fit(to.0, x), fit(to.1, y));
+        }
+    }
+    let p = page(vm);
     if to == position(p, pane) {
         return false;
     }
@@ -156,6 +163,86 @@ pub fn go(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
     }
     p.tasks.draw();
     true
+}
+/// So many of the things in a box are asked whether it stops at them.
+const STOPS: usize = 400;
+/// The place where a box stops that is nearest to one, by `scroll-snap-type`.
+fn snapped(vm: &mut Vm, pane: NodeId, to: (f64, f64)) -> (f64, f64) {
+    let kind = crate::css::value(vm, pane, "scroll-snap-type");
+    if kind == "none" {
+        return to;
+    }
+    let vertical = matches!(
+        crate::css::value(vm, pane, "writing-mode").chars().next(),
+        Some('v')
+    );
+    let on = match kind.split(' ').next().unwrap_or("") {
+        "both" => [true, true],
+        "x" => [true, false],
+        "y" => [false, true],
+        "inline" => [!vertical, vertical],
+        _ => [vertical, !vertical],
+    };
+    let p = page(vm);
+    let now = position(p, Pane::Element(pane));
+    let Some([left, top, w, h]) = p.part_ref::<Boxes>().and_then(|b| view_in(b, p, pane)) else {
+        return to;
+    };
+    let pads = SIDES.map(|s| length(vm, pane, &format!("scroll-padding-{s}"), w.min(h)));
+    // What is seen of it that things are brought to, along both ways.
+    let seen = [(pads[3], w - pads[1]), (pads[0], h - pads[2])];
+    let (to, now) = ([to.0, to.1], [now.0, now.1]);
+    let mut best: [Option<f64>; 2] = [None; 2];
+    let (mut at, mut count) = (page(vm).dom.following(pane, pane), 0);
+    while let Some(n) = at.filter(|_| count < STOPS) {
+        count += 1;
+        let dom = &page(vm).dom;
+        at = dom.following(n, pane);
+        if !dom.is_element(n) {
+            continue;
+        }
+        let align = crate::css::value(vm, n, "scroll-snap-align");
+        if align == "none" {
+            continue;
+        }
+        let p = page(vm);
+        let Some(r) = p.part_ref::<Boxes>().and_then(|b| b.border(p, n)) else {
+            continue;
+        };
+        let more = SIDES.map(|s| length(vm, n, &format!("scroll-margin-{s}"), 0.0));
+        // The first word is for the way down the page.
+        let mut words = align.split(' ');
+        let block = words.next().unwrap_or("none").to_string();
+        let along = words.next().unwrap_or(&block).to_string();
+        let ways = if vertical {
+            [&block, &along]
+        } else {
+            [&along, &block]
+        };
+        let parts = [
+            (r.x - left - more[3], r.x - left + r.width + more[1]),
+            (r.y - top - more[0], r.y - top + r.height + more[2]),
+        ];
+        for i in 0..2 {
+            let ((from, end), (first, last)) = (parts[i], seen[i]);
+            let stop = now[i]
+                + match &**ways[i] {
+                    "start" => from - first,
+                    "end" => end - last,
+                    "center" => (from + end - first - last) / 2.0,
+                    _ => continue,
+                };
+            if best[i].is_none_or(|b| (stop - to[i]).abs() < (b - to[i]).abs()) {
+                best[i] = Some(stop);
+            }
+        }
+    }
+    let must = kind.ends_with("mandatory");
+    let one = |i: usize| {
+        let near = |b: &f64| must || (b - to[i]).abs() < [w, h][i] / 3.0;
+        best[i].filter(|b| on[i] && near(b)).unwrap_or(to[i])
+    };
+    (one(0), one(1))
 }
 /// What a script gets for having something scrolled: a promise that is kept
 /// right away, since nothing glides on this screen.

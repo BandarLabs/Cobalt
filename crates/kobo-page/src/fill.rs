@@ -5,18 +5,32 @@
 //! to the page's controls here, with the events that typing and tapping in the
 //! page would have sent.
 
+use crate::editing::{Edit, Unit};
 use crate::forms;
 use crate::page::page;
-use crate::typing::{key_down, key_up, Key};
+use crate::typing::{edit, key_down, key_up, Key};
 use kobo_dom::{local_name, NodeId, Text};
 use kobo_js::{Res, Vm};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Entry {
     Text(String),
+    /// Whether it is ticked, or an option chosen.
     Checked(bool),
     /// The value of the option or of the radio button in the group.
     Chosen(String),
+}
+
+// It may be a password, and whoever writes down what went wrong need not have
+// it.
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Entry::Text(t) => write!(f, "Text({} bytes)", t.len()),
+            Entry::Checked(on) => write!(f, "Checked({on})"),
+            Entry::Chosen(_) => f.write_str("Chosen"),
+        }
+    }
 }
 
 /// What the name of a control begins with in the page that is handed over: a
@@ -45,7 +59,11 @@ pub fn unmark_name(name: &str) -> Option<(u32, Option<&str>)> {
 pub fn fill(vm: &mut Vm, n: NodeId, entry: &Entry) -> Res<()> {
     match entry {
         Entry::Text(text) => {
+            crate::control::note_secret(page(vm), n);
             crate::focus::focus(vm, n, true)?;
+            if crate::control::kind(page(vm), n) == Some(crate::control::Kind::Editor) {
+                return write_in(vm, n, text);
+            }
             let had = forms::value_of(page(vm), n).to_str();
             if had == *text {
                 return Ok(());
@@ -59,6 +77,12 @@ pub fn fill(vm: &mut Vm, n: NodeId, entry: &Entry) -> Res<()> {
             crate::typing::strike(vm, n, &key, |vm| {
                 forms::set_by_user(vm, n, &Text::from(text.as_str()))
             })
+        }
+        Entry::Checked(on) if page(vm).dom.is_html(n, &local_name!("option")) => {
+            if crate::choice::is_selected(page(vm), n) != *on {
+                forms::choose_by_user(vm, n)?;
+            }
+            Ok(())
         }
         Entry::Checked(on) => {
             if forms::shown(vm, n).checked == Some(!on) {
@@ -100,6 +124,43 @@ pub fn fill(vm: &mut Vm, n: NodeId, entry: &Entry) -> Res<()> {
             }
         }
     }
+}
+
+/// Brings a part of the page that is written in to what was entered. More at
+/// the end is typed behind what is there, which keeps the looks and links of
+/// that. Any other change is new text for all of it.
+fn write_in(vm: &mut Vm, host: NodeId, text: &str) -> Res<()> {
+    let had = crate::control::written(page(vm), host);
+    if had == text {
+        return Ok(());
+    }
+    let more = match text.strip_prefix(had.as_str()) {
+        Some(more) => {
+            crate::editing::put_caret(vm, host, None);
+            more
+        }
+        None => {
+            crate::editing::enter(vm, host);
+            crate::editing::select_all(vm);
+            text
+        }
+    };
+    if more.is_empty() {
+        let all = Edit::Delete {
+            back: true,
+            unit: Unit::Char,
+        };
+        return edit(vm, &all, false).map(|_| ());
+    }
+    for (i, line) in more.split('\n').enumerate() {
+        if i > 0 {
+            edit(vm, &Edit::Paragraph, false)?;
+        }
+        if !line.is_empty() {
+            edit(vm, &Edit::Text(Text::from(line)), false)?;
+        }
+    }
+    Ok(())
 }
 
 /// Sends a form off: by its button, or by Return in one of its fields.

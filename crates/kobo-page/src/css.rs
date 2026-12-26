@@ -13,6 +13,7 @@ pub mod hints;
 pub mod index;
 pub mod lays;
 pub mod matching;
+pub mod math;
 pub mod matrix;
 pub mod media;
 pub mod motion;

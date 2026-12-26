@@ -1,6 +1,7 @@
 //! Media queries, and the conditions of `@supports`.
 
 use super::grammar::{escaped, plain, resolve_one, sound};
+use super::props;
 use super::value::{self, Cur, Env, Kind};
 use kobo_dom::token::{preprocess, Tok, Token};
 use std::cell::RefCell;
@@ -873,11 +874,13 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names) -> Option<bool> {
     };
     Some(c.holds(&ask).unwrap_or(false))
 }
-/// Whether a declaration would say something.
+/// Whether a declaration would say something, and something that is heard.
 pub fn declaration(name: &str, value: &str) -> bool {
     let toks = kobo_dom::token::all(value);
     super::decl::Block::default().read(name, value, &toks)
+        && !props::find(name).is_some_and(|p| props::is_idle(p, value))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -979,5 +982,21 @@ mod tests {
         assert_eq!(s("(--a: )"), Some(true));
         assert_eq!(s("color: red"), None);
         assert_eq!(s("(color: red) and"), None);
+    }
+
+    #[test]
+    fn what_is_read_and_then_does_nothing_is_not_supported() {
+        for (name, value) in [
+            ("offset-path", "none"),
+            ("Offset", "path('M0 0h9')"),
+            ("-webkit-user-select", "none"),
+            ("background-image", "element(#a)"),
+        ] {
+            assert!(!declaration(name, value), "{name}: {value}");
+        }
+        // One of several that a shorthand stands for takes nothing from it.
+        for (name, value) in [("mask", "none"), ("all", "unset"), ("margin-trim", "block")] {
+            assert!(declaration(name, value), "{name}: {value}");
+        }
     }
 }

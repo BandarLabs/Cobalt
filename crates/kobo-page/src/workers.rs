@@ -591,6 +591,7 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
         false => site.clone(),
     };
     let elsewhere = !opaque && crate::url::origin(&url) != site.text();
+    let against = !crate::csp::may_use_here(vm, crate::csp::What::Worker, &url, false);
     let p = page(vm);
     let owner = p.realm;
     let request = Request::get(&url);
@@ -628,6 +629,7 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
         idle: false,
     });
     let wrong = match (room, elsewhere) {
+        _ if against => Some("the page's own rules do not allow it"),
         (false, _) => Some("there are too many already, or they need too much memory"),
         (_, true) => Some("its script has to come from the page's own site"),
         _ => None,

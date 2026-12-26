@@ -1,10 +1,13 @@
 //! What stands before the items of a list.
 
+use super::look::Dress;
+use super::numerals::Numerals;
 use crate::page::{page, Part};
 use kobo_dom::{local_name, Dom, LocalName, NodeId};
 use kobo_js::Vm;
 use std::any::Any;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// The numbers of the items of all lists that somebody asked for, since every
 /// item has to go by those before it. Good until the tree changes.
@@ -135,6 +138,20 @@ fn roman(i: i32) -> String {
     }
     out
 }
+/// The mark that styles of its own have made for an item.
+#[derive(Clone, Debug)]
+pub struct Sign {
+    pub dress: Rc<Dress>,
+    pub says: Says,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Says {
+    /// What the list has for all its items.
+    Usual,
+    Nothing,
+    Text(String),
+}
+
 /// The mark of an item with the space after it, `None` for one without.
 pub fn mark(vm: &mut Vm, n: NodeId, kind: &str) -> Option<String> {
     Some(match kind {
@@ -145,7 +162,14 @@ pub fn mark(vm: &mut Vm, n: NodeId, kind: &str) -> Option<String> {
         "disclosure-open" => "\u{25be} ".into(),
         "disclosure-closed" => "\u{25b8} ".into(),
         t if t.starts_with(['"', '\'']) => t[1..t.len() - 1].to_string(),
-        t => format!("{}. ", written(number(vm, n), t)),
+        t => {
+            let doc = page(vm).dom.node(n).doc;
+            let i = number(vm, n);
+            match Numerals::named(vm, doc, t) {
+                Some(own) => own.mark(vm, doc, i),
+                None => format!("{}. ", written(i, t)),
+            }
+        }
     })
 }
 

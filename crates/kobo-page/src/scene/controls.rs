@@ -293,7 +293,8 @@ impl Painter<'_, '_> {
         let left = sign.at[0] + 36.0;
         let room = rect(left, r.at[1], r.at[0] + r.size[0] - 20.0 - left, r.size[1]);
         if room.size[0] > 20.0 {
-            self.written(id, &bar.words, room, INK, 0.0);
+            let words = self.shortened(id, &bar.words, room.size[0]);
+            self.written(id, &words, room, INK, 0.0);
         }
     }
 
@@ -308,6 +309,22 @@ impl Painter<'_, '_> {
         let m = self.fonts.metrics(&look.font);
         let line = kobo_flow::text::line_height(self.fonts, look);
         (line, (line - m.ascent - m.descent) / 2.0 + m.ascent)
+    }
+    /// As much of a line as there is room for, with dots where it breaks off.
+    fn shortened(&self, id: Id, text: &str, room: f32) -> String {
+        let font = self.font(id);
+        if self.fonts.width(&font, text) <= room {
+            return text.to_owned();
+        }
+        // More than this fits into no bar, and each try measures it all.
+        let mut kept: String = text.chars().take(120).collect();
+        while kept.pop().is_some() {
+            let cut = format!("{}\u{2026}", kept.trim_end());
+            if self.fonts.width(&font, &cut) <= room {
+                return cut;
+            }
+        }
+        String::new()
     }
     /// One line in the middle of a room, cut off at its edges.
     fn written(&mut self, id: Id, text: &str, room: Rect, color: Color, align: f32) {

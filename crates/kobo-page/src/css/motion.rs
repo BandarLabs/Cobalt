@@ -16,6 +16,7 @@ use crate::kinds::{ANIMATION_EVENT, TRANSITION_EVENT};
 use crate::page::{page, Page, Part};
 use kobo_dom::tree::Attribute;
 use kobo_dom::{ns, Attributes, Change, NodeId};
+use kobo_js::shape::QuickMap;
 use kobo_js::{Res, Value, Vm};
 use std::any::Any;
 use std::collections::HashMap;
@@ -208,16 +209,43 @@ fn read(names: &str, mut text: impl FnMut(u16) -> Rc<str>) -> Vec<Animation> {
 /// The keyframes an element looks like while it has its animations. This is
 /// asked while its rules are gathered, so it may only look at those.
 pub(super) fn ends(vm: &mut Vm, k: Key) -> Vec<Rc<Rule>> {
+    // Lists that are still to come are shown as hundreds of boxes that move all
+    // the same way, and are looked at again whenever something is put in.
+    let key = cascade::looks_of(vm, k);
+    if let Some(known) = key.as_ref().and_then(|key| motions(vm).ends.get(&key.0)) {
+        let (rules, moves) = (known.rules.clone(), known.moves);
+        if moves {
+            note(vm, k);
+        }
+        return rules;
+    }
+    let (rules, moves) = find_ends(vm, k);
+    if let Some((key, group)) = key {
+        let all = &mut motions(vm).ends;
+        if all.len() >= ENDS {
+            all.clear();
+        }
+        let known = Ends {
+            _group: group,
+            rules: rules.clone(),
+            moves,
+        };
+        all.insert(key, known);
+    }
+    rules
+}
+/// The same without what is remembered, and whether there are animations.
+fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
     let (name, opacity, visibility) = ids(|i| (i.name, i.opacity, i.visibility));
     let Some(names) = cascade::plain(vm, k, name) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let all = read(&names, |p| {
         let own = cascade::plain(vm, k, p);
         own.unwrap_or_else(|| props::long(p).initial.into())
     });
     if all.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     note(vm, k);
     let mut out = Vec::new();
@@ -251,7 +279,7 @@ pub(super) fn ends(vm: &mut Vm, k: Key) -> Vec<Rc<Rule>> {
             }
         }
     }
-    out
+    (out, true)
 }
 fn keys(frame: &Rule) -> impl Iterator<Item = f64> {
     let all = match &frame.what {
@@ -343,11 +371,11 @@ struct Motions {
     /// Since when somebody wants to hear of animations, of transitions.
     heard: [Option<f64>; 2],
     /// Elements with animations whose styles were asked for, and when first.
-    met: HashMap<Key, f64>,
-    animations: HashMap<Key, Vec<Under>>,
-    /// The values these were found with, `None` for one that was not shown, and
-    /// the sheets there were. As long as these are the same, so are they.
-    found_with: HashMap<Key, (Option<Rc<dyn Any>>, (u64, u32, u32))>,
+    met: QuickMap<Key, f64>,
+    animations: QuickMap<Key, Vec<Under>>,
+    /// What these were found with. As long as that is the same, so are they.
+    found_with: QuickMap<Key, FoundWith>,
+    ends: HashMap<cascade::Looks, Ends>,
     transitions: HashMap<(NodeId, u16), Under>,
     before: Vec<Before>,
     coming: HashMap<u32, Coming>,
@@ -369,6 +397,7 @@ impl Part for Motions {
         self.met.retain(|k, _| !gone(k.0));
         self.animations.retain(|k, _| !gone(k.0));
         self.found_with.retain(|k, _| !gone(k.0));
+        self.ends.retain(|k, _| !gone(k.2));
         self.transitions.retain(|k, _| !gone(k.0));
         self.before.retain(|b| !gone(b.of));
         self.coming.retain(|_, c| !gone(c.target.0));
@@ -380,6 +409,24 @@ impl Motions {
         let most = if self.heard[1].is_some() { MANY } else { FEW };
         self.before.len() < most && !self.before.iter().any(known)
     }
+}
+/// So many answers of [`ends`] are remembered.
+const ENDS: usize = 256;
+struct Ends {
+    /// Held, so that no other one gets its place.
+    _group: Rc<dyn Any>,
+    rules: Vec<Rc<Rule>>,
+    /// There are animations, though they may leave nothing to see.
+    moves: bool,
+}
+struct FoundWith {
+    /// The values, `None` for one that was not shown.
+    values: Option<Rc<dyn Any>>,
+    sheets: (u64, u32, u32),
+    /// The rules and the marks of the custom properties, where animations go by
+    /// nothing else. Values are others after any change further out, and these
+    /// hardly ever.
+    rules: Option<(Rc<dyn Any>, [u128; 2])>,
 }
 fn motions(vm: &mut Vm) -> &mut Motions {
     page(vm).part::<Motions>()
@@ -863,14 +910,34 @@ fn follow(vm: &mut Vm, is_all: bool) {
     let is_due = |k: &Key| is_all || m.animations.contains_key(k);
     let all = m.met.iter().filter(|(k, _)| is_due(k));
     let mut all: Vec<(Key, f64)> = all.map(|(k, t)| (*k, *t)).collect();
+    // A page may have hundreds that nothing has happened to, and asks for one
+    // size after the other. The values of an element are forgotten as soon as
+    // it, or whatever is around it, may look otherwise.
+    let sheets = cascade::sheets_now(vm);
+    all.retain(|(k, since)| {
+        let there = cascade::held_already(vm, *k);
+        let old = motions(vm).found_with.get(k);
+        let old = old.filter(|f| f.sheets == sheets && since.is_infinite());
+        let old = old.and_then(|f| f.values.as_ref());
+        !matches!((old, &there), (Some(a), Some(b)) if Rc::ptr_eq(a, b))
+    });
     all.sort_by_key(|(k, _)| *k);
     for (k, since) in all {
         let is_there = page(vm).dom.node(k.0).connected && cascade::is_shown(vm, k.0);
         let with = is_there.then(|| cascade::held(vm, k));
         let sheets = cascade::sheets_now(vm);
-        let before = motions(vm).found_with.insert(k, (with.clone(), sheets));
         let is = |(a, b): (&Rc<dyn Any>, &Rc<dyn Any>)| Rc::ptr_eq(a, b);
-        if before.is_some_and(|(b, s)| s == sheets && b.iter().zip(&with).any(is)) {
+        let before = motions(vm).found_with.get(&k);
+        let before = before.filter(|b| b.sheets == sheets && b.values.is_some());
+        let mut same = before.is_some_and(|b| b.values.iter().zip(&with).any(is));
+        let rules = before.and_then(|b| b.rules.clone()).filter(|_| !same);
+        if let (Some((old, marks)), true) = (&rules, is_there) {
+            same = cascade::ruled_by(vm, k).is_some_and(|(r, m)| m == *marks && is((&r, old)));
+        }
+        if same {
+            if let Some(b) = motions(vm).found_with.get_mut(&k) {
+                b.values = with;
+            }
             if let Some(at) = motions(vm).met.get_mut(&k) {
                 *at = f64::INFINITY;
             }
@@ -883,6 +950,21 @@ fn follow(vm: &mut Vm, is_all: bool) {
             }
             false => Vec::new(),
         };
+        let all = ids(|i| {
+            i.animation
+                .iter()
+                .chain([&i.name])
+                .copied()
+                .collect::<Vec<_>>()
+        });
+        let by_others = is_there && all.into_iter().any(|p| cascade::is_taken_over(vm, k, p));
+        let rules = (is_there && !by_others).then(|| cascade::ruled_by(vm, k));
+        let found = FoundWith {
+            values: with,
+            sheets,
+            rules: rules.flatten(),
+        };
+        motions(vm).found_with.insert(k, found);
         if now.is_empty() {
             motions(vm).met.remove(&k);
         }
