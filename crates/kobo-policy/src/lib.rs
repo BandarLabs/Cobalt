@@ -13,6 +13,7 @@ pub mod clock;
 pub mod credentials;
 pub mod exports;
 pub mod library;
+pub mod offers;
 mod pdf;
 mod persistence;
 pub mod private;

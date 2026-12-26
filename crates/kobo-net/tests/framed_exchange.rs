@@ -21,6 +21,7 @@ const FRAMED: RequestOptions = RequestOptions {
     report_rate_limit: false,
     wait_until_cancelled: false,
     exchange: true,
+    whole: false,
 };
 
 type Tls = StreamOwned<ServerConnection, TcpStream>;
@@ -474,7 +475,7 @@ fn the_longest_address_goes_out_and_comes_back_whole() {
     });
     let long = format!(
         "{url}?q={}",
-        "x".repeat(kobo_protocol::MAX_EXCHANGE_URL_LEN - url.len() - 3)
+        "x".repeat(kobo_protocol::MAX_TASK_URL_LEN - url.len() - 3)
     );
     let answer = ask(&long, Verb::Get, &[], "").unwrap();
     assert_eq!(Exchanged::parse(&answer).unwrap().address, long);

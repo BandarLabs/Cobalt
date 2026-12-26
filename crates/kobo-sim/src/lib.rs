@@ -6252,7 +6252,8 @@ mod tests {
             TaskRunner::simulated(private_temp_dir()).with_manual_clock(clock),
         ));
         writer.activity.lock().unwrap().callback_complete();
-        for id in 1..=4 {
+        // Timers fill the places that fetching has and the four of their own.
+        for id in 1..=16 {
             submit_simulated_task(
                 &tasks,
                 &writer,
@@ -6275,7 +6276,7 @@ mod tests {
             &writer,
             &state,
             TaskId(1),
-            fetch.clone(),
+            fetch,
             Some(TaskError::Offline),
         )
         .unwrap();
@@ -6283,27 +6284,27 @@ mod tests {
             &tasks,
             &writer,
             &state,
-            TaskId(5),
-            fetch,
+            TaskId(17),
+            Task::Sleep { seconds: 300 },
             Some(TaskError::Offline),
         )
         .unwrap();
         assert!(matches!(
             read_protocol_frame(&mut peer).unwrap().message,
             Message::TaskOutcome {
-                task: TaskId(5),
+                task: TaskId(17),
                 outcome: TaskOutcome::Failed(TaskError::Denied),
             }
         ));
         let activity = writer.activity.lock().unwrap().json();
-        assert!(activity.contains("\"sleepingTasks\":4"));
+        assert!(activity.contains("\"sleepingTasks\":16"));
         assert!(activity.contains("\"connected\":true"));
         assert!(activity.contains("\"activeWork\":0"));
         writer.activity.lock().unwrap().callback_complete();
         tasks.lock().unwrap().cancel_all();
         deliver_task_outcomes(&tasks, &writer, &state).unwrap();
         let mut ids = std::collections::BTreeSet::new();
-        for _ in 0..4 {
+        for _ in 0..16 {
             match read_protocol_frame(&mut peer).unwrap().message {
                 Message::TaskOutcome {
                     task,
@@ -6315,7 +6316,7 @@ mod tests {
             }
             writer.activity.lock().unwrap().callback_complete();
         }
-        assert_eq!(ids, [1, 2, 3, 4].into());
+        assert_eq!(ids, (1..=16).collect());
         assert!(
             read_protocol_frame(&mut peer).is_err(),
             "no duplicate completion for task 1"

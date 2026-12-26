@@ -53,7 +53,15 @@ struct Found {
 }
 
 /// Adds the chapters of an MPEG-4 file to `tags`, which has none yet.
-pub(crate) fn read_chapters<R: Read + Seek>(source: &mut R, tags: &mut Tags) -> Option<()> {
+///
+/// The names in a text track lie among the sound, one here and one there. With
+/// `whole` they are read; off the network each would be a request of its own
+/// before the first sound, so there only the list in one piece is.
+pub(crate) fn read_chapters<R: Read + Seek>(
+    source: &mut R,
+    tags: &mut Tags,
+    whole: bool,
+) -> Option<()> {
     let end = source.seek(SeekFrom::End(0)).ok()?;
     let mut found = Found::default();
     walk(source, 0, end, 0, &mut found, &[]);
@@ -61,7 +69,7 @@ pub(crate) fn read_chapters<R: Read + Seek>(source: &mut R, tags: &mut Tags) -> 
         for (start_ms, title) in found.nero {
             tags.keep_chapter(start_ms, &title);
         }
-    } else if let Some(track) = chapter_track(&found.tracks) {
+    } else if let Some(track) = chapter_track(&found.tracks).filter(|_| whole) {
         for (start_ms, title) in track_chapters(source, track) {
             tags.keep_chapter(start_ms, &title);
         }
@@ -111,6 +119,11 @@ fn walk<R: Read + Seek>(
         match &kind {
             b"moov" | b"udta" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"tref" => {
                 walk(source, body, end, depth + 1, found, &below);
+                if depth == 0 && &kind == b"moov" {
+                    // There is one index. What follows it may be thousands
+                    // of pieces of sound, to be stepped over one by one.
+                    return;
+                }
             }
             b"chpl" if path.last() == Some(b"udta") => {
                 if let Some(bytes) = bounded(source, body, end, MAX_ATOM_BYTES) {
