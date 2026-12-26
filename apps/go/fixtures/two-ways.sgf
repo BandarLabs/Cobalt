@@ -1,0 +1,4 @@
+(;GM[1]FF[4]CA[UTF-8]SZ[9]KM[7.5]PB[First player]PW[Second player]GN[A game with two ways on]
+;B[ee];W[ge]C[White plays close. The two letters show the moves looked at next.]
+(;B[gf]TR[ge];W[fe]LB[ef:1][fd:2];B[fd])
+(;B[gd]C[The other way.];W[hd];B[gc]))

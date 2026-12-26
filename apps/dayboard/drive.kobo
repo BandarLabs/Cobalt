@@ -1,0 +1,48 @@
+# The person who sets the board up, from a first opening. The board itself is
+# one picture, so its words are looked at in the shots and checked in the unit
+# tests; the steps here check that the screens behind it lead where they say.
+wait-for Show the board
+expect The reader's clock
+clean
+shot dayboard-setup
+tap-id open-notes
+wait-for Nothing is noted for the next 7 days.
+tap-id open-sending
+wait-for kobo send FILE
+expect Sarah is coming for tea
+clean
+shot dayboard-sending
+tap-id 4294967295
+tap-id 4294967295
+wait-for Show the board
+tap-id open-link
+wait-for private link
+clean
+shot dayboard-link
+tap-id 4294967295
+tap-id open-looks
+wait-for White letters on black
+tap-id clock-24
+clean
+shot dayboard-looks
+tap-id 4294967295
+tap-id open-parts
+wait-for Morning begins at 06:00
+tap-id morning-more
+wait-for Morning begins at 06:30
+clean
+shot dayboard-parts
+tap-id 4294967295
+tap-id open-change
+tap-id change-1
+clean
+shot dayboard-change
+tap-id 4294967295
+wait-for Europe
+tap-id show-board
+wait 2000
+clean
+shot dayboard-board
+restart
+wait 2000
+shot dayboard-after-restart

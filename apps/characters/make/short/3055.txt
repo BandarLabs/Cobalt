@@ -1,0 +1,20 @@
+with: rules
+heading: ^CHAPTER [XVIL]+:
+part: = 36
+
+Walter; Golden Walter
+" therefore was he called Bartholomew Golden, and his son Golden Walter.
+
+The dwarf
+" These were three; first came a dwarf, dark-brown of hue and hideous, with long arms and ears exceeding great and dog-teeth that stuck out like the fangs of a wild beast.
+
+The Maid; The maiden
+" to wit the dwarf, the maiden, and the stately lady:
+
+The Lady; The Mistress; The stately lady
+" I serve an evil mistress, of whom I may say that scarce I wot if she be a woman or not;
+
+The carle
+
+The King's Son
+" I was afraid at first, for I thought it had been the King's Son.

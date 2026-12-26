@@ -1,0 +1,15 @@
+# A slide that could not be saved stays on the board, and saving can be retried.
+wait-for-id game-more
+scenario storage-full
+tap-id cell-12
+tap-id cell-14
+wait-for The last moves are not saved.
+expect Moves 1 · Fewest 5
+shot not-saved
+scenario normal
+tap-id retry-save
+wait-for-id cell-12
+expect-missing The last moves are not saved.
+restart
+wait-for-id game-more
+expect Moves 1 · Fewest 5

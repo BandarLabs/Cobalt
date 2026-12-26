@@ -1,0 +1,63 @@
+edition: the translation by Kenneth Burke
+heading: ^(I|II|III|IV|V)$
+part: = 5
+
+Gustav Aschenbach; Aschenbach
+A famous writer of Munich, past fifty and tired by his work, who feels a wish to travel.
+> Gustav Aschenbach, or von Aschenbach as his name read officially after his fiftieth birthday
+> Munich
+
+The stranger at the cemetery [The man {the man belonged to the red-haired type}]
+A red-haired traveller whom Aschenbach sees on his walk in Munich.
+> the man belonged to the red-haired type
+> Munich
+@ 1-1
+
+The old dandy {the old dandy, the goatee}
+An old man with paint on his cheeks and a wig, who travels with a party of young clerks.
+> The faint crimson of the cheeks was paint
+> the old dandy
+@ 3-3
+
+The gondolier {at the feet of the gondolier}
+He rows Aschenbach to the Lido against his wishes.
+> Aschenbach noted this when he had relaxed at the feet of the gondolier
+> Lido
+@ 3-3
+
+The manager
+The manager of the hotel on the Lido, a small polite man in a frock coat.
+> A manager, a small frail flatteringly polite man with a black moustache
+> Lido
+
+Tadzio; The boy {a long-haired boy about fourteen}
+A Polish boy of about fourteen who is staying at the hotel with his family.
+> a long-haired boy about fourteen years old
+> Polish
+> they must mean Tadzio
+" Tadzio was bathing.
+
+Tadzio's mother [The mother {They had not preceded the mother}]
+A tall woman in grey with a long chain of pearls.
+> a large woman dressed in grey and richly jewelled with pearls
+@ 3-5
+
+The governess {the governess}
+She has charge of Tadzio and his three sisters.
+> under the protection of a teacher or governess: three young girls
+> Tadzio
+
+Jaschu
+A sturdy Polish boy with sleek black hair, Tadzio's friend on the beach.
+> a stocky fellow who was called something like "Jaschu,"
+> Tadzio
+
+The Englishman
+A clerk in a travel bureau in Venice, who tells Aschenbach the truth.
+> He was a Britisher; he wore a woollen suit
+> the Englishman
+
+The barber; The hotel barber
+He talks to Aschenbach while he cuts his hair.
+> the hotel barber
+> hair

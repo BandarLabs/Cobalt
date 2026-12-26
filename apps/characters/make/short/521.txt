@@ -1,0 +1,94 @@
+heading: ^CHAPTER [IVX]+\. 
+part: = 20
+
+Robinson Crusoe; Robinson Kreutznaer; Crusoe; Robin
+A merchant's son from York who goes to sea against his father's wishes. He tells his own story.
+> from whom I was called Robinson Kreutznaer
+> I would be satisfied with nothing but going to sea
++ The only one of his ship's company to come ashore alive. He keeps a journal of his life on the island.
+> all the rest of the ship's company being drowned, and myself almost dead
+" I was born in the year 1632, in the city of York, of a good family, though not of that country, my father being a foreigner of Bremen, who settled first at Hull.
+
+Crusoe's father [My father]
+A merchant of York born at Bremen, who warns him not to go to sea.
+> my father being a foreigner of Bremen
+> He got a good estate by merchandise
+@ 1-4
+
+Crusoe's mother [My mother]
+Born a Robinson. Crusoe has his first name from her family.
+> he had married my mother, whose relations were named Robinson
+@ 1-4
+
+The master of Crusoe's first ship [The master]
+The captain of the ship that founders off Yarmouth. He tells Crusoe never to go to sea any more.
+> Yarmouth
+> you ought never to go to sea any more
+@ 1-1
+
+Xury
+The boy who escapes from slavery with Crusoe in a boat.
+> I turned to the boy, whom they called Xury
+" "Well, Xury," said I, "then I won't; but it may be that we may see men by day, who will be as bad to us as those lions."
+
+The Moor {said to the Moor, "This will not do}
+A kinsman of Crusoe's master at Sallee, sent fishing with him.
+> I said to the Moor, "This will not do
+> Sallee
+@ 2-2
+
+Crusoe's master at Sallee [My patron]
+The pirate captain who takes Crusoe and keeps him as his slave.
+> patron
+> slave
+@ 2-3
+
+The English captain's widow
+She keeps Crusoe's money for him in London and is always just to him.
+> which I had lodged with my friend's widow, who was very just to me
+> I wrote the English captain's widow a full account of all my adventures
+@ 3-20
+
+The Portuguese captain
+He takes Crusoe up at sea, carries him to the Brazils free, and becomes his friend.
+> he would take nothing of me for my passage
+> how I had met with the Portuguese captain at sea, the humanity of his behaviour
+" The generous treatment the captain gave me I can never enough remember
+
+Wells
+Crusoe's neighbour in the Brazils, a planter.
+> I had a neighbour, a Portuguese, of Lisbon, but born of English parents, whose name was Wells
+
+Crusoe's dog [My dog]
+He swims ashore from the wreck and keeps Crusoe company for many years.
+> he jumped out of the ship of himself, and swam on shore to me
+> My dog
+
+Poll
+A parrot that Crusoe catches on the island and teaches to speak.
+> I did, after some painstaking, catch a young parrot
+> my Poll, who began now to be a mere domestic
+" "Poll," the sociable creature came to me, and sat upon my thumb, as he used to do
+
+Friday; My man Friday
+A young man whom Crusoe saves from the savages, and who stays with him from then on.
+> his name should be Friday, which was the day I saved his life
+" In a little time I began to speak to him; and teach him to speak to me; and first, I let him know his name should be Friday, which was the day I saved his life; I called him so for the memory of the time.
+
+The Spaniard {The Spaniard, who was as bold and brave}
+A prisoner whom Crusoe and Friday free from the savages.
+> The Spaniard, who was as bold and brave as could be imagined
+
+Friday's father [His father {he told me that it was his father}]
+He is found lying bound in one of the savages' boats.
+> he told me that it was his father
+
+The English captain [The captain {I was commander of that ship}]
+The master of an English ship whose men have mutinied and set him ashore.
+> I was commander of that ship—my men have mutinied against me
+@ 17-20
+
+Will Atkins
+One of the worst of the mutineers.
+> you shall have your lives, all but Will Atkins
+" Upon this Will Atkins cried out, "For God's sake, captain, give me quarter; what have I done?

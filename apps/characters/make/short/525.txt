@@ -1,0 +1,37 @@
+from: ^YOUTH$
+tenths: yes
+
+Marlow
+A seaman who tells some friends about his first voyage to the East.
+> an accountant, a lawyer, Marlow, and myself
+> It was my first voyage to the East, and my first voyage as second mate
+
+Captain Beard; Beard
+The captain of the Judea, sixty years old, on his first command.
+> Captain Beard
+> it was also my skipper's first command
+> Judea
+
+Mahon
+The first mate of the Judea, an old man with a white beard who has had no luck.
+> He had a Roman nose, a snow-white, long beard, and his name was Mahon
+> Judea
+" He had a Roman nose, a snow-white, long beard, and his name was Mahon, but he insisted that it should be pronounced Mann.
+
+Jermyn
+The pilot in the North Sea, sad and always wiping his nose.
+> His name was Jermyn, and he dodged all day long about the galley drying his handkerchief before the stove
+> pilot
+" His name was Jermyn, and he dodged all day long about the galley drying his handkerchief before the stove.
+
+Mrs. Beard
+The captain's wife, who mends Marlow's linen while the ship is in dock.
+> Mrs. Beard
+
+Abraham
+The steward of the Judea.
+> the steward, a mulatto who answered to the name of Abraham
+
+Captain Nash
+The master of a mail steamer met at sea.
+> Captain Nash, from West Australia to Singapore

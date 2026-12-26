@@ -1,0 +1,102 @@
+heading: ^(I|II|III)$
+part: = 3
+
+Marlow; Charlie Marlow
+A seaman who still follows the sea. He tells the story to four friends on a boat in the Thames.
+> Marlow sat cross-legged right aft, leaning against the mizzen-mast
+> He was the only man of us who still "followed the sea."
+" Marlow sat cross-legged right aft, leaning against the mizzen-mast.
+
+The Director of Companies; The Director
+The captain and host of the yawl on which the story is told.
+> The Director of Companies was our captain and our host
+
+The Lawyer
+The oldest of the friends who listen to Marlow.
+> The Lawyer—the best of old fellows
+" The Lawyer—the best of old fellows—had, because of his many years and many virtues, the only cushion on deck, and was lying on the only rug.
+
+The Accountant
+One of the friends who listen to Marlow.
+> The Accountant had brought out already a box of dominoes
+" The Accountant had brought out already a box of dominoes, and was toying architecturally with the bones.
+
+Marlow's aunt [An aunt {had an aunt, a dear enthusiastic soul}]; My excellent aunt
+Marlow's aunt, who knows people in high places and finds him his post.
+> I had an aunt, a dear enthusiastic soul
+" I had an aunt, a dear enthusiastic soul.
+
+Fresleven
+A captain of the Company's, a Dane, whose place Marlow takes.
+> Fresleven—that was the fellow's name, a Dane
+
+The old doctor; The doctor
+He examines Marlow in the Company's office before he sails.
+> The old doctor felt my pulse, evidently thinking of something else the while
+" "The old doctor felt my pulse, evidently thinking of something else the while.
+
+The Swede {a Swede, and knowing me for a seaman}
+The captain of the small steamer that takes Marlow up from the river's mouth.
+> Her captain was a Swede, and knowing me for a seaman, invited me on the bridge
+
+The Company's chief accountant; The accountant [chief accountant]
+He keeps the books of the first station in perfect order, and dresses to match.
+> the Company's chief accountant
+> I saw a high starched collar, white cuffs, a light alpaca jacket, snowy trousers, a clean necktie, and varnished boots
+" I saw a high starched collar, white cuffs, a light alpaca jacket, snowy trousers, a clean necktie, and varnished boots.
+
+Mr. Kurtz; Kurtz
+The agent in charge of a trading post far up the river, who sends in more ivory than anybody.
+> he said he was a first-class agent
+> in charge of a trading-post, a very important one, in the true ivory-country
+" 'He is a very remarkable person.'
+
+The manager
+The head of the Central Station. He is never ill, and makes people uneasy.
+> "My first interview with the manager was curious.
+> He inspired uneasiness.
+" He was commonplace in complexion, in features, in manners, and in voice.
+
+The pilgrims {all the sixteen or twenty pilgrims of them}
+Marlow's name for the white men who wait about the station with long staves.
+> like a lot of faithless pilgrims bewitched inside a rotten fence
+" They wandered here and there ... bewitched inside a rotten fence.
+
+The brickmaker of the Central Station; The brickmaker
+An agent who is to make bricks, and makes none.
+> And you are the brickmaker of the Central Station
+
+The foreman; The boiler-maker {a boiler-maker by trade}
+The foreman of the mechanics, a widower with six children, who is mad about pigeons.
+> This was the foreman—a boiler-maker by trade—a good worker
+> pigeon
+" This was the foreman—a boiler-maker by trade—a good worker.
+
+The uncle {the uncle of our manager}
+The manager's uncle, leader of the Eldorado Exploring Expedition.
+> the uncle of our manager was leader of that lot
+> This devoted band called itself the Eldorado Exploring Expedition
+
+The fireman {that fireman nor I}
+He looks after the boiler of Marlow's steamboat.
+> And between whiles I had to look after the savage who was fireman
+
+The helmsman; My late helmsman; That fool-helmsman
+He steers Marlow's steamboat.
+> An athletic black belonging to some coast tribe and educated by my poor predecessor, was the helmsman
+" That fool-helmsman, his hands on the spokes, was lifting his knees high, stamping his feet, champing his mouth, like a reined-in horse.
+
+The harlequin; The Russian
+A young Russian in patched clothes who has nursed Kurtz and admires him.
+> He looked like a harlequin
+> Russian... son of an arch-priest
+" The harlequin on the bank turned his little pug-nose up to me.
+
+Kurtz's Intended [My Intended]
+The woman in Europe whom Kurtz is to marry.
+> Kurtz saying, 'My Intended.'
+" "She came forward, all in black, with a pale head, floating towards me in the dusk.
+
+The manager's boy
+The manager's servant, who brings the news from Kurtz's cabin.
+> Suddenly the manager's boy put his insolent black head in the doorway

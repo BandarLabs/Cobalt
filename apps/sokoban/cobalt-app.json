@@ -1,0 +1,11 @@
+{
+  "id": "sokoban",
+  "display_name": "Sokoban",
+  "short_label": "Sokoban",
+  "summary": "314 warehouse levels to solve offline by pushing every crate onto its mark.",
+  "page_description": "Push every crate onto its ring in 314 levels by David W. Skinner, from 5 pushes to 76, all kept on the Kobo. Tap a crate and dots mark each square it can be pushed to. Tap a dot and the keeper walks round and pushes it there. A crate that can never reach a ring again is crossed out when it is wedged or cornered. Undo has no limit, and each level has a solution in the fewest pushes, one step at a time.",
+  "version": "0.1.0",
+  "release_notes": "First release, with 314 levels by David W. Skinner graded by the fewest pushes.",
+  "glyph": "cell-grid",
+  "capabilities": []
+}

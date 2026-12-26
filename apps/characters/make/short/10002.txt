@@ -1,0 +1,36 @@
+heading: ^_?[IVXL]+_?$
+part: = 27
+
+Tonnison
+A friend of the man who finds the manuscript. They are fishing in the west of Ireland.
+> my friend Tonnison and I had elected to spend our vacation there
+> Ireland
+> manuscript
+
+The driver {our driver}
+He brings the two friends and their tent to the village.
+> with the aid of our driver
+@ 1-1
+
+The old man who wrote the manuscript [An old man {I am an old man}]
+He lives alone with his sister in a great old house and has a bad name in the country round.
+> I am an old man
+> sister
+
+Pepper
+The dog of the old man who wrote the manuscript.
+> I have one friend, a dog; yes, I would sooner have old Pepper than the rest of Creation together
+" I have one friend, a dog; yes, I would sooner have old Pepper than the rest of Creation together.
+
+Mary; My sister
+The old man's sister, who keeps house for him.
+> only succeeded in bringing my sister Mary out
+
+The Swine-things; Swine-things; Swine-creatures; The Swine-creatures; Swine-thing; The Swine-thing; Swine-creature
+The creatures with faces like swine that come at night.
+> It was the face of a swine
+> Swine-creature
+
+Tip
+Mary's cat.
+> I could see Tip, my sister's pet cat

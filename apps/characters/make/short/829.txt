@@ -1,0 +1,126 @@
+known: Gulliver England Brobdingnag
+heading: ^CHAPTER [IVX]+\.$
+part: Part 1 = 8
+part: Part 2 = 8
+part: Part 3 = 11
+part: Part 4 = 12
+
+Gulliver's wife [My wife {second daughter to Mr. Edmund Burton}]; Mrs. Mary Burton
+She keeps the house in England while Gulliver, a ship's surgeon, goes back to sea.
+> Mrs. Mary Burton, second daughter to Mr. Edmund Burton
+> surgeon
+
+The emperor of Lilliput [The emperor]
+The ruler of the people six inches high who have made Gulliver their prisoner.
+> six inches high
+> The emperor, and all his court, came out to meet us
+" The emperor, and all his court, came out to meet us; but his great officers would by no means suffer his majesty to endanger his person by mounting on my body.
+@ 1-8
+
+The empress of Lilliput [The empress]
+The emperor's wife. She comes to look at Gulliver with her ladies.
+> The empress, and young princes of the blood of both sexes, attended by many ladies
+@ 2-8
+
+Flimnap
+The treasurer of Lilliput, and the highest of the great men who dance on the rope.
+> Flimnap, the treasurer, is allowed to cut a caper on the straight rope, at least an inch higher than any other lord in the whole empire
+
+Reldresal
+Principal secretary for private affairs in Lilliput, and a friend of Gulliver's.
+> My friend Reldresal, principal secretary for private affairs
+
+Skyresh Bolgolam; Bolgolam
+Admiral of Lilliput, and Gulliver's mortal enemy.
+> except Skyresh Bolgolam, who was pleased, without any provocation, to be my mortal enemy
+> admiral of the realm
+
+The emperor of Blefuscu
+The ruler of the island across the channel from Lilliput, which is at war with it.
+> the emperor of Blefuscu
+
+Mr. John Biddel
+The captain of the English ship that takes Gulliver home from his first voyage.
+> Mr. John Biddel, of Deptford, a very civil man, and an excellent sailor
+
+The farmer {a substantial farmer}
+A giant of Brobdingnag, Gulliver's first master, who shows him for money.
+> substantial farmer
+> to show me as a sight
+@ 9-11
+
+Glumdalclitch; My little nurse
+The farmer's daughter, nine years old, who makes Gulliver's clothes and looks after him.
+> I called her my Glumdalclitch, or little nurse
+> nine years old
+" To her I chiefly owe my preservation in that country: we never parted while I was there; I called her my Glumdalclitch, or little nurse
+
+The queen of Brobdingnag [The queen]
+She buys Gulliver from the farmer and likes to have him at her table.
+> The queen buys him of his master the farmer, and presents him to the king
+@ 11-16
+
+The king of Brobdingnag [The king {presents him to the king}]
+A learned prince who asks Gulliver many questions about the government of England.
+> presents him to the king
+> England
+@ 11-16
+
+The queen's dwarf; The dwarf
+The smallest man in Brobdingnag, about thirty feet high, until Gulliver comes.
+> Nothing angered and mortified me so much as the queen's dwarf
+> I verily think he was not full thirty feet high
+" Nothing angered and mortified me so much as the queen's dwarf
+
+Mr. Thomas Wilcocks
+The captain of the ship that picks up Gulliver's box at sea.
+> Mr. Thomas Wilcocks, an honest worthy Shropshire man
+
+The king of Laputa [His majesty {Before the throne}]
+The king of the flying island, deep in mathematics.
+> Before the throne
+@ 18-19
+
+Lord Munodi [Munodi]
+A lord of Balnibarbi and once governor of Lagado, who manages his estate in the old way.
+> This great lord, whose name was Munodi
+> had been some years governor of Lagado
+
+The governor of Glubbdubdrib [The governor {The governor and his family}]
+A magician, who is waited on by ghosts.
+> The governor and his family are served and attended by domestics of a kind somewhat unusual
+> magicians
+@ 23-24
+
+The king of Luggnagg
+A monarch before whom strangers have to lick the dust.
+> the king of Luggnagg
+> lick the dust
+
+The Struldbrugs; Struldbrugs {struldbrugs, or immortals}
+The people of Luggnagg who are born never to die.
+> struldbrugs, or immortals
+
+The master horse; The dapple gray [a dapple gray]
+The horse in whose house Gulliver lives among the Houyhnhnms.
+> The master horse ordered a sorrel nag
+> Houyhnhnms
+@ 28-39
+
+The sorrel nag; A sorrel nag
+A servant of the master horse, and Gulliver's friend.
+> The master horse ordered a sorrel nag, one of his servants
+@ 28-39
+
+The Houyhnhnms; Houyhnhnms; Houyhnhnm
+The reasoning horses who rule the country of the fourth voyage.
+> Houyhnhnm
+
+The Yahoos; Yahoos; Yahoo
+The brutes of the same country, which look like men.
+> The Yahoos, a strange sort of animal, described
+> human figure
+
+Don Pedro de Mendez; Don Pedro; Pedro de Mendez
+The captain of a Portuguese ship, courteous and generous.
+> His name was Pedro de Mendez; he was a very courteous and generous person

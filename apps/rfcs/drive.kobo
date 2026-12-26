@@ -1,0 +1,33 @@
+# The first screen, a subject, a memo's own page and the memos that replaced
+# it, on a reader where nothing has been fetched yet. No network is needed.
+wait-for RFCs
+expect Where it began
+expect The web
+clean
+shot first-home
+tap Moving packets
+wait-for Transmission Control Protocol
+clean
+shot first-subject
+tap Transmission Control Protocol
+wait-for August 2022
+expect Internet standard
+expect Read
+clean
+shot first-memo
+tap-id related
+wait-for Related to RFC 9293
+clean
+shot first-related
+tap Back
+wait-for August 2022
+tap Back
+wait-for Moving packets
+tap Back
+wait-for Where it began
+tap-id library
+wait-for On this reader
+clean
+shot first-library
+tap Back
+wait-for Where it began

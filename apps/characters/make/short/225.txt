@@ -1,0 +1,9 @@
+with: rules
+heading: ^CHAPTER [XVIL]+\.
+part: = 38
+
+North Wind; The North Wind
+" “You told me that you were the North Wind,” insisted Diamond.
+
+Old Diamond; big Diamond
+" He is old Diamond, and I am young Diamond

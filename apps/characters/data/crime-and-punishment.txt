@@ -1,0 +1,134 @@
+title: Crime and Punishment
+author: Fyodor Dostoevsky
+edition: the translation by Constance Garnett
+part: Part 1 = 7
+part: Part 2 = 7
+part: Part 3 = 6
+part: Part 4 = 6
+part: Part 5 = 5
+part: Part 6 = 8
+part: Epilogue = 2
+
+4 Rodion Romanovitch Raskolnikov
+1 = Raskolnikov
+3 = Rodya
+4 = Rodion Romanovitch
+3 : A young man in Petersburg who has given up the university for want of money and owes his landlady rent.
+
+1 Alyona Ivanovna
+5 : An old pawnbroker, who lives with her sister Lizaveta.
+
+1 Lizaveta
+5 = Lizaveta Ivanovna
+5 : The pawnbroker's younger sister, who does all the work of the house.
+
+2 Marmeladov
+2 = Semyon Zaharovitch
+2 : A titular counsellor who has lost his post through drink. Raskolnikov meets him in a tavern.
+
+2 Katerina Ivanovna
+2 : Marmeladov's wife, an officer's daughter, proud and ill.
+
+18 Sofya Semyonovna Marmeladov
+2 = Sonia
+2 = Sofya Semyonovna
+2 : Marmeladov's daughter, who supports the family by the only means she has.
+
+14 Amalia Ivanovna
+2 = Amalia Fyodorovna
+12 = Madame Lippevechsel
+2 : The Marmeladovs' landlady.
+
+2 Darya Frantsovna
+2 : A woman well known to the police, who had designs on Sonia.
+
+2 Kapernaumov
+2 : A lame tailor, from whom Sonia rents a room.
+
+12 Andrey Semyonovitch Lebeziatnikov
+2 = Lebeziatnikov
+12 = Andrey Semyonovitch
+2 : A lodger in the same house as the Marmeladovs, full of the newest ideas.
+
+3 Nastasya
+3 : The cook and only servant at Raskolnikov's lodging.
+
+3 Praskovya Pavlovna
+10 = Pashenka
+3 : Raskolnikov's landlady.
+
+4 Avdotya Romanovna
+3 = Dounia
+3 : Raskolnikov's sister, who has been a governess with the Svidrigailovs.
+
+3 Marfa Petrovna
+17 = Marfa Petrovna Svidrigailov
+3 : Svidrigailov's wife.
+
+20 Arkady Ivanovitch Svidrigailov
+3 = Svidrigailov
+3 : A landowner in the country, in whose house Dounia had a hard time.
+
+3 Pyotr Petrovitch Luzhin
+3 = Luzhin
+3 = Pyotr Petrovitch
+3 : A counsellor with a fortune, distantly related to Marfa Petrovna. He has asked to marry Dounia.
+
+4 Afanasy Ivanovitch Vahrushin
+3 = Vahrushin
+3 = Afanasy Ivanovitch
+3 : A merchant who lends Raskolnikov's mother money on her pension.
+
+22 Dmitri Prokofitch Razumihin
+4 = Razumihin
+16 = Dmitri Prokofitch
+10 = Vrazumihin
+4 : Raskolnikov's friend from the university, good-humoured and poor.
+
+7 Koch
+7 : A man who comes to the pawnbroker's door on business.
+
+11 Dmitri
+7 = Mitka
+11 : A house-painter who works with Nikolay.
+
+8 Pestryakov
+8 : A student who comes to the pawnbroker's door.
+
+8 Ilya Petrovitch
+8 : The assistant superintendent at the police office, quick to lose his temper.
+
+8 Nikodim Fomitch
+8 : The superintendent of the police district, civil and friendly.
+
+10 Zametov
+8 = Alexandr Grigorievitch
+10 : Head clerk at the police office.
+
+10 Zossimov
+10 : The doctor Razumihin brings to Raskolnikov.
+
+11 Porfiry Petrovitch
+11 = Porfiry
+11 : Head of the Investigation Department, a distant relation of Razumihin's.
+
+11 Nikolay
+11 = Nikolay Dementyev
+11 : A young house-painter.
+
+14 Polenka
+14 = Polya
+14 : Katerina Ivanovna's eldest girl, ten years old.
+
+14 Lida
+14 : Katerina Ivanovna's youngest girl.
+
+14 Kolya
+14 : Katerina Ivanovna's little boy.
+
+14 Pulcheria Alexandrovna
+14 = Pulcheria Alexandrovna Raskolnikov
+14 : Raskolnikov's mother.
+
+18 Madame Resslich
+18 : A woman from whom rooms are rented, next door to Sonia's.

@@ -1,0 +1,57 @@
+# Fresh storage opens the page a game is started from.
+wait-for Start deal 1
+shot 01-start
+tap-id layout-1
+tap-id start
+wait-for-id hint
+expect Courtyard 1
+expect 94 tiles left
+shot mahjong-courtyard
+# A hint lifts a pair, and a tap on a blocked tile says why nothing moved.
+tap-id hint
+shot mahjong-hint
+tap-at 417,350
+expect That is not a free tile. See Rules.
+tap-id game-undo
+expect Nothing to undo yet.
+tap-id shuffle
+expect Shuffled. It can still be won.
+shot mahjong-shuffled
+tap-id game-undo
+expect 94 tiles left
+# The pair taken last is named over the table.
+# The menu, the rules and asking before a restart.
+tap-id game-more
+expect Restart deal
+shot mahjong-more
+tap-id restart
+expect Restart deal 1?
+shot mahjong-restart
+tap-id play
+tap-id game-rules
+expect Two tiles match when they are the same.
+shot mahjong-tiles
+tap-id rules-next
+expect Take the layout apart
+shot mahjong-rules
+tap Back
+# Another deal, by its number.
+tap-id game-more
+tap-id game-new
+expect Continue
+shot mahjong-new
+tap-id layout-5
+tap-id number
+expect Type a number
+tap-id key-4
+tap-id key-2
+expect Start deal 42
+shot mahjong-number
+tap-id start-typed
+expect Steps 42
+expect 132 tiles left
+shot mahjong-steps
+clean
+restart
+wait-for Steps 42
+expect 132 tiles left

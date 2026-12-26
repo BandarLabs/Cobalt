@@ -1,0 +1,110 @@
+heading: ^CHAPTER [IVX]+\.$
+part: = 12
+
+Alice
+A girl who follows a white rabbit down a hole.
+> burning with curiosity, she ran across the field after it
+" Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do
+
+The White Rabbit; The Rabbit; White Rabbit
+He has a waistcoat and a watch, and is late.
+> Oh dear! I shall be late!
+> took a watch out of its waistcoat-pocket
+" when the Rabbit actually took a watch out of its waistcoat-pocket, and looked at it, and then hurried on
+
+Dinah
+Alice's cat.
+> (Dinah was the cat.)
+
+Alice's sister [Her sister]
+She is reading on the bank when Alice sees the rabbit.
+> sitting by her sister on the bank
+
+The Mouse
+It swims in the pool of tears and hates cats and dogs.
+> "Not like cats!" cried the Mouse
+" "Not like cats!" cried the Mouse, in a shrill, passionate voice.
+
+The Dodo
+It proposes a Caucus-race to get dry.
+> the best thing to get us dry would be a Caucus-race
+> said the Dodo
+
+The Lory
+A bird that will not say how old it is.
+> as the Lory positively refused to tell its age
+
+Bill; The Lizard
+A lizard who works for the White Rabbit.
+> The poor little Lizard, Bill
+> the master says you're to go down the chimney!
+" "There goes Bill!"
+
+The Caterpillar; Caterpillar
+It sits on a mushroom and smokes a hookah.
+> a large blue caterpillar, that was sitting on the top with its arms folded, quietly smoking a long hookah
+" The Caterpillar and Alice looked at each other for some time in silence
+
+The Pigeon
+It takes Alice for a serpent.
+> "Serpent!" screamed the Pigeon.
+" "Serpent!" screamed the Pigeon.
+
+The Duchess; Duchess
+The White Rabbit is afraid of being late for her.
+> Oh! won't she be savage if I've kept her waiting!
++ She nurses a baby in a kitchen full of pepper, and lives with the Cheshire Cat.
+> the Duchess was sitting on a three-legged stool in the middle, nursing a baby
+> It's a Cheshire cat
+" the Duchess was sitting on a three-legged stool in the middle, nursing a baby
+
+The cook
+The Duchess's cook, who puts pepper in the soup and throws the pans.
+> There's certainly too much pepper in that soup!
+> took the cauldron of soup off the fire, and at once set to work throwing everything within her reach
+
+The Cheshire Cat; The Cat
+A cat that grins and can vanish a piece at a time.
+> this time it vanished quite slowly, beginning with the end of the tail, and ending with the grin
+" The Cat only grinned when it saw Alice.
+
+The March Hare
+He gives a tea-party with the Hatter.
+> the March Hare and the Hatter were having tea at it
+" "Have some wine," the March Hare said in an encouraging tone.
+
+The Hatter
+He asks riddles, and it is always six o'clock with him.
+> Why is a raven like a writing-desk?
+> It's always six o'clock now.
+" The Hatter opened his eyes very wide on hearing this
+
+The Dormouse; Dormouse
+It sleeps through the tea-party.
+> a Dormouse was sitting between them, fast asleep
+
+The Queen of Hearts; The Queen
+The giver of a concert at which the Hatter sang.
+> it was at the great concert given by the Queen of Hearts
++ She orders everybody's head to be cut off.
+> The Queen had only one way of settling all difficulties, great or small. "Off with his head!"
+" The Queen turned crimson with fury
+
+The King
+The Queen's husband.
+> THE KING AND QUEEN OF HEARTS
+
+The Knave of Hearts; The Knave
+He carries the crown on a cushion.
+> the Knave of Hearts, carrying the King's crown on a crimson velvet cushion
++ He is on trial for stealing the tarts.
+> The Knave of Hearts, he stole those tarts
+
+The Gryphon; Gryphon
+It takes Alice to the Mock Turtle.
+> take this young lady to see the Mock Turtle
+
+The Mock Turtle; Mock Turtle
+He weeps over his school days in the sea.
+> sitting sad and lonely on a little ledge of rock
+> we went to school in the sea

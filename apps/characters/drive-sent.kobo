@@ -1,0 +1,43 @@
+# sweep: --bare
+# A novel sent whole is read on the reader, and a list somebody wrote is kept
+# as it is.
+wait-idle
+tap-id add-book
+wait-for kobo send FILE --to characters
+clean
+shot characters-new-book
+tap-id bring
+wait-for A cast list is a text file
+clean
+shot characters-how-to-send
+companion send apps/characters/fixtures/alice.epub --to characters --sim
+lifecycle background
+lifecycle foreground
+wait-for Keep this list
+expect Lewis Carroll
+expect 12 chapters
+expect-missing Hatter
+clean
+shot characters-sent
+tap Keep this list
+wait-for Chapter 1 read
+tap Chapter 1 read
+wait-for Chapter 2 read
+tap-id where
+wait-for Tap the last chapter you have finished.
+tap-id chapter-7
+wait-for Chapter 8 read
+clean
+shot characters-made-here
+restart
+wait-for Chapter 8 read
+tap-id 4294967295
+wait-idle
+companion send apps/characters/fixtures/emma.txt --to characters --sim
+lifecycle background
+lifecycle foreground
+wait-for Keep this list
+expect Jane Austen
+expect-missing Knightley
+tap Keep this list
+wait-for Chapter 1 read

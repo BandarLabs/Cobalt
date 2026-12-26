@@ -1,0 +1,343 @@
+#id	file	title	author	translator	kind	acts	from	to
+henry6-1	1500	Henry VI, Part One	William Shakespeare		H	5		
+henry6-2	1501	Henry VI, Part Two	William Shakespeare		H	5		
+henry6-3	1502	Henry VI, Part Three	William Shakespeare		H	5		
+richard3	1503	Richard III	William Shakespeare		H	5		
+errors	1504	The Comedy of Errors	William Shakespeare		C	5		
+titus	1507	Titus Andronicus	William Shakespeare		T	5		
+shrew	1508	The Taming of the Shrew	William Shakespeare		C	5		
+verona	1509	The Two Gentlemen of Verona	William Shakespeare		C	5		
+labours	1510	Love’s Labour’s Lost	William Shakespeare		C	5		
+john	1511	King John	William Shakespeare		H	5		
+richard2	1512	Richard II	William Shakespeare		H	5		
+romeo	1513	Romeo and Juliet	William Shakespeare		T	5		
+merchant	1515	The Merchant of Venice	William Shakespeare		C	5		
+henry4-1	1516	Henry IV, Part One	William Shakespeare		H	5		
+windsor	1517	The Merry Wives of Windsor	William Shakespeare		C	5		
+henry4-2	1518	Henry IV, Part Two	William Shakespeare		H	5		
+muchado	1519	Much Ado About Nothing	William Shakespeare		C	5		
+henry5	1521	Henry V	William Shakespeare		H	5		
+caesar	1522	Julius Caesar	William Shakespeare		T	5		
+asyoulike	1523	As You Like It	William Shakespeare		C	5		
+twelfth	1526	Twelfth Night	William Shakespeare		C	5		
+troilus	1528	Troilus and Cressida	William Shakespeare		T	5		
+allswell	1529	All’s Well That Ends Well	William Shakespeare		C	5		
+measure	1530	Measure for Measure	William Shakespeare		C	5		
+othello	1531	Othello	William Shakespeare		T	5		
+lear	1532	King Lear	William Shakespeare		T	5		
+macbeth	1533	Macbeth	William Shakespeare		T	5		
+antony	1534	Antony and Cleopatra	William Shakespeare		T	5		
+coriolanus	1535	Coriolanus	William Shakespeare		T	5		
+timon	1536	Timon of Athens	William Shakespeare		T	5		
+pericles	1537	Pericles	William Shakespeare		D	5		
+cymbeline	1538	Cymbeline	William Shakespeare		D	5		
+wintertale	1539	The Winter’s Tale	William Shakespeare		C	5		
+tempest	1540	The Tempest	William Shakespeare		C	5		
+henry8	1541	Henry VIII	William Shakespeare		H	5		
+faustus	779	Doctor Faustus	Christopher Marlowe		T	1	FROM THE QUARTO OF 1604.	
+malta	901	The Jew of Malta	Christopher Marlowe		T	5		
+tamburlaine1	1094	Tamburlaine the Great, Part One	Christopher Marlowe		T	5		
+tamburlaine2	1589	Tamburlaine the Great, Part Two	Christopher Marlowe		T	5		
+edward2	20288	Edward the Second	Christopher Marlowe		T	0	_Enter_ GAVESTON, _reading a letter._	
+spanish	35330	The Spanish Tragedy	Thomas Kyd		T	4		
+malfi	2232	The Duchess of Malfi	John Webster		T	5		
+whitedevil	12915	The White Devil	John Webster		T	5		
+humour	5333	Every Man in His Humour	Ben Jonson		C	5		
+epicoene	4011	Epicoene, or The Silent Woman	Ben Jonson		C	5		
+volpone	4039	Volpone	Ben Jonson		C	5		
+alchemist	4081	The Alchemist	Ben Jonson		C	5		
+doubledealer	1191	The Double-Dealer	William Congreve		C	5		
+wayofworld	1292	The Way of the World	William Congreve		C	5		
+loveforlove	1244	Love for Love	William Congreve		C	5		
+bachelor	1192	The Old Bachelor	William Congreve		C	5		
+stoops	383	She Stoops to Conquer	Oliver Goldsmith		C	5		
+scandal	1929	The School for Scandal	Richard Brinsley Sheridan		C	5		END OF PLAY
+rivals	24761	The Rivals	Richard Brinsley Sheridan		C	5		
+patrick	6707	St. Patrick’s Day	Richard Brinsley Sheridan		C	2		
+noimportance	854	A Woman of No Importance	Oscar Wilde		C	4		
+padua	875	The Duchess of Padua	Oscar Wilde		T	5		
+husband	885	An Ideal Husband	Oscar Wilde		C	4		
+salome	42704	Salomé	Oscar Wilde		T	1	SCENE.--_A great terrace in the Palace of Herod, set above the	
+vera	26494	Vera, or The Nihilists	Oscar Wilde		T	4		
+misalliance	943	Misalliance	Bernard Shaw		C	1		
+warren	1097	Mrs. Warren’s Profession	Bernard Shaw		D	4		
+nevertell	2175	You Never Can Tell	Bernard Shaw		C	4		
+superman	3328	Man and Superman	Bernard Shaw		C	4		
+caesarcleo	3329	Caesar and Cleopatra	Bernard Shaw		D	5		
+brassbound	3418	Captain Brassbound’s Conversion	Bernard Shaw		C	3		
+oflaherty	3484	O’Flaherty V.C.	Bernard Shaw		C	1	At the door of an Irish country house in a park. Fine, summer weather;	
+annajanska	3485	Annajanska, the Bolshevik Empress	Bernard Shaw		C	1	The General's office in a military station on the east front in Beotia.	
+inca	3486	The Inca of Perusalem	Bernard Shaw		C	1		
+augustus	3487	Augustus Does His Bit	Bernard Shaw		C	1	The Mayor's parlor in the Town Hall of Little Pifflington. Lord Augustus	
+catherine	3488	Great Catherine	Bernard Shaw		C	1		
+heartbreak	3543	Heartbreak House	Bernard Shaw		C	3		
+helied	3544	How He Lied to Her Husband	Bernard Shaw		C	1	It is eight o'clock in the evening. The curtains are drawn and the lamps	
+johnbull	3612	John Bull’s Other Island	Bernard Shaw		C	4		
+arms	3618	Arms and the Man	Bernard Shaw		C	3		
+disciple	3638	The Devil’s Disciple	Bernard Shaw		D	3	ACT I	NOTES TO THE DEVIL’S DISCIPLE
+barbara	3790	Major Barbara	Bernard Shaw		C	3		
+pygmalion	3825	Pygmalion	Bernard Shaw		C	5	ACT I	The rest of the story need not be shown in action, and indeed, would
+overruled	3830	Overruled	Bernard Shaw		C	1	A lady and gentleman are sitting together on a chesterfield in a	
+androcles	4003	Androcles and the Lion	Bernard Shaw		C	2		In this play I have represented one of the Roman persecutions of the
+candida	4023	Candida	Bernard Shaw		C	3		
+destiny	4024	The Man of Destiny	Bernard Shaw		C	1		
+dilemma	5070	The Doctor’s Dilemma	Bernard Shaw		C	5		
+philanderer	5071	The Philanderer	Bernard Shaw		C	4		
+married	5604	Getting Married	Bernard Shaw		C	1	On a fine morning in the spring of 1908 the Norman kitchen in the Palace	
+fanny	5698	Fanny’s First Play	Bernard Shaw		C	3		
+posnet	5722	The Shewing-up of Blanco Posnet	Bernard Shaw		D	1	A number of women are sitting working together in a big room not unlike	
+cuttings	5723	Press Cuttings	Bernard Shaw		C	1	General Mitchener is at his writing table in the War Office, opening	
+joan	76323	Saint Joan	Bernard Shaw		D	1		
+riders	994	Riders to the Sea	J. M. Synge		T	1	SCENE.	
+playboy	1240	The Playboy of the Western World	J. M. Synge		C	3		
+saints	1241	The Well of the Saints	J. M. Synge		C	3		
+tinker	1328	The Tinker’s Wedding	J. M. Synge		C	2		
+glen	1618	In the Shadow of the Glen	J. M. Synge		C	1	SCENE.—_The last cottage at the head of a long glen in County Wicklow._	
+deirdre	1922	Deirdre of the Sorrows	J. M. Synge		T	3		DEIRDRE OF THE SORROWS was first produced at the Abbey Theatre, Dublin,
+cathleen	5167	The Countess Cathleen	W. B. Yeats		D	1		I found the story of the Countess Cathleen in what professed to
+heartsdesire	5168	The Land of Heart’s Desire	W. B. Yeats		D	1	The Scene is laid in the Barony of Kilmacowen, in the County of	This little play was produced at the Avenue Theatre in the spring
+hourglass	7448	The Hour-Glass	W. B. Yeats		D	1	SCENE: A large room with a door at the back and another at the side	
+rosmersholm	2289	Rosmersholm	Henrik Ibsen	R. Farquharson Sharp	D	4		
+pillars	2296	Pillars of Society	Henrik Ibsen	R. Farquharson Sharp	D	4		
+enemy	2446	An Enemy of the People	Henrik Ibsen	R. Farquharson Sharp	D	5		
+dollshouse	2542	A Doll’s House	Henrik Ibsen	R. Farquharson Sharp	D	3		
+ladysea	2765	The Lady from the Sea	Henrik Ibsen	Eleanor Marx-Aveling	D	5		
+builder	4070	The Master Builder	Henrik Ibsen	Edmund Gosse and William Archer	D	3		
+awaken	4782	When We Dead Awaken	Henrik Ibsen	William Archer	D	3		
+eyolf	7942	Little Eyolf	Henrik Ibsen	William Archer	D	3		
+borkman	18792	John Gabriel Borkman	Henrik Ibsen	William Archer	D	4		
+wildduck	73631	The Wild Duck	Henrik Ibsen	Eleanor Marx-Aveling	D	5		
+lovescomedy	18657	Love’s Comedy	Henrik Ibsen	C. H. Herford	C	3		
+vikings	19205	The Vikings of Helgeland	Henrik Ibsen	William Archer	D	4		
+crimes	4970	There Are Crimes and Crimes	August Strindberg	Edwin Björkman	D	4		
+swansong	1753	Swan Song	Anton Chekhov	Marian Fell	D	1	The scene is laid on the stage of a country theatre, at night, after	
+seagull	1754	The Sea-Gull	Anton Chekhov	Marian Fell	D	4		
+ivanoff	1755	Ivanoff	Anton Chekhov	Marian Fell	D	4		
+vanya	1756	Uncle Vanya	Anton Chekhov	Marian Fell	D	4		
+inspector	3735	The Inspector-General	Nikolai Gogol	Thomas Seltzer	C	5		
+storm	7991	The Storm	Alexander Ostrovsky	Constance Garnett	D	5		
+phaedra	1977	Phaedra	Jean Racine	Robert Bruce Boswell	T	5		
+tartuffe	2027	Tartuffe	Molière	Curtis Hidden Page	C	5		
+sganarelle	6681	Sganarelle	Molière	Henri van Laun	C	1		
+schoolhusbands	6742	The School for Husbands	Molière	Henri van Laun	C	3		
+miser	6923	The Miser	Molière	Charles Heron Wall	C	5		
+blunderer	6563	The Blunderer	Molière	Henri van Laun	C	5		
+pourceaugnac	7009	Monsieur de Pourceaugnac	Molière	Charles Heron Wall	C	3		
+learned	8772	The Learned Women	Molière	Charles Heron Wall	C	5		
+scapin	8776	The Impostures of Scapin	Molière	Charles Heron Wall	C	3		
+invalid	9070	The Imaginary Invalid	Molière	Charles Heron Wall	C	3		
+gentleman	7279	The Shopkeeper Turned Gentleman	Molière	Charles Heron Wall	C	5		
+ladies	6562	The Pretentious Young Ladies	Molière	Henri van Laun	C	1	ACT I.	
+flying	27072	The Flying Doctor	Molière	Charles Heron Wall	C	1	SCENE I.--VALÈRE, SABINE.	
+cid	14954	The Cid	Pierre Corneille	Roscoe Mongan	T	5		
+polyeucte	2543	Polyeucte	Pierre Corneille	Thomas Constable	T	5		
+cyrano	1254	Cyrano de Bergerac	Edmond Rostand	Gladys Thomas and Mary F. Guillemard	D	5		
+romancers	17581	The Romancers	Edmond Rostand	Barrett H. Clark	C	3		
+faust	14460	Faust, Part One	Johann Wolfgang von Goethe	Charles T. Brooks	T	1		
+egmont	1945	Egmont	Johann Wolfgang von Goethe	Anna Swanwick	T	5		
+iphigenia-goethe	15850	Iphigenia in Tauris	Johann Wolfgang von Goethe	Anna Swanwick	D	5		
+tell	2782	Wilhelm Tell	Friedrich Schiller	Theodore Martin	D	5		
+robbers	6782	The Robbers	Friedrich Schiller	an unnamed hand	T	5		
+intrigue	6784	Love and Intrigue	Friedrich Schiller	an unnamed hand	T	5		
+carlos	6789	Don Carlos	Friedrich Schiller	R. D. Boylan	T	5		
+stuart	6791	Mary Stuart	Friedrich Schiller	Joseph Mellish	T	5		
+orleans	6792	The Maid of Orleans	Friedrich Schiller	Anna Swanwick	T	5		
+nathan	3820	Nathan the Wise	Gotthold Ephraim Lessing	William Taylor	D	5		
+lifedream	2587	Life Is a Dream	Pedro Calderón de la Barca	Edward FitzGerald	D	4		
+agamemnon-murray	14417	Agamemnon	Aeschylus	Gilbert Murray	T	1	_The Scene represents a space in front of the Palace of Agamemnon in	
+oedipus-murray	27673	Oedipus, King of Thebes	Sophocles	Gilbert Murray	T	1	SCENE.--_Before the Palace of_ OEDIPUS _at Thebes. A crowd of suppliants	
+medea	35451	Medea	Euripides	Gilbert Murray	T	1	_The Scene represents the front of_ MEDEA'S _House in Corinth. A road to	
+bacchae	35173	The Bacchae	Euripides	Gilbert Murray	T	1	_The background represents the front of the Castle of_ PENTHEUS, _King	
+trojan	35171	The Trojan Women	Euripides	Gilbert Murray	T	1	_The scene represents a battlefield, a few days after the battle.	
+alcestis	10523	Alcestis	Euripides	Gilbert Murray	T	1	_The scene represents the ancient Castle of_ ADMETUS _near Pherae	
+electra	14322	Electra	Euripides	Gilbert Murray	T	1	_The scene represents a hut on a desolate mountain side; the river Inachus	
+iphigenia	5063	Iphigenia in Tauris	Euripides	Gilbert Murray	T	1	[The Scene shows a great and barbaric Temple on a	
+clouds	8688	The Clouds	Aristophanes	the Athenian Society	C	1	SCENE: A sleeping-room in Strepsiades' house; then in front of Socrates'	FINIS OF "THE CLOUDS"
+hairyape	4015	The Hairy Ape	Eugene O’Neill		T	1		
+christie	4025	Anna Christie	Eugene O’Neill		D	4		
+horizon	58569	Beyond the Horizon	Eugene O’Neill		T	3		_The Plays by_
+straw	22638	The Straw	Eugene O’Neill		D	3		
+gold	72442	Gold	Eugene O’Neill		T	4		
+firstman	4026	The First Man	Eugene O’Neill		D	4		
+crichton	3490	The Admirable Crichton	J. M. Barrie		C	4		
+brutus	4021	Dear Brutus	J. M. Barrie		C	3		
+everywoman	5654	What Every Woman Knows	J. M. Barrie		C	4		
+quality	31266	Quality Street	J. M. Barrie		C	4		
+pim	7310	Mr. Pim Passes By	A. A. Milne		C	3		SCENE PLOT
+belinda	6992	Belinda	A. A. Milne		C	3		
+silverbox	2906	The Silver Box	John Galsworthy		C	3		
+strife	2908	Strife	John Galsworthy		D	3		
+justice	2911	Justice	John Galsworthy		T	4		
+skingame	2917	The Skin Game	John Galsworthy		D	3		
+firstlast	2918	The First and the Last	John Galsworthy		D	1		
+littleman	2919	The Little Man	John Galsworthy		C	1		
+loyalties	4765	Loyalties	John Galsworthy		D	3		
+hobson	6347	Hobson’s Choice	Harold Brighouse		C	4		
+aria	5790	Aria da Capo	Edna St. Vincent Millay		D	1	[Scene: A stage]	AUTHOR’S NOTE
+rur	59112	R.U.R.	Karel Čapek	Paul Selver and Nigel Playfair	D	3	ACT ONE	PROPERTY LIST
+postoffice	6523	The Post Office	Rabindranath Tagore	Devabrata Mukerjea	D	2		
+allforlove	2062	All for Love	John Dryden		T	5		
+venice	21515	Venice Preserved	Thomas Otway		T	5		
+stratagem	21334	The Beaux’ Stratagem	George Farquhar		C	5		
+recruiting	37012	The Recruiting Officer	George Farquhar		C	5		
+tanqueray	40736	The Second Mrs. Tanqueray	Arthur Wing Pinero		D	4		_Printed by_ BALLANTYNE, HANSON, & CO.
+magistrate	41750	The Magistrate	Arthur Wing Pinero		C	3		
+dandydick	40700	Dandy Dick	Arthur Wing Pinero		C	3		
+trelawny	47561	Trelawny of the “Wells”	Arthur Wing Pinero		C	4		
+boxcox	42523	Box and Cox	John Maddison Morton		C	1		
+desperate	45628	A Desperate Game	John Maddison Morton		C	1		
+laundress	49728	How to Settle Accounts with Your Laundress	J. Stirling Coyne		C	1	SCENE.--_A Tailor's Show-room, Jermyn-street, handsomely fitted up	_Disposition of the Characters at the Fall of the Curtain._
+baker	64794	Betsy Baker	John Maddison Morton		C	1	SCENE.--_A handsomely furnished Apartment. Doors in flat, R. and L. C.	CRUMMY.   BETSY.   MOUSER.   MRS. MOUSER.
+chess	63660	The Game of Chess	Kenneth Sawyer Goodman		D	1	_The Scene is a wainscoted room in the house of ALEXIS. High	
+thursday	51984	Thursday Evening	Christopher Morley		C	1	_A small suburban kitchen in the modest home of Mr. and Mrs. Gordon	
+honourbound	41369	In Honour Bound	Sydney Grundy		D	1	Scene.--_Room at SIR GEORGE CARLYON'S. Fire lit, R.; in front of it, a	
+bluebird	8606	The Blue Bird	Maurice Maeterlinck	Alexander Teixeira de Mattos	D	6		
+slapped	37961	He Who Gets Slapped	Leonid Andreyev	Gregory Zilboorg	D	4		
+darkness	26661	The Power of Darkness	Leo Tolstoy	Louise and Aylmer Maude	D	5		
+distiller	26662	The First Distiller	Leo Tolstoy	Louise and Aylmer Maude	C	6		
+corpse	26664	The Live Corpse	Leo Tolstoy	Louise and Aylmer Maude	D	6		END OF "THE LIVE CORPSE."
+fruits	26663	Fruits of Culture	Leo Tolstoy	Louise and Aylmer Maude	C	4		END OF "FRUITS OF CULTURE."
+spring	35242	The Awakening of Spring	Frank Wedekind	Francis J. Ziegler	T	3		
+circle	42395	The Circle	W. Somerset Maugham		C	3		
+exiles	55945	Exiles	James Joyce		D	3		
+rachel	65112	Rachel	Angelina Weld Grimké		D	3		
+votes	43502	Votes for Women	Elizabeth Robins		D	3		
+waste	15788	Waste	Harley Granville-Barker		T	4		
+civilization	1742	Miss Civilization	Richard Harding Davis		C	1	Scene--The dining room in the country house of James K. Gardner	
+diamond	64562	The Grand Cham’s Diamond	Allan Monkhouse		C	1	SCENE: _A sitting-room in a small house in a London suburb. The window	
+melting	23893	The Melting-Pot	Israel Zangwill		D	4		
+spreading	41653	Spreading the News	Lady Gregory		C	1	_Scene: The outskirts of a Fair. An Apple Stall, Mrs. Tarpey	HYACINTH HALVEY
+hyacinth	41653	Hyacinth Halvey	Lady Gregory		C	1	_Scene: Outside the Post Office at the little town of Cloon.	THE RISING OF THE MOON
+moonrise	41653	The Rising of the Moon	Lady Gregory		D	1	_Scene: Side of a quay in a seaport town. Some posts and	THE JACKDAW
+jackdaw	41653	The Jackdaw	Lady Gregory		C	1	_Scene: Interior of a small general shop at Cloon. Mrs.	THE WORKHOUSE WARD
+workhouse	41653	The Workhouse Ward	Lady Gregory		C	1	_Scene: A ward in Cloon Workhouse. The two old men in their	THE TRAVELLING MAN
+travellingman	41653	The Travelling Man	Lady Gregory		D	1	_Scene: A cottage kitchen. A woman setting out a bowl and jug	THE GAOL GATE
+gaolgate	41653	The Gaol Gate	Lady Gregory		T	1	_Scene: Outside the gate of Galway Gaol. Two countrywomen, one	MUSIC FOR THE SONGS IN THE PLAYS
+bogiemen	11749	The Bogie Men	Lady Gregory		C	1	_Scene: A Shed near where a coach stops. Darby comes in. Has a tin	_THE FULL MOON_
+coats	11749	Coats	Lady Gregory		C	1	_Scene: Dining room of Royal Hotel Cloonmore_.	DAMER'S GOLD
+damer	11749	Damer’s Gold	Lady Gregory		C	2	DAMER'S GOLD	McDONOUGH'S WIFE
+trifles	10623	Trifles	Susan Glaspell		D	1	SCENE: _The kitchen is the now abandoned farmhouse of_ JOHN WRIGHT, _a	THE OUTSIDE
+outside	10623	The Outside	Susan Glaspell		D	1	SCENE: _A room in a house which was once a life-saving station. Since	THE VERGE
+verge	10623	The Verge	Susan Glaspell		D	3	THE VERGE	INHERITORS
+inheritors	10623	Inheritors	Susan Glaspell		D	4	INHERITORS	
+people	59432	The People	Susan Glaspell		D	1	SCENE: _The office of “The People,” a morning in March, 1917. There is	CLOSE THE BOOK
+closebook	59432	Close the Book	Susan Glaspell		C	1	SCENE: _The library in the ROOT home, the library of middle-western	THE OUTSIDE
+womanshonor	59432	Woman’s Honor	Susan Glaspell		C	1	SCENE: _A room in the sheriff’s house which is used for conferences.	BERNICE
+bernice	59432	Bernice	Susan Glaspell		D	3	BERNICE	SUPPRESSED DESIRES
+suppressed	59432	Suppressed Desires	Susan Glaspell and George Cram Cook		C	1	SUPPRESSED DESIRES	TICKLESS TIME
+tickless	59432	Tickless Time	Susan Glaspell and George Cram Cook		C	1	_On the plate of the sun-dial stands the alarm-clock. A huge shovel	
+clod	3068	The Clod	Lewis Beach		D	1	SCENE: The kitchen of a farmhouse on the borderline between the Southern	II. EUGENICALLY SPEAKING
+helena	3068	Helena’s Husband	Philip Moeller		C	1	SCENE: Is that archeolological mystery, a Greek interior. A door on the	
+hallmarked	5060	Hall-Marked	John Galsworthy		C	1	The room is pleasant, and along the back, where the verandah	DEFEAT
+defeat	5060	Defeat	John Galsworthy		D	1	An empty room.  The curtains drawn and gas turned low.  The	THE SUN
+sun	5060	The Sun	John Galsworthy		D	1	A Girl, sits crouched over her knees on a stile close to a	PUNCH AND GO
+punchandgo	5060	Punch and Go	John Galsworthy		C	1	The Scene is the stage of the theatre set for the dress	
+wurzel	7805	Wurzel-Flummery	A. A. Milne		C	1	[SCENE.--ROBERT CRAWSHAW'S town house. Morning.]	THE LUCKY ONE
+luckyone	7805	The Lucky One	A. A. Milne		C	3	THE LUCKY ONE	THE BOY COMES HOME
+boycomeshome	7805	The Boy Comes Home	A. A. Milne		C	1	[SCENE.--A room in UNCLE JAMES'S house in the Cromwell Road.]	BELINDA
+redfeathers	7805	The Red Feathers	A. A. Milne		C	1	[In the living-room of a country-house, half farm, half manor, a MOTHER	
+godsmountain	41311	The Gods of the Mountain	Lord Dunsany		D	3	THE GODS OF THE MOUNTAIN	THE GOLDEN DOOM
+goldendoom	41311	The Golden Doom	Lord Dunsany		D	1	_Scene: Outside the King's great door in Zericon._	KING ARGIMENES AND THE UNKNOWN WARRIOR
+argimenes	41311	King Argimenes and the Unknown Warrior	Lord Dunsany		D	2	KING ARGIMENES AND THE UNKNOWN WARRIOR	THE GLITTERING GATE
+glitteringgate	41311	The Glittering Gate	Lord Dunsany		D	1	_Scene: A Lonely Place._	THE LOST SILK HAT
+silkhat	41311	The Lost Silk Hat	Lord Dunsany		C	1	_The Caller stands on a doorstep, "faultlessly dressed," but without	
+laughter	11283	The Laughter of the Gods	Lord Dunsany		T	3	The Laughter of the Gods	The Queen's Enemies
+queensenemies	11283	The Queen’s Enemies	Lord Dunsany		D	1	Scene: An underground temple in Egypt.	The Tents of the Arabs
+arabs	11283	The Tents of the Arabs	Lord Dunsany		D	2	The Tents of the Arabs	A Night at an Inn
+nightinn	11283	A Night at an Inn	Lord Dunsany		D	1	[The Curtain rises on a room in an inn.]	
+cheezo	19393	Cheezo	Lord Dunsany		C	1	_The big house that_ SLADDER _has bought in the country._ SLADDER'S	A GOOD BARGAIN
+goodbargain	19393	A Good Bargain	Lord Dunsany		C	1	_A Crypt of a Monastery._ BROTHER GREGORIUS PEDRO _is seated on a stone	IF SHAKESPEARE LIVED TO-DAY
+famepoet	19393	Fame and the Poet	Lord Dunsany		C	1	_The Poet's rooms in London. Windows in back. A high screen in a	
+threshold	41102	The King’s Threshold	W. B. Yeats		D	1	SCENE: _Steps before the Palace of KING GUAIRE at Gort. A table in	ON BAILE’S STRAND.
+baile	41102	On Baile’s Strand	W. B. Yeats		T	1	SCENE: _A great hall by the sea close to Dundalgan. There are two	
+unicorn	26144	The Unicorn from the Stars	W. B. Yeats and Lady Gregory		D	3	THE UNICORN FROM THE STARS	CATHLEEN NI HOULIHAN
+houlihan	26144	Cathleen ni Houlihan	W. B. Yeats and Lady Gregory		D	1	SCENE: _Interior of a cottage close to Killala, in 1798._ BRIDGET _is	THE HOUR-GLASS:
+florentine	1308	A Florentine Tragedy	Oscar Wilde		T	1	[_The scene represents a tapestried upper room giving on to a balcony or	
+father	8499	The Father	August Strindberg	Edith and Warner Oland	T	3	THE FATHER	COUNTESS JULIE
+outlaw	8499	The Outlaw	August Strindberg	Edith and Warner Oland	D	1	[SCENE--A hut, door at back, window-holes, right and, left, closed by	THE STRONGER
+missjulia	14347	Miss Julia	August Strindberg	Edwin Björkman	T	1	(A large kitchen: the ceiling and the side walls are hidden by	THE STRONGER
+creditors	14347	Creditors	August Strindberg	Edwin Björkman	T	1	(A parlor in a summer hotel on the sea-shore. The rear wall has a	PARIAH
+pariah	14347	Pariah	August Strindberg	Edwin Björkman	D	1	(A simply furnished room in a farmhouse. The door and the windows	
+swanwhite	44233	Swanwhite	August Strindberg	Edwin Björkman	D	1	_An apartment in a mediæval stone castle. The walls and the	SIMOOM
+simoom	44233	Simoom	August Strindberg	Edwin Björkman	D	1	SIMOOM	DEBIT AND CREDIT
+debit	44233	Debit and Credit	August Strindberg	Edwin Björkman	C	1	DEBIT AND CREDIT	ADVENT
+thunderstorm	44233	The Thunderstorm	August Strindberg	Edwin Björkman	D	1	THE THUNDERSTORM	AFTER THE FIRE
+highroad	7986	On the High Road	Anton Chekhov	Julius West	D	1	[The scene is laid in TIHON’S bar. On the right is the bar-counter and	THE PROPOSAL
+proposal	7986	The Proposal	Anton Chekhov	Julius West	C	1	A drawing-room in CHUBUKOV’S house.	THE WEDDING
+wedding	7986	The Wedding	Anton Chekhov	Julius West	C	1	[A brilliantly illuminated room. A large table, laid for supper. Waiters	THE BEAR
+bear	7986	The Bear	Anton Chekhov	Julius West	C	1	[A drawing-room in POPOVA’S house.]	A TRAGEDIAN IN SPITE OF HIMSELF
+tragedian	7986	A Tragedian in Spite of Himself	Anton Chekhov	Julius West	C	1	[MURASHKIN’S study. Comfortable furniture. MURASHKIN is seated at his	THE ANNIVERSARY
+anniversary	7986	The Anniversary	Anton Chekhov	Julius West	C	1	[The private office of the Chairman of Directors. On the left is a door,	THE THREE SISTERS
+sisters	7986	The Three Sisters	Anton Chekhov	Julius West	D	4	THE THREE SISTERS	THE CHERRY ORCHARD
+orchard	7986	The Cherry Orchard	Anton Chekhov	Julius West	C	4	THE CHERRY ORCHARD	
+knights	8688	The Knights	Aristophanes	the Athenian Society	C	1	SCENE: In front of Demos' house at Athens.	FINIS OF "THE KNIGHTS"
+acharnians	8688	The Acharnians	Aristophanes	the Athenian Society	C	1	SCENE: The Athenian Ecclesia on the Pnyx; afterwards Dicaeopolis' house	FINIS OF "THE ACHARNIANS"
+peace	8688	Peace	Aristophanes	the Athenian Society	C	1	SCENE: A farmyard, two slaves busy beside a dungheap; afterwards, in	FINIS OF "PEACE"
+lysistrata	8688	Lysistrata	Aristophanes	the Athenian Society	C	1	SCENE: In a public square at Athens; afterwards before the gates of the	FINIS OF "LYSISTRATA"
+wasps	8689	The Wasps	Aristophanes	the Athenian Society	C	1	SCENE: Philocleon's house at Athens.	FINIS OF "THE WASPS"
+birds	8689	The Birds	Aristophanes	the Athenian Society	C	1	SCENE: A wild, desolate tract of open country; broken rocks and brushwood	FINIS OF "THE BIRDS"
+frogs	8689	The Frogs	Aristophanes	the Athenian Society	C	1	SCENE: In front of the temple of Heracles, and on the banks of Acheron in	FINIS OF "THE FROGS"
+plutus	8689	Plutus	Aristophanes	the Athenian Society	C	1	SCENE: In front of a farmhouse--a road leading up to it.	FINIS OF "PLUTUS"
+thesmo	8689	The Thesmophoriazusae	Aristophanes	the Athenian Society	C	1	SCENE: In front of Agathon's house; afterwards in the precincts of the	FINIS OF "THE THESMOPHORIAZUSAE"
+eccles	8689	The Ecclesiazusae	Aristophanes	the Athenian Society	C	1	SCENE: Before a house in a Public Square at Athens; a lamp is burning	FINIS OF "THE ECCLESIAZUSAE"
+aias	14484	Aias	Sophocles	Lewis Campbell	T	1	ATHENA. Oft have I seen thee, Laertiades,	KING OEDIPUS
+electra-soph	14484	Electra	Sophocles	Lewis Campbell	T	1	OLD MAN. Son of the king who led the Achaean host	THE TRACHINIAN MAIDENS
+trachinian	14484	The Trachinian Maidens	Sophocles	Lewis Campbell	T	1	SCENE. Before the temporary abode of Heracles in Trachis.	PHILOCTETES
+philoctetes	14484	Philoctetes	Sophocles	Lewis Campbell	T	1	ODYSSEUS. This coast of sea-girt Lemnos, where we stand,	OEDIPUS AT COLONOS
+colonus	31	Oedipus at Colonus	Sophocles	F. Storr	T	1	Enter the blind OEDIPUS led by his daughter, ANTIGONE.	ANTIGONE
+antigone	31	Antigone	Sophocles	F. Storr	T	1	ANTIGONE and ISMENE before the Palace gates.	
+libation	8604	The Libation-Bearers	Aeschylus	E. D. A. Morshead	T	1	_The Scene is the Tomb of Agamemnon at Mycenae; afterwards, the Palace	THE FURIES
+furies	8604	The Furies	Aeschylus	E. D. A. Morshead	T	1	_The Scene of the Drama is the Temple of Apollo, at Delphi: afterwards	
+suppliant	8714	The Suppliant Maidens	Aeschylus	E. D. A. Morshead	T	1	_Scene.—A sacred precinct near the gates of Argos: statue and shrines	THE PERSIANS
+persians	8714	The Persians	Aeschylus	E. D. A. Morshead	T	1	_The Scene is laid at the Palace of Susa_.	THE SEVEN AGAINST THEBES
+thebes	8714	The Seven Against Thebes	Aeschylus	E. D. A. Morshead	T	1	THE SEVEN AGAINST THEBES	PROMETHEUS BOUND
+prometheus	8714	Prometheus Bound	Aeschylus	E. D. A. Morshead	T	1	_Scene—A rocky ravine in the mountains of Scythia_.	
+hippolytus	8418	Hippolytus	Euripides	Gilbert Murray	T	1	_The scene is laid in Trozên. The play was first acted when Epameinon	THE BACCHAE
+butterbiggens	16435	The Philosopher of Butterbiggens	Harold Chapin		C	1	SCENE: JOHN BELL'S _tenement at Butterbiggens. It consists of the	SPREADING THE NEWS[1]
+tides	16435	Tides	George Middleton		D	1	SCENE: _At the Whites'; spring, 1917. A simply furnished study.	CAMPBELL OF KILMHOR[1]
+kilmhor	16435	Campbell of Kilmhor	J. A. Ferguson		T	1	SCENE: _Interior of a lonely cottage on the road from Struan to	THE SUN[1]
+knave	16435	The Knave of Hearts	Louise Saunders		C	1	(THE MANAGER _appears before the curtain in doublet and hose. He	FAME AND THE POET[1]
+captaingate	16435	The Captain of the Gate	Beulah Marie Dix		D	1	SCENE: In the cheerless hour before the dawn of a wet spring	GETTYSBURG[1]
+lonesome	16435	Lonesome-Like	Harold Brighouse		D	1	THE SCENE _represents the interior of a cottage in a Lancashire	RIDERS TO THE SEA[1]
+lithend	16435	The Riding to Lithend	Gordon Bottomley		T	1	SCENE: _The hall of GUNNAR'S house at Lithend in South Iceland.	QUESTIONS FOR DISCUSSION IN READING THE PLAYS
+twelvepound	37970	The Twelve-Pound Look	J. M. Barrie		C	1	_If quite convenient (as they say about checks) you are to conceive	TRADITION
+tradition	37970	Tradition	George Middleton		D	1	SCENE: _The sitting-room at the_ OLLIVANTS' _in a small town	THE CURTAIN FALLS
+exchange	37970	The Exchange	Althea Thurston		C	1	THE EXCHANGE[C]	SAM AVERAGE
+samaverage	37970	Sam Average	Percy MacKaye		D	1	_An intrenchment in Canada, near Niagara Falls, in the year 1814.	HYACINTH HALVEY
+gazingglobe	37970	The Gazing Globe	Eugene Pillot		D	1	SCENE: _A soft cream-colored room, bare walled and unfurnished	THE BOOR
+laststraw	37970	The Last Straw	Bosworth Crocker		T	1	TIME: _The present day._	MANIKIN AND MINIKIN
+manikin	37970	Manikin and Minikin	Alfred Kreymborg		C	1	_Seen through an oval frame, one of the walls of a parlor. The	WHITE DRESSES
+moonshine	37970	Moonshine	Arthur Hopkins		D	1	SCENE: _Hut of a moonshiner in the mountain wilds of North	MODESTY
+modesty	37970	Modesty	Paul Hervieu	Barrett H. Clark	C	1	SCENE: _A drawing-room. Entrance_, C; _sofa, chairs, writing-desk._	THE DEACON'S HAT
+deaconshat	37970	The Deacon’s Hat	Jeannette Marks		C	1	SCENE: _A little shop called Y Gegin (The Kitchen), in Bala, North	WHERE BUT IN AMERICA
+america	37970	Where But in America	Oscar M. Wolff		C	1	SCENE: _The Espenhayne dining-room._	A DOLLAR
+dollar	37970	A Dollar	David Pinski		C	1	_A cross-roads at the edge of a forest. One road extends from left	THE DIABOLICAL CIRCLE
+diabolical	37970	The Diabolical Circle	Beulah Bornstead		C	1	SCENE: _The living-room in the Mather home in Boston._	THE FAR-AWAY PRINCESS
+princess	37970	The Far-Away Princess	Hermann Sudermann		C	1	_The veranda of an inn. The right side of the stage and half of the	THE STRONGER
+dianora	36984	Madonna Dianora	Hugo von Hofmannsthal	Harriet Betty Boas	T	1	[SCENE: _The garden of a somber Lombardian Palace. To the right	LITERATURE
+literature	36984	Literature	Arthur Schnitzler	Pierre Loving	C	1	[SCENE: _Moderately well, but quite inexpensively furnished	THE INTRUDER
+intruder	36984	The Intruder	Maurice Maeterlinck		D	1	[_A sombre room in an old Chateau. A door on the right, a door	INTERLUDE
+lamblin	36984	Monsieur Lamblin	George Ancey	Barrett H. Clark	C	1	[_A stylish drawing-room. There are doors at the back, and on each	FRANCOISE' LUCK
+francoise	36984	Françoise’ Luck	Georges de Porto-Riche	Barrett H. Clark	C	1	[_A studio. At the back is a door opening upon a garden; doors to	ALTRUISM
+stonehouse	36984	The Little Stone House	George Calderon		T	1	SCENE: _Small provincial town in Russia._	MARY'S WEDDING
+maryswedding	36984	Mary’s Wedding	Gilbert Cannan		T	1	SCENE: _The Davis's Cottage_.	THE BABY CARRIAGE
+babycarriage	36984	The Baby Carriage	Bosworth Crocker		C	1	[_THE SCENE is an ordinary tailor shop two steps down from the	THE PIERROT OF THE MINUTE
+pierrot	36984	The Pierrot of the Minute	Ernest Dowson		D	1	[SCENE: _A glade in the Parc du Petit Trianon. In the center a	THE SUBJECTION OF KEZIA
+constantlover	36984	The Constant Lover	St. John Hankin		C	1	[_Before the curtain rises the orchestra will play the Woodland	THE JUDGMENT OF INDRA
+rightssoul	36984	The Rights of the Soul	Giuseppe Giacosa		D	1	[SCENE: _A living-room well furnished in an old fashioned style	LOVE OF ONE'S NEIGHBOR
+widowshusband	36984	His Widow’s Husband	Jacinto Benavente	John Garrett Underhill	C	1	[_Carolina is seated as Zurita enters._]	A SUNNY MORNING
+sunnymorning	36984	A Sunny Morning	Serafín and Joaquín Álvarez Quintero	Lucretia Xavier Floyd	C	1	[_Scene laid in a retired part of a park in Madrid, Spain. A bench	THE CREDITOR
+autumnfires	36984	Autumn Fires	Gustav Wied	Benjamin F. Glazer	C	1	[_The room of Helms and Krakau in the Old Men's Home. The time	BROTHERS
+twofaces	36984	The Slave with Two Faces	Mary Carolyn Davies		D	1	[_THE SCENE is a wood through which runs a path. Wild rose bushes	THE SLUMP
+mansions	36984	Mansions	Hildegarde Flanner		D	1	[_In a small town on the southern border of a Middle-Western	TRIFLES
+potboiler	36984	The Pot Boiler	Alice Gerstenberg		C	1	[SCENE: _A stage only half set for a morning rehearsal and dimly	ENTER THE HERO
+enterhero	36984	Enter the Hero	Theresa Helburn		C	1	[_The scene presents an upstairs sitting room in a comfortable	THE SHEPHERD IN THE DISTANCE
+wayout	36984	Another Way Out	Lawrence Langner		C	1	[SCENE: _The studio in Pendleton's apartment. A large room, with	ARIA DA CAPO
+shadowedstar	36984	The Shadowed Star	Mary MacMillan		D	1	[_A very bare room in a tenement house, uncarpeted, the boards	CHARACTERS
+ile	36984	Ile	Eugene O’Neill		T	1	[_SCENE: Captain Keeney's cabin on board the steam whaling ship	THE NURSERY MAID OF HEAVEN
+sham	36984	Sham	Frank G. Tompkins		C	1	[_SCENE: A darkened room. After a moment the door opens, admitting	THE MEDICINE SHOW
+medicineshow	36984	The Medicine Show	Stuart Walker		C	1	_THE SCENE is on the south bank of the Ohio River. An old soap box,	FOR ALL TIME
+alltime	36984	For All Time	Rita Wellman		D	1	[_SCENE: Sitting room in the house of Madame le Bargy. Furnished	THE FINGER OF GOD
+fingergod	36984	The Finger of God	Percival Wilde		D	1	[_The living room of Strickland's apartment. At the rear, a	NIGHT
+critic	7108	The Critic	Richard Brinsley Sheridan		C	3	THE CRITIC;	
+scarborough	7108	A Trip to Scarborough	Richard Brinsley Sheridan		C	5	A TRIP TO SCARBOROUGH	THE CRITIC;

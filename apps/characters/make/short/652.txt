@@ -1,0 +1,17 @@
+with: rules
+heading: ^CHAPTER [XVIL]+$
+part: = 49
+
+Rasselas; The Prince
+" Rasselas was the fourth son of the mighty Emperor in whose dominions the father of waters begins his course
+
+The artist
+" AMONG the artists that had been allured into the Happy Valley, to labour for the accommodation and pleasure of its inhabitants, was a man eminent for his knowledge of the mechanic powers, who had contrived many engines both of use and recreation.
+
+Nekayah; The Princess
+- princesses
+" the Prince, coming down to refresh himself with air, found his sister Nekayah standing at the mouth of the cavity.
+
+The hermit
+
+The astronomer

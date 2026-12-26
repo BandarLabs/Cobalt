@@ -1,0 +1,9 @@
+with: rules
+heading: ^ *CHAPTER [IVX]+$
+part: = 10
+
+Pooh; Pooh Bear
+A Bear of Very Little Brain, and Piglet's friend.
+> being a Bear of Very Little Brain
+> so he went round to Piglet's house
+" One day when Pooh Bear had nothing else to do, he thought he would do something, so he went round to Piglet's house to see what Piglet was doing.

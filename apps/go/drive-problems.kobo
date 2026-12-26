@@ -1,0 +1,45 @@
+# Problems: the kinds, one of them, a problem, its answer and the next one.
+wait-for Your records
+tap-id problems
+shot sets
+tap-id live
+expect Solved ones are shaded
+shot list
+tap-id problem-s14
+expect Black to play and live
+shot problem
+tap-id answer
+expect The answer, as numbered
+shot answer
+tap-id game-undo
+expect Black to play and live
+tap-id next
+expect Black to live 8
+restart
+wait-for Black to live 8
+tap Back
+expect Solved ones are shaded
+tap Back
+tap-id kill
+expect Solved ones are shaded
+tap Back
+# One from an old game, with the stones it is about marked.
+tap-id catch
+tap-id problem-c9
+expect Capture the marked stone
+shot capture
+tap-id answer
+shot capture-answer
+tap Back
+tap Back
+# One from an old book, which has no answer and is marked by hand.
+tap-id gokyo
+expect 0 of 520
+shot book
+tap-id problem-g1-3
+expect Black to play and live
+shot old
+tap-id solved
+shot old-solved
+tap Back
+clean

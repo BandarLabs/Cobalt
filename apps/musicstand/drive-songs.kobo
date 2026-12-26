@@ -1,0 +1,56 @@
+# A chord sheet on the stand: the one that is here to try, its panel and its
+# settings.
+wait-for A Home on the Range
+tap A Home on the Range
+wait-for Key G
+expect Verse 1
+expect D7
+clean
+shot song
+page next
+wait-for 2 of
+clean
+shot song-next
+page back
+wait-for Key G
+# The key, the capo and the size of the words, in the panel a score has.
+tap-id menu
+wait-for No capo
+expect Corner mark
+clean
+shot song-panel
+tap-id key-up
+wait-for Key Ab
+tap-id key-up
+wait-for Key A
+tap-id capo-up
+wait-for Capo at fret 1
+tap-id capo-up
+wait-for Capo at fret 2
+tap-id size-larger
+clean
+shot song-panel-changed
+tap-id 4294967295
+wait-for Capo 2
+clean
+shot song-transposed
+# Closing and opening again comes back to the same song in the same key.
+restart
+wait-for Capo 2
+tap-id menu
+tap-id leave
+wait-for One to try
+# Finding, by title or artist.
+tap Find
+wait-for-id kb.enter
+type range
+tap-id kb.enter
+wait-for A Home on the Range
+clean
+shot found
+tap Change
+type zebra
+tap-id kb.enter
+wait-for No title or artist here
+clean
+shot found-none

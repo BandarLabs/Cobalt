@@ -10,7 +10,7 @@ expect-state /layout#/nodes/18/kind "Chip(ActionId(281882440), true)"
 tap-id computer-side-black
 tap-id computer-clock-30
 expect-state /layout#/nodes/12/kind "Chip(ActionId(1250108498), true)"
-expect-state /layout#/nodes/20/kind "Chip(ActionId(1877999865), true)"
+expect-state /layout#/nodes/20/kind "Chip(ActionId(4025483513), true)"
 clean
 shot setup-black-30
 tap-id start-computer
@@ -34,7 +34,7 @@ expect-missing Resume your game
 tap-id play-computer
 wait-for Start game
 expect-state /layout#/nodes/12/kind "Chip(ActionId(1250108498), true)"
-expect-state /layout#/nodes/20/kind "Chip(ActionId(1877999865), true)"
+expect-state /layout#/nodes/20/kind "Chip(ActionId(4025483513), true)"
 clean
 shot setup-kept-after-restart
 tap Back
@@ -42,9 +42,9 @@ wait-for Play the computer
 tap-id play-online
 wait-for 10 minutes each
 expect-state /layout#/nodes/12/kind "Chip(ActionId(1096427573), true)"
-expect-state /layout#/nodes/11/kind "Chip(ActionId(1841932870), false)"
+expect-state /layout#/nodes/11/kind "Chip(ActionId(3989416518), false)"
 clean
 shot online-casual-kept
 # Rated goes back the same way.
 tap-id seek-rated
-expect-state /layout#/nodes/11/kind "Chip(ActionId(1841932870), true)"
+expect-state /layout#/nodes/11/kind "Chip(ActionId(3989416518), true)"

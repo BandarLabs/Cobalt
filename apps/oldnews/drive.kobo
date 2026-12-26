@@ -1,0 +1,19 @@
+# sweep: needs https://tile.loc.gov/image-services/iiif/service:ndnp:khi:batch_khi_bender_ver01:data:sn82016014:00295870060:1918070301:0018/full/200,/0/default.jpg
+# Today's page from the Library of Congress, and a sharp part of it.
+wait 45000
+wait-for-id pages
+clean
+shot oldnews-live-page
+tap-at 536,900
+wait-for-id whole
+wait 15000
+clean
+shot oldnews-live-part
+tap-at 536,1250
+wait 15000
+clean
+shot oldnews-live-next-part
+restart
+wait 8000
+clean
+shot oldnews-live-returned

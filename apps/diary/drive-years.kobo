@@ -1,0 +1,41 @@
+# sweep: --bare
+# Writing in an earlier year, and deleting an entry.
+wait-for Today
+companion send apps/diary/fixtures/old-diary.md --to diary --sim
+lifecycle background
+lifecycle foreground
+wait-for from old-diary.
+tap-id more
+tap Find a word
+type swim
+tap Find
+wait-for In 1 entry.
+tap First swim
+wait-for 15 June
+tap-id more
+tap-id other-year
+wait-for Write in
+clean
+shot diary-years
+tap-id year-2025
+wait-for 15 June 2025
+key enter
+wait-for Tomatoes
+tap-id more
+tap Delete an entry
+wait-for Delete the entry for
+tap-id year-2025
+wait-for Delete this entry?
+clean
+shot diary-delete
+tap Keep
+wait-for Tomatoes
+tap-id more
+tap Delete an entry
+tap-id year-2025
+tap Delete
+wait-idle
+expect-missing Tomatoes
+restart
+wait-for Dates
+expect-missing Tomatoes

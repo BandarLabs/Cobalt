@@ -1,0 +1,89 @@
+# sweep: offline --bare --seed-root apps/openpapers/fixtures/shelf
+# The first screen, what is on the reader, a paper's own page, its text with
+# a figure and a table, its contents, and coming back to the same place.
+# Both papers are on the shelf already, so it runs with no network.
+wait-for Open Papers
+wait-for Opened last
+expect not medical advice
+expect Brain and nerves
+clean
+shot home
+tap-id library
+wait-for On this reader
+expect Self-Fertile Hermaphroditism
+expect PhytoKeys
+clean
+shot library
+tap Self-Fertile Hermaphroditism
+wait-for Licence
+expect CC BY 4.0
+expect Yes
+clean
+shot paper-kept
+tap Read
+wait-for The nematode
+clean
+shot reading-first-page
+page next
+wait-idle
+page next
+wait-idle
+clean
+shot reading-figure
+tap Back
+wait-for Licence
+tap Back
+wait-for PhytoKeys
+tap a new species from southern Vietnam
+wait-for Licence
+expect Until 12 others are read
+clean
+shot paper-read
+tap Read
+wait-for Abstract
+clean
+shot reading-abstract
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+expect Morphological comparison
+clean
+shot reading-table
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+page next
+wait-idle
+expect Ding Z, Larsen K
+clean
+shot reading-references
+restart
+wait-idle
+expect-missing Brain and nerves
+clean
+shot reopened

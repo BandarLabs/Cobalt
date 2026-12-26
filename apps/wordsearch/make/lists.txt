@@ -1,0 +1,746 @@
+# The hand-made lists behind Word Search.
+#
+# One block per puzzle. "words" is what may go in the grid, "from" names the
+# Wikipedia pages every word has to appear on, "left" is the sentence the
+# unused letters spell, "fact" the page it was checked against, and "proof" a
+# pattern that has to match that page. make/check.py refuses a list that
+# fails any of it; make/generate.py builds the grids.
+
+== Land and water
+
+rivers-scotland | Rivers of Scotland
+words: Tweed, Clyde, Spey, Forth, Ness, Almond, Ythan, Lossie, Nairn, Irvine, Nith, Esk, Annan, Findhorn, Deveron, Teviot, Beauly, Leven, Earn
+from: Rivers of Scotland; List of rivers of Scotland
+left: The Tay carries more water than any other river in Britain.
+fact: River Tay
+proof: largest river in the United Kingdom by (measured )?discharge|largest.{0,60}by (volume|discharge|flow)
+
+rivers-europe | Rivers of Europe
+words: Danube, Rhine, Rhone, Volga, Loire, Seine, Elbe, Oder, Vistula, Tagus, Ebro, Douro, Tiber, Dnieper, Neva, Thames, Meuse, Garonne
+from: List of rivers of Europe
+left: The Danube flows through four capital cities.
+fact: Danube
+proof: four (national )?capital|more national capitals|passing through four
+
+lakes | Lakes
+words: Baikal, Victoria, Superior, Huron, Ontario, Erie, Michigan, Titicaca, Ladoga, Onega, Tanganyika, Malawi, Turkana, Balkhash, Winnipeg, Athabasca, Nicaragua
+from: List of lakes by area
+left: Baikal holds more water than all five Great Lakes.
+fact: Lake Baikal
+proof: more than all of the North America\s*n\s+Great Lakes\s+combined
+
+seas | Seas
+words: Adriatic, Aegean, Andaman, Baltic, Barents, Bering, Black, Celtic, Coral, Ionian, Irish, Java, Kara, Laptev, North, Red, Ross, Sargasso, Tasman, Timor, Weddell
+from: List of seas on Earth
+left: The Sargasso is the only sea with no coast.
+fact: Sargasso Sea
+proof: without (a coastline|land boundaries|any)|no land boundaries
+
+hebrides | The Hebrides
+words: Skye, Mull, Iona, Jura, Islay, Harris, Lewis, Barra, Eigg, Muck, Canna, Staffa, Tiree, Coll, Ulva, Raasay, Colonsay, Scalpay, Gigha, Scarba
+from: List of islands of Scotland; Inner Hebrides; Outer Hebrides
+left: Orwell finished Nineteen Eighty-Four on Jura.
+fact: Jura, Scotland
+proof: Orwell
+proof: Nineteen Eighty-Four
+
+volcanoes | Volcanoes
+words: Etna, Vesuvius, Stromboli, Krakatoa, Fuji, Pinatubo, Tambora, Hekla, Katla, Erebus, Rainier, Cotopaxi, Mauna Loa, Kilauea, Paricutin, Santorini, Teide, Merapi
+from: Volcano; Decade Volcanoes; List of volcanoes in Iceland; List of volcanoes in Italy; List of volcanic eruptions by death toll; List of volcanoes in Mexico; List of volcanoes in Ecuador; List of volcanoes in Japan; List of volcanoes in Antarctica
+left: Paricutin began in a farmer's field in nineteen forty-three.
+fact: Parícutin
+proof: 1943
+proof: (corn|maize|farm)\s?field|farmer
+
+mountains | Mountains
+words: Everest, Lhotse, Makalu, Annapurna, Eiger, Matterhorn, Denali, Logan, Elbrus, Kilimanjaro, Olympus, Ararat, Snowdon, Ben Nevis, Aconcagua, Mont Blanc
+from: List of mountains by elevation; List of mountain peaks by prominence
+left: Annapurna was climbed three years before Everest.
+fact: Annapurna
+proof: 1950
+proof: first.{0,80}(8,?000|eight-thousander)|first ascent
+
+deserts | Deserts
+words: Sahara, Gobi, Namib, Kalahari, Atacama, Mojave, Sonoran, Negev, Thar, Karakum, Kyzylkum, Taklamakan, Simpson, Gibson, Patagonian, Chihuahuan, Syrian
+from: List of deserts; List of deserts by area
+left: Most of the Sahara is bare rock, not dunes of sand.
+fact: Hamada
+proof: majority of the Sahara\s+is hamada
+
+== Sky and weather
+
+stars | Stars
+words: Aldebaran, Algol, Altair, Antares, Arcturus, Bellatrix, Betelgeuse, Canopus, Capella, Castor, Deneb, Fomalhaut, Mizar, Polaris, Pollux, Procyon, Regulus, Rigel, Sirius, Spica, Vega
+from: List of proper names of stars
+left: Sirius is two stars and the second is a white dwarf.
+fact: Sirius
+proof: binary star
+proof: white dwarf
+
+constellations | Constellations
+words: Andromeda, Aquila, Auriga, Bootes, Cassiopeia, Centaurus, Cepheus, Cetus, Corvus, Cygnus, Draco, Hercules, Hydra, Lepus, Lyra, Orion, Pegasus, Perseus, Phoenix, Ursa Major, Vela
+from: IAU designated constellations
+left: The sky is divided into eighty-eight constellations.
+fact: IAU designated constellations
+proof: 88
+
+moons | Moons
+words: Titan, Europa, Ganymede, Callisto, Triton, Phobos, Deimos, Enceladus, Mimas, Rhea, Dione, Tethys, Iapetus, Hyperion, Oberon, Miranda, Ariel, Phoebe, Umbriel, Charon, Nereid, Proteus
+from: List of natural satellites
+left: The moons of Uranus are named from Shakespeare and Pope.
+fact: Moons of Uranus
+proof: Shakespeare
+proof: Pope
+
+clouds | Clouds
+words: Cirrus, Cumulus, Stratus, Altocumulus, Altostratus, Virga, Pileus, Fibratus, Castellanus, Humilis, Congestus, Calvus, Tuba, Arcus, Velum, Uncinus, Incus
+from: List of cloud types
+left: Luke Howard gave the clouds their Latin names.
+fact: Luke Howard (meteorologist)
+proof: nomenclature|named the clouds|naming
+proof: Latin
+
+winds | Winds
+words: Mistral, Sirocco, Foehn, Chinook, Bora, Harmattan, Khamsin, Zonda, Levanter, Simoom, Pampero, Tramontane, Ostro, Shamal, Gregale, Haboob, Etesian
+from: List of local winds
+left: The Helm Wind is the only named wind in Britain.
+fact: Helm Wind
+proof: only named wind
+
+shipping-forecast | Shipping forecast
+words: Viking, Forties, Cromarty, Forth, Tyne, Dogger, Fisher, German Bight, Humber, Thames, Dover, Wight, Portland, Plymouth, Biscay, Trafalgar, Sole, Lundy, Fastnet, Shannon, Rockall, Malin, Hebrides, Bailey, Fair Isle
+from: Shipping Forecast
+left: Finisterre became FitzRoy in two thousand and two.
+fact: Shipping Forecast
+proof: Finisterre
+proof: 2002
+
+== Towns and buildings
+
+capitals-europe | Capitals of Europe
+words: Oslo, Rome, Paris, Vienna, Prague, Lisbon, Madrid, Athens, Dublin, Warsaw, Riga, Tallinn, Vilnius, Sofia, Zagreb, Skopje, Tirana, Helsinki, Berlin, Bucharest
+from: List of European capitals by area; List of national capitals
+left: Reykjavik is the most northerly capital of a sovereign state.
+fact: Reykjavík
+proof: northernmost capital
+
+underground | Underground stations
+words: Angel, Arsenal, Balham, Bank, Barbican, Epping, Euston, Holborn, Monument, Morden, Oval, Paddington, Pimlico, Richmond, Stockwell, Temple, Uxbridge, Vauxhall, Victoria, Waterloo
+from: List of London Underground stations
+left: Most of the Underground runs above the ground.
+fact: London Underground
+proof: (55|45) ?(%|per ?cent)|only.{0,40}underground
+
+castles | Castles
+words: Bailey, Barbican, Bastion, Battlement, Buttress, Curtain wall, Drawbridge, Dungeon, Gatehouse, Keep, Merlon, Moat, Motte, Parapet, Portcullis, Turret, Rampart
+from: Castle; Battlement; Fortification; Moat
+left: Windsor is the longest occupied palace in Europe.
+fact: Windsor Castle
+proof: longest-occupied palace in Europe
+
+churches | Churches
+words: Aisle, Altar, Apse, Belfry, Chancel, Choir, Cloister, Clerestory, Crypt, Font, Lectern, Misericord, Narthex, Nave, Porch, Pulpit, Reredos, Sacristy, Spire, Steeple, Transept, Triforium, Vestry
+from: Cathedral floorplan; Church architecture; Glossary of architecture; Architecture of cathedrals and great churches; Misericord; Sacristy; Steeple
+left: A gargoyle carries rainwater clear of the wall.
+fact: Gargoyle
+proof: water (from|away|clear)
+
+columns | Columns and temples
+words: Abacus, Acanthus, Architrave, Astragal, Capital, Corinthian, Cornice, Doric, Entablature, Fluting, Frieze, Ionic, Metope, Pediment, Pilaster, Plinth, Portico, Stylobate, Triglyph, Tuscan, Volute
+from: Classical order; Glossary of architecture; Doric order; Ionic order
+left: Entasis is the slight swelling of a column.
+fact: Entasis
+proof: convex curve|bulge|swell
+
+== Birds
+
+owls | Owls
+words: Barn, Tawny, Snowy, Eagle, Elf, Boobook, Scops, Burrowing, Pygmy, Little, Long-eared, Short-eared, Great grey, Hawk, Ural, Spectacled, Saw-whet
+from: List of owl species; Owl
+left: An owl cannot turn its eyes, so it turns its head.
+fact: Owl
+proof: fixed in their sockets|eyes.{0,60}fixed|turn (their|its) (entire )?head
+
+waders | Wading birds
+words: Avocet, Curlew, Dunlin, Knot, Sanderling, Redshank, Greenshank, Lapwing, Plover, Snipe, Woodcock, Whimbrel, Ruff, Turnstone, Phalarope, Stilt, Dotterel
+from: List of birds of Great Britain; Wader; List of Charadriiformes by population
+left: A godwit flew from Alaska to Tasmania without landing.
+fact: Bar-tailed godwit
+proof: Tasmania
+proof: 13,560|non-?stop
+
+garden-birds | Garden birds
+words: Robin, Wren, Blackbird, Dunnock, Goldfinch, Chaffinch, Blue tit, Great tit, Coal tit, Starling, Nuthatch, Siskin, Magpie, Jackdaw, Song thrush, Bullfinch, Greenfinch
+from: List of birds of Great Britain
+left: The goldcrest is the smallest bird in Europe.
+fact: Goldcrest
+proof: smallest (European )?bird
+
+birds-of-prey | Birds of prey
+words: Kestrel, Merlin, Hobby, Osprey, Buzzard, Red kite, Goshawk, Sparrowhawk, Golden eagle, Condor, Caracara, Bateleur, Harrier, Vulture, Falcon
+from: Bird of prey; List of birds of Great Britain; Accipitridae; Falconidae
+left: A stooping peregrine is the fastest animal alive.
+fact: Peregrine falcon
+proof: fastest (animal|member of the animal kingdom|bird)
+
+seabirds | Seabirds
+words: Puffin, Gannet, Fulmar, Guillemot, Razorbill, Kittiwake, Shag, Cormorant, Petrel, Shearwater, Skua, Albatross, Frigatebird, Booby, Noddy, Penguin, Prion
+from: Seabird; List of birds of Great Britain; Noddy (tern)
+left: The Arctic tern sees more daylight than any other animal.
+fact: Arctic tern
+proof: more daylight than any other
+
+== Animals
+
+whales | Whales and dolphins
+words: Blue, Fin, Sei, Minke, Humpback, Sperm, Orca, Beluga, Narwhal, Bowhead, Pilot, Right, Vaquita, Bottlenose, Porpoise, Baiji, Tucuxi
+from: List of cetaceans
+left: A bowhead whale can live for two hundred years.
+fact: Bowhead whale
+proof: 200 years
+
+dogs | Dogs
+words: Afghan, Basenji, Beagle, Borzoi, Boxer, Briard, Collie, Corgi, Dachshund, Dalmatian, Foxhound, Greyhound, Komondor, Mastiff, Pointer, Poodle, Pug, Saluki, Samoyed, Whippet
+from: List of dog breeds
+left: Basenjis do not bark, but they do yodel.
+fact: Basenji
+proof: yodel
+
+sheep | Sheep
+words: Cheviot, Suffolk, Merino, Romney, Herdwick, Swaledale, Jacob, Soay, Texel, Shetland, Cotswold, Lincoln, Southdown, Wensleydale, Karakul, Ryeland
+from: List of sheep breeds
+left: The sheep of North Ronaldsay live on seaweed.
+fact: North Ronaldsay sheep
+proof: seaweed
+
+horses | Horses and ponies
+words: Arabian, Shire, Clydesdale, Suffolk, Percheron, Exmoor, Dartmoor, Shetland, Dales, Connemara, Welsh, Friesian, Haflinger, Appaloosa, Mustang, Morgan, Andalusian
+from: List of horse breeds
+left: Most Lipizzaners are born dark and turn white with age.
+fact: Lipizzan
+proof: (born|foals).{0,120}(bay|black|dark)
+
+sharks | Sharks
+words: Basking, Blue, Bull, Goblin, Great white, Hammerhead, Lemon, Mako, Megamouth, Nurse, Porbeagle, Thresher, Tiger, Whale, Wobbegong, Zebra, Frilled
+from: List of sharks; Shark
+left: Greenland sharks live longer than any other vertebrate.
+fact: Greenland shark
+proof: longest known lifespan of all vertebrate|longest.{0,30}vertebrate
+
+fish | Fish
+words: Bream, Brill, Carp, Cod, Dace, Gudgeon, Haddock, Halibut, Herring, Ling, Mackerel, Perch, Pike, Plaice, Roach, Salmon, Sole, Sprat, Sturgeon, Tench, Trout, Turbot
+from: List of fish common names; List of fishes of Great Britain; List of freshwater fish of Great Britain; Fish as food; List of types of seafood
+left: Every eel in Europe begins life in the Sargasso.
+fact: European eel
+proof: Sargasso Sea
+
+marsupials | Marsupials
+words: Bandicoot, Bettong, Bilby, Cuscus, Kangaroo, Koala, Numbat, Opossum, Pademelon, Potoroo, Quokka, Quoll, Thylacine, Wallaby, Wallaroo, Dunnart
+from: Marsupial; List of mammals of Australia; List of diprotodonts; List of dasyuromorphs
+left: Wombats leave droppings in the shape of cubes.
+fact: Wombat
+proof: cub(ic|e)
+
+antelopes | Antelopes
+words: Addax, Blackbuck, Bongo, Bushbuck, Dik-dik, Duiker, Eland, Gazelle, Gemsbok, Hartebeest, Impala, Kudu, Nilgai, Nyala, Oryx, Puku, Reedbuck, Saiga, Springbok, Steenbok, Topi, Waterbuck
+from: Antelope; List of bovids
+left: The gerenuk feeds standing up on its hind legs.
+fact: Gerenuk
+proof: hind ?legs
+
+dinosaurs | Dinosaurs
+words: Allosaurus, Baryonyx, Coelophysis, Deinonychus, Diplodocus, Gallimimus, Iguanodon, Maiasaura, Oviraptor, Spinosaurus, Stegosaurus, Triceratops, Troodon, Carnotaurus, Minmi, Khaan, Mussaurus
+from: List of dinosaur genera
+left: Velociraptor was about as big as a turkey.
+fact: Velociraptor
+proof: turkey
+
+butterflies | Butterflies
+words: Brimstone, Comma, Peacock, Red admiral, Small copper, Orange tip, Ringlet, Gatekeeper, Grayling, Holly blue, Swallowtail, Wall, Small blue, Large white, Scotch argus
+from: List of butterflies of Great Britain
+left: Painted ladies fly from Africa to the Arctic Circle.
+fact: Painted lady
+proof: Arctic Circle
+proof: Africa
+
+== Plants
+
+trees | Native British trees
+words: Alder, Ash, Aspen, Beech, Birch, Elm, Hawthorn, Hazel, Holly, Hornbeam, Juniper, Oak, Rowan, Scots pine, Whitebeam, Willow, Crab apple, Field maple
+from: List of trees of Great Britain and Ireland
+left: The Fortingall yew may be the oldest tree in Britain.
+fact: Fortingall Yew
+proof: oldest (tree|known tree|living)
+
+wild-flowers | Wild flowers
+words: Bluebell, Cowslip, Primrose, Poppy, Campion, Harebell, Celandine, Ragwort, Teasel, Yarrow, Clover, Speedwell, Buttercup, Oxeye daisy, Toadflax, Violet, Tansy, Knapweed
+from: Wildflower; County flowers of the United Kingdom; Meadow; Dipsacus; Clover; Ranunculus; Leucanthemum vulgare; Linaria; Tansy; Centaurea
+left: Foxglove gave medicine the heart drug digitalis.
+fact: Digitalis
+proof: heart
+proof: foxglove
+
+fungi | Fungi
+words: Chanterelle, Morel, Truffle, Oyster, Fly agaric, Death cap, Puffball, Stinkhorn, Blewit, Enoki, Shiitake, Ink cap, Parasol, Bracket, Penny bun, Milk-cap
+from: Mushroom; Edible mushroom; Mushroom hunting; Fungus; List of poisonous mushroom species; Common names of fungi; Agaricomycetes; Boletus edulis
+left: The largest living thing in Oregon is a honey fungus.
+fact: Armillaria ostoyae
+proof: largest
+proof: Oregon
+
+apples | Apples
+words: Braeburn, Bramley, Discovery, Gala, Jonagold, McIntosh, Fuji, Cortland, Empire, Pink Lady, Spartan, Winesap, Blenheim, Newtown, Idared, James Grieve, Jonathan
+from: List of apple cultivars; Braeburn; Discovery (apple); Gala (apple); Jonagold; McIntosh (apple); Fuji (apple); Cortland (apple); Empire (apple); Cripps Pink; Spartan (apple); James Grieve (apple)
+left: Every Granny Smith began with one tree in Australia.
+fact: Granny Smith
+proof: Australia
+proof: chance seedling|seedling
+
+vegetables | Vegetables
+words: Artichoke, Asparagus, Aubergine, Beetroot, Carrot, Cauliflower, Celeriac, Celery, Courgette, Fennel, Kohlrabi, Leek, Lettuce, Onion, Parsnip, Potato, Pumpkin, Radish, Salsify, Spinach, Swede, Turnip
+from: List of vegetables; Vegetable
+left: Cabbage, kale and broccoli are all one species.
+fact: Brassica oleracea
+proof: cabbage
+proof: kale
+proof: broccoli
+
+tropical-fruit | Tropical fruit
+words: Banana, Breadfruit, Carambola, Coconut, Durian, Guava, Jackfruit, Longan, Lychee, Mango, Mangosteen, Papaya, Pineapple, Plantain, Pomelo, Rambutan, Soursop, Tamarind
+from: List of culinary fruits; Tropical fruit
+left: Many hotels will not let you in with a durian.
+fact: Durian
+proof: hotels
+
+herbs | Herbs
+words: Basil, Borage, Chervil, Chives, Dill, Fennel, Hyssop, Lovage, Marjoram, Mint, Oregano, Parsley, Rosemary, Rue, Sage, Savory, Sorrel, Tarragon, Thyme
+from: List of culinary herbs and spices
+left: Coriander leaves taste of soap to some people.
+fact: Coriander
+proof: soap
+
+spices | Spices
+words: Allspice, Annatto, Caraway, Cardamom, Cassia, Cinnamon, Clove, Cumin, Fenugreek, Ginger, Juniper, Mustard, Paprika, Pepper, Saffron, Sumac, Turmeric, Vanilla
+from: List of culinary herbs and spices
+left: Nutmeg and mace come from the same fruit.
+fact: Nutmeg
+proof: mace
+
+== Food and drink
+
+cheeses | Cheeses
+words: Brie, Camembert, Cheddar, Gouda, Edam, Emmental, Feta, Gruyere, Halloumi, Manchego, Munster, Parmesan, Pecorino, Ricotta, Roquefort, Taleggio, Caerphilly, Gorgonzola, Comte
+from: List of cheeses; List of British cheeses; List of Italian cheeses; List of French cheeses; Types of cheese; Cheese
+left: Stilton cannot legally be made in the village of Stilton.
+fact: Stilton cheese
+proof: village
+proof: (cannot|could not|not).{0,60}(be made|be produced|be called|legally)
+
+pasta | Pasta
+words: Spaghetti, Penne, Fusilli, Farfalle, Rigatoni, Linguine, Tagliatelle, Orzo, Ditalini, Conchiglie, Cannelloni, Macaroni, Orecchiette, Bucatini, Ravioli, Tortellini, Ziti, Vermicelli
+from: List of pasta
+left: Farfalle means butterflies and linguine little tongues.
+fact: List of pasta
+proof: butterfl
+proof: little tongues
+
+teas | Teas
+words: Assam, Darjeeling, Keemun, Oolong, Sencha, Matcha, Lapsang, Gunpowder, Earl Grey, Nilgiri, Yunnan, Gyokuro, Genmaicha, Bancha, Hojicha, Longjing
+from: Tea; List of Chinese teas; List of Japanese teas; Green tea; Black tea; List of tea varieties; Tea blending and additives
+left: White, green, black and oolong tea all come from one plant.
+fact: Camellia sinensis
+proof: oolong
+
+breads | Breads
+words: Baguette, Brioche, Ciabatta, Focaccia, Sourdough, Naan, Rye, Soda bread, Bagel, Chapati, Challah, Tortilla, Lavash, Injera, Cornbread, Damper, Bannock, Crumpet
+from: List of breads
+left: Ciabatta was invented in nineteen eighty-two.
+fact: Ciabatta
+proof: 1982
+
+cocktails | Cocktails
+words: Bellini, Daiquiri, Martini, Manhattan, Negroni, Sazerac, Mojito, Margarita, Sidecar, Mai Tai, Paloma, Americano, Mimosa, Paradise, Spritz, Bramble, Caipirinha
+from: List of IBA official cocktails
+left: The Bellini was named after a Venetian painter.
+fact: Bellini (cocktail)
+proof: Giovanni Bellini
+proof: Venetian|Venice
+
+== Making
+
+knots | Knots
+words: Bowline, Clove hitch, Sheet bend, Half hitch, Sheepshank, Granny, Overhand, Carrick bend, Cleat hitch, Prusik, Cow hitch, Constrictor, Slip knot, Timber hitch, Monkey's fist, Turk's head
+from: List of knots
+left: The Ashley Book of Knots has over three thousand entries.
+fact: The Ashley Book of Knots
+proof: 3,?8\d\d|3,?9\d\d|over 3
+
+knitting | Knitting
+words: Argyle, Cable, Eyelet, Fair Isle, Garter, Gauge, Intarsia, Lace, Moss, Purl, Ribbing, Seed, Stockinette, Yarn over, Cast on, Skein, Needle, Bobble
+from: Knitting; Glossary of knitting terms; List of knitting stitches; Knitting abbreviations; Basic knitted fabrics; Yarn; Hand knitting; Argyle (pattern)
+left: A steek is a row of stitches made to be cut.
+fact: Steek
+proof: cut
+proof: bridge of (extra )?stitches|column|extra stitches
+
+embroidery | Embroidery stitches
+words: Backstitch, Blanket, Chain, Couching, Cross, Feather, French knot, Herringbone, Running, Satin, Stem, Lazy daisy, Bullion, Split, Tent, Fern, Brick, Cretan
+from: Embroidery stitch; List of embroidery stitches; Backstitch; Chain stitch; Blanket stitch; Embroidery
+left: The Bayeux Tapestry is embroidered, not woven.
+fact: Bayeux Tapestry
+proof: embroider
+proof: rather than.{0,40}(wov|weav)|not (a|woven|in).{0,40}(tapestry|weav|wov)|tapestry-woven
+
+fabrics | Fabrics
+words: Calico, Cambric, Canvas, Chiffon, Corduroy, Damask, Felt, Flannel, Gabardine, Gingham, Linen, Muslin, Organza, Poplin, Satin, Seersucker, Taffeta, Tweed, Velvet, Voile, Twill
+from: List of fabrics; List of textiles; Textile; Glossary of textile manufacturing
+left: Denim takes its name from the French town of Nimes.
+fact: Denim
+proof: de N[iî]mes
+
+hand-tools | Woodworking tools
+words: Adze, Auger, Awl, Chisel, Gouge, Mallet, Plane, Rasp, Spokeshave, Square, Clamp, Gimlet, Drawknife, Scraper, Froe, Lathe, Hammer, Hatchet
+from: List of timber framing tools; Woodworking; Hand tool; Tool; List of hand tools; Woodworking hand tools; Woodturning; Wood carving; Green woodworking; Spokeshave; Drawknife
+left: Early spokeshaves shaped the spokes of wooden wheels.
+fact: Spokeshave
+proof: wheel spokes|spokes
+
+joints | Woodworking joints
+words: Dovetail, Mortise, Tenon, Mitre, Butt, Lap, Dado, Rabbet, Finger, Biscuit, Dowel, Bridle, Halving, Tongue, Groove, Splice, Birdsmouth, Scarf
+from: Woodworking joints; Lap joint; Splice joint; Scarf joint; Rabbet
+left: Dovetails are found in the tombs of ancient Egypt.
+fact: Dovetail joint
+proof: Egypt
+
+pottery | Pottery
+words: Bisque, Celadon, Coil, Crazing, Earthenware, Engobe, Faience, Glaze, Kiln, Maiolica, Porcelain, Raku, Sgraffito, Slipware, Stoneware, Terracotta, Throwing, Wheel
+from: Pottery; Glossary of pottery terms; Ceramic glaze; List of pottery terms
+left: Charles Darwin was Josiah Wedgwood's grandson.
+fact: Josiah Wedgwood
+proof: grandfather of.{0,60}Darwin|Charles Darwin
+
+pigments | Pigments
+words: Carmine, Cerulean, Crimson, Indigo, Madder, Ochre, Sienna, Ultramarine, Umber, Vermilion, Viridian, Verdigris, Gamboge, Orpiment, Realgar, Azurite, Malachite, Smalt, Lead white
+from: Pigment; List of inorganic pigments; List of colors: A–F; Alizarin; Gamboge
+left: Mauve was found by accident by a student of eighteen.
+fact: William Henry Perkin
+proof: age of 18|18 years old|aged 18|18-year-old|still only 18|eighteen
+proof: accident|serendip
+
+== Print and words
+
+typefaces | Typefaces
+words: Baskerville, Bembo, Bodoni, Caslon, Centaur, Clarendon, Didot, Futura, Garamond, Georgia, Gill Sans, Goudy, Helvetica, Optima, Palatino, Perpetua, Plantin, Rockwell, Sabon, Univers
+from: List of typefaces
+left: Cobden-Sanderson threw the Doves type into the Thames.
+fact: Doves Type
+proof: Thames
+proof: Cobden-Sanderson
+
+printing | Printing
+words: Ampersand, Baseline, Kerning, Leading, Ligature, Serif, Pica, Recto, Verso, Gutter, Folio, Galley, Swash, Pilcrow, Colophon, Dagger, Quoin, Sort, Forme
+from: Typography; Typesetting; Letterpress printing; Glossary of typesetting; Page layout; Recto and verso; Dagger (mark); Pilcrow; Ligature (writing); Swash (typography); Colophon (publishing); Ampersand; Pica (typography); Baseline (typography); Folio; Galley proof; Gutter (typography); Margin (typography)
+left: Small letters were kept in the lower case.
+fact: Letter case
+proof: lower case.{0,200}|drawers?
+
+paper-sizes | Old paper sizes
+words: Foolscap, Crown, Demy, Royal, Elephant, Imperial, Medium, Post, Atlas, Emperor, Antiquarian, Pott, Columbier, Grand Eagle, Quarto, Octavo, Folio
+from: Paper size; Book size; Foolscap folio; Units of paper quantity
+left: Foolscap was named after its watermark, a jester's cap.
+fact: Foolscap folio
+proof: watermark
+proof: jester|fool
+
+punctuation | Punctuation and signs
+words: Comma, Colon, Semicolon, Full stop, Apostrophe, Hyphen, Dash, Ellipsis, Brackets, Asterisk, Dagger, Caret, Slash, Obelus, Interrobang, Tilde, Pilcrow
+from: Punctuation; List of typographical symbols and punctuation marks
+left: The ampersand is a drawing of the Latin word et.
+fact: Ampersand
+proof: ligature
+proof: et
+
+poems | Kinds of poem
+words: Sonnet, Haiku, Limerick, Villanelle, Ode, Elegy, Ballad, Epic, Ghazal, Tanka, Pantoum, Rondeau, Triolet, Epigram, Clerihew, Acrostic, Terza rima, Idyll, Cinquain
+from: Poetry; Glossary of poetry terms; List of poetic forms; Poetic forms; Clerihew; Idyll
+left: The sestina repeats six words through six stanzas.
+fact: Sestina
+proof: six stanzas
+
+figures-of-speech | Figures of speech
+words: Anaphora, Chiasmus, Hyperbole, Irony, Litotes, Metaphor, Metonymy, Paradox, Simile, Synecdoche, Zeugma, Assonance, Pun, Antithesis, Epistrophe, Tmesis, Euphemism
+from: Figure of speech; Glossary of rhetorical terms
+left: Oxymoron is itself made from words for sharp and dull.
+fact: Oxymoron
+proof: sharp
+proof: dull|stupid|foolish
+
+words-arabic | Words from Arabic
+words: Admiral, Alcohol, Alcove, Algebra, Algorithm, Alkali, Apricot, Arsenal, Artichoke, Assassin, Average, Azimuth, Cotton, Crimson, Elixir, Gazelle, Ghoul, Hazard, Lemon, Magazine, Mattress, Monsoon, Sequin, Sofa, Sugar, Syrup, Tariff, Zenith
+from: List of Arabic loanwords in English; List of English words of Arabic origin (A–B); List of English words of Arabic origin (C–F); List of English words of Arabic origin (G–J); List of English words of Arabic origin (K–M); List of English words of Arabic origin (N–S); List of English words of Arabic origin (T–Z); Algorithm
+left: Zero and cipher both come from the Arabic sifr.
+fact: 0
+proof: ṣifr|sifr
+proof: cipher
+
+words-hindi | Words from Hindi, Urdu
+words: Bungalow, Pyjamas, Jungle, Veranda, Thug, Loot, Bandana, Chutney, Cheetah, Dinghy, Juggernaut, Khaki, Cummerbund, Guru, Toddy, Cot
+from: List of English words of Hindi or Urdu origin
+left: Shampoo first meant to massage or press.
+fact: Shampoo
+proof: massage|press
+
+old-trades | Old trades
+words: Cooper, Fletcher, Chandler, Wainwright, Tanner, Sexton, Fuller, Currier, Farrier, Glover, Mercer, Ostler, Saddler, Sawyer, Thatcher, Wheelwright, Weaver, Cartwright, Bowyer, Scrivener
+from: List of obsolete occupations; Occupational surname; Livery company; List of occupational surnames; Craft; Hostler; Artisan; Wainwright (occupation); Sexton (office)
+left: A cordwainer makes shoes and a cobbler mends them.
+fact: Cordwainer
+proof: cobbler
+proof: repair|mend
+
+== Stories
+
+shakespeare | Shakespeare characters
+words: Banquo, Cordelia, Falstaff, Horatio, Iago, Juliet, Malvolio, Mercutio, Miranda, Oberon, Ophelia, Orsino, Portia, Prospero, Puck, Romeo, Rosalind, Shylock, Titania, Viola, Caliban
+from: List of Shakespearean characters (A–K); List of Shakespearean characters (L–Z)
+left: Hamlet is the longest play that Shakespeare wrote.
+fact: Hamlet
+proof: longest play
+
+dickens | Dickens characters
+words: Estella, Magwitch, Havisham, Fagin, Bill Sikes, Nancy, Scrooge, Marley, Micawber, Uriah Heep, Peggotty, Barkis, Quilp, Pickwick, Sam Weller, Smike, Squeers, Gradgrind, Jaggers, Wemmick
+from: List of Dickensian characters
+left: Dickens left The Mystery of Edwin Drood unfinished.
+fact: The Mystery of Edwin Drood
+proof: unfinished
+
+austen | Austen characters
+words: Emma, Elinor, Marianne, Darcy, Bingley, Bennet, Wickham, Collins, Knightley, Churchill, Harriet, Crawford, Bertram, Norris, Tilney, Morland, Wentworth, Willoughby, Brandon, Musgrove
+from: Pride and Prejudice; Emma (novel); Sense and Sensibility; Mansfield Park; Northanger Abbey; Persuasion (novel)
+left: Austen's name was not on her books while she lived.
+fact: Jane Austen
+proof: anonymous
+
+greek-gods | Greek gods
+words: Zeus, Hera, Poseidon, Demeter, Athena, Apollo, Artemis, Ares, Aphrodite, Hermes, Hestia, Dionysus, Persephone, Eros, Pan, Hecate, Helios, Selene, Nike
+from: List of Greek deities; Twelve Olympians; List of Greek mythological figures
+left: Hades was a brother of Zeus but did not live on Olympus.
+fact: Twelve Olympians
+proof: Hades
+proof: underworld
+
+norse-myth | Norse myths
+words: Odin, Thor, Loki, Freya, Freyr, Frigg, Baldr, Heimdall, Tyr, Bragi, Njord, Fenrir, Sleipnir, Yggdrasil, Valhalla, Bifrost, Asgard, Midgard, Ragnarok
+from: Norse mythology; List of Germanic deities; Freyja; Odin; Asgard; Bifröst; Valhalla; Fenrir; Midgard; Njörðr
+left: Odin gave one eye for a drink from Mimir's well.
+fact: Mímisbrunnr
+proof: eye
+proof: drink|drank
+
+== Music
+
+orchestra | The orchestra
+words: Bassoon, Celesta, Cello, Clarinet, Cymbals, Double bass, Flute, French horn, Harp, Piccolo, Timpani, Triangle, Trombone, Trumpet, Tuba, Viola, Violin, Cor anglais
+from: Orchestra
+left: The orchestra tunes to an A played by the oboe.
+fact: Orchestra
+proof: oboe.{0,300}tun|tun.{0,300}oboe
+
+folk-instruments | Folk instruments
+words: Accordion, Bagpipes, Balalaika, Banjo, Bouzouki, Dulcimer, Fiddle, Kora, Mandolin, Oud, Sitar, Zither, Didgeridoo, Bodhran, Concertina, Charango, Ocarina, Shamisen
+from: List of musical instruments; Folk instrument; List of string instruments; List of European folk instruments; List of national instruments (music)
+left: Ukulele is Hawaiian for jumping flea.
+fact: Ukulele
+proof: jumping flea
+
+dances | Dances
+words: Allemande, Bolero, Bourree, Fandango, Flamenco, Foxtrot, Galliard, Gavotte, Gigue, Habanera, Hornpipe, Mazurka, Minuet, Pavane, Polka, Polonaise, Reel, Rumba, Sarabande, Tango, Waltz
+from: List of dances; Contradanza
+left: The tarantella was thought to cure a spider's bite.
+fact: Tarantella
+proof: spider|tarantula
+proof: bite
+
+composers | Composers
+words: Bach, Bartok, Beethoven, Berlioz, Bizet, Brahms, Chopin, Debussy, Dvorak, Elgar, Grieg, Handel, Holst, Liszt, Mahler, Mozart, Purcell, Ravel, Satie, Schubert, Sibelius, Verdi, Vivaldi, Wagner
+from: Lists of composers; Classical music; List of Romantic composers; List of Baroque composers; List of Classical-era composers; List of 20th-century classical composers; Impressionism in music; List of Romantic-era composers
+left: Haydn wrote more than one hundred symphonies.
+fact: List of symphonies by Joseph Haydn
+proof: 10[4-8]
+
+tempo | Tempo markings
+words: Adagio, Allegro, Allegretto, Andante, Andantino, Grave, Largo, Larghetto, Lento, Moderato, Prestissimo, Presto, Vivace, Rubato, Ritardando, Accelerando, Con brio
+from: Tempo
+left: Maelzel patented the metronome in eighteen fifteen.
+fact: Metronome
+proof: 1815
+proof: M[äa]e?lzel
+
+operas | Operas
+words: Aida, Carmen, Tosca, Falstaff, Otello, Norma, Rigoletto, La boheme, La traviata, Turandot, Salome, Elektra, Parsifal, Lohengrin, Faust, Nabucco, Manon, Macbeth, Peter Grimes
+from: List of important operas; List of operas by title
+left: Fidelio is the only opera Beethoven wrote.
+fact: Fidelio
+proof: only opera
+
+== Science
+
+metals | Metals
+words: Aluminium, Barium, Bismuth, Cadmium, Chromium, Cobalt, Copper, Gold, Iron, Lead, Lithium, Magnesium, Mercury, Nickel, Platinum, Potassium, Silver, Sodium, Tin, Titanium, Tungsten, Uranium, Zinc
+from: List of chemical elements; Metal; Barium; Cadmium; Cobalt; Lithium; Nickel; Zinc
+left: Gallium will melt in the palm of your hand.
+fact: Gallium
+proof: hand
+
+element-places | Named after places
+words: Americium, Berkelium, Californium, Europium, Francium, Germanium, Hafnium, Holmium, Lutetium, Nihonium, Polonium, Rhenium, Ruthenium, Scandium, Strontium, Thulium, Dubnium, Moscovium
+from: List of chemical element name etymologies; List of places used in the names of chemical elements
+left: Four elements are named after one Swedish village.
+fact: Ytterby
+proof: yttrium.{0,200}named after Ytterby
+
+gemstones | Gemstones
+words: Agate, Amethyst, Aquamarine, Beryl, Citrine, Diamond, Emerald, Garnet, Jade, Jasper, Lapis lazuli, Malachite, Moonstone, Onyx, Opal, Peridot, Spinel, Topaz, Tourmaline, Turquoise, Zircon
+from: Gemstone; List of gemstones by species; Birthstone
+left: Rubies and sapphires are the same mineral.
+fact: Corundum
+proof: ruby|rubies
+proof: sapphire
+
+rocks | Rocks
+words: Basalt, Breccia, Chalk, Chert, Dolerite, Flint, Gabbro, Gneiss, Granite, Mudstone, Obsidian, Pumice, Quartzite, Rhyolite, Sandstone, Schist, Shale, Slate, Travertine, Tuff
+from: List of rock types
+left: Marble is limestone changed by heat and pressure.
+fact: Marble
+proof: metamorphi
+proof: limestone
+
+bones | Bones
+words: Clavicle, Femur, Fibula, Humerus, Mandible, Patella, Radius, Rib, Sacrum, Scapula, Sternum, Tibia, Ulna, Coccyx, Hyoid, Incus, Malleus, Atlas, Talus, Vomer, Maxilla
+from: List of bones of the human skeleton; Human skeleton
+left: The stapes in the ear is the smallest bone we have.
+fact: Stapes
+proof: smallest
+
+people-units | Units named after people
+words: Ampere, Becquerel, Coulomb, Farad, Gauss, Gray, Henry, Hertz, Joule, Kelvin, Newton, Ohm, Pascal, Siemens, Sievert, Tesla, Volt, Watt, Weber, Angstrom, Curie
+from: List of scientists whose names are used as units
+left: Every one of these units was once somebody's name.
+fact: List of scientists whose names are used as units
+proof: named after
+
+old-measures | Old measures
+words: Acre, Bushel, Cubit, Dram, Ell, Fathom, Firkin, Foot, Gallon, Gill, Grain, Hogshead, Inch, League, Mile, Ounce, Peck, Perch, Pint, Pound, Quart, Stone, Yard, Barleycorn
+from: Imperial units; English units; Firkin (unit); Cubit; Ell; Hogshead
+left: An acre is one furlong long and one chain wide.
+fact: Acre
+proof: furlong
+proof: chain
+
+shapes | Shapes and solids
+words: Circle, Cone, Cube, Cuboid, Cylinder, Decagon, Ellipse, Hexagon, Octagon, Polygon, Prism, Pyramid, Rhombus, Sphere, Square, Torus, Trapezium, Triangle, Kite, Annulus, Helix
+from: List of two-dimensional geometric shapes; Lists of shapes; List of mathematical shapes; Shape; Solid geometry; List of curves; Quadrilateral; Rhombus
+left: A football has twelve pentagons and twenty hexagons.
+fact: Truncated icosahedron
+proof: 12 (regular )?pentagon
+proof: 20 (regular )?hexagon
+proof: ball
+
+== History
+
+roman-emperors | Roman emperors
+words: Augustus, Tiberius, Caligula, Claudius, Nero, Galba, Otho, Vitellius, Vespasian, Titus, Domitian, Nerva, Trajan, Hadrian, Commodus, Caracalla, Decius, Aurelian, Constantine, Valens
+from: List of Roman emperors
+left: Four men ruled as emperor in the year sixty-nine.
+fact: Year of the Four Emperors
+proof: 69
+
+prime-ministers | Prime ministers
+words: Walpole, Pitt, Peel, Disraeli, Gladstone, Salisbury, Asquith, Baldwin, Churchill, Attlee, Eden, Wilson, Heath, Balfour, Melbourne, Palmerston, Canning, Grey, Major, Thatcher
+from: List of prime ministers of the United Kingdom
+left: Spencer Perceval is the only one to be assassinated.
+fact: Spencer Perceval
+proof: only.{0,60}assassinated
+
+coins | Coins
+words: Crown, Denarius, Doubloon, Drachma, Ducat, Farthing, Florin, Groat, Guinea, Halfpenny, Noble, Penny, Shilling, Sixpence, Solidus, Sovereign, Stater, Threepence, Angel, Escudo
+from: List of historical currencies; List of British banknotes and coins; Coins of the pound sterling; List of circulating currencies; Coin; Gold coin; Roman currency; Ancient Greek coinage; Doubloon
+left: The word dollar comes from the silver thaler.
+fact: Dollar
+proof: thaler
+
+armour | Armour
+words: Breastplate, Cuirass, Gauntlet, Gorget, Greave, Hauberk, Helmet, Morion, Pauldron, Sabaton, Sallet, Surcoat, Tasset, Vambrace, Visor, Couter, Poleyn, Rerebrace, Gambeson, Coif
+from: Components of medieval armour; Plate armour
+left: A mail shirt was made of thousands of linked rings.
+fact: Chain mail
+proof: linked
+
+heraldry | Heraldry
+words: Azure, Bend, Bordure, Chevron, Chief, Crest, Cross, Escutcheon, Fess, Gules, Mantling, Motto, Pale, Purpure, Rampant, Sable, Saltire, Tincture, Vert, Ermine, Passant
+from: Heraldry; Glossary of heraldic terms; Ordinary (heraldry); Tincture (heraldry); Attitude (heraldry)
+left: In heraldry gold is called or, and silver argent.
+fact: Tincture (heraldry)
+proof: argent
+proof: silver
+
+ships | Famous ships
+words: Beagle, Endeavour, Discovery, Fram, Terra Nova, Endurance, Victory, Mary Rose, Titanic, Bounty, Mayflower, Santa Maria, Golden Hind, Erebus, Terror, Belfast, Bismarck, Cutty Sark
+from: Ship; List of museum ships; List of ship launches; Museum ship; HMS Bounty; HMS Beagle; Mayflower; RMS Titanic; Ships of Captain Cook; HMS Endeavour; List of Antarctic exploration ships from the Heroic Age, 1897–1922; Santa María (ship); HMS Erebus (1826); Golden Hind; Mary Rose; German battleship Bismarck; HMS Belfast
+left: The Vasa sank on her first voyage within a mile of port.
+fact: Vasa (ship)
+proof: maiden voyage
+proof: 1,300 m|1,400 yd|nautical mile
+
+hats | Hats
+words: Balaclava, Beanie, Beret, Boater, Bonnet, Bowler, Busby, Cloche, Deerstalker, Fedora, Fez, Homburg, Kepi, Mitre, Mortarboard, Pillbox, Pith helmet, Sombrero, Top hat, Trilby, Turban, Ushanka
+from: List of hat styles; Hat; List of headgear
+left: Panama hats come from Ecuador and not from Panama.
+fact: Panama hat
+proof: Ecuador
+
+railways | Railways
+words: Ballast, Bogie, Buffer, Coupling, Cutting, Firebox, Footplate, Gauge, Junction, Platform, Semaphore, Signal, Siding, Sleeper, Tender, Tunnel, Turntable, Viaduct, Points
+from: Glossary of rail transport terms; Glossary of United Kingdom railway terms; Track (rail transport); Steam locomotive; Railway signal; Viaduct
+left: No steam engine has beaten Mallard's record.
+fact: LNER Class A4 4468 Mallard
+proof: (world )?(speed )?record
+
+== Ships and games
+
+boats | Boats
+words: Brig, Schooner, Sloop, Ketch, Yawl, Cutter, Dhow, Junk, Clipper, Barque, Frigate, Galleon, Caravel, Carrack, Coracle, Felucca, Catamaran, Lugger, Punt, Canoe, Xebec
+from: List of boat types; Sailing ship; Glossary of nautical terms; Sailing ship types; List of ship types
+left: Cutty Sark was named after a witch's short shirt.
+fact: Cutty Sark
+proof: witch
+proof: short|chemise|shirt
+
+sails | Sails
+words: Jib, Genoa, Spinnaker, Topsail, Topgallant, Royal, Staysail, Mainsail, Lateen, Gaff, Spanker, Moonraker, Lugsail, Mizzen, Driver, Spritsail, Trysail
+from: Sail; Sail plan; Glossary of nautical terms; Glossary of nautical terms (A–L); Glossary of nautical terms (M–Z); Square rig; Moonraker (sail); Spritsail; Spanker (sail); Lugger; Lug sail
+left: On a full-rigged ship the skysail flies above the royal.
+fact: Skysail
+proof: above the royal
+
+chess | Chess
+words: Bishop, Castling, Check, En passant, Endgame, Fianchetto, Fork, Gambit, King, Knight, Opening, Pawn, Pin, Promotion, Queen, Rook, Skewer, Stalemate, Zugzwang
+from: Glossary of chess; Chess
+left: The quickest possible checkmate takes two moves.
+fact: Fool's mate
+proof: two moves|fewest
+
+cricket | Cricket fielders
+words: Cover, Point, Slip, Gully, Third man, Fine leg, Mid on, Mid off, Long on, Square leg, Long stop, Short leg, Midwicket, Sweeper
+from: Fielding (cricket)
+left: A Test at Durban ran for nine days and was drawn.
+fact: Timeless Test
+proof: Durban
+proof: (nine|ninth|9) ?(days|day)|tenth day|10 days
+
+card-games | Card games
+words: Baccarat, Bezique, Blackjack, Bridge, Canasta, Euchre, Faro, Hearts, Patience, Pinochle, Piquet, Poker, Rummy, Skat, Spades, Whist, Old maid, Snap
+from: List of card games; Card game; List of traditional card and tile packs; Patience (game); Snap (card game)
+left: Sir John Suckling is said to have invented cribbage.
+fact: Cribbage
+proof: Suckling

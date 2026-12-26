@@ -1,0 +1,33 @@
+# sweep: --bare --seed-root apps/crossstitch/fixtures/sent
+# A chart sent from the computer with some of it marked, and a file that is
+# not a chart. make/fixtures.py wrote both.
+wait-for Heart with a border
+expect 44 by 40 · 2% sewn
+expect Shopping list was not added. This is not an OXS chart.
+clean
+shot crossstitch-sent
+tap Heart with a border
+wait-for 23 of 798 stitches sewn
+clean
+shot crossstitch-sent-whole
+tap Go on sewing
+wait-for Column 1, row 1
+clean
+shot crossstitch-sent-block
+# Outlines and halved squares lie in the middle of the chart.
+page next
+wait-for Column 11, row 1
+tap-id next
+wait-idle
+clean
+shot crossstitch-sent-outline
+tap-id 4294967295
+wait-for Closer
+tap-id more
+tap Remove this chart
+wait-for Removed Heart with a border.
+expect Undo
+clean
+shot crossstitch-sent-removed
+tap Undo
+wait-for 44 by 40

@@ -1,0 +1,18 @@
+# sweep: --bare --seed-root apps/readinglog/fixtures/kept
+# A log kept by this version of the app opens whole, and a book can be taken
+# out of it.
+wait-for Middlemarch
+tap-id tab-finished
+wait-for Cranford
+tap Cranford
+wait-for You gave it 5 of 5
+tap-id menu
+tap-id remove
+wait-for Remove this book?
+clean
+shot readinglog-remove
+tap-id remove-yes
+wait-for Cranford is out of the log.
+expect-missing Dec 2025
+tap-id tab-years
+wait-for 12 books

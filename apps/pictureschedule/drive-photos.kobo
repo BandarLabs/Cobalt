@@ -1,0 +1,50 @@
+# A photo sent from a computer is offered beside the symbols.
+wait-for Set up a day
+tap Set up a day
+wait-for Nothing in the day yet
+tap-id add
+wait-for Morning and bedtime
+tap-paged Your photos
+wait-for No photos yet
+expect kobo send FILE
+clean
+shot pictureschedule-no-photos
+companion send apps/pictureschedule/fixtures/grandmas-house.jpg --to pictureschedule --sim
+lifecycle background
+lifecycle foreground
+wait-for Set up a day
+tap Set up a day
+wait-for Nothing in the day yet
+tap-id add
+wait-for Morning and bedtime
+tap-paged Your photos
+wait-for Grandmas house
+clean
+shot pictureschedule-photos
+tap Grandmas house
+wait-for is number 1 in the day.
+tap Back
+wait-for Morning and bedtime
+tap Back
+wait-for 0 of 1 activity done
+tap Back
+wait-for-id done
+clean
+shot pictureschedule-photo-now
+# Removing it asks first, and says that the day uses it.
+input touch 3 47 0;3 57 9;3 53 520;3 54 500;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for 0 of 1 activity done
+tap-id add
+wait-for Morning and bedtime
+tap-paged Your photos
+wait-for Remove a photo
+tap Remove a photo
+wait-for Tap a photo to remove it.
+tap Grandmas house
+wait-for It is used by 1 activity.
+clean
+shot pictureschedule-remove-photo
+tap-id yes
+wait-for No photos yet

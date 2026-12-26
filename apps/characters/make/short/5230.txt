@@ -1,0 +1,6 @@
+with: rules
+heading: ^CHAPTER [XVI]+\.
+part: = 28
+
+The stranger; The Invisible Man; Griffin
+" “Certainly,” said the stranger, “certainly—but, as a rule, I like to be alone and undisturbed.

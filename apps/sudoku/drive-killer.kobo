@@ -1,0 +1,195 @@
+# The other kind is one tap from the board, and opens its first Easy puzzle
+# with no digit given.
+wait-for-id open-killer
+tap-id open-killer
+wait-for Killer · Easy 1
+expect Classic Sudoku
+expect Choose a square
+expect 81 left
+clean
+shot killer-new
+# Undo is first at the foot, and says so when there is nothing to undo.
+tap-id game-undo
+wait-idle
+expect Nothing to undo yet.
+# With no square chosen a key shades its digit, and Cage sums says what it needs.
+tap-id digit-1
+wait-idle
+expect Every 1 is shaded
+tap-id digit-1
+wait-idle
+expect Choose a square
+tap-id erase
+wait-idle
+expect Choose a square to erase.
+tap-id game-more
+tap-id sums
+wait-idle
+expect Choose a square in the cage.
+# The line over the board keeps the cage's sum as its squares fill up.
+tap-id cell-39
+wait-idle
+expect Cage of 13 in 3 squares
+clean
+shot killer-chosen
+tap-id digit-6
+wait-idle
+expect Cage 13 needs 7 in 2 squares
+expect 80 left
+# The chosen square tapped again lists the ways to make its cage's sum, with
+# the sets the board has ruled out kept apart from the rest.
+tap-id cell-39
+wait-for 13 in 3 squares
+expect Close
+clean
+shot killer-cage-sums
+tap Close
+wait-for-id digit-1
+# Notes sit in their own places, and a tick over Notes says they are on.
+tap-id cell-0
+tap-id pencil
+tap-id digit-2
+tap-id digit-7
+wait-idle
+shot killer-notes
+tap-id cell-39
+tap-id digit-4
+wait-idle
+expect Erase this answer to add notes.
+tap-id pencil
+tap-id game-more
+tap-id fill-notes
+wait-idle
+clean
+shot killer-all-notes
+# A step is explained over the board, a page at a time, and then filled in.
+tap-id game-more
+tap-id step
+wait-for Show a step
+expect Step 1 of
+clean
+shot killer-step
+maybe-tap-id step-next
+wait-idle
+shot killer-step-next
+tap Back
+wait-for-id digit-1
+# A wrong digit stops Show a step, and Show mistakes strikes it through.
+tap-id cell-40
+tap-id digit-4
+wait-idle
+tap-id game-more
+tap-id step
+wait-idle
+expect A digit is wrong. See More.
+tap-id game-more
+wait-idle
+expect New game
+expect Show a step
+expect Cage sums
+expect Fill in notes
+expect Show mistakes
+expect Restart puzzle
+expect-missing Retry saving
+shot killer-more
+tap-id checking
+wait-idle
+shot killer-mistakes
+tap-id game-undo
+wait-idle
+expect 80 left
+tap-id game-more
+expect Hide mistakes
+tap-id checking
+# Rules are one tap away in the top bar and run over more than one page.
+tap-id game-rules
+wait-for Use 1 to 9 once
+clean
+shot killer-rules
+tap Next
+wait-idle
+expect-missing Use 1 to 9 once
+shot killer-rules-2
+tap Back
+wait-for-id digit-1
+# Restart asks first, clears the board and can be undone.
+tap-id game-more
+tap-id restart
+wait-for Restart puzzle?
+expect Clear answers and notes. You can undo.
+clean
+shot killer-restart-confirm
+tap Keep playing
+wait-idle
+expect 80 left
+tap-id game-more
+tap-id restart
+tap-id confirm-restart
+wait-idle
+expect 81 left
+tap-id game-undo
+wait-idle
+expect 80 left
+# A refused save is named over the board and Retry saving joins More.
+scenario storage-full
+tap-id cell-80
+wait-idle
+expect Not saved · Retry saving in More.
+tap-id game-more
+expect Retry saving
+clean
+shot killer-save-refused
+scenario normal
+tap-id retry-save
+wait-idle
+expect-missing Not saved
+# New game opens the list, and every puzzle keeps its own place.
+tap-id game-more
+tap-id game-new
+wait-for Easiest first
+expect 0 of 40 solved
+clean
+shot killer-puzzles
+tap-id hard
+wait-idle
+expect 0 of 40 solved
+tap-id page-next
+tap-id page-next
+wait-idle
+clean
+shot killer-puzzles-hard
+tap-id puzzle-119
+wait-for Killer · Hard 40
+expect 81 left
+clean
+shot killer-hard
+tap-id game-more
+tap-id step
+wait-for Show a step
+clean
+shot killer-hard-step
+tap Back
+wait-for-id digit-1
+# Reopening comes back to the same puzzle, and the first one is as it was left.
+restart
+wait-for Killer · Hard 40
+tap-id game-more
+tap-id game-new
+wait-for Easiest first
+tap-id easy
+wait-idle
+tap-id puzzle-0
+wait-for Killer · Easy 1
+expect 80 left
+clean
+shot killer-resumed
+# The classic game is where it was, and each kind comes back as it was left.
+tap-id open-classic
+wait-for Sudoku · Easy 1
+expect 53 left
+restart
+wait-for Sudoku · Easy 1
+expect Killer Sudoku
+tap-id open-killer
+wait-for Killer · Easy 1
+expect 80 left

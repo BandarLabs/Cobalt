@@ -1,0 +1,75 @@
+heading: ^[IVX]+\.$
+part: Book 1 = 17
+part: Book 2 = 10
+
+Ogilvy
+An astronomer at Ottershaw and a friend of the man who tells the story.
+> had I not met Ogilvy, the well-known astronomer, at Ottershaw
+" I might not have heard of the eruption at all had I not met Ogilvy, the well-known astronomer, at Ottershaw.
+
+The narrator's wife [My wife]
+The wife of the man who tells the story. They live at Woking.
+> I went for a walk with my wife
+> Woking
+" My wife pointed out to me the brightness of the red, green, and yellow signal lights hanging in a framework against the sky.
+
+Henderson
+A London journalist, the first to believe that the fallen star is hollow.
+> he saw Henderson, the London journalist, in his garden
+
+Stent
+The Astronomer Royal, who directs the digging round the cylinder.
+> a tall, fair-haired man that I afterwards learned was Stent, the Astronomer Royal
+" Stent was giving directions in a clear, high-pitched voice.
+
+Lord Hilton
+The lord of the manor at Horsell.
+> going over to see Lord Hilton, the lord of the manor
+
+Gregg
+The butcher, who comes to look with his little boy.
+> Gregg the butcher and his little boy
+
+The landlord {I knew the landlord had a horse and dog cart}
+He keeps the Spotted Dog and lets out his horse and dog cart.
+> for I knew the landlord had a horse and dog cart
+> "I must have a pound," said the landlord, "and I've no one to drive it."
+
+The artilleryman
+A driver in the artillery, the only one left of his gun.
+> turning its back upon the artilleryman
+> He was a driver in the artillery
+" The second monster followed the first, and at that the artilleryman began to crawl very cautiously across the hot heather ash towards Horsell.
+
+The lieutenant {It was a lieutenant and a couple of privates of the 8th Hussars}
+An officer of the 8th Hussars, met on the road to Weybridge.
+> It was a lieutenant and a couple of privates of the 8th Hussars
+> Weybridge
+
+The curate
+A clergyman whose church at Weybridge has been destroyed.
+> I do not clearly remember the arrival of the curate
+> All the work—all the Sunday schools
+" I do not clearly remember the arrival of the curate, so that probably I dozed.
+
+The narrator's brother [My brother]
+A medical student in London, the younger brother of the man who tells the story.
+> My younger brother was in London when the Martians fell at Woking
+> He was a medical student working for an imminent examination
+" My younger brother was in London when the Martians fell at Woking.
+
+Miss Elphinstone; The slender lady
+A quiet young woman with a revolver, met on the road out of London.
+> Miss Elphinstone
+> revolver
+> the slender lady
+
+Mrs. Elphinstone; The woman in white
+Her sister-in-law, who will not listen to reason.
+> Mrs. Elphinstone—that was the name of the woman in white—would listen to no reasoning
+" Mrs. Elphinstone—that was the name of the woman in white—would listen to no reasoning, ... agreed to my brother's suggestion.
+
+The captain {the captain lay off the Blackwater}
+The master of the steamer that takes passengers off the Essex coast.
+> but the captain lay off the Blackwater until five in the afternoon
+> Essex

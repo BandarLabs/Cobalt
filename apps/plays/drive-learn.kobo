@@ -1,0 +1,38 @@
+# sweep: --bare
+# Learning a part: the cue, a word, the first letters, the line, and going
+# over it again.
+wait-for-id company
+wait-for-id bill-earnest
+tap-id bill-earnest
+wait-for Title page
+tap-id part-4
+wait-for Act I
+tap-id menu
+tap-id learn
+wait-for Show the line
+clean
+shot plays-learn-covered
+tap-id word-1
+wait-idle
+clean
+shot plays-learn-one-word
+tap First letters
+wait-idle
+clean
+shot plays-learn-letters
+tap Show the line
+wait-for Knew it
+clean
+shot plays-learn-shown
+tap Go over again
+wait-for First letters
+# Closing the reader in the middle comes back to the same line.
+restart
+wait-for First letters
+clean
+shot plays-learn-after-restart
+tap-id show
+tap-id knew
+wait-for First letters
+tap Back
+wait-for Act I

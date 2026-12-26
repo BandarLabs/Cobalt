@@ -1,0 +1,10 @@
+with: rules
+heading: ^ *(Chapter|CHAPTER) [XVIL]+
+part: = 61
+
+Lady Catherine de Bourgh; Lady Catherine
+" I have been so fortunate as to be distinguished by the patronage of the Right Honourable Lady Catherine de Bourgh, widow of Sir Lewis de Bourgh,
+
+Kitty; Catherine
+- Lady Catherine
+" “Don't keep coughing so, Kitty, for heaven's sake!

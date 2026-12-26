@@ -1,0 +1,11 @@
+{
+  "id": "solitaire",
+  "display_name": "Solitaire",
+  "short_label": "Solitaire",
+  "summary": "Play Klondike, FreeCell and Spider with full court cards, numbered deals and undo back to the first move.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "cards",
+  "capabilities": [],
+  "page_description": "Klondike turning one card or three, FreeCell, and Spider in one, two or four suits. Every deal is numbered and has been won at least once by a solver. A tap moves a card when only one place will take it, and marks the places when there are more. Columns use the height of the page and close up only when they must. Undo goes back to the first move, even after closing the app, and each game waits where you left it. The court cards are drawn after the English pattern. Works offline."
+}

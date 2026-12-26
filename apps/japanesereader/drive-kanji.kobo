@@ -1,0 +1,57 @@
+# From a word to one of its kanji, which is added to those being learned, and
+# from there to another story that has it.
+wait-for Japanese stories
+tap-id story-0
+wait-for Buying Mittens
+page next
+wait-idle
+tap-id word-5-7
+wait-idle
+tap-id card-0
+wait-for Kanji
+clean
+shot japanesereader-entry-both
+tap-id kanji-325
+wait-for Made of
+expect Learn
+clean
+shot japanesereader-kanji-page
+tap-id learn
+wait-for Added
+clean
+shot japanesereader-kanji-added
+page next
+wait-for In the stories
+clean
+shot japanesereader-kanji-stories
+page next
+wait-for Tap Added to take it out
+clean
+shot japanesereader-kanji-stories-2
+tap-id met-7
+wait-for Ten Nights of Dreams
+clean
+shot japanesereader-visit
+tap-id menu
+wait-for Read on from here
+clean
+shot japanesereader-visit-options
+tap-at 536,1300
+wait-idle
+tap Back
+wait-for Tap Added to take it out
+tap Back
+wait-for Dictionary
+tap Back
+wait-for Buying Mittens
+clean
+shot japanesereader-kanji-back
+tap Back
+wait-idle
+tap Back
+wait-for Japanese stories
+# The kanji that was added is the first of the new ones.
+tap-id tab-learn
+wait-for To review today
+clean
+shot japanesereader-added

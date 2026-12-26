@@ -1,0 +1,54 @@
+# A cast list for Emma, up to the twenty-third chapter, as a sample of the
+# file this app reads. Names and chapters are from Project Gutenberg ebook 158.
+title: Emma
+author: Jane Austen
+part: Volume 1 = 18
+part: Volume 2 = 18
+part: Volume 3 = 19
+
+1 Emma Woodhouse
+1 = Emma
+1 : Handsome, clever and rich. She keeps house for her father at Hartfield.
+
+1 Mr. Woodhouse
+1 : Emma's father.
+
+1 Mr. Knightley
+1 : An old friend of the family, about seven or eight and thirty.
+
+1 Miss Taylor
+1 = Mrs. Weston
+1 : Emma's governess for sixteen years.
+
+1 Mr. Weston
+1 : He marries Miss Taylor.
+
+2 Frank Churchill
+2 : Mr. Weston's son, brought up by the Churchills.
+
+2 Mrs. Churchill
+
+3 Harriet Smith
+3 = Harriet
+3 : A girl of seventeen, a parlour-boarder at Mrs. Goddard's school.
+
+3 Mrs. Goddard
+3 : Mistress of a school.
+
+2 Miss Bates
+3 : A great talker upon little matters. She lives with her mother.
+
+3 Mrs. Bates
+3 : A very old lady, the widow of a former vicar of Highbury.
+
+1 Mr. Elton
+23 = Philip Elton
+
+4 Robert Martin
+
+10 Jane Fairfax
+
+19 Colonel Campbell
+
+22 Augusta Hawkins
+22 = Mrs. Elton

@@ -1,0 +1,70 @@
+# Every main screen, from the first level to the list, the rules, a restart and
+# the solution.
+wait-for-id game-more
+expect Sokoban
+expect Easy 1
+expect Pushes 0 · Fewest 5
+expect Microban, level 21. Push every crate onto a ring.
+shot floor
+# Pick up a crate, let it go, pick it up again and push it.
+tap-id cell-23
+expect Tap a dot to push the crate there, or the crate to let go.
+shot dots
+tap-id cell-23
+expect-missing Tap a dot to push the crate there, or the crate to let go.
+tap-id cell-23
+tap-id cell-16
+expect Pushes 1 · Fewest 5
+expect-missing Push every crate onto a ring.
+shot pushed
+# Walk, then take back the walk and the push.
+tap-id cell-33
+tap-id game-undo
+tap-id game-undo
+expect Pushes 0 · Fewest 5
+tap-id game-undo
+expect Nothing to undo yet.
+# A crate against the wall above with no ring along it.
+tap-id cell-23
+tap-id cell-9
+expect The crossed crate can no longer reach a ring. Undo takes it back.
+shot stuck
+restart
+wait-for-id game-more
+expect The crossed crate can no longer reach a ring. Undo takes it back.
+# A restart asks nothing, because Undo brings the game back.
+tap-id restart
+expect Pushes 0 · Fewest 5
+expect Every crate is back. Undo returns to where you were.
+tap-id game-undo
+expect Pushes 2 · Fewest 5
+tap-id restart
+tap-id game-more
+shot menu
+tap-id game-more
+# The solution, one push at a time.
+tap-id game-more
+tap-id solution
+expect Pushes 0 of 5
+tap-id page-next
+tap-id page-next
+expect Step 2 of 5. The framed crate has moved.
+shot solution
+tap Back
+expect Pushes 0 · Fewest 5
+tap-id game-rules
+wait-for Rules
+shot rules
+tap Back
+tap-id levels
+expect Fewest pushes first
+shot levels
+tap-id page-next
+shot levels-next
+tap-id grade-expert
+shot levels-expert
+tap-id page-next
+tap-id page-next
+tap-id level-313
+expect Pushes 0 · Fewest 76
+shot expert

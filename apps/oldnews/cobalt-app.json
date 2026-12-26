@@ -1,0 +1,12 @@
+{
+  "id": "oldnews",
+  "display_name": "Old Newspapers",
+  "short_label": "Old Newspapers",
+  "summary": "Read an American newspaper page from this date long ago.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "news",
+  "capabilities": [
+    "network"
+  ]
+}

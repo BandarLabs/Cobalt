@@ -1,0 +1,75 @@
+# Chess Books with nothing sent: the shelf, a book, a game and its menu.
+wait-for Chess Fundamentals
+expect Common Sense in Chess
+expect kobo send FILE
+expect-missing Continue
+expect-missing could not
+clean
+shot chessbooks-shelf
+tap How to use
+wait-for Reading a game
+clean
+shot chessbooks-help
+page next
+clean
+shot chessbooks-help-next
+tap-id 4294967295
+wait-for Common Sense in Chess
+# The contents of a book, and an example with a board under words.
+tap Chess Fundamentals
+wait-for 1. Some simple mates
+clean
+shot chessbooks-contents
+tap 1. Some simple mates
+wait-for Example 1
+clean
+shot chessbooks-example
+page next
+clean
+shot chessbooks-example-next
+tap-id 4294967295
+wait-for 1. Some simple mates
+# A whole game. The board stays and the move and its notes change under it.
+tap-paged Game 1
+wait-for Capablanca
+clean
+shot chessbooks-game
+page next
+page next
+page next
+page next
+clean
+shot chessbooks-moves
+# The side of the board turns too, and its middle opens the menu.
+tap-id square-h4
+tap-id square-a4
+tap-id square-d4
+wait-for Read the game as text
+clean
+shot chessbooks-menu
+tap Read the game as text
+clean
+shot chessbooks-text
+tap-id 4294967295
+tap-id square-d4
+wait-for Turn the board round
+tap Turn the board round
+clean
+shot chessbooks-turned
+tap-id square-d4
+tap Turn the board round
+# Closing and opening again comes back to the same move.
+restart
+tap-id square-d4
+wait-for Read the game as text
+tap-id 4294967295
+tap-id 4294967295
+wait-for Game 1
+tap-id 4294967295
+wait-for Continue
+clean
+shot chessbooks-shelf-continue
+# The second book.
+tap Common Sense in Chess
+clean
+shot chessbooks-second-book

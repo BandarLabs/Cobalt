@@ -1,0 +1,233 @@
+title: War and Peace
+author: Leo Tolstoy
+edition: the translation by Louise and Aylmer Maude
+part: Book 1 = 28
+part: Book 2 = 21
+part: Book 3 = 19
+part: Book 4 = 16
+part: Book 5 = 22
+part: Book 6 = 26
+part: Book 7 = 13
+part: Book 8 = 22
+part: Book 9 = 23
+part: Book 10 = 39
+part: Book 11 = 34
+part: Book 12 = 16
+part: Book 13 = 19
+part: Book 14 = 19
+part: Book 15 = 20
+part: First epilogue = 16
+part: Second epilogue = 12
+
+1 Anna Pavlovna Scherer
+1 = Anna Pavlovna
+1 = Annette
+1 : A maid of honour and favourite of the Empress, who gives evening receptions in Petersburg.
+
+1 Prince Vasili Kuragin
+1 = Prince Vasili
+2 : A man of high rank and importance at court. Hippolyte, Anatole and Helene are his children.
+
+1 Hippolyte
+1 : Prince Vasili's elder son. His father calls him a quiet fool.
+
+9 Anatole Kuragin
+1 = Anatole
+1 : Prince Vasili's younger son. His father calls him an active fool.
+
+1 Lise Meinen
+1 = Lise
+2 = little princess
+4 : Prince Andrew's young wife, who is expecting a child.
+
+51 Prince Nicholas Bolkonski
+1 = Prince Bolkonski
+25 : Father of Prince Andrew and Princess Mary. A retired general, rich, clever and hard, who lives in the country.
+
+1 Princess Mary Bolkonskaya
+1 = Princess Mary
+1 = Mary Bolkonskaya
+52 = Marie
+344 = Countess Mary
+25 : Prince Andrew's sister, who lives in the country with her strict father.
+
+1 Kutuzov
+4 = Michael Ilarionovich Kutuzov
+29 : Commander in chief of the Russian army abroad in 1805.
+
+3 Napoleon
+3 = Bonaparte
+1 = Buonaparte
+1 : Ruler of the French, and the talk of every drawing room.
+
+1 Emperor Alexander
+328 = Alexander I
+1 : Emperor of Russia.
+
+2 Helene
+51 = Lelya
+2 : Prince Vasili's daughter, known for her beauty.
+
+117 Pierre Bezukhov
+2 = Pierre
+2 = Monsieur Pierre
+2 : A stout young man, the illegitimate son of Count Bezukhov, new to society.
+
+2 Count Bezukhov
+2 : A grandee of Catherine's time, dying in Moscow. Pierre is his son.
+
+4 Prince Andrew Bolkonski
+4 = Prince Andrew
+28 = Andrusha
+4 : Lise's husband, an aide-de-camp of Kutuzov's. Handsome, and weary of society.
+
+4 Anna Mikhaylovna
+4 = Princess Drubetskaya
+4 : Boris's mother. Of one of the best families in Russia, poor, and tireless in asking favours for her son.
+
+90 Boris Drubetskoy
+4 = Boris
+11 : Anna Mikhaylovna's son, tall and fair, an officer.
+
+9 Dolokhov
+9 : An officer of the Semenov regiment, a gambler and duellist, who lives with Anatole.
+
+10 Countess Rostova
+15 : Wife of Count Ilya Rostov, and mother of Vera, Nicholas, Natasha and Petya. She keeps a big house in Moscow.
+
+11 Natasha
+128 = Natasha Rostova
+127 = Natalie
+11 : The Rostovs' younger daughter, thirteen when the book opens.
+
+25 Nicholas Rostov
+11 = Nicholas
+55 = Nikolenka
+12 = Rostov
+32 : The Rostovs' eldest son, who leaves the university to join the hussars.
+
+11 Sonya
+12 : Count Rostov's niece, brought up with his children. Slender and dark, and fond of Nicholas.
+
+11 Petya
+11 : The Rostovs' youngest child.
+
+12 Vera
+12 : The Rostovs' elder daughter, good-looking and hard to like.
+
+12 Julie Karagina
+12 = Julie
+12 : A young lady of Moscow.
+131 : A young lady of Moscow, and a friend Princess Mary writes to.
+
+14 Berg
+14 : An officer who pays attention to Vera.
+
+62 Count Ilya Rostov
+15 = Ilya Rostov
+15 = Count Rostov
+15 : Head of the Rostov family in Moscow, a generous host.
+
+18 Marya Dmitrievna Akhrosimova
+18 = Marya Dmitrievna
+18 : A Moscow lady known for common sense and plain speaking, called the terrible dragon.
+
+18 Shinshin
+18 : An old bachelor, the countess's cousin, known in Moscow for his sharp tongue.
+
+21 Catiche
+21 : The eldest of the three princesses, Count Bezukhov's nieces, who live in his house.
+
+25 Mademoiselle Bourienne
+25 : Princess Mary's French companion.
+
+25 Michael Ivanovich
+25 : The architect on old Prince Bolkonski's estate, who dines at his table.
+
+26 Tikhon
+26 : Old Prince Bolkonski's servant, who keeps the order of his day.
+
+30 Nesvitski
+30 : A stout, good-humoured staff officer, a comrade of Prince Andrew's.
+
+30 Zherkov
+30 : A hussar cornet, once one of Dolokhov's wild set.
+
+30 Timokhin
+30 : A red-nosed infantry captain in Dolokhov's regiment.
+
+32 Denisov
+32 = Vaska Denisov
+32 : A cavalry captain, Nicholas Rostov's squadron commander, who shares his quarters.
+
+32 Telyanin
+32 : A small officer in Denisov's squadron, disliked by the others.
+
+32 Lavrushka
+32 : Denisov's orderly, known to the whole regiment as a rogue.
+
+36 Bagration
+36 = Prince Bagration
+36 : A Russian general, commander of the rear guard.
+
+38 Bilibin
+38 : A Russian diplomat known for his wit, a friend of Prince Andrew's.
+
+43 Tushin
+43 : A small artillery captain with kindly eyes, met without his boots.
+
+52 Alpatych
+194 = Yakov Alpatych
+52 : Overseer of the Bolkonskis' estate.
+
+70 Count Rostopchin
+70 = Rostopchin
+70 : A leading man in Moscow society.
+
+76 Praskovya Savishna
+76 : Princess Mary's old nurse.
+
+78 Iogel
+79 : A dancing master in Moscow, who gives balls for the young.
+
+86 Joseph Alexeevich Bazdeev
+86 = Bazdeev
+86 = Joseph Alexeevich
+86 : An old man met on the road, one of the best-known Freemasons.
+
+86 Willarski
+86 = Count Willarski
+86 : A Freemason in Petersburg.
+
+110 Speranski
+110 : A reformer at the height of his fame in 1809.
+
+117 Mitenka
+117 : Steward of the Rostovs' affairs.
+
+124 Dron
+124 : Village elder at Bogucharovo, Prince Andrew's estate.
+
+148 Metivier
+148 : A fashionable French doctor in Moscow.
+
+161 Balaga
+161 : A troyka driver who works for Dolokhov and Anatole.
+
+166 Dessalles
+166 : The tutor Prince Andrew brought from abroad for his son.
+
+170 Balashev
+170 = General Balashev
+170 : An adjutant general close to the Emperor Alexander.
+
+179 Ilyin
+179 : A young officer in Nicholas Rostov's regiment, under his protection.
+
+257 Ramballe
+257 : A French captain in Moscow.
+
+275 Platon Karataev
+275 = Platon
+275 = Karataev
+275 : A soldier of peasant birth, met as a prisoner in Moscow.

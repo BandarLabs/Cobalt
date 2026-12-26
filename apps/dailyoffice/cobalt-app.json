@@ -1,0 +1,13 @@
+{
+  "id": "dailyoffice",
+  "display_name": "Daily Office",
+  "short_label": "Daily Office",
+  "summary": "Morning and evening prayer for the day, with its psalms and readings.",
+  "page_description": "Morning and Evening Prayer from the 1979 Book of Common Prayer, Rite Two, set in order for any date from 1980 to 2199. The psalms, readings, canticles and collects of the day are in their places. Nothing is fetched, so it works without Wi-Fi.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "sunrise",
+  "capabilities": [
+    "frontlight-control"
+  ]
+}

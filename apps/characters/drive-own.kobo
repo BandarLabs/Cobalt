@@ -1,0 +1,57 @@
+# sweep: --bare
+# A list for a book of the owner's own, written on the reader.
+wait-idle
+tap-id add-book
+wait-for The title of the book
+expect kobo send FILE --to characters
+clean
+shot characters-new-book
+tap-id new-title
+type Cranford
+tap Save
+tap-id new-add
+wait-for Say how far you have read
+tap-id where
+wait-for The last chapter you have finished
+type 1
+tap Save
+wait-for Nobody is listed as far as you have read
+tap-id add-person
+wait-for What the book calls them
+tap-id new-name
+type Miss Deborah Jenkyns
+tap Save
+wait-for Met by the end of chapter 1
+clean
+shot characters-new-person
+tap-id new-add
+wait-for Write a note
+tap-id menu
+tap-id add-name
+type Miss Jenkyns
+tap Save
+wait-for Write a note
+clean
+shot characters-own-person
+tap-id 4294967295
+wait-for One back
+# Back before the chapter she was met in, she is not there.
+tap-id back-one
+wait-for Chapter 1 read
+expect-missing Miss Deborah Jenkyns
+# The list can be saved for another reader or another book club.
+tap-id menu
+tap-id copy
+wait-for Cranford
+clean
+shot characters-copy
+tap-id 4294967295
+tap-id menu
+tap-id remove
+wait-for Remove this list?
+clean
+shot characters-remove
+tap-id remove-yes
+wait-for The list for Cranford is removed.
+clean
+shot characters-front-notice

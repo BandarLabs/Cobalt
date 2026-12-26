@@ -1,0 +1,72 @@
+# A reader that has never been sent a calendar: the dates are there, and the
+# app says how to add one. Nothing here depends on the day it runs on. To see
+# the week the files were made for, start the simulator with
+# KOBO_SIM_CLOCK_MILLIS=1797420000000.
+wait-for No calendars yet
+expect Add a timetable
+clean
+shot first
+tap Month
+wait-for No calendars yet.
+clean
+shot month-empty
+tap-id later
+wait-idle
+tap Month
+wait-for No calendars yet.
+tap Calendars
+wait-for Add a calendar
+expect kobo send FILE
+clean
+shot add
+tap Check for a sent file
+wait-for No new file has come
+# Two calendar files come from the computer.
+companion send apps/calendar/fixtures/family.ics --to calendar --sim
+companion send apps/calendar/fixtures/work.ics --to calendar --sim
+tap Check for a sent file
+wait-for Work
+expect Family
+clean
+shot calendars
+tap Family
+wait-for Show in Calendar
+clean
+shot one-calendar
+tap Back
+wait-for Add a calendar
+tap-id settings
+wait-for 12-hour clock
+clean
+shot settings
+tap Back
+tap Today
+wait-idle
+expect-missing No calendars yet
+clean
+shot day
+tap-id event-0
+wait-for When
+expect Calendar
+clean
+shot event
+tap Back
+tap Week
+wait-idle
+clean
+shot week
+tap-id later
+wait-idle
+clean
+shot week-later
+tap Month
+wait-idle
+clean
+shot month
+tap-at 536 700
+wait-idle
+clean
+shot day-from-month
+tap Back
+wait-idle
+expect-missing No calendars yet

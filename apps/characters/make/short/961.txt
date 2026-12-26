@@ -1,0 +1,30 @@
+with: rules
+heading: ^Chapter [A-Z][a-z]+([ -][A-Za-z]+)?$
+part: = 24
+
+Glinda; Glinda the Good; The Sorceress
+" So Glinda locked herself in her own Room of Magic and Dorothy and Ozma waited patiently for her to come out again.
+
+The Wizard; The Wizard of Oz
+" I advise you to send the Wizard of Oz to them, and let him inform them that it is against the laws of Oz to fight
+
+The Su-dic; The Supreme Dictator
+" You have broken our laws by coming here; and whoever you are the Supreme Dictator must fix your punishment.
+
+The Scarecrow
+" The farmer placed the Scarecrow on a pole in his cornfield and it came to life in a curious manner.
+
+Scraps; The Patchwork Girl
+" Another counsellor was Scraps, the Patchwork Girl of Oz, who was made of a gaudy patchwork quilt
+
+Cap'n Bill
+" His name was Cap'n Bill and he had come to the Land of Oz with Trot
+
+The Cowardly Lion
+" They were glad the Cowardly Lion was to join them
+
+The Tin Woodman
+" It is my duty to Ozma to go," asserted the Tin Woodman.
+
+Rora; Rora Flathead
+" Now, my wife, Rora Flathead, having four cans of brains, had become a wonderful witch

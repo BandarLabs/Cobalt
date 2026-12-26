@@ -1,0 +1,11 @@
+{
+  "id": "japanesereader",
+  "display_name": "Japanese Reader",
+  "short_label": "Japanese Reader",
+  "summary": "Read ten Japanese stories, look up their words, and learn the thousand commonest kanji.",
+  "page_description": "Read ten Japanese stories by Natsume Sōseki, Miyazawa Kenji and others, printed with the readings of their kanji, across the page or down it. Tap a word for its meaning, and a kanji of the word for its strokes, parts, readings and the other stories it is in. Learn the thousand commonest kanji a few a day. Those you know are asked again after longer and longer rests.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "book",
+  "capabilities": []
+}

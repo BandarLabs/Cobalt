@@ -1,0 +1,802 @@
+# Life-and-death problems for the app. Made by tools/problems.mjs; do not edit.
+#
+# A problem is a line with its id and what Black must do; the part of a 19-line
+# board to show, as left, top, columns and rows; the black and the white stones;
+# and one line for each position in which Black is to play. There, "+" is a move
+# that wins, followed by White's best answer and the line to go on from; "-" is
+# a move that loses, followed by the moves that show it; "~" only makes a ko.
+# The move ".." stands for every move not listed.
+
+s1 kill
+0 0 8 6
+black dadbccdccdaebece
+white cabbcbacbc
++aa -baaa -abaa -adaa -bdaa -..aa
+
+s2 live
+3 0 9 6
+black fajafbgbhbibjbhc
+white eakaebkbecicjckcedfdgdhdid
+-gaha +ha -iaga -fcha -gcha -..ha
+
+s3 live
+3 0 9 6
+black fajafbgbibjbhcic
+white eakaebkbecfcjckcfdgdhdidjd
+-gaha +ha -iaha -hbha -gcha -..ha
+
+s4 kill
+4 0 9 6
+black falafblbfclcfdgdkdldgeheiejeke
+white gahajakagbkbgchcjckchdidjd
+-iaib -hbib +ib -jbib -icib -..ib
+
+s5 live
+0 0 8 6
+black dacbdbacbccc
+white eaebdcecadbdcddd
+~aa +ba -caaabaab -abba ~bb -..babbaa
+
+s6 kill
+0 0 8 6
+black eaebccdcecadbdcd
+white daabcbacbc
+-aabadbca +ba -cabadbca -bbbadbca ~db -..badbca
+
+s7 live
+3 0 11 6
+black faialafbgbhbibjblb
+white eamaebmbecfcgchcicjckclcmc
+~ga ~ha -jakb ~ka +kb ~..
+
+s8 kill
+4 0 9 6
+black faialafblbfclcfdgdkdldgeheiejeke
+white gakagbjbkbgchcjckchdidjd
+-haib -jaha -hbib +ib -ichb -..ib
+
+s9 kill
+4 0 8 6
+black fakafbkbfckcfdgdkdgeheiejeke
+white hajagbjbhcjchdidjd
+-gaibgchb -iaib -hbib +ib -gcibgahb -icib -..ib
+
+s10 live
+4 0 9 6
+black gakagbhbkbhcjckchdid
+white faialafbjblbfcgclcgdkdldgeheiejeke
+-haib -jaib +ib -icja -jdib -..ib
+
+s11 kill
+0 0 8 6
+black eaabebecddedaebecede
+white cadadbccdcadbdcd
+-aabb -babbbcaa +bb -cbbb -acbb -bcbbbaaa -..bb
+
+s12 live
+3 0 9 6
+black fagajafbfcgcicjcgdhdid
+white eakaebkbeckcedfdjdkdfegeheieje
+~ha -iahb -gbiahbjb +hb ~ib -jbhbhaib -hciahbjb -..hbhaib
+
+s13 kill
+4 0 8 6
+black fakafbkbfckcfdjdkdfegeheieje
+white gahajagbhbjbgcjcgdhd
+-iaic -ibic -hcic +icib1 -idic -..ic
+-hcid +id -..id
+
+s14 live
+4 0 8 6
+black gagbhbjbhcic
+white fakafbkbfcgckcgdhdidjdkd
+-haia +iaja1 -jaia -ibha -jcia -..ia
+-hajc -ibjc +jc ~..
+
+s15 live
+0 0 8 6
+black aacaabdbacbccc
+white eaebecadbdcddded
+-bada -dabb +bbda1 -cbba -dcbb -..bb
+-badc -cbdc +dc ~..
+
+s16 kill
+5 0 8 6
+black galagblbgclcgdkdldgeheiejeke
+white hakahbkbhcjckchdidjd
+-iaib -jaib +ibia1 -jbib -icib -..ib
+-jajb +jb -icjb -..jb
+
+s17 kill
+0 0 8 6
+black eaebecadbdcddded
+white dacbdbacbcccdc
+-aababbab +babb1 -caba -abbabbaa -bbbaaaab -..ba
++aa -caaabaca ~ab ~..
+
+s18 live
+0 0 8 6
+black aacabbbcccbd
+white dadbdccdddaebece
+-baab -abad +cbab1 ~ac ~ad ~..
+-baac +ac ~ad ~..
+
+s19 kill
+4 0 9 6
+black falafblbfcgciclcgdkdldgeheiejeke
+white gajakagbhbkbjckchdidjd
+-haib -iaibhcha +ibia1 -jbib -hcibiaha -..ib
+-jbhc +hc -..hc
+
+s20 live
+3 0 9 6
+black fajafbgbhbhcicjc
+white eakaebkbecfcgckcgdhdidjdkd
+-gaia ~ha -iajb -ibha +jbha1 -..haiajb
+-gaia +ia -ibga -..ia
+
+s21 live
+5 0 9 6
+black lahbkblbhcicjckc
+white gamagbjbmbgclcmcgdhdidjdkdld
+-haja -iaja +jaia1 -kaha -ibja -..ja
+~ha -kaha +ib ~..
+
+s22 kill
+0 0 8 6
+black dadbdcddaebecede
+white aacacbccadbdcd
+-baabbbbc ~ab +bbab1 -acabbbbc -bcbbabac -..abbbbc
+-babc -acbc +bc -..bc
+
+s23 kill
+4 0 9 6
+black fagakalafblbfclcfdldfegeheiejekele
+white hajagbhbjbkbgckcgdhdjdkd
+-iaic -ibic -hcic +icib1 -jcic -idic -..ic
+-hcid -jcid +id -..id
+
+s24 live
+3 0 9 6
+black fajafbhbjbfcgchc
+white eakaebkbecicjckcedfdgdhdid
+~ga -haib -iaga -gbha +ibga1 -..gahaib
++ha -iaha -gbha -..ha
+
+s25 kill
+0 0 8 6
+black eacbebeccdddedaebece
+white dadbacbcccdcadbd
+-aaca ~ba -cabaabbb ~ab +bbba1 -..baabbb
+-aaab -caab +ab -..ab
+
+s26 live
+4 0 9 6
+black gakagbhbjbkbhc
+white falafblbfcgckclcgdhdidjdkd
+-haia +iaib1 -jaia -ibia -icia -jcia -..ia
+-haic -jaic +ic -jcic -..ic
+
+s27 kill
+4 0 9 6
+black fahalafblbfcgclcgdkdldgeheiejeke
+white gajakahbjbkbhcjckchdid
+-iaibhagb +gbia1 ~ib -icgbibia -jdgbiaib -..gbiaib
++ga ~ib ~ic ~jd ~..
+
+s28 live
+4 0 9 6
+black kagbhbjbkbhcjcidjd
+white falafbiblbfcgckclcgdkdgeheiejeke
+-gaia -haia +iaha1 -jaga -icia -hdia -..ia
++ga -jaga +ic ~hd ~..
+
+s29 live
+0 0 8 6
+black cbdbacbcccdc
+white eaebecadbdcddded
+-aadacabb +bada1 -caaabaab -dababbaa -abba -bbaabada -..babbaa
+-aaca -caab +ab -bbaa -..ab
+
+s30 kill
+5 0 9 6
+black gamagbmbgclcmcgdhdidjdkdld
+white halahbkblbhcicjc
+-iajajbib +jaia1 -kaja -ibja -jbjaiaib -kcjajbib -..ja
+-kajb -ibjb +jb -kcjb -..jb
+
+s31 kill
+3 0 9 6
+black eakaebkbeckcedfdgdhdidjdkd
+white fagajafbjbgchcicjc
+-hahbfcia -iahb -gbhb +hbha1 -ibhb -fchahbib -..hb
+-iaib -gbib +ib -fcib -..ib
+
+s32 live
+5 0 9 6
+black hajakahblbhcjclchdidjd
+white gamagbjbmbgcmcgdkdldmdgeheiejeke
+-iaib -laib +ibkb1 -kbib -icib -kcib -..ib
+-iakc ~la -ickc +kc ~..
+
+s33 kill
+3 0 11 6
+black eakamaebmbecfcgchcicjckclcmc
+white falafbgbhbibkblb
+-gajb -hajb -iajb -jajb +jbha1 -..jb
+~ia +ja ~la ~kb ~lb ~..
+
+s34 live
+3 0 10 6
+black faiajakafbgbgchcjckc
+white ealaebiblbecfclcfdgdhdidjdkdld
+-gahb -haic -hbic -jbic -kbic +icjb1 -..ic
+-gahb -hakb -hbkb +kb -..kb
+
+s35 kill
+0 0 8 6
+black eaebaceccdddedaebece
+white cadadbccdcadbd
+-aabbabbc ~ba ~ab +bbbc1 -cbabbbbcaaba ~bc -..abbbbcaaba
+~aa -baabaacb +ab -cbabaaba -..abaaba
+
+s36 live
+0 0 8 6
+black eabbcbdbeb
+white fafbccdcecfcadbdcd
+~aa -baabaaac ~ca -dabaacaa +abba1 ~ac ~bc ~..
+-aaca +ca -daaa -acca -bcca -..ca
+
+s37 kill
+3 0 9 6
+black eahakaebkbecjckcedjdeefegeheieje
+white fagajafbibjbfcicfdhdid
+-iagd -gbhbgcgd -hbgdgbhciagchahb -gcgdgbhb -hchbgcgd +gdhb1 -..gd
+-gbgc +gc -hcgc -..gc
+
+s38 live
+4 0 9 6
+black gakagbgchcicjckc
+white falafblbfclcfdgdhdidjdkdld
+-hajaibkb ~ia -jahaibkb -hbia -ibkbhaja -jbiahaib +kbia1 -..iaibkbhaja
+-haib -jaib -hbja +ib -jbha -..ib
+
+s39 kill
+0 0 8 6
+black eaebeccdddedaebece
+white cadadbccdcadbd
+-aabbabbc -babbabaaacbc ~ab +bbab1 -cbbaabbc -acabbbbcaaba ~bc -..abbbbcaaba
+~aa -babcaacb -cbbaacbc -acbcaaba +bc -..bcaaba
+
+s40 live
+0 0 8 6
+black dadbccdcbdcd
+white eaebacecddedaebecede
+-aabb ~ba -cabbbaab ~ab +bbab1 -cbbabbad -bcabbbadcaaa ~ad -..cabbbcabadbacb
+~aa -baad ~ca -cbad -bcadcaaa +ad -..adcaaa
+
+s41 kill
+0 0 8 6
+black aadadbdcddaebecede
+white abcbacccadbd
++baca1 -cababbbc -bbbacabc -bcba -cdba -..ba
++bbbc2 -bcbb -cdbb -..bb
+-aaba +ba -bbba -cdba -..ba
+
+s42 live
+5 0 9 6
+black hahbjbkbhcicjc
+white gajamagbmbgckclcmcgdhdidjdkd
++iaka1 -kaia -laia -ibia -lbia -..ia
++laka2 -ibla -lbla -..la
+~ja -iblb +lb -..lbjala
+
+s43 live
+0 0 8 6
+black bbbcadbd
+white aadadbccdccdaebece
+-baab -caab +abba1 -cbab -acba -..ab
++caba2 -cbca -acca -..ca
+~aa +cb -accb -..cbaaca
+
+s44 kill
+5 0 8 6
+black galagblbgcjclcgdhdldheiejekele
+white hahbkbhcickcidjdkd
+-iaka -jajbiaka -kajaibjb -ibjb +jbja1 -..jb
+-iaib -kaibjbjc +ibia2 -..ib
+-kajb -ibjb +jb -jcjb -..jb
+
+s45 kill
+0 0 8 6
+black daabdbdcddaebecede
+white cabbcbccadcd
+~aa ~ba ~ac ~bc +bdaa1 ~..
++baac2 +ac ~bc ~..
++bc ~..
+
+s46 live
+0 0 8 6
+black cabbcbdbadbd
+white eaebacccdceccdaebece
+-aabc -baab -dabc -abbc +bcab1 -..bc
++aaab2 -bada -daba -..aabaab
+-bada ~da +ac ~..
+
+s47 kill
+0 0 8 6
+black aaeabbebecadedaebecedeee
+white cadaacbcdcbdcddd
+-bacbdbab -abcbdbba +cbdb1 -dbcbbaab -cccb -..cb
++baab2 +abba3 -cc -..baabccabbb
++cc -..ccbabb
++cc -..ccabbb
+
+s48 live
+0 0 8 6
+black dadbccdcadbdcd
+white eaebacbcecddedaebecede
+-aabb ~ba -cababbcb ~ab +bbca1 -cbbbbaca -..cabbcb
+-aacb -bacb +ab +cbba2 -..cb
++aa +ab -..ab
+
+s49 kill
+0 0 8 6
+black eaabcbebecedaebecedeee
+white cadadbdcadbdcddd
+-aaba +babb1 -bbba -acba -bcba -ccba -..ba
+-aaac -acaabccc +bccc2 -ccbc -..aabcac
+~aa +bb +ac ~..
+
+s50 live
+0 0 8 6
+black daabbbacccdc
+white eaebecadbdcddded
+-aaca ~ba -cadb -cbba +dbba1 -bcbacadb -..bacadb
+-aaca +cabc2 -cbaa -bcca -..ca
++aa -cbaa -..cb
+
+s51 live
+0 0 8 6
+black cadadbccdcadbdcd
+white eabbebecddedaebecede
+-aaab -baab +abba1 -cbba -acba -bcab -..ab
+-aabc -cbbc -accb +bcaa2 -..bc
++cb -accb ~..
+
+s52 kill
+4 0 9 6
+black falafblbfclcfdgdhdidjdkdld
+white gakagbjbgchcicjckc
+-haiahbkb +iaha1 -jaiahbkb ~hb -ibiahbkb ~kb -..iahbkb
+-jaibjakb -hbjakbib +ib +kbja2 -..ibkbja
+-hbib +ib -..ib
+
+s53 kill
+4 0 9 6
+black falafblbfcgclcgdhdidjdkdld
+white gakahbkbhcicjckc
+-haiagbjb +iaja1 -jaiagbjb ~gb -ibiagbjb ~jb -..iagbjb
+-haibhagb +gbha2 +ib -jbhagbib -..ibgbha
++ib -jbib -..ib
+
+s54 live
+0 0 8 6
+black daeacbebacbccc
+white cafafbdcecfcadbdcddd
+-aadbbada +baab1 -abba -bbdbbada -dbbaaaab -..babbaaabba
+~aa -caaa ~bb +dbbb2 ~..
++aa -caaa -..ca
+
+s55 live
+3 0 10 6
+black fakafbgbhbjbhcic
+white eahalaebiblbecfcgckclcgdhdidjdkd
+-gajc +iakb1 -jaiagaia -kbia -jcia -..ia
++gaja2 +jajc3 ~ib +jcja4 ~..
+-haka -ibka +jc ~..
++ga -ibga -..ibiaga
++ga -ibga ~..
+
+s56 kill
+0 0 8 6
+black eaebccecadedaebecedeee
+white cadaabdbacdccddd
+-aababcbdbbcb -babcbdcbbbaa -bbbcbdcbaaba -cbbabcbd +bcba1 -bdbcbacbbbaa -..bc
++bbbd2 -cbbd +bd -..bdbbcb
++aa -..cb
+
+s57 kill
+0 0 8 6
+black aaeaebecadbdcddded
+white cadbacbccc
+~ba ~da -abbbdadc +bbba1 -cbdabbdcbaabbabb ~dc -..baabbbdadc
+-daabdccb +abcb2 -cbab -dcabdacb -..ab
+-aaab -daab +ab -bbab -dcab -..ab
+
+s58 live
+0 0 8 6
+black cadadbbcdcadbd
+white eacbebeccdddedaebece
+-aabbabcc -baccabbb -abccbabb ~bb -acbb +ccbb1 -..babbcccadaaaca
+-aaab +baaa2 +abaa3 -acba -..baabac
++ab -acab -..ac
++ba -acba ~..
+
+s59 live
+0 0 8 6
+black cbdbdcadbdcddd
+white daeabbebecedaebecedeee
+-aabc ~ba +caac1 ~ab -acbacaabbccc ~bc -ccba -..abcabcbaac
+-aabc ~ba ~ab +bcba2 -ccba -..babccc
+-aacc +ab -..cc
+
+s60 kill
+3 0 10 6
+black eaialaebgblbeclcedfdgdhdidjdkdld
+white fajakafbkbgchcicjckc
+~ga -hafc ~hb -ibhbfcgahajbhaia -jbgafchbhaibhaia +fcha1 -..gahbibfcha
+~ga ~hb +ibga2 -jbhbgaib -..hbibga
++hb -jbhb -..hb
+
+s61 live
+3 0 9 6
+black fagajafbjbfcgcjc
+white eakaebkbeckcedfdgdhdidjdkd
+-hahbibhc -iahb -gbha +hbib1 -ibhbhahc -hchbhaib -ichb -..hb
+-haic ~ia -gbia ~hc +ichc2 -..iahaic
+-haia +ia -gbha -..ia
+
+s62 kill
+4 0 9 6
+black falafblbfckclcfdjdkdfegeheieje
+white gakagbjbkbicjcgdhdid
+-haiahbgcibhc -iagc -jahaiagc -hbgchaib -ibhaiagc +gcia1 -hcgc -..gc
+-hahb +hbha2 -ibhb -hchb -..hb
+-ibhc +hc -..hc
+
+s63 live
+0 0 8 6
+black cadadbccadbd
+white aaeaebeccdddedaebece
+-babbabbccbacadaa ~ab +bbab1 -cbab -acabbbbcacad ~bc -dcabbbbcacbcacad -..abbbbcbaacadbd
++baac2 -cbac -acbcacad +bc -dcbcacbcacad -..bcbaacadbd
+-cbbc +bc -dcbcadcb -..bcadbd
+
+s64 kill
+0 0 8 6
+black aaeaebecddedaebecede
+white dadbacccdcadbd
+-babb -cabb -abbbcdbaabaa +bbba1 -cbca -bcbb -cdbabbabcacb -..bb
++caab2 ~ab -cbcabcab -bcabcacb -cdabcacb -..caabcdcbbcabbb
++ba ~cb ~bc ~cd ~..
+
+s65 kill
+5 0 8 6
+black galagblbgclcgdkdldgeheiejeke
+white hakahbkbhckcidjd
+-iaibjbjajcic -jaibjbjchdia -ibjbiaichdja +jbib1 -icibhdjc -jcjbibicjaia -hdibicjc -..jb
+-iajajcic -jajchdia -icjc +jcja2 -hdjaicjc -..jc
++ia -hdic -..ic
+
+s66 live
+4 0 9 6
+black gahakakbgcjckchdidjd
+white faialafblbfclcfdgdkdldgeheiejeke
+-jaibhbic -gbib -hbibicgbjahc +ibhb1 -jbhb -hcib -icgbhbibjahc -..ib
+~ja -gbhcjaha -jbgbhcha +hcgb2 -icjagbhc -..jagbhc
+-gaja ~ha +ja -jbha -icha -..jahaga
+
+s67 kill
+4 0 9 6
+black falafblbfciclcfdgdkdldgeheiejeke
+white gakagbkbgchcjckchdid
+-haib -iaib -jaib -hbib +ibia1 -jbib -jdib -..ib
+-hahbjajb -jajbhahb -hbjbjdha -jbhbjdja +jdhb2 -..hbjajb
++ha -jajb -jbja -..jb
+
+s68 live
+0 0 12 6
+black eajaebfbgbgcicjc
+white dakadbkbdcecfckcfdgdhdidjdkd
+-faha -gaiajbhchbib -haibjbhciahb -iajbgahbibhc -hbjbgaia ~ib +jbhb1 -hcjbhaib -..gahahbhciaibhafaha
+-faha -gahc -hahc -iahc -ibhc +hcga2 -..hc
+-faha -haiafaib +ia -ibha -..iafaib
+
+s69 kill
+0 0 8 6
+black aafafbfcadbdcdddedfd
+white eaebbcccdcec
+-bacabbcbabac -cabbabac -dabaabacbbcb -abacbbcb ~bb -cbbbbacadadbabca -dbbaabaccabb +acba1 -..baabacbbcb
+-caabbbcb -daabbbcb +abda2 ~bb ~cb -dbabbbcb -..abbbcb
+~ca ~bb +cb ~db ~..
+
+s70 live
+3 0 10 6
+black fakafbkbfcgchcickc
+white ealaebhblbeclcedfdgdhdidjdkdld
+-gaibiajc ~ha -iajcibjbhagb -jaibhajc -gbhaiajbibjc +ibjc1 -jbiagaibhajc ~jc -..ibjcgahagbiaja
+-gajbhaja +hagb2 -iajbhagb -jaha -gbhaiajb +jbia3 -..iagajbhaja
+~ga -iajb ~ja +jb ~..
++ga -hagajagb -jaha -gbha -..gajagb
+
+s71 kill
+3 0 9 6
+black eakaebkbecfckcfdjdkdfegeheieje
+white fajafbgbgcicjcgdhd
+-gahaibjb +hahb1 -iahahbib -hbhaibjbiahc -ibjbhahb ~jb -hchaibhbjbid -idhaibjbiahb -..haibjb
+-gaib -iajb -ibjb +jbga2 -idjb -..jb
++ia ~ib ~id ~..
+
+s72 live
+0 0 8 6
+black eadbebacbcccdc
+white faabcbfbecfcadbdcddded
+-aabbcada -babbcada -cabbaada -dabb +bbba1 -..bb
++aaca2 +ca -daca -..da
++daba3 -abda ~..
++ca -abca ~cb ~..
+
+s73 kill
+0 0 8 6
+black fabbfbdcecfcadbdcddd
+white eacbdbebacbccc
+-aaca -bacaabaa +caba1 -daca -abbacaaaabda -..ca
++aada2 -abaaabda -..ab
++baab3 +ab ~..
+-aaba +ba -caba -bbba -..ba
+
+s74 kill
+3 0 10 6
+black ealaeblbecfcjckclcfdgdhdidjd
+white fagakafbibjbkbgchcic
++haia1 -iahagbja -jaha -gbhaiaja -hbhaiaja -..ha
++gbga2 -hbgb -..gb
++fahb3 ~fb -hbfbfagb ~..
++ga +ja ~fb ~..
+
+s75 live
+3 0 10 6
+black fagaiafbjbkbfcgchcic
+white ealaebhblbeckclcedfdgdhdidjdkd
+-haka -jaha +kaib1 -gbka -ibka -jcka -..ka
++hajc2 -jajc +gbjc4 +jcha5 -..jchajakagb
+-jagb +gbib3 -..jakagb
+-jahb +hb -..jakahb
++haib3 -jaha -..ha
+-jagb +gb ~..
+
+s76 kill
+3 0 9 6
+black eakaebkbecfcgckcgdhdidjdkd
+white fafbgbhbjbhcic
+-gaiajajc ~ha +iaha1 ~ja -ibiajajchaga ~jc -..iajajchaga
++ja -ibja +jcja2 -..jajcib
++ibja3 -..ib
++ga +jb -..jbiaib
+
+s77 live
+0 0 8 6
+black dadbacbccc
+white caeaebecadbdcddded
+-aabbcbbaabba +babb1 -abba ~bb -cbbabbaaabba -dcbbabba -..aababbcbbaabba
+-aaabcbdc ~ab +cbaa2 -dcaaabcb -..aacbbaabba
++cadc3 +ab ~dc ~..
++ab -..ab
+
+s78 live
+0 0 8 6
+black eadbebbcccadbd
+white dafabbfbdcecfccdddaebece
+-aacb -bacb -cacbabac -abcb +cbca1 -accb -..cb
+-aaac +baaa2 -abac -acab -..ac
++caac3 ~da +ab -accadaab ~..
++ab -..da
+
+s79 kill
+3 0 10 6
+black ealaeblbecfcgchclchdidjdkdld
+white fakafbhbibkbicjckc
+-gagb -hagb -iagb -jagb +gbga1 -jbgb -..gb
++haga2 ~ia ~ja ~jb ~..
++faia3 ~ia ~ja ~fb ~jb ~..
++ga ~ja ~fb ~jb ~..
+
+s80 live
+0 0 8 6
+black cadbacdcadbdcd
+white daeaabebecedaebecedeee
+-aabbcbbc -babbcbddbccc +bbba1 -cbbbbaddbccc -bcbbcbddaacc -ccbb -ddbbbacb -..bb
++aacb2 +cb -bccbaaca ~cc ~dd ~..
++badd3 ~ab ~bc +cc ~dd ~..
+-abcc -bcccdbab +cc -..cc
+
+s81 kill
+0 0 13 6
+black dahaladbiblbdcecfcgclcgdhdidjdkdld
+white eakaebfbhbkbhcicjckc
+-fagb -gagb -iagb -jagb +gbia1 -jbgb -..gb
+-fajb -gajb +jaga2 ~jb -..jb
++fa +iajb3 +jb ~..
+-faia -haia +ia -jaia -ibia -..ia
+
+s82 kill
+0 0 8 6
+black baeaebecddedaebecede
+white dadbccdcadbdcd
+-aabb -cabb -abbbcbcabcaa +bbab1 -cbabbbbcaaca -acbb -bcbbabcbcaaa -..bb
+~aa -cabcaacb -cbbcaaca ~ac +bcac2 ~..
+-aa +caaa3 +cb -..cbaacababb
++cb -..cbbabb
+
+s83 kill
+0 0 8 6
+black eaebdcecddaebecede
+white dacbdbacadbdcd
+-aababbabbccc ~ba -cabaabcc -abccbabbcaaa +bbba1 -bcccbbbaaaab ~cc -..baabcc
+-aaabbccc -abccaabc -bcccaaab +ccab2 -..abbccc
++cabc3 +bc -..bc
++aa ~da +cb ~db ~..
+
+s84 live
+4 0 9 6
+black kagbkbgchcjchdidjd
+white faialafblbfclcfdgdkdldgeheiejeke
+-gaib -haib -jaib -hbib +ibga1 -jbib -icha -kcib -..ib
++hahb2 +jaha4 -hbhajakc -jbha -icha ~kc -..hajakc
++jaha3 -jbha -icha ~kc -..hajakc
+-jbkc -ickc +kc -..kc
+-hbkc -jbhb -ichb +kc -..kc
+
+s85 kill
+0 0 8 6
+black eaebecddedaebecede
+white cadadbacccdcad
+-aabb -babb -abbbbcaa +bbba1 -cbbb -bcbbabaa -bdbbabaa -cdbb -..bb
+-aaabbcbdcdcb +ab -cbabbcbd +bcab2 +bdab4 +cdab5 -..abbcbdcdcb
+-cbbd +bd +cdbd3 -..bdcdcb
++aa -..cb
+-cbbc +bc -cdbc -..bc
+-cbbc +bcbd3 -bdbc -..bc
+
+s86 live
+4 0 8 6
+black gajajbgcjchdidjd
+white fakafbkbfckcfdkdfegeheiejeke
+-haibhbic -iahb +gbhb1 ~hb -ibgbhahchbgdicia -hchagbibiahbichb -ichb -gdhbgbib -..hbibgbhcha
+-haib -iaib +ibhc2 -hcib -icha -gdib -..ib
++hagd3 -iagd -ichaiahb +gd -..gdhaia
+-iaic +ic -..ia
+
+s87 kill
+0 0 8 6
+black cafafbecfcadedaebecedeee
+white eaabbbebacdcbdcddd
+-aacb -badb -dabacbdbbccc -cbdbbcccdaba +dbba1 -bcbacbccdadb -ccbadbbccbda -..db
+-dacbbccc +cbcc2 -bccccbda -ccbccbda -..cbbcda
++daea3 +bc -..da
++eb +bc -..ebdacb
+
+s88 kill
+3 0 11 6
+black eamaebmbecfcjckclcmcfdgdhdidjd
+white falafbibjbkblbhcic
+-gagbhbha -hagbhbgc -iagb -jagb -kagb +gbha1 -hbgbgcha -gcgbhbha -..gb
+~ga ~ia +jaga2 ~ka ~hb ~gc ~..
++iahb3 -kagc -hbgc +gc -..gciahb
++gc -..gc
+
+s89 live
+4 0 10 6
+black galagbkblbgchcic
+white famafbmbfckclcmcfdgdhdidjdkd
+-hajbjaib -iajb ~ja -kajb -hbjb ~ib +jbja1 -jcjbjakaibiahahb -..haibjbjajc
++haib2 +iaib3 -kaiahaibhbia -hbia +ib +jcha5 -..ibhajc
+-iajckajakahb -kajc -hbiakaia +jc -..jc
+-hajckajakahb +kaha4 +hb -jchakahb -..hakajc
+-jajc +hb ~jc ~..
+-iaibkahb -kaia -hbia +ib -..ibkahb
+
+s90 kill
+0 0 12 6
+black cakacbhbkbccdceckcedfdgdhdidjdkd
+white dajadbebfbjbfcgchcjc
+-eaicfagb -faichagb -gaic -haicfagb -iaicfagb -gbicfahagaiaeaib -ibic +icha1 -..ic
+~ea +fagb2 +gafa3 +iagb5 +gbga6 +ibfa7 ~..
+-eaib -gaib -iaib +ib -..ib
++iagb4 -gbibhbgb ~ib ~..
++ea -haibhbha ~ib ~..
+-eaib -faib +gafa4 ~ib -..ib
+-eaibhbia -faibhbgb -iaibhbgb +ib -..ibhbgb
+~ga ~ia +gb ~..
+
+s91 live
+4 0 10 6
+black galahblbhcickclc
+white famafbibmbfcgcmcgdhdidjdkdldmd
+-hajbjcja ~ia ~ja -kaiajbjchagb -gbiajbjcjaha +jbjc1 -kbiajajcjbka ~jc -..iajbjcjakahakb
+-hakaiakb +iaka2 ~ja -kaiahagb -gbhakaia -kbiajaka -..iajakahakb
+-hakb ~ja +gbja3 -ibkb +kbgb4 ~..
+-haib -ibkb +kb ~..
++ha ~ja ~ib ~..
+
+s92 live
+0 0 8 6
+black dbbcccdcbdcd
+white eaebecddedaebecede
+-aacadabbbaab +baab1 -cabbbaab ~da -abbacabbdaad ~bb -cbbaabad -accabadaabcb -addabaabcabb -..cadaadbaabbbac
+-aabb -cabb -dabbadacaaca +bbca2 -cbda -acdacabb -addacabb -..bb
+-aada +daac3 -cbda -acda -adda -..da
+-aaad -cbad +ad -..ad
+
+s93 kill
+4 0 10 6
+black famafbmbfckclcmcfdjdkdfegeheieje
+white galagbkblbgcicjcgdhdid
+-hajb -iajb -jajb -kajb -hbjb -ibjb +jbia1 -hcjb -..jb
+-hajakahbibkb -jahbibka ~ka +hbib2 ~ib -hcjaibhb -..jakahbibkb
+-haja -jaka +kaja3 -hcja -..ja
+~ha ~la +kb ~lb ~hc ~..
+
+s94 kill
+3 0 10 6
+black eafaialaebiblbeclcedjdkdldeefegeheieje
+white gakafbgbkbfcicjckchdid
+-hagdfdgc -jagd -hbgdfdgc -jbgd -gcgdhbfd -hcgd -fdgdhbgc +gdhb1 -..gd
++haja2 -jagcjbha -jbgcjaha +gc -hcgchajafdjb +fdja4 -..gchajafdjb
++gcjb3 -hcjbiagcibha -fdjbiagcibha -..jbiagcibha
+-haia +ia -ibia -hcia -fdia -..ia
+-hajbiagcibha -jbhaibgciajb +gc -hcgchajb -..gchajb
+
+s95 live
+0 0 8 6
+black daacbcdcadbdcddd
+white eacbebecedaebecedeee
+-aabb -badb -cabaabdb -abdb -bbdbaaca +dbba1 -ccbb -..db
+-aabb -caabbbcc +abca2 ~bb -ccbb -..bbcaab
+-aabb +bbaa3 -ccbb -..bb
++ccba4 -..cc
+-aaca +ca -cbaa -..ca
+
+s96 live
+0 0 8 6
+black dbacdcadbdcddd
+white aaeabbebecedaebecedeee
+-badacacb +cada1 ~da ~ab ~cb -bccb -ccba -..dacbbacabcabcc
+-bacb -abcb +cbba2 -bccb -ccba -..cb
++abbc3 +bc -ccab -..bcabcc
++ccba4 -..cc
+-aabb +bb -bcaa -..bb
+
+s97 live
+0 0 8 6
+black dadbccbdcd
+white aaeaebdcecddaebecede
+-bacbcabb -cababbcbcada -abbbbacbcaaa +bbca1 ~cb -acbabbcbcacbcada -bcbaabcacbadbbba -adbaabcbbbcadadb -..babbcbcacbcada
+-bacbacaddadb -abcbbaacbcaddaaa +cbab2 -accbbaaddadb -bccb -adcbbaacabbc -..cb
++baac3 +acad4 -bcacbaad +ad ~..
+-caad -bcad +ad -..ad
++baab5 -bcba ~..
++aa ~ca +bc ~..
+
+s98 kill
+4 0 10 6
+black faiamafbmbfcgcmcgdkdldmdgeheiejeke
+white galagbhblbjckclchdidjd
+-haib -jahc -kaibhcjb -ibhckajb -jbhckaib -kbhc +hcib1 -ichc -..hc
+-haja -jajb -kajb +jbja2 -kbjb -icjb -..jb
++kaha3 -kbhaickajbkb -ickb -..kb
++jakb4 -kbja +ic ~..
+-iaja +ja -kaja -jbja -icja -..ja
+
+s99 live
+0 0 8 6
+black dacbadbdcd
+white eaebdcecddaebecede
+-aabbbaabaccabaccaaca ~ba -cabbabbcbacc +abbc1 ~bb -dbbbbaccabbc -acbbbaccabbc ~bc ~cc -..bbbaccabbc
+-aacc ~ba -cacc ~bb -dbccbabb -acbadbcc +ccba2 -..babbcc
+-aabb -cabb +bbdb3 +dbbb4 -acdbcabbaabb -..caaadb
+-aacadacabada +ca -acca -..ca
+-aaac -caac +acaa5 -..ac
++caba6 -..ca
+-aabb +bb -bcaa -..bb

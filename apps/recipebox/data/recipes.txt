@@ -1,0 +1,49 @@
+recipebox 1
+T Indian Pudding
+s The Boston Cooking-School Cook Book, Fannie Merritt Farmer, 1910
+u https://www.gutenberg.org/ebooks/65061
+c Puddings
+i 5 cups scalded milk
+i ⅓ cup Indian meal
+i ½ cup molasses
+i 1 teaspoon salt
+i 1 teaspoon ginger
+p Pour milk slowly on meal, cook in double boiler twenty minutes.
+p Add molasses, salt, and ginger.
+p Pour into buttered pudding-dish and bake two hours in slow oven.
+p Serve with cream.
+p If baked too rapidly it will not whey. Ginger may be omitted.
+T Soft Molasses Gingerbread
+s The Boston Cooking-School Cook Book, Fannie Merritt Farmer, 1910
+u https://www.gutenberg.org/ebooks/65061
+c Baking
+i 1 cup molasses
+i ⅓ cup butter
+i 1¾ teaspoons soda
+i ½ cup sour milk
+i 1 egg
+i 2 cups flour
+i 2 teaspoons ginger
+i ½ teaspoon salt
+p Put butter and molasses in saucepan and cook until boiling-point is reached.
+p Remove from fire, add soda, and beat vigorously.
+p Then add milk, egg well beaten, and remaining ingredients mixed and sifted.
+p Bake fifteen minutes in buttered small tin pans, having pans two-thirds filled with mixture.
+T Split Pea Soup
+s The Boston Cooking-School Cook Book, Fannie Merritt Farmer, 1910
+u https://www.gutenberg.org/ebooks/65061
+c Soups
+i 1 cup dried split peas
+i 2½ quarts cold water
+i 1 pint milk
+i ½ onion
+i 3 tablespoons butter
+i 2 tablespoons flour
+i 1½ teaspoons salt
+i ⅛ teaspoon pepper
+i 2–inch cube fat salt pork
+p Pick over peas and soak several hours, drain, add cold water, pork, and onion.
+p Simmer three or four hours, or until soft; rub through a sieve.
+p Add butter and flour cooked together, salt, and pepper.
+p Dilute with milk, adding more if necessary.
+p The water in which a ham has been cooked may be used; in such case omit salt.

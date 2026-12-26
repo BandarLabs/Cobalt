@@ -1,0 +1,25 @@
+with: rules
+heading: ^CHAPTER [XVI]+
+part: Part 1 = 3
+part: Part 2 = 5
+part: Part 3 = 6
+part: Part 4 = 6
+part: Part 5 = 5
+
+White Fang; Fang
+" His fangs be white, and White Fang shall be his name.
+
+One Eye; Eye
+" When the young leader lay in the snow and moved no more, One Eye stalked over to the she-wolf.
+
+Bill
+" Bill threw on more wood, before lighting his pipe.
+
+Kiche; The she-wolf
+" And there, out in the snow of their back track, was the she-wolf waiting for him.
+
+Collie
+" it was Collie that saved the hound’s life.
+
+Jim Hall
+" Jim Hall had only his naked hands and his teeth.

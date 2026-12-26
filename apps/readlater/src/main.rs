@@ -1,7 +1,9 @@
 mod cache;
+mod front_page;
 mod session;
 mod wallabag;
 
+use kobo_sdk::sleep_page::SleepPage;
 use kobo_sdk::snapshot::{Snapshot, SnapshotEvent};
 
 use kobo_sdk::keyboard::{TextEntry, Typing};
@@ -140,6 +142,8 @@ struct ReadLater {
     queue_page: usize,
     entries: Vec<Entry>,
     entries_origin: Option<String>,
+    /// The front page last left for the sleeping reader.
+    front_page: Option<Vec<u8>>,
     task_origin: Option<String>,
     // Article identity survives queue reordering and cache replacement.
     open: Option<u64>,
@@ -252,6 +256,28 @@ impl ReadLater {
     fn keep_articles(&mut self, context: &mut Context) {
         self.cache_dirty = true;
         self.flush_cache(context);
+        self.leave_front_page(context);
+    }
+
+    /// Leaves the sleeping reader a front page of the unread articles, and
+    /// takes the last one away when there are none. The articles of a server
+    /// that is no longer the one in use are not shown.
+    fn leave_front_page(&mut self, context: &mut Context) {
+        let Some(today) = SleepPage::today() else {
+            return;
+        };
+        let current = self.entries_origin.as_deref() == Some(self.server().as_str());
+        let articles = if current {
+            self.entries.as_slice()
+        } else {
+            &[]
+        };
+        let page = front_page::page(articles, today);
+        let record = page.encode();
+        if record != self.front_page {
+            page.leave(context);
+            self.front_page = record;
+        }
     }
 
     fn flush_cache(&mut self, context: &mut Context) {
@@ -276,6 +302,8 @@ impl ReadLater {
     fn cache_event(&mut self, context: &mut Context, event: Option<SnapshotEvent>) {
         match event {
             Some(SnapshotEvent::Loaded) => {
+                // Answered in `on_load`, once the articles below are in place.
+                context.store().load(SleepPage::KEY);
                 if let Some(bytes) = self
                     .snapshot
                     .as_ref()
@@ -862,6 +890,11 @@ impl KoboApp for ReadLater {
         {
             let event = snapshot.stored(context, &result);
             self.cache_event(context, event);
+        } else if key == SleepPage::KEY {
+            if let StoreResult::Loaded { value, .. } = result {
+                self.front_page = value;
+                self.leave_front_page(context);
+            }
         } else {
             self.on_store(context, result);
         }

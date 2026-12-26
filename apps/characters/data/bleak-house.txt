@@ -1,0 +1,216 @@
+title: Bleak House
+author: Charles Dickens
+part: = 67
+
+1 Lord High Chancellor
+1 = Lord Chancellor
+1 : The judge who sits in the Court of Chancery, where the suit of Jarndyce and Jarndyce goes on.
+
+1 Mr. Tangle
+1 : A lawyer who knows more of Jarndyce and Jarndyce than anybody.
+
+2 Lady Dedlock
+2 : Sir Leicester's wife, beautiful, proud and bored, at the top of the fashionable world.
+
+2 Sir Leicester Dedlock
+2 = Sir Leicester
+2 : A baronet of a very old family, honourable and full of prejudice.
+
+2 Mr. Tulkinghorn
+2 : The Dedlocks' lawyer, an old man who keeps the secrets of great families.
+
+2 John Jarndyce
+3 = Mr. Jarndyce
+3 : The owner of Bleak House, who gives Esther a home.
+
+3 Esther Summerson
+3 = Esther
+3 = Miss Summerson
+8 = Dame Durden
+3 : An orphan who tells part of the story, brought up strictly by her aunt.
+
+3 Miss Barbary
+3 : The severe lady who brought Esther up.
+
+3 Mrs. Rachael
+3 : Miss Barbary's servant.
+
+3 Mr. Kenge
+3 = Conversation Kenge
+3 : A solicitor, fond of his own voice, who acts for Mr. Jarndyce.
+
+3 Ada Clare
+3 = Ada
+3 = Miss Clare
+3 : A ward of the court, one of the young cousins in the Jarndyce suit.
+
+3 Richard Carstone
+3 = Richard
+3 : A ward of the court and Ada's distant cousin, nineteen and cheerful.
+
+4 Mrs. Jellyby
+4 : A lady who gives all her time to Africa and none to her house.
+
+23 Caddy Jellyby
+4 = Caddy
+4 = Miss Jellyby
+4 : Mrs. Jellyby's eldest daughter, who writes her mother's letters.
+
+4 Peepy
+4 : One of the younger Jellybys, always falling.
+
+4 Mr. Jellyby
+4 : Mrs. Jellyby's silent husband.
+
+4 Mr. Quale
+4 : A talkative young man who visits Mrs. Jellyby.
+
+4 Mr. Guppy
+4 : A clerk at Kenge and Carboy's.
+
+5 Krook
+5 = Mr. Krook
+5 : Keeper of a rag and bottle shop near the court.
+
+5 Nemo
+5 : A law-writer who lodges at Krook's.
+
+6 Harold Skimpole
+6 = Mr. Skimpole
+6 : A friend of Mr. Jarndyce's, who calls himself a child in money matters.
+
+6 Coavinses
+6 : A sheriff's officer who arrests for debt.
+
+7 Mrs. Rouncewell
+7 : Housekeeper at Chesney Wold, the Dedlocks' house in Lincolnshire.
+
+7 Watt
+7 : Mrs. Rouncewell's grandson.
+
+7 Rosa
+7 : A village girl in training as a maid at Chesney Wold.
+
+8 Mrs. Pardiggle
+8 : A lady busy with good works, and with five sons.
+
+8 Jenny
+8 : A brickmaker's wife.
+
+9 Lawrence Boythorn
+9 = Mr. Boythorn
+9 : Mr. Jarndyce's old schoolfellow, loud and warm-hearted.
+
+10 Mr. Snagsby
+10 : A law-stationer in Cook's Court, a mild man.
+
+10 Mrs. Snagsby
+10 : Mr. Snagsby's wife, who does the talking for both.
+
+10 Guster
+10 : The Snagsbys' servant, who has fits.
+
+11 Miss Flite
+11 : A little old lady who comes to court every day, and lodges at Krook's.
+
+11 Little Swills
+11 : A comic singer.
+
+11 Jo
+11 : A homeless boy who sweeps a crossing.
+
+12 Hortense
+12 = Mademoiselle Hortense
+12 : Lady Dedlock's French maid.
+
+13 Mr. Bayham Badger
+13 = Bayham Badger
+13 = Mr. Badger
+13 : A surgeon at Chelsea, Mr. Kenge's cousin.
+
+13 Mrs. Bayham Badger
+13 = Mrs. Badger
+13 : Mr. Badger's wife, who has been married twice before.
+
+14 Prince Turveydrop
+14 = Prince
+14 : A young dancing master in Newman Street.
+
+14 Mr. Turveydrop
+14 = Old Mr. Turveydrop
+14 : Prince's father, celebrated for his deportment.
+
+17 Allan Woodcourt
+14 = Mr. Woodcourt
+14 : A young doctor who looks after the poor.
+
+15 Mr. Gridley
+15 = Gridley
+15 : An angry man, ruined by a suit in Chancery.
+
+15 Charley
+15 = Charlotte
+15 : A girl of about thirteen, who works to keep her brother and sister.
+
+15 Mrs. Blinder
+15 : The kind landlady in Bell Yard.
+
+17 Mrs. Woodcourt
+17 : Mr. Woodcourt's mother, proud of her family, from Wales.
+
+19 Mr. Chadband
+19 = Mrs. Chadband
+19 : A preacher, large and oily, who visits the Snagsbys with his wife.
+
+20 Young Smallweed
+21 = Bart
+21 = Bartholomew
+20 : A sharp boy in Kenge and Carboy's office, Mr. Guppy's friend.
+
+20 Tony Jobling
+20 = Jobling
+20 = Mr. Weevle
+20 : Mr. Guppy's friend, short of money and work.
+
+21 Grandfather Smallweed
+20 = Mr. Smallweed
+21 : An old money-lender, who cannot leave his chair.
+
+21 Judy
+21 : Grandfather Smallweed's granddaughter, Bart's twin.
+
+21 Mr. George
+21 : A former trooper who keeps a shooting gallery and owes Grandfather Smallweed money.
+
+24 Phil Squod
+21 = Phil
+21 : Mr. George's man at the shooting gallery.
+
+21 Captain Hawdon
+21 = Mr. Hawdon
+21 : An officer who owed money, and whom Mr. George knew.
+
+24 Inspector Bucket
+22 = Mr. Bucket
+22 : A detective officer.
+
+22 Liz
+22 : A brickmaker's wife, Jenny's friend.
+
+27 Matthew Bagnet
+27 = Mr. Bagnet
+27 : Mr. George's old comrade, who keeps a music shop.
+
+27 Mrs. Bagnet
+27 : Mr. Bagnet's wife, who does his thinking.
+
+28 Volumnia Dedlock
+28 = Volumnia
+28 : Sir Leicester's cousin, a lady of sixty.
+
+37 Mr. Vholes
+37 = Vholes
+37 : Richard's lawyer.
+
+49 Mrs. Bucket
+49 : Mr. Bucket's wife.

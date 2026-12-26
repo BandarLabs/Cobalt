@@ -1,0 +1,26 @@
+# A record sent from a computer, with a variation in it.
+wait-for Your records
+tap-id records
+expect kobo send FILE --to go
+shot empty
+companion send apps/go/fixtures/two-ways.sgf --to go --sim
+restart
+wait-for Your records
+tap-id records
+wait-for First player and Second player
+shot sent
+tap-id record-0
+expect Start of 5 moves
+tap-id next-move
+tap-id next-move
+expect 2 ways on
+shot two-ways
+tap-id comment
+expect White plays close.
+tap Back
+tap-id game-more
+tap-id remove
+expect Remove this record?
+tap-id yes
+expect-missing First player and Second player
+clean

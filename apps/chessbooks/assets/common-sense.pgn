@@ -1,0 +1,810 @@
+[Event "Common Sense in Chess"]
+[Section "Lecture 1. The first moves"]
+[Title "A premature precaution"]
+[Result "*"]
+
+1. e4 e5 2. Nf3 d6 3. Bc4 h6
+{So far, with the exception of the last move, Black has played quite well. He
+has opened lines for his two Bishops and the Queen, and now should bring out
+his QKt to c6. Instead of that, afraid of some premature attack, he quite
+unnecessarily makes a move that does not give additional force to any of his
+pieces.}
+4. Nc3 Bg4
+{A mistake. The Knights should be first developed, then the Bishops.} 5. Nxe5
+Bxd1 6. Bxf7+ Ke7 7. Nd5# *
+
+[Event "Common Sense in Chess"]
+[Section "Lecture 1. The first moves"]
+[Title "Another tune to the same song"]
+[Result "*"]
+
+1. e4 e5 2. Nf3 Nf6 3. Nxe5 Nc6
+{Black evidently believes in the principle of quick development, and even
+neglects to take White's KP, in order to gain time.}
+4. Nxc6 dxc6 5. d3 Bc5 6. Bg5
+{A mistake; he ought to guard against the threatened Ng4 with Be7. Now he is
+overtaken by a catastrophe.}
+6... Nxe4 7. Bxd8 Bxf2+ 8. Ke2 Bg4# *
+
+[Event "Common Sense in Chess"]
+[Section "Lecture 1. The first moves"]
+[Title "The Bishop's gambit"]
+[Result "*"]
+
+1. e4 e5 2. f4 exf4
+{White, in order to aid his development, sacrifices a Pawn. Whether with good
+reason or not, we shall not argue for the present.}
+3. Bc4 Qh4+ 4. Kf1 d5
+{An excellent move. Black also sacrifices a Pawn, to invest it, so to say, in
+facilities for bringing out his pieces.}
+5. Bxd5 g5 6. Nf3 Qh5 7. h4
+{A good move, which gives our Rook something to do. The attack on Black's
+Pawn, however, is only an apparent one for the moment, because both the Kt and
+KRP are pinned.}
+7... h6
+{He ought to develop a piece, for instance Bg7. This omission will cost him
+the game.}
+8. Bxf7+ Qxf7 {Not Kxf7, on account of} (9. Ne5) 9. Ne5 Qg7 10. Qh5+ Ke7
+11. Ng6+ Kd8 12. Nxh8 Qxh8 13. hxg5
+{And now we have two Pawns and an excellently placed Rook for two pieces,
+while Black's pieces are all still at home, and his King in an unsafe
+position. Between fairly even players the issue of the game is therefore
+decided in favor of White.}
+*
+
+[Event "Common Sense in Chess"]
+[Section "Lecture 1. The first moves"]
+[Title "Castling into an attack"]
+[Result "*"]
+
+{Let me go over the moves which frequently occur in games of a close
+character.}
+1. e4 e6 2. d4 d5 3. Nc3 Nf6 4. Bg5 Be7
+{He ought to first exchange the Pawns, and then bring his Bishop to e7. In
+such manner he would obtain an almost unassailable position.}
+5. Bxf6 Bxf6 6. Nf3 O-O
+{There is no necessity for him to castle so early. His first aim should be to
+bring his Q side into action. For instance:}
+(6... dxe4 7. Nxe4 Nd7 8. Bd3 b6 9. O-O Bb7 {would be, although not the very
+best, a sufficiently safe plan for bringing his pieces out.})
+7. Bd3 b6 8. e5 Be7 9. h4
+{White consistently takes aim against Black's K side. Black's Q side pieces
+have so little bearing upon the actual scene of battle that his game is
+already greatly compromised.}
+9... Bb7 {The only comparatively safe move would have been Ba6.} 10. Bxh7+ Kxh7
+11. Ng5+ Kg6 {If instead}
+(11... Kg8 12. Qh5 Bxg5 13. hxg5 c6 14. g6 {and mate cannot be avoided.})
+12. Ne2 Bxg5 13. hxg5 c5 {If}
+(13... Qxg5 14. Nf4+ Kf5 15. Qd3+ Kg4 16. Qh3+ Kxf4 17. Qf3#) *
+
+[Event "Common Sense in Chess"]
+[Section "Lecture 3. The Ruy Lopez"]
+[Title "A trap in the close defence"]
+[Result "*"]
+
+{In my match with Mr. Steinitz, that master chose, for a long while, a
+somewhat close defence to the Ruy Lopez, beginning with 3... d6. The game
+usually ran as follows:}
+1. e4 e5 2. Nf3 Nc6 3. Bb5 d6 4. d4 Bd7 5. Nc3 Nge7 6. Bc4 exd4 7. Nxd4
+{Now it seems that Black, in order to keep White's Queen at bay, has a good
+way of developing his KB by means of g3 and Bg7, where the Bishop certainly
+would have an excellent diagonal. This little plan, however, was never
+executed by Mr. Steinitz, the reason appearing in what follows. If}
+7... g6 8. Bg5
+{In order to take possession of the diagonal which Black attempts to occupy.}
+8... Bg7 9. Nd5 {Attack and counter-attack.} 9... Bxd4
+{Anything else would be clearly disadvantageous. Black, of course, is now
+under the expectation that White will continue with}
+(10. Nxe7 {when Bxb2 would allow Black to get out of danger.})
+{But White has a more efficient move at his disposal.} 10. Qxd4
+{This is very awkward for Black. If now} (10... Nxd4 11. Nf6+ Kf8 12. Bh6#)
+{So nothing remains but to castle.} 10... O-O 11. Nf6+ Kh8 12. Ng4+ Nxd4
+13. Bf6+ Kg8 14. Nh6# *
+
+[Event "Berlin, 1852"]
+[Section "Lecture 4. The Evans gambit"]
+[Title "The evergreen partie"]
+[White "Anderssen"]
+[Black "Dufresne"]
+[Date "1852.??.??"]
+[Result "1-0"]
+
+{One of the finest games on record was played at a time when the analysis of
+the Evans gambit was not yet far advanced. It has been named "the evergreen
+partie." The leader of the White forces was Professor Anderssen.}
+1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. b4 Bxb4 5. c3 Ba5 6. d4 exd4 7. O-O d3 8. Qb3
+Qf6 9. e5 Qg6 10. Ba3 Nge7 11. Re1 b5 12. Bxb5 Rb8 13. Qa4 Bb6 14. Nbd2 Bb7
+15. Ne4 Qf5 16. Bxd3 Qh5 17. Nf6+ gxf6 18. exf6 Rg8 19. Rad1
+{One of the most subtle and profound moves on record.} 19... Qxf3 20. Rxe7+
+Nxe7 21. Qxd7+ {Grand!} 21... Kxd7 22. Bf5+ Kc6 23. Bd7#
+{If at move 20 Black continues with}
+(20... Kd8 21. Rxd7+ Kc8 22. Rd8+ Nxd8 23. Qd7+ {and mates in two more
+moves.})
+1-0
+
+[Event "London, 1851"]
+[Section "Lecture 5. The King's Bishop's gambit"]
+[Title "The immortal partie"]
+[White "Anderssen"]
+[Black "Kieseritzky"]
+[Date "1851.??.??"]
+[Result "1-0"]
+
+{When the analytical and theoretical knowledge of Chess was not so far
+advanced as at the present time, famous players frequently chose the lively
+forms of development which are the outcome of gambits. One of these games,
+though unsound in the highest degree, has been of such exceptionally brilliant
+character that it was honored by the players of the time with a special name.
+We know it as "The Immortal Partie."}
+1. e4 e5 2. f4 exf4 3. Bc4 Qh4+ 4. Kf1 b5 5. Bxb5 Nf6 6. Nf3 Qh6 7. d3 Nh5
+8. Nh4 c6 9. Nf5 Qg5 10. g4 Nf6 11. Rg1 cxb5 12. h4 Qg6 13. h5 Qg5 14. Qf3 Ng8
+15. Bxf4 Qf6 16. Nc3 Bc5 17. Nd5
+{I have not dwelt on the constant violation of principle by Black. The
+consequence of his imaginative schemes is that none of his pieces are
+developed; and here White could have smashed Black up by advancing first d5.}
+17... Qxb2 18. Bd6 {A fine coup.} 18... Qxa1+ 19. Ke2 Bxg1 20. e5
+{Obstructing the line from Black's a1 to g7. A glorious finish.} 20... Na6
+21. Nxg7+ Kd8 22. Qf6+ Nxf6 23. Be7# 1-0
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 7 and 8. The attack"]
+[Title "Morphy opens every line"]
+[White "Amateur"]
+[Black "Morphy"]
+[Result "0-1"]
+
+1. e4 e5 2. f4 exf4 3. Bc4 d5 4. exd5 Bd6 5. Nc3 Nf6 6. d4 O-O 7. Nge2 f3
+{The White King stands in an unobstructed file, so Morphy sacrifices his Pawn
+to prevent the King from castling with safety. It will be remarked that after
+the sacrifice the defensive power of the White KR and KB Pawn becomes very
+weak, both of these Pawns being isolated.}
+8. gxf3 Nh5 9. h4
+{It would have been better to defend by a developing move, such as}
+(9. Be3 {when the following play might ensue:} 9... Re8 10. Qd2 Qe7 11. Ne4
+Bf5)
+9... Re8 10. Ne4
+{Occupying one of White's strong points, only to be attacked by the KBP or QB,
+therefore an excellent obstruction.}
+10... Bg3+ 11. Kd2 Bd6 12. Kc3
+{Here he unnecessarily exposes himself to new dangers. c6 would have provided
+a safe retreat to the King.}
+12... b5
+{Quickly opening up all the lines on the side which the White King has chosen
+as refuge.}
+13. Bxb5 c6
+{Now he threatens Qa5+, so he indirectly forces White to remove the well
+posted Kt from e4.}
+14. Nxd6 Qxd6 15. Ba4 Ba6 16. Re1 Nd7 17. b3 Nb6 18. Bxc6 Rac8
+{Every one of Black's pieces has now long open files, in consequence of the
+energetic attacking manoeuvres of the last six moves.}
+19. Kd2
+{Black threatened to win a piece by Kt or Q takes Pawn. Kb2 would have lost
+immediately on account of}
+(19... Bxe2 20. Rxe2 Rxe2+ 21. Qxe2 Na4 {either winning the Queen or
+checkmating the King in the next move.})
+19... Rxc6 20. dxc6 Bxe2 21. Rxe2 Qxd4+ 22. Ke1 Qg1+ 23. Kd2 Rd8+ 24. Kc3 Qc5+
+25. Kb2 Na4+ {for if}
+(26. bxa4 Qb4# {if} (26. Kb1 Nc3+ {winning first the Queen and then the
+Rook.}))
+0-1
+
+[Event "New York Tournament"]
+[Section "Lectures 7 and 8. The attack"]
+[Title "The Queen on the sixth"]
+[White "Paulsen"]
+[Black "Morphy"]
+[Result "0-1"]
+
+{His famous game against Paulsen in the New York Tournament runs as follows:}
+1. e4 e5 2. Nf3 Nc6 3. Nc3 Nf6 4. Bb5 Bc5 5. O-O O-O 6. Nxe5 Re8 7. Nxc6
+{This capture only develops Black. It would have been quite as good to retire
+with the Kt to f3 and to follow this up, if}
+(7... Nxe4 {by} 8. d4) 7... dxc6 8. Bc4 b5 9. Be2
+{The Black Pawns by thus advancing do not of course gain in defensive
+strength, but Black is so far ahead in development that White will never be
+able to take advantage of that weakness.}
+9... Nxe4 10. Nxe4 Rxe4 11. Bf3 {If here}
+(11. c3 {which looks at first sight stronger, then Black will assail the
+castled King, which for the present is the only support of the KR and KKt
+Pawn.})
+{The game might proceed}
+(11. c3 Qh4 12. g3 Qh3 13. Bf3 Rh4 14. gxh4 Bd6 {or} (12. d4 Bd6 13. g3 Qh3
+14. f4 Bd7 15. Bf3 Re7 {when Black will double his Rooks on the K file and
+obtain a sound position with many attacking possibilities.}))
+11... Re6 12. c3
+{A somewhat elaborate process for so simple an object. First, d3 was the
+proper play.}
+12... Qd3
+{This is one of the rare cases, in which a heavy piece like the Queen can with
+success be used for the purpose of obstruction. The Queen cannot be attacked
+in her present situation by any hostile man but exerts a considerable amount
+of pressure, preventing, for instance, such moves as Qc2 or Be2.}
+13. b4 Bb6 14. a4 bxa4 15. Qxa4 Bd7 16. Ra2
+{This move may serve as a preparation for Qc2. White evidently is beginning to
+feel the restraint which he suffers through the blockade of his QP by the
+adverse Queen. His plan, however, is frustrated by Black, whose attack has
+already become ripe for a decisive blow. If}
+(16. Qa6 {instead, Black's best reply seems to be} 16... Qf5 17. d4 Rae8 18.
+Be3 c5 19. bxc5 Bxc5 20. Qa5 Rg6 {with a winning advantage, for if} 21. Kh1
+Qxf3 22. gxf3 Bc6 {leaves White helpless; therefore White's best would be}
+(20. Qe2 Bb6 21. Bg4 Rxe3 22. Bxf5 Rxe2 23. Bxd7 {with an even ending.}))
+16... Rae8
+{The strongest move for development and simultaneously for attack. Black
+threatens now Qxf1+.}
+17. Qa6 Qxf3 {An effective, surprising, and beautiful coup.} 18. gxf3 Rg6+
+19. Kh1 Bh3
+{Black threatens Bg2+, followed by BxP mate. R-KKt1 is no safeguard, as after
+the exchange of the Rooks the QR will checkmate him. Nor would}
+(20. Qd3 {mend matters, as Black will answer with f5, and if then 21. Q-B4 ch,
+by Kf8.})
+20. Rd1 Bg2+ 21. Kg1 Bxf3+ 22. Kf1 Bg2+
+{He might have decided the issue by Rg2, with the double threat RxPch, etc.,
+and RxRP.}
+23. Kg1 Bh3+ 24. Kh1 Bxf2 25. Qf1 {His only resource.} 25... Bxf1 26. Rxf1 Re2
+{Again binding the hostile QP to his post.} 27. Ra1 Rh6 28. d4 {At last!}
+28... Be3 {for if} (29. Bxe3 Rhxh2+ 30. Kg1 Reg2#) 0-1
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 7 and 8. The attack"]
+[Title "A chain of Pawns"]
+[White "Anderssen"]
+[Black "Steinitz"]
+[Result "0-1"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bb5 Nf6 4. d3 d6 5. Bxc6+
+{This exchange is decidedly uncalled for. Black's QR gains thereby an open
+file, as well as the QB. White has no compensation whatever; for to speak in
+the early stage of a game of the weakness of a double Pawn or an isolated Pawn
+for end game purposes is nothing but a chimera.}
+5... bxc6 6. h3 g6
+{Black has already the advantage, and can therefore afford to lose a move for
+development, which will later on support his plan of attack.}
+7. Nc3 Bg7 8. O-O O-O 9. Bg5 h6 10. Be3 c5
+{An excellent coup. Black's plan, as will be seen, is to make the fighting on
+the K side with his Pawns; he therefore keeps the White QP back, to preserve
+the obstructions in the centre.}
+11. Rb1
+{It would have been much more to the interest of White to forestall the
+imminent attack, for instance, by}
+(11. Qd2 Kh7 12. g4 Ng8 13. Nh2 f5 14. f3) 11... Ne8 12. b4 cxb4 13. Rxb4 c5
+14. Ra4 Bd7 15. Ra3 f5
+{The White K Pawn, which intercepts the B file from c3, blocks the KP and
+holds back the QP, dare not be removed. It is, therefore, an excellent object
+of attack.}
+16. Qb1 Kh8 17. Qb7 a5 18. Rb1 a4 19. Qd5 Qc8
+{White's game suffers of want of design. There is no possible object in all
+this manoeuvring of the heavy pieces. His policy should have been one of
+defence, which he might conduct with Kt-R2, P-KB3 and so on, and perhaps
+successfully.}
+20. Rb6 Ra7 {In order to have his Queen free for the following threat.} 21. Kh2
+f4 22. Bd2 g5 23. Qc4 Qd8 24. Rb1 Nf6 25. Kg1 Nh7
+{The RP shall advance and then the KtP, to be followed by Kt-Kt4, where the Kt
+will have in conjunction with his advanced Pawns, a commanding sway. Mark how
+carefully all this is prepared. No strong point is left to the White party in
+the rear of the Black Pawns, nor in front of them, during the whole of the
+tedious process.}
+26. Kf1 h5 27. Ng1 g4 28. hxg4 hxg4 29. f3 Qh4 30. Nd1 Ng5 31. Be1 Qh2
+{Here we have the beau ideal of the concluding stages of a King side attack
+supported by a chain of Pawns. If gxf3, all the lines are opened by f3 with
+tremendous effect. White cannot much improve his position, as his pieces have
+no space to execute any movements. So Black has any amount of time to prepare
+the finishing stroke.}
+32. d4 gxf3 33. gxf3 Nh3 34. Bf2 Nxg1 35. dxc5 {Of course, if}
+(35. Bxg1 Bh3+ {wins.}) 35... Qh3+ 36. Ke1 {Or}
+(36. Kxg1 Bf6 {the White King being quite helpless.}) 36... Nxf3+ 37. Rxf3 Qxf3
+{Black won easily a few moves later. Do not overlook how the apparently
+unimportant sixth move on the part of White was the real reason of all the
+trouble that he had to undergo.}
+0-1
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 7 and 8. The attack"]
+[Title "The open file"]
+[White "Steinitz"]
+[Black "Zuckertort"]
+[Result "0-1"]
+
+1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Nf6
+{According to our rules this should be the strongest reply. It certainly is a
+move that answers all purposes.}
+5. Nc3 Bb4 6. Nxc6 bxc6 7. Bd3 d5 8. exd5 cxd5 9. O-O O-O 10. Bg5 c6 11. Ne2
+Bd6 12. Ng3
+{The Kt occupies a square which White would do better to reserve for the
+Bishop.}
+(12. Nd4 {seems therefore preferable.}) 12... h6 13. Bd2 Ng4
+{Excellent! Black now threatens Qh4. If White replies by}
+(14. h3 {then} 14... Nxf2 15. Kxf2 Qh4 16. Qf3 f5 {winning.}) 14. Be2 Qh4
+15. Bxg4 Bxg4 16. Qc1 Be2
+{What he purposes with this is not very clear. He ought to strike hard while
+White is yet behind in the development of his Rooks, thus:}
+(16... f5 17. Bf4 Bc5 18. Re1 g5 19. Be3 Bxe3 20. fxe3 f4 {with an excellent
+attack; or even} (16... Bd7 {will give him a lasting attack, difficult to
+meet.}))
+17. Re1 Ba6 18. Bc3 f5 19. Re6 Rad8 20. Qd2
+{Now he threatens Qd4, or the doubling of the Rooks on the open file; but mark
+how finely Black frustrates all this.}
+20... d4 21. Ba5 {Of course he cannot take the Pawn without losing a piece.}
+21... Rd7 22. Rxd6 Rxd6 23. Bb4 Qf6 24. Rd1 Rd5 25. Bxf8 Qxf8 26. Nh5 Qe8
+27. Nf4 Re5
+{Black is first to take the open file, a great advantage, which White should
+not have yielded at move 26.}
+28. h4 c5 29. h5
+{This manoeuvre with the RP, which shall make the position of the Kt
+unassailable, is misplaced. The RP exposes itself only to the attack of the
+Bishop.}
+29... Re4 30. c3
+{This unnecessary advance is the principal reason of the speedy conclusion
+that follows. Black's play from now to the end is admirably consistent and
+strong.}
+30... Qb8 31. g3 Qe5 32. Ng6 Qd6 33. Nf4 d3 34. b3 {If}
+(34. Nxd3 Bxd3 35. Qxd3 Re1+ {wins the Rook or Queen.}) 34... c4 35. Rb1 Kh7
+36. Kh2 Qb6 {First rate; he now threatens Re2.} 37. Kg1 Bb7 38. Rb2 Qc6 39. f3
+Qc5+ 40. Qf2 Re1+ 41. Kh2 {Or} (41. Kg2 Re3) 41... Qxf2+ 42. Rxf2 Bxf3
+{Decisive. The QP must now win.} 43. g4 Be2 {Black won a few moves later.} 0-1
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 7 and 8. The attack"]
+[Title "Every piece at work"]
+[White "Dr. Noa"]
+[Black "Dr. Tarrasch"]
+[Result "0-1"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bb5 Nf6 4. O-O Nxe4 5. Re1 Nd6 6. Ba4 Be7 7. Nxe5 Nxe5
+8. Rxe5 O-O
+{Now Black's development is excellent, and the Pawn position unassailable.}
+9. d4 Nc4 10. Re1 d5 11. c3 {White has no time for such a move.}
+(11. Bb3 Na5 12. Nc3 Nxb3 {RPxB, B-Q3, Q-B3, P-QB3, B-B4, is a sounder line of
+play.})
+11... Bf5 {Immediately bearing down on the weak points of White, d3, c2.}
+12. Nd2 Nxd2 13. Bxd2 Bd6 14. Qh5 Bg6 15. Qh3
+{This manoeuvre has not much point. Bc2 is more to the purpose.} 15... c6
+{From here to the end Black's play is simply classical. Mark how finely Black
+will combine the advantage resulting from the weak position of the White
+Queen, the slight weakness contained in the loose and ineffective positions of
+the White Bishops, his own strongly posted QB, and the lack of protection of
+the White QKtP for a highly logical and successful attack.}
+16. Re2 Qb6 17. Bb3 a5
+{Capital! Developing the QR, dislodging the obstruction, and keeping the QKtP
+in its unsafe position.}
+18. Be3 a4 19. Bd1 Rfe8 20. Rc1 f5
+{Grand! He forces White to advance either the KKtP or KBP. In the latter case
+Black's e4 becomes a very strong point, in the former the Q is obstructed, and
+the P position weakened.}
+21. f4 Re7 22. Rcc2 Rae8 23. Bc1 Qb5
+{Preventing Qd3, and again bearing down on the central weak points of the
+White game.}
+24. Qf3 Qc4 25. a3 Re4 26. g3 c5 {To get his reserve force, the KB, into play.}
+27. Rxe4 fxe4 28. Qe3 Qd3 29. Qxd3 exd3 30. Rf2 b5 31. Bd2 Be7 32. f5 Bf7
+33. Rf1 cxd4 34. cxd4 Bf6 35. Bc3 Re4 36. Bf3 Bxd4+ 37. Kg2 {A mistake.}
+(37. Bxd4 Rxd4 38. Rd1 {is by far the preferable policy.}) 37... Bxc3
+{Energetic and decisive, but not very difficult to foresee.} 38. Bxe4 dxe4
+39. bxc3 Bb3 {White resigns, for after} 40. Kf2 d2 41. Ke2 Bc4+
+{he will lose his Rook.} 0-1
+
+[Event "Match, 1892"]
+[Section "Lectures 7 and 8. The attack"]
+[Title "A Pawn to the good"]
+[White "Lasker"]
+[Black "Blackburne"]
+[Date "1892.??.??"]
+[Result "1-0"]
+
+{One of my Match Games of 1892.} 1. d4 d5 2. Nf3 Nf6 3. c4 e6 4. Nc3 Nbd7
+5. Bf4 c6
+{On account of the last move which is more or less forced (not to allow Nb5)
+the development chosen by Black is not advisable.}
+6. e3 Nh5 7. Bg5 Be7 8. Bxe7 Qxe7 9. Bd3 g6 10. O-O O-O 11. Qe2 f5
+{Attacks on the K side in this opening have usually little hope of success. An
+inspection of the position will show that the K side does not present
+weaknesses that could be assailed. The fight is, therefore, in the centre and
+on the Q side.}
+12. Rfd1 Ndf6 13. Rac1 Bd7 14. Ne5 Be8 15. Qc2
+{Black has, with his 11th move, stopped the advance of the White KP. The White
+Q is therefore now available for the Q's wing.}
+15... Rd8 16. a3 Nd7 17. Nf3 Ng7 18. Re1
+{White intends a Q side attack; and, therefore, makes first preparations to
+take advantage of any forward movement that Black might undertake on the K
+side, beginning with f4.}
+18... Nf6 19. b4 Ne4 20. Ne5 Nxc3 21. Qxc3 Nh5 22. a4 Nf6 23. b5 Nd7 24. Nf3
+dxc4
+{White threatened now c5, followed by a5 and h3, to establish a dangerous
+passed Pawn at c5.}
+25. Qxc4 Nb6 26. Qb3 cxb5 27. axb5 Bf7 28. Ne5 Rc8 29. Ra1
+{The object of White's attack was to keep the QRP back, which is now
+indefensible.}
+29... Ra8 30. Re2 Rfc8 31. Rea2 Qc7 32. g3 Qc3 33. Qxc3 Rxc3 34. Rxa7 Rxa7
+35. Rxa7 Rc7
+{The attack has now succeeded. White has the advantage of a Pawn plus on the K
+side. What remains is to convert this into positional superiority, not an easy
+process, as still there are hardly any assailable points in the Black camp.}
+36. Kf1 Be8 37. Ke2 Kf8 38. Kd2 Ke7 39. Ra3 Kd6 40. f3 Rc8 41. e4 Rc7 42. Ra1
+Rc8 43. h4 Rc7 44. Rb1 Rc8 45. Ke3 Ke7 46. h5
+{The decisive manoeuvre. If the P is taken, the two isolated RPs will be a
+splendid object of attack, well worth the sacrifice.}
+46... Kf6 47. hxg6 hxg6 48. Rh1 Kg7
+{Here, after some manoeuvres to complete the third hour (we played eighteen
+moves an hour) the game went on at move 55, the position being unchanged.}
+1-0
+
+[Event "Match, 1892"]
+[Section "Lectures 7 and 8. The attack"]
+[Title "A Pawn to the good: the finish"]
+[White "Lasker"]
+[Black "Blackburne"]
+[Date "1892.??.??"]
+[SetUp "1"]
+[FEN "2r1b3/1p4k1/1n2p1p1/1P2Np2/3PP3/3BKPP1/8/7R w - - 0 55"]
+[Result "1-0"]
+
+55. g4 fxg4 56. fxg4 Ra8 57. g5 {Threatening Ng4-B6. And so on.} 57... Ra3
+58. Kd2 Ra2+ 59. Ke3 Ra3 60. Kf4 Nd7 61. Bc4 Nf8 62. Rc1
+{The finishing stroke. The Rook will now enter via c7 into the Black camp.}
+62... Ra5 63. Bd3 Bxb5 64. Rc5 {White won easily.} 1-0
+
+[Event "Common Sense in Chess"]
+[Section "Lecture 9. The defence"]
+[Title "A long siege"]
+[White "Blackburne"]
+[Black "Burn"]
+[Result "0-1"]
+
+1. e4 e6 2. d4 d5 3. Nc3 Nf6 4. e5 Nfd7 5. f4 c5 6. dxc5 Bxc5 7. Qg4 O-O 8. Bd3
+f5 9. Qh3 Nc6 10. Nf3 Re8
+{Black is evidently preparing his K side for a long siege. His last move
+answers that purpose excellently. The Rook vacates the square f8 for the Kt,
+which is there quite secure, and gives his support to the weakest point, the
+KRP, besides to e6 and to g6, and is always ready to obstruct the KKt file.}
+11. g4 g6 12. a3
+{One of those harmless looking moves, to prevent something that really is no
+threat at all. Those superfluous defensive moves spoil many a game. Why not at
+once Qg3, and then a vigorous advance of the KRP?}
+12... a6 13. Bd2 b5 14. gxf5 gxf5 15. O-O-O Nf8 16. Rdg1+
+{A bold and promising sacrifice, which yields a violent attack very difficult
+to meet.}
+16... Bxg1 17. Rxg1+ Ng6 18. Ne2 Ra7
+{Again an excellent defensive manoeuvre. The Rook protects several of the
+weakest points, and can be used as a means of obstructing the open KKt file.}
+19. Ng3 Ree7 20. Nh5 Kh8 21. Nf6 Rg7 22. Qh6 Nf8 23. Ng5
+{Black is practically out of danger, but must yet play very carefully. White
+intends now to continue with 24. Qxg6 RxQ, Kt-B7 ch, RxKt, R-Kt8 mate.}
+23... Rg6 24. Qh5 Rag7 25. Rg3 Qe7
+{Another protection to the KRP. White's attack slackens down because his two
+Bishops cannot find an opening to add their weight to it.}
+26. Be2 Rxf6 {Vigorous and decisive.} 27. exf6 Qxf6 28. Rc3 Bd7 29. Nf3 Kg8
+{White threatened Rxc6, followed by Bc6.} 30. Qh3 Ng6 31. Qh6 Qe7 32. Rxc6 Bxc6
+{A last attempt to neutralize Black's material superiority by attack.} 33. Bc3
+Rf7 34. Ng5 Nxf4 35. Nxf7 Nxe2+ 36. Kd2 Nxc3
+{Black won after a few more moves.} 0-1
+
+[Event "Common Sense in Chess"]
+[Section "Lecture 9. The defence"]
+[Title "The Knight takes the King's Pawn"]
+[Result "*"]
+
+1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Nf6 5. Nxc6 bxc6 6. Bd3 d5 7. e5
+{Black has followed up to this point the rules of development. He has given to
+White no object of attack, none of his pieces being in a weak position.
+White's attacking manoeuvre is therefore premature.}
+7... Ng4 8. O-O Bc5 9. h3
+{Now follows a clever stroke, which shows how unsound all White's play has
+been.}
+9... Nxe5 10. Re1 Qf6 11. Qe2 O-O 12. Qxe5 Qxf2+ 13. Kh1 Bxh3 14. gxh3 Qf3+
+15. Kh2 Bd6 {And Black wins.} *
+
+[Event "Common Sense in Chess"]
+[Section "Lecture 9. The defence"]
+[Title "A better reply"]
+[Result "*"]
+
+1. e4 e5 2. Nf3 Nc6 3. c3
+{The Ponziani opening. I cannot recommend it to you on account of the
+questionable early advance of the QB Pawn which it involves.}
+3... d5
+{An excellent answer. By his third move White has weakened the square d3; so
+Black tries to open the Q file, to get possession of that very important
+point.}
+4. Qa4 dxe4 5. Nxe5 Qd5 6. Bb5 Ne7 7. f4
+{This is the move given by Staunton. It is intended to keep up the attack,
+which by the exchange of the minor pieces would be utterly lost. White
+threatens now Bc4, and Staunton lets Black, therefore, reply by exf3A fine
+Liverpool player, looking at the position with the instinct of a true chess
+player, thought that there must be, against such precipitate attack as White
+has undertaken, a better reply. And this is how he defeated one of his
+opponents in a match game.}
+7... Bd7 8. Nxd7 Kxd7 9. O-O Nf5
+{Black has by far the better development, and now threatens Bc5+.} 10. b4 a5
+11. Kh1 axb4 12. Bxc6+ bxc6 13. Qxa8 Bc5 14. Qxh8 Ng3+ 15. hxg3 Qh5# *
+
+[Event "Common Sense in Chess"]
+[Section "Lecture 9. The defence"]
+[Title "An attack beaten off"]
+[White "Lasker"]
+[Black "Steinitz"]
+[SetUp "1"]
+[FEN "5N2/1k1r2pp/1ppp1p2/4nP2/1P2P3/2PqB1Q1/1P4PP/4K2R w K - 0 1"]
+[Result "*"]
+
+{The annexed position occurred in my match with Mr. Steinitz; White to move. I
+played somewhat hastily.}
+1. Rf1
+{Being under the impression that Nxd7 would lead to a draw by perpetual check.
+This is, however (as, I believe, first pointed out by Tschigorin) not the
+case, e.g.,}
+(1. Nxd7 Qb1+ 2. Kd2 Qxb2+ 3. Kd1 Qb3+ 4. Ke2 Qc4+ 5. Ke1 Qxc3+ 6. Bd2 Qa1+ 7.
+Ke2 {and White should easily win.})
+1... Qc2 2. Bd2 Re7 3. Ne6 Qxe4+
+{Here White must be extremely careful in selecting his reply. If he plays the
+plausible}
+(4. Kd1 Qb1+ 5. Bc1 Nd3 6. Qxd6 Nxb2+ 7. Ke2 Qe4+ 8. Be3 Qxe3+ {equalizing the
+material forces, and with good chances for a draw.})
+4. Qe3 Qxg2
+{Now follows a very important manoeuvre, the key to White's defence.} 5. b3
+{If}
+(5. Qe2 {instead, Black will answer by Qd5, and have all the Q side at his own
+disposal.})
+5... Re8
+{To take the RP would not be sufficient to keep the balance of forces; White
+would reply with Kd1 or b5, and very soon be able to assume the attack.}
+6. Qe2 Qh3
+{The first symptom of the gradual exhaustion of Black's attack. The Q would be
+better posted somewhere on the Q side; but Qd5 is not playable, as c5 would
+now force the exchange of Queens.}
+7. Kd1 Ra8 8. Rf2 Ra2
+{Black's pieces are well placed, but they do not threaten anything.} 9. b5 c5
+10. Nxg7 d5 11. Kc1
+{White threatens to drive the Rook away, in order to bring matters speedily to
+a climax.}
+11... Qd3 (11... c4 {would be answered by} 12. bxc4) {And}
+(11... Nd3+ {by} 12. Kb1 {and the resulting exchanges leave White always in
+the possession of his advantage.})
+12. Qxd3 Nxd3+ 13. Kb1 Rb2+ 14. Ka1 Rxb3 15. Rf3 {And White won the ending.} *
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "Losing a move on purpose"]
+[SetUp "1"]
+[FEN "8/2k5/p1P5/P1K5/8/8/8/8 w - - 0 1"]
+[Result "*"]
+
+{White has two chances of winning, the one based on his passed Pawn, the other
+on the weakness of the Black RP. The Black K occupies at present a position of
+advantage in regard to both. This is changed by the following manoeuvre:}
+1. Kd5 Kc8 2. Kc4 Kd8 3. Kd4 Kc8 4. Kd5 Kc7 5. Kc5
+{Now the move is changed, and White wins easily; or}
+(4... Kd8 5. Kd6 Kc8 6. c7 Kb7 7. Kd7 {and mates in a few more moves.}) *
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "An ending by Mr. Locock: Black to move"]
+[SetUp "1"]
+[FEN "6k1/3p4/3p4/3P4/4P1p1/6P1/8/1K6 b - - 0 1"]
+[Result "*"]
+
+{White has two dangerous attacks; the one against the weak Black KKtP, the
+White K threatening it from f4; the object of the other is to advance his e5,
+supported by the K at d4. Therefore, when the White King will be at e3, the
+Black K must be able to occupy in that moment g5; and when the White King will
+stand on d4, the Black King must prevent the threatened advance by marching to
+f6. If then the White King is at d3, ready to go in one move to either of
+these squares, the hostile King must stand on g6. Thus, the different squares
+on each side correspond to each other. This mode of reasoning followed up, we
+shall come to the conclusion that White with the move draws, Black with the
+move loses. For example, if Black moves first:}
+1... Kh8 2. Kb2 Kg8 3. Kb3 Kh7 4. Kc2 Kh6 5. Kd2 Kh5 6. Kc3 Kg5 7. Kc4 Kg6
+8. Kd3 Kg5 9. Ke3 {And wins; or}
+(8... Kf6 9. Kd4 Kg6 10. e5 dxe5+ 11. Kxe5 Kf7 12. Kf5 {winning.}) *
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "An ending by Mr. Locock: White to move"]
+[SetUp "1"]
+[FEN "6k1/3p4/3p4/3P4/4P1p1/6P1/8/1K6 w - - 0 1"]
+[Result "*"]
+
+{Now let White have the move.} 1. Kc2 Kh7 2. Kd2 Kh6 3. Ke2 Kh5 4. Kd2 Kh6
+5. Kc2 Kh7 6. Kc3 Kg7 7. Kc4 Kf7 8. Kd4 Kf6 9. Kd3 Kg6 10. Ke3 Kg5 *
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "Mr. McLaren's position: White to move"]
+[SetUp "1"]
+[FEN "8/8/8/4p1p1/8/5P2/8/3k2K1 w - - 0 1"]
+[Result "*"]
+
+{One of the gentlemen present, Mr. McLaren, asked for the explanation of the
+following position. It depends also on the principle of exhaustion. Black's
+points of advantage, from where he attacks the White Pawn, are three: e2, e3,
+f4. The most forward, and therefore best of these, is e2. Whenever the Black
+King is there, the White King must be ready to occupy g2; and whenever the
+Black King marches to e3, the White King must take the point g3. The game will
+run therefore:}
+1. Kh1 Kd2 2. Kh2 Kd3 3. Kh3 Kd4 4. Kg4 Ke3 5. Kg3 Ke2 6. Kg2 Kd1 7. Kh1
+{And draws. An attempt to force one of the passed Pawns will fail:}
+(1... g4 2. Kg2 {and draws.}) *
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "Mr. McLaren's position: Black to move"]
+[SetUp "1"]
+[FEN "8/8/8/4p1p1/8/5P2/8/3k2K1 b - - 0 1"]
+[Result "*"]
+
+{Black with the move will win.} 1... Ke1 2. Kg2 Ke2 3. Kg3 Kf1 4. Kh3 Kf2
+5. Kg4 Kg2 {Winning.} *
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "The Pawn becomes a Knight"]
+[SetUp "1"]
+[FEN "1k1r4/pP2q3/8/Q7/8/6bP/6P1/2R4K w - - 0 1"]
+[Result "*"]
+
+{White wins by a clever stroke, in which all the powers of the Pawn at b7 are
+made use of.}
+1. Rc8+ Rxc8 2. Qxa7+ Kxa7 3. bxc8=N+
+{The Pawn becomes a Kt, wins the Q and the game. The above is more of a mid
+game combination than an end game type; but even backed by very little force,
+a passed Pawn can be very dangerous.}
+*
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "Knight against Bishop"]
+[SetUp "1"]
+[FEN "7k/5K2/4P3/8/7b/8/8/6N1 w - - 0 1"]
+[Result "*"]
+
+1. Nf3 Bd8 2. Ne5 Kh7 3. Ng4 Kh8 4. Nf6 {And wins, as Black has to move; if}
+(3... Bh4 4. Nf6+ {would obstruct the Bishop file and therefore win.}) *
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "Bishop against Bishop"]
+[SetUp "1"]
+[FEN "2K1k3/1P6/8/8/8/8/7b/B7 w - - 0 1"]
+[Result "*"]
+
+1. Bd4 Bg3 2. Ba7 Bf4 3. Bb8 Be3 4. Bc7 Ba7 5. Bb6
+{And wins in a few more moves. In both of the latter cases the King of the
+winning party is exceedingly well placed.}
+*
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "Two Pawns on the seventh"]
+[SetUp "1"]
+[FEN "2K5/2P2R2/k7/8/8/8/2r2p2/8 w - - 0 1"]
+[Result "*"]
+
+{The difference in the position of the Kings decides the struggle.} 1. Kb8 Rb2+
+2. Ka8 Rc2 3. Rf6+ Ka5 {If} (3... Kb5 4. Kb8 {would speedily win.}) 4. Kb8 Rb2+
+5. Ka7 Rc2 6. Rf5+ Ka4 7. Kb7 Rb2+ 8. Ka6 Rc2 9. Rf4+ Ka3 10. Kb6 Rb2+ 11. Ka5
+Rc2 12. Rf3+ Ka2 13. Rxf2 {And wins by Queen against Rook.} *
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "The Pawn becomes a Rook"]
+[SetUp "1"]
+[FEN "8/5P2/8/P7/8/7k/7r/6K1 b - - 0 1"]
+[Result "*"]
+
+1... Rg2+ 2. Kf1 Rg4 3. f8=R
+{If P Queens instead, Rf4+, sacrificing itself, would force the stalemate.}
+3... Ra4 4. Ra8 Kg4
+{An excellent move. White threatened a6 and a7, and then a check with his
+Rook. If now}
+(5. a6 Kf3 {threatening mate, will force the draw, for instance} 6. Ke1 Ke3 7.
+Kd1 Kd3 8. Kc1 Kc3 9. Kb1 Rb4+ {and so on.})
+5. Ke2 Kf5 6. a6 Kf6 {Not}
+(6... Ke6 {as} 7. a7 Kd7 8. Rh8 {would gain the Rook.}) 7. Kd3
+{The decisive manoeuvre. The King comes now to the support of the Pawn, in
+order to liberate the Rook, while Black can do nothing to change the position
+to his advantage. The square a7 is left free for the King, to allow him a
+place of safety against the checks of the Black Rook.}
+7... Kg7 8. Kc3 Kh7 9. Kb3 Ra5 10. Kb4 Ra1 11. Kb5 Rb1+ 12. Kc6 Rc1+ 13. Kb7
+Rb1+ 14. Ka7
+{Without this place of refuge the game would never be won. Now it is a very
+simple matter.}
+14... Kg7 15. Rb8 Ra1 16. Rb6 Kf7 17. Kb7 {Winning easily.} *
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "The better placed King"]
+[SetUp "1"]
+[FEN "4k3/2p5/4PP2/8/3p4/5K2/8/8 w - - 0 1"]
+[Result "*"]
+
+{Here White wins by his superior K position and because his Pawns are further
+advanced than those of Black.}
+1. Kf4
+{It is necessary to time the winning manoeuvre correctly. Therefore we must
+not at once march to e4.}
+1... Kf8 2. Ke4 c5 3. Kd3 Ke8 4. e7
+{The right moment for the advance. Now all Black's movements are forced.}
+4... Kd7 5. Kc4 Ke8 6. Kxc5 d3 7. Kd6 d2 8. Ke6 d1=Q 9. f7# *
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "The Bishop in his own King's way"]
+[SetUp "1"]
+[FEN "5b2/8/5k2/3K4/P5P1/8/8/8 w - - 0 1"]
+[Result "*"]
+
+1. a5 Bh6
+{The White QRP has only to pass one more Black square, and that within two
+moves; therefore the Bishop must hurry to stop it.}
+2. g5+ Bxg5 {Now the Bishop is obstructed by his own King.} 3. Ke4 Bh4 4. Kf3
+{And the Pawn will Queen.} *
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "The King as assailant"]
+[White "Harrwitz"]
+[Black "Morphy"]
+[SetUp "1"]
+[FEN "4r1k1/pbp4p/1p1p1np1/1P1P1p2/2P2P2/P3P1P1/6K1/1B2RN2 b - - 0 1"]
+[Result "0-1"]
+
+{The annexed position occurred in one of Morphy's match games. The game went
+on:}
+1... a6 2. a4 axb5 3. axb5 Ra8
+{The first advantage, an unopposed open file for the Rook, is now
+established.}
+4. Nd2 Ra3 5. e4 fxe4 6. Nxe4 Nxe4 7. Bxe4 Rc3 8. Bf3
+{Threatening now, of course, Re8+ and R-QKt8.} 8... Kf7 9. Re4 Bc8 10. Be2 Bf5
+11. Rd4 h5 {Through this last move the important point at f5 becomes strong.}
+12. Kf2 Kf6 13. Rd2 Bc2 14. Ke1 Be4 15. Kf2 Kf5
+{The White King is kept back by the Black Rook; the Black King, however, can
+advance unchecked.}
+16. Ra2 h4
+{Forcing the way for his King, which will soon become a dangerous assailant.}
+17. gxh4 Kxf4 18. Ra7 Rh3 19. Rxc7 Rh2+ 20. Ke1 Ke3
+{Crushing every resistance.} 0-1
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "The King enters the fight"]
+[White "Lasker"]
+[Black "Steinitz"]
+[SetUp "1"]
+[FEN "4k3/1p2b2p/r2pp1p1/1p6/r2BP3/1KPR1P2/1P4PP/7R w - - 0 1"]
+[Result "1-0"]
+
+{In one of my match games with Mr. Steinitz the above position occurred, White
+to move.}
+1. Rhd1 e5 {If} (1... Kd7 {at once, f4 will give White a good game.}) 2. Be3
+Kd7 3. Bc5 Ra1 4. R1d2 Ke6 5. Ba3 g5 6. Rd5 Rb6 7. Kb4
+{Now the King actively enters into the fight.} 7... g4
+{The initiation of a subtle counter-attack which nearly succeeded in turning
+the tables.}
+8. Ka5 {It might have been wiser first to accept the offered Pawn, thus:}
+(8. fxg4 Re1 9. Ka5 Bd8 10. Rxb5 Ra6+ 11. Kb4 Rxe4+ 12. Kb3 {remaining a Pawn
+ahead.})
+8... Ra6+ 9. Kxb5 h5 {Or} (9... Rh1 10. fxg4 Re1 11. h3 Rxe4 12. c4) 10. Rd1
+Rxd1 11. Rxd1 gxf3 12. gxf3 Ra8 13. Kb6 Rg8 14. Kxb7 Rg2 15. h4 Rh2 16. Kc6
+{This manoeuvre makes the Black game untenable.} 16... Bxh4 17. Rxd6+ Kf7
+18. Kd5 Bf6 {If}
+(18... Rd2+ 19. Kxe5 Bg3+ 20. f4 Rxd6 21. Bxd6 h4 22. Bc5 h3 23. Bg1 {and the
+four passed Pawns win easily against the Bishop.})
+19. Rd7+ Kg6 20. Ke6 {To check the advance of the Black King. If now}
+(20... Kg5 21. Rf7 Bd8 22. Rf8 Bb6 23. Be7+ Kg6 24. Rg8+ Kh7 25. Kf7 {followed
+by Bf6 would draw the Black King into a mating net.})
+20... h4 21. Rd1 h3 22. Rg1+ Rg2 23. Rxg2+ hxg2 24. Bc5
+{And wins after a few more moves with his passed Pawns.} 1-0
+
+[Event "Common Sense in Chess"]
+[Section "Lectures 10 to 12. The end game"]
+[Title "The King walks in"]
+[White "Morphy"]
+[Black "Amateur"]
+[SetUp "1"]
+[FEN "3b3r/3P1kp1/3p2p1/1B1P1p2/5P2/6P1/7P/4R1K1 w - - 0 1"]
+[Result "1-0"]
+
+{Another of Morphy's energetic end game attacks.} 1. Re8 Rf8 2. Kf2 g5 3. Ke3
+g4 4. Kd3 g5 5. Bc6 gxf4 6. gxf4 Rg8 7. Kc4
+{The Black forces being all engaged by the combined action of the White Rook,
+passed Pawn and Bishop, the co-operation of the King is all that is necessary
+to decide the day.}
+7... Rf8 8. Kb5 Rg8 9. Ka6 Rf8 10. Kb7 Rg8 11. Kc8 Bb6 12. Rxg8 Kxg8 13. d8=Q+
+Bxd8 14. Kxd8 1-0

@@ -1,0 +1,25 @@
+# Batches of scanned newspapers named as examples in the Library of Congress's
+# own developer documentation (libraryofcongress.github.io/data-exploration and
+# www.loc.gov/apis/micro-services). One batch name to a line.
+deu_deadpool_ver01
+deu_kedavra_ver01
+dlc_bordercollie_ver02
+dlc_chester_ver02
+dlc_chihuahua_ver02
+dlc_dalek_ver01
+dlc_frenchbulldog_ver04
+dlc_yorkie_ver01
+iune_bismuth_ver01
+khi_bender_ver01
+mnhi_peugeot_ver01
+ncu_elk_ver01
+njr_beachhaven_ver01
+nmu_austen_ver01
+tu_anita_ver01
+tu_brownie_ver01
+txdn_infiniti_ver03
+uuml_kloeden_ver01
+vi_greenjackets_ver02
+vi_mudhens_ver02
+vi_naturals_ver01
+vi_otters_ver02

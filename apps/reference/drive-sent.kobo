@@ -1,0 +1,28 @@
+# A library comes from the computer, is listed before the sample, and can be
+# removed again.
+wait-for kobo send FILE
+companion send apps/reference/sample/knots.pack --to reference --sim
+tap Check for new files
+wait-for From your computer, send
+expect Library, 92 KB
+clean
+shot reference-sent
+tap-id pack-0
+wait-for Main page
+tap Main page
+wait-idle
+clean
+shot reference-sent-article
+tap Back
+tap About
+wait-for Remove this library
+tap Remove this library
+wait-for It is deleted from the reader
+clean
+shot reference-remove
+tap Keep
+wait-for Remove this library
+tap Remove this library
+tap-id really-remove
+wait-for kobo send FILE
+expect-missing From your computer, send

@@ -1,0 +1,185 @@
+title: Anna Karenina
+author: Leo Tolstoy
+edition: the translation by Constance Garnett
+part: Part 1 = 34
+part: Part 2 = 35
+part: Part 3 = 32
+part: Part 4 = 23
+part: Part 5 = 33
+part: Part 6 = 32
+part: Part 7 = 31
+part: Part 8 = 19
+
+1 Stepan Arkadyevitch Oblonsky
+1 = Stepan Arkadyevitch
+1 = Stiva
+1 = Oblonsky
+5 : A prince, easy-going and well liked, whose wife has found out his affair with the governess. Head of a government office in Moscow.
+
+1 Dolly
+2 = Darya Alexandrovna
+2 : Stepan Arkadyevitch's wife, mother of a large family.
+
+2 Matvey
+2 : Stepan Arkadyevitch's valet and old friend.
+
+2 Matrona Philimonovna
+76 = Marya Philimonovna
+2 : The Oblonskys' old nurse, who keeps the household going.
+
+87 Anna Karenina
+2 = Anna Arkadyevna
+17 = Madame Karenina
+5 : Stepan Arkadyevitch's sister, who lives in Petersburg with her husband.
+
+3 Tanya
+3 : The Oblonskys' eldest daughter.
+
+3 Grisha
+3 : The Oblonskys' youngest boy.
+
+5 Alexey Alexandrovitch Karenin
+5 = Alexey Alexandrovitch
+5 = Karenin
+5 : Anna's husband, who holds a high post in a ministry in Petersburg.
+
+5 Konstantin Levin
+5 = Konstantin Dmitrievitch Levin
+5 = Levin
+5 = Konstantin Dmitrievitch
+24 = Kostya
+5 : A landowner who lives in the country, an old friend of Stepan Arkadyevitch's. He is in love with Kitty.
+
+5 Kitty
+51 = Katerina Alexandrovna
+6 = Princess Shtcherbatskaya
+12 : Dolly's youngest sister, eighteen, and in her first winter in society.
+
+5 Sergey Ivanovitch Koznishev
+5 = Sergey Ivanovitch
+5 = Koznishev
+8 : Levin's half-brother, an author known to all Russia.
+
+6 Prince Shtcherbatsky
+12 = old prince
+12 : Father of Dolly, Natalia and Kitty.
+
+6 Natalia
+6 : The second of the three sisters, married to the diplomat Lvov.
+
+6 Lvov
+6 : A diplomat, Natalia's husband.
+
+8 Nikolay Levin
+8 = Nikolay
+8 : Levin's elder brother, who has run through his money and quarrelled with his family.
+
+14 Alexey Kirillovitch Vronsky
+11 = Vronsky
+14 = Alexey Kirillovitch
+11 : A count and an officer from Petersburg, rich and well connected. He visits Kitty's family.
+
+14 Countess Nordston
+14 : A married friend of Kitty's, thin and nervous.
+
+17 Countess Vronskaya
+17 : Vronsky's mother.
+
+19 Seryozha
+19 : Anna's son.
+
+24 Marya Nikolaevna
+24 : The woman Nikolay Levin lives with.
+
+26 Agafea Mihalovna
+26 : Levin's old nurse, now his housekeeper.
+
+26 Laska
+26 : Levin's setter.
+
+29 Annushka
+29 : Anna's maid.
+
+31 Countess Lidia Ivanovna
+31 = Lidia Ivanovna
+31 : A friend of Karenin's, at the centre of one of the Petersburg circles.
+
+33 Princess Betsy
+33 = Betsy
+38 = Princess Tverskaya
+33 : A Petersburg hostess who invites Anna.
+38 : Vronsky's cousin and a Petersburg hostess, at the centre of the fashionable set.
+
+34 Petritsky
+34 : A young lieutenant, Vronsky's friend, always in debt.
+
+40 Princess Myakaya
+40 : A stout lady of Petersburg, known for her rough, simple manners.
+
+40 Tushkevitch
+40 : A handsome, fair-haired young man in Princess Betsy's circle.
+
+48 Ryabinin
+48 : A merchant who is buying a forest from Stepan Arkadyevitch.
+
+53 Yashvin
+53 : A captain in Vronsky's regiment, tall and well built, a gambler.
+
+55 Frou-Frou
+55 : Vronsky's mare.
+
+58 Alexander Vronsky
+58 : Vronsky's elder brother, at home at court.
+
+58 Cord
+58 : The Englishman who trains Vronsky's mare.
+
+64 Madame Stahl
+64 : A Russian lady at the German watering-place, an invalid of the highest society.
+
+64 Varenka
+64 : A Russian girl who came with Madame Stahl and looks after the sick.
+
+67 Petrov
+67 : A sick painter at the watering-place.
+
+88 Varya
+88 : Alexander Vronsky's wife, a Decembrist's daughter.
+
+89 Serpuhovskoy
+89 : Vronsky's comrade in the Corps of Pages, already a general.
+
+93 Sviazhsky
+93 : A friend of Levin's, a landowner in a remote district.
+
+118 Kapitonitch
+118 : The Karenins' hall porter.
+
+126 Katavasov
+126 : A professor of natural science, Levin's friend from the university.
+
+131 Golenishtchev
+131 : A comrade of Vronsky's from the Corps of Pages, met abroad.
+
+133 Mihailov
+133 : A Russian painter living in Italy.
+
+150 Vassily Lukitch
+150 : Seryozha's tutor.
+
+156 Princess Varvara
+156 : Anna's aunt.
+
+163 Vassenka Veslovsky
+163 = Veslovsky
+163 = Vassenka
+163 : A stout young man of society, a cousin of the Shtcherbatskys and a keen sportsman.
+
+191 Metrov
+191 : A man of science from Petersburg.
+
+202 Lizaveta Petrovna
+202 : A midwife in Moscow.
+
+209 Landau
+209 : A Frenchman taken up by Countess Lidia Ivanovna's circle.
