@@ -25,6 +25,7 @@ kobo-js = { path = "../../crates/kobo-js" }
 kobo-json = { path = "../../crates/kobo-json" }
 kobo-paint = { path = "../../crates/kobo-paint", features = ["drawings", "files"] }
 kobo-page = { path = "../../crates/kobo-page" }
+kobo-net = { path = "../../crates/kobo-net" }
 kobo-image = { path = "../../crates/kobo-image" }
 kobo-sdk = { path = "../../crates/kobo-sdk" }
 kobo-ui = { path = "../../crates/kobo-ui" }
@@ -34,7 +35,6 @@ kobo-web-document = { path = "../../crates/kobo-web-document" }
 kobo-web-layout = { path = "../../crates/kobo-web-layout" }
 
 [dev-dependencies]
-kobo-net = { path = "../../crates/kobo-net" }
 kobo-profile = { path = "../../crates/kobo-profile" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 kobo-text = { path = "../../crates/kobo-text", features = ["diagnostic-font-session"] }
