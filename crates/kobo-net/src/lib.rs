@@ -568,9 +568,10 @@ fn content_length(headers: &[httparse::Header<'_>]) -> Result<Option<usize>, Tas
 ///
 /// Returns [`TaskError::NotFound`] for a target this runtime will not follow.
 pub fn resolve_redirect(from: &Address, location: &str) -> Result<String, TaskError> {
-    if location.starts_with("https://") {
-        return Ok(location.to_string());
-    }
+    let base = format!("https://{}{}", from.authority, from.path);
+    let mut to = url::Url::parse(&base)
+        .and_then(|base| base.join(location))
+        .map_err(|_| TaskError::NotFound)?;
     // An `http` target is upgraded rather than followed. This is not a
     // relaxation of the rule that a redirect may never downgrade a request:
     // the request still goes over TLS, and a host that does not serve the
@@ -581,24 +582,18 @@ pub fn resolve_redirect(from: &Address, location: &str) -> Result<String, TaskEr
     // `http://www.gutenberg.org/cache/epub/2641/pg2641.txt`, and the same file
     // is served perfectly well over TLS. Refusing outright made a large part
     // of the catalogue undownloadable, which is how this was found.
-    if let Some(rest) = location.strip_prefix("http://") {
-        return Ok(format!("https://{rest}"));
+    if to.scheme() == "http" {
+        to.set_scheme("https").map_err(|()| TaskError::NotFound)?;
     }
-    // Scheme-relative and every other scheme stay refused: the first inherits
-    // a scheme rather than stating one, and the rest are not fetches.
-    if location.contains("://") || location.starts_with("//") {
+    // Every other scheme is no fetch, and a name or a password in an address
+    // is refused as it is by `parse`.
+    if to.scheme() != "https" || !to.username().is_empty() || to.password().is_some() {
         return Err(TaskError::NotFound);
     }
-    let base = if from.port == 443 {
-        format!("https://{}", from.host)
-    } else {
-        format!("https://{}:{}", from.host, from.port)
-    };
-    if location.starts_with('/') {
-        return Ok(format!("{base}{location}"));
-    }
-    let parent = from.path.rsplit_once('/').map_or("/", |(head, _)| head);
-    Ok(format!("{base}{parent}/{location}"))
+    // Whether the host may be reached is not decided here, where there is only
+    // its name: a public name can stand for an address in the house. That is
+    // checked for each step, on the addresses that the name turns out to have.
+    Ok(to.into())
 }
 
 /// Reassembles a `Transfer-Encoding: chunked` body.
@@ -3475,6 +3470,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_redirect_leads_where_a_browser_would_go() {
+        let from = parse("https://a.test/shop/list?next=/home/x").expect("an address");
+        for (location, leads_to) in [
+            (
+                "/login?back=https://a.test/shop",
+                "https://a.test/login?back=https://a.test/shop",
+            ),
+            ("//b.test/x", "https://b.test/x"),
+            ("/two words", "https://a.test/two%20words"),
+            ("HTTPS://b.test/x", "https://b.test/x"),
+            ("HTTP://b.test:80/x", "https://b.test/x"),
+            ("https://b\u{fc}cher.test/", "https://xn--bcher-kva.test/"),
+            ("/caf\u{e9}", "https://a.test/caf%C3%A9"),
+            ("?page=2", "https://a.test/shop/list?page=2"),
+            ("item", "https://a.test/shop/item"),
+            ("../up", "https://a.test/up"),
+            ("../../../up", "https://a.test/up"),
+            ("", "https://a.test/shop/list?next=/home/x"),
+        ] {
+            let next = resolve_redirect(&from, location);
+            assert_eq!(next.as_deref(), Ok(leads_to), "{location:?}");
+            // And the next request can be made of it.
+            assert!(parse(leads_to).is_ok(), "{leads_to}");
+        }
+        let from = parse("https://a.test:8443/one/two").expect("an address");
+        let next = resolve_redirect(&from, "three");
+        assert_eq!(next.as_deref(), Ok("https://a.test:8443/one/three"));
+    }
+
+    #[test]
+    fn a_redirect_with_a_name_or_a_password_in_it_is_refused() {
+        for target in [
+            "https://me:secret@b.test/x",
+            "//me@b.test/x",
+            "http://:secret@b.test/",
+            "https:///",
+            "https://b.test:99999/",
+        ] {
+            let next = resolve_redirect(&address("a.test", "/one"), target);
+            assert_eq!(next, Err(TaskError::NotFound), "followed {target}");
+        }
+    }
+
     /// A redirect must never be able to quietly downgrade to plaintext.
     #[test]
     fn a_plaintext_redirect_is_upgraded_rather_than_followed() {
@@ -3492,7 +3531,12 @@ mod tests {
         // `http` is absent deliberately: it is upgraded to TLS rather than
         // followed, which is covered by its own test. Nothing here may result
         // in a plaintext request either way.
-        for target in ["//a.test/x", "ftp://a.test/x", "file:///etc/passwd"] {
+        for target in [
+            "ftp://a.test/x",
+            "file:///etc/passwd",
+            "data:,x",
+            "about:blank",
+        ] {
             assert_eq!(
                 resolve_redirect(&address("a.test", "/one"), target),
                 Err(TaskError::NotFound),

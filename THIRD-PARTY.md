@@ -23,6 +23,7 @@ cargo metadata --format-version 1 --all-features
 | BSD-3-Clause | `rusty-opus`, `subtle` |
 | MPL-2.0 | `symphonia` and its `symphonia-*` crates; `cssparser`, `selectors`, `dtoa-short` |
 | CDLA-Permissive-2.0 | `webpki-roots` |
+| Apache-2.0 and Unicode-3.0 | `idna_mapping`, whose tables are made from the Unicode data files |
 | GPL-3.0-or-later | `shakmaty`, `kobo-stockfish` |
 | Zlib | `foldhash` |
 
