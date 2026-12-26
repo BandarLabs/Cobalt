@@ -227,8 +227,12 @@ pub fn parse_work_page(id: &str, body: &str) -> ParsedWork {
         dd_class_text(body, "rating tags", RATING_MAX).unwrap_or_else(|| "Not Rated".into());
     let warnings = dd_list(body, "warning tags", WARNINGS_MAX, ", ")
         .unwrap_or_else(|| "Creator Chose Not To Use Archive Warnings".into());
+    // AO3 heads the summary with the word, and so does the work's screen.
+    let summary = class_text(body, "summary module", SUMMARY_MAX + 16).unwrap_or_default();
     let summary = excerpt(
-        &class_text(body, "summary module", SUMMARY_MAX + 4).unwrap_or_default(),
+        summary
+            .strip_prefix("Summary:")
+            .map_or(summary.as_str(), str::trim_start),
         SUMMARY_MAX,
     );
     let details = [
@@ -1087,6 +1091,22 @@ mod tests {
         // A feed's own address is followed as it is.
         let pasted = parse_tag("https://archiveofourown.org/tags/101375/feed.atom").unwrap();
         assert_eq!(pasted.feed.as_deref(), Some("101375"));
+    }
+
+    #[test]
+    fn a_summary_does_not_begin_with_ao3s_own_heading_for_it() {
+        let page = WORK.replace(
+            r#"<blockquote class="userstuff summary module"><p>A synthetic fixture.</p></blockquote>"#,
+            r#"<div class="summary module">
+                <h3 class="heading">Summary:</h3>
+                <blockquote class="userstuff"><p>A synthetic fixture.</p></blockquote>
+            </div>"#,
+        );
+        assert_ne!(page, WORK);
+        let ParsedWork::Work(work) = parse_work_page("4242", &page) else {
+            panic!("work was not parsed");
+        };
+        assert_eq!(work.summary, "A synthetic fixture.");
     }
 
     #[test]

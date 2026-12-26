@@ -49,6 +49,8 @@ const REMOVED: &str = "removed from AO3";
 const GONE: &str = "AO3 no longer has this work. The copy on this reader still opens.";
 /// A work AO3 does not have, looked up or checked without a copy here.
 const NOT_FOUND: &str = "AO3 has no work at that number. It may have been taken down.";
+/// A followed tag AO3 has no page for.
+const NO_TAG: &str = "AO3 has no tag by that name.";
 const OFFLINE: &str = "This reader is not on Wi-Fi. Join Wi-Fi, then try again.";
 const SLOW_DOWN: &str = "AO3 asked Fanshelf to slow down. It waits, then carries on by itself.";
 
@@ -585,7 +587,9 @@ impl Fanshelf {
             self.tag_entry.open_with(entered);
             return;
         };
-        if self.tags.iter().any(|known| known.slug == tag.slug) {
+        // One tag has several spellings: its name, and its address on AO3.
+        let page = tag_page_url(&tag);
+        if self.tags.iter().any(|known| tag_page_url(known) == page) {
             self.view = View::Follow;
             self.message = Some("You already follow this tag.".into());
         } else if self.tags.len() >= MAX_TAGS {
@@ -2229,7 +2233,8 @@ impl KoboApp for Fanshelf {
                     self.message = Some(match request {
                         Request::Update { work, .. } => self.taken_down(context, work).into(),
                         Request::Epub { .. } => NOT_SENT.into(),
-                        _ => NOT_FOUND.into(),
+                        Request::TagPage { .. } | Request::Feed { .. } => NO_TAG.into(),
+                        Request::Lookup { .. } => NOT_FOUND.into(),
                     });
                     self.request_failed(context, &request);
                     self.start_next(context);
@@ -3269,6 +3274,49 @@ mod tests {
             asked.as_deref(),
             Some(format!("{}/tags/101375/feed.atom", library::ao3_base()).as_str())
         );
+    }
+
+    #[test]
+    fn a_tag_ao3_does_not_have_is_called_a_tag_and_not_a_work() {
+        let mut runner = AppRunner::new(Fanshelf::default());
+        runner.start();
+        runner.app_mut().tags_loaded = true;
+        runner.app_mut().tags = vec![parse_tag("No Such Tag").expect("a tag")];
+        runner.action(action_id("tag-0"));
+        let task = runner
+            .app()
+            .task
+            .as_ref()
+            .expect("the page was asked for")
+            .0;
+        runner.task_outcome(task, TaskOutcome::Failed(TaskError::NotFound));
+        assert_eq!(
+            runner.app().message.as_deref(),
+            Some("AO3 has no tag by that name.")
+        );
+    }
+
+    #[test]
+    fn a_pairing_followed_by_name_is_not_followed_again_by_its_address() {
+        let name = "Elizabeth Bennet/Fitzwilliam Darcy";
+        let address = "https://archiveofourown.org/tags/Elizabeth%20Bennet*s*Fitzwilliam%20Darcy";
+        for (first, second) in [(name, address), (address, name)] {
+            let mut runner = AppRunner::new(Fanshelf {
+                view: View::Follow,
+                tags_loaded: true,
+                ..Fanshelf::default()
+            });
+            for typed in [first, second] {
+                runner.action(action_id("add-tag"));
+                runner.type_text(typed);
+            }
+            assert_eq!(runner.app().tags.len(), 1);
+            assert_eq!(runner.app().tags[0].name, name);
+            assert_eq!(
+                runner.app().message.as_deref(),
+                Some("You already follow this tag.")
+            );
+        }
     }
 
     #[test]
