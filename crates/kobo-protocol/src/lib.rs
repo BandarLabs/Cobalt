@@ -538,7 +538,8 @@ pub struct Frame {
 /// frame budget on its own.
 pub const MAX_URL_LEN: usize = 2048;
 
-/// The longest address a task may ask for something at.
+/// The longest address a `Fetch` or a `Post` may go to. An `Update` changes
+/// something at an address its author wrote, and keeps to [`MAX_URL_LEN`].
 ///
 /// It was [`MAX_URL_LEN`], and sites that put the names of all their parts in
 /// one address go past it: one of the most visited has its main script at an
@@ -550,6 +551,18 @@ pub const MAX_URL_LEN: usize = 2048;
 /// offered to take it when it started the application.
 pub const MAX_TASK_URL_LEN: usize = 16 * 1024;
 const _: () = assert!(MAX_TASK_URL_LEN <= MAX_STRING_LEN);
+
+/// The control header of a `Post` whose body is a request written out in
+/// full. It never leaves the reader.
+pub const EXCHANGE_HEADER: &str = "x-cobalt-exchange";
+
+/// Whether a `Post` with these headers carries a request written out in full.
+#[must_use]
+pub fn is_exchange(headers: &[Header]) -> bool {
+    headers
+        .iter()
+        .any(|header| header.name.eq_ignore_ascii_case(EXCHANGE_HEADER))
+}
 
 /// The most a single task may hand back in one frame.
 ///
@@ -574,7 +587,8 @@ pub const MAX_TASK_BYTES: usize = MAX_TASK_BYTES_U32 as usize;
 /// all of it or none.
 pub const MAX_LARGE_ANSWER: u32 = 16 * 1024 * 1024;
 
-/// The control header by which a `Fetch` says that whoever asks can take an
+/// The control header by which a `Fetch`, or a request written out in full,
+/// says that whoever asks can take an
 /// answer longer than [`MAX_TASK_BYTES`], and wants all of it or none. It
 /// never leaves the reader.
 ///
@@ -584,7 +598,8 @@ pub const MAX_LARGE_ANSWER: u32 = 16 * 1024 * 1024;
 /// it started the application.
 pub const LARGE_ANSWER_HEADER: &str = "x-cobalt-large-answer";
 
-/// How much a `Fetch` with these headers may ask for.
+/// How much a `Fetch` with these headers may ask for, or a `Post` for which
+/// [`is_exchange`] holds.
 #[must_use]
 pub fn answer_limit(headers: &[Header]) -> u32 {
     if headers
@@ -866,7 +881,7 @@ impl Credential {
 /// to run arbitrary code on a background thread, because a thread it owns is a
 /// thread that can outlive the screen, hold the radio open, or keep the device
 /// awake after the reader has walked away.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum Task {
     /// Fetches a URL. The application never opens a socket; the runtime
     /// resolves, connects, enforces TLS, applies the byte ceiling and decides
@@ -945,7 +960,63 @@ pub enum Task {
     Sleep { seconds: u32 },
 }
 
+/// Says what kind of task it is and where it goes, and only how much it sends.
+/// The body of one may carry the cookies of a site, and its headers whatever
+/// an application put in them.
+impl std::fmt::Debug for Task {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self {
+            Self::Fetch { .. } => "Fetch",
+            Self::Post { .. } => "Post",
+            Self::Update { .. } => "Update",
+            Self::PdfPage { id, page, pane, .. } => {
+                return formatter
+                    .debug_struct("PdfPage")
+                    .field("id", id)
+                    .field("page", page)
+                    .field("pane", pane)
+                    .finish_non_exhaustive()
+            }
+            Self::ReadFile { path } => {
+                return formatter
+                    .debug_struct("ReadFile")
+                    .field("path", path)
+                    .finish()
+            }
+            Self::Sleep { seconds } => {
+                return formatter
+                    .debug_struct("Sleep")
+                    .field("seconds", seconds)
+                    .finish()
+            }
+        };
+        let (headers, body) = match self {
+            Self::Post { headers, body, .. } | Self::Update { headers, body, .. } => {
+                (headers.len(), body.len())
+            }
+            Self::Fetch { headers, .. } => (headers.len(), 0),
+            _ => (0, 0),
+        };
+        formatter
+            .debug_struct(kind)
+            .field("url", &self.url().unwrap_or_default())
+            .field("headers", &headers)
+            .field("body", &body)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Task {
+    /// The longest answer this task may ask for.
+    #[must_use]
+    pub fn answer_limit(&self) -> u32 {
+        match self {
+            Self::Fetch { headers, .. } => answer_limit(headers),
+            Self::Post { headers, .. } if is_exchange(headers) => answer_limit(headers),
+            _ => MAX_TASK_BYTES_U32,
+        }
+    }
+
     /// The address this task goes to, if it goes to one.
     #[must_use]
     pub fn url(&self) -> Option<&str> {
@@ -993,7 +1064,12 @@ impl Task {
                 headers,
                 ..
             } => {
-                url.len() <= MAX_TASK_URL_LEN
+                let limit = if matches!(self, Self::Post { .. }) {
+                    MAX_TASK_URL_LEN
+                } else {
+                    MAX_URL_LEN
+                };
+                url.len() <= limit
                     && body.len() <= MAX_POST_BODY_LEN
                     && content_type.len() <= MAX_STRING_LEN
                     && headers.len() <= MAX_HEADERS
@@ -1028,12 +1104,24 @@ impl Task {
 }
 
 /// How a task ended.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum TaskOutcome {
     Completed(Vec<u8>),
     Failed(TaskError),
     /// The application asked for this through `Context::cancel`.
     Cancelled,
+}
+
+/// Says how long an answer is, and not what is in it. One may carry the
+/// cookies of a site, and those must not end up in a log.
+impl std::fmt::Debug for TaskOutcome {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Completed(bytes) => write!(formatter, "Completed({} bytes)", bytes.len()),
+            Self::Failed(error) => formatter.debug_tuple("Failed").field(error).finish(),
+            Self::Cancelled => formatter.write_str("Cancelled"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -6568,7 +6656,12 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                         None
                     };
                     let url = reader.string()?;
-                    if url.len() > MAX_TASK_URL_LEN {
+                    let limit = if method.is_some() {
+                        MAX_URL_LEN
+                    } else {
+                        MAX_TASK_URL_LEN
+                    };
+                    if url.len() > limit {
                         return Err(ProtocolError::StringTooLarge);
                     }
                     let body = reader.long_string()?;
@@ -6586,7 +6679,12 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                         }
                         headers.push(header);
                     }
-                    let max_bytes = min(reader.u32()?, MAX_TASK_BYTES_U32);
+                    let limit = if method.is_none() && is_exchange(&headers) {
+                        answer_limit(&headers)
+                    } else {
+                        MAX_TASK_BYTES_U32
+                    };
+                    let max_bytes = min(reader.u32()?, limit);
                     if let Some(method) = method {
                         Task::Update {
                             method,

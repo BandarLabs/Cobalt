@@ -44,7 +44,7 @@ impl Lookup {
 }
 
 impl Names {
-    const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             known: Mutex::new(None),
         }
