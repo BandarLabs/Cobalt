@@ -79,6 +79,9 @@ pub const EMOJI: usize = COUNT - 1;
 /// How large its letters are drawn, so that each is as wide as it is high.
 pub const PICTURES: f32 = 2048.0 / 2600.0;
 pub fn file(n: usize) -> &'static Bundled {
+    if n >= COUNT {
+        return super::formula::file(n);
+    }
     FILES.get(n).unwrap_or_else(|| &LATE[n - FILES.len()])
 }
 /// The bytes of a file as they are read. One that is packed is unpacked once

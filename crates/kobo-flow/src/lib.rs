@@ -22,6 +22,7 @@ mod order;
 mod places;
 mod store;
 pub mod style;
+pub mod sums;
 mod syllables;
 mod table;
 pub mod text;
@@ -40,7 +41,7 @@ pub use text::{Average, Fonts, Metrics};
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use style::{Display, Mode};
+use style::{Display, Font, Mode};
 use text::Piece;
 
 /// A box in the tree. Numbers of boxes that are gone are given out again.
@@ -238,6 +239,11 @@ struct Rare {
     /// How far down its lines come, from its upper edge, if that is further
     /// than there is room for them.
     lined: f32,
+    /// What it is in a formula.
+    formula: Option<Box<sums::Formula>>,
+    /// The look the page gave it, while it is drawn smaller in a formula that
+    /// has too little room.
+    full: Option<Rc<Look>>,
     /// The middle of each gap between two columns, where it begins and how
     /// long it is, from the corner of what is in it.
     between: Vec<[f32; 3]>,
@@ -534,6 +540,7 @@ impl Flow {
         std::iter::successors(up(&id), up).take(self.nodes.len())
     }
     pub fn set_look(&mut self, id: Id, look: Rc<Look>) {
+        self.back_to_full(id);
         let old = &self.node(id).look;
         if Rc::ptr_eq(old, &look) {
             return;

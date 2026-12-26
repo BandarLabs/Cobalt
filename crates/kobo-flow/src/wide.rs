@@ -80,6 +80,9 @@ impl Flow {
             let s = self.size_of(id, ask(Room::Most)).size[axis];
             return [s, s];
         }
+        if self.is_formula(id) {
+            return self.formula_wide(id).map(|w| w + inner);
+        }
         let kids = self.flow_boxes(id);
         let [mut least, mut most] = self.wide_kids(id, &kids, axis);
         if let Some((count, width)) = look.columns {

@@ -1800,6 +1800,7 @@ dependencies = [
  "kobo-flow",
  "miniz_oxide 0.9.1",
  "png 0.18.1",
+ "ratex-katex-fonts",
  "resvg",
  "rustybuzz",
  "tiny-skia",

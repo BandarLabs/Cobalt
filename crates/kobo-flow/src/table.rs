@@ -570,7 +570,10 @@ impl Flow {
                 known: [Some(span(c)), None],
                 room: [Room::Is(span(c)), Room::Most],
                 whole: [self.told_of_width(c.id, width), None],
-                own: true,
+                // What is in it stands above, in the middle or below in the
+                // height that it is told, so it has to be known how high that
+                // is by itself.
+                own: false,
                 lift: 0.0,
                 loose: false,
             };
@@ -583,6 +586,7 @@ impl Flow {
                 }
                 _ => self.by_itself(c.id, ask),
             };
+            let tall = self.told_height(c.id, got.size[1]);
             let by_base = !matches!(
                 self.node(c.id).look.vertical_align,
                 VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom
@@ -590,26 +594,26 @@ impl Flow {
             if by_base && c.rows == 1 {
                 // One without a line stands on its contents.
                 let e = &self.node(c.id).place;
-                let end = got.size[1] - e.padding[2] - e.border[2];
+                let end = tall - e.padding[2] - e.border[2];
                 let up = got.first.unwrap_or(end);
                 bases[c.row] = bases[c.row].max(up);
-                below[c.row] = below[c.row].max(got.size[1] - up);
+                below[c.row] = below[c.row].max(tall - up);
             }
             if c.rows == 1 {
-                heights[c.row] = heights[c.row].max(got.size[1]);
+                heights[c.row] = heights[c.row].max(tall);
             }
-            gots.push(got);
+            gots.push((got, tall));
         }
         for (i, &r) in g.rows.iter().enumerate() {
             heights[i] = heights[i].max(bases[i] + below[i]);
             let l = self.node(r).look.size[1];
             heights[i] = heights[i].max(self.len(l, None).unwrap_or(0.0));
         }
-        for (c, got) in g.cells.iter().zip(&gots) {
+        for (c, (_, tall)) in g.cells.iter().zip(&gots) {
             if c.rows > 1 {
                 let gaps = line_space * (c.rows - 1) as f32;
                 let have: f32 = heights[c.row..c.row + c.rows].iter().sum();
-                let lacks = got.size[1] - gaps - have;
+                let lacks = tall - gaps - have;
                 if lacks > 0.0 {
                     let empty = heights[c.row..c.row + c.rows].iter().all(|h| *h == 0.0);
                     for h in &mut heights[c.row..c.row + c.rows] {
@@ -653,7 +657,7 @@ impl Flow {
         // From within its own borders, which may differ.
         let turned = width + inner[3] - inner[1];
         let flip = |x: f32, w: f32| if mirror { turned - x - w } else { x };
-        for (c, got) in g.cells.iter().zip(&gots) {
+        for (c, (got, tall)) in g.cells.iter().zip(&gots) {
             let w = span(c);
             let h = tops[c.row + c.rows] - tops[c.row] - line_space;
             let free = (h - got.size[1]).max(0.0);
@@ -664,7 +668,7 @@ impl Flow {
                 _ if c.rows > 1 => 0.0,
                 _ => {
                     let e = &self.node(c.id).place;
-                    let end = got.size[1] - e.padding[2] - e.border[2];
+                    let end = tall - e.padding[2] - e.border[2];
                     (bases[c.row] - got.first.unwrap_or(end)).clamp(0.0, free)
                 }
             };
@@ -719,9 +723,9 @@ impl Flow {
         let first = match bases.first() {
             Some(b) if *b > 0.0 => Some(tops[0] + b),
             _ => row()
-                .map(|(c, got)| {
+                .map(|(c, (_, tall))| {
                     let e = &self.node(c.id).place;
-                    tops[0] + got.size[1] - e.padding[2] - e.border[2]
+                    tops[0] + tall - e.padding[2] - e.border[2]
                 })
                 .reduce(f32::max),
         };
@@ -737,6 +741,17 @@ impl Flow {
         let hangs = |l: &Len| matches!(l, Len::Part(_) | Len::Math(_));
         let look = &self.node(id).look;
         look.padding.iter().any(hangs).then_some(width)
+    }
+    /// How high a cell is by what it is told, and at least as its contents are.
+    fn told_height(&mut self, id: Id, contents: f32) -> f32 {
+        let look = self.node(id).look.clone();
+        if look.size[1].is_auto() && matches!(look.min[1], Len::Auto | Len::ZERO) {
+            return contents;
+        }
+        let e = self.edges(id, None);
+        let named = self.named(id, look.size[1], 1, None, &e).unwrap_or(0.0);
+        let (least, _) = self.bounds(id, 1, None, &e);
+        contents.max(named).max(least)
     }
     /// The boxes in a cell, with those that are in others along lines.
     fn of_cell(&self, id: Id) -> Vec<Id> {

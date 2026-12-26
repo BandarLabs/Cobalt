@@ -11,6 +11,8 @@ description = "Paints a laid out page: the fonts, the scene and the pixels."
 kobo-faces = { path = "../kobo-faces" }
 kobo-flow = { path = "../kobo-flow" }
 rustybuzz = "0.20.1"
+# The faces of formulas, which formulas in books have as well.
+ratex-katex-fonts = "0.1.14"
 # Already in the tree through rustybuzz. Fonts with many masters need `gvar-alloc`.
 ttf-parser = { version = "0.25.1", default-features = false, features = ["gvar-alloc"] }
 unicode-script = "0.5"

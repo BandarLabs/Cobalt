@@ -1114,7 +1114,9 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
             d.shows = Shows::Contents;
             return;
         }
-        "block" | "block ruby" | "block math" => Display::Block,
+        "block" | "block ruby" => Display::Block,
+        "block math" => Display::FlowRoot,
+        "math" | "inline math" => Display::InlineBlock,
         "inline-block" => Display::InlineBlock,
         "flow-root" => Display::FlowRoot,
         "flex" => Display::Flex,

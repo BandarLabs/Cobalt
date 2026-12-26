@@ -45,9 +45,18 @@ fn count(p: &Page, n: NodeId, name: &str, usual: u32, most: u32) -> u32 {
 }
 /// How many columns and rows a cell or a column goes over.
 pub fn spans(p: &Page, n: NodeId) -> [u16; 2] {
-    let Some(e) = p.dom.element(n).filter(|e| e.name.ns == ns!(html)) else {
+    let Some(e) = p.dom.element(n) else {
         return [1, 1];
     };
+    if e.name.ns == ns!(mathml) && &*e.name.local == "mtd" {
+        return [
+            count(p, n, "columnspan", 1, 1000) as u16,
+            count(p, n, "rowspan", 1, 1000) as u16,
+        ];
+    }
+    if e.name.ns != ns!(html) {
+        return [1, 1];
+    }
     match &*e.name.local {
         "td" | "th" => [
             count(p, n, "colspan", 1, 1000) as u16,

@@ -17,6 +17,17 @@ pub struct Metrics {
     pub x_height: f32,
 }
 
+/// A sign of a formula that is larger than the letters.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Grown {
+    pub wide: f32,
+    pub high: f32,
+    /// How far it goes above the line, where it grows along that.
+    pub up: f32,
+    /// How far its upper end leans beyond its width.
+    pub lean: f32,
+}
+
 /// Whoever knows the fonts.
 pub trait Fonts: std::fmt::Debug {
     fn metrics(&self, font: &Font) -> Metrics;
@@ -42,6 +53,17 @@ pub trait Fonts: std::fmt::Debug {
     /// find them out together. Says for how much of it that was done.
     fn prepare(&self, _font: &Font, text: &str) -> usize {
         text.len()
+    }
+    /// A sign that is at least so high, or so long if it does not stand
+    /// upright. Below zero for a size that is one larger than usual. `None`
+    /// where the letter is all there is.
+    fn grown(&self, _font: &Font, _sign: char, _upright: bool, _size: f32) -> Option<Grown> {
+        None
+    }
+    /// How far the letters go above the line, and where they end below, as far
+    /// above it, where that is known.
+    fn ink(&self, _font: &Font, _text: &str) -> Option<[f32; 2]> {
+        None
     }
     /// The width of a space between two letters, of which some draw nearer to
     /// each other than others.

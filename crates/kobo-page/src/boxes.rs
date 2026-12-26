@@ -7,6 +7,7 @@
 
 mod anchors;
 pub mod counters;
+mod formulas;
 pub mod grid;
 mod initials;
 pub mod lists;
@@ -437,6 +438,19 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
     }
     let parent = |n: NodeId| p.dom.parent(n);
     let mut marks: Vec<(NodeId, u8)> = Vec::new();
+    // What a sign is to those around it depends on all of them, and a formula
+    // is small.
+    let at = match c {
+        Change::Connected(n) | Change::Moved(n, _) => parent(*n),
+        Change::Disconnected(_, old) => Some(*old),
+        Change::Text(n) => parent(*n),
+        Change::Attribute { target, .. } => Some(*target),
+        _ => None,
+    };
+    marks.extend(
+        at.and_then(|n| formulas::whole(&p.dom, n))
+            .map(|n| (n, mark::DEEP)),
+    );
     match c {
         Change::Connected(n) => {
             marks.push((*n, mark::DEEP));
@@ -1157,7 +1171,10 @@ impl Work<'_> {
                         && !p.dom.has_attr(u, &local_name!("open"))
                 });
                 self.b.marks.remove(&n);
-                if hidden || is_in_columns(&outer, None) {
+                let unseen = up.is_some_and(|u| !formulas::shows_text(&p.dom, u));
+                let shaped = up.and_then(|u| formulas::shaped(&p.dom, u, &t));
+                let t = shaped.unwrap_or(t);
+                if hidden || unseen || is_in_columns(&outer, None) {
                     return self.b.forget(n);
                 }
                 self.text(n, &t, &outer);
@@ -1244,6 +1261,19 @@ impl Work<'_> {
         };
         if let Some(id) = id {
             d.flow.set_spans(id, sizes::spans(page(vm), n));
+            if formulas::is_in(&page(vm).dom, n) {
+                let base = cascade::base(vm, (n, 0));
+                let shift = cascade::named(vm, (n, 0), "math-shift");
+                let x_height = d.flow.metrics(id).x_height;
+                let said = formulas::Said {
+                    em: base.env.em as f32,
+                    ex: x_height,
+                    open: !base.compact,
+                    cramped: &*shift == "compact",
+                };
+                d.flow
+                    .set_sum(id, formulas::part_of(&page(vm).dom, n, &said));
+            }
         }
         self.b.docs.insert(doc, d);
         let customs = old.as_ref().is_none_or(|o| !o.same_customs(&dress));

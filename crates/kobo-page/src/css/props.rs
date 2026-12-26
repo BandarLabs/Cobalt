@@ -146,7 +146,7 @@ const LONG: &[Long] = longs! {
     "cy" "" "0px" "<lp>";
     "d" "" "none" "none | path( <string> )";
     "direction" "i" "ltr" "ltr | rtl";
-    "display" "" "inline" "none | contents | block | inline | flow-root | inline-block | list-item | table | inline-table | flex | inline-flex | grid | inline-grid | ruby | block ruby | math | table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container | run-in | -webkit-box | -webkit-inline-box | <display>";
+    "display" "" "inline" "none | contents | block | inline | flow-root | inline-block | list-item | table | inline-table | flex | inline-flex | grid | inline-grid | ruby | block ruby | math | block math | inline math | table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container | run-in | -webkit-box | -webkit-inline-box | <display>";
     "dominant-baseline" "i" "auto" "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
     "empty-cells" "i" "show" "show | hide";
     "field-sizing" "" "fixed" "fixed | content";
@@ -660,7 +660,6 @@ const ALIASES: &[(&str, &str)] = &[
         "animation-timing-function",
     ),
     ("-webkit-appearance", "appearance"),
-    ("-webkit-backdrop-filter", "backdrop-filter"),
     ("-webkit-backface-visibility", "backface-visibility"),
     ("-webkit-background-clip", "background-clip"),
     ("-webkit-background-origin", "background-origin"),

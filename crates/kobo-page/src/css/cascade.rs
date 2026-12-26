@@ -58,8 +58,14 @@ pub struct Base {
     lines: Option<f64>,
     family: Rc<str>,
     size: Size,
+    /// How deep it stands in the scripts of a formula, and whether that has
+    /// little room.
+    pub depth: i32,
+    pub compact: bool,
 }
 struct OwnFont {
+    depth: i32,
+    compact: bool,
     family: Rc<str>,
     weight: f64,
     size: Size,
@@ -1576,7 +1582,35 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
     let is_typed = |f: &str| f.trim().eq_ignore_ascii_case("monospace");
     let typed = is_typed(&family);
     let mut size = up.map_or(Size::Word(3), |b| b.size);
+    let (outer_depth, outer_compact) = up.map_or((0, false), |b| (b.depth, b.compact));
+    let depth = match given("math-depth") {
+        Some(t) => {
+            let t = t.unwrap_or_default();
+            let more = t.strip_prefix("add(").and_then(|t| t.strip_suffix(')'));
+            let number = |t: &str| t.trim().parse::<i32>().ok();
+            match (&*t, more) {
+                ("auto-add", _) => outer_depth + i32::from(outer_compact),
+                (_, Some(n)) => outer_depth.saturating_add(number(n).unwrap_or(0)),
+                (t, _) => number(t).unwrap_or(0),
+            }
+        }
+        None => outer_depth,
+    }
+    .clamp(-50, 50);
+    let compact = match given("math-style") {
+        Some(t) => t.as_deref() == Some("compact"),
+        None => outer_compact,
+    };
     env.em = match given("font-size") {
+        // Scripts are smaller than what they stand at, and scripts of those
+        // smaller again.
+        Some(Some(t)) if &*t == "math" => {
+            if depth != outer_depth && size != Size::Fixed {
+                size = Size::Share;
+            }
+            let steps = f64::from(depth - outer_depth);
+            (outer.em * 0.71f64.powf(steps)).clamp(0.0, 1e6)
+        }
         Some(Some(t)) => {
             size = match compute::size_word(&t) {
                 Some(n) => Size::Word(n),
@@ -1632,6 +1666,8 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
         env.root_letters = env.letters;
     }
     let font = OwnFont {
+        depth,
+        compact,
         family,
         weight,
         size,
@@ -1699,6 +1735,8 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         lines,
         family: font.family,
         size: font.size,
+        depth: font.depth,
+        compact: font.compact,
         zoom: font.zoom,
     }
 }

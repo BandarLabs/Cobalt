@@ -931,7 +931,8 @@ impl Flow {
             // In a line and in columns they take more of the stack.
             let by = 1
                 + 2 * u32::from(look.floats() || look.display.is_inline())
-                + 2 * u32::from(look.columns.is_some());
+                + 2 * u32::from(look.columns.is_some())
+                + 2 * u32::from(self.is_formula(id));
             self.deeper(by, |flow| flow.closed_block(id, ask))
         };
         let got = self.lines_seen(id, &ask, got);
@@ -1055,6 +1056,9 @@ impl Flow {
                         (Len::MaxContent, _) if ask.own => most,
                         (_, Room::Least) => least,
                         (_, Room::Most) => most,
+                        // It goes on in the next line or gets smaller, however
+                        // little room there is.
+                        (_, Room::Is(r)) if self.is_whole_formula(id) => most.min(r),
                         (_, Room::Is(r)) => most.min(r).max(least),
                     }
                 }
@@ -1127,7 +1131,9 @@ impl Flow {
             ends: Vec::new(),
             lined: 0.0,
         };
-        if look.columns.is_some() {
+        if self.is_formula(id) {
+            self.formula_in(&mut run, id);
+        } else if look.columns.is_some() {
             self.columns(&mut run, id, &kids);
         } else {
             self.flow(&mut run, &kids);
