@@ -171,6 +171,7 @@ the artifacts that contain them.
 | Noto Sans Bengali, Gujarati, Gurmukhi, Kannada, Malayalam, Tamil and Telugu | SIL Open Font License 1.1 | `crates/kobo-text/fonts/indic/OFL.txt` and `crates/kobo-text/fonts/indic/README.md` |
 | Cobalt Han (Noto Sans SC subset) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-Cobalt-Han.txt` and `crates/kobo-text/fonts/subset_han.py` |
 | Cobalt Japanese (derived Noto Sans CJK JP subset) | SIL Open Font License 1.1 | `licenses/LICENSE-Cobalt-Japanese-font.txt`; source and deterministic subset recipe in `licenses/SOURCE-Cobalt-Japanese-font.md` |
+| KaTeX formula fonts, in books and Browse, from the package `ratex-katex-fonts` (MIT) | SIL Open Font License 1.1 | `licenses/LICENSE-Formula-fonts.txt` |
 
 Both licences permit embedding and redistribution. The OFL forbids selling the font on
 its own and requires the reserved name to be kept, which embedding does not
