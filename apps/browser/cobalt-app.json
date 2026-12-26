@@ -9,6 +9,9 @@
   "glyph": "reader",
   "capabilities": [
     "network",
-    "frontlight-control"
+    "frontlight-control",
+    "audio",
+    "bluetooth-audio",
+    "bluetooth-control"
   ]
 }

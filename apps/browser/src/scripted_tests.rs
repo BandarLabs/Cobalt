@@ -31,12 +31,21 @@ pub(super) struct Reader {
     /// Leaves a page that wants to go on at once as it is, as if somebody did
     /// something at just that moment.
     pub(super) interrupts: bool,
+    /// What was asked of the reader itself, which a test answers.
+    pub(super) devices: Vec<kobo_sdk::DeviceRequest>,
+    /// What was shown last.
+    pub(super) screen: Option<kobo_sdk::Screen>,
 }
 
 impl Reader {
     pub(super) fn new(files: &[(&'static str, &str)]) -> Self {
         let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
-        runner.start();
+        let started = runner.start().into_iter();
+        let devices = started.filter_map(|command| match command {
+            Command::Device(request) => Some(request),
+            _ => None,
+        });
+        let devices = devices.collect();
         // As most readers have it: what can be sent with cookies is.
         let kept = scripted::Kept::default();
         kept.cookies().opened(None);
@@ -59,6 +68,8 @@ impl Reader {
             never: None,
             pauses: 0,
             interrupts: false,
+            devices,
+            screen: None,
         }
     }
 
@@ -117,6 +128,14 @@ impl Reader {
                         let over = self.runner.task_outcome(task, TaskOutcome::Cancelled);
                         queue.extend(over);
                     }
+                    continue;
+                }
+                (Command::SetScreen(screen), _) => {
+                    self.screen = Some(screen);
+                    continue;
+                }
+                (Command::Device(request), _) => {
+                    self.devices.push(request);
                     continue;
                 }
                 (Command::Store(request), Some(store)) => {

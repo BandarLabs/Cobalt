@@ -28,6 +28,7 @@ use kobo_page::fill::Entry;
 use kobo_page::live::{LivePage, Options, Status};
 use kobo_page::net::{Arrival, Head, Net, Rank, Request};
 use kobo_page::shell::{set_shell, Shell};
+use kobo_page::sound::{Heard, Sound};
 use kobo_page::Text;
 use kobo_paint::{FontBook, Scene};
 use kobo_sdk::{Context, DisplayMetrics, Header, LogLevel, Task, TaskError, TaskId, TaskOutcome};
@@ -136,6 +137,9 @@ impl Kept {
 }
 
 impl Shell for Kept {
+    fn sound(&mut self) -> bool {
+        true
+    }
     fn cookies(&mut self, url: &str) -> String {
         Kept::cookies(self).of_page(url)
     }
@@ -351,6 +355,8 @@ pub(crate) struct Scripted {
     laid_out_in: Duration,
     /// The state of the document that was last handed over.
     shown: u64,
+    /// What it wants of its sound.
+    sounds: Vec<Sound>,
 }
 
 /// Whether the owner has done something that Browse has yet to hear of.
@@ -472,6 +478,7 @@ impl Scripted {
             handed_over: now,
             laid_out_in: Duration::ZERO,
             shown: 0,
+            sounds: Vec::new(),
         }
     }
 
@@ -692,6 +699,7 @@ impl Scripted {
                 Ask::Picker(node) => self.wishes.wants = Some(node.raw()),
                 Ask::Correct(node) => self.wishes.wrong = Some(node.raw()),
                 Ask::Copy(text) => self.wishes.copied = Some(text),
+                Ask::Sound(sound) => self.sounds.push(sound),
                 _ => {}
             }
         }
@@ -1248,6 +1256,19 @@ impl Scripted {
         }
         self.sleep(context, Status::Busy);
         Some(self.wants_to_leave().unwrap_or(News::Nothing))
+    }
+
+    /// What the page has asked of its sound since this was last asked.
+    pub(crate) fn sounds(&mut self) -> Vec<Sound> {
+        std::mem::take(&mut self.sounds)
+    }
+
+    /// Tells the page how its sound is doing. A site with a player of its own
+    /// draws that from this. It is no tap, so what the page makes of it is
+    /// shown in its own time.
+    pub(crate) fn heard(&mut self, context: &mut Context, node: u32, how: Heard) {
+        self.live.heard(node, how);
+        self.sleep(context, Status::Busy);
     }
 
     /// The document as it is now.
