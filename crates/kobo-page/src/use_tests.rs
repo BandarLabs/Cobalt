@@ -1,0 +1,384 @@
+//! What happens when somebody uses a page that is laid out here.
+
+use crate::ask::Ask;
+use crate::fill::Entry;
+use crate::live::{LivePage, Options};
+use std::rc::Rc;
+
+/// A page in a window of 500 by 600, without the margins of its body.
+fn page(html: &str) -> LivePage {
+    let options = Options {
+        width: 500,
+        height: 600,
+        book: Some(Rc::new(kobo_paint::FontBook::new())),
+        ..Options::default()
+    };
+    let net = Box::new(crate::net::Offline::new());
+    let mut p = LivePage::new("https://a.test/page", options, net);
+    p.read(&format!(
+        "<!DOCTYPE html><style>body {{ margin: 0 }}</style>{html}"
+    ));
+    p.end();
+    p.scene();
+    p.asks();
+    p
+}
+fn says(p: &mut LivePage, code: &str) -> String {
+    let (Ok(v) | Err(v)) = p.eval(code);
+    v
+}
+fn node(p: &mut LivePage, id: &str) -> u32 {
+    let doc = crate::page::page(&mut p.vm).main_doc();
+    let dom = &crate::page::page(&mut p.vm).dom;
+    dom.by_id(doc, &id.into()).expect("it is there").raw()
+}
+
+#[test]
+fn a_page_that_scrolls_itself_tells_the_program_where_to() {
+    let mut p = page("<div style='height:5000px'></div>");
+    says(&mut p, "scrollTo(0, 700)");
+    assert_eq!(p.asks(), [Ask::Scroll(0, 700)]);
+}
+#[test]
+fn a_place_in_the_page_stops_below_the_bar_that_stays_at_the_top() {
+    let mut p = page(
+        "<style>html { scroll-padding-top: 60px } h2 { margin: 0; scroll-margin-top: 1em;
+         font-size: 20px }</style><a id=a href='#here'>there</a>
+         <div style='height:2000px'></div><h2 id=here>here</h2><div style='height:2000px'></div>",
+    );
+    let a = node(&mut p, "a");
+    p.tap(a);
+    assert_eq!(
+        says(&mut p, "here.getBoundingClientRect().y.toFixed()"),
+        "80"
+    );
+    let asks = p.asks();
+    assert!(asks.iter().any(|a| matches!(a, Ask::Scroll(0, _))));
+    assert!(!asks.iter().any(|a| matches!(a, Ask::Show(_))));
+}
+#[test]
+fn a_place_is_shown_even_if_a_listener_gives_the_page_another_address() {
+    let mut p = page(
+        "<a id=a href='#here'>there</a><div style='height:2000px'></div><p id=here>here</p>
+         <div style='height:2000px'></div>
+         <script>onpopstate = () => history.replaceState(null, '', '/page?q=1')</script>",
+    );
+    let a = node(&mut p, "a");
+    p.tap(a);
+    assert_eq!(
+        says(&mut p, "location.search + (scrollY > 1500)"),
+        "?q=1true"
+    );
+    let target = "(document.querySelector(':target') ?? {}).id";
+    assert_eq!(says(&mut p, target), "here");
+    says(&mut p, "history.pushState(null, '', '#a')");
+    assert_eq!(says(&mut p, target), "here");
+}
+#[test]
+fn what_is_in_a_menu_that_stays_in_the_window_does_not_scroll_the_page() {
+    let mut p = page(
+        "<div style='position:fixed;top:0;height:200px;overflow:auto'>
+         <div style='height:150px'></div><p id=a style='height:300px'>in the menu</p></div>
+         <div style='height:3000px'></div>",
+    );
+    says(&mut p, "a.scrollIntoView()");
+    assert_eq!(
+        says(&mut p, "[scrollY, a.parentNode.scrollTop > 100].join()"),
+        "0,true"
+    );
+}
+#[test]
+fn a_label_ticks_a_box_that_is_hidden_without_giving_it_the_focus() {
+    let mut p = page(
+        "<style>.off { display: none }</style><input id=a type=checkbox class=off>
+         <label id=l for=a>menu</label><input id=b type=checkbox><label id=m for=b>x</label>",
+    );
+    let l = node(&mut p, "l");
+    p.tap(l);
+    assert_eq!(
+        says(&mut p, "a.checked + document.activeElement.tagName"),
+        "trueBODY"
+    );
+    let m = node(&mut p, "m");
+    p.tap(m);
+    assert_eq!(
+        says(&mut p, "b.checked + document.activeElement.id"),
+        "trueb"
+    );
+}
+#[test]
+fn a_cover_made_before_what_is_in_an_element_is_found_as_that_element() {
+    let mut p = page(
+        "<style>#menu::before { content: ''; position: fixed; inset: 0 }
+         #through::before { content: ''; position: fixed; inset: 0; pointer-events: none }
+         </style><p id=text style='margin:0'>text</p><div id=menu>menu</div>
+         <div id=through></div>",
+    );
+    assert_eq!(says(&mut p, "document.elementFromPoint(9, 9).id"), "menu");
+    // The lower edge of the window is not in it.
+    let edge = "document.elementFromPoint(9, innerHeight - 1) !== null
+        && document.elementFromPoint(9, innerHeight) === null";
+    assert_eq!(says(&mut p, edge), "true");
+}
+#[test]
+fn what_is_in_a_float_or_a_line_lies_over_the_box_it_is_in() {
+    let mut p = page(
+        "<div id=f style='float:left;width:300px'><h2 id=h style='margin:0'>head</h2></div>
+         <div style='clear:both'></div><span id=s style='position:relative'>
+         <div id=d style='height:30px'>block</div></span>",
+    );
+    let at = |id: &str| {
+        format!(
+            "{{ const r = {id}.getBoundingClientRect();
+             document.elementFromPoint(r.x + 5, r.y + 5).id }}"
+        )
+    };
+    assert_eq!(says(&mut p, &at("h")), "h");
+    assert_eq!(says(&mut p, &at("d")), "d");
+}
+#[test]
+fn a_text_that_is_entered_at_once_comes_with_a_key() {
+    let mut p = page(
+        "<input id=a><script>var log = [];
+         for (const t of ['keydown', 'input', 'keyup'])
+             a.addEventListener(t, e => log.push(t + (e.key ?? '') + a.value));</script>",
+    );
+    let a = node(&mut p, "a");
+    p.fill(a, &Entry::Text("two".into()));
+    p.fill(a, &Entry::Text("tw".into()));
+    assert_eq!(
+        says(&mut p, "log.join()"),
+        "keydowno,inputtwo,keyupotwo,keydownBackspacetwo,inputtw,keyupBackspacetw"
+    );
+}
+#[test]
+fn a_page_copies_through_a_field_that_it_selects() {
+    let mut p = page(
+        "<button id=a onclick=\"const t = document.createElement('textarea');
+         t.value = 'words'; document.body.append(t); t.select();
+         done = document.execCommand('copy')\">copy</button>",
+    );
+    let a = node(&mut p, "a");
+    p.tap(a);
+    assert_eq!(says(&mut p, "done"), "true");
+    let copied = |a: &Ask| matches!(a, Ask::Copy(..));
+    assert!(p.asks().iter().any(copied));
+}
+#[test]
+fn the_text_of_a_page_leaves_out_what_is_in_a_slot_that_is_hidden() {
+    let mut p = page(
+        "<div id=a><template shadowrootmode=open><slot name=b></slot>
+         <slot name=m style='display:none'></slot></template><b slot=b>Menu</b><i slot=m>One</i>
+         </div>",
+    );
+    assert_eq!(says(&mut p, "a.innerText.trim()"), "Menu");
+}
+#[test]
+fn a_field_that_is_to_look_like_a_cell_can_be_written_in() {
+    let mut p = page(
+        "<div style='display:table;width:300px'><div><input id=a style='display:table-cell;
+         width:100%;box-sizing:border-box'></div></div>",
+    );
+    assert_eq!(says(&mut p, "a.offsetWidth"), "300");
+}
+
+#[test]
+fn a_button_without_a_use_of_its_own_leaves_the_tap_to_the_link_around_it() {
+    let mut p = page(
+        "<a href='#one'><button id=a>One</button></a>
+         <form onsubmit='document.title += 1; return false'><a href='#two'><button id=b>Two</button></a></form>",
+    );
+    says(&mut p, "a.click()");
+    assert_eq!(says(&mut p, "location.hash"), "#one");
+    says(&mut p, "b.click()");
+    assert_eq!(says(&mut p, "location.hash + document.title"), "#one1");
+}
+
+#[test]
+fn a_list_that_was_hidden_shows_the_same_part_when_it_is_back() {
+    let mut p = page(
+        "<div id=m><div id=l style='overflow:auto;height:50px'><p style='height:500px'>a</div></div>",
+    );
+    says(&mut p, "l.scrollTop = 40; m.style.display = 'none'");
+    assert_eq!(says(&mut p, "l.scrollTop"), "0");
+    says(&mut p, "m.style.display = ''");
+    assert_eq!(says(&mut p, "l.scrollTop"), "40");
+}
+
+/// Elements in each other, the innermost with this markup.
+const DEEP: &str =
+    "<p>x</p><script>let at = document.body.appendChild(document.createElement('div'));
+    at.id = 'top';
+    for (let i = 0; i < 3000; i++) at = at.appendChild(document.createElement('div'));
+    at.innerHTML = '<b id=a>a</b> <b id=b>b</b>'</script>";
+
+#[test]
+fn elements_around_the_pointer_cost_nothing_unless_somebody_listens() {
+    let mut p = page(DEEP);
+    let (a, b) = (node(&mut p, "a"), node(&mut p, "b"));
+    p.tap(a);
+    let before = p.vm.heap_bytes();
+    p.tap(b);
+    // An event for each of those around it takes far more.
+    assert!(p.vm.heap_bytes() < before + 100_000);
+}
+#[test]
+fn whoever_listens_hears_what_the_pointer_enters_and_leaves() {
+    let mut p = page(
+        "<div id=o><p id=a>a</p><p id=b onmouseenter='told.push(\"b in\")'>b</p></div><p id=c>c</p>
+         <script>const told = [];
+         for (const e of [o, a, c]) for (const k of ['mouseenter', 'mouseleave'])
+             e.addEventListener(k, () => told.push(e.id + (k == 'mouseenter' ? ' in' : ' out')))
+         </script>",
+    );
+    for id in ["a", "b", "c"] {
+        let n = node(&mut p, id);
+        p.tap(n);
+    }
+    assert_eq!(
+        says(&mut p, "told.join()"),
+        "o in,a in,a out,b in,o out,c in"
+    );
+}
+#[test]
+fn whoever_listens_hears_of_slots_that_change() {
+    let mut p = page(
+        "<div id=h></div><script>const told = [];
+         const root = h.attachShadow({ mode: 'open' });
+         root.innerHTML = '<slot></slot><slot name=n onslotchange=\"told.push(1)\"></slot>';
+         h.append('a')</script>",
+    );
+    assert_eq!(says(&mut p, "told.join()"), "");
+    says(&mut p, "h.innerHTML = '<b slot=n>b</b>'");
+    assert_eq!(says(&mut p, "told.join()"), "1");
+    says(
+        &mut p,
+        "root.addEventListener('slotchange', e => told.push(e.target.name + 2)); h.append('c')",
+    );
+    assert_eq!(says(&mut p, "told.join()"), "1,2");
+}
+
+#[test]
+fn a_frame_is_drawn_even_if_the_page_around_it_may_not_look_into_it() {
+    for sandbox in ["", "sandbox"] {
+        let mut p = page(&format!("<iframe id=f {sandbox} srcdoc='<p>x'></iframe>"));
+        p.run(std::time::Duration::from_millis(100));
+        let looks = says(&mut p, "f.contentDocument != null");
+        assert_eq!(looks, sandbox.is_empty().to_string());
+        let scene = p.scene().expect("there is something to paint");
+        let is_text = |i: &kobo_paint::scene::Item| matches!(i, kobo_paint::scene::Item::Text(_));
+        assert!(scene.items.iter().any(is_text), "{sandbox}");
+    }
+}
+#[test]
+fn an_object_is_as_large_as_a_frame_once_its_page_is_there() {
+    let mut p = page("<object id=o>nothing</object>");
+    assert!(says(&mut p, "o.offsetWidth < 200") == "true");
+    says(&mut p, "o.data = 'data:text/html,<p>x'");
+    p.run(std::time::Duration::from_millis(100));
+    assert_eq!(
+        says(&mut p, "[o.offsetWidth, o.offsetHeight].join()"),
+        "300,150"
+    );
+    says(&mut p, "o.data = ''");
+    assert!(says(&mut p, "o.offsetWidth < 200") == "true");
+}
+
+/// A page that is still being read, with fonts to lay it out by.
+fn beginning(html: &str) -> LivePage {
+    let options = Options {
+        width: 500,
+        height: 600,
+        book: Some(Rc::new(kobo_paint::FontBook::new())),
+        ..Options::default()
+    };
+    let net = Box::new(crate::net::Offline::new());
+    let mut p = LivePage::new("https://a.test/page", options, net);
+    p.read(html);
+    p
+}
+#[test]
+fn what_is_read_into_a_deep_page_is_made_once() {
+    for of in ["", " style='display:none'"] {
+        let mut p = beginning(&format!("<!DOCTYPE html><p{of}><x-own>a"));
+        p.scene();
+        p.read(&"<x-own>b".repeat(15_000));
+        // Made again for each that is around it, that is a hundred million.
+        let begun = std::time::Instant::now();
+        p.scene();
+        assert!(begun.elapsed().as_secs() < 4, "{of}");
+    }
+}
+#[test]
+fn a_look_for_the_first_screen_gives_way_and_goes_on_where_it_was() {
+    let html = "<p>some <b>words</b> <i>of it</i>".repeat(200);
+    let whole = page(&html).scene().expect("a page");
+    let start = "<!DOCTYPE html><style>body { margin: 0 }</style>";
+    let mut p = beginning(&format!("{start}{html}"));
+    let asked = Rc::new(std::cell::Cell::new(0));
+    let asks = asked.clone();
+    p.vm.set_pulse(Some(Rc::new(move || {
+        asks.set(asks.get() + 1);
+        asks.get() % 300 == 0
+    })));
+    p.vm.set_pulse_always(true);
+    let mut looks = 1;
+    while !p.first_screen() {
+        looks += 1;
+        assert!(looks < 100, "it begins anew each time");
+    }
+    assert!(looks > 2, "{looks}");
+    p.vm.set_pulse(None);
+    p.end();
+    let scene = p.scene().expect("the same page");
+    assert_eq!(scene.items.len(), whole.items.len());
+}
+#[test]
+fn a_frame_without_scripts_gives_way_and_is_drawn_later() {
+    let mut p = page(
+        "<div id=d></div><script>const told = [];
+         new ResizeObserver(() => told.push(d.offsetHeight > 0)).observe(d)</script>",
+    );
+    let second = std::time::Duration::from_secs(1);
+    p.run(second);
+    says(
+        &mut p,
+        "d.innerHTML = '<p>some <b>words</b>'.repeat(300); told.length = 0",
+    );
+    let left = Rc::new(std::cell::Cell::new(20));
+    let less = left.clone();
+    p.vm.set_pulse(Some(Rc::new(move || {
+        less.set(less.get() - 1);
+        less.get() == 0
+    })));
+    p.vm.set_pulse_always(true);
+    while left.get() > 0 {
+        p.step(std::time::Duration::ZERO);
+    }
+    p.vm.set_pulse(None);
+    assert_eq!(says(&mut p, "told.length"), "0");
+    p.run(second);
+    assert_eq!(says(&mut p, "told.join()"), "true");
+}
+
+#[test]
+fn whoever_wants_the_page_back_gets_it_while_quotes_are_counted_too() {
+    let mut p = page(&"<p><q>some</q> words".repeat(400));
+    assert!(p.scene().is_some());
+    let mut most = 0;
+    for first in 1..60 {
+        let turn = "document.body.style.color = document.body.style.color == 'red' ? '' : 'red'";
+        says(&mut p, turn);
+        let asked = Rc::new(std::cell::Cell::new(0));
+        let asks = asked.clone();
+        let from = first * 40;
+        p.scene_unless(Rc::new(move || {
+            asks.set(asks.get() + 1);
+            asks.get() >= from
+        }));
+        most = most.max(asked.get() - from);
+    }
+    // Each of 800 elements would ask again if nobody stopped at the first yes.
+    assert!(most < 30, "{most}");
+    assert!(p.scene().is_some());
+}

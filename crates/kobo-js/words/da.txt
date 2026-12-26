@@ -1,0 +1,136 @@
+%relative
+0=nu;1om # sekund|5om # sekunder;1for # sekund siden|5for # sekunder siden
+0=nu;om # sek.;# sek. siden
+0=nu;om # sek.;# sek. siden
+0=dette minut;1om # minut|5om # minutter;1for # minut siden|5for # minutter siden
+0=dette minut;om # min.;# min. siden
+0=dette minut;om # min.;# min. siden
+0=denne time;1om # time|5om # timer;1for # time siden|5for # timer siden
+0=denne time;1om # time|5om # timer;1# time siden|5# timer siden
+0=denne time;1om # time|5om # timer;1# time siden|5# timer siden
+-2=i forgårs|-1=i går|0=i dag|1=i morgen|2=i overmorgen;1om # dag|5om # dage;1for # dag siden|5for # dage siden
+-2=i forgårs|-1=i går|0=i dag|1=i morgen|2=i overmorgen;1om # dag|5om # dage;1# dag siden|5# dage siden
+-2=i forgårs|-1=i går|0=i dag|1=i morgen|2=i overmorgen;1om # dag|5om # dage;1# dag siden|5# dage siden
+-1=sidste uge|0=denne uge|1=næste uge;1om # uge|5om # uger;1for # uge siden|5for # uger siden
+-1=sidste uge|0=denne uge|1=næste uge;1om # uge|5om # uger;1# uge siden|5# uger siden
+-1=sidste uge|0=denne uge|1=næste uge;1om # uge|5om # uger;1# uge siden|5# uger siden
+-1=sidste måned|0=denne måned|1=næste måned;1om # måned|5om # måneder;1for # måned siden|5for # måneder siden
+-1=sidste md.|0=denne md.|1=næste md.;1om # md.|5om # mdr.;1# md. siden|5# mdr. siden
+-1=sidste md.|0=denne md.|1=næste md.;1om # md.|5om # mdr.;1# md. siden|5# mdr. siden
+-1=sidste kvartal|0=dette kvartal|1=næste kvartal;1om # kvartal|5om # kvartaler;1for # kvartal siden|5for # kvartaler siden
+-1=sidste kvt.|0=dette kvt.|1=næste kvt.;om # kvt.;# kvt. siden
+-1=sidste kvt.|0=dette kvt.|1=næste kvt.;om # kvt.;# kvt. siden
+-1=sidste år|0=i år|1=næste år;om # år;for # år siden
+-1=sidste år|0=i år|1=næste år;om # år;# år siden
+-1=sidste år|0=i år|1=næste år;om # år;# år siden
+%units
+1# acre|5# acres;# ac;#ac
+# bit
+1# byte|5# bytes;# B
+1# grad celsius|5# grader celsius;#°C
+# centimeter;# cm
+1# dag|5# dage;1# dag|5# dage;# d
+1# grad|5# grader;#°
+1# grad fahrenheit|5# grader fahrenheit;#°F
+1# engelsk fluid ounce|5# engelske fluid ounces;# fl oz
+# fod
+1# gallon|5# gallons;# gal
+# gigabit;# Gbit
+1# gigabyte|5# gigabytes;# GB
+# gram;# g
+# hektar;# ha;#ha
+1# time|5# timer;# t.;# t.
+1# tomme|5# tommer;1# tomme|5# tommer;#"
+# kilobit;# kbit;# kb
+1# kilobyte|5# kilobytes;# kB
+# kilogram;# kg
+# kilometer;# km
+# liter;# l
+# megabit;# Mbit;# Mb
+1# megabyte|5# megabytes;# MB
+# meter;# m
+1# mikrosekund|5# mikrosekunder;# μs;# μs
+1# mile|5# miles;# mi
+1# svensk mil|5# svenske mil;# smi;#sv. mil
+# milliliter;# ml
+# millimeter;# mm
+1# millisekund|5# millisekunder;# ms;# ms
+1# minut|5# minutter;# min.;# m.
+1# måned|5# måneder;1# md.|5# mdr.;# m
+1# nanosekund|5# nanosekunder;# ns;# ns
+1# ounce|5# ounces;# oz
+# procent;# %
+1# petabyte|5# petabytes;# PB
+# pund;# lb
+1# sekund|5# sekunder;# sek.;# s
+# stone;# st
+# terabit;# Tbit;# Tb
+1# terabyte|5# terabytes;# TB
+1# uge|5# uger;1# uge|5# uger;# u
+1# engelsk yard|5# engelske yard;# yard
+# år
+%per
+@ pr. 
+=
+=
+=
+=
+=
+=;@/dag;=
+=
+=
+=
+=;@/ft;@/ft
+@/gal;=;=
+=
+=
+=
+=
+=
+=;@/tomme;@/tomme
+=
+=
+@ pr. kg;=;=
+=
+@/l;=;=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+@ pr. min.;=;@/min
+=;@/md.;=
+=
+=
+=;@/pct.;=
+=
+=
+=
+=
+=
+=
+=;@/uge;=
+=
+@ om året;=;=
+%speeds
+# kilometer i timen;# km/t.;# km/t
+# liter pr. kilometer;# l/km
+# meter i sekundet;# m/s;#m/s
+1mil pr. gallon|5# mil pr. gallon;# mpg
+1# engelsk mil i timen|5# engelske mil i timen;# mph
+%dates
+ce=efter Kristus/e.Kr./eKr
+bce=før Kristus/f.Kr./fKr
+cop=AM
+ah=AH
+broc=før R.O.C.
+islamic=muharram,safar,rabiʻ I,rabiʻ II,jumada I,jumada II,rajab,shaʻban,ramadan,shawwal,dhuʻl-Qiʻdah,dhuʻl-Hijjah
+hebrew=tishri,heshvan,kislev,tevet,shevat,adar I,adar,nisan,iyar,sivan,tamuz,av,elul,adar II
+persian=farvardin,ordibehesht,khordad,tir,mordad,shahrivar,mehr,aban,azar,dey,bahman,esfand
+coptic=tut,babah,hatur,kiyahk,tubah,amshir,baramhat,baramundah,bashans,ba’unah,abib,misra,nasi
+ethiopic=meskerem,tekemt,hedar,tahsas,ter,yekatit,megabit,miazia,genbot,sene,hamle,nehasse,pagumen
+indian=chaitra,vaisakha,jyaistha,asadha,sravana,bhadra,asvina,kartika,agrahayana,pausa,magha,phalguna

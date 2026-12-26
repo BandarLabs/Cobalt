@@ -1,0 +1,628 @@
+//! The rules that a tree of nodes is under, by what they ask of an element.
+//!
+//! The sheets of a tree are cut into runs, each with an index of its own. A
+//! sheet that comes, goes or changes takes only its own run with it, and what
+//! elements matched in the others still holds.
+
+use super::decl;
+use super::media::{self, Named};
+use super::registry::Registered;
+use super::rules::{Rule, Rules, Sheet, What};
+use super::speaks::{class_name, id_name, kind_name, Name, Speaks};
+use kobo_dom::select::{Comb, Part as Piece, PseudoElement, Selector, SelectorList};
+use kobo_js::shape::QuickMap;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// One of the selectors of a rule.
+pub struct Entry {
+    pub rule: Rc<Rule>,
+    pub list: Rc<SelectorList>,
+    pub at: u16,
+    /// The pseudo-element it is for, by its number; 0 is the element itself.
+    pub which: u16,
+    pub layer: u32,
+    /// See [`Rule::stamp`].
+    pub stamp: u32,
+    /// `@scope` rules around it, from the outside in.
+    pub scopes: Option<Rc<[Rc<Rule>]>>,
+    /// `@container` rules around it.
+    pub containers: Option<Rc<[Rc<Rule>]>>,
+    /// What its declarations may do, once somebody asked.
+    marks: Cell<u8>,
+}
+/// Stands for marks that nobody has asked for.
+const UNKNOWN: u8 = u8::MAX;
+impl Entry {
+    pub fn selector(&self) -> &Selector {
+        &self.list.all[usize::from(self.at)]
+    }
+    pub fn with<R>(&self, f: impl FnOnce(&decl::Block) -> R) -> R {
+        match self.rule.what.body() {
+            Some(b) => f(&b.get()),
+            None => f(&decl::Block::default()),
+        }
+    }
+    pub fn marks(&self, find: impl FnOnce(&decl::Block) -> u8) -> u8 {
+        if self.marks.get() == UNKNOWN {
+            self.marks.set(self.with(find));
+        }
+        self.marks.get()
+    }
+}
+
+/// An entry that may be for an element, and names that must be found on the
+/// elements around it, as places in a [`Bloom`].
+#[derive(Clone, Copy)]
+pub struct Candidate {
+    pub entry: u32,
+    needs: [u32; 3],
+}
+const NOTHING: u32 = u32::MAX;
+/// Names, folded into few bits: one that is not in it is surely not there.
+#[derive(Clone, Copy, Default)]
+pub struct Bloom([u64; 16]);
+fn place(n: Name) -> u32 {
+    (n.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 44) as u32
+}
+impl Bloom {
+    pub fn add(&mut self, n: Name) {
+        let p = place(n);
+        for bit in [p & 1023, p >> 10] {
+            self.0[(bit >> 6) as usize] |= 1 << (bit & 63);
+        }
+    }
+    fn has(&self, p: u32) -> bool {
+        let one = |bit: u32| self.0[(bit >> 6) as usize] >> (bit & 63) & 1 == 1;
+        one(p & 1023) && one(p >> 10)
+    }
+    pub fn may_fit(&self, c: &Candidate) -> bool {
+        c.needs.iter().all(|&p| p == NOTHING || self.has(p))
+    }
+}
+/// Names that a selector asks for on ancestors, up to three.
+fn needs(s: &Selector) -> [u32; 3] {
+    let mut out = [NOTHING; 3];
+    let mut free = 0;
+    let mut above = false;
+    for p in &s.parts {
+        let n = match p {
+            Piece::Comb(Comb::Descendant | Comb::Child) => {
+                above = true;
+                continue;
+            }
+            Piece::Comb(Comb::Next | Comb::Later) => {
+                above = false;
+                continue;
+            }
+            // What is further out is in another tree.
+            Piece::Comb(_) => break,
+            Piece::Id(t) => id_name(t.loose_key()),
+            Piece::Class(t) => class_name(t.loose_key()),
+            Piece::Type { lower, .. } => kind_name(lower),
+            _ => continue,
+        };
+        if above && free < out.len() {
+            out[free] = place(n);
+            free += 1;
+        }
+    }
+    out
+}
+
+pub struct Index {
+    pub entries: Vec<Entry>,
+    pub ids: QuickMap<u64, Vec<Candidate>>,
+    /// By [`Text::loose_key`], as only the matcher has the last word.
+    pub classes: QuickMap<u64, Vec<Candidate>>,
+    pub kinds: QuickMap<Name, Vec<Candidate>>,
+    pub rest: Vec<Candidate>,
+    /// Those with `:host` in them, which are about the host of the tree.
+    pub host: Vec<Candidate>,
+    pub slotted: Vec<Candidate>,
+    pub parts: Vec<Candidate>,
+    pub registered: Vec<Registered>,
+    /// `@font-face` rules.
+    pub faces: Vec<Rc<Rule>>,
+    /// What features of fonts are called, by `@font-feature-values`.
+    pub features: Vec<Rc<Rule>>,
+    /// `@position-try` rules by their names.
+    pub tries: HashMap<String, Rc<Rule>>,
+    /// `@keyframes` by name.
+    pub frames: HashMap<String, Rc<Rule>>,
+    /// Some of the rules are in `@container`.
+    pub asks: bool,
+    pub speaks: Speaks,
+    /// Its place among those of the same tree; the greater wins.
+    pub place: Cell<u32>,
+    /// How much each layer counts.
+    pub ranks: RefCell<Rc<[u32]>>,
+    /// It brought new layers or names for media, which others build on.
+    leads: bool,
+}
+impl Default for Index {
+    fn default() -> Index {
+        Index {
+            entries: Vec::new(),
+            ids: QuickMap::default(),
+            classes: QuickMap::default(),
+            kinds: QuickMap::default(),
+            rest: Vec::new(),
+            host: Vec::new(),
+            slotted: Vec::new(),
+            parts: Vec::new(),
+            registered: Vec::new(),
+            faces: Vec::new(),
+            features: Vec::new(),
+            tries: HashMap::new(),
+            frames: HashMap::new(),
+            asks: false,
+            speaks: Speaks::default(),
+            place: Cell::new(0),
+            ranks: RefCell::new(Rc::new([])),
+            leads: false,
+        }
+    }
+}
+impl Index {
+    pub fn rank(&self, layer: u32) -> u32 {
+        self.ranks.borrow()[layer as usize]
+    }
+}
+
+struct Layers {
+    /// Name and, in the order they were met, those within.
+    all: Vec<(String, Vec<usize>)>,
+}
+impl Default for Layers {
+    fn default() -> Layers {
+        Layers {
+            all: vec![(String::new(), Vec::new())],
+        }
+    }
+}
+impl Layers {
+    fn child(&mut self, of: usize, name: &str) -> usize {
+        let found = self.all[of].1.iter().find(|i| self.all[**i].0 == name);
+        if let (Some(i), false) = (found, name.is_empty()) {
+            return *i;
+        }
+        let i = self.all.len();
+        self.all.push((name.into(), Vec::new()));
+        self.all[of].1.push(i);
+        i
+    }
+    fn path(&mut self, of: usize, name: &str) -> usize {
+        name.split('.').fold(of, |at, n| self.child(at, n))
+    }
+    /// The rank of each: what is in a layer itself counts more than what is
+    /// in layers within it.
+    fn ranks(&self) -> Rc<[u32]> {
+        let mut out = vec![0; self.all.len()];
+        let mut next = 0;
+        let mut work = vec![(0, false)];
+        while let Some((i, seen)) = work.pop() {
+            if seen {
+                out[i] = next;
+                next += 1;
+            } else {
+                work.push((i, true));
+                work.extend(self.all[i].1.iter().rev().map(|c| (*c, false)));
+            }
+        }
+        out.into()
+    }
+}
+
+/// The number of a pseudo-element, given out as they are met.
+pub fn number(all: &mut Vec<Rc<PseudoElement>>, p: &Rc<PseudoElement>) -> u16 {
+    let at = all.iter().position(|x| x == p).unwrap_or_else(|| {
+        all.push(p.clone());
+        all.len() - 1
+    });
+    at as u16 + 1
+}
+
+/// Rules of one kind around another, from the outside in.
+type Around = Option<Rc<[Rc<Rule>]>>;
+fn with(all: &Around, more: &Rc<Rule>) -> Around {
+    let all = all.iter().flat_map(|s| s.iter().cloned());
+    Some(all.chain([more.clone()]).collect())
+}
+struct Builder<'a> {
+    index: Index,
+    layers: &'a mut Layers,
+    screen: &'a media::Screen,
+    named: &'a mut HashMap<String, Named>,
+    pseudos: &'a mut Vec<Rc<PseudoElement>>,
+}
+impl Builder<'_> {
+    fn holds(&self, m: &super::rules::Media) -> bool {
+        let named = |n: &str| self.named.get(n).cloned();
+        media::matches(&m.borrow(), self.screen, &named)
+    }
+    fn sheet(&mut self, s: &Rc<Sheet>, layer: usize, depth: u32) {
+        if s.disabled.get() || depth > 32 || !self.holds(&s.media) {
+            return;
+        }
+        let rules = s.rules().clone();
+        self.rules(&rules, layer, depth);
+    }
+    /// Rules may be nested as deep as a page likes, so the way is kept here.
+    fn rules(&mut self, rules: &Rules, layer: usize, depth: u32) {
+        let mut work = vec![(rules.clone(), 0, layer, None, None)];
+        while let Some((rules, mut i, layer, scopes, containers)) = work.pop() {
+            while i < rules.len() {
+                let r = rules[i].clone();
+                i += 1;
+                let mut inner = layer;
+                let mut within: Around = scopes.clone();
+                let mut asking: Around = containers.clone();
+                match &r.what {
+                    What::Style { .. } => self.style(&r, &r, layer, &scopes, &containers),
+                    What::Nested(_) => {
+                        let mut above = r.above();
+                        while let Some(a) = above {
+                            if matches!(a.what, What::Style { .. } | What::Scope { .. }) {
+                                self.style(&r, &a, layer, &scopes, &containers);
+                                break;
+                            }
+                            above = a.above();
+                        }
+                    }
+                    What::Import {
+                        layer: name, sheet, ..
+                    } => {
+                        let to = match name.as_deref() {
+                            Some("") => self.layers.child(layer, ""),
+                            Some(n) => self.layers.path(layer, n),
+                            None => layer,
+                        };
+                        if let Some(s) = sheet.borrow().clone() {
+                            self.sheet(&s, to, depth + 1);
+                        }
+                    }
+                    What::Media { media, .. } if !self.holds(media) => continue,
+                    What::Supports { holds: false, .. } => continue,
+                    What::Layer { name, .. } if name.is_empty() => {
+                        inner = self.layers.child(layer, "");
+                    }
+                    What::Layer { name, .. } => inner = self.layers.path(layer, name),
+                    What::Layers(names) => {
+                        for n in names {
+                            self.layers.path(layer, n);
+                        }
+                    }
+                    What::Scope { .. } => {
+                        within = with(&scopes, &r);
+                    }
+                    What::FontFace(_) => self.index.faces.push(r.clone()),
+                    What::FontFeatures { .. } => self.index.features.push(r.clone()),
+                    What::PositionTry { name, .. } => {
+                        self.index.tries.insert(name.clone(), r.clone());
+                    }
+                    What::Keyframes { name, .. } => {
+                        self.index.frames.insert(name.borrow().clone(), r.clone());
+                    }
+                    What::CustomMedia { name, fixed, media } => {
+                        let now = match fixed {
+                            Some(b) => Named::Always(*b),
+                            None => Named::List(media.borrow().clone()),
+                        };
+                        self.named.insert(name.clone(), now);
+                        self.index.leads = true;
+                    }
+                    What::Property {
+                        name,
+                        syntax,
+                        inherits,
+                        initial,
+                    } => {
+                        self.index.registered.retain(|p| p.name != *name);
+                        self.index.registered.push(Registered {
+                            name: name.clone(),
+                            syntax: syntax.clone(),
+                            inherits: *inherits,
+                            initial: initial.clone(),
+                        });
+                    }
+                    What::Container { .. } => {
+                        self.index.asks = true;
+                        asking = with(&containers, &r);
+                    }
+                    What::Starting { .. } => continue,
+                    _ => {}
+                }
+                let has = matches!(
+                    r.what,
+                    What::Style { .. }
+                        | What::Media { .. }
+                        | What::Supports { .. }
+                        | What::Layer { .. }
+                        | What::Container { .. }
+                        | What::Scope { .. }
+                );
+                if let Some(own) = r.what.rules().filter(|o| has && !o.borrow().is_empty()) {
+                    work.push((rules, i, layer, scopes, containers));
+                    work.push((own.borrow().clone(), 0, inner, within, asking));
+                    break;
+                }
+            }
+        }
+    }
+    /// `from` is the rule whose selectors count.
+    fn style(
+        &mut self,
+        r: &Rc<Rule>,
+        from: &Rc<Rule>,
+        layer: usize,
+        scopes: &Around,
+        containers: &Around,
+    ) {
+        let list = match &from.what {
+            What::Scope { .. } => scope_itself(),
+            _ => match from.full() {
+                Some(l) => l,
+                None => return,
+            },
+        };
+        for (i, s) in list.all.iter().enumerate() {
+            if s.is_invalid() {
+                continue;
+            }
+            self.index.speaks.add(s);
+            // The start and the end of a scope may be anywhere.
+            self.index.speaks.scoped |= scopes.is_some();
+            let entry = self.index.entries.len() as u32;
+            let which = s.element().map_or(0, |p| number(self.pseudos, p));
+            self.index.entries.push(Entry {
+                rule: r.clone(),
+                list: list.clone(),
+                at: i as u16,
+                which,
+                layer: layer as u32,
+                stamp: r.stamp.get(),
+                scopes: scopes.clone(),
+                containers: containers.clone(),
+                marks: Cell::new(UNKNOWN),
+            });
+            let ix = &mut self.index;
+            let subject = s.subject();
+            let c = Candidate {
+                entry,
+                needs: needs(s),
+            };
+            let mut pick: Option<&mut Vec<Candidate>> = None;
+            if s.parts.iter().any(|p| matches!(p, Piece::Slotted(_))) {
+                pick = Some(&mut ix.slotted);
+            } else if s.parts.iter().any(|p| matches!(p, Piece::PartNames(_))) {
+                pick = Some(&mut ix.parts);
+            } else if subject
+                .iter()
+                .any(|p| matches!(p, Piece::Host(_) | Piece::HostContext(_)))
+            {
+                pick = Some(&mut ix.host);
+            } else {
+                // `:is(:host, a)` may be about either.
+                if subject.iter().any(may_be_host) {
+                    ix.host.push(c);
+                }
+                for p in subject {
+                    match p {
+                        Piece::Id(t) => {
+                            pick = Some(ix.ids.entry(t.loose_key()).or_default());
+                            break;
+                        }
+                        Piece::Class(t) => {
+                            pick = Some(ix.classes.entry(t.loose_key()).or_default());
+                        }
+                        Piece::Type { lower, .. } if pick.is_none() => {
+                            pick = Some(ix.kinds.entry(kind_name(lower)).or_default());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            pick.unwrap_or(&mut ix.rest).push(c);
+        }
+    }
+}
+fn may_be_host(p: &Piece) -> bool {
+    match p {
+        Piece::Is(l) | Piece::Where(l) | Piece::Not(l) => {
+            l.uses(&|p| matches!(p, Piece::Host(_) | Piece::HostContext(_)))
+        }
+        _ => false,
+    }
+}
+/// `:where(:scope)`, for declarations that stand in `@scope` itself.
+fn scope_itself() -> Rc<SelectorList> {
+    thread_local! {
+        static SCOPE: Rc<SelectorList> = Rc::new(
+            kobo_dom::select::parse(":where(:scope)", &Default::default()).unwrap_or_default(),
+        );
+    }
+    SCOPE.with(Rc::clone)
+}
+
+/// A sheet as it was when it was read into an index: which one, how often a
+/// script had changed it, whether it was turned off.
+#[derive(Clone)]
+struct Seen(Rc<Sheet>, u32, bool);
+impl Seen {
+    fn now(s: &Rc<Sheet>) -> Seen {
+        Seen(s.clone(), s.stamp.get(), s.disabled.get())
+    }
+}
+impl PartialEq for Seen {
+    fn eq(&self, o: &Seen) -> bool {
+        Rc::ptr_eq(&self.0, &o.0) && self.1 == o.1 && self.2 == o.2
+    }
+}
+
+/// All sheets of a document or a shadow tree.
+pub struct Tree {
+    pub runs: Vec<Rc<Index>>,
+    /// The same, for those who match against them.
+    pub shared: Rc<[Rc<Index>]>,
+    seen: Vec<Vec<Seen>>,
+    layers: Layers,
+    named: HashMap<String, Named>,
+    /// The size of the window it is shown in.
+    pub size: (f64, f64),
+}
+impl Default for Tree {
+    fn default() -> Tree {
+        Tree {
+            runs: Vec::new(),
+            shared: Rc::new([]),
+            seen: Vec::new(),
+            layers: Layers::default(),
+            named: HashMap::new(),
+            size: (0.0, 0.0),
+        }
+    }
+}
+/// More runs than this are made one again.
+const RUNS: usize = 16;
+/// What became of the runs of a tree.
+#[derive(Default)]
+pub struct Turn {
+    pub gone: Vec<Rc<Index>>,
+    pub come: Vec<Rc<Index>>,
+    /// The layers are in another order, so what counts most may be another
+    /// rule even where the same ones match.
+    pub anew: bool,
+}
+impl Tree {
+    pub fn new(
+        sheets: &[Rc<Sheet>],
+        screen: &media::Screen,
+        pseudos: &mut Vec<Rc<PseudoElement>>,
+    ) -> Tree {
+        let mut t = Tree {
+            size: (screen.width, screen.height),
+            ..Tree::default()
+        };
+        let all: Vec<Seen> = sheets.iter().map(Seen::now).collect();
+        if !all.is_empty() {
+            let run = t.run(&all, screen, pseudos);
+            t.runs.push(run);
+            t.seen.push(all);
+        }
+        t.settle();
+        t
+    }
+    /// The same sheets with the same rules as this tree has them.
+    pub fn is_of(&self, sheets: &[Rc<Sheet>]) -> bool {
+        let mut old = self.seen.iter().flatten();
+        sheets.iter().all(|s| old.next() == Some(&Seen::now(s))) && old.next().is_none()
+    }
+    fn run(
+        &mut self,
+        sheets: &[Seen],
+        screen: &media::Screen,
+        pseudos: &mut Vec<Rc<PseudoElement>>,
+    ) -> Rc<Index> {
+        let before = self.layers.all.len();
+        let mut b = Builder {
+            index: Index::default(),
+            layers: &mut self.layers,
+            screen,
+            named: &mut self.named,
+            pseudos,
+        };
+        for s in sheets {
+            b.sheet(&s.0, 0, 0);
+        }
+        let mut index = b.index;
+        index.leads |= self.layers.all.len() > before;
+        index.entries.shrink_to_fit();
+        let (ids, classes) = (index.ids.values_mut(), index.classes.values_mut());
+        let kinds = index.kinds.values_mut();
+        ids.chain(classes).chain(kinds).for_each(Vec::shrink_to_fit);
+        Rc::new(index)
+    }
+    fn settle(&mut self) {
+        let ranks = self.layers.ranks();
+        for (i, r) in self.runs.iter().enumerate() {
+            // The first ones are those that every page has.
+            r.place.set(i as u32 + 2);
+            *r.ranks.borrow_mut() = ranks.clone();
+        }
+        self.shared = self.runs.iter().cloned().collect();
+    }
+    /// Brings the runs up to date with the sheets there are now.
+    pub fn renew(
+        &mut self,
+        sheets: &[Rc<Sheet>],
+        screen: &media::Screen,
+        pseudos: &mut Vec<Rc<PseudoElement>>,
+    ) -> Turn {
+        let new: Vec<Seen> = sheets.iter().map(Seen::now).collect();
+        // Runs at the start and at the end that are as they were.
+        let (mut head, mut from) = (0, 0);
+        while head < self.seen.len() && new[from..].starts_with(&self.seen[head]) {
+            from += self.seen[head].len();
+            head += 1;
+        }
+        let (mut tail, mut to) = (self.seen.len(), new.len());
+        while tail > head && new[from..to].ends_with(&self.seen[tail - 1]) {
+            tail -= 1;
+            to -= self.seen[tail].len();
+        }
+        if head == tail && from == to {
+            return Turn::default();
+        }
+        let mut turn = Turn::default();
+        let leads = self.runs[head..tail].iter().any(|r| r.leads);
+        if !leads && self.runs.len() < RUNS {
+            // The sheet that is different gets a run of its own, since it is
+            // likely to be so again.
+            let old: Vec<Seen> = self.seen[head..tail].concat();
+            let mid = &new[from..to];
+            let first = mid.iter().zip(&old).take_while(|(a, b)| a == b).count();
+            let left = mid.len().min(old.len()) - first;
+            let ends = mid.iter().rev().zip(old.iter().rev());
+            let last = mid.len() - ends.take(left).take_while(|(a, b)| a == b).count();
+            let cuts: Vec<Vec<Seen>> = [&mid[..first], &mid[first..last], &mid[last..]]
+                .into_iter()
+                .filter(|c| !c.is_empty())
+                .map(<[Seen]>::to_vec)
+                .collect();
+            for c in &cuts {
+                let r = self.run(c, screen, pseudos);
+                turn.come.push(r);
+            }
+            if turn.come.iter().all(|r| !r.leads) || tail == self.runs.len() {
+                let come = turn.come.iter().cloned();
+                turn.gone = self.runs.splice(head..tail, come).collect();
+                self.seen.splice(head..tail, cuts);
+                // Layers that are new come after all others, which keep their
+                // order.
+                self.settle();
+                return turn;
+            }
+        }
+        let old = std::mem::replace(self, Tree::new(sheets, screen, pseudos));
+        Turn {
+            anew: old.layers.all != self.layers.all,
+            gone: old.runs,
+            come: self.runs.clone(),
+        }
+    }
+}
+/// Rules that are the same on every page.
+pub fn fixed(
+    text: &str,
+    place: u32,
+    screen: &media::Screen,
+    pseudos: &mut Vec<Rc<PseudoElement>>,
+) -> Rc<Index> {
+    let sheet = Rc::new(Sheet::new(text, "about:blank"));
+    let t = Tree::new(&[sheet], screen, pseudos);
+    let run = t.runs.into_iter().next().unwrap_or_default();
+    run.place.set(place);
+    run
+}

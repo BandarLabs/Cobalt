@@ -1,0 +1,852 @@
+//! Fields, buttons and the like, as they look when a page leaves them alone,
+//! and what is written in them either way.
+
+use super::boxes::{self, plain, Frame};
+use super::pictures::Of;
+use super::read::Shadow;
+use super::skin::{id as number_of, Area, Skin, P};
+use super::Painter;
+use crate::css::{cascade, compute};
+use crate::forms::{self, Type};
+use crate::page::page;
+use kobo_dom::select::PseudoElement;
+use kobo_dom::{local_name, LocalName, NodeId};
+use kobo_flow::style::Font;
+use kobo_flow::{Fonts, Id};
+use kobo_js::Vm;
+use kobo_paint::scene::{Brush, Color, Item, Layer, LineStyle, Rect, Shape};
+use std::rc::Rc;
+
+/// Whether a page took the looks that a control has by itself away from it.
+fn is_bare(vm: &mut Vm, k: cascade::Key) -> bool {
+    cascade::names(vm, k).has(number_of(P::Appearance))
+        && &*super::skin::get(vm, k, P::Appearance) == "none"
+}
+
+const EDGE: Color = Color([118, 118, 118, 255]);
+const FAINT: Color = Color([118, 118, 118, 77]);
+const TRACK: Color = Color([239, 239, 239, 255]);
+const TRACK_EDGE: Color = Color([178, 178, 178, 255]);
+/// What is chosen or full. As dark as the blue it has on a screen with colors
+/// would leave the tick in it hard to see.
+const FULL: Color = Color([0, 117, 255, 255]);
+const WHITE: Color = Color([255, 255, 255, 255]);
+const HINT: Color = Color([117, 117, 117, 255]);
+const CHOSEN: Color = Color([206, 206, 206, 255]);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Field,
+    Button,
+    /// The flag says whether it is a list that shows several.
+    Select(bool),
+    Input(Type),
+    Progress,
+    Meter,
+}
+pub fn kind(p: &crate::page::Page, n: NodeId) -> Option<Kind> {
+    let l = p.dom.local(n).filter(|_| {
+        p.dom
+            .element(n)
+            .is_some_and(|e| e.name.ns == kobo_dom::ns!(html))
+    })?;
+    Some(match &**l {
+        "textarea" => Kind::Field,
+        "button" => Kind::Button,
+        "progress" => Kind::Progress,
+        "meter" => Kind::Meter,
+        "select" => {
+            let size = p
+                .dom
+                .attr(n, &local_name!("size"))
+                .and_then(crate::number::integer);
+            let several = p.dom.has_attr(n, &local_name!("multiple"));
+            Kind::Select(size.map_or(several, |s| s > 1.0))
+        }
+        "input" => match forms::input_type(&p.dom, n) {
+            Type::Submit | Type::Reset | Type::Button => Kind::Button,
+            t @ (Type::Checkbox
+            | Type::Radio
+            | Type::Range
+            | Type::Color
+            | Type::File
+            | Type::Image
+            | Type::Hidden) => Kind::Input(t),
+            _ => Kind::Field,
+        },
+        _ => return None,
+    })
+}
+
+fn round(rect: Rect, r: f32) -> Shape {
+    let r = r.min(rect.size[0] / 2.0).min(rect.size[1] / 2.0);
+    Shape {
+        rect,
+        radii: [[r; 2]; 4],
+    }
+}
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect {
+        at: [x, y],
+        size: [w.max(0.0), h.max(0.0)],
+    }
+}
+fn middle(r: Rect, w: f32, h: f32) -> Rect {
+    rect(
+        r.at[0] + (r.size[0] - w) / 2.0,
+        r.at[1] + (r.size[1] - h) / 2.0,
+        w,
+        h,
+    )
+}
+
+impl Painter<'_, '_> {
+    fn fill(&mut self, shape: Shape, color: Color) {
+        let brush = Brush::Solid(color);
+        self.push(Item::Fill { shape, brush });
+    }
+    fn edge(&mut self, shape: Shape, width: f32, color: Color) {
+        self.push(Item::Border {
+            shape,
+            widths: [width; 4],
+            styles: [LineStyle::Solid; 4],
+            colors: [color; 4],
+        });
+    }
+    /// Strokes through points, for arrows and ticks.
+    fn drawn(&mut self, at: Rect, frame: [f32; 2], path: &str, color: Color, width: f32) {
+        let [r, g, b, a] = color.0;
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{0}\" height=\"{1}\" viewBox=\"0 0 {0} {1}\"><path d=\"{path}\" fill=\"none\" stroke=\"#{r:02x}{g:02x}{b:02x}\" stroke-opacity=\"{2}\" stroke-width=\"{width}\"/></svg>",
+            frame[0],
+            frame[1],
+            f32::from(a) / 255.0
+        );
+        let svg = self.keep_text(svg);
+        self.push(Item::Drawing {
+            svg,
+            to: at,
+            shown: plain(at),
+        });
+    }
+
+    /// Whether a control looks as it does by itself. One whose edges or ground
+    /// a page has styled is a box like any other.
+    fn is_plain(&mut self, n: NodeId, kind: Kind) -> bool {
+        let k = (n, 0);
+        let how = super::skin::get(self.vm, k, P::Appearance);
+        let own = matches!(
+            kind,
+            Kind::Input(Type::Checkbox | Type::Radio | Type::Range) | Kind::Progress | Kind::Meter
+        );
+        // It is not said in the sheet that every page has.
+        let names = cascade::names(self.vm, k);
+        if names.has(number_of(P::Appearance)) && &*how == "none" {
+            return false;
+        }
+        if own {
+            return true;
+        }
+        const STYLED: [P; 14] = [
+            P::BackgroundColor,
+            P::BackgroundImage,
+            P::BorderTopColor,
+            P::BorderRightColor,
+            P::BorderBottomColor,
+            P::BorderLeftColor,
+            P::BorderTopStyle,
+            P::BorderRightStyle,
+            P::BorderBottomStyle,
+            P::BorderLeftStyle,
+            P::BorderTopLeft,
+            P::BorderTopRight,
+            P::BorderBottomRight,
+            P::BorderBottomLeft,
+        ];
+        !cascade::is_authored(self.vm, k, &STYLED.map(number_of))
+    }
+    /// The ground and edge of a control. False when it is a box like others.
+    pub(super) fn control_back(&mut self, id: Id, skin: &Skin) -> bool {
+        let Some(n) = self.element(id) else {
+            return false;
+        };
+        let Some(kind) = kind(page(self.vm), n) else {
+            return false;
+        };
+        if !self.is_plain(n, kind) {
+            return false;
+        }
+        let off = forms::is_disabled(&page(self.vm).dom, n);
+        let edge = if off { FAINT } else { EDGE };
+        let f = self.frame(id);
+        let r = f.border;
+        let shape = round(r, 2.5);
+        match kind {
+            Kind::Field | Kind::Select(_) => {
+                self.shades(shape, &skin.shadows);
+                let ground = match off {
+                    true => Color([239, 239, 239, 77]),
+                    false => WHITE,
+                };
+                self.fill(shape, ground);
+                self.edge(shape, 1.0, edge);
+            }
+            Kind::Button | Kind::Input(Type::Color) => {
+                self.shades(shape, &skin.shadows);
+                self.fill(shape, TRACK);
+                self.edge(shape, 1.0, edge);
+            }
+            // The rest is drawn as a whole with what is in it.
+            Kind::Input(Type::Checkbox | Type::Radio | Type::Range)
+            | Kind::Progress
+            | Kind::Meter => {}
+            Kind::Input(_) => return false,
+        }
+        true
+    }
+    fn shades(&mut self, shape: Shape, all: &[Shadow]) {
+        for s in all.iter().rev().filter(|s| !s.inset) {
+            self.push(Item::Shadow {
+                shape,
+                offset: s.offset,
+                blur: s.blur,
+                spread: s.spread,
+                color: s.color,
+                inset: false,
+            });
+        }
+    }
+
+    /// What is in a control.
+    pub(super) fn control(&mut self, id: Id, n: NodeId, skin: &Skin, f: &Frame) {
+        let Some(kind) = kind(page(self.vm), n) else {
+            return;
+        };
+        let plain_one = self.is_plain(n, kind);
+        let off = forms::is_disabled(&page(self.vm).dom, n);
+        match kind {
+            Kind::Field => self.field(id, n, skin, f, off),
+            Kind::Select(false) => self.select(id, n, skin, f),
+            Kind::Select(true) => self.list(id, n, skin, f),
+            Kind::Input(t @ (Type::Checkbox | Type::Radio)) if plain_one => {
+                self.tick(n, t, f.border, off);
+            }
+            Kind::Input(Type::Range) if plain_one => self.range(n, f, off),
+            Kind::Input(Type::Color) => {
+                let v = forms::value_of(page(self.vm), n).to_str().to_string();
+                let c = super::read::color(&v).unwrap_or(Color([0, 0, 0, 255]));
+                let r = f.area(Area::Content);
+                let r = rect(
+                    r.at[0] + 1.0,
+                    r.at[1] + 2.0,
+                    r.size[0] - 2.0,
+                    r.size[1] - 4.0,
+                );
+                self.fill(plain(r), c);
+                self.edge(plain(r), 1.0, EDGE);
+            }
+            Kind::Input(Type::File) => self.file(id, n, skin, f),
+            Kind::Progress | Kind::Meter if plain_one => self.gauge(n, kind, f.border),
+            Kind::Progress | Kind::Meter => self.styled_gauge(n, kind, skin, f),
+            Kind::Input(Type::Range) => self.styled_range(n, f),
+            _ => {}
+        }
+    }
+
+    // ---- Text ----
+
+    fn font(&self, id: Id) -> Rc<Font> {
+        self.d.look(id).font.clone()
+    }
+    /// How high a line is, and where in it its letters stand.
+    fn line_of(&self, id: Id) -> (f32, f32) {
+        let look = self.d.look(id);
+        let m = self.fonts.metrics(&look.font);
+        let line = kobo_flow::text::line_height(self.fonts, look);
+        (line, (line - m.ascent - m.descent) / 2.0 + m.ascent)
+    }
+    /// One line in the middle of a room, cut off at its edges.
+    fn written(&mut self, id: Id, text: &str, room: Rect, color: Color, align: f32) {
+        let font = self.font(id);
+        let (line, base) = self.line_of(id);
+        let y = room.at[1] + (room.size[1] - line) / 2.0 + base;
+        let width = self.fonts.width(&font, text);
+        let x = room.at[0] + ((room.size[0] - width) * align).max(0.0);
+        let wide = width > room.size[0] + 0.5;
+        if wide {
+            self.push(Item::layer(Layer {
+                clip: Some(plain(rect(
+                    room.at[0],
+                    room.at[1] - line,
+                    room.size[0],
+                    room.size[1] + 2.0 * line,
+                ))),
+                ..Layer::default()
+            }));
+        }
+        let way = Some(self.d.look(id).mode.reversed);
+        let runs = self.fonts.runs_along(&font, text, [x, y], color, way);
+        self.text_items(runs);
+        if wide {
+            self.push(Item::Pop);
+        }
+    }
+    fn field(&mut self, id: Id, n: NodeId, skin: &Skin, f: &Frame, off: bool) {
+        let p = page(self.vm);
+        let area = p.dom.is_html(n, &local_name!("textarea"));
+        let ty = if area {
+            Type::Text
+        } else {
+            forms::input_type(&p.dom, n)
+        };
+        let value = forms::value_of(p, n).to_str().to_string();
+        let room = f.area(Area::Content);
+        let align = match self.d.look(id).align {
+            kobo_flow::style::TextAlign::Center => 0.5,
+            kobo_flow::style::TextAlign::Right => 1.0,
+            kobo_flow::style::TextAlign::End if !self.d.look(id).mode.reversed => 1.0,
+            _ if self.d.look(id).mode.reversed => 1.0,
+            _ => 0.0,
+        };
+        let color = match off {
+            true if self.is_plain(n, Kind::Field) => Color([84, 84, 84, 255]),
+            _ => skin.color,
+        };
+        if ty.is_temporal() {
+            return self.date(id, ty, &value, room, color);
+        }
+        let shown = match ty {
+            Type::Password => "\u{2022}".repeat(value.chars().count()),
+            _ => value.clone(),
+        };
+        let focused = self.is_focused(n);
+        let caret = focused.then(|| {
+            let (_, end, _) = forms::selection_of(page(self.vm), n);
+            let all: Vec<u16> = value.encode_utf16().take(end as usize).collect();
+            let before = String::from_utf16_lossy(&all);
+            match ty {
+                Type::Password => "\u{2022}".repeat(before.chars().count()),
+                _ => before,
+            }
+        });
+        let (text, color) = match shown.is_empty() {
+            false => (shown, color),
+            true => {
+                let name = LocalName::from("placeholder");
+                let t = page(self.vm)
+                    .dom
+                    .attr(n, &name)
+                    .map(|t| t.to_str().to_string());
+                (t.unwrap_or_default(), self.hint_color(n))
+            }
+        };
+        if !area {
+            let text = text.replace(['\n', '\r'], " ");
+            // The place that is typed at is always to be seen.
+            let mut room = room;
+            if let Some(c) = &caret {
+                let font = self.font(id);
+                let far = self.fonts.width(&font, c);
+                let whole = self.fonts.width(&font, &text);
+                let slack = room.size[0] - 1.0;
+                let shift = (far - slack).max(0.0);
+                let x = room.at[0] + ((slack - whole) * align).max(0.0) + far - shift;
+                let (line, _) = self.line_of(id);
+                let y = room.at[1] + (room.size[1] - line) / 2.0;
+                self.fill(plain(rect(x, y, 1.0, line)), skin.color);
+                if shift > 0.0 {
+                    self.push(Item::layer(Layer {
+                        clip: Some(plain(room)),
+                        ..Layer::default()
+                    }));
+                    room.at[0] -= shift;
+                    room.size[0] = whole + 1.0;
+                    self.written(id, &text, room, color, 0.0);
+                    self.push(Item::Pop);
+                    return;
+                }
+            }
+            self.written(id, &text, room, color, align);
+            return;
+        }
+        self.area(
+            id,
+            n,
+            &text,
+            caret.as_deref(),
+            (room, f.area(Area::Padding)),
+            color,
+            skin.color,
+        );
+    }
+    fn hint_color(&mut self, n: NodeId) -> Color {
+        let which = PseudoElement {
+            name: "placeholder".into(),
+            arg: None,
+        };
+        let k = (n, cascade::pseudo(self.vm, &Rc::new(which)));
+        if !cascade::names(self.vm, k).has(number_of(P::Color)) {
+            return HINT;
+        }
+        let s = super::skin::skin(self.vm, k);
+        let [r, g, b, a] = s.color.0;
+        let seen = s.effects.as_ref().map_or(1.0, |e| e.opacity);
+        Color([r, g, b, (f32::from(a) * seen) as u8])
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn area(
+        &mut self,
+        id: Id,
+        n: NodeId,
+        text: &str,
+        caret: Option<&str>,
+        (room, inner): (Rect, Rect),
+        color: Color,
+        ink: Color,
+    ) {
+        let font = self.font(id);
+        let (line, base) = self.line_of(id);
+        let down = self.d.scrolled(n)[1];
+        self.push(Item::layer(Layer {
+            clip: Some(plain(inner)),
+            ..Layer::default()
+        }));
+        let lines = self.wrapped(&font, text, room.size[0]);
+        let mut y = room.at[1] - down;
+        let mut at = None;
+        for (from, to) in &lines {
+            if y > inner.at[1] + inner.size[1] {
+                break;
+            }
+            if let Some(c) = caret.filter(|c| c.len() >= *from && c.len() <= *to) {
+                let x = room.at[0] + self.fonts.width(&font, &c[*from..]);
+                at = Some([x, y]);
+            }
+            if y + line > inner.at[1] {
+                let runs = self
+                    .fonts
+                    .runs(&font, &text[*from..*to], [room.at[0], y + base], color);
+                self.text_items(runs);
+            }
+            y += line;
+        }
+        if caret.is_some() && lines.is_empty() {
+            at = Some([room.at[0], room.at[1]]);
+        }
+        if let Some([x, y]) = at {
+            self.fill(plain(rect(x, y, 1.0, line)), ink);
+        }
+        self.push(Item::Pop);
+    }
+    /// The lines of a text that keeps its spaces and breaks.
+    pub(super) fn wrapped(&self, font: &Font, text: &str, room: f32) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        for part in text.split_inclusive('\n') {
+            let end = start + part.trim_end_matches(['\n', '\r']).len();
+            let mut from = start;
+            let mut x = 0.0;
+            let mut at = start;
+            for word in text[start..end].split_inclusive([' ', '\t', '-']) {
+                let bare = word.trim_end();
+                if x + self.fonts.width(font, bare) > room + 0.5 && at > from {
+                    out.push((from, at));
+                    (from, x) = (at, 0.0);
+                }
+                // One word that is wider than all of the room.
+                if self.fonts.width(font, bare) > room + 0.5 {
+                    let mut w = 0.0;
+                    let mut buf = [0; 4];
+                    for (i, c) in word.char_indices() {
+                        let one = self.fonts.width(font, c.encode_utf8(&mut buf));
+                        if w + one > room && at + i > from {
+                            out.push((from, at + i));
+                            from = at + i;
+                            w = 0.0;
+                        }
+                        w += one;
+                    }
+                    x = w;
+                } else {
+                    x += self.fonts.width(font, word);
+                }
+                at += word.len();
+            }
+            out.push((from, end));
+            start += part.len();
+        }
+        if text.ends_with('\n') {
+            out.push((text.len(), text.len()));
+        }
+        out
+    }
+
+    // ---- Choices ----
+
+    fn select(&mut self, id: Id, n: NodeId, skin: &Skin, f: &Frame) {
+        let p = page(self.vm);
+        let chosen = crate::choice::chosen(p, n).first().copied();
+        let text = chosen.map(|o| {
+            crate::choice::label_of(&p.dom, o)
+                .to_str()
+                .trim()
+                .to_string()
+        });
+        let k = (n, 0);
+        let bare = is_bare(self.vm, k);
+        let mut room = f.area(Area::Content);
+        let color = skin.color;
+        let edge = f.area(Area::Padding);
+        let back = self.d.look(id).mode.reversed;
+        if !bare {
+            room.size[0] -= 4.0;
+            if !back {
+                room.at[0] += 4.0;
+            }
+            let mark = rect(0.0, 0.0, 10.0, 6.0);
+            let x = match back {
+                true => edge.at[0] + 1.0,
+                false => edge.at[0] + edge.size[0] - 11.0,
+            };
+            let to = rect(
+                x,
+                edge.at[1] + (edge.size[1] - 6.0) / 2.0,
+                mark.size[0],
+                mark.size[1],
+            );
+            self.drawn(to, mark.size, "M1 1 L5 5 L9 1", color, 1.2);
+            // The text ends before the arrow.
+            let end = if back {
+                edge.at[0] + edge.size[0]
+            } else {
+                x - 2.0
+            };
+            room.size[0] = room.size[0].min(end - room.at[0]).max(0.0);
+        }
+        if let Some(t) = text {
+            self.written(id, &t, room, color, if back { 1.0 } else { 0.0 });
+        }
+    }
+    fn list(&mut self, id: Id, n: NodeId, skin: &Skin, f: &Frame) {
+        let p = page(self.vm);
+        let options = crate::choice::options_of(&p.dom, n);
+        let m = self.d.metrics(id);
+        let line = m.ascent.round() + m.descent.round() + 2.0;
+        let room = f.area(Area::Padding);
+        self.push(Item::layer(Layer {
+            clip: Some(plain(room)),
+            ..Layer::default()
+        }));
+        let mut y = room.at[1] - self.d.scrolled(n)[1];
+        for o in options {
+            if y > room.at[1] + room.size[1] {
+                break;
+            }
+            let p = page(self.vm);
+            let on = crate::choice::is_selected(p, o);
+            let text = crate::choice::label_of(&p.dom, o)
+                .to_str()
+                .trim()
+                .to_string();
+            let r = rect(room.at[0], y, room.size[0], line);
+            if on {
+                self.fill(plain(r), CHOSEN);
+            }
+            let r = rect(r.at[0] + 2.0, r.at[1], r.size[0] - 4.0, r.size[1]);
+            self.written(id, &text, r, skin.color, 0.0);
+            y += line;
+        }
+        self.push(Item::Pop);
+    }
+    fn tick(&mut self, n: NodeId, t: Type, r: Rect, off: bool) {
+        let on = forms::is_checked(page(self.vm), n);
+        let side = r.size[0].min(r.size[1]);
+        let r = middle(r, side, side);
+        let faint = |c: Color| match off {
+            true => FAINT,
+            false => c,
+        };
+        if t == Type::Radio {
+            self.fill(round(r, side), WHITE);
+            self.edge(round(r, side), 1.0, faint(if on { FULL } else { EDGE }));
+            if on {
+                let dot = middle(r, side * 0.62, side * 0.62);
+                self.fill(round(dot, side), faint(FULL));
+            }
+            return;
+        }
+        let shape = round(r, 2.0 * side / 13.0);
+        if on {
+            self.fill(shape, faint(FULL));
+            self.drawn(r, [13.0; 2], "M2.7 6.8 L5.3 9.4 L10.2 3.6", WHITE, 2.0);
+        } else {
+            let ground = match off {
+                true => Color([239, 239, 239, 77]),
+                false => WHITE,
+            };
+            self.fill(shape, ground);
+            self.edge(shape, 1.0, faint(EDGE));
+        }
+    }
+    /// The key of a part of a control that pages can style by this name, if one
+    /// does.
+    fn part(&mut self, n: NodeId, name: &str) -> Option<(NodeId, u16)> {
+        let name = format!("-webkit-{name}");
+        let which = PseudoElement {
+            name: name.as_str().into(),
+            arg: None,
+        };
+        let k = (n, cascade::pseudo(self.vm, &Rc::new(which)));
+        let set = cascade::names(self.vm, k);
+        let styled = [
+            P::BackgroundColor,
+            P::BackgroundImage,
+            P::Appearance,
+            P::Width,
+            P::Height,
+        ];
+        styled.iter().any(|p| set.has(number_of(*p))).then_some(k)
+    }
+    /// Such a part as a box of this size.
+    fn piece(&mut self, k: (NodeId, u16), border: Rect) {
+        let skin = super::skin::skin(self.vm, k);
+        const WIDTHS: [P; 4] = [
+            P::BorderTopWidth,
+            P::BorderRightWidth,
+            P::BorderBottomWidth,
+            P::BorderLeftWidth,
+        ];
+        let f = Frame {
+            border,
+            widths: WIDTHS.map(|p| self.length(k, p).unwrap_or(0.0)),
+            ..Frame::default()
+        };
+        let sink = &mut self.sinks[self.on];
+        boxes::paint(sink, &skin, &f, None, &mut Of(self.vm));
+    }
+    fn length(&mut self, k: (NodeId, u16), p: P) -> Option<f32> {
+        let t = super::skin::get(self.vm, k, p);
+        compute::pixels(&t).map(|x| x as f32)
+    }
+    /// How full a gauge is whose looks are the page's own.
+    fn styled_gauge(&mut self, n: NodeId, kind: Kind, skin: &Skin, f: &Frame) {
+        let (part, good) = self.reading(n, kind);
+        let r = f.area(Area::Content);
+        self.push(Item::layer(Layer {
+            clip: Some(f.shape(skin, Area::Padding)),
+            ..Layer::default()
+        }));
+        let (bar, done) = match (kind, good) {
+            (Kind::Progress, _) => ("progress-bar", "progress-value"),
+            (_, 0) => ("meter-bar", "meter-optimum-value"),
+            (_, 1) => ("meter-bar", "meter-suboptimum-value"),
+            _ => ("meter-bar", "meter-even-less-good-value"),
+        };
+        match self.part(n, bar) {
+            Some(k) => self.piece(k, r),
+            None => self.fill(plain(r), Color([128, 128, 128, 255])),
+        }
+        let full = rect(r.at[0], r.at[1], r.size[0] * part.unwrap_or(0.0), r.size[1]);
+        if full.size[0] > 0.0 {
+            match self.part(n, done) {
+                Some(k) => self.piece(k, full),
+                None => self.fill(plain(full), Color([0, 128, 0, 255])),
+            }
+        }
+        self.push(Item::Pop);
+    }
+    fn styled_range(&mut self, n: NodeId, f: &Frame) {
+        let part = self.reach(n);
+        let r = f.area(Area::Content);
+        if let Some(k) = self.part(n, "slider-runnable-track") {
+            let h = self.length(k, P::Height).unwrap_or(r.size[1]);
+            self.piece(k, middle(r, r.size[0], h));
+        }
+        let thumb = self.part(n, "slider-thumb");
+        let mut size = [16.0; 2];
+        if let Some(k) = thumb {
+            for (s, p) in size.iter_mut().zip([P::Width, P::Height]) {
+                *s = self.length(k, p).unwrap_or(*s);
+            }
+        }
+        let knob = rect(
+            r.at[0] + part * (r.size[0] - size[0]),
+            r.at[1] + (r.size[1] - size[1]) / 2.0,
+            size[0],
+            size[1],
+        );
+        match thumb {
+            Some(k) => self.piece(k, knob),
+            None => self.fill(round(knob, 8.0), FULL),
+        }
+    }
+    /// How far along a slider stands.
+    fn reach(&mut self, n: NodeId) -> f32 {
+        let p = page(self.vm);
+        let v = forms::value_of(p, n);
+        let limit = |name: &str, usual: f64| {
+            let a = p.dom.attr(n, &LocalName::from(name));
+            a.and_then(crate::number::valid_real).unwrap_or(usual)
+        };
+        let (least, most) = (limit("min", 0.0), limit("max", 100.0));
+        let v = crate::number::valid_real(&v).unwrap_or(least);
+        match most > least {
+            true => ((v - least) / (most - least)).clamp(0.0, 1.0) as f32,
+            false => 0.0,
+        }
+    }
+    fn range(&mut self, n: NodeId, f: &Frame, off: bool) {
+        let part = self.reach(n);
+        let r = f.area(Area::Content);
+        let track = rect(r.at[0], r.at[1] + (r.size[1] - 8.0) / 2.0, r.size[0], 8.0);
+        let full = if off {
+            Color([203, 203, 203, 255])
+        } else {
+            FULL
+        };
+        self.fill(round(track, 4.0), TRACK);
+        self.edge(round(track, 4.0), 1.0, TRACK_EDGE);
+        let x = r.at[0] + part * (r.size[0] - 16.0);
+        let done = rect(track.at[0], track.at[1], x + 8.0 - r.at[0], 8.0);
+        self.fill(round(done, 4.0), full);
+        let knob = rect(x, r.at[1] + (r.size[1] - 16.0) / 2.0, 16.0, 16.0);
+        self.fill(round(knob, 8.0), full);
+    }
+    /// How full a gauge is, if that is known, and how good that is: 0 for the
+    /// best, 2 for the worst.
+    fn reading(&mut self, n: NodeId, kind: Kind) -> (Option<f32>, u8) {
+        let p = page(self.vm);
+        let number = |name: &str| {
+            let a = p.dom.attr(n, &LocalName::from(name));
+            a.and_then(crate::number::real)
+        };
+        let least = if kind == Kind::Meter {
+            number("min").unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let most = number("max").filter(|m| *m > least).unwrap_or(least + 1.0);
+        let value = number("value");
+        let part = value.map(|v| ((v - least) / (most - least)).clamp(0.0, 1.0) as f32);
+        let low = number("low").unwrap_or(least).max(least).min(most);
+        let high = number("high").unwrap_or(most).max(low).min(most);
+        let best = number("optimum").unwrap_or((least + most) / 2.0);
+        let v = value.unwrap_or(least);
+        let region = |x: f64| u8::from(x >= low) + u8::from(x > high);
+        // In the middle one, both others are as good as each other.
+        (part, region(v).abs_diff(region(best)))
+    }
+    fn gauge(&mut self, n: NodeId, kind: Kind, r: Rect) {
+        let (part, _) = self.reading(n, kind);
+        let bar = middle(r, r.size[0], 8.0f32.min(r.size[1]));
+        self.fill(round(bar, 4.0), TRACK);
+        let tint = if kind == Kind::Meter {
+            Color([16, 124, 16, 255])
+        } else {
+            FULL
+        };
+        let done = match part {
+            Some(p) => rect(bar.at[0], bar.at[1], bar.size[0] * p, bar.size[1]),
+            // Nobody knows how far it is.
+            None if kind == Kind::Progress => {
+                rect(bar.at[0] + 2.0, bar.at[1], bar.size[0] / 5.0, bar.size[1])
+            }
+            None => rect(0.0, 0.0, 0.0, 0.0),
+        };
+        if done.size[0] > 0.0 {
+            self.push(Item::layer(Layer {
+                clip: Some(round(bar, 4.0)),
+                ..Layer::default()
+            }));
+            self.fill(plain(done), tint);
+            self.push(Item::Pop);
+        }
+        self.edge(round(bar, 4.0), 1.0, TRACK_EDGE);
+    }
+    fn file(&mut self, id: Id, n: NodeId, skin: &Skin, f: &Frame) {
+        let several = page(self.vm).dom.has_attr(n, &local_name!("multiple"));
+        let font = self.font(id);
+        let label = if several {
+            "Choose Files"
+        } else {
+            "Choose File"
+        };
+        let room = f.area(Area::Content);
+        let (line, _) = self.line_of(id);
+        let button = middle(room, room.size[0], line + 6.0);
+        let width = self.fonts.width(&font, label) + 16.0;
+        let button = rect(button.at[0], button.at[1], width, button.size[1]);
+        self.fill(round(button, 2.5), TRACK);
+        self.edge(round(button, 2.5), 1.0, EDGE);
+        self.written(id, label, button, Color([0, 0, 0, 255]), 0.5);
+        let name = forms::shown(self.vm, n)
+            .value
+            .map(|t| t.to_str().to_string());
+        let name = name.unwrap_or_default();
+        // Pages are not told where on the reader it is.
+        let name = name.rsplit(['\\', '/']).next().unwrap_or("").to_string();
+        let name = if name.is_empty() {
+            "No file chosen".into()
+        } else {
+            name
+        };
+        let rest = rect(
+            room.at[0] + width + 4.0,
+            room.at[1],
+            room.size[0] - width - 4.0,
+            room.size[1],
+        );
+        self.written(id, &name, rest, skin.color, 0.0);
+    }
+    fn date(&mut self, id: Id, ty: Type, value: &str, room: Rect, color: Color) {
+        let digits: Vec<&str> = value.split(['-', 'T', ':', ' ']).collect();
+        let day = |y: &str, m: &str, d: &str| format!("{d}/{m}/{y}");
+        let clock = |h: &str, m: &str| {
+            let n: u32 = h.parse().unwrap_or(0);
+            let (n, half) = ((n + 11) % 12 + 1, if n < 12 { "AM" } else { "PM" });
+            format!("{n:02}:{m} {half}")
+        };
+        let text = match (ty, &digits[..]) {
+            (Type::Date, [y, m, d]) => day(y, m, d),
+            (Type::Date, _) => "dd/mm/yyyy".into(),
+            (Type::Time, [h, m, ..]) => clock(h, m),
+            (Type::Time, _) => "--:-- --".into(),
+            (Type::DateTime, [y, mo, d, h, m, ..]) => format!("{}, {}", day(y, mo, d), clock(h, m)),
+            (Type::DateTime, _) => "dd/mm/yyyy, --:-- --".into(),
+            (Type::Month, [y, m]) => {
+                let names = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ];
+                let m: usize = m.parse().unwrap_or(1);
+                format!("{} {y}", names[(m.max(1) - 1).min(11)])
+            }
+            (Type::Month, _) => "--------- ----".into(),
+            (Type::Week, [y, w]) => format!("Week {}, {y}", w.trim_start_matches('W')),
+            _ => "Week --, ----".into(),
+        };
+        let mark = rect(
+            room.at[0] + room.size[0] - 17.0,
+            room.at[1] + (room.size[1] - 14.0) / 2.0,
+            14.0,
+            14.0,
+        );
+        let room = rect(room.at[0], room.at[1], room.size[0] - 20.0, room.size[1]);
+        self.written(id, &text, room, color, 0.0);
+        let path = match ty {
+            Type::Time => "M7 1.7 A5.3 5.3 0 1 0 7.01 1.7 M7 3.8 V7.3 L9.4 8.7",
+            _ => "M2 3.3 H12 V12.3 H2 Z M2 4.3 H12 M4.3 1.2 V3.3 M9.7 1.2 V3.3",
+        };
+        self.drawn(mark, [14.0; 2], path, color, 1.3);
+    }
+}

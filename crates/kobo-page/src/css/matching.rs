@@ -1,0 +1,1947 @@
+//! Which rules are for an element.
+//!
+//! All that is for an element and its pseudo-elements is found in one go and
+//! kept until something changes that one of the rules may hang on. Elements
+//! for which the same rules count share one [`Group`] of them.
+
+use super::cascade::{self, styles, Names, Styles};
+use super::containers::{self, Containers};
+use super::decl;
+use super::index::{self, Bloom, Candidate, Index, Tree, Turn};
+use super::lays;
+use super::motion;
+use super::objects::SharedBlock;
+use super::rules::{Rule, What};
+use super::sheets;
+use super::speaks::{self, kind_name, names_of, Felt, Name};
+use super::style::inline_block;
+use crate::boxes::Over;
+use crate::page::{page, Page};
+use crate::ui::WithTouched;
+use kobo_dom::select::{Matcher, Memory, Part as Piece, FIXED};
+use kobo_dom::tree::Touch;
+use kobo_dom::{local_name, Dom, LocalName, NodeId, Text};
+use kobo_js::shape::QuickMap;
+use kobo_js::Vm;
+use std::cell::{OnceCell, RefCell};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::rc::{Rc, Weak};
+
+/// A block of declarations that is for an element, and how much it counts.
+#[derive(Clone)]
+pub struct Hit {
+    pub source: Source,
+    pub author: bool,
+    /// How far out the tree is where it was written: 0 is the element's own.
+    pub depth: i8,
+    /// It is the `style` attribute.
+    pub inline: bool,
+    /// It is what an animation comes to, which wins over all rules but the
+    /// important ones.
+    pub moved: bool,
+    /// Steps to the root of its scope. Of what animations come to, which one
+    /// it is.
+    pub steps: u32,
+}
+#[derive(Clone)]
+pub enum Source {
+    Rule(Rc<Index>, u32),
+    /// A keyframe, with its stamp.
+    Frame(Rc<Rule>, u32),
+    Inline(SharedBlock),
+}
+impl Source {
+    pub fn with<R>(&self, f: impl FnOnce(&decl::Block) -> R) -> R {
+        match self {
+            Source::Inline(b) => f(&b.borrow()),
+            Source::Rule(ix, e) => ix.entries[*e as usize].with(f),
+            Source::Frame(r, _) => match r.what.body() {
+                Some(b) => f(&b.get()),
+                None => f(&decl::Block::default()),
+            },
+        }
+    }
+    fn is(&self, o: &Source) -> bool {
+        match (self, o) {
+            (Source::Rule(a, x), Source::Rule(b, y)) => Rc::ptr_eq(a, b) && x == y,
+            (Source::Frame(a, x), Source::Frame(b, y)) => Rc::ptr_eq(a, b) && x == y,
+            (Source::Inline(a), Source::Inline(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+impl Hit {
+    /// See [`index::Entry::marks`].
+    pub fn marks(&self) -> u8 {
+        let find = |b: &decl::Block| {
+            let mut all = cascade::hiding(b);
+            let mut more = |is: bool, mark: u8| all |= if is { mark } else { 0 };
+            more(lays::is_moving(b), LAYS);
+            more(motion::names_one(b), MOVES);
+            more(motion::takes_time(b), SLOW);
+            all
+        };
+        match &self.source {
+            Source::Rule(ix, e) => ix.entries[*e as usize].marks(find),
+            // Nothing in it makes another one move.
+            Source::Frame(..) => self.source.with(find) & !(MOVES | SLOW),
+            Source::Inline(b) if self.moved => find(&b.borrow()) & !(MOVES | SLOW),
+            Source::Inline(b) => find(&b.borrow()),
+        }
+    }
+    pub fn layer(&self) -> u32 {
+        match &self.source {
+            Source::Rule(ix, e) => ix.rank(ix.entries[*e as usize].layer),
+            Source::Inline(_) if self.inline => u32::MAX,
+            Source::Inline(_) | Source::Frame(..) => 0,
+        }
+    }
+    pub fn specificity(&self) -> u32 {
+        match &self.source {
+            Source::Rule(ix, e) => ix.entries[*e as usize].selector().specificity(),
+            Source::Inline(_) | Source::Frame(..) => 0,
+        }
+    }
+    /// Where among all rules it is written.
+    pub fn place(&self) -> (u32, u32) {
+        match &self.source {
+            Source::Rule(ix, e) => (ix.place.get(), *e),
+            Source::Inline(_) | Source::Frame(..) => (0, 0),
+        }
+    }
+    fn order(&self) -> (bool, bool, i8, u32, u32) {
+        if self.moved {
+            return (true, true, i8::MAX, self.steps, 0);
+        }
+        match &self.source {
+            Source::Rule(ix, e) => (false, self.inline, self.depth, ix.place.get(), *e),
+            Source::Inline(_) | Source::Frame(..) => (true, self.inline, self.depth, 0, 0),
+        }
+    }
+    /// The same rule at the same place, though its sheet was read into another
+    /// index meanwhile.
+    fn says_as(&self, o: &Hit) -> bool {
+        let source = match (&self.source, &o.source) {
+            (Source::Rule(a, x), Source::Rule(b, y)) => {
+                let (a, b) = (&a.entries[*x as usize], &b.entries[*y as usize]);
+                let same = Rc::ptr_eq(&a.rule, &b.rule) && a.stamp == b.stamp;
+                same && a.at == b.at && a.layer == b.layer
+            }
+            (a, b) => a.is(b),
+        };
+        source && self.steps == o.steps && self.depth == o.depth
+    }
+}
+/// Something in it may move a box. The other marks are in [`super::cascade`].
+pub const LAYS: u8 = 8;
+/// It names an animation.
+const MOVES: u8 = 16;
+/// It lets changes take time.
+pub const SLOW: u8 = 32;
+
+/// The rules for an element or one of its pseudo-elements.
+#[derive(Default)]
+pub struct Group {
+    pub hits: Vec<Hit>,
+    pub names: OnceCell<Names>,
+    marks: OnceCell<u8>,
+    key: OnceCell<u64>,
+    /// See [`Group::moving`].
+    moving: OnceCell<(Rc<[u16]>, bool)>,
+    /// See [`customs_in`].
+    customs: OnceCell<Rc<Group>>,
+}
+impl Group {
+    pub fn marks(&self) -> u8 {
+        let all = || self.hits.iter().fold(0, |all, h| all | h.marks());
+        *self.marks.get_or_init(all)
+    }
+    fn moves(&self) -> impl Iterator<Item = &Hit> {
+        self.hits.iter().filter(|h| h.marks() & LAYS != 0)
+    }
+    /// Two elements for which this is the same, and that take over the same
+    /// from outside, are laid out alike.
+    pub fn key(&self) -> u64 {
+        *self.key.get_or_init(|| {
+            let mut h = DefaultHasher::new();
+            for hit in self.moves() {
+                match &hit.source {
+                    Source::Rule(ix, e) => {
+                        let e = &ix.entries[*e as usize];
+                        let rule = Rc::as_ptr(&e.rule) as usize;
+                        (rule, e.stamp, e.at, hit.steps, hit.depth).hash(&mut h);
+                    }
+                    Source::Frame(r, stamp) => {
+                        (Rc::as_ptr(r) as usize, stamp, hit.steps).hash(&mut h);
+                    }
+                    Source::Inline(b) => {
+                        for d in &b.borrow().list {
+                            match &d.name {
+                                decl::Name::Long(p) if lays::moves(*p) => p.hash(&mut h),
+                                decl::Name::Long(_) => continue,
+                                decl::Name::Custom(n) => n.hash(&mut h),
+                            }
+                            (d.val.shown(), d.important, hit.inline).hash(&mut h);
+                        }
+                    }
+                }
+            }
+            h.finish()
+        })
+    }
+    /// The longhands that move boxes they speak of, and whether there are
+    /// custom properties among them.
+    pub fn moving(&self) -> (Rc<[u16]>, bool) {
+        let both = self.moving.get_or_init(|| {
+            let (mut all, mut custom) = (Vec::new(), false);
+            for hit in self.moves() {
+                hit.source.with(|b| {
+                    for d in &b.list {
+                        match &d.name {
+                            decl::Name::Long(p) if lays::moves(*p) => all.push(*p),
+                            decl::Name::Long(_) => {}
+                            decl::Name::Custom(_) => custom = true,
+                        }
+                    }
+                });
+            }
+            all.sort_unstable();
+            all.dedup();
+            (all.into(), custom)
+        });
+        both.clone()
+    }
+}
+/// Those of an element, each with the number of the pseudo-element it is for.
+/// The element's own comes first and is always there.
+pub type Groups = Rc<[(u16, Rc<Group>)]>;
+
+/// The group of these rules.
+pub fn one_group(vm: &mut Vm, hits: Vec<Hit>) -> Rc<Group> {
+    styles(vm).shared.one(hits)
+}
+/// Those of a group that have custom properties in them, as a group. Pages often
+/// give the same long list of them to every element by one rule, whatever else
+/// there is for each.
+pub fn customs_in(vm: &mut Vm, g: &Rc<Group>) -> Rc<Group> {
+    if let Some(c) = g.customs.get() {
+        return c.clone();
+    }
+    let is_one = |d: &decl::Decl| matches!(d.name, decl::Name::Custom(_));
+    let has = |h: &&Hit| h.source.with(|b| b.list.iter().any(is_one));
+    let hits = g.hits.iter().filter(has).cloned().collect();
+    let c = styles(vm).shared.one(hits);
+    let is_steady = |h: &Hit| !matches!(h.source, Source::Inline(_));
+    if g.hits.iter().all(is_steady) && !Rc::ptr_eq(&c, g) {
+        let _ = g.customs.set(c.clone());
+    }
+    c
+}
+/// Every group there is, so that equal ones are one.
+#[derive(Default)]
+pub struct Shared {
+    groups: QuickMap<u64, Vec<Weak<Group>>>,
+    count: usize,
+    /// How many there may be before those that nobody has any more are taken
+    /// out.
+    room: usize,
+}
+impl Shared {
+    fn one(&mut self, hits: Vec<Hit>) -> Rc<Group> {
+        let mut h = DefaultHasher::new();
+        for hit in &hits {
+            match &hit.source {
+                Source::Rule(ix, e) => (Rc::as_ptr(ix) as usize, *e).hash(&mut h),
+                Source::Frame(r, stamp) => (Rc::as_ptr(r) as usize, stamp).hash(&mut h),
+                Source::Inline(b) => (Rc::as_ptr(b) as usize).hash(&mut h),
+            }
+            (hit.steps, hit.depth).hash(&mut h);
+        }
+        if self.count > self.room {
+            self.groups.retain(|_, l| {
+                l.retain(|w| w.strong_count() > 0);
+                !l.is_empty()
+            });
+            self.count = self.groups.values().map(Vec::len).sum();
+            self.room = 2 * self.count + 1024;
+        }
+        let same = |g: &Rc<Group>| {
+            let is = |(a, b): (&Hit, &Hit)| {
+                a.source.is(&b.source) && a.steps == b.steps && a.depth == b.depth
+            };
+            g.hits.len() == hits.len() && g.hits.iter().zip(&hits).all(is)
+        };
+        let list = self.groups.entry(h.finish()).or_default();
+        if let Some(g) = list.iter().filter_map(Weak::upgrade).find(same) {
+            return g;
+        }
+        let g = Rc::new(Group {
+            hits,
+            ..Group::default()
+        });
+        list.push(Rc::downgrade(&g));
+        self.count += 1;
+        g
+    }
+}
+
+/// Answers of the matcher: two times the question, and one more for yes.
+#[derive(Default)]
+pub struct Asks(RefCell<QuickMap<NodeId, Vec<usize>>>);
+impl Memory for Asks {
+    fn known(&self, n: NodeId, q: usize) -> Option<bool> {
+        let all = self.0.borrow();
+        let code = all.get(&n)?.iter().find(|c| *c >> 1 == q)?;
+        Some(code & 1 == 1)
+    }
+    fn keep(&self, n: NodeId, q: usize, yes: bool) {
+        let mut all = self.0.borrow_mut();
+        all.entry(n).or_default().push(q << 1 | usize::from(yes));
+    }
+}
+impl Asks {
+    pub fn clear(&mut self) {
+        self.0.get_mut().clear();
+    }
+    pub fn retain(&mut self, f: impl Fn(NodeId) -> bool) {
+        self.0.get_mut().retain(|n, _| f(*n));
+    }
+}
+/// What kind of question one is, by what may turn the answer.
+#[derive(Clone, Copy, PartialEq)]
+enum About {
+    /// Its place among its siblings.
+    Place,
+    /// Whether there is anything in it.
+    Inside,
+    /// `:has()`
+    Has,
+    Language,
+    Way,
+    Level,
+    /// The state of the page and what attributes make of it.
+    State,
+}
+fn about(p: &Piece) -> About {
+    match p {
+        Piece::Nth(_)
+        | Piece::FirstChild
+        | Piece::LastChild
+        | Piece::OnlyChild
+        | Piece::FirstOfType
+        | Piece::LastOfType
+        | Piece::OnlyOfType => About::Place,
+        Piece::Empty => About::Inside,
+        Piece::Has(_) => About::Has,
+        Piece::Lang(_) => About::Language,
+        Piece::Dir(_) => About::Way,
+        Piece::Heading(_) => About::Level,
+        _ => About::State,
+    }
+}
+/// A question, what may turn its answer, and which runs of rules ask it.
+pub struct Question {
+    part: Piece,
+    about: About,
+    /// There are other questions within it.
+    states: bool,
+    /// What it hangs on may be anywhere in the tree.
+    out: bool,
+    runs: Vec<Rc<Index>>,
+}
+
+// ---- Finding them ----
+
+/// The runs of rules of a document or a shadow tree.
+pub fn rules_of(vm: &mut Vm, root: NodeId) -> Rc<[Rc<Index>]> {
+    let doc = page(vm).dom.node(root).doc;
+    let screen = super::watch::screen_of(vm, doc);
+    let size = (screen.width, screen.height);
+    if let Some(t) = styles(vm).trees.get(&root) {
+        if t.size == size {
+            return t.shared.clone();
+        }
+    }
+    let mut all = sheets::listed(vm, root);
+    all.extend(sheets::adopted(vm, root));
+    let s = styles(vm);
+    let t = Tree::new(&all, &screen, &mut s.pseudos);
+    let shared = t.shared.clone();
+    s.trees.insert(root, t);
+    s.questions = None;
+    hear_of_containers(vm, &shared);
+    shared
+}
+/// Those who lay out have to know whether there are rules that ask them.
+fn hear_of_containers(vm: &mut Vm, runs: &[Rc<Index>]) {
+    if runs.iter().any(|r| r.asks) {
+        page(vm).part::<Containers>().asks = true;
+    }
+}
+fn usual(vm: &mut Vm) -> Rc<Index> {
+    if let Some(i) = &styles(vm).usual {
+        return i.clone();
+    }
+    let screen = super::watch::screen(vm);
+    let s = styles(vm);
+    let i = index::fixed(include_str!("usual.css"), 0, &screen, &mut s.pseudos);
+    s.usual = Some(i.clone());
+    s.questions = None;
+    i
+}
+/// What is different in documents that are read as in old times.
+fn in_quirks(vm: &mut Vm) -> Rc<Index> {
+    if let Some(i) = &styles(vm).in_quirks {
+        return i.clone();
+    }
+    let screen = super::watch::screen(vm);
+    let s = styles(vm);
+    let i = index::fixed(include_str!("quirks.css"), 1, &screen, &mut s.pseudos);
+    s.in_quirks = Some(i.clone());
+    s.questions = None;
+    i
+}
+fn host_of(vm: &mut Vm, root: NodeId) -> Option<NodeId> {
+    page(vm).dom.shadow(root).map(|s| s.host)
+}
+
+/// The rules found for an element, each with the pseudo-element it is for.
+#[derive(Default)]
+struct Found {
+    all: Vec<(u16, Hit)>,
+    /// Those of pseudo-elements that ask a container, which may be the element
+    /// itself. So its own rules have to be known before they are asked.
+    late: Vec<(u16, Hit)>,
+}
+/// The rules for an element and its pseudo-elements.
+pub fn groups(vm: &mut Vm, n: NodeId) -> Groups {
+    let connected = page(vm).dom.node(n).connected;
+    if let Some(k) = styles(vm).kept_of(connected).get(&n) {
+        return k.groups.clone();
+    }
+    let groups = gather(vm, n);
+    let kept = Kept {
+        groups: groups.clone(),
+        done: Vec::new(),
+    };
+    styles(vm).kept_of(connected).insert(n, kept);
+    groups
+}
+/// What is known of an element.
+pub struct Kept {
+    pub groups: Groups,
+    /// Its values and those of its pseudo-elements, as far as asked for.
+    pub done: Vec<(u16, Rc<cascade::Done>)>,
+}
+fn gather(vm: &mut Vm, n: NodeId) -> Groups {
+    let mut out = Found::default();
+    let own = usual(vm);
+    collect(vm, &own, n, None, 0, false, &mut out);
+    let dom = &page(vm).dom;
+    let doc = dom.document(dom.node(n).doc);
+    if doc.is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks) {
+        let own = in_quirks(vm);
+        collect(vm, &own, n, None, 0, false, &mut out);
+    }
+    let root = page(vm).dom.root(n);
+    let host = host_of(vm, root);
+    for ix in rules_of(vm, root).iter() {
+        collect(vm, ix, n, host, 0, true, &mut out);
+    }
+    if page(vm).dom.shadows {
+        from_other_trees(vm, n, host, &mut out);
+    }
+    let old = hints(vm, n).map(|b| (b, i8::MIN, false));
+    let own = inline_block(vm, n).map(|b| (b, 0, true));
+    for (b, depth, inline) in old.into_iter().chain(own) {
+        let hit = Hit {
+            source: Source::Inline(b),
+            author: true,
+            depth,
+            inline,
+            moved: false,
+            steps: 0,
+        };
+        out.all.push((0, hit));
+    }
+    settled(vm, n, out)
+}
+/// Makes groups of what was found, once those that came late are asked, and
+/// adds what animations come to.
+fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
+    found.all.retain(|h| !h.1.moved);
+    let mut groups = sorted(vm, found.all.clone());
+    if !found.late.is_empty() {
+        for_now(vm, n, &groups);
+        for (which, hit) in std::mem::take(&mut found.late) {
+            if let Source::Rule(ix, e) = &hit.source {
+                let rules = ix.entries[*e as usize].containers.as_deref();
+                if containers::hold(vm, rules.unwrap_or_default(), n, true) {
+                    found.all.push((which, hit));
+                }
+            }
+        }
+        groups = sorted(vm, found.all.clone());
+    }
+    let shown = crate::animation::shown(page(vm), n);
+    let moves = |g: &(u16, Rc<Group>)| g.1.marks() & MOVES != 0;
+    if shown.is_none() && !groups.iter().any(moves) {
+        return groups;
+    }
+    // Which animations it has, and which keyframe is seen, hangs on values it
+    // has without them. Some of these may come from further out.
+    let far = |h: &Hit| h.source.with(motion::goes_by_others);
+    if groups.iter().any(|g| moves(g) && g.1.hits.iter().any(far)) {
+        styles(vm).asking.insert(n);
+    }
+    for_now(vm, n, &groups);
+    let mut count = 0;
+    let mut add = |which: u16, source: Source| {
+        let hit = Hit {
+            source,
+            author: true,
+            depth: 0,
+            inline: false,
+            moved: true,
+            steps: count,
+        };
+        count += 1;
+        found.all.push((which, hit));
+    };
+    for (which, _) in groups.iter().filter(|g| moves(g)) {
+        for r in motion::ends(vm, (n, *which)) {
+            let stamp = r.stamp.get();
+            add(*which, Source::Frame(r, stamp));
+        }
+    }
+    if let Some(b) = shown {
+        add(0, Source::Inline(b));
+    }
+    sorted(vm, found.all)
+}
+/// Lets questions about an element be answered by a part of its rules. Whoever
+/// calls this puts all of them in the place afterwards.
+fn for_now(vm: &mut Vm, n: NodeId, groups: &Groups) {
+    let own = Kept {
+        groups: groups.clone(),
+        done: Vec::new(),
+    };
+    let connected = page(vm).dom.node(n).connected;
+    styles(vm).kept_of(connected).insert(n, own);
+}
+/// The keyframes of a name that an element can see: those of its own tree, of
+/// the one it holds and of those around it.
+pub fn frames(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<Rule>> {
+    let shadow = page(vm).dom.element(n).and_then(|e| e.shadow);
+    let mut next = Some(page(vm).dom.root(n));
+    let mut trees: Vec<NodeId> = shadow.into_iter().collect();
+    while let Some(tree) = next {
+        trees.push(tree);
+        let host = host_of(vm, tree);
+        next = host.map(|h| page(vm).dom.root(h));
+    }
+    trees.into_iter().find_map(|tree| {
+        let runs = rules_of(vm, tree);
+        runs.iter().rev().find_map(|r| r.frames.get(name).cloned())
+    })
+}
+fn from_other_trees(vm: &mut Vm, n: NodeId, host: Option<NodeId>, out: &mut Found) {
+    // The tree an element is the host of has less to say than its own.
+    let shadow = page(vm).dom.element(n).and_then(|e| e.shadow);
+    if let Some(s) = shadow {
+        for ix in rules_of(vm, s).iter().filter(|ix| !ix.host.is_empty()) {
+            collect(vm, ix, n, Some(n), -1, true, out);
+        }
+    }
+    // And so do the trees it is slotted into, the further in the less.
+    let mut at = n;
+    for depth in 1..32 {
+        let Some(slot) = page(vm).dom.assigned_slot(at) else {
+            break;
+        };
+        let tree = page(vm).dom.root(slot);
+        let host = host_of(vm, tree);
+        for ix in rules_of(vm, tree).iter() {
+            if !ix.slotted.is_empty() {
+                collect(vm, ix, n, host, -depth, true, out);
+            }
+        }
+        at = slot;
+    }
+    // Trees further out reach in by the names of parts.
+    if page(vm).dom.has_attr(n, &local_name!("part")) {
+        let mut inside = host;
+        for depth in 1..32 {
+            let Some(h) = inside else { break };
+            let tree = page(vm).dom.root(h);
+            inside = host_of(vm, tree);
+            for ix in rules_of(vm, tree).iter().filter(|ix| !ix.parts.is_empty()) {
+                collect(vm, ix, n, inside, depth, true, out);
+            }
+        }
+    }
+}
+/// What attributes from before there were styles say. They lose against any
+/// rule. Equal ones are one block.
+fn hints(vm: &mut Vm, n: NodeId) -> Option<SharedBlock> {
+    let p = &*page(vm);
+    let by_text = p.dom.node(n).connected && crate::global::goes_by_text(&p.dom, n);
+    let block = super::hints::of(p, n);
+    let s = styles(vm);
+    if by_text {
+        s.by_text.insert(n);
+    }
+    let block = block?;
+    let mut h = DefaultHasher::new();
+    for d in &block.borrow().list {
+        if let decl::Name::Long(p) = d.name {
+            p.hash(&mut h);
+        }
+        d.val.shown().hash(&mut h);
+    }
+    let list = s.hints.entry(h.finish()).or_default();
+    let old = list.iter().find(|b| b.borrow().list == block.borrow().list);
+    if let Some(b) = old {
+        return Some(b.clone());
+    }
+    list.push(block.clone());
+    Some(block)
+}
+/// Makes groups of what was found.
+fn sorted(vm: &mut Vm, mut all: Vec<(u16, Hit)>) -> Groups {
+    all.sort_by_cached_key(|(which, h)| (*which, h.order()));
+    // A class that is written twice finds its rules twice.
+    all.dedup_by(|a, b| a.0 == b.0 && a.1.source.is(&b.1.source) && a.1.depth == b.1.depth);
+    let shared = &mut styles(vm).shared;
+    let mut out: Vec<(u16, Rc<Group>)> = Vec::new();
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut of = 0;
+    for (which, h) in all {
+        if which != of {
+            out.push((of, shared.one(std::mem::take(&mut hits))));
+            of = which;
+        }
+        hits.push(h);
+    }
+    out.push((of, shared.one(hits)));
+    out.into()
+}
+/// What of an index is for an element.
+fn collect(
+    vm: &mut Vm,
+    ix: &Rc<Index>,
+    n: NodeId,
+    host: Option<NodeId>,
+    depth: i8,
+    author: bool,
+    out: &mut Found,
+) {
+    let touched = cascade::touched(vm);
+    let p = &*page(vm);
+    let Some(s) = p.part_ref::<Styles>() else {
+        return;
+    };
+    let states = WithTouched(p, &touched);
+    let mut m = Matcher::styles(&p.dom, &states, n);
+    m.host = host;
+    if p.dom.node(n).connected {
+        m.memory = Some(&s.asks);
+    }
+    // Whoever says how large a container is needs more than this borrows.
+    let mut open: Vec<(usize, u32)> = Vec::new();
+    let mut look = |c: &Candidate| {
+        let e = &ix.entries[c.entry as usize];
+        let steps = match &e.scopes {
+            None => m.matches_one(e.selector(), n).then_some(u32::MAX),
+            Some(_) => in_scopes(&mut m, e, n),
+        };
+        let Some(steps) = steps else { return };
+        let hit = Hit {
+            source: Source::Rule(ix.clone(), c.entry),
+            author,
+            depth,
+            inline: false,
+            moved: false,
+            steps: u32::MAX - steps,
+        };
+        match &e.containers {
+            Some(_) if e.which != 0 => out.late.push((e.which, hit)),
+            Some(_) => {
+                open.push((out.all.len(), c.entry));
+                out.all.push((0, hit));
+            }
+            None => out.all.push((e.which, hit)),
+        }
+    };
+    match depth {
+        0 => {
+            let above = s.above(&p.dom, n);
+            let mut all = |list: Option<&Vec<Candidate>>| {
+                let list = list.into_iter().flatten();
+                list.filter(|c| above.may_fit(c)).for_each(&mut look);
+            };
+            if let Some(id) = p.dom.attr(n, &local_name!("id")) {
+                if !ix.ids.is_empty() {
+                    all(ix.ids.get(&id.loose_key()));
+                }
+            }
+            if let Some(c) = p.dom.attr(n, &local_name!("class")) {
+                if !ix.classes.is_empty() {
+                    c.loose_word_keys().for_each(|w| all(ix.classes.get(&w)));
+                }
+            }
+            if let Some(t) = p.dom.local(n) {
+                all(ix.kinds.get(&kind_name(t)));
+            }
+            all(Some(&ix.rest));
+        }
+        -1 if host == Some(n) => ix.host.iter().for_each(look),
+        ..=-1 => ix.slotted.iter().for_each(look),
+        _ => ix.parts.iter().for_each(look),
+    }
+    if !(open.is_empty() && out.late.is_empty()) {
+        styles(vm).asking.insert(n);
+    }
+    for (at, e) in open.into_iter().rev() {
+        let rules = ix.entries[e as usize].containers.as_deref();
+        if !containers::hold(vm, rules.unwrap_or_default(), n, false) {
+            out.all.remove(at);
+        }
+    }
+}
+/// Whether a rule in `@scope` is for an element, and how far away the root of
+/// the scope is.
+fn in_scopes(m: &mut Matcher, e: &index::Entry, n: NodeId) -> Option<u32> {
+    let s = e.selector();
+    let last = e.scopes.as_ref()?.last()?;
+    let What::Scope { start, end, .. } = &last.what else {
+        return None;
+    };
+    // What is `:scope` is another element each time, so no answer is kept.
+    let memory = m.memory.take();
+    let mut steps = 0;
+    let mut at = Some(n);
+    let mut found = None;
+    while let Some(a) = at {
+        m.scope = None;
+        let is_root = match start {
+            Some(l) => m.matches(l, a),
+            // Without a start, the scope is where the sheet's element is.
+            None => {
+                let sheet = last.home();
+                let owner = sheet.and_then(|s| s.owner.get());
+                let of = owner.and_then(|o| m.dom.parent_element(o));
+                let of = of.filter(|p| !m.dom.is_html(*p, &local_name!("head")));
+                match of {
+                    Some(p) => p == a,
+                    None => m.dom.parent_element(a).is_none(),
+                }
+            }
+        };
+        if is_root {
+            m.scope = Some(a);
+            let mut cut = false;
+            if let Some(l) = end {
+                let mut b = Some(n);
+                while let Some(x) = b {
+                    if m.matches(l, x) {
+                        cut = true;
+                        break;
+                    }
+                    if x == a {
+                        break;
+                    }
+                    b = m.dom.parent_element(x);
+                }
+            }
+            if !cut && m.matches_one(s, n) {
+                found = Some(steps);
+                break;
+            }
+        }
+        steps += 1;
+        at = m.dom.parent_element(a);
+    }
+    m.scope = None;
+    m.memory = memory;
+    found
+}
+impl Styles {
+    pub(super) fn kept_of(&mut self, connected: bool) -> &mut QuickMap<NodeId, Kept> {
+        match connected {
+            true => &mut self.kept,
+            false => &mut self.loose,
+        }
+    }
+    /// The names on all elements around one, in its own tree.
+    fn above(&self, dom: &Dom, n: NodeId) -> Bloom {
+        let mut all = self.blooms.borrow_mut();
+        let mut path = Vec::new();
+        let mut at = dom.parent_element(n);
+        let mut b = loop {
+            let Some(a) = at else { break Bloom::default() };
+            if let Some(b) = all.get(&a) {
+                break *b;
+            }
+            path.push(a);
+            at = dom.parent_element(a);
+        };
+        let mut names = Vec::new();
+        while let Some(a) = path.pop() {
+            names_of(dom, a, &mut names);
+            names.iter().for_each(|n| b.add(*n));
+            all.insert(a, b);
+        }
+        b
+    }
+}
+
+// ---- What a change means ----
+
+/// Forgets what is out of date.
+pub fn fresh(vm: &mut Vm) {
+    let s = sheets::sheets(vm);
+    let (sheets, whole) = (s.version, s.whole);
+    let p = page(vm);
+    let (w, h) = (p.options.width, p.options.height);
+    let now = (p.dom.version, p.states, sheets, w, h);
+    let s = p.part::<Styles>();
+    if s.of == now && s.owed.is_none() {
+        return;
+    }
+    if s.owed.is_some() {
+        // Whoever was broken off here may ask for more before it ends itself.
+        let (watcher, over) = crate::boxes::watch(vm);
+        if over.is_some_and(|o| o()) {
+            if let Some(w) = watcher {
+                vm.heed(&w);
+            }
+            return;
+        }
+    }
+    vm.heap.worked_long();
+    let s = styles(vm);
+    let old = std::mem::replace(&mut s.of, now);
+    let known = s.whole == whole && (old.3, old.4) == (w, h);
+    s.whole = whole;
+    let t = &mut page(vm).dom.touches;
+    let known = known && t.on && !t.lost;
+    let touches = std::mem::take(&mut t.all);
+    let told = std::mem::take(&mut t.steps);
+    (t.on, t.lost) = (true, false);
+    let s = styles(vm);
+    s.shown.clear();
+    s.touched = None;
+    s.styled = None;
+    s.loose.clear();
+    s.blooms.get_mut().clear();
+    if !known {
+        s.forget();
+        if old.2 != sheets || (old.3, old.4) != (w, h) {
+            s.trees.clear();
+        }
+        return;
+    }
+    let owed = s.owed.take();
+    let (watcher, over) = crate::boxes::watch(vm);
+    let mut c = Catch::new(vm);
+    c.over = over;
+    if let Some(o) = owed {
+        c.take_up(o);
+    }
+    if old.2 != sheets {
+        // Layers may count otherwise now.
+        styles(c.vm).alike.clear();
+        c.sheets();
+    }
+    // A state changed, or the tree did without a touch for it.
+    let states = old.1 != now.1;
+    c.up(touches, states, states || now.0 - old.0 != told);
+    if c.cut {
+        if let Some(w) = watcher {
+            vm.heed(&w);
+        }
+        // To ask for the size of a frame would come back here, to be broken
+        // off again and to ask again.
+        return;
+    }
+    // How large a frame is may hang on what was just found out.
+    let trees: Vec<(NodeId, (f64, f64))> =
+        styles(vm).trees.iter().map(|(r, t)| (*r, t.size)).collect();
+    let mut done = Vec::new();
+    for (root, size) in trees {
+        let doc = page(vm).dom.node(root).doc;
+        if done.contains(&doc) {
+            continue;
+        }
+        let screen = super::watch::screen_of(vm, doc);
+        if size != (screen.width, screen.height) {
+            for n in cascade::forget_in(page(vm), doc) {
+                styles(vm).turn(n);
+            }
+            done.push(doc);
+        }
+    }
+}
+
+/// A container has another size, or is one only now: what is in it may have
+/// other rules, and other lengths where they are shares of it.
+pub fn resized(vm: &mut Vm, n: NodeId) {
+    fresh(vm);
+    let mut c = Catch::new(vm);
+    c.undo(n);
+    if !styles(c.vm).asking.is_empty() {
+        c.ask_containers();
+    }
+}
+
+/// What is still to be done of finding out what a change has turned, when the
+/// script that waited for it was ended. Until that is done nobody gets a style:
+/// it comes first whenever one is asked for. Values that were worked out in
+/// between are forgotten with those they hang on.
+pub(super) struct Owed {
+    suspects: Vec<NodeId>,
+    undone: HashSet<NodeId>,
+    all_undone: bool,
+    ask: Vec<(NodeId, usize)>,
+}
+impl Owed {
+    pub fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.suspects.retain(|n| !gone(*n));
+        self.undone.retain(|n| !gone(*n));
+        self.ask.retain(|a| !gone(a.0));
+    }
+}
+/// After how many elements it is asked whether the script is over.
+const EVERY: u32 = if cfg!(test) { 1 } else { 64 };
+
+/// An element is a container only now, or of another kind, and everything in it
+/// is about to be asked for its styles. What asks a container is forgotten
+/// until then: some of it may be in a container further in, which turns up
+/// later and would have to be told again.
+pub fn became(vm: &mut Vm, n: NodeId) {
+    fresh(vm);
+    let mut c = Catch::new(vm);
+    c.undo(n);
+    let s = styles(c.vm);
+    if s.asking.is_empty() {
+        return;
+    }
+    for x in c.undone.iter().filter(|&&x| x != n) {
+        if s.asking.remove(x) {
+            s.kept.remove(x);
+            s.asks.0.get_mut().remove(x);
+        }
+    }
+    // Those before and after it ask it themselves.
+    c.renew(n);
+}
+
+/// Finds out what of the styles a change may have turned.
+struct Catch<'a> {
+    vm: &'a mut Vm,
+    /// Elements whose rules have to be looked for again.
+    suspects: Vec<NodeId>,
+    suspected: HashSet<NodeId>,
+    /// Elements all of whose insides are among them already.
+    wide: HashSet<NodeId>,
+    /// Those about which nothing is known any more, with all in them.
+    dropped: HashSet<NodeId>,
+    /// Those whose values are forgotten, with all in them.
+    undone: HashSet<NodeId>,
+    /// The values of all elements are forgotten.
+    all_undone: bool,
+    /// The same from work that was given up earlier.
+    undone_before: HashSet<NodeId>,
+    /// Questions to ask again.
+    ask: Vec<(NodeId, usize)>,
+    /// Elements whose `:has()` is asked again already.
+    climbed: HashSet<NodeId>,
+    over: Option<Over>,
+    asked: u32,
+    /// The script that waits for this was ended.
+    cut: bool,
+    /// Elements that may still be gone past in search of those a change matters
+    /// to. After many changes to a long row it is less work to look at each
+    /// element once than to find out which of them may stay.
+    patience: usize,
+}
+/// Kinds of questions that have to be asked of every element again.
+#[derive(Default)]
+struct Wanted {
+    state: bool,
+    language: bool,
+    way: bool,
+    level: bool,
+    /// Those that hang on names anywhere in the tree.
+    out: bool,
+}
+
+impl<'a> Catch<'a> {
+    fn new(vm: &'a mut Vm) -> Catch<'a> {
+        let patience = 1000 + 32 * styles(vm).kept.len();
+        Catch {
+            vm,
+            patience,
+            suspects: Vec::new(),
+            suspected: HashSet::new(),
+            wide: HashSet::new(),
+            dropped: HashSet::new(),
+            undone: HashSet::new(),
+            all_undone: false,
+            ask: Vec::new(),
+            undone_before: HashSet::new(),
+            climbed: HashSet::new(),
+            over: None,
+            asked: 0,
+            cut: false,
+        }
+    }
+    fn page(&mut self) -> &mut Page {
+        page(self.vm)
+    }
+    /// Whether to leave the rest for the next time.
+    fn is_over(&mut self) -> bool {
+        self.asked += 1;
+        if self.asked >= EVERY && !self.cut {
+            self.asked = 0;
+            self.cut = self.over.as_ref().is_some_and(|o| o());
+        }
+        self.cut
+    }
+    fn owe(&mut self, suspects: Vec<NodeId>) {
+        let mut undone = std::mem::take(&mut self.undone);
+        undone.extend(self.undone_before.drain());
+        let owed = Owed {
+            suspects,
+            undone,
+            all_undone: self.all_undone,
+            ask: std::mem::take(&mut self.ask),
+        };
+        styles(self.vm).owed = Some(owed);
+    }
+    fn take_up(&mut self, o: Owed) {
+        o.suspects.into_iter().for_each(|n| self.suspect(n));
+        self.undone_before = o.undone;
+        self.all_undone = o.all_undone;
+        self.ask = o.ask;
+    }
+    fn suspect(&mut self, n: NodeId) {
+        if styles(self.vm).kept.contains_key(&n) && self.suspected.insert(n) {
+            self.suspects.push(n);
+        }
+    }
+    /// Whether there is patience for so many elements more.
+    fn bears(&mut self, more: usize) -> bool {
+        self.patience = self.patience.saturating_sub(more);
+        self.patience > 0
+    }
+    fn suspect_all(&mut self) {
+        let all: Vec<NodeId> = styles(self.vm).kept.keys().copied().collect();
+        all.into_iter().for_each(|n| self.suspect(n));
+    }
+    /// All runs of rules that are in use.
+    fn runs(&mut self) -> Vec<Rc<Index>> {
+        let s = styles(self.vm);
+        let own = s.usual.iter().chain(&s.in_quirks);
+        let all = own.chain(s.trees.values().flat_map(|t| &t.runs));
+        all.cloned().collect()
+    }
+
+    /// Sheets came, went or have other rules.
+    fn sheets(&mut self) {
+        let vm = &mut *self.vm;
+        let roots: Vec<NodeId> = styles(vm).trees.keys().copied().collect();
+        let mut listed = sheets::by_root(vm);
+        let mut turns: Vec<(NodeId, Turn)> = Vec::new();
+        for root in roots {
+            let mut all = listed.remove(&root).unwrap_or_default();
+            all.extend(sheets::adopted(vm, root));
+            if styles(vm).trees[&root].is_of(&all) {
+                continue;
+            }
+            let doc = page(vm).dom.node(root).doc;
+            let screen = super::watch::screen_of(vm, doc);
+            let s = styles(vm);
+            let Some(mut t) = s.trees.remove(&root) else {
+                continue;
+            };
+            turns.push((root, t.renew(&all, &screen, &mut s.pseudos)));
+            let shared = t.shared.clone();
+            s.trees.insert(root, t);
+            hear_of_containers(vm, &shared);
+        }
+        if cascade::renew_known(vm) {
+            let s = styles(vm);
+            s.kept.values_mut().for_each(|k| k.done.clear());
+            s.turned = None;
+            self.all_undone = true;
+        }
+        if turns.is_empty() {
+            return;
+        }
+        styles(vm).questions = None;
+        // Another question may get the number of one that is gone.
+        if turns.iter().any(|t| !t.1.gone.is_empty()) {
+            let live: HashSet<usize> = self
+                .runs()
+                .iter()
+                .flat_map(|r| r.speaks.asked.keys().copied().collect::<Vec<_>>())
+                .collect();
+            for list in styles(self.vm).asks.0.get_mut().values_mut() {
+                list.retain(|c| *c >> 1 < FIXED || live.contains(&(c >> 1 & !1)));
+            }
+        }
+        let kept: Vec<NodeId> = styles(self.vm).kept.keys().copied().collect();
+        for (root, turn) in turns {
+            let dom = &self.page().dom;
+            let host = dom.shadow(root).map(|s| s.host);
+            let mut both = turn.gone.iter().chain(&turn.come);
+            let parts = dom.shadows && both.any(|r| !r.parts.is_empty());
+            let (mut own, mut others) = (Vec::new(), Vec::new());
+            for &n in &kept {
+                if dom.root(n) == root {
+                    own.push(n);
+                } else if parts && dom.has_attr(n, &local_name!("part")) {
+                    others.push(n);
+                }
+            }
+            if let Some(h) = host {
+                others.push(h);
+                // What is in a slot may be in one further in too.
+                let mut work: Vec<NodeId> = dom.children(h).collect();
+                while let Some(n) = work.pop() {
+                    others.push(n);
+                    if dom.is_html(n, &local_name!("slot")) {
+                        work.extend(dom.assigned_nodes(n));
+                    }
+                }
+            }
+            for n in own {
+                // To look for all its rules again comes to the same, unless
+                // they count in another order now.
+                if !turn.anew && self.is_over() {
+                    self.suspect(n);
+                } else {
+                    self.patch(n, host, &turn);
+                }
+            }
+            let mut both = turn.gone.iter().chain(&turn.come);
+            if both.any(|r| !r.frames.is_empty()) {
+                // What is in it further in sees these keyframes too.
+                let s = styles(self.vm);
+                let moves = |n: &&NodeId| {
+                    let all = s.kept.get(n).map(|k| &k.groups);
+                    all.is_some_and(|g| g.iter().any(|g| g.1.marks() & MOVES != 0))
+                };
+                others.extend(kept.iter().filter(moves));
+            }
+            for n in others {
+                self.suspect(n);
+            }
+        }
+    }
+    /// Takes hits from runs that are gone away and looks for those from new
+    /// ones.
+    fn patch(&mut self, n: NodeId, host: Option<NodeId>, turn: &Turn) {
+        let old = match styles(self.vm).kept.get(&n) {
+            Some(k) => k.groups.clone(),
+            None => return,
+        };
+        let is_gone = |h: &Hit| match &h.source {
+            Source::Rule(ix, _) => h.depth == 0 && turn.gone.iter().any(|g| Rc::ptr_eq(g, ix)),
+            Source::Inline(_) | Source::Frame(..) => false,
+        };
+        let mut found = Found::default();
+        let mut had = false;
+        for (which, g) in old.iter() {
+            for h in &g.hits {
+                if is_gone(h) {
+                    had = true;
+                } else {
+                    found.all.push((*which, h.clone()));
+                }
+            }
+        }
+        let before = found.all.len();
+        for ix in &turn.come {
+            collect(self.vm, ix, n, host, 0, true, &mut found);
+        }
+        if had || found.all.len() > before || !found.late.is_empty() {
+            let new = settled(self.vm, n, found);
+            self.put(n, &old, new, turn.anew);
+        }
+    }
+    /// Gives an element the rules found for it now. With `anew` they may count
+    /// in another order.
+    fn put(&mut self, n: NodeId, old: &Groups, new: Groups, anew: bool) {
+        let is_as = |a: &(u16, Rc<Group>), b: &(u16, Rc<Group>)| {
+            let (x, y) = (&a.1.hits, &b.1.hits);
+            let each = || x.len() == y.len() && x.iter().zip(y).all(|(a, b)| a.says_as(b));
+            !anew && a.0 == b.0 && (Rc::ptr_eq(&a.1, &b.1) || each())
+        };
+        let all = old.len() == new.len() && old.iter().zip(new.iter()).all(|(a, b)| is_as(a, b));
+        let own = is_as(&old[0], &new[0]);
+        let keys = |g: &Groups| -> Vec<(u16, u64)> {
+            let some = g.iter().filter(|g| g.0 == 0 || g.1.marks() & LAYS != 0);
+            some.map(|g| (g.0, g.1.key())).collect()
+        };
+        let lays = !all && (anew || keys(old) != keys(&new));
+        let s = styles(self.vm);
+        let Some(k) = s.kept.get_mut(&n) else { return };
+        k.groups = new;
+        k.done.clear();
+        if lays {
+            s.turn(n);
+        }
+        if !own {
+            self.undo(n);
+        }
+    }
+    /// Forgets the values of all in an element.
+    fn undo(&mut self, n: NodeId) {
+        if !self.undone.insert(n) {
+            return;
+        }
+        let p = page(self.vm);
+        let below = below(&p.dom, n, &self.undone);
+        // Where they have other rules too, nobody goes through all again.
+        self.undone.extend(&below);
+        let s = p.part::<Styles>();
+        for b in below.into_iter().chain([n]) {
+            if let Some(k) = s.kept.get_mut(&b) {
+                k.done.clear();
+            }
+        }
+    }
+    /// Forgets all about a node and what is in it.
+    fn drop(&mut self, n: NodeId) {
+        if self.dropped.contains(&n) {
+            return;
+        }
+        let p = page(self.vm);
+        let below = below(&p.dom, n, &self.dropped);
+        let s = p.part::<Styles>();
+        for b in below.into_iter().chain([n]) {
+            s.kept.remove(&b);
+            s.asks.0.get_mut().remove(&b);
+            self.dropped.insert(b);
+        }
+    }
+
+    /// Goes through all that has happened.
+    fn up(&mut self, touches: Vec<Touch>, states: bool, untold: bool) {
+        let mut wanted = Wanted {
+            state: untold,
+            ..Wanted::default()
+        };
+        let mut text = untold;
+        // Parents whose children are others now, with the first element after
+        // each change.
+        let mut rows: Vec<(NodeId, Vec<Option<NodeId>>)> = Vec::new();
+        let mut row_of: QuickMap<NodeId, usize> = QuickMap::default();
+        let mut attrs = Vec::new();
+        // What is in these is shown in other slots now.
+        let mut shown = Vec::new();
+        let mut row = |parent: NodeId, next: Option<Option<NodeId>>| {
+            let at = *row_of.entry(parent).or_insert_with(|| {
+                rows.push((parent, Vec::new()));
+                rows.len() - 1
+            });
+            rows[at].1.extend(next);
+        };
+        for t in touches {
+            match t {
+                Touch::Came(n) => {
+                    if !self.page().dom.node(n).connected {
+                        continue;
+                    }
+                    self.drop(n);
+                    let dom = &self.page().dom;
+                    let Some(parent) = dom.parent(n) else {
+                        continue;
+                    };
+                    let next = dom.is_element(n).then(|| next_element(dom, n));
+                    row(parent, next);
+                    text = true;
+                    wanted.state = true;
+                }
+                Touch::Left(n, parent, [_, next]) => {
+                    if n != parent && !self.page().dom.node(n).connected {
+                        self.drop(n);
+                    }
+                    let next = next.filter(|&x| self.page().dom.parent(x) == Some(parent));
+                    row(parent, Some(next));
+                    text = true;
+                    wanted.state = true;
+                }
+                Touch::Text(n) => {
+                    row(n, None);
+                    text = true;
+                }
+                Touch::Slots(root) => {
+                    let host = self.page().dom.shadow(root).map(|s| s.host);
+                    if let Some(h) = host {
+                        shown.push(h);
+                        wanted.state = true;
+                    }
+                }
+                Touch::Attribute {
+                    target,
+                    name,
+                    old,
+                    new,
+                } => attrs.push((target, name, old, new)),
+            }
+        }
+        let runs = self.runs();
+        if runs.iter().any(|r| r.speaks.scoped) {
+            // Where a scope begins and ends may hang on anything.
+            styles(self.vm).asks.clear();
+            self.suspect_all();
+            return self.look_again(states);
+        }
+        for (parent, nexts) in rows {
+            if self.page().dom.node(parent).connected {
+                self.children(&runs, parent, &nexts);
+            }
+        }
+        for h in shown {
+            if self.page().dom.node(h).connected {
+                self.slotted(&runs, h);
+            }
+        }
+        for (n, name, old, new) in attrs {
+            if self.page().dom.node(n).connected {
+                self.attribute(&runs, n, &name, (old.as_ref(), new.as_ref()), &mut wanted);
+            }
+        }
+        if text || wanted.way {
+            wanted.way = true;
+            for n in std::mem::take(&mut styles(self.vm).by_text) {
+                self.suspect(n);
+            }
+        }
+        self.gather_questions(&wanted);
+        self.ask_again();
+        if self.patience == 0 {
+            styles(self.vm).asks.clear();
+            self.suspect_all();
+        }
+        self.look_again(states);
+    }
+    /// Another slot may show an element, or what is in it. Others may hang on
+    /// what was answered about those, so the answers are not forgotten but
+    /// asked for again.
+    fn slotted(&mut self, runs: &[Rc<Index>], n: NodeId) {
+        let none = HashSet::new();
+        let all = below(&page(self.vm).dom, n, &none);
+        for b in all.into_iter().chain([n]) {
+            self.suspect(b);
+            self.questions_of(b, |_| true);
+        }
+        self.undo(n);
+        self.climb(runs, n);
+    }
+    /// Other children are in an element now, or another text.
+    fn children(&mut self, runs: &[Rc<Index>], parent: NodeId, nexts: &[Option<NodeId>]) {
+        self.climb(runs, parent);
+        self.questions_of(parent, |a| a == About::Inside);
+        if nexts.is_empty() {
+            return;
+        }
+        if self.page().dom.is_html(parent, &local_name!("head")) {
+            // A `meta` may say the language of the page.
+            let all: Vec<NodeId> = styles(self.vm).asks.0.get_mut().keys().copied().collect();
+            for n in all {
+                self.questions_of(n, |a| a == About::Language);
+            }
+        }
+        let beside = runs.iter().any(|r| r.speaks.has_beside);
+        let kids: Vec<NodeId> = self.page().dom.child_elements(parent).collect();
+        for &k in &kids {
+            let wanted = |a| a == About::Place || (beside && a == About::Has);
+            self.questions_of(k, wanted);
+        }
+        let mut names = Vec::new();
+        if runs.iter().any(|r| !r.speaks.next.is_empty()) {
+            for &n in nexts.iter().flatten() {
+                names_of(&self.page().dom, n, &mut names);
+                self.beside(runs, n, &names, |s| &s.next);
+            }
+        }
+        if runs.iter().any(|r| !r.speaks.later.is_empty()) {
+            // After the only change there was, or anywhere.
+            let from = match nexts {
+                [None] => kids.len(),
+                [Some(n)] => kids.iter().position(|k| k == n).unwrap_or(0),
+                _ => 0,
+            };
+            for &k in &kids[from..] {
+                names_of(&self.page().dom, k, &mut names);
+                self.beside(runs, k, &names, |s| &s.later);
+            }
+        }
+    }
+    fn beside(
+        &mut self,
+        runs: &[Rc<Index>],
+        n: NodeId,
+        names: &[Name],
+        pick: impl Fn(&speaks::Speaks) -> &QuickMap<Name, Felt>,
+    ) {
+        for r in runs {
+            let map = pick(&r.speaks);
+            if map.is_empty() {
+                continue;
+            }
+            for name in names.iter().chain([&speaks::ANY]) {
+                if let Some(f) = map.get(name) {
+                    self.feel(n, f);
+                }
+            }
+        }
+    }
+    /// The insides of an element have changed, so every `:has()` further out
+    /// may.
+    fn climb(&mut self, runs: &[Rc<Index>], from: NodeId) {
+        let beside = runs.iter().any(|r| r.speaks.has_beside);
+        let mut at = Some(from);
+        while let Some(n) = at {
+            if !self.climbed.insert(n) {
+                break;
+            }
+            self.questions_of(n, |a| a == About::Has);
+            if beside {
+                let most = self.patience;
+                let dom = &self.page().dom;
+                let before = std::iter::successors(dom.prev(n), |&x| dom.prev(x));
+                let before: Vec<NodeId> = before.take(most).collect();
+                if !self.bears(before.len()) {
+                    return;
+                }
+                for b in before {
+                    self.questions_of(b, |a| a == About::Has);
+                }
+            }
+            at = self.page().dom.composed_parent(n);
+        }
+    }
+    fn attribute(
+        &mut self,
+        runs: &[Rc<Index>],
+        n: NodeId,
+        name: &LocalName,
+        (old, new): (Option<&Text>, Option<&Text>),
+        wanted: &mut Wanted,
+    ) {
+        let mut quiet = false;
+        match &**name {
+            "class" => quiet = true,
+            "style" => {
+                self.suspect(n);
+                quiet = true;
+            }
+            "dir" => {
+                wanted.way = true;
+                self.suspect(n);
+            }
+            "lang" => wanted.language = true,
+            "headingoffset" | "headingreset" => wanted.level = true,
+            "slot" => self.slotted(runs, n),
+            x => {
+                quiet = x.starts_with("data-") || x.starts_with("aria-");
+                if !quiet {
+                    // It may be one that says what a style says now.
+                    self.suspect(n);
+                }
+                let of_cells = matches!(x, "cellpadding" | "border" | "rules");
+                let dom = &self.page().dom;
+                if of_cells && dom.is_html(n, &local_name!("table")) {
+                    let all: Vec<NodeId> = dom.descendants(n).collect();
+                    all.into_iter().for_each(|c| self.suspect(c));
+                }
+            }
+        }
+        wanted.state |= !quiet;
+        if self.page().dom.shadows {
+            // Trees that show it in a slot speak of it as well.
+            self.suspect(n);
+        }
+        if self.page().dom.is_html(n, &local_name!("base")) {
+            // Addresses start elsewhere now.
+            let s = styles(self.vm);
+            s.kept.values_mut().for_each(|k| k.done.clear());
+        }
+        let mut felt = Vec::new();
+        for r in runs {
+            r.speaks.attribute(name, old, new, &mut felt);
+        }
+        let (mut has, mut counts) = (false, false);
+        for f in felt {
+            self.feel(n, f);
+            wanted.out |= f.out;
+            has |= f.has;
+            counts |= f.counts;
+        }
+        if has {
+            self.climb(runs, n);
+        }
+        if counts && self.patience > 0 {
+            let dom = &self.page().dom;
+            let up = dom.parent(n);
+            let beside: Vec<NodeId> = up.map_or(Vec::new(), |p| dom.child_elements(p).collect());
+            self.bears(beside.len());
+            for b in beside {
+                self.questions_of(b, |a| a == About::Place);
+            }
+        }
+    }
+    /// Suspects those whom a change to an element matters to.
+    fn feel(&mut self, n: NodeId, f: &Felt) {
+        if f.own {
+            self.suspect(n);
+        }
+        let Some(far) = f.far() else { return };
+        if !far.within.is_empty() {
+            self.within(n, &far.within);
+        }
+        if !far.after.is_empty() {
+            let mut names = Vec::new();
+            let mut at = next_element(&self.page().dom, n);
+            while let Some(s) = at.filter(|_| self.bears(1)) {
+                names_of(&self.page().dom, s, &mut names);
+                if far.after.takes(&names) {
+                    self.suspect(s);
+                }
+                self.within(s, &far.after);
+                at = next_element(&self.page().dom, s);
+            }
+        }
+    }
+    fn within(&mut self, n: NodeId, whom: &speaks::Whom) {
+        if self.wide.contains(&n) || self.patience == 0 {
+            return;
+        }
+        let all = below(&page(self.vm).dom, n, &self.wide);
+        self.bears(all.len());
+        if whom.is_any() {
+            self.wide.insert(n);
+            all.into_iter().for_each(|b| self.suspect(b));
+            return;
+        }
+        let mut names = Vec::new();
+        for b in all {
+            names_of(&self.page().dom, b, &mut names);
+            if whom.takes(&names) {
+                self.suspect(b);
+            }
+        }
+    }
+
+    // ---- Questions ----
+
+    fn questions(&mut self) -> Rc<QuickMap<usize, Question>> {
+        if let Some(q) = &styles(self.vm).questions {
+            return q.clone();
+        }
+        let more = |p: &Piece| p.question().is_some();
+        let mut all: QuickMap<usize, Question> = QuickMap::default();
+        for r in self.runs() {
+            for (q, (part, felt)) in &r.speaks.asked {
+                let one = all.entry(*q).or_insert_with(|| Question {
+                    part: part.clone(),
+                    about: about(part),
+                    states: match part {
+                        Piece::Has(l) | Piece::HasSlotted(l) => l.uses(&more),
+                        Piece::Nth(n) => n.of.as_ref().is_some_and(|l| l.uses(&more)),
+                        _ => false,
+                    },
+                    out: false,
+                    runs: Vec::new(),
+                });
+                one.out |= felt.out;
+                one.runs.push(r.clone());
+            }
+        }
+        let all = Rc::new(all);
+        styles(self.vm).questions = Some(all.clone());
+        all
+    }
+    /// Notes the questions of some kinds that an element was asked.
+    fn questions_of(&mut self, n: NodeId, wanted: impl Fn(About) -> bool) {
+        let known = self.questions();
+        let asks = styles(self.vm).asks.0.get_mut();
+        let Some(list) = asks.get(&n) else { return };
+        for c in list {
+            if known.get(&(c >> 1 & !1)).is_some_and(|q| wanted(q.about)) {
+                self.ask.push((n, c >> 1));
+            }
+        }
+    }
+    fn gather_questions(&mut self, w: &Wanted) {
+        if !(w.state || w.language || w.way || w.level || w.out) {
+            return;
+        }
+        let known = self.questions();
+        for (n, list) in styles(self.vm).asks.0.get_mut() {
+            for c in list {
+                let Some(q) = known.get(&(*c >> 1 & !1)) else {
+                    continue;
+                };
+                let again = match q.about {
+                    About::State => w.state,
+                    About::Language => w.language,
+                    About::Way => w.way,
+                    About::Level => w.level,
+                    About::Has | About::Place | About::Inside => false,
+                };
+                if again || q.states || q.out && (w.state || w.out) {
+                    self.ask.push((*n, *c >> 1));
+                }
+            }
+        }
+    }
+    /// Asks again, and tells those whom an answer matters to that is another
+    /// one now.
+    fn ask_again(&mut self) {
+        let known = self.questions();
+        let mut ask = std::mem::take(&mut self.ask);
+        ask.sort_unstable_by_key(|a| (a.0.raw(), a.1));
+        ask.dedup();
+        let mut turned = Vec::new();
+        let over = self.over.clone().filter(|_| !self.cut);
+        let mut left = if self.cut { 0 } else { ask.len() };
+        let touched = cascade::touched(self.vm);
+        {
+            let p = &*page(self.vm);
+            let states = WithTouched(p, &touched);
+            let Some(s) = p.part_ref::<Styles>() else {
+                return;
+            };
+            let mut m: Option<(NodeId, Matcher)> = None;
+            for (i, &(n, q)) in ask.iter().enumerate().take(left) {
+                if i % EVERY as usize == 0 && over.as_ref().is_some_and(|o| o()) {
+                    left = i;
+                    break;
+                }
+                let Some(what) = known.get(&(q & !1)) else {
+                    continue;
+                };
+                let doc = p.dom.node(n).doc;
+                if m.as_ref().is_none_or(|m| m.0 != doc) {
+                    m = Some((doc, Matcher::styles(&p.dom, &states, n)));
+                }
+                let Some((_, m)) = &mut m else { continue };
+                // The rules of its own tree may speak of the host.
+                m.host = match p.dom.shadows {
+                    true => p.dom.shadow(p.dom.root(n)).map(|s| s.host),
+                    false => None,
+                };
+                let now = m.ask(&what.part, n, q & 1 == 1);
+                if s.asks.known(n, q) == Some(!now) {
+                    if let Some(list) = s.asks.0.borrow_mut().get_mut(&n) {
+                        let mut same = list.iter_mut().filter(|c| **c >> 1 == q);
+                        same.by_ref().for_each(|c| *c ^= 1);
+                    }
+                    turned.push((n, q & !1));
+                }
+            }
+        }
+        self.cut |= left < ask.len();
+        self.ask = ask.split_off(left);
+        for (n, q) in turned {
+            for r in &known[&q].runs {
+                self.feel(n, &r.speaks.asked[&q].1);
+            }
+        }
+    }
+    /// Looks for the rules of those that may have others.
+    fn look_again(&mut self, states: bool) {
+        if states {
+            // What lies over the page is placed otherwise.
+            let top = crate::popover::top_layer(self.page());
+            let old = std::mem::replace(&mut styles(self.vm).top, top.clone());
+            let left = old.iter().filter(|n| !top.contains(n));
+            let come = top.iter().filter(|n| !old.contains(n));
+            left.chain(come).for_each(|n| self.undo(*n));
+        }
+        let mut all = std::mem::take(&mut self.suspects).into_iter();
+        while !self.cut {
+            let Some(n) = all.next() else { break };
+            self.renew(n);
+            self.is_over();
+        }
+        if self.cut {
+            return self.owe(all.collect());
+        }
+        self.undone.extend(self.undone_before.drain());
+        let other = self.all_undone || !self.undone.is_empty();
+        if other && !styles(self.vm).asking.is_empty() {
+            self.ask_containers();
+        }
+    }
+    /// Looks for the rules of one element.
+    fn renew(&mut self, n: NodeId) {
+        let Some(old) = styles(self.vm).kept.get(&n).map(|k| k.groups.clone()) else {
+            return;
+        };
+        let new = gather(self.vm, n);
+        let mut both = old.iter().zip(new.iter());
+        let same = both.all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1));
+        if !(same && old.len() == new.len()) {
+            self.put(n, &old, new, false);
+        } else if let Some(k) = styles(self.vm).kept.get_mut(&n) {
+            // What was asked for while some of its rules were missing is not
+            // to be kept.
+            if !Rc::ptr_eq(&k.groups, &old) {
+                k.done.clear();
+            }
+            k.groups = old;
+        }
+    }
+    /// Rules may ask a container for its font or its custom properties, and
+    /// some elements have other ones now.
+    fn ask_containers(&mut self) {
+        // While rules were looked for, somebody may have asked for values of an
+        // element whose own turn came later.
+        let tops = std::mem::take(&mut self.undone);
+        for &n in &tops {
+            self.undo(n);
+        }
+        if self.all_undone {
+            let s = styles(self.vm);
+            s.kept.values_mut().for_each(|k| k.done.clear());
+        }
+        let mut all: Vec<NodeId> = styles(self.vm).asking.iter().copied().collect();
+        all.retain(|n| self.all_undone || self.undone.contains(n));
+        let mut some: Vec<(usize, NodeId)> = Vec::new();
+        let mut depths: HashMap<NodeId, usize> = HashMap::new();
+        for n in all {
+            let mut line = Vec::new();
+            let mut at = Some((n, 0));
+            while let Some(k) = at.filter(|k| !depths.contains_key(&k.0)) {
+                line.push(k.0);
+                at = cascade::above(self.vm, k);
+            }
+            let mut depth = at.map_or(0, |k| depths[&k.0]);
+            for &x in line.iter().rev() {
+                depth += 1;
+                depths.insert(x, depth);
+            }
+            some.push((depths[&n], n));
+        }
+        // From the outside in, so that whoever is asked is done.
+        some.sort_unstable_by_key(|s| (s.0, s.1.raw()));
+        for (_, n) in some {
+            if self.is_over() {
+                // All of them are asked again, as this changes more on the way.
+                self.undone.extend(tops);
+                return self.owe(Vec::new());
+            }
+            self.renew(n);
+        }
+    }
+}
+fn next_element(dom: &Dom, n: NodeId) -> Option<NodeId> {
+    std::iter::successors(dom.next(n), |&x| dom.next(x)).find(|&x| dom.is_element(x))
+}
+/// The elements within one, in shadow trees and slots too, without those that
+/// `known` holds and what is in them.
+fn below(dom: &Dom, top: NodeId, known: &HashSet<NodeId>) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut work = vec![top];
+    while let Some(n) = work.pop() {
+        if n != top {
+            if known.contains(&n) {
+                continue;
+            }
+            out.push(n);
+        }
+        work.extend(dom.child_elements(n));
+        if dom.shadows {
+            if let Some(s) = dom.element(n).and_then(|e| e.shadow) {
+                work.extend(dom.child_elements(s));
+            }
+            if dom.is_html(n, &local_name!("slot")) {
+                let given = dom.assigned_nodes(n);
+                work.extend(given.into_iter().filter(|&g| dom.is_element(g)));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::live::{LivePage, Options};
+    use std::rc::Rc;
+
+    const SHEET: &str = "
+        .a{color:rgb(1,0,0)} .b .c{width:31px} .a>.b{height:12px} .c+p{margin-left:3px}
+        .b~i{color:rgb(2,0,0)} #x .c{padding-top:4px} p:first-child{padding-left:5px}
+        p:nth-child(2n){margin-top:6px} i:last-of-type{padding-right:7px}
+        div:empty{height:8px} div:has(.b){border-top:1px solid} div:has(> i + p){width:201px}
+        [title]{text-indent:9px} [title=t] i{color:rgb(3,0,0)} :not(.a) > p{padding-bottom:2px}
+        .d{--v:11px;font-size:20px} p{width:calc(100px + var(--v,0px))} .d .d{--v:13px}
+        .b::before{content:'x';display:block;height:3px} .a.d::before{height:5px}
+        div:lang(fr) p{margin-right:4px} :dir(rtl)>i{padding-left:9px}
+        input:checked+p{height:17px} input:disabled~div{margin-left:8px}
+        :is(.a,.b) :where(i,p).c{line-height:30px} div:nth-last-child(2 of .a){margin-top:9px}
+        .k{container-type:inline-size;width:150px} .k.a{width:90px}
+        p:has(:is(.a .c)){text-indent:3px} i:has(:not(.b p)){text-indent:4px} .c:has(:is(.a ~ .b i)){text-indent:5px}
+        p:nth-child(2 of .k .b){text-indent:6px} div:has(:nth-child(2 of .a)){text-indent:7px}
+        input:nth-child(1 of :checked){margin-bottom:3px} div:has(:checked)~p{margin-bottom:4px}
+        :nth-last-child(1 of :empty){margin-bottom:5px} :nth-child(1 of :has(.d)){margin-bottom:6px}
+        bdi:nth-child(odd of :dir(rtl)){margin-bottom:7px} div:has(slot,.d)+div{text-indent:8px}
+        .a+bdi{margin-left:5px} input+.k{line-height:31px}
+        @container (width < 100px){p{letter-spacing:1px}}
+        @container style(--v: 11px){i{letter-spacing:2px}}
+        @media (min-width:1px){.c{margin-bottom:1px}}
+        @keyframes slide{from{padding-top:2px}to{padding-bottom:var(--v,8px);--w:3px;font-size:14px}}
+        @keyframes tint{to{color:rgb(11,0,0)!important;letter-spacing:4px}100%{letter-spacing:5px}}
+        .d.a,.k+.c{animation:slide 1s forwards} .b.a{animation:1s tint var(--f,both),2s 2 slide alternate}
+        .a .b::before{animation:slide 1ms both} .c>*{border-top:var(--w,0px) solid}
+        .a:focus-within{margin-right:1px} input:focus+*{margin-right:2px} :focus-visible~.b{margin-right:3px}
+        div:has(:focus) .c{padding-right:4px} .k:focus{height:21px} div:active,label:hover{color:red}
+        @layer one{.c{color:rgb(4,0,0)}} @layer two{.b{color:rgb(5,0,0)}}";
+    /// One of many changes, by a number that came by chance.
+    const CHANGE: &str = "
+        var seed = 1;
+        function pick(n){ seed = (seed * 48271) % 2147483647; return seed % n }
+        function one(){
+            if (root.querySelectorAll('*').length < 6) root.append(make(), host, make(), make());
+            var l = root.querySelectorAll('*'); return l[pick(l.length)] }
+        var names = ['a','b','c','d','k'], tags = ['p','i','div','input','bdi'];
+        function make(){
+            var e = document.createElement(tags[pick(5)]);
+            e.className = names[pick(5)] + ' ' + names[pick(5)];
+            if (e.localName == 'input') e.type = 'checkbox';
+            else if (pick(2)) e.textContent = 'some text';
+            return e }
+        var sheets = [];
+        function change(){
+            var e = one(), o = one();
+            switch (pick(28)) {
+            case 0: case 1: case 2: e.classList.toggle(names[pick(5)]); return 'class';
+            case 3: case 4: e.append(make()); return 'append';
+            case 5: e.before(make()); return 'before';
+            case 6: if (root.querySelectorAll('*').length > 12) e.remove(); return 'remove';
+            case 7: if (!e.contains(o)) o.append(e); return 'move';
+            case 8: if (!e.contains(o)) o.before(e); return 'move before';
+            case 9: e.toggleAttribute('title'); return 'title';
+            case 10: e.setAttribute('title', 't'); return 'title t';
+            case 11: e.id = pick(2) ? 'x' : 'y'; return 'id';
+            case 12: e.textContent = pick(2) ? '' : 'other'; return 'text';
+            case 13: e.lang = pick(2) ? 'fr' : 'en'; return 'lang';
+            case 14: e.dir = ['rtl','auto','ltr'][pick(3)]; return 'dir';
+            case 15: var i = root.querySelector('input'); if (i) i.checked = !i.checked; return 'tick';
+            case 16: var i = root.querySelector('input'); if (i) i.disabled = !i.disabled; return 'disabled';
+            case 17: e.style.cssText = ['', 'width:55px', '--v:11px', 'font-size:9px'][pick(4)]; return 'style';
+            case 18:
+                if (sheets.length > 3) { sheets.shift().remove(); return 'sheet gone' }
+                var s = document.createElement('style');
+                s.textContent = ['@keyframes slide{100%{margin-left:6px}}', '.a{padding-top:1px}', '@layer two{.c{color:rgb(6,0,0)}}',
+                    'p+p{margin-top:2px}', '@layer one{i{width:9px}} .b{color:rgb(7,0,0)}',
+                    '@property --v{syntax:\"<length>\";inherits:false;initial-value:2px}'][pick(6)];
+                sheets.push(s); (pick(2) ? document.head : document.body).append(s); return 'sheet';
+            case 19:
+                var r = first.sheet;
+                if (pick(2)) r.cssRules[pick(3)].style.color = 'rgb(8,' + pick(9) + ',0)';
+                else if (pick(2)) r.insertRule('.d{margin-left:' + pick(5) + 'px}', r.cssRules.length);
+                else if (r.cssRules.length > 3) r.deleteRule(r.cssRules.length - 1);
+                return 'rules';
+            case 20: var i = host.children[pick(host.children.length)];
+                if (i) i.slot = pick(2) ? 's' : ''; return 'slot';
+            case 21: e.textContent = pick(2) ? '\\u05d0\\u05d1' : 'ab'; return 'letters';
+            case 22: var t = e.firstChild;
+                if (t && t.nodeType == 3) t.data = pick(2) ? '\\u05d2 x' : 'x';
+                return 'data';
+            case 23: f.style.width = ['90px', '50%', '20em'][pick(3)]; return 'frame';
+            case 24: inner[pick(inner.length)].classList.toggle(names[pick(2)]); return 'in the frame';
+            case 27: if (pick(4) == 0) { document.activeElement.blur(); return 'blur' }
+                if (e.localName != 'input') e.tabIndex = 0; e.focus(); return 'focus';
+            case 26: e.style.cssText = ['animation:slide .1s both', '--f:none', 'padding-bottom:1px!important'][pick(3)];
+                return 'animation';
+            case 25: root.style.width = ['', '300px'][pick(2)]; return 'width' } }
+        var host = document.createElement('div');
+        host.className = 'b';
+        host.innerHTML = '<p slot=s class=c>slotted</p><i>other</i>';
+        host.attachShadow({mode: 'open'}).innerHTML = '<style>:host(.a) .in{color:rgb(0,0,1)}' +
+            '::slotted(.b){color:rgb(0,0,2)} .in:has(:is(:host(.c) slot)){text-indent:1px}' +
+            ':host-context(.d) .in{padding-left:2px} .in{font-size:12px}' +
+            '</style><slot name=s></slot><div class=in><slot></slot></div>';
+        root.append(host);
+        var f = document.createElement('iframe');
+        document.body.append(f);
+        f.contentDocument.body.innerHTML = '<style>@media (width < 200px){.a{color:rgb(9,0,0)}}' +
+            '.b{width:10vw} p{padding-left:1vh}</style><p class=a>in<i class=b>side</i></p>';
+        var inner = f.contentDocument.querySelectorAll('p,i');
+        function all(){
+            var out = [], list = [...root.querySelectorAll('*'), host.shadowRoot.querySelector('.in'), ...inner];
+            for (var e of list) {
+                var s = getComputedStyle(e), b = getComputedStyle(e, '::before');
+                out.push(e.localName + '.' + e.className + ' ' + [s.color, s.width, s.height, s.margin,
+                    s.padding, s.fontSize, s.lineHeight, s.letterSpacing, s.textIndent, s.direction,
+                    s.borderTopWidth, s.getPropertyValue('--v'), b.content, b.height,
+                    e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight].join(' ')) }
+            return out.join('\\n') }";
+
+    #[test]
+    fn what_is_kept_after_a_change_is_what_would_be_found_anew() {
+        changes_by_chance(false);
+    }
+    #[test]
+    fn boxes_that_were_broken_off_come_out_as_if_they_had_not_been() {
+        changes_by_chance(true);
+    }
+    fn changes_by_chance(cut_too: bool) {
+        for seed in 1..=if cfg!(debug_assertions) { 6 } else { 60 } {
+            let options = Options {
+                width: 500,
+                height: 700,
+                fonts: Some(Rc::new(kobo_flow::Average)),
+                ..Options::default()
+            };
+            let net = Box::new(crate::net::Offline::new());
+            let mut p = LivePage::new("https://a.test/", options, net);
+            p.read(&format!(
+                "<!DOCTYPE html><head><style id=first>.a{{}} .b{{}} .c{{}}</style>
+                 <style>{SHEET}</style></head><body><div id=root><div class=a><p>one</p>
+                 <i class=c>two</i><p class=b>three</p></div><div class='b k'><input type=checkbox>
+                 <p>four</p><div></div><bdi dir=auto>five</bdi></div></div></body>"
+            ));
+            p.end();
+            p.eval(&format!("{}; seed = {}", CHANGE.trim(), seed * 7919))
+                .expect("it is read");
+            p.eval("all()").expect("the page answers");
+            let mut done = Vec::new();
+            let mut chance = seed as u64;
+            for step in 0..60 {
+                done.push(p.eval("change()").expect("the page changes"));
+                // The boxes are broken off anywhere, as for a script that is ended,
+                // sometimes with more changes before they are gone on with.
+                chance = (chance * 48_271) % 2_147_483_647;
+                if cut_too && chance % 3 != 0 {
+                    let after = Rc::new(std::cell::Cell::new((chance / 3 % 150) as u32));
+                    crate::boxes::try_to_break_off(&mut p.vm, after);
+                    if chance % 2 == 0 {
+                        continue;
+                    }
+                }
+                let kept = p.eval("all()").expect("the page answers");
+                super::cascade::forget_all(&mut p.vm);
+                crate::boxes::fonts_changed(p.page());
+                let anew = p.eval("all()").expect("the page answers");
+                if kept != anew {
+                    let html = p.eval("root.outerHTML").unwrap_or_default();
+                    let both = kept.lines().zip(anew.lines());
+                    let other: Vec<_> = both.filter(|(a, b)| a != b).collect();
+                    panic!("run {seed}, step {step} after {done:?}:\n{other:#?}\n{html}");
+                }
+            }
+        }
+    }
+}

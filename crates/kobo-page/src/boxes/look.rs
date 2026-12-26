@@ -1,0 +1,1263 @@
+//! From the styles of an element to what the layout engine reads.
+//!
+//! Elements for which the same rules count, in boxes that look the same, share
+//! one [`Dress`]: most of a page is made of a few dozen of them.
+
+use super::anchors::speaks_of_it;
+use crate::css::cascade::{self, Key, Moving};
+use crate::css::compute;
+use crate::css::containers::Kind;
+use crate::css::customs::Customs;
+use crate::css::matrix::{self, M};
+use crate::css::props;
+use crate::css::rules::What;
+use crate::css::value::{single, tokens, Env};
+use crate::fonts::read::{mark_of, marked};
+use crate::page::page;
+use kobo_dom::select::States;
+use kobo_dom::token::Token;
+use kobo_dom::{local_name, ns};
+use kobo_flow::style::*;
+use kobo_flow::Flow;
+use kobo_js::Vm;
+use kobo_paint::fonts::matching::names;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+/// What an element is to the layout, before anything is asked of its styles.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Trade {
+    #[default]
+    Plain,
+    /// A drawing that is part of the page.
+    Drawing,
+    /// The outermost element.
+    Root,
+    /// The body of a page, whose overflow may be that of the window.
+    Body,
+    /// A button centers what is in it.
+    Button,
+    /// The title of a `fieldset`, which stands on its border.
+    Legend,
+    Fieldset,
+    /// Fields that show one line of text, in their middle or at the top.
+    Field,
+    File,
+    /// A list of which several lines are seen.
+    List,
+    /// Tick boxes and what else has no text.
+    Tick,
+    Swatch,
+    /// What is laid out as one thing, such as a picture.
+    Thing,
+    /// The end of a line, or a place where one may be.
+    LineEnd,
+    /// Shown over the page.
+    Top,
+    Pseudo,
+}
+impl Trade {
+    fn is_one_thing(self) -> bool {
+        use Trade::*;
+        matches!(self, Drawing | Field | File | List | Tick | Swatch | Thing)
+    }
+    /// How it is laid out, whatever its styles say.
+    fn fit(self, display: Display) -> Display {
+        let is_part = display.is_table_part();
+        match (self, display) {
+            // A title stands on a line of its own.
+            (Trade::Legend, Display::InlineFlex) => Display::Flex,
+            (Trade::Legend, Display::InlineGrid) => Display::Grid,
+            (Trade::Legend, Display::InlineTable) => Display::Table,
+            (Trade::Legend, d) if is_part || d.is_inline() => Display::Block,
+            (Trade::Button, Display::Inline) => Display::InlineBlock,
+            // It is no part of a table, whatever it is called: search fields
+            // often have the look of a cell.
+            (Trade::Button, _) if is_part => Display::InlineBlock,
+            (t, _) if is_part && t.is_one_thing() => Display::InlineBlock,
+            // With a title it can only be a block around that.
+            (Trade::Fieldset, Display::InlineTable) => Display::InlineBlock,
+            (Trade::Fieldset, d) if is_part || d.is_table() => Display::FlowRoot,
+            _ => display,
+        }
+    }
+}
+
+/// Which box there is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Shows {
+    None,
+    /// None of its own, but what is within shows.
+    Contents,
+    #[default]
+    Box,
+}
+
+/// A `transform` with what goes with it, whose shares are of the box.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Turn {
+    /// `translate`, `rotate`, `scale` and `transform`, as far as they are not
+    /// `none`, as functions.
+    text: String,
+    /// The same as a matrix if it does not hang on the box.
+    fixed: Option<M>,
+    origin: [Len; 2],
+    /// In words, for sums.
+    origin_text: [String; 2],
+    env: Env,
+}
+impl Turn {
+    /// The matrix for a box of this size, about its first corner.
+    pub fn matrix(&self, size: [f64; 2]) -> M {
+        let m = match self.fixed {
+            Some(m) => m,
+            None => {
+                let whole = |t: &str, i: usize| compute::share(t, &self.env, size[i]);
+                matrix::read(&with_shares(&self.text, &whole)).map_or(matrix::ONE, |m| m.0)
+            }
+        };
+        let o: Vec<f64> = (0..2)
+            .map(|i| match self.origin[i] {
+                Len::Px(x) => f64::from(x),
+                Len::Part(p) => f64::from(p) * size[i],
+                _ => compute::share(&self.origin_text[i], &self.env, size[i]).unwrap_or(0.0),
+            })
+            .collect();
+        let by = |x: f64, y: f64| {
+            let mut m = matrix::ONE;
+            (m[12], m[13]) = (x, y);
+            m
+        };
+        matrix::times(&matrix::times(&by(o[0], o[1]), &m), &by(-o[0], -o[1]))
+    }
+}
+/// Puts in what the shares in `translate()` and its like come to.
+fn with_shares(text: &str, whole: &dyn Fn(&str, usize) -> Option<f64>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('(') {
+        let name = rest[..at].trim().to_ascii_lowercase();
+        // To the end of this function.
+        let (mut deep, mut end) = (0, rest.len());
+        for (i, c) in rest.char_indices().skip_while(|c| c.0 < at) {
+            match c {
+                '(' => deep += 1,
+                ')' => {
+                    deep -= 1;
+                    if deep == 0 {
+                        end = i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let args = &rest[at + 1..end];
+        out += &name;
+        out.push('(');
+        if name.starts_with("translate") {
+            let parts = crate::css::decl::commas(args);
+            for (i, a) in parts.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let axis = usize::from(i == 1 || name == "translatey");
+                match whole(a.trim(), axis) {
+                    Some(n) => out += &format!("{n}px"),
+                    None => out += a,
+                }
+            }
+        } else {
+            out += args;
+        }
+        out.push(')');
+        rest = rest.get(end + 1..).unwrap_or("");
+    }
+    out
+}
+
+/// All the layout and its askers have to know of an element.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Dress {
+    pub look: Rc<Look>,
+    /// For the text in it.
+    pub text: Rc<Look>,
+    pub shows: Shows,
+    /// What is in it stands in a flexible box or a grid.
+    items: bool,
+    pub visible: bool,
+    /// The pointer finds it.
+    pub touched: bool,
+    /// It is seen through, or changed in its looks.
+    pub faint: bool,
+    pub level: Option<i32>,
+    pub turn: Option<Rc<Turn>>,
+    /// `overflow` as it was before the window took it over.
+    pub overflow: [Overflow; 2],
+    pub list: ListStyle,
+    pub case: Case,
+    /// Styles in it may ask how large it is.
+    pub container: Option<Rc<Kind>>,
+    /// What a pseudo-element says.
+    pub content: Rc<str>,
+    /// Its place hangs on that of another box.
+    pub anchored: bool,
+    /// The names it has for those that go by it.
+    pub anchor_name: Rc<str>,
+    /// A control without the looks it has by itself.
+    pub bare: bool,
+    pub(super) env: Env,
+    lines_fixed: bool,
+    pub(super) customs: Rc<Customs>,
+}
+/// `text-transform`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Case {
+    #[default]
+    AsIs,
+    Upper,
+    Lower,
+    /// The first letter of each word is a capital.
+    Words,
+}
+impl Case {
+    /// The text as it is shown. Places in it have to stay those of the text of
+    /// the page, so a letter that would become longer is left as it is.
+    pub fn of(self, t: &str) -> std::borrow::Cow<'_, str> {
+        if self == Case::AsIs {
+            return t.into();
+        }
+        let mut out = String::with_capacity(t.len());
+        let mut inside = false;
+        for c in t.chars() {
+            let from = out.len();
+            match self {
+                Case::Lower => out.extend(c.to_lowercase()),
+                Case::Upper => out.extend(c.to_uppercase()),
+                _ if inside => out.push(c),
+                _ => out.extend(c.to_uppercase()),
+            }
+            inside = c.is_alphanumeric() || (inside && matches!(c, '\'' | '\u{2019}'));
+            if out.len() - from != c.len_utf8() {
+                out.truncate(from);
+                out.push(c);
+            }
+        }
+        out.into()
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct ListStyle {
+    pub kind: Rc<str>,
+    pub inside: bool,
+}
+
+impl Dress {
+    pub fn same_customs(&self, o: &Dress) -> bool {
+        Rc::ptr_eq(&self.customs, &o.customs) || self.customs == o.customs
+    }
+}
+
+/// The dresses that were made, by what made them.
+#[derive(Default)]
+pub struct Wardrobe {
+    /// With the outer one, whose address is in the key.
+    made: HashMap<(usize, u64), (Option<Rc<Dress>>, Rc<Dress>)>,
+    /// Sums by their text, since a page writes the same ones again and again.
+    sums: HashMap<(String, u64), Len>,
+    /// The last long lists of tracks. A few words can ask for a thousand of
+    /// them, and so can every element of a page.
+    tracks: Vec<Rc<Tracks>>,
+}
+impl Wardrobe {
+    pub fn forget(&mut self) {
+        self.made.clear();
+        self.tracks.clear();
+    }
+}
+
+/// The same tracks as others have, if they are many.
+fn shared(kept: &mut Vec<Rc<Tracks>>, t: Tracks) -> Rc<Tracks> {
+    let count = |t: &Template| t.before.tracks.len() + t.after.tracks.len();
+    if count(&t.rows) + count(&t.columns) < 32 {
+        return Rc::new(t);
+    }
+    if let Some(k) = kept.iter().find(|k| ***k == t) {
+        return k.clone();
+    }
+    if kept.len() >= 16 {
+        kept.remove(0);
+    }
+    kept.push(Rc::new(t));
+    kept[kept.len() - 1].clone()
+}
+
+/// The dress of an element or a pseudo-element. `old` is the one it had.
+pub fn dress(
+    vm: &mut Vm,
+    w: &mut Wardrobe,
+    flow: &mut Flow,
+    k: Key,
+    trade: Trade,
+    rules: &Moving,
+    up: Option<&Rc<Dress>>,
+    old: Option<&Rc<Dress>>,
+) -> Rc<Dress> {
+    let outer = up.map_or(0, |u| Rc::as_ptr(u) as usize);
+    let language = language(vm, k);
+    // Shares of a container that has grown are longer.
+    let around = cascade::above(vm, k)
+        .filter(|_| crate::css::value::has_shares_of_containers())
+        .map_or(0, |u| {
+            let [w, h] = crate::css::containers::around(page(vm), u.0, [0.0; 2]);
+            w.to_bits() ^ h.to_bits().rotate_left(1)
+        });
+    let key = (
+        outer,
+        rules.key(
+            around
+                ^ (trade as u64 * 1000 + u64::from(k.1))
+                ^ language.as_ref().map_or(0, |l| {
+                    let mut h = std::hash::DefaultHasher::new();
+                    l.1.hash(&mut h);
+                    h.finish() | 1
+                }),
+        ),
+    );
+    if let Some(d) = w.made.get(&key) {
+        // The same looks, whoever they were made for.
+        return match old {
+            Some(o) if **o == *d.1 => o.clone(),
+            _ => d.1.clone(),
+        };
+    }
+    let mut d = Rc::new(make(vm, w, flow, k, trade, rules, up, language));
+    if let Some(o) = old.filter(|o| ***o == *d) {
+        d = o.clone();
+    }
+    if w.made.len() > 4000 {
+        w.made.clear();
+    }
+    w.made.insert(key, (up.cloned(), d.clone()));
+    d
+}
+
+struct Maker<'a> {
+    vm: &'a mut Vm,
+    sums: &'a mut HashMap<(String, u64), Len>,
+    kept: &'a mut Vec<Rc<Tracks>>,
+    flow: &'a mut Flow,
+    k: Key,
+    env: Env,
+}
+impl Maker<'_> {
+    fn text(&mut self, name: &str) -> Rc<str> {
+        cascade::named(self.vm, self.k, name)
+    }
+    fn len(&mut self, name: &str) -> Len {
+        let t = self.text(name);
+        self.read(&t)
+    }
+    fn read(&mut self, t: &str) -> Len {
+        match t {
+            "auto" | "none" | "normal" | "content" => return Len::Auto,
+            "0px" => return Len::ZERO,
+            "min-content" | "-webkit-min-content" | "min-intrinsic" => return Len::MinContent,
+            "max-content" | "-webkit-max-content" | "intrinsic" => return Len::MaxContent,
+            "fit-content" | "-webkit-fit-content" => return Len::FitContent,
+            "stretch" | "-webkit-fill-available" => return Len::Stretch,
+            _ => {}
+        }
+        match single(t) {
+            Some((n, u)) if u == "%" => return Len::Part((n / 100.0).clamp(-FAR, FAR) as f32),
+            Some((n, u)) if u == "px" || u.is_empty() => {
+                return Len::Px(n.clamp(-FAR, FAR) as f32);
+            }
+            _ => {}
+        }
+        if t.starts_with("fit-content(") {
+            return Len::FitContent;
+        }
+        let key = (t.to_string(), self.env.em.to_bits());
+        if let Some(l) = self.sums.get(&key) {
+            return *l;
+        }
+        let env = self.env;
+        if compute::share(t, &env, 100.0).is_none() {
+            return Len::Auto;
+        }
+        let text = t.to_string();
+        let sum = move |whole: f32| {
+            let x = compute::share(&text, &env, f64::from(whole)).unwrap_or(0.0);
+            x.clamp(-FAR, FAR) as f32
+        };
+        let l = self.flow.math(Rc::new(sum));
+        self.sums.insert(key, l);
+        l
+    }
+    fn px(&mut self, name: &str) -> f32 {
+        let t = self.text(name);
+        compute::pixels(&t).unwrap_or(0.0).clamp(-FAR, FAR) as f32
+    }
+    fn number(&mut self, name: &str) -> f32 {
+        let t = self.text(name);
+        t.parse::<f32>()
+            .ok()
+            .filter(|x| x.is_finite())
+            .unwrap_or(0.0)
+    }
+}
+
+/// No length counts for more than this, so that sums of them keep their meaning.
+const FAR: f64 = 33_554_432.0;
+
+const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+fn parting(s: &mut Style) -> &mut Parting {
+    Rc::make_mut(s.parting.get_or_insert_with(Rc::default))
+}
+/// Puts the features into a font that have names in the sheets.
+fn alternates(c: &mut Maker, font: &mut Font, asked: &str) {
+    let doc = page(c.vm).dom.node(c.k.0).doc;
+    let rules = cascade::font_features(c.vm, doc);
+    let families: Vec<String> = names(&font.family).collect();
+    crate::fonts::read::alternates(font, asked, |kind, name| {
+        rules.iter().rev().find_map(|r| {
+            let What::FontFeatures { family, blocks } = &r.what else {
+                return None;
+            };
+            let family = family.borrow();
+            if !names(&family).any(|f| families.contains(&f)) {
+                return None;
+            }
+            let blocks = blocks.borrow();
+            let (_, block) = blocks.iter().find(|b| b.0 == kind)?;
+            Some(block.iter().find(|b| b.0 == name)?.1.clone())
+        })
+    });
+}
+/// What an element says of the language of its text: as the fonts want it, and
+/// in small letters. `None` when it says nothing, and text goes on as outside.
+fn language(vm: &mut Vm, k: Key) -> Option<(&'static str, Rc<str>)> {
+    if k.1 != 0 {
+        return None;
+    }
+    let p = page(vm);
+    let dom = &p.dom;
+    let own = dom
+        .attr_ns(k.0, &ns!(xml), &local_name!("lang"))
+        .or_else(|| dom.attr(k.0, &local_name!("lang")))
+        .cloned();
+    let is_root = dom.document_element(dom.node(k.0).doc) == Some(k.0);
+    let of_page = || is_root.then(|| p.language(dom, k.0)).flatten();
+    let own = own.or_else(of_page)?;
+    let own = own.to_str();
+    Some((mark_of(&own), own.trim().to_ascii_lowercase().into()))
+}
+
+fn make(
+    vm: &mut Vm,
+    w: &mut Wardrobe,
+    flow: &mut Flow,
+    k: Key,
+    trade: Trade,
+    rules: &Moving,
+    up: Option<&Rc<Dress>>,
+    language: Option<(&'static str, Rc<str>)>,
+) -> Dress {
+    let base = cascade::base(vm, k);
+    let (names, own_customs) = rules.names();
+    // Whatever nobody speaks of is taken over from outside or as usual.
+    let mut s = match up {
+        Some(u) => u.look.style.anonymous(Display::Inline),
+        None => Style::default(),
+    };
+    let m = base.mode;
+    s.mode = Mode {
+        vertical: m.vertical,
+        from_right: m.vertical && m.block_from_far,
+        reversed: m.right_to_left != m.upward,
+    };
+    let mut d = Dress {
+        look: Rc::default(),
+        text: Rc::default(),
+        shows: Shows::Box,
+        items: false,
+        visible: up.is_none_or(|u| u.visible),
+        touched: up.is_none_or(|u| u.touched),
+        faint: false,
+        level: None,
+        turn: None,
+        overflow: [Overflow::Visible; 2],
+        list: up.map_or_else(
+            || ListStyle {
+                kind: "disc".into(),
+                inside: false,
+            },
+            |u| u.list.clone(),
+        ),
+        case: up.map_or(Case::AsIs, |u| u.case),
+        container: None,
+        content: "".into(),
+        anchored: false,
+        anchor_name: "".into(),
+        bare: false,
+        env: base.env,
+        lines_fixed: up.is_some_and(|u| u.lines_fixed),
+        customs: match (own_customs, up) {
+            (false, Some(u)) => u.customs.clone(),
+            _ => cascade::all_customs(vm, k),
+        },
+    };
+    let mut c = Maker {
+        vm,
+        sums: &mut w.sums,
+        kept: &mut w.tracks,
+        flow,
+        k,
+        env: base.env,
+    };
+    let far = m.right_to_left != m.upward;
+    let mut all: Vec<u16> = names
+        .iter()
+        .map(|&p| props::physical(p, m.vertical, m.block_from_far, far))
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+
+    // With no family named the fonts know best what a language is written in.
+    let usual = || Font {
+        family: "".into(),
+        ..Font::default()
+    };
+    let mut font = up.map_or_else(usual, |u| (*u.look.font).clone());
+    if let Some((mark, tag)) = language {
+        parting(&mut s).language = tag;
+        let bare = font.family.len() - marked(&font.family).len();
+        if mark != &font.family[bare..] {
+            font.family = (font.family[..bare].to_string() + mark).into();
+        }
+    }
+    let grew = up.is_none_or(|u| u.env.em != base.env.em);
+    font.size = base.env.em as f32;
+    font.weight = base.weight as f32;
+    let mut turns = false;
+    let mut more = false;
+    let mut display = false;
+    let mut contains = false;
+    let mut skips = false;
+    let mut clamp = None;
+    let mut lines = grew;
+    let mut tracks: Option<Tracks> = None;
+    macro_rules! tracks {
+        () => {
+            tracks.get_or_insert_with(Tracks::default)
+        };
+    }
+    for p in all {
+        let name = props::long(p).name;
+        match name {
+            "display" | "-webkit-box-orient" => display = true,
+            "position" => {
+                display = true;
+                s.position = match &*c.text(name) {
+                    "relative" => Position::Relative,
+                    "absolute" => Position::Absolute,
+                    "fixed" => Position::Fixed,
+                    "sticky" | "-webkit-sticky" => Position::Sticky,
+                    _ => Position::Static,
+                };
+            }
+            "float" => {
+                display = true;
+                let reversed = up.is_some_and(|u| u.look.mode.reversed);
+                s.float = match &*c.text(name) {
+                    "left" => Float::Left,
+                    "right" => Float::Right,
+                    "inline-start" if reversed => Float::Right,
+                    "inline-end" if !reversed => Float::Right,
+                    "inline-start" | "inline-end" => Float::Left,
+                    _ => Float::None,
+                };
+            }
+            "clear" => {
+                let reversed = up.is_some_and(|u| u.look.mode.reversed);
+                let t = c.text(name);
+                let start = &*t == "inline-start";
+                let end = &*t == "inline-end";
+                s.clear = Clear {
+                    left: matches!(&*t, "left" | "both")
+                        || (start && !reversed)
+                        || (end && reversed),
+                    right: matches!(&*t, "right" | "both")
+                        || (end && !reversed)
+                        || (start && reversed),
+                };
+            }
+            "width" => s.size[0] = sized(&mut c, &mut d, name),
+            "height" => s.size[1] = sized(&mut c, &mut d, name),
+            "min-width" => s.min[0] = sized(&mut c, &mut d, name),
+            "min-height" => s.min[1] = sized(&mut c, &mut d, name),
+            "max-width" => s.max[0] = sized(&mut c, &mut d, name),
+            "max-height" => s.max[1] = sized(&mut c, &mut d, name),
+            "box-sizing" => s.border_box = &*c.text(name) == "border-box",
+            "aspect-ratio" => {
+                let t = c.text(name);
+                s.ratio = ratio(&t);
+            }
+            "contain" => {
+                let t = c.text(name);
+                let has = |w: &str| t.split(' ').any(|x| x == w);
+                let all = has("strict") || has("size");
+                s.ignores_contents = [all || has("inline-size") && !m.vertical, all];
+                if m.vertical {
+                    s.ignores_contents[1] |= has("inline-size");
+                }
+                if has("strict") || has("content") || has("layout") || has("paint") {
+                    (s.holds, s.holds_fixed) = (true, true);
+                    s.apart = !has("paint") || has("layout");
+                    display = true;
+                }
+            }
+            "container-type" => {
+                let t = c.text(name);
+                match &*t {
+                    "size" => s.ignores_contents = [true; 2],
+                    "inline-size" => s.ignores_contents[usize::from(m.vertical)] = true,
+                    _ => {}
+                }
+                if &*t != "normal" {
+                    display = true;
+                }
+                contains = true;
+            }
+            "container-name" => contains = true,
+            "content-visibility" => {
+                let t = c.text(name);
+                s.skips_contents = &*t == "hidden";
+                skips = s.skips_contents;
+                if &*t != "visible" {
+                    (s.holds, s.holds_fixed, s.apart) = (true, true, true);
+                    display = true;
+                }
+            }
+            "contain-intrinsic-width" | "contain-intrinsic-height" => {
+                let t = c.text(name);
+                let own = t.rsplit(' ').next().and_then(|t| t.strip_suffix("px"));
+                let own = own.and_then(|t| t.parse().ok()).unwrap_or(0.0);
+                s.instead[usize::from(name.ends_with("height"))] = own;
+            }
+            "overflow-x" | "overflow-y" => {
+                let i = usize::from(name == "overflow-y");
+                s.overflow[i] = match &*c.text(name) {
+                    "visible" => Overflow::Visible,
+                    "clip" => Overflow::Clip,
+                    "hidden" => Overflow::Hidden,
+                    _ => Overflow::Scroll,
+                };
+            }
+            "font-family" => {
+                let mark = marked(&font.family).to_string();
+                font.family = (c.text(name).to_ascii_lowercase() + &mark).into();
+            }
+            "font-style" => font.italic = &*c.text(name) != "normal",
+            _ if crate::fonts::read::MORE.contains(&name) => more = true,
+            "letter-spacing" => font.letter = c.px(name),
+            "word-spacing" => font.word = c.px(name),
+            "line-height" => lines = true,
+            "text-align" => {
+                let t = c.text(name);
+                s.align_blocks = t.starts_with('-');
+                s.align = match &*t {
+                    "end" => TextAlign::End,
+                    "left" | "-webkit-left" => TextAlign::Left,
+                    "right" | "-webkit-right" => TextAlign::Right,
+                    "center" | "-webkit-center" => TextAlign::Center,
+                    "justify" => TextAlign::Justify,
+                    _ => TextAlign::Start,
+                };
+            }
+            "text-align-last" => {
+                s.align_last = match &*c.text(name) {
+                    "start" => Some(TextAlign::Start),
+                    "end" => Some(TextAlign::End),
+                    "left" => Some(TextAlign::Left),
+                    "right" => Some(TextAlign::Right),
+                    "center" => Some(TextAlign::Center),
+                    "justify" => Some(TextAlign::Justify),
+                    _ => None,
+                };
+            }
+            "text-wrap-style" => {
+                s.ends = match &*c.text(name) {
+                    "balance" => Ends::Balanced,
+                    "pretty" => Ends::Pretty,
+                    _ => Ends::Full,
+                }
+            }
+            "tab-size" => {
+                let t = c.text(name);
+                s.tab = match t.parse::<f32>() {
+                    Ok(n) => [0.0, n],
+                    Err(_) => [c.px(name), 0.0],
+                };
+            }
+            "hyphens" => {
+                let t = c.text(name);
+                let p = parting(&mut s);
+                (p.at_soft, p.by_language) = (&*t != "none", &*t == "auto");
+            }
+            "hyphenate-character" => {
+                let t = c.text(name);
+                let string = tokens(&t).into_iter().find_map(|t| match t.t {
+                    Token::Str(s) => Some(Rc::from(&*s)),
+                    _ => None,
+                });
+                parting(&mut s).hyphen = string.unwrap_or_else(|| "-".into());
+            }
+            "hyphenate-limit-chars" => {
+                let t = c.text(name);
+                let told: Vec<Option<u8>> = t
+                    .split(' ')
+                    .map(|n| n.parse::<u32>().ok().map(|n| n.min(255) as u8))
+                    .collect();
+                let of = |i: usize| told.get(i).copied().flatten();
+                let before = of(1).unwrap_or(2);
+                // One number is for both ends of a word.
+                let after = match told.len() {
+                    0..=2 => before,
+                    _ => of(2).unwrap_or(2),
+                };
+                parting(&mut s).least = [of(0).unwrap_or(5), before, after];
+            }
+            "text-box-trim" | "text-box-edge" => {
+                let (trim, edge) = (c.text("text-box-trim"), c.text("text-box-edge"));
+                let mut words = edge.split(' ').map(|w| match w {
+                    "cap" => Edge::Capital,
+                    "ex" => Edge::Small,
+                    "alphabetic" => Edge::Line,
+                    _ => Edge::Letters,
+                });
+                let over = words.next().unwrap_or(Edge::Letters);
+                let under = words.next().unwrap_or(Edge::Letters);
+                let both = &*trim == "trim-both";
+                s.trim = [
+                    (both || &*trim == "trim-start").then_some(over),
+                    (both || &*trim == "trim-end").then_some(under),
+                ];
+            }
+            "line-clamp" => clamp = c.text(name).parse().ok().filter(|n| *n > 0),
+            "text-indent" => {
+                let t = c.text(name);
+                s.indent = c.read(t.split(' ').next().unwrap_or(""));
+            }
+            "white-space-collapse" => {
+                let t = c.text(name);
+                s.space.collapse = matches!(&*t, "collapse" | "preserve-breaks");
+                s.space.keep_breaks =
+                    matches!(&*t, "preserve" | "preserve-breaks" | "break-spaces");
+            }
+            "unicode-bidi" => {
+                s.bidi = match &*c.text(name) {
+                    "embed" => Bidi::Embed,
+                    "isolate" => Bidi::Isolate,
+                    "bidi-override" => Bidi::Override,
+                    "isolate-override" => Bidi::IsolateOverride,
+                    "plaintext" => Bidi::Plaintext,
+                    _ => Bidi::Normal,
+                }
+            }
+            "text-wrap-mode" => s.space.wrap = &*c.text(name) != "nowrap",
+            "word-break" => {
+                let t = c.text(name);
+                s.breaks = match &*t {
+                    "break-all" => Breaks::All,
+                    "keep-all" => Breaks::Keep,
+                    _ => Breaks::Usual,
+                };
+                if &*t == "break-word" {
+                    s.cut_words = (true, true);
+                }
+            }
+            "line-break" => {
+                if &*c.text(name) == "anywhere" {
+                    s.breaks = Breaks::All;
+                }
+            }
+            "overflow-wrap" => {
+                let t = c.text(name);
+                s.cut_words = (matches!(&*t, "break-word" | "anywhere"), &*t == "anywhere");
+            }
+            "vertical-align" | "alignment-baseline" | "baseline-shift" => {
+                let t = c.text(name);
+                if name != "vertical-align" && matches!(&*t, "baseline" | "0px") {
+                    continue;
+                }
+                s.vertical_align = match &*t {
+                    "baseline" => VerticalAlign::Baseline,
+                    "sub" => VerticalAlign::Sub,
+                    "super" => VerticalAlign::Super,
+                    "middle" => VerticalAlign::Middle,
+                    "text-top" => VerticalAlign::TextTop,
+                    "text-bottom" => VerticalAlign::TextBottom,
+                    "top" => VerticalAlign::Top,
+                    "bottom" => VerticalAlign::Bottom,
+                    t => VerticalAlign::Raise(c.read(t)),
+                };
+            }
+            "border-collapse" => s.collapse_borders = &*c.text(name) == "collapse",
+            "box-decoration-break" => s.clones = &*c.text(name) == "clone",
+            "border-spacing" => {
+                let t = c.text(name);
+                let mut all = t
+                    .split(' ')
+                    .map(|x| compute::pixels(x).unwrap_or(0.0) as f32);
+                let first = all.next().unwrap_or(0.0);
+                s.spacing = [first, all.next().unwrap_or(first)];
+            }
+            "table-layout" => s.fixed_table = &*c.text(name) == "fixed",
+            "caption-side" => s.caption_below = &*c.text(name) == "bottom",
+            "column-count" | "column-width" => {
+                let (count, wide) = (c.text("column-count"), c.text("column-width"));
+                let count = count.parse::<u16>().ok().filter(|n| *n > 0);
+                let wide = compute::pixels(&wide).map(|x| x as f32);
+                s.columns = (count.is_some() || wide.is_some()).then_some((count, wide));
+            }
+            "column-span" => s.column_span_all = &*c.text(name) == "all",
+            "row-gap" => s.gap[0] = c.len(name),
+            "column-gap" => s.gap[1] = c.len(name),
+            "text-transform" => {
+                d.case = match &*c.text(name) {
+                    "uppercase" => Case::Upper,
+                    "lowercase" => Case::Lower,
+                    "capitalize" => Case::Words,
+                    _ => Case::AsIs,
+                }
+            }
+            "visibility" => d.visible = &*c.text(name) == "visible",
+            "pointer-events" => d.touched = &*c.text(name) != "none",
+            "opacity" => d.faint |= c.number(name) < 1.0,
+            "z-index" => d.level = c.text(name).parse().ok(),
+            "filter" | "backdrop-filter" => {
+                if &*c.text(name) != "none" {
+                    (s.holds, s.holds_fixed) = (true, true);
+                    d.faint = true;
+                }
+            }
+            "perspective" => {
+                if &*c.text(name) != "none" {
+                    (s.holds, s.holds_fixed) = (true, true);
+                }
+            }
+            "will-change" => {
+                let t = c.text(name);
+                let one = |x: &str| {
+                    matches!(
+                        x.trim(),
+                        "transform" | "translate" | "rotate" | "scale" | "perspective" | "filter"
+                    )
+                };
+                if t.split(',').any(one) {
+                    (s.holds, s.holds_fixed) = (true, true);
+                }
+                s.holds |= t.split(',').any(|x| x.trim() == "position");
+            }
+            "transform" | "translate" | "rotate" | "scale" | "transform-origin" => turns = true,
+            "list-style-type" => d.list.kind = c.text(name),
+            "list-style-position" => d.list.inside = &*c.text(name) == "inside",
+            "content" => d.content = c.text(name),
+            "anchor-name" => d.anchor_name = c.text(name),
+            "appearance" => d.bare = &*c.text(name) == "none",
+            "position-area" => d.anchored |= speaks_of_it(name, &c.text(name)),
+
+            "flex-direction" => {
+                tracks!().direction = match &*c.text(name) {
+                    "row-reverse" => FlexDirection::RowReverse,
+                    "column" => FlexDirection::Column,
+                    "column-reverse" => FlexDirection::ColumnReverse,
+                    _ => FlexDirection::Row,
+                };
+            }
+            "flex-wrap" => {
+                tracks!().wrap = match &*c.text(name) {
+                    "wrap" => FlexWrap::Wrap,
+                    "wrap-reverse" => FlexWrap::WrapReverse,
+                    _ => FlexWrap::NoWrap,
+                };
+            }
+            "flex-grow" | "-webkit-box-flex" => tracks!().grow = c.number(name).max(0.0),
+            "flex-shrink" => tracks!().shrink = c.number(name).max(0.0),
+            "flex-basis" => {
+                tracks!().basis = match &*c.text(name) {
+                    "content" => Len::MaxContent,
+                    _ => c.len(name),
+                };
+            }
+            "order" => tracks!().order = c.text(name).parse().unwrap_or(0),
+            "align-items" | "-webkit-box-align" => {
+                tracks!().align_items = align_items(&c.text(name));
+            }
+            "align-self" => {
+                d.anchored |= speaks_of_it(name, &c.text(name));
+                tracks!().align_self = align_items(&c.text(name));
+            }
+            "justify-items" => tracks!().justify_items = align_items(&c.text(name)),
+            "justify-self" => {
+                d.anchored |= speaks_of_it(name, &c.text(name));
+                tracks!().justify_self = align_items(&c.text(name));
+            }
+            "align-content" => tracks!().align_content = align_content(&c.text(name)),
+            "justify-content" | "-webkit-box-pack" => {
+                tracks!().justify_content = align_content(&c.text(name));
+            }
+            "grid-template-rows" | "grid-template-columns" => {
+                let t = c.text(name);
+                let list = super::grid::template(&t, &mut |t| c.read(t));
+                let g = tracks!();
+                if name == "grid-template-rows" {
+                    g.rows = list;
+                } else {
+                    g.columns = list;
+                }
+            }
+            "grid-auto-rows" | "grid-auto-columns" => {
+                let t = c.text(name);
+                let list = super::grid::list(&t, &mut |t| c.read(t));
+                let g = tracks!();
+                if name == "grid-auto-rows" {
+                    g.auto_rows = list;
+                } else {
+                    g.auto_columns = list;
+                }
+            }
+            "grid-auto-flow" => {
+                let t = c.text(name);
+                let g = tracks!();
+                (g.by_column, g.dense) = (t.contains("column"), t.contains("dense"));
+            }
+            "grid-template-areas" => tracks!().areas = super::grid::areas(&c.text(name)),
+            "grid-row-start" => tracks!().row[0] = super::grid::place(&c.text(name)),
+            "grid-row-end" => tracks!().row[1] = super::grid::place(&c.text(name)),
+            "grid-column-start" => tracks!().column[0] = super::grid::place(&c.text(name)),
+            "grid-column-end" => tracks!().column[1] = super::grid::place(&c.text(name)),
+            _ => {
+                if let Some(i) = SIDES.iter().position(|x| *x == name) {
+                    d.anchored |= speaks_of_it(name, &c.text(name));
+                    s.inset[i] = c.len(name);
+                } else if let Some(i) = side(name, "margin-") {
+                    d.anchored |= speaks_of_it(name, &c.text(name));
+                    s.margin[i] = c.len(name);
+                } else if let Some(i) = side(name, "padding-") {
+                    s.padding[i] = c.len(name);
+                } else if let Some(i) = side(name, "border-") {
+                    s.border[i] = c.px(&format!("border-{}-width", SIDES[i]));
+                }
+            }
+        }
+    }
+    if more {
+        crate::fonts::read::more(&mut font, |name| c.text(name));
+        let asked = c.text("font-variant-alternates");
+        if &*asked != "normal" {
+            alternates(&mut c, &mut font, &asked);
+        }
+    }
+    if lines {
+        let t = c.text("line-height");
+        s.line_height = compute::pixels(&t).map(|x| x.max(0.0).min(FAR) as f32);
+    }
+    if turns {
+        d.turn = turn(&mut c).map(Rc::new);
+        if d.turn.is_some() {
+            (s.holds, s.holds_fixed) = (true, true);
+        }
+    }
+    if contains && k.1 == 0 {
+        let names = c.text("container-name");
+        let t = c.text("container-type");
+        let has = |w: &str| t.split(' ').any(|x| x == w);
+        let (all, along) = (has("size"), has("inline-size"));
+        if &*names != "none" || all || along {
+            d.container = Some(Rc::new(Kind {
+                names: if &*names == "none" { "".into() } else { names },
+                sized: [all || along && !m.vertical, all || along && m.vertical],
+                vertical: m.vertical,
+            }));
+        }
+    }
+    // What it is in may make a block of it.
+    let is_item = up.is_some_and(|u| u.items);
+    if display || is_item || trade == Trade::Root {
+        let t = c.text("display");
+        show(&t, &mut c, &mut s, &mut d);
+        s.display = trade.fit(s.display);
+        if s.is_out() {
+            let id = props::id("display");
+            let t = cascade::given(c.vm, c.k, id);
+            s.was_inline = t.contains("inline") || t.starts_with("ruby");
+        }
+        // Only the old way to put boxes below each other ends after so many
+        // lines.
+        if t.starts_with("-webkit-")
+            && matches!(s.display, Display::FlowRoot | Display::InlineBlock)
+        {
+            s.clamp = clamp;
+        }
+    }
+    let contained = s.holds_fixed
+        && s.holds
+        && names
+            .iter()
+            .any(|&p| matches!(props::long(p).name, "contain" | "content-visibility"));
+    // What has no size of its own cannot do without what is in it.
+    let (skippable, sizable) = match s.display {
+        _ if d.shows == Shows::Contents => (false, false),
+        Display::Inline => [trade.is_one_thing(); 2].into(),
+        Display::Cell => (true, skips),
+        Display::Caption => (true, true),
+        o => [!o.is_table_part() && !o.is_table(); 2].into(),
+    };
+    s.skips_contents &= skippable;
+    if skips {
+        s.ignores_contents = [true; 2];
+    }
+    if !sizable {
+        s.ignores_contents = [false; 2];
+    }
+    if contained && s.display == Display::Block {
+        s.display = Display::FlowRoot;
+    }
+    d.items = s.display.is_flex()
+        || s.display.is_grid()
+        || (d.shows == Shows::Contents && up.is_some_and(|u| u.items));
+    // What scrolls one way is cut off the other way too.
+    if s.overflow.iter().any(|o| o.scrolls()) {
+        s.overflow = s.overflow.map(|o| match o {
+            Overflow::Visible => Overflow::Scroll,
+            Overflow::Clip => Overflow::Hidden,
+            o => o,
+        });
+    }
+    d.overflow = s.overflow;
+    match trade {
+        // The window shows what would be cut off here.
+        Trade::Root => s.overflow = [Overflow::Visible; 2],
+        Trade::Body if up.is_some_and(|u| u.overflow == [Overflow::Visible; 2]) => {
+            s.overflow = [Overflow::Visible; 2];
+        }
+        Trade::Button => {
+            let t = tracks!();
+            t.align_content = t.align_content.or(Some(AlignContent::Center));
+            s.stands = Stands::Middle;
+        }
+        Trade::Legend => s.title = true,
+        Trade::Fieldset => s.framed = true,
+        Trade::Field => s.stands = Stands::Middle,
+        Trade::File => s.stands = Stands::Top,
+        Trade::List => s.stands = Stands::Above(4.0),
+        Trade::Tick => s.stands = Stands::Border,
+        Trade::Swatch => s.stands = Stands::Contents,
+        // Unlike other pictures it may be made as narrow as its room is.
+        Trade::Drawing if is_item && s.min[0] == Len::Auto => s.min[0] = Len::Px(0.0),
+        _ => {}
+    }
+    // An item without a mark is a block like others: with nothing in it, it
+    // takes no room.
+    if s.display == Display::ListItem
+        && &*d.list.kind == "none"
+        && &*c.text("list-style-image") == "none"
+    {
+        s.display = Display::Block;
+    }
+    s.tracks = tracks.map(|t| shared(c.kept, t));
+    let same = up.filter(|u| *u.look.font == font);
+    s.font = same.map_or_else(|| Rc::new(font), |u| u.look.font.clone());
+    if trade == Trade::LineEnd {
+        // No box is made for the end of a line, so it cannot be put elsewhere.
+        s = Style {
+            clear: s.clear,
+            ..s.anonymous(Display::Inline)
+        };
+    }
+    // Text may take over that of the parent when it looks the same.
+    let text = s.anonymous(Display::Inline);
+    d.text = match up.filter(|u| u.text.style == text) {
+        Some(u) => u.text.clone(),
+        None => Look::new(text),
+    };
+    d.look = Look::new(s);
+    d
+}
+fn side(name: &str, start: &str) -> Option<usize> {
+    let rest = name.strip_prefix(start)?;
+    SIDES.iter().position(|s| rest.starts_with(s))
+}
+fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
+    s.display = match t {
+        "none" => {
+            d.shows = Shows::None;
+            return;
+        }
+        "contents" => {
+            d.shows = Shows::Contents;
+            return;
+        }
+        "block" | "block ruby" | "block math" => Display::Block,
+        "inline-block" => Display::InlineBlock,
+        "flow-root" => Display::FlowRoot,
+        "flex" => Display::Flex,
+        "inline-flex" => Display::InlineFlex,
+        "grid" | "grid-lanes" => Display::Grid,
+        "inline-grid" | "inline-grid-lanes" => Display::InlineGrid,
+        "table" => Display::Table,
+        "inline-table" => Display::InlineTable,
+        "table-header-group" => Display::HeadGroup,
+        "table-row-group" => Display::RowGroup,
+        "table-footer-group" => Display::FootGroup,
+        "table-row" => Display::Row,
+        "table-cell" => Display::Cell,
+        "table-column-group" => Display::ColumnGroup,
+        "table-column" => Display::Column,
+        "table-caption" => Display::Caption,
+        "ruby-text" => Display::RubyText,
+        // Its old form: with everything one below the other it is a block.
+        "-webkit-box" | "-webkit-inline-box" => {
+            let down = &*c.text("-webkit-box-orient") == "vertical";
+            match (down, t == "-webkit-box") {
+                (true, true) => Display::FlowRoot,
+                (true, false) => Display::InlineBlock,
+                (false, true) => Display::Flex,
+                (false, false) => Display::InlineFlex,
+            }
+        }
+        t if t.contains("list-item") => match t.contains("inline") {
+            true => Display::Inline,
+            false => Display::ListItem,
+        },
+        _ => Display::Inline,
+    };
+    // Cells and what else belongs to a table are cut off like blocks only.
+    if matches!(s.display, Display::ColumnGroup | Display::Column) {
+        s.overflow = [Overflow::Visible; 2];
+    }
+}
+fn ratio(t: &str) -> Option<(f32, bool)> {
+    let first = t.contains("auto");
+    let mut n = t
+        .split(['/', ' '])
+        .filter_map(|x| x.trim().parse::<f32>().ok());
+    let w = n.next()?;
+    let r = w / n.next().unwrap_or(1.0);
+    (r.is_finite() && r > 0.0).then_some((r, first))
+}
+/// Reads how large something is, which may be as large as another box.
+fn sized(c: &mut Maker, d: &mut Dress, name: &str) -> Len {
+    d.anchored |= speaks_of_it(name, &c.text(name));
+    c.len(name)
+}
+pub(super) fn align_items(t: &str) -> Option<AlignItems> {
+    Some(match t.rsplit(' ').next()? {
+        "start" | "self-start" | "left" => AlignItems::Start,
+        "end" | "self-end" | "right" => AlignItems::End,
+        "flex-start" => AlignItems::FlexStart,
+        "flex-end" => AlignItems::FlexEnd,
+        "center" => AlignItems::Center,
+        "baseline" => AlignItems::Baseline,
+        "stretch" => AlignItems::Stretch,
+        _ => return None,
+    })
+}
+fn align_content(t: &str) -> Option<AlignContent> {
+    Some(match t.rsplit(' ').next()? {
+        "start" | "left" | "baseline" => AlignContent::Start,
+        "end" | "right" => AlignContent::End,
+        "flex-start" => AlignContent::FlexStart,
+        "flex-end" => AlignContent::FlexEnd,
+        "center" => AlignContent::Center,
+        "stretch" => AlignContent::Stretch,
+        "space-between" | "justify" => AlignContent::SpaceBetween,
+        "space-around" => AlignContent::SpaceAround,
+        "space-evenly" => AlignContent::SpaceEvenly,
+        _ => return None,
+    })
+}
+fn turn(c: &mut Maker) -> Option<Turn> {
+    let mut text = String::new();
+    let translate = c.text("translate");
+    if &*translate != "none" {
+        let parts: Vec<String> = crate::css::decl::words(&translate);
+        text += match parts.len() {
+            3 => "translate3d(",
+            _ => "translate(",
+        };
+        text += &parts.join(",");
+        text.push(')');
+    }
+    let rotate = c.text("rotate");
+    if &*rotate != "none" {
+        let parts: Vec<&str> = rotate.split(' ').collect();
+        text += &match parts[..] {
+            [a] => format!("rotate({a})"),
+            ["x", a] => format!("rotateX({a})"),
+            ["y", a] => format!("rotateY({a})"),
+            ["z", a] => format!("rotate({a})"),
+            [x, y, z, a] => format!("rotate3d({x},{y},{z},{a})"),
+            _ => String::new(),
+        };
+    }
+    let scale = c.text("scale");
+    if &*scale != "none" {
+        let parts: Vec<&str> = scale.split(' ').take(2).collect();
+        text += &format!("scale({})", parts.join(","));
+    }
+    let own = c.text("transform");
+    if &*own != "none" {
+        text += &own;
+    }
+    if text.is_empty() {
+        return None;
+    }
+    let origin = c.text("transform-origin");
+    let words = crate::css::decl::words(&origin);
+    let word = |i: usize| words.get(i).cloned().unwrap_or("50%".into());
+    let origin_text = [word(0), word(1)];
+    let fixed = match text.contains('%') || text.contains("calc") {
+        true => None,
+        false => matrix::read(&text).map(|m| m.0),
+    };
+    Some(Turn {
+        fixed,
+        text,
+        origin: [c.read(&origin_text[0]), c.read(&origin_text[1])],
+        origin_text,
+        env: c.env,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grids_with_the_same_thousand_tracks_have_them_together() {
+        let grid = |t: &str| Tracks {
+            rows: super::super::grid::template(t, &mut |_| Len::Px(1.0)),
+            ..Tracks::default()
+        };
+        let mut kept = Vec::new();
+        let many = shared(&mut kept, grid("repeat(999, 1px)"));
+        assert_eq!(many.rows.before.tracks.len(), 999);
+        let same = shared(&mut kept, grid("repeat(999, 1px)"));
+        assert!(Rc::ptr_eq(&many, &same));
+        let other = shared(&mut kept, grid("repeat(998, 1px)"));
+        assert!(!Rc::ptr_eq(&many, &other));
+        // Few of them are not worth a look at the others.
+        shared(&mut kept, grid("1px 1px"));
+        assert_eq!(kept.len(), 2);
+        for i in 40..100 {
+            shared(&mut kept, grid(&format!("repeat({i}, 1px)")));
+        }
+        assert_eq!(kept.len(), 16);
+    }
+}

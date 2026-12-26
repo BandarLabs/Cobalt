@@ -1,0 +1,59 @@
+[package]
+name = "page-check"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "Runs web pages and the web-platform-tests in the page engine behind Browse."
+
+[dependencies]
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
+# The processor's clock and the memory of a process, for `speed`.
+nix = { version = "0.31", default-features = false, features = ["resource", "time"] }
+# Pictures for `paint`, as whoever shows pages decodes them.
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+kobo-flow = { path = "../../crates/kobo-flow" }
+kobo-dom = { path = "../../crates/kobo-dom" }
+kobo-js = { path = "../../crates/kobo-js" }
+kobo-paint = { path = "../../crates/kobo-paint", features = ["drawings", "files", "compare"] }
+kobo-page = { path = "../../crates/kobo-page" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# The repository's own release settings, because the speed of a differently
+# tuned engine would be that of something nobody ships.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"
+strip = "none"
+
+# The checks run with assertions and overflow checks on, and are quick to build
+# again after a change.
+[profile.checked]
+inherits = "release"
+opt-level = 1
+codegen-units = 64
+incremental = true
+lto = false
+debug = false
+debug-assertions = true
+overflow-checks = true
+strip = "none"
+
+# The drawing library asserts that its colors are numbers. Where it does not,
+# one that is none becomes black, and the checks are to run what readers run.
+[profile.checked.package.resvg]
+debug-assertions = false
+
+[patch.crates-io]
+# The shapes under every drawing (SVG), with the unwraps a number in a file can
+# reach made safe: release builds end at a panic. See
+# vendor/tiny-skia-path/COBALT-CHANGES.md.
+tiny-skia-path = { path = "../../vendor/tiny-skia-path" }
+# The HTML reader, with a set of names for tags that have very many attributes.
+# See vendor/html5ever/COBALT-CHANGES.md.
+html5ever = { path = "../../vendor/html5ever" }
+
+[workspace]

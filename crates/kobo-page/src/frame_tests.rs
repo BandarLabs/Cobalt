@@ -1,0 +1,248 @@
+//! Tests of pages inside a page, for what the shared test suite cannot say:
+//! which of them are fetched at all, and what is left of one that has gone.
+
+use crate::live::Frames;
+use crate::net::{Arrival, Head, Net, Request};
+use crate::page::page;
+use crate::{LivePage, Options};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// Answers every request with the same page, and notes what was asked for.
+#[derive(Default)]
+struct Answers {
+    page: &'static str,
+    asked: Rc<RefCell<Vec<String>>>,
+    ready: VecDeque<(u64, Arrival)>,
+}
+impl Net for Answers {
+    fn start(&mut self, id: u64, request: Request) {
+        self.asked.borrow_mut().push(request.url.clone());
+        let head = Head {
+            status: 200,
+            reason: "OK".into(),
+            url: request.url,
+            headers: vec![("Content-Type".into(), "text/html".into())],
+        };
+        let body = self.page.as_bytes().to_vec();
+        let all = [Arrival::Head(head), Arrival::Data(body), Arrival::Done];
+        self.ready.extend(all.into_iter().map(|a| (id, a)));
+    }
+    fn cancel(&mut self, id: u64) {
+        self.ready.retain(|x| x.0 != id);
+    }
+    fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+        self.ready.pop_front()
+    }
+    fn busy(&self) -> bool {
+        !self.ready.is_empty()
+    }
+}
+/// A page that has loaded, with all its frames, and the addresses it wanted.
+fn shown(frames: Frames, body: &str, inner: &'static str) -> (LivePage, Vec<String>) {
+    let options = Options {
+        frames,
+        ..Options::default()
+    };
+    shown_with(options, body, inner)
+}
+pub(crate) fn shown_with(
+    options: Options,
+    body: &str,
+    inner: &'static str,
+) -> (LivePage, Vec<String>) {
+    let asked = Rc::default();
+    let net = Answers {
+        page: inner,
+        asked: Rc::clone(&asked),
+        ..Answers::default()
+    };
+    let mut p = LivePage::new("https://example.com/", options, Box::new(net));
+    p.read(&format!("<!doctype html><body>{body}"));
+    p.end();
+    for _ in 0..20 {
+        p.run(Duration::from_millis(50));
+    }
+    let asked = asked.borrow().clone();
+    (p, asked)
+}
+fn ask(p: &mut LivePage, script: &str) -> String {
+    p.eval(script).unwrap_or_else(|e| format!("{e:?}"))
+}
+
+const TWO: &str = "<iframe id=a src=/near></iframe><iframe id=b src=https://ads.example/></iframe>";
+const INNER: &str = "<p id=here>inside</p><script>parent.postMessage(origin, '*')</script>";
+
+#[test]
+fn a_page_of_the_same_site_runs_its_scripts_in_a_window_of_its_own() {
+    let (mut p, asked) = shown(Frames::SameOrigin, TWO, INNER);
+    assert_eq!(asked, ["https://example.com/near"]);
+    let script = "[a.contentDocument.getElementById('here').textContent,
+        a.contentWindow.Array === Array, a.contentWindow.parent === window,
+        a.contentWindow.frameElement === a, frames.length].join(' ')";
+    assert_eq!(ask(&mut p, script), "inside false true true 2");
+}
+
+#[test]
+fn a_frame_from_elsewhere_is_empty_unless_all_are_wanted() {
+    let (mut p, _) = shown(Frames::SameOrigin, TWO, INNER);
+    assert_eq!(ask(&mut p, "String(b.contentDocument)"), "null");
+    let (_, asked) = shown(Frames::All, TWO, INNER);
+    assert_eq!(asked, ["https://example.com/near", "https://ads.example/"]);
+}
+
+#[test]
+fn without_frames_nothing_is_fetched_and_every_frame_tells_that_it_has_loaded() {
+    let body = "<script>var told = 0</script>
+        <iframe id=a src=/near onload='told++'></iframe>
+        <iframe id=c srcdoc='<p>text</p>' onload='told++'></iframe>";
+    let (mut p, asked) = shown(Frames::None, body, INNER);
+    assert!(asked.is_empty());
+    let script = "[told, document.readyState, a.contentDocument.body.childNodes.length,
+        c.contentDocument.body.childNodes.length].join(' ')";
+    assert_eq!(ask(&mut p, script), "2 complete 0 0");
+}
+
+#[test]
+fn a_page_of_another_site_shows_nothing_of_itself() {
+    let (mut p, _) = shown(Frames::All, TWO, INNER);
+    let script = "(() => {
+        const out = [b.contentWindow.length, b.contentWindow.closed];
+        for (const f of [w => w.document, w => w.here, w => w.location.hash, w => w.x = 1]) {
+            try { f(b.contentWindow); out.push('seen'); } catch (e) { out.push(e.name); }
+        }
+        return out.join(' ');
+    })()";
+    assert_eq!(
+        ask(&mut p, script),
+        "0 false SecurityError SecurityError SecurityError SecurityError"
+    );
+}
+
+#[test]
+fn a_sandboxed_page_can_neither_run_scripts_nor_send_the_page_elsewhere() {
+    let body = "<script>var heard = []; onmessage = e => heard.push(e.data)</script>
+        <iframe sandbox srcdoc=\"<script>parent.postMessage('still', '*')</script>\"></iframe>
+        <iframe sandbox=allow-scripts srcdoc=\"<script>
+            try { top.location = 'https://ads.example/' }
+            catch (e) { parent.postMessage(origin + ' ' + e.name, '*') }</script>\"></iframe>";
+    let (mut p, _) = shown(Frames::All, body, INNER);
+    assert_eq!(ask(&mut p, "heard.join()"), "null SecurityError");
+    let asks = p.asks();
+    assert!(!format!("{asks:?}").contains("ads.example"));
+}
+
+#[test]
+fn the_windows_of_frames_that_are_gone_are_given_back() {
+    let (mut p, _) = shown(Frames::All, "<div id=box></div>", INNER);
+    let script = "for (let i = 0; i < 30; i++) {
+        box.innerHTML = '<iframe></iframe>';
+        box.firstChild.contentWindow.big = new Array(1000).fill(i);
+    }
+    box.innerHTML = ''";
+    ask(&mut p, script);
+    p.run(Duration::from_millis(50));
+    p.vm.collect_garbage();
+    p.vm.collect_garbage();
+    let left = page(&mut p.vm).windows.iter().flatten().count();
+    // The page's own share is in use, and so not among those put aside.
+    assert!(left <= 1, "{left} windows are left");
+}
+
+/// A page whose scripts may open windows, after it ran one.
+fn opening(script: &str) -> LivePage {
+    let options = Options {
+        frames: Frames::All,
+        popups: true,
+        ..Options::default()
+    };
+    let body = "<input id=field><iframe id=a src=/near></iframe><button id=last></button>";
+    let (mut p, _) = shown_with(options, body, "<p>inside</p><input id=inner>");
+    ask(&mut p, script);
+    settle(&mut p);
+    p
+}
+fn settle(p: &mut LivePage) {
+    for _ in 0..10 {
+        p.run(Duration::from_millis(50));
+    }
+}
+fn tab(p: &mut LivePage) {
+    let key = crate::ui::Key::named("Tab");
+    p.act(|vm| crate::ui::key_down(vm, &key, false).map(|_| ()));
+}
+
+#[test]
+fn without_windows_of_its_own_the_program_is_asked_to_go_there() {
+    let (mut p, _) = shown(Frames::All, "", INNER);
+    assert_eq!(ask(&mut p, "String(open('/other'))"), "null");
+    assert!(format!("{:?}", p.asks()).contains("https://example.com/other"));
+}
+
+#[test]
+fn an_opened_window_reaches_its_opener_until_it_is_closed() {
+    let mut p = opening("w = open('/other', 'more', 'width=300,height=200')");
+    let script = "[w.opener === window, w.top === w, w.name, w.document.body.innerText.trim(),
+        w.locationbar.visible, open('', 'more') === w, w.closed].join(' ')";
+    assert_eq!(
+        ask(&mut p, script),
+        "true true more inside false true false"
+    );
+    // The program shows the page still, and knows of nothing else.
+    assert!(!format!("{:?}", p.asks()).contains("other"));
+    ask(&mut p, "w.close()");
+    settle(&mut p);
+    assert_eq!(
+        ask(&mut p, "[w.closed, w.opener, length].join()"),
+        "true,,1"
+    );
+}
+
+#[test]
+fn a_page_that_asks_for_no_opener_gets_no_window() {
+    let mut p = opening("w = open('/other', '', 'noopener')");
+    assert_eq!(ask(&mut p, "String(w)"), "null");
+}
+
+#[test]
+fn no_window_opens_while_a_page_is_being_left() {
+    let mut p = opening(
+        "a.contentWindow.onpagehide = () => tried = String(open('/late'));
+        a.contentWindow.onbeforeunload = () => asked = String(open('/late'));
+        a.src = '/next'",
+    );
+    assert_eq!(ask(&mut p, "[asked, tried].join()"), "null,null");
+}
+
+#[test]
+fn a_touch_in_one_window_does_not_count_in_another() {
+    let mut p = opening("w = open('/other')");
+    tab(&mut p);
+    let touched = "[w, window, a.contentWindow].map(x => x.navigator.userActivation.isActive)";
+    assert_eq!(
+        ask(&mut p, &format!("{touched}.join()")),
+        "true,false,false"
+    );
+}
+
+#[test]
+fn tab_goes_into_a_frame_and_out_at_its_other_end() {
+    let mut p = opening("heard = []; a.contentWindow.onblur = () => heard.push('out')");
+    let place = "document.activeElement.id + ' ' + a.contentDocument.activeElement.id";
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        tab(&mut p);
+        seen.push(ask(&mut p, place));
+    }
+    assert_eq!(seen, ["field ", "a inner", "last "]);
+    assert_eq!(ask(&mut p, "heard.join()"), "out");
+}
+
+#[test]
+fn a_page_is_not_shown_in_itself() {
+    let (mut p, asked) = shown(Frames::All, "<iframe id=a src='/#again'></iframe>", INNER);
+    assert_eq!(asked, Vec::<String>::new());
+    assert_eq!(ask(&mut p, "a.contentDocument.URL"), "about:blank");
+}

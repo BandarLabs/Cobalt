@@ -1,0 +1,234 @@
+//! What a page asks of the program it runs in.
+//!
+//! A script can send the reader to another address, but the page cannot go
+//! there itself: it only knows its own document. It leaves a request here, and
+//! the program takes it when the script is done.
+
+use crate::cookies::{Step, Why};
+use crate::frame::Goal;
+use crate::net::{Rank, Request};
+use crate::page::{page, Page, Part};
+use crate::windows::MAIN;
+use kobo_dom::NodeId;
+use kobo_js::Vm;
+use std::any::Any;
+use std::fmt;
+
+/// Leaving for another address, by a link, a form or a script.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Navigation {
+    pub url: String,
+    /// `GET` or `POST`.
+    pub method: String,
+    /// Of the body, when there is one.
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+    /// The name of the window it is meant for; empty for this one.
+    pub target: String,
+    /// The page's place in the history goes to the new one.
+    pub replace: bool,
+    /// The file name for something to be saved rather than shown. Empty when
+    /// the page leaves the name to others.
+    pub download: Option<String>,
+    /// The new page may be told where the reader came from.
+    pub referrer: bool,
+    /// A new window for it is not to know which one it was opened from.
+    pub alone: bool,
+    /// The origin that wants it. Empty when it is like no other.
+    pub from: String,
+}
+// What somebody has filled into a form is not for a line that we write.
+impl fmt::Debug for Navigation {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Navigation")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("body", &self.body.len())
+            .field("target", &self.target)
+            .field("replace", &self.replace)
+            .field("download", &self.download)
+            .field("from", &self.from)
+            .finish_non_exhaustive()
+    }
+}
+impl Navigation {
+    /// Which cookies go with it when it becomes the page in front, and whether
+    /// those of the answer are kept. An address that somebody has typed, a
+    /// bookmark or a step back is [`Why::by_hand`] instead.
+    pub fn why(&self) -> Why {
+        self.request().why()
+    }
+    /// What to ask for, for a program that makes this the page in front.
+    pub fn request(&self) -> Request {
+        let kind = self.content_type.iter();
+        Request {
+            method: self.method.clone(),
+            headers: kind.map(|t| ("Content-Type".into(), t.clone())).collect(),
+            body: self.body.clone(),
+            from: self.from.clone(),
+            step: Step::Page,
+            rank: Rank::First,
+            ..Request::get(&self.url)
+        }
+    }
+    pub fn get(url: impl Into<String>) -> Navigation {
+        Navigation {
+            url: url.into(),
+            method: "GET".into(),
+            referrer: true,
+            ..Navigation::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Go(Navigation),
+    Reload,
+    /// So many steps through the history, back when less than zero.
+    Travel(i32),
+    /// The page has this address now, without having been left.
+    Address(String),
+    /// `window.close()` and `window.print()`.
+    Close,
+    Print,
+    /// The control wants its list, calendar or file chooser shown.
+    Picker(NodeId),
+    /// This text goes on the clipboard.
+    Copy(String),
+    /// The element should be brought into view.
+    Show(NodeId),
+    /// The page should be scrolled to this place, in CSS pixels.
+    Scroll(i32, i32),
+    /// The control holds something that will not do, and the reader should be
+    /// brought to it. [`crate::validity::message`] says what is wrong.
+    Correct(NodeId),
+    /// Something about a connection that stays open. Only a program is asked
+    /// that has said it can; see [`crate::shell::Shell::sockets`].
+    Socket(Socket),
+}
+/// What a script wants of a `WebSocket`. The answers go to
+/// [`crate::sockets::tell`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Socket {
+    Open {
+        /// Names the connection from here on.
+        id: u32,
+        /// `ws:` or `wss:`
+        url: String,
+        /// The ways of speaking that the server may choose from.
+        protocols: Vec<String>,
+        /// Whose script it is, for the server to know.
+        origin: String,
+        /// The origin of the page in front, as in [`crate::net::Request`].
+        front: String,
+    },
+    Send {
+        id: u32,
+        frame: Frame,
+    },
+    /// Also for a connection that is still being made.
+    Close {
+        id: u32,
+        code: Option<u16>,
+        reason: String,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Frame {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+impl Socket {
+    /// Which cookies go along when a connection is opened. `None` for what is
+    /// said later.
+    pub fn why(&self) -> Option<Why> {
+        match self {
+            Socket::Open { origin, front, .. } => Some(Why::asked(front, origin, Step::No, "GET")),
+            _ => None,
+        }
+    }
+}
+impl Frame {
+    pub fn len(&self) -> usize {
+        match self {
+            Frame::Text(t) => t.len(),
+            Frame::Bytes(b) => b.len(),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[derive(Default)]
+struct Asked(Vec<Ask>);
+/// More than so many are not kept: a script can ask without end, and what it
+/// asked last counts.
+const MOST: usize = 256;
+impl Part for Asked {
+    fn weigh(&self) -> usize {
+        let text = |a: &Ask| match a {
+            Ask::Address(s) | Ask::Copy(s) => 100 + s.len(),
+            Ask::Socket(Socket::Send { frame, .. }) => 100 + frame.len(),
+            _ => 100,
+        };
+        self.0.iter().map(text).sum()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn nodes(&self) -> Vec<NodeId> {
+        self.0
+            .iter()
+            .filter_map(|a| match a {
+                Ask::Picker(n) | Ask::Show(n) | Ask::Correct(n) => Some(*n),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Leaves a request. Of several navigations asked for in a row only the last
+/// happens, so an earlier one is dropped.
+pub fn ask(vm: &mut Vm, what: Ask) {
+    let what = match what {
+        // Such an address is a script for a page that is there, and no page.
+        Ask::Go(to) if to.url.starts_with("javascript:") => return,
+        Ask::Go(to) => match crate::frame::goal(page(vm), MAIN, &to.target) {
+            Goal::Frame(n) if to.download.is_none() => {
+                return crate::frame::go(vm, n, to, Some(MAIN))
+            }
+            _ => Ask::Go(to),
+        },
+        other => other,
+    };
+    leave(page(vm), what);
+}
+/// Leaves a request that needs no looking at.
+pub fn leave(p: &mut Page, what: Ask) {
+    let asked = &mut p.part::<Asked>().0;
+    if let Ask::Go(new) = &what {
+        asked.retain(|a| !matches!(a, Ask::Go(old) if old.target == new.target));
+    }
+    match &what {
+        Ask::Scroll(..) => asked.retain(|a| !matches!(a, Ask::Scroll(..))),
+        Ask::Copy(_) => asked.retain(|a| !matches!(a, Ask::Copy(_))),
+        _ => {}
+    }
+    let is_word = |a: &Ask| matches!(a, Ask::Socket(_));
+    if asked.len() >= MOST && !is_word(&what) {
+        // A connection has to hear every word.
+        if let Some(i) = asked.iter().position(|a| !is_word(a)) {
+            asked.remove(i);
+        }
+    }
+    asked.push(what);
+}
+/// Takes what was asked for since the last time.
+pub fn take(vm: &mut Vm) -> Vec<Ask> {
+    std::mem::take(&mut page(vm).part::<Asked>().0)
+}

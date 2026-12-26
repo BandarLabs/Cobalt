@@ -1,0 +1,187 @@
+<!doctype html><title>random</title>
+<style>p { color: red } @media print { b { } } :host { } .a::before { content: 'x' }</style>
+<body><div id=pool><p class=a>text <b>bold</b> more<!-- c --></p><table><caption>c</caption><tr><td>1<td>2</table>
+<select multiple><option>1<option selected>2</select><form id=f><input name=n value=v type=number min=1><textarea>t</textarea></form>
+<svg viewBox="0 0 9 9"><path d="M0 0L9 9"/><text x=1>t</text><g><rect width=9 height=9 /></g></svg>
+<canvas width=9 height=9></canvas><iframe srcdoc="<p>in"></iframe></div>
+<script>
+// Calls functions of the page in an order the seed decides, with arguments
+// nobody means, and lays the page out in between. What a call gives is called
+// upon later. The page must come to its end, or be stopped by its limits.
+const SEED = @SEED@, CALLS = 4000;
+const numbers = [1e308, -1e308, 2 ** 63, 2 ** 53, 2 ** 32, 2 ** 32 - 1, 2 ** 31, -(2 ** 31), 2 ** 31 - 1,
+  65536, -1, -0, 1, 3, NaN, Infinity, -Infinity, 0.5, 5e-324];
+const odd = [null, undefined, '', 'a', '\ud800', '-1px', '1e99em', 'calc(1e308px*9)', '[[', '*|*', '::before',
+  'data:,x', 'javascript:1', 'text/html', '0 0 1e39 1', 'utf-8', Symbol(), {}, [], [1, , 2], 1n, () => 1,
+  { toString() { pool.textContent = 'gone'; return 'a' } },
+  { valueOf() { document.body.innerHTML = '<p>x'; return 1 } }];
+const tags = `a abbr area article audio b base blockquote body br button canvas caption col colgroup datalist
+  details dialog div dl embed fieldset font form frame frameset h1 head hr html iframe img input ins kbd label
+  legend li link map marquee meta meter noscript object ol optgroup option output p param picture pre progress
+  q script select slot source span strong style summary svg table tbody td template textarea tfoot th thead
+  time title tr track ul video wbr x-own`.split(/\s+/);
+const styles = ['display:flex', 'display:grid', 'display:table', 'display:table-cell', 'display:inline-block',
+  'display:contents', 'display:none', 'float:left', 'float:right', 'position:absolute', 'position:fixed',
+  'position:sticky;top:0', 'columns:3', 'column-span:all', 'overflow:auto;height:9px', 'width:min-content',
+  'width:1e30px', 'margin:-1e30px', 'font-size:1e9px', 'font-size:0', 'line-height:1e30',
+  'writing-mode:vertical-rl', 'transform:rotate(1rad) scale(1e30)',
+  'grid-template:repeat(9999,1fr)/repeat(9999,1px)', 'order:-2147483648', 'z-index:2147483647',
+  'counter-increment:a 2147483647', 'content:counter(a,georgian)', 'contain:strict', 'aspect-ratio:1e30',
+  'zoom:1e9', 'container-type:size', 'clip-path:circle(1e30px)', 'mask-image:linear-gradient(red,blue)',
+  'filter:blur(1e30px)', 'background:radial-gradient(1px,red,blue) 0 0/1px 1px',
+  'border:1e30px double red;border-radius:1e30px', '--a:var(--b);--b:var(--a);width:var(--a)',
+  'text-indent:-1e30px;white-space:pre', 'letter-spacing:1e30px', 'flex:1e30 1e30 1e30px',
+  'inset:50% calc(infinity*1px)', 'width:50%', 'height:30px', 'margin:5px auto 9px', 'padding:3px 1em',
+  'clear:both', 'vertical-align:middle', 'white-space:nowrap', 'text-align:right', 'max-width:40px',
+  'min-height:25%', 'display:list-item', 'display:block', 'display:inline', 'position:relative;left:3px'];
+// Every second page has sizes as they are in use, where a box in the wrong
+// place is one and not only a matter of rounding.
+if (SEED % 4 == 0) styles.forEach((s, i) => styles[i] = s.replace(/-?1e\d+|infinity\*1/g, '7'));
+const attributes = ['class', 'style', 'id', 'width', 'rowspan', 'colspan', 'span', 'start', 'value', 'type', 'src',
+  'size', 'cols', 'dir', 'lang', 'viewBox', 'd', 'points', 'transform', 'open', 'hidden', 'popover', 'slot', 'is'];
+
+const make = f => { try { return f() } catch { } };
+const one = s => document.querySelector(s);
+function things() {
+  const p = document.getElementById('pool'), a = one('.a'), sheet = document.styleSheets[0], d = document;
+  return [
+    window, d, d.documentElement, d.body, p, a, a.firstChild, a.lastChild, d.createDocumentFragment(),
+    d.implementation, one('input'), one('textarea'), one('table'), one('tr'), one('canvas'), one('svg'),
+    one('path'), one('text'), sheet, sheet.cssRules, sheet.cssRules[0], sheet.cssRules[0].style, p.style,
+    p.classList, p.dataset, p.attributes, a.attributes[0], p.childNodes, p.children, d.forms,
+    d.forms[0].elements, one('select').options, localStorage, sessionStorage, performance, history,
+    navigator, screen, crypto, crypto.subtle, customElements,
+    ...[
+      () => d.implementation.createHTMLDocument('x'), () => new DOMParser, () => new XMLSerializer,
+      () => new DOMParser().parseFromString('<a><b/></a>', 'text/xml'),
+      () => { const r = d.createRange(); r.selectNodeContents(p); return r },
+      () => getSelection(), () => d.createTreeWalker(p), () => d.createNodeIterator(p),
+      () => getComputedStyle(p), () => new CSSStyleSheet, () => one('canvas').getContext('2d'),
+      () => one('iframe').contentWindow, () => one('iframe').contentDocument,
+      () => new MutationObserver(() => { }), () => new IntersectionObserver(() => { }),
+      () => new ResizeObserver(() => { }), () => new Event('x'), () => new MouseEvent('click'),
+      () => new KeyboardEvent('keydown'), () => new CustomEvent('x'), () => new EventTarget,
+      () => new AbortController, () => AbortSignal.timeout(5), () => new URL('http://a/b?c#d'),
+      () => new URLSearchParams('a=1&b=2'), () => new Headers([['a', 'b']]), () => new Request('http://a/'),
+      () => new Response('x'), () => new Blob(['abc']), () => new File(['abc'], 'n'), () => new FileReader,
+      () => new FormData(d.forms[0]), () => new XMLHttpRequest, () => new TextEncoder,
+      () => new TextDecoder('utf-16le'), () => new ReadableStream, () => new WritableStream,
+      () => new TransformStream, () => new DOMRect(1, 2, 3, 4), () => new DOMMatrix, () => new DOMPoint,
+      () => new DOMQuad, () => new Path2D, () => new Image, () => new Audio, () => new MessageChannel().port1,
+      () => new BroadcastChannel('x'), () => new WebSocket('ws://a/'), () => matchMedia('(width>1px)'),
+      () => visualViewport, () => d.fonts, () => new FontFace('a', 'url(x)'),
+      () => p.animate([{ opacity: 0 }, { opacity: 1 }], 100), () => d.timeline, () => new XPathEvaluator,
+      () => d.evaluate('//p', d, null, 0, null), () => p.attachShadow({ mode: 'open' }),
+      () => new ImageData(3, 3), () => new OffscreenCanvas(3, 3), () => CSS, () => new Intl.Locale('en'),
+    ].map(make),
+    ...tags.map(t => d.createElement(t)),
+  ].filter(x => x != null);
+}
+
+const saved = document.body.innerHTML;
+const known = things(), found = [...known], calls = [], seen = new Set();
+// These leave the page, or are the tool's own.
+const skip = /^(open|close|stop|print|alert|confirm|prompt|reload|assign|replace|go|back|forward|submit|requestSubmit|constructor|postMessage|write|writeln|location|href|setInterval|clearTimeout|clearInterval)$/;
+const own = new Set(['make', 'one', 'things', 'below', 'value', 'somewhere', 'step', 'turn', 'go', 'many', 'busy']);
+known.forEach((x, i) => {
+  for (let o = x; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
+    if (seen.has(o)) continue;
+    seen.add(o);
+    for (const k of Reflect.ownKeys(o)) {
+      if (skip.test(String(k)) || (x === window && own.has(k))) continue;
+      const e = make(() => Reflect.getOwnPropertyDescriptor(o, k));
+      for (const f of [e?.value, e?.get, e?.set]) if (typeof f == 'function') calls.push([i, f]);
+    }
+  }
+});
+
+let state = Math.imul(SEED, 2654435761) >>> 0 || 1;
+function below(n) {
+  state ^= state << 13; state >>>= 0; state ^= state >>> 17; state ^= state << 5; state >>>= 0;
+  return state % n;
+}
+const any = list => list[below(list.length || 1)];
+const somewhere = () => any(document.getElementsByTagName('*')) || document;
+function value() {
+  const r = below(12);
+  if (r < 4) return any(found);
+  if (r < 6) return any(numbers);
+  if (r < 8) return any(odd);
+  if (r < 9) return any(tags);
+  if (r < 10) return any(styles);
+  return r < 11 ? `<${any(tags)} style="${any(styles)}">a<${any(tags)}>b` : below(9);
+}
+// Long rows and deep trees, which show what takes more time or memory for each
+// element the more there are.
+function many() {
+  const often = 300 + below(6000), first = `<${any(tags)} class=a style="${any(styles)};${any(styles)}">a `;
+  const end = below(3) ? first.replace(/^<(\S+).*/s, '</$1>') : '';
+  somewhere().insertAdjacentHTML('beforeend', (first + (below(2) ? `<${any(tags)}>b` : '') + end).repeat(often));
+}
+// Observers that go on because of what they do themselves, until all is there or
+// a limit of the page ends them. What is left are very many small things in one
+// place, which are to be laid out after all scripts are over.
+function busy() {
+  const box = document.createElement(any(['p', 'div', 'table', 'span', any(tags)]));
+  box.style.cssText = any(['', '', 'display:flex', 'display:grid', 'direction:rtl', 'white-space:pre', any(styles)]);
+  document.body.append(box);
+  const root = !below(4) && make(() => box.attachShadow({ mode: 'open' }));
+  const into = root ? root.appendChild(box.cloneNode()) : box;
+  const Kind = any([MutationObserver, ResizeObserver, IntersectionObserver]);
+  // The others are called once for a frame only.
+  const most = below(3) ? 5e4 + below(5e4) : Infinity, each = any(Kind == MutationObserver ? [1, 50, 2000] : [500, 5000]);
+  const tag = any(['b', 'div', 'td', 'wbr', any(tags)]), style = below(2) ? '' : ` style="${any(styles)}"`;
+  const small = any(['a', ' a', `<${tag}${style}>a</${tag}>`, `<${tag}${style}></${tag}>a`]);
+  let count = 0;
+  const add = () => {
+    if (count >= most) return;
+    count += each;
+    if (small == 'a') for (let i = each; i--;) into.append('a');
+    else into.insertAdjacentHTML('beforeend', small.repeat(each));
+  };
+  const o = new Kind(() => {
+    add();
+    if (Kind != MutationObserver) { o.disconnect(); o.observe(box); }
+  });
+  o.observe(Kind == MutationObserver ? into : box, { childList: true, subtree: true });
+  add();
+}
+function step(n) {
+  if (SEED % 3 == 0 && below(1500) == 0) many();
+  const r = below(10);
+  if (r < 3) {
+    const e = document.createElement(any(tags));
+    e.style.cssText = any(styles) + ';' + any(styles);
+    if (below(2)) e.append('t' + n);
+    somewhere().appendChild(e);
+    found.push(e);
+  } else if (r < 4) {
+    somewhere().setAttribute(any(attributes), String(value()));
+  } else {
+    const [i, f] = any(calls);
+    const out = f.apply(below(3) ? known[i] : any(found), Array.from({ length: 1 + below(5) }, value));
+    if (out && typeof out == 'object' && found.length < 900) found.push(out);
+    out?.catch?.(() => { });
+  }
+}
+// In many turns, as each may be broken off when the reader wants something.
+let n = 0;
+function turn() {
+  if (n < CALLS) setTimeout(turn);
+  for (const end = n + 200; n < end;) go(n++);
+}
+function go(n) {
+  make(() => step(n));
+  if (n % 16 == 0) make(() => {
+    document.body.offsetHeight;
+    somewhere().getBoundingClientRect();
+    getSelection().toString();
+    document.elementFromPoint(below(99), below(99));
+  });
+  if (!document.body) make(() => (document.documentElement || document)
+    .appendChild(document.createElement(document.documentElement ? 'body' : 'html')));
+  if (n % 64 == 0 && document.getElementsByTagName('*').length > 1500) make(() => document.body.innerHTML = saved);
+}
+if (SEED % 5 == 1) busy();
+else turn();
+</script>

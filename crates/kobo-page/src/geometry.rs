@@ -1,0 +1,602 @@
+//! Where elements are and how far things are scrolled, as scripts ask for it.
+//!
+//! The answers come from [`crate::layout`]. Without a layout engine an element
+//! that is shown has one box with no size: scripts that take an element
+//! without any box for a hidden one then see what a person sees.
+
+use crate::boxes::scroll::{self, Pane};
+use crate::boxes::Boxes;
+use crate::conv::{self, this_document, this_element};
+use crate::idl::{
+    self, illegal_this, need, op, ro, rw, single, this_single, Attr, Interface, Method, INTERFACE,
+};
+use crate::layout;
+use crate::page::{page, wrap, wrap_or_null, Page};
+use crate::rect::Rect;
+use crate::ui::{self, Ui};
+use crate::window::Around;
+use kobo_dom::{local_name, NodeId};
+use kobo_js::atom::Atom;
+use kobo_js::data::{HostData, Kind};
+use kobo_js::heap::Marker;
+use kobo_js::shape::attr;
+use kobo_js::{Call, Res, Value, Vm};
+use std::any::Any;
+use std::collections::HashSet;
+
+struct List(Vec<Value>);
+impl HostData for List {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, m: &mut Marker) {
+        m.values(&self.0);
+    }
+}
+pub static RECT_LIST: Interface = Interface {
+    name: "DOMRectList",
+    attrs: &[ro("length", |vm, c| match vm.host_data::<List>(c.this) {
+        Some(l) => Ok(Value::from_usize(l.0.len())),
+        None => illegal_this(vm),
+    })],
+    methods: &[op("item", 1, |vm, c| {
+        if vm.host_data::<List>(c.this).is_none() {
+            return illegal_this(vm);
+        }
+        need(vm, c, 1)?;
+        let i = c.arg(vm, 0);
+        let i = vm.to_uint32(i)? as usize;
+        let l = vm.host_data::<List>(c.this);
+        Ok(l.and_then(|l| l.0.get(i).copied()).unwrap_or(Value::NULL))
+    })],
+    later: Some(|vm, i, proto| {
+        crate::lists::iterable_values(vm, i, proto);
+    }),
+    ..INTERFACE
+};
+fn rect_list(vm: &mut Vm, rects: &[Rect]) -> Value {
+    let mut all = Vec::new();
+    for &r in rects {
+        let v = crate::rect::object(vm, r);
+        vm.root(v);
+        all.push(v);
+    }
+    let proto = crate::idl::install(vm, &RECT_LIST);
+    let o = vm.new_with(proto, Kind::host(List(all.clone())));
+    vm.root(o.into());
+    for (i, v) in all.into_iter().enumerate() {
+        vm.put_new(o, Atom::from_index(i as u32), v, attr::E | attr::C);
+    }
+    o.into()
+}
+
+/// The border box of an element that has one.
+pub fn box_of(vm: &mut Vm, n: NodeId) -> Option<Rect> {
+    layout::refresh_for_script(vm);
+    let p = page(vm);
+    if let Some(b) = layout::element(p, n) {
+        return Some(b.border);
+    }
+    if !layout::is_there(p) {
+        return crate::focus::is_shown(p, n).then(Rect::default);
+    }
+    // What is in a drawing is laid out by the drawing.
+    crate::svg::box_in_view(vm, n)
+}
+/// The boxes of the page itself, brought up to date.
+fn boxes(vm: &mut Vm) -> Option<&mut Boxes> {
+    layout::refresh_for_script(vm);
+    layout::own(page(vm))
+}
+/// Asks the boxes something that needs the page as well.
+fn ask<R>(vm: &mut Vm, f: impl FnOnce(&mut Boxes, &Page) -> R) -> Option<R> {
+    let mut b = std::mem::take(boxes(vm)?);
+    let out = f(&mut b, page(vm));
+    *page(vm).part::<Boxes>() = b;
+    Some(out)
+}
+/// The element that stands for the page as a whole.
+fn root(p: &Page) -> Option<NodeId> {
+    p.dom.document_element(p.main_doc())
+}
+
+const ATTRS: &[Attr] = &[
+    rw("scrollTop", scrolled, scroll_to_side).with(1),
+    rw("scrollLeft", scrolled, scroll_to_side).with(0),
+    ro("scrollWidth", size).with(2),
+    ro("scrollHeight", size).with(3),
+    ro("clientTop", edge).with(1),
+    ro("clientLeft", edge).with(0),
+    ro("clientWidth", size).with(0),
+    ro("clientHeight", size).with(1),
+    ro("currentCSSZoom", |vm, c| {
+        this_element(vm, c)?;
+        Ok(Value::int(1))
+    }),
+];
+const METHODS: &[Method] = &[
+    op("getClientRects", 0, |vm, c| {
+        let n = this_element(vm, c)?;
+        let own = ask(vm, |b, p| b.has_box(n).then(|| b.rects(p, n)));
+        let all = match own.flatten() {
+            Some(all) => all,
+            None => box_of(vm, n).into_iter().collect(),
+        };
+        Ok(rect_list(vm, &all))
+    }),
+    op("getBoundingClientRect", 0, |vm, c| {
+        let n = this_element(vm, c)?;
+        let r = box_of(vm, n).unwrap_or_default();
+        Ok(crate::rect::object(vm, r))
+    }),
+    op("checkVisibility", 0, is_visible),
+    op("scrollIntoView", 0, |vm, c| {
+        idl::promised(vm, |vm| {
+            let n = this_element(vm, c)?;
+            let (rest, only_nearest) = scroll::wanted_rest(vm, c)?;
+            if page(vm).dom.node(n).connected {
+                scroll::into_view(vm, n, rest, only_nearest);
+                ui::want_shown(vm, n);
+            }
+            Ok(scroll::done(vm))
+        })
+    }),
+    op("scrollIntoViewIfNeeded", 0, |vm, c| {
+        let n = this_element(vm, c)?;
+        let v = c.arg(vm, 0);
+        let rest = match c.argc == 0 || vm.truthy(v) {
+            true => scroll::Rest::CenterIfHidden,
+            false => scroll::Rest::Nearest,
+        };
+        if page(vm).dom.node(n).connected {
+            scroll::into_view(vm, n, [rest; 2], false);
+            ui::want_shown(vm, n);
+        }
+        Ok(Value::UNDEFINED)
+    }),
+    op("scroll", 0, scroll).with(0),
+    op("scrollTo", 0, scroll).with(0),
+    op("scrollBy", 0, scroll).with(1),
+];
+/// `checkVisibility()`: whether there is a box, and if asked for, whether it
+/// can be seen.
+fn is_visible(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = this_element(vm, c)?;
+    let options = c.arg(vm, 0);
+    let mut flag = |names: [&str; 2]| -> Res<bool> {
+        let mut out = false;
+        for name in names {
+            out |= conv::member_bool(vm, options, name, false)?;
+        }
+        Ok(out)
+    };
+    let opacity = flag(["checkOpacity", "opacityProperty"])?;
+    let visible = flag(["checkVisibilityCSS", "visibilityProperty"])?;
+    if !crate::css::is_shown(vm, n) || crate::css::value(vm, n, "display") == "contents" {
+        return Ok(Value::FALSE);
+    }
+    if visible && crate::css::value(vm, n, "visibility") != "visible" {
+        return Ok(Value::FALSE);
+    }
+    if opacity {
+        let p = page(vm);
+        let all: Vec<NodeId> = crate::focus::flat_ancestors(p, n)
+            .filter(|&a| p.dom.is_element(a))
+            .collect();
+        for a in std::iter::once(n).chain(all) {
+            if crate::css::value(vm, a, "opacity") == "0" {
+                return Ok(Value::FALSE);
+            }
+        }
+    }
+    Ok(Value::TRUE)
+}
+/// Without a layout only the page itself is ever scrolled.
+fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {
+    idl::promised(vm, |vm| {
+        scroll_now(vm, c)?;
+        Ok(scroll::done(vm))
+    })
+}
+fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
+    let n = this_element(vm, c)?;
+    if !layout::is_there(page(vm)) {
+        if root(page(vm)) == Some(n) {
+            return ui::scroll_now(vm, c);
+        }
+        return Ok(());
+    }
+    layout::refresh_for_script(vm);
+    let pane = scroll::pane_of(page(vm), n);
+    let old = pane.map_or((0.0, 0.0), |x| scroll::position(page(vm), x));
+    let to = scroll::wanted(vm, c, old, c.data == 1)?;
+    if let Some(pane) = pane {
+        scroll::go(vm, pane, to);
+    }
+    Ok(())
+}
+fn scrolled(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = this_element(vm, c)?;
+    layout::refresh_for_script(vm);
+    let p = page(vm);
+    let at = match layout::is_there(p) {
+        true => scroll::pane_of(p, n).map_or((0.0, 0.0), |x| scroll::position(p, x)),
+        false if root(p) == Some(n) => p.part::<Ui>().scroll,
+        false => (0.0, 0.0),
+    };
+    Ok(Value::num(if c.data == 0 { at.0 } else { at.1 }))
+}
+fn scroll_to_side(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = this_element(vm, c)?;
+    let v = c.arg(vm, 0);
+    let x = vm.to_number(v)?;
+    let x = if x.is_finite() { x } else { 0.0 };
+    let p = page(vm);
+    if !layout::is_there(p) {
+        if root(p) == Some(n) {
+            let mut at = p.part::<Ui>().scroll;
+            *(if c.data == 0 { &mut at.0 } else { &mut at.1 }) = x;
+            ui::scroll_by_script(vm, at);
+        }
+        return Ok(Value::UNDEFINED);
+    }
+    layout::refresh_for_script(vm);
+    if let Some(pane) = scroll::pane_of(page(vm), n) {
+        let mut at = scroll::position(page(vm), pane);
+        *(if c.data == 0 { &mut at.0 } else { &mut at.1 }) = x;
+        scroll::go(vm, pane, at);
+    }
+    Ok(Value::UNDEFINED)
+}
+fn edge(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = this_element(vm, c)?;
+    let r = ask(vm, |b, p| b.client(p, n)).unwrap_or_default();
+    Ok(Value::num(r[c.data as usize].round()))
+}
+/// Width and height of what is seen of an element, and of all that is in it.
+fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = this_element(vm, c)?;
+    let is_page = matches!(scroll::pane_of(page(vm), n), Some(Pane::Window(_)));
+    let doc = page(vm).dom.node(n).doc;
+    if is_page && doc == page(vm).main_doc() {
+        layout::refresh_for_script(vm);
+        let p = page(vm);
+        let view = layout::viewport(p);
+        let (mut w, mut h) = (view.width, view.height);
+        if c.data >= 2 {
+            let whole = scroll::page_size(p);
+            (w, h) = (w.max(whole.0), h.max(whole.1));
+        }
+        return Ok(Value::num(if c.data % 2 == 0 { w } else { h }.round()));
+    }
+    let own = ask(vm, |b, p| {
+        let [_, _, mut w, mut h] = b.client(p, n);
+        if is_page {
+            if let Some([vw, vh]) = crate::boxes::view_of(p, doc) {
+                (w, h) = (vw, vh);
+            }
+        }
+        if c.data >= 2 && !b.is_plain_inline(p, n) {
+            let r = b.reach(
+                p,
+                if is_page {
+                    p.dom.document_element(doc).unwrap_or(n)
+                } else {
+                    n
+                },
+            );
+            (w, h) = (r[2] - r[0].min(0.0), r[3] - r[1].min(0.0));
+        }
+        (w, h)
+    });
+    let (w, h) = match own {
+        Some(s) => s,
+        None => box_of(vm, n).map_or((0.0, 0.0), |r| (r.width, r.height)),
+    };
+    Ok(Value::num(if c.data % 2 == 0 { w } else { h }.round()))
+}
+
+const HTML_ATTRS: &[Attr] = &[
+    ro("offsetParent", |vm, c| {
+        let n = this_element(vm, c)?;
+        let found = offset_parent(vm, n);
+        Ok(wrap_or_null(vm, found))
+    }),
+    ro("offsetTop", offset).with(1),
+    ro("offsetLeft", offset).with(0),
+    ro("offsetWidth", offset).with(2),
+    ro("offsetHeight", offset).with(3),
+];
+/// The element that `offsetTop` is measured from. One in a tree that the
+/// script may not look into is passed over.
+fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
+    let there = box_of(vm, n).is_some();
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    let body = p.dom.body(doc);
+    if !there || Some(n) == body || p.dom.document_element(doc) == Some(n) {
+        return None;
+    }
+    let own = p.part_ref::<Boxes>();
+    if own.is_some_and(|b| b.is_fixed(p, n)) {
+        return None;
+    }
+    let is_static = own.is_none_or(|b| !b.is_positioned(n));
+    let open_to = |a: NodeId| {
+        // The trees `n` is in, from the inside out.
+        let mut root = p.dom.root(n);
+        loop {
+            if p.dom.root(a) == root {
+                return true;
+            }
+            match p.dom.shadow(root) {
+                Some(s) => root = p.dom.root(s.host),
+                None => return false,
+            }
+        }
+    };
+    crate::focus::flat_ancestors(p, n)
+        .skip(1)
+        .filter(|&a| p.dom.is_element(a) && open_to(a))
+        .find(|&a| {
+            Some(a) == body
+                || own.is_some_and(|b| b.is_positioned(a))
+                || is_static
+                    && [local_name!("td"), local_name!("th"), local_name!("table")]
+                        .iter()
+                        .any(|t| p.dom.is_html(a, t))
+        })
+}
+fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = this_element(vm, c)?;
+    if layout::own(page(vm)).is_none() {
+        let r = box_of(vm, n).unwrap_or_default();
+        let at = page(vm).part::<Ui>().scroll;
+        let all = [r.x + at.0, r.y + at.1, r.width, r.height];
+        return Ok(Value::num(all[c.data as usize].round()));
+    }
+    if c.data >= 2 {
+        let r = ask(vm, |b, p| b.offset_size(p, n)).unwrap_or_default();
+        return Ok(Value::num(r[c.data as usize - 2].round()));
+    }
+    let up = offset_parent(vm, n);
+    let p = page(vm);
+    let body = p.dom.body(p.dom.node(n).doc);
+    if Some(n) == body {
+        return Ok(Value::ZERO);
+    }
+    // Places in a body that is not positioned are told from the page.
+    let up = up
+        .filter(|&u| Some(u) != body || p.part_ref::<Boxes>().is_some_and(|b| b.is_positioned(u)));
+    let at = ask(vm, |b, p| b.has_box(n).then(|| b.between(p, n, up))).flatten();
+    Ok(Value::num(at.unwrap_or_default()[c.data as usize].round()))
+}
+
+/// The part of the page that is in view. It cannot be made larger with two
+/// fingers without the page being told, so it is always all of the window.
+pub static VISUAL_VIEWPORT: Interface = Interface {
+    name: "VisualViewport",
+    parent: Some(&crate::event::EVENT_TARGET),
+    attrs: &[
+        ro("offsetLeft", in_view).with(0),
+        ro("offsetTop", in_view).with(0),
+        ro("pageLeft", in_view).with(1),
+        ro("pageTop", in_view).with(2),
+        ro("width", in_view).with(3),
+        ro("height", in_view).with(4),
+        ro("scale", in_view).with(5),
+        crate::handler::on("onresize"),
+        crate::handler::on("onscroll"),
+        crate::handler::on("onscrollend"),
+    ],
+    ..INTERFACE
+};
+fn in_view(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this_single(vm, c, &VISUAL_VIEWPORT)?;
+    let p = page(vm);
+    let (view, at) = (layout::viewport(p), p.part::<Ui>().scroll);
+    Ok(Value::num(match c.data {
+        0 => 0.0,
+        1 => at.0,
+        2 => at.1,
+        3 => view.width,
+        4 => view.height,
+        _ => 1.0,
+    }))
+}
+
+const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
+    let doc = this_document(vm, c)?;
+    let dom = &page(vm).dom;
+    let is_old = dom
+        .document(doc)
+        .is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks);
+    let n = match is_old {
+        true => dom.body(doc),
+        false => dom.document_element(doc),
+    };
+    Ok(wrap_or_null(vm, n))
+})];
+/// What is at a place in view, which documents and shadow roots tell.
+pub const AT_POINT: &[Method] = &[
+    op("elementFromPoint", 2, |vm, c| {
+        let all = at_point(vm, c)?;
+        Ok(wrap_or_null(vm, all.first().copied()))
+    }),
+    op("elementsFromPoint", 2, |vm, c| {
+        let all = at_point(vm, c)?;
+        let all = all.into_iter().map(|n| wrap(vm, n)).collect();
+        Ok(vm.new_array(all).into())
+    }),
+];
+/// Whether an element's box covers a place in view. One without a box covers
+/// every place, since nobody can tell.
+pub fn is_over(vm: &mut Vm, n: NodeId, (x, y): (f64, f64)) -> bool {
+    layout::refresh_for_script(vm);
+    layout::element(page(vm), n).is_none_or(|b| {
+        let r = b.border;
+        (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y)
+    })
+}
+/// The elements at a place in view, the topmost first.
+fn at_point(vm: &mut Vm, c: &Call) -> Res<Vec<NodeId>> {
+    let root = crate::conv::this_node(vm, c)?;
+    let doc = page(vm).dom.node(root).doc;
+    need(vm, c, 2)?;
+    let (x, y) = (c.arg(vm, 0), c.arg(vm, 1));
+    let (x, y) = (crate::conv::double(vm, x)?, crate::conv::double(vm, y)?);
+    let all = under(vm, doc, (x, y));
+    Ok(seen_from(vm, root, all))
+}
+/// The elements of a document at a place in what is seen of it.
+pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
+    layout::refresh_for_script(vm);
+    let p = page(vm);
+    let view = match crate::boxes::view_of(p, doc) {
+        Some([w, h]) => Rect::new(0.0, 0.0, w, h),
+        None if doc == p.main_doc() => layout::viewport(p),
+        None => return Vec::new(),
+    };
+    // The lower and the right edge belong to what is not in view any more.
+    if !(0.0..view.width).contains(&x) || !(0.0..view.height).contains(&y) {
+        return Vec::new();
+    }
+    if layout::own(p).is_some() {
+        let mut all = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
+        let root = page(vm).dom.document_element(doc);
+        if root.is_some_and(|r| !all.contains(&r)) {
+            all.extend(root);
+        }
+        return all;
+    }
+    let holds = |n: NodeId| {
+        layout::element(p, n).is_some_and(|b| {
+            let r = b.border;
+            (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y)
+        })
+    };
+    let mut all: Vec<NodeId> = match layout::is_there(p) {
+        true => p.dom.descendants(doc).filter(|&n| holds(n)).collect(),
+        false => Vec::new(),
+    };
+    // Whatever is in view and holds nothing else belongs to the page as such.
+    let root = root(p);
+    all.retain(|&n| Some(n) != root);
+    all.reverse();
+    all.extend(root);
+    all
+}
+/// What a script may see of them from a document or a shadow tree: the hosts of
+/// those in shadow trees that it is not in itself.
+fn seen_from(vm: &mut Vm, root: NodeId, all: Vec<NodeId>) -> Vec<NodeId> {
+    let dom = &page(vm).dom;
+    let up = |r: &NodeId| dom.shadow(*r).map(|s| dom.root(s.host));
+    let around: Vec<NodeId> = std::iter::successors(Some(root), up).collect();
+    let mut out: Vec<NodeId> = Vec::new();
+    for mut n in all {
+        let found = loop {
+            let own = dom.root(n);
+            if around.contains(&own) {
+                break Some(n);
+            }
+            match dom.shadow(own) {
+                Some(s) => n = s.host,
+                None => break None,
+            }
+        };
+        if let Some(n) = found.filter(|n| !out.contains(n)) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+const RANGE_METHODS: &[Method] = &[
+    op("getClientRects", 0, |vm, c| {
+        let r = crate::range::this(vm, c)?.get();
+        let all = range_rects(vm, r);
+        Ok(rect_list(vm, &all))
+    }),
+    op("getBoundingClientRect", 0, |vm, c| {
+        let r = crate::range::this(vm, c)?.get();
+        let all = range_rects(vm, r);
+        let r = crate::boxes::query::joined(&all);
+        Ok(crate::rect::object(vm, r))
+    }),
+];
+/// The boxes of all elements in a range, and those of the text between.
+fn range_rects(vm: &mut Vm, (start, end): ((NodeId, u32), (NodeId, u32))) -> Vec<Rect> {
+    let p = page(vm);
+    if layout::own(p).is_none() || !p.dom.node(start.0).connected {
+        return Vec::new();
+    }
+    let dom = &p.dom;
+    // From the first node with something in the range to the one after it. A
+    // range over a deep page has as many ends of elements in it as the page, so
+    // each node is told by what it is and not by where it stands.
+    let behind = match dom.is_text(end.0) {
+        true => None,
+        false => dom.children(end.0).nth(end.1 as usize),
+    };
+    let behind = behind.or_else(|| dom.after(end.0, dom.root(end.0)));
+    let not_whole: HashSet<NodeId> = std::iter::once(end.0).chain(dom.ancestors(end.0)).collect();
+    let mut at = match dom.is_text(start.0) {
+        true => Some(start.0),
+        false => dom
+            .children(start.0)
+            .nth(start.1 as usize)
+            .or_else(|| dom.after(start.0, dom.root(start.0))),
+    };
+    let mut parts = Vec::new();
+    while let Some(n) = at.filter(|&n| Some(n) != behind) {
+        if dom.is_text(n) {
+            let from = if n == start.0 { start.1 } else { 0 };
+            let to = if n == end.0 { end.1 } else { dom.length(n) };
+            parts.push((n, Some((from, to))));
+        } else if dom.is_element(n) {
+            // Only those that are in it as a whole, and not what is in them
+            // a second time.
+            if !not_whole.contains(&n) {
+                parts.push((n, None));
+            }
+        }
+        at = dom.following(n, dom.root(n));
+    }
+    ask(vm, |b, p| {
+        let mut out = Vec::new();
+        for (n, text) in parts {
+            match text {
+                Some((from, to)) => out.extend(b.text_rects(p, n, from, to)),
+                None if b.has_box(n) => out.extend(b.rects(p, n)),
+                None => {}
+            }
+        }
+        out
+    })
+    .unwrap_or_default()
+}
+
+pub fn install(vm: &mut Vm) {
+    let on: [(&'static Interface, &[Attr], &[Method]); 4] = [
+        (&crate::element::ELEMENT, ATTRS, METHODS),
+        (&crate::html::HTML_ELEMENT, HTML_ATTRS, &[]),
+        (&crate::document::DOCUMENT, DOCUMENT_ATTRS, AT_POINT),
+        (&crate::range::RANGE, &[], RANGE_METHODS),
+    ];
+    for (i, attrs, methods) in on {
+        let proto = crate::idl::install(vm, i);
+        crate::idl::members(vm, proto, attrs, methods);
+    }
+    crate::idl::install(vm, &RECT_LIST);
+    let view = single(vm, &VISUAL_VIEWPORT);
+    page(vm).part::<Around>().view = Some(view);
+    let global = vm.global;
+    let attr = ro("visualViewport", |vm, _| {
+        let view = page(vm).part::<Around>().view;
+        Ok(view.map_or(Value::NULL, Value::from))
+    });
+    crate::idl::members(vm, global, &[attr.replaceable()], &[]);
+}

@@ -1,0 +1,743 @@
+//! The kinds of events: every interface below `Event`, as one table.
+//!
+//! What an event adds to its parent nearly always comes from its dictionary
+//! unchanged, so a name and a type describe an attribute in full.
+
+use crate::conv::{self, as_node};
+use crate::event::{data, make_event, retarget, Event, Target, EVENT};
+use crate::idl::{op, ro, rw, Interface, Method, INTERFACE};
+use crate::page::page;
+use kobo_js::atom::Atom;
+use kobo_js::shape::attr;
+use kobo_js::vm::NativeFn;
+use kobo_js::{Call, Obj, Res, Value, Vm};
+
+/// What an attribute of an event holds, and with it what it is when missing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ty {
+    Bool,
+    /// A key that is held, known only to `getModifierState`.
+    Modifier,
+    Long,
+    ULong,
+    Short,
+    UShort,
+    Double,
+    /// A `double` that is 1 when missing.
+    One,
+    /// A `double` that is a right angle when missing.
+    Upright,
+    Float,
+    Text,
+    /// Text that must be well formed.
+    Usv,
+    /// Text or null.
+    TextOrNull,
+    /// Any value; null when missing.
+    Any,
+    /// Any value; undefined when missing.
+    Undefined,
+    /// An object that must be given.
+    Object,
+    /// An `EventTarget` or null.
+    Target,
+    /// The window or null.
+    Window,
+    /// An `Element` or null.
+    Element,
+    /// An object of the interface with this name, or null.
+    Of(&'static str),
+    /// The same, but it must be given.
+    Must(&'static str),
+    /// A frozen list of `MessagePort`s.
+    Ports,
+    /// A frozen list of `FontFace`s.
+    Fonts,
+    /// A `TouchList`.
+    Touches,
+    /// A list of objects of an interface that only a method gives away.
+    List(&'static str),
+}
+impl Ty {
+    fn hidden(self) -> bool {
+        matches!(self, Ty::Modifier | Ty::List(_))
+    }
+}
+
+type Make = Option<(u8, NativeFn)>;
+const NEW: Make = Some((1, make_event));
+/// For events whose dictionary must be given.
+const NEW_WITH: Make = Some((2, make_event));
+/// For events that only the browser makes.
+const NEVER: Make = None;
+
+/// An event interface whose extra attributes all come from its dictionary.
+macro_rules! events {
+    ($($id:ident $name:literal : $parent:ident $make:ident [$(($field:literal, $ty:expr)),* $(,)?] $({$($k:ident : $v:expr),* $(,)?})?)*) => {
+        $(pub static $id: Interface = Interface {
+            name: $name,
+            parent: Some(&$parent),
+            make: $make,
+            later: Some(add_fields),
+            $($($k: $v,)*)?
+            ..INTERFACE
+        };)*
+        /// Every event interface with what it adds to its parent.
+        pub static KINDS: &[(&Interface, &[(&str, Ty)])] = &[$((&$id, &[$(($field, $ty)),*])),*];
+    };
+}
+events! {
+    CUSTOM_EVENT "CustomEvent": EVENT NEW [("detail", Ty::Any)] {
+        methods: &[op("initCustomEvent", 1, init).with(0)],
+    }
+    UI_EVENT "UIEvent": EVENT NEW [
+        ("view", Ty::Window), ("detail", Ty::Long), ("which", Ty::ULong),
+    ] {
+        // Events here are never about something a style sheet made up.
+        attrs: &[ro("pseudoTarget", |_, _| Ok(Value::NULL))],
+        methods: &[op("initUIEvent", 1, init).with(1)],
+    }
+    FOCUS_EVENT "FocusEvent": UI_EVENT NEW [("relatedTarget", Ty::Target)]
+    MOUSE_EVENT "MouseEvent": UI_EVENT NEW [
+        ("screenX", Ty::Double), ("screenY", Ty::Double),
+        ("clientX", Ty::Double), ("clientY", Ty::Double),
+        ("ctrlKey", Ty::Bool), ("shiftKey", Ty::Bool), ("altKey", Ty::Bool), ("metaKey", Ty::Bool),
+        ("modifierAltGraph", Ty::Modifier), ("modifierCapsLock", Ty::Modifier),
+        ("modifierFn", Ty::Modifier), ("modifierFnLock", Ty::Modifier),
+        ("modifierHyper", Ty::Modifier), ("modifierNumLock", Ty::Modifier),
+        ("modifierScrollLock", Ty::Modifier), ("modifierSuper", Ty::Modifier),
+        ("modifierSymbol", Ty::Modifier), ("modifierSymbolLock", Ty::Modifier),
+        ("button", Ty::Short), ("buttons", Ty::UShort), ("relatedTarget", Ty::Target),
+        ("movementX", Ty::Double), ("movementY", Ty::Double),
+    ] {
+        attrs: &[
+            ro("pageX", place).with(0), ro("pageY", place).with(1),
+            ro("x", place).with(2), ro("y", place).with(3),
+            ro("offsetX", place).with(4), ro("offsetY", place).with(5),
+            ro("layerX", place).with(0), ro("layerY", place).with(1),
+        ],
+        methods: &[MODIFIER_STATE, op("initMouseEvent", 1, init).with(2)],
+    }
+    WHEEL_EVENT "WheelEvent": MOUSE_EVENT NEW [
+        ("deltaX", Ty::Double), ("deltaY", Ty::Double), ("deltaZ", Ty::Double),
+        ("deltaMode", Ty::ULong), ("momentum", Ty::Bool),
+    ] {
+        consts: &[("DOM_DELTA_PIXEL", 0), ("DOM_DELTA_LINE", 1), ("DOM_DELTA_PAGE", 2)],
+    }
+    DRAG_EVENT "DragEvent": MOUSE_EVENT NEW [("dataTransfer", Ty::Of("DataTransfer"))]
+    POINTER_EVENT "PointerEvent": MOUSE_EVENT NEW [
+        ("pointerId", Ty::Long), ("width", Ty::One), ("height", Ty::One),
+        ("pressure", Ty::Float), ("tangentialPressure", Ty::Float),
+        ("tiltX", Ty::Long), ("tiltY", Ty::Long), ("twist", Ty::Long),
+        ("altitudeAngle", Ty::Upright), ("azimuthAngle", Ty::Double),
+        ("pointerType", Ty::Text), ("isPrimary", Ty::Bool), ("persistentDeviceId", Ty::Long),
+        ("coalescedEvents", Ty::List("PointerEvent")),
+        ("predictedEvents", Ty::List("PointerEvent")),
+    ] {
+        methods: &[
+            op("getCoalescedEvents", 0, hidden_list).with(0),
+            op("getPredictedEvents", 0, hidden_list).with(1),
+        ],
+    }
+    KEYBOARD_EVENT "KeyboardEvent": UI_EVENT NEW [
+        ("key", Ty::Text), ("code", Ty::Text), ("location", Ty::ULong),
+        ("ctrlKey", Ty::Bool), ("shiftKey", Ty::Bool), ("altKey", Ty::Bool), ("metaKey", Ty::Bool),
+        ("modifierAltGraph", Ty::Modifier), ("modifierCapsLock", Ty::Modifier),
+        ("modifierFn", Ty::Modifier), ("modifierFnLock", Ty::Modifier),
+        ("modifierHyper", Ty::Modifier), ("modifierNumLock", Ty::Modifier),
+        ("modifierScrollLock", Ty::Modifier), ("modifierSuper", Ty::Modifier),
+        ("modifierSymbol", Ty::Modifier), ("modifierSymbolLock", Ty::Modifier),
+        ("repeat", Ty::Bool), ("isComposing", Ty::Bool),
+        ("charCode", Ty::ULong), ("keyCode", Ty::ULong),
+    ] {
+        methods: &[MODIFIER_STATE, op("initKeyboardEvent", 1, init).with(3)],
+        consts: &[
+            ("DOM_KEY_LOCATION_STANDARD", 0), ("DOM_KEY_LOCATION_LEFT", 1),
+            ("DOM_KEY_LOCATION_RIGHT", 2), ("DOM_KEY_LOCATION_NUMPAD", 3),
+        ],
+    }
+    COMPOSITION_EVENT "CompositionEvent": UI_EVENT NEW [("data", Ty::Usv)] {
+        methods: &[op("initCompositionEvent", 1, init).with(4)],
+    }
+    TEXT_EVENT "TextEvent": UI_EVENT NEVER [("data", Ty::Text)] {
+        methods: &[op("initTextEvent", 1, init).with(5)],
+    }
+    INPUT_EVENT "InputEvent": UI_EVENT NEW [
+        ("data", Ty::TextOrNull), ("isComposing", Ty::Bool), ("inputType", Ty::Text),
+        ("dataTransfer", Ty::Of("DataTransfer")), ("targetRanges", Ty::List("StaticRange")),
+    ] {
+        methods: &[op("getTargetRanges", 0, hidden_list).with(2)],
+    }
+    TOUCH_EVENT "TouchEvent": UI_EVENT NEW [
+        ("touches", Ty::Touches), ("targetTouches", Ty::Touches), ("changedTouches", Ty::Touches),
+        ("ctrlKey", Ty::Bool), ("shiftKey", Ty::Bool), ("altKey", Ty::Bool), ("metaKey", Ty::Bool),
+        ("modifierAltGraph", Ty::Modifier), ("modifierCapsLock", Ty::Modifier),
+        ("modifierFn", Ty::Modifier), ("modifierFnLock", Ty::Modifier),
+        ("modifierHyper", Ty::Modifier), ("modifierNumLock", Ty::Modifier),
+        ("modifierScrollLock", Ty::Modifier), ("modifierSuper", Ty::Modifier),
+        ("modifierSymbol", Ty::Modifier), ("modifierSymbolLock", Ty::Modifier),
+    ] {
+        methods: &[MODIFIER_STATE],
+    }
+    CLIPBOARD_EVENT "ClipboardEvent": EVENT NEW [("clipboardData", Ty::Of("DataTransfer"))]
+    MESSAGE_EVENT "MessageEvent": EVENT NEW [
+        ("data", Ty::Any), ("origin", Ty::Usv), ("lastEventId", Ty::Text),
+        ("source", Ty::Target), ("ports", Ty::Ports),
+    ] {
+        methods: &[op("initMessageEvent", 1, init).with(6)],
+    }
+    ERROR_EVENT "ErrorEvent": EVENT NEW [
+        ("message", Ty::Text), ("filename", Ty::Usv), ("lineno", Ty::ULong), ("colno", Ty::ULong),
+        ("error", Ty::Undefined),
+    ]
+    PROMISE_REJECTION_EVENT "PromiseRejectionEvent": EVENT NEW_WITH [
+        ("promise", Ty::Object), ("reason", Ty::Undefined),
+    ]
+    PROGRESS_EVENT "ProgressEvent": EVENT NEW [
+        ("lengthComputable", Ty::Bool), ("loaded", Ty::Double), ("total", Ty::Double),
+    ]
+    HASH_CHANGE_EVENT "HashChangeEvent": EVENT NEW [("oldURL", Ty::Usv), ("newURL", Ty::Usv)]
+    POP_STATE_EVENT "PopStateEvent": EVENT NEW [
+        ("state", Ty::Any), ("hasUAVisualTransition", Ty::Bool),
+    ]
+    FONT_LOAD_EVENT "FontFaceSetLoadEvent": EVENT NEW [("fontfaces", Ty::Fonts)]
+    PAGE_TRANSITION_EVENT "PageTransitionEvent": EVENT NEW [("persisted", Ty::Bool)]
+    STORAGE_EVENT "StorageEvent": EVENT NEW [
+        ("key", Ty::TextOrNull), ("oldValue", Ty::TextOrNull), ("newValue", Ty::TextOrNull),
+        ("url", Ty::Usv), ("storageArea", Ty::Of("Storage")),
+    ] {
+        methods: &[op("initStorageEvent", 1, init).with(7)],
+    }
+    ANIMATION_PLAYBACK_EVENT "AnimationPlaybackEvent": EVENT NEW [
+        ("currentTime", Ty::Any), ("timelineTime", Ty::Any),
+    ]
+    SECURITY_POLICY_VIOLATION_EVENT "SecurityPolicyViolationEvent": EVENT NEW [
+        ("documentURI", Ty::Usv), ("referrer", Ty::Usv), ("blockedURI", Ty::Usv),
+        ("violatedDirective", Ty::Text), ("effectiveDirective", Ty::Text),
+        ("originalPolicy", Ty::Text), ("sourceFile", Ty::Usv), ("sample", Ty::Text),
+        ("disposition", Ty::Text), ("statusCode", Ty::UShort), ("lineNumber", Ty::ULong),
+        ("columnNumber", Ty::ULong),
+    ]
+    SUBMIT_EVENT "SubmitEvent": EVENT NEW [("submitter", Ty::Of("HTMLElement"))]
+    FORM_DATA_EVENT "FormDataEvent": EVENT NEW_WITH [("formData", Ty::Must("FormData"))]
+    CLOSE_EVENT "CloseEvent": EVENT NEW [
+        ("wasClean", Ty::Bool), ("code", Ty::UShort), ("reason", Ty::Usv),
+    ]
+    VERSION_CHANGE_EVENT "IDBVersionChangeEvent": EVENT NEW [
+        ("oldVersion", Ty::Double), ("newVersion", Ty::Any),
+    ]
+    TOGGLE_EVENT "ToggleEvent": EVENT NEW [
+        ("oldState", Ty::Text), ("newState", Ty::Text), ("source", Ty::Element),
+    ]
+    COMMAND_EVENT "CommandEvent": EVENT NEW [("source", Ty::Element), ("command", Ty::Text)]
+    ANIMATION_EVENT "AnimationEvent": EVENT NEW [
+        ("animationName", Ty::Text), ("elapsedTime", Ty::Double), ("pseudoElement", Ty::Text),
+    ]
+    TRANSITION_EVENT "TransitionEvent": EVENT NEW [
+        ("propertyName", Ty::Text), ("elapsedTime", Ty::Double), ("pseudoElement", Ty::Text),
+    ]
+    MEDIA_QUERY_LIST_EVENT "MediaQueryListEvent": EVENT NEW [
+        ("media", Ty::Text), ("matches", Ty::Bool),
+    ]
+    BEFORE_UNLOAD_EVENT "BeforeUnloadEvent": EVENT NEVER [] {
+        attrs: &[rw("returnValue", unload_text, set_unload_text)],
+    }
+    TRACK_EVENT "TrackEvent": EVENT NEW [("track", Ty::Any)]
+    TASK_PRIORITY_CHANGE_EVENT "TaskPriorityChangeEvent": EVENT NEW_WITH [
+        ("previousPriority", Ty::Text),
+    ]
+}
+
+pub fn install(vm: &mut Vm) {
+    for (i, _) in KINDS {
+        if crate::workers::shows(vm, i.name) {
+            crate::idl::install(vm, i);
+        }
+    }
+}
+
+fn add_fields(vm: &mut Vm, i: &'static Interface, proto: Obj) {
+    for (name, ty) in own_fields(i) {
+        if ty.hidden() {
+            continue;
+        }
+        let key = vm.intern(name);
+        let label = vm.intern(&format!("get {name}"));
+        let get = vm.new_native_data(label, 0, field, key.0);
+        let pair = vm.heap.pair(get.into(), Value::UNDEFINED);
+        vm.put_new(proto, key, pair, attr::E | attr::C | attr::ACCESSOR);
+    }
+}
+fn own_fields(i: &'static Interface) -> &'static [(&'static str, Ty)] {
+    KINDS
+        .iter()
+        .find(|k| std::ptr::eq(k.0, i))
+        .map_or(&[], |k| k.1)
+}
+fn is_modifier(name: &str) -> bool {
+    name.starts_with("modifier") || matches!(name, "ctrlKey" | "shiftKey" | "altKey" | "metaKey")
+}
+/// The fields of an interface with those of its parents, in the order a script
+/// can see them being read: the parent's first, each dictionary's by name. The
+/// modifiers have a dictionary of their own, which comes before the interface's.
+pub fn all_fields(i: &'static Interface) -> Vec<(&'static str, Ty)> {
+    let mut out = i.parent.map(all_fields).unwrap_or_default();
+    let mut own = own_fields(i).to_vec();
+    own.sort_by_key(|f| (!is_modifier(f.0), f.0));
+    out.extend(own);
+    out
+}
+
+fn field(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let Some(e) = vm.host_data::<Event>(c.this) else {
+        return crate::idl::illegal_this(vm);
+    };
+    let key = Atom(c.data);
+    if let Some(f) = e.fields.iter().find(|f| f.0 == key) {
+        let (v, at) = (f.1, e.current);
+        if let Some(n) = as_node(vm, v).filter(|_| vm.intern("source") == key) {
+            // What is behind an event may stand in a shadow tree that whoever
+            // listens is not to look into.
+            let at = as_node(vm, at);
+            let shown = retarget(&page(vm).dom, Target::Node(n), at);
+            return Ok(shown.value(vm));
+        }
+        return Ok(v);
+    }
+    // `relatedTarget` changes from step to step, so it is kept apart.
+    match e.related {
+        Some(t) => Ok(t.value(vm)),
+        None => Ok(Value::NULL),
+    }
+}
+/// What an event holds under a name.
+pub fn field_of(vm: &mut Vm, e: Obj, name: &str) -> Option<Value> {
+    let key = vm.intern(name);
+    let e = data(vm, e);
+    e.fields.iter().find(|f| f.0 == key).map(|f| f.1)
+}
+
+/// The value of a member that was given.
+pub fn convert(vm: &mut Vm, ty: Ty, v: Value) -> Res<Value> {
+    Ok(match ty {
+        Ty::Bool | Ty::Modifier => Value::bool(vm.truthy(v)),
+        Ty::Long => Value::int(vm.to_int32(v)?),
+        Ty::ULong => Value::from_u32(vm.to_uint32(v)?),
+        Ty::Short => Value::int(i32::from(vm.to_int32(v)? as i16)),
+        Ty::UShort => Value::int(i32::from(vm.to_int32(v)? as u16)),
+        Ty::Double | Ty::One | Ty::Upright => Value::num(conv::double(vm, v)?),
+        Ty::Float => {
+            let x = conv::double(vm, v)? as f32;
+            if x.is_infinite() {
+                return Err(vm.type_error("The provided float value is non-finite."));
+            }
+            Value::num(f64::from(x))
+        }
+        Ty::Text => Value::string(vm.to_string(v)?),
+        Ty::Usv => {
+            let t = conv::usv(vm, v)?;
+            conv::value(vm, &t)
+        }
+        Ty::TextOrNull if v.is_nullish() => Value::NULL,
+        Ty::TextOrNull => Value::string(vm.to_string(v)?),
+        Ty::Any | Ty::Undefined => v,
+        Ty::Object if v.is_object() => v,
+        Ty::Object => return Err(vm.type_error("The provided value is not an object.")),
+        Ty::Target | Ty::Window | Ty::Element | Ty::Of(_) if v.is_nullish() => Value::NULL,
+        Ty::Target => {
+            if Target::of(vm, v).is_none() {
+                return Err(vm.type_error("The provided value is not of type 'EventTarget'."));
+            }
+            v
+        }
+        Ty::Window => {
+            if crate::windows::realm_behind(vm, v).is_none() {
+                return Err(vm.type_error("The provided value is not of type 'Window'."));
+            }
+            v
+        }
+        Ty::Element => {
+            conv::element(vm, v)?;
+            v
+        }
+        Ty::Of(name) | Ty::Must(name) => {
+            of_interface(vm, v, name)?;
+            v
+        }
+        Ty::Ports => {
+            let list = conv::sequence(vm, v)?;
+            for &p in &list {
+                of_interface(vm, p, "MessagePort")?;
+            }
+            conv::frozen(vm, list)?
+        }
+        Ty::Fonts => {
+            let list = conv::sequence(vm, v)?;
+            for &f in &list {
+                of_interface(vm, f, "FontFace")?;
+            }
+            conv::frozen(vm, list)?
+        }
+        Ty::Touches => {
+            let list = conv::sequence(vm, v)?;
+            for &t in &list {
+                of_interface(vm, t, "Touch")?;
+            }
+            crate::transfer::touch_list(vm, list)
+        }
+        Ty::List(name) => {
+            let list = conv::sequence(vm, v)?;
+            for &x in &list {
+                of_interface(vm, x, name)?;
+            }
+            vm.new_array(list).into()
+        }
+    })
+}
+/// Throws unless a value is one of the page's own objects of this interface.
+fn of_interface(vm: &mut Vm, v: Value, name: &str) -> Res<()> {
+    if conv::is_a(vm, v, name) {
+        return Ok(());
+    }
+    Err(vm.type_error(&format!("The provided value is not of type '{name}'.")))
+}
+/// The value of a member that was not given. Throws when it had to be.
+pub fn missing(vm: &mut Vm, ty: Ty) -> Res<Value> {
+    Ok(match ty {
+        Ty::Bool | Ty::Modifier => Value::FALSE,
+        Ty::Long | Ty::ULong | Ty::Short | Ty::UShort | Ty::Double | Ty::Float => Value::ZERO,
+        Ty::One => Value::int(1),
+        Ty::Upright => Value::num(std::f64::consts::FRAC_PI_2),
+        Ty::Text | Ty::Usv => vm.new_str(""),
+        Ty::TextOrNull | Ty::Any | Ty::Target | Ty::Window | Ty::Element | Ty::Of(_) => Value::NULL,
+        Ty::Undefined => Value::UNDEFINED,
+        Ty::Ports | Ty::Fonts => conv::frozen(vm, Vec::new())?,
+        Ty::Touches => crate::transfer::touch_list(vm, Vec::new()),
+        Ty::List(_) => vm.new_array(Vec::new()).into(),
+        Ty::Object | Ty::Must(_) => {
+            return Err(vm.type_error("A required member of the dictionary is missing."))
+        }
+    })
+}
+
+/// Works out what follows from the members of an event's dictionary together.
+/// `given` says which of them were there.
+pub fn complete(vm: &mut Vm, e: &mut Event, given: &dyn Fn(&str) -> bool) {
+    if e.is(&MOUSE_EVENT) {
+        // Only the position of a pointer itself is known in fractions.
+        let kind = vm.heap.atoms.text(e.kind).to_string();
+        let fine = e.is(&POINTER_EVENT) && !matches!(&*kind, "click" | "auxclick" | "contextmenu");
+        if !fine {
+            for name in ["screenX", "screenY", "clientX", "clientY"] {
+                change(vm, e, name, f64::floor);
+            }
+        }
+    }
+    if e.is(&POINTER_EVENT) {
+        let tilt = given("tiltX") || given("tiltY");
+        let angle = given("altitudeAngle") || given("azimuthAngle");
+        let read = |vm: &mut Vm, e: &Event, name: &str| {
+            let key = vm.intern(name);
+            let v = e.fields.iter().find(|f| f.0 == key).map(|f| f.1);
+            v.and_then(|v| vm.to_number(v).ok()).unwrap_or(0.0)
+        };
+        if tilt && !angle {
+            let (x, y) = (read(vm, e, "tiltX"), read(vm, e, "tiltY"));
+            let (altitude, azimuth) = tilt_to_angles(x, y);
+            change(vm, e, "altitudeAngle", |_| altitude);
+            change(vm, e, "azimuthAngle", |_| azimuth);
+        } else if angle && !tilt {
+            let (al, az) = (read(vm, e, "altitudeAngle"), read(vm, e, "azimuthAngle"));
+            let (x, y) = angles_to_tilt(al, az);
+            change(vm, e, "tiltX", |_| x);
+            change(vm, e, "tiltY", |_| y);
+        }
+    }
+}
+fn change(vm: &mut Vm, e: &mut Event, name: &str, f: impl Fn(f64) -> f64) {
+    let key = vm.intern(name);
+    if let Some(x) = e.fields.iter_mut().find(|x| x.0 == key) {
+        if let Ok(n) = vm.to_number(x.1) {
+            x.1 = Value::num(f(n));
+        }
+    }
+}
+/// How a pen leans, from its lean to either side in degrees to its height and
+/// direction in radians.
+fn tilt_to_angles(x: f64, y: f64) -> (f64, f64) {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let azimuth = if x == 0.0 {
+        match y {
+            y if y > 0.0 => FRAC_PI_2,
+            y if y < 0.0 => 3.0 * FRAC_PI_2,
+            _ => 0.0,
+        }
+    } else if y == 0.0 {
+        if x < 0.0 {
+            PI
+        } else {
+            0.0
+        }
+    } else if x.abs() == 90.0 || y.abs() == 90.0 {
+        // It lies flat both ways, which no direction describes.
+        0.0
+    } else {
+        let a = y.to_radians().tan().atan2(x.to_radians().tan());
+        if a < 0.0 {
+            a + 2.0 * PI
+        } else {
+            a
+        }
+    };
+    let altitude = if x.abs() == 90.0 || y.abs() == 90.0 {
+        0.0
+    } else if x == 0.0 {
+        FRAC_PI_2 - y.to_radians().abs()
+    } else if y == 0.0 {
+        FRAC_PI_2 - x.to_radians().abs()
+    } else {
+        let (a, b) = (x.to_radians().tan(), y.to_radians().tan());
+        (1.0 / (a * a + b * b).sqrt()).atan()
+    };
+    (altitude, azimuth)
+}
+fn angles_to_tilt(altitude: f64, azimuth: f64) -> (f64, f64) {
+    use std::f64::consts::PI;
+    if altitude == 0.0 {
+        // Flat on the ground: all that is left is which way it points.
+        let turn = azimuth.rem_euclid(2.0 * PI);
+        let half = PI / 2.0;
+        let x = if turn == half || turn == 3.0 * half {
+            0.0
+        } else if turn < half || turn > 3.0 * half {
+            90.0
+        } else {
+            -90.0
+        };
+        let y = if turn == 0.0 || turn == PI {
+            0.0
+        } else if turn < PI {
+            90.0
+        } else {
+            -90.0
+        };
+        return (x, y);
+    }
+    let t = altitude.tan();
+    let x = (azimuth.cos() / t).atan().to_degrees().round();
+    let y = (azimuth.sin() / t).atan().to_degrees().round();
+    (x + 0.0, y + 0.0)
+}
+
+// ---- Setting one up again ----
+
+/// What each `init...Event` method takes after the type and the two flags.
+static INITS: &[&[(&str, Ty)]] = &[
+    &[("detail", Ty::Any)],
+    &[("view", Ty::Window), ("detail", Ty::Long)],
+    &[
+        ("view", Ty::Window),
+        ("detail", Ty::Long),
+        ("screenX", Ty::Long),
+        ("screenY", Ty::Long),
+        ("clientX", Ty::Long),
+        ("clientY", Ty::Long),
+        ("ctrlKey", Ty::Bool),
+        ("altKey", Ty::Bool),
+        ("shiftKey", Ty::Bool),
+        ("metaKey", Ty::Bool),
+        ("button", Ty::Short),
+        ("relatedTarget", Ty::Target),
+    ],
+    &[
+        ("view", Ty::Window),
+        ("key", Ty::Text),
+        ("location", Ty::ULong),
+        ("ctrlKey", Ty::Bool),
+        ("altKey", Ty::Bool),
+        ("shiftKey", Ty::Bool),
+        ("metaKey", Ty::Bool),
+    ],
+    &[("view", Ty::Window), ("data", Ty::Text)],
+    &[("view", Ty::Window), ("data", Ty::Text)],
+    &[
+        ("data", Ty::Any),
+        ("origin", Ty::Usv),
+        ("lastEventId", Ty::Text),
+        ("source", Ty::Target),
+        ("ports", Ty::Ports),
+    ],
+    &[
+        ("key", Ty::TextOrNull),
+        ("oldValue", Ty::TextOrNull),
+        ("newValue", Ty::TextOrNull),
+        ("url", Ty::Usv),
+        ("storageArea", Ty::Of("Storage")),
+    ],
+];
+/// The text of a `TextEvent` that is given none really is this word.
+const TEXT_INIT: u32 = 5;
+
+fn init(vm: &mut Vm, c: &Call) -> Res<Value> {
+    if vm.host_data::<Event>(c.this).is_none() {
+        return crate::idl::illegal_this(vm);
+    }
+    let (kind, bubbles, cancelable) = crate::event::init_args(vm, c)?;
+    let mut fields = Vec::new();
+    for (i, &(name, ty)) in INITS[c.data as usize].iter().enumerate() {
+        let v = c.arg(vm, 3 + i);
+        let v = match v.is_undefined() {
+            true if c.data == TEXT_INIT && name == "data" => vm.new_str("undefined"),
+            true => missing(vm, ty)?,
+            false => convert(vm, ty, v)?,
+        };
+        vm.root(v);
+        fields.push((vm.intern(name), name, v));
+    }
+    let Some(o) = c.this.as_object() else {
+        return crate::idl::illegal_this(vm);
+    };
+    if !data(vm, o).restart(kind, bubbles, cancelable) {
+        return Ok(Value::UNDEFINED);
+    }
+    for (key, name, v) in fields {
+        if name == "relatedTarget" {
+            let t = Target::of(vm, v);
+            data(vm, o).related = t;
+        } else {
+            data(vm, o).set_field(key, v);
+        }
+    }
+    Ok(Value::UNDEFINED)
+}
+
+// ---- What is more than a field ----
+
+const MODIFIER_STATE: Method = op("getModifierState", 1, |vm, c| {
+    if vm.host_data::<Event>(c.this).is_none() {
+        return crate::idl::illegal_this(vm);
+    }
+    crate::idl::need(vm, c, 1)?;
+    let v = c.arg(vm, 0);
+    let name = vm.to_text(v)?;
+    let field = match &*name {
+        "Control" => "ctrlKey".to_string(),
+        "Shift" => "shiftKey".into(),
+        "Alt" => "altKey".into(),
+        "Meta" => "metaKey".into(),
+        n => format!("modifier{n}"),
+    };
+    let on = match c.this.as_object() {
+        Some(o) => field_of(vm, o, &field) == Some(Value::TRUE),
+        None => false,
+    };
+    Ok(Value::bool(on))
+});
+
+/// The positions of a mouse event that follow from the one it was given.
+fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
+    if vm.host_data::<Event>(c.this).is_none() {
+        return crate::idl::illegal_this(vm);
+    }
+    let Some(o) = c.this.as_object() else {
+        return crate::idl::illegal_this(vm);
+    };
+    let name = if c.data % 2 == 0 {
+        "clientX"
+    } else {
+        "clientY"
+    };
+    let Some(v) = field_of(vm, o, name) else {
+        return Ok(Value::ZERO);
+    };
+    if matches!(c.data, 2 | 3) {
+        return Ok(v);
+    }
+    let scrolled = crate::ui::scrolled(page(vm));
+    let by = if c.data % 2 == 0 {
+        scrolled.0
+    } else {
+        scrolled.1
+    };
+    let v = vm.to_number(v)?;
+    Ok(Value::num(v + by))
+}
+fn hidden_list(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let name = ["coalescedEvents", "predictedEvents", "targetRanges"][c.data as usize];
+    if vm.host_data::<Event>(c.this).is_none() {
+        return crate::idl::illegal_this(vm);
+    }
+    let list = match c.this.as_object() {
+        Some(o) => field_of(vm, o, name),
+        None => None,
+    };
+    // Nodes of a shadow tree stay hidden from who is outside of it.
+    let here = c
+        .this
+        .as_object()
+        .map(|o| crate::event::data(vm, o).current);
+    let here = here.filter(|v| v.is_object());
+    if name == "targetRanges" && here.is_none() {
+        // What a key was about to touch is of no meaning once it has.
+        let o = c.this.as_object();
+        if o.is_some_and(|o| crate::event::data(vm, o).trusted) {
+            return Ok(vm.new_array(Vec::new()).into());
+        }
+    }
+    let here = here.map(|v| crate::conv::as_node(vm, v).unwrap_or_else(|| page(vm).doc()));
+    let seen = |vm: &mut Vm, v: Value| {
+        let (Some(h), Some(r)) = (here, crate::range::any_ends(vm, v)) else {
+            return true;
+        };
+        let dom = &page(vm).dom;
+        let ((a, _), (b, _)) = r;
+        let mut root = Some(h);
+        let mut roots = Vec::new();
+        while let Some(n) = root {
+            let top = dom.root(n);
+            roots.push(top);
+            root = dom.shadow(top).map(|s| s.host);
+        }
+        roots.contains(&dom.root(a)) && roots.contains(&dom.root(b))
+    };
+    // A new list each time, so that a script that changes it changes only its own.
+    let mut items = match list {
+        Some(l) => vm.list_from(l)?,
+        None => Vec::new(),
+    };
+    items.retain(|&v| seen(vm, v));
+    Ok(vm.new_array(items).into())
+}
+fn unload_text(vm: &mut Vm, c: &Call) -> Res<Value> {
+    match vm.host_data::<Event>(c.this) {
+        Some(e) => {
+            let v = e.text;
+            Ok(if v.is_undefined() { vm.new_str("") } else { v })
+        }
+        None => crate::idl::illegal_this(vm),
+    }
+}
+fn set_unload_text(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let v = c.arg(vm, 0);
+    let v = Value::string(vm.to_string(v)?);
+    match vm.host_data_mut::<Event>(c.this) {
+        Some(e) => {
+            e.text = v;
+            Ok(Value::UNDEFINED)
+        }
+        None => crate::idl::illegal_this(vm),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pen_that_leans_one_way_is_described_the_same_by_tilt_and_by_angles() {
+        for (x, y) in [(30.0, 0.0), (0.0, -40.0), (20.0, 50.0), (-35.0, 10.0)] {
+            let (altitude, azimuth) = tilt_to_angles(x, y);
+            assert_eq!(angles_to_tilt(altitude, azimuth), (x, y));
+        }
+    }
+}

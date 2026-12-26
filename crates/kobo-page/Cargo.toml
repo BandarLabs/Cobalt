@@ -1,0 +1,25 @@
+[package]
+name = "kobo-page"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Runs a web page's own scripts against a live document."
+
+[dependencies]
+kobo-flow = { path = "../kobo-flow" }
+kobo-paint = { path = "../kobo-paint" }
+encoding_rs = "=0.8.35"
+kobo-dom = { path = "../kobo-dom" }
+kobo-js = { path = "../kobo-js" }
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
+unicode-normalization = "0.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+type_complexity = "allow"
+too_many_arguments = "allow"

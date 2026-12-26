@@ -1,0 +1,141 @@
+%relative
+0=nu;1om # sekund|5om # sekunder;1för # sekund sedan|5för # sekunder sedan
+0=nu;1om # sek|5om # sek;för # s sen
+0=nu;+# s;−# s
+0=denna minut;1om # minut|5om # minuter;1för # minut sedan|5för # minuter sedan
+0=denna minut;om # min;för # min sen
+0=denna minut;+# min;−# min
+0=denna timme;1om # timme|5om # timmar;1för # timme sedan|5för # timmar sedan
+0=denna timme;om # tim;för # tim sedan
+0=denna timme;+# h;−# h
+-2=i förrgår|-1=igår|0=idag|1=imorgon|2=i övermorgon;1om # dag|5om # dagar;1för # dag sedan|5för # dagar sedan
+-2=i förrgår|-1=igår|0=idag|1=imorgon|2=i övermorgon;om # d;1för # d sedan|5för # d sedan
+-2=i förrgår|-1=igår|0=idag|1=imorgon|2=i övermorgon;+# d;−# d
+-1=förra veckan|0=denna vecka|1=nästa vecka;1om # vecka|5om # veckor;1för # vecka sedan|5för # veckor sedan
+-1=förra v.|0=denna v.|1=nästa v.;om # v.;för # v. sedan
+-1=förra v.|0=denna v.|1=nästa v.;+# v.;−# v
+-1=förra månaden|0=den här månaden|1=nästa månad;1om # månad|5om # månader;1för # månad sedan|5för # månader sedan
+-1=förra mån.|0=denna mån.|1=nästa mån.;om # mån.;för # mån. sen
+-1=förra mån.|0=denna mån.|1=nästa mån.;+# mån.;−# mån
+-1=förra kvartalet|0=detta kvartal|1=nästa kvartal;om # kvartal;för # kvartal sedan
+-1=förra kv.|0=detta kv.|1=nästa kv.;om # kv.;för # kv. sen
+-1=förra kv.|0=detta kv.|1=nästa kv.;+# kv.;−# kv
+-1=förra året|0=i år|1=nästa år;om # år;för # år sedan
+-1=förra året|0=i år|1=nästa år;om # år;för # år sen
+-1=förra året|0=i år|1=nästa år;+# år;−# år
+%units
+1# engelskt tunnland|5# engelska tunnland;# ac;#ac
+# bit;# b;#b
+# byte;# B;#B
+1# grad Celsius|5# grader Celsius;# °C
+# centimeter;# cm;#cm
+# dygn;# d;# d
+1# grad|5# grader;#°
+1# grad Fahrenheit|5# grader Fahrenheit;# °F;#°F
+1# fluid ounce|5# fluid ounces;# fl oz;#fl oz
+# fot;# fot;#fot
+# gallon;# gal;#gal
+# gigabit;# Gb;#Gb
+# gigabyte;# GB;#GB
+# gram;# g;#g
+# hektar;# ha;#ha
+1# timme|5# timmar;# tim;# h
+# tum;# tum;#″
+# kilobit;# kb;#kb
+# kilobyte;# kB;#kB
+# kilogram;# kg;#kg
+# kilometer;# km;#km
+# liter;# l;#l
+# megabit;# Mb;#Mb
+# megabyte;# MB;#MB
+# meter;# m;#m
+1# mikrosekund|5# mikrosekunder;# μs;# μs
+# mile;# mi;#mi
+# mil;# mil;#mil
+# milliliter;# ml;#ml
+# millimeter;# mm;#mm
+1# millisekund|5# millisekunder;# ms;# ms
+1# minut|5# minuter;# min;# m
+1# månad|5# månader;# mån;# m
+1# nanosekund|5# nanosekunder;# ns;# ns
+# uns;# uns;#uns
+# procent;# %
+# petabyte;# PB;#PB
+# pund
+1# sekund|5# sekunder;# s;# s
+1# engelsk sten|5# engelska stenar;# eng. sten;# eng. s:n
+# terabit;# Tb;#Tb
+# terabyte;# TB;#TB
+1# vecka|5# veckor;# v;# v
+# yard;# yd;1# yd|5#yd
+# år;# år;# å
+%per
+@ per 
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/gal US;@/gal US
+=
+=
+=
+=
+=;=;@/tim
+=;=;@/tum
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;=;@/år
+%speeds
+# kilometer per timme;# km/h;#km/h
+# liter per kilometer;# l/km;#l/km
+# meter per sekund;# m/s;#m/s
+1# mile per gallon|5# miles per gallon;# mpg;#mpg
+# mile per timme;# mi/h;#mi/h
+%dates
+ce=efter Kristus/e.Kr./e.Kr.
+bce=före Kristus/f.Kr./f.Kr.
+be=Buddhistisk era/BE/BE
+cop=AM
+heb=Anno Mundi/AM/AM
+shaka=Saka-eran/SAKA/SAKA
+ah=efter Hirja/AH/AH
+ap=Anno Persarum/AP/AP
+roc=Minguo/R.K./R.K.
+broc=före Republiken Kina/före R.K./f.R.K.
+islamic=muharram,safar,rabi’ al-awwal,rabi’ al-akhir,jumada-l-ula,jumada-l-akhira,rajab,sha’ban,ramadan,shawwal,dhu-l-ga’da,dhu-l-hijja
+hebrew=tishrí,heshván,kislév,tevét,shevát,adár I,adár,nisán,ijjár,siván,tammúz,ab,elúl,adár II
+persian=farvardin,ordibehesht,khordād,tir,mordād,shahrivar,mehr,ābān,āzar,dey,bahman,esfand
+coptic=tout,bâbâ,hâtour,kiahk,toubah,amshîr,barmahât,barmoudah,bashans,ba’ounah,abîb,misra,al-nasi
+ethiopic=mäskäräm,teqemt,hedar,tahesas,ter,yäkatit,mägabit,miyazya,guenbot,säné,hamlé,nähasé,pagumén
+indian=chaitra,vaishākh,jyaishtha,āshādha,shrāvana,bhādrapad,āshwin,kārtik,mārgashīrsha,paush,māgh,phālgun

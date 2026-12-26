@@ -1,0 +1,150 @@
+%relative
+0=now;1in # second|5in # seconds;1# second ago|5# seconds ago
+0=now;in # sec.;# sec. ago
+0=now;in #s;#s ago
+0=this minute;1in # minute|5in # minutes;1# minute ago|5# minutes ago
+0=this minute;in # min.;# min. ago
+0=this minute;in #m;#m ago
+0=this hour;1in # hour|5in # hours;1# hour ago|5# hours ago
+0=this hour;in # hr.;# hr. ago
+0=this hour;in #h;#h ago
+-1=yesterday|0=today|1=tomorrow;1in # day|5in # days;1# day ago|5# days ago
+-1=yesterday|0=today|1=tomorrow;1in # day|5in # days;1# day ago|5# days ago
+-1=yesterday|0=today|1=tomorrow;in #d;#d ago
+-1=last week|0=this week|1=next week;1in # week|5in # weeks;1# week ago|5# weeks ago
+-1=last wk.|0=this wk.|1=next wk.;in # wk.;# wk. ago
+-1=last wk.|0=this wk.|1=next wk.;in #w;#w ago
+-1=last month|0=this month|1=next month;1in # month|5in # months;1# month ago|5# months ago
+-1=last mo.|0=this mo.|1=next mo.;in # mo.;# mo. ago
+-1=last mo.|0=this mo.|1=next mo.;in #mo;#mo ago
+-1=last quarter|0=this quarter|1=next quarter;1in # quarter|5in # quarters;1# quarter ago|5# quarters ago
+-1=last qtr.|0=this qtr.|1=next qtr.;1in # qtr.|5in # qtrs.;1# qtr. ago|5# qtrs. ago
+-1=last qtr.|0=this qtr.|1=next qtr.;in #q;#q ago
+-1=last year|0=this year|1=next year;1in # year|5in # years;1# year ago|5# years ago
+-1=last yr.|0=this yr.|1=next yr.;in # yr.;# yr. ago
+-1=last yr.|0=this yr.|1=next yr.;in #y;#y ago
+%units
+1# acre|5# acres;# ac;#ac
+1# bit|5# bits;# bit;#bit
+1# byte|5# bytes;# byte;#B
+1# degree Celsius|5# degrees Celsius;#°C
+1# centimeter|5# centimeters;# cm;#cm
+1# day|5# days;1# day|5# days;#d
+1# degree|5# degrees;# deg;#°
+1# degree Fahrenheit|5# degrees Fahrenheit;#°F;#°
+1# fluid ounce|5# fluid ounces;# fl oz;#fl oz
+1# foot|5# feet;# ft;#′
+1# gallon|5# gallons;# gal;#gal
+1# gigabit|5# gigabits;# Gb;#Gb
+1# gigabyte|5# gigabytes;# GB;#GB
+1# gram|5# grams;# g;#g
+1# hectare|5# hectares;# ha;#ha
+1# hour|5# hours;# hr;#h
+1# inch|5# inches;# in;#″
+1# kilobit|5# kilobits;# kb;#kb
+1# kilobyte|5# kilobytes;# kB;#kB
+1# kilogram|5# kilograms;# kg;#kg
+1# kilometer|5# kilometers;# km;#km
+1# liter|5# liters;# L;#L
+1# megabit|5# megabits;# Mb;#Mb
+1# megabyte|5# megabytes;# MB;#MB
+1# meter|5# meters;# m;#m
+1# microsecond|5# microseconds;# μs;#μs
+1# mile|5# miles;# mi;#mi
+1# mile-scandinavian|5# miles-scandinavian;# smi;#smi
+1# milliliter|5# milliliters;# mL;#mL
+1# millimeter|5# millimeters;# mm;#mm
+1# millisecond|5# milliseconds;# ms;#ms
+1# minute|5# minutes;# min;#m
+1# month|5# months;1# mth|5# mths;#mo
+1# nanosecond|5# nanoseconds;# ns;#ns
+1# ounce|5# ounces;# oz;#oz
+# percent;#%
+1# petabyte|5# petabytes;# PB;#PB
+1# pound|5# pounds;# lb;##
+1# second|5# seconds;# sec;#s
+1# stone|5# stones;# st;#st
+1# terabit|5# terabits;# Tb;#Tb
+1# terabyte|5# terabytes;# TB;#TB
+1# week|5# weeks;1# wk|5# wks;#w
+1# yard|5# yards;# yd;#yd
+1# year|5# years;1# yr|5# yrs;#y
+%per
+@ per 
+=
+=
+=
+=
+=
+=;@/d;=
+=
+=
+=
+=;=;@/ft
+=;@/gal US;=
+=
+=
+=
+=
+=;@/h;=
+=;=;@/in
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;=;@/min
+=;@/mth;=
+=
+=
+=
+=
+=;=;@/lb
+=;@/s;=
+=
+=
+=
+=;@/w;=
+=
+=;@/y;=
+%speeds
+1# kilometer per hour|5# kilometers per hour;# km/h;#km/h
+1# liter per kilometer|5# liters per kilometer;# L/km;#L/km
+1# meter per second|5# meters per second;# m/s;#m/s
+1# mile per gallon|5# miles per gallon;# mpg;#mpg
+1# mile per hour|5# miles per hour;# mph;#mph
+%dates
+ce=Anno Domini/AD/A
+bce=Before Christ/BC/B
+be=BE
+cop=Anno Martyrum/AM/AM
+am=AM
+aa=AA
+heb=AM
+shaka=Śaka
+ah=Anno Hegirae/AH/AH
+ap=AP
+roc=Minguo
+broc=B.R.O.C.
+reiwa=Reiwa/Reiwa/R
+heisei=Heisei/Heisei/H
+showa=Shōwa/Shōwa/S
+taisho=Taishō/Taishō/T
+meiji=Meiji/Meiji/M
+bh=Before Hijrah/BH/BH
+islamic=Muharram,Safar,Rabiʻ I,Rabiʻ II,Jumada I,Jumada II,Rajab,Shaʻban,Ramadan,Shawwal,Dhuʻl-Qiʻdah,Dhuʻl-Hijjah
+islamic.short=Mhrm.,Safr.,Rab. I,Rab. II,Jmd. I,Jmd. II,Rajb.,Shbn.,Rmdn.,Shwl.,Dhuʻl-Q.,Dhuʻl-H.
+hebrew=Tishri,Heshvan,Kislev,Tevet,Shevat,Adar I,Adar,Nisan,Iyar,Sivan,Tamuz,Av,Elul,Adar II
+persian=Farvardin,Ordibehesht,Khordad,Tir,Mordad,Shahrivar,Mehr,Aban,Azar,Dey,Bahman,Esfand
+coptic=Tout,Baba,Hator,Kiahk,Toba,Amshir,Baramhat,Baramouda,Bashans,Paona,Epep,Mesra,Nasie
+ethiopic=Meskerem,Tekemt,Hedar,Tahsas,Ter,Yekatit,Megabit,Miazia,Genbot,Sene,Hamle,Nehasse,Pagumen
+indian=Chaitra,Vaisakha,Jyaistha,Asadha,Sravana,Bhadra,Asvina,Kartika,Agrahayana,Pausa,Magha,Phalguna

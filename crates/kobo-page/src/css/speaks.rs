@@ -1,0 +1,429 @@
+//! What the selectors of a sheet speak of, so that a change to the tree is
+//! felt by those elements only whose rules may hang on it.
+//!
+//! Names (classes, ids, attributes) lead to the elements around the changed
+//! one that a selector carries them to. Everything else a selector may ask,
+//! such as `:hover`, `:first-child` or `:has()`, is a question: its answers are
+//! kept while elements are matched, and after a change they are asked for
+//! again. An answer that is the same as before is felt by nobody.
+
+use kobo_dom::select::{Comb, Part, Selector, SelectorList};
+use kobo_dom::{is_space, local_name, Dom, LocalName, NodeId, Text};
+use kobo_js::shape::QuickMap;
+use std::collections::HashSet;
+
+/// What an element can be found by: a class, an id or the name of its kind,
+/// each a [`Text::loose_key`] that tells the three apart.
+pub type Name = u64;
+/// Stands for every element.
+pub const ANY: Name = 0;
+pub fn class_name(key: u64) -> Name {
+    key | 1
+}
+pub fn id_name(key: u64) -> Name {
+    key.rotate_left(17) | 1
+}
+/// Letters count the same whether large or small.
+pub fn kind_name(kind: &str) -> Name {
+    let key = kind.bytes().fold(0xcbf2_9ce4_8422_2325, |key: u64, b| {
+        (key ^ u64::from(b.to_ascii_lowercase())).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    key.rotate_left(34) | 1
+}
+/// All that an element can be found by, [`ANY`] left out.
+pub fn names_of(dom: &Dom, n: NodeId, out: &mut Vec<Name>) {
+    out.clear();
+    let Some(e) = dom.element(n) else { return };
+    out.push(kind_name(&e.name.local));
+    for a in &e.attrs {
+        if a.name.ns.is_empty() {
+            if a.name.local == local_name!("class") {
+                out.extend(a.value.loose_word_keys().map(class_name));
+            } else if a.name.local == local_name!("id") {
+                out.push(id_name(a.value.loose_key()));
+            }
+        }
+    }
+}
+/// What the elements a compound is for can all be found by: the rarest there
+/// is.
+pub fn name_in(compound: &[Part]) -> Name {
+    let mut out = ANY;
+    let mut rank = 0;
+    for p in compound {
+        let (r, n) = match p {
+            Part::Id(t) => (3, id_name(t.loose_key())),
+            Part::Class(t) => (2, class_name(t.loose_key())),
+            Part::Type { lower, .. } => (1, kind_name(lower)),
+            _ => continue,
+        };
+        // Of several classes the last one tells them apart best.
+        if r >= rank {
+            (rank, out) = (r, n);
+        }
+    }
+    out
+}
+
+/// Which elements some are among.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Whom(Vec<Name>);
+/// More names than this say no more than that it may be any element.
+const MANY: usize = 48;
+impl Whom {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn is_any(&self) -> bool {
+        self.0.first() == Some(&ANY)
+    }
+    fn add(&mut self, n: Name) {
+        if self.is_any() || self.0.contains(&n) {
+            return;
+        }
+        if n == ANY || self.0.len() >= MANY {
+            self.0 = vec![ANY];
+        } else {
+            self.0.push(n);
+        }
+    }
+    pub fn takes(&self, names: &[Name]) -> bool {
+        self.is_any() || names.iter().any(|n| self.0.contains(n))
+    }
+}
+/// Who feels a change to an element.
+#[derive(Clone, Default, Debug)]
+pub struct Felt {
+    /// The element itself.
+    pub own: bool,
+    /// The name stands within `:has()`, whose answer for an element further
+    /// out may be another now.
+    pub has: bool,
+    /// It says which siblings are counted.
+    pub counts: bool,
+    /// It is part of a question about an element that need not be further out
+    /// or beside this one, as `.a` is in `:has(:is(.a .b))`.
+    pub out: bool,
+    far: Option<Box<Far>>,
+}
+#[derive(Clone, Default, Debug)]
+pub struct Far {
+    /// Those in it.
+    pub within: Whom,
+    /// Those that come after it in the same parent, and those in them.
+    pub after: Whom,
+}
+impl Felt {
+    pub fn far(&self) -> Option<&Far> {
+        self.far.as_deref()
+    }
+    fn add(&mut self, at: At, subject: Name) {
+        match at {
+            At::Own => self.own = true,
+            At::Within => self.far.get_or_insert_default().within.add(subject),
+            At::After => self.far.get_or_insert_default().after.add(subject),
+        }
+    }
+}
+/// Where the element that a rule is for is, seen from the one a compound is
+/// about. Only the step next to that compound counts: whatever is beside or
+/// within something in an element is in that element too.
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    Own,
+    Within,
+    After,
+}
+
+#[derive(Default)]
+pub struct Speaks {
+    pub classes: QuickMap<u64, Felt>,
+    pub ids: QuickMap<u64, Felt>,
+    pub attrs: Vec<(LocalName, Felt)>,
+    /// Classes that begin like this.
+    pub prefixes: Vec<(Text, Felt)>,
+    /// Questions by their number. One with `out` looks at elements anywhere.
+    pub asked: QuickMap<usize, (Part, Felt)>,
+    /// Whom it matters to which element stands right before one that has this
+    /// name, or which ones stand anywhere before it.
+    pub next: QuickMap<Name, Felt>,
+    pub later: QuickMap<Name, Felt>,
+    /// `:has()` looks at siblings somewhere.
+    pub has_beside: bool,
+    /// `@scope` is about, which is not looked at so closely.
+    pub scoped: bool,
+}
+/// What is around a compound while a selector is walked through.
+#[derive(Clone, Copy)]
+struct Seen {
+    at: At,
+    subject: Name,
+    /// Within `:has()`, or in what `:nth-child(of)` counts.
+    has: bool,
+    counts: bool,
+    /// From here on a combinator leads away from what `:has()` or
+    /// `:nth-child(of)` looks at, and `out` tells that one did.
+    loose: bool,
+    out: bool,
+    depth: u32,
+}
+impl Speaks {
+    pub fn add(&mut self, s: &Selector) {
+        let seen = Seen {
+            at: At::Own,
+            // Whoever is slotted or a part is named elsewhere.
+            subject: name_in(s.subject()),
+            has: false,
+            counts: false,
+            loose: false,
+            out: false,
+            depth: 0,
+        };
+        self.walk(s, seen);
+    }
+    fn list(&mut self, l: &SelectorList, seen: Seen) -> bool {
+        // Nobody writes them nested so deep.
+        if seen.depth > 32 {
+            self.scoped = true;
+            return false;
+        }
+        let depth = seen.depth + 1;
+        let walk = |s| self.walk(s, Seen { depth, ..seen });
+        l.all.iter().map(walk).fold(false, |all, one| all | one)
+    }
+    /// Tells whether something in it looks away from what it is asked about.
+    fn walk(&mut self, s: &Selector, mut seen: Seen) -> bool {
+        let mut leads = false;
+        let add = |f: &mut Felt, seen: &Seen| {
+            f.out |= seen.out;
+            if seen.has {
+                f.has = true;
+            } else {
+                f.counts |= seen.counts;
+                f.add(seen.at, seen.subject);
+            }
+        };
+        let mut from = 0;
+        for (i, p) in s.parts.iter().enumerate() {
+            if !seen.has {
+                if let Some(q) = p.question() {
+                    let of = self.asked.entry(q);
+                    let of = of.or_insert_with(|| (p.clone(), Felt::default()));
+                    of.1.add(seen.at, seen.subject);
+                }
+            }
+            match p {
+                Part::Comb(c) => {
+                    let beside = matches!(c, Comb::Next | Comb::Later);
+                    if beside && !seen.has {
+                        let map = match c {
+                            Comb::Next => &mut self.next,
+                            _ => &mut self.later,
+                        };
+                        // Of an inner list this need not be all it asks.
+                        let whom = name_in(&s.parts[from..i]);
+                        add(map.entry(whom).or_default(), &seen);
+                    }
+                    self.has_beside |= beside && seen.has;
+                    seen.out |= seen.loose;
+                    leads |= seen.loose;
+                    seen.at = if beside { At::After } else { At::Within };
+                    from = i + 1;
+                }
+                Part::Id(t) => add(self.ids.entry(t.loose_key()).or_default(), &seen),
+                Part::Class(t) => add(self.classes.entry(t.loose_key()).or_default(), &seen),
+                Part::ClassPrefix(t) => {
+                    let mut f = Felt::default();
+                    add(&mut f, &seen);
+                    self.prefixes.push((t.to_ascii_lower(), f));
+                }
+                Part::Attr(a) => add(self.attr(a.lower()), &seen),
+                Part::Link(_) | Part::Visited => add(self.attr(&local_name!("href")), &seen),
+                Part::PartNames(_) => add(self.attr(&LocalName::from("part")), &seen),
+                Part::Is(l) | Part::Where(l) | Part::Not(l) | Part::Slotted(l) => {
+                    let loose = seen.has || seen.counts;
+                    leads |= self.list(l, Seen { loose, ..seen });
+                }
+                // These are about the host, and what is in its tree feels it.
+                Part::Host(Some(l)) | Part::HostContext(l) => {
+                    let out = seen.has || seen.counts;
+                    let seen = Seen { out, ..seen };
+                    leads |= out;
+                    self.list(l, seen);
+                    let inner = Seen {
+                        at: At::Within,
+                        subject: ANY,
+                        ..seen
+                    };
+                    self.list(l, inner);
+                }
+                Part::Has(l) => {
+                    let inner = Seen {
+                        has: true,
+                        // Whom siblings are counted for is beside them.
+                        out: seen.out || seen.counts,
+                        ..seen
+                    };
+                    let out = self.list(l, inner);
+                    self.looks_out(p, out);
+                    leads |= out || seen.counts;
+                }
+                Part::HasSlotted(l) => {
+                    // Asked again whenever anything but a class changes, and
+                    // so it is told of classes as `:has()` is.
+                    let inner = Seen {
+                        has: true,
+                        out: true,
+                        ..seen
+                    };
+                    self.list(l, inner);
+                    self.looks_out(p, true);
+                    leads |= seen.has || seen.counts;
+                }
+                Part::Nth(n) => {
+                    if let Some(l) = &n.of {
+                        let inner = Seen {
+                            counts: true,
+                            loose: true,
+                            // Those beside one are not all further out.
+                            out: seen.out || seen.has,
+                            ..seen
+                        };
+                        let out = self.list(l, inner);
+                        self.looks_out(p, out);
+                        leads |= out || seen.has;
+                    }
+                }
+                _ => {}
+            }
+        }
+        leads
+    }
+    fn looks_out(&mut self, p: &Part, out: bool) {
+        let asked = p.question().and_then(|q| self.asked.get_mut(&q));
+        if let Some(a) = asked {
+            a.1.out |= out;
+        }
+    }
+    fn attr(&mut self, name: &LocalName) -> &mut Felt {
+        let at = self.attrs.iter().position(|a| a.0 == *name);
+        let at = at.unwrap_or_else(|| {
+            self.attrs.push((name.clone(), Felt::default()));
+            self.attrs.len() - 1
+        });
+        &mut self.attrs[at].1
+    }
+    /// Who feels that an attribute has another value.
+    pub fn attribute<'a>(
+        &'a self,
+        name: &LocalName,
+        old: Option<&Text>,
+        new: Option<&Text>,
+        out: &mut Vec<&'a Felt>,
+    ) {
+        out.extend(self.attrs.iter().find(|a| a.0 == *name).map(|a| &a.1));
+        if *name == local_name!("class") {
+            let (a, b) = (Keys::of(old), Keys::of(new));
+            let gone = a.all.iter().filter(|k| !b.has(k));
+            let come = b.all.iter().filter(|k| !a.has(k));
+            out.extend(gone.chain(come).filter_map(|k| self.classes.get(k)));
+            // Names that differ in their size only do count as others.
+            if a.all.iter().all(|k| b.has(k)) && b.all.iter().all(|k| a.has(k)) && old != new {
+                out.extend(a.all.iter().filter_map(|k| self.classes.get(k)));
+            }
+            for (p, f) in &self.prefixes {
+                let begins = |t: Option<&Text>| t.is_some_and(|t| has_word_from(t, p));
+                if begins(old) || begins(new) {
+                    out.push(f);
+                }
+            }
+        } else if *name == local_name!("id") {
+            let both = old.into_iter().chain(new);
+            out.extend(both.filter_map(|t| self.ids.get(&t.loose_key())));
+        }
+    }
+}
+/// The words of a class attribute, as numbers.
+struct Keys {
+    all: Vec<u64>,
+    /// The same, when there are too many to look at one by one.
+    known: Option<HashSet<u64>>,
+}
+impl Keys {
+    fn of(t: Option<&Text>) -> Keys {
+        let all: Vec<u64> = t.map_or(Vec::new(), |t| t.loose_word_keys().collect());
+        let known = (all.len() > 32).then(|| all.iter().copied().collect());
+        Keys { all, known }
+    }
+    fn has(&self, key: &u64) -> bool {
+        match &self.known {
+            Some(known) => known.contains(key),
+            None => self.all.contains(key),
+        }
+    }
+}
+/// Whether a word in a text begins like this one, whose letters are small.
+fn has_word_from(t: &Text, p: &Text) -> bool {
+    let low = t.to_ascii_lower();
+    let units: Vec<u16> = low.units().collect();
+    let start: Vec<u16> = p.units().collect();
+    units.split(|&u| is_space(u)).any(|w| w.starts_with(&start))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn speaks(css: &str) -> Speaks {
+        let l = kobo_dom::select::parse(css, &Default::default()).expect("it can be read");
+        let mut m = Speaks::default();
+        for s in &l.all {
+            m.add(s);
+        }
+        m
+    }
+    fn class(m: &Speaks, old: &str, new: &str) -> Vec<Felt> {
+        let mut out = Vec::new();
+        let (old, new) = (Text::from(old), Text::from(new));
+        m.attribute(&local_name!("class"), Some(&old), Some(&new), &mut out);
+        out.into_iter().cloned().collect()
+    }
+    #[test]
+    fn a_class_is_felt_by_those_that_the_selectors_carry_it_to() {
+        let m = speaks(".a, .b p.x, .c + i, p:has(.d), :not(.e) i");
+        let one = |f: Vec<Felt>| f.into_iter().next().expect("somebody feels it");
+        let own = one(class(&m, "a x", "x"));
+        assert!(own.own && own.far().is_none());
+        let far = one(class(&m, "x", "b x"));
+        let far = far.far().expect("it is felt further in");
+        assert!(far.after.is_empty());
+        assert!(far.within.takes(&[class_name(Text::from("x").loose_key())]));
+        assert!(!far.within.takes(&[class_name(Text::from("y").loose_key())]));
+        let after = one(class(&m, "", "c"));
+        assert!(after
+            .far()
+            .is_some_and(|f| f.after.takes(&[kind_name("i")])));
+        assert!(one(class(&m, "d", "")).has);
+        assert!(one(class(&m, "e", ""))
+            .far()
+            .is_some_and(|f| !f.within.is_empty()));
+        assert!(class(&m, "a", "a other").is_empty());
+    }
+    #[test]
+    fn a_name_in_a_question_that_looks_further_out_is_told_from_one_that_does_not() {
+        let m = speaks(
+            ".p:has(.a .b), .p:has(:is(.c .d)), .p:nth-child(2 of .e .f), .p:has(:is(:host(.g) i))",
+        );
+        let out = |c: &str| class(&m, c, "").iter().any(|f| f.out);
+        assert!(!out("a") && !out("b") && !out("d") && !out("f") && !out("p"));
+        assert!(out("c") && out("e") && out("g"));
+        assert_eq!(m.asked.values().filter(|a| a.1.out).count(), 3);
+    }
+    #[test]
+    fn a_question_is_kept_with_whom_its_answer_matters_to() {
+        let m = speaks("a:hover, li:first-child b, ul:has(:hover) i");
+        assert_eq!(m.asked.len(), 3);
+        let hover = m.asked.values().find(|a| matches!(a.0, Part::State(..)));
+        assert!(hover.is_some_and(|h| h.1.own && h.1.far().is_none()));
+    }
+}

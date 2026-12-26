@@ -1,0 +1,201 @@
+//! Checks the page engine against the web-platform-tests.
+//!
+//! ```text
+//! page-check wpt [--suite DIR] [--jobs N] [--time-limit SECONDS]
+//!                [--list-failures FILE] [--server HOST:PORT] [--workers] PATH...
+//!                                         with --workers only what runs in one
+//! page-check show [--suite DIR] PATH      one test with every subtest
+//! page-check page [--width PIXELS] FILE   a page of your own: console and HTML
+//! page-check site [--html] [--first] [--eval CODE] [--most KB] [--keep DIR] URL...
+//!                                         live pages, as Browse would load them;
+//!                                         what is kept is not asked for again
+//! page-check paint URL|FILE OUT.png [TOP...]
+//! page-check paint --saved DIR OUT [TOP...]
+//!                                         screens of a page as grey pictures
+//! page-check pace [TIMES] --saved DIR
+//!                                         a page as on a device so many times slower:
+//!                                         its long steps and when it comes to rest
+//! page-check use --saved DIR OUT STEPS PAGE.js
+//!                                         a page after each of a list of steps
+//! page-check random [--suite DIR] SEED SECONDS [DIR]
+//!                                         pages that call everything there is, or
+//!                                         are made of pieces of the test files;
+//!                                         those with a fault are kept in DIR
+//! page-check texts [WORD...]              the most memory that pages of nothing but
+//!                                         text take, each way it may be laid out
+//! page-check leaves FILE...               what stays in memory of a page that is closed
+//! page-check deep [--stack KB] [--levels N] [--time-limit SECONDS] [--from N] [worst|WORD...]
+//!                                         everything that can stand in itself,
+//!                                         a line for each
+//! page-check speed [--data DIR] [CASE...] processor time and memory of pages
+//! page-check speed-repeat [--data DIR] CASE STEP    one step for ever, to profile
+//! ```
+
+mod deep;
+mod driver;
+mod files;
+mod fonts;
+mod leaves;
+mod pace;
+mod pictures;
+mod random;
+mod remote;
+mod run;
+#[cfg(test)]
+mod signin;
+mod site;
+mod sockets;
+mod speed;
+mod steps;
+mod texts;
+mod words;
+mod zones;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub struct Settings {
+    pub suite: PathBuf,
+    pub jobs: usize,
+    pub limit: Duration,
+    pub failures: Option<PathBuf>,
+    pub server: Option<String>,
+    /// Run the tests in workers that can be, and no others.
+    pub workers: bool,
+    /// Where answers of live sites are kept.
+    pub kept: Option<PathBuf>,
+    /// One page that was saved with all it loads.
+    pub saved: Option<PathBuf>,
+    pub html: bool,
+    /// Run in a live page once it rests.
+    pub eval: Option<String>,
+    /// Scripts are broken off at moments that hang on this.
+    pub breaks: Option<u64>,
+    /// Turns are put aside after so many milliseconds.
+    pub slice: Option<Duration>,
+    /// Tell when the text can first be read.
+    pub first: bool,
+    /// The largest answer a live site may give, in bytes.
+    pub most: usize,
+    /// Bytes for the scripts of a painted page.
+    pub heap: usize,
+    /// The page is told of a small screen, as in Browse.
+    pub phone: bool,
+    /// How wide the window of a page is.
+    pub width: u32,
+    pub height: u32,
+    /// Kilobytes of the stack a painted page has. With 0 it is that of the
+    /// process.
+    pub stack: usize,
+    /// How deep the pages of `deep` are.
+    pub levels: usize,
+    /// The first of them that is wanted.
+    pub from: usize,
+    pub paths: Vec<String>,
+    /// Pages and libraries for `speed`.
+    pub data: PathBuf,
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let command = args.next().unwrap_or_default();
+    let mut s = Settings {
+        suite: PathBuf::from(std::env::var("WPT_SUITE").unwrap_or_else(|_| "wpt".into())),
+        jobs: 4,
+        limit: Duration::from_secs(20),
+        failures: None,
+        server: None,
+        workers: false,
+        kept: None,
+        saved: None,
+        html: false,
+        eval: None,
+        breaks: None,
+        slice: None,
+        first: false,
+        most: 4 << 20,
+        heap: site::HEAP,
+        phone: false,
+        width: 536,
+        height: 724,
+        stack: 0,
+        levels: 12_000,
+        from: 0,
+        paths: Vec::new(),
+        data: "speed".into(),
+    };
+    while let Some(a) = args.next() {
+        let mut value = || {
+            args.next().unwrap_or_else(|| {
+                eprintln!("{a} needs a value");
+                std::process::exit(2)
+            })
+        };
+        match a.as_str() {
+            "--suite" => s.suite = value().into(),
+            "--jobs" => s.jobs = value().parse().unwrap_or(1),
+            "--time-limit" => s.limit = Duration::from_secs(value().parse().unwrap_or(20)),
+            "--list-failures" => s.failures = Some(value().into()),
+            "--keep" => s.kept = Some(value().into()),
+            "--saved" => s.saved = Some(value().into()),
+            "--most" => s.most = value().parse().unwrap_or(2048) << 10,
+            "--heap" => s.heap = value().parse().unwrap_or(128) << 20,
+            "--eval" => s.eval = Some(value()),
+            "--break" => s.breaks = value().parse().ok(),
+            "--phone" => s.phone = true,
+            "--slice" => s.slice = value().parse().ok().map(Duration::from_millis),
+            "--first" => s.first = true,
+            "--width" => s.width = value().parse().unwrap_or(536),
+            "--height" => s.height = value().parse().unwrap_or(724),
+            "--html" => s.html = true,
+            "--workers" => s.workers = true,
+            "--data" => s.data = value().into(),
+            "--stack" => s.stack = value().parse().unwrap_or(0),
+            "--from" => s.from = value().parse().unwrap_or(0),
+            "--levels" => s.levels = value().parse().unwrap_or(12_000),
+            "--server" => s.server = Some(value()),
+            _ => s.paths.push(a),
+        }
+    }
+    match command.as_str() {
+        "wpt" => run::all(s),
+        "worker" => run::worker(&s),
+        "show" => run::show(&s),
+        "page" => run::page(&s),
+        "site" => site::visit(&s),
+        "paint" if s.stack > 0 => {
+            let thread = std::thread::Builder::new().stack_size(s.stack << 10);
+            let page = thread.spawn(move || site::paint(&s));
+            if page.expect("a thread").join().is_err() {
+                std::process::exit(101);
+            }
+        }
+        "paint" => site::paint(&s),
+        "deep" => {
+            let own = std::env::args().any(|a| a == "--time-limit");
+            s.limit = if own {
+                s.limit
+            } else {
+                Duration::from_secs(60)
+            };
+            deep::all(&s);
+        }
+        "pace" => pace::pace(&s),
+        "leaves" => leaves::all(&s),
+        "texts" => texts::all(&s),
+        "random" => random::random(&s.suite, &s.paths),
+        "use" => steps::take(&s),
+        "speed" => speed::all(&s.data, &s.paths),
+        "speed-repeat" => {
+            let word = |i| s.paths.get(i).map_or("", String::as_str);
+            speed::repeat(&s.data, word(0), word(1), word(2));
+        }
+        "speed-one" => speed::one(&s.data, &s.paths[0]),
+        _ => {
+            eprintln!(
+                "usage: page-check wpt|show|page|site|paint|pace|use|random|deep|speed|leaves|texts [options] PATH..."
+            );
+            std::process::exit(2);
+        }
+    }
+}

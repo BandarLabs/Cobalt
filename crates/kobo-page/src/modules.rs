@@ -1,0 +1,549 @@
+//! Module scripts: fetching all that a module needs before it runs.
+//!
+//! The page cannot stand still while the network answers, so a module and
+//! everything below it is put together piece by piece. Each address is asked
+//! for once, whoever needs it. A graph is one wish for a module with all it
+//! needs, of a script element or an `import()`; when nothing is missing any
+//! more the wish is answered.
+
+use crate::import_map::ImportMap;
+use crate::net::{Head, Rank, Request};
+use crate::page::{page, Part};
+use kobo_js::{Import, Marker, ModuleId, Obj, Phase, Res, Script, Throw, Value, Vm};
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Type {
+    JavaScript,
+    Json,
+    Css,
+    Text,
+}
+impl Type {
+    /// What the `type` of an import asks for. `None` when there is no such
+    /// thing.
+    fn of(attributes: &[(String, String)]) -> Option<Type> {
+        match attributes.iter().find(|a| a.0 == "type") {
+            None => Some(Type::JavaScript),
+            Some((_, t)) => match t.as_str() {
+                "json" => Some(Type::Json),
+                "css" => Some(Type::Css),
+                "text" => Some(Type::Text),
+                _ => None,
+            },
+        }
+    }
+    fn accepts(self, mime: &str) -> bool {
+        match self {
+            Type::JavaScript => crate::script::is_js_mime(mime),
+            Type::Json => {
+                let token = |t: &str| {
+                    let mark = |b: u8| b"!#$%&'*+-.^_`|~".contains(&b);
+                    !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || mark(b))
+                };
+                mime == "application/json"
+                    || mime == "text/json"
+                    || (mime.ends_with("+json")
+                        && mime
+                            .split_once('/')
+                            .is_some_and(|(a, b)| token(a) && token(b)))
+            }
+            Type::Css => mime == "text/css",
+            Type::Text => true,
+        }
+    }
+}
+/// The address asked for, and what it should be.
+type Key = (String, Type);
+
+enum Entry {
+    Fetching,
+    /// There is one that cannot be read, and this is what to throw.
+    Wrong(Value),
+    Ready(ModuleId),
+}
+
+/// Whose wish a graph is.
+#[derive(Clone, Copy)]
+pub enum For {
+    /// A script element's, by the number of its job.
+    Script(u64),
+    /// The promise of an `import()`.
+    Import(Obj, Phase),
+    /// A worker's: it runs this and nothing before it.
+    Worker,
+    /// Nobody's: the page wants to have it early.
+    Nobody,
+}
+/// `None` when something could not be fetched, `Err` when something could not
+/// be read.
+pub type Found = Option<Result<ModuleId, Value>>;
+
+struct Graph {
+    id: u32,
+    whose: For,
+    root: Option<ModuleId>,
+    root_key: Option<Key>,
+    seen: HashSet<ModuleId>,
+    order: Vec<ModuleId>,
+    waiting: HashSet<Key>,
+    /// Something could not be fetched, which makes the rest unimportant.
+    failed: bool,
+    /// Something could not be read.
+    wrong: bool,
+}
+
+#[derive(Default)]
+pub struct Modules {
+    map: HashMap<Key, Entry>,
+    /// What each module asks for, in the order the engine knows it.
+    needs: HashMap<ModuleId, Vec<Key>>,
+    /// Modules whose imports the engine has been told of, all the way down.
+    complete: HashSet<ModuleId>,
+    graphs: Vec<Graph>,
+    /// Graphs with an answer that is yet to be given.
+    done: Vec<(u32, For, Found)>,
+    last: u32,
+    /// What linking a module threw, so that it is the same every time.
+    unlinked: HashMap<ModuleId, Value>,
+    pub import_map: ImportMap,
+    /// What the files under way should be, for those where somebody said so.
+    sums: HashMap<Key, String>,
+}
+impl Part for Modules {
+    fn per_window() -> bool {
+        true
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, m: &mut Marker) {
+        for e in self.map.values() {
+            if let Entry::Wrong(v) = e {
+                m.value(*v);
+            }
+        }
+        self.unlinked.values().for_each(|v| m.value(*v));
+        let mut promises: Vec<For> = self.graphs.iter().map(|g| g.whose).collect();
+        for (_, w, f) in &self.done {
+            if let Some(Err(v)) = f {
+                m.value(*v);
+            }
+            promises.push(*w);
+        }
+        for w in promises {
+            if let For::Import(p, _) = w {
+                m.object(p);
+            }
+        }
+    }
+}
+fn modules(vm: &mut Vm) -> &mut Modules {
+    page(vm).part::<Modules>()
+}
+
+/// The page's answer to where a specifier leads.
+pub fn resolve(vm: &mut Vm, base: &str, specifier: &str) -> Res<String> {
+    let found = modules(vm).import_map.resolve(base, specifier);
+    found.map_err(|why| vm.type_error(&why))
+}
+
+/// Reads the text of a module and finds out what it imports.
+fn read(vm: &mut Vm, script: Script) -> Result<ModuleId, Throw> {
+    let base = script.base.unwrap_or(script.name).to_string();
+    let m = vm.parse_module(script)?;
+    let mut needs = Vec::new();
+    for (specifier, attributes) in vm.module_requests(m) {
+        if let Some((key, _)) = attributes.iter().find(|a| a.0 != "type") {
+            return Err(vm.syntax_error(&format!("Import attribute '{key}' is not supported")));
+        }
+        let url = resolve(vm, &base, &specifier)?;
+        let Some(kind) = Type::of(&attributes) else {
+            return Err(vm.type_error("There are no modules of this type"));
+        };
+        needs.push((url, kind));
+    }
+    modules(vm).needs.insert(m, needs);
+    Ok(m)
+}
+
+/// Gets a module that stands in the HTML, with all it imports.
+pub fn inline(vm: &mut Vm, script: Script, whose: For) -> Res<()> {
+    let found = match read(vm, script) {
+        Ok(m) => Ok(m),
+        Err(t) if t.is_stopped() => return Err(t),
+        Err(t) => Err(t.value()),
+    };
+    let m = match found {
+        Ok(m) => m,
+        Err(v) => {
+            give(vm, whose, 0, Some(Err(v)));
+            return Ok(());
+        }
+    };
+    let g = new_graph(vm, whose);
+    graph(vm, g).root = Some(m);
+    look(vm, g, vec![m]);
+    finish(vm, &[g]);
+    Ok(())
+}
+/// Gets the module at an address, with all it imports. With an `integrity` it
+/// has to be the very file that describes.
+pub fn fetch(vm: &mut Vm, url: &str, kind: Type, integrity: &str, whose: For) {
+    let g = new_graph(vm, whose);
+    let key = (url.to_string(), kind);
+    if !integrity.is_empty() && !modules(vm).map.contains_key(&key) {
+        modules(vm).sums.insert(key.clone(), integrity.into());
+    }
+    graph(vm, g).root_key = Some(key.clone());
+    want(vm, g, key, &mut Vec::new());
+    let next = root_of(vm, g);
+    look(vm, g, next);
+    finish(vm, &[g]);
+}
+
+/// The same for a module that is there already, as if it had just come.
+pub fn given(vm: &mut Vm, url: &str, got: Result<(Head, Vec<u8>), String>, whose: For) -> Res<()> {
+    let g = new_graph(vm, whose);
+    let key = (url.to_string(), Type::JavaScript);
+    let of = graph(vm, g);
+    of.root_key = Some(key.clone());
+    of.waiting.insert(key.clone());
+    modules(vm).map.insert(key.clone(), Entry::Fetching);
+    arrived(vm, key, got)
+}
+
+fn new_graph(vm: &mut Vm, whose: For) -> u32 {
+    let m = modules(vm);
+    m.last += 1;
+    m.graphs.push(Graph {
+        id: m.last,
+        whose,
+        root: None,
+        root_key: None,
+        seen: HashSet::new(),
+        order: Vec::new(),
+        waiting: HashSet::new(),
+        failed: false,
+        wrong: false,
+    });
+    m.last
+}
+fn graph(vm: &mut Vm, id: u32) -> &mut Graph {
+    modules(vm)
+        .graphs
+        .iter_mut()
+        .find(|g| g.id == id)
+        .expect("taken out only when it is finished")
+}
+/// The module a graph began with, once it is there.
+fn root_of(vm: &mut Vm, g: u32) -> Vec<ModuleId> {
+    if graph(vm, g).root.is_some() {
+        return Vec::new();
+    }
+    let Some(key) = graph(vm, g).root_key.clone() else {
+        return Vec::new();
+    };
+    match modules(vm).map.get(&key) {
+        Some(&Entry::Ready(m)) => {
+            graph(vm, g).root = Some(m);
+            vec![m]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Notes that a graph needs what is behind `key`, and asks for it if nobody
+/// has.
+fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
+    match modules(vm).map.get(&key) {
+        Some(&Entry::Ready(m)) => next.push(m),
+        Some(Entry::Wrong(_)) => graph(vm, g).wrong = true,
+        Some(Entry::Fetching) => {
+            graph(vm, g).waiting.insert(key);
+        }
+        None => {
+            let mut request = Request::get(&key.0);
+            request.rank = Rank::Later;
+            request.headers.push(("Accept".into(), "*/*".into()));
+            crate::script::ask_across(vm, &mut request);
+            let request = page(vm).sign(request);
+            let id = page(vm).wire.borrow_mut().start(request);
+            page(vm)
+                .scripts
+                .expect(id, crate::script::Coming::Module(key.0.clone(), key.1));
+            modules(vm).map.insert(key.clone(), Entry::Fetching);
+            graph(vm, g).waiting.insert(key);
+        }
+    }
+}
+/// Follows the imports of these modules.
+fn look(vm: &mut Vm, g: u32, mut next: Vec<ModuleId>) {
+    while let Some(m) = next.pop() {
+        if graph(vm, g).failed {
+            return;
+        }
+        if modules(vm).complete.contains(&m) || !graph(vm, g).seen.insert(m) {
+            continue;
+        }
+        graph(vm, g).order.push(m);
+        let needs = modules(vm).needs.get(&m).cloned().unwrap_or_default();
+        for key in needs {
+            want(vm, g, key, &mut next);
+        }
+    }
+}
+
+/// The text of a module came, or did not.
+pub fn arrived(vm: &mut Vm, key: Key, got: Result<(Head, Vec<u8>), String>) -> Res<()> {
+    let all = modules(vm);
+    let given = all.sums.remove(&key);
+    let sums = given.or_else(|| all.import_map.integrity.get(&key.0).cloned());
+    let mut cut = Ok(());
+    let entry = match got {
+        Ok((head, body)) => {
+            let mime = crate::script::essence(head.header("content-type").unwrap_or(""));
+            if (200..300).contains(&head.status)
+                && key.1.accepts(&mime)
+                && crate::script::may_read(vm, &key.0, &head)
+                && sums.is_none_or(|s| crate::fetch::sha::matches(&body, &s))
+            {
+                let url = if head.url.is_empty() {
+                    key.0.clone()
+                } else {
+                    head.url.clone()
+                };
+                let (text, _) = encoding_rs::UTF_8.decode_with_bom_removal(&body);
+                match made(vm, text.into_owned(), &url, key.1) {
+                    Ok(m) => Some(Entry::Ready(m)),
+                    Err(t) if t.is_stopped() => {
+                        // Those who wait for it are told that it is broken.
+                        cut = Err(t);
+                        Some(Entry::Wrong(
+                            vm.type_error("The module could not be read").value(),
+                        ))
+                    }
+                    Err(t) => Some(Entry::Wrong(t.value())),
+                }
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
+    let failed = entry.is_none();
+    let wrong = matches!(entry, Some(Entry::Wrong(_)));
+    let all = modules(vm);
+    match entry {
+        Some(entry) => all.map.insert(key.clone(), entry),
+        // Whoever asks later gets another try.
+        None => all.map.remove(&key),
+    };
+    let mut touched = Vec::new();
+    for g in &mut all.graphs {
+        if g.waiting.remove(&key) {
+            touched.push(g.id);
+            g.failed |= failed;
+            g.wrong |= wrong;
+        }
+    }
+    for &g in &touched {
+        let mut next = root_of(vm, g);
+        if let Some(&Entry::Ready(m)) = modules(vm).map.get(&key) {
+            next.push(m);
+        }
+        look(vm, g, next);
+    }
+    finish(vm, &touched);
+    cut
+}
+fn made(vm: &mut Vm, text: String, url: &str, kind: Type) -> Res<ModuleId> {
+    let v = match kind {
+        Type::JavaScript => return read(vm, Script::new(text, url)),
+        Type::Json => vm.parse_json(&text)?,
+        Type::Text => vm.new_str(&text),
+        Type::Css => sheet(vm, &text)?,
+    };
+    Ok(vm.value_module(url, v))
+}
+/// A style sheet made the way a script would make one.
+fn sheet(vm: &mut Vm, text: &str) -> Res<Value> {
+    let name = vm.intern("CSSStyleSheet");
+    let ctor = vm.get(vm.global, name)?;
+    let Some(c) = ctor.as_object() else {
+        return Err(vm.type_error("There are no style sheets here"));
+    };
+    let sheet = vm.construct(c, &[], c)?;
+    vm.root(sheet);
+    let replace = vm.intern("replaceSync");
+    let text = vm.new_str(&text);
+    vm.root(text);
+    vm.invoke(sheet, replace, &[text])?;
+    Ok(sheet)
+}
+
+/// Takes out the graphs that want for nothing, and sees to their answers.
+fn finish(vm: &mut Vm, touched: &[u32]) {
+    for &id in touched {
+        let g = graph(vm, id);
+        if !g.failed && !g.waiting.is_empty() {
+            continue;
+        }
+        let all = modules(vm);
+        let at = all.graphs.iter().position(|g| g.id == id);
+        let g = all.graphs.remove(at.expect("just seen"));
+        let found = match g.root {
+            _ if g.failed => None,
+            _ if g.wrong => first_wrong(vm, &g).map(Err),
+            Some(root) => {
+                tie(vm, &g.order);
+                Some(Ok(root))
+            }
+            None => None,
+        };
+        give(vm, g.whose, id, found);
+    }
+}
+/// Hands somebody what they wished for. `id` tells the wishes of imports apart.
+fn give(vm: &mut Vm, whose: For, id: u32, found: Found) {
+    match whose {
+        For::Script(_) | For::Worker => {
+            let found = match found {
+                Some(Ok(m)) => Some(link(vm, m)),
+                f => f,
+            };
+            match whose {
+                For::Script(job) => crate::script::module_ready(vm, job, found),
+                _ => crate::workers::module_ready(vm, found),
+            }
+        }
+        For::Import(..) => {
+            modules(vm).done.push((id, whose, found));
+            vm.enqueue_host(answer, vec![Value::num(id.into())], false);
+        }
+        For::Nobody => {}
+    }
+}
+/// What is wrong with the first module, in the order they would run, that
+/// could not be read.
+fn first_wrong(vm: &mut Vm, g: &Graph) -> Option<Value> {
+    enum At {
+        Key(Key),
+        Module(ModuleId),
+    }
+    let all = modules(vm);
+    let mut seen = HashSet::new();
+    let root = g.root.map(At::Module);
+    let mut work = vec![root.or_else(|| g.root_key.clone().map(At::Key))?];
+    while let Some(at) = work.pop() {
+        let m = match at {
+            At::Module(m) => m,
+            At::Key(key) => match all.map.get(&key) {
+                Some(&Entry::Wrong(v)) => return Some(v),
+                Some(&Entry::Ready(m)) => m,
+                _ => continue,
+            },
+        };
+        if seen.insert(m) {
+            let needs = all.needs.get(&m).into_iter().flatten();
+            work.extend(needs.rev().cloned().map(At::Key));
+        }
+    }
+    None
+}
+/// Tells the engine which module each import stands for.
+fn tie(vm: &mut Vm, order: &[ModuleId]) {
+    for &m in order {
+        let needs = modules(vm).needs.remove(&m).unwrap_or_default();
+        for (i, key) in needs.iter().enumerate() {
+            if let Some(&Entry::Ready(to)) = modules(vm).map.get(key) {
+                vm.set_request(m, i, to);
+            }
+        }
+    }
+    modules(vm).complete.extend(order);
+}
+fn link(vm: &mut Vm, m: ModuleId) -> Result<ModuleId, Value> {
+    if let Some(&v) = modules(vm).unlinked.get(&m) {
+        return Err(v);
+    }
+    match vm.link_module(m) {
+        Ok(()) => Ok(m),
+        Err(t) => {
+            modules(vm).unlinked.insert(m, t.value());
+            Err(t.value())
+        }
+    }
+}
+
+// ---- `import()` and `import.meta` ----
+
+/// Set as the engine's `on_import`.
+pub fn on_import(vm: &mut Vm, import: Import) -> Res<()> {
+    let wish = |vm: &mut Vm| {
+        if let Some((key, _)) = import.attributes.iter().find(|a| a.0 != "type") {
+            return Err(vm.type_error(&format!("Import attribute '{key}' is not supported")));
+        }
+        let base = if import.referrer.contains(':') {
+            import.referrer.clone()
+        } else {
+            let doc = page(vm).doc();
+            crate::document::base_url(vm, doc)
+        };
+        let url = resolve(vm, &base, &import.specifier)?;
+        match Type::of(&import.attributes) {
+            Some(kind) => Ok((url, kind)),
+            None => Err(vm.type_error("There are no modules of this type")),
+        }
+    };
+    match wish(vm) {
+        Ok((url, kind)) => fetch(
+            vm,
+            &url,
+            kind,
+            "",
+            For::Import(import.promise, import.phase),
+        ),
+        Err(t) if t.is_stopped() => return Err(t),
+        Err(t) => vm.reject_promise(import.promise, t.value()),
+    }
+    Ok(())
+}
+fn answer(vm: &mut Vm, args: &[Value]) -> Res<()> {
+    let ours = vm.lets_park();
+    let id = args[0].as_num().unwrap_or(-1.0);
+    let done = &mut modules(vm).done;
+    let Some(at) = done.iter().position(|d| f64::from(d.0) == id) else {
+        return Ok(());
+    };
+    let (_, For::Import(promise, phase), found) = done.remove(at) else {
+        return Ok(());
+    };
+    let found = match found {
+        Some(Ok(m)) => Ok(m),
+        Some(Err(v)) => Err(Throw(v)),
+        None => Err(vm.type_error("Failed to fetch a module this import needs")),
+    };
+    let run = |vm: &mut Vm| vm.finish_import(promise, phase, found);
+    crate::rest::module(vm, ours, |vm| crate::rest::nothing(run(vm))).map(|_| ())
+}
+/// Set as the engine's `on_meta`: adds `import.meta.resolve`.
+pub fn on_meta(vm: &mut Vm, meta: Obj, base: &str) -> Res<()> {
+    let name = vm.intern("resolve");
+    let run = vm.register(name, 1, |vm, c| {
+        let base = vm.captured(c, 0);
+        let base = vm.to_text(base)?;
+        let v = c.arg(vm, 0);
+        let specifier = vm.to_text(v)?;
+        let url = resolve(vm, &base, &specifier)?;
+        Ok(vm.new_str(&url))
+    });
+    let base = vm.new_str(base);
+    let f = vm.new_closure(run, vec![base]);
+    vm.put_new(meta, name, f.into(), kobo_js::shape::attr::ALL);
+    Ok(())
+}

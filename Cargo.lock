@@ -842,8 +842,6 @@ checksum = "c9356095b4b41197bba32173600e1582792cda618f65d12f68e2e77d273413c5"
 [[package]]
 name = "html5ever"
 version = "0.40.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "456a1a377e608e555d22ddab27ac0114bc7a7b4199078108e34c2aeae6c9b130"
 dependencies = [
  "log",
  "markup5ever",
@@ -1099,8 +1097,11 @@ dependencies = [
  "kobo-doc",
  "kobo-html",
  "kobo-image",
+ "kobo-js",
  "kobo-json",
  "kobo-net",
+ "kobo-page",
+ "kobo-paint",
  "kobo-profile",
  "kobo-read",
  "kobo-sdk",
@@ -1262,6 +1263,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-dom"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "html5ever",
+]
+
+[[package]]
 name = "kobo-draft"
 version = "0.3.86"
 dependencies = [
@@ -1318,6 +1327,13 @@ dependencies = [
  "sha2 0.10.9",
  "ttf-parser 0.25.1",
  "unicode-normalization",
+]
+
+[[package]]
+name = "kobo-flow"
+version = "0.1.0"
+dependencies = [
+ "unicode-bidi",
 ]
 
 [[package]]
@@ -1472,6 +1488,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-js"
+version = "0.3.86"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "regex-syntax",
+ "unicode-ident",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "kobo-json"
 version = "0.3.86"
 
@@ -1618,6 +1644,37 @@ version = "0.3.86"
 dependencies = [
  "kobo-net",
  "kobo-xml",
+]
+
+[[package]]
+name = "kobo-page"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "kobo-dom",
+ "kobo-flow",
+ "kobo-js",
+ "kobo-paint",
+ "miniz_oxide 0.9.1",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "kobo-paint"
+version = "0.1.0"
+dependencies = [
+ "gif",
+ "image",
+ "image-webp",
+ "kobo-flow",
+ "miniz_oxide 0.9.1",
+ "png 0.18.1",
+ "resvg",
+ "rustybuzz",
+ "tiny-skia",
+ "ttf-parser 0.25.1",
+ "unicode-bidi",
+ "unicode-script",
 ]
 
 [[package]]
@@ -3692,8 +3749,6 @@ dependencies = [
 [[package]]
 name = "tiny-skia-path"
 version = "0.11.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
 dependencies = [
  "arrayref",
  "bytemuck",

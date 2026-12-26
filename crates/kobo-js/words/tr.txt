@@ -1,0 +1,136 @@
+%relative
+0=şimdi;# saniye sonra;# saniye önce
+0=şimdi;# sn. sonra;# sn. önce
+0=şimdi;# sn. sonra;# sn. önce
+0=bu dakika;# dakika sonra;# dakika önce
+0=bu dakika;# dk. sonra;# dk. önce
+0=bu dakika;# dk. sonra;# dk. önce
+0=bu saat;# saat sonra;# saat önce
+0=bu saat;# sa. sonra;# sa. önce
+0=bu saat;# sa. sonra;# sa. önce
+-2=evvelsi gün|-1=dün|0=bugün|1=yarın|2=öbür gün;# gün sonra;# gün önce
+-2=evvelsi gün|-1=dün|0=bugün|1=yarın|2=öbür gün;# gün sonra;# gün önce
+-2=evvelsi gün|-1=dün|0=bugün|1=yarın|2=öbür gün;# gün sonra;# gün önce
+-1=geçen hafta|0=bu hafta|1=gelecek hafta;# hafta sonra;# hafta önce
+-1=geçen hf.|0=bu hf.|1=gelecek hf.;# hf. sonra;# hf. önce
+-1=geçen hf.|0=bu hf.|1=gelecek hf.;# hf. sonra;# hf. önce
+-1=geçen ay|0=bu ay|1=gelecek ay;# ay sonra;# ay önce
+-1=geçen ay|0=bu ay|1=gelecek ay;# ay sonra;# ay önce
+-1=geçen ay|0=bu ay|1=gelecek ay;# ay sonra;# ay önce
+-1=geçen çeyrek|0=bu çeyrek|1=gelecek çeyrek;# çeyrek sonra;# çeyrek önce
+-1=geçen çyr.|0=bu çyr.|1=gelecek çyr.;# çyr. sonra;# çyr. önce
+-1=geçen çyr.|0=bu çyr.|1=gelecek çyr.;# çyr. sonra;# çyr. önce
+-1=geçen yıl|0=bu yıl|1=gelecek yıl;# yıl sonra;# yıl önce
+-1=geçen yıl|0=bu yıl|1=gelecek yıl;# yıl sonra;# yıl önce
+-1=geçen yıl|0=bu yıl|1=gelecek yıl;# yıl sonra;# yıl önce
+%units
+# akre;# ac
+# bit
+# bayt
+# santigrat derece;1# °C|5#°C;1#°C|5# °C
+# santimetre;# cm
+# gün;# gün;#g
+# derece;#°
+# fahrenhayt derece;1# °F|5#°F;# °F
+# sıvı ons
+# fit;# fit;#′
+# galon;# gal;# galon
+# gigabit;# Gb
+# gigabayt;# GB
+# gram;# g
+# hektar;# ha
+# saat;# sa.;#sa
+# inç;# inç;#″
+# kilobit;# kb
+# kilobayt;# kB
+# kilogram;# kg
+# kilometre;# km
+# litre;# l
+# megabit;# Mb
+# megabayt;# MB
+# metre;# m
+# mikrosaniye;# μsn
+# mil
+# smi
+# mililitre;# ml
+# milimetre;# mm
+# milisaniye;# msn;#msn
+# dakika;# dk.;#d
+# ay;# ay;#a
+# nanosaniye;# nsn
+# ons;# oz
+yüzde #;%#
+# petabayt;# PB
+# libre;# lb
+# saniye;# sn.;#sn
+# stone;# st
+# terabit;# Tb
+# terabayt;# TB
+# hafta;# hf.;#h
+# yarda;# yd
+# yıl;# yıl;#y
+%per
+@/
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/ft;@/ft
+=;=;@/gal
+=
+=
+=
+=
+=;@/sa;=
+=;@/in;@/in
+=
+=
+@/kg;=;=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;=;@/dk.
+=;=;@/ay
+=
+@/oz;=;=
+=
+=
+=
+=;@/sn;=
+=
+=
+=
+=;=;@/hf.
+=
+=;@/y;=
+%speeds
+# kilometre/saat;# km/sa
+# litre/kilometre;# l/km
+# metre/saniye;# m/sn
+# mil/galon;# mpg
+# mil/saat;# mil/sa
+%dates
+ce=Milattan Sonra/MS/MS
+bce=Milattan Önce/MÖ/MÖ
+cop=AM
+ah=Hicri
+broc=R.O.C. Öncesi
+islamic=Muharrem,Safer,Rebiülevvel,Rebiülahir,Cemaziyelevvel,Cemaziyelahir,Recep,Şaban,Ramazan,Şevval,Zilkade,Zilhicce
+islamic.short=Muhar.,Safer,R.evvel,R.ahir,C.evvel,C.ahir,Recep,Şaban,Ram.,Şevval,Zilkade,Zilhicce
+hebrew=Tişri,Heşvan,Kislev,Tevet,Şevat,Adar Rişon,Adar,Nisan,İyar,Sivan,Tamuz,Av,Elul,Veadar
+persian=Ferverdin,Ordibeheşt,Hordad,Tir,Mordad,Şehriver,Mehr,Aban,Azer,Dey,Behmen,Esfend
+coptic=Tût,Bâbe,Hatur,Keyhek,Tûbe,Imşir,Bermuhat,Bermude,Peyştes,Bune,Ebip,Mısrî,Nesî
+ethiopic=Meskerem,Tikimt,Hidar,Tahsas,Tir,Yakatit,Magabit,Miyazya,Ginbot,Sene,Hamle,Nehasa,Pagumiene

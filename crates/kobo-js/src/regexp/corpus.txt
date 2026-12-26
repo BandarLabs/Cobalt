@@ -1,0 +1,600 @@
+.{2,}?	ug	bcbbb	0	0,2
+[\DA-Zb]|a+	img	b	0	0,1
+<D83D><DE00>a[bb\s]b	ig	abbabc<DF>c<1E9E><FF>	0	none
+(?:)	sy	ab<A><39C>	3	3,3
+	ig		0	0,0
+(?!^\x61\ud83d{2}|([a\D<3B1>-<3C9>b]|a{1a).+?)\cJc+?\D	ig	abb	0	none
+(?:\b){2,}?a\B	sg	<D83D><DE01>	0	none
+\S{1,2}	visg	abba	2	2,4
+\w\u0062*\W_	uimg	baaab<212A>aa<130>a	0	none
+\3+	uig		0	error
+	g	<A>c	2	2,2
+	vg	a	0	0,0
+[<4E2D>b]+?(?<3C>=)	uig	<B5><D83D><DE00><390><A><DF><D801><DC00><3A3>_b	0	10,11
+\D{2}bb{0}	vig	cc	0	none
+aa(?-i:c(?:(ba+)c))b{2}	img	aa	0	none
+\Wa|	umg	c	1	1,1
+c{2,}?	uiy	a	0	none
+\u{61}^b+?\d	g	aaaa	2	none
+.	uy		0	none
+^(?!b(?<3C>![^a]a))c?a	uy	abb	3	none
+	iy	<A>b<4E2D>a	0	0,0
+bb	ig	aa<A>babc	0	none
+\2	ig	caa	0	none
+.	uig	<A>bbaba	4	4,5
+b\B(c{0,2}(?i-s:[\x61]*a*a))*?()?	uisg	ababcbcca	0	1,2;-;-
+a	vimsg	bbbb	0	none
+\u{61}A	uisy	aca	1	none
+[b][\s\cA]{0,2}((\p{Basic_Emoji}\Bb))a	vimsy	b<1C6>bb	0	none
+(){2,}?a*a\W	g	cba	0	none
+b{2,}?	usg	bcaaabbc<A>a	0	5,7
+{	y	ab<1E9E><1FD3>cb	3	none
+b{2,}\b[\w\Db]a	isg	a	1	none
+(?=b{1,3}?(?:\w)$)aa\u0062	vimg	 A<E9><3A3><212A>K	0	none
+.	g	2a<3C2>.<A>	0	0,1
+ba[a-ca]+?c|\u{1F600}a+	vmg	b	0	none
+\u{1F600}\Sa{2,}a{2}	ig	a<A>acbbbcba	0	none
+(b)(?<3C>=\Sc+?c??|\B[^a]+b)(\1b{0,2}|[\ua\1A-Z]\1)a	msg	b<A><A>cba	1	none
+\2a]??\w	ig	baaa	0	none
+a	usg		0	none
+(?:{c[Z-a.|)*?{a<DE00>	mg		0	error
+b	vig	<A>	0	none
+c	uimg	<A>caa<A><A>acc	0	1,2
+b*b	uig	a	1	none
+\u{1F600}	sy	bcacabaa<A><A>	4	none
+b+?\u{1F600}|ab*?aa*	uy	ca	0	none
+$\D+	vg	acacc	3	none
+\Dc.<D83D>	img	<D83D>	1	none
+()\nc	vg	b<A><A>a	0	none
+(?:bc)	vg	abba	0	none
+(<2028>{2,}?\s_??|[Z-aba<C0>-<FF>]\n\1{1,3}?){0}<3C3>	g	c<DE00>b<3BC><3C2>a	6	none
+[b-ka]*?\0.	uimg	<A>bcbc<A>	1	none
+\Wab	g	<A>aaa<B5>bb	0	none
+a\b	g	<FF><DE00>a<A>b<3C2>c	0	2,3
+$\n*(?!)|\ude00{0,2}<212A>a\cJ+	vmsg	bb<D801><DC28>	4	none
+a(?<3C>=\x6Baa{0})\p{Uppercase}|a|\B\P{L}{0,1}	vg	bbaa	0	1,1
+\1*(.()){0}	sg	bbbababcb<A>	3	3,3;-;-
+b*([^a\p{Cs}]).{0,2}a*	uig	abbabb	2	2,5;2,3
+(?:b|[\P{L}ba]a)b{1,2}	ug	ba<A>a	0	none
+\P{Any}(?<3C>=a(?: ??))|cbb	umg	babca<A>cBa	7	none
+[bcb]+?c(?<3C>!c)	ug	<A><A>baa	0	none
+(?:(?:b{1,3}?a([\w]{2}\a??))[\cAaba])ab	ig	bbcaa<FF>bba	0	none
+\ud83d\ude00+?(?<3C>![ca-c])|	sg	<A>aabc	0	0,0
+b[\d]	ug	bb<A>bbc	0	none
+ab??()	ug	<A>b	0	none
+-	ig	aca<D801><DC00>	3	none
+\Bb\Bc	ig	aa	0	none
+	vimg	bcS	0	0,0
+(?:<FEFF>\2+?b*)|[Z-a\b<3B1>-<3C9><4E2D>](?:$(b.))\cJ{0,1}	ig	<FEFF><131><1C6><1C5><DF><C9>	0	none
+	mg	bbcba	0	0,0
+\wc{0,2}b	y	ccc<A>bb	0	none
+Sb{12}	vimg	abbac<A><A>aa	0	none
+cc\p{Uppercase}(?=^a*?)	ug	bbaabc	0	none
+	g	<39C><C9>caac<A>	6	6,6
+<4E2D>a	ig	<1E9E><DF><D83D><DE00><A0>bb	0	none
+(?:(?:[^a-ca<430>-<44F>b])c?b)b{0,1}\2\3{0,2}	mg	aabaaa	0	none
+(?:\1(b))[\Sa-b]{2}.	uig	<A>bb<A>a<1FD3>baB	0	none
+	vg	<A>cb	0	0,0
+<130>	uig	aacBc<FB05><D801><DC00>b<A>	7	none
+[^<44F>&&\x61]*\u{61}??	vig	baa	0	0,3
+[^\cAZ-a]	g	<A>c<A><130>a<2028>b	0	0,1
+\bc(?:)?[a\q{aa||b}A-Z]{1,2}	vig	acab<A>ba	0	none
+(?:b)c.{2}	ig	ab<A>bba<A>aa	0	none
+c\P{L}	ug	a<A><A>cc	0	none
+b((.)a\k)	img		0	none
+cab|a+	ug		0	none
+.{2,}(b+\s)*[^\b\d]{2,}?	ug	cc	0	none
+(?:\W??(\1b{0,1}{,2})a|(?:$)\u00+?)+?a{0,1}	img	acaaacb<A>cb	0	none
+	ug	<DF>ac<DE00><A><A><E9>cc	6	6,6
+\ba(?<3C>!\0)\0+?	ug	b	0	none
+((\1|\S\Sb)b){1,2}	ig	aacBb	0	1,5;1,5;1,4
+b{2}a.\W	vig	aaccbbaa	0	none
+<DE00><1C4>	vy	<A>a	0	none
+a)\u{1F600}[^c\0]a|([^\cAa]??)a	ug		0	error
+b\s^	ig	bb<A><A>ba	0	none
+	vsg	bb<3A3><D801><DC00><A><FF>cb	0	0,0
+<3BC>	uimsg	<FB05>bbc<39C><D83D><DE01><3C3><D83D><DE00><4E2D><1C6>	0	4,5
+([^c--b--c]a)a	vg	bcba<A>cb	2	none
+(?:<178>)	ug	<A><44F>ab<FEFF>c<42F>cbS	0	none
+b*(?:\1{2,})\B\1	uig		0	error
+[^a-ba\cA]{1,3}?	uisg	<A>abb<A><A>ab	0	0,1
+(?:a+b)((?:a\ud83d)+?\W(?:<FEFF>)+){0}(a)	mg		0	none
+$(?!a(?<3C>x<3E>\s))	img	<A>b	1	2,2;-
+.{0}[^b\Wb-k](?:\D)a|.	img	bbb<D83D><DE01>	0	0,1
+((?<3C>=[\1\w])b)baa	img	bbabab<3C3>	0	none
+^a\3\W??	img	<FB06>c<A>bcb<A><C9><D83D><DE00>	0	none
+aa	mg	abacbaca	0	none
+.+\d	vmy	babcbc<A>aa	0	none
+\Ba?(?<3C>!(?=\x6Bb{2,}?(b){0}))((?=\cJ)c)*	vig	<A>ccaaabb	0	0,0;-;-
+\S\3}b{0}	ig	a	0	none
+a	usg		0	none
+\n$	vg	ab<A>bb<A>a	0	none
+b\ud83d	ug	ba<A>bc	2	none
+	ug		0	0,0
+((?:..{1,3}?)^|a\2b)	ug		0	error
+\S	uy	abba<A>aaa	6	6,7
+\1{2,}<D>|a?((?!^}{0,2}\cA{0,2})\d)	mg	<C9><130>ccbb	4	none
+\p{scx=Latn}+?<FB05><212A>	vg	b<A>a<FEFF>kaA<D801><DC28>	8	none
+a	uisg		0	none
+(.)*	uimg	abbaaccba	2	2,9;8,9
+(?:A.c{2,}?)a{0,1}|<3C2>a{1,2}	ug	a<C9>b<A><212A>a	1	none
+^[\cA\p{Emoji}\0]\cJ	uig	<A>cbc	0	none
+.	umg		0	none
+[a]	uimsg	baa	0	1,2
+(?!a{2,}?<2028>\k)*S(\B|<A0>b)(b.<3A3>)	g	<A0>ac<1C6>ca	1	none
+	sg	aabbabbb<A>	0	0,0
+b	vimg	bcbaac	0	0,1
+\c\S(?-m:\w\1*|^)\.	ig	bc<130>a<FB05>k<131>	0	none
+a{0}\x61(\p{Lu}(a|(?<3C>!b\p{scx=Latn}?))a|.+a{2,}){2,}?b	uig	<A><A>bcbcc	0	none
+[^[b]A-Z[^\s&&b&&\t&&c]]	vy		0	none
+.??[^\p{sc=Cyrl}\W<C0>-<FF>a]{0}	ug	acaabb	5	5,5
+\bb(?-m:)(\1|)	uimg		0	none
+[\w&&a&&c](?<3C>!a<FEFF>|a\3)	vsg		0	error
+<C9>[<D801><DC28>a\p{scx=Latn}A-Z]?	uimsg	b<A><A>	1	none
+(?:\cJ)([^<44F>\d]b?)()	visg	<FB05><DF><FB05><FB05>-b	0	none
+[a-c](?:b(b)??\B)	ug	<A>	0	none
+<3BC>b	vg		0	none
+(?=(\p{Emoji}<3BC>a)*?)	vimsg	<A0><D>As	0	0,0;-
+a{2}	ug	c	0	none
+	uig	<39C><C9><2028>a<A><130>c<42F>a	0	0,0
+\w<D83D><DE00>[-<430>-<44F>c]	ig		0	none
+b\2.+	g	acbccbaaab	5	none
+((?:(?:b.+?\b|(?:b??b{1,3}?c*)+?$b)\u{61})\D{0})	uisg	c1	2	none
+	g	cabbba	0	0,0
+	vsg	ca	0	0,0
+[(?<3C>c]+	y	<A>cbccaabb	0	none
+\ud3d\ude00(?=)<39C>	ug		0	error
+(?:\d{0}c)(?-i:\W_)	uimg	s<A><39C><D83D><DE00><FEFF><FEFF>b-bb	7	none
+\D(?s:(?-i:a{0,1})$c+)	g	a<A>bcbaba<E9>c	0	none
+b{2,}[0-9b]*?(?ims:(?i-s:)(c)(?:(?!b)b|b(?ims:cb){0}a)??)	mg	cb	0	none
+[^b-ka-b-k](?:\ud83d\ude00)+?	umsy	ac	0	none
+	uimg		0	0,0
+1	y	babbab	0	none
+\1$\k<3C>y<3E>b|	g	babba	3	3,3
+c{1,2}(?:2<42F>|b[<3C2>_]?\n)	usg	_aB	1	none
+[^\8<2028>\b]{1,2}a{0,1}c	g	<A>b<44F>babb	0	none
+\.{1,3}?(?:c[^[^\p{ASCII_Hex_Digit}]b]a){0,2}(b??a){0,2}	vig	2	1	none
+b\W.	uig	a	0	none
+\P{L}a?a\p{L}	ug		0	none
+(?<3C>=ab)(?=(?:$){2}(b|a)a??)(?:b*)+a??|(b)	umg	cbccb<A>bcab	4	4,5;-;4,5
+	sg		0	0,0
+\S	uisg	<A>aa<A>baa	0	1,2
+(?:\Wc{2,})(?:$(b){2,}?.{0,2})b	visy	b	0	none
+\2(?:.|b()){2,}?	g	s<A0>bb<C9><D801><DC00>a<A>	0	none
+(?:a)?	ig	cba	1	1,1
+(?:(?:b\B).|.(?:\07{1,3}?()||<1C6>\1<130>{2,}))	g	<D83D><DE00>c<3C3><42F><3BC>	0	0,1;-
+\w	umg	aba<A>	2	2,3
+<D83D><DE01>	g	bb<A><A>a<4E2D>baaa	0	none
+((.+<D83D><DE00>|\W)*)<3A3>	uiy	<A>b	0	none
+baa	mg		0	none
+	uig	b<1E9E>.<2028><FB05>a<1C6>1b<A>	0	0,0
+	sg	<A>a	0	0,0
+\S[<3B1>-<3C9>bbc]	g	<39C>b<B5>bcac	0	0,2
+a{0,1}	uig	<44F>baaa<A>c	0	0,0
+\W\P{Any}?(?:(?:))	viy	cbb<A>	3	3,4
+(?=(ab))a(?:).+	uimg	ba<A>abba<A>b	0	3,7;3,5
+--b	visg		0	none
+\bba[^\x4]|\s(?:b)|	ig	bbaa	0	0,0
+\ud83d\ude00a{1,2}b*	uimg	accbbcc	0	none
+b{1,3}?\a\1	iy	<3C3>Ac.-	0	none
+\u0062	uimsg	bbb<A>a<A>cbaa	0	0,1
+\a.	iy	b<178><A>	3	none
+(?<3C>!S[^<1C6>\t<39C>][\p{Cs}]{2,}?)	usy	<1C4><130>baa2bc	0	0,0
+\0(?=(?:ca|(?:){1,2})[\wZ-a]{1,2})	ug	Ab<131>c<A>acc	4	none
+\2{2,}b{0,1}\c|ca	mg	a<A>ccac	0	3,5
+.[^a]^	uisg	<A>b	0	none
+b.	mg	a	0	none
+\d??\u{1F600}{1,2}	ug	<3C2>bcksa<FB05>a	0	none
+(b|b+a)ab	vy	bscaa<FF>	6	none
+	g	cbbcabca	0	0,0
+(?:[\b]a\ud83d{0,1})(?:<178>b.{1,2})a*	uimg	aabac<E9>baca	0	none
+(?:a)b(^|[<3B1>-<3C9>0-9]{2,}[^\W]+?){0}	vmg	bcca<A>	1	none
+\2*[^\S]c\1	sg	abaa<A>bb	0	none
+\2a((){0}[\377]??[cba])?	iy	bbabab	3	none
+(?:(?:))a(?:^\ude00<D801><DC28>|\x61<FEFF>{0,2})?<2028>?	vmsg	a2	0	0,1
+	uy	acb	3	3,3
+[\p{Changes_When_NFKC_Casefolded}--\q{|b|bb}]c{0}b(a^){0,2}	vsg	a	0	none
+a	ug	bbbbbb	0	none
+.<39C>	vig	c<A>a<A>	0	none
+\B|b[\q]	isg	ba<D>b<E9>baccb	0	1,1
+1|a.??(())	ig	a<FF>ba	0	0,1;1,1;1,1
+(?:<39C>\S)|a(<FB05>)	vimsg	<FF><D><A>ba<131><A><D801><DC00>	4	none
+(?<3C>!^(?!b*.))	uimg	<4E2D>cbbaa<B5><A>a	0	0,0
+	g	b	0	0,0
+b{2,}?	sg	ab<A>a<D801><DC28>	0	none
+\3	ig	ab	0	none
+	g	bbbaba	0	0,0
+[^\cAc]	y	bab	0	0,1
+|.{0}	g	abbcbbbaa	0	0,0
+\W{0,2}|<39C>^	visg	<A>bbb<A><1C5><FB06>c	0	0,1
+.[\d]*	vimsg	<C9><D83D><DE00><C9><178><FEFF><212A>	0	0,1
+(?<3C>=)a{2}c	uimg	a<FEFF>cbbab	0	none
+\3(ab{0,1}){2,}?a(?:a|\2)	ig	ca	2	none
+\ud83d\ude00??	y	b	0	none
+bb\n{1,2}\p{Lu}|(?:((?:(?<3C>y<3E>c) \W)<A>)\S)\W*	ug	<A>ccbb<A>b	0	none
+(?:\u0062+|(?:_\0)  )\2	umg		0	error
+	uiy	a	0	0,0
+c(?:.??){1,3}?	ug	bbbaaabac	0	8,9
+	ig	a-b<A>abb	0	0,0
+\P{Uppercase}??\u{61}	umsg		0	none
+<130>	vimg	bc<A>	0	none
+b*	uig		0	0,0
+\n*[\P{L}a\P{Ll}]	vmg	a1bacc<A>ba	0	0,1
+a|\2c	ig		0	none
+[\b&&\q{<4E2D>}&&\s]\u{61}\d+b	vig	a<130>c<1C4><1C6>ac<A>	6	none
+\2	vg		0	error
+	vg	<130><DE00>_<A>a<A><B5><44F>	0	0,0
+b{2,}	g	caac<A>baab	0	none
+c[<2028>]?[<2028>b]	ug	a<3BC>a<B5><A><D801><DC00>_	0	none
+a[ac]a*??:(?!a*[^[a\p{scx=Latn}\0]\cA]))	vig		0	error
+<D801><DC00>*?[<FB06><A0><1C4>\x61]*	ug	<D801><DC28>b_<D801><DC28><DF><1FD3><178><1E9E>	0	0,0
+(\s){0,2}	isg	baa<A>cbabab	0	0,0;-
+(?:\B.(?<3C>=B+\8b{2,})){2}a	mg	 a<D83D><DE01>b<39C>aaaab	10	none
+]b{0,1}	g	b<A>caab	5	none
+((?:\W){1,3}?](?!))b?|$(?:<D83D>{0,1}a){0,1}	ig	bb<1C5>cca	3	6,6;-
+(?:a|aaa){2}	uisg	cabba<A><D801><DC00>ab	0	none
+(\x)a?\W{2,}?\u0062	isg	bbaacba	1	none
+a	g		0	none
+cc	ig	a<A><A>cac	1	none
+c(?:\w\3*c)(b{0,1}(abb)*b)*||\B	y	bc<A>acbb	0	0,0;-;-
+	usg	b<A>	0	0,0
+aa	vg	bbca<A>b	0	none
+{+?	mg	<A>bc<A>cb<A>	3	none
+\S\ud83d{1,2}(?<3C>!<E9>)	ig	<D801><DC00><A>-b<1FD3><A><1C5>	0	none
+(?:\B<39C>??\ud83d)[<430>-<44F>]b|a(($ *[a-])+^){0}	uy	b<A>aab	0	none
+b?	vmg	aa<A>	0	0,0
+a{0,1}\W[\s]a	sg		0	none
+[^<D801><DC28>A-Z\D<3B1>-<3C9>]+?(?=$)	umg		0	none
+(b??)(?:|a(?:cc){0,1}a){0}	iy	aaa	0	0,0;0,0
+(?:([<D83D><D801><DC00>]<C9>{2,}\3)|\x6B)	uig		0	error
+	uig	a<1FD3><178>	0	0,0
+|\p{ASCII}*\q{ab}<131>\S(?:a+(?:\3+^<DE00>)){0,1}	vimg		0	error
+a??	vimg	aa	0	0,0
+a	img	a<A>baaaba	0	0,1
+.	usg	<1C5>ab<A><FEFF>c1A	0	0,1
+([0-9]|a??){0}(b{1,3}?()\2|<4E2D>){0,2}|	y	<FEFF>	0	0,0;-;-;-
+a*?	g	a<390>baabaa	7	7,7
+.{1,3}?	sg	<B5><2028><D83D><DE01>	0	0,1
+\B\p{Lu}|	uimy	<39C>ba<D801><DC28>bb	0	0,1
+a*?a{0}\P{Uppercase}{1,3}?b	umg	abbbcc<A>a<A>	0	0,2
+\w+?(?<3C>!<DF>+\1{2})[^ab-k]?$	sg	c	0	0,1
+|a[<430>-<44F>a[\S]]??[<B5>[<D801><DC00>b-k]]{2,}?	vig	kb<17F><2028>bb	0	0,0
+|bc{2}	ug	a	0	0,0
+	sg	<A>cbbb	0	0,0
+^	uisg	a<39C><FF><3C3><A>2	0	0,0
+(?:(?:){1,2})<D83D>{1,3}?<B5>\3	uy		0	error
+A{2,}	visg	aa<39C>	0	0,2
+(?:){2,}?	uy	c	0	0,0
+.	umsg	2b<3A3>_<FB06>b.	0	0,1
+	ug	<3C2><44F><17F><DE00>b<A> a<A>	0	0,0
+\D	ug	c<A>ca<D83D><DE01>bba<A>b	0	0,1
+(?:k\1{0,1})[a]c{2}\W{1,2}|b{1,2}[^c]??	g	aaabbc	4	4,5
+	uisg	b<A>aa	0	0,0
+(<1C6>{0}(\Da)a)(?{1,2}:\1b{0,2}	uimg		0	error
+|\ude00a<FB05>\ude00+	vy	<390><3BC>b<A>	0	0,0
+a(b{0,2}c)a*?c*?	ug	bacbcabc<3A3>	0	1,3;2,3
+	uig	<A><4E2D>b	0	0,0
+\b\u0062*|\2??(?<3C>=b)(?:(?:\3b*a+))a{0,2}	ig	cc<A>	0	0,0
+b((?<3C>!\n.\b))(?:\1)|b+	uig	babba<A>ca	0	0,1;1,1
+[^c\P{Any}]*?\u{61}\p{Alphabetic}	vg	aBca	0	0,2
+.	vg	c<131>cacabbbc	0	0,1
+^a	vig	abaaaba<A>b	0	0,1
+(?<3C>=.+?)	g	<D801><DC28>bc.<FB06><A><1C5><A>	3	3,3
+[^<FB05>\b]*<3BC>2|.	uimg	<A>c<A0><A0>	0	1,2
+a(?=c(?<3C>![a]a))\a|	isg	caa	0	0,0
+(?:c[\D<430>-<44F>\x61<D>]\b|\1)S	uimg		0	error
+b	g	2<A>bka<17F>	2	2,3
+[\u006<D>]{1,3}?\k<3C><3E>	ug		0	error
+	mg	b<D>baaabcba	7	7,7
+	umsg	aaaaa	0	0,0
+|\p{ASCII}?	vsg	b<A>c<17F><B5>a<178>	4	4,4
+b(?:a[^\bcab]){0}a{0}[a\p{Uppercase}]	uisy	bcbaba	0	0,2
+(?:s{2,}(?:^\2))	vig		0	error
+	usg	ba<3C3>bb	0	0,0
+(?i:b)	ug	baacbbcb	0	0,1
+b{0}	uig	<A>cab	0	0,0
+|<A0>+.*	uig	<178>	0	0,0
+(?:b)??^	ug	baa<A>c	0	0,0
+\b	uig	K<2028>c<A>bacaa<A>	0	0,0
+b{0,2}	vg	c	0	0,0
+	viy	caba<A>caaa	1	1,1
+[^\dcZ-a]{0,2}ba{0}	usg	b<A>abbc<A>c	0	0,1
+b{0,2}a(?!((?:\S*?)ab)\W)	uimg	aaca	0	0,1;-
+\s{0}	vig	b	0	0,0
+[\bba\D].$.*?	ug	<A>caabcabb	0	7,9
+	vig	aaabbb<A>a<A>	0	0,0
+\p{sc=Cyrl}{0,1}|<3C2>\B\p{Script=Greek}{0,1}[c]	uig	<A>a<1C4>	0	0,0
+|	img		0	0,0
+.b*?[^ab0-9][b-k]	umsg	ba<D83D>baaba	0	1,4
+	uig	a<131><A><A><212A>b<4E2D>S	0	0,0
+(?<3C>z<3E>b)(?=.a??)	umsg	b<A>ac<DF>aa<178>	0	0,1;0,1
+(?:a)(?:b{2}|$)	uig	bbcbba	0	5,6
+((?!a*(bcb)|bc.{2}|.{1,3}?b+?\cJ))+|\2ba{0,1}	g	c	0	0,0;0,0;-
+^[^ba]	vmg	ca<A>b<A>a<A><D801><DC28>	0	0,1
+a\u{61}*a+	vig	ba<A>baaaab	0	4,8
+[^c]|ca	imsg	bbaca<A>ba	0	0,1
+	usy	acccba<A>	0	0,0
+	imy	aaaba<A>	0	0,0
+|a	uy	a<A>ba	0	0,0
+	ug	abbba<DE00>cb	0	0,0
+	sg	aba<44F>ccaa<A>b	0	0,0
+\p{scx=Latn}*(S{0,2}^)^(1??[^<D83D>]*|<130>aS*?)	ug	<3C2>abba<A><A>b<A>	0	0,9;0,0;0,9
+	ug	bbababbb	0	0,0
+\1	vmg		0	error
+	g	aba	2	2,2
+(ba)b()|\u{61}|[<3C3>--\d]	vsg	c<A><A><A>cab<E9>a	3	5,6;-;-
+\S*?	sg	aaaaabbac<A>	0	0,0
+\b	ug	aaa	0	0,0
+\B{1,}ac{0}	g		0	error
+\p{L}<FB05>{0}<130>(?:(\1*?){1,3}?.a|){1,2|	g	aK<DF>a.cb	5	5,5;-
+	vimsy	c	0	0,0
+(a|(c*?)){2,}\2+?	g	c	0	0,0;0,0;0,0
+\p{Script=Greek}{0,1}\d{0,2}(?:[^<D83D><DE00>\n]*.)	usg	<17F><2028><130><A>	0	0,4
+((\1)?){0}	ig	bca<A>bba	0	0,0;-;-
+a|\2.c{2,}?(?:a){0}	ug		0	error
+(?:|b*?\b(?!)|b{2,}\ka<3E>)\nb()	ug		0	error
+	ug	<A>c<E9><A>	0	0,0
+c[<DF><430>-<44F>]+	uig	bbc<44F>	0	2,4
+\1c(?s:)	umg		0	error
+\3{2,}a|(?<3C>!(?:aa$){*\2)$	sg	<A>c	0	2,2
+	umg	<A>aa	0	0,0
+\ud83d\ude00a\1??a|(?<3C>=a)	vg		0	error
+	uig	aaa<130>aacaa	0	0,0
+b	vg	ccbb	0	2,3
+b	mg	ab<17F>a	0	1,2
+|\1(.)	uimg	ab<C9>aaba	0	0,0;-
+<FF>\k<3C>a<3E>(?<3C>}{2,}	ig		0	error
+[^b]|^|\D\P{Ll}{0,2}	ug	cb	0	0,1
+(?<3C>!a.(bbc{0,1}))b|	mg		0	0,0;-
+.|.(?s-i:)\2(\b.{1,3}?b)	msy	a<A><A>cb	0	0,1;-
+\w(?<3C>![^\0c\x61<130>]|\3.)	ug		0	error
+[aA-Z<C0>-<FF>\q](?:){1,3}?[<D83D><DE00>-<D83D><DE05>a\cA]	isg		0	error
+<131>{0,2}|<D83D><DE00>??<1E9E><390>?((?:<131>??))+?	ug	<44F>k	0	0,0;-
+^[\0\cA\p{ASCII_Hex_Digit}<44F>]a{0,2}|c	uiy	a<A><4E2D>b<E9>a<1FD3>	0	0,1
+b	ig	babbbba<A>	0	0,1
+|<1FD3>{2,}?()	uig	2<A><A>	0	0,0;-
+\w*	g	bac	0	0,3
+\cJ[[c]c]	vig	<A>caa<A>babab	0	0,2
+ba|b{0,2}|(\B\1)a	g	a	1	1,1;-
+[b<3B1>-<3C9>]	sg	b	0	0,1
+.	ug	aa	1	1,2
+\3*	visg		0	error
+	uisg	ba	0	0,0
+	umy	cbaa	0	0,0
+(?=ab)*	mg	<A>aSb<A><A>ba	0	0,0
+b	uig	bccakaab	0	0,1
+	isg	ca	0	0,0
+\P{L}(?<3C>=b<131>+(b{0}c*|[a\p{Script=Greek}].+|)|\3)	uisg		0	error
+	umg	bbcbbaa<A>c	0	0,0
+(?:\1(\p{ASCII_Hex_Digit}\2)b)*?|(?:.+?)a	vg		0	error
+[c--\q{}--[^\p{Basic_Emoji}ab]]\u{1F600}*?	vg		0	error
+(b{2,}?\ude00)??	viy	bbc<A>ba	0	0,0;-
+^(?:[\s]\s|(?:[^a-c<430>-<44F>]))||aabb	ig	cbaaaacaa	0	0,0
+(?:c{0,2}(\s((\s{2,}?ca{0,2})*?))[^bb-k\x4c]{0})*.(?<3C>!b^)	img	ac	0	0,1;-;-;-
+[b]*a{*	g	ab<A>a<A>bac<A>	3	3,4
+.(?:|[a]\1\ude00{1,2}|(?:$)|ba?)[aa-cb-k]	iy	ccbccaba	0	0,2
+|{(?:\u{1F600}\S*(){2,}?){0,1}|a	mg	baca	0	0,0;-
+\1|(?=)	isy	aca<178>a<130>	0	0,0
+(?s:\3c*){0}a	ug		0	error
+|[aaa\w]\2+?b{1,3}?\2{2,}?|[a-a](?<3C>!)a\c|\b.{0,2}b	imsg	caabbabbbc	10	10,10
+(?:$|(?:a?)(?<3C>=a\x61<FF>)^)	uig	aaabbaaca	0	9,9
+\b((?-m:c.\D)+?b){0,1}	sg	b<B5>c	3	3,3;-
+B*?	uig	<A><C9>	0	0,0
+{2,1}.{1,2}<1C4>+\2a	g		0	error
+b|{,2}|(?:\2{(?:<DE00>+)+|\W$)	isg	<3A3>ba-<42F>a <131>a	1	1,2
+(?:<A0>[b\Dc])??	umg		0	0,0
+|	vy	ababb	0	0,0
+a*	ug	cbbbccaca	0	0,0
+	g		0	0,0
+aaa{0}	g	c<A>bcabb<A>aa	0	8,10
+	ig	c<A><A><A><1C6>b	0	0,0
+\0{0,2}b	uimg	cb	0	1,2
+	uimg		0	0,0
+	img	ccacab<42F>aaa	0	0,0
+\Wc?|b*	isy	ab<1C6>cbac<FB06>	0	0,0
+(b+?|a)	vig	bc<A>	0	0,1;0,1
+$	sg	bb	1	2,2
+a*	uisg	cbA	0	0,0
+\s(?:.?\k<3C>z<3E>)	vg		0	error
+|b	uig	acbacb	0	0,0
+\B|\cJ(?:\p{sc=Cyrl}){0,1}a(a)	ug	baba	0	1,1;-
+\S{2,}	vig	<130><A><39C><D83D><DE00><D>cb<DF><B5>	0	2,5
+	ug	<A>ac<FB06>aac	0	0,0
+a	isg	bb<A>aa	0	3,4
+c\1(b*\2^){1,3}?(a((?i-s:c(?:)\B)){2,}?b){2,}?|b	ug	abbabab	0	1,2;-;-;-
+\ud83d\ude00[\n]{1,3}?|(?!\3(a(a*))]{1,3}?)	g	aaab	0	0,0;-;-
+\2*?(){2,}	isg	<D801><DC00> S<130><390><A><A>A	8	8,8;8,8
+	umg	abba	0	0,0
+	ug	b<A>aba<D83D><DE00>abba	0	0,0
+a[b\D<3B1>-<3C9>]b{0,2}\b|	vg	<A>aaacbb	0	0,0
+^	g	bcabb	0	0,0
+\D[b\400\x]a\3*?|<D>\aa	ig	bab<A>bbbab	0	5,8
+	ug	b<2028>b	0	0,0
+(?=b(?<3C>=(?!c))b?)[^b&&[\p{Emoji}]&&a&&b]	vsg	ab<A>a<A>	0	1,2
+\x61\b(?:[b-k<17F><2028><17F>]<FB05>){1,2}|\3+?\3{0}	uiy		0	error
+	mg	ccc	0	0,0
+c{0}	ug		0	0,0
+\W(\1??)(?:(b)??)\1{1,3}?	g	A-<E9><A><B5>ab<212A>	0	1,2;2,2;-
+[\D]|K(\W{0,2}.{1,3}?\w{0,1})	mg	cabbbb<A>	0	0,1;-
+^	uimg	bbb	0	0,0
+[^\d]	mg	b<A>	0	0,1
+\u0062	isg	<A>cbab<1FD3><A>a	0	2,3
+	vg	a<A><A0>1<4E2D><A>ca<2028><1FD3>	4	4,4
+b\p{Alphabetic}	vimg	baabbbaba	6	7,9
+u{1F600}	uig		0	error
+[<430>-<44F>ba\d]	uig	baacaabcca	0	0,1
+	umsy	aa<A>	2	2,2
+	vmg	a	1	1,1
+a	mg	<D83D><DE00>a	0	2,3
+<1FD3>??|(?<3C>!(\1{2,}?[^\cA<4E2D><DF>])\.+?s)	vsy	bb	0	0,0;-
+	umy	<130>b<A>cbaaac	1	1,1
+b[\D\s\c]	g	aabbabac1	0	2,4
+.a|\Ba{0,2}(?!){0,1}	ig		0	0,0
+	uisg	cababa<A>b	0	0,0
+.	uig	ba<A>aaabab	3	3,4
+.*\B[^bb]+?\2+?|a	vig		0	error
+b<3BC>*	ig	_a<1C6>b<A0>	0	3,4
+	mg	a<A>	1	1,1
+(?:b?a?^|(|[bA-Zb]{1,3}?\1|(?=\W\B))ba??){2}|(\b)+[^b]	g	cbcba	0	0,0;-;-
+(?<3C>=)	sg	2bB<A>ca<1FD3>A	0	0,0
+	ug	caac	0	0,0
+a(?:((?:\1\2{0}).)c{0,1})*	visy		0	error
+-?	umg	kS_ba<A>ba	0	0,0
+(.{0,2}b{0,2})	g	bca<A>bbcaa	0	0,2;0,2
+\D.{0}	sg	cbacbbaba	0	0,1
+[^\q{ _a|<D801><DC00>}<17F>\t]	vsg		0	error
+<39C>*\2{0,1}	ig	abbb	0	0,0
+()	uig	ac<A>b<A>c	4	4,4;4,4
+(?:.--b+)<3C>+?|c	vig	cbabc<A>aca	0	0,1
+.??	ig	<A><A><A>a<A>bb<A>cb	0	0,0
+b[b\p{ASCII}]	ug	a<2028>bab<A>ab<A>a	7	7,9
+(aa{0,2}\8)|	ig		0	0,0;-
+c+(ac*){2,}?	mg	b<A>bbabcaa	5	6,9;8,9
+<3C><FB06>+*c	umg		0	error
+.{1,2}|(b\8??(?-i:a|)?)??\S*{,2}	isg	aa<A>c	0	0,2;-
+|b<FB06>(.{0,1})	g	b<3C3><212A>.bcb	0	0,0;-
+a{0}	ig	caa	0	0,0
+	g	babbabb	0	0,0
+\1*[b]{2}|[^\8b]*	g	aa	0	0,2
+cc(?i:a[ab\db]{0,1})(?:\2.+b{0,2})+?|(?:a[^b-kbZ-aa-])	ig	a<A><A>	0	0,2
+b\S??	uig	b<B5>a	0	0,1
+<A>	g	B<A>c<D801><DC28>	0	1,2
+(a|(c*?)){2,}\2+?	g	acaabbba	0	0,4;3,4;-
+	g	_ccaaK	0	0,0
+((?=|b(?:(?:)){1,3}?b)|bc{2}c{2,}){2}$	ig	b.bac<A>	0	6,6;6,6
+a+b[b-k\w]	mg	abab	0	0,3
+b{0,2}	ug	bb	2	2,2
+$	visg	bab<A><A>	4	5,5
+|	uimsg	<1E9E><D83D>	0	0,0
+b	uig	<A>bb<A>c	0	1,2
+(?!aa+c)	usg	aac	2	2,2
+a+.|b<130>	isg	<2028>caa	0	2,4
+	ig	a<A>c	0	0,0
+	ug	a	1	1,1
+	vig	A	0	0,0
+	uisg		0	0,0
+a*	vmsg	aacbba<A>	0	0,2
+	ig	b<1C6><A>aabaa	0	0,0
+\ud83d\ude00+?(?<3C>![ca-c])|	sg	<DE00> b<1E9E><44F>c<3A3>	0	0,0
+(?i-s:\p{White_Space})c|\n|.{2,}?(a)(c{2,}?.+?)\w	uisg	b<A>	0	1,2;-;-
+b{1,2}|\Dc	mg	bb	0	0,2
+(?i-s:)a(?:\3aa+?)|c{2,}?b	umg		0	error
+a	uisg	<FEFF><DE00>a<A>B<3C3>S	0	2,3
+	vg	<A><3A3><A><1E9E>a<D><DE00>	0	0,0
+\2.*c{1,2}(?-i:b{2,})	ug		0	error
+a?((?!\b)\p{Basic_Emoji}|^(?:a*?))aa|\1	vig	aa<A>accbba	0	0,2;0,0
+(|(?:)+(?:\k<3C>x<3E>??))\a[^\W\w\D]{0,2}	ig	aaabb<A>aca<A>	0	0,1;0,0
+\w	vg	abcb<A><A><A>	2	2,3
+\-??	y	a	0	0,0
+(a{0,1})	uimg	abab<A>cb<D>b	0	0,1;0,1
+[bZ-a]*	g	b	0	0,1
+	ug	bb<A>aba<D83D>a	0	0,0
+\2{0}(?=){2}a(?=c{0,1}.{0}b)|(?:b{2,})	g	a<FB06>bbb<A>a	0	2,5
+S{2}(?:b+?|\ud|e0)*\cJ	vimg		0	error
+	vig	b-<D83D><DE01>	0	0,0
+[^<3C2>\b]\D	uig	<A>bcbb	0	0,2
+ {0,2}\2+?c{0}(?<3C>z<3E>(?!(a+c{1,2}){2,}?)){2}	vsg		0	0,0;0,0;-
+a[b\D<3B1>-<3C9>]b{0,2}\b|	vg	a	0	0,0
+a(?<3C>![^\dc]{1,3}?b)c.	vg	<A>cabaacab	4	5,8
+(?:\3(?:(?:.+)+ ))?<17F>{0}	uig		0	error
+|<3C3><1C4>|<3BC>*?\S+k|\n	vy	<D83D>b<1C4>Aa<A><A><2028>	0	0,0
+	umg		0	0,0
+^[b]??|\u00(?<3C>=c[\b<C0>-<FF>]+)	mg	<D83D><A><A>	0	0,0
+<FEFF>*.|a<DF>{1,2}\3+c*	viy		0	error
+a	g	<A><A>a<A>aa	2	2,3
+.?b{1,2}	vg	<B5><A>aab	2	3,5
+	uy	bbc	0	0,0
+	ig	bba	2	2,2
+	ug		0	0,0
+	ug	<E9><3A3>	0	0,0
+\D	vsg	<1C6><E9><A0><DF>a	0	0,1
+	my	ba	0	0,0
+	ug	acbb	0	0,0
+a{0,2}$($){2,}?	uig	a	0	0,1;1,1
+^	ig	<1C4><17F>a2<212A><1C5><A>	0	0,0
+	ug	b<A>baa<A>	0	0,0
+\p{Changes_When_NFKC_Casefolded}*(?:[[^c]]{1,2}<B5>*|){2,}?	vy	ab<1FD3>b	3	3,4
+	uisg	caaa<A>aa	1	1,1
+	uimsg	babcaacaaa	0	0,0
+b|(?:b{0})a\b\W{0,1}	ig	abc	0	1,2
+a+?	g	ba<A><130><178>	0	1,2
+\D+|-(?:\2\1*[\S\c]{1,3}?|[\s]*(?:(?<3C>=(?:b*))){1,3}?.?)	iy	b	0	0,1
+a*.\B	g	<1C4>ac	0	1,2
+a{1,3}?|[c\x61\q]	g	a<FF>bbcb<A>	0	0,1
+\u{61}{0,2}	vsg	<A>bc<1E9E><A>bbccb	0	0,0
+a*((?s:[bc\W\cA]b\0))a|c{0,1}\S	img	<A>cbaa<A>abb	0	1,3;-
+\S	uy	bbab	2	2,3
+(?:(?:b\B).|.(?:\07{1,3}?()||<1C6>\1<130>{2,}))	g	<DF><A>a<2028><39C>b	3	4,5;-
+<3C2>{2,}||(?:\d)[\D\p{Cs}\q{|<D83D><DE01>aa}]	vg	b<1C4>b-<A>b	3	3,3
+b	vig	ababa	0	1,2
+	umg	abbbba<A>	1	1,1
+b	ug	b<212A>abbbc	0	0,1
+\s	uig	c<A>cbbaab	0	1,2
+b??.\p{scx=Latn}+	usg	ba<A>	0	0,2
+c	sg	acba	0	1,2
+(?!((?:){0,2}[^baa]{1,2}){0,2}(?:\07|a($)(?i:c)){2,}?)b	mg	cbbaba	0	1,2;-;-
+	ig		0	0,0
+a+?	vig	ab	0	0,1
+[\D\cA0-9c]+(?:c[c].||(?<3C>!b|)(?<3C>=)|a{0,1}){1,2}	sg	<A>b<A>bbcaab	0	0,9
+(?:?=a)c\x6B)|]{2}b{1,2]}[\naba]+[\07<C0>-<FF>]	imy		0	error
+	g	cabaaacb<A>	0	0,0
+b(\w*a[\q{abb|c}a])\w{0,2}	vig	bcaaaab	0	0,7;1,6
+a	uig	bbccb<A>caca	0	7,8
+[a]	uig	<390>abbakab<D>c	0	1,2
+|b	ig	bb<A>baa	0	0,0
+	uy	a<A>abaa	0	0,0
+[\0-a]{1,2}(?:(?<3C>!a{0}c)\B)	ig	 <D801><DC00>ab	2	3,4
+[<3A3>\u0062](?!^)	uig	<130>ka<FB06>b<3BC><DF><A>	2	4,5
+	ug	<3A3>ba<D>Aa	0	0,0
+a*?\3	vg		0	error
+[a]\B|(?!aa\-)+?	imsg	a<A><A>baaab	2	2,2
+a(?!c+\b\P{L}+)	uig	babbbaab	0	1,2
+	sg	<FB06>b<A>	0	0,0
+(?:b\D{0})\3+	uisg		0	error
+a??(?i-s:\P{L}b{0,1}a+)*	uig	bbbbc<A><A>b	0	0,0
+b|(?:\s)	g	a<1E9E>bacaacba	0	2,3
+\P{Any}(?<3C>=a(?: ??))|cbb	umg	baacbbba	0	3,6
+[<430>-<44F>\0-a\0-a]?	uig	bac<A>a	0	0,1
+(?:(?<3C>=[<3C3>]*(<D83D><DE00>)?\x61?)){0,1}\w	ug	bacba<A>b<A>b	2	2,3;-
+[\q\u\S]{2}|\D[\Wa	ig		0	error
+-\2\2||a*?(?<3C>!\S-)(\2)??[^<C0>-<FF>\07\377Z-a]{0,2}	g	<A>b<FF>k<C9>a<1E9E>aa	9	9,9;-
+c*?	img	<178>	0	0,0
+(){0,1}|^c+	uimg	aaab	0	0,0;-
+...	uig	a<DE00><A>abbbc	0	3,6
+.a.\s*	vg	babbaa<A>aba	3	3,7
+ab([<C0>-<FF>a]b+((?<3C>!))|^)|(?:b*?a)(?:b)b|	msg	b	0	0,0;-;-
+^|b*	imsg	aa<44F><A>a	0	0,0
+	g	baaaabb<A>	0	0,0
+	mg	<A>c<A>a	0	0,0
+	img	aa	2	2,2
+[\w\p{ASCII}]c+?	ug	<2028><D83D><DE01>aac<390><B5>a 	0	4,6
+c	usg	c<B5>	0	0,1
+[\D]	ug	bacbabacbb	9	9,10
+.	umg	<A>cbba	0	1,2
+	uig	S	0	0,0
+c{0,1}(?<3C>=a{0,2}c)	ug	cbbbba<A>	0	0,1
+\S[<3B1>-<3C9>bbc]	g	<1FD3>ca	0	0,2
+a\x61{1,2}	uisg	cbaaab	0	2,5
+|[^a0-9\u0062]{2,}.{2,}?<DF>+?	uimg	<FB06>bbccA<FB06><DE00>	2	2,2
+a^|bb\2*|\w{0,2}\3{2,}|a*?	ig	bacab	0	0,0
+a{2,}b{1,2}	umsg	cbaaaabb	0	2,8
+c*?	vimsg	<A>bbabb	0	0,0
+\p{Uppercase}	uisg	abc<DF><D83D><DE01><A>a.c<A>	0	0,1
+a*	ug	aaa<E9>a<D>	0	0,3
+\1{2,}($\cJ\s|)*?	vy	a<A>c<130>	0	0,0;-
+\3	vg		0	error
+a	uig	abaaabbb	0	0,1
+	uimg	a<390><A0><D>b<FEFF><A><44F><44F><A>	0	0,0
+\b(?:.)	g	<A>accbaca	0	1,2
+\Sa	ug	ba<A>bb	0	0,2
+\s	mg	a<A>ab<A>b<A>	0	1,2
+	vmg	b	0	0,0
+	ug	<2028>	0	0,0
+a.[^c&&b&&\q{a}&&\cA]	visg	abbbc	0	0,3
+.\x61??a	ig	bcaa	0	1,3
+\S??	uisg	Kb<D83D><DE01>k<390>a<2028><DE00>	9	9,9
+b(?<3C>=[a-c\D]*?)[^\db\t]	sg	baabb<A>caa	0	0,2
+a\w{1,3}?	ig	bbaab<A>baa	0	2,4
+	vig		0	0,0
+\cJ{0,1}a\x61*?	uimsg	a<A>aab	0	0,1
+\k<3C>y<3E>*\d|	vig		0	error

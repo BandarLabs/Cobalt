@@ -1,0 +1,1004 @@
+//! Numbers with units, and the arithmetic of `calc()` and its relatives.
+
+use kobo_dom::token::{Num, Tok, Token, Tokenizer};
+use std::rc::Rc;
+
+/// A place in a row of tokens. White space is left out of the row; where it
+/// matters it shows as a gap between two tokens.
+#[derive(Clone, Copy)]
+pub struct Cur<'t, 'a> {
+    pub toks: &'t [Tok<'a>],
+    pub at: usize,
+}
+impl<'t, 'a> Cur<'t, 'a> {
+    pub fn new(toks: &'t [Tok<'a>]) -> Cur<'t, 'a> {
+        Cur { toks, at: 0 }
+    }
+    pub fn peek(&self) -> Option<&'t Token<'a>> {
+        self.toks.get(self.at).map(|t| &t.t)
+    }
+    pub fn next(&mut self) -> Option<&'t Token<'a>> {
+        let t = self.toks.get(self.at).map(|t| &t.t);
+        self.at += usize::from(t.is_some());
+        t
+    }
+    pub fn done(&self) -> bool {
+        self.at >= self.toks.len()
+    }
+    /// The next word, in lower case, without going past it.
+    pub fn word(&self) -> Option<String> {
+        match self.peek() {
+            Some(Token::Ident(s)) => Some(s.to_ascii_lowercase()),
+            _ => None,
+        }
+    }
+    pub fn take_word(&mut self, word: &str) -> bool {
+        let is = self.peek().is_some_and(|t| t.is_ident(word));
+        self.at += usize::from(is);
+        is
+    }
+    pub fn take(&mut self, t: &Token) -> bool {
+        let is = self.peek() == Some(t);
+        self.at += usize::from(is);
+        is
+    }
+    /// The name of the function that begins here, in lower case.
+    pub fn function(&self) -> Option<String> {
+        match self.peek() {
+            Some(Token::Function(s)) => Some(s.to_ascii_lowercase()),
+            _ => None,
+        }
+    }
+    /// What is inside the bracket that opens here, going past all of it.
+    pub fn enter(&mut self) -> Option<Cur<'t, 'a>> {
+        self.peek()?.closer()?;
+        let from = self.at + 1;
+        let end = close_of(self.toks, self.at);
+        self.at = (end + 1).min(self.toks.len());
+        Some(Cur::new(&self.toks[from..end]))
+    }
+    /// Whether white space, or a comment, comes before the next token.
+    fn gap(&self) -> bool {
+        self.at > 0
+            && self.at < self.toks.len()
+            && self.toks[self.at - 1].to < self.toks[self.at].from
+    }
+}
+/// Where the bracket that opens at `from` closes, or the end.
+pub fn close_of(toks: &[Tok], from: usize) -> usize {
+    let mut nest = Nest::default();
+    for (i, t) in toks.iter().enumerate().skip(from) {
+        nest.see(&t.t);
+        if !nest.is_open() {
+            return i;
+        }
+    }
+    toks.len()
+}
+/// The brackets that are open. One is closed only by its own kind, and what
+/// closes nothing counts for nothing.
+#[derive(Default)]
+pub struct Nest(Vec<char>);
+impl Nest {
+    pub fn see(&mut self, t: &Token) {
+        match t {
+            Token::Close(c) if self.0.last() == Some(c) => {
+                self.0.pop();
+            }
+            t => self.0.extend(t.closer()),
+        }
+    }
+    pub fn is_open(&self) -> bool {
+        !self.0.is_empty()
+    }
+    pub fn depth(&self) -> usize {
+        self.0.len()
+    }
+}
+/// The tokens of a text without the white space.
+pub fn tokens(s: &str) -> Vec<Tok<'_>> {
+    Tokenizer::new(s).filter(|t| t.t != Token::White).collect()
+}
+
+/// A number as CSS writes it: at most six digits behind the point.
+pub fn number(n: f64) -> String {
+    if n.is_nan() {
+        return "NaN".into();
+    }
+    if n.is_infinite() {
+        return if n > 0.0 { "infinity" } else { "-infinity" }.into();
+    }
+    let r = (n * 1e6).round() / 1e6;
+    if r == 0.0 {
+        return "0".into();
+    }
+    format!("{r}")
+}
+pub fn dimension(n: f64, unit: &str) -> String {
+    if n.is_finite() {
+        return number(n) + unit;
+    }
+    match unit {
+        "" => format!("calc({})", number(n)),
+        _ => format!("calc({} * 1{unit})", number(n)),
+    }
+}
+
+/// What a dimension measures.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Number,
+    Percent,
+    Length,
+    Angle,
+    Time,
+    Frequency,
+    Resolution,
+    Flex,
+}
+const UNITS: &[(&str, Kind)] = &[
+    ("px", Kind::Length),
+    ("em", Kind::Length),
+    ("rem", Kind::Length),
+    ("ex", Kind::Length),
+    ("rex", Kind::Length),
+    ("ch", Kind::Length),
+    ("rch", Kind::Length),
+    ("cap", Kind::Length),
+    ("rcap", Kind::Length),
+    ("ic", Kind::Length),
+    ("ric", Kind::Length),
+    ("lh", Kind::Length),
+    ("rlh", Kind::Length),
+    ("vw", Kind::Length),
+    ("vh", Kind::Length),
+    ("vi", Kind::Length),
+    ("vb", Kind::Length),
+    ("vmin", Kind::Length),
+    ("vmax", Kind::Length),
+    ("svw", Kind::Length),
+    ("svh", Kind::Length),
+    ("svi", Kind::Length),
+    ("svb", Kind::Length),
+    ("svmin", Kind::Length),
+    ("svmax", Kind::Length),
+    ("lvw", Kind::Length),
+    ("lvh", Kind::Length),
+    ("lvi", Kind::Length),
+    ("lvb", Kind::Length),
+    ("lvmin", Kind::Length),
+    ("lvmax", Kind::Length),
+    ("dvw", Kind::Length),
+    ("dvh", Kind::Length),
+    ("dvi", Kind::Length),
+    ("dvb", Kind::Length),
+    ("dvmin", Kind::Length),
+    ("dvmax", Kind::Length),
+    ("cqw", Kind::Length),
+    ("cqh", Kind::Length),
+    ("cqi", Kind::Length),
+    ("cqb", Kind::Length),
+    ("cqmin", Kind::Length),
+    ("cqmax", Kind::Length),
+    ("cm", Kind::Length),
+    ("mm", Kind::Length),
+    ("q", Kind::Length),
+    ("in", Kind::Length),
+    ("pt", Kind::Length),
+    ("pc", Kind::Length),
+    ("deg", Kind::Angle),
+    ("grad", Kind::Angle),
+    ("rad", Kind::Angle),
+    ("turn", Kind::Angle),
+    ("s", Kind::Time),
+    ("ms", Kind::Time),
+    ("hz", Kind::Frequency),
+    ("khz", Kind::Frequency),
+    ("dppx", Kind::Resolution),
+    ("x", Kind::Resolution),
+    ("dpi", Kind::Resolution),
+    ("dpcm", Kind::Resolution),
+    ("fr", Kind::Flex),
+];
+/// The unit in its usual spelling, with what it measures.
+pub fn unit(name: &str) -> Option<(&'static str, Kind)> {
+    UNITS
+        .iter()
+        .find(|u| u.0.eq_ignore_ascii_case(name))
+        .copied()
+}
+/// The unit that all of its kind can be turned into, and how many of it one is.
+fn canonical(unit: &'static str) -> (&'static str, f64) {
+    match unit {
+        "cm" => ("px", 96.0 / 2.54),
+        "mm" => ("px", 96.0 / 25.4),
+        "q" => ("px", 96.0 / 101.6),
+        "in" => ("px", 96.0),
+        "pt" => ("px", 96.0 / 72.0),
+        "pc" => ("px", 16.0),
+        "grad" => ("deg", 0.9),
+        "rad" => ("deg", 180.0 / std::f64::consts::PI),
+        "turn" => ("deg", 360.0),
+        "ms" => ("s", 0.001),
+        "khz" => ("hz", 1000.0),
+        "x" => ("dppx", 1.0),
+        "dpi" => ("dppx", 1.0 / 96.0),
+        "dpcm" => ("dppx", 2.54 / 96.0),
+        u => (u, 1.0),
+    }
+}
+
+/// Shares of the size of a font that lengths are told in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Letters {
+    /// The height of small letters without anything above them.
+    pub ex: f64,
+    /// The width of a zero.
+    pub ch: f64,
+    /// The height of capitals.
+    pub cap: f64,
+}
+impl Default for Letters {
+    /// What most fonts have, for when none is at hand.
+    fn default() -> Letters {
+        Letters {
+            ex: 0.5,
+            ch: 0.5,
+            cap: 0.7,
+        }
+    }
+}
+
+/// What lengths that hang on something else come to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Env {
+    pub em: f64,
+    pub rem: f64,
+    /// The line height of the element and of the root.
+    pub lh: f64,
+    pub rlh: f64,
+    pub width: f64,
+    pub height: f64,
+    /// How large some letters are, in the font of the element and in that of
+    /// the root.
+    pub letters: Letters,
+    pub root_letters: Letters,
+    /// The container that `cqw` and `cqh` are shares of: the window, where
+    /// there is none.
+    pub around: [f64; 2],
+}
+thread_local! {
+    /// Whether a length was ever told in shares of a container.
+    static SHARES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether one was told in the size of letters.
+    static LETTERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Whether a container of another size may mean other lengths in it.
+pub fn has_shares_of_containers() -> bool {
+    SHARES.with(std::cell::Cell::get)
+}
+/// Whether a font that measures otherwise may mean other lengths.
+pub fn has_shares_of_letters() -> bool {
+    LETTERS.with(std::cell::Cell::get)
+}
+impl Env {
+    fn letters(&self) -> Letters {
+        LETTERS.with(|s| s.set(true));
+        self.letters
+    }
+    fn root_letters(&self) -> Letters {
+        LETTERS.with(|s| s.set(true));
+        self.root_letters
+    }
+    /// Pixels in one of a unit of length.
+    pub fn px(&self, unit: &str) -> Option<f64> {
+        let (mut w, mut h) = (self.width / 100.0, self.height / 100.0);
+        if unit.starts_with("cq") {
+            SHARES.with(|s| s.set(true));
+            [w, h] = self.around.map(|x| x / 100.0);
+        }
+        Some(match unit {
+            "px" => 1.0,
+            "em" => self.em,
+            "rem" => self.rem,
+            "ex" => self.em * self.letters().ex,
+            "ch" => self.em * self.letters().ch,
+            "cap" => self.em * self.letters().cap,
+            "rex" => self.rem * self.root_letters().ex,
+            "rch" => self.rem * self.root_letters().ch,
+            "rcap" => self.rem * self.root_letters().cap,
+            "ic" => self.em,
+            "ric" => self.rem,
+            "lh" => self.lh,
+            "rlh" => self.rlh,
+            "vw" | "vi" | "svw" | "svi" | "lvw" | "lvi" | "dvw" | "dvi" | "cqw" | "cqi" => w,
+            "vh" | "vb" | "svh" | "svb" | "lvh" | "lvb" | "dvh" | "dvb" | "cqh" | "cqb" => h,
+            "vmin" | "svmin" | "lvmin" | "dvmin" | "cqmin" => w.min(h),
+            "vmax" | "svmax" | "lvmax" | "dvmax" | "cqmax" => w.max(h),
+            _ => return None,
+        })
+    }
+}
+
+// ---- Arithmetic ----
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Calc {
+    /// A number with its unit: `""` for none and `"%"` for a percentage.
+    Num(f64, &'static str),
+    Sum(Vec<Calc>),
+    Product(Vec<Calc>),
+    Invert(Box<Calc>),
+    Func(&'static str, Vec<Calc>),
+    /// A word in the place of an argument, as in `clamp(none, 1px, 2px)`.
+    Word(&'static str),
+    /// A length that hangs on another box, `anchor()` or `anchor-size()`. It is
+    /// known when everything is laid out.
+    Far(Rc<str>),
+}
+/// Powers of each kind, for telling whether a sum adds up.
+type Type = [i8; 7];
+
+fn slot(kind: Kind) -> Option<usize> {
+    Some(match kind {
+        Kind::Number => return None,
+        Kind::Percent => 0,
+        Kind::Length => 1,
+        Kind::Angle => 2,
+        Kind::Time => 3,
+        Kind::Frequency => 4,
+        Kind::Resolution => 5,
+        Kind::Flex => 6,
+    })
+}
+/// The functions of arithmetic, by the name in lower case.
+pub fn is_math(name: &str) -> bool {
+    MATH.contains(&name) || matches!(name, "calc" | "-webkit-calc")
+}
+const MATH: &[&str] = &[
+    "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan",
+    "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign",
+];
+
+impl Calc {
+    /// Reads the function that begins here. `percent` is what a percentage
+    /// stands for, if it may mix with other things.
+    pub fn read(cur: &mut Cur, percent: Option<Kind>) -> Option<(Calc, Kind)> {
+        let name = cur.function()?;
+        if !is_math(&name) {
+            return None;
+        }
+        let c = function(cur, percent, 0)?;
+        let t = c.kind(percent)?;
+        let mut used = t.iter().enumerate().filter(|x| *x.1 != 0);
+        let kind = match (used.next(), used.next()) {
+            (None, _) => Kind::Number,
+            (Some((i, 1)), None) => [
+                Kind::Percent,
+                Kind::Length,
+                Kind::Angle,
+                Kind::Time,
+                Kind::Frequency,
+                Kind::Resolution,
+                Kind::Flex,
+            ][i],
+            _ => return None,
+        };
+        Some((c.simplify(), kind))
+    }
+    fn kind(&self, percent: Option<Kind>) -> Option<Type> {
+        match self {
+            Calc::Num(_, "") | Calc::Word(_) => Some([0; 7]),
+            Calc::Far(_) => Some([0, 1, 0, 0, 0, 0, 0]),
+            Calc::Num(_, u) => {
+                let k = if *u == "%" {
+                    percent.unwrap_or(Kind::Percent)
+                } else {
+                    unit(u)?.1
+                };
+                let mut t = [0; 7];
+                if let Some(i) = slot(k) {
+                    t[i] = 1;
+                }
+                Some(t)
+            }
+            Calc::Sum(all) => same_kind(all, percent),
+            Calc::Product(all) => all.iter().try_fold([0; 7], |mut t, c| {
+                for (a, b) in t.iter_mut().zip(c.kind(percent)?) {
+                    *a += b;
+                }
+                Some(t)
+            }),
+            Calc::Invert(c) => c.kind(percent).map(|t| t.map(|x| -x)),
+            Calc::Func(name, all) => match *name {
+                "sin" | "cos" | "tan" => {
+                    let t = all[0].kind(percent)?;
+                    (t == [0; 7] || t == [0, 0, 1, 0, 0, 0, 0]).then_some([0; 7])
+                }
+                "asin" | "acos" | "atan" => {
+                    (all[0].kind(percent)? == [0; 7]).then_some([0, 0, 1, 0, 0, 0, 0])
+                }
+                "atan2" => same_kind(all, percent).map(|_| [0, 0, 1, 0, 0, 0, 0]),
+                "pow" | "sqrt" | "log" | "exp" => all
+                    .iter()
+                    .all(|c| c.kind(percent) == Some([0; 7]))
+                    .then_some([0; 7]),
+                "sign" => all[0].kind(percent).map(|_| [0; 7]),
+                _ => same_kind(all, percent),
+            },
+        }
+    }
+
+    /// The same with everything worked out that can be without knowing more.
+    #[must_use]
+    pub fn simplify(self) -> Calc {
+        match self {
+            Calc::Num(n, u) => {
+                let (u, by) = canonical(u);
+                Calc::Num(n * by, u)
+            }
+            Calc::Word(_) | Calc::Far(_) => self,
+            Calc::Sum(all) => {
+                let mut out: Vec<Calc> = Vec::new();
+                let mut work: Vec<Calc> = all.into_iter().rev().collect();
+                while let Some(c) = work.pop() {
+                    match c.simplify() {
+                        Calc::Sum(inner) => work.extend(inner.into_iter().rev()),
+                        Calc::Num(n, u) => {
+                            let same = out.iter_mut().find_map(|x| match x {
+                                Calc::Num(m, v) if *v == u => Some(m),
+                                _ => None,
+                            });
+                            match same {
+                                Some(m) => *m += n,
+                                None => out.push(Calc::Num(n, u)),
+                            }
+                        }
+                        c => out.push(c),
+                    }
+                }
+                if out.len() == 1 {
+                    return out.remove(0);
+                }
+                Calc::Sum(out)
+            }
+            Calc::Product(all) => {
+                let mut n = 1.0;
+                let mut out = Vec::new();
+                let mut work: Vec<Calc> = all.into_iter().rev().collect();
+                while let Some(c) = work.pop() {
+                    match c.simplify() {
+                        Calc::Product(inner) => work.extend(inner.into_iter().rev()),
+                        Calc::Num(m, "") => n *= m,
+                        c => out.push(c),
+                    }
+                }
+                // Units above and below the line cancel out.
+                let mut i = 0;
+                while i < out.len() {
+                    if let Calc::Invert(b) = &out[i] {
+                        if let Calc::Num(m, u) = **b {
+                            let above = out
+                                .iter()
+                                .position(|c| matches!(c, Calc::Num(_, v) if *v == u));
+                            if let Some(j) = above {
+                                if let Calc::Num(k, _) = out[j] {
+                                    n *= k / m;
+                                }
+                                out.remove(i.max(j));
+                                out.remove(i.min(j));
+                                i = 0;
+                                continue;
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+                if out.is_empty() {
+                    return Calc::Num(n, "");
+                }
+                if out.len() == 1 {
+                    match &mut out[0] {
+                        Calc::Num(m, u) => return Calc::Num(*m * n, u),
+                        Calc::Sum(inner) if inner.iter().all(|c| matches!(c, Calc::Num(..))) => {
+                            for c in inner.iter_mut() {
+                                if let Calc::Num(m, _) = c {
+                                    *m *= n;
+                                }
+                            }
+                            return out.remove(0);
+                        }
+                        _ if n == 1.0 => return out.remove(0),
+                        _ => {}
+                    }
+                }
+                if n != 1.0 {
+                    out.insert(0, Calc::Num(n, ""));
+                }
+                Calc::Product(out)
+            }
+            Calc::Invert(c) => match c.simplify() {
+                Calc::Num(n, "") => Calc::Num(1.0 / n, ""),
+                Calc::Invert(c) => *c,
+                c => Calc::Invert(Box::new(c)),
+            },
+            Calc::Func(name, all) => {
+                let all: Vec<Calc> = all.into_iter().map(Calc::simplify).collect();
+                work_out(name, &all).unwrap_or(Calc::Func(name, all))
+            }
+        }
+    }
+    /// With every length in pixels.
+    #[must_use]
+    pub fn resolve(self, env: &Env) -> Calc {
+        fn go(c: Calc, env: &Env) -> Calc {
+            let all = |v: Vec<Calc>| v.into_iter().map(|c| go(c, env)).collect();
+            match c {
+                Calc::Num(n, u) => match env.px(u) {
+                    Some(px) => Calc::Num(n * px, "px"),
+                    None => Calc::Num(n, u),
+                },
+                Calc::Sum(v) => Calc::Sum(all(v)),
+                Calc::Product(v) => Calc::Product(all(v)),
+                Calc::Invert(c) => Calc::Invert(Box::new(go(*c, env))),
+                Calc::Func(n, v) => Calc::Func(n, all(v)),
+                Calc::Word(_) | Calc::Far(_) => c,
+            }
+        }
+        go(self, env).simplify()
+    }
+
+    /// As it stands in a value: within `calc()` unless it is a function.
+    pub fn write(&self) -> String {
+        match self {
+            Calc::Func(..) => self.inner(false),
+            Calc::Num(n, u) if !n.is_finite() && !u.is_empty() => {
+                format!("calc({} * 1{u})", number(*n))
+            }
+            _ => format!("calc({})", self.inner(true)),
+        }
+    }
+    fn inner(&self, top: bool) -> String {
+        match self {
+            Calc::Num(n, u) if !n.is_finite() && !u.is_empty() => {
+                format!("({} * 1{u})", number(*n))
+            }
+            Calc::Num(n, "") if !n.is_finite() => number(*n),
+            Calc::Num(n, u) => dimension(*n, u),
+            Calc::Word(w) => (*w).into(),
+            Calc::Far(t) => t.to_string(),
+            Calc::Func(name, all) => {
+                let mut args: Vec<String> = all.iter().map(|c| c.inner(true)).collect();
+                // The way of rounding that goes without saying.
+                if *name == "round" && all[0] == Calc::Word("nearest") {
+                    args.remove(0);
+                }
+                format!("{name}({})", args.join(", "))
+            }
+            Calc::Sum(all) => {
+                let mut all: Vec<&Calc> = all.iter().collect();
+                // Numbers, percentages, then units by the alphabet.
+                all.sort_by_key(|c| match c {
+                    Calc::Num(_, "") => (0, ""),
+                    Calc::Num(_, "%") => (1, ""),
+                    Calc::Num(_, u) => (2, *u),
+                    _ => (3, ""),
+                });
+                let mut out = String::new();
+                for (i, c) in all.into_iter().enumerate() {
+                    match c {
+                        Calc::Num(n, u) if i > 0 && *n < 0.0 && n.is_finite() => {
+                            out.push_str(" - ");
+                            out.push_str(&dimension(-n, u));
+                        }
+                        Calc::Product(p)
+                            if i > 0 && matches!(p[0], Calc::Num(n, "") if n < 0.0) =>
+                        {
+                            out.push_str(" - ");
+                            let mut p = p.clone();
+                            if let Calc::Num(n, "") = p[0] {
+                                p[0] = Calc::Num(-n, "");
+                            }
+                            out.push_str(&Calc::Product(p).simplify().inner(false));
+                        }
+                        c => {
+                            out.push_str(if i > 0 { " + " } else { "" });
+                            out.push_str(&c.inner(false));
+                        }
+                    }
+                }
+                if top {
+                    out
+                } else {
+                    format!("({out})")
+                }
+            }
+            Calc::Product(all) => {
+                let mut out = String::new();
+                for (i, c) in all.iter().enumerate() {
+                    match c {
+                        Calc::Invert(c) if i > 0 => {
+                            out.push_str(" / ");
+                            out.push_str(&c.inner(false));
+                        }
+                        c => {
+                            out.push_str(if i > 0 { " * " } else { "" });
+                            out.push_str(&c.inner(false));
+                        }
+                    }
+                }
+                if top {
+                    out
+                } else {
+                    format!("({out})")
+                }
+            }
+            Calc::Invert(c) => {
+                let s = format!("1 / {}", c.inner(false));
+                if top {
+                    s
+                } else {
+                    format!("({s})")
+                }
+            }
+        }
+    }
+}
+
+fn same_kind(all: &[Calc], percent: Option<Kind>) -> Option<Type> {
+    let mut out = None;
+    for c in all {
+        if matches!(c, Calc::Word(_)) {
+            continue;
+        }
+        let t = c.kind(percent)?;
+        if *out.get_or_insert(t) != t {
+            return None;
+        }
+    }
+    out
+}
+fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
+    let nums: Vec<(f64, &'static str)> = all
+        .iter()
+        .filter_map(|c| match c {
+            Calc::Num(n, u) => Some((*n, *u)),
+            _ => None,
+        })
+        .collect();
+    let words = all.iter().filter(|c| matches!(c, Calc::Word(_))).count();
+    if nums.len() + words != all.len() || nums.is_empty() {
+        return None;
+    }
+    let u = nums[0].1;
+    let same = nums.iter().all(|n| n.1 == u);
+    // What a percentage is of may be below zero, which turns these around.
+    let known = same && u != "%";
+    let n = |i: usize| nums[i].0;
+    let radians = |i: usize| {
+        if nums[i].1 == "deg" {
+            nums[i].0.to_radians()
+        } else {
+            nums[i].0
+        }
+    };
+    let plain = |x: f64| Some(Calc::Num(x, ""));
+    let like = |x: f64| Some(Calc::Num(x, u));
+    let degrees = |x: f64| Some(Calc::Num(x.to_degrees(), "deg"));
+    let nan = nums.iter().any(|n| n.0.is_nan());
+    match name {
+        "min" | "max" | "clamp" | "hypot" | "abs" | "round" | "mod" | "rem" if !same => None,
+        "min" if nan => like(f64::NAN),
+        "max" if nan => like(f64::NAN),
+        "min" => like(nums.iter().fold(f64::INFINITY, |a, b| a.min(b.0))),
+        "max" => like(nums.iter().fold(f64::NEG_INFINITY, |a, b| a.max(b.0))),
+        "clamp" => {
+            let bound = |c: &Calc, none: f64| match c {
+                Calc::Num(n, _) => *n,
+                _ => none,
+            };
+            let (low, high) = (
+                bound(&all[0], f64::NEG_INFINITY),
+                bound(&all[2], f64::INFINITY),
+            );
+            let mid = bound(&all[1], 0.0);
+            if nan {
+                return like(f64::NAN);
+            }
+            like(mid.min(high).max(low))
+        }
+        "round" => {
+            let Calc::Word(how) = all[0] else { return None };
+            let (a, b) = (n(0), if nums.len() > 1 { n(1) } else { 1.0 });
+            if b == 0.0 || a.is_nan() || b.is_nan() || (a.is_infinite() && b.is_infinite()) {
+                return like(f64::NAN);
+            }
+            if a.is_infinite() {
+                return like(a);
+            }
+            if b.is_infinite() {
+                return like(match how {
+                    "up" if a > 0.0 => f64::INFINITY,
+                    "down" if a < 0.0 => f64::NEG_INFINITY,
+                    _ => 0.0,
+                });
+            }
+            let b = b.abs();
+            let q = a / b;
+            like(
+                b * match how {
+                    "up" => q.ceil(),
+                    "down" => q.floor(),
+                    "to-zero" => q.trunc(),
+                    _ => (q + 0.5).floor(),
+                },
+            )
+        }
+        "mod" | "rem" => {
+            let (a, b) = (n(0), n(1));
+            if b.is_infinite() && a.is_finite() {
+                let turns = name == "mod" && (a < 0.0) != (b < 0.0) && a != 0.0;
+                return like(if turns { f64::NAN } else { a });
+            }
+            like(if name == "rem" {
+                a % b
+            } else {
+                a - b * (a / b).floor()
+            })
+        }
+        "hypot" => like(nums.iter().map(|n| n.0 * n.0).sum::<f64>().sqrt()),
+        "abs" if known => like(n(0).abs()),
+        "sign" if known => plain(if n(0) == 0.0 { n(0) } else { n(0).signum() }),
+        "sin" => plain(tidy(radians(0).sin())),
+        "cos" => plain(tidy(radians(0).cos())),
+        "tan" => plain(tidy(radians(0).tan())),
+        "asin" => degrees(n(0).asin()),
+        "acos" => degrees(n(0).acos()),
+        "atan" => degrees(n(0).atan()),
+        "atan2" if same => degrees(n(0).atan2(n(1))),
+        "pow" => plain(n(0).powf(n(1))),
+        "sqrt" => plain(n(0).sqrt()),
+        "exp" => plain(n(0).exp()),
+        "log" => plain(if nums.len() > 1 {
+            n(0).ln() / n(1).ln()
+        } else {
+            n(0).ln()
+        }),
+        _ => None,
+    }
+}
+/// Takes away what is only left because half a turn is not exact.
+fn tidy(x: f64) -> f64 {
+    let r = (x * 1e12).round() / 1e12;
+    if r.abs() > 1e10 {
+        return f64::INFINITY.copysign(x);
+    }
+    r
+}
+
+/// Brackets deeper than this are not arithmetic any more.
+const DEEP: usize = 64;
+
+fn function(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> {
+    if depth > DEEP {
+        return None;
+    }
+    let name = cur.function()?;
+    let mut inner = cur.enter()?;
+    if matches!(&*name, "calc" | "-webkit-calc") {
+        let c = sum(&mut inner, percent, depth + 1)?;
+        return inner.done().then_some(c);
+    }
+    if matches!(&*name, "anchor" | "anchor-size") && percent == Some(Kind::Length) {
+        let what = super::grammar::plain(inner.toks);
+        return Some(Calc::Far(format!("{name}({what})").into()));
+    }
+    let name = *MATH.iter().find(|m| **m == name)?;
+    let mut args = Vec::new();
+    if name == "round" {
+        let how = ["nearest", "up", "down", "to-zero"]
+            .into_iter()
+            .find(|w| inner.take_word(w));
+        if how.is_some() && !inner.take(&Token::Comma) {
+            return None;
+        }
+        args.push(Calc::Word(how.unwrap_or("nearest")));
+    }
+    loop {
+        if name == "clamp" && inner.take_word("none") {
+            args.push(Calc::Word("none"));
+        } else {
+            args.push(sum(&mut inner, percent, depth + 1)?);
+        }
+        if inner.done() {
+            break;
+        }
+        if !inner.take(&Token::Comma) {
+            return None;
+        }
+    }
+    let good = match name {
+        "min" | "max" | "hypot" => true,
+        "clamp" => args.len() == 3 && !matches!(args[1], Calc::Word(_)),
+        "round" => args.len() == 3 || (args.len() == 2 && args[1].kind(percent) == Some([0; 7])),
+        "mod" | "rem" | "atan2" | "pow" => args.len() == 2,
+        "log" => args.len() <= 2,
+        _ => args.len() == 1,
+    };
+    good.then_some(Calc::Func(name, args))
+}
+fn sum(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> {
+    let mut all = vec![product(cur, percent, depth)?];
+    while let Some(Token::Delim(c @ ('+' | '-'))) = cur.peek() {
+        // `1px +2px` is two values; the sign wants white space on both sides.
+        let before = cur.gap();
+        cur.at += 1;
+        if !before || !cur.gap() {
+            return None;
+        }
+        let next = product(cur, percent, depth)?;
+        all.push(if *c == '+' {
+            next
+        } else {
+            Calc::Product(vec![Calc::Num(-1.0, ""), next])
+        });
+    }
+    Some(if all.len() == 1 {
+        all.remove(0)
+    } else {
+        Calc::Sum(all)
+    })
+}
+fn product(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> {
+    let mut all = vec![atom(cur, percent, depth)?];
+    while let Some(Token::Delim(c @ ('*' | '/'))) = cur.peek() {
+        cur.at += 1;
+        let next = atom(cur, percent, depth)?;
+        all.push(if *c == '*' {
+            next
+        } else {
+            Calc::Invert(Box::new(next))
+        });
+    }
+    Some(if all.len() == 1 {
+        all.remove(0)
+    } else {
+        Calc::Product(all)
+    })
+}
+fn atom(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> {
+    if depth > DEEP {
+        return None;
+    }
+    let n = |n: &Num, u| Some(Calc::Num(n.value, u));
+    let out = match cur.peek()? {
+        Token::Number(x) => n(x, ""),
+        Token::Percent(x) => n(x, "%"),
+        Token::Dimension(x, u) => n(x, unit(u)?.0),
+        Token::Ident(s) => {
+            let x = match &*s.to_ascii_lowercase() {
+                "e" => std::f64::consts::E,
+                "pi" => std::f64::consts::PI,
+                "infinity" => f64::INFINITY,
+                "-infinity" => f64::NEG_INFINITY,
+                "nan" => f64::NAN,
+                _ => return None,
+            };
+            Some(Calc::Num(x, ""))
+        }
+        Token::Open('(') => {
+            let mut inner = cur.enter()?;
+            let c = sum(&mut inner, percent, depth + 1)?;
+            return inner.done().then_some(c);
+        }
+        Token::Function(_) => return function(cur, percent, depth + 1),
+        _ => None,
+    };
+    cur.at += 1;
+    out
+}
+
+/// A number, percentage or dimension of one of these kinds, as text. `low` is
+/// the least that is allowed.
+pub fn numeric(cur: &mut Cur, kinds: &[Kind], low: Option<f64>, int: bool) -> Option<String> {
+    let has = |k: Kind| kinds.contains(&k);
+    let fits = |n: f64| low.is_none_or(|l| n >= l);
+    let out = match cur.peek()? {
+        Token::Number(n) if has(Kind::Number) && (!int || n.int) => {
+            fits(n.value).then(|| number(n.value))?
+        }
+        // Zero needs no unit, but only where a number means nothing else.
+        Token::Number(n) if n.value == 0.0 && has(Kind::Length) && !has(Kind::Number) => {
+            "0px".into()
+        }
+        Token::Percent(n) if has(Kind::Percent) => {
+            fits(n.value).then(|| dimension(n.value, "%"))?
+        }
+        Token::Dimension(n, u) => {
+            let (u, k) = unit(u)?;
+            if !has(k) || !fits(n.value) {
+                return None;
+            }
+            dimension(n.value, u)
+        }
+        Token::Function(_) => {
+            let mixed = [Kind::Length, Kind::Angle, Kind::Time, Kind::Frequency]
+                .into_iter()
+                .find(|&k| has(k))
+                .filter(|_| has(Kind::Percent));
+            let from = cur.at;
+            let read = Calc::read(cur, mixed);
+            let Some((c, _)) = read.filter(|r| has(r.1)) else {
+                cur.at = from;
+                return None;
+            };
+            return Some(match c {
+                Calc::Num(n, "") if int && n.is_finite() => {
+                    Calc::Num((n + 0.5).floor(), "").write()
+                }
+                c => c.write(),
+            });
+        }
+        _ => return None,
+    };
+    cur.at += 1;
+    Some(out)
+}
+
+/// The number, unit and all, that a text holds and nothing else.
+pub fn single(s: &str) -> Option<(f64, String)> {
+    let toks = tokens(s);
+    let [t] = &toks[..] else { return None };
+    Some(match &t.t {
+        Token::Number(n) => (n.value, String::new()),
+        Token::Percent(n) => (n.value, "%".into()),
+        Token::Dimension(n, u) => (n.value, u.to_ascii_lowercase()),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn length(s: &str) -> Option<String> {
+        let toks = tokens(s);
+        let mut cur = Cur::new(&toks);
+        let out = numeric(&mut cur, &[Kind::Length, Kind::Percent], None, false)?;
+        cur.done().then_some(out)
+    }
+
+    #[test]
+    fn sums_come_out_in_one_unit_where_they_can() {
+        assert_eq!(length("calc(1in + 4px)").as_deref(), Some("calc(100px)"));
+        assert_eq!(
+            length("calc(2em - 10% + 1em)").as_deref(),
+            Some("calc(-10% + 3em)")
+        );
+        assert_eq!(
+            length("calc((1px + 50%) * 2)").as_deref(),
+            Some("calc(100% + 2px)")
+        );
+        assert_eq!(length("max(1px, 2px)").as_deref(), Some("calc(2px)"));
+        assert_eq!(length("min(1em, 2px)").as_deref(), Some("min(1em, 2px)"));
+    }
+
+    #[test]
+    fn a_sum_of_different_kinds_or_without_spaces_is_refused() {
+        assert_eq!(length("calc(1px + 1)"), None);
+        assert_eq!(length("calc(1px +1px)"), None);
+        assert_eq!(length("calc(1px * 1px)"), None);
+        assert_eq!(length("calc(1s)"), None);
+        assert_eq!(
+            length("calc(1px * 1px / 2px)").as_deref(),
+            Some("calc(0.5px)")
+        );
+    }
+
+    #[test]
+    fn numbers_are_written_without_what_adds_nothing() {
+        assert_eq!(number(-0.0), "0");
+        assert_eq!(number(1.0 / 3.0), "0.333333");
+        assert_eq!(number(1e21), "1000000000000000000000");
+    }
+}

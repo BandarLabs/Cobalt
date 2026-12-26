@@ -1,0 +1,894 @@
+//! The files of pictures, from the network to pixels.
+//!
+//! Files are kept as they came and decoded only while they are on the screen,
+//! no larger than they are drawn there. Whoever runs the page knows how to
+//! decode them, see [`Decoder`].
+
+use crate::net::{Arrival, Request};
+use crate::page::{page, Page, Part};
+use crate::picture_size::{look, Look};
+use crate::url::Url;
+use kobo_js::Vm;
+use kobo_paint::scene::{Image, Item, Scene, Source};
+use std::any::Any;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Makes pixels of a file.
+pub trait Decoder {
+    /// `file` is `None` for a picture whose size was told with
+    /// [`Arrival::Picture`]: whoever told it has kept the file. The picture is
+    /// drawn as large as `need` in pixels, so a larger one has to be made
+    /// smaller while it is read: a photo may have fifty times the pixels that
+    /// there is memory for. With `greys` nothing else can be shown, and it has
+    /// a quarter of the bytes that way, see [`Image`].
+    fn decode(
+        &mut self,
+        address: &str,
+        file: Option<&[u8]>,
+        need: [u32; 2],
+        greys: bool,
+    ) -> Option<Image>;
+}
+
+/// What an address stands for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Art {
+    /// A picture made of pixels, by its natural size.
+    Pixels([f32; 2]),
+    Drawing {
+        svg: Rc<str>,
+        size: [Option<f32>; 2],
+        ratio: Option<f32>,
+    },
+}
+impl Art {
+    /// Its natural size, and width by height.
+    pub fn natural(&self) -> ([Option<f32>; 2], Option<f32>) {
+        match self {
+            Art::Pixels([w, h]) => ([Some(*w), Some(*h)], Some(w / h.max(1.0))),
+            Art::Drawing { size, ratio, .. } => (*size, *ratio),
+        }
+    }
+    /// The drawing as it is where it is drawn that large. One that says nothing
+    /// about its size is not made larger there: more of it is seen.
+    pub fn drawing(&self, room: [f32; 2]) -> Option<Rc<str>> {
+        match self {
+            Art::Pixels(_) => None,
+            Art::Drawing {
+                svg,
+                size: [None, None],
+                ratio: None,
+            } => Some(seen_in(svg, room).map_or_else(|| svg.clone(), Rc::from)),
+            Art::Drawing { svg, .. } => Some(svg.clone()),
+        }
+    }
+}
+/// A drawing with this size written into its first tag, in place of what it
+/// says there. `None` for a tag that is not written as usual.
+fn seen_in(svg: &str, [w, h]: [f32; 2]) -> Option<String> {
+    let start = svg.find("<svg")? + "<svg".len();
+    let mut out = format!("{} width=\"{w}\" height=\"{h}\"", &svg[..start]);
+    let mut rest = &svg[start..];
+    loop {
+        let name = rest.trim_start();
+        if name.starts_with(['>', '/']) {
+            out.push_str(rest);
+            return Some(out);
+        }
+        let (before, value) = name.split_once('=')?;
+        let quote = value.trim_start().chars().next()?;
+        let value = value.trim_start().strip_prefix(['"', '\''])?;
+        let (_, after) = value.split_once(quote)?;
+        if !matches!(before.trim_end(), "width" | "height") {
+            out.push_str(&rest[..rest.len() - after.len()]);
+        }
+        rest = after;
+    }
+}
+/// Whoever has pictures.
+pub trait Gallery {
+    /// `None` for what is not there, or not yet.
+    fn art(&mut self, address: &str) -> Option<Art>;
+    /// Decoded at once, for a picture that is drawn that large.
+    fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image>;
+}
+
+enum File {
+    Coming,
+    Here(Vec<u8>),
+    /// The one who decodes has it.
+    Outside,
+    /// There was no room for it. It is sent for again when it is on a screen.
+    Left,
+    Broken,
+}
+struct Entry {
+    file: File,
+    /// Known as long as anything asks for it, so that a page does not move
+    /// when a file goes.
+    art: Option<Art>,
+    /// The last screen it was on.
+    screen: u64,
+}
+impl Entry {
+    fn weight(&self) -> usize {
+        let text = match &self.art {
+            Some(Art::Drawing { svg, .. }) => svg.len(),
+            _ => 0,
+        };
+        match &self.file {
+            File::Here(b) => b.len() + text,
+            _ => text,
+        }
+    }
+}
+/// More than this is not kept of decoded pictures that are not on the screen.
+const PIXELS: usize = 8 << 20;
+/// No more than this is there at once, even if all of it is seen. One that is
+/// too much is not shown, which is better than an end of the program.
+const MOST: usize = 16 << 20;
+/// One picture may have half of that, and is decoded smaller if it has more.
+const ONE: usize = MOST / 2;
+/// Files, those that are still coming too.
+const FILES: usize = 12 << 20;
+const LARGEST: usize = 8 << 20;
+/// A picture inside of a drawing has no more pixels than this.
+const INSIDE: f32 = 640_000.0;
+/// What patterns hold for as long as there is the scene they are in.
+const HELD: usize = 3 << 20;
+
+/// A decoded one by its address, its size, and whether it has its colors.
+type Key = (Rc<str>, [u32; 2], bool);
+
+pub struct Pictures {
+    decoder: Option<Box<dyn Decoder>>,
+    files: HashMap<Rc<str>, Entry>,
+    /// The bytes of all files, and of what has come of others.
+    size: usize,
+    coming: HashMap<u64, (Rc<str>, Vec<u8>)>,
+    /// Decoded ones with the time they were last seen.
+    made: HashMap<Key, (u64, Option<Image>)>,
+    clock: u64,
+    /// When the screen of now began. What was seen after that stays.
+    since: u64,
+    /// Counts the screens.
+    screen: u64,
+    /// The bytes that are in the scene itself.
+    held: usize,
+    /// Whether nothing but greys can be shown.
+    greys: bool,
+    /// Those that turned out to be broken after their size was known. Words
+    /// stand for them from then on.
+    lost: Vec<Rc<str>>,
+    /// Something has come since the last scene.
+    pub news: bool,
+}
+impl Default for Pictures {
+    fn default() -> Self {
+        Pictures {
+            decoder: None,
+            files: HashMap::new(),
+            size: 0,
+            coming: HashMap::new(),
+            made: HashMap::new(),
+            clock: 0,
+            since: 0,
+            // One that was on none is further back than the last one.
+            screen: 1,
+            held: 0,
+            greys: false,
+            lost: Vec::new(),
+            news: false,
+        }
+    }
+}
+impl Part for Pictures {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+fn pictures(vm: &mut Vm) -> &mut Pictures {
+    let greys = page(vm).options.grey > 0;
+    let p: &mut Pictures = page(vm).part();
+    p.greys = greys;
+    p
+}
+pub fn set_decoder(vm: &mut Vm, d: Box<dyn Decoder>) {
+    pictures(vm).decoder = Some(d);
+}
+/// Whether files are worth keeping.
+pub fn is_on(vm: &mut Vm) -> bool {
+    pictures(vm).decoder.is_some()
+}
+/// Whether one cannot be shown, though its size may be known.
+pub fn is_broken(p: &Page, address: &str) -> bool {
+    let e = p.part_ref::<Pictures>().and_then(|p| p.files.get(address));
+    e.is_some_and(|e| matches!(e.file, File::Broken))
+}
+/// Lets the elements know whose pictures were lost.
+fn tell_lost(vm: &mut Vm) {
+    for address in std::mem::take(&mut pictures(vm).lost) {
+        if crate::image::lost(vm, &address) {
+            pictures(vm).news = true;
+        }
+    }
+}
+/// How many are still on their way.
+pub fn waiting(vm: &mut Vm) -> usize {
+    pictures(vm).coming.len()
+}
+/// The bytes of all files and all pixels that are kept here.
+pub fn bytes(vm: &mut Vm) -> usize {
+    let p = pictures(vm);
+    p.size + p.pixels_of(|_| true)
+}
+
+fn read(file: &[u8]) -> Option<Art> {
+    // All other files begin with bytes that no text begins with.
+    let text = file.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(file);
+    let first = text.iter().find(|b| !b.is_ascii_whitespace());
+    let drawing = |size, ratio| Art::Drawing {
+        svg: crate::script::decode(file, None).into(),
+        size,
+        ratio,
+    };
+    Some(match look(file) {
+        Look::More | Look::None => return None,
+        // Its own size, whatever its `viewBox` says.
+        Look::Size(w, h) if first == Some(&b'<') => {
+            let (w, h) = (w as f32, h as f32);
+            drawing([Some(w), Some(h)], Some(w / h))
+        }
+        Look::Size(w, h) => Art::Pixels([w as f32, h as f32]),
+        Look::Drawing(w, h, from_file, shaped) => drawing(
+            [
+                from_file[0].then_some(w as f32),
+                from_file[1].then_some(h as f32),
+            ],
+            (shaped && h > 0).then(|| w as f32 / h as f32),
+        ),
+    })
+}
+impl Pictures {
+    /// Makes room for so many bytes of files. For one that is waited for on
+    /// this screen all others may go, else only those that were seen before.
+    fn has_room(&mut self, more: usize, wanted: bool) -> bool {
+        while self.size + more > FILES {
+            let old = self.files.iter().filter(|(_, e)| {
+                let is_free = e.screen < self.screen && (wanted || e.screen > 0);
+                is_free && matches!(e.file, File::Here(_))
+            });
+            // One that was not seen yet is more likely to be next.
+            let last = old.min_by_key(|(_, e)| (e.screen == 0, e.screen));
+            let Some(name) = last.map(|(n, _)| n.clone()) else {
+                return false;
+            };
+            if let Some(e) = self.files.get_mut(&name) {
+                let before = e.weight();
+                e.file = File::Left;
+                self.size -= before - e.weight();
+            }
+        }
+        true
+    }
+    fn is_wanted(&self, address: &str) -> bool {
+        let e = self.files.get(address);
+        e.is_some_and(|e| e.screen == self.screen)
+    }
+    /// How a file is from now on. `art` stays as it was for `None`.
+    fn put(&mut self, address: &Rc<str>, file: File, art: Option<Art>) {
+        let e = self.files.entry(address.clone()).or_insert(Entry {
+            file: File::Coming,
+            art: None,
+            screen: 0,
+        });
+        self.size -= e.weight();
+        if matches!(file, File::Broken) {
+            self.lost.push(address.clone());
+        }
+        e.file = file;
+        if art.is_some() {
+            e.art = art;
+        }
+        self.size += e.weight();
+    }
+    /// A whole file has come.
+    fn keep(&mut self, address: &Rc<str>, mut file: Vec<u8>) {
+        self.news = true;
+        let Some(art) = read(&file) else {
+            return self.put(address, File::Broken, None);
+        };
+        let wanted = self.is_wanted(address);
+        if let Art::Drawing { svg, .. } = &art {
+            // It is painted from its text, which is part of what it is.
+            let (file, art) = match self.has_room(svg.len(), true) {
+                true => (File::Here(Vec::new()), Some(art)),
+                false => (File::Broken, None),
+            };
+            return self.put(address, file, art);
+        }
+        file.shrink_to_fit();
+        let file = match self.has_room(file.len(), wanted) {
+            true => File::Here(file),
+            false => File::Left,
+        };
+        self.put(address, file, Some(art));
+    }
+}
+/// An `img` has seen how large its picture is. The rest of the file is read
+/// here.
+pub fn take_over(vm: &mut Vm, id: u64, address: &str, body: Vec<u8>) {
+    let p = pictures(vm);
+    let address: Rc<str> = address.into();
+    if (p.files.get(&address)).is_some_and(|e| !matches!(e.file, File::Left)) {
+        page(vm).wire.borrow_mut().cancel(id);
+        return;
+    }
+    p.put(&address, File::Coming, None);
+    p.size += body.len();
+    p.coming.insert(id, (address, body));
+}
+/// The size of a picture is known and its file is elsewhere.
+pub fn is_outside(vm: &mut Vm, address: &str, size: [u32; 2]) {
+    let art = Art::Pixels(size.map(|x| x as f32));
+    let p = pictures(vm);
+    p.news = true;
+    p.put(&address.into(), File::Outside, Some(art));
+}
+/// Something came from the network. False when it is not for a picture.
+pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
+    let p = pictures(vm);
+    let Some((address, body)) = p.coming.get_mut(&id) else {
+        return false;
+    };
+    let address = address.clone();
+    match what {
+        Arrival::Head(_) | Arrival::Sent(_) => return true,
+        Arrival::Data(d) if body.len() + d.len() <= LARGEST => {
+            let wanted = p.is_wanted(&address);
+            if p.has_room(d.len(), wanted) {
+                if let Some((_, body)) = p.coming.get_mut(&id) {
+                    // Not twice as much as there is, as it would grow else.
+                    body.reserve_exact(d.len().max(body.len() / 4));
+                    body.extend_from_slice(d);
+                    p.size += d.len();
+                }
+                return true;
+            }
+        }
+        _ => {}
+    }
+    let Some((_, body)) = p.coming.remove(&id) else {
+        return true;
+    };
+    p.size -= body.len();
+    match what {
+        Arrival::Done => p.keep(&address, body),
+        Arrival::Picture(w, h) => {
+            let art = Art::Pixels([*w as f32, *h as f32]);
+            p.put(&address, File::Outside, Some(art));
+        }
+        // There was no room for more of it, but its size may be known.
+        Arrival::Data(d) if body.len() + d.len() <= LARGEST => {
+            let art = read(&body).filter(|a| matches!(a, Art::Pixels(_)));
+            let known = art.is_some() || p.files.get(&address).is_some_and(|e| e.art.is_some());
+            let file = if known { File::Left } else { File::Broken };
+            p.put(&address, file, art);
+        }
+        _ => p.put(&address, File::Broken, None),
+    }
+    p.news = true;
+    tell_lost(vm);
+    crate::boxes::picture_came(page(vm));
+    if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
+        page(vm).wire.borrow_mut().cancel(id);
+    }
+    true
+}
+/// Sends for a file that is not there, or reads it if it is all in its
+/// address.
+fn ask(vm: &mut Vm, key: Rc<str>) {
+    if key.starts_with("data:") {
+        let file = Url::parse(&key, None).and_then(|u| crate::fetch::data::read(&u));
+        let p = pictures(vm);
+        match file {
+            Some(f) => p.keep(&key, f.1.to_vec()),
+            None => p.put(&key, File::Broken, None),
+        }
+        return;
+    }
+    if !key.starts_with("http") && !key.starts_with("blob:") {
+        return pictures(vm).put(&key, File::Broken, None);
+    }
+    let mut request = page(vm).sign(Request::picture(&key));
+    if crate::asker::has_strangers(page(vm)) {
+        // Which of the documents drawn here wants it is not known.
+        request.give_nothing();
+    }
+    let id = page(vm).wire.borrow_mut().start(request);
+    let p = pictures(vm);
+    p.put(&key, File::Coming, None);
+    p.coming.insert(id, (key, Vec::new()));
+}
+
+/// The pictures of a page. One that nobody has asked for yet is sent for.
+pub struct Of<'v>(pub &'v mut Vm);
+impl Gallery for Of<'_> {
+    fn art(&mut self, address: &str) -> Option<Art> {
+        let vm = &mut *self.0;
+        if !pictures(vm).files.contains_key(address) {
+            ask(vm, address.into());
+        }
+        let e = pictures(vm).files.get(address)?;
+        let is_there = !matches!(e.file, File::Broken);
+        e.art.clone().filter(|_| is_there)
+    }
+    fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image> {
+        let p = pictures(self.0);
+        let need = need.map(|x| (x * 2.0).ceil().max(1.0) as u32);
+        // It stays for as long as the scene does, on the screen or not.
+        let left = HELD.saturating_sub(p.held);
+        let i = p.pixels(address, need, false)?;
+        let i = i.lean(left / 4, false).filter(|_| left >= 4)?;
+        p.held += i.rgba.len();
+        Some(i)
+    }
+}
+impl Pictures {
+    /// The bytes of the decoded ones that were last seen at such a time.
+    fn pixels_of(&self, when: impl Fn(u64) -> bool) -> usize {
+        let all = self.made.values().filter(|m| when(m.0));
+        all.filter_map(|m| m.1.as_ref().map(|i| i.rgba.len())).sum()
+    }
+    fn pixels(&mut self, address: &str, need: [u32; 2], colors: bool) -> Option<Image> {
+        self.clock += 1;
+        let (name, e) = self.files.get_key_value(address)?;
+        let name = name.clone();
+        let Some(Art::Pixels(size)) = &e.art else {
+            return None;
+        };
+        // One that is drawn larger than it is has no more to show.
+        let need = std::array::from_fn(|i| need[i].min(size[i].ceil().max(1.0) as u32));
+        let greys = self.greys && !colors;
+        let each = if greys { 1 } else { 4 };
+        let need = within(need, ONE / each);
+        let key = (name.clone(), need, greys);
+        if let Some((seen, image)) = self.made.get_mut(&key) {
+            *seen = self.clock;
+            return image.clone();
+        }
+        if !matches!(e.file, File::Here(_) | File::Outside) {
+            return None;
+        }
+        // Known before it is made, or there would be too much for a moment.
+        self.lessen(MOST.checked_sub(need[0] as usize * need[1] as usize * each)?)?;
+        let file = match &self.files.get(address)?.file {
+            File::Here(b) => Some(&b[..]),
+            _ => None,
+        };
+        let image = self.decoder.as_mut()?.decode(address, file, need, greys);
+        if image.is_none() {
+            // It is broken, or it takes more than there is.
+            self.put(&name, File::Broken, None);
+            return None;
+        }
+        let mut image = image.and_then(|i| i.lean(ONE / each, greys));
+        let bytes = image.as_ref().map_or(0, |i| i.rgba.len());
+        if bytes > ONE || self.lessen(MOST - bytes).is_none() {
+            // It has an alpha, or it is larger than what was asked for.
+            image = image.and_then(|i| {
+                let [w, h] = i.size.map(|n| n as usize);
+                i.lean(w * h / 4, greys)
+            });
+        }
+        self.made.insert(key, (self.clock, image.clone()));
+        image
+    }
+    /// Lets go of those that were not seen for longest until there are no
+    /// more than so many bytes. `None` if the screen of now has more.
+    fn lessen(&mut self, most: usize) -> Option<()> {
+        while self.pixels_of(|_| true) > most {
+            let old = self.made.iter().filter(|m| m.1 .0 < self.since);
+            let k = old.min_by_key(|m| m.1 .0).map(|m| m.0.clone())?;
+            self.made.remove(&k);
+        }
+        Some(())
+    }
+}
+/// A size of the same shape with no more pixels than this.
+fn within([w, h]: [u32; 2], most: usize) -> [u32; 2] {
+    let by = (most as f64 / (f64::from(w) * f64::from(h)).max(1.0)).sqrt();
+    if by >= 1.0 {
+        return [w, h];
+    }
+    // One that is very thin has at least one pixel across.
+    let side = |x: u32| (f64::from(x) * by).max(1.0) as u32;
+    let (w, h) = (side(w), side(h));
+    [w.min(most as u32 / h.max(1)).max(1), h.min(most as u32)]
+}
+/// From where to where on the page each picture is while a screen shows it from
+/// `top` to `bottom`: what sticks has gone along, and a frame or a box that was
+/// moved has taken its pictures with it.
+fn heights(items: &[Item], top: f32, bottom: f32) -> HashMap<usize, [f32; 2]> {
+    let mut found = HashMap::new();
+    let mut around = Vec::new();
+    // How the height on the page comes from a place in the layer.
+    let mut now = [0.0, 1.0, 0.0];
+    for (n, i) in items.iter().enumerate() {
+        match i {
+            Item::Push(l) => {
+                around.push(now);
+                now[2] += l.stick.map_or(0.0, |s| s.moved(top, bottom));
+                if let Some([a, b, c, d, e, f]) = l.matrix {
+                    let [x, y, z] = now;
+                    now = [x * a + y * b, x * c + y * d, x * e + y * f + z];
+                }
+            }
+            Item::Pop => now = around.pop().unwrap_or(now),
+            Item::Image { shown, .. } => {
+                let (at, size) = (shown.rect.at, shown.rect.size);
+                let first = now[0] * at[0] + now[1] * at[1] + now[2];
+                let (x, y) = (now[0] * size[0], now[1] * size[1]);
+                let up = first + x.min(0.0) + y.min(0.0);
+                found.insert(n, [up, up + x.abs() + y.abs()]);
+            }
+            _ => {}
+        }
+    }
+    found
+}
+/// Decodes the pictures that are seen from `top` to `bottom`, at so many
+/// pixels to one of CSS, and lets go of the others.
+pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f32) {
+    let p = pictures(vm);
+    p.screen += 1;
+    p.since = p.clock + 1;
+    let Scene {
+        items,
+        fixed,
+        pictures: sources,
+        ..
+    } = scene;
+    let places = heights(items, top, bottom);
+    let is_seen =
+        |s: &Source| s.fixed || (places.get(&s.item)).is_some_and(|p| p[0] < bottom && p[1] > top);
+    // Those that are left go first, so that there is room for the new ones.
+    let mut gone: Vec<Rc<str>> = Vec::new();
+    for s in sources.iter() {
+        let list = if s.fixed { &mut *fixed } else { &mut *items };
+        if let Some(Item::Image { image, .. }) = list.get_mut(s.item) {
+            image.rgba = Rc::new([]);
+        }
+        if !is_seen(s) {
+            continue;
+        }
+        let now = p.screen;
+        if let Some(e) = p.files.get_mut(&s.address) {
+            // One for which there was no room on the last screen would find
+            // none on this one, and come again and again.
+            if matches!(e.file, File::Left) && e.screen + 1 < now {
+                gone.push(s.address.clone());
+            }
+            e.screen = now;
+        }
+    }
+    for address in gone {
+        ask(vm, address);
+    }
+    let p = pictures(vm);
+    for s in sources.iter().filter(|s| is_seen(s)) {
+        let list = if s.fixed { &mut *fixed } else { &mut *items };
+        if let Some(Item::Image { image, to, .. }) = list.get_mut(s.item) {
+            let need = kobo_paint::raster::pixels(to, density);
+            if let Some(i) = p.pixels(&s.address, need, false) {
+                *image = i;
+            }
+        }
+    }
+    let _ = p.lessen(PIXELS);
+    tell_lost(vm);
+}
+
+/// A picture as an address that has all of its file in it. It is sent for when
+/// it is not there yet, and what is large is made smaller for this.
+pub fn whole(vm: &mut Vm, address: &str) -> Option<String> {
+    let art = Of(vm).art(address)?;
+    let say = |kind: &str, file: &[u8]| {
+        let file = crate::encoding::base64(file);
+        Some(format!("data:{kind};base64,{file}"))
+    };
+    let [w, h] = match &art {
+        Art::Drawing { svg, .. } => return say("image/svg+xml", svg.as_bytes()),
+        Art::Pixels(size) => *size,
+    };
+    let p = pictures(vm);
+    if let Some(File::Here(b)) = p.files.get(address).map(|e| &e.file) {
+        let begins = |with: &[u8]| b.starts_with(with);
+        let is_known = begins(b"\x89PNG") || begins(b"\xff\xd8") || begins(b"GIF8");
+        if is_known && w * h <= INSIDE && b.len() < 1 << 20 {
+            // Whoever reads it finds out by its first bytes what it is.
+            return say("text/plain", b);
+        }
+    }
+    let by = (INSIDE / (w * h).max(1.0)).sqrt().min(1.0);
+    let image = p.pixels(
+        address,
+        [w, h].map(|x| (x * by).ceil().max(1.0) as u32),
+        false,
+    )?;
+    say("image/png", &kobo_paint::canvas::file(&image)?)
+}
+/// The pixels of a picture that a script draws somewhere.
+pub fn drawn(vm: &mut Vm, address: &str, need: [u32; 2]) -> Option<Image> {
+    Of(vm).art(address)?;
+    let p = pictures(vm);
+    // A script may ask for the colors.
+    let image = p.pixels(address, need, true);
+    p.since = p.clock + 1;
+    let _ = p.lessen(PIXELS);
+    image
+}
+/// Something is seen otherwise now that is no change of the tree.
+pub fn renewed(vm: &mut Vm) {
+    pictures(vm).news = true;
+}
+
+/// A scene is about to be made of what is there now.
+pub fn seen(vm: &mut Vm) {
+    let p = pictures(vm);
+    p.news = false;
+    p.held = 0;
+}
+/// Whether pictures have come that the last scene does not have.
+pub fn has_news(vm: &mut Vm) -> bool {
+    pictures(vm).news
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kobo_paint::scene::{Layer, Rect, Shape, Stick};
+
+    #[test]
+    fn a_picture_is_looked_for_where_its_bar_or_its_frame_has_taken_it() {
+        let rect = Rect {
+            at: [10.0, 20.0],
+            size: [50.0, 30.0],
+        };
+        let shown = Shape {
+            rect,
+            ..Shape::default()
+        };
+        let picture = Item::Image {
+            image: Image {
+                size: [1, 1],
+                rgba: Rc::new([]),
+            },
+            to: rect,
+            shown,
+            repeats: [false; 2],
+            pixelated: false,
+        };
+        let bar = Stick {
+            top: Some(0.0),
+            most: 5000.0,
+            ..Stick::default()
+        };
+        let layer = |stick, matrix| {
+            Item::layer(Layer {
+                stick,
+                matrix,
+                ..Layer::default()
+            })
+        };
+        let items = [
+            picture.clone(),
+            layer(Some(bar), None),
+            picture.clone(),
+            Item::Pop,
+            layer(None, Some([1.0, 0.0, 0.0, 1.0, 0.0, 700.0])),
+            picture.clone(),
+            layer(None, Some([0.0, 1.0, -1.0, 0.0, 0.0, 0.0])),
+            picture.clone(),
+            Item::Pop,
+            Item::Pop,
+            picture,
+        ];
+        let at = heights(&items, 1000.0, 1600.0);
+        assert_eq!(at[&0], [20.0, 50.0]);
+        assert_eq!(at[&2], [1020.0, 1050.0]);
+        assert_eq!(at[&5], [720.0, 750.0]);
+        assert_eq!(at[&7], [710.0, 760.0]);
+        assert_eq!(at[&10], [20.0, 50.0]);
+    }
+
+    /// Has a picture for every address, each with its number in its file.
+    #[derive(Default)]
+    struct Shelf {
+        /// Who asked, the number, and which part of the file is next.
+        ready: std::collections::VecDeque<(u64, u8, usize)>,
+        asked: Rc<std::cell::Cell<usize>>,
+    }
+    const FILE: usize = 400_000;
+    impl crate::net::Net for Shelf {
+        fn start(&mut self, id: u64, request: Request) {
+            self.asked.set(self.asked.get() + 1);
+            let number: String = request.url.chars().filter(char::is_ascii_digit).collect();
+            let number = number.parse().expect("a number");
+            self.ready.extend((0..=4).map(|part| (id, number, part)));
+        }
+        fn cancel(&mut self, id: u64) {
+            self.ready.retain(|x| x.0 != id);
+        }
+        fn poll(&mut self, _: std::time::Duration) -> Option<(u64, Arrival)> {
+            let (id, number, part) = self.ready.pop_front()?;
+            let mut file = match part {
+                0 => b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec(),
+                4 => return Some((id, Arrival::Done)),
+                _ => Vec::new(),
+            };
+            if part == 0 {
+                file.extend(1072u32.to_be_bytes());
+                file.extend(1600u32.to_be_bytes());
+                file.extend([8, 2, 0, 0, 0, number]);
+            }
+            file.resize(FILE / 4, 0);
+            Some((id, Arrival::Data(file)))
+        }
+        fn busy(&self) -> bool {
+            !self.ready.is_empty()
+        }
+    }
+    /// Makes a picture that is all of its number.
+    struct Numbers;
+    impl Decoder for Numbers {
+        fn decode(
+            &mut self,
+            _: &str,
+            file: Option<&[u8]>,
+            need: [u32; 2],
+            _: bool,
+        ) -> Option<Image> {
+            let v = file?[29];
+            let one = [v, v, v, 255];
+            Some(Image {
+                size: need,
+                rgba: one.repeat((need[0] * need[1]) as usize).into(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_long_page_of_large_pictures_shows_each_and_keeps_few_of_them() {
+        let options = crate::Options {
+            width: 536,
+            height: 635,
+            scale: 2.0,
+            grey: 4,
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..crate::Options::default()
+        };
+        let net = Shelf::default();
+        let asked = net.asked.clone();
+        let mut p = crate::LivePage::new("https://a.test/", options, Box::new(net));
+        p.set_decoder(Box::new(Numbers));
+        let img = |n: usize| format!("<img src=/{n} style='display:block;width:536px'>");
+        let all: String = (0..200).map(img).collect();
+        p.read(&format!("<!DOCTYPE html><body style='margin:0'>{all}"));
+        p.end();
+        let mut most = 0;
+        let long = std::time::Duration::from_millis(100);
+        // Down over all of it and back to where it began.
+        for top in (0..160).chain([80, 0]).map(|n| n as f32 * 1000.0) {
+            let mut is_shown = false;
+            for _ in 0..9 {
+                p.run(long);
+                let mut s = p.scene().expect("a page");
+                assert_eq!(s.size[1], 160_000.0);
+                p.develop(&mut s, top, top + 635.0);
+                most = most.max(p.picture_bytes());
+                if p.pictures().1 == 0 {
+                    let seen = s.items.iter().enumerate().filter_map(|(n, i)| match i {
+                        Item::Image { image, .. } if !image.rgba.is_empty() => Some((n, image)),
+                        _ => None,
+                    });
+                    let numbers: Vec<_> = seen.map(|(_, i)| usize::from(i.rgba[0])).collect();
+                    let (first, last) = (top as usize / 800, (top as usize + 634) / 800);
+                    assert_eq!(numbers, (first..=last).collect::<Vec<_>>(), "{top}");
+                    is_shown = true;
+                    break;
+                }
+            }
+            assert!(is_shown, "{top}");
+        }
+        println!("{} MB at most, asked {} times", most >> 20, asked.get());
+        assert!(most < 30 << 20, "{most}");
+        // Each when it is seen, and the first ones early.
+        assert!(asked.get() < 500, "{}", asked.get());
+    }
+
+    /// Refuses every picture, as one that would take too much.
+    struct Refuses;
+    impl Decoder for Refuses {
+        fn decode(&mut self, _: &str, _: Option<&[u8]>, _: [u32; 2], _: bool) -> Option<Image> {
+            None
+        }
+    }
+    #[test]
+    fn words_stand_for_a_picture_that_cannot_be_shown_though_its_size_is_known() {
+        let options = crate::Options {
+            // The page is as high as its window at least.
+            height: 100,
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..crate::Options::default()
+        };
+        let mut p = crate::LivePage::new("https://a.test/", options, Box::<Shelf>::default());
+        p.set_decoder(Box::new(Refuses));
+        p.read(
+            "<!DOCTYPE html><body style='margin:0'>
+             <img src=/1 width=200 height=100 alt='a table of bridges' style='display:block'>
+             <img src=/2 width=200 height=100 style='display:block'>",
+        );
+        p.end();
+        p.run(std::time::Duration::from_millis(100));
+        let mut s = p.scene().expect("a page");
+        let texts = |s: &Scene| {
+            let is_text = |i: &&Item| matches!(i, Item::Text(_));
+            s.items.iter().filter(is_text).count()
+        };
+        assert_eq!(texts(&s), 0);
+        p.pictures();
+        p.develop(&mut s, 0.0, 600.0);
+        // Whoever shows the page hears that there is something else to see.
+        assert!(p.pictures().0);
+        let mut s = p.scene().expect("a page");
+        assert!(texts(&s) > 0);
+        assert_eq!(s.size[1], 200.0);
+        p.develop(&mut s, 0.0, 600.0);
+        assert!(!p.pictures().0);
+        // For a script nothing has changed.
+        let size = "let i = document.images[0]; i.complete + ' ' + i.naturalWidth";
+        assert_eq!(p.eval(size).as_deref(), Ok("true 1072"));
+    }
+
+    #[test]
+    fn a_picture_larger_than_all_the_room_is_decoded_smaller() {
+        assert_eq!(within([100, 50], 5000), [100, 50]);
+        for size in [[8000, 6000], [1, 90_000_000], [60_000, 3], [1072, 21_000]] {
+            let [w, h] = within(size, ONE);
+            assert!(w * h <= ONE as u32 && w > 0 && h > 0, "{size:?} {w} {h}");
+        }
+        let [w, h] = within([8000, 6000], 1 << 20);
+        assert!((w * 3).abs_diff(h * 4) < 8 && w > 1100, "{w} {h}");
+    }
+
+    #[test]
+    fn a_drawing_without_any_size_is_seen_through_a_window_of_that_size() {
+        let of = |file: &str| {
+            let art = read(file.as_bytes()).expect("a drawing");
+            art.drawing([30.0, 20.5]).expect("a drawing").to_string()
+        };
+        assert_eq!(
+            of("<?xml version='1.0'?><svg xmlns='x' width='100%' height = \"50%\" id='a>b'><g/></svg>"),
+            "<?xml version='1.0'?><svg width=\"30\" height=\"20.5\" xmlns='x' id='a>b'><g/></svg>"
+        );
+        for whole in [
+            "<svg xmlns='x' viewBox='0 0 9 9'></svg>",
+            "<svg xmlns='x' width='5' height='5'></svg>",
+        ] {
+            assert_eq!(of(whole), whole);
+        }
+    }
+    #[test]
+    fn a_drawing_that_tells_both_its_sides_is_still_a_drawing() {
+        let file = br#" <svg height="18" viewBox="4 4 188 188" width="36"><path/></svg>"#;
+        let Some(Art::Drawing { size, ratio, .. }) = read(file) else {
+            panic!("no drawing");
+        };
+        assert_eq!((size, ratio), ([Some(36.0), Some(18.0)], Some(2.0)));
+    }
+}

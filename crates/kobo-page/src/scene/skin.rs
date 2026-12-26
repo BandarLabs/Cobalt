@@ -1,0 +1,973 @@
+//! What an element's styles say about how its box is painted.
+
+use super::read::{self, color, is_clear, number, parts, px, size, Picture, Shadow, Size, CLEAR};
+use crate::css::cascade::{self, Key, Names};
+use crate::css::value::{tokens, Cur};
+use crate::css::{matrix, props};
+use kobo_dom::token::Token;
+use kobo_js::Vm;
+use kobo_paint::scene::{Color, DropShadow, LineStyle};
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+macro_rules! names {
+    ($($id:ident $name:literal)*) => {
+        /// The properties that are read here.
+        #[allow(non_camel_case_types)]
+        #[derive(Clone, Copy, PartialEq)]
+        pub enum P { $($id),* }
+        const NAMES: &[&str] = &[$($name),*];
+    };
+}
+names! {
+    Appearance "appearance"
+    BackgroundAttachment "background-attachment"
+    BackgroundClip "background-clip"
+    BackgroundColor "background-color"
+    BackgroundImage "background-image"
+    BackgroundOrigin "background-origin"
+    BackgroundPositionX "background-position-x"
+    BackgroundPositionY "background-position-y"
+    BackgroundRepeat "background-repeat"
+    BackgroundSize "background-size"
+    BorderTopColor "border-top-color"
+    BorderRightColor "border-right-color"
+    BorderBottomColor "border-bottom-color"
+    BorderLeftColor "border-left-color"
+    BorderTopStyle "border-top-style"
+    BorderRightStyle "border-right-style"
+    BorderBottomStyle "border-bottom-style"
+    BorderLeftStyle "border-left-style"
+    BorderTopWidth "border-top-width"
+    BorderRightWidth "border-right-width"
+    BorderBottomWidth "border-bottom-width"
+    BorderLeftWidth "border-left-width"
+    BorderTopLeft "border-top-left-radius"
+    BorderTopRight "border-top-right-radius"
+    BorderBottomRight "border-bottom-right-radius"
+    BorderBottomLeft "border-bottom-left-radius"
+    BorderCollapse "border-collapse"
+    BorderImageSource "border-image-source"
+    BorderImageSlice "border-image-slice"
+    BorderImageWidth "border-image-width"
+    BorderImageOutset "border-image-outset"
+    BorderImageRepeat "border-image-repeat"
+    BoxShadow "box-shadow"
+    Clip "clip"
+    ClipPath "clip-path"
+    Color "color"
+    ColumnRuleColor "column-rule-color"
+    ColumnRuleStyle "column-rule-style"
+    ColumnRuleWidth "column-rule-width"
+    CounterIncrement "counter-increment"
+    CounterReset "counter-reset"
+    CounterSet "counter-set"
+    Direction "direction"
+    Content "content"
+    Display "display"
+    TransformBox "transform-box"
+    EmptyCells "empty-cells"
+    Filter "filter"
+    BackdropFilter "backdrop-filter"
+    Isolation "isolation"
+    LineClamp "line-clamp"
+    ListStyleImage "list-style-image"
+    ListStylePosition "list-style-position"
+    ListStyleType "list-style-type"
+    MaskImage "mask-image"
+    MaskPosition "mask-position"
+    MaskSize "mask-size"
+    MaskRepeat "mask-repeat"
+    MaskOrigin "mask-origin"
+    MaskClip "mask-clip"
+    MixBlendMode "mix-blend-mode"
+    ObjectFit "object-fit"
+    ObjectPosition "object-position"
+    ImageRendering "image-rendering"
+    Opacity "opacity"
+    OutlineColor "outline-color"
+    OutlineOffset "outline-offset"
+    OutlineStyle "outline-style"
+    OutlineWidth "outline-width"
+    OverflowX "overflow-x"
+    OverflowY "overflow-y"
+    PointerEvents "pointer-events"
+    Position "position"
+    Quotes "quotes"
+    Rotate "rotate"
+    Scale "scale"
+    TextDecorationColor "text-decoration-color"
+    TextDecorationLine "text-decoration-line"
+    TextDecorationStyle "text-decoration-style"
+    TextDecorationThickness "text-decoration-thickness"
+    TextOverflow "text-overflow"
+    TextShadow "text-shadow"
+    TextTransform "text-transform"
+    TextUnderlineOffset "text-underline-offset"
+    FontVariantCaps "font-variant-caps"
+    Transform "transform"
+    TransformOrigin "transform-origin"
+    Translate "translate"
+    Visibility "visibility"
+    Width "width"
+    Height "height"
+    WillChange "will-change"
+    WritingMode "writing-mode"
+    ZIndex "z-index"
+}
+pub fn id(p: P) -> u16 {
+    static IDS: OnceLock<Vec<u16>> = OnceLock::new();
+    IDS.get_or_init(|| NAMES.iter().map(|n| props::id(n)).collect())[p as usize]
+}
+/// The computed value.
+pub fn get(vm: &mut Vm, k: Key, p: P) -> Rc<str> {
+    cascade::value(vm, k, id(p))
+}
+
+/// Which part of a box something goes by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    Border,
+    Padding,
+    Content,
+    /// Only where there are letters.
+    Text,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    No,
+    Yes,
+    /// As many as go in whole, made to fit.
+    Round,
+    /// As many as go in whole, with room between them.
+    Space,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fit {
+    Sizes([Size; 2]),
+    Contain,
+    Cover,
+}
+/// One picture of a background.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub picture: Picture,
+    pub at: [Size; 2],
+    pub fit: Fit,
+    pub repeat: [Repeat; 2],
+    pub origin: Area,
+    pub clip: Area,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outline {
+    pub width: f32,
+    pub style: LineStyle,
+    pub color: Color,
+    pub offset: f32,
+}
+/// What hides parts of a box.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cut {
+    Inset([Size; 4], [[Size; 2]; 4]),
+    /// Radii and the middle, or how far to the nearest side.
+    Ellipse([Option<Size>; 2], [Size; 2], bool),
+    Polygon(Vec<[Size; 2]>),
+}
+/// How far the parts of a border picture reach into the box.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reach {
+    /// So many times as far as the border.
+    Times(f32),
+    Size(Size),
+    /// As far as the part of the picture is large.
+    Auto,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Slice {
+    Dots(f32),
+    Share(f32),
+}
+/// A picture in place of a border. Sides go top, right, bottom, left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderPicture {
+    pub picture: Picture,
+    pub slices: [Slice; 4],
+    /// The middle is painted too.
+    pub fills: bool,
+    pub widths: [Reach; 4],
+    pub outsets: [Reach; 4],
+    /// `None` for one that is stretched.
+    pub repeat: [Option<Repeat>; 2],
+}
+
+/// Everything that makes a box or what is in it look other than usual. Most
+/// boxes have none of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Effects {
+    pub opacity: f32,
+    /// The parts of the transform, to be read once the box has a size.
+    pub transform: Option<Rc<Moves>>,
+    pub filter: Option<[f32; 4]>,
+    /// How soft it is.
+    pub blur: f32,
+    /// How soft what is behind it is seen through it, and with which colors.
+    pub glass: Option<(f32, [f32; 4])>,
+    pub shadow: Option<DropShadow>,
+    pub cut: Option<Cut>,
+    pub multiply: bool,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moves {
+    pub origin: [Size; 2],
+    pub translate: Option<[Size; 2]>,
+    pub rotate: Rc<str>,
+    pub scale: Rc<str>,
+    pub transform: Rc<str>,
+}
+/// How a box is painted.
+#[derive(Clone, Debug)]
+pub struct Skin {
+    pub visible: bool,
+    pub color: Color,
+    pub background: Color,
+    /// What the color is cut to.
+    pub background_clip: Area,
+    /// The uppermost first.
+    pub layers: Vec<Layer>,
+    pub border_colors: [Color; 4],
+    pub border_styles: [LineStyle; 4],
+    pub border_picture: Option<Rc<BorderPicture>>,
+    pub radii: Option<[[Size; 2]; 4]>,
+    pub shadows: Vec<Shadow>,
+    pub outline: Option<Outline>,
+    pub effects: Option<Effects>,
+    /// `None` for `auto`.
+    pub z: Option<i32>,
+    /// Something keeps what is in it together, apart from its position.
+    pub isolated: bool,
+    /// Pictures through which it is seen.
+    pub mask: Vec<Layer>,
+}
+impl Skin {
+    /// For a box that no style is about.
+    pub fn plain() -> Skin {
+        let black = Color([0, 0, 0, 255]);
+        Skin {
+            visible: true,
+            color: black,
+            background: CLEAR,
+            background_clip: Area::Border,
+            layers: Vec::new(),
+            border_colors: [black; 4],
+            border_styles: [LineStyle::None; 4],
+            border_picture: None,
+            radii: None,
+            shadows: Vec::new(),
+            outline: None,
+            effects: None,
+            z: None,
+            isolated: false,
+            mask: Vec::new(),
+        }
+    }
+    /// Whether both are the same, if that is quickly told: no pictures, shadows
+    /// or effects.
+    pub fn is_like(&self, o: &Skin) -> bool {
+        let is_plain = |s: &Skin| {
+            s.layers.is_empty()
+                && s.mask.is_empty()
+                && s.shadows.is_empty()
+                && s.border_picture.is_none()
+                && s.radii.is_none()
+                && s.effects.is_none()
+        };
+        is_plain(self)
+            && is_plain(o)
+            && self.visible == o.visible
+            && self.color == o.color
+            && self.background == o.background
+            && self.background_clip == o.background_clip
+            && self.border_colors == o.border_colors
+            && self.border_styles == o.border_styles
+            && self.outline == o.outline
+            && self.z == o.z
+            && self.isolated == o.isolated
+    }
+    /// Whether there is anything to paint of the box itself.
+    pub fn has_back(&self) -> bool {
+        !is_clear(self.background)
+            || !self.layers.is_empty()
+            || !self.shadows.is_empty()
+            || self.border_picture.is_some()
+            || self.border_styles != [LineStyle::None; 4]
+    }
+}
+
+pub fn line_style(t: &str) -> LineStyle {
+    match t {
+        "solid" | "auto" => LineStyle::Solid,
+        "dashed" => LineStyle::Dashed,
+        "dotted" => LineStyle::Dotted,
+        "double" => LineStyle::Double,
+        "groove" => LineStyle::Groove,
+        "ridge" => LineStyle::Ridge,
+        "inset" => LineStyle::Inset,
+        "outset" => LineStyle::Outset,
+        "wavy" => LineStyle::Wavy,
+        _ => LineStyle::None,
+    }
+}
+fn area(t: Option<&str>, or: Area) -> Area {
+    match t {
+        Some("border-box") => Area::Border,
+        Some("padding-box") => Area::Padding,
+        Some("content-box") => Area::Content,
+        Some("text") => Area::Text,
+        _ => or,
+    }
+}
+
+pub fn skin(vm: &mut Vm, k: Key) -> Skin {
+    let set = cascade::names(vm, k);
+    let is = |p: P| set.has(id(p));
+    let own = |vm: &mut Vm, p: P| match set.has(id(p)) {
+        true => Some(get(vm, k, p)),
+        false => None,
+    };
+    let text = color(&get(vm, k, P::Color)).unwrap_or(Color([0, 0, 0, 255]));
+    let mut d = Skin {
+        visible: &*get(vm, k, P::Visibility) == "visible",
+        color: text,
+        background: own(vm, P::BackgroundColor)
+            .and_then(|t| color(&t))
+            .unwrap_or(CLEAR),
+        background_clip: Area::Border,
+        layers: Vec::new(),
+        border_colors: [text; 4],
+        border_styles: [LineStyle::None; 4],
+        border_picture: None,
+        radii: None,
+        shadows: own(vm, P::BoxShadow).map_or(Vec::new(), |t| read::shadows(&t)),
+        outline: None,
+        effects: None,
+        z: own(vm, P::ZIndex).and_then(|t| t.parse().ok()),
+        isolated: own(vm, P::Isolation).is_some_and(|t| &*t == "isolate"),
+        mask: Vec::new(),
+    };
+    if is(P::BackgroundImage) {
+        d.layers = layers(vm, k, BACKGROUND);
+    }
+    if is(P::MaskImage) {
+        d.mask = layers(vm, k, MASK);
+    }
+    if let Some(t) = own(vm, P::BackgroundClip) {
+        d.background_clip = area(t.rsplit(", ").next(), Area::Border);
+    }
+    let sides = [
+        (P::BorderTopStyle, P::BorderTopColor),
+        (P::BorderRightStyle, P::BorderRightColor),
+        (P::BorderBottomStyle, P::BorderBottomColor),
+        (P::BorderLeftStyle, P::BorderLeftColor),
+    ];
+    for (i, (style, tint)) in sides.into_iter().enumerate() {
+        if let Some(t) = own(vm, style) {
+            d.border_styles[i] = line_style(&t);
+            if d.border_styles[i] != LineStyle::None {
+                if let Some(c) = own(vm, tint).and_then(|t| color(&t)) {
+                    d.border_colors[i] = c;
+                }
+            }
+        }
+    }
+    let corners = [
+        P::BorderTopLeft,
+        P::BorderTopRight,
+        P::BorderBottomRight,
+        P::BorderBottomLeft,
+    ];
+    if corners.iter().any(|c| is(*c)) {
+        let all = corners.map(|c| radius(&get(vm, k, c)));
+        if all.iter().flatten().any(|s| *s != read::NONE) {
+            d.radii = Some(all);
+        }
+    }
+    if is(P::BorderImageSource) {
+        d.border_picture = border_picture(vm, k).map(Rc::new);
+    }
+    if let Some(t) = own(vm, P::OutlineStyle).filter(|t| &**t != "none") {
+        let given = get(vm, k, P::OutlineColor);
+        let auto = &*t == "auto";
+        let width = px(&get(vm, k, P::OutlineWidth));
+        let o = Outline {
+            width: if auto { width.max(2.0) } else { width },
+            style: line_style(&t),
+            color: color(&given).unwrap_or(text),
+            offset: px(&get(vm, k, P::OutlineOffset)),
+        };
+        d.outline = (o.width > 0.0 && !is_clear(o.color)).then_some(o);
+    }
+    d.effects = effects(vm, k, &set);
+    d
+}
+/// The values for all sides from those for one to four.
+fn sides<T: Clone>(all: &[T]) -> Option<[T; 4]> {
+    let first = all.first()?.clone();
+    let right = all.get(1).unwrap_or(&first).clone();
+    let bottom = all.get(2).unwrap_or(&first).clone();
+    let left = all.get(3).unwrap_or(&right).clone();
+    Some([first, right, bottom, left])
+}
+fn border_picture(vm: &mut Vm, k: Key) -> Option<BorderPicture> {
+    let source = get(vm, k, P::BorderImageSource);
+    let picture = read::read_picture(&mut Cur::new(&tokens(&source)), 2.0)?;
+    if picture == Picture::None {
+        return None;
+    }
+    let slice = get(vm, k, P::BorderImageSlice);
+    let slices: Vec<Slice> = tokens(&slice)
+        .iter()
+        .filter_map(|t| match &t.t {
+            Token::Number(n) => Some(Slice::Dots(n.value as f32)),
+            Token::Percent(n) => Some(Slice::Share(n.value as f32 / 100.0)),
+            _ => None,
+        })
+        .collect();
+    let reaches = |t: &str| -> Option<[Reach; 4]> {
+        let toks = tokens(t);
+        let mut c = Cur::new(&toks);
+        let mut all = Vec::new();
+        while let Some(t) = c.peek() {
+            let one = match t {
+                Token::Number(n) => {
+                    c.at += 1;
+                    Reach::Times(n.value as f32)
+                }
+                _ if c.take_word("auto") => Reach::Auto,
+                _ => Reach::Size(read::read_size(&mut c)?),
+            };
+            all.push(one);
+        }
+        sides(&all)
+    };
+    let repeat = get(vm, k, P::BorderImageRepeat);
+    let mut repeat = repeat.split(' ').map(|w| match w {
+        "repeat" => Some(Repeat::Yes),
+        "round" => Some(Repeat::Round),
+        "space" => Some(Repeat::Space),
+        _ => None,
+    });
+    let across = repeat.next().flatten();
+    Some(BorderPicture {
+        picture,
+        slices: sides(&slices)?,
+        fills: slice.contains("fill"),
+        widths: reaches(&get(vm, k, P::BorderImageWidth))?,
+        outsets: reaches(&get(vm, k, P::BorderImageOutset))?,
+        repeat: [across, repeat.next().unwrap_or(across)],
+    })
+}
+fn radius(t: &str) -> [Size; 2] {
+    let (a, b) = match t.split_once(' ') {
+        Some((a, b)) if !t.contains('(') => (a, b),
+        _ => (t, t),
+    };
+    [size(a).unwrap_or(read::NONE), size(b).unwrap_or(read::NONE)]
+}
+
+/// The image, where it is on both axes, its size, how it is repeated, and the
+/// boxes it goes by.
+const BACKGROUND: [P; 7] = [
+    P::BackgroundImage,
+    P::BackgroundPositionX,
+    P::BackgroundPositionY,
+    P::BackgroundSize,
+    P::BackgroundRepeat,
+    P::BackgroundOrigin,
+    P::BackgroundClip,
+];
+const MASK: [P; 7] = [
+    P::MaskImage,
+    P::MaskPosition,
+    P::MaskPosition,
+    P::MaskSize,
+    P::MaskRepeat,
+    P::MaskOrigin,
+    P::MaskClip,
+];
+/// The pictures of a background or a mask.
+fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> Vec<Layer> {
+    let image = get(vm, k, all[0]);
+    let both = matches!(all[1], P::MaskPosition);
+    if &*image == "none" {
+        return Vec::new();
+    }
+    let image = tokens(&image);
+    let pictures = parts(&image)
+        .into_iter()
+        .map(|mut c| read::read_picture(&mut c, 2.0));
+    let pictures: Vec<_> = pictures.map(|p| p.unwrap_or(Picture::None)).collect();
+    let texts: Vec<_> = all[1..].iter().map(|p| get(vm, k, *p)).collect();
+    let toks: Vec<_> = texts.iter().map(|t| tokens(t)).collect();
+    let lists: Vec<_> = toks.iter().map(|t| parts(t)).collect();
+    // A list that is too short begins again.
+    let nth = |list: usize, i: usize| -> Cur {
+        let l = &lists[list];
+        match l.len() {
+            0 => Cur::new(&[]),
+            n => l[i % n],
+        }
+    };
+    let word = |c: Cur| c.word().map(|w| w.to_string());
+    let mut out = Vec::new();
+    for (i, picture) in pictures.into_iter().enumerate() {
+        if picture == Picture::None {
+            continue;
+        }
+        let one = |l: usize| read::read_size(&mut nth(l, i)).unwrap_or(read::NONE);
+        let mut c = nth(2, i);
+        let fit = if c.take_word("contain") {
+            Fit::Contain
+        } else if c.take_word("cover") {
+            Fit::Cover
+        } else {
+            let a = read::read_size(&mut c).unwrap_or(Size::Auto);
+            Fit::Sizes([a, read::read_size(&mut c).unwrap_or(Size::Auto)])
+        };
+        let mut c = nth(3, i);
+        let mut repeat = [Repeat::Yes; 2];
+        let mut n = 0;
+        while let Some(w) = c.word() {
+            c.at += 1;
+            let r = match &*w {
+                "repeat-x" => {
+                    repeat = [Repeat::Yes, Repeat::No];
+                    break;
+                }
+                "repeat-y" => {
+                    repeat = [Repeat::No, Repeat::Yes];
+                    break;
+                }
+                "no-repeat" => Repeat::No,
+                "round" => Repeat::Round,
+                "space" => Repeat::Space,
+                _ => Repeat::Yes,
+            };
+            if n == 0 {
+                repeat = [r; 2];
+            } else {
+                repeat[1] = r;
+            }
+            n += 1;
+        }
+        out.push(Layer {
+            picture,
+            at: match both {
+                true => read::read_place(&mut nth(0, i)).unwrap_or([read::NONE, read::NONE]),
+                false => [one(0), one(1)],
+            },
+            fit,
+            repeat,
+            origin: area(
+                word(nth(4, i)).as_deref(),
+                if both { Area::Border } else { Area::Padding },
+            ),
+            clip: area(word(nth(5, i)).as_deref(), Area::Border),
+        });
+    }
+    out
+}
+
+// ---- Effects ----
+
+fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
+    let own = |vm: &mut Vm, p: P| match set.has(id(p)) {
+        true => Some(get(vm, k, p)).filter(|t| &**t != "none"),
+        false => None,
+    };
+    let mut e = Effects {
+        opacity: 1.0,
+        transform: None,
+        filter: None,
+        blur: 0.0,
+        glass: None,
+        shadow: None,
+        cut: None,
+        multiply: false,
+    };
+    if let Some(t) = own(vm, P::Opacity) {
+        e.opacity = number(&t).unwrap_or(1.0).clamp(0.0, 1.0);
+    }
+    let none: Rc<str> = "none".into();
+    let moves = [P::Transform, P::Rotate, P::Scale, P::Translate].map(|p| own(vm, p));
+    if moves.iter().any(Option::is_some) {
+        let [transform, rotate, scale, translate] = moves;
+        let origin = get(vm, k, P::TransformOrigin);
+        let toks = tokens(&origin);
+        let mut c = Cur::new(&toks);
+        let mut one = || read::read_size(&mut c).unwrap_or(Size::Sum(0.0, 0.5));
+        let origin = [one(), one()];
+        let translate = translate.map(|t| {
+            let toks = tokens(&t);
+            let mut c = Cur::new(&toks);
+            let mut one = || read::read_size(&mut c).unwrap_or(read::NONE);
+            [one(), one()]
+        });
+        e.transform = Some(Rc::new(Moves {
+            origin,
+            translate,
+            rotate: rotate.unwrap_or(none.clone()),
+            scale: scale.unwrap_or(none.clone()),
+            transform: transform.unwrap_or(none),
+        }));
+    }
+    if let Some(t) = own(vm, P::Filter) {
+        let f = filter(&t);
+        e.shadow = f.shadow;
+        e.blur = f.blur;
+        e.opacity *= f.opacity;
+        e.filter = (f.amounts != PLAIN).then_some(f.amounts);
+    }
+    if let Some(t) = own(vm, P::BackdropFilter) {
+        let f = filter(&t);
+        e.glass = (f.blur > 0.0 || f.amounts != PLAIN).then_some((f.blur, f.amounts));
+    }
+    if let Some(t) = own(vm, P::ClipPath) {
+        e.cut = cut(&t);
+    }
+    // The older way, which only counts for what is placed on its own. Links to
+    // skip a menu are hidden with it.
+    if let Some(t) = own(vm, P::Clip).filter(|_| e.cut.is_none()) {
+        if matches!(&*get(vm, k, P::Position), "absolute" | "fixed") {
+            e.cut = cut(&t);
+        }
+    }
+    if let Some(t) = own(vm, P::MixBlendMode) {
+        e.multiply = matches!(&*t, "multiply" | "darken" | "color-burn");
+    }
+    let plain = e.opacity == 1.0
+        && e.transform.is_none()
+        && e.filter.is_none()
+        && e.blur == 0.0
+        && e.glass.is_none()
+        && e.shadow.is_none()
+        && e.cut.is_none()
+        && !e.multiply;
+    (!plain).then_some(e)
+}
+/// Grayscale, brightness, contrast and invert that change nothing.
+const PLAIN: [f32; 4] = [0.0, 1.0, 1.0, 0.0];
+/// What a list of filters comes to.
+#[derive(Debug, PartialEq)]
+struct Filters {
+    amounts: [f32; 4],
+    /// How much of the box is left to see.
+    opacity: f32,
+    shadow: Option<DropShadow>,
+    blur: f32,
+}
+fn filter(t: &str) -> Filters {
+    let toks = tokens(t);
+    let mut c = Cur::new(&toks);
+    let (mut f, mut opacity, mut shadow) = (PLAIN, 1.0, None);
+    let mut blur = 0.0f32;
+    while let Some(name) = c.function() {
+        let Some(mut inner) = c.enter() else { break };
+        if name == "drop-shadow" {
+            let (mut n, mut tint) = (Vec::new(), Color([0, 0, 0, 255]));
+            while !inner.done() {
+                match read::read_size(&mut inner) {
+                    Some(s) => n.push(s.of(0.0)),
+                    None => match read::read_color(&mut inner) {
+                        Some(c) => tint = c,
+                        None => break,
+                    },
+                }
+            }
+            if n.len() >= 2 {
+                shadow = Some(DropShadow {
+                    offset: [n[0], n[1]],
+                    sigma: n.get(2).map_or(0.0, |s| s.max(0.0)),
+                    color: tint,
+                });
+            }
+            continue;
+        }
+        if name == "blur" {
+            // Two of them add up as their squares do.
+            let one = read::read_size(&mut inner).map_or(0.0, |s| s.of(0.0));
+            blur = blur.hypot(one.max(0.0));
+            continue;
+        }
+        let amount = match inner.next() {
+            Some(Token::Number(n)) => n.value as f32,
+            Some(Token::Percent(n)) => n.value as f32 / 100.0,
+            _ => 1.0,
+        };
+        let part = amount.clamp(0.0, 1.0);
+        match &*name {
+            "grayscale" => f[0] = part.max(f[0]),
+            "saturate" => f[0] = (1.0 - amount).max(f[0]).min(1.0),
+            "brightness" => f[1] *= amount.max(0.0),
+            "contrast" => f[2] *= amount.max(0.0),
+            // Once more turns it back.
+            "invert" => f[3] = f[3] * (1.0 - part) + (1.0 - f[3]) * part,
+            "opacity" => opacity *= part,
+            _ => {}
+        }
+    }
+    Filters {
+        amounts: f,
+        opacity,
+        shadow,
+        blur,
+    }
+}
+fn cut(t: &str) -> Option<Cut> {
+    let toks = tokens(t);
+    let mut c = Cur::new(&toks);
+    let name = c.function()?;
+    let mut c = c.enter()?;
+    match &*name {
+        "inset" | "rect" | "xywh" => {
+            let mut n = Vec::new();
+            while let Some(s) = read::read_size(&mut c) {
+                n.push(s);
+                c.take(&Token::Comma);
+            }
+            let sides = around(&n)?;
+            let mut radii = [
+                [read::NONE, read::NONE],
+                [read::NONE, read::NONE],
+                [read::NONE, read::NONE],
+                [read::NONE, read::NONE],
+            ];
+            if c.take_word("round") {
+                let mut list = [Vec::new(), Vec::new()];
+                let mut second = false;
+                while !c.done() {
+                    if c.take(&Token::Delim('/')) {
+                        second = true;
+                    } else {
+                        list[usize::from(second)].push(read::read_size(&mut c)?);
+                    }
+                }
+                let a = around(&list[0])?;
+                let b = around(&list[1]).unwrap_or(a.clone());
+                radii = std::array::from_fn(|i| [a[i].clone(), b[i].clone()]);
+            }
+            let far = |s: &Size| match s {
+                Size::Sum(px, part) => Size::Sum(-px, 1.0 - part),
+                s => s.clone(),
+            };
+            let sides = match &*name {
+                "inset" => sides,
+                // From the upper left corner in place of each side.
+                "rect" => [
+                    sides[0].clone(),
+                    far(&sides[1]),
+                    far(&sides[2]),
+                    sides[3].clone(),
+                ],
+                _ => {
+                    let [x, y, w, h] =
+                        [&n.first()?, &n.get(1)?, &n.get(2)?, &n.get(3)?].map(|s| match s {
+                            Size::Sum(a, b) => (*a, *b),
+                            _ => (0.0, 0.0),
+                        });
+                    let end = |a: (f32, f32), b: (f32, f32)| Size::Sum(-a.0 - b.0, 1.0 - a.1 - b.1);
+                    [
+                        Size::Sum(y.0, y.1),
+                        end(x, w),
+                        end(y, h),
+                        Size::Sum(x.0, x.1),
+                    ]
+                }
+            };
+            Some(Cut::Inset(sides, radii))
+        }
+        "circle" | "ellipse" => {
+            let mut radii = [None, None];
+            let mut n = 0;
+            let mut at = [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)];
+            while !c.done() {
+                if c.take_word("at") {
+                    at = read::read_place(&mut c)?;
+                } else if let Some(s) = read::read_size(&mut c) {
+                    if n < 2 {
+                        radii[n] = Some(s);
+                    }
+                    n += 1;
+                } else {
+                    c.next();
+                    n += 1;
+                }
+            }
+            Some(Cut::Ellipse(radii, at, name == "circle"))
+        }
+        "polygon" => {
+            let mut all = Vec::new();
+            for mut p in parts(c.toks) {
+                if matches!(p.word().as_deref(), Some("nonzero" | "evenodd")) {
+                    continue;
+                }
+                all.push([read::read_size(&mut p)?, read::read_size(&mut p)?]);
+            }
+            Some(Cut::Polygon(all))
+        }
+        _ => None,
+    }
+}
+/// One to four values for the four sides.
+fn around(n: &[Size]) -> Option<[Size; 4]> {
+    let at = |i: usize| n[i].clone();
+    Some(match n.len() {
+        0 => return None,
+        1 => [at(0), at(0), at(0), at(0)],
+        2 => [at(0), at(1), at(0), at(1)],
+        3 => [at(0), at(1), at(2), at(1)],
+        _ => [at(0), at(1), at(2), at(3)],
+    })
+}
+
+impl Moves {
+    /// The matrix about the corner of the page, for a border box there.
+    pub fn matrix(&self, at: [f32; 2], size: [f32; 2]) -> Option<[f32; 6]> {
+        let [w, h] = size;
+        let one = |t: &str| -> Option<[f32; 6]> {
+            if t == "none" {
+                return None;
+            }
+            let t = in_pixels(t, size);
+            let (m, _) = matrix::read(&t)?;
+            Some([m[0], m[1], m[4], m[5], m[12], m[13]].map(|x| x as f32))
+        };
+        let o = [at[0] + self.origin[0].of(w), at[1] + self.origin[1].of(h)];
+        let mut m = [1.0, 0.0, 0.0, 1.0, o[0], o[1]];
+        if let Some([x, y]) = &self.translate {
+            m = times(m, [1.0, 0.0, 0.0, 1.0, x.of(w), y.of(h)]);
+        }
+        if &*self.rotate != "none" {
+            m = times(m, one(&turned(&self.rotate)).unwrap_or(STILL));
+        }
+        if &*self.scale != "none" {
+            let list = self.scale.replace(' ', ", ");
+            m = times(m, one(&format!("scale({list})")).unwrap_or(STILL));
+        }
+        m = times(m, one(&self.transform).unwrap_or(STILL));
+        m = times(m, [1.0, 0.0, 0.0, 1.0, -o[0], -o[1]]);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        let still = m.iter().zip(STILL).all(|(a, b)| near(*a, b));
+        (!still && m.iter().all(|x| x.is_finite())).then_some(m)
+    }
+}
+const STILL: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+/// `rotate` with an axis before or after the angle as a function.
+fn turned(t: &str) -> String {
+    let mut axis = None;
+    let mut angle = "0deg";
+    let mut n = Vec::new();
+    for w in t.split(' ') {
+        match w {
+            "x" => axis = Some("1, 0, 0".to_string()),
+            "y" => axis = Some("0, 1, 0".to_string()),
+            "z" => axis = Some("0, 0, 1".to_string()),
+            w if w.parse::<f32>().is_ok() => n.push(w),
+            w => angle = w,
+        }
+    }
+    if n.len() == 3 {
+        axis = Some(n.join(", "));
+    }
+    match axis {
+        Some(a) => format!("rotate3d({a}, {angle})"),
+        None => format!("rotate({angle})"),
+    }
+}
+/// Shares of the box in the arguments of functions that move things.
+fn in_pixels(t: &str, size: [f32; 2]) -> String {
+    if !t.contains('%') && !t.contains("calc(") {
+        return t.into();
+    }
+    use std::fmt::Write;
+    let toks = tokens(t);
+    let mut c = Cur::new(&toks);
+    let mut out = String::new();
+    while let Some(name) = c.function() {
+        let Some(inner) = c.enter() else { break };
+        let mut args = Vec::new();
+        for (i, p) in parts(inner.toks).into_iter().enumerate() {
+            let whole = match &*name {
+                "translatey" => size[1],
+                "translate" | "translate3d" if i == 1 => size[1],
+                "translatez" => 0.0,
+                _ if i == 2 => 0.0,
+                _ => size[0],
+            };
+            let first = p.toks.first().map_or(0, |t| t.from);
+            let last = p.toks.last().map_or(0, |t| t.to);
+            // The bracket that closes a sum belongs to it.
+            let text = &t[first..last];
+            args.push(match read::size(text) {
+                Some(s) if name.starts_with("translate") => format!("{}px", s.of(whole)),
+                _ => text.to_string(),
+            });
+        }
+        let _ = write!(out, "{name}({}) ", args.join(", "));
+    }
+    out
+}
+pub fn times(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
+    [
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_moved_by_half_of_itself_stays_in_the_middle() {
+        let m = Moves {
+            origin: [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)],
+            translate: None,
+            rotate: "none".into(),
+            scale: "none".into(),
+            transform: "translate(-50%, calc(100% - 10px))".into(),
+        };
+        let m = m.matrix([30.0, 40.0], [100.0, 50.0]).expect("it moves");
+        assert_eq!(m, [1.0, 0.0, 0.0, 1.0, -50.0, 40.0]);
+    }
+    #[test]
+    fn a_box_grows_about_its_middle() {
+        let m = Moves {
+            origin: [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)],
+            translate: None,
+            rotate: "none".into(),
+            scale: "2".into(),
+            transform: "none".into(),
+        };
+        let m = m.matrix([10.0, 10.0], [100.0, 100.0]).expect("it grows");
+        assert_eq!(m, [2.0, 0.0, 0.0, 2.0, -60.0, -60.0]);
+    }
+    #[test]
+    fn a_filter_that_turns_colors_round_twice_does_nothing() {
+        let f = filter("invert(1) invert(100%) grayscale(1)");
+        assert_eq!((f.amounts, f.opacity), ([1.0, 1.0, 1.0, 0.0], 1.0));
+        let f = filter("saturate(180%) blur(3px) blur(4px)");
+        assert_eq!((f.amounts, f.blur), (PLAIN, 5.0));
+    }
+    #[test]
+    fn a_cut_from_the_sides_has_round_corners() {
+        let Some(Cut::Inset(sides, radii)) = cut("inset(10px 20% round 4px)") else {
+            panic!("no inset")
+        };
+        assert_eq!(sides[1], Size::Sum(0.0, 0.2));
+        assert_eq!(radii[2][0], Size::Sum(4.0, 0.0));
+    }
+}

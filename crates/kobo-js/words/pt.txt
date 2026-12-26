@@ -1,0 +1,131 @@
+%relative
+0=agora;1em # segundo|4em # segundos|5em # segundos;1há # segundo|4há # segundos|5há # segundos
+0=agora;em # seg.;há # seg.
+0=agora;em # seg.;há # seg.
+0=este minuto;1em # minuto|4em # minutos|5em # minutos;1há # minuto|4há # minutos|5há # minutos
+0=este minuto;em # min.;há # min.
+0=este minuto;em # min.;há # min.
+0=esta hora;1em # hora|4em # horas|5em # horas;1há # hora|4há # horas|5há # horas
+0=esta hora;em # h;há # h
+0=esta hora;em # h;há # h
+-2=anteontem|-1=ontem|0=hoje|1=amanhã|2=depois de amanhã;1em # dia|4em # dias|5em # dias;1há # dia|4há # dias|5há # dias
+-2=anteontem|-1=ontem|0=hoje|1=amanhã|2=depois de amanhã;1em # dia|4em # dias|5em # dias;1há # dia|4há # dias|5há # dias
+-2=anteontem|-1=ontem|0=hoje|1=amanhã|2=depois de amanhã;1em # dia|4em # dias|5em # dias;1há # dia|4há # dias|5há # dias
+-1=semana passada|0=esta semana|1=próxima semana;1em # semana|4em # semanas|5em # semanas;1há # semana|4há # semanas|5há # semanas
+-1=semana passada|0=esta semana|1=próxima semana;em # sem.;há # sem.
+-1=semana passada|0=esta semana|1=próxima semana;em # sem.;há # sem.
+-1=mês passado|0=este mês|1=próximo mês;1em # mês|4em # meses|5em # meses;1há # mês|4há # meses|5há # meses
+-1=mês passado|0=este mês|1=próximo mês;1em # mês|4em # meses|5em # meses;1há # mês|4há # meses|5há # meses
+-1=mês passado|0=este mês|1=próximo mês;1em # mês|4em # meses|5em # meses;1há # mês|4há # meses|5há # meses
+-1=último trimestre|0=este trimestre|1=próximo trimestre;1em # trimestre|4em # trimestres|5em # trimestres;1há # trimestre|4há # trimestres|5há # trimestres
+-1=último trimestre|0=este trimestre|1=próximo trimestre;em # trim.;há # trim.
+-1=último trimestre|0=este trimestre|1=próximo trimestre;em # trim.;há # trim.
+-1=ano passado|0=este ano|1=próximo ano;1em # ano|4em # anos|5em # anos;1há # ano|4há # anos|5há # anos
+-1=ano passado|0=este ano|1=próximo ano;1em # ano|4em # anos|5em # anos;1há # ano|4há # anos|5há # anos
+-1=ano passado|0=este ano|1=próximo ano;1em # ano|4em # anos|5em # anos;1há # ano|4há # anos|5há # anos
+%units
+1# acre|4# acres|5# acres;# ac;1# acre|4# acres|5# acres
+1# bit|4# bits|5# bits
+1# byte|4# bytes|5# bytes;1# byte|4# bytes|5# bytes;# B
+1# grau Celsius|4# graus Celsius|5# graus Celsius;# °C;#°C
+1# centímetro|4# centímetros|5# centímetros;# cm
+1# dia|4# dias|5# dias
+1# grau|4# graus|5# graus;#°
+1# grau Fahrenheit|4# graus Fahrenheit|5# graus Fahrenheit;# °F;#°F
+1# onça fluida|4# onças fluidas|5# onças fluidas;# fl oz;# fl. oz.
+1# pé|4# pés|5# pés;# ft;#′
+1# galão|4# galões|5# galões;# gal
+1# gigabit|4# gigabits|5# gigabits;# Gb
+1# gigabyte|4# gigabytes|5# gigabytes;# GB
+1# grama|4# gramas|5# gramas;# g
+1# hectare|4# hectares|5# hectares;# ha
+1# hora|4# horas|5# horas;# h;#h
+1# polegada|4# polegadas|5# polegadas;# pol.;#″
+1# kilobit|4# kilobits|5# kilobits;# kb
+1# kilobyte|4# kilobytes|5# kilobytes;# kB
+1# quilograma|4# quilogramas|5# quilogramas;# kg;#kg
+1# quilômetro|4# quilômetros|5# quilômetros;# km
+1# litro|4# litros|5# litros;# l
+1# megabit|4# megabits|5# megabits;# Mb
+1# megabyte|4# megabytes|5# megabytes;# MB
+1# metro|4# metros|5# metros;# m
+1# microssegundo|4# microssegundos|5# microssegundos;# μs
+1# milha|4# milhas|5# milhas;# mi;1# milha|4# milhas|5# milhas
+1# milha escandinava|4# milhas escandinavas|5# milhas escandinavas;# smi
+1# mililitro|4# mililitros|5# mililitros;# ml
+1# milímetro|4# milímetros|5# milímetros;# mm
+1# milissegundo|4# milissegundos|5# milissegundos;# ms
+1# minuto|4# minutos|5# minutos;# min;#min
+1# mês|4# meses|5# meses
+1# nanossegundo|4# nanossegundos|5# nanossegundos;# ns
+1# onça|4# onças|5# onças;# oz
+# por cento;#%
+1# petabyte|4# petabytes|5# petabytes;# PB
+1# libra|4# libras|5# libras;# lb
+1# segundo|4# segundos|5# segundos;# seg;#s
+1# stone|4# stones|5# stones;# st
+1# terabit|4# terabits|5# terabits;# Tb
+1# terabyte|4# terabytes|5# terabytes;# TB
+1# semana|4# semanas|5# semanas;# sem.
+1# jarda|4# jardas|5# jardas;# yd
+1# ano|4# anos|5# anos
+%per
+@ por 
+=;=;@/acre
+=;@/bit;@/bit
+=;@/byte;=
+=
+=
+=;@/dia;@/dia
+=
+=
+=
+=;=;@/ft
+=
+=
+=
+=
+=
+=
+=;=;@/pol.
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;=;@/milha
+=
+=
+=
+=
+=
+=;@/mês;@/mês
+=
+=
+=
+=
+=
+=;@/s;@/seg
+=
+=
+=
+=
+=
+=;@/ano;@/ano
+%speeds
+1# quilômetro por hora|4# quilômetros por hora|5# quilômetros por hora;# km/h;#km/h
+1# litro por quilômetro|4# litros por quilômetro|5# litros por quilômetro;# l/km
+1# metro por segundo|4# metros por segundo|5# metros por segundo;# m/s
+1# milha por galão|4# milhas por galão|5# milhas por galão;# mpg
+1# milha por hora|4# milhas por hora|5# milhas por hora;# mph
+%dates
+ce=depois de Cristo/d.C./d.C.
+bce=antes de Cristo/a.C./a.C.
+be=EB/BE/EB
+cop=AM
+ah=AH
+broc=Antes da R.C.

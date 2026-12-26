@@ -183,6 +183,26 @@ Patterns for other languages are not included. Several are under terms that
 need separate review, and those languages fall back to choosing whole-word
 line breaks without hyphens.
 
+## Fonts and locale data of Browse
+
+Browse paints web pages with Liberation Sans, whose letters are as wide as
+those of the faces most pages ask for. It is under the SIL Open Font License
+1.1, see `licenses/LICENSE-LiberationSans.txt`; the files are in
+`crates/kobo-paint/fonts`.
+
+The script engine (`crates/kobo-js`) carries names of months, units, eras,
+currencies and languages, and patterns for numbers and dates, taken from the
+Unicode locale data (CLDR). They are under the Unicode License v3, see
+`licenses/LICENSE-Unicode-locale-data.txt`.
+
+Which addresses belong to one owner, and so which site a cookie is for, is
+told by the Public Suffix List of publicsuffix.org, unmodified in
+`crates/kobo-page/data/public_suffix_list.dat`, and by `suffixes.txt` beside
+it, which is made from it. Both are under the Mozilla Public License 2.0.
+
+Files packed with Brotli are read with the word list that RFC 7932 defines in
+its Appendix A, in `crates/kobo-paint/data/brotli-words.bin`.
+
 ## Flashcards host conversion
 
 The host-only converter is unofficial and is not affiliated with Ankitects,

@@ -1,0 +1,258 @@
+//! What scripts find in a worker.
+
+use super::{import_scripts, own_id, post_from_worker, workers, Scope, WORKER};
+use crate::event::EVENT_TARGET;
+use crate::handler::on;
+use crate::idl::{members, op, ro, single, Attr, Interface, Method, INTERFACE};
+use crate::location::{WORKER_LOCATION, WORKER_NAVIGATOR};
+use crate::page::page;
+use kobo_js::shape::attr;
+use kobo_js::{Obj, Res, Value, Vm};
+
+static WORKER_SCOPE: Interface = Interface {
+    name: "WorkerGlobalScope",
+    parent: Some(&EVENT_TARGET),
+    ..INTERFACE
+};
+static DEDICATED: Interface = Interface {
+    name: "DedicatedWorkerGlobalScope",
+    parent: Some(&WORKER_SCOPE),
+    ..INTERFACE
+};
+static SHARED: Interface = Interface {
+    name: "SharedWorkerGlobalScope",
+    parent: Some(&WORKER_SCOPE),
+    ..INTERFACE
+};
+
+/// The interfaces that workers have. All others are about documents.
+pub static NAMES: &[&str] = &[
+    "AbortController",
+    "AbortSignal",
+    "Blob",
+    "BroadcastChannel",
+    "ByteLengthQueuingStrategy",
+    "CloseEvent",
+    "CompressionStream",
+    "CountQueuingStrategy",
+    "Crypto",
+    "CryptoKey",
+    "CustomEvent",
+    "DOMException",
+    "DOMMatrix",
+    "DOMMatrixReadOnly",
+    "DOMPoint",
+    "DOMPointReadOnly",
+    "DOMQuad",
+    "DOMRect",
+    "DOMRectReadOnly",
+    "DOMStringList",
+    "DecompressionStream",
+    "DedicatedWorkerGlobalScope",
+    "ErrorEvent",
+    "Event",
+    "EventSource",
+    "EventTarget",
+    "File",
+    "FileList",
+    "FileReader",
+    "FileReaderSync",
+    "FormData",
+    "Headers",
+    "ImageData",
+    "IDBCursor",
+    "IDBCursorWithValue",
+    "IDBDatabase",
+    "IDBFactory",
+    "IDBIndex",
+    "IDBKeyRange",
+    "IDBObjectStore",
+    "IDBOpenDBRequest",
+    "IDBRecord",
+    "IDBRequest",
+    "IDBTransaction",
+    "IDBVersionChangeEvent",
+    "MessageChannel",
+    "MessageEvent",
+    "MessagePort",
+    "Origin",
+    "Performance",
+    "PerformanceEntry",
+    "PerformanceMark",
+    "PerformanceMeasure",
+    "PerformanceObserver",
+    "PerformanceObserverEntryList",
+    "PerformanceResourceTiming",
+    "ProgressEvent",
+    "PromiseRejectionEvent",
+    "QuotaExceededError",
+    "ReadableByteStreamController",
+    "ReadableStream",
+    "ReadableStreamBYOBReader",
+    "ReadableStreamBYOBRequest",
+    "ReadableStreamDefaultController",
+    "ReadableStreamDefaultReader",
+    "Request",
+    "Response",
+    "Scheduler",
+    "SharedWorkerGlobalScope",
+    "SubtleCrypto",
+    "TaskController",
+    "TaskPriorityChangeEvent",
+    "TaskSignal",
+    "TextDecoder",
+    "TextDecoderStream",
+    "TextEncoder",
+    "TextEncoderStream",
+    "TransformStream",
+    "TransformStreamDefaultController",
+    "URL",
+    "URLSearchParams",
+    "WebSocket",
+    "Worker",
+    "WorkerGlobalScope",
+    "WorkerLocation",
+    "WorkerNavigator",
+    "WritableStream",
+    "WritableStreamDefaultController",
+    "WritableStreamDefaultWriter",
+    "XMLHttpRequest",
+    "XMLHttpRequestEventTarget",
+    "XMLHttpRequestUpload",
+];
+
+static ATTRS: &[Attr] = &[
+    ro("self", |vm, _| Ok(crate::windows::this(vm))),
+    ro("location", |vm, _| Ok(kept(vm, 0).into())),
+    ro("navigator", |vm, _| Ok(kept(vm, 1).into())),
+    ro("origin", |vm, _| {
+        let o = crate::handler::page_origin(vm);
+        Ok(vm.new_str(&o))
+    })
+    .replaceable(),
+    ro("isSecureContext", |vm, _| {
+        Ok(Value::bool(crate::window::is_secure(vm)))
+    }),
+    ro("crossOriginIsolated", |_, _| Ok(Value::FALSE)),
+    ro("name", |vm, _| {
+        let id = own_id(vm);
+        let w = workers(page(vm)).get(id);
+        let name = w.map_or(String::new(), |w| w.name.clone());
+        Ok(vm.new_str(&name))
+    })
+    .replaceable(),
+];
+static METHODS: &[Method] = &[
+    op("importScripts", 0, import_scripts),
+    op("close", 0, |vm, _| {
+        let id = own_id(vm);
+        if let Some(w) = workers(page(vm)).get(id) {
+            w.closing = true;
+        }
+        Ok(Value::UNDEFINED)
+    }),
+    crate::window::REPORT_ERROR,
+];
+static OF_DEDICATED: &[Method] = &[
+    op("postMessage", 1, post_from_worker),
+    op("requestAnimationFrame", 1, crate::task::frame_of_worker),
+    op("cancelAnimationFrame", 1, crate::task::clear_timeout),
+];
+
+fn kept(vm: &mut Vm, i: usize) -> Obj {
+    page(vm).part::<Scope>().singles[i]
+}
+
+/// Fills the realm of a worker.
+pub fn install(vm: &mut Vm) {
+    let g = vm.global;
+    let shared = page(vm).part::<Scope>().shared;
+    let own = if shared { &SHARED } else { &DEDICATED };
+    let proto = crate::idl::install(vm, own);
+    let _ = vm.set_proto(g, Some(proto));
+    crate::idl::install(vm, &WORKER_LOCATION);
+    crate::idl::install(vm, &WORKER_NAVIGATOR);
+    let singles = vec![single(vm, &WORKER_LOCATION), single(vm, &WORKER_NAVIGATOR)];
+    page(vm).part::<Scope>().singles = singles;
+    members(vm, g, ATTRS, METHODS);
+    members(vm, g, &[], crate::task::METHODS);
+    let handlers = [
+        on("onerror"),
+        on("onlanguagechange"),
+        on("onoffline"),
+        on("ononline"),
+        on("onrejectionhandled"),
+        on("onunhandledrejection"),
+    ];
+    members(vm, g, &handlers, &[]);
+    if shared {
+        members(vm, g, &[on("onconnect")], &[]);
+    } else {
+        members(
+            vm,
+            g,
+            &[on("onmessage"), on("onmessageerror")],
+            OF_DEDICATED,
+        );
+    }
+    crate::event::install(vm);
+    crate::abort::install(vm);
+    crate::scheduler::install(vm);
+    crate::idl::install(vm, &crate::error::DOM_EXCEPTION);
+    crate::idl::install(vm, &crate::error::QUOTA_EXCEEDED);
+    crate::url_class::install(vm);
+    crate::encoding::install(vm);
+    crate::blob::install(vm);
+    crate::idl::install(vm, &crate::blob::FILE_READER_SYNC);
+    crate::cloning::install(vm);
+    crate::messaging::install_channels(vm);
+    crate::origin::install(vm);
+    crate::names::install(vm);
+    crate::idb::install(vm);
+    crate::sockets::install(vm);
+    crate::misc::install_crypto(vm);
+    crate::console::install(vm);
+    crate::performance::install(vm);
+    crate::streams::install(vm);
+    crate::fetch::install(vm);
+    crate::xhr::install(vm);
+    crate::rect::install(vm);
+    crate::matrix::install(vm);
+    crate::idl::install(vm, &crate::canvas::IMAGE_DATA);
+    crate::idl::install(vm, &WORKER);
+    crate::live::hide_shared_memory(vm);
+    // Nothing here is a script's, so that nothing of it can fail.
+    let _ = share(vm, g);
+}
+/// What all kinds of workers have belongs to what they have in common, and not
+/// to the global object: libraries look for it there.
+fn share(vm: &mut Vm, g: Obj) -> Res<()> {
+    let common = crate::idl::install(vm, &WORKER_SCOPE);
+    let mut chain = Some(g);
+    while let Some(o) = chain {
+        vm.heap.obj_mut(o).flags |= kobo_js::heap::flag::FIXED_PROTO;
+        chain = vm.proto_of(o)?.filter(|_| o != common);
+    }
+    let own = [
+        "name",
+        "close",
+        "postMessage",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "onconnect",
+        "onmessage",
+        "onmessageerror",
+    ];
+    for key in vm.own_keys(g)? {
+        let Some(p) = vm.get_own(g, key)? else {
+            continue;
+        };
+        // Interfaces cannot be enumerated.
+        let is_own = own.contains(&&*vm.heap.atoms.text(key));
+        if p.attrs & attr::E != 0 && !is_own {
+            vm.define_own(common, key, &p.to_desc())?;
+            vm.delete(g, key)?;
+        }
+    }
+    Ok(())
+}

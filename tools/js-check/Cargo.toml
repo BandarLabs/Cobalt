@@ -1,0 +1,38 @@
+[package]
+name = "js-check"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.1"
+publish = false
+
+# Its own workspace, so checking the engine never resolves or builds the rest
+# of the repository.
+[workspace]
+
+[dependencies]
+kobo-js = { path = "../../crates/kobo-js" }
+
+# The repository's own release settings, because a benchmark of a differently
+# tuned engine would measure something nobody ships.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"
+strip = "symbols"
+
+# Conformance runs want assertions, overflow checks and panic locations, but a
+# plain debug build takes most of an hour over the whole suite.
+[profile.checked]
+inherits = "release"
+# Quick to build again after a change matters more here than the last bit of
+# speed.
+opt-level = 1
+codegen-units = 64
+incremental = true
+lto = false
+debug-assertions = true
+overflow-checks = true
+strip = "none"
+
+[lints.rust]
+unsafe_code = "forbid"
