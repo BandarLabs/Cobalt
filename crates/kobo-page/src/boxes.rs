@@ -14,6 +14,7 @@ pub mod look;
 pub mod query;
 pub mod scroll;
 pub mod sizes;
+pub mod steps;
 pub mod stick;
 
 use crate::css::cascade;
@@ -31,6 +32,7 @@ use sizes::Inside;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+pub use steps::giving_way;
 
 /// One document with the boxes of its elements.
 pub struct Doc {
@@ -121,13 +123,33 @@ pub struct Boxes {
     anchored: HashSet<(NodeId, u8)>,
     named: HashSet<NodeId>,
     stood: Scrolls,
-    /// All was looked at anew, and that was broken off before the frames had
-    /// their turn.
-    frames_wait: bool,
+    /// All is looked at anew, and that is not done yet. These are the
+    /// documents that had their turn.
+    anew: Option<HashSet<NodeId>>,
+    /// The last time was broken off, so that places are partly those of before.
+    half_done: bool,
+    /// What was left of looking at the elements when that was broken off.
+    walk: Option<Box<Walk>>,
+    /// How far the texts with counters in them are written.
+    counts: HashMap<NodeId, counters::Count>,
+    /// How often containers were asked for their size since all was last done.
+    rounds: u32,
     /// For tests: breaks the work off after so many questions.
     #[cfg(test)]
     trial: Option<Rc<std::cell::Cell<u32>>>,
 }
+/// A look at all that is in an element, broken off in the middle. Whoever goes
+/// on with it finds the tree as it was.
+struct Walk {
+    left: Vec<Step>,
+    listed: HashSet<NodeId>,
+    /// What the boxes were to be brought up to.
+    of: Now,
+    /// What is to be done for the outermost element afterwards.
+    then: Option<Then>,
+}
+/// An element that was looked at, what for, and the boxes it had before.
+type Then = (NodeId, u8, Vec<Id>);
 type Scrolls = ((f64, f64), HashMap<NodeId, (f64, f64)>);
 impl Part for Boxes {
     fn as_any(&self) -> &dyn Any {
@@ -146,6 +168,15 @@ impl Part for Boxes {
         self.marks.retain(|n, _| !gone(*n));
         self.order.retain(|n| !gone(*n));
         self.counted.retain(|k, _| !gone(k.0));
+        self.counts.clear();
+        if let Some(w) = &mut self.walk {
+            let is_gone = |s: &Step| match s {
+                Step::Enter(n, _) | Step::Leave(n) => gone(*n),
+            };
+            w.left.retain(|s| !is_gone(s));
+            w.listed.retain(|n| !gone(*n));
+            w.then = w.then.take().filter(|t| !gone(t.0));
+        }
         self.pictured.retain(|n| !gone(*n));
         self.anchored.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(*n));
@@ -200,6 +231,10 @@ pub fn leaves_text_out(p: &Page) -> bool {
 pub fn is_on(p: &Page) -> bool {
     p.part_ref::<Boxes>().is_some_and(|b| b.fonts.is_some())
 }
+/// Whether the last layout was broken off. What there is says nothing then.
+pub fn is_half_done(p: &Page) -> bool {
+    p.part_ref::<Boxes>().is_some_and(|b| b.half_done)
+}
 
 impl Boxes {
     pub fn shown(&self, doc: NodeId) -> Option<&Doc> {
@@ -250,6 +285,7 @@ impl Boxes {
     /// Lets go of the layout of a document that is not shown, and of what its
     /// nodes know of their boxes in it: another one counts from the start.
     fn drop_doc(&mut self, doc: NodeId) {
+        self.counts.remove(&doc);
         let Some(d) = self.docs.remove(&doc) else {
             return;
         };
@@ -526,6 +562,8 @@ struct Work<'a> {
     vm: &'a mut Vm,
     b: Boxes,
     fonts: Rc<dyn Fonts>,
+    /// What the boxes are brought up to.
+    now: Now,
     /// All is looked at anew this time.
     all: bool,
     /// Tells whether the script that waits for this is to be ended.
@@ -546,7 +584,7 @@ struct Work<'a> {
 pub type Over = Rc<dyn Fn() -> bool>;
 /// So many elements are looked at between two such questions, and so many
 /// boxes laid out.
-const EVERY: [u32; 2] = if cfg!(test) { [1, 1] } else { [32, 128] };
+const EVERY: [u32; 2] = if cfg!(test) { [1, 1] } else { [8, 128] };
 /// What to do next in the walk through the tree.
 enum Step {
     /// The node, and whether all in it is to be looked at whatever comes out.
@@ -565,6 +603,18 @@ pub fn refresh(vm: &mut Vm) {
         return;
     };
     crate::viewport::settle(vm);
+    let (watcher, over) = watch(vm);
+    if !matching::is_fresh(vm) {
+        // The rules of some elements are not known yet.
+        let b = page(vm).part::<Boxes>();
+        b.half_done = true;
+        b.seen_none();
+        crate::layout::changed(page(vm));
+        if let Some(w) = watcher {
+            vm.heed(&w);
+        }
+        return;
+    }
     crate::fonts::renew_all(vm);
     let sheets = cascade::sheets_now(vm);
     let p = page(vm);
@@ -582,13 +632,13 @@ pub fn refresh(vm: &mut Vm) {
     vm.heap.worked_long();
     #[cfg(test)]
     let trial = b.trial.clone();
-    let (watcher, over) = watch(vm);
     #[cfg(test)]
     let over = trial.map(steps).or(over);
     let mut w = Work {
         vm,
         b,
         fonts,
+        now,
         all: false,
         over,
         asked: 0,
@@ -602,6 +652,7 @@ pub fn refresh(vm: &mut Vm) {
     w.ask_again(now);
     if w.cut {
         let mut b = w.b;
+        b.half_done = true;
         b.seen_none();
         *page(vm).part::<Boxes>() = b;
         crate::layout::changed(page(vm));
@@ -612,42 +663,23 @@ pub fn refresh(vm: &mut Vm) {
     }
     w.place_by_others();
     let mut b = w.b;
-    b.frames_wait = false;
+    b.half_done = false;
+    b.anew = None;
+    b.rounds = 0;
     b.hold(page(vm));
     *page(vm).part::<Boxes>() = b;
     crate::fonts::fetch(vm);
 }
 
-/// Does something for which the page may have to be laid out while no script
-/// waits for it. The pulse of the engine is asked meanwhile, as somebody may
-/// have tapped the page. `None` if it is not laid out to the end, so that what
-/// came out says nothing; the next time goes on from there.
-pub fn giving_way<R>(vm: &mut Vm, what: impl FnOnce(&mut Vm) -> R) -> Option<R> {
-    let old = page(vm).over.clone();
-    let host = vm.watcher_of_host();
-    let ask = old
-        .clone()
-        .or(host.map(|w| Rc::new(move || w.is_over()) as Over));
-    let said = Rc::new(std::cell::Cell::new(false));
-    let says = said.clone();
-    page(vm).over = ask.map(|over| {
-        Rc::new(move || {
-            says.set(says.get() || over());
-            says.get()
-        }) as Over
-    });
-    let out = what(vm);
-    page(vm).over = old;
-    (!said.get()).then_some(out)
-}
 /// Whom to ask whether the script that waits for some work is over, if one
 /// does, and who has to be told afterwards.
 pub fn watch(vm: &mut Vm) -> (Option<Rc<Watcher>>, Option<Over>) {
-    let watcher = vm.watcher().map(Rc::new);
-    let over = watcher
+    // Whoever does this in steps knows better than the script.
+    let own = page(vm).over.clone();
+    let watcher = own.is_none().then(|| vm.watcher().map(Rc::new)).flatten();
+    let over = own.or(watcher
         .clone()
-        .map(|w| Rc::new(move || w.is_over()) as Over)
-        .or(page(vm).over.clone());
+        .map(|w| Rc::new(move || w.is_over()) as Over));
     #[cfg(test)]
     let over = {
         let b = page(vm).part_ref::<Boxes>();
@@ -686,6 +718,7 @@ fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) {
         vm,
         b,
         fonts,
+        now: Now::default(),
         all: false,
         over: None,
         asked: 0,
@@ -713,11 +746,12 @@ impl Work<'_> {
     /// Containers may be of another size than the styles in them were told.
     /// Each round settles at least the outermost of those that are left.
     fn ask_again(&mut self, now: Now) {
-        for _ in 0..8 {
+        while self.b.rounds < 8 {
             if self.cut {
                 // Nobody knows how large they are.
                 return;
             }
+            self.b.rounds += 1;
             let p = page(self.vm);
             let sizes: Vec<_> = containers::sized(p)
                 .into_iter()
@@ -780,9 +814,24 @@ impl Work<'_> {
             Some(all) => all.into_iter().for_each(|n| self.b.mark(n, mark::OWN)),
         }
         let main = page(self.vm).main_doc();
+        let walk = self.b.walk.take().filter(|_| !self.b.all);
+        if self.b.all || !self.b.marks.is_empty() || walk.is_some() {
+            self.b.counts.clear();
+        }
+        match walk {
+            Some(w) if w.of == now => self.go_on(*w),
+            Some(w) => self.leave_marks(*w),
+            None => {}
+        }
         if self.b.all {
-            self.b.marks.clear();
+            // The way from the outermost element does not lead to what was
+            // moved out of sight, so its boxes would stay.
+            let marks = std::mem::take(&mut self.b.marks);
+            for (n, _) in marks.into_iter().filter(|m| m.1 & mark::DEEP != 0) {
+                self.drop_hidden(n);
+            }
             self.b.order.clear();
+            self.b.walk = None;
             self.refits.clear();
             self.b.all = false;
             self.all = true;
@@ -813,7 +862,9 @@ impl Work<'_> {
                 false => self.refit(n),
             }
         }
-        self.document(main, false);
+        if !self.cut {
+            self.document(main, false);
+        }
     }
     /// Says it when a layout could not be finished, see [`Flow::gave_up`].
     fn look_for_faults(&mut self, doc: NodeId) {
@@ -836,7 +887,8 @@ impl Work<'_> {
         if let Some(r) = root {
             if deep || self.b.rec(r).is_none() {
                 self.listed.clear();
-                self.build(r, deep);
+                self.b.counts.remove(&doc);
+                self.build_most(vec![Step::Enter(r, deep)], None);
             }
         }
         let id = root.and_then(|r| self.b.rec(r)).and_then(|r| r.id);
@@ -907,15 +959,23 @@ impl Work<'_> {
             bits |= mark::DEEP;
         }
         if bits & (mark::OWN | mark::DEEP | mark::TEXT) != 0 || self.b.rec(n).is_none() {
-            let before = self.boxes_of(n);
-            self.build(n, bits & mark::DEEP != 0);
-            // Those that were taken away and put back are not where they were.
-            if self.boxes_of(n) != before || !self.is_in_place(n) {
-                if let Some(up) = self.around(n) {
-                    self.relist(up);
-                }
+            let then = Some((n, bits, self.boxes_of(n)));
+            let first = Step::Enter(n, bits & mark::DEEP != 0);
+            return self.build_most(vec![first], then);
+        }
+        self.finish(n, bits);
+    }
+    /// Once all that is in an element was looked at.
+    fn look_after(&mut self, (n, bits, before): Then) {
+        // Those that were taken away and put back are not where they were.
+        if self.boxes_of(n) != before || !self.is_in_place(n) {
+            if let Some(up) = self.around(n) {
+                self.relist(up);
             }
         }
+        self.finish(n, bits);
+    }
+    fn finish(&mut self, n: NodeId, bits: u8) {
         // Its own look may be as it was though it was looked at, and then
         // nobody has seen that other children are in it.
         if bits & mark::KIDS != 0 && bits & mark::DEEP == 0 {
@@ -1017,10 +1077,62 @@ impl Work<'_> {
             }
         }
     }
-    /// Whether to break off. It is asked once in a while only.
+    /// The same for what may be a large part of the page. When it is broken
+    /// off, what is left is kept as it is: marks would have each box around
+    /// the elements left look for its own again, once for every one of them.
+    fn build_most(&mut self, left: Vec<Step>, then: Option<Then>) {
+        let mut left = left;
+        while let Some(s) = left.pop() {
+            match s {
+                Step::Enter(..) if self.is_over() => {
+                    left.push(s);
+                    let walk = Walk {
+                        left,
+                        listed: std::mem::take(&mut self.listed),
+                        of: self.now,
+                        then,
+                    };
+                    self.b.walk = Some(Box::new(walk));
+                    return;
+                }
+                Step::Enter(n, deep) => self.enter(n, deep, &mut left),
+                Step::Leave(n) => self.gather(n),
+            }
+        }
+        if let Some(t) = then {
+            self.look_after(t);
+        }
+    }
+    fn go_on(&mut self, w: Walk) {
+        self.listed = w.listed;
+        self.build_most(w.left, w.then);
+    }
+    /// Something has changed since: what is left is looked at like that.
+    fn leave_marks(&mut self, w: Walk) {
+        let mut around = Vec::new();
+        for s in w.left {
+            match s {
+                Step::Enter(n, true) => self.b.mark(n, mark::DEEP),
+                Step::Enter(n, false) => self.b.mark(n, mark::OWN),
+                Step::Leave(n) => around.push(n),
+            }
+        }
+        // Those within come first.
+        for n in around.into_iter().rev() {
+            self.b.mark(n, mark::KIDS);
+        }
+        if let Some((n, bits, _)) = w.then {
+            self.b.mark(n, bits | mark::KIDS);
+            if let Some(up) = self.around(n) {
+                self.b.mark(up, mark::KIDS);
+            }
+        }
+    }
+    /// Whether to break off. It is asked once in a while only, and not before
+    /// something was done.
     fn is_over(&mut self) -> bool {
         self.asked += 1;
-        if self.asked >= EVERY[0] && !self.cut {
+        if self.asked > EVERY[0] && !self.cut {
             self.asked = 0;
             self.cut = self.over.as_ref().is_some_and(|o| o());
         }
@@ -1377,17 +1489,38 @@ impl Work<'_> {
             self.b.forget(n);
         }
     }
+    /// Drops the boxes of a node that has come to where nothing is shown, and
+    /// of what is in it but in no slot.
+    fn drop_hidden(&mut self, n: NodeId) {
+        let dom = &page(self.vm).dom;
+        let n = dom.shadow(n).map_or(n, |s| s.host);
+        if !dom.node(n).connected {
+            return;
+        }
+        self.drop_unslotted(n);
+        if self.b.rec(n).is_none() {
+            return;
+        }
+        let dom = &page(self.vm).dom;
+        let has_place = self.b.docs.contains_key(&dom.node(n).doc) && has_place(dom, n);
+        let up = self.around(n);
+        if !has_place || up.is_some_and(|u| !self.b.rec(u).is_some_and(|r| r.open)) {
+            self.drop_all(n);
+        }
+    }
     /// What is beside a shadow tree and in none of its slots does not show, nor
     /// does what stands in a slot for want of anything else once something
-    /// came. Nobody finds those from the boxes there will be.
+    /// came. Nobody finds those from the boxes there will be. A slot that shows
+    /// nothing is as good as none: what has come to it was elsewhere before.
     fn drop_unslotted(&mut self, host: NodeId) {
         let dom = &page(self.vm).dom;
         let Some(root) = dom.element(host).and_then(|e| e.shadow) else {
             return;
         };
+        let is_open = |n: NodeId| self.b.rec(n).is_some_and(|r| r.open);
         let mut lost: Vec<NodeId> = dom
             .children(host)
-            .filter(|&k| self.b.rec(k).is_some() && dom.assigned_slot(k).is_none())
+            .filter(|&k| self.b.rec(k).is_some() && !dom.assigned_slot(k).is_some_and(is_open))
             .collect();
         let slots: Vec<NodeId> = match dom.shadow(root).map(|s| s.slots) {
             Some(SlotAssignment::Manual) => {
@@ -1448,7 +1581,9 @@ impl Work<'_> {
     /// Lays out all documents that are shown, each frame after the page it is
     /// in, since that says how large the frame is.
     fn lay_out(&mut self) {
-        self.b.frames_wait |= self.all;
+        if self.all {
+            self.b.anew = Some(HashSet::new());
+        }
         if self.cut {
             return;
         }
@@ -1503,6 +1638,8 @@ impl Work<'_> {
                     }
                     continue;
                 };
+                let is_new = !self.b.docs.contains_key(&doc);
+                let waits = self.b.anew.as_mut().is_some_and(|d| d.insert(doc));
                 if old != Some(view) {
                     page(self.vm).part::<Views>().0.insert(doc, view);
                     cascade::forget_in(page(self.vm), doc);
@@ -1511,8 +1648,7 @@ impl Work<'_> {
                     }
                     self.document(doc, true);
                 } else {
-                    let is_new = self.b.frames_wait || !self.b.docs.contains_key(&doc);
-                    self.document(doc, is_new);
+                    self.document(doc, waits || is_new);
                 }
                 self.count(doc);
                 if self.cut {

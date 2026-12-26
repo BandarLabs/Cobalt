@@ -386,7 +386,8 @@ fn usual(vm: &mut Vm) -> Rc<Index> {
     }
     let screen = super::watch::screen(vm);
     let s = styles(vm);
-    let i = index::fixed(include_str!("usual.css"), 0, &screen, &mut s.pseudos);
+    let all = [include_str!("usual.css"), crate::mending::EVERYWHERE].concat();
+    let i = index::fixed(&all, 0, &screen, &mut s.pseudos);
     s.usual = Some(i.clone());
     s.questions = None;
     i
@@ -402,6 +403,20 @@ fn in_quirks(vm: &mut Vm) -> Rc<Index> {
     s.in_quirks = Some(i.clone());
     s.questions = None;
     i
+}
+/// What is added for the site that a document is from.
+fn mended(vm: &mut Vm, doc: NodeId) -> Option<Rc<Index>> {
+    let d = page(vm).dom.document(doc)?;
+    let (nth, site) = crate::mending::of(&d.url)?;
+    if let Some(i) = styles(vm).mended.iter().find(|m| m.0 == nth) {
+        return Some(i.1.clone());
+    }
+    let screen = super::watch::screen(vm);
+    let s = styles(vm);
+    let i = index::fixed(site.sheet, 1, &screen, &mut s.pseudos);
+    s.mended.push((nth, i.clone()));
+    s.questions = None;
+    Some(i)
 }
 fn host_of(vm: &mut Vm, root: NodeId) -> Option<NodeId> {
     page(vm).dom.shadow(root).map(|s| s.host)
@@ -440,9 +455,13 @@ fn gather(vm: &mut Vm, n: NodeId) -> Groups {
     let own = usual(vm);
     collect(vm, &own, n, None, 0, false, &mut out);
     let dom = &page(vm).dom;
-    let doc = dom.document(dom.node(n).doc);
-    if doc.is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks) {
+    let doc = dom.node(n).doc;
+    let old = dom.document(doc).map(|d| d.quirks);
+    if old == Some(kobo_dom::Quirks::Quirks) {
         let own = in_quirks(vm);
+        collect(vm, &own, n, None, 0, false, &mut out);
+    }
+    if let Some(own) = mended(vm, doc) {
         collect(vm, &own, n, None, 0, false, &mut out);
     }
     let root = page(vm).dom.root(n);
@@ -811,8 +830,10 @@ pub fn fresh(vm: &mut Vm) {
     if s.of == now && s.owed.is_none() {
         return;
     }
-    if s.owed.is_some() {
+    if s.owed.is_some() && page(vm).over.is_none() {
         // Whoever was broken off here may ask for more before it ends itself.
+        // One of several steps does a little in any case, or there would be no
+        // end to them.
         let (watcher, over) = crate::boxes::watch(vm);
         if over.is_some_and(|o| o()) {
             if let Some(w) = watcher {
@@ -886,6 +907,11 @@ pub fn fresh(vm: &mut Vm) {
     }
 }
 
+/// The same when it may be broken off: whether nothing is left to do.
+pub fn is_fresh(vm: &mut Vm) -> bool {
+    fresh(vm);
+    styles(vm).owed.is_none()
+}
 /// A container has another size, or is one only now: what is in it may have
 /// other rules, and other lengths where they are shares of it.
 pub fn resized(vm: &mut Vm, n: NodeId) {
@@ -906,16 +932,19 @@ pub(super) struct Owed {
     undone: HashSet<NodeId>,
     all_undone: bool,
     ask: Vec<(NodeId, usize)>,
+    /// Elements whose rules ask a container and that had no turn yet.
+    late: Vec<NodeId>,
 }
 impl Owed {
     pub fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.suspects.retain(|n| !gone(*n));
         self.undone.retain(|n| !gone(*n));
         self.ask.retain(|a| !gone(a.0));
+        self.late.retain(|n| !gone(*n));
     }
 }
 /// After how many elements it is asked whether the script is over.
-const EVERY: u32 = if cfg!(test) { 1 } else { 64 };
+const EVERY: u32 = if cfg!(test) { 1 } else { 8 };
 
 /// An element is a container only now, or of another kind, and everything in it
 /// is about to be asked for its styles. What asks a container is forgotten
@@ -957,6 +986,8 @@ struct Catch<'a> {
     undone_before: HashSet<NodeId>,
     /// Questions to ask again.
     ask: Vec<(NodeId, usize)>,
+    /// Those left that ask a container, from work that was given up.
+    late: Vec<NodeId>,
     /// Elements whose `:has()` is asked again already.
     climbed: HashSet<NodeId>,
     over: Option<Over>,
@@ -968,6 +999,24 @@ struct Catch<'a> {
     /// element once than to find out which of them may stay.
     patience: usize,
 }
+/// Attributes that scripts often set and that no pseudo-class of a state hangs
+/// on, so that nothing has to be asked again anywhere else.
+const NO_STATE: [&str; 14] = [
+    "alt",
+    "d",
+    "decoding",
+    "fill",
+    "height",
+    "loading",
+    "role",
+    "sizes",
+    "src",
+    "srcset",
+    "stroke",
+    "title",
+    "transform",
+    "width",
+];
 /// Kinds of questions that have to be asked of every element again.
 #[derive(Default)]
 struct Wanted {
@@ -992,6 +1041,7 @@ impl<'a> Catch<'a> {
             undone: HashSet::new(),
             all_undone: false,
             ask: Vec::new(),
+            late: Vec::new(),
             undone_before: HashSet::new(),
             climbed: HashSet::new(),
             over: None,
@@ -1019,6 +1069,7 @@ impl<'a> Catch<'a> {
             undone,
             all_undone: self.all_undone,
             ask: std::mem::take(&mut self.ask),
+            late: std::mem::take(&mut self.late),
         };
         styles(self.vm).owed = Some(owed);
     }
@@ -1027,6 +1078,7 @@ impl<'a> Catch<'a> {
         self.undone_before = o.undone;
         self.all_undone = o.all_undone;
         self.ask = o.ask;
+        self.late = o.late;
     }
     fn suspect(&mut self, n: NodeId) {
         if styles(self.vm).kept.contains_key(&n) && self.suspected.insert(n) {
@@ -1046,6 +1098,7 @@ impl<'a> Catch<'a> {
     fn runs(&mut self) -> Vec<Rc<Index>> {
         let s = styles(self.vm);
         let own = s.usual.iter().chain(&s.in_quirks);
+        let own = own.chain(s.mended.iter().map(|m| &m.1));
         let all = own.chain(s.trees.values().flat_map(|t| &t.runs));
         all.cloned().collect()
     }
@@ -1457,6 +1510,7 @@ impl<'a> Catch<'a> {
                     // It may be one that says what a style says now.
                     self.suspect(n);
                 }
+                quiet |= NO_STATE.contains(&x);
                 let of_cells = matches!(x, "cellpadding" | "border" | "rules");
                 let dom = &self.page().dom;
                 if of_cells && dom.is_html(n, &local_name!("table")) {
@@ -1623,7 +1677,7 @@ impl<'a> Catch<'a> {
             };
             let mut m: Option<(NodeId, Matcher)> = None;
             for (i, &(n, q)) in ask.iter().enumerate().take(left) {
-                if i % EVERY as usize == 0 && over.as_ref().is_some_and(|o| o()) {
+                if i > 0 && i % EVERY as usize == 0 && over.as_ref().is_some_and(|o| o()) {
                     left = i;
                     break;
                 }
@@ -1668,7 +1722,11 @@ impl<'a> Catch<'a> {
             let come = top.iter().filter(|n| !old.contains(n));
             left.chain(come).for_each(|n| self.undo(*n));
         }
-        let mut all = std::mem::take(&mut self.suspects).into_iter();
+        let mut all = std::mem::take(&mut self.suspects);
+        if let Some(g) = &mut styles(self.vm).glance {
+            g.sift(&mut all);
+        }
+        let mut all = all.into_iter();
         while !self.cut {
             let Some(n) = all.next() else { break };
             self.renew(n);
@@ -1678,7 +1736,7 @@ impl<'a> Catch<'a> {
             return self.owe(all.collect());
         }
         self.undone.extend(self.undone_before.drain());
-        let other = self.all_undone || !self.undone.is_empty();
+        let other = self.all_undone || !self.undone.is_empty() || !self.late.is_empty();
         if other && !styles(self.vm).asking.is_empty() {
             self.ask_containers();
         }
@@ -1707,8 +1765,9 @@ impl<'a> Catch<'a> {
     fn ask_containers(&mut self) {
         // While rules were looked for, somebody may have asked for values of an
         // element whose own turn came later.
-        let tops = std::mem::take(&mut self.undone);
-        for &n in &tops {
+        let mut tops = std::mem::take(&mut self.undone);
+        tops.extend(std::mem::take(&mut self.late));
+        for n in tops {
             self.undo(n);
         }
         if self.all_undone {
@@ -1735,14 +1794,17 @@ impl<'a> Catch<'a> {
         }
         // From the outside in, so that whoever is asked is done.
         some.sort_unstable_by_key(|s| (s.0, s.1.raw()));
-        for (_, n) in some {
-            if self.is_over() {
-                // All of them are asked again, as this changes more on the way.
-                self.undone.extend(tops);
-                return self.owe(Vec::new());
-            }
+        let mut some = some.into_iter().map(|s| s.1);
+        while !self.cut {
+            let Some(n) = some.next() else { return };
             self.renew(n);
+            self.is_over();
         }
+        // What the others turn is all in them, and they come after what they
+        // are in.
+        self.late = some.collect();
+        (self.all_undone, self.undone) = (false, HashSet::new());
+        self.owe(Vec::new());
     }
 }
 fn next_element(dom: &Dom, n: NodeId) -> Option<NodeId> {
@@ -1927,6 +1989,9 @@ mod tests {
                 if cut_too && chance % 3 != 0 {
                     let after = Rc::new(std::cell::Cell::new((chance / 3 % 150) as u32));
                     crate::boxes::try_to_break_off(&mut p.vm, after);
+                    for _ in 0..chance / 7 % 20 {
+                        crate::layout::step(&mut p.vm, Some(std::time::Instant::now()));
+                    }
                     if chance % 2 == 0 {
                         continue;
                     }

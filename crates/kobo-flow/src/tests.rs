@@ -4,6 +4,8 @@ use crate::style::*;
 mod flexes;
 mod grids;
 mod margins;
+mod scripts;
+mod steps;
 
 /// Every letter is as wide as it is high.
 #[derive(Debug)]
@@ -1094,6 +1096,39 @@ fn a_space_before_the_end_of_a_line_does_not_move_centred_text() {
     p.put(a, Kind::Break, along());
     p.text(a, "ef");
     assert_eq!(p.lines(text)[0][..3], [30.0, 0.0, 40.0]);
+}
+
+#[test]
+fn a_space_before_the_end_of_a_box_does_not_send_the_edge_to_the_next_line() {
+    let mut look = along();
+    look.padding[1] = Len::Px(10.0);
+    look.padding[3] = Len::Px(10.0);
+    let lines = |width: f32, inner: &str, next: &str| {
+        let mut p = Page::new(block());
+        let a = p.add(
+            p.root,
+            Style {
+                size: [Len::Px(width), Len::Auto],
+                ..block()
+            },
+        );
+        let link = p.add(a, look.clone());
+        p.text(link, inner);
+        p.text(a, next);
+        p.lines(link)
+            .iter()
+            .map(|l| (l[0], l[1], l[2]))
+            .collect::<Vec<_>>()
+    };
+    // The words and both edges take 90, the space 10 more.
+    let whole = [(0.0, 0.0, 90.0)];
+    assert_eq!(lines(90.0, "aaa bbb ", ""), whole);
+    assert_eq!(lines(90.0, "aaa bbb ", "cc"), whole);
+    // The last word goes with its edge, unless more comes after the space.
+    let parted = [(0.0, 0.0, 40.0), (0.0, 10.0, 40.0)];
+    assert_eq!(lines(80.0, "aaa bbb ", ""), parted);
+    assert_eq!(lines(80.0, "aaa bbb", ""), parted);
+    assert_eq!(lines(80.0, "aaa bbb ", "cc"), whole);
 }
 
 #[test]

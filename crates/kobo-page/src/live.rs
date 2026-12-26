@@ -412,7 +412,9 @@ impl LivePage {
     fn go_on(&mut self) -> bool {
         if self.is_aside() {
             let slice = self.page().options.slice;
-            self.go_on_for(slice);
+            if !self.goes_on_with_layout(slice) {
+                self.go_on_for(slice);
+            }
             return true;
         }
         let Some(next) = self.due.pop_front() else {
@@ -423,6 +425,23 @@ impl LivePage {
         next(self);
         let new = std::mem::replace(&mut self.due, after);
         self.due.extend(new);
+        true
+    }
+    /// Does more of what the script that was put aside waits for, if that is
+    /// the layout of the page.
+    fn goes_on_with_layout(&mut self, slice: Option<Duration>) -> bool {
+        if !crate::layout::is_begun(&mut self.vm) {
+            return false;
+        }
+        let from = clock::now();
+        crate::layout::step(&mut self.vm, slice.map(|s| from + s));
+        // The script would have to answer for that time as well if it had
+        // waited for it.
+        let took = clock::now() - from;
+        self.used += took;
+        if self.in_frame {
+            self.frame_took += took;
+        }
         true
     }
     fn go_on_for(&mut self, slice: Option<Duration>) {
@@ -482,6 +501,7 @@ impl LivePage {
     ) -> Option<T> {
         let mark = self.vm.mark();
         let start = clock::now();
+        crate::layout::wait_no_more(&mut self.vm);
         let patience = page(&mut self.vm).options.patience;
         let left = (patience * PIECES).saturating_sub(used).min(patience);
         self.vm.set_deadline(Some(start + left));
@@ -920,6 +940,25 @@ impl LivePage {
             return self.unheard(node, crate::ui::tap_alone);
         }
         self.on_node(node, true, |vm, n| crate::ui::tap(vm, n, (0.0, 0.0)))
+    }
+    /// How the sound is doing that the page asked for in
+    /// [`crate::ask::Ask::Sound`]. What the element is that plays it need not
+    /// be in the document.
+    pub fn heard(&mut self, node: u32, how: crate::sound::Heard) {
+        let Some(n) = kobo_dom::NodeId::from_raw(node) else {
+            return;
+        };
+        self.later(move |p| {
+            if p.stopped || p.page().dom.is_free(node) {
+                return;
+            }
+            _ = p.turn(|vm| {
+                crate::windows::in_realm_of(vm, n, |vm| {
+                    crate::media::heard(vm, n, how);
+                    Ok(())
+                })
+            });
+        });
     }
     /// Somebody entered this in the control with this number.
     pub fn fill(&mut self, node: u32, entry: &crate::fill::Entry) -> bool {

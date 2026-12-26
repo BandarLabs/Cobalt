@@ -186,7 +186,16 @@ fn read_head(c: &mut BufReader<TcpStream>) -> Result<Head, String> {
         if line.is_empty() {
             break;
         }
-        lines.push(line.iter().map(|&b| char::from(b)).collect::<String>());
+        let line: String = line.iter().map(|&b| char::from(b)).collect();
+        // A line that begins with a space goes on with the one before it.
+        match lines.last_mut() {
+            Some(last) if line.starts_with([' ', '\t']) => {
+                let last: &mut String = last;
+                last.push(' ');
+                last.push_str(line.trim_start());
+            }
+            _ => lines.push(line),
+        }
     }
     let mut lines = lines.into_iter();
     let first = lines.next().ok_or("no answer")?;

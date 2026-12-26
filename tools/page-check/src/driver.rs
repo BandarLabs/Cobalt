@@ -4,26 +4,16 @@
 use kobo_js::{Call, Res, Value, Vm};
 use kobo_page::conv;
 use kobo_page::cookies::Jar;
-use kobo_page::page::{page, Part};
+use kobo_page::page::page;
 use kobo_page::shell::{set_shell, Shell};
 use kobo_page::ui::{self, Key, PointerKind};
-use std::any::Any;
 use std::sync::{Arc, Mutex};
 
 /// Served in the place of `/resources/testdriver-vendor.js`.
 pub const SCRIPT: &str = include_str!("driver.js");
 
 /// The cookies of a test, which its requests and its scripts share.
-#[derive(Default)]
 struct Cookies(Arc<Mutex<Jar>>);
-impl Part for Cookies {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
 impl Shell for Cookies {
     fn cookies(&mut self, url: &str) -> String {
         self.0.lock().expect("no thread panics").get(url, true)
@@ -39,7 +29,6 @@ impl Shell for Cookies {
     }
 }
 pub fn share_cookies(vm: &mut Vm, jar: Arc<Mutex<Jar>>) {
-    *page(vm).part::<Cookies>() = Cookies(jar.clone());
     set_shell(vm, Box::new(Cookies(jar)));
 }
 
@@ -141,10 +130,6 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             let at = (number(vm, 2)?, number(vm, 3)?);
             let by = (number(vm, 4)?, number(vm, 5)?);
             ui::wheel(vm, n, at, by)?;
-        }
-        "forget cookies" => {
-            let jar = page(vm).part::<Cookies>().0.clone();
-            jar.lock().expect("no thread panics").clear();
         }
         _ => {}
     }

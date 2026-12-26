@@ -1544,8 +1544,11 @@ impl Holds {
         }
     }
 }
-/// Reads the value of a descriptor.
-fn descriptor(g: &'static str, toks: &[Tok]) -> Option<Val> {
+/// Reads the value of a descriptor from its text and the tokens of it.
+fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
+    if g == "<urange>#" {
+        return Some(Val::Text(grammar::ranges(src, toks)?.into()));
+    }
     let toks: Vec<Tok> = toks
         .iter()
         .filter(|t| t.t != Token::White)
@@ -1605,7 +1608,8 @@ impl Block {
             return true;
         }
         if let Some(g) = self.holds.descriptor(name) {
-            let Some(v) = descriptor(g, toks).filter(|_| !important || self.holds == Holds::Page)
+            let Some(v) =
+                descriptor(g, src, toks).filter(|_| !important || self.holds == Holds::Page)
             else {
                 return false;
             };
@@ -1711,7 +1715,7 @@ impl Block {
             return self.put(Name::Custom(name.into()), v, important);
         }
         if let (Some(g), Some(n)) = (self.holds.descriptor(name), self.own(name)) {
-            return descriptor(g, &toks).is_some_and(|v| self.put(n, v, important));
+            return descriptor(g, value, &toks).is_some_and(|v| self.put(n, v, important));
         }
         if important && matches!(self.holds, Holds::Keyframe | Holds::Place) {
             return false;
@@ -1985,6 +1989,50 @@ mod tests {
             b.read(n, v, &toks);
         }
         b
+    }
+    #[test]
+    fn a_range_of_letters_is_read_as_it_is_written() {
+        let read = |v: &str| {
+            let toks = kobo_dom::token::all(v);
+            grammar::ranges(v, &toks).unwrap_or_default()
+        };
+        for (text, is) in [
+            // These look like numbers with an exponent.
+            ("U+1E00-1E9F, U+1ea0-1ef9", "U+1E00-1E9F, U+1EA0-1EF9"),
+            ("u+1e3", "U+1E3"),
+            ("u+1e-20", "U+1E-20"),
+            (
+                "U+2E80-2EFF,U+0102-0103 , U+20AB",
+                "U+2E80-2EFF, U+102-103, U+20AB",
+            ),
+            ("u/**/+0/**/-0a", "U+0-A"),
+            ("u+a??", "U+A00-AFF"),
+            ("u+?", "U+0-F"),
+            ("u+000000-0aaaaa", "U+0-AAAAA"),
+        ] {
+            assert_eq!(read(text), is);
+        }
+        for wrong in [
+            "u+ abc",
+            "u +abc",
+            "u+efg",
+            "u+a?a",
+            "u+0?-0a",
+            "u+0-0a?",
+            "u+0+1",
+            "u++1",
+            "u-0-1",
+            "u+0000000",
+            "u+110000",
+            "u+2-1",
+            "u+?????? ",
+            "()U+123",
+            "",
+            "U+1,",
+            "U+1 U+2",
+        ] {
+            assert_eq!(read(wrong), "", "{wrong}");
+        }
     }
     fn shown(n: &str, v: &str) -> String {
         block(&[(n, v)]).value(n)

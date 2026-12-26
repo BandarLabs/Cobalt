@@ -10,6 +10,7 @@
 
 mod absolute;
 mod block;
+pub mod clusters;
 mod columns;
 mod ends;
 mod flex;
@@ -26,6 +27,7 @@ mod table;
 pub mod text;
 mod tracks;
 mod wide;
+mod words;
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +51,12 @@ pub const PAGE: Id = u32::MAX;
 /// Boxes within boxes beyond this are as good as empty. Each kind of box
 /// counts for as much of the stack as it takes.
 const DEEPEST: u32 = 400;
+/// So many questions whether to break off are passed over while nothing was
+/// finished.
+const PATIENCE: u32 = 16;
+/// A layout in parts that has laid out so many times more boxes than there are
+/// goes round in circles.
+const ENOUGH: u64 = 16;
 /// Lengths beyond this are cut, so that sums of them stay exact enough.
 const FAR: f32 = 1.0e7;
 
@@ -305,6 +313,26 @@ pub struct Flow {
     /// It was broken off. Nothing that is worked out from then on is kept, as
     /// it is made of parts that are missing.
     cut: bool,
+    pace: Pace,
+    /// The lines of the paragraph in which that was, for as long as nothing in
+    /// the tree changes.
+    halfway: Option<Box<lines::Halfway>>,
+}
+/// Sees to it that a layout which is broken off again and again ends all the
+/// same: each time has to finish something that stays.
+#[derive(Clone, Copy, Default, Debug)]
+struct Pace {
+    /// Something was finished since this time began.
+    gained: bool,
+    /// Questions passed over since then, as nothing was.
+    waited: u32,
+    /// How many times in a row came to nothing. The next goes on for longer.
+    vain: u32,
+    /// How many boxes had been laid out when the page was last done.
+    since: u64,
+    /// What is kept takes the place of what was before, and that is wanted
+    /// again the next time.
+    circles: bool,
 }
 impl std::fmt::Debug for Flow {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -343,6 +371,8 @@ impl Flow {
             ask_every: 0,
             asked: 0,
             cut: false,
+            pace: Pace::default(),
+            halfway: None,
         }
     }
     /// The text in this counts together with that of the others that have the
@@ -463,6 +493,7 @@ impl Flow {
     /// Nothing that was worked out holds any more.
     fn forget(&mut self) {
         self.stale = true;
+        self.halfway = None;
         self.nodes.each(Node::forget);
     }
     /// How large a dot of the screen is. Letters stand on whole ones.
@@ -583,6 +614,7 @@ impl Flow {
     /// Whatever was worked out for a box and those around it holds no more.
     fn touch(&mut self, id: Id) {
         self.stale = true;
+        self.halfway = None;
         let mut at = id;
         let mut steps = 0;
         while at != PAGE && steps < 100_000 {
@@ -769,10 +801,28 @@ impl Flow {
             self.asked += 1;
             if self.asked >= self.ask_every {
                 self.asked = 0;
-                self.cut = over();
+                self.pace.waited += 1;
+                let long = self.pace.waited >> self.pace.vain.min(31) >= PATIENCE;
+                let gained = self.pace.gained && !self.pace.circles;
+                self.cut = (gained || long) && over();
             }
         }
         self.cut
+    }
+    /// The same at a place where all that was done can stay, after some work
+    /// for which nobody was asked.
+    fn may_end_here(&mut self, more: u32) -> bool {
+        self.asked += more;
+        let before = std::mem::replace(&mut self.pace.gained, true);
+        let over = self.is_over();
+        if !over {
+            self.pace.gained = before;
+        }
+        over
+    }
+    /// Something is worked out for good, unless what it is made of changes.
+    fn gain(&mut self) {
+        self.pace.gained = true;
     }
     /// Goes one box deeper, if it is not too deep already.
     fn deeper<R: Default>(&mut self, by: u32, f: impl FnOnce(&mut Flow) -> R) -> R {
@@ -803,10 +853,21 @@ impl Flow {
     pub fn lay_out_unless(&mut self, over: Rc<dyn Fn() -> bool>, every: u32) -> bool {
         self.over = Some(over);
         self.ask_every = every;
+        (self.pace.gained, self.pace.waited) = (false, 0);
         self.lay_out();
         self.over = None;
         let done = !std::mem::take(&mut self.cut);
         self.stale |= !done;
+        let p = &mut self.pace;
+        p.circles = !done && self.work - p.since > ENOUGH * self.nodes.len() as u64;
+        p.vain = match done {
+            true => 0,
+            false if p.circles || !p.gained => p.vain + 1,
+            false => p.vain.saturating_sub(1),
+        };
+        if done {
+            p.since = self.work;
+        }
         done
     }
     /// Brings everything up to date.
@@ -1265,6 +1326,11 @@ impl Flow {
     /// its first corner. `block` is how much of the box the contents may take
     /// up across lines.
     fn settle(&mut self, owner: Id, placed: &[Id], mode: Mode, line: f32, block: f32, lift: f32) {
+        // They are placed again, and lines that are there already are to stay
+        // as they are until then.
+        if self.cut {
+            return;
+        }
         let inner = {
             let p = &self.node(owner).place;
             [

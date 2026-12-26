@@ -5890,24 +5890,8 @@ fn back_preserves_a_short_last_screen_below_the_scroll_limit() {
 }
 
 #[test]
-fn javascript_menu_sends_an_address_with_a_query_to_the_paired_computer() {
+fn the_paired_computer_is_sent_an_address_with_its_query() {
     let mut r = runner(TextScale::Default);
-    let m = r.context().metrics();
-    let button = |r: &AppRunner<Browser>, name: &str| {
-        let l = r
-            .app()
-            .screen(&m)
-            .build()
-            .layout_with(&m, &Chrome::measuring(true));
-        let id = action_id(name);
-        let rect = l
-            .rect_of_action(id)
-            .unwrap_or_else(|| panic!("missing {name}"));
-        assert_eq!(
-            l.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
-            Some(id)
-        );
-    };
     local_page(&mut r, "https://example.org/watch?v=private");
     r.app_mut().companion.configure(Some(
         format!("{}\n192.168.1.9:9331", "x".repeat(44)).as_bytes(),
@@ -5931,7 +5915,7 @@ fn javascript_menu_sends_an_address_with_a_query_to_the_paired_computer() {
 }
 
 #[test]
-fn javascript_menu_retries_a_page_that_failed_to_load() {
+fn the_paired_computer_can_be_asked_for_a_page_that_failed_to_load() {
     let mut r = runner(TextScale::Default);
     let m = r.context().metrics();
     let button = |r: &AppRunner<Browser>, name: &str| {

@@ -453,4 +453,45 @@ mod tests {
         let (second, _) = b.read(&bytes[bytes.len() - 1..], true);
         assert_eq!(first + &second, text);
     }
+    #[test]
+    fn old_pages_are_read_in_the_encoding_that_they_name() {
+        let japanese = b"\x93\xFA\x96{\x8C\xEA\x82\xCC\x83y\x81[\x83W";
+        let chinese = b"\xD6\xD0\xCE\xC4\xCD\xF8\xD2\xB3";
+        let russian = b"\xCF\xF0\xE8\xE2\xE5\xF2";
+        let read = |label: Option<&str>, head: &str, body: &[u8]| {
+            let mut b = Bytes {
+                label: label.and_then(of_type),
+                ..Bytes::default()
+            };
+            let all = [head.as_bytes(), body].concat();
+            // As the network brings it, in small parts.
+            let mut out: String = all.chunks(5).map(|c| b.read(c, false).0).collect();
+            out += &b.read(&[], true).0;
+            out[head.len()..].to_owned()
+        };
+        let meta = |name: &str| format!("<!doctype html><meta charset={name}><p>");
+        assert_eq!(read(None, &meta("shift_jis"), japanese), "日本語のページ");
+        assert_eq!(read(None, &meta("gb2312"), chinese), "中文网页");
+        assert_eq!(read(None, &meta("windows-1251"), russian), "Привет");
+        let equiv =
+            "<html><head><meta http-equiv=Content-Type content='text/html; charset=Shift_JIS'>";
+        assert_eq!(read(None, equiv, japanese), "日本語のページ");
+        let server = "text/html; charset=windows-1251";
+        assert_eq!(read(Some(server), "<p>", russian), "Привет");
+        assert_eq!(read(Some(server), &meta("utf-8"), russian), "Привет");
+    }
+    #[test]
+    fn a_mark_at_the_start_names_the_encoding_and_is_not_shown() {
+        let all = |bytes: &[u8]| {
+            let mut b = Bytes::default();
+            b.read(bytes, true).0
+        };
+        assert_eq!(all(b"\xEF\xBB\xBF<p>\xD0\x96"), "<p>Ж");
+        assert_eq!(all(b"\xFF\xFE<\0p\0>\0\x16\x04"), "<p>Ж");
+        assert_eq!(all(b"\xFE\xFF\0<\0p\0>\x04\x16"), "<p>Ж");
+        // Without any statement good UTF-8 is that, and the rest is as in the
+        // west of Europe.
+        assert_eq!(all("<p>Ж".as_bytes()), "<p>Ж");
+        assert_eq!(all(b"<p>caf\xE9"), "<p>caf\u{e9}");
+    }
 }

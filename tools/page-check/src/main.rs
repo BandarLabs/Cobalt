@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! page-check wpt [--suite DIR] [--jobs N] [--time-limit SECONDS]
-//!                [--list-failures FILE] [--server HOST:PORT] [--workers] PATH...
+//!                [--list-failures FILE] [--server HOST:PORT] [--workers] [--https] PATH...
 //!                                         with --workers only what runs in one
 //! page-check show [--suite DIR] PATH      one test with every subtest
 //! page-check page [--width PIXELS] FILE   a page of your own: console and HTML
@@ -17,6 +17,10 @@
 //!                                         its long steps and when it comes to rest
 //! page-check use --saved DIR OUT STEPS PAGE.js
 //!                                         a page after each of a list of steps
+//! page-check pieces MILLISECONDS [--saved DIR | FILE...]
+//!                                         pages laid out in steps, how long the
+//!                                         longest takes, and whether all comes
+//!                                         out as in one go
 //! page-check random [--suite DIR] SEED SECONDS [DIR]
 //!                                         pages that call everything there is, or
 //!                                         are made of pieces of the test files;
@@ -38,6 +42,7 @@ mod fonts;
 mod leaves;
 mod pace;
 mod pictures;
+mod pieces;
 mod random;
 mod remote;
 mod run;
@@ -62,6 +67,8 @@ pub struct Settings {
     pub server: Option<String>,
     /// Run the tests in workers that can be, and no others.
     pub workers: bool,
+    /// Run the tests that ask for a safe address, and no others.
+    pub https: bool,
     /// Where answers of live sites are kept.
     pub kept: Option<PathBuf>,
     /// One page that was saved with all it loads.
@@ -106,6 +113,7 @@ fn main() {
         failures: None,
         server: None,
         workers: false,
+        https: false,
         kept: None,
         saved: None,
         html: false,
@@ -149,6 +157,7 @@ fn main() {
             "--height" => s.height = value().parse().unwrap_or(724),
             "--html" => s.html = true,
             "--workers" => s.workers = true,
+            "--https" => s.https = true,
             "--data" => s.data = value().into(),
             "--stack" => s.stack = value().parse().unwrap_or(0),
             "--from" => s.from = value().parse().unwrap_or(0),
@@ -185,6 +194,7 @@ fn main() {
         "texts" => texts::all(&s),
         "random" => random::random(&s.suite, &s.paths),
         "use" => steps::take(&s),
+        "pieces" => pieces::pieces(&s),
         "speed" => speed::all(&s.data, &s.paths),
         "speed-repeat" => {
             let word = |i| s.paths.get(i).map_or("", String::as_str);
@@ -193,7 +203,7 @@ fn main() {
         "speed-one" => speed::one(&s.data, &s.paths[0]),
         _ => {
             eprintln!(
-                "usage: page-check wpt|show|page|site|paint|pace|use|random|deep|speed|leaves|texts [options] PATH..."
+                "usage: page-check wpt|show|page|site|paint|pace|use|pieces|random|deep|speed|leaves|texts [options] PATH..."
             );
             std::process::exit(2);
         }

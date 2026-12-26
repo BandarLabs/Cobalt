@@ -577,7 +577,10 @@ fn begin(vm: &mut Vm, before: Vec<Before>) {
     if found.is_empty() {
         return;
     }
-    // The page as it was: with the old attributes for a moment.
+    // The page as it was: with the old attributes for a moment. Nobody may
+    // break that off, as the tree has to be put right first.
+    let over = page(vm).over.take();
+    cascade::look_back(vm, found.iter().map(|m| m.n));
     let version = page(vm).dom.version;
     let mut other: Vec<(NodeId, Past)> = before.into_iter().map(|b| (b.of, b.was)).collect();
     for (n, was) in &mut other {
@@ -594,6 +597,7 @@ fn begin(vm: &mut Vm, before: Vec<Before>) {
         was.swap(page(vm), *n);
     }
     cascade::looked_back(vm, version);
+    page(vm).over = over;
     for (m, was) in found.into_iter().zip(was) {
         let Some(was) = was else { continue };
         for ((of, now), was) in m.of.iter().zip(&m.now).zip(&was) {
@@ -819,6 +823,19 @@ fn call_off(vm: &mut Vm, of: Key, u: Under, kind: &'static str) {
 
 /// Finds out in a frame which animations have begun and which are gone.
 pub fn in_frame(vm: &mut Vm) {
+    let p = page(vm);
+    let Some(m) = p.part_ref::<Motions>() else {
+        return;
+    };
+    let is_other = m.heard[0].is_some() && m.seen != p.dom.version;
+    if m.before.is_empty() && !is_other {
+        return;
+    }
+    // All of this is about styles, which may take long and can wait.
+    if crate::boxes::giving_way(vm, matching::fresh).is_none() {
+        page(vm).tasks.draw();
+        return;
+    }
     look(vm);
     let p = page(vm);
     let Some(m) = p.part_ref::<Motions>().filter(|m| m.heard[0].is_some()) else {
@@ -1088,6 +1105,28 @@ mod tests {
         p.run(Duration::from_millis(200));
         // To `auto` and back from it nothing is on the way.
         assert_eq!(said(&mut p, "log + ' ' + a.style.height"), "height auto");
+    }
+
+    #[test]
+    fn a_change_to_all_of_a_page_leaves_the_right_styles_to_those_that_do_not_move() {
+        let mut p = page(
+            "<style>i, b { height: 1px; width: 1px } .on i { height: 3px } .on { font-size: 30px }
+             .on b { height: 5px } .on i:nth-child(2) { width: 7px } .on > u > i { width: 9px }
+             section { transition: height 10ms; height: 2em }</style>
+             <main id=m><section id=a><i></i><i></i><b></b></section><u><i></i></u></main>
+             <script>var log = [];
+             const all = () => [...m.querySelectorAll('*')].map(e => {
+                 const s = getComputedStyle(e);
+                 return s.height + s.width + s.fontSize }).join();
+             a.ontransitionrun = e => log.push(e.propertyName);
+             const off = all(); m.className = 'on'; const on = all();
+             const x = document.createElement('i'); a.append(x);
+             x.remove(); m.className = ''; const again = all();
+             m.className = 'on'; a.append(x); x.className = 'z'; all(); x.remove();
+             log.push(off == again, on == all(), on != off);</script>",
+        );
+        p.run(Duration::from_millis(100));
+        assert_eq!(said(&mut p, "log.join()"), "true,true,true,height");
     }
 
     #[test]

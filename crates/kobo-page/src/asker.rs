@@ -136,6 +136,9 @@ mod tests {
                 Some("deep") => "<img src=in-deep>",
                 Some("store") => "<script>localStorage.a = 1; indexedDB.open('d')</script>",
                 Some("worker") => "fetch('from-worker')",
+                Some("again") if !self.asked.borrow().iter().any(|r| r.url == request.url) => {
+                    "<script>location.reload()</script>"
+                }
                 _ => "",
             };
             let kind = match body.starts_with('<') {
@@ -288,6 +291,24 @@ mod tests {
             "www.a.test/in-deep",
             false,
         );
+    }
+    #[test]
+    fn a_window_that_loads_itself_again_asks_for_itself() {
+        let web = Web::default();
+        let all = web.asked.clone();
+        let options = Options {
+            frames: Frames::All,
+            popups: true,
+            ..Options::default()
+        };
+        let mut p = LivePage::new(HOME, options, Box::new(web));
+        p.read("<script>open('http://b.test/again')</script>");
+        p.end();
+        p.run(Duration::from_secs(5));
+        let all = all.borrow();
+        let all = all.iter().filter(|r| r.url.ends_with("/again"));
+        let from: Vec<&str> = all.map(|r| &*r.from).collect();
+        assert_eq!(from, ["http://www.a.test", "http://b.test"]);
     }
     #[test]
     fn a_step_says_who_wants_it() {

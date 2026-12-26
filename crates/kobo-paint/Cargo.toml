@@ -14,6 +14,8 @@ rustybuzz = "0.20.1"
 # Already in the tree through rustybuzz. Fonts with many masters need `gvar-alloc`.
 ttf-parser = { version = "0.25.1", default-features = false, features = ["gvar-alloc"] }
 unicode-script = "0.5"
+# Letters that no face has are looked for in parts, and marks in one with them.
+unicode-normalization = "0.1"
 # The order of text that is written from both sides.
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 # Unpacks WOFF. The page engine has it for the network already.

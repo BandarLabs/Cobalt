@@ -8,6 +8,7 @@ use super::value::number;
 use crate::conv;
 use crate::error::dom_error;
 use crate::idl::{illegal_this, op, ro, rw, same, Interface, INTERFACE};
+use crate::layout::{wait_for, What};
 use crate::page::page;
 use kobo_dom::{local_name, NodeId, Text};
 use kobo_js::atom::Atom;
@@ -307,6 +308,7 @@ fn named(data: u32) -> &'static str {
 }
 fn get_one(vm: &mut Vm, c: &Call) -> Res<Value> {
     let t = this_style(vm, c)?;
+    wait_to_read(vm, &t, named(c.data))?;
     let s = text_of(vm, &t, named(c.data));
     Ok(vm.new_str(&s))
 }
@@ -369,6 +371,30 @@ fn read<R>(vm: &mut Vm, t: &Thing, f: impl FnOnce(&Block) -> R) -> R {
             None => f(&Block::default()),
         },
         _ => f(&Block::default()),
+    }
+}
+/// Has done what a value hangs on. A script may be put aside for that.
+fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
+    let Thing::Computed(n, Some(which)) = *t else {
+        return Ok(());
+    };
+    wait_for(vm, What::Styles)?;
+    let edge = name.starts_with("padding-") || name.starts_with("margin-");
+    let is_share = |vm: &mut Vm, name: &str| {
+        let all = match props::find(name) {
+            Some(Property::Long(i)) => vec![i],
+            Some(Property::Short(i)) => props::longs_of(i).to_vec(),
+            None => Vec::new(),
+        };
+        all.into_iter().any(|p| {
+            let v = cascade::value(vm, (n, which), p);
+            v.contains('%') || v.contains("calc(")
+        })
+    };
+    let size = matches!(name, "width" | "height" | "inline-size" | "block-size");
+    match size || edge && is_share(vm, name) || cascade::hangs_on_boxes(vm, n) {
+        true => wait_for(vm, What::Boxes),
+        false => Ok(()),
     }
 }
 /// The value of any property, a computed one if that is what was asked for.
@@ -606,6 +632,7 @@ fn name_arg(vm: &mut Vm, c: &Call) -> Res<String> {
 fn value(vm: &mut Vm, c: &Call) -> Res<Value> {
     let t = this_style(vm, c)?;
     let name = name_arg(vm, c)?;
+    wait_to_read(vm, &t, &name)?;
     let s = text_of(vm, &t, &name);
     Ok(vm.new_str(&s))
 }

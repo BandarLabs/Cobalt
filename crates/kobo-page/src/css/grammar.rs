@@ -642,7 +642,6 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             }
             Some(format!("[{}]", names.join(" ")))
         }
-        "urange" => urange(cur),
         "feature-tag" => match cur.next()? {
             Token::Str(s) if s.len() == 4 && s.bytes().all(|b| (32..127).contains(&b)) => {
                 let mut out = String::new();
@@ -832,53 +831,46 @@ fn display(cur: &mut Cur) -> Option<String> {
     })
 }
 
-/// A range of characters, `U+` and hexadecimal digits. The tokens cut it into
-/// odd pieces, so it is read from what they were made of.
-fn urange(cur: &mut Cur) -> Option<String> {
-    let mut text = String::new();
-    let start = cur.at;
-    while let Some(t) = cur.toks.get(cur.at) {
-        if cur.at > start && cur.toks[cur.at - 1].to != t.from {
-            break;
+/// Ranges of characters, each `U+` and hexadecimal digits, with commas between.
+///
+/// The tokens cut one into odd pieces: `U+1E00-1E9F` holds a number with an
+/// exponent, and its digits are gone when it has become a number. So this goes
+/// by the text the tokens were made of.
+pub(super) fn ranges(src: &str, toks: &[Tok]) -> Option<String> {
+    let mut out = String::new();
+    for part in toks.split(|t| t.t == Token::Comma) {
+        let first = part.iter().position(|t| t.t != Token::White)?;
+        let last = part.iter().rposition(|t| t.t != Token::White)?;
+        let mut text = String::new();
+        for t in &part[first..=last] {
+            let belongs = matches!(
+                t.t,
+                Token::Ident(_) | Token::Number(_) | Token::Dimension(..) | Token::Delim(_)
+            );
+            text += src.get(t.from..t.to).filter(|_| belongs)?;
         }
-        match &t.t {
-            Token::Ident(s) => text += s,
-            Token::Delim(c @ ('+' | '-' | '?')) => text.push(*c),
-            Token::Number(n) | Token::Dimension(n, _) => {
-                // Digits as they stood, zeros in front included.
-                let len = t.to - t.from;
-                let unit = match &t.t {
-                    Token::Dimension(_, u) => u.to_string(),
-                    _ => String::new(),
-                };
-                if !n.int || len < unit.len() {
-                    // `1e3` reads as a number with an exponent.
-                    return None;
-                }
-                let digits = len - unit.len() - usize::from(n.signed);
-                if n.signed {
-                    text.push(if n.value < 0.0 { '-' } else { '+' });
-                }
-                text += &format!("{:0digits$}", n.value.abs() as u64);
-                text += &unit;
-            }
-            _ => break,
+        if !out.is_empty() {
+            out += ", ";
         }
-        cur.at += 1;
+        out += &range(&text)?;
     }
-    let up = text.to_ascii_uppercase();
-    let rest = up.strip_prefix("U+")?;
+    (!out.is_empty()).then_some(out)
+}
+fn range(text: &str) -> Option<String> {
+    let rest = text.strip_prefix(['u', 'U'])?.strip_prefix('+')?;
     let hex = |s: &str| {
-        (!s.is_empty() && s.len() <= 6)
-            .then(|| u32::from_str_radix(s, 16).ok())
-            .flatten()
+        let is_one = matches!(s.len(), 1..=6) && s.bytes().all(|b| b.is_ascii_hexdigit());
+        is_one.then(|| u32::from_str_radix(s, 16).ok()).flatten()
     };
+    let known = rest.trim_end_matches('?').len();
     let (a, b) = match rest.split_once('-') {
         Some((a, b)) => (hex(a)?, hex(b)?),
-        None if rest.contains('?') => {
-            (hex(&rest.replace('?', "0"))?, hex(&rest.replace('?', "F"))?)
+        // A sign for any digit stands at the end only.
+        None => {
+            let (known, any) = rest.split_at(known);
+            let with = |digit: &str| hex(&(known.to_string() + &digit.repeat(any.len())));
+            (with("0")?, with("F")?)
         }
-        None => (hex(rest)?, hex(rest)?),
     };
     if a > b || b > 0x10_FFFF {
         return None;

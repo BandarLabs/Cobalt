@@ -1,6 +1,6 @@
-//! Signs that pages put on buttons and before lines of text, and that none of
-//! our faces has. A box in their place would hide what a button is for, so
-//! they are drawn here, or take the shape of a sign that a face does have.
+//! Signs that pages put on buttons and before lines of text, drawn as wide as
+//! they are elsewhere, or in the shape of a sign that a common face has. The
+//! faces that have them otherwise are packed, and a button should not wait.
 
 use super::{bundled, Pen};
 use tiny_skia::{Path, PathBuilder, Rect, Transform};
@@ -13,15 +13,12 @@ enum Shape {
     /// Bars from left, top, right and bottom.
     Bars(&'static [[f32; 4]]),
     Dots,
-    /// A glass to look through, with its handle at the right or at the left.
-    Lens(bool),
     /// Two sheets, one over the other.
     Sheets,
 }
-use Shape::{Bars, Dots, Lens, Of, Ring, Sheets};
+use Shape::{Bars, Dots, Of, Ring, Sheets};
 
 const SANS: usize = 0;
-const BOLD: usize = 2;
 const SERIF: usize = 6;
 const MONO: usize = 7;
 
@@ -45,22 +42,8 @@ static SIGNS: &[(char, f32, Shape)] = &[
     ),
     ('\u{23f9}', 0.63, Of('\u{25a0}', MONO, 0.5)),
     ('\u{27f3}', 0.68, Of('\u{21bb}', MONO, 0.55)),
-    ('\u{2b50}', 1.0, Of('\u{2605}', MONO, 0.85)),
-    ('\u{1f31f}', 1.0, Of('\u{2605}', MONO, 0.85)),
-    ('\u{2728}', 1.0, Of('\u{2726}', MONO, 0.8)),
     ('\u{2139}', 0.66, Of('i', SERIF, 0.72)),
-    ('\u{2705}', 1.0, Of('\u{2714}', MONO, 0.8)),
-    ('\u{274c}', 1.0, Of('\u{2716}', MONO, 0.8)),
-    ('\u{274e}', 1.0, Of('\u{2716}', MONO, 0.8)),
-    ('\u{2757}', 1.0, Of('!', BOLD, 0.75)),
-    ('\u{2753}', 1.0, Of('?', BOLD, 0.75)),
-    ('\u{2795}', 1.0, Of('+', BOLD, 0.65)),
-    ('\u{2796}', 1.0, Bars(&[[0.16, -0.42, 0.84, -0.28]])),
-    ('\u{2b1b}', 1.0, Of('\u{25a0}', MONO, 0.85)),
-    ('\u{2b1c}', 1.0, Of('\u{25a1}', MONO, 0.85)),
     ('\u{29c9}', 0.8, Sheets),
-    ('\u{1f50d}', 1.0, Lens(true)),
-    ('\u{1f50e}', 1.0, Lens(false)),
 ];
 
 /// Shapes with a number from here on are signs, and boxes are below.
@@ -117,21 +100,6 @@ fn draw(shape: &Shape, width: f32) -> Option<Path> {
         Dots => {
             for y in [-0.6, MIDDLE, -0.1] {
                 pen.push_circle(width / 2.0, y, 0.055);
-            }
-        }
-        Lens(is_right) => {
-            ring(&mut pen, [0.41, -0.47], 0.3, 0.07)?;
-            // The handle begins under the rim, and goes round the same way,
-            // so that nothing is cut out where they meet.
-            let points = [[0.64, -0.32], [0.93, -0.03], [0.84, 0.06], [0.55, -0.23]];
-            pen.move_to(points[0][0], points[0][1]);
-            for [x, y] in &points[1..] {
-                pen.line_to(*x, *y);
-            }
-            pen.close();
-            if !is_right {
-                let turned = Transform::from_row(-1.0, 0.0, 0.0, 1.0, 1.0, 0.0);
-                return pen.finish()?.transform(turned);
             }
         }
         Sheets => {

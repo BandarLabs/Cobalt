@@ -433,6 +433,7 @@ fn skips_inside(dom: &Dom, n: NodeId) -> bool {
 }
 
 pub fn inner_text(vm: &mut Vm, c: &Call) -> Res<Value> {
+    crate::layout::wait_for(vm, crate::layout::What::Styles)?;
     let n = html_this(vm, c)?;
     let t = text(vm, n);
     Ok(conv::value(vm, &t))

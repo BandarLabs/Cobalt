@@ -135,6 +135,10 @@ pub fn is_there(p: &Page) -> bool {
 /// Has the boxes brought up to date for a script that asks for one. The
 /// observers are still to hear of what has moved.
 pub fn refresh_for_script(vm: &mut Vm) {
+    if page(vm).over.is_some() && !crate::css::matching::is_fresh(vm) {
+        // This is one of several steps, and the next goes on with the styles.
+        return;
+    }
     crate::css::motion::look(vm);
     let p = page(vm);
     let mut engine = p.part::<Boxes>().engine.take();
@@ -144,6 +148,7 @@ pub fn refresh_for_script(vm: &mut Vm) {
     }
     page(vm).part::<Boxes>().engine = engine;
 }
+pub use crate::boxes::steps::{is_begun, step, wait_for, wait_no_more, What};
 /// Has the boxes brought up to date.
 pub fn refresh(vm: &mut Vm) {
     refresh_for_script(vm);

@@ -7,6 +7,7 @@
 use crate::remote::{self, Call, Line};
 use kobo_page::cookies::Jar;
 use kobo_page::net::{Arrival, Head, Net, Request};
+use kobo_page::url::Url;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -16,6 +17,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const ORIGIN: &str = "http://web-platform.test:8000";
+/// Where tests are that have to be on a safe address. What is asked for there
+/// goes to the server's first port, as nobody can listen on the way to it.
+pub const SAFE_ORIGIN: &str = "https://web-platform.test:8443";
+
+/// What the tests' driver asks for in any window to have all cookies forgotten.
+const FORGET: &str = "/resources/testdriver-vendor.js?forget";
 
 pub struct Files {
     pub suite: PathBuf,
@@ -175,10 +182,15 @@ impl Files {
             s
         };
         for f in [own, sub_headers] {
-            if let Ok(text) = std::fs::read_to_string(f) {
+            let is_filled_in = f.to_string_lossy().ends_with(".sub.headers");
+            if let Ok(mut text) = std::fs::read_to_string(f) {
+                if is_filled_in {
+                    text = substitute(&text, path, query);
+                }
                 for line in text.lines() {
                     if let Some((k, v)) = line.split_once(':') {
-                        headers.retain(|h| !h.0.eq_ignore_ascii_case(k.trim()));
+                        let is_cookie = k.trim().eq_ignore_ascii_case("set-cookie");
+                        headers.retain(|h| is_cookie || !h.0.eq_ignore_ascii_case(k.trim()));
                         headers.push((k.trim().into(), v.trim().into()));
                     }
                 }
@@ -292,6 +304,21 @@ impl Files {
         };
         Some(("text/plain", body))
     }
+    /// The answer after all steps to other addresses, unless whoever asks wants
+    /// to be told of them.
+    fn follow(&self, r: &Request) -> Result<(Head, Vec<u8>), String> {
+        let mut r = r.clone();
+        for _ in 0..20 {
+            let (head, body) = self.answer(&r)?;
+            let to = head.header("location").filter(|_| r.follow);
+            let Some(to) = to.filter(|_| matches!(head.status, 301..=303 | 307 | 308)) else {
+                return Ok((head, body));
+            };
+            let from = Url::parse(&r.url, None);
+            r.url = Url::parse(to, from.as_ref()).ok_or("bad redirect")?.href();
+        }
+        Err("too many redirects".into())
+    }
     fn answer(&self, r: &Request) -> Result<(Head, Vec<u8>), String> {
         let after = r.url.split_once("://").ok_or("not an address")?.1;
         let (host, path) = after.split_at(after.find('/').unwrap_or(after.len()));
@@ -300,6 +327,16 @@ impl Files {
         }
         let path = path.split('#').next().unwrap_or("/");
         let (path, query) = path.split_at(path.find('?').unwrap_or(path.len()));
+        if let Some(headers) = elsewhere(r, path, query) {
+            let status = field(query, "status").and_then(|s| s.parse().ok());
+            let head = Head {
+                status: status.unwrap_or(302),
+                reason: String::new(),
+                url: r.url.clone(),
+                headers,
+            };
+            return Ok((head, Vec::new()));
+        }
         if needs_server(r, path, query) {
             let sent = || self.dispatch(r, path, query);
             let (kind, body) = echo(r, path, query)
@@ -344,6 +381,27 @@ impl Files {
         };
         Ok((head, if r.method == "HEAD" { Vec::new() } else { body }))
     }
+}
+
+fn field(query: &str, name: &str) -> Option<String> {
+    let mut all = query.trim_start_matches('?').split('&');
+    let of = |w: &str| Some(decode(w.strip_prefix(name)?.strip_prefix('=')?));
+    all.find_map(of)
+}
+/// What the handler says that only sends whoever asks to another address.
+fn elsewhere(r: &Request, path: &str, query: &str) -> Option<Vec<(String, String)>> {
+    let known = ["/common/redirect.py", "/dynamic-import/beta/redirect.py"];
+    if r.method != "GET" || !known.iter().any(|k| path.ends_with(k)) {
+        return None;
+    }
+    let mut all = vec![("Location".to_string(), field(query, "location")?)];
+    let from = r.headers.iter();
+    let from = from.filter(|h| h.0.eq_ignore_ascii_case("origin")).last();
+    if let (Some(from), true) = (from, query.contains("enable-cors")) {
+        all.push(("Access-Control-Allow-Origin".into(), from.1.clone()));
+        all.push(("Access-Control-Allow-Credentials".into(), "true".into()));
+    }
+    Some(all)
 }
 
 /// What the handlers that only say back what they were sent would answer. The
@@ -412,6 +470,9 @@ fn needs_server(r: &Request, path: &str, query: &str) -> bool {
 
 impl Net for Files {
     fn start(&mut self, id: u64, request: Request) {
+        if request.url.ends_with(FORGET) {
+            self.jar.lock().expect("no thread panics").clear();
+        }
         if let (Some(server), Some(after)) = (&self.server, request.url.split("://").nth(1)) {
             let (host, path) = after.split_at(after.find('/').unwrap_or(after.len()));
             let known = host.contains("web-platform.test") && !host.starts_with("nonexistent.");
@@ -442,7 +503,7 @@ impl Net for Files {
             delay = said.unwrap_or(2000.0) / 1000.0;
         }
         let mut all = Vec::new();
-        match self.answer(&request) {
+        match self.follow(&request) {
             Ok((head, body)) => {
                 all.push(Arrival::Head(head));
                 if !body.is_empty() {

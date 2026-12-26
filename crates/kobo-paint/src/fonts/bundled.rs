@@ -1,12 +1,22 @@
 //! The faces that come with Browse.
 
 use super::matching::{Request, Slope, Span};
+use super::woff;
+use kobo_faces::packed;
+use kobo_flow::clusters::is_emoji;
+use std::sync::OnceLock;
 
 /// One file and what it is good for.
 pub struct Bundled {
     pub bytes: &'static [u8],
     pub weight: f32,
     pub italic: bool,
+}
+impl Bundled {
+    /// It has to be unpacked before anything can be read from it.
+    pub fn is_packed(&self) -> bool {
+        self.bytes.starts_with(b"wOF2")
+    }
 }
 const fn face(bytes: &'static [u8], weight: f32, italic: bool) -> Bundled {
     Bundled {
@@ -45,14 +55,45 @@ pub static FILES: [Bundled; 21] = [
     face(kobo_faces::NOTO_SANS_TELUGU_REGULAR, 400.0, false),
     face(kobo_faces::NOTO_SANS_KANNADA_REGULAR, 400.0, false),
 ];
-/// Two that come last, as they are looked at only for their own letters.
-pub static LATE: [Bundled; 2] = [
+/// Those that come last, as they are looked at only for their own letters.
+pub static LATE: [Bundled; 16] = [
     face(kobo_faces::NOTO_SANS_MALAYALAM_REGULAR, 400.0, false),
     face(kobo_faces::COBALT_HAN_REGULAR, 400.0, false),
+    face(packed::TEXT, 400.0, false),
+    face(packed::HANGUL, 400.0, false),
+    face(packed::HANZI, 400.0, false),
+    face(packed::THAI, 400.0, false),
+    face(packed::KHMER, 400.0, false),
+    face(packed::MYANMAR, 400.0, false),
+    face(packed::SINHALA, 400.0, false),
+    face(packed::ODIA, 400.0, false),
+    face(packed::ETHIOPIC, 400.0, false),
+    face(packed::TIBETAN, 400.0, false),
+    face(packed::SYRIAC, 400.0, false),
+    face(packed::MATHS, 400.0, false),
+    face(packed::SIGNS, 400.0, false),
+    face(packed::EMOJI, 400.0, false),
 ];
+/// The one with the pictures.
+pub const EMOJI: usize = COUNT - 1;
+/// How large its letters are drawn, so that each is as wide as it is high.
+pub const PICTURES: f32 = 2048.0 / 2600.0;
 pub fn file(n: usize) -> &'static Bundled {
     FILES.get(n).unwrap_or_else(|| &LATE[n - FILES.len()])
 }
+/// The bytes of a file as they are read. One that is packed is unpacked once
+/// and stays: a page that has one picture mostly has many, and so has the next
+/// page. All of them together take 7 MB, and hardly anybody needs more than two.
+pub fn bytes(n: usize) -> &'static [u8] {
+    static UNPACKED: [OnceLock<Vec<u8>>; COUNT] = [const { OnceLock::new() }; COUNT];
+    let file = file(n);
+    if !file.is_packed() {
+        return file.bytes;
+    }
+    UNPACKED[n].get_or_init(|| woff::open(file.bytes, MOST).expect("it was packed by us"))
+}
+/// No file of ours is larger once it is unpacked.
+const MOST: usize = 4 << 20;
 pub const COUNT: usize = FILES.len() + LATE.len();
 
 pub static SANS: &[usize] = &[0, 1, 2, 3];
@@ -86,9 +127,77 @@ pub static FALLBACK: &[(&[Span], &[usize])] = &[
         &[(0x3000, 0x30ff), (0x4e00, 0x9fff), (0xff01, 0xffee)],
         &[22],
     ),
+    // Signs that are common only where the traditional ones are written, and
+    // units in one square.
+    (
+        &[
+            (0x3100, 0x312f),
+            (0x31a0, 0x31bf),
+            (0x3200, 0x33ff),
+            (0x4e00, 0x9fff),
+            (0xfe10, 0xfe4f),
+        ],
+        &[25],
+    ),
+    (
+        &[
+            (0x1100, 0x11ff),
+            (0x3130, 0x318f),
+            (0x3200, 0x327f),
+            (0xac00, 0xd7a3),
+        ],
+        &[24],
+    ),
+    // Letters of Europe that few languages have, the marks that go on any
+    // letter, and the letters they go on.
+    (
+        &[
+            (0x20, 0x7e),
+            (0xa0, 0x52f),
+            (0x1ab0, 0x1aff),
+            (0x1c80, 0x1c8f),
+            (0x1d00, 0x218f),
+            (0x25cc, 0x25cc),
+            (0x2c60, 0x2c7f),
+            (0x2de0, 0x2e5f),
+            (0xa640, 0xa69f),
+            (0xa700, 0xa7ff),
+            (0xab30, 0xab6f),
+            (0xfb00, 0xfb06),
+            (0xfe20, 0xfe2f),
+        ],
+        &[23],
+    ),
+    (&[(0xe00, 0xe7f)], &[26]),
+    (&[(0x1780, 0x17ff), (0x19e0, 0x19ff)], &[27]),
+    (
+        &[(0x1000, 0x109f), (0xa9e0, 0xa9ff), (0xaa60, 0xaa7f)],
+        &[28],
+    ),
+    (&[(0xd80, 0xdff), (0x111e0, 0x111ff)], &[29]),
+    (&[(0xb00, 0xb7f)], &[30]),
+    (
+        &[(0x1200, 0x139f), (0x2d80, 0x2ddf), (0xab00, 0xab2f)],
+        &[31],
+    ),
+    (&[(0xf00, 0xfff)], &[32]),
+    (&[(0x700, 0x74f), (0x860, 0x86f)], &[33]),
+    (&[(0x1d400, 0x1d7ff)], &[34]),
     // Arrows, boxes, signs and letters of other languages.
     (&[(0x20, 0xffff), (0x1d400, 0x1d7ff)], MONO),
+    // From here on a sign that is drawn here goes first; see `signs`.
+    (
+        &[(0x2070, 0x23ff), (0x25a0, 0x25ff), (0x27c0, 0x2bff)],
+        &[34],
+    ),
+    (
+        &[(0x2190, 0x2bff), (0x4dc0, 0x4dff), (0x1f000, 0x1faff)],
+        &[35],
+    ),
+    (&[(0x203c, 0x3299), (0x1f000, 0x1faff)], &[EMOJI]),
 ];
+/// The first of those that come after what is drawn here.
+pub const AFTER_SIGNS: usize = 25;
 
 /// A family that pages ask for by its name, and what stands for it here.
 pub struct Family {
@@ -331,13 +440,23 @@ pub fn height_of(c: char, language: &str) -> Option<[f32; 3]> {
         0xb80..=0xbff => [0.7568, 0.3501, -0.1025],
         0xc80..=0xcff => [0.809, 0.54, 0.0],
         0xd00..=0xd7f => [0.8125, 0.375, 0.1172],
+        0xb00..=0xb7f => [0.9, 0.485, 0.0],
+        0xd80..=0xdff => [1.085, 0.38, 0.0],
         0xe00..=0xe7f => [1.0816, 0.2281, 0.0668],
+        0xe80..=0xeff | 0xfe0f..=0xfe0f => PICTURE,
+        0xf00..=0xfff => [1.05, 0.625, 0.0],
+        0x1000..=0x109f => [1.325, 0.86, 0.0],
+        0x1200..=0x139f => [0.98, 0.23, 0.0],
+        0x1780..=0x17ff => [1.21, 0.775, 0.0],
+        0x700..=0x74f => [0.925, 0.485, 0.0],
         0x1100..=0x11ff | 0xac00..=0xd7a3 | 0x3130..=0x318f => HANGUL,
         0x3040..=0x30ff => KANA,
         0x2e80..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xffef | 0x2_0000..=0x3_ffff => HAN,
+        _ if is_emoji(c) => PICTURE,
         _ => return None,
     })
 }
+const PICTURE: [f32; 3] = [1.0, 0.315, 0.0];
 const HANGUL: [f32; 3] = [0.9, 0.3, 0.0];
 const KANA: [f32; 3] = [0.88, 0.12, 0.5];
 const HAN: [f32; 3] = [1.06, 0.34, 0.0];

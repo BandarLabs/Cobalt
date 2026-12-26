@@ -705,7 +705,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
 }
 /// Whether a file is a script by what the server says of it.
 pub fn is_script_file(head: &Head) -> bool {
-    let kind = crate::fetch::mime::of_header(head.header("content-type"));
+    let kind = crate::fetch::mime::of_header(head.kind().as_deref());
     kind.is_some_and(|m| is_js_mime(&m.essence()))
 }
 /// Whether the site wants its word on what something is to be taken strictly.
@@ -718,7 +718,7 @@ fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
     let Ok((head, body)) = got else {
         return Made::Nothing;
     };
-    let kind = head.header("content-type").map(str::to_string);
+    let kind = head.kind();
     // Of several kinds the last that means something counts.
     let mime = crate::fetch::mime::of_header(kind.as_deref());
     let mime = mime.map_or(String::new(), |m| m.essence());
@@ -937,7 +937,7 @@ fn run_classic(vm: &mut Vm, n: NodeId, script: Script) -> Res<Value> {
 }
 /// Tells the page about an error of a script, and all who listen hear of it
 /// before any microtask runs, as the script counts as running until then.
-fn report_first(vm: &mut Vm, error: Value) -> Res<()> {
+pub fn report_first(vm: &mut Vm, error: Value) -> Res<()> {
     let old = std::mem::replace(&mut page(vm).no_checkpoint, true);
     let done = report(vm, error);
     page(vm).no_checkpoint = old;

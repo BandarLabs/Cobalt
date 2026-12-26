@@ -58,6 +58,11 @@ struct File {
     letters: Box<[Span]>,
     axes: Box<[Axis]>,
     height: Height,
+    /// Its pictures are in color, which is not drawn here.
+    is_colored: bool,
+    /// Nothing of it was looked at yet, as it is packed: the number it has
+    /// among those that come along.
+    asleep: Option<usize>,
 }
 struct Axis {
     tag: [u8; 4],
@@ -128,6 +133,10 @@ struct Style {
     /// The one that has all letters of plain English, when none that comes
     /// before it could have any.
     plain: Option<usize>,
+    /// The one with the pictures.
+    pictures: usize,
+    /// The first that is asked only after the signs that are drawn here.
+    after_signs: usize,
     height: Height,
     features: Vec<rustybuzz::Feature>,
     /// Small letters, and capitals, are shown as small capitals.
@@ -198,7 +207,8 @@ impl Hasher for WordHasher {
 #[derive(Default)]
 struct Shelf {
     files: Vec<File>,
-    bundled: [Option<usize>; bundled::COUNT],
+    /// Which file each of those that come along is, once it was needed.
+    bundled: HashMap<usize, usize>,
     faces: Vec<Face>,
     asked: Vec<(Asked, usize)>,
     styles: Vec<Rc<Style>>,
@@ -569,14 +579,22 @@ impl Shelf {
     /// The number of a bundled file, which is looked into when it is first
     /// needed.
     fn bundled(&mut self, n: usize) -> usize {
-        if let Some(at) = self.bundled[n] {
+        if let Some(&at) = self.bundled.get(&n) {
             return at;
         }
-        let bytes = Bytes::Fixed(bundled::file(n).bytes);
-        let file = File::read(bytes).expect("the faces that come along are whole");
+        let file = match bundled::file(n).is_packed() {
+            true => File::asleep(n),
+            false => File::ours(n),
+        };
         self.files.push(file);
-        self.bundled[n] = Some(self.files.len() - 1);
+        self.bundled.insert(n, self.files.len() - 1);
         self.files.len() - 1
+    }
+    /// Unpacks a file of ours, if that has not been done.
+    fn wake(&mut self, file: usize) {
+        if let Some(n) = self.files[file].asleep {
+            self.files[file] = File::ours(n);
+        }
     }
     fn face(&mut self, file: usize, axes: Vec<([u8; 4], f32)>) -> FaceId {
         let is_same = |f: &Face| f.file == file && f.axes == axes;
@@ -702,9 +720,16 @@ impl Shelf {
             f
         });
         candidates.push(self.of_family(&usual, &wanted, details));
+        let after_signs = candidates.len() + bundled::AFTER_SIGNS;
         for (spans, files) in bundled::FALLBACK {
             candidates.push(self.of_bundled(files, Some(spans), &wanted, details));
         }
+        // Pictures are as wide as they are elsewhere, and neither bold nor
+        // slanted.
+        let pictures = candidates.len() - 1;
+        let c = &mut candidates[pictures];
+        c.scale = bundled::PICTURES;
+        (c.fake_bold, c.fake_italic) = (false, false);
         for (tag, value) in &details.features {
             turn(tag, *value);
         }
@@ -744,6 +769,8 @@ impl Shelf {
         Style {
             language: language.into(),
             plain,
+            pictures,
+            after_signs,
             height,
             features,
             small: small_capitals(details),
@@ -898,6 +925,28 @@ impl Shelf {
 }
 
 impl File {
+    fn ours(n: usize) -> File {
+        let bytes = Bytes::Fixed(bundled::bytes(n));
+        File::read(bytes).expect("the faces that come along are whole")
+    }
+    /// One that is not unpacked yet. The heights are those of its family; they
+    /// count only where a page asks for letters of equal height.
+    fn asleep(n: usize) -> File {
+        File {
+            bytes: Bytes::Fixed(&[]),
+            letters: Box::default(),
+            axes: Box::default(),
+            height: Height {
+                ascent: 1.069,
+                descent: 0.293,
+                x_height: 0.536,
+                capital: 0.714,
+                ..Height::default()
+            },
+            is_colored: false,
+            asleep: Some(n),
+        }
+    }
     fn read(bytes: Bytes) -> Option<File> {
         let face = ttf_parser::Face::parse(bytes.get(), 0).ok()?;
         let em = f32::from(face.units_per_em());
@@ -934,7 +983,13 @@ impl File {
             usual: a.def_value,
             most: a.max_value,
         });
+        let has = |tag: &[u8; 4]| face.raw_face().table(Tag::from_bytes(tag)).is_some();
         Some(File {
+            // Those of points are left out when a file is unpacked, and then it
+            // has no shapes at all.
+            is_colored: [b"COLR", b"CBDT", b"sbix", b"SVG "].into_iter().any(has)
+                || ![b"glyf", b"CFF ", b"CFF2"].into_iter().any(has),
+            asleep: None,
             letters: letters(&face),
             axes: axes.collect(),
             height: Height {

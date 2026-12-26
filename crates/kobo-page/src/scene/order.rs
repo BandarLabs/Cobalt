@@ -13,7 +13,7 @@ use super::Painter;
 use crate::css::cascade;
 use crate::flow::Source;
 use crate::page::page;
-use kobo_dom::{local_name, LocalName, NodeId};
+use kobo_dom::{LocalName, NodeId};
 use kobo_flow::style::{Display, Position};
 use kobo_flow::{Id, Kind, PAGE};
 use kobo_paint::scene::{Brush, Item, Layer, Rect, Shape, Stick};
@@ -584,9 +584,11 @@ impl Painter<'_, '_> {
                     shown: room,
                 });
             }
-            "img" | "video" => self.picture(n, room),
+            "img" => self.picture(n, room),
+            "video" => self.film(n, room),
             "input" if is_picture(page(self.vm), n) => self.picture(n, room),
             "canvas" => self.sketch(n, room),
+            "audio" => self.player(id, n, room.rect),
             "iframe" | "object" | "embed" => self.document(n, f),
             _ => self.control(id, n, skin, f),
         }
@@ -612,12 +614,60 @@ impl Painter<'_, '_> {
             }
         }
     }
-    fn picture(&mut self, n: NodeId, room: Shape) {
-        let p = page(self.vm);
-        let address = match p.dom.is_html(n, &local_name!("video")) {
-            true => crate::image::poster(self.vm, n),
-            false => crate::image::address(p, n).map(str::to_string),
+    /// A film as it is before it runs, with a button to start it.
+    fn film(&mut self, n: NodeId, room: Shape) {
+        use crate::film;
+        let mut address = crate::image::poster(self.vm, n);
+        let r = room.rect;
+        let size = film::button_on(r.size).filter(|_| film::waits(&page(self.vm).dom, n));
+        let Some(size) = size else {
+            return self.picture_at(n, room, address);
         };
+        let mut items = Vec::new();
+        if address.is_none() {
+            if self.named.is_none() {
+                self.named = Some(film::named(self.vm, self.doc));
+            }
+            let named = self.named.iter().flatten().find(|x| x.0 == n);
+            address = named.map(|x| x.1.clone());
+            // Without a picture it goes together with the button.
+            if address.is_none() {
+                items.push(self.out().items.len());
+            }
+            self.keep_whole(r);
+            self.push(Item::Fill {
+                shape: room,
+                brush: Brush::Solid(film::DARK),
+            });
+        }
+        self.picture_at(n, room, address);
+        items.push(self.out().items.len());
+        let button = Rect {
+            at: std::array::from_fn(|i| r.at[i] + (r.size[i] - size) / 2.0),
+            size: [size; 2],
+        };
+        let svg = self.keep_text(film::BUTTON.into());
+        self.push(Item::Drawing {
+            svg,
+            to: button,
+            shown: room,
+        });
+        let film = r;
+        self.films.push((
+            self.on,
+            film::Painted {
+                items,
+                button,
+                film,
+            },
+        ));
+    }
+    fn picture(&mut self, n: NodeId, room: Shape) {
+        let address = crate::image::address(page(self.vm), n).map(str::to_string);
+        self.picture_at(n, room, address);
+    }
+    /// Paints the picture of an element that has this address.
+    fn picture_at(&mut self, n: NodeId, room: Shape, address: Option<String>) {
         let art = address.as_ref().and_then(|a| Of(self.vm).art(a));
         let (Some(address), Some(art)) = (address, art) else {
             // Its words, if it has failed, are a text of its own.

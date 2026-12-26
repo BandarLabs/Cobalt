@@ -292,12 +292,12 @@ fn letters_no_face_has_leave_a_box_as_wide_as_elsewhere() {
         assert!((is - w).abs() < 0.1, "{t:?}: {is}");
     };
     close("\u{378}", 75.0);
-    close("\u{1f600}", 100.0);
-    // One picture each, however many letters it is made of.
-    close("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", 100.0);
-    close("\u{1f44d}\u{1f3fd}", 100.0);
-    close("\u{1f1ee}\u{1f1f3}\u{1f1ee}\u{1f1f3}", 200.0);
-    let runs = b.runs(&f, "a\u{1f600}b", [0.0; 2], Color::default());
+    // A picture that is newer than the face with the pictures.
+    close("\u{1faea}", 100.0);
+    // One each, however many letters it is made of.
+    close("\u{1faea}\u{1f3fd}", 100.0);
+    close("\u{13a0}\u{13a1}", 146.0);
+    let runs = b.runs(&f, "a\u{1faea}b", [0.0; 2], Color::default());
     assert_eq!(runs.len(), 3);
     let shape = b.outline(runs[1].face, runs[1].glyphs[0].id).unwrap();
     let bounds = shape.bounds();
@@ -361,7 +361,7 @@ fn letters_of_other_languages_make_lines_as_high_as_elsewhere() {
 fn signs_of_buttons_that_no_face_has_are_drawn_within_their_width() {
     let b = FontBook::new();
     let f = font("arial", 10.0);
-    for c in "\u{2630}\u{22ee}\u{24d8}\u{2460}\u{24b6}\u{23f8}\u{2705}\u{1f50d}\u{29c9}".chars() {
+    for c in "\u{2630}\u{22ee}\u{24d8}\u{2460}\u{24b6}\u{23f8}\u{29c9}".chars() {
         let text = c.to_string();
         let width = b.width(&f, &text);
         let [left, top, right, bottom] = b.ink(&f, &text);
@@ -519,3 +519,5 @@ fn a_word_without_an_end_is_shaped_in_parts_and_words_do_not_pile_up() {
     let kept: usize = b.shelf.borrow().words.iter().map(|w| w.len()).sum();
     assert!(kept < 3 * WORDS, "{kept}");
 }
+
+mod world;

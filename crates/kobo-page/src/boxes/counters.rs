@@ -22,7 +22,7 @@ pub fn is_counted(t: &str) -> bool {
 }
 
 #[derive(Default)]
-struct Counters {
+pub(super) struct Counters {
     /// The values of each name, the innermost last, with the depth of the
     /// element that began it.
     all: HashMap<String, Vec<(usize, i32)>>,
@@ -87,7 +87,14 @@ fn pairs(t: &str, usual: i32) -> Vec<(String, i32)> {
     out
 }
 
-enum Step {
+/// How far the texts of a document have been written, for as long as nothing
+/// in it changes.
+pub(super) enum Count {
+    /// Broken off. This is what the counters say there and what is left.
+    Begun(Counters, Vec<Step>),
+    Done,
+}
+pub(super) enum Step {
     Enter(NodeId, usize),
     After(NodeId, usize),
     End(usize),
@@ -105,7 +112,11 @@ impl Work<'_> {
             self.b.counted = all;
             return;
         };
-        let mut c = Counters::default();
+        let (mut c, mut work) = match self.b.counts.remove(&doc) {
+            Some(Count::Done) => (Counters::default(), Vec::new()),
+            Some(Count::Begun(c, work)) => (c, work),
+            None => (Counters::default(), vec![Step::Enter(root, 0)]),
+        };
         let named = ["before", "after"].map(|name| {
             let which = kobo_dom::select::PseudoElement {
                 name: name.into(),
@@ -113,10 +124,9 @@ impl Work<'_> {
             };
             cascade::pseudo(self.vm, &Rc::new(which))
         });
-        let mut work = vec![Step::Enter(root, 0)];
         while let Some(s) = work.pop() {
-            // The next layout begins with this again.
             if self.is_over() {
+                work.push(s);
                 break;
             }
             match s {
@@ -142,6 +152,11 @@ impl Work<'_> {
         }
         // Those made while this was written are the same ones.
         self.b.counted = all;
+        let how = match work.is_empty() {
+            true => Count::Done,
+            false => Count::Begun(c, work),
+        };
+        self.b.counts.insert(doc, how);
     }
     /// What an element or pseudo-element does to the counters.
     fn step(&mut self, c: &mut Counters, k: Key, depth: usize) {

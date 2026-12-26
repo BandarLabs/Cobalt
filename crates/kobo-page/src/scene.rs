@@ -75,6 +75,10 @@ pub struct Painter<'a, 'v> {
     whole: Vec<[f32; 2]>,
     /// Drawings that were written already, so that each is there once.
     drawings: HashMap<String, Rc<str>>,
+    /// The buttons on films, each with the list it is in, and the picture that
+    /// the page names for one of them once somebody has looked for it.
+    films: Vec<(usize, crate::film::Painted)>,
+    named: Option<Option<(NodeId, String)>>,
     /// How many frames it is in.
     depth: u32,
     doc: NodeId,
@@ -133,6 +137,8 @@ impl<'a, 'v> Painter<'a, 'v> {
             lines_of_target: 0,
             whole: Vec::new(),
             drawings: HashMap::new(),
+            films: Vec::new(),
+            named: None,
             depth,
             doc,
         }
@@ -143,6 +149,14 @@ impl<'a, 'v> Painter<'a, 'v> {
         whole.dedup();
         whole.shrink_to_fit();
         let ground = self.ground();
+        if !self.films.is_empty() {
+            let films = std::mem::take(&mut self.films);
+            let (fixed, moving): (Vec<_>, Vec<_>) = films.into_iter().partition(|f| f.0 == 1);
+            for (sink, films) in self.sinks.iter_mut().zip([moving, fixed]) {
+                let films: Vec<_> = films.into_iter().map(|f| f.1).collect();
+                crate::film::give_way(&mut sink.items, &films);
+            }
+        }
         let [main, bars] = self.sinks;
         let mut pictures = Vec::new();
         for (fixed, sink) in [(false, &main), (true, &bars)] {

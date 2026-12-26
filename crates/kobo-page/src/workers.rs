@@ -1276,10 +1276,12 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
         *p.part::<Scope>() = scope;
         vm.natives_again(natives, scope::install)
     });
+    let module = workers(page(vm)).get(id).is_some_and(|w| w.module);
     let p = page(vm);
     p.tasks.add_worker(r);
-    // Whoever can wait for an answer never has to begin again.
-    if !p.wire.borrow().can_wait() {
+    // Whoever can wait for an answer never has to begin again, nor does a
+    // module, which needs what it imports before it runs.
+    if !module && !p.wire.borrow().can_wait() {
         p.wire.borrow_mut().hold(r);
     }
     let global = p.global_of(r).unwrap_or(Obj::NONE);
@@ -1287,7 +1289,6 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
     all.natives = Some(natives);
     let Some(w) = all.get(id) else { return Ok(()) };
     (w.realm, w.global) = (Some(r), global);
-    let module = w.module;
     let got = match module {
         true => w.source.take(),
         false => w.source.clone(),
@@ -1368,7 +1369,7 @@ fn finish(vm: &mut Vm, id: u32, mut done: Res<Value>) -> Res<()> {
         };
     }
     if let Err(t) = done {
-        script::report(vm, t.value())?;
+        script::report_first(vm, t.value())?;
     }
     open(vm, id);
     Ok(())

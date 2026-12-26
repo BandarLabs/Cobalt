@@ -728,7 +728,10 @@ pub fn load(s: &Settings, address: &str, high: u32, pictures: bool) -> Result<Lo
         // The other side of a comparison is a narrow window, not a small screen.
         small_screen: s.phone,
         ahead: if s.phone { 2 } else { 0 },
-        pulse: s.breaks.filter(|&b| b != 0).map(crate::random::pulse),
+        pulse: match s.breaks.filter(|&b| b != 0) {
+            Some(b) => Some(crate::random::pulse(b)),
+            None => crate::pace::pulse(),
+        },
         slice: s.slice.or_else(crate::pace::slice),
         early: true,
         ..Options::default()
@@ -756,7 +759,13 @@ pub fn load(s: &Settings, address: &str, high: u32, pictures: bool) -> Result<Lo
         crate::pace::run(&mut p, &text, &seen);
         std::process::exit(0);
     }
-    p.read(text.strip_prefix('\u{FEFF}').unwrap_or(&text));
+    // As it came, so that the page's own encoding is found out as it is in
+    // Browse. A saved one counts as HTML whatever its host called it.
+    let label = doc.kind.as_deref().and_then(kobo_page::charset::of_type);
+    if let Some(label) = label {
+        p.set_type(&format!("text/html; charset={label}"));
+    }
+    p.read_bytes(&doc.body);
     p.end();
     let start = p.now();
     let mut first = First {

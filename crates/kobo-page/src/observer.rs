@@ -5,6 +5,7 @@ use crate::conv;
 use crate::event::{fire, Target, BUBBLES};
 use crate::idl::{illegal_this, need, op, ro, Interface, INTERFACE};
 use crate::page::{page, wrap, wrap_or_null, Page, Part};
+use crate::rest;
 use kobo_dom::{Change, LocalName, Namespace, NodeId, Text};
 use kobo_js::data::{HostData, Kind};
 use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
@@ -106,8 +107,6 @@ pub struct Observers {
     slots: Vec<NodeId>,
     queued: bool,
     made: u32,
-    /// The function the microtask runs.
-    job: Option<Obj>,
 }
 impl Part for Observers {
     fn weigh(&self) -> usize {
@@ -128,9 +127,6 @@ impl Part for Observers {
     fn trace(&self, m: &mut Marker) {
         for p in &self.pending {
             m.object(p.0);
-        }
-        if let Some(o) = self.job {
-            m.object(o);
         }
     }
     fn trace_more(&self, m: &mut Marker) -> bool {
@@ -506,23 +502,13 @@ pub fn signal_slot(vm: &mut Vm, slot: NodeId) {
     }
 }
 fn queue(vm: &mut Vm) {
-    let part = page(vm).part::<Observers>();
-    if std::mem::replace(&mut part.queued, true) {
-        return;
+    if !std::mem::replace(&mut page(vm).part::<Observers>().queued, true) {
+        vm.enqueue_host(tell, Vec::new(), false);
     }
-    let job = match part.job {
-        Some(o) => o,
-        None => {
-            let name = vm.intern("");
-            let o = vm.new_native(name, 0, tell);
-            page(vm).part::<Observers>().job = Some(o);
-            o
-        }
-    };
-    vm.enqueue(job.into(), Vec::new());
 }
 /// The standard's "notify mutation observers".
-fn tell(vm: &mut Vm, _: &Call) -> Res<Value> {
+fn tell(vm: &mut Vm, _: &[Value]) -> Res<()> {
+    let ours = vm.lets_park();
     let part = page(vm).part::<Observers>();
     part.queued = false;
     let mut list: Vec<Obj> = part.pending.iter().map(|p| p.0).collect();
@@ -533,55 +519,78 @@ fn tell(vm: &mut Vm, _: &Call) -> Res<Value> {
     }
     let keep = page(vm).held.len();
     page(vm).held.extend(&slots);
-    let out = tell_all(vm, list, slots);
-    page(vm).held.truncate(keep);
-    let part = page(vm).part::<Observers>();
-    if out.is_err() && !(part.pending.is_empty() && part.slots.is_empty()) {
-        // One was ended; the others hear of theirs next time.
-        queue(vm);
-    }
-    out.map(|()| Value::UNDEFINED)
+    tell_all(vm, ours, list.into_iter(), slots, keep)
 }
-fn tell_all(vm: &mut Vm, list: Vec<Obj>, slots: Vec<NodeId>) -> Res<()> {
-    for o in list {
+/// Tells these observers and then the slots. What the page holds for that is
+/// all from `keep` on.
+fn tell_all(
+    vm: &mut Vm,
+    ours: bool,
+    mut list: std::vec::IntoIter<Obj>,
+    slots: Vec<NodeId>,
+    keep: usize,
+) -> Res<()> {
+    while let Some(o) = list.next() {
         let records = page(vm).part::<Observers>().take(o);
         leave(vm, o, true);
         if records.is_empty() {
             continue;
         }
         let mark = vm.mark();
-        let keep = page(vm).held.len();
+        let held = page(vm).held.len();
         let records = objects(vm, records);
-        page(vm).held.truncate(keep);
+        page(vm).held.truncate(held);
         let records = vm.new_array(records);
         vm.root(records.into());
         let Some(f) = vm.host_data::<Observer>(o.into()).map(|o| o.callback) else {
             continue;
         };
-        let r = vm.call(f, o.into(), &[records.into(), o.into()]);
-        match r {
-            Err(t) if t.is_stopped() => {
-                page(vm).part::<Observers>().slots.extend(slots);
-                return Err(t);
-            }
-            Err(t) => crate::script::report(vm, t.value())?,
-            Ok(_) => {}
+        let args = [records.into(), o.into()];
+        let r = rest::script(vm, ours, |vm| vm.call(f, o.into(), &args));
+        if vm.is_parked() {
+            let left: Vec<Value> = list.as_slice().iter().map(|&o| o.into()).collect();
+            rest::later(vm, &left, move |vm, r, _| {
+                let ours = rest::takes(vm);
+                if let Err(t) = heard(vm, r) {
+                    return rest::nothing(end(vm, Err(t), slots, keep));
+                }
+                rest::nothing(tell_all(vm, ours, list, slots, keep))
+            });
+            return r.map(|_| ());
+        }
+        if let Err(t) = heard(vm, r) {
+            return end(vm, Err(t), slots, keep);
         }
         vm.release(mark);
     }
     // Each would go up through all that is around its slot for nobody.
-    if !crate::event::is_awaited(vm, "slotchange") {
-        return Ok(());
-    }
-    for (i, s) in slots.iter().enumerate() {
-        let sent = fire(vm, Target::Node(*s), "slotchange", BUBBLES);
-        if sent.is_err() {
-            let rest = &slots[i + 1..];
-            page(vm).part::<Observers>().slots.extend(rest);
-            return sent.map(|_| ());
+    if crate::event::is_awaited(vm, "slotchange") {
+        for (i, s) in slots.iter().enumerate() {
+            let sent = fire(vm, Target::Node(*s), "slotchange", BUBBLES);
+            if let Err(t) = sent {
+                return end(vm, Err(t), slots[i + 1..].to_vec(), keep);
+            }
         }
     }
-    Ok(())
+    end(vm, Ok(()), Vec::new(), keep)
+}
+/// Reports what the function of an observer has thrown. Fails only when it was
+/// ended.
+fn heard(vm: &mut Vm, r: Res<Value>) -> Res<()> {
+    match r {
+        Err(t) if !t.is_stopped() => crate::script::report(vm, t.value()),
+        r => r.map(|_| ()),
+    }
+}
+fn end(vm: &mut Vm, done: Res<()>, left: Vec<NodeId>, keep: usize) -> Res<()> {
+    page(vm).held.truncate(keep);
+    let part = page(vm).part::<Observers>();
+    part.slots.extend(left);
+    if done.is_err() && !(part.pending.is_empty() && part.slots.is_empty()) {
+        // One was ended; the others hear of theirs next time.
+        queue(vm);
+    }
+    done
 }
 
 // ---- Records as scripts see them ----

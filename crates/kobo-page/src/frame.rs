@@ -90,6 +90,8 @@ pub struct Frame {
     turn: u32,
     /// The page on its way takes the place of this one in the history.
     replaces: bool,
+    /// It is that page itself which wants to be loaded once more.
+    again: bool,
     /// The first page for a new frame is on its way.
     begins: bool,
     /// Its page is being told to go, and may not send it elsewhere now.
@@ -342,6 +344,7 @@ fn begin_empty(vm: &mut Vm, n: NodeId, hollow: bool, popup: Option<Box<popup::Po
         goes: false,
         turn: 0,
         replaces: true,
+        again: false,
         begins: true,
         leaving: false,
         referrer: String::new(),
@@ -997,6 +1000,12 @@ fn go_as(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>, stand: O
         Some(_) => Which::All,
         None => page(vm).options.frames,
     };
+    if popup::of(page(vm), n).is_none() {
+        if let Some(film) = crate::film::embedded(&to.url) {
+            show_made(vm, n, &to.url, Rules::FREE, &film.html());
+            return;
+        }
+    }
     let rules = rules_for(page(vm), n);
     if to.url.starts_with("about:") || which == Which::None {
         let origin = origin_for(vm, n, &to.url, from, rules);
@@ -1031,7 +1040,9 @@ fn go_as(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>, stand: O
     if let Some(own) = &own {
         request.headers.push(("Referer".into(), own.clone()));
     }
-    let request = page(vm).sign_step(n, from, request);
+    // Whoever may have led there first, the page asks for itself now.
+    let itself = frame(page(vm), n).filter(|f| f.again).and_then(|f| f.realm);
+    let request = page(vm).sign_step(n, itself.unwrap_or(from), request);
     let id = page(vm).wire.borrow_mut().start(request);
     // Whoever is left by it must not take it along.
     page(vm).wire.borrow_mut().of_page(id);
@@ -1062,6 +1073,11 @@ fn is_near(p: &Page, n: NodeId, url: &str) -> bool {
 }
 /// An empty page in place of one that is not fetched.
 fn show_nothing(vm: &mut Vm, n: NodeId, url: &str, rules: Rules) {
+    show_made(vm, n, url, rules, "");
+}
+/// A page of our own in place of the one at an address. It has no scripts, and
+/// to those around it, it is that other one.
+fn show_made(vm: &mut Vm, n: NodeId, url: &str, rules: Rules, html: &str) {
     let origin = origin_for(vm, n, url, None, rules);
     let doc = make(vm, n, url, "text/html", None);
     let rules = Rules {
@@ -1069,7 +1085,7 @@ fn show_nothing(vm: &mut Vm, n: NodeId, url: &str, rules: Rules) {
         ..rules
     };
     put(vm, n, doc, origin, rules);
-    crate::parsing::read_html(vm, doc, "");
+    crate::parsing::read_html(vm, doc, html);
     shown(vm, n);
 }
 fn page_url_of(p: &Page, doc: NodeId) -> Option<String> {
@@ -1207,7 +1223,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
                 release(vm, n);
                 return true;
             }
-            c.kind = h.header("content-type").unwrap_or("text/html").to_string();
+            c.kind = h.kind().unwrap_or_else(|| "text/html".into());
             c.missing = h.status >= 400;
             c.bytes.label = of_type(&c.kind);
             // A page that does not say reads like the one around it, if that is
@@ -1540,7 +1556,13 @@ pub fn reload(vm: &mut Vm, n: NodeId) -> Res<()> {
     match url {
         Some(u) if !u.starts_with("about:") => {
             let u = u.split('#').next().unwrap_or_default().to_string();
+            if let Some(f) = frames(vm).of.get_mut(&n) {
+                f.again = true;
+            }
             show_again(vm, n, &u, None);
+            if let Some(f) = frames(vm).of.get_mut(&n) {
+                f.again = false;
+            }
             Ok(())
         }
         Some(u) if u.starts_with("about:blank") && frame(page(vm), n).is_some_and(|f| !f.first) => {

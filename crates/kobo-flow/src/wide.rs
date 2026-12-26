@@ -1,7 +1,7 @@
 //! How narrow and how wide a box can be by what is in it.
 
 use crate::lines::Item;
-use crate::style::{AlignContent, AlignItems, Breaks, FlexDirection, FlexWrap};
+use crate::style::{AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap};
 use crate::text::{self, Kind as Piece_};
 use crate::tracks::is_share;
 use crate::{Ask, Flow, Id, Kind, Len, Room, PAGE};
@@ -22,6 +22,7 @@ impl Flow {
         let w = self.deeper(by, |flow| flow.wide_now(id, axis));
         if !self.cut {
             self.node_mut(id).wide[axis] = Some(w);
+            self.gain();
         }
         w
     }
@@ -119,7 +120,10 @@ impl Flow {
                 return None;
             }
             let n = self.node(at);
-            if !matches!(n.kind, Kind::Anonymous) {
+            // A block within a box of a line has its share of what is around that.
+            let is_passed = matches!(n.kind, Kind::Anonymous)
+                || (matches!(n.kind, Kind::Box) && n.look.display == Display::Inline);
+            if !is_passed {
                 match n.look.size[1] {
                     Len::Px(h) => {
                         let e = self.edges(at, None);
