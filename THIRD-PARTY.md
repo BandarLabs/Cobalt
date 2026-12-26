@@ -105,6 +105,15 @@ shows both paths. Their notices are in `licenses/LICENSE-Rust-dependencies.txt`.
 reader may not start another. `vendor/jpeg-decoder/COBALT-CHANGES.md` lists the
 change, and the copy keeps both licences.
 
+## AVIF decoder
+
+`heifer-av1-dec` 1.10.0 (MIT or Apache-2.0) is built from a copy in
+`vendor/heifer-av1-dec` that builds with this project's compiler and can leave
+out what a small grey picture does not show.
+`vendor/heifer-av1-dec/COBALT-CHANGES.md` lists the changes, and the copy keeps
+both licences. Its one dependency is `bytemuck` (Zlib, Apache-2.0 or MIT),
+which the drawing library uses too.
+
 ## Bundled content
 
 | Application | Content | Terms |
