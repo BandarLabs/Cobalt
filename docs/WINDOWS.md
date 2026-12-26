@@ -140,6 +140,18 @@ Cobalt in your browser. Closing the tab leaves the service running. Use
 `kobo.exe daemon stop` to stop it. Keep `flashcards-import.exe` beside `kobo.exe`. Open
 **Reader tools → Flashcards** to import a deck.
 
+### OpenSSL for Paperterm and Sidekick
+
+Pairing Paperterm and starting Sidekick need OpenSSL to create the computer's
+TLS identity. The companion uses OpenSSL on PATH, Git for Windows' bundled
+`usr/bin/openssl.exe`, or a standard OpenSSL installation. A per-user Git for
+Windows installation is also detected. An explicitly installed executable
+can be selected with `KOBO_OPENSSL` set to its absolute path.
+
+Install [Git for Windows](https://gitforwindows.org/) or OpenSSL if none is
+available. There is no need to change the system PATH, reinstall Cobalt or
+disable Windows security. Reopen the companion after changing its environment.
+
 ### Where the host tools keep their files
 
 Keys, saved readers, receipts, the Sync home and the trust roots live under
