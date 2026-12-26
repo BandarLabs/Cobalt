@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.87"
+version = "0.3.88"
 dependencies = [
  "kobo-html",
  "miniz_oxide 0.9.1",
@@ -198,22 +198,22 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.87"
+version = "0.3.88"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.87"
+version = "0.3.88"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "kobo-json"
-version = "0.3.87"
+version = "0.3.88"
 
 [[package]]
 name = "kobo-net"
-version = "0.3.87"
+version = "0.3.88"
 dependencies = [
  "http",
  "httparse",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-opds"
-version = "0.3.87"
+version = "0.3.88"
 dependencies = [
  "kobo-json",
  "kobo-xml",
@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-opml"
-version = "0.3.87"
+version = "0.3.88"
 dependencies = [
  "kobo-net",
  "kobo-xml",
@@ -243,14 +243,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-protocol"
-version = "0.3.87"
+version = "0.3.88"
 dependencies = [
  "kobo-ui",
 ]
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.87"
+version = "0.3.88"
 dependencies = [
  "kobo-image",
  "qrcodegen",
@@ -260,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-xml"
-version = "0.3.87"
+version = "0.3.88"
 
 [[package]]
 name = "libc"
