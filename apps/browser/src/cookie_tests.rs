@@ -422,3 +422,47 @@ fn the_next_page_of_a_site_has_the_files_that_may_be_used_again_at_once() {
         assert_eq!(times(&heard(&reader), "/shared.js"), 1);
     });
 }
+
+#[test]
+fn what_scripts_have_kept_is_there_the_next_time_browse_is_opened() {
+    let start = |store: Option<tests::Store>, offers| {
+        let mut reader = Reader::new(&[]);
+        reader.store = store;
+        reader.sites = Some(jar::tests::Log::default());
+        reader.runner =
+            AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS).offered(offers);
+        reader.runner.app_mut().kept = scripted::Kept::default();
+        let started = reader.runner.start();
+        reader.serve(started);
+        reader
+    };
+    let count = |reader: &mut Reader| visit(reader, "https://notes.example/").replace('\n', " ");
+    let close = |mut reader: Reader| {
+        let commands = reader.runner.suspend();
+        reader.serve(commands);
+        reader.store.take()
+    };
+    with_cookies(true, || {
+        let here = kobo_sdk::Offers::HERE;
+        let mut reader = start(Some(tests::Store::default()), here);
+        assert_eq!(count(&mut reader).trim(), "n1 d1");
+        let mut reader = start(close(reader), here);
+        assert_eq!(count(&mut reader).trim(), "n2 d2");
+        // Clearing the cookies takes this along. The page that was open begins
+        // anew after that, and this comes after it.
+        reader.act("settings");
+        reader.act("clear-cookies");
+        reader.act("confirm-clear-cookies");
+        let mut reader = start(close(reader), here);
+        assert_eq!(count(&mut reader).trim(), "n2 d2");
+        // An older Cobalt would put it on the card, so nothing is written.
+        let older = kobo_sdk::Offers {
+            sites: false,
+            ..here
+        };
+        let mut reader = start(Some(tests::Store::default()), older);
+        count(&mut reader);
+        let store = close(reader).expect("a store");
+        assert!(store.keys.keys().all(|key| !Sites::is_theirs(key)));
+    });
+}

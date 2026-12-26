@@ -954,6 +954,10 @@ impl Store {
             },
             R::Forget { key } => {
                 self.keys.remove(&key);
+                // They lie in one place, which goes as a whole.
+                if key == jar::KEY {
+                    self.keys.retain(|key, _| !Sites::is_theirs(key));
+                }
                 StoreResult::Forgotten { key }
             }
             R::List => StoreResult::Keys(self.keys.keys().cloned().collect()),

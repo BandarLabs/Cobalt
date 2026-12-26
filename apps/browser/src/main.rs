@@ -19,6 +19,7 @@ use kobo_web_document::{Document, Field, Limits, Url};
 use kobo_web_layout::{
     link_action, page_screen_with_address, picture_handle, pieces, Paginator, Piece,
 };
+use sites::Sites;
 
 mod archive;
 #[cfg(test)]
@@ -64,6 +65,7 @@ mod saved;
 mod scripted;
 mod search;
 mod sheet_supply;
+mod sites;
 mod svg_image;
 mod wikipedia;
 use css_stage::CssStage;
@@ -895,6 +897,9 @@ impl Browser {
     /// Asks for the next address of a page that is on its way.
     fn send_on(&mut self, context: &mut Context, mut pending: Pending) {
         let errand = pending.errand.as_ref();
+        if let Some(errand) = errand {
+            self.kept.sites().ready(context, &errand.goes_to());
+        }
         let task = errand.and_then(|e| e.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES));
         // One that this runtime does not take would wait for a place for ever.
         let Some(task) = task.filter(|task| context.can_send(task)) else {
@@ -927,6 +932,7 @@ impl Browser {
         if jar::are_on() && !self.kept.cookies().is_open() {
             return Err(Held::ForNow);
         }
+        self.kept.sites().ready(context, &url.to_string());
         if let Some(errand) = self.with_cookies(url, form) {
             let task = errand.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES);
             if let Some(task) = task.filter(|task| context.can_send(task)) {
@@ -1545,6 +1551,7 @@ impl Browser {
     fn keep_cookies(&mut self, context: &mut Context) {
         if jar::are_on() {
             let _ = self.kept.cookies().keep(context);
+            self.kept.sites().keep(context, false);
         }
     }
 
@@ -5854,6 +5861,14 @@ impl KoboApp for Browser {
     }
 
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if Sites::is_theirs(key) {
+            let kept = match &result {
+                StoreResult::Loaded { value, .. } => Some(value.as_deref()),
+                _ => None,
+            };
+            self.kept.sites().came(key, kept);
+            return;
+        }
         if key == jar::KEY {
             match result {
                 StoreResult::Loaded { value, .. } => self.kept.cookies().opened(value.as_deref()),
@@ -5871,6 +5886,12 @@ impl KoboApp for Browser {
     }
 
     fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if Sites::is_theirs(key) {
+            if matches!(result, StoreResult::Denied(_)) {
+                self.kept.sites().not_kept(key);
+            }
+            return;
+        }
         if key == jar::KEY {
             if matches!(result, StoreResult::Denied(_)) {
                 self.kept.cookies().not_kept();
@@ -5916,6 +5937,7 @@ impl KoboApp for Browser {
         }
         if jar::are_on() {
             self.kept.cookies().leave(context);
+            self.kept.sites().keep(context, true);
         }
         self.render_after_pairing = None;
         self.web_entry = None;
@@ -5937,6 +5959,7 @@ impl KoboApp for Browser {
     fn on_exit(&mut self, context: &mut Context) {
         if jar::are_on() {
             self.kept.cookies().leave(context);
+            self.kept.sites().keep(context, true);
         }
         self.listening.end(context);
         self.end_live(context);

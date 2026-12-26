@@ -19,6 +19,7 @@ use crate::jar::{is_at_home, Answer, Cookies, Errand, Led};
 use crate::left::Left;
 use crate::left_out;
 use crate::room::{Room, Watch};
+use crate::sites::Sites;
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -30,7 +31,7 @@ use kobo_page::control::Control;
 use kobo_page::fill::Entry;
 use kobo_page::live::{LivePage, Options, Status};
 use kobo_page::net::{Arrival, Head, Net, Rank, Request};
-use kobo_page::shell::{set_shell, Shell};
+use kobo_page::shell::{self, set_shell, Change, Shell};
 use kobo_page::sound::{Heard, Sound};
 use kobo_page::Text;
 use kobo_paint::{FontBook, Scene};
@@ -101,13 +102,9 @@ const GOES_FIRST: Duration = Duration::from_secs(10);
 /// is asked for again where the runtime sends more.
 const FILE: u32 = 4 * 1024 * 1024;
 
-/// What all sites together may keep while Browse is open.
-const KEPT: usize = 4 * 1024 * 1024;
-
-/// What sites have asked Browse to remember, from one page to the next until
-/// Browse is closed. None but the cookies is written to the reader's storage or
-/// sent to anyone, see [`crate::jar::are_on`]: a site only finds it again from
-/// its own scripts.
+/// What sites have asked Browse to remember. The cookies and what is kept for
+/// scripts are written to the reader's storage, see [`crate::jar::are_on`] and
+/// [`crate::sites`]. The rest lasts until Browse is closed.
 #[derive(Clone, Default)]
 pub(crate) struct Kept(Rc<RefCell<Memory>>);
 
@@ -117,14 +114,12 @@ struct Memory {
     left: Option<Box<Left>>,
     cookies: Cookies,
     fresh: Fresh,
-    /// By origin, with whether it is for the session.
-    entries: BTreeMap<(String, bool), Vec<(Text, Text)>>,
-    bytes: usize,
+    sites: Sites,
 }
 
 impl std::fmt::Debug for Kept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Kept({} bytes)", self.0.borrow().bytes)
+        write!(f, "Kept({:?})", self.0.borrow().cookies)
     }
 }
 
@@ -141,6 +136,9 @@ impl Kept {
     pub(crate) fn left(&self) -> RefMut<'_, Option<Box<Left>>> {
         RefMut::map(self.0.borrow_mut(), |memory| &mut memory.left)
     }
+    pub(crate) fn sites(&self) -> RefMut<'_, Sites> {
+        RefMut::map(self.0.borrow_mut(), |memory| &mut memory.sites)
+    }
     fn fresh(&self) -> RefMut<'_, Fresh> {
         RefMut::map(self.0.borrow_mut(), |memory| &mut memory.fresh)
     }
@@ -148,11 +146,15 @@ impl Kept {
     pub(crate) fn clear(&self, context: &mut Context) {
         drop(self.left().take());
         let memory = &mut *self.0.borrow_mut();
+        if context.keeps_sites_apart() {
+            // This takes away the whole place that both are kept in, also what
+            // sites have left there that are not in memory now.
+            context.store().forget(crate::jar::KEY);
+        }
         memory.cookies.clear(context);
         // Files may have a mark in them that tells one reader from another.
         memory.fresh.clear();
-        memory.entries.clear();
-        memory.bytes = 0;
+        memory.sites.clear();
     }
 }
 
@@ -167,32 +169,22 @@ impl Shell for Kept {
         Kept::cookies(self).set_by_page(url, line);
     }
     fn stored(&mut self, session: bool, origin: &str) -> Vec<(Text, Text)> {
-        let memory = self.0.borrow();
-        let key = (origin.to_owned(), session);
-        memory.entries.get(&key).cloned().unwrap_or_default()
+        self.sites().stored(session, origin)
     }
     fn store(&mut self, session: bool, origin: &str, key: Option<&Text>, value: Option<&Text>) {
-        let memory = &mut *self.0.borrow_mut();
-        let entries = memory
-            .entries
-            .entry((origin.to_owned(), session))
-            .or_default();
-        let size = |e: &(Text, Text)| e.0.len() + e.1.len();
-        entries.retain(|entry| {
-            let goes = key.is_none_or(|key| entry.0 == *key);
-            if goes {
-                memory.bytes -= size(entry);
-            }
-            !goes
-        });
-        if let (Some(key), Some(value)) = (key, value) {
-            let entry = (key.clone(), value.clone());
-            // Past the limit the page still has it, but the next one will not.
-            if memory.bytes + size(&entry) <= KEPT {
-                memory.bytes += size(&entry);
-                entries.push(entry);
-            }
-        }
+        self.sites().store(session, origin, key, value);
+    }
+    fn databases(&mut self, origin: &str) -> Vec<(Text, Vec<u8>)> {
+        self.sites().databases(origin)
+    }
+    fn records(&mut self, origin: &str, database: &Text) -> Vec<(u32, Vec<u8>)> {
+        self.sites().records(origin, database)
+    }
+    fn record(&mut self, origin: &str, database: &Text, store: u32, key: &[u8]) -> Option<Vec<u8>> {
+        self.sites().record(origin, database, store, key)
+    }
+    fn keep(&mut self, origin: &str, database: &Text, changes: &[Change]) -> shell::Kept {
+        self.sites().change(origin, database, changes)
     }
 }
 

@@ -83,6 +83,13 @@ impl std::fmt::Debug for Cookies {
     }
 }
 
+impl Errand {
+    /// Where it goes now.
+    pub(crate) fn goes_to(&self) -> String {
+        self.url.href()
+    }
+}
+
 impl Cookies {
     /// Asks for what was kept. Nothing should be sent before it has come, as a
     /// site would take its owner for somebody new and might say so in a cookie.
@@ -768,6 +775,22 @@ pub(crate) mod tests {
                 "a.append(' shared')".into(),
             ),
             (_, "https://bank.example/now.js") => (200, vec![], "a.append(' now')".into()),
+            // Counts in what a script can keep, in both of the places for that.
+            (_, "https://notes.example/") => page(
+                "<p id=n></p><p id=d></p><script>
+                const say = (id, n) => document.getElementById(id).textContent = id + n;
+                say('n', localStorage.n = +(localStorage.n || 0) + 1);
+                const open = indexedDB.open('notes', 1);
+                open.onupgradeneeded = () => open.result.createObjectStore('all');
+                open.onsuccess = () => {
+                    const all = open.result.transaction('all', 'readwrite').objectStore('all');
+                    const had = all.get('d');
+                    had.onsuccess = () => {
+                        const d = (had.result?.count || 0) + 1;
+                        all.put({ count: d }, 'd').onsuccess = () => say('d', d);
+                    };
+                };</script>",
+            ),
             // Something that counts its readers by way of its own address.
             (_, "https://bank.example/news") => {
                 page("<p>What is new</p><script src=/own.js></script><script src=/count></script>")
@@ -858,7 +881,7 @@ pub(crate) mod tests {
     /// Answers a task as Cobalt does.
     pub(crate) fn cobalt(task: &Task, log: &Log) -> TaskOutcome {
         let Task::Post { url, body, .. } = task else {
-            panic!("only framed requests go out");
+            panic!("only framed requests go out, not {task:?}");
         };
         let asking = Asking::parse(body).expect("a frame that Cobalt takes");
         let of = |name: &str| {
