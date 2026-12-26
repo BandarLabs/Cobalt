@@ -4,7 +4,7 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can render JavaScript pages and optionally handle interactive maps and forms.",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "release_notes": "The front light button in an open book now changes the light. It used to change only the number. The app asks for one new permission for this.",
   "glyph": "reader",
   "capabilities": [

@@ -3,7 +3,7 @@
   "display_name": "Preprints",
   "short_label": "Preprints",
   "summary": "Browse every arXiv category, keep preprints with their figures, and read them offline on your Kobo.",
-  "version": "1.4.27",
+  "version": "1.4.28",
   "minimum_cobalt_version": "0.3.58",
   "glyph": "flask",
   "capabilities": [
