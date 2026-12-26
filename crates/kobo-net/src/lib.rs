@@ -28,6 +28,7 @@
 pub mod fixture;
 pub mod gzip;
 mod lines;
+mod names;
 pub mod pem;
 pub mod refusal;
 pub mod serve;
@@ -45,7 +46,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long opening a connection may take before the host is called
 /// unreachable.
@@ -86,11 +87,13 @@ const REQUEST_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESOLVED_ADDRESSES: usize = 8;
 
 /// Blocking system resolution is confined to this many process-wide workers.
-const RESOLVER_WORKERS: usize = 2;
+/// A web page names some eight hosts, most of them at the same moment.
+const RESOLVER_WORKERS: usize = 4;
 
 /// Canceled lookups can wait behind a blocked resolver, but never without a
-/// strict process-wide bound.
-const RESOLVER_QUEUE: usize = 8;
+/// strict process-wide bound. One that finds no room fails, so there is room
+/// for everything that two applications may have at work.
+const RESOLVER_QUEUE: usize = 24;
 
 /// How long a server that has accepted the connection may stay silent.
 ///
@@ -1718,16 +1721,17 @@ struct Held {
 /// has to be awake for a round trip it did not need, and the signature
 /// arithmetic runs on a processor from 2013.
 ///
-/// # Why it is this small
+/// # Why there are this many
 ///
-/// As many as the requests an application has running at once, and no more.
-/// It was one, and a list read three stories at a time had one of its three
-/// connections kept and the other two opened again for every story.
+/// As many as one application may have at work at once, and no more. A web
+/// page asks some eight hosts for its files, in turn and several at a time,
+/// and a connection that had to make room for another host's is opened again
+/// a moment later: three times to the server and back, and a handshake.
 static IDLE: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
-/// How many connections are kept, to however many hosts. The runtime runs
-/// four of an application's requests at once.
-const IDLE_CONNECTIONS: usize = 4;
+/// How many connections are kept, to however many hosts. The runtime runs up
+/// to twelve of an application's requests at once.
+const IDLE_CONNECTIONS: usize = 12;
 
 /// One held connection, and what it would have to match to be used.
 struct Kept {
@@ -1735,32 +1739,82 @@ struct Kept {
     port: u16,
     held: Held,
     since: Instant,
+    /// The same moment by the clock on the wall. The other one stands still
+    /// while the reader sleeps, and a connection from before a night looked
+    /// as if it had been used a second ago.
+    noted: SystemTime,
+}
+
+impl Kept {
+    fn is_fresh(&self) -> bool {
+        // A clock that was set back says nothing. The other one still counts.
+        let by_the_wall = self.noted.elapsed().unwrap_or_default();
+        self.since.elapsed().max(by_the_wall) <= IDLE_LIMIT
+    }
 }
 
 /// How long a connection nobody used is still worth trying.
 ///
-/// Servers close idle connections on their own schedule and are under no
-/// obligation to say so, so this is a guess either way and a stale one costs
-/// only the reconnection it was trying to avoid. Kept well under the shortest
-/// keep-alive any large host advertises.
-const IDLE_LIMIT: Duration = Duration::from_secs(20);
+/// Long enough to read a screen or two of a page and follow one of its links.
+/// Servers close idle connections on their own schedule, many after a minute
+/// or so. One that did is seen before anything is sent: see [`is_open`].
+const IDLE_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long a kept connection may stay silent before the request is sent
+/// again on a new one.
+///
+/// Wi-Fi that went away and came back leaves connections behind that answer
+/// nothing and say nothing about it, and waiting for one took minutes. Only a
+/// request that may be sent twice ever gets a kept connection.
+const KEPT_PATIENCE: Duration = Duration::from_secs(10);
+
+/// One used this lately has not had time to be lost. Its server may answer
+/// slowly on purpose, as those do that are asked over and over for news.
+const JUST_USED: Duration = Duration::from_secs(5);
+
+/// Whether the far end has kept its side of an idle connection open.
+///
+/// It has nothing to say on one, so anything there is to read is the end, or
+/// the notice of it.
+fn is_open(held: &Held) -> bool {
+    let mut byte = [0_u8; 1];
+    if held.socket.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let silent = held
+        .socket
+        .peek(&mut byte)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
+    held.socket.set_nonblocking(false).is_ok() && silent
+}
 
 /// Takes the connection to this origin used most lately, if one is still
-/// fresh. Those that are not are hung up.
-fn take_idle(address: &Address) -> Option<Held> {
+/// fresh and open, with how long it may stay silent. Those that are not are
+/// hung up.
+fn take_idle(address: &Address) -> Option<(Held, Duration)> {
     let mut idle = IDLE.lock().ok()?;
-    idle.retain(|kept| kept.since.elapsed() <= IDLE_LIMIT);
-    let at = idle
-        .iter()
-        .rposition(|kept| kept.host == address.host && kept.port == address.port)?;
-    Some(idle.remove(at).held)
+    idle.retain(Kept::is_fresh);
+    loop {
+        let at = idle
+            .iter()
+            .rposition(|kept| kept.host == address.host && kept.port == address.port)?;
+        let kept = idle.remove(at);
+        if is_open(&kept.held) {
+            let patience = if kept.since.elapsed() < JUST_USED {
+                RESPONSE_TIMEOUT
+            } else {
+                KEPT_PATIENCE
+            };
+            return Some((kept.held, patience));
+        }
+    }
 }
 
 /// Keeps a connection for the next request, displacing the one that has
 /// waited longest when there is no room.
 fn keep_idle(address: &Address, held: Held) {
     if let Ok(mut idle) = IDLE.lock() {
-        idle.retain(|kept| kept.since.elapsed() <= IDLE_LIMIT);
+        idle.retain(Kept::is_fresh);
         if idle.len() >= IDLE_CONNECTIONS {
             idle.remove(0);
         }
@@ -1769,6 +1823,7 @@ fn keep_idle(address: &Address, held: Held) {
             port: address.port,
             held,
             since: Instant::now(),
+            noted: SystemTime::now(),
         });
     }
 }
@@ -1875,8 +1930,8 @@ fn request(
     // Public requests must never borrow a socket opened without the check.
     let reusable = !public_only && matches!(method, Method::Get { .. });
     if reusable {
-        if let Some(mut held) = take_idle(address) {
-            match exchange(&mut held, address, method, max_bytes, cancel) {
+        if let Some((mut held, patience)) = take_idle(address) {
+            match exchange(&mut held, address, method, max_bytes, patience, cancel) {
                 Ok((response, again)) => {
                     if again {
                         keep_idle(address, held);
@@ -1890,7 +1945,14 @@ fn request(
     }
     let cancelled = || cancel.load(Ordering::SeqCst);
     let mut held = connect(address, public_only, &cancelled)?;
-    match exchange(&mut held, address, method, max_bytes, cancel) {
+    match exchange(
+        &mut held,
+        address,
+        method,
+        max_bytes,
+        RESPONSE_TIMEOUT,
+        cancel,
+    ) {
         Ok((response, again)) => {
             if reusable && again {
                 keep_idle(address, held);
@@ -2002,14 +2064,32 @@ fn connect_socket(
             return connect_resolved(&[destination?], deadline, cancelled);
         }
     }
-    let addresses = resolve_for_connection(
-        resolver_service()?,
-        address,
-        public_only,
-        deadline,
-        cancelled,
-    )?;
-    connect_resolved(&addresses, deadline, cancelled)
+    let look_up = || {
+        resolve_for_connection(
+            resolver_service()?,
+            address,
+            public_only,
+            deadline,
+            cancelled,
+        )
+    };
+    if public_only {
+        return connect_resolved(&look_up()?, deadline, cancelled);
+    }
+    let key = (address.host.clone(), address.port);
+    let (addresses, fresh) = names::NAMES.find(&key, cancelled, look_up)?;
+    match connect_resolved(&addresses, deadline, cancelled) {
+        // What was right a minute ago may not be on this network.
+        Err(error) if !cancelled() => {
+            names::NAMES.forget(&key);
+            if fresh {
+                return Err(error);
+            }
+            let (addresses, _) = names::NAMES.find(&key, cancelled, look_up)?;
+            connect_resolved(&addresses, deadline, cancelled)
+        }
+        connected => connected,
+    }
 }
 
 // Dial precisely the checked socket addresses. Never resolve again
@@ -2227,11 +2307,14 @@ fn connect_resolved(
 /// Sends one request on `held` and reads exactly one response back.
 ///
 /// Returns the response bytes and whether the connection may carry another.
+/// `patience` is how long the first of them may take. After that a connection
+/// that is silent for less than [`RESPONSE_TIMEOUT`] is taken for a stale one.
 fn exchange(
     held: &mut Held,
     address: &Address,
     method: &Method<'_>,
     max_bytes: u32,
+    patience: Duration,
     cancel: &AtomicBool,
 ) -> Result<(Vec<u8>, bool), Failed> {
     let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
@@ -2321,8 +2404,12 @@ fn exchange(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                if last_progress.elapsed() >= RESPONSE_TIMEOUT {
+                let silent = last_progress.elapsed();
+                if silent >= RESPONSE_TIMEOUT {
                     return Err(Failed::Real(TaskError::TimedOut));
+                }
+                if response.is_empty() && silent >= patience {
+                    return Err(Failed::Stale);
                 }
             }
             Err(_) if response.is_empty() => return Err(Failed::Stale),
