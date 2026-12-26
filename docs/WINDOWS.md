@@ -140,6 +140,52 @@ Cobalt in your browser. Closing the tab leaves the service running. Use
 `kobo.exe daemon stop` to stop it. Keep `flashcards-import.exe` beside `kobo.exe`. Open
 **Reader tools → Flashcards** to import a deck.
 
+### Link a Kobo installed from the browser
+
+The USB browser installer installs Cobalt on the reader but does not install
+this computer's SSH key. The portable Windows host archive also does not
+contain the device archive or its signed release metadata. In that case the
+companion can show a connected reader and allow removal, but cannot offer
+**Link this computer**, and unplugging returns to Setup.
+
+Use the **stable Windows release** of `kobo.exe` (a version from a
+`vX.Y.Z` release, not `beta-vX.Y.Z`). The helper downloads the matching
+stable device archive; a beta executable may result in HTTP 404. Verify
+and extract the stable Windows host archive as described above.
+
+Download just the [Windows setup helper](../tools/windows-setup.ps1):
+open its GitHub file page, choose **Raw** (or **Download raw file**), and
+save the file as `windows-setup.ps1`. No repository checkout is required.
+Review the script from the trusted Cobalt repository before running it.
+
+Open PowerShell in the folder where you saved the script:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-setup.ps1" -KoboExe 'C:\path\to\kobo.exe'
+```
+
+This execution policy applies only to the new PowerShell process; it does
+not change your system or user policy.
+
+The helper verifies the manifest using the already verified `kobo.exe`,
+checks the device archive's length and SHA-256, and launches the browser
+companion with `ui --release-dir`. It does not modify the connected reader.
+If Cobalt is already open, close the old tab and use the new window.
+
+On your Kobo, return to the stock reader, connect USB and tap **Connect**.
+Choose **Link this computer** in the companion (or **Install Cobalt** if
+Cobalt is not installed), review the plan, and confirm. Setup preserves app
+data and unrelated NickelMenu entries, but replaces the reader's existing
+SSH authorized keys with the key for this computer. Eject using File
+Explorer, let the reader restart, then open Cobalt on the same Wi-Fi and
+follow the pairing instructions. If setup ends without saving a reader, run
+`kobo.exe pair` from the directory containing the executable. Verify the
+reader is discoverable with `kobo.exe readers find`.
+
+Use `-PrepareOnly` to download and verify the release without opening the
+companion. To run setup directly rather than using the browser, use
+`kobo.exe setup --release-dir PATH` with the printed release directory.
+
 ### Where the host tools keep their files
 
 Keys, saved readers, receipts, the Sync home and the trust roots live under
