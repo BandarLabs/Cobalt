@@ -31,18 +31,25 @@ pub mod fixture;
 pub mod flow;
 pub mod gzip;
 mod lines;
+mod messages;
 mod moment;
 mod names;
 pub mod pem;
 pub mod refusal;
+mod reply;
 pub mod serve;
 pub mod sha256;
 mod shared;
+pub mod sockets;
+mod upload;
 
-pub use exchanged::{Asking, Exchanged, Verb};
+pub use exchanged::{Asking, Exchange, Exchanged, SignIn, Verb};
 pub use lines::{LineStreamAction, LineStreamOwner, LineStreams, MAX_RETAINED_STREAMS};
 pub use refusal::Refusal;
+pub use reply::Reply;
 pub use shared::is_shared;
+pub use sockets::Sockets;
+pub use upload::Upload;
 use shared::Lost;
 
 use kobo_protocol::{TaskError, MAX_TASK_URL_LEN};
@@ -1132,7 +1139,7 @@ enum Method<'a> {
         headers: &'a [(&'a str, &'a str)],
     },
     /// A request the application wrote out, already checked.
-    Framed(&'a Asking<'a>),
+    Framed(&'a Exchange<'a>),
 }
 
 impl Method<'_> {
@@ -1140,7 +1147,7 @@ impl Method<'_> {
         match self {
             Self::Get { .. } => "GET",
             Self::Body { method, .. } => method.verb(),
-            Self::Framed(asking) => asking.verb.as_str(),
+            Self::Framed(exchange) => exchange.asking.verb.as_str(),
         }
     }
 
@@ -1151,16 +1158,24 @@ impl Method<'_> {
         match self {
             Self::Get { .. } => true,
             Self::Body { .. } => false,
-            Self::Framed(asking) => asking.verb.repeats(),
+            Self::Framed(exchange) => exchange.repeats(),
         }
     }
 
-    /// What is sent behind the head, if anything is.
+    /// What is sent behind the head, if all of it is here.
     fn body(&self) -> Option<&[u8]> {
         match self {
             Self::Get { .. } => None,
             Self::Body { body, .. } => Some(body),
-            Self::Framed(asking) => Some(asking.body.as_bytes()).filter(|body| !body.is_empty()),
+            Self::Framed(exchange) => exchange.bytes(),
+        }
+    }
+
+    /// What is sent behind the head while it still arrives.
+    fn upload(&self) -> Option<&Upload> {
+        match self {
+            Self::Framed(exchange) => exchange.upload(),
+            Self::Get { .. } | Self::Body { .. } => None,
         }
     }
 
@@ -1169,11 +1184,13 @@ impl Method<'_> {
     /// The files of a page do. A stream of lines holds its connection for as
     /// long as it is listened to. A write to a service, which goes out once
     /// and may be answered minutes later, keeps one of its own as well: there
-    /// is only ever one of them at a time, so there is nothing to gain.
+    /// is only ever one of them at a time, so there is nothing to gain. So does
+    /// a body that is sent as it arrives, which is long, and would keep what
+    /// the page is waiting for from getting through.
     fn shares(&self) -> bool {
         match self {
             Self::Get { streaming, .. } => !streaming,
-            Self::Framed(_) => true,
+            Self::Framed(exchange) => exchange.upload().is_none(),
             Self::Body { .. } => false,
         }
     }
@@ -1181,7 +1198,7 @@ impl Method<'_> {
     /// What the application asked for in a frame, if this is one.
     fn framed(&self) -> Option<Verb> {
         match self {
-            Self::Framed(asking) => Some(asking.verb),
+            Self::Framed(exchange) => Some(exchange.asking.verb),
             Self::Get { .. } | Self::Body { .. } => None,
         }
     }
@@ -1463,14 +1480,44 @@ fn write_framed(
         .ok()
         .and_then(Asking::parse)
         .ok_or(TaskError::Denied)?;
+    exchange_framed(
+        write.url,
+        &Exchange::from(asking),
+        max_bytes,
+        options.whole,
+        cancel,
+    )
+}
+
+/// Sends a framed request together with what does not fit in a frame: a body
+/// that is not text, one that is still arriving, or what the owner has typed
+/// for the site.
+///
+/// `whole` refuses an answer that is longer than `max_bytes` instead of
+/// cutting it.
+///
+/// # Errors
+///
+/// As for every framed request, and [`TaskError::Denied`] for one that would
+/// take a password to another site than the one it was typed for.
+pub fn exchange_framed(
+    url: &str,
+    exchange: &Exchange<'_>,
+    max_bytes: u32,
+    whole: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, TaskError> {
+    if !exchange.may_go_to(url) {
+        return Err(TaskError::Denied);
+    }
     let response = request(
-        &parse(write.url)?,
-        &Method::Framed(&asking),
+        &parse(url)?,
+        &Method::Framed(exchange),
         max_bytes,
         Reach::NotHome,
         cancel,
     )?;
-    exchanged::frame(response, asking.verb, write.url, max_bytes, options.whole)
+    exchanged::frame(response, exchange.asking.verb, url, max_bytes, whole)
 }
 
 #[allow(
@@ -1660,14 +1707,14 @@ fn request_head(
     let connection = match method {
         Method::Get { .. } => "keep-alive",
         Method::Body { .. } if retain_post => "keep-alive",
-        Method::Framed(asking) if asking.verb.repeats() => "keep-alive",
+        Method::Framed(exchange) if exchange.repeats() => "keep-alive",
         Method::Body { .. } | Method::Framed(_) => "close",
     };
     let mut head = format!(
         "{verb} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: {connection}\r\nAccept-Encoding: {encoding}\r\n"
     );
     // A browser says itself what it is, and saying it twice says nothing.
-    let named = matches!(method, Method::Framed(asking) if asking.names_the_client());
+    let named = matches!(method, Method::Framed(exchange) if exchange.asking.names_the_client());
     if !named {
         head.push_str("User-Agent: kobo-runtime\r\n");
     }
@@ -1719,12 +1766,16 @@ fn request_head(
             )
             .expect("writing to a String cannot fail");
         }
-        Method::Framed(asking) => {
-            for (name, value) in &asking.headers {
+        Method::Framed(exchange) => {
+            for (name, value) in &exchange.asking.headers {
                 write!(head, "{name}: {value}\r\n").expect("writing to a String cannot fail");
             }
-            if asking.verb.always_has_length() || !asking.body.is_empty() {
-                write!(head, "Content-Length: {}\r\n", asking.body.len())
+            if let Some(sign_in) = exchange.sign_in {
+                write!(head, "Authorization: Basic {}\r\n", sign_in.pair)
+                    .expect("writing to a String cannot fail");
+            }
+            if let Some(length) = exchange.length() {
+                write!(head, "Content-Length: {length}\r\n")
                     .expect("writing to a String cannot fail");
             }
         }
@@ -2635,6 +2686,74 @@ fn send_request<T: Write>(
     Ok(())
 }
 
+/// Sends a body as it arrives, piece by piece.
+///
+/// A server may answer before it has all of it, to say that it is too long or
+/// that nobody is signed in, and then often reads no further. What it said is
+/// left in `response`, and the rest is not sent: it would only be thrown away
+/// at the other end, and over a slow radio that can take minutes. A connection
+/// that breaks may also hold such an answer, so whoever reads finds out.
+fn send_upload(
+    held: &mut Held,
+    upload: &Upload,
+    response: &mut Vec<u8>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Failed> {
+    while let Some(piece) = upload.next(cancelled).map_err(Failed::Real)? {
+        for part in piece.chunks(16 * 1024) {
+            if hear_early(held, response) {
+                return Ok(());
+            }
+            let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
+            let deadline = Instant::now() + RESPONSE_TIMEOUT;
+            let sent = write_all_cancellable(&mut tls, part, deadline, cancelled)
+                .and_then(|()| flush_cancellable(&mut tls, deadline, cancelled));
+            match sent {
+                Ok(()) => {}
+                Err(WriteFailure::Io) => return Ok(()),
+                Err(error) => return Err(Failed::Real(error.task_error())),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes what a server has said while a body is being sent to it, without
+/// waiting for any. Says whether that is the beginning of its answer, or its
+/// end, and not only the announcement of one.
+fn hear_early(held: &mut Held, response: &mut Vec<u8>) -> bool {
+    if held.socket.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let mut piece = [0; 4096];
+    let mut is_over = false;
+    while response.len() <= MAX_HEADER_BYTES {
+        match held.connection.reader().read(&mut piece) {
+            Ok(0) => is_over = true,
+            Ok(read) => {
+                response.extend_from_slice(&piece[..read]);
+                continue;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => is_over = true,
+        }
+        if is_over {
+            break;
+        }
+        match held.connection.read_tls(&mut held.socket) {
+            Ok(0) => is_over = true,
+            Ok(_) => is_over = held.connection.process_new_packets().is_err(),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(_) => is_over = true,
+        }
+    }
+    is_over |= held.socket.set_nonblocking(false).is_err();
+    // `HTTP/1.1 1xx` only announces an answer, and may not be all here yet.
+    let begins = |response: &[u8]| response.get(9).is_some_and(|digit| *digit != b'1');
+    is_over || pass_announcements(response).is_err() || begins(response)
+}
+
 /// Sends one request on `held` and reads exactly one response back.
 ///
 /// Returns the response bytes and whether the connection may carry another.
@@ -2648,14 +2767,18 @@ fn exchange(
     patience: Duration,
     cancel: &AtomicBool,
 ) -> Result<(Vec<u8>, bool), Failed> {
-    let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
     let cancelled = || cancel.load(Ordering::SeqCst);
+    let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
     send_request(&mut tls, address, method, max_bytes, &cancelled)?;
+    let mut response = Vec::new();
+    if let Some(upload) = method.upload() {
+        send_upload(held, upload, &mut response, &cancelled)?;
+        tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
+    }
 
     // The ceiling is applied to the whole response as it arrives, so a server
     // that never stops sending cannot fill memory before the body is examined.
     let ceiling = (max_bytes as usize).saturating_add(MAX_HEADER_BYTES);
-    let mut response = Vec::new();
     let framed = method.framed();
     let mut framing = Framing {
         bodyless: framed == Some(Verb::Head),
@@ -2813,7 +2936,7 @@ impl Framing {
 /// # Errors
 ///
 /// Refuses 101, which would mean that the server has started to speak another
-/// protocol. Nothing sent from here ever asks for that.
+/// protocol. Only [`sockets`] ever asks for that, and reads its own answers.
 fn pass_announcements(response: &mut Vec<u8>) -> Result<usize, TaskError> {
     let mut skipped = 0;
     loop {
