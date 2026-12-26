@@ -1816,9 +1816,13 @@ scans Bluetooth if needed, pairs and connects the selected output, and
 resumes the pending Play action. A Play before the first Bluetooth reading
 waits for it rather than opening the picker over headphones that are already
 connected. Keyboard and remote connections do not count as audio outputs.
-Shelf paths are resolved within the calling application's shelf, and stream
-sources are unauthenticated HTTPS objects cached under a 64 MiB ceiling
-before playback. Losing the sink mid-book pauses the book where it is and
+Shelf paths are resolved within the calling application's shelf. A stream is an
+HTTPS address asked for without any sign-in. It plays as it arrives: the sound
+starts after the first part of the file, a few megabytes of it are held at most,
+and any place can be gone to where the server answers ranges. A lost connection
+is picked up again by itself; meanwhile the player says that it is loading, and
+`is_running` stays true. A radio station has no `duration` and cannot be moved
+about in. Losing the sink mid-book pauses the book where it is and
 reports it; Play carries on from there.
 
 `AudioPlayer::owns_back(true)` is for a player reached from a list rather than
