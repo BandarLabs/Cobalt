@@ -41,8 +41,35 @@
 //! unless it said that it wants a long one whole. Then one that does not fit is
 //! refused, because half a script does nothing.
 
-use super::{whole_body, TaskError, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS};
+//!
+//! # What somebody has typed for a site
+//!
+//! `authorization` cannot be a header of a frame. Every key an application
+//! uses is installed by the owner, bound to the hosts it is for, and put on by
+//! the runtime, so an application that could write that header itself would be
+//! a way around all of it. One kind of site asks for a name and a password in
+//! a way that only a browser can answer, though: with a 401 that says `Basic`.
+//! What the owner types then is typed into the browser, so it cannot be kept
+//! from it. What can be kept is where it goes. A frame carries it in a line of
+//! its own in front of the headers, together with the one host and port that
+//! it was typed for:
+//!
+//! ```text
+//! \0Cobalt-Request GET
+//! x-cobalt-sign-in: example.org:443 bmFtZTpwYXNz
+//! accept: text/html
+//!
+//! ```
+//!
+//! The runtime sends it only there, so a browser that follows a redirect and
+//! forgets to leave it out is refused instead of giving a password to somebody
+//! else. It is only taken from the browser, nothing but a name and a password
+//! fits in it, no key that the owner has installed is ever sent this way, and
+//! nothing here keeps it.
+
+use super::{has_origin, whole_body, TaskError, Upload, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS};
 use std::borrow::Cow;
+use std::fmt;
 
 /// The `content_type` of a `Post` whose body is a framed request.
 ///
@@ -59,6 +86,11 @@ pub const MAX_REQUEST_HEAD: usize = 16 * 1024;
 /// The longest one value may be. A whole `Cookie` line is one value.
 pub const MAX_REQUEST_VALUE: usize = 8 * 1024;
 
+/// What stands in front of a name and password in a frame.
+const SIGNED_IN: &str = "x-cobalt-sign-in: ";
+/// The longest a name and a password may be together, before they are encoded.
+const MAX_SIGN_IN: usize = 4 * 1024;
+
 const ASKED: &str = "\0Cobalt-Request ";
 const ANSWERED: &[u8] = b"\0Cobalt-Exchange ";
 
@@ -71,7 +103,8 @@ const MAX_ADDRESS: usize = kobo_protocol::MAX_TASK_URL_LEN;
 /// with it, where a request ends and who it is meant for: two servers behind
 /// one address that read them differently can be made to see a second request
 /// in the body of the first. `authorization` belongs to the runtime because
-/// an application never holds a credential.
+/// an application never holds a credential: see [`SignIn`] for the one that
+/// its owner types into a browser.
 const OWNED: &[&str] = &[
     "host",
     "connection",
@@ -180,6 +213,12 @@ impl<'a> Asking<'a> {
     /// on the way fails at the far end, where nobody can tell why.
     #[must_use]
     pub fn parse(framed: &'a str) -> Option<Self> {
+        let read = Exchange::parse(framed)?;
+        // Whoever reads only what was asked must not lose what was signed.
+        read.sign_in.is_none().then_some(read.asking)
+    }
+
+    fn read(framed: &'a str) -> Option<(Self, Option<SignedIn<'a>>)> {
         let mut rest = framed.strip_prefix(ASKED)?;
         let mut next = || {
             let (line, after) = rest.split_once('\n')?;
@@ -188,8 +227,15 @@ impl<'a> Asking<'a> {
         };
         let verb = Verb::parse(next()?)?;
         let mut headers = Vec::new();
+        let mut line = next()?;
+        let sign_in = match line.strip_prefix(SIGNED_IN) {
+            Some(signed) => {
+                line = next()?;
+                Some(SignedIn::parse(signed)?)
+            }
+            None => None,
+        };
         loop {
-            let line = next()?;
             if line.is_empty() {
                 break;
             }
@@ -197,23 +243,40 @@ impl<'a> Asking<'a> {
                 return None;
             }
             headers.push(line.split_once(": ")?);
+            line = next()?;
         }
         let asking = Self {
             verb,
             headers,
             body: rest,
         };
-        (framed.len() - rest.len() <= MAX_REQUEST_HEAD && asking.is_allowed()).then_some(asking)
+        (framed.len() - rest.len() <= MAX_REQUEST_HEAD && asking.is_allowed())
+            .then_some((asking, sign_in))
     }
 
     /// Writes the body of the `Post` that asks for this, or `None` when the
     /// runtime would refuse it.
     #[must_use]
     pub fn framed(&self) -> Option<String> {
+        self.written(None)
+    }
+
+    /// The same, with what the owner has typed for the site it goes to. The
+    /// runtime takes such a frame only from the browser, and only where it has
+    /// offered to.
+    #[must_use]
+    pub fn framed_as(&self, sign_in: &SignIn) -> Option<String> {
+        self.written(Some(sign_in))
+    }
+
+    fn written(&self, sign_in: Option<&SignIn>) -> Option<String> {
         if !self.is_allowed() {
             return None;
         }
         let mut framed = format!("{ASKED}{}\n", self.verb.as_str());
+        if let Some(sign_in) = sign_in {
+            framed.extend([SIGNED_IN, &sign_in.origin, " ", &sign_in.pair, "\n"]);
+        }
         for (name, value) in &self.headers {
             framed.extend([*name, ": ", *value, "\n"]);
         }
@@ -248,6 +311,220 @@ impl<'a> Asking<'a> {
                         .iter()
                         .any(|(earlier, _)| earlier.eq_ignore_ascii_case(name))
             })
+    }
+}
+
+/// A name and a password that the owner has typed for one site, which asked
+/// for them with a 401 and `WWW-Authenticate: Basic`.
+///
+/// It belongs to one host and port from the moment it is made, and the runtime
+/// sends it to no other. Whoever has it keeps it in memory for as long as the
+/// owner stays there, and nowhere else.
+#[derive(Clone, Eq, PartialEq)]
+pub struct SignIn {
+    /// Host and port, always both.
+    origin: String,
+    pair: String,
+}
+
+impl SignIn {
+    /// `None` when the address is not `https`, when the name holds a colon,
+    /// which would become part of the password, when either holds a control
+    /// character, or when both together are too long.
+    #[must_use]
+    pub fn basic(url: &str, name: &str, password: &str) -> Option<Self> {
+        let address = super::parse(url).ok()?;
+        let is_odd = |text: &str| text.chars().any(char::is_control);
+        if name.contains(':')
+            || is_odd(name)
+            || is_odd(password)
+            || name.len() + password.len() >= MAX_SIGN_IN
+        {
+            return None;
+        }
+        Some(Self {
+            origin: format!("{}:{}", address.host.to_ascii_lowercase(), address.port),
+            pair: base64(format!("{name}:{password}").as_bytes()),
+        })
+    }
+
+    /// Whether it may be sent to this address.
+    #[must_use]
+    pub fn is_for(&self, url: &str) -> bool {
+        SignedIn {
+            origin: &self.origin,
+            pair: &self.pair,
+        }
+        .is_for(url)
+    }
+}
+
+/// Neither the name nor the password is for a log.
+impl fmt::Debug for SignIn {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "SignIn({})", self.origin)
+    }
+}
+
+/// [`SignIn`] as it was read from a frame.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct SignedIn<'a> {
+    origin: &'a str,
+    pub(crate) pair: &'a str,
+}
+
+impl<'a> SignedIn<'a> {
+    fn parse(line: &'a str) -> Option<Self> {
+        let (origin, pair) = line.split_once(' ')?;
+        let is_pair = |byte: &u8| byte.is_ascii_alphanumeric() || b"+/=".contains(byte);
+        (!pair.is_empty()
+            && pair.len() <= MAX_SIGN_IN.div_ceil(3) * 4
+            && pair.as_bytes().iter().all(is_pair))
+        .then_some(Self { origin, pair })
+    }
+
+    fn is_for(&self, url: &str) -> bool {
+        self.origin
+            .rsplit_once(':')
+            .and_then(|(host, port)| Some((host, port.parse().ok()?)))
+            .is_some_and(|(host, port)| has_origin(url, host, port))
+    }
+}
+
+/// Standard base64, for credentials and for the greeting of a WebSocket.
+///
+/// Written out rather than taken from a crate, as in the policy: a dependency
+/// that can see secrets is a dependency worth not having.
+pub(crate) fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for group in bytes.chunks(3) {
+        let mut four = [0; 4];
+        four[1..=group.len()].copy_from_slice(group);
+        let bits = u32::from_be_bytes(four);
+        for at in 0..4 {
+            text.push(if at <= group.len() {
+                char::from(LETTERS[(bits >> (18 - 6 * at)) as usize & 63])
+            } else {
+                '='
+            });
+        }
+    }
+    text
+}
+
+/// What a framed request comes with that is not text in the frame.
+pub(crate) enum Sending<'a> {
+    /// The text behind the request in its frame.
+    Text,
+    Bytes(Vec<u8>),
+    /// It arrives while it is sent.
+    Coming(&'a Upload),
+}
+
+/// A framed request with everything that belongs to it.
+pub struct Exchange<'a> {
+    pub asking: Asking<'a>,
+    pub(crate) sign_in: Option<SignedIn<'a>>,
+    pub(crate) body: Sending<'a>,
+}
+
+/// By hand for the same reason as that of [`Asking`].
+impl fmt::Debug for Exchange<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Exchange")
+            .field("asking", &self.asking)
+            .field("signs_in", &self.sign_in.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> From<Asking<'a>> for Exchange<'a> {
+    fn from(asking: Asking<'a>) -> Self {
+        Self {
+            asking,
+            sign_in: None,
+            body: Sending::Text,
+        }
+    }
+}
+
+impl<'a> Exchange<'a> {
+    /// Reads a framed request as [`Asking::parse`] does, and also one that
+    /// says who the owner is.
+    #[must_use]
+    pub fn parse(framed: &'a str) -> Option<Self> {
+        let (asking, sign_in) = Asking::read(framed)?;
+        Some(Self {
+            sign_in,
+            ..Self::from(asking)
+        })
+    }
+
+    /// Whether it carries a name and a password.
+    #[must_use]
+    pub fn signs_in(&self) -> bool {
+        self.sign_in.is_some()
+    }
+
+    /// Whether it may go to this address. One that signs in may only go to
+    /// the site that was signed in to.
+    #[must_use]
+    pub fn may_go_to(&self, url: &str) -> bool {
+        self.sign_in.is_none_or(|sign_in| sign_in.is_for(url))
+    }
+
+    /// Takes bytes that need not be text as the body. `None` when there is a
+    /// body already, or none is allowed.
+    #[must_use]
+    pub fn with_bytes(self, body: Vec<u8>) -> Option<Self> {
+        self.with(Sending::Bytes(body))
+    }
+
+    /// Takes a body that arrives while it is sent, with the same rules.
+    #[must_use]
+    pub fn with_upload(self, body: &'a Upload) -> Option<Self> {
+        self.with(Sending::Coming(body))
+    }
+
+    fn with(self, body: Sending<'a>) -> Option<Self> {
+        let is_free = self.asking.body.is_empty()
+            && matches!(self.body, Sending::Text)
+            && !matches!(self.asking.verb, Verb::Get | Verb::Head);
+        is_free.then_some(Self { body, ..self })
+    }
+
+    /// Whether this may go out a second time. A body that was sent as it came
+    /// is gone.
+    pub(crate) fn repeats(&self) -> bool {
+        self.asking.verb.repeats() && !matches!(self.body, Sending::Coming(_))
+    }
+
+    /// The body, if all of it is here and there is one.
+    pub(crate) fn bytes(&self) -> Option<&[u8]> {
+        let bytes = match &self.body {
+            Sending::Text => self.asking.body.as_bytes(),
+            Sending::Bytes(bytes) => bytes,
+            Sending::Coming(_) => &[],
+        };
+        Some(bytes).filter(|bytes| !bytes.is_empty())
+    }
+
+    pub(crate) fn upload(&self) -> Option<&'a Upload> {
+        match self.body {
+            Sending::Coming(upload) => Some(upload),
+            Sending::Text | Sending::Bytes(_) => None,
+        }
+    }
+
+    /// What is said of the length of the body, if anything is.
+    pub(crate) fn length(&self) -> Option<usize> {
+        let length = match self.upload() {
+            Some(upload) => upload.length() as usize,
+            None => self.bytes().map_or(0, <[u8]>::len),
+        };
+        (length > 0 || self.asking.verb.always_has_length()).then_some(length)
     }
 }
 
@@ -301,7 +578,10 @@ impl<'a> Exchanged<'a> {
         if status.len() != 3 || !status.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
-        let status = status.parse().ok().filter(|status| is_final(*status))?;
+        let status = status
+            .parse()
+            .ok()
+            .filter(|status| is_final(*status) || *status == SWITCHED)?;
         if !is_address(address) {
             return None;
         }
@@ -350,6 +630,10 @@ fn line(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&bytes[..end], &bytes[end + 1..]))
 }
 
+/// The status of the one answer after which the connection goes on, as another
+/// thing. Only a WebSocket that was opened is answered with it.
+pub(crate) const SWITCHED: u16 = 101;
+
 /// Whether a status ends an exchange. A 1xx only announces an answer.
 fn is_final(status: u16) -> bool {
     (200..=599).contains(&status)
@@ -373,7 +657,32 @@ fn front(
     address: &str,
     headers: &[httparse::Header<'_>],
 ) -> Result<Vec<u8>, TaskError> {
-    if !is_final(status) || headers.iter().any(|h| !is_field(h.name, h.value)) {
+    if !is_final(status) {
+        return Err(TaskError::Unreachable);
+    }
+    any_front(status, address, headers)
+}
+
+/// The same for the answer to a WebSocket's greeting, which has no body, and
+/// which may say that the connection goes on.
+pub(crate) fn greeted(
+    status: u16,
+    address: &str,
+    headers: &[httparse::Header<'_>],
+) -> Result<Vec<u8>, TaskError> {
+    if status == SWITCHED {
+        any_front(status, address, headers)
+    } else {
+        front(status, address, headers)
+    }
+}
+
+fn any_front(
+    status: u16,
+    address: &str,
+    headers: &[httparse::Header<'_>],
+) -> Result<Vec<u8>, TaskError> {
+    if headers.iter().any(|h| !is_field(h.name, h.value)) {
         return Err(TaskError::Unreachable);
     }
     if !is_address(address) {
@@ -456,8 +765,8 @@ pub(crate) fn frame(
 
 #[cfg(test)]
 mod tests {
-    use super::{frame, front, Asking, Exchanged, Verb};
-    use crate::TaskError;
+    use super::{frame, front, Asking, Exchange, Exchanged, SignIn, Verb};
+    use crate::{TaskError, Upload};
 
     const HERE: &str = "https://example.org/sign-in";
     const LIMIT: u32 = 64 * 1024;
@@ -507,6 +816,101 @@ mod tests {
             assert!(text.starts_with(&asked(&format!("{name}\nCookie: session="))));
             assert!(Asking::parse(&text) == Some(asking));
         }
+    }
+
+    #[test]
+    fn a_name_and_password_go_with_a_request_to_one_site_only() {
+        let here = "https://Example.org/private?page=2";
+        let sign_in = SignIn::basic(here, "Aladdin", "open sesame").unwrap();
+        let asking = Asking {
+            verb: Verb::Get,
+            headers: vec![("Accept", "text/html")],
+            body: "",
+        };
+        let framed = asking.framed_as(&sign_in).unwrap();
+        assert!(
+            framed
+                == asked(
+                    "GET\nx-cobalt-sign-in: example.org:443 QWxhZGRpbjpvcGVuIHNlc2FtZQ==\nAccept: text/html\n\n"
+                )
+        );
+        // Whoever cannot send it does not take the request for another one.
+        assert!(Asking::parse(&framed).is_none());
+        let read = Exchange::parse(&framed).unwrap();
+        assert!(read.signs_in() && read.asking == asking);
+        for (url, may) in [
+            (here, true),
+            ("https://example.org:443/elsewhere", true),
+            ("https://example.org:8443/private", false),
+            ("https://www.example.org/private", false),
+            ("https://example.org.example.net/", false),
+            ("http://example.org/private", false),
+            ("https://example.org@evil.example/", false),
+        ] {
+            assert_eq!(read.may_go_to(url), may, "{url}");
+            assert_eq!(sign_in.is_for(url), may, "{url}");
+        }
+        assert!(Exchange::parse(&asking.framed().unwrap())
+            .unwrap()
+            .may_go_to("https://anywhere.example/"));
+        assert_eq!(
+            format!("{sign_in:?} {read:?}"),
+            "SignIn(example.org:443) Exchange { asking: Asking { verb: Get, headers: 1, body: 0 }, signs_in: true, .. }"
+        );
+    }
+
+    #[test]
+    fn nothing_but_a_name_and_a_password_fits_in_a_sign_in() {
+        for (name, password) in [
+            ("a:b", "c"),
+            ("a\nb", "c"),
+            ("a", "b\r\nCookie: c"),
+            ("a", &"b".repeat(4096)),
+        ] {
+            assert!(SignIn::basic("https://a.example/", name, password).is_none());
+        }
+        assert!(SignIn::basic("http://a.example/", "a", "b").is_none());
+        assert!(SignIn::basic("https://a.example/", "", "").is_some());
+        for line in [
+            "x-cobalt-sign-in: a.example:443",
+            "x-cobalt-sign-in: a.example:443 ",
+            "x-cobalt-sign-in: a.example:443 Bearer abc",
+            "x-cobalt-sign-in: a.example:443 a\"b",
+            "x-cobalt-sign-in: a.example:443 YTpi\nx-cobalt-sign-in: a.example:443 YTpi",
+            "accept: a\nx-cobalt-sign-in: a.example:443 YTpi",
+            "Authorization: Basic YTpi",
+        ] {
+            assert!(
+                Exchange::parse(&asked(&format!("GET\n{line}\n\n"))).is_none(),
+                "{line:?}"
+            );
+        }
+        let odd = asked("GET\nx-cobalt-sign-in: nowhere YTpi\n\n");
+        assert!(!Exchange::parse(&odd)
+            .unwrap()
+            .may_go_to("https://nowhere/"));
+    }
+
+    #[test]
+    fn a_body_of_bytes_goes_only_where_a_body_may() {
+        let ask = |verb, body| {
+            Exchange::from(Asking {
+                verb,
+                headers: Vec::new(),
+                body,
+            })
+        };
+        let sent = ask(Verb::Put, "").with_bytes(vec![0, 255]).unwrap();
+        assert_eq!((sent.bytes(), sent.length()), (Some(&[0, 255][..]), Some(2)));
+        assert!(sent.with_bytes(vec![1]).is_none());
+        assert!(ask(Verb::Get, "").with_bytes(vec![1]).is_none());
+        assert!(ask(Verb::Post, "text").with_bytes(vec![1]).is_none());
+        assert_eq!(ask(Verb::Post, "").length(), Some(0));
+        assert_eq!(ask(Verb::Delete, "").length(), None);
+        let upload = Upload::new(9);
+        let sent = ask(Verb::Options, "").with_upload(&upload).unwrap();
+        assert_eq!((sent.bytes(), sent.length()), (None, Some(9)));
+        assert!(!sent.repeats() && ask(Verb::Options, "").repeats());
     }
 
     #[test]
@@ -834,7 +1238,7 @@ mod tests {
             b"\0Cobalt-Exchange 20 https://a.example/\n\n",
             b"\0Cobalt-Exchange +20 https://a.example/\n\n",
             b"\0Cobalt-Exchange 99999999999 https://a.example/\n\n",
-            b"\0Cobalt-Exchange 101 https://a.example/\n\n",
+            b"\0Cobalt-Exchange 103 https://a.example/\n\n",
             b"\0Cobalt-Exchange 200 http://a.example/\n\n",
             b"\0Cobalt-Exchange 200 https://a.example/\rx\n\n",
             b"\0Cobalt-Exchange 200 https://a.example/\nno colon\n\n",
