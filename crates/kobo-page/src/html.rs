@@ -346,6 +346,7 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
         return crate::css::sheets::link(vm, n);
     }
     if p.dom.is_html(n, &local_name!("meta")) {
+        crate::csp::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }
     crate::forms::placed(p, n);

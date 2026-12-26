@@ -229,6 +229,12 @@ fn data_keys(vm: &mut Vm, _: Obj, id: u32) -> Vec<Atom> {
 
 // ---- nonce ----
 
+/// What `nonce` says of an element.
+pub fn nonce_of(p: &mut Page, n: NodeId) -> String {
+    let own = p.part::<Global>().nonces.get(&n).cloned();
+    let t = own.or_else(|| p.dom.attr(n, &local_name!("nonce")).cloned());
+    t.map_or_else(String::new, |t| t.to_str())
+}
 fn nonce(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_element(vm, c)?;
     let p = page(vm);

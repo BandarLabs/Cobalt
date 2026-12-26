@@ -195,8 +195,9 @@ pub fn base_url(vm: &mut Vm, doc: NodeId) -> String {
     let own = dom.document(doc).map(|d| d.url.clone());
     let own = own.filter(|u| !u.starts_with("about:"));
     let own = own.unwrap_or_else(|| fallback.clone());
-    base.and_then(|b| crate::url::resolve(&own, &b))
-        .filter(usable)
+    let base = base.and_then(|b| crate::url::resolve(&own, &b));
+    base.filter(usable)
+        .filter(|b| crate::csp::may_use(vm, doc, crate::csp::What::Base, b, false))
         .unwrap_or(fallback)
 }
 

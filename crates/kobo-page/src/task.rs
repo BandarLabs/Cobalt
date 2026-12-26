@@ -396,6 +396,9 @@ fn run_one(vm: &mut Vm, timer: Timer) -> Res<()> {
                     return rest::script(vm, ours, run);
                 }
                 let text = vm.to_text(code)?;
+                if !crate::csp::may_make(vm) {
+                    return Ok(Value::UNDEFINED);
+                }
                 let url = crate::handler::page_url(vm);
                 let script = kobo_js::Script {
                     base: Some(base.as_deref().unwrap_or("")),

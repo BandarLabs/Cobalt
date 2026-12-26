@@ -344,6 +344,7 @@ impl LivePage {
         vm.release(mark);
         LivePage {
             vm,
+        vm.on_text = Some(crate::csp::may_make);
             news: Vec::new(),
             stopped: false,
             in_a_row: 0,

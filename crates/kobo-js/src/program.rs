@@ -310,6 +310,7 @@ impl Vm {
         let Some(text) = v.as_string() else {
             return Ok(v);
         };
+        self.ask_for_text()?;
         let mut private_names = Vec::new();
         let mut scope = Some(&site.scope);
         while let Some(s) = scope {
@@ -346,9 +347,22 @@ impl Vm {
         let Some(text) = v.as_string() else {
             return Ok(v);
         };
+        self.ask_for_text()?;
         let goal = at_the_top();
         let this = self.global_this;
         self.eval_text(text, goal, EvalFlags::default(), None, Env::NONE, this)
+    }
+    /// The page may have said that no text becomes a script in it.
+    fn ask_for_text(&mut self) -> Res<()> {
+        let Some(may) = self.on_text else {
+            return Ok(());
+        };
+        if may(self) {
+            return Ok(());
+        }
+        let why = "The page does not allow texts to be made into scripts";
+        let proto = self.intr.eval_error_proto;
+        Err(Throw(self.new_error(proto, why).into()))
     }
     /// Whether a text can be read as [`Vm::indirect_eval`] would. The error is
     /// one of the running realm.
@@ -539,6 +553,7 @@ impl Vm {
         is_generator: bool,
         new_target: Value,
     ) -> Res<Value> {
+        self.ask_for_text()?;
         let params = bytes_of(self.heap.view(params));
         let body = bytes_of(self.heap.view(body));
         let read = parser::parse_dynamic_function(

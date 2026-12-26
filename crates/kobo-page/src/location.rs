@@ -585,6 +585,9 @@ pub fn run_address(vm: &mut Vm, address: &str) -> Res<Option<String>> {
     let code = address.split_once(':').map_or("", |x| x.1);
     let code = crate::url::percent_decode(code.as_bytes());
     let code = String::from_utf8_lossy(&code).into_owned();
+    if !crate::csp::may_run(vm, None, crate::csp::What::Handler, &code) {
+        return Ok(None);
+    }
     let url = crate::handler::page_url(vm);
     let given = match vm.eval_script(&code, &url) {
         Err(t) if t.is_stopped() => return Err(t),

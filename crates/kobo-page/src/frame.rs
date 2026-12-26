@@ -584,6 +584,13 @@ fn make(vm: &mut Vm, n: NodeId, url: &str, kind: &str, base: Option<String>) -> 
     if let Some(d) = dom.document_mut(doc) {
         d.realm = NO_WINDOW;
     }
+    // Whatever has no server of its own to say it.
+    if !matches!(url.split(':').next(), Some("http" | "https")) {
+        let p = page(vm);
+        let maker = p.document.filter(|_| popup::of(p, n).is_some());
+        let maker = maker.unwrap_or(p.dom.node(n).doc);
+        crate::csp::inherit(p, doc, maker);
+    }
     doc
 }
 /// What an empty page takes over from whoever sent a window there, and has
@@ -1006,9 +1013,19 @@ fn go_as(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>, stand: O
         let base = stand.and_then(|s| s.base);
         let base = base.filter(|_| to.url.starts_with("about:blank"));
         let doc = make(vm, n, &to.url, "text/html", base);
+        let maker = from_realm.and_then(|r| page(vm).doc_of(r));
+        let maker = maker.unwrap_or(page(vm).dom.node(n).doc);
+        crate::csp::inherit(page(vm), doc, maker);
         put(vm, n, doc, origin, rules);
         crate::parsing::read_html(vm, doc, "");
         shown(vm, n);
+        return;
+    }
+    let holder = page(vm).dom.node(n).doc;
+    // A window of its own is nobody's frame.
+    let framed = !own && popup::of(page(vm), n).is_none();
+    if framed && !crate::csp::may_use(vm, holder, crate::csp::What::Frame, &to.url, false) {
+        show_nothing(vm, n, &to.url, rules);
         return;
     }
     if which == Which::SameOrigin && !is_near(page(vm), n, &to.url) {
@@ -1116,9 +1133,10 @@ fn address_due(vm: &mut Vm, job: Value) -> Res<()> {
     }
     let given = vm.in_realm(r, |vm| crate::location::run_address(vm, &address))?;
     if let (Some(text), Some(f)) = (given, frame(page(vm), n)) {
-        let (origin, doc) = (f.origin.clone(), f.doc);
-        let url = page_url_of(page(vm), doc).unwrap_or_default();
+        let (origin, old) = (f.origin.clone(), f.doc);
+        let url = page_url_of(page(vm), old).unwrap_or_default();
         let doc = make(vm, n, &url, "text/html", None);
+        crate::csp::inherit(page(vm), doc, old);
         let rules = rules_for(page(vm), n);
         show_text(vm, n, doc, origin, rules, &text);
         return Ok(());
@@ -1280,6 +1298,7 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     let shown = if html { "text/html" } else { &*kind };
     let origin = origin_for(vm, n, &url, None, rules);
     let doc = make(vm, n, &url, shown, None);
+    crate::csp::given(page(vm), doc, &url, head);
     if plain {
         if let Some(d) = page(vm).dom.document_mut(doc) {
             d.html = true;
@@ -1309,6 +1328,16 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
 }
 /// Whether a site lets its page be shown inside this one.
 fn may_be_framed(p: &Page, n: NodeId, url: &str, head: &crate::net::Head) -> bool {
+    let mut around = Vec::new();
+    let mut at = Some(n);
+    while let Some(n) = at {
+        around.push(origin_at(p, n).map_or("", Origin::text).to_string());
+        at = up(p, n);
+    }
+    // Where a site says it both ways, the older one does not count.
+    if let Some(ok) = crate::csp::may_be_framed(url, head, &around) {
+        return ok;
+    }
     let Some(says) = head.header("x-frame-options") else {
         return true;
     };
