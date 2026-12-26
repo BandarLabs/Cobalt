@@ -1948,10 +1948,6 @@ impl Browser {
         self.show_document_noted(context, url, bytes, None, None);
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep related view transitions together"
-    )]
     /// Lets go of all that belongs to the page in front and not to Browse.
     fn clear_page(&mut self, context: &mut Context) {
         self.clear_panel(context);
@@ -1969,6 +1965,10 @@ impl Browser {
         self.image_owner = None;
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep related view transitions together"
+    )]
     fn show_document_noted(
         &mut self,
         context: &mut Context,

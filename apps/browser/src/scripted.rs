@@ -1430,12 +1430,11 @@ impl Scripted {
         for (id, request) in all {
             let mut desk = self.desk.borrow_mut();
             desk.open -= 1;
-            match request {
-                Some(request) => desk.wanted.push_back((id, request)),
-                None => {
-                    let failed = Arrival::Failed("the page was left".into());
-                    desk.came.push_back((id, failed));
-                }
+            if let Some(request) = request {
+                desk.wanted.push_back((id, request));
+            } else {
+                let failed = Arrival::Failed("the page was left".into());
+                desk.came.push_back((id, failed));
             }
         }
         self.woken = false;
