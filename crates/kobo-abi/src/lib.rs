@@ -870,6 +870,7 @@ pub mod fb {
 pub mod input {
     use super::{ior, query_ioctl, query_ioctl_bytes, File};
     use std::io;
+    use std::time::Duration;
 
     /// The single-touch axes. Older controllers report only these, with
     /// `BTN_TOUCH` saying whether a finger is down.
@@ -1002,6 +1003,49 @@ pub mod input {
         query_ioctl_bytes(file, eviocgkey(size), &mut bitmap)?;
         let (byte, bit) = (usize::from(code) / 8, usize::from(code) % 8);
         Ok(bitmap.get(byte).is_some_and(|byte| byte & (1 << bit) != 0))
+    }
+
+    /// Whether the device has something to read, waiting for it at most
+    /// `limit`, or for as long as it takes without one.
+    ///
+    /// A device that has gone away counts as readable, so that the read that
+    /// follows says so.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel error from `poll`.
+    #[cfg(unix)]
+    pub fn readable(file: &File, limit: Option<Duration>) -> io::Result<bool> {
+        use std::os::fd::AsRawFd;
+
+        let wait = limit.map_or(-1, |limit| {
+            libc::c_int::try_from(limit.as_millis()).unwrap_or(libc::c_int::MAX)
+        });
+        loop {
+            let mut asked = libc::pollfd {
+                fd: file.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid `pollfd` is passed with a count of one, and
+            // the descriptor is open for as long as `file` is borrowed.
+            let answered = unsafe { libc::poll(&mut asked, 1, wait) };
+            if answered >= 0 {
+                return Ok(answered > 0);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    /// # Errors
+    ///
+    /// Always, as there is no evdev here.
+    #[cfg(not(unix))]
+    pub fn readable(_file: &File, _limit: Option<Duration>) -> io::Result<bool> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
     /// Current contact state used after an evdev queue overflow.
