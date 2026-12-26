@@ -177,6 +177,10 @@ impl<'a> Shown<'a> {
     pub fn look(self, id: Id) -> &'a Rc<Look> {
         self.d.flow.look(id)
     }
+    /// What is drawn for a part of a formula beside its letters.
+    pub fn drawn(self, id: Id) -> Option<&'a kobo_flow::sums::Drawn> {
+        self.d.flow.drawn(id)
+    }
     pub fn kind(self, id: Id) -> &'a Kind {
         self.d.flow.kind(id)
     }

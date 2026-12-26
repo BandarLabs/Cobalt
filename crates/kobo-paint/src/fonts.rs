@@ -10,6 +10,7 @@
 
 pub mod brotli;
 pub mod bundled;
+mod formula;
 mod ink;
 pub mod matching;
 mod shape;
@@ -19,6 +20,7 @@ pub mod woff;
 
 use crate::scene::{Color, Glyph, Run};
 use kobo_flow::style::{Font, FontDetails, Letters};
+use kobo_flow::text::Grown;
 use kobo_flow::{Fonts, Metrics};
 use matching::{holds, Request, Slope, Span, BOLD};
 use rustybuzz::ttf_parser::{self, GlyphId, Tag};
@@ -119,6 +121,8 @@ struct Candidate {
     numbers: f32,
     /// With what its rule says in place of the file, at the size of the text.
     height: Height,
+    /// It has shaped letters in the places of the plain ones.
+    shaped: bool,
     /// It is not here yet. The letters it is for show in another one, or not
     /// at all.
     waits: Option<Rc<str>>,
@@ -407,6 +411,41 @@ impl FontBook {
             .collect()
     }
 
+    /// The shapes of a sign that is larger than the letters, from its first
+    /// corner; see [`Fonts::grown`].
+    pub fn grown_runs(
+        &self,
+        font: &Font,
+        (sign, upright, size): (char, bool, f32),
+        at: [f32; 2],
+        color: Color,
+    ) -> Vec<Run> {
+        let Some((_, pieces)) = formula::grown(sign, upright, size / font.size) else {
+            return Vec::new();
+        };
+        let mut shelf = self.shelf.borrow_mut();
+        let one = |p: formula::Piece| {
+            let file = shelf.bundled(p.file);
+            Run {
+                face: shelf.face(file, Vec::new()),
+                size: font.size * p.scale,
+                at: [at[0] + p.at[0] * font.size, at[1] + p.at[1] * font.size],
+                glyphs: [Glyph {
+                    id: p.glyph,
+                    at: [0.0; 2],
+                }]
+                .into(),
+                color,
+                fake_bold: false,
+                fake_italic: false,
+                blur: 0.0,
+                stroke: 0.0,
+                edged: false,
+            }
+        };
+        pieces.into_iter().map(one).collect()
+    }
+
     /// The box around what is to be seen of a text that starts at 0 on a line
     /// at 0: left, top, right and bottom.
     pub fn ink(&self, font: &Font, text: &str) -> [f32; 4] {
@@ -565,6 +604,23 @@ impl Fonts for FontBook {
         });
         sum
     }
+    fn grown(&self, font: &Font, sign: char, upright: bool, size: f32) -> Option<Grown> {
+        let (g, _) = formula::grown(sign, upright, size / font.size)?;
+        Some(Grown {
+            wide: g.wide * font.size,
+            high: g.high * font.size,
+            up: g.up * font.size,
+            lean: g.lean * font.size,
+        })
+    }
+    fn ink(&self, font: &Font, text: &str) -> Option<[f32; 2]> {
+        // No mark stands on a long text, and each letter has to be looked at.
+        let box_of = || {
+            let [_, top, _, bottom] = FontBook::ink(self, font, text);
+            [-top, -bottom]
+        };
+        (text.len() < 32).then(box_of)
+    }
     fn prepare(&self, font: &Font, text: &str) -> usize {
         let mut shelf = self.shelf.borrow_mut();
         let n = shelf.style(font);
@@ -690,6 +746,10 @@ impl Shelf {
         let room = |name: &str| bundled::room_in_style(name, wanted.weight >= BOLD, wanted.italic);
         for name in matching::names(&font.family) {
             let rules = self.nearest(&name, &wanted);
+            if rules.is_empty() && matches!(&*name, "math" | "ui-math") {
+                self.of_formulas(&mut candidates, &wanted, details);
+                continue;
+            }
             if rules.is_empty() {
                 // The faces of a language are as wide in every style.
                 let there = || {
@@ -807,6 +867,29 @@ impl Shelf {
         }
         c
     }
+    /// The faces of formulas: plain letters, those with a shape of their own, and
+    /// signs that few formulas have.
+    fn of_formulas(&mut self, out: &mut Vec<Candidate>, wanted: &Request, details: &FontDetails) {
+        let [ascent, descent, gap] = formula::HEIGHT;
+        let mut c = self.of_bundled(formula::LETTERS, None, wanted, details);
+        c.height = Height {
+            ascent,
+            descent,
+            gap,
+            ..c.height
+        };
+        let height = c.height;
+        out.push(c);
+        for (spans, file) in formula::SHAPED {
+            let mut c = self.of_bundled(&[*file], Some(spans), wanted, details);
+            (c.shaped, c.stands_in, c.height) = (true, false, height);
+            (c.fake_italic, c.fake_bold) = (false, c.fake_bold && *file != formula::MORE);
+            out.push(c);
+        }
+        let mut c = self.of_bundled(&[formula::MORE], Some(&[(0x2190, 0x2aff)]), wanted, details);
+        (c.stands_in, c.height) = (false, height);
+        out.push(c);
+    }
     fn of_bundled(
         &mut self,
         files: &[usize],
@@ -828,6 +911,7 @@ impl Shelf {
             apart: 0.0,
             numbers: 0.0,
             height: self.files[file].height,
+            shaped: false,
             waits: None,
             hides: false,
         }
@@ -856,6 +940,7 @@ impl Shelf {
             numbers: 0.0,
             height: Height::default(),
             hides: rule.hides,
+            shaped: false,
             waits,
         };
         if c.waits.is_some() {

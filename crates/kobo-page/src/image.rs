@@ -1002,6 +1002,41 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_that_takes_long_is_sent_for_only_where_there_is_no_other() {
+        let kind = "<source type='image/avif' srcset='s.avif'>";
+        let dot = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+        for (inside, want) in [
+            (format!("{kind}<img src=a.jpg>"), &["a.jpg"][..]),
+            (
+                format!("{kind}<source type=image/webp srcset=a.webp><img src=a.jpg>"),
+                &["a.webp"],
+            ),
+            (format!("{kind}<img>"), &["s.avif"]),
+            (format!("{kind}<img src='{dot}'>"), &["s.avif"]),
+            (
+                "<source srcset='s.avif?w=9'><img src=a.jpg>".into(),
+                &["a.jpg"],
+            ),
+            (
+                "<img srcset='b.avif 2x, a.jpg 1x' src=c.jpg>".into(),
+                &["a.jpg"],
+            ),
+            ("<img srcset='b.AVIF 600w' src=c.jpg>".into(), &["c.jpg"]),
+            ("<img src=s.avif>".into(), &["s.avif"]),
+            ("<source type=image/jxl srcset=s.jxl><img>".into(), &[]),
+        ] {
+            let (_page, desk) = slow(&format!("<picture>{inside}</picture>"));
+            let desk = desk.borrow();
+            let asked: Vec<_> = desk
+                .asked
+                .iter()
+                .filter_map(|a| a.1.rsplit('/').next())
+                .collect();
+            assert_eq!(asked, want, "{inside}");
+        }
+    }
+
+    #[test]
     fn a_picture_stays_until_the_one_a_script_puts_in_its_place_is_there() {
         let html = "<!DOCTYPE html><img id=a style='display:block' loading=lazy src=/one>";
         let (mut p, desk) = slow(html);

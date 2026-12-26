@@ -2,7 +2,7 @@
 
 use super::matching::holds;
 use super::matching::Span;
-use super::{bundled, signs, Bytes, Shelf, Style, WORDS};
+use super::{bundled, formula, signs, Bytes, Shelf, Style, WORDS};
 use kobo_flow::clusters::{self, is_emoji, is_half_flag};
 use kobo_flow::text::draw_near;
 use rustybuzz::script::COMMON;
@@ -542,6 +542,9 @@ impl Shelf {
                 break;
             }
             self.wake(x.file);
+            if x.shaped && formula::has(&self.files[x.file].letters, c) {
+                return (n, hidden, false);
+            }
             if has(&self.files[x.file].letters) {
                 return (n, hidden, false);
             }
@@ -639,6 +642,9 @@ impl Shelf {
                     Kind::Plain => {}
                     Kind::Marked => text = without_lost_marks(&file.letters, &text).into(),
                     Kind::Picture => text = plain_pictures(&text).into(),
+                }
+                if style.candidates[i.candidate].shaped {
+                    text = text.chars().map(formula::plain).collect::<String>().into();
                 }
                 let mut shrink = 1.0;
                 if i.small && !has_feature(face, b"smcp") {

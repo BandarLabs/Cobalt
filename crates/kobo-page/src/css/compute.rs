@@ -210,6 +210,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 _ => line_height(t, &b.env).map_or(t.into(), |n| number(n) + "px"),
             };
         }
+        "math-depth" => return b.depth.to_string(),
         "display" => return display(vm, k, t),
         "position" if !matches!(t, "absolute" | "fixed") && k.1 == 0 => {
             // What lies over the page is not in line with anything in it.

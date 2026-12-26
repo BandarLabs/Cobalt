@@ -476,7 +476,41 @@ impl Painter<'_, '_> {
         if skin_is_seen && !self.d.between_columns(id).is_empty() {
             self.between_columns(id);
         }
+        self.formula(id);
         self.target(id, &frames);
+    }
+    /// The lines and the large signs of a formula.
+    fn formula(&mut self, id: Id) {
+        let Some(drawn) = self.d.drawn(id) else {
+            return;
+        };
+        let skin = self.skin(id);
+        if !skin.visible || super::read::is_clear(skin.color) {
+            return;
+        }
+        let place = self.d.place(id);
+        let at = self.at(id);
+        let from = [
+            at[0] + place.border[3] + place.padding[3],
+            at[1] + place.border[0] + place.padding[0],
+        ];
+        for b in &drawn.bars {
+            let rect = Rect {
+                at: [from[0] + b[0], from[1] + b[1]],
+                size: [b[2], b[3]],
+            };
+            self.push(Item::Fill {
+                shape: boxes::plain(rect),
+                brush: kobo_paint::scene::Brush::Solid(skin.color),
+            });
+        }
+        if let Some(s) = &drawn.sign {
+            let font = self.d.look(id).font.clone();
+            let at = [from[0] + s.at[0], from[1] + s.at[1]];
+            let what = (s.letter, s.upright, s.size);
+            let runs = self.fonts.grown_runs(&font, what, at, skin.color);
+            self.text_items(runs);
+        }
     }
     /// The lines between the columns of a text.
     fn between_columns(&mut self, id: Id) {

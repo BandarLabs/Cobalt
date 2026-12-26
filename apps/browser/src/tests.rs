@@ -852,6 +852,24 @@ fn a_sized_picture_on_the_screen_is_fetched_fitted_and_shown() {
 }
 
 #[test]
+fn a_picture_that_a_page_has_only_as_avif_is_shown_though_none_is_asked_for() {
+    let mut runner = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut runner,
+        "<title>Plate</title><p>Above.</p><img src=/plate.avif width=600 height=400 alt=\"A plate\"><p>Below.</p>",
+    );
+    let asked = fetches(&commands);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let (task, url, headers) = &asked[0];
+    assert_eq!(url, "https://example.com/plate.avif");
+    assert!(!headers.iter().any(|h| h.value.contains("avif")));
+
+    let file = include_bytes!("../../../crates/kobo-avif/samples/tiles.avif");
+    let commands = runner.task_outcome(*task, TaskOutcome::Completed(file.to_vec()));
+    assert_eq!(put_pictures(&commands).len(), 1, "one picture sent");
+}
+
+#[test]
 fn a_picture_that_will_not_decode_leaves_its_description() {
     let mut runner = runner(TextScale::Default);
     let commands = open_web_page(

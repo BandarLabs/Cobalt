@@ -75,7 +75,7 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
     let e = dom.element(n)?;
     let by_text = e.name.ns == ns!(html) && crate::global::goes_by_text(dom, n);
     let is_cell = matches!(&*e.name.local, "td" | "th");
-    let is_math = super::math::is_part(dom, n);
+    let is_math = e.name.ns == ns!(mathml);
     let centers = e.name.ns == ns!(html) && &*e.name.local == "center";
     if e.attrs.is_empty()
         && !by_text
@@ -123,7 +123,15 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
         }
     }
     if is_math {
-        super::math::hints(&mut b, dom, n);
+        for a in &e.attrs {
+            if a.name.ns == ns!() {
+                in_formula(&mut b, dom, n, &a.name.local, a.value.to_str().trim());
+            }
+        }
+        part(&mut b, dom, n);
+        if &*e.name.local == "mtd" {
+            column(&mut b, dom, n);
+        }
     }
     if e.name.ns == ns!(html) && matches!(&*e.name.local, "td" | "th") {
         in_table(&mut b, dom, n);
@@ -150,6 +158,138 @@ fn sizes(b: &mut Block, dom: &Dom, n: NodeId) {
         if !b.set(&name, v, false) {
             b.set(&name, &format!("{v}px"), false);
         }
+    }
+}
+/// How a part of a formula stands in what it is a part of, which goes by its
+/// place there. A sheet could say so too, but its rules would then be looked at
+/// for every element of every page, for the sake of the few with formulas.
+fn part(b: &mut Block, dom: &Dom, n: NodeId) {
+    let up = dom.parent(n).and_then(|u| Some((u, dom.element(u)?)));
+    let Some((up, e)) = up.filter(|u| u.1.name.ns == ns!(mathml)) else {
+        return;
+    };
+    let tag = &*e.name.local;
+    if !matches!(
+        tag,
+        "mfrac"
+            | "mroot"
+            | "msub"
+            | "msup"
+            | "msubsup"
+            | "munder"
+            | "mover"
+            | "munderover"
+            | "mmultiscripts"
+            | "semantics"
+            | "maction"
+    ) {
+        return;
+    }
+    // From the third on they are all alike.
+    let mut place = 0;
+    let mut before = dom.node(n).prev;
+    while let Some(k) = before.filter(|_| place < 3) {
+        place += usize::from(dom.element(k).is_some());
+        before = dom.node(k).prev;
+    }
+    let mut set = |p: &str, v: &str| _ = b.set(p, v, false);
+    if tag == "mfrac" {
+        set("math-depth", "auto-add");
+        set("math-style", "compact");
+        if place == 1 {
+            set("math-shift", "compact");
+        }
+        return;
+    }
+    if place == 0 {
+        return;
+    }
+    if matches!(tag, "semantics" | "maction") {
+        set("display", "none");
+        return;
+    }
+    // Marks on a letter are as large as that.
+    let is_mark = |name: &str| {
+        let v = dom.attr(up, &LocalName::from(name));
+        v.is_some_and(|v| v.to_str().trim().eq_ignore_ascii_case("true"))
+    };
+    let deeper = match (tag, place) {
+        ("mroot", _) => "add(2)",
+        ("munder" | "munderover", 1) if is_mark("accentunder") => "add(0)",
+        ("mover", 1) | ("munderover", 2) if is_mark("accent") => "add(0)",
+        _ => "add(1)",
+    };
+    set("math-depth", deeper);
+    set("math-style", "compact");
+    if place == 1 && !matches!(tag, "mroot" | "msup" | "mover") {
+        set("math-shift", "compact");
+    }
+}
+/// What an attribute of a formula asks for.
+fn in_formula(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
+    let tag = dom.local(n).map(|t| t.to_string()).unwrap_or_default();
+    let lower = v.to_ascii_lowercase();
+    let mut set = |p: &str, v: &str| b.set(p, v, false);
+    match name {
+        "mathcolor" => _ = set("color", v),
+        "mathbackground" => _ = set("background-color", v),
+        // Names of sizes were in use before.
+        "mathsize" => {
+            _ = match &*lower {
+                "small" => set("font-size", "0.75em"),
+                "normal" => true,
+                "big" => set("font-size", "1.5em"),
+                _ => set("font-size", v),
+            }
+        }
+        "displaystyle" => match &*lower {
+            "true" => _ = set("math-style", "normal"),
+            "false" => _ = set("math-style", "compact"),
+            _ => {}
+        },
+        "scriptlevel" => {
+            let is_number = v.trim_start_matches(['+', '-']).parse::<u16>().is_ok();
+            match is_number {
+                true if v.starts_with(['+', '-']) => {
+                    let v = v.trim_start_matches('+');
+                    _ = set("math-depth", &format!("add({v})"));
+                }
+                true => _ = set("math-depth", v),
+                false => {}
+            }
+        }
+        "dir" if matches!(&*lower, "ltr" | "rtl") => _ = set("direction", &lower),
+        "mathvariant" if tag == "mtext" && lower == "italic" => _ = set("font-style", "italic"),
+        _ => {}
+    }
+}
+/// A table of a formula tells for each column which side its cells keep to.
+fn column(b: &mut Block, dom: &Dom, n: NodeId) {
+    let name = LocalName::from("columnalign");
+    let mut at = Some(n);
+    for _ in 0..3 {
+        let Some(k) = at else { return };
+        if let Some(v) = dom.attr(k, &name) {
+            let v = v.to_str().to_ascii_lowercase();
+            let all: Vec<&str> = v.split_ascii_whitespace().collect();
+            let is_cell = |k: &NodeId| dom.element(*k).is_some();
+            let before = |k: NodeId| {
+                let up = dom.node(k).parent;
+                up.map_or(0, |u| {
+                    let all = dom.children(u).filter(is_cell);
+                    all.take_while(|x| *x != k).count()
+                })
+            };
+            // The last one holds for all columns after it.
+            let own = if k == n { 0 } else { before(n) };
+            if let Some(w) = all.get(own).or(all.last()) {
+                if matches!(*w, "left" | "right" | "center") {
+                    b.set("text-align", w, false);
+                }
+            }
+            return;
+        }
+        at = dom.node(k).parent;
     }
 }
 fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {

@@ -22,14 +22,15 @@ pub const MAX_PER_SCREEN: usize = 6;
 /// Pictures asked for per page, however far the reader turns.
 pub const MAX_PER_PAGE: usize = 48;
 
-/// What the decoder reads. Asking for these only keeps a server that can
-/// convert (Wikipedia's can) from sending AVIF, which it cannot.
+/// What the decoder reads quickly. Asking for these only keeps a server that
+/// can convert (Wikipedia's can) from sending AVIF, which takes three times as
+/// long as JPEG and is read for the sites that have nothing else.
 const ACCEPT: &str =
     "image/jpeg,image/png;q=0.9,image/webp;q=0.9,image/svg+xml;q=0.8,image/gif;q=0.7";
 
-/// Endings that name formats the decoder does not read, so they are not
-/// fetched at all.
-const UNREADABLE: [&str; 2] = [".avif", ".ico"];
+/// The ending of a format the decoder does not read, so it is not fetched at
+/// all.
+const UNREADABLE: &str = ".ico";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
@@ -203,7 +204,7 @@ impl Pictures {
                 .next()
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            if UNREADABLE.iter().any(|ending| path.ends_with(ending)) {
+            if path.ends_with(UNREADABLE) {
                 self.states.insert(image, State::Failed);
                 continue;
             }

@@ -1,4 +1,4 @@
-//! Host supply of external `img` bodies for Page view (PNG, JPEG, still GIF and WebP, and bounded SVG).
+//! Host supply of external `img` bodies for Page view (PNG, JPEG, still GIF and WebP, AVIF, and bounded SVG).
 //!
 //! The page paints first with alt text; this module then fetches the document's external images through the same
 //! net layer as stylesheets, and hands the bodies back keyed by the `src` as authored. Everything here is a refusal
@@ -8,7 +8,7 @@
 //! - at most [`MAX_IMAGES`] distinct sources per page (the rest are never requested);
 //! - at most [`MAX_IMAGE_BYTES`] per body (passed to the fetch, which fails an oversize body) and
 //!   [`MAX_TOTAL_BYTES`] across the page (a body that would pass the total is dropped);
-//! - a body is kept only for PNG, JPEG, still GIF or WebP, or a supported SVG: the `Content-Type` header is not trusted and
+//! - a body is kept only for PNG, JPEG, still GIF or WebP, AVIF, or a supported SVG: the `Content-Type` header is not trusted and
 //!   is not even visible here, so unsupported SVG, animated GIF or WebP, HTML error pages and renamed files are refused by sniffing;
 //! - `https` only, no credentials in the URL, no `Authorization`: the request carries `credential: None` and an
 //!   `Accept` header only. The net layer owns redirects (at most five, never a downgrade to http, same-origin header
@@ -26,6 +26,8 @@ use crate::page_images::External;
 pub const MAX_IMAGES: usize = 16;
 pub const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 pub const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+/// AVIF is read but not asked for: a server that can choose sends a kind that
+/// the reader decodes in a third of the time.
 pub const ACCEPT: &str =
     "image/png,image/jpeg;q=0.9,image/webp;q=0.9,image/svg+xml;q=0.8,image/gif;q=0.7";
 
@@ -80,6 +82,7 @@ pub(crate) fn supported_raster(body: &[u8]) -> bool {
         || body.starts_with(b"\xff\xd8\xff")
         || still_webp(body)
         || still_gif(body)
+        || kobo_image::is_avif(body)
 }
 
 // Walk the frame headers without decoding LZW pixels. The normal picture

@@ -92,23 +92,18 @@ input[type=tel i]:dir(ltr) { direction: ltr; }
 bdo, bdo[dir] { unicode-bidi: isolate-override; }
 optgroup { font-weight: bolder; }
 video { object-fit: contain; }
-
-math { display: inline; font-family: math, serif; font-style: normal; text-indent: 0; letter-spacing: normal; }
-annotation, annotation-xml, mprescripts { display: none; }
+math { display: math; direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math; font-size: inherit; font-style: normal; font-weight: normal; text-align: start; text-transform: none; white-space: nowrap; hyphens: manual; overflow-wrap: normal; math-shift: normal; math-style: compact; math-depth: 0; }
+math[display=block i] { display: block math; math-style: normal; text-align: center; }
+mrow, mi, mn, mo, mtext, ms, mspace, mfrac, msqrt, mroot, mstyle, merror, mpadded, mphantom, msub, msup, msubsup, munder, mover, munderover, mmultiscripts, mprescripts, none, menclose, maction, semantics { display: block math; font-size: math; }
+merror { border: 1px solid red; background-color: lightyellow; }
 mphantom { visibility: hidden; }
-mfrac { display: inline-block; vertical-align: middle; text-align: center; margin: 0 0.1em; line-height: 1.2; }
-mfrac mfrac { font-size: 0.85em; }
-msubsup { display: inline-grid; grid-template-columns: auto auto; vertical-align: middle; align-items: center; justify-items: start; }
-munder, mover, munderover { display: inline-flex; flex-direction: column; align-items: center; margin: 0 0.1em; }
-mover { vertical-align: 0.8em; }
-munderover { vertical-align: middle; }
-msqrt, mroot { display: inline-block; position: relative; padding: 0.12em 0.15em 0 0.7em; border-top: 1px solid; margin: 0.1em 0.1em 0; }
-msqrt::before, mroot::before { content: ""; position: absolute; left: 0; top: -1px; bottom: 0; width: 0.7em; background-color: currentcolor; mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 20' preserveAspectRatio='none'><path fill='none' stroke='black' stroke-width='1.1' d='M0 12.5L2.4 11L5.4 19.4L10 0.4'/></svg>") 0 0 / 100% 100% no-repeat; }
-mroot { margin-left: 0.5em; }
-mtable { display: inline-table; vertical-align: middle; border-spacing: 0; }
-mtr, mlabeledtr { display: table-row; }
-mtd { display: table-cell; padding: 0.2em 0.35em; text-align: center; vertical-align: baseline; }
-menclose { display: inline-block; border: 1px solid; padding: 0.1em 0.2em; }
+mfrac { padding-inline: 1px; }
+mroot, msqrt { math-shift: compact; }
+mtable { display: inline-table; math-style: compact; font-size: math; box-sizing: border-box; border-spacing: 0; }
+mtr { display: table-row; font-size: math; }
+mtd { display: table-cell; font-size: math; text-align: center; padding: 0.5ex 0.4em; }
+annotation, annotation-xml { display: none; }
+mfenced { display: block math; font-size: math; }
 mfenced::before { content: "("; }
 mfenced::after { content: ")"; }
 mfenced[open]::before { content: attr(open); }

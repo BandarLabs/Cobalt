@@ -1,6 +1,6 @@
 //! A picture that gets smaller while its rows come in.
 
-use super::Order;
+use super::{Order, Sheet};
 use crate::raster::grey;
 use crate::scene::Image;
 
@@ -15,6 +15,10 @@ pub struct Shrink {
     size: [usize; 2],
     to: [usize; 2],
     greys: bool,
+    /// It goes on paper: nothing is seen through, and light does not count.
+    paper: bool,
+    /// A row as it is on paper.
+    line: Vec<u8>,
     /// Planes of color: one or three.
     planes: usize,
     /// The next row that comes, and the one it goes into.
@@ -63,15 +67,21 @@ impl Shrink {
             size,
             to,
             greys: order.greys,
+            paper: order.paper,
+            line: Vec::new(),
             planes,
             next: 0,
             row: 0,
             sums: vec![0.0; line * planes],
-            lights: vec![0.0; line * planes],
+            lights: vec![0.0; if order.paper { 0 } else { line * planes }],
             alphas: Vec::new(),
             ends: if is_same { Vec::new() } else { ends.collect() },
             plain: Vec::with_capacity(pixels * planes),
-            lit: Vec::with_capacity(if is_same { 0 } else { pixels * planes }),
+            lit: Vec::with_capacity(if is_same || order.paper {
+                0
+            } else {
+                pixels * planes
+            }),
             alpha: Vec::new(),
             all: 0,
             flat: 0,
@@ -80,6 +90,33 @@ impl Shrink {
     /// One row: a grey, a grey and its alpha, a color, or a color and its
     /// alpha for each pixel.
     pub fn row<const S: usize>(&mut self, row: &[u8]) {
+        if !self.paper || S == 1 || S == 3 && !self.greys {
+            return self.take::<S>(row);
+        }
+        let mut line = std::mem::take(&mut self.line);
+        line.clear();
+        for p in row.chunks_exact(S) {
+            // What is seen through shows the paper.
+            let on = |v: u8| match S {
+                2 | 4 => {
+                    let a = u32::from(p[S - 1]);
+                    ((u32::from(v) * a + 255 * (255 - a) + 127) / 255) as u8
+                }
+                _ => v,
+            };
+            match (S, self.greys) {
+                (2, _) => line.push(on(p[0])),
+                (_, true) => line.push(on_grey_paper([on(p[0]), on(p[1]), on(p[2])])),
+                (_, false) => line.extend([on(p[0]), on(p[1]), on(p[2])]),
+            }
+        }
+        match S == 2 || self.greys {
+            true => self.take::<1>(&line),
+            false => self.take::<3>(&line),
+        }
+        self.line = line;
+    }
+    fn take<const S: usize>(&mut self, row: &[u8]) {
         if self.next == self.size[1] || row.len() != self.size[0] * S {
             return;
         }
@@ -133,12 +170,18 @@ impl Shrink {
         let w = self.size[0];
         for k in 0..self.planes {
             let sums = &mut self.sums[k * w..(k + 1) * w];
-            let lights = &mut self.lights[k * w..(k + 1) * w];
             let of = |p: &[u8]| match S {
                 1 | 2 => p[0],
                 _ if self.greys => grey(p[0], p[1], p[2]),
                 _ => p[k],
             };
+            if self.paper {
+                for (s, p) in sums.iter_mut().zip(row.chunks_exact(S)) {
+                    *s += f32::from(of(p)) * much;
+                }
+                continue;
+            }
+            let lights = &mut self.lights[k * w..(k + 1) * w];
             for ((s, l), p) in sums.iter_mut().zip(lights).zip(row.chunks_exact(S)) {
                 let v = f32::from(of(p));
                 // The square is close to how much light a number is.
@@ -175,8 +218,10 @@ impl Shrink {
                 let v = along(&self.sums[own.clone()], e);
                 let v = if alpha > 0.0 { v * 255.0 / alpha } else { 0.0 };
                 self.plain.push((v + 0.5) as u8);
-                self.lit
-                    .push((along(&self.lights[own], e).sqrt() + 0.5) as u8);
+                if !self.paper {
+                    let light = along(&self.lights[own], e);
+                    self.lit.push((light.sqrt() + 0.5) as u8);
+                }
             }
             if !self.alphas.is_empty() {
                 self.alpha.push((alpha + 0.5) as u8);
@@ -186,6 +231,19 @@ impl Shrink {
         self.lights.fill(0.0);
         self.alphas.fill(0.0);
         self.row += 1;
+    }
+    /// The picture for paper, which stays white where nothing came.
+    pub fn sheet(mut self) -> Option<Sheet> {
+        if self.plain.is_empty() {
+            return None;
+        }
+        self.plain
+            .resize(self.to[0] * self.to[1] * self.planes, 255);
+        Some(Sheet {
+            size: self.to.map(|n| n as u32),
+            each: self.planes,
+            pixels: self.plain,
+        })
     }
     /// The picture. What never came of it is not seen.
     pub fn finish(mut self) -> Option<Image> {
@@ -223,4 +281,10 @@ impl Shrink {
             rgba,
         })
     }
+}
+
+/// The grey that makes of a color what the picture library of the other apps
+/// does.
+fn on_grey_paper([r, g, b]: [u8; 3]) -> u8 {
+    ((u32::from(r) * 2126 + u32::from(g) * 7152 + u32::from(b) * 722) / 10000) as u8
 }
