@@ -1127,6 +1127,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-bundles"
+version = "0.3.89"
+dependencies = [
+ "kobo-image",
+ "kobo-sdk",
+]
+
+[[package]]
 name = "kobo-calibre-web"
 version = "0.3.89"
 dependencies = [
@@ -1492,8 +1500,11 @@ dependencies = [
 name = "kobo-launcher"
 version = "0.3.89"
 dependencies = [
+ "kobo-bundles",
+ "kobo-image",
  "kobo-profile",
  "kobo-sdk",
+ "kobo-text",
  "kobo-ui",
 ]
 
@@ -1911,8 +1922,12 @@ dependencies = [
 name = "kobo-store"
 version = "0.3.89"
 dependencies = [
+ "kobo-bundles",
  "kobo-catalog",
+ "kobo-image",
+ "kobo-profile",
  "kobo-sdk",
+ "kobo-text",
  "kobo-ui",
  "qrcodegen",
 ]

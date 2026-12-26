@@ -4908,11 +4908,10 @@ fn simulated_app_request(
         return Ok(Some(DeviceResult::Denied(DenyReason::NotDeclared)));
     }
     let authorized = match request {
-        DeviceRequest::ListInstalledApps => matches!(caller, "launcher" | "store"),
-        DeviceRequest::ReadAppCatalog
+        DeviceRequest::ListInstalledApps
         | DeviceRequest::RefreshAppCatalog
-        | DeviceRequest::InstallApp { .. }
-        | DeviceRequest::UninstallApp { .. } => caller == "store",
+        | DeviceRequest::InstallApp { .. } => matches!(caller, "launcher" | "store"),
+        DeviceRequest::ReadAppCatalog | DeviceRequest::UninstallApp { .. } => caller == "store",
         _ => return Ok(None),
     };
     if !authorized || scenario == Scenario::PermissionDenied {

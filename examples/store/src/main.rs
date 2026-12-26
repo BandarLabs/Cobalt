@@ -12,6 +12,10 @@ use kobo_sdk::{
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::process::ExitCode;
 
+mod bundles;
+#[cfg(test)]
+mod bundles_tests;
+
 const REFRESH: &str = "refresh";
 const APP_LINK: &str = "app-link";
 const BEGIN_LINK: &str = "begin-link";
@@ -36,6 +40,8 @@ enum View {
     #[default]
     Catalog,
     Detail(String),
+    /// The apps of one bundle, by the bundle's identifier.
+    Bundle(&'static str),
     /// The detail screen with the uninstall question over it.
     ConfirmUninstall(String),
     Working {
@@ -165,6 +171,10 @@ fn refresh_failure(error: DeviceError) -> String {
     }
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each says one thing about the screen that is showing, and none decides another"
+)]
 struct Store {
     entries: Vec<AppInfo>,
     view: View,
@@ -195,6 +205,17 @@ struct Store {
     /// how many it began with. Empty and zero when no batch is running.
     batch: Vec<String>,
     batch_size: usize,
+    /// Which bundle leads the All list. Every minute has its own, so one
+    /// opening of App Store seldom shows the same as the last.
+    turn: u64,
+    lead: Option<&'static str>,
+    /// How the bundle is drawn over the first page of the list.
+    top: Option<bundles::Top>,
+    /// The bundle an app's page or a batch was opened from, where Back and
+    /// the end of the batch lead.
+    from_bundle: Option<&'static str>,
+    bundle_page: usize,
+    pictures: Vec<(kobo_bundles::Art, TilePicture)>,
 }
 
 impl Default for Store {
@@ -218,6 +239,14 @@ impl Default for Store {
             granted: None,
             batch: Vec::new(),
             batch_size: 0,
+            turn: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs() / 60),
+            lead: None,
+            top: None,
+            from_bundle: None,
+            bundle_page: 0,
+            pictures: Vec::new(),
         }
     }
 }
@@ -225,7 +254,8 @@ impl Default for Store {
 impl Store {
     fn show(&mut self, context: &mut Context) {
         let screen = match self.view.clone() {
-            View::Catalog => self.catalog(context),
+            View::Catalog => self.catalog_led(context),
+            View::Bundle(id) => self.bundle(context, id),
             View::Detail(id) => self.detail_for(context, &id),
             View::ConfirmUninstall(id) => self.confirm_uninstall_for(context, &id),
             View::Working { id, action, .. } => self.working(&id, action),
@@ -363,19 +393,35 @@ impl Store {
         compact: bool,
     ) -> Vec<Vec<usize>> {
         let metrics = context.metrics();
-        let head = self.catalog_head(&metrics, 0, 1, compact).build();
-        let pages = kobo_ui::with_text_scale(metrics.text_scale, || {
-            let used = head
-                .layout_with(&metrics, &kobo_ui::Chrome::measuring(true))
-                .content_used();
-            let mut area = metrics.prose_area_in(true, nav_bar, kobo_ui::Face::Text);
-            area.height = area
-                .height
-                .saturating_sub(metrics.status_band_height())
-                .saturating_sub(used.saturating_add(area.gap))
-                .max(1);
-            kobo_ui::paginate_rows_with_edges(rows, &metrics, area)
-        });
+        let under = |head: Screen, rows: &[(&str, &str, kobo_ui::RowEdge<'_>)]| {
+            kobo_ui::with_text_scale(metrics.text_scale, || {
+                let used = head
+                    .layout_with(&metrics, &kobo_ui::Chrome::measuring(true))
+                    .content_used();
+                let mut area = metrics.prose_area_in(true, nav_bar, kobo_ui::Face::Text);
+                area.height = area
+                    .height
+                    .saturating_sub(metrics.status_band_height())
+                    .saturating_sub(used.saturating_add(area.gap))
+                    .max(1);
+                kobo_ui::paginate_rows_with_edges(rows, &metrics, area)
+            })
+        };
+        let head = || self.catalog_head(&metrics, 0, 1, compact);
+        let mut pages = Vec::new();
+        // The first page has the bundle's room to give up. The others do not.
+        if self.top.is_some() {
+            let led = self.page_head(&metrics, 0, 1, compact);
+            pages.extend(under(led.build(), rows).into_iter().next());
+        }
+        let first = pages.first().map_or(0, Vec::len);
+        if first < rows.len() {
+            pages.extend(
+                under(head().build(), &rows[first..])
+                    .into_iter()
+                    .map(|page| page.into_iter().map(|at| at + first).collect()),
+            );
+        }
         if pages.is_empty() {
             vec![Vec::new()]
         } else {
@@ -397,6 +443,20 @@ impl Store {
             return self.catalog_shaped(context, true);
         }
         screen
+    }
+
+    /// What stands over the apps on one page: on the first, the bundle too.
+    fn page_head(
+        &self,
+        metrics: &kobo_ui::DisplayMetrics,
+        page: usize,
+        pages: usize,
+        compact: bool,
+    ) -> ScreenBuilder {
+        match &self.top {
+            Some(top) if page == 0 => self.led(self.catalog_head(metrics, page, pages, true), top),
+            _ => self.catalog_head(metrics, page, pages, compact),
+        }
     }
 
     fn catalog_shaped(&mut self, context: &Context, compact: bool) -> Screen {
@@ -457,7 +517,7 @@ impl Store {
             page_indices.iter().position(|page| page.contains(&index))
         });
         let page = anchored.unwrap_or(self.page).min(pages - 1);
-        let mut screen = self.catalog_head(&context.metrics(), page, pages, compact);
+        let mut screen = self.page_head(&metrics, page, pages, compact);
         if listed.is_empty() {
             screen = screen.text(match self.filter {
                 Filter::All => "No apps are in the catalog.",
@@ -1091,8 +1151,16 @@ impl Store {
         if self.batch.is_empty() {
             let updated = self.batch_size;
             self.end_batch();
-            self.notice = Some(Notice::success(batch_done(updated, self.held_back())));
-            self.view = View::Catalog;
+            if let Some(bundle) = self.from_bundle {
+                self.notice = Some(Notice::success(bundles::installed(updated)));
+                self.view = View::Bundle(bundle);
+                // What was just installed has had its turn at the top.
+                self.lead = None;
+                self.turn += 1;
+            } else {
+                self.notice = Some(Notice::success(batch_done(updated, self.held_back())));
+                self.view = View::Catalog;
+            }
             false
         } else {
             let next = self.batch.remove(0);
@@ -1180,6 +1248,19 @@ impl Store {
         }
     }
 
+    fn turn_page(&mut self, context: &mut Context, forward: bool) {
+        // The banner was read on the page it arrived on. Carrying it onto
+        // every later page spends a row of apps on old news.
+        self.notice = None;
+        self.anchor = None;
+        if forward {
+            self.page = self.page.saturating_add(1);
+        } else {
+            self.page = self.page.saturating_sub(1);
+        }
+        self.show(context);
+    }
+
     fn take_filter(&mut self, context: &mut Context, action: ActionId) -> bool {
         let Some(filter) = Filter::ALL
             .into_iter()
@@ -1224,7 +1305,7 @@ impl KoboApp for Store {
                 self.end_batch();
                 self.notice = None;
                 self.detail_page = None;
-                self.view = View::Catalog;
+                self.view = self.behind();
             } else {
                 return;
             }
@@ -1271,7 +1352,7 @@ impl KoboApp for Store {
             }
             return;
         }
-        if self.take_filter(context, action) {
+        if self.take_filter(context, action) || self.bundle_action(context, action) {
             return;
         }
         if action == action_id(DETAIL_PREVIOUS) || action == action_id(DETAIL_NEXT) {
@@ -1279,16 +1360,7 @@ impl KoboApp for Store {
             return;
         }
         if action == action_id(PREVIOUS) || action == action_id(NEXT) {
-            // The banner was read on the page it arrived on. Carrying it onto
-            // every later page spends a row of apps on old news.
-            self.notice = None;
-            self.anchor = None;
-            self.page = if action == action_id(NEXT) {
-                self.page.saturating_add(1)
-            } else {
-                self.page.saturating_sub(1)
-            };
-            self.show(context);
+            self.turn_page(context, action == action_id(NEXT));
             return;
         }
         if let Some(entry) = self
@@ -1448,10 +1520,17 @@ impl KoboApp for Store {
 
     fn on_background(&mut self, context: &mut Context) {
         self.link_poll.stop(context);
+        // App Store waits behind the launcher rather than closing, so coming
+        // back to it is an opening too, and the next bundle leads.
+        self.lead = None;
+        self.turn += 1;
     }
 
     fn on_foreground(&mut self, context: &mut Context) {
         context.store().read_link();
+        if self.view == View::Catalog {
+            self.show(context);
+        }
     }
 }
 
