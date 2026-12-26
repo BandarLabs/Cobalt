@@ -951,6 +951,21 @@ fn parse_style_tree_in(
     }
     let retained_attr_bytes = sink.retained_attr_bytes.get();
     let nodes = sink.into_nodes();
+    // Page view only: its painter climbs the page, and styling costs the square
+    // of the depth, so refuse before either starts. The caller already sends a
+    // page it could not take in whole to Reader, which has its own depth limit.
+    if page_tables && dom::nests_deeper_than(&nodes, dom::MAX_PAGE_DEPTH) {
+        diagnostics.record(style_diagnostics::RefusalReason::DomNodes);
+        diagnostics.dom_nodes = nodes.len();
+        return style_tree::StyleTree {
+            diagnostics,
+            truncated: true,
+            unsupported: true,
+            quirks: quirks != html5ever::interface::QuirksMode::NoQuirks,
+            ext: ext_selectors,
+            ..style_tree::StyleTree::default()
+        };
+    }
     // Document-level attribute BYTES, scaled per node like the custom-property budget. Evaluated
     // here because the node count is only final after parsing.
     let attr_byte_allowance =

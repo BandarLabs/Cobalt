@@ -856,8 +856,7 @@ impl Converter<'_> {
             if matches!(self.nodes[child].data, Data::Text(_)) {
                 continue;
             }
-            let mut links = Vec::new();
-            self.links_under(child, &mut links);
+            let links = self.links_under(child);
             if self.tag(child) != Some("li")
                 || links.len() != 1
                 || self.attr(links[0], "lang").is_none()
@@ -869,13 +868,18 @@ impl Converter<'_> {
         items >= 3
     }
 
-    fn links_under(&self, handle: Handle, out: &mut Vec<Handle>) {
-        for &child in &self.nodes[handle].children {
-            if self.tag(child) == Some("a") {
-                out.push(child);
+    /// Every link below a node, in document order. This looks at the page
+    /// before `max_depth` has cut anything off, so it must not call itself.
+    fn links_under(&self, handle: Handle) -> Vec<Handle> {
+        let mut links = Vec::new();
+        let mut stack: Vec<Handle> = self.nodes[handle].children.iter().rev().copied().collect();
+        while let Some(node) = stack.pop() {
+            if self.tag(node) == Some("a") {
+                links.push(node);
             }
-            self.links_under(child, out);
+            stack.extend(self.nodes[node].children.iter().rev());
         }
+        links
     }
 
     // Simple symbols use the text face. Keep structured expressions at the
