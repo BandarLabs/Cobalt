@@ -20,7 +20,7 @@ impl View {
 }
 
 pub fn data(vm: &Vm, o: Obj) -> Option<&BufferData> {
-    match &vm.heap.obj(o).kind {
+    match &vm.heap.head(o).kind {
         Kind::Buffer(b) => Some(b),
         _ => None,
     }
@@ -35,7 +35,7 @@ pub fn is_detached(vm: &Vm, buffer: Obj) -> bool {
 /// The view behind a value; `None` when it is not one.
 pub fn view(vm: &Vm, v: Value) -> Option<View> {
     let o = v.as_object()?;
-    let (t, kind) = match &vm.heap.obj(o).kind {
+    let (t, kind) = match &vm.heap.head(o).kind {
         Kind::Typed(t) => (**t, Some(t.kind)),
         Kind::DataView(t) => (**t, None),
         _ => return None,

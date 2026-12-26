@@ -779,6 +779,10 @@ impl LivePage {
         if self.draws(busy) {
             return Status::Busy;
         }
+        // Nothing is due, whether the network still has something or not.
+        if self.vm.pack_scripts() {
+            return Status::Busy;
+        }
         let busy = self.page().wire.borrow().busy();
         if !busy && self.page().tasks.has_idle() {
             self.long_turn(crate::task::run_idle);

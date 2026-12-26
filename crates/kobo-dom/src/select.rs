@@ -120,6 +120,20 @@ impl AttrTest {
     pub fn lower(&self) -> &LocalName {
         &self.lower
     }
+    /// Whether the answer may be another one once the attribute has another
+    /// value. Whether large letters count goes by the element, so both ways
+    /// are looked at.
+    pub fn turns(&self, old: Option<&Text>, new: Option<&Text>) -> bool {
+        let fits = |t: Option<&Text>, any_case| {
+            t.is_some_and(|t| value_fits(self.op, t, &self.value, any_case))
+        };
+        match self.any_case {
+            Some(any) => fits(old, any) != fits(new, any),
+            None => [false, true]
+                .iter()
+                .any(|&any| fits(old, any) != fits(new, any)),
+        }
+    }
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Nth {

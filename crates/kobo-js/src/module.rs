@@ -184,7 +184,9 @@ impl Vm {
         let name = script.base.unwrap_or(script.name);
         let mut module = Module::new(name.into(), ModuleKind::JavaScript, self.realm());
         let source = Rc::new(script.source(Some(id)));
-        let mut ast = match parser::parse(&source.text, Goal::Module, &mut self.heap.atoms) {
+        self.will_pack(&source);
+        let mut ast = match parser::parse(&source.text.whole(), Goal::Module, &mut self.heap.atoms)
+        {
             Ok(ast) => ast,
             Err(e) => return Err(self.syntax_throw(&e, &source)),
         };
@@ -670,7 +672,7 @@ impl Vm {
     /// Runs the module behind a deferred namespace before somebody looks at a
     /// key of it. Says no if this key is none a module can answer.
     pub(crate) fn run_deferred(&mut self, o: Obj, key: Atom) -> Res<bool> {
-        let Kind::Namespace(ns) = &self.heap.obj(o).kind else {
+        let Kind::Namespace(ns) = &self.heap.head(o).kind else {
             return Ok(false);
         };
         if key == Atom::THEN || key.is_symbol() {

@@ -313,7 +313,14 @@ fn bind(vm: &mut Vm, c: &Call) -> Res<Value> {
     vm.heap.note(48 + args.len() * 8);
     let constructor = vm.heap.obj(target).flags & flag::CONSTRUCTOR;
     let this = c.arg(vm, 0);
-    let f = vm.new_with(proto, Kind::Bound(Box::new(Bound { target, this, args })));
+    let bound = Bound {
+        target,
+        this,
+        args: args.into(),
+        length: 0,
+        name: vm.heap.name(Atom::EMPTY),
+    };
+    let f = vm.new_with(proto, Kind::Bound(Box::new(bound)));
     vm.heap.obj_mut(f).flags |= flag::CALLABLE | constructor;
 
     let mut length = 0.0;
@@ -325,14 +332,20 @@ fn bind(vm: &mut Vm, c: &Call) -> Res<Value> {
             }
         }
     }
-    vm.put_new(f, Atom::LENGTH, Value::num(length), attr::C);
     let name = vm.get(target, Atom::NAME)?;
     let name = name
         .as_string()
         .unwrap_or_else(|| vm.heap.name(Atom::EMPTY));
-    let bound = vm.intern("bound ");
-    let bound = vm.heap.name(bound);
-    let name = vm.concat(bound, name)?;
+    if length <= f64::from(u32::MAX) && vm.heap.str_len(name) < 1 << 16 {
+        let ob = vm.heap.obj_mut(f);
+        if let Kind::Bound(b) = &mut ob.kind {
+            (b.length, b.name) = (length as u32, name);
+            ob.flags |= flag::LAZY;
+            return Ok(f.into());
+        }
+    }
+    vm.put_new(f, Atom::LENGTH, Value::num(length), attr::C);
+    let name = vm.bound_name(name)?;
     vm.put_new(f, Atom::NAME, name.into(), attr::C);
     Ok(f.into())
 }
@@ -369,15 +382,16 @@ fn units_of(text: &[u8]) -> Vec<u16> {
 }
 
 fn to_string(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let name = match c.this.as_object().map(|o| &vm.heap.obj(o).kind) {
+    let name = match c.this.as_object().map(|o| &vm.heap.head(o).kind) {
         Some(Kind::Closure { func, .. }) => {
             let f = &vm.funcs[*func as usize];
             let whole = f.shown.clone();
             let (from, to) = (f.text_start as usize, f.text_end as usize);
             let source = Rc::clone(&f.source);
+            let part = source.text.part(from, to);
             let text = whole
                 .as_deref()
-                .or_else(|| source.text.get(from..to))
+                .or_else(|| part.get(from..to))
                 .unwrap_or(b"");
             vm.reserve(text.len() * 2)?;
             return Ok(if text.is_ascii() {
@@ -425,7 +439,7 @@ pub(crate) fn ordinary_has_instance(vm: &mut Vm, f: Value, v: Value) -> Res<bool
         let Some(o) = f.as_object() else {
             return Ok(false);
         };
-        let Kind::Bound(b) = &vm.heap.obj(o).kind else {
+        let Kind::Bound(b) = &vm.heap.head(o).kind else {
             break o;
         };
         // A bound function asks its target, which may be bound as well. The

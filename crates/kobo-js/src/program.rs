@@ -9,6 +9,7 @@ use crate::data::{Kind, Place};
 use crate::lexer::SyntaxError;
 use crate::parser::{self, Goal};
 use crate::shape::attr;
+use crate::text::{Text, LARGE};
 use crate::value::{Env, Obj, Res, Str, Throw, Value};
 use crate::vm::{Desc, Intrinsics, Script, Vm};
 use std::collections::hash_map::Entry;
@@ -87,10 +88,13 @@ impl Vm {
     pub(crate) fn compile_later(&mut self, func: u32) -> Res<Rc<Code>> {
         let t = &self.funcs[func as usize];
         let (info, source) = (Rc::clone(&t.info), Rc::clone(&t.source));
-        let ast = match parser::parse_function(&source.text, &info, &mut self.heap.atoms) {
+        source.text.read_at.set(self.heap.collections);
+        let text = source.text.part(info.start as usize, info.end as usize);
+        let ast = match parser::parse_function(&text, &info, &mut self.heap.atoms) {
             Ok(ast) => ast,
             Err(e) => return Err(self.syntax_throw(&e, &source)),
         };
+        drop(text);
         if Compiler::later(self, &ast, func).is_err() {
             return Err(self.too_big());
         }
@@ -128,6 +132,47 @@ impl Vm {
         self.code_left = self.heap.code;
     }
 
+    /// Remembers a script whose text is worth packing once nobody reads it.
+    pub(crate) fn will_pack(&mut self, source: &Rc<Source>) {
+        if source.text.len() >= LARGE {
+            source.text.read_at.set(self.heap.collections);
+            self.unpacked.push_back(Rc::downgrade(source));
+        }
+    }
+    /// For a host whose page rests: makes what is kept of its scripts a little
+    /// smaller, and tells whether it did. It is over in a moment, so that the
+    /// host can look after every call whether something else is due.
+    pub fn pack_scripts(&mut self) -> bool {
+        if self.watch.is_wanted() {
+            return false;
+        }
+        // Each is looked at once. Those read a short while ago are likely to
+        // be read again.
+        for _ in 0..self.unpacked.len() {
+            let Some(next) = self.unpacked.pop_front() else {
+                break;
+            };
+            let Some(source) = next.upgrade() else {
+                continue;
+            };
+            let text = &source.text;
+            if text.read_at.get() == self.heap.collections {
+                self.unpacked.push_back(next);
+                continue;
+            }
+            let before = text.weight();
+            if text.pack(1) {
+                let less = before.saturating_sub(text.weight());
+                self.heap.code = self.heap.code.saturating_sub(less);
+                self.code_left = self.code_left.saturating_sub(less);
+            } else {
+                self.unpacked.push_front(next);
+            }
+            return true;
+        }
+        false
+    }
+
     /// What the script that is running has its imports resolved against, which
     /// also holds for text it makes up.
     pub fn running_script(&self) -> Option<Rc<str>> {
@@ -155,7 +200,8 @@ impl Vm {
     /// the global object as `this`.
     pub fn ready_part(&mut self, script: Script) -> Res<Obj> {
         let source = Rc::new(script.source(None));
-        let ast = match parser::parse(&source.text, Goal::Script, &mut self.heap.atoms) {
+        self.will_pack(&source);
+        let ast = match parser::parse(&source.text.whole(), Goal::Script, &mut self.heap.atoms) {
             Ok(ast) => ast,
             Err(e) => return Err(self.syntax_throw(&e, &source)),
         };
@@ -312,13 +358,13 @@ impl Vm {
         };
         let source = Source {
             name: "eval".into(),
-            text: bytes_of(self.heap.view(text)).into(),
+            text: Text::new(bytes_of(self.heap.view(text))),
             module: None,
             from: None,
             start: (0, 0),
             lines: Default::default(),
         };
-        match parser::parse(&source.text, at_the_top(), &mut self.heap.atoms) {
+        match parser::parse(&source.text.whole(), at_the_top(), &mut self.heap.atoms) {
             Ok(_) => Ok(()),
             Err(e) => Err(self.syntax_throw(&e, &source)),
         }
@@ -339,7 +385,7 @@ impl Vm {
         let from = self.running_script();
         let (place, realm) = (place_of(&text), self.realm());
         let known = self.evaluated[place].as_ref().filter(|k| {
-            *k.source.text == *text
+            *k.source.text.whole() == *text
                 && k.goal == goal
                 && k.realm == realm
                 && k.source.from == from
@@ -355,13 +401,13 @@ impl Vm {
         }
         let source = Rc::new(Source {
             name: "eval".into(),
-            text: text.into(),
+            text: Text::new(text),
             module: None,
             from,
             start: (0, 0),
             lines: Default::default(),
         });
-        let ast = match parser::parse(&source.text, goal.clone(), &mut self.heap.atoms) {
+        let ast = match parser::parse(&source.text.whole(), goal.clone(), &mut self.heap.atoms) {
             Ok(ast) => ast,
             Err(e) => return Err(self.syntax_throw(&e, &source)),
         };
@@ -376,7 +422,7 @@ impl Vm {
         };
         drop(ast);
         // The strings of a tagged template are a new array for each text.
-        if source.text.len() <= KEPT && !source.text.contains(&b'`') {
+        if source.text.len() <= KEPT && !source.text.whole().contains(&b'`') {
             self.evaluated[place] = Some(Evaluated {
                 source,
                 goal,
@@ -507,7 +553,7 @@ impl Vm {
             Err(e) => {
                 let source = Source {
                     name: "Function".into(),
-                    text: Box::default(),
+                    text: Text::new([]),
                     module: None,
                     from: None,
                     start: (0, 0),
@@ -525,7 +571,7 @@ impl Vm {
         let proto = self.proto_from(new_target, default)?;
         let source = Rc::new(Source {
             name: "Function".into(),
-            text: text.into(),
+            text: Text::new(text),
             module: None,
             from: self.running_script(),
             start: (0, 0),

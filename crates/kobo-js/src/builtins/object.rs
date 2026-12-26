@@ -2,7 +2,7 @@
 
 use crate::atom::{array_index, sym, Atom, View};
 use crate::data::Kind;
-use crate::heap::{flag, INLINE};
+use crate::heap::flag;
 use crate::shape::{attr, QuickMap};
 use crate::value::{Obj, Res, Value, V};
 use crate::vm::{Call, Desc, Vm};
@@ -221,8 +221,8 @@ fn listing(vm: &mut Vm, c: &Call, want: Want) -> Res<Value> {
 /// Adds an element to an array only the engine knows yet.
 fn append(vm: &mut Vm, array: Obj, v: Value) {
     vm.heap.push_elem(array, v);
-    let ob = vm.heap.obj_mut(array);
-    ob.kind = Kind::Array(ob.elems().len() as u32);
+    let len = vm.heap.obj(array).elems().len() as u32;
+    vm.heap.obj_mut(array).kind = Kind::Array(len);
 }
 
 fn keys(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -266,7 +266,7 @@ fn quick_put(vm: &mut Vm, to: Obj, key: Atom, v: Value) -> bool {
         return false;
     }
     let ob = vm.heap.obj(to);
-    if ob.has(flag::EXOTIC | flag::LAZY) || !matches!(ob.kind, Kind::Plain(_)) {
+    if ob.has(flag::EXOTIC | flag::LAZY) || !matches!(ob.kind, Kind::Plain) {
         return false;
     }
     let (shape, open) = (ob.shape, !ob.has(flag::NOT_EXTENSIBLE));
@@ -290,7 +290,7 @@ fn quick_copy(vm: &mut Vm, to: Obj, from: Obj) -> bool {
     let (t, f) = (vm.heap.obj(to), vm.heap.obj(from));
     let refuse = flag::EXOTIC | flag::LAZY | flag::NOT_EXTENSIBLE | flag::PROTOTYPE;
     if t.has(refuse)
-        || !matches!(t.kind, Kind::Plain(_))
+        || !matches!(t.kind, Kind::Plain)
         || f.has(flag::EXOTIC | flag::LAZY)
         || !f.elems().is_empty()
         || f.sparse.is_some()
@@ -304,30 +304,22 @@ fn quick_copy(vm: &mut Vm, to: Obj, from: Obj) -> bool {
         return false;
     }
     let (proto, count, shape) = (fs.proto, fs.count, f.shape);
-    let mut values = Vec::with_capacity(count as usize);
+    let mut next = 0;
     for (slot, p) in shapes.props(shape) {
         // A shape that is shared has no gaps, so slots are counted from zero.
-        let odd = slot as usize != values.len()
+        let odd = slot != next
             || p.attrs != attr::ALL
             || (p.key.is_symbol() && vm.heap.atoms.symbol(p.key).private)
             || !unclaimed(vm, proto, p.key);
         if odd {
             return false;
         }
-        values.push(f.slot(slot));
+        next += 1;
     }
-    if values.len() != count as usize {
+    if next != count {
         return false;
     }
-    if values.len() > INLINE {
-        vm.heap.note((values.len() - INLINE) * 8);
-    }
-    let t = vm.heap.obj_mut(to);
-    t.shape = shape;
-    t.reserve_slots(values.len());
-    for (i, v) in values.into_iter().enumerate() {
-        t.add_slot(i as u32, v);
-    }
+    vm.heap.copy_slots(to, from, count);
     true
 }
 

@@ -78,7 +78,7 @@ fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
 #[inline]
 fn this_view(vm: &mut Vm, v: Value) -> Res<TypedData> {
     if let Some(o) = v.as_object() {
-        if let Kind::DataView(t) = &vm.heap.obj(o).kind {
+        if let Kind::DataView(t) = &vm.heap.head(o).kind {
             return Ok(**t);
         }
     }

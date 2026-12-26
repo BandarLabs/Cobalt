@@ -225,7 +225,7 @@ impl Vm {
     pub fn function_realm(&mut self, f: Obj) -> Res<RealmId> {
         let mut at = f;
         loop {
-            match &self.heap.obj(at).kind {
+            match &self.heap.head(at).kind {
                 Kind::Bound(b) => at = b.target,
                 Kind::Proxy(p) => {
                     if p.target.is_none() {

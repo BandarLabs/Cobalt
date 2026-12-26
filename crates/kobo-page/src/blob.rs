@@ -388,7 +388,7 @@ impl Part for Files {
     }
 }
 fn files(vm: &mut Vm, v: Value) -> Res<Vec<Obj>> {
-    let kind = v.as_object().map(|o| &vm.heap.obj(o).kind);
+    let kind = v.as_object().map(|o| &vm.heap.head(o).kind);
     if let Some(&Kind::Page { class, id }) = kind {
         let part = page(vm).part::<Files>();
         if let (true, Some(l)) = (part.class == class, part.lists.get(&id)) {

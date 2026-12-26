@@ -421,7 +421,7 @@ impl<'a> Script<'a> {
     pub(crate) fn source(self, module: Option<u32>) -> crate::code::Source {
         crate::code::Source {
             name: self.name.into(),
-            text: self.text.into_owned().into_bytes().into(),
+            text: crate::text::Text::new(self.text.into_owned().into_bytes()),
             module,
             from: self.base.map(Rc::from),
             start: self.start,
@@ -495,6 +495,8 @@ pub struct Vm {
     pub(crate) dropped: crate::shape::QuickMap<u32, Box<[u32]>>,
     /// How much code there was after some was let go last.
     pub(crate) code_left: usize,
+    /// Large scripts whose text is not packed yet.
+    pub(crate) unpacked: VecDeque<std::rc::Weak<crate::code::Source>>,
     /// Texts that `eval` has compiled, each in the place its letters give.
     pub(crate) evaluated: Vec<Option<crate::program::Evaluated>>,
     pub(crate) ordinary: crate::builtins::function::Ordinary,
@@ -638,6 +640,7 @@ impl Vm {
             targets: Vec::new(),
             dropped: Default::default(),
             code_left: 0,
+            unpacked: VecDeque::new(),
             evaluated: (0..crate::program::EVALUATED).map(|_| None).collect(),
             ordinary: crate::builtins::function::Ordinary::NOTHING,
             funcs: Vec::new(),
@@ -1046,6 +1049,8 @@ impl Vm {
         // every remembered place in the program, so it waits until enough
         // shapes have been made to be worth it.
         let shapes = self.heap.shapes.fresh > 8192;
+        // Most pages never come so far, and need not be slower for it.
+        self.heap.is_short = self.heap.live > self.limits.heap / 2;
         let finished = self.heap.sweep(&m, shapes);
         if shapes {
             self.targets.clear();
@@ -1055,7 +1060,7 @@ impl Vm {
             }
         }
         for (registry, held) in finished {
-            let cleanup = match &self.heap.obj(registry).kind {
+            let cleanup = match &self.heap.head(registry).kind {
                 Kind::Finalization(f) => f.cleanup,
                 _ => continue,
             };
@@ -1155,7 +1160,7 @@ impl Vm {
     /// Whether nothing has asked for the properties of such an object yet.
     pub fn is_unfilled(&self, o: Obj) -> bool {
         let ob = self.heap.obj(o);
-        ob.has(flag::LAZY) && matches!(ob.kind, Kind::Plain(_))
+        ob.has(flag::LAZY) && matches!(ob.kind, Kind::Plain)
     }
     /// Runs what makes native functions that were made before, from the
     /// `from`th on and in the same order, so that they are not written down
@@ -1170,8 +1175,7 @@ impl Vm {
     pub fn new_array(&mut self, elems: Vec<Value>) -> Obj {
         let shape = self.shape_of(self.intr.array_proto);
         let mut o = Object::list(shape, elems.len() as u32);
-        self.heap.note(elems.capacity() * 8);
-        o.set_elems(elems);
+        self.heap.hold(&mut o, elems);
         self.heap.object(o)
     }
     pub fn new_str(&mut self, s: &str) -> Value {
@@ -1263,14 +1267,14 @@ impl Vm {
         self.heap.object(o)
     }
     pub fn captured(&self, c: &Call, i: usize) -> Value {
-        match &self.heap.obj(c.func).kind {
+        match &self.heap.head(c.func).kind {
             Kind::NativeWith(b) => b.1[i],
             _ => Value::UNDEFINED,
         }
     }
     /// All that a native closure keeps.
     pub fn captured_all(&self, c: &Call) -> Vec<Value> {
-        match &self.heap.obj(c.func).kind {
+        match &self.heap.head(c.func).kind {
             Kind::NativeWith(b) => b.1.to_vec(),
             _ => Vec::new(),
         }
@@ -1472,7 +1476,7 @@ impl Vm {
             None => return Ok(false),
         };
         loop {
-            match &self.heap.obj(at).kind {
+            match &self.heap.head(at).kind {
                 Kind::Array(_) => return Ok(true),
                 Kind::Proxy(p) => {
                     if p.target.is_none() {
@@ -1794,8 +1798,8 @@ impl Vm {
                 return Err(self.type_error("Cannot convert undefined or null to object"));
             }
             V::Bool(b) => (self.intr.boolean_proto, Kind::Boolean(b)),
-            V::Int(n) => (self.intr.number_proto, Kind::Number(f64::from(n))),
-            V::Double(x) => (self.intr.number_proto, Kind::Number(x)),
+            V::Int(n) => (self.intr.number_proto, Kind::number(f64::from(n))),
+            V::Double(x) => (self.intr.number_proto, Kind::number(x)),
             V::String(s) => (self.intr.string_proto, Kind::StringObject(s)),
             V::Symbol(a) => (self.intr.symbol_proto, Kind::SymbolObject(a)),
             V::BigInt(b) => (self.intr.bigint_proto, Kind::BigIntObject(b)),
@@ -1851,7 +1855,7 @@ impl Vm {
     /// What the host attached to an object, when it is of this type.
     #[inline]
     pub fn host_data<T: 'static>(&self, v: Value) -> Option<&T> {
-        match &self.heap.obj(v.as_object()?).kind {
+        match &self.heap.head(v.as_object()?).kind {
             Kind::Host(b) => b.as_any().downcast_ref(),
             Kind::Error(e) => e.host.as_ref()?.as_any().downcast_ref(),
             _ => None,
@@ -2103,7 +2107,7 @@ impl Vm {
             vm.heap.push_elem(keep, item);
             Ok(())
         })?;
-        Ok(self.heap.obj_mut(keep).take_elems())
+        Ok(self.heap.take_elems(keep))
             .inspect(|list: &Vec<Value>| self.heap.temps.extend_from_slice(list))
     }
     /// Whether iterating this array gives just its elements: nobody has
@@ -2261,7 +2265,7 @@ impl Vm {
     }
     pub fn promise_state(&mut self, v: Value) -> PromiseState {
         if let Some(o) = v.as_object() {
-            if let Kind::Promise(p) = &self.heap.obj(o).kind {
+            if let Kind::Promise(p) = &self.heap.head(o).kind {
                 return match p.status {
                     PromiseStatus::Pending => PromiseState::Pending,
                     PromiseStatus::Fulfilled => PromiseState::Fulfilled(p.result),
@@ -2274,7 +2278,7 @@ impl Vm {
     /// Where an error came from: the place it was made, or else the place of
     /// the last `throw`.
     pub fn place_of(&self, error: Value) -> Option<crate::data::Place> {
-        let own = match error.as_object().map(|o| &self.heap.obj(o).kind) {
+        let own = match error.as_object().map(|o| &self.heap.head(o).kind) {
             Some(Kind::Error(e)) => match &e.place {
                 Some(p) => return Some((**p).clone()),
                 None => e.trace.first().copied(),

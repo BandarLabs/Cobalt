@@ -22,7 +22,7 @@ pub const LEEWAY: usize = 16 << 20;
 /// Bytes for everything beside the heap and for text that is laid out. Each has
 /// a limit of its own, but a page that comes to both would take more than there
 /// is.
-const WITH_TEXT: usize = 130 << 20;
+const WITH_TEXT: usize = 120 << 20;
 /// How much text may be laid out beside so much else.
 pub fn for_text(beside: usize) -> usize {
     WITH_TEXT.saturating_sub(beside)

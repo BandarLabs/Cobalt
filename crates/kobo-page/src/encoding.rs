@@ -132,7 +132,7 @@ fn encode_into(vm: &mut Vm, c: &Call) -> Res<Value> {
     let s = conv::text(vm, s)?;
     let to = c.arg(vm, 1).as_object();
     let to =
-        to.filter(|&o| matches!(&vm.heap.obj(o).kind, Kind::Typed(t) if t.kind == ElemKind::U8));
+        to.filter(|&o| matches!(&vm.heap.head(o).kind, Kind::Typed(t) if t.kind == ElemKind::U8));
     let Some(to) = to else {
         return Err(vm.type_error("The second argument is not a Uint8Array."));
     };

@@ -69,7 +69,7 @@ fn random_values(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_single(vm, c, &CRYPTO)?;
     need(vm, c, 1)?;
     let v = c.arg(vm, 0);
-    let kind = v.as_object().map(|o| (o, &vm.heap.obj(o).kind));
+    let kind = v.as_object().map(|o| (o, &vm.heap.head(o).kind));
     let o = match kind {
         Some((o, Kind::Typed(t)))
             if !matches!(t.kind, ElemKind::F16 | ElemKind::F32 | ElemKind::F64) =>

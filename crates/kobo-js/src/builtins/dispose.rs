@@ -220,7 +220,7 @@ pub(crate) fn dispose_next(
 const ASYNC: u32 = 1;
 
 fn stack_of(vm: &Vm, v: Value, is_async: bool) -> Option<Obj> {
-    v.as_object().filter(|&o| match &vm.heap.obj(o).kind {
+    v.as_object().filter(|&o| match &vm.heap.head(o).kind {
         Kind::Dispose(d) => d.is_async == is_async,
         _ => false,
     })

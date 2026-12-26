@@ -302,6 +302,18 @@ fn an_object_is_as_large_as_a_frame_once_its_page_is_there() {
     assert!(says(&mut p, "o.offsetWidth < 200") == "true");
 }
 
+#[test]
+fn what_stands_in_an_object_has_no_box_once_the_page_of_the_object_is_there() {
+    let mut p = page("<object id=o><embed id=e><b id=b>nothing</b></object>");
+    let boxes = "[e, b].map(x => x.getClientRects().length).join()";
+    assert_eq!(says(&mut p, boxes), "1,1");
+    says(&mut p, "o.data = 'data:text/html,<p>x'");
+    p.run(std::time::Duration::from_millis(100));
+    assert_eq!(says(&mut p, boxes), "0,0");
+    says(&mut p, "o.data = ''");
+    assert_eq!(says(&mut p, boxes), "1,1");
+}
+
 /// A page that is still being read, with fonts to lay it out by.
 fn beginning(html: &str) -> LivePage {
     let options = Options {

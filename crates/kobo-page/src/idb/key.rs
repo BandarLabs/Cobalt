@@ -40,7 +40,7 @@ impl Key {
             Key::Number(n) => Value::num(*n),
             Key::Date(t) => {
                 let proto = vm.intr.date_proto;
-                vm.new_with(proto, Kind::Date(*t)).into()
+                vm.new_with(proto, Kind::date(*t)).into()
             }
             Key::Text(t) => conv::value(vm, t),
             Key::Bytes(b) => vm.new_buffer(b.clone()).into(),
@@ -135,6 +135,7 @@ fn convert(vm: &mut Vm, v: Value, seen: &mut Vec<Obj>, loose: bool) -> Res<Optio
         return Ok(None);
     };
     if let Kind::Date(t) = vm.heap.obj(o).kind {
+        let t = t.0;
         return Ok((!t.is_nan()).then_some(Key::Date(t)));
     }
     if let Some(b) = streams::buffer::source(vm, v)? {

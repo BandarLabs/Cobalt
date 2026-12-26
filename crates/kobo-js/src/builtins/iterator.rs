@@ -103,7 +103,7 @@ pub(crate) fn init(vm: &mut Vm) {
         vm.new_native(Atom::EMPTY, 1, forget_result),
     ];
     let steps = steps.iter().map(|&f| f.into()).collect();
-    vm.heap.obj_mut(bridge).set_elems(steps);
+    vm.heap.give_elems(bridge, steps);
 }
 
 // ---- The constructor and the odd accessors ----
@@ -256,7 +256,7 @@ fn new_helper(vm: &mut Vm, op: Op, target: Value, count: u64, extra: [Value; 3])
 }
 
 fn load(vm: &Vm, o: Obj) -> Option<Helper> {
-    let Kind::Iter(d) = &vm.heap.obj(o).kind else {
+    let Kind::Iter(d) = &vm.heap.head(o).kind else {
         return None;
     };
     if !matches!(
@@ -488,7 +488,7 @@ fn advance(vm: &mut Vm, o: Obj, h: &Helper) -> Res<Step> {
                     return Ok(Step::End);
                 };
                 if vm.heap.obj(last).elems().len() as u64 == h.count {
-                    vm.heap.obj_mut(last).shift_elem();
+                    vm.heap.shift_elem(last);
                 }
                 push(vm, last, v)?;
                 let elems = vm.heap.obj(last).elems();
@@ -994,7 +994,7 @@ fn from(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// What an object of the given kind stands for.
 fn underlying(vm: &mut Vm, v: Value, kind: IterKind) -> Res<IterRec> {
     if let Some(o) = v.as_object() {
-        if let Kind::Iter(d) = &vm.heap.obj(o).kind {
+        if let Kind::Iter(d) = &vm.heap.head(o).kind {
             if d.kind == kind {
                 return Ok(IterRec {
                     iter: d.target,
@@ -1077,7 +1077,7 @@ fn rec_at(vm: &Vm, open: Obj, i: usize) -> IterRec {
 /// Marks an iterator as no longer open. Its `next` may be running, so the
 /// object stays protected.
 fn shut(vm: &mut Vm, open: Obj, i: usize) {
-    if let Some(v) = vm.heap.obj_mut(open).elem_mut(i * 2) {
+    if let Some(v) = vm.heap.elem_mut(open, i * 2) {
         let old = std::mem::replace(v, Value::UNDEFINED);
         vm.root(old);
     }

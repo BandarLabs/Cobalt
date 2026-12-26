@@ -10,7 +10,7 @@ use super::round::{self, Kind as Loop, Start};
 use crate::atom::{sym, Atom, View};
 use crate::code::{ArgsObject, Op};
 use crate::data::{IterData, IterKind, Kind};
-use crate::heap::{flag, Object};
+use crate::heap::{flag, Ob};
 use crate::number;
 use crate::shape::attr;
 use crate::value::{Obj, Res, Str, Throw, Value};
@@ -51,7 +51,7 @@ fn key(vm: &mut Vm, k: u64) -> Atom {
 }
 /// The element, when it is there and reading it runs nothing.
 #[inline(always)]
-fn elem(ob: &Object, k: u64) -> Option<Value> {
+fn elem(ob: Ob, k: u64) -> Option<Value> {
     if ob.has(flag::EXOTIC) || k >= FAR {
         return None;
     }
@@ -382,7 +382,7 @@ impl Out {
     fn room(&self, vm: &mut Vm, n: usize) -> Res<()> {
         if self.ours {
             vm.reserve(n * 8)?;
-            if n > crate::heap::INLINE {
+            if n > crate::heap::INSIDE {
                 vm.heap.elems_mut(self.a).reserve_exact(n);
                 vm.heap.note(n * 8);
             }
@@ -491,7 +491,7 @@ fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     vm.heap.note(elems.capacity() * 8);
     let a = vm.new_with(proto, Kind::Array(len));
-    vm.heap.obj_mut(a).set_elems(elems);
+    vm.heap.give_elems(a, elems);
     Ok(a.into())
 }
 
@@ -660,7 +660,7 @@ fn state(vm: &Vm, st: Obj, i: usize) -> Value {
     vm.heap.obj(st).elems().get(i).copied().unwrap_or_default()
 }
 fn set_state(vm: &mut Vm, st: Obj, i: usize, v: Value) {
-    if let Some(place) = vm.heap.obj_mut(st).elem_mut(i) {
+    if let Some(place) = vm.heap.elem_mut(st, i) {
         *place = v;
     }
 }
@@ -892,7 +892,7 @@ pub(crate) fn fast_fill(vm: &mut Vm, o: Obj, i: u32, v: Value) -> bool {
     if vm.heap.obj(o).elems().len() < i || open(vm, o).is_none_or(|len| i >= len) {
         return false;
     }
-    match vm.heap.obj_mut(o).elem_mut(i) {
+    match vm.heap.elem_mut(o, i) {
         Some(place) => *place = v,
         None => vm.heap.push_elem(o, v),
     }
@@ -902,7 +902,7 @@ pub(crate) fn fast_fill(vm: &mut Vm, o: Obj, i: u32, v: Value) -> bool {
 /// is not protected from the collector: whoever keeps it does that.
 #[inline]
 pub(crate) fn fast_pop(vm: &mut Vm, o: Obj) -> Option<Value> {
-    let ob = vm.heap.obj_mut(o);
+    let ob = vm.heap.obj(o);
     let Kind::Array(len) = ob.kind else {
         return None;
     };
@@ -912,8 +912,8 @@ pub(crate) fn fast_pop(vm: &mut Vm, o: Obj) -> Option<Value> {
     if ob.elems().last().is_some_and(|v| v.is_empty()) {
         return None;
     }
-    ob.kind = Kind::Array(len - 1);
-    ob.pop_elem()
+    vm.heap.obj_mut(o).kind = Kind::Array(len - 1);
+    vm.heap.pop_elem(o)
 }
 
 /// The functions that a step of a script can do in place of a call.
@@ -975,7 +975,7 @@ fn shift(vm: &mut Vm, c: &Call) -> Res<Value> {
     if let Some(n) = open_full(vm, o) {
         // One move of memory. For a queue of thousands that is still less
         // than what the script does with the element it took.
-        let v = vm.heap.obj_mut(o).shift_elem().unwrap_or(Value::EMPTY);
+        let v = vm.heap.shift_elem(o).unwrap_or(Value::EMPTY);
         set_len(vm, o, n - 1);
         return Ok(if v.is_empty() {
             Value::UNDEFINED
@@ -1112,7 +1112,7 @@ fn splice(vm: &mut Vm, c: &Call) -> Res<Value> {
         let before = vm.heap.obj(o).room();
         let taken: Vec<Value> = if new.len() == to - from {
             // Nothing after the piece has to move.
-            let elems = vm.heap.obj_mut(o).elems_in_place();
+            let elems = vm.heap.elems_in_place(o);
             let taken = elems[from..to].to_vec();
             elems[from..to].copy_from_slice(&new);
             taken
@@ -1273,7 +1273,7 @@ fn flatten(
         level.k += 1;
         let Some(mut v) = found else {
             levels.pop();
-            vm.heap.obj_mut(keep).pop_elem();
+            vm.heap.pop_elem(keep);
             continue;
         };
         let deep = levels.len();
@@ -1353,8 +1353,7 @@ fn copy_within(vm: &mut Vm, c: &Call) -> Res<Value> {
     if open_full(vm, o).is_some_and(|n| n as u64 == len) {
         let (from, to, count) = (from as usize, to as usize, count as usize);
         vm.heap
-            .obj_mut(o)
-            .elems_in_place()
+            .elems_in_place(o)
             .copy_within(from..from + count, to);
         return Ok(o.into());
     }
@@ -1407,7 +1406,7 @@ fn fill(vm: &mut Vm, c: &Call) -> Res<Value> {
                 elems.reserve_exact(end - have);
                 elems.resize(end, v);
             }
-            vm.heap.obj_mut(o).elems_in_place()[start..end.min(have)].fill(v);
+            vm.heap.elems_in_place(o)[start..end.min(have)].fill(v);
             note_growth(vm, o, before);
             return Ok(o.into());
         }
@@ -1423,7 +1422,7 @@ fn reverse(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (o, len) = this_len(vm, c)?;
     work(vm, o);
     if open_full(vm, o).is_some_and(|n| n as u64 == len) {
-        vm.heap.obj_mut(o).elems_in_place().reverse();
+        vm.heap.elems_in_place(o).reverse();
         return Ok(o.into());
     }
     let mark = vm.mark();
@@ -1517,7 +1516,7 @@ fn to_reversed(vm: &mut Vm, c: &Call) -> Res<Value> {
     let out = Out::new(vm, len)?;
     if plain(vm, o) {
         copy_filled(vm, &out, 0, o, 0, len)?;
-        vm.heap.obj_mut(out.a).elems_in_place().reverse();
+        vm.heap.elems_in_place(out.a).reverse();
         return Ok(out.a.into());
     }
     for k in 0..len {
@@ -2215,10 +2214,10 @@ fn sort(vm: &mut Vm, c: &Call) -> Res<Value> {
     let count = sorted.len();
     if open(vm, o).is_some_and(|n| n as u64 == len) {
         // Holes are gone from it and nothing is added, so there is room.
-        let elems = vm.heap.obj_mut(o).elems_in_place();
+        let elems = vm.heap.elems_in_place(o);
         if elems.len() >= count {
             elems[..count].copy_from_slice(&sorted);
-            vm.heap.obj_mut(o).cut_elems(count);
+            vm.heap.cut_elems(o, count);
         } else {
             let before = vm.heap.obj(o).room();
             *vm.heap.elems_mut(o) = sorted;
@@ -2648,7 +2647,7 @@ fn iterate(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// One step of an array iterator without a result object: the next value,
 /// or nothing at the end. `None` when `iter` is something else.
 pub(crate) fn fast_next(vm: &mut Vm, iter: Obj) -> Option<Res<Option<Value>>> {
-    let (kind, target, at) = match &vm.heap.obj(iter).kind {
+    let (kind, target, at) = match &vm.heap.head(iter).kind {
         Kind::Iter(d)
             if matches!(
                 d.kind,

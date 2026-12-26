@@ -188,7 +188,7 @@ pub fn forget_adopted(vm: &mut Vm, root: NodeId) {
         return;
     };
     if s.adopted_in.insert(root, doc) != Some(doc) {
-        vm.heap.obj_mut(list).cut_elems(0);
+        vm.heap.cut_elems(list, 0);
     }
 }
 pub fn adopted(vm: &mut Vm, root: NodeId) -> Vec<Rc<Sheet>> {

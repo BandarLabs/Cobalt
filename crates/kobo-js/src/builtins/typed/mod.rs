@@ -84,7 +84,7 @@ fn place<const KIND: u8>(ob: &Object, i: usize) -> Option<(Obj, usize)> {
 pub(crate) fn quick_get<const KIND: u8>(heap: &Heap, ob: &Object, i: usize) -> Option<Value> {
     let kind = const { ElemKind::ALL[KIND as usize] };
     let (buffer, at) = place::<KIND>(ob, i)?;
-    let Kind::Buffer(b) = &heap.obj(buffer).kind else {
+    let Kind::Buffer(b) = &heap.head(buffer).kind else {
         return None;
     };
     // A buffer that has shrunk takes a view away as a whole.
@@ -99,9 +99,8 @@ pub(crate) fn quick_get<const KIND: u8>(heap: &Heap, ob: &Object, i: usize) -> O
 pub(crate) fn quick_put<const KIND: u8>(heap: &mut Heap, o: Value, i: usize, v: Value) -> bool {
     let kind = const { ElemKind::ALL[KIND as usize] };
     let Some((buffer, at)) = heap
-        .objects
-        .get(o.object_place())
-        .and_then(|ob| place::<KIND>(ob, i))
+        .at(o.object_place())
+        .and_then(|ob| place::<KIND>(ob.head, i))
     else {
         return false;
     };
@@ -128,7 +127,7 @@ impl Vm {
     /// Views always point at a buffer; nothing else is ever put there.
     #[inline(always)]
     fn buf(&self, o: Obj) -> &BufferData {
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Buffer(b) => b,
             _ => unreachable!("a view without a buffer"),
         }
@@ -171,7 +170,7 @@ impl Vm {
     /// What a typed array looks at and how, if `o` is one.
     #[inline]
     pub fn typed_data(&self, o: Obj) -> Option<TypedData> {
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Typed(t) => Some(**t),
             _ => None,
         }
@@ -180,7 +179,7 @@ impl Vm {
     /// (or no typed array).
     #[inline]
     pub fn typed_len(&self, o: Obj) -> Option<usize> {
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Typed(t) => self.view_len(t),
             _ => None,
         }
@@ -189,7 +188,7 @@ impl Vm {
     /// `getOwnPropertyDescriptor` says so.
     #[inline]
     pub fn typed_immutable(&self, o: Obj) -> bool {
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Typed(t) => self.buf(t.buffer).immutable,
             _ => false,
         }
@@ -197,7 +196,7 @@ impl Vm {
     /// Element `i`, or `None` outside the array.
     #[inline]
     pub fn typed_get(&mut self, o: Obj, i: usize) -> Option<Value> {
-        let Kind::Typed(t) = &self.heap.obj(o).kind else {
+        let Kind::Typed(t) = &self.heap.head(o).kind else {
             return None;
         };
         let kind = t.kind;
@@ -249,7 +248,7 @@ impl Vm {
     /// converted, only when the buffer is immutable: strict code then throws.
     #[inline]
     pub fn typed_put(&mut self, o: Obj, i: usize, v: Value) -> Res<bool> {
-        let Kind::Typed(t) = &self.heap.obj(o).kind else {
+        let Kind::Typed(t) = &self.heap.head(o).kind else {
             return Ok(true);
         };
         let t = **t;
@@ -347,7 +346,7 @@ impl Vm {
     /// The bytes of an `ArrayBuffer` or `SharedArrayBuffer`, or those a view
     /// covers.
     pub fn buffer_bytes(&self, o: Obj) -> Option<&[u8]> {
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Buffer(b) => Some(&b.bytes),
             Kind::Typed(t) | Kind::DataView(t) => Some(self.view_bytes(t)),
             _ => None,

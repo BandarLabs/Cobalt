@@ -1369,6 +1369,7 @@ fn finish(vm: &mut Vm, id: u64) {
                 // What stands in the element is shown instead.
                 release(vm, n);
                 remove(vm, n);
+                crate::boxes::resized(page(vm), n);
                 let _ = in_realm_of(vm, n, |vm| fire(vm, Target::Node(n), "error", QUIET));
                 return;
             }

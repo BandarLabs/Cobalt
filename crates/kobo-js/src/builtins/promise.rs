@@ -842,7 +842,7 @@ fn store(vm: &mut Vm, c: &Call, make: impl FnOnce(&mut Vm) -> Value) -> Option<(
         return None;
     }
     let v = make(vm);
-    *vm.heap.obj_mut(values).elem_mut(index)? = v;
+    *vm.heap.elem_mut(values, index)? = v;
     Some((state, count(vm, state, -1)))
 }
 fn all_element(vm: &mut Vm, c: &Call) -> Res<Value> {

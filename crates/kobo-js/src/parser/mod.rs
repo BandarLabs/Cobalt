@@ -168,6 +168,8 @@ struct Parser<'a> {
     last_yield: u32,
     await_name: u32,
     fn_eval: bool,
+    /// The function that ends next has its home object among its names.
+    asks_home: bool,
     inner_eval: bool,
     /// While reading a function again: its record, and the next of the
     /// functions inside it.
@@ -260,6 +262,7 @@ fn run(
         last_yield: NO,
         await_name: NO,
         fn_eval: false,
+        asks_home: false,
         inner_eval: false,
         again: None,
         next_arrow: NO,

@@ -136,8 +136,10 @@ fn svg(b: &[u8]) -> Look {
             rest = &rest[i + name.len()..];
             if let Some(v) = after.strip_prefix('=').filter(|_| before) {
                 let v = v.trim_start();
-                let quote = v.chars().next()?;
-                return v[1..].split(quote).next();
+                // Broken files have anything here, also letters of several
+                // bytes.
+                let quote = v.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+                return v.strip_prefix(quote)?.split(quote).next();
             }
         }
         None
@@ -225,5 +227,22 @@ mod tests {
             Look::Drawing(150, 150, [false; 2], true)
         );
         assert_eq!(look(b"<svg width='10' height='20px'>"), Look::Size(10, 20));
+    }
+
+    #[test]
+    fn a_drawing_with_a_broken_first_tag_does_not_stop_the_page() {
+        for broken in [
+            "<svg width=\u{e9}\u{e9}>",
+            "<svg width=\u{1f600}",
+            "<svg width=10>",
+            "<svg width=",
+            "<svg width='",
+        ] {
+            look(broken.as_bytes());
+        }
+        assert_eq!(
+            look("<svg width=\u{e9} viewBox='0 0 100 100'>".as_bytes()),
+            Look::Drawing(150, 150, [false; 2], true)
+        );
     }
 }

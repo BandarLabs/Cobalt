@@ -211,7 +211,7 @@ impl Vm {
 
     /// Runs what is behind a name of a namespace before its value is read.
     pub(crate) fn run_late(&mut self, o: Obj, key: Atom) -> Res<()> {
-        let Kind::Namespace(ns) = &self.heap.obj(o).kind else {
+        let Kind::Namespace(ns) = &self.heap.head(o).kind else {
             return Ok(());
         };
         let m = ns.module;

@@ -26,7 +26,7 @@ impl Vm {
     fn trap(&mut self, o: Obj, name: Atom) -> Res<Trap> {
         // A chain of prototypes that leads through a proxy need not end.
         self.tick()?;
-        let (target, handler, ahead) = match &self.heap.obj(o).kind {
+        let (target, handler, ahead) = match &self.heap.head(o).kind {
             Kind::Proxy(p) => (p.target, p.handler, p.ahead),
             _ => (Obj::NONE, Obj::NONE, None),
         };
@@ -70,7 +70,7 @@ impl Vm {
     }
     /// The object a stand-in keeps; `None` for every other object.
     pub fn stand_in_target(&self, o: Obj) -> Option<Obj> {
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Proxy(p) if p.ahead.is_some() => Some(p.target),
             _ => None,
         }

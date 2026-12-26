@@ -48,13 +48,13 @@ fn this_set(vm: &mut Vm, c: &Call) -> Res<Obj> {
 }
 
 fn get(vm: &Vm, o: Obj, key: WeakKey) -> Option<Value> {
-    match &vm.heap.obj(o).kind {
+    match &vm.heap.head(o).kind {
         Kind::WeakMap(d) | Kind::WeakSet(d) => d.entries.get(&key).copied(),
         _ => None,
     }
 }
 fn put(vm: &mut Vm, o: Obj, key: WeakKey, v: Value) -> Res<()> {
-    let (len, room) = match &vm.heap.obj(o).kind {
+    let (len, room) = match &vm.heap.head(o).kind {
         Kind::WeakMap(d) | Kind::WeakSet(d) => (d.entries.len(), d.entries.capacity()),
         _ => return Ok(()),
     };
@@ -209,7 +209,7 @@ fn ref_constructor(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(o.into())
 }
 fn ref_deref(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let kind = c.this.as_object().map(|o| &vm.heap.obj(o).kind);
+    let kind = c.this.as_object().map(|o| &vm.heap.head(o).kind);
     let Some(Kind::WeakRef(target)) = kind else {
         return Err(wrong_this(vm, "WeakRef", c.this));
     };

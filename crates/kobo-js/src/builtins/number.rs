@@ -9,7 +9,7 @@ use crate::vm::{Call, Vm, MAX_SAFE};
 
 pub(crate) fn init(vm: &mut Vm) {
     let object_proto = vm.intr.object_proto;
-    let proto = vm.new_with(object_proto, Kind::Number(0.0));
+    let proto = vm.new_with(object_proto, Kind::number(0.0));
     vm.intr.number_proto = proto;
     let ctor = vm.def_class("Number", 1, construct, proto);
 
@@ -56,7 +56,7 @@ fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(Value::num(x));
     }
     let proto = vm.proto_from(c.new_target, |i| i.number_proto)?;
-    Ok(vm.new_with(proto, Kind::Number(x)).into())
+    Ok(vm.new_with(proto, Kind::number(x)).into())
 }
 
 /// ThisNumberValue.
@@ -66,7 +66,7 @@ fn this_number(vm: &mut Vm, c: &Call, method: &str) -> Res<f64> {
     }
     if let Some(o) = c.this.as_object() {
         if let Kind::Number(x) = vm.heap.obj(o).kind {
-            return Ok(x);
+            return Ok(x.0);
         }
     }
     Err(vm.type_error(&format!(

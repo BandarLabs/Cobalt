@@ -734,7 +734,7 @@ pub static IMAGE_DATA: Interface = Interface {
     make: Some((2, |vm, c| {
         need(vm, c, 2)?;
         let (first, second, third) = (c.arg(vm, 0), c.arg(vm, 1), c.arg(vm, 2));
-        let given = first.as_object().map(|o| &vm.heap.obj(o).kind);
+        let given = first.as_object().map(|o| &vm.heap.head(o).kind);
         let clamped = matches!(given, Some(Kind::Typed(t)) if t.kind == ElemKind::U8Clamped);
         let data = if clamped {
             let key = vm.intern("length");

@@ -5883,7 +5883,7 @@ mod tests {
         let v = vm.eval_script(kept, "test").expect("runs");
         assert_eq!(vm.describe(v), "kept100");
         let o = o.as_object().expect("an object");
-        vm.heap.obj_mut(o).set_kind(crate::data::Kind::Date(0.0));
+        vm.heap.obj_mut(o).kind = crate::data::Kind::date(0.0);
         let v = vm
             .eval_script("o.f = 1; o.e[0] + o.f", "test")
             .expect("runs");

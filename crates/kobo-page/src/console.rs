@@ -300,7 +300,7 @@ fn look(vm: &mut Vm, v: Value, depth: usize, out: &mut String) {
         out.push_str(&s);
         return;
     }
-    match &vm.heap.obj(o).kind {
+    match &vm.heap.head(o).kind {
         Kind::Proxy(_) => return out.push_str("Proxy"),
         Kind::Error(_) => {
             let text = vm.stack_text(v).unwrap_or_default();

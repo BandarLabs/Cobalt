@@ -282,7 +282,9 @@ impl Vm {
     pub(crate) fn too_early_slot(&mut self, code: &Code, pc: u32, _depth: u16, slot: u16) -> Throw {
         let t = &self.funcs[code.func as usize];
         let at = code.position(pc) as usize;
-        let text = &t.source.text[at.min(t.source.text.len())..];
+        // Longer names are not worth reading the rest of the script for.
+        let text = t.source.text.part(at, at.saturating_add(1000));
+        let text = text.get(at..).unwrap_or(&[]);
         let end = text
             .iter()
             .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$'))
@@ -391,7 +393,7 @@ impl Vm {
                     }
                     Kind::Proxy(_) | Kind::Namespace(_) | Kind::Page { .. } => false,
                     // Not filled in yet; see `Vm::new_unfilled`.
-                    Kind::Plain(_) => false,
+                    Kind::Plain => false,
                     Kind::StringObject(_) => key != Atom::LENGTH,
                     Kind::Typed(_) => self.typed_key(key).is_none(),
                     _ => true,
@@ -895,11 +897,8 @@ impl Vm {
             literal.shape.set(shape);
         }
         let mut o = Object::new(shape, Kind::PLAIN);
-        let n = literal.keys.len();
-        self.heap.make_slots(&mut o, n);
-        for i in 0..n {
-            o.add_slot(i as u32, self.stack.get(first + i));
-        }
+        let values = self.stack.part(first, literal.keys.len());
+        self.heap.make_slots(&mut o, values.iter().map(Cell::get));
         self.heap.raw_object(o)
     }
     pub(crate) fn raw_array(&mut self, at: usize, n: usize) -> Obj {
@@ -923,8 +922,7 @@ impl Vm {
     pub(crate) fn raw_array_of(&mut self, elems: Vec<Value>) -> Obj {
         let shape = self.shape_of(self.intr.array_proto);
         let mut o = Object::list(shape, elems.len() as u32);
-        self.heap.note(elems.capacity() * 8);
-        o.set_elems(elems);
+        self.heap.hold(&mut o, elems);
         self.heap.raw_object(o)
     }
     /// Adds to an array a literal is still making. [`Value::EMPTY`] is a hole.
@@ -1031,14 +1029,7 @@ impl Vm {
             (true, true) => (self.intr.async_generator_function_proto, 0),
         };
         let shape = self.shape_of(proto);
-        let mut o = Object::new(
-            shape,
-            Kind::Closure {
-                func,
-                env,
-                home: Obj::NONE,
-            },
-        );
+        let mut o = Object::new(shape, Kind::Closure { func, env });
         o.flags = flag::CALLABLE | flag::LAZY | more;
         self.heap.raw_object(o)
     }
@@ -1055,8 +1046,10 @@ impl Vm {
         Ok(())
     }
     pub(crate) fn set_home(&mut self, f: Obj, to: Obj) {
-        if let Kind::Closure { home, .. } = &mut self.heap.obj_mut(f).kind {
-            *home = to;
+        if let Kind::Closure { func, .. } = self.heap.head(f).kind {
+            if self.funcs[func as usize].info.asks_home {
+                self.heap.set_home(f, to);
+            }
         }
     }
     pub(crate) fn make_class(
@@ -1090,16 +1083,10 @@ impl Vm {
         };
         let proto = self.new_with(proto_parent, Kind::PLAIN);
         let shape = self.shape_of(ctor_parent);
-        let mut c = Object::new(
-            shape,
-            Kind::Closure {
-                func,
-                env,
-                home: proto,
-            },
-        );
+        let mut c = Object::new(shape, Kind::Closure { func, env });
         c.flags = flag::CALLABLE | flag::CONSTRUCTOR | flag::CLASS | flag::LAZY;
         let c = self.heap.object(c);
+        self.set_home(c, proto);
         self.write_lazy(c);
         self.put_new(c, Atom::PROTOTYPE, proto.into(), 0);
         self.put_new(proto, Atom::CONSTRUCTOR, c.into(), attr::HIDDEN);

@@ -419,7 +419,7 @@ impl Shelf {
         if self.kept >= most {
             self.kept = 0;
             for w in &mut self.words {
-                *w = HashMap::new();
+                *w = super::Words::default();
             }
         }
         let style = self.styles[n].clone();

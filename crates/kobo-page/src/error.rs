@@ -194,7 +194,7 @@ pub static CLONER: Cloner = Cloner {
         else {
             return Ok(None);
         };
-        let made = match &vm.heap.obj(o).kind {
+        let made = match &vm.heap.head(o).kind {
             Kind::Error(e) => copy_of(e),
             _ => ErrorData::default(),
         };

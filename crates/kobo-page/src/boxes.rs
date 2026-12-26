@@ -958,6 +958,13 @@ impl Work<'_> {
             return;
         };
         let (kind, inside) = sizes::of(self.vm, &*self.fonts, n, &dress, &mut self.b.pictured);
+        let shows_kids = dress.look.display != Display::Column && !dress.look.skips_contents;
+        let open = shows_kids && matches!(inside, Inside::Kids);
+        if self.b.rec(n).is_some_and(|r| r.open != open) {
+            // An `object` shows its own page now instead of what stands in it,
+            // or the other way round.
+            return self.build(n, true);
+        }
         let spans = sizes::spans(page(self.vm), n);
         if let Some(d) = self.doc_of(n) {
             d.flow.set_kind(id, kind);

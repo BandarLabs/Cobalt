@@ -29,11 +29,16 @@ pub type Sparse = BTreeMap<u32, Elem>;
 pub struct Bound {
     pub target: Obj,
     pub this: Value,
-    pub args: Vec<Value>,
+    pub args: Box<[Value]>,
+    /// What its `length` is and the name of the function it stands for, until
+    /// somebody asks for either. Pages bind functions by the ten thousand.
+    pub length: u32,
+    pub name: Str,
 }
 impl Trace for Bound {
     fn trace(&self, m: &mut Marker) {
         m.object(self.target);
+        m.value(self.name.into());
         m.value(self.this);
         m.values(&self.args);
     }
@@ -101,15 +106,22 @@ pub struct MapData {
     /// one form only: whole numbers as integers, and no minus zero.
     pub entries: Vec<(Value, Value)>,
     /// Open addressing. Empty while there are few entries.
-    pub index: Vec<MapSlot>,
-    pub live: usize,
+    pub index: Box<[MapSlot]>,
+    pub live: u32,
     /// Every entry before this place is deleted, so that taking entries from
     /// the front again and again does not walk over the gap each time.
-    pub first: usize,
-    /// Every entry has a serial number that is never used twice, and a walk
-    /// in progress remembers the number it wants next: that survives the
-    /// table being squeezed, emptied and filled again. An entry's number is
-    /// `base` plus its place while `serials` is empty.
+    pub first: u32,
+    /// Only for a table that has been squeezed or emptied: pages have tens of
+    /// thousands of them, nearly all small and only ever added to.
+    pub past: Option<Box<MapPast>>,
+}
+/// Every entry has a serial number that is never used twice, and a walk in
+/// progress remembers the number it wants next: that survives the table being
+/// squeezed, emptied and filled again. In a table without this it is the place
+/// of the entry.
+#[derive(Default, Clone)]
+pub struct MapPast {
+    /// An entry's number is `base` plus its place while `serials` is empty.
     pub base: u64,
     /// The number the next entry gets.
     pub next: u64,
@@ -133,7 +145,11 @@ impl Trace for MapData {
     fn bytes(&self) -> usize {
         std::mem::size_of::<MapData>()
             + self.entries.capacity() * 16
-            + (self.index.capacity() + self.serials.capacity()) * 8
+            + self.index.len() * 8
+            + self
+                .past
+                .as_ref()
+                .map_or(0, |p| 40 + p.serials.capacity() * 8)
     }
 }
 
@@ -497,17 +513,14 @@ pub trait HostData: std::any::Any {
 pub enum Kind {
     /// An unused place in the table. Never seen outside the heap.
     Free,
-    /// Nothing but properties. The value is that of the slot behind those in
-    /// the object itself, as long as it is the last one: many objects have
-    /// just one name more than fits there.
-    Plain(Value),
+    /// Nothing but properties.
+    Plain,
     /// The array's `length`. Elements past the end of `elems` are holes.
     Array(u32),
     /// A function written in JavaScript.
     Closure {
         func: u32,
         env: Env,
-        home: Obj,
     },
     /// A function of the engine or the host: its place in the table of
     /// native functions and a number of its own.
@@ -522,11 +535,11 @@ pub enum Kind {
     Arguments,
     MappedArguments(Box<Mapped>),
     Boolean(bool),
-    Number(f64),
+    Number(Num),
     StringObject(Str),
     SymbolObject(Atom),
     BigIntObject(Big),
-    Date(f64),
+    Date(Num),
     RegExp(Box<RegExpData>),
     Map(Box<MapData>),
     Set(Box<MapData>),
@@ -556,8 +569,20 @@ pub enum Kind {
         id: u32,
     },
 }
+/// A number that may lie on any four bytes. With whole ones every object on a
+/// 32 bit machine would have to begin on eight, and be four bytes longer.
+#[derive(Clone, Copy, Debug)]
+#[repr(C, packed(4))]
+pub struct Num(pub f64);
+
 impl Kind {
-    pub const PLAIN: Kind = Kind::Plain(Value::UNDEFINED);
+    pub fn number(x: f64) -> Kind {
+        Kind::Number(Num(x))
+    }
+    pub fn date(time: f64) -> Kind {
+        Kind::Date(Num(time))
+    }
+    pub const PLAIN: Kind = Kind::Plain;
     /// The kind of an object that holds something of the host's.
     pub fn host(data: impl HostData) -> Kind {
         Kind::Host(Box::new(Box::new(data)))

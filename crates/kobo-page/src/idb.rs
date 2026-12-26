@@ -608,7 +608,7 @@ fn range_of(vm: &mut Vm, v: Value, all: bool) -> Res<Range> {
 /// list of options.
 fn may_be_range(vm: &mut Vm, v: Value) -> bool {
     let Some(o) = v.as_object() else { return true };
-    let kind = &vm.heap.obj(o).kind;
+    let kind = &vm.heap.head(o).kind;
     vm.host_data::<RangeData>(v).is_some()
         || matches!(kind, Kind::Date(_) | Kind::Array(_) | Kind::Buffer(_))
         || matches!(kind, Kind::Typed(_) | Kind::DataView(_))

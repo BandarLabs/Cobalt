@@ -9,13 +9,15 @@
 
 use crate::atom::{Atom, Atoms, View};
 use crate::bigint::BigInt;
+use crate::blocks::{Block, Blocks};
 use crate::data::{Kind, Sparse, Trace, WeakKey};
 use crate::realm::RealmId;
 use crate::shape::{QuickMap, ShapeId, Shapes};
 use crate::value::{Big, Env, Obj, Str, Value, V};
 
-/// Property values kept inside the object itself; the rest go to `over`.
-pub const INLINE: usize = 4;
+/// Up to this many elements a list has in its block, where others have the
+/// values of their names.
+pub const INSIDE: usize = 7;
 
 pub mod flag {
     pub const NOT_EXTENSIBLE: u16 = 1;
@@ -41,23 +43,28 @@ pub mod flag {
     pub const CLASS: u16 = 1024;
     /// The prototype cannot be changed.
     pub const FIXED_PROTO: u16 = 2048;
-    /// A list without named properties whose elements, up to [`super::INLINE`]
-    /// of them, are in the object itself. Their count is in the three bits
-    /// below this one.
+    /// A list without named properties whose elements, up to
+    /// [`super::INSIDE`] of them, are in its block. Their count is in the
+    /// three bits below this one.
     pub const INSIDE: u16 = 1 << 15;
+    /// The same place in a function, which is no array, says that its home
+    /// object is in [`super::Heap::home`].
+    pub const HOME: u16 = FIXED_LENGTH;
 }
 const COUNT: u32 = 12;
 const ONE: u16 = 1 << COUNT;
 
-/// Sixty-four bytes: what most accesses need sits side by side, and finding
-/// an object by its number takes a shift.
+/// What all objects have. A page makes a million of them, so it is as small as
+/// it can be, and the values lie elsewhere.
 #[repr(C)]
 pub struct Object {
     pub shape: ShapeId,
     pub flags: u16,
     /// The realm it was made in.
     pub realm: RealmId,
-    inline: [Value; INLINE],
+    /// Where the values of its named properties are, or the elements of a
+    /// short list.
+    pub(crate) block: Block,
     rest: Option<Box<Rest>>,
     pub kind: Kind,
 }
@@ -66,17 +73,15 @@ pub struct Object {
 /// in it were empty, and gets it when something is to be written.
 #[derive(Default)]
 pub struct Rest {
-    over: Vec<Value>,
     /// Index properties from 0 without gaps in the table (holes are
     /// [`Value::EMPTY`]), all plain writable values, unless the flags above
-    /// say otherwise. They are reached through [`Object::elems`], as a short
-    /// list has them elsewhere.
+    /// say otherwise. They are reached through [`Ob::elems`], as a short list
+    /// has them elsewhere.
     elems: Vec<Value>,
     /// When present, holds every index property and `elems` is empty.
     pub sparse: Option<Box<Sparse>>,
 }
 static NO_REST: Rest = Rest {
-    over: Vec::new(),
     elems: Vec::new(),
     sparse: None,
 };
@@ -90,18 +95,6 @@ impl std::ops::Deref for Object {
         }
     }
 }
-impl std::ops::DerefMut for Object {
-    #[inline(always)]
-    fn deref_mut(&mut self) -> &mut Rest {
-        if self.flags & flag::INSIDE != 0 {
-            self.spill();
-        }
-        self.rest.get_or_insert_with(Box::default)
-    }
-}
-
-/// Copied and not filled in, which some machines would do by a call.
-const NOTHING: [Value; INLINE] = [Value::UNDEFINED; INLINE];
 
 impl Object {
     #[inline(always)]
@@ -110,7 +103,7 @@ impl Object {
             shape,
             flags: 0,
             realm: 0,
-            inline: NOTHING,
+            block: Block::NONE,
             rest: None,
             kind,
         }
@@ -122,263 +115,27 @@ impl Object {
         o.flags = flag::INSIDE;
         o
     }
-    #[inline(always)]
-    pub fn slot(&self, i: u32) -> Value {
-        let i = i as usize;
-        if i < INLINE {
-            self.inline[i]
-        } else {
-            self.outer(i - INLINE)
-        }
-    }
-    /// Slot `at` of those that do not fit among the first.
-    #[inline(always)]
-    fn outer(&self, at: usize) -> Value {
-        if let Some(rest) = &self.rest {
-            if let Some(&v) = rest.over.get(at) {
-                return v;
-            }
-        }
-        match self.kind {
-            Kind::Plain(v) => v,
-            _ => Value::UNDEFINED,
-        }
-    }
-    #[inline(always)]
-    fn set_outer(&mut self, at: usize, v: Value) {
-        if let Some(rest) = &mut self.rest {
-            if let Some(place) = rest.over.get_mut(at) {
-                *place = v;
-                return;
-            }
-        }
-        if let Kind::Plain(place) = &mut self.kind {
-            *place = v;
-        }
-    }
-    #[inline(always)]
-    pub(crate) fn set_slot(&mut self, i: u32, v: Value) {
-        let i = i as usize;
-        if i < INLINE {
-            self.inline[i] = v;
-        } else {
-            self.set_outer(i - INLINE, v);
-        }
-    }
-    /// The slots by the way they are reached, for steps that know which it is.
-    #[inline(always)]
-    pub(crate) fn near_slot(&self, i: u8) -> Value {
-        self.inline[i as usize % INLINE]
-    }
-    #[inline(always)]
-    pub(crate) fn far_slot(&self, i: u8) -> Value {
-        self.outer((i as usize).wrapping_sub(INLINE))
-    }
-    #[inline(always)]
-    pub(crate) fn set_near_slot(&mut self, i: u8, v: Value) {
-        self.inline[i as usize % INLINE] = v;
-    }
-    #[inline(always)]
-    pub(crate) fn set_far_slot(&mut self, i: u8, v: Value) {
-        self.set_outer((i as usize).wrapping_sub(INLINE), v);
-    }
-    /// For a step that knows the object to have the slot, and to be nobody's
-    /// prototype.
-    #[inline(always)]
-    pub(crate) fn set_any_slot(&mut self, i: u32, v: Value) {
-        if let Some(place) = self.inline.get_mut(i as usize) {
-            *place = v;
-        } else {
-            self.set_outer((i as usize).wrapping_sub(INLINE), v);
-        }
-    }
-    /// Puts a value in slot `i`, the one right after the last used.
-    #[inline(always)]
-    pub fn add_slot(&mut self, i: u32, v: Value) {
-        let i = i as usize;
-        if self.flags & flag::INSIDE != 0 {
-            self.spill();
-        }
-        if i < INLINE {
-            self.inline[i] = v;
-        } else {
-            self.add_outer(i - INLINE, v);
-        }
-    }
-    fn add_outer(&mut self, at: usize, v: Value) {
-        let over = self.rest.as_ref().map_or(0, |rest| rest.over.len());
-        if let Kind::Plain(place) = &mut self.kind {
-            if at == 0 && over == 0 {
-                *place = v;
-                return;
-            }
-            if over == 0 {
-                let first = std::mem::take(place);
-                self.over.push(first);
-            }
-        }
-        let over = &mut self.over;
-        over.truncate(at);
-        over.push(v);
-    }
-    /// Makes something else of an object that may have properties already.
-    pub fn set_kind(&mut self, kind: Kind) {
-        if let Kind::Plain(v) = self.kind {
-            if self.over.is_empty() {
-                self.over.push(v);
-            }
-        }
-        self.kind = kind;
-    }
-    /// How many elements the object itself holds.
+    /// How many elements its block holds.
     #[inline(always)]
     fn inside(&self) -> usize {
         (self.flags >> COUNT & 7) as usize
-    }
-    /// Index properties from 0 without gaps in the table (holes are
-    /// [`Value::EMPTY`]).
-    #[inline(always)]
-    pub fn elems(&self) -> &[Value] {
-        match &self.rest {
-            Some(rest) => &rest.elems,
-            None => self.inline.get(..self.inside()).unwrap_or(&[]),
-        }
-    }
-    /// The same to change, as long as there are as many afterwards.
-    #[inline(always)]
-    pub fn elems_in_place(&mut self) -> &mut [Value] {
-        let inside = self.inside();
-        match &mut self.rest {
-            Some(rest) => &mut rest.elems,
-            None => self.inline.get_mut(..inside).unwrap_or(&mut []),
-        }
-    }
-    /// Moves the elements out of the object, whose slots names then use.
-    #[inline(never)]
-    fn spill(&mut self) {
-        let n = self.inside();
-        self.flags &= !(flag::INSIDE | 7 << COUNT);
-        if n > 0 {
-            let elems = self.inline[..n].to_vec();
-            self.inline = NOTHING;
-            self.rest.get_or_insert_with(Box::default).elems = elems;
-        }
-    }
-    /// Gives the object these elements in place of those it has. Of an object
-    /// that scripts can reach, [`Heap::give_elems`] has to know.
-    pub fn set_elems(&mut self, elems: Vec<Value>) {
-        if self.flags & flag::INSIDE != 0 && elems.len() <= INLINE {
-            self.inline = NOTHING;
-            self.inline[..elems.len()].copy_from_slice(&elems);
-            self.count(elems.len());
-        } else {
-            self.cut_elems(0);
-            let rest: &mut Rest = self;
-            rest.elems = elems;
-        }
     }
     #[inline(always)]
     fn count(&mut self, n: usize) {
         self.flags = self.flags & !(7 << COUNT) | (n as u16) << COUNT;
     }
-    pub fn take_elems(&mut self) -> Vec<Value> {
-        let rest: &mut Rest = self;
-        std::mem::take(&mut rest.elems)
-    }
-    /// Keeps only the first `n`.
-    pub fn cut_elems(&mut self, n: usize) {
-        if self.rest.is_none() {
-            let inside = self.inside();
-            if n < inside {
-                self.inline[n..inside].fill(Value::UNDEFINED);
-                self.count(n);
-            }
-        } else if let Some(rest) = &mut self.rest {
-            rest.elems.truncate(n);
-            if rest.elems.capacity() > 1024 && rest.elems.len() < rest.elems.capacity() / 4 {
-                rest.elems.shrink_to_fit();
-            }
-        }
-    }
-    #[inline]
-    pub fn pop_elem(&mut self) -> Option<Value> {
-        if let Some(rest) = &mut self.rest {
-            return rest.elems.pop();
-        }
-        let last = self.inside().checked_sub(1)?;
-        self.flags -= ONE;
-        Some(std::mem::take(self.inline.get_mut(last)?))
-    }
-    /// Writes element `i` when that is a hole, or the next one and there is
-    /// room for it.
-    #[inline(always)]
-    pub(crate) fn append_elem(&mut self, i: usize, v: Value) -> bool {
-        if let Some(rest) = &mut self.rest {
-            if rest.elems.len() == i && i < rest.elems.capacity() && rest.sparse.is_none() {
-                rest.elems.push(v);
-                return true;
-            }
-        } else if self.inside() == i && i < INLINE && self.has(flag::INSIDE) {
-            self.inline[i] = v;
-            self.flags += ONE;
-            return true;
-        }
-        let Some(place) = self.elem_mut(i) else {
-            return false;
-        };
-        *place = v;
-        true
-    }
-    pub fn shift_elem(&mut self) -> Option<Value> {
-        let elems = self.elems_in_place();
-        let first = *elems.first()?;
-        elems.copy_within(1.., 0);
-        self.pop_elem();
-        Some(first)
-    }
-    /// For how many elements there is memory outside the object.
+    /// For how many elements there is memory outside its block.
     pub fn room(&self) -> usize {
         self.rest.as_ref().map_or(0, |rest| rest.elems.capacity())
-    }
-    /// Dense element `i`, unless it is a hole or not there.
-    #[inline(always)]
-    pub fn elem(&self, i: usize) -> Option<Value> {
-        let v = *self.elems().get(i)?;
-        if v.is_empty() {
-            return None;
-        }
-        Some(v)
-    }
-    /// A dense element to write to, a hole included.
-    #[inline(always)]
-    pub fn elem_mut(&mut self, i: usize) -> Option<&mut Value> {
-        self.elems_in_place().get_mut(i)
     }
     #[inline]
     pub fn sparse_mut(&mut self) -> Option<&mut Sparse> {
         self.rest.as_mut()?.sparse.as_deref_mut()
     }
-    /// Makes room for `n` slots at once.
-    #[inline]
-    pub fn reserve_slots(&mut self, n: usize) {
-        if n > INLINE + 1 {
-            self.over.reserve_exact(n - INLINE);
-        }
-    }
-    pub fn keep_slots(&mut self, keep: &[u32]) {
-        if self.flags & flag::INSIDE != 0 {
-            return;
-        }
-        let values: Vec<Value> = keep.iter().map(|&i| self.slot(i)).collect();
-        self.inline = [Value::UNDEFINED; INLINE];
-        if let Some(rest) = &mut self.rest {
-            rest.over.clear();
-        }
-        if let Kind::Plain(v) = &mut self.kind {
-            *v = Value::UNDEFINED;
-        }
-        for (i, v) in values.into_iter().enumerate() {
-            self.add_slot(i as u32, v);
+    /// Holds every index property in a table from now on, or no longer.
+    pub fn set_sparse(&mut self, sparse: Option<Box<Sparse>>) {
+        if sparse.is_some() || self.rest.is_some() {
+            self.rest.get_or_insert_default().sparse = sparse;
         }
     }
     #[inline(always)]
@@ -409,10 +166,71 @@ impl Object {
         };
         let rest = self.rest.as_ref().map_or(0, |r| {
             std::mem::size_of::<Rest>()
-                + (r.over.capacity() + r.elems.capacity()) * 8
+                + r.elems.capacity() * 8
                 + r.sparse.as_ref().map_or(0, |s| 32 + s.len() * 24)
         });
         std::mem::size_of::<Object>() + rest + extra
+    }
+}
+
+/// An object to be read, together with the table that its values are in.
+#[derive(Clone, Copy)]
+pub struct Ob<'a> {
+    pub head: &'a Object,
+    blocks: &'a Blocks,
+}
+impl std::ops::Deref for Ob<'_> {
+    type Target = Object;
+    #[inline(always)]
+    fn deref(&self) -> &Object {
+        self.head
+    }
+}
+impl<'a> Ob<'a> {
+    /// Where slot `i` is in the table of values, unless it is a thin one.
+    #[inline(always)]
+    pub(crate) fn place(self, i: u32) -> usize {
+        self.head.block.start() + i as usize
+    }
+    #[inline(always)]
+    pub fn slot(self, i: u32) -> Value {
+        self.blocks.get(self.head.block, i as usize)
+    }
+    /// The same when it is known whether there are two to a place.
+    #[inline(always)]
+    pub(crate) fn wide_slot(self, i: u32) -> Value {
+        let v = self.blocks.values.get(self.place(i));
+        v.copied().unwrap_or(Value::UNDEFINED)
+    }
+    #[inline(always)]
+    pub(crate) fn thin_slot(self, i: u32) -> Value {
+        self.blocks.get_thin(self.head.block, i as usize)
+    }
+    #[inline(always)]
+    pub(crate) fn is_thin(self) -> bool {
+        self.head.block.is_thin()
+    }
+    /// Index properties from 0 without gaps in the table (holes are
+    /// [`Value::EMPTY`]).
+    #[inline(always)]
+    pub fn elems(self) -> &'a [Value] {
+        match &self.head.rest {
+            Some(rest) => &rest.elems,
+            None => {
+                let at = self.head.block.start();
+                let all = self.blocks.values.get(at..at + self.head.inside());
+                all.unwrap_or(&[])
+            }
+        }
+    }
+    /// Dense element `i`, unless it is a hole or not there.
+    #[inline(always)]
+    pub fn elem(self, i: usize) -> Option<Value> {
+        let v = *self.elems().get(i)?;
+        if v.is_empty() {
+            return None;
+        }
+        Some(v)
     }
 }
 
@@ -537,6 +355,13 @@ pub struct Heap {
     no_elems: (ShapeId, u32),
     strings: Vec<StrCell>,
     free_string: u32,
+    /// The values of the objects.
+    pub(crate) blocks: Blocks,
+    /// The objects that methods were written in, for those that ask: few do,
+    /// and for them alone all objects would be longer.
+    homes: QuickMap<u32, Obj>,
+    /// Memory is short, so the next collection puts values two to a place.
+    pub(crate) is_short: bool,
     scopes: Vec<Scope>,
     free_scopes: Vec<u32>,
     bigs: Vec<BigCell>,
@@ -727,12 +552,21 @@ impl Default for Heap {
     }
 }
 
+/// What keeps the values of an object from being put two to a place: it is a
+/// list, or many objects read what it has. One that is so already has no room.
+const UNFIT: u16 = flag::INSIDE | flag::PROTOTYPE;
+/// Nor is it done for so few.
+const SMALLEST: usize = 3;
+
 impl Heap {
     pub fn new() -> Heap {
         let mut heap = Heap {
             objects: Vec::with_capacity(4096),
             free_object: NIL,
             spare: Vec::new(),
+            blocks: Blocks::new(),
+            homes: QuickMap::default(),
+            is_short: false,
             no_elems: (ShapeId::NONE, 0),
             strings: Vec::with_capacity(4096),
             free_string: NIL,
@@ -850,6 +684,19 @@ impl Heap {
         self.charge(std::mem::size_of::<Object>());
         Obj(at)
     }
+    /// The same with room for the names that objects which began like this one
+    /// came to have, for a constructor to fill.
+    #[inline(always)]
+    pub(crate) fn plain_to_fill(&mut self, shape: ShapeId) -> Obj {
+        let o = self.plain(shape);
+        let n = self.shapes.reach(shape) as usize;
+        if n > 0 {
+            let block = self.blocks.take(n);
+            self.charge(self.blocks.room(block) * 8);
+            self.objects[o.0 as usize].block = block;
+        }
+        o
+    }
     #[inline(never)]
     fn plain_at_end(&mut self, shape: ShapeId) -> Obj {
         self.raw_object(Object::new(shape, Kind::PLAIN))
@@ -865,23 +712,262 @@ impl Heap {
         o
     }
     #[inline(always)]
-    pub fn obj(&self, o: Obj) -> &Object {
+    pub fn obj(&self, o: Obj) -> Ob<'_> {
+        Ob {
+            head: &self.objects[o.0 as usize],
+            blocks: &self.blocks,
+        }
+    }
+    /// The object in a place that may be none, as that of any value is.
+    #[inline(always)]
+    pub(crate) fn at(&self, place: usize) -> Option<Ob<'_>> {
+        let head = self.objects.get(place)?;
+        Some(Ob {
+            head,
+            blocks: &self.blocks,
+        })
+    }
+    /// Only what is not in its block, for as long as the heap is not changed.
+    #[inline(always)]
+    pub fn head(&self, o: Obj) -> &Object {
         &self.objects[o.0 as usize]
     }
+    /// To change what is not in its block.
     #[inline(always)]
     pub fn obj_mut(&mut self, o: Obj) -> &mut Object {
         &mut self.objects[o.0 as usize]
     }
+
+    /// Where `super` begins to look in this function.
+    pub(crate) fn home(&self, f: Obj) -> Option<Obj> {
+        let ob = self.head(f);
+        if !ob.has(flag::HOME) || !matches!(ob.kind, Kind::Closure { .. }) {
+            return None;
+        }
+        self.homes.get(&f.0).copied()
+    }
+    pub(crate) fn set_home(&mut self, f: Obj, home: Obj) {
+        self.obj_mut(f).flags |= flag::HOME;
+        self.homes.insert(f.0, home);
+        self.note(16);
+    }
+
     /// Writes a slot the object has. Places in the program remember what they
     /// found in prototypes, so they are told when an object there is replaced.
     #[inline]
     pub fn set_slot(&mut self, o: Obj, i: u32, v: Value) {
-        let ob = &mut self.objects[o.0 as usize];
+        let ob = self.obj(o);
         if ob.has(flag::PROTOTYPE) && ob.slot(i).is_object() {
             self.shapes.epoch = self.shapes.epoch.wrapping_add(1);
         }
-        ob.set_slot(i, v);
+        self.write_slot(o.0 as usize, i, v);
     }
+    /// The same for an object known to be nobody's prototype.
+    #[inline(always)]
+    pub(crate) fn write_slot(&mut self, place: usize, i: u32, v: Value) {
+        let Some(ob) = self.at(place) else {
+            return;
+        };
+        if ob.is_thin() {
+            return self.write_thin(place, i, v);
+        }
+        let at = ob.place(i);
+        self.write_at(at, v);
+    }
+    #[inline(never)]
+    fn write_thin(&mut self, place: usize, i: u32, v: Value) {
+        if !self
+            .blocks
+            .put_thin(self.objects[place].block, i as usize, v)
+        {
+            self.widen(place, 0);
+            self.write_slot(place, i, v);
+        }
+    }
+    /// Gives each value of an object a place of its own again, and room for
+    /// so many.
+    fn widen(&mut self, place: usize, n: usize) {
+        let ob = &mut self.objects[place];
+        let before = self.blocks.places(ob.block);
+        ob.block = self.blocks.widen(ob.block, n);
+        let more = self.blocks.room(ob.block) - before;
+        self.charge(more * 8);
+    }
+    /// Writes to a [`Ob::place`].
+    #[inline(always)]
+    pub(crate) fn write_at(&mut self, at: usize, v: Value) {
+        if let Some(place) = self.blocks.values.get_mut(at) {
+            *place = v;
+        }
+    }
+    /// Puts a value in the slot of `o` after the last it has.
+    #[inline(always)]
+    pub(crate) fn add_slot(&mut self, o: Obj, i: u32, v: Value) {
+        let ob = &self.objects[o.0 as usize];
+        if ob.has(flag::INSIDE) || !self.blocks.put_with_room(ob.block, i as usize, v) {
+            self.add_far_slot(o, i, v);
+        }
+    }
+    #[inline(never)]
+    pub(crate) fn add_far_slot(&mut self, o: Obj, i: u32, v: Value) {
+        self.make_room(o, i);
+        self.write_slot(o.0 as usize, i, v);
+    }
+    /// As much as the last object that began like this one came to have, so
+    /// that none is moved again and again or keeps room for nothing.
+    fn make_room(&mut self, o: Obj, i: u32) {
+        if self.head(o).has(flag::INSIDE) {
+            self.spill(o);
+        } else if self.obj(o).is_thin() {
+            self.widen(o.0 as usize, i as usize + 1);
+        }
+        let (shape, block) = (self.head(o).shape, self.head(o).block);
+        let (n, before) = (i as usize + 1, self.blocks.room(block));
+        if n <= before {
+            return;
+        }
+        let wanted = self.shapes.reach(shape) as usize;
+        // One that has more than any before it may well get still more.
+        let more = if n > 16 { n + n / 2 } else { n };
+        let room = if wanted > n { wanted } else { more };
+        let block = self.blocks.grow(block, room);
+        self.charge((self.blocks.room(block) - before) * 8);
+        self.obj_mut(o).block = block;
+    }
+    /// Moves the elements out of the block, which is for names from then on.
+    #[inline(never)]
+    fn spill(&mut self, o: Obj) {
+        let elems = self.obj(o).elems().to_vec();
+        let ob = &mut self.objects[o.0 as usize];
+        ob.flags &= !(flag::INSIDE | 7 << COUNT);
+        let block = std::mem::replace(&mut ob.block, Block::NONE);
+        if !elems.is_empty() {
+            let more = std::mem::size_of::<Rest>() + elems.capacity() * 8;
+            ob.rest.get_or_insert_default().elems = elems;
+            self.charge(more);
+        }
+        self.blocks.give(block);
+    }
+    /// Gives an object that is being made the values of its names.
+    #[inline(always)]
+    pub(crate) fn make_slots(&mut self, o: &mut Object, all: impl ExactSizeIterator<Item = Value>) {
+        o.block = self.blocks.take_with(all.len(), all);
+        self.charge(self.blocks.room(o.block) * 8);
+    }
+    /// The object keeps these of its slots, one after the other.
+    pub fn keep_slots(&mut self, o: Obj, keep: &[u32]) {
+        let ob = self.obj(o);
+        if ob.has(flag::INSIDE) {
+            return;
+        }
+        let values: Vec<Value> = keep.iter().map(|&i| ob.slot(i)).collect();
+        let block = self.blocks.take_with(values.len(), values.into_iter());
+        let ob = self.obj_mut(o);
+        let old = std::mem::replace(&mut ob.block, block);
+        self.blocks.give(old);
+    }
+
+    /// The elements to change, as long as there are as many afterwards.
+    #[inline(always)]
+    pub fn elems_in_place(&mut self, o: Obj) -> &mut [Value] {
+        let ob = &mut self.objects[o.0 as usize];
+        let (at, inside) = (ob.block.start(), ob.inside());
+        match &mut ob.rest {
+            Some(rest) => &mut rest.elems,
+            None => {
+                let all = self.blocks.values.get_mut(at..at + inside);
+                all.unwrap_or_default()
+            }
+        }
+    }
+    /// A dense element to write to, a hole included.
+    #[inline(always)]
+    pub fn elem_mut(&mut self, o: Obj, i: usize) -> Option<&mut Value> {
+        self.elems_in_place(o).get_mut(i)
+    }
+    /// Gives the object these elements in place of those it has.
+    fn put_elems(&mut self, o: Obj, elems: Vec<Value>) {
+        self.cut_elems(o, 0);
+        let ob = &mut self.objects[o.0 as usize];
+        if ob.has(flag::INSIDE) && ob.rest.is_none() && elems.len() <= INSIDE {
+            let old = std::mem::replace(&mut ob.block, Block::NONE);
+            self.blocks.give(old);
+            let block = self.blocks.take_with(elems.len(), elems.iter().copied());
+            let ob = &mut self.objects[o.0 as usize];
+            ob.block = block;
+            ob.count(elems.len());
+            return;
+        }
+        if ob.has(flag::INSIDE) {
+            self.spill(o);
+        }
+        let ob = &mut self.objects[o.0 as usize];
+        ob.rest.get_or_insert_default().elems = elems;
+    }
+    /// All the elements, which the object no longer has then.
+    pub fn take_elems(&mut self, o: Obj) -> Vec<Value> {
+        if self.head(o).has(flag::INSIDE) {
+            self.spill(o);
+        }
+        let rest = self.objects[o.0 as usize].rest.as_mut();
+        rest.map(|rest| std::mem::take(&mut rest.elems))
+            .unwrap_or_default()
+    }
+    /// Keeps only the first `n`.
+    pub fn cut_elems(&mut self, o: Obj, n: usize) {
+        let ob = &mut self.objects[o.0 as usize];
+        let inside = ob.inside();
+        if let Some(rest) = &mut ob.rest {
+            rest.elems.truncate(n);
+            if rest.elems.capacity() > 1024 && rest.elems.len() < rest.elems.capacity() / 4 {
+                rest.elems.shrink_to_fit();
+            }
+        } else if n < inside {
+            ob.count(n);
+            let at = ob.block.start();
+            self.blocks.values[at + n..at + inside].fill(Value::UNDEFINED);
+        }
+    }
+    #[inline]
+    pub fn pop_elem(&mut self, o: Obj) -> Option<Value> {
+        let ob = &mut self.objects[o.0 as usize];
+        if let Some(rest) = &mut ob.rest {
+            return rest.elems.pop();
+        }
+        let last = ob.inside().checked_sub(1)?;
+        ob.flags -= ONE;
+        let place = self.blocks.values.get_mut(ob.block.start() + last)?;
+        Some(std::mem::take(place))
+    }
+    pub fn shift_elem(&mut self, o: Obj) -> Option<Value> {
+        let elems = self.elems_in_place(o);
+        let first = *elems.first()?;
+        elems.copy_within(1.., 0);
+        self.pop_elem(o);
+        Some(first)
+    }
+    /// Writes element `i` when that is a hole, or the next one and there is
+    /// room for it.
+    #[inline(always)]
+    pub(crate) fn append_elem(&mut self, o: Obj, i: usize, v: Value) -> bool {
+        let ob = &mut self.objects[o.0 as usize];
+        if let Some(rest) = &mut ob.rest {
+            if rest.elems.len() == i && i < rest.elems.capacity() && rest.sparse.is_none() {
+                rest.elems.push(v);
+                return true;
+            }
+        } else if ob.inside() == i && ob.has(flag::INSIDE) && i < self.blocks.room(ob.block) {
+            ob.flags += ONE;
+            self.blocks.values[ob.block.start() + i] = v;
+            return true;
+        }
+        let Some(place) = self.elem_mut(o, i) else {
+            return false;
+        };
+        *place = v;
+        true
+    }
+
     /// Appends to an object's dense elements, keeping count of the memory.
     #[inline(always)]
     pub fn push_elem(&mut self, o: Obj, v: Value) {
@@ -897,25 +983,31 @@ impl Heap {
         self.first_elem(o);
         let ob = &mut self.objects[o.0 as usize];
         let inside = ob.inside();
-        if ob.has(flag::INSIDE) {
-            if let Some(place) = ob.inline.get_mut(inside) {
-                *place = v;
-                ob.flags += ONE;
-                return;
+        if ob.has(flag::INSIDE) && inside < INSIDE {
+            let (block, room) = (ob.block, self.blocks.room(ob.block));
+            ob.flags += ONE;
+            if inside == room {
+                // To three and seven.
+                let block = self.blocks.grow(block, if room < 3 { 3 } else { INSIDE });
+                self.charge((self.blocks.room(block) - room) * 8);
+                self.objects[o.0 as usize].block = block;
             }
+            self.write_slot(o.0 as usize, inside as u32, v);
+            return;
         }
         if ob.rest.is_none() {
             let mut rest = self.take_rest();
             let ob = &mut self.objects[o.0 as usize];
-            if inside > 0 {
-                rest.elems.reserve_exact(2 * INLINE);
-                rest.elems.extend_from_slice(&ob.inline[..inside]);
-                ob.inline = NOTHING;
-                self.note(std::mem::size_of::<Rest>() + rest.elems.capacity() * 8);
-            }
-            let ob = &mut self.objects[o.0 as usize];
             ob.flags &= !(flag::INSIDE | 7 << COUNT);
-            ob.rest = Some(rest);
+            if inside > 0 {
+                let block = std::mem::replace(&mut ob.block, Block::NONE);
+                rest.elems.reserve_exact(2 * INSIDE);
+                rest.elems
+                    .extend_from_slice(&self.blocks.all(block)[..inside]);
+                self.blocks.give(block);
+                self.charge(std::mem::size_of::<Rest>() + rest.elems.capacity() * 8);
+            }
+            self.objects[o.0 as usize].rest = Some(rest);
         }
         let elems = self.elems_mut(o);
         if elems.len() == elems.capacity() {
@@ -931,26 +1023,35 @@ impl Heap {
     /// longer itself then, so what only moves them asks for less.
     pub fn elems_mut(&mut self, o: Obj) -> &mut Vec<Value> {
         self.first_elem(o);
-        &mut self.objects[o.0 as usize].elems
+        if self.head(o).has(flag::INSIDE) {
+            self.spill(o);
+        }
+        let ob = &mut self.objects[o.0 as usize];
+        &mut ob.rest.get_or_insert_default().elems
     }
-    /// See [`Object::set_elems`].
+    /// Gives an object these elements in place of those it has.
     pub fn give_elems(&mut self, o: Obj, elems: Vec<Value>) {
         self.first_elem(o);
-        self.objects[o.0 as usize].set_elems(elems);
+        self.put_elems(o, elems);
     }
     /// Adds holes until there are `n` elements.
     pub(crate) fn pad_elems(&mut self, o: Obj, n: usize) {
         self.first_elem(o);
-        let ob = &mut self.objects[o.0 as usize];
-        let have = ob.elems().len();
-        if n <= INLINE && ob.has(flag::INSIDE) {
-            for place in ob.inline.get_mut(have..n).unwrap_or_default() {
-                *place = Value::EMPTY;
+        let (have, before) = (self.obj(o).elems().len(), self.head(o).room());
+        let ob = self.head(o);
+        if n <= INSIDE && ob.has(flag::INSIDE) {
+            let room = self.blocks.room(ob.block);
+            if n > room {
+                let block = self.blocks.grow(ob.block, n);
+                self.charge((n - room) * 8);
+                self.obj_mut(o).block = block;
             }
-            ob.count(n.max(have));
+            for i in have..n {
+                self.write_slot(o.0 as usize, i as u32, Value::EMPTY);
+            }
+            self.obj_mut(o).count(n.max(have));
             return;
         }
-        let before = ob.room();
         let elems = self.elems_mut(o);
         elems.resize(n.max(have), Value::EMPTY);
         let more = elems.capacity() - before;
@@ -980,10 +1081,11 @@ impl Heap {
     fn look_bare(&mut self, shape: ShapeId) -> bool {
         let mut p = self.shapes.proto(shape);
         while !p.is_none() {
-            let ob = &mut self.objects[p.0 as usize];
+            let ob = self.obj(p);
             if ob.has(flag::EXOTIC) || !ob.elems().is_empty() || ob.sparse.is_some() {
                 return false;
             }
+            let ob = &mut self.objects[p.0 as usize];
             // Without room for elements it cannot get any without a word.
             if let Some(rest) = &mut ob.rest {
                 rest.elems = Vec::new();
@@ -1003,11 +1105,10 @@ impl Heap {
     #[inline]
     pub(crate) fn fill(&mut self, o: &mut Object, all: impl ExactSizeIterator<Item = Value>) {
         let n = all.len();
-        if n <= INLINE && o.has(flag::INSIDE) {
-            for (place, v) in o.inline.iter_mut().zip(all) {
-                *place = v;
-            }
+        if n <= INSIDE && o.has(flag::INSIDE) {
+            o.block = self.blocks.take_with(n, all);
             o.count(n);
+            self.charge(n * 8);
             return;
         }
         if n == 0 {
@@ -1019,53 +1120,27 @@ impl Heap {
         self.note(rest.elems.capacity() * 8);
         o.rest = Some(rest);
     }
-    /// Makes room in an object that is being made for `n` slots.
+
+    /// The same with elements that are in a list already.
     #[inline]
-    pub(crate) fn make_slots(&mut self, o: &mut Object, n: usize) {
-        if n > INLINE + 1 {
-            let mut rest = self.take_rest();
-            rest.over.reserve_exact(n - INLINE);
-            self.note(rest.over.capacity() * 8);
-            o.rest = Some(rest);
+    pub(crate) fn hold(&mut self, o: &mut Object, elems: Vec<Value>) {
+        if elems.len() <= INSIDE {
+            return self.fill(o, elems.into_iter());
         }
+        self.note(elems.capacity() * 8);
+        o.flags &= !flag::INSIDE;
+        o.rest.get_or_insert_default().elems = elems;
     }
-    /// Puts a value in the slot of `o` after the last it has.
-    #[inline(always)]
-    pub(crate) fn add_slot(&mut self, o: Obj, slot: u32, v: Value) {
-        if slot as usize >= INLINE {
-            return self.add_far_slot(o, slot, v);
-        }
-        if self.obj(o).flags & flag::INSIDE != 0 {
-            self.obj_mut(o).spill();
-        }
-        self.obj_mut(o).inline[slot as usize] = v;
-    }
-    #[inline(never)]
-    fn add_far_slot(&mut self, o: Obj, slot: u32, v: Value) {
-        let at = slot as usize - INLINE;
-        let ob = self.obj_mut(o);
-        let (used, room) = ob
-            .rest
-            .as_ref()
-            .map_or((0, 0), |rest| (rest.over.len(), rest.over.capacity()));
-        if at == 0 && used == 0 && matches!(ob.kind, Kind::Plain(_)) || at < room {
-            return ob.add_slot(slot, v);
-        }
-        // As many as the last object that began like this one came to have, so
-        // that none is moved again and again or keeps room for nothing.
-        let shape = ob.shape;
-        let wanted = self.shapes.reach(shape) as usize;
-        let wanted = wanted.saturating_sub(INLINE).max(at + 1 + at / 2);
-        if self.obj(o).rest.is_none() {
-            let rest = self.take_rest();
-            self.obj_mut(o).rest = Some(rest);
-        }
-        let ob = self.obj_mut(o);
-        let over = &mut ob.over;
-        over.reserve_exact(wanted.saturating_sub(over.len()));
-        let more = over.capacity().saturating_sub(room);
-        ob.add_slot(slot, v);
-        self.note(more * 8);
+    /// Gives an object without properties the shape of another and the values
+    /// that go with it, so many.
+    pub(crate) fn copy_slots(&mut self, to: Obj, from: Obj, count: u32) {
+        let shape = self.head(from).shape;
+        let (old, from, n) = (self.head(to).block, self.head(from).block, count as usize);
+        let block = self.blocks.copy(old, from, n, n);
+        self.charge(self.blocks.room(block) * 8);
+        let ob = self.obj_mut(to);
+        ob.shape = shape;
+        ob.block = block;
     }
 
     // ---- Scopes ----
@@ -1536,7 +1611,7 @@ impl Heap {
             BigCell::Free(_) => 0,
         };
         live(&self.objects, &m.objects)
-            .map(Object::bytes)
+            .map(|o| o.bytes() + self.blocks.places(o.block) * 8)
             .chain(live(&self.strings, &m.strings).map(StrCell::bytes))
             .chain(live(&self.scopes, &m.scopes).map(scope))
             .chain(live(&self.bigs, &m.bigs).map(big))
@@ -1613,6 +1688,15 @@ impl Heap {
             }
         }
     }
+    /// How many values an object has in its block.
+    #[inline(always)]
+    fn used(&self, o: &Object) -> usize {
+        if o.has(flag::INSIDE) {
+            o.inside()
+        } else {
+            self.shapes.get(o.shape).count as usize
+        }
+    }
     fn trace_object(&self, at: Obj, m: &mut Marker) {
         let o = &self.objects[at.0 as usize];
         if matches!(o.kind, Kind::Free) {
@@ -1628,9 +1712,17 @@ impl Heap {
         if let Some(true) = m.waited_for.get(at.0 as usize) {
             m.wake(at);
         }
-        self.follow(&o.inline, m);
+        let values = self.used(o);
+        if o.block.is_thin() {
+            debug_assert!(values <= self.blocks.places(o.block) * 2);
+            for i in 0..values {
+                m.value(self.blocks.get_thin(o.block, i));
+            }
+        } else {
+            debug_assert!(values <= self.blocks.places(o.block));
+            self.follow(&self.blocks.all(o.block)[..values], m);
+        }
         if let Some(rest) = &o.rest {
-            self.follow(&rest.over, m);
             self.follow(&rest.elems, m);
             if let Some(sparse) = &rest.sparse {
                 for e in sparse.values() {
@@ -1639,12 +1731,13 @@ impl Heap {
             }
         }
         match &o.kind {
-            Kind::Array(_) => {}
-            Kind::Plain(v) => self.follow(&[*v], m),
+            Kind::Array(_) | Kind::Plain => {}
             Kind::WeakMap(w) => m.weak(w.entries.iter().map(|(&k, &v)| (k, v))),
-            Kind::Closure { env, home, .. } => {
+            Kind::Closure { env, .. } => {
                 m.env(*env);
-                m.object(*home);
+                if let Some(home) = self.home(at) {
+                    m.object(home);
+                }
             }
             Kind::NativeWith(b) => m.values(&b.1),
             Kind::Bound(b) => b.trace(m),
@@ -1689,31 +1782,35 @@ impl Heap {
     /// number, held value).
     pub fn sweep(&mut self, m: &Marker, sweep_shapes: bool) -> Vec<(Obj, Value)> {
         self.collections += 1;
-        let mut bytes = 0;
+        self.homes
+            .retain(|&f, _| m.objects.get(f as usize) == Some(&true));
+        let mut bytes = self.homes.len() * 16;
         let mut finished = Vec::new();
         // From the end, so that the first places are the first to be used
         // again and the last ones can be given back.
         let last = m.objects.iter().rposition(|&live| live);
         let behind = self.objects.get(last.map_or(0, |at| at + 1)..);
         let mut gone = behind.is_some_and(|o| o.iter().any(|o| o.has(flag::PROTOTYPE)));
+        for o in behind.unwrap_or_default() {
+            self.blocks.give(o.block);
+        }
         shorten(&mut self.objects, last);
         self.free_object = NIL;
+        // The one that lies furthest behind of those in use.
+        let mut furthest = Block::NONE;
         for (i, live) in m.objects[..self.objects.len()].iter().enumerate().rev() {
             if !live {
                 let o = &mut self.objects[i];
                 if !matches!(o.kind, Kind::Free) {
                     gone |= o.has(flag::PROTOTYPE);
                     if let Some(mut rest) = o.rest.take() {
-                        if self.spare.len() < SPARE
-                            && rest.elems.capacity() <= SMALL
-                            && rest.over.capacity() <= SMALL
-                        {
+                        if self.spare.len() < SPARE && rest.elems.capacity() <= SMALL {
                             rest.elems.clear();
-                            rest.over.clear();
                             rest.sparse = None;
                             self.spare.push(rest);
                         }
                     }
+                    self.blocks.give(o.block);
                     *o = Object::new(ShapeId::NONE, Kind::Free);
                 }
                 o.shape = ShapeId(self.free_object);
@@ -1740,8 +1837,18 @@ impl Heap {
                 }),
                 _ => {}
             }
-            bytes += o.bytes();
+            if self.is_short && o.flags & UNFIT == 0 && self.blocks.room(o.block) > SMALLEST {
+                let names = self.shapes.get(o.shape).count as usize;
+                if let Some(thin) = self.blocks.halve(o.block, names) {
+                    o.block = thin;
+                }
+            }
+            bytes += o.bytes() + self.blocks.places(o.block) * 8;
+            if o.block.start() > furthest.start() {
+                furthest = o.block;
+            }
         }
+        self.blocks.shorten(furthest);
         let last = m.strings.iter().rposition(|&live| live);
         shorten(&mut self.strings, last);
         self.free_string = NIL;
@@ -1820,9 +1927,16 @@ fn view_of<'a>(strings: &'a [StrCell], atoms: &'a Atoms, s: Str) -> View<'a> {
     }
 }
 
-// Every object is looked at through a table, so their size is what decides
-// how much of the reader's small caches they fill.
-const _: () = assert!(std::mem::size_of::<Object>() == 64);
+// Every object is looked at through a table, so their size is what decides how
+// much of the reader's small caches they fill, and most of what a page takes.
+const _: () = assert!(
+    std::mem::size_of::<Object>()
+        <= if cfg!(target_pointer_width = "32") {
+            28
+        } else {
+            40
+        }
+);
 const _: () = assert!(std::mem::size_of::<Scope>() <= 40);
 
 #[cfg(test)]

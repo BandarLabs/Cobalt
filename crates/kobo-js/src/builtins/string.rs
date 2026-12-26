@@ -1730,10 +1730,13 @@ pub(crate) fn new_string_iterator(vm: &mut Vm, target: Value) -> Value {
     vm.new_with(proto, Kind::Iter(Box::new(data))).into()
 }
 fn iterator_next(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let state = c.this.as_object().and_then(|o| match &vm.heap.obj(o).kind {
-        Kind::Iter(it) if it.kind == IterKind::String => Some((o, it.target, it.at as usize)),
-        _ => None,
-    });
+    let state = c
+        .this
+        .as_object()
+        .and_then(|o| match &vm.heap.head(o).kind {
+            Kind::Iter(it) if it.kind == IterKind::String => Some((o, it.target, it.at as usize)),
+            _ => None,
+        });
     let Some((o, target, at)) = state else {
         return Err(vm.type_error("The receiver is not a String Iterator"));
     };

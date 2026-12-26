@@ -18,7 +18,7 @@
 //! be noticed by an iterator or a `forEach` in progress.
 
 use crate::atom::{sym, Atom, View};
-use crate::data::{IterData, IterKind, Kind, MapData, MapSlot};
+use crate::data::{IterData, IterKind, Kind, MapData, MapPast, MapSlot};
 use crate::heap::Heap;
 use crate::shape::attr;
 use crate::value::{Big, Obj, Res, Str, Value, V};
@@ -206,11 +206,16 @@ fn link(index: &mut [MapSlot], hash: u32, place: usize) {
 impl MapData {
     #[inline]
     fn serial(&self, place: usize) -> u64 {
-        if self.serials.is_empty() {
-            self.base + place as u64
-        } else {
-            self.serials[place]
+        match &self.past {
+            None => place as u64,
+            Some(p) if p.serials.is_empty() => p.base + place as u64,
+            Some(p) => p.serials[place],
         }
+    }
+    /// The number the next entry gets.
+    fn next(&self) -> u64 {
+        let len = self.entries.len() as u64;
+        self.past.as_ref().map_or(len, |p| p.next)
     }
 
     /// The place a walk goes on from: the first entry whose number is not
@@ -218,23 +223,25 @@ impl MapData {
     #[inline]
     fn place(&self, c: Cursor) -> usize {
         let len = self.entries.len();
-        if self.serials.is_empty() {
-            return c.serial.saturating_sub(self.base).min(len as u64) as usize;
+        let (base, serials) = match &self.past {
+            None => (0, &[][..]),
+            Some(p) => (p.base, &p.serials[..]),
+        };
+        if serials.is_empty() {
+            return c.serial.saturating_sub(base).min(len as u64) as usize;
         }
         let h = c.hint;
-        if h <= len
-            && (h == len || self.serials[h] >= c.serial)
-            && (h == 0 || self.serials[h - 1] < c.serial)
+        if h <= len && (h == len || serials[h] >= c.serial) && (h == 0 || serials[h - 1] < c.serial)
         {
             return h;
         }
-        self.serials.partition_point(|&s| s < c.serial)
+        serials.partition_point(|&s| s < c.serial)
     }
 
     /// The next entry of a walk, which moves past it.
     #[inline]
     pub(crate) fn step(&self, c: &mut Cursor) -> Option<(Value, Value)> {
-        let mut at = self.place(*c).max(self.first);
+        let mut at = self.place(*c).max(self.first as usize);
         while let Some(&entry) = self.entries.get(at) {
             if !entry.0.is_empty() {
                 c.serial = self.serial(at) + 1;
@@ -248,16 +255,33 @@ impl MapData {
 
     /// Forgets every entry. Walks in progress go on with what is added next.
     fn reset(&mut self) {
+        let next = self.next();
         if self.entries.capacity() > 64 {
             self.entries = Vec::new();
         } else {
             self.entries.clear();
         }
-        self.index = Vec::new();
-        self.serials = Vec::new();
+        self.index = Box::default();
         self.live = 0;
         self.first = 0;
-        self.base = self.next;
+        if next > 0 {
+            **self.past.get_or_insert_default() = MapPast {
+                base: next,
+                next,
+                serials: Vec::new(),
+            };
+        }
+    }
+
+    fn add(&mut self, key: Value, v: Value) {
+        self.entries.push((key, v));
+        self.live += 1;
+        if let Some(p) = &mut self.past {
+            if !p.serials.is_empty() {
+                p.serials.push(p.next);
+            }
+            p.next += 1;
+        }
     }
 
     fn remove(&mut self, place: usize) {
@@ -267,31 +291,40 @@ impl MapData {
             self.reset();
             return;
         }
-        while self.entries.get(self.first).is_some_and(|e| e.0.is_empty()) {
+        while self
+            .entries
+            .get(self.first as usize)
+            .is_some_and(|e| e.0.is_empty())
+        {
             self.first += 1;
         }
         let len = self.entries.len();
-        if len >= 32 && self.live * 2 < len {
+        if len >= 32 && self.live as usize * 2 < len {
             self.squeeze();
         }
     }
 
     /// Closes the gaps.
     fn squeeze(&mut self) {
-        let len = self.entries.len();
-        if self.live == len {
+        let (len, live, first) = (self.entries.len(), self.live as usize, self.first as usize);
+        if live == len {
             return;
         }
+        let next = self.next();
         let mut hashes = vec![0; if self.index.is_empty() { 0 } else { len }];
         for s in self.index.iter().filter(|s| s.at != 0) {
             hashes[s.at as usize - 1] = s.hash;
         }
         // When only the front is gone, as in a queue, numbers still follow
         // from places.
-        let queue = self.serials.is_empty() && self.live == len - self.first;
-        let mut serials = Vec::with_capacity(if queue { 0 } else { self.live });
+        let (base, numbered) = match &self.past {
+            None => (0, false),
+            Some(p) => (p.base, !p.serials.is_empty()),
+        };
+        let queue = !numbered && live == len - first;
+        let mut serials = Vec::with_capacity(if queue { 0 } else { live });
         let mut to = 0;
-        for from in self.first..len {
+        for from in first..len {
             if self.entries[from].0.is_empty() {
                 continue;
             }
@@ -304,23 +337,24 @@ impl MapData {
             self.entries[to] = self.entries[from];
             to += 1;
         }
-        if queue {
-            self.base += self.first as u64;
-        }
-        self.serials = serials;
+        **self.past.get_or_insert_default() = MapPast {
+            base: if queue { base + first as u64 } else { base },
+            next,
+            serials,
+        };
         self.first = 0;
         self.entries.truncate(to);
         if self.entries.capacity() > to * 4 {
             self.entries.shrink_to(to * 2);
         }
         if to <= WALK {
-            self.index = Vec::new();
+            self.index = Box::default();
         } else if !hashes.is_empty() {
             let size = index_size(to);
             if size == self.index.len() {
                 self.index.fill(MapSlot::default());
             } else {
-                self.index = vec![MapSlot::default(); size];
+                self.index = vec![MapSlot::default(); size].into();
             }
             for (place, &hash) in hashes[..to].iter().enumerate() {
                 link(&mut self.index, hash, place);
@@ -338,16 +372,14 @@ impl MapData {
             ..MapData::default()
         };
         m.squeeze();
-        m.serials = Vec::new();
-        m.base = 0;
-        m.next = m.entries.len() as u64;
+        m.past = None;
         m
     }
 }
 
 #[inline]
 fn table(heap: &Heap, o: Obj) -> &MapData {
-    match &heap.obj(o).kind {
+    match &heap.head(o).kind {
         Kind::Map(d) | Kind::Set(d) => d,
         _ => unreachable!("the caller has checked that this is a Map or a Set"),
     }
@@ -364,7 +396,7 @@ fn table_mut(heap: &mut Heap, o: Obj) -> &mut MapData {
 fn find(heap: &Heap, o: Obj, key: &Key) -> Option<usize> {
     let d = table(heap, o);
     if d.index.is_empty() {
-        return (d.first..d.entries.len()).find(|&i| same(heap, d.entries[i].0, key));
+        return (d.first as usize..d.entries.len()).find(|&i| same(heap, d.entries[i].0, key));
     }
     let mask = d.index.len() - 1;
     let mut at = key.hash as usize & mask;
@@ -401,12 +433,7 @@ fn append(vm: &mut Vm, o: Obj, key: &Key, v: Value) -> Res<()> {
         vm.heap.note(more * 16);
     }
     let d = table_mut(&mut vm.heap, o);
-    d.entries.push((key.value, v));
-    d.live += 1;
-    if !d.serials.is_empty() {
-        d.serials.push(d.next);
-    }
-    d.next += 1;
+    d.add(key.value, v);
     let slots = d.index.len();
     if slots == 0 {
         if len >= WALK {
@@ -421,7 +448,7 @@ fn append(vm: &mut Vm, o: Obj, key: &Key, v: Value) -> Res<()> {
                 link(&mut index, hash_of(&vm.heap, e.0), place);
             }
             vm.heap.note(index.len() * 8);
-            table_mut(&mut vm.heap, o).index = index;
+            table_mut(&mut vm.heap, o).index = index.into();
         }
     } else if (len + 1) * 4 > slots * 3 {
         let mut index = vec![MapSlot::default(); index_size(len + 1)];
@@ -433,7 +460,7 @@ fn append(vm: &mut Vm, o: Obj, key: &Key, v: Value) -> Res<()> {
         }
         link(&mut index, key.hash, len);
         let bytes = index.len() * 8;
-        d.index = index;
+        d.index = index.into();
         vm.heap.note(bytes);
     } else {
         link(&mut d.index, key.hash, len);
@@ -476,7 +503,7 @@ pub(crate) fn map_delete(vm: &mut Vm, o: Obj, k: Value) -> bool {
     true
 }
 pub(crate) fn map_size(vm: &Vm, o: Obj) -> usize {
-    table(&vm.heap, o).live
+    table(&vm.heap, o).live as usize
 }
 /// The next entry of a walk that starts with `Cursor::default()`. The table
 /// may change in any way between two steps.
@@ -493,9 +520,8 @@ pub fn new_set(vm: &mut Vm) -> Obj {
 /// Appends to an array only the engine has seen so far.
 pub(crate) fn push(vm: &mut Vm, array: Obj, v: Value) {
     vm.heap.push_elem(array, v);
-    let o = vm.heap.obj_mut(array);
-    let len = o.elems().len() as u32;
-    if let Kind::Array(n) = &mut o.kind {
+    let len = vm.heap.obj(array).elems().len() as u32;
+    if let Kind::Array(n) = &mut vm.heap.obj_mut(array).kind {
         *n = len;
     }
 }
@@ -660,7 +686,7 @@ fn new_iterator(vm: &mut Vm, target: Obj, kind: IterKind) -> Value {
 /// The next value of a `Map` or `Set` iterator, `Some(None)` at its end.
 /// `None` when the object is something else.
 pub(crate) fn fast_next(vm: &mut Vm, iter: Obj) -> Option<Option<Value>> {
-    let Kind::Iter(d) = &vm.heap.obj(iter).kind else {
+    let Kind::Iter(d) = &vm.heap.head(iter).kind else {
         return None;
     };
     let kind = d.kind;
@@ -703,7 +729,7 @@ pub(crate) fn fast_next(vm: &mut Vm, iter: Obj) -> Option<Option<Value>> {
 fn iterator_next(vm: &mut Vm, c: &Call) -> Res<Value> {
     let of_set = c.data == 1;
     if let Some(o) = c.this.as_object() {
-        let fits = match &vm.heap.obj(o).kind {
+        let fits = match &vm.heap.head(o).kind {
             Kind::Iter(d) => match d.kind {
                 IterKind::MapKeys | IterKind::MapValues | IterKind::MapEntries => !of_set,
                 IterKind::SetValues | IterKind::SetEntries => of_set,
@@ -1272,12 +1298,7 @@ mod tests {
         d
     }
     fn add(d: &mut MapData, i: i32) {
-        d.entries.push((Value::int(i), Value::UNDEFINED));
-        d.live += 1;
-        if !d.serials.is_empty() {
-            d.serials.push(d.next);
-        }
-        d.next += 1;
+        d.add(Value::int(i), Value::UNDEFINED);
     }
     fn delete(d: &mut MapData, i: i32) {
         let place = d
@@ -1331,7 +1352,7 @@ mod tests {
             add(&mut d, 40 + i);
             delete(&mut d, i);
         }
-        assert!(d.serials.is_empty());
+        assert!(d.past.as_ref().is_some_and(|p| p.serials.is_empty()));
         assert!(d.entries.len() < 100);
         assert_eq!(rest(&d, &mut c), (1000..1040).collect::<Vec<_>>());
     }

@@ -7,7 +7,7 @@
 //! kept while elements are matched, and after a change they are asked for
 //! again. An answer that is the same as before is felt by nobody.
 
-use kobo_dom::select::{Comb, Part, Selector, SelectorList};
+use kobo_dom::select::{AttrTest, Comb, Part, Selector, SelectorList};
 use kobo_dom::{is_space, local_name, Dom, LocalName, NodeId, Text};
 use kobo_js::shape::QuickMap;
 use std::collections::HashSet;
@@ -135,11 +135,18 @@ enum At {
     After,
 }
 
+pub type Asked = (Option<AttrTest>, Felt);
+/// With more questions about one attribute every change to it is felt.
+const MANY_ASKED: usize = 256;
+
 #[derive(Default)]
 pub struct Speaks {
     pub classes: QuickMap<u64, Felt>,
     pub ids: QuickMap<u64, Felt>,
-    pub attrs: Vec<(LocalName, Felt)>,
+    /// Each attribute with what is asked about its value, and `None` for what
+    /// feels every change. Sheets with `[class*=icon]` are common, and hardly
+    /// any change to a class turns the answer.
+    pub attrs: Vec<(LocalName, Vec<Asked>)>,
     /// Classes that begin like this.
     pub prefixes: Vec<(Text, Felt)>,
     /// Questions by their number. One with `out` looks at elements anywhere.
@@ -237,9 +244,9 @@ impl Speaks {
                     add(&mut f, &seen);
                     self.prefixes.push((t.to_ascii_lower(), f));
                 }
-                Part::Attr(a) => add(self.attr(a.lower()), &seen),
-                Part::Link(_) | Part::Visited => add(self.attr(&local_name!("href")), &seen),
-                Part::PartNames(_) => add(self.attr(&LocalName::from("part")), &seen),
+                Part::Attr(a) => add(self.attr(a.lower(), Some(a)), &seen),
+                Part::Link(_) | Part::Visited => add(self.attr(&local_name!("href"), None), &seen),
+                Part::PartNames(_) => add(self.attr(&LocalName::from("part"), None), &seen),
                 Part::Is(l) | Part::Where(l) | Part::Not(l) | Part::Slotted(l) => {
                     let loose = seen.has || seen.counts;
                     leads |= self.list(l, Seen { loose, ..seen });
@@ -305,13 +312,24 @@ impl Speaks {
             a.1.out |= out;
         }
     }
-    fn attr(&mut self, name: &LocalName) -> &mut Felt {
+    fn attr(&mut self, name: &LocalName, test: Option<&AttrTest>) -> &mut Felt {
         let at = self.attrs.iter().position(|a| a.0 == *name);
         let at = at.unwrap_or_else(|| {
-            self.attrs.push((name.clone(), Felt::default()));
+            self.attrs.push((name.clone(), Vec::new()));
             self.attrs.len() - 1
         });
-        &mut self.attrs[at].1
+        let all = &mut self.attrs[at].1;
+        let known = all.iter().position(|a| a.0.as_ref() == test);
+        let (at, test) = match known {
+            Some(i) => (Some(i), None),
+            None if all.len() >= MANY_ASKED => (all.iter().position(|a| a.0.is_none()), None),
+            None => (None, test),
+        };
+        let at = at.unwrap_or_else(|| {
+            all.push((test.cloned(), Felt::default()));
+            all.len() - 1
+        });
+        &mut all[at].1
     }
     /// Who feels that an attribute has another value.
     pub fn attribute<'a>(
@@ -321,7 +339,10 @@ impl Speaks {
         new: Option<&Text>,
         out: &mut Vec<&'a Felt>,
     ) {
-        out.extend(self.attrs.iter().find(|a| a.0 == *name).map(|a| &a.1));
+        if let Some((_, all)) = self.attrs.iter().find(|a| a.0 == *name) {
+            let turns = |t: &Option<AttrTest>| t.as_ref().is_none_or(|t| t.turns(old, new));
+            out.extend(all.iter().filter(|a| turns(&a.0)).map(|a| &a.1));
+        }
         if *name == local_name!("class") {
             let (a, b) = (Keys::of(old), Keys::of(new));
             let gone = a.all.iter().filter(|k| !b.has(k));
@@ -387,6 +408,18 @@ mod tests {
         let (old, new) = (Text::from(old), Text::from(new));
         m.attribute(&local_name!("class"), Some(&old), Some(&new), &mut out);
         out.into_iter().cloned().collect()
+    }
+    #[test]
+    fn a_change_that_turns_no_answer_about_an_attribute_is_felt_by_nobody() {
+        let m = speaks("[class*=icon] *, [class$=' on' i] b");
+        assert!(class(&m, "a", "a loaded").is_empty());
+        assert!(class(&m, "icon-a", "icon-b").is_empty());
+        assert_eq!(class(&m, "a", "a icon-b").len(), 1);
+        assert_eq!(class(&m, "a On", "a off").len(), 1);
+        // What is asked about too often is felt at every change.
+        let many: Vec<String> = (0..400).map(|i| format!("[class*=x{i}] i")).collect();
+        let m = speaks(&many.join(","));
+        assert!(!class(&m, "a", "b").is_empty());
     }
     #[test]
     fn a_class_is_felt_by_those_that_the_selectors_carry_it_to() {

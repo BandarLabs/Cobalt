@@ -416,6 +416,9 @@ pub struct FuncInfo {
     /// Contains a direct `eval` call anywhere inside, nested functions of
     /// every kind included.
     pub inner_eval: bool,
+    /// Asks for its home object, itself or in an arrow inside it: it uses
+    /// `super`, or an `eval` that might.
+    pub asks_home: bool,
     /// Written in a module, where `<!--` is not a comment. Reading again has
     /// to know.
     pub in_module: bool,
@@ -455,6 +458,7 @@ impl FuncInfo {
             simple_params: true,
             has_eval: false,
             inner_eval: false,
+            asks_home: true,
             in_module: false,
             length: 0,
             start: 0,

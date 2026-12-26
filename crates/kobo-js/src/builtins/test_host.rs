@@ -48,7 +48,7 @@ fn detach(vm: &mut Vm, c: &Call) -> Res<Value> {
     let buffer: Option<Obj> = c
         .arg(vm, 0)
         .as_object()
-        .filter(|&o| matches!(&vm.heap.obj(o).kind, Kind::Buffer(b) if !b.shared));
+        .filter(|&o| matches!(&vm.heap.head(o).kind, Kind::Buffer(b) if !b.shared));
     let Some(o) = buffer else {
         return Err(vm.type_error("detachArrayBuffer needs an ArrayBuffer"));
     };

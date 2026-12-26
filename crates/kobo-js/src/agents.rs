@@ -138,7 +138,7 @@ impl Vm {
     /// The memory of a `SharedArrayBuffer`, to be given to another engine.
     pub fn share_memory(&mut self, v: Value) -> Option<SharedMemory> {
         let o = v.as_object()?;
-        let max = match &self.heap.obj(o).kind {
+        let max = match &self.heap.head(o).kind {
             Kind::Buffer(b) if b.shared => b.max,
             _ => return None,
         };

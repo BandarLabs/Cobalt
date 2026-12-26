@@ -58,6 +58,11 @@ impl Watch {
         self.rest = None;
         self.tired = false;
     }
+    /// Whether the program that runs the scripts wants to go on with something
+    /// else, asked while none of them runs.
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.pulse.as_ref().is_some_and(|pulse| pulse())
+    }
     /// Whether the script is to go no further.
     pub fn is_over(&mut self) -> bool {
         if self.ended.is_some() {

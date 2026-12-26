@@ -192,6 +192,9 @@ pub struct Shapes {
     roots: QuickMap<u32, ShapeId>,
     /// The ones asked for lately.
     recent: [(u32, ShapeId); 32],
+    /// What [`Shapes::reach`] found lately, and how many shapes had been made.
+    reached: [(ShapeId, u32, u32); REACHED],
+    made: u32,
     /// Goes up whenever an object that serves as a prototype changes its
     /// keys: every remembered path through a prototype is then doubted.
     pub epoch: u32,
@@ -212,6 +215,8 @@ impl Default for Shapes {
     }
 }
 
+/// How many shapes' reach is kept.
+const REACHED: usize = 32;
 /// Pseudo keys for transitions that change attributes instead of adding.
 const FREEZE: u8 = 0x80;
 const SEAL: u8 = 0x81;
@@ -225,6 +230,8 @@ impl Shapes {
             free_tables: Vec::new(),
             roots: QuickMap::default(),
             recent: [(0, ShapeId::NONE); 32],
+            reached: [(ShapeId::NONE, 0, 0); REACHED],
+            made: 0,
             epoch: 1,
             remembered: vec![
                 Remembered {
@@ -258,6 +265,7 @@ impl Shapes {
     }
     fn new_shape(&mut self, proto: Obj, table: u32, count: u32, own: bool) -> ShapeId {
         self.fresh += 1;
+        self.made = self.made.wrapping_add(1);
         let shape = Shape {
             proto,
             table,
@@ -390,13 +398,24 @@ impl Shapes {
 
     /// How many slots objects of this shape have come to have by names that
     /// always followed.
-    pub fn reach(&self, id: ShapeId) -> u32 {
+    #[inline(always)]
+    pub fn reach(&mut self, id: ShapeId) -> u32 {
+        let (shape, made, reach) = self.reached[id.0 as usize % REACHED];
+        if shape == id && made == self.made {
+            return reach;
+        }
+        self.find_reach(id)
+    }
+    #[inline(never)]
+    fn find_reach(&mut self, id: ShapeId) -> u32 {
         let mut s = self.get(id);
         for _ in 0..SHARED_LIMIT {
             let Next::One(_, _, to) = &s.next else { break };
             s = self.get(*to);
         }
-        s.count
+        let reach = s.count;
+        self.reached[id.0 as usize % REACHED] = (id, self.made, reach);
+        reach
     }
 
     /// A shape with the same keys and slots that belongs to one object.
@@ -555,6 +574,7 @@ impl Shapes {
         });
         self.epoch = self.epoch.wrapping_add(1);
         self.fresh = 0;
+        self.made = self.made.wrapping_add(1);
     }
 
     pub fn bytes(&self) -> usize {

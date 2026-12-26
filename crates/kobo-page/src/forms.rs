@@ -1401,13 +1401,13 @@ fn as_date(vm: &mut Vm, c: &Call) -> Res<Value> {
     } else {
         x
     };
-    Ok(vm.new_with(vm.intr.date_proto, Kind::Date(ms)).into())
+    Ok(vm.new_with(vm.intr.date_proto, Kind::date(ms)).into())
 }
 fn set_as_date(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_is(vm, c, &INPUT)?;
     let v = c.arg(vm, 0);
-    let ms = match v.as_object().map(|o| &vm.heap.obj(o).kind) {
-        Some(&Kind::Date(ms)) => ms,
+    let ms = match v.as_object().map(|o| &vm.heap.head(o).kind) {
+        Some(Kind::Date(ms)) => ms.0,
         None if v.is_nullish() => f64::NAN,
         _ => return Err(vm.type_error("The value is not a Date.")),
     };

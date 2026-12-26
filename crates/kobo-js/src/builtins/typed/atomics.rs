@@ -193,7 +193,7 @@ fn settle(vm: &mut Vm, time: Option<f64>) {
     if vm.heap.obj(o).elems().is_empty() {
         return;
     }
-    let list = vm.heap.obj_mut(o).take_elems();
+    let list = vm.heap.take_elems(o);
     let mut done = Vec::new();
     let mut rest = Vec::with_capacity(list.len());
     let line = vm.agents.line.clone();
@@ -209,7 +209,7 @@ fn settle(vm: &mut Vm, time: Option<f64>) {
             rest.extend_from_slice(w);
         }
     }
-    vm.heap.obj_mut(o).set_elems(rest);
+    vm.heap.give_elems(o, rest);
     for (p, how) in done {
         resolve(vm, p, how);
     }

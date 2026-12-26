@@ -1089,7 +1089,7 @@ impl Given {
             return Ok(Given::Thing(thing));
         }
         let own = v.as_object().and_then(|o| match vm.heap.obj(o).kind {
-            Kind::Date(t) => Some(t),
+            Kind::Date(t) => Some(t.0),
             _ => None,
         });
         Ok(Given::Time(match own {

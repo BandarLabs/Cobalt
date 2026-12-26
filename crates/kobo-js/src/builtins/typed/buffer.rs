@@ -123,7 +123,7 @@ fn is_view(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// The receiver as a buffer of the wanted sort.
 fn this_buffer(vm: &mut Vm, v: Value, shared: bool) -> Res<Obj> {
     if let Some(o) = v.as_object() {
-        if matches!(&vm.heap.obj(o).kind, Kind::Buffer(b) if b.shared == shared) {
+        if matches!(&vm.heap.head(o).kind, Kind::Buffer(b) if b.shared == shared) {
             return Ok(o);
         }
     }

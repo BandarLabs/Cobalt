@@ -37,7 +37,7 @@ const RETURN: u32 = 1;
 const THROW: u32 = 2;
 
 fn state_of(vm: &Vm, o: Obj) -> GenState {
-    match &vm.heap.obj(o).kind {
+    match &vm.heap.head(o).kind {
         Kind::Generator(g) => g.state,
         _ => GenState::Done,
     }
@@ -60,7 +60,7 @@ fn finish(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn step(vm: &mut Vm, c: &Call, how: ResumeKind) -> Res<Value> {
     let v = c.arg(vm, 0);
     let g = c.this.as_object().filter(
-        |&o| matches!(&vm.heap.obj(o).kind, Kind::Generator(g) if g.kind == GenKind::Generator),
+        |&o| matches!(&vm.heap.head(o).kind, Kind::Generator(g) if g.kind == GenKind::Generator),
     );
     let Some(g) = g else {
         return Err(
@@ -141,7 +141,7 @@ fn answer_error(vm: &mut Vm, g: Obj, v: Value) {
 /// Works on waiting requests until the generator has to wait itself.
 fn drain(vm: &mut Vm, g: Obj) -> Res<()> {
     loop {
-        let (how, v, state) = match &vm.heap.obj(g).kind {
+        let (how, v, state) = match &vm.heap.head(g).kind {
             Kind::Generator(d) => match d.queue.front() {
                 Some(&(how, v, _)) if !d.draining => (how, v, d.state),
                 _ => return Ok(()),
@@ -225,7 +225,7 @@ impl Vm {
         } else {
             ResumeKind::Next
         };
-        let is_generator = matches!(&self.heap.obj(g).kind, Kind::Generator(d) if d.kind == GenKind::AsyncGenerator);
+        let is_generator = matches!(&self.heap.head(g).kind, Kind::Generator(d) if d.kind == GenKind::AsyncGenerator);
         let r = self.resume(g, how, v);
         if !is_generator {
             return r.map(|_| ());

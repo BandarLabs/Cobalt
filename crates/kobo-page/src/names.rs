@@ -68,7 +68,7 @@ impl Part for Lists {
     }
 }
 fn names(vm: &mut Vm, v: Value) -> Res<Rc<[Text]>> {
-    let kind = v.as_object().map(|o| &vm.heap.obj(o).kind);
+    let kind = v.as_object().map(|o| &vm.heap.head(o).kind);
     if let Some(&Kind::Page { class, id }) = kind {
         let part = page(vm).part::<Lists>();
         if let (true, Some(l)) = (part.class == class, part.all.get(&id)) {

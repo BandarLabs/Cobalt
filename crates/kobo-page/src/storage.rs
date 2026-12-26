@@ -163,7 +163,7 @@ fn area(vm: &mut Vm, at: usize) -> &mut Area {
 }
 fn this<'a>(vm: &'a mut Vm, c: &Call) -> Res<(&'a mut Area, usize)> {
     let class = page(vm).claim_class("storage");
-    let which = match c.this.as_object().map(|o| &vm.heap.obj(o).kind) {
+    let which = match c.this.as_object().map(|o| &vm.heap.head(o).kind) {
         Some(&Kind::Page { class: c, id }) if c == class => id as usize,
         _ => return illegal_this(vm),
     };

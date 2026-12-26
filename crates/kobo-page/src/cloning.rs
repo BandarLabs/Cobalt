@@ -195,7 +195,7 @@ fn write_rooted(vm: &mut Vm, v: Value, transfer: &[Value]) -> Res<Message> {
         let Some(o) = t.as_object() else {
             return refuse(vm, "A value that is not an object and is to be transferred");
         };
-        let mover = match &vm.heap.obj(o).kind {
+        let mover = match &vm.heap.head(o).kind {
             Kind::Buffer(b) if !b.shared && !b.immutable => None,
             Kind::Buffer(_) => return refuse(vm, "A buffer that cannot be transferred"),
             _ => {
@@ -254,7 +254,7 @@ fn write_rooted(vm: &mut Vm, v: Value, transfer: &[Value]) -> Res<Message> {
     for (o, mover) in moving {
         // Handing over the one before may have taken this one along.
         let gone = match mover {
-            None => matches!(&vm.heap.obj(o).kind, Kind::Buffer(b) if b.detached),
+            None => matches!(&vm.heap.head(o).kind, Kind::Buffer(b) if b.detached),
             Some(m) => (m.free)(vm, o) != Some(true),
         };
         if gone {
@@ -317,18 +317,18 @@ impl Writer {
         // It has to stay alive: its number stands for it until the end.
         vm.root(o.into());
         let mut left = None;
-        let item = match &vm.heap.obj(o).kind {
+        let item = match &vm.heap.head(o).kind {
             _ if crate::windows::realm_behind(vm, o.into()).is_some() => {
                 return refuse(vm, "The window")
             }
             Kind::Boolean(b) => Item::BoolObject(*b),
-            Kind::Number(n) => Item::NumObject(*n),
+            Kind::Number(n) => Item::NumObject(n.0),
             Kind::BigIntObject(b) => Item::BigObject(vm.big(*b).clone()),
             Kind::StringObject(s) => {
                 let s = *s;
                 Item::TextObject(str_text(vm, s))
             }
-            Kind::Date(t) => Item::Date(*t),
+            Kind::Date(t) => Item::Date(t.0),
             Kind::RegExp(r) => {
                 let (source, flags) = (r.source, r.flags_text);
                 Item::RegExp(str_text(vm, source), str_text(vm, flags))
@@ -338,10 +338,10 @@ impl Writer {
             Kind::Buffer(b) => Item::Buffer(b.bytes.clone(), b.max),
             Kind::Typed(t) | Kind::DataView(t) => {
                 let t = **t;
-                let is_view = matches!(&vm.heap.obj(o).kind, Kind::DataView(_));
+                let is_view = matches!(&vm.heap.head(o).kind, Kind::DataView(_));
                 let size = if is_view { 1 } else { t.kind.size() };
                 let end = t.offset + t.len.unwrap_or(0) * size;
-                let there = match &vm.heap.obj(t.buffer).kind {
+                let there = match &vm.heap.head(t.buffer).kind {
                     Kind::Buffer(b) if !b.detached => b.bytes.len(),
                     _ => return refuse(vm, "A view of a detached ArrayBuffer"),
                 };
@@ -368,7 +368,7 @@ impl Writer {
                 return self.error(vm, o, made);
             }
             Kind::Array(n) => Item::Array(*n, Vec::new()),
-            Kind::Plain(_) | Kind::Arguments | Kind::MappedArguments(_) => Item::Object(Vec::new()),
+            Kind::Plain | Kind::Arguments | Kind::MappedArguments(_) => Item::Object(Vec::new()),
             Kind::Host(_) | Kind::Page { .. } | Kind::Error(_) => {
                 let mut found = None;
                 for c in CLONERS {
@@ -518,7 +518,7 @@ fn read_rooted(vm: &mut Vm, m: &mut Message) -> Res<(Value, Vec<Value>)> {
         vm.tick()?;
         let v = match item {
             Item::BoolObject(b) => wrapped(vm, vm.intr.boolean_proto, Kind::Boolean(*b)),
-            Item::NumObject(n) => wrapped(vm, vm.intr.number_proto, Kind::Number(*n)),
+            Item::NumObject(n) => wrapped(vm, vm.intr.number_proto, Kind::number(*n)),
             Item::BigObject(b) => {
                 let b = vm.new_big(b.clone());
                 vm.root(b);
@@ -529,7 +529,7 @@ fn read_rooted(vm: &mut Vm, m: &mut Message) -> Res<(Value, Vec<Value>)> {
                 vm.root(t);
                 vm.to_object(t)?.into()
             }
-            Item::Date(t) => wrapped(vm, vm.intr.date_proto, Kind::Date(*t)),
+            Item::Date(t) => wrapped(vm, vm.intr.date_proto, Kind::date(*t)),
             Item::RegExp(source, flags) => {
                 let source = conv::value(vm, source);
                 vm.root(source);

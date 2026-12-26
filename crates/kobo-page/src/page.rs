@@ -417,9 +417,7 @@ pub fn exchange(vm: &mut Vm, a: NodeId, b: NodeId) {
         page(vm).set_wrapper(n, o.unwrap_or(Obj::NONE));
         if let Some(o) = o {
             let class = crate::named::class_of(&page(vm).dom, n);
-            vm.heap
-                .obj_mut(o)
-                .set_kind(Kind::Page { class, id: n.raw() });
+            vm.heap.obj_mut(o).kind = Kind::Page { class, id: n.raw() };
         }
     }
     crate::internals::exchange(vm, a, b);

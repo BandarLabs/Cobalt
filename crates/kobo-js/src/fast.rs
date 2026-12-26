@@ -18,7 +18,7 @@ use crate::builtins::typed::{quick_get, quick_put};
 use crate::builtins::{self, round};
 use crate::code::{Code, Op, Site, ADDS, GETTER, LEXICAL, MISSING, NO_FIELDS, OWN, R, SELF};
 use crate::data::{ElemKind, Kind};
-use crate::heap::{flag, Object, INLINE};
+use crate::heap::{flag, Object};
 use crate::shape::{attr, ShapeId};
 use crate::value::{Env, Obj, Value};
 use crate::vm::{Vm, STACK, WINDOW};
@@ -821,11 +821,8 @@ macro_rules! enter_block {
 /// The scope around a function that is a closure.
 #[inline(always)]
 fn around(vm: &Vm, f: Value) -> Env {
-    match vm.heap.objects.get(f.object_place()) {
-        Some(Object {
-            kind: Kind::Closure { env, .. },
-            ..
-        }) => *env,
+    match vm.heap.at(f.object_place()).map(|ob| &ob.head.kind) {
+        Some(Kind::Closure { env, .. }) => *env,
         _ => Env::NONE,
     }
 }
@@ -1436,7 +1433,7 @@ step! {
     fn elem_arith<const OP: u8>(m, regs, w, t, $) {
         let v = t[1].get();
         let (o, k) = (get(regs, w.b), get(regs, w.c));
-        if let (Some(ob), Some(i)) = (m.vm.heap.objects.get(o.object_place()), k.as_int()) {
+        if let (Some(ob), Some(i)) = (m.vm.heap.at(o.object_place()), k.as_int()) {
             if ob.flags & flag::EXOTIC == 0 {
                 if let Some(x) = ob.elem(i as usize) {
                     put(regs, w.a, x);
@@ -1522,7 +1519,7 @@ fn relation<const OP: u8>(i: i32, j: i32) -> bool {
 step! {
     fn length_test(m, regs, w, t, $) {
         let (v, second) = (t[1].get(), &t[1..]);
-        if let Some(Object { kind: Kind::Array(n), .. }) = m.vm.heap.objects.get(get(regs, w.b).object_place()) {
+        if let Some(Kind::Array(n)) = m.vm.heap.at(get(regs, w.b).object_place()).map(|ob| &ob.head.kind) {
             let n = *n;
             put(regs, w.a, Value::from_u32(n));
             let Some(i) = get(regs, v.a).as_int() else { next!() };
@@ -1539,7 +1536,7 @@ step! {
 /// An element of a plain list.
 #[inline(always)]
 fn element(m: &Run, o: Value, k: Value) -> Option<Value> {
-    let (ob, i) = (m.vm.heap.objects.get(o.object_place())?, k.as_int()?);
+    let (ob, i) = (m.vm.heap.at(o.object_place())?, k.as_int()?);
     if ob.flags & flag::EXOTIC != 0 {
         return None;
     }
@@ -1550,12 +1547,13 @@ fn element(m: &Run, o: Value, k: Value) -> Option<Value> {
 #[inline(always)]
 fn put_element(m: &mut Run, o: Value, k: Value, v: Value) -> Option<()> {
     let heap = &mut m.vm.heap;
-    let (ob, i) = (heap.objects.get_mut(o.object_place())?, k.as_int()?);
+    let (ob, i) = (heap.at(o.object_place())?, k.as_int()?);
     let (flags, shape) = (ob.flags, ob.shape);
     if flags & (flag::EXOTIC | flag::FROZEN_ELEMS) != 0 {
         return None;
     }
-    let place = ob.elem_mut(i as usize)?;
+    let o = Obj(o.object_place() as u32);
+    let place = heap.elem_mut(o, i as usize)?;
     if !place.is_empty() {
         *place = v;
         return Some(());
@@ -1563,10 +1561,7 @@ fn put_element(m: &mut Run, o: Value, k: Value, v: Value) -> Option<()> {
     if flags & NO_NEW != 0 || heap.known_bare() != Some(shape) {
         return None;
     }
-    *heap
-        .objects
-        .get_mut(o.object_place())?
-        .elem_mut(i as usize)? = v;
+    *heap.elem_mut(o, i as usize)? = v;
     Some(())
 }
 /// What keeps an element from simply being added.
@@ -2033,13 +2028,8 @@ fn remember<const METHOD: bool>(m: &mut Run, t: &[Cell<Word>]) {
         let (first, tries) = one_shape(seen, known, old, cache.shape);
         if let (Ok(c), true) = (u8::try_from(cache.slot), first) {
             place.targets.set(SEEN_OWN | cache.slot);
-            let run: Step = if (c as usize) < INLINE {
-                get_own::<METHOD, false>
-            } else {
-                get_own::<METHOD, true>
-            };
             cell.set(Word {
-                run,
+                run: get_own::<METHOD>,
                 c,
                 d: tries,
                 n,
@@ -2155,7 +2145,7 @@ step! {
     fn get_text_method(m, regs, w, t, $) {
         let v = get(regs, w.b);
         if v.is_string() {
-            if let Some(ob) = m.vm.heap.objects.get(m.vm.intr.string_proto.0 as usize) {
+            if let Some(ob) = m.vm.heap.at(m.vm.intr.string_proto.0 as usize) {
                 if ob.shape.0 == w.n {
                     put(regs, w.a + 1, v);
                     put(regs, w.a, ob.slot(w.c.into()));
@@ -2166,14 +2156,16 @@ step! {
         find_field::<true>(m, regs, t)
     }
 }
-// A property of the object itself. `FAR` when it has too many for all of
-// them to be inside it.
+// A property of the object itself.
 step! {
-    fn get_own<const METHOD: bool, const FAR: bool>(m, regs, w, t, $) {
+    fn get_own<const METHOD: bool>(m, regs, w, t, $) {
         let v = get(regs, w.b);
-        if let Some(ob) = m.vm.heap.objects.get(v.object_place()) {
+        if let Some(ob) = m.vm.heap.at(v.object_place()) {
             if ob.shape.0 == w.n {
-                let x = if FAR { ob.far_slot(w.c) } else { ob.near_slot(w.c) };
+                if ob.is_thin() {
+                    return get_thin::<METHOD>(m, regs, t);
+                }
+                let x = ob.wide_slot(w.c.into());
                 if METHOD {
                     put(regs, w.a + 1, v);
                 }
@@ -2184,13 +2176,27 @@ step! {
         find_field::<METHOD>(m, regs, t)
     }
 }
+// The same for an object that has its values two to a place.
+step! {
+    #[inline(never)]
+    fn get_thin<const METHOD: bool>(m, regs, w, t, $) {
+        let v = get(regs, w.b);
+        let Some(ob) = m.vm.heap.at(v.object_place()) else { rest!() };
+        let x = ob.thin_slot(w.c.into());
+        if METHOD {
+            put(regs, w.a + 1, v);
+        }
+        put(regs, w.a, x);
+        next!()
+    }
+}
 // A place that meets objects of several shapes, some with the property as
 // their own.
 step! {
     fn get_many<const METHOD: bool>(m, regs, w, t, $) {
         let vm = &*m.vm;
         let v = get(regs, w.b);
-        if let Some(ob) = vm.heap.objects.get(v.object_place()) {
+        if let Some(ob) = vm.heap.at(v.object_place()) {
             if let Some(x) = vm.targets.get((w.n + (ob.shape.0 & u32::from(w.c))) as usize) {
                 if ob.shape == x.shape {
                     let own = x.epoch == OWN_READ;
@@ -2213,7 +2219,7 @@ step! {
     fn get_target<const METHOD: bool>(m, regs, w, t, $) {
         let vm = &*m.vm;
         let v = get(regs, w.b);
-        if let Some(ob) = vm.heap.objects.get(v.object_place()) {
+        if let Some(ob) = vm.heap.at(v.object_place()) {
             if let Some(x) = vm.targets.get((w.n + (ob.shape.0 & u32::from(w.c))) as usize) {
                 if ob.shape == x.shape && x.epoch == vm.heap.shapes.epoch {
                     if METHOD {
@@ -2233,7 +2239,7 @@ step! {
         turn!(m, t);
         let vm = &*m.vm;
         let v = get(regs, w.b);
-        if let Some(ob) = vm.heap.objects.get(v.object_place()) {
+        if let Some(ob) = vm.heap.at(v.object_place()) {
             if let Some(&x) = vm.targets.get((w.n + (ob.shape.0 & u32::from(w.c))) as usize) {
                 if ob.shape == x.shape && x.epoch == vm.heap.shapes.epoch {
                     put(regs, w.a + 1, v);
@@ -2255,7 +2261,7 @@ step! {
     fn get_proto<const METHOD: bool>(m, regs, w, t, $) {
         let v = get(regs, w.b);
         if let (Some(ob), Some(s)) =
-            (m.vm.heap.objects.get(v.object_place()), m.code.sites.get(w.cd() as usize))
+            (m.vm.heap.at(v.object_place()), m.code.sites.get(w.cd() as usize))
         {
             let c = s.cache.get();
             if ob.shape == c.shape
@@ -2277,7 +2283,7 @@ step! {
 step! {
     fn get_length(m, regs, w, t, $) {
         let v = get(regs, w.b);
-        let n = if let Some(ob) = m.vm.heap.objects.get(v.object_place()) {
+        let n = if let Some(ob) = m.vm.heap.at(v.object_place()) {
             let Kind::Array(n) = ob.kind else { rest!() };
             Value::from_u32(n)
         } else if let Some(s) = v.as_string() {
@@ -2319,13 +2325,8 @@ fn remember_put(m: &mut Run, t: &[Cell<Word>]) {
     let (first, tries) = one_shape(place.targets.get(), known, old, c.shape);
     if let (Ok(slot), true, false) = (u8::try_from(c.slot), first, adds) {
         place.targets.set(SEEN_OWN | c.slot);
-        let run: Step = if (slot as usize) < INLINE {
-            put_own::<false>
-        } else {
-            put_own::<true>
-        };
         t[0].set(Word {
-            run,
+            run: put_own,
             c: slot,
             d: tries,
             n: c.shape.0,
@@ -2351,11 +2352,7 @@ fn remember_put(m: &mut Run, t: &[Cell<Word>]) {
         }
     };
     let (n, mask) = keep(m.vm, place, known, new);
-    let run: Step = match (adds && mask == 0, new.func < INLINE as u32) {
-        (true, true) => put_new::<false>,
-        (true, false) => put_new::<true>,
-        _ => put_many,
-    };
+    let run: Step = if adds && mask == 0 { put_new } else { put_many };
     t[0].set(Word {
         run,
         c: mask,
@@ -2385,7 +2382,7 @@ step! {
     fn iter_next(m, regs, w, t, $) {
         let (it, next) = (get(regs, w.b), get(regs, w.b + 1));
         if let Some(i) = next.as_int() {
-            if let Some(ob) = m.vm.heap.objects.get(it.object_place()) {
+            if let Some(ob) = m.vm.heap.at(it.object_place()) {
                 if let (Some(&v), Kind::Array(n)) = (ob.elems().get(i as usize), &ob.kind) {
                     if !v.is_empty() && (i as u32) < *n {
                         put(regs, w.a, v);
@@ -2492,7 +2489,7 @@ step! {
 
 /// Where an object of this shape has the name, if it is a plain value there.
 fn private_place(m: &mut Run, o: Value, name: Value) -> Option<Target> {
-    let shape = m.vm.heap.objects.get(o.object_place())?.shape;
+    let shape = m.vm.heap.at(o.object_place())?.shape;
     let (slot, attrs) = m.vm.heap.shapes.find_quick(shape, name.as_symbol()?)?;
     let plain = attrs & (attr::ACCESSOR | attr::E) == attr::E;
     plain.then_some(Target {
@@ -2534,7 +2531,7 @@ step! {
         if m.inner.is_none() {
             note(m, t, get_private, x);
         }
-        let Some(ob) = m.vm.heap.objects.get(get(regs, w.b).object_place()) else { rest!() };
+        let Some(ob) = m.vm.heap.at(get(regs, w.b).object_place()) else { rest!() };
         put(regs, w.a, ob.slot(x.func));
         next!()
     }
@@ -2543,7 +2540,7 @@ step! {
     fn get_private(m, regs, w, t, $) {
         let vm = &*m.vm;
         if let (Some(ob), Some(x)) =
-            (vm.heap.objects.get(get(regs, w.b).object_place()), vm.targets.get(w.n as usize))
+            (vm.heap.at(get(regs, w.b).object_place()), vm.targets.get(w.n as usize))
         {
             if ob.shape == x.shape && x.value == get(regs, w.c) {
                 put(regs, w.a, ob.slot(x.func));
@@ -2568,13 +2565,13 @@ step! {
     fn put_private(m, regs, w, t, $) {
         let vm = &mut *m.vm;
         if let (Some(ob), Some(x)) =
-            (vm.heap.objects.get_mut(get(regs, w.b).object_place()), vm.targets.get(w.n as usize))
+            (vm.heap.at(get(regs, w.b).object_place()), vm.targets.get(w.n as usize))
         {
             if ob.shape == x.shape
                 && x.value == get(regs, w.c)
                 && ob.flags & flag::PROTOTYPE == 0
             {
-                ob.set_slot(x.func, get(regs, w.a));
+                vm.heap.write_slot(get(regs, w.b).object_place(), x.func, get(regs, w.a));
                 next!()
             }
         }
@@ -2590,7 +2587,7 @@ step! {
         }
         let (o, name) = (get(regs, w.b), get(regs, w.c));
         let look = |m: &Run| {
-            let ob = m.vm.heap.objects.get(o.object_place())?;
+            let ob = m.vm.heap.at(o.object_place())?;
             let shape = m.vm.heap.shapes.get(ob.shape);
             (ob.flags & (BARS | flag::EXOTIC) == 0 && !shape.own).then_some((ob.shape, shape.count))
         };
@@ -2631,10 +2628,8 @@ step! {
             {
                 ob.shape = ShapeId(x.env.0);
                 let (slot, v) = (x.func, get(regs, w.a));
-                if slot < INLINE as u32 {
-                    ob.set_near_slot(slot as u8, v);
-                } else {
-                    vm.heap.add_slot(Obj(o.object_place() as u32), slot, v);
+                if !vm.heap.blocks.put_with_room(ob.block, slot as usize, v) {
+                    vm.heap.add_far_slot(Obj(o.object_place() as u32), slot, v);
                 }
                 next!()
             }
@@ -2647,7 +2642,7 @@ step! {
 const BARS: u16 = flag::PROTOTYPE | flag::LAZY | flag::NOT_EXTENSIBLE | flag::INSIDE;
 // A property the object does not have yet, as when it is being built.
 step! {
-    fn put_new<const FAR: bool>(m, regs, w, t, $) {
+    fn put_new(m, regs, w, t, $) {
         let (o, v) = (get(regs, w.a), get(regs, w.b));
         let vm = &mut *m.vm;
         if let (Some(ob), Some(x)) =
@@ -2656,10 +2651,8 @@ step! {
             if ob.shape == x.shape && x.epoch == vm.heap.shapes.epoch && ob.flags & BARS == 0 {
                 ob.shape = ShapeId(x.env.0);
                 let slot = x.func;
-                if FAR {
-                    vm.heap.add_slot(Obj(o.object_place() as u32), slot, v);
-                } else {
-                    ob.set_near_slot(slot as u8, v);
+                if !vm.heap.blocks.put_with_room(ob.block, slot as usize, v) {
+                    vm.heap.add_far_slot(Obj(o.object_place() as u32), slot, v);
                 }
                 next!()
             }
@@ -2676,7 +2669,7 @@ step! {
             if let Some(x) = vm.targets.get((w.n + (ob.shape.0 & u32::from(w.c))) as usize) {
                 if ob.shape == x.shape {
                     if x.epoch == OWN_WRITE && ob.flags & flag::PROTOTYPE == 0 {
-                        ob.set_any_slot(x.func, v);
+                        vm.heap.write_slot(o.object_place(), x.func, v);
                         next!()
                     }
                     if x.value == Value::TRUE
@@ -2685,7 +2678,9 @@ step! {
                     {
                         ob.shape = ShapeId(x.env.0);
                         let slot = x.func;
-                        vm.heap.add_slot(Obj(o.object_place() as u32), slot, v);
+                        if !vm.heap.blocks.put_with_room(ob.block, slot as usize, v) {
+                            vm.heap.add_far_slot(Obj(o.object_place() as u32), slot, v);
+                        }
                         next!()
                     }
                 }
@@ -2695,15 +2690,26 @@ step! {
     }
 }
 step! {
-    fn put_own<const FAR: bool>(m, regs, w, t, $) {
+    fn put_own(m, regs, w, t, $) {
         let (o, v) = (get(regs, w.a), get(regs, w.b));
-        if let Some(ob) = m.vm.heap.objects.get_mut(o.object_place()) {
+        if let Some(ob) = m.vm.heap.at(o.object_place()) {
             if ob.shape.0 == w.n && ob.flags & flag::PROTOTYPE == 0 {
-                if FAR { ob.set_far_slot(w.c, v) } else { ob.set_near_slot(w.c, v) };
+                if ob.is_thin() {
+                    return put_thin(m, regs, t);
+                }
+                let at = ob.place(w.c.into());
+                m.vm.heap.write_at(at, v);
                 next!()
             }
         }
         find_put(m, regs, t)
+    }
+}
+step! {
+    #[inline(never)]
+    fn put_thin(m, regs, w, t, $) {
+        m.vm.heap.write_slot(get(regs, w.a).object_place(), w.c.into(), get(regs, w.b));
+        next!()
     }
 }
 // An element of an ordinary list by a small integer. With `ONCE` the key is
@@ -2711,7 +2717,7 @@ step! {
 step! {
     fn get_elem<const ONCE: bool, const WIDE: bool>(m, regs, w, t, $) {
         let (v, k) = (get(regs, w.two::<WIDE>()), get(regs, w.three::<WIDE>()));
-        if let (Some(ob), Some(i)) = (m.vm.heap.objects.get(v.object_place()), k.as_int()) {
+        if let (Some(ob), Some(i)) = (m.vm.heap.at(v.object_place()), k.as_int()) {
             if ob.flags & flag::EXOTIC == 0 {
                 if let Some(x) = ob.elem(i as usize) {
                     if ONCE {
@@ -2734,7 +2740,7 @@ step! {
             return bail(m, regs, t);
         }
         let (v, k) = (get(regs, w.two::<WIDE>()), get(regs, w.three::<WIDE>()));
-        if let Some(ob) = m.vm.heap.objects.get(v.object_place()) {
+        if let Some(ob) = m.vm.heap.at(v.object_place()) {
             let run = match &ob.kind {
                 Kind::Typed(view) => typed_step::<ONCE, WIDE>(view.kind).0,
                 _ => get_elem::<ONCE, WIDE>,
@@ -2819,8 +2825,8 @@ step! {
 step! {
     fn get_typed<const KIND: u8, const ONCE: bool, const WIDE: bool>(m, regs, w, t, $) {
         let (v, k) = (get(regs, w.two::<WIDE>()), get(regs, w.three::<WIDE>()));
-        if let (Some(ob), Some(i)) = (m.vm.heap.objects.get(v.object_place()), k.as_int()) {
-            if let Some(x) = quick_get::<KIND>(&m.vm.heap, ob, i as usize) {
+        if let (Some(ob), Some(i)) = (m.vm.heap.at(v.object_place()), k.as_int()) {
+            if let Some(x) = quick_get::<KIND>(&m.vm.heap, ob.head, i as usize) {
                 if ONCE {
                     put(regs, w.one::<WIDE>() + 1, k);
                 }
@@ -2837,7 +2843,7 @@ step! {
         if put_element(m, o, k, v).is_some() {
             next!()
         }
-        if let (Some(ob), Some(i)) = (m.vm.heap.objects.get(o.object_place()), k.as_int()) {
+        if let (Some(ob), Some(i)) = (m.vm.heap.at(o.object_place()), k.as_int()) {
             let kept = ob.flags & (flag::EXOTIC | flag::FROZEN_ELEMS) != 0;
             if !kept && matches!(ob.kind, Kind::Array(n) if i as u32 <= n) {
                 return append::<WIDE>(m, regs, t);
@@ -2853,13 +2859,13 @@ step! {
         use crate::builtins::array::{fast_fill, fast_push};
         let (o, k, v) = (get(regs, w.one::<WIDE>()), get(regs, w.two::<WIDE>()), get(regs, w.three::<WIDE>()));
         let Some(i) = k.as_index() else { rest!() };
-        if let Some(ob) = m.vm.heap.objects.get_mut(o.object_place()) {
+        if let Some(ob) = m.vm.heap.at(o.object_place()) {
             let (shape, bars) = (ob.shape, ob.flags & NO_NEW);
             if bars == 0 && i < i32::MAX as u32 && m.vm.heap.bare(shape) {
-                let ob = m.vm.heap.obj_mut(Obj(o.object_place() as u32));
-                if let Kind::Array(n) = ob.kind {
-                    if i <= n && ob.append_elem(i as usize, v) {
-                        ob.kind = Kind::Array(n.max(i + 1));
+                let o = Obj(o.object_place() as u32);
+                if let Kind::Array(n) = m.vm.heap.head(o).kind {
+                    if i <= n && m.vm.heap.append_elem(o, i as usize, v) {
+                        m.vm.heap.obj_mut(o).kind = Kind::Array(n.max(i + 1));
                         next!()
                     }
                 }
@@ -2881,7 +2887,7 @@ step! {
         if m.inner.is_some() {
             return bail(m, regs, t);
         }
-        if let Some(ob) = m.vm.heap.objects.get(get(regs, w.one::<WIDE>()).object_place()) {
+        if let Some(ob) = m.vm.heap.at(get(regs, w.one::<WIDE>()).object_place()) {
             let run = match &ob.kind {
                 Kind::Typed(view) => typed_step::<false, WIDE>(view.kind).1,
                 _ => put_elem::<WIDE>,
@@ -3041,7 +3047,7 @@ step! {
         let at = (m.vm.base - FRONT) as usize + w.b as usize;
         let Some(n) = unwrap_call(m.vm, spread, at, w.c as usize) else { rest!() };
         let vm = &*m.vm;
-        if let Some(ob) = vm.heap.objects.get(get(regs, w.b).object_place()) {
+        if let Some(ob) = vm.heap.at(get(regs, w.b).object_place()) {
             if let Kind::Closure { func, env, .. } = ob.kind {
                 if let Some(callee) = code_of(m.codes, func) {
                     if callee.head.quick.get() && ob.realm == vm.heap.realm {
@@ -3090,7 +3096,7 @@ step! {
         if n > 250 || !vm.forwards(at, n.into(), list) {
             rest!()
         }
-        if let Some(ob) = vm.heap.objects.get(get(regs, w.b).object_place()) {
+        if let Some(ob) = vm.heap.at(get(regs, w.b).object_place()) {
             if let Kind::Closure { func, env, .. } = ob.kind {
                 if let Some(callee) = code_of(m.codes, func) {
                     if callee.head.quick.get() && ob.realm == vm.heap.realm {
@@ -3106,7 +3112,7 @@ step! {
     #[inline(never)]
     fn call_native(m, regs, w, t, $) {
         let f = get(regs, w.b);
-        let Some(ob) = m.vm.heap.objects.get(f.object_place()) else { rest!() };
+        let Some(ob) = m.vm.heap.at(f.object_place()) else { rest!() };
         let Kind::Native { id, data } = ob.kind else { rest!() };
         let o = Obj(f.object_place() as u32);
         if ob.realm != m.vm.heap.realm || o == m.vm.intr.generator_next {
@@ -3147,7 +3153,7 @@ pub(crate) enum Own {
 }
 /// The step for a native function, and the number it has to have for that.
 fn own_step(vm: &Vm, f: Value, args: u8) -> Option<(Step, u32)> {
-    let Kind::Native { id, .. } = vm.heap.objects.get(f.object_place())?.kind else {
+    let Kind::Native { id, .. } = vm.heap.at(f.object_place())?.kind else {
         return None;
     };
     let run = vm.natives.get(id as usize)?.run;
@@ -3177,8 +3183,8 @@ fn own_step(vm: &Vm, f: Value, args: u8) -> Option<(Step, u32)> {
 macro_rules! still_own {
     ($m:ident, $regs:ident, $w:ident, $t:ident) => {
         let f = get($regs, $w.b);
-        let ob = $m.vm.heap.objects.get(f.object_place());
-        if !matches!(ob, Some(Object { kind: Kind::Native { id, .. }, .. }) if *id == $w.n) {
+        let kind = $m.vm.heap.at(f.object_place()).map(|ob| &ob.head.kind);
+        if !matches!(kind, Some(Kind::Native { id, .. }) if *id == $w.n) {
             $t[0].set(Word { run: call, ..$w });
             return call($m, $regs, $t);
         }
@@ -3319,7 +3325,7 @@ step! {
                 return own(m, regs, t);
             }
         }
-        if let Some(ob) = m.vm.heap.objects.get(get(regs, w.b).object_place()) {
+        if let Some(ob) = m.vm.heap.at(get(regs, w.b).object_place()) {
             if let (&Kind::Closure { func, .. }, true) = (&ob.kind, ob.realm == m.vm.heap.realm) {
                 if let Some(code) = code_of(m.codes, func).filter(|c| c.head.able) {
                     if !code.head.quick.get() {
@@ -3338,7 +3344,7 @@ step! {
     fn call_block(m, regs, w, t, $) {
         turn!(m, t);
         let f = get(regs, w.b);
-        if let Some(ob) = m.vm.heap.objects.get(f.object_place()) {
+        if let Some(ob) = m.vm.heap.at(f.object_place()) {
             if let (Kind::Closure { func, .. }, Some(block)) = (&ob.kind, m.code.head.block(w.n)) {
                 if *func == block.func {
                     enter_block!(m, regs, t, block)
@@ -3371,7 +3377,7 @@ step! {
         turn!(m, t);
         let vm = &*m.vm;
         let f = get(regs, w.b);
-        let Some(ob) = vm.heap.objects.get(f.object_place()) else { rest!() };
+        let Some(ob) = vm.heap.at(f.object_place()) else { rest!() };
         let Kind::Closure { func, env, .. } = ob.kind else {
             return call_native(m, regs, t);
         };
@@ -3395,7 +3401,7 @@ macro_rules! made_by {
     ($m:ident, $ob:expr, $code:expr) => {{
         let (ob, made) = ($ob, $code.made.get());
         (ob.shape == made.shape && ob.slot(made.slot) == made.proto.into())
-            .then(|| $m.vm.heap.plain(made.start))
+            .then(|| $m.vm.heap.plain_to_fill(made.start))
     }};
 }
 step! {
@@ -3403,7 +3409,7 @@ step! {
         turn!(m, t);
         let vm = &*m.vm;
         let f = get(regs, w.b);
-        let Some(ob) = vm.heap.objects.get(f.object_place()) else { rest!() };
+        let Some(ob) = vm.heap.at(f.object_place()) else { rest!() };
         let Kind::Closure { func, env, .. } = ob.kind else { rest!() };
         if let Some(callee) = code_of(m.codes, func) {
             if callee.head.builds.get() && ob.realm == vm.heap.realm {
@@ -3428,14 +3434,14 @@ step! {
         let pc = m.pc(t) + 1;
         let vm = &mut *m.vm;
         let f = get(regs, w.b);
-        let Some(ob) = vm.heap.objects.get(f.object_place()) else { rest!() };
+        let Some(ob) = vm.heap.at(f.object_place()) else { rest!() };
         let Kind::Closure { func, env, .. } = ob.kind else { rest!() };
         let Some(callee) = code_of(m.codes, func) else { rest!() };
         let made = callee.made.get();
         let known = ob.shape == made.shape && ob.slot(made.slot) == made.proto.into();
         let filler = ob.slot(made.fields);
-        let Some(&Object { kind: Kind::Closure { func: second, env: around, .. }, .. }) =
-            vm.heap.objects.get(filler.object_place())
+        let Some(&Kind::Closure { func: second, env: around, .. }) =
+            vm.heap.at(filler.object_place()).map(|ob| &ob.head.kind)
         else {
             rest!()
         };
@@ -3475,7 +3481,7 @@ step! {
         };
         vm.frames.count = count + 2;
         (vm.base, vm.env) = (above, around);
-        let this: Value = vm.heap.plain(made.start).into();
+        let this: Value = vm.heap.plain_to_fill(made.start).into();
         let front = window(m.stack, to - FRONT);
         put(front, THIS, this);
         for i in w.c..callee.head.params {
@@ -3499,7 +3505,7 @@ step! {
     fn find_make(m, regs, w, t, $) {
         let mut run: Step = make;
         let mut n = 0;
-        if let Some(ob) = m.vm.heap.objects.get(get(regs, w.b).object_place()) {
+        if let Some(ob) = m.vm.heap.at(get(regs, w.b).object_place()) {
             if let (&Kind::Closure { func, .. }, true) = (&ob.kind, ob.realm == m.vm.heap.realm) {
                 match code_of(m.codes, func) {
                     // It is not known yet, or has not made anything.
@@ -3523,7 +3529,7 @@ step! {
     fn make_block(m, regs, w, t, $) {
         turn!(m, t);
         let f = get(regs, w.b);
-        if let Some(ob) = m.vm.heap.objects.get(f.object_place()) {
+        if let Some(ob) = m.vm.heap.at(f.object_place()) {
             if let (Kind::Closure { func, .. }, Some(block)) = (&ob.kind, m.code.head.block(w.n)) {
                 if let (true, Some(callee)) = (*func == block.func, code_of(m.codes, *func)) {
                     if let Some(this) = made_by!(m, ob, callee) {
@@ -3623,13 +3629,11 @@ step! {
         let vm = &mut *m.vm;
         let shape = literal.shape.get();
         let from = (vm.base - FRONT) as usize + w.b as usize;
-        let o = if shape != ShapeId::NONE && literal.keys.len() <= INLINE + 1 {
-            let o = vm.heap.plain(shape);
-            let ob = vm.heap.obj_mut(o);
-            for i in 0..literal.keys.len() {
-                ob.set_any_slot(i as u32, m.stack[(from + i) & (STACK - 1)].get());
-            }
-            o
+        let o = if shape != ShapeId::NONE && literal.keys.len() <= 8 {
+            let mut o = Object::new(shape, Kind::PLAIN);
+            let all = (0..literal.keys.len()).map(|i| m.stack[(from + i) & (STACK - 1)].get());
+            vm.heap.make_slots(&mut o, all);
+            vm.heap.raw_object(o)
         } else {
             vm.object_of(literal, from)
         };

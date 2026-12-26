@@ -224,7 +224,7 @@ fn quiet(vm: &mut Vm, o: Obj, key: Atom) -> Option<Value> {
 
 /// What the first line says: the error's name and message.
 fn headline(vm: &mut Vm, o: Obj) -> String {
-    if let Kind::Error(e) = &vm.heap.obj(o).kind {
+    if let Kind::Error(e) = &vm.heap.head(o).kind {
         if let Some(line) = e.host.as_ref().and_then(|h| h.headline()) {
             return line;
         }
@@ -242,7 +242,7 @@ fn headline(vm: &mut Vm, o: Obj) -> String {
 
 fn render(vm: &mut Vm, o: Obj, trace: &[(u32, u32)]) -> Value {
     let mut text = headline(vm, o);
-    if let Kind::Error(data) = &vm.heap.obj(o).kind {
+    if let Kind::Error(data) = &vm.heap.head(o).kind {
         if let Some(p) = &data.place {
             text.push_str(&format!("\n    at {}:{}:{}", p.name, p.line, p.column));
         }
@@ -262,7 +262,7 @@ fn stack(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(o) = c.this.as_object() else {
         return Err(vm.type_error("stack was read from something that is not an object"));
     };
-    let Kind::Error(data) = &vm.heap.obj(o).kind else {
+    let Kind::Error(data) = &vm.heap.head(o).kind else {
         return Ok(Value::UNDEFINED);
     };
     let trace = data.trace.clone();
@@ -274,7 +274,7 @@ impl Vm {
     /// running any script. `None` for anything that is not an error.
     pub fn stack_text(&mut self, error: Value) -> Option<String> {
         let o = error.as_object()?;
-        let Kind::Error(data) = &self.heap.obj(o).kind else {
+        let Kind::Error(data) = &self.heap.head(o).kind else {
             return None;
         };
         let trace = data.trace.clone();

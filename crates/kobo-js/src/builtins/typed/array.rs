@@ -228,7 +228,7 @@ fn list_of(vm: &mut Vm, source: Value, method: Value) -> Res<Vec<Value>> {
         vm.release(mark);
         vm.tick()?;
     }
-    let list = vm.heap.obj_mut(keep).take_elems();
+    let list = vm.heap.take_elems(keep);
     vm.heap.temps.extend(list.iter().filter(|v| v.is_heap()));
     Ok(list)
 }
@@ -278,7 +278,7 @@ fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(make_new(vm, proto, kind, len)?.0.into());
     };
     let proto = proto_for(vm, c.new_target, kind)?;
-    match &vm.heap.obj(source).kind {
+    match &vm.heap.head(source).kind {
         Kind::Typed(t) => {
             let from = **t;
             let Some(len) = vm.view_len(&from) else {
@@ -1052,9 +1052,9 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
     if matches!(ob.kind, Kind::Array(_)) && ob.sparse.is_none() && !ob.has(flag::EXOTIC) {
         // An array of numbers is read where it stands. The list steps out of
         // the table meanwhile and goes back before anything else can run.
-        let list = vm.heap.obj_mut(source).take_elems();
+        let list = vm.heap.take_elems(source);
         done = store_numbers(vm, &t, at, &list[..n.min(list.len())]);
-        vm.heap.obj_mut(source).set_elems(list);
+        vm.heap.give_elems(source, list);
     }
     for i in done..n {
         let mark = vm.mark();

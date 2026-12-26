@@ -8,7 +8,7 @@
 
 use crate::boxes::{self, Boxes};
 use crate::page::{page, Page, Part};
-use kobo_dom::{local_name, LocalName, NodeId};
+use kobo_dom::{local_name, NodeId};
 use kobo_js::Vm;
 use std::any::Any;
 
@@ -24,6 +24,9 @@ struct Viewport {
     screen: [u32; 2],
     /// The width a page needs that has shown that it does not fit.
     wide: Option<f64>,
+    /// What the page asks for, and the version of the tree it was read from.
+    /// Scripts ask for sizes far more often than the tree changes.
+    asks: Option<(u64, Option<String>)>,
 }
 impl Part for Viewport {
     fn as_any(&self) -> &dyn Any {
@@ -49,13 +52,24 @@ pub fn zoom(p: &Page) -> f64 {
 }
 
 /// What the page asks for: the last one that says anything counts.
-fn written(p: &Page) -> Option<String> {
+fn written(p: &mut Page) -> Option<String> {
+    let version = p.dom.version;
+    if let Some((of, text)) = &p.part::<Viewport>().asks {
+        if *of == version {
+            return text.clone();
+        }
+    }
+    let text = read(p);
+    p.part::<Viewport>().asks = Some((version, text.clone()));
+    text
+}
+fn read(p: &Page) -> Option<String> {
     let dom = &p.dom;
     let html = dom.document_element(p.main_doc())?;
     let head = local_name!("head");
     let head: NodeId = dom.child_elements(html).find(|&n| dom.is_html(n, &head))?;
     let name = |n: NodeId| {
-        dom.attr(n, &LocalName::from("name"))
+        dom.attr(n, &local_name!("name"))
             .is_some_and(|t| t.eq_ignore_case("viewport"))
     };
     let all = dom

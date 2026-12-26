@@ -13,10 +13,10 @@
 use crate::ast::FuncKind;
 use crate::atom::{array_index, Atom, View};
 use crate::data::{Elem, ForInData, Kind, NamespaceData, Sparse};
-use crate::heap::{flag, Object, INLINE};
+use crate::heap::{flag, Object};
 use crate::number;
 use crate::shape::{attr, ShapeId};
-use crate::value::{Env, Obj, Res, Throw, Value, V};
+use crate::value::{Env, Obj, Res, Str, Throw, Value, V};
 use crate::vm::{Desc, HostClass, Prop, Vm, DEPTH};
 
 /// Where an own property was found, so that it can be written without
@@ -178,7 +178,7 @@ impl Vm {
             }
             return Ok(self.own_plain(o, key));
         }
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Proxy(_) => return Ok(Own::Proxy),
             Kind::StringObject(s) => {
                 let s = *s;
@@ -245,10 +245,10 @@ impl Vm {
                     return Ok(Own::Absent);
                 }
                 let is_late = |ns: &NamespaceData| ns.late.contains(&key);
-                if matches!(&self.heap.obj(o).kind, Kind::Namespace(ns) if is_late(ns)) {
+                if matches!(&self.heap.head(o).kind, Kind::Namespace(ns) if is_late(ns)) {
                     self.run_late(o, key)?;
                 }
-                let Kind::Namespace(ns) = &self.heap.obj(o).kind else {
+                let Kind::Namespace(ns) = &self.heap.head(o).kind else {
                     return Ok(Own::Absent);
                 };
                 let Some(&(_, env, slot)) = ns.exports.iter().find(|e| e.0 == key) else {
@@ -625,7 +625,7 @@ impl Vm {
     pub fn has(&mut self, o: Obj, key: Atom) -> Res<bool> {
         let mut at = o;
         loop {
-            if let Kind::Namespace(ns) = &self.heap.obj(at).kind {
+            if let Kind::Namespace(ns) = &self.heap.head(at).kind {
                 // Here an export counts before it has a value.
                 if !key.is_symbol() {
                     let found = ns.exports.iter().any(|e| e.0 == key);
@@ -804,7 +804,7 @@ impl Vm {
 
     /// The kinds with a `[[Set]]` of their own; `None` to go on as usual.
     fn set_exotic(&mut self, at: Obj, key: Atom, v: Value, receiver: Value) -> Res<Option<bool>> {
-        match &self.heap.obj(at).kind {
+        match &self.heap.head(at).kind {
             Kind::Proxy(_) => self.proxy_set(at, key, v, receiver).map(Some),
             Kind::Namespace(_) => Ok(Some(false)),
             Kind::Typed(_) => {
@@ -848,19 +848,14 @@ impl Vm {
                 return Ok(true);
             }
             Place::Elem(i) => {
-                if let Some(e) = self.heap.obj_mut(o).elem_mut(i as usize) {
+                if let Some(e) = self.heap.elem_mut(o, i as usize) {
                     *e = v;
                 }
                 i
             }
             Place::Sparse(i) => {
-                if let Some(e) = self
-                    .heap
-                    .obj_mut(o)
-                    .sparse
-                    .as_mut()
-                    .and_then(|s| s.get_mut(&i))
-                {
+                let sparse = self.heap.obj_mut(o).sparse_mut();
+                if let Some(e) = sparse.and_then(|s| s.get_mut(&i)) {
                     e.value = v;
                 }
                 i
@@ -885,7 +880,7 @@ impl Vm {
     /// The variable a sloppy function's argument shares.
     #[inline]
     fn link_of(&self, o: Obj, i: u32) -> Option<(Env, u32)> {
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::MappedArguments(m) => m
                 .slots
                 .get(i as usize)
@@ -950,9 +945,8 @@ impl Vm {
     /// `o[i] = v` for a whole number from 0, a TypeError when refused.
     #[inline]
     pub fn set_index(&mut self, o: Obj, i: f64, v: Value) -> Res<()> {
-        let ob = self.heap.obj_mut(o);
-        if ob.flags & (flag::EXOTIC | flag::FROZEN_ELEMS) == 0 {
-            if let Some(e) = ob.elem_mut(i as usize) {
+        if self.heap.head(o).flags & (flag::EXOTIC | flag::FROZEN_ELEMS) == 0 {
+            if let Some(e) = self.heap.elem_mut(o, i as usize) {
                 if !e.is_empty() {
                     *e = v;
                     return Ok(());
@@ -1056,10 +1050,11 @@ impl Vm {
                 *len = i + 1;
             }
         }
+        let ob = self.heap.obj(o);
         if ob.sparse.is_none() && attrs == dense_attrs(ob.flags) {
             let used = ob.elems().len();
             if at < used {
-                if let Some(place) = ob.elem_mut(at) {
+                if let Some(place) = self.heap.elem_mut(o, at) {
                     *place = v;
                 }
                 return true;
@@ -1098,8 +1093,8 @@ impl Vm {
                     elems.resize(k as usize, Value::EMPTY);
                     elems.push(e.value);
                 }
-                ob.set_elems(elems);
-                ob.sparse = None;
+                ob.set_sparse(None);
+                self.heap.give_elems(o, elems);
             }
         }
         self.heap.note(32);
@@ -1108,12 +1103,12 @@ impl Vm {
 
     /// Moves the elements to where each has attributes of its own.
     fn make_sparse(&mut self, o: Obj) {
-        let ob = self.heap.obj_mut(o);
+        let ob = self.heap.head(o);
         if ob.sparse.is_some() {
             return;
         }
         let attrs = dense_attrs(ob.flags);
-        let elems = ob.take_elems();
+        let elems = self.heap.take_elems(o);
         let count = elems.len();
         let sparse: Sparse = elems
             .into_iter()
@@ -1121,7 +1116,8 @@ impl Vm {
             .filter(|(_, v)| !v.is_empty())
             .map(|(i, value)| (i as u32, Elem { value, attrs }))
             .collect();
-        ob.sparse = Some(Box::new(sparse));
+        let ob = self.heap.obj_mut(o);
+        ob.set_sparse(Some(Box::new(sparse)));
         ob.flags &= !(flag::SEALED_ELEMS | flag::FROZEN_ELEMS);
         self.heap.note(count * 24);
     }
@@ -1157,7 +1153,7 @@ impl Vm {
     /// `CreateDataPropertyOrThrow` for a whole number from 0.
     #[inline]
     pub fn create_index(&mut self, o: Obj, i: f64, v: Value) -> Res<()> {
-        let ob = self.heap.obj_mut(o);
+        let ob = self.heap.obj(o);
         if let Kind::Array(len) = ob.kind {
             if ob.flags & (flag::EXOTIC | flag::NOT_EXTENSIBLE | flag::FIXED_LENGTH) == 0
                 && ob.sparse.is_none()
@@ -1165,7 +1161,7 @@ impl Vm {
                 && f64::from(len) == i
                 && len < i32::MAX as u32
             {
-                ob.kind = Kind::Array(len + 1);
+                self.heap.obj_mut(o).kind = Kind::Array(len + 1);
                 self.heap.push_elem(o, v);
                 return Ok(());
             }
@@ -1178,7 +1174,7 @@ impl Vm {
 
     /// `[[DefineOwnProperty]]`
     pub fn define_own(&mut self, o: Obj, key: Atom, d: &Desc) -> Res<bool> {
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Array(_) if key == Atom::LENGTH => return self.define_length(o, d),
             Kind::Proxy(_) => return self.proxy_define(o, key, d),
             &Kind::Page { class, id } => {
@@ -1306,7 +1302,7 @@ impl Vm {
                 self.heap.set_slot(o, slot, v);
             }
             Place::Elem(i) if attrs == f.attrs => {
-                if let Some(e) = self.heap.obj_mut(o).elem_mut(i as usize) {
+                if let Some(e) = self.heap.elem_mut(o, i as usize) {
                     *e = v;
                 }
             }
@@ -1437,16 +1433,17 @@ impl Vm {
             if old > 1 << 31 {
                 end = self.cut_high(o, len);
             }
-            let ob = self.heap.obj_mut(o);
+            let ob = self.heap.obj(o);
             if end == len && ob.elems().len() > len as usize {
                 if ob.flags & (flag::SEALED_ELEMS | flag::FROZEN_ELEMS) != 0 {
                     if let Some(last) = ob.elems().iter().rposition(|v| !v.is_empty()) {
                         end = end.max(last as u32 + 1);
                     }
                 }
-                ob.cut_elems(end as usize);
+                self.heap.cut_elems(o, end as usize);
             }
             if end == len {
+                let ob = self.heap.obj_mut(o);
                 if let Some(sparse) = ob.sparse_mut() {
                     while let Some((&k, e)) = sparse.last_key_value() {
                         if k < len {
@@ -1459,7 +1456,7 @@ impl Vm {
                         sparse.pop_last();
                     }
                     if sparse.is_empty() {
-                        ob.sparse = None;
+                        ob.set_sparse(None);
                     }
                 }
             }
@@ -1492,7 +1489,7 @@ impl Vm {
 
     /// `delete o[key]`: false when the property stays.
     pub fn delete(&mut self, o: Obj, key: Atom) -> Res<bool> {
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Proxy(_) => return self.proxy_delete(o, key),
             &Kind::Page { class, id } => {
                 if let Some(HostClass {
@@ -1552,23 +1549,23 @@ impl Vm {
                 if self.heap.shapes.wasteful(to) {
                     // The shape is new, so nobody remembers the old slots.
                     let keep = self.heap.shapes.compact(to);
-                    self.heap.obj_mut(o).keep_slots(&keep);
+                    self.heap.keep_slots(o, &keep);
                 }
             }
             Place::Elem(i) => {
-                let ob = self.heap.obj_mut(o);
-                if let Some(e) = ob.elem_mut(i as usize) {
+                if let Some(e) = self.heap.elem_mut(o, i as usize) {
                     *e = Value::EMPTY;
                 }
-                let left = ob.elems().iter().rposition(|v| !v.is_empty());
-                ob.cut_elems(left.map_or(0, |last| last + 1));
+                let elems = self.heap.obj(o).elems();
+                let left = elems.iter().rposition(|v| !v.is_empty());
+                self.heap.cut_elems(o, left.map_or(0, |last| last + 1));
             }
             Place::Sparse(i) => {
                 let ob = self.heap.obj_mut(o);
                 if let Some(sparse) = ob.sparse_mut() {
                     sparse.remove(&i);
                     if sparse.is_empty() {
-                        ob.sparse = None;
+                        ob.set_sparse(None);
                     }
                 }
             }
@@ -1595,7 +1592,7 @@ impl Vm {
     /// `[[OwnPropertyKeys]]`: indices in ascending order, then strings and
     /// then symbols, each in the order they were added.
     pub fn own_keys(&mut self, o: Obj) -> Res<Vec<Atom>> {
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Proxy(_) => return self.proxy_own_keys(o),
             Kind::Namespace(ns) if ns.deferred => {
                 self.run_deferred(o, Atom::DEFAULT)?;
@@ -1768,12 +1765,12 @@ impl Vm {
         Ok(!self.is_closed(o))
     }
     pub fn prevent_extensions(&mut self, o: Obj) -> Res<bool> {
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Proxy(_) => return self.proxy_prevent_extensions(o),
             Kind::Typed(t) => {
                 // A view that can still grow would gain elements.
                 let tracks = t.len.is_none();
-                if let Kind::Buffer(b) = &self.heap.obj(t.buffer).kind {
+                if let Kind::Buffer(b) = &self.heap.head(t.buffer).kind {
                     if tracks || (b.max.is_some() && !b.shared) {
                         return Ok(false);
                     }
@@ -1989,7 +1986,7 @@ impl Vm {
         }
         let ob = self.heap.obj_mut(f);
         ob.flags &= !flag::LAZY;
-        if matches!(ob.kind, Kind::Plain(_)) {
+        if matches!(ob.kind, Kind::Plain) {
             ob.flags &= !flag::EXOTIC;
             if let Some(fill) = self.on_fill {
                 let mark = self.mark();
@@ -2028,6 +2025,14 @@ impl Vm {
                 let n = &self.natives[b.0 as usize];
                 (u32::from(n.length), n.name, Proto::None)
             }
+            Kind::Bound(b) => {
+                let (length, name) = (b.length, b.name);
+                // It has been looked at that the name is not too long.
+                let name = self.bound_name(name).unwrap_or(name);
+                self.put_if_absent(f, Atom::LENGTH, Value::from_u32(length), attr::C);
+                self.put_if_absent(f, Atom::NAME, name.into(), attr::C);
+                return;
+            }
             _ => return,
         };
         let name = self
@@ -2049,6 +2054,12 @@ impl Vm {
             }
         };
         self.put_if_absent(f, Atom::PROTOTYPE, p.into(), attr::W);
+    }
+    /// What a function made with `bind` is called.
+    pub(crate) fn bound_name(&mut self, name: Str) -> Res<Str> {
+        let bound = self.intern("bound ");
+        let bound = self.heap.name(bound);
+        self.concat(bound, name)
     }
     fn put_if_absent(&mut self, o: Obj, key: Atom, v: Value, attrs: u8) {
         let shape = self.heap.obj(o).shape;
@@ -2364,7 +2375,7 @@ impl Vm {
             || a.has(flag::EXOTIC)
             || a.sparse.is_some()
             || b.flags & (flag::EXOTIC | flag::NOT_EXTENSIBLE | flag::LAZY | flag::PROTOTYPE) != 0
-            || !matches!(b.kind, Kind::Plain(_))
+            || !matches!(b.kind, Kind::Plain)
         {
             return false;
         }
@@ -2397,13 +2408,7 @@ impl Vm {
         let count = self.heap.shapes.get(shape).count;
         if same {
             // The copy starts out with the very shape of the original.
-            self.heap.obj_mut(to).reserve_slots(count as usize);
-            for slot in 0..count {
-                let v = self.heap.obj(from).slot(slot);
-                self.heap.obj_mut(to).add_slot(slot, v);
-            }
-            self.heap.obj_mut(to).shape = shape;
-            self.heap.note((count as usize).saturating_sub(INLINE) * 8);
+            self.heap.copy_slots(to, from, count);
             return true;
         }
         let props: Vec<(u32, Atom)> = self

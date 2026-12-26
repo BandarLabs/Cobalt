@@ -257,6 +257,7 @@ impl Parser<'_> {
                     && !(entry.atom == Atom::ARGUMENTS
                         && matches!(self.ctx.kind, FuncKind::Script | FuncKind::Module))
                 {
+                    self.asks_home |= entry.atom == Atom::HOME;
                     decl = self.push_decl(entry.atom, DeclKind::Special, 0, 0, 0);
                 }
             }

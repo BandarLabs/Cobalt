@@ -12,6 +12,7 @@ use crate::atom::Atom;
 use crate::heap::Marker;
 use crate::realm::RealmId;
 use crate::shape::ShapeId;
+use crate::text::Text;
 use crate::value::{Obj, Value};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -1261,7 +1262,7 @@ impl StaticSlots {
 pub struct Source {
     pub name: String,
     /// UTF-8, or with lone surrogates written the same way.
-    pub text: Box<[u8]>,
+    pub text: Text,
     /// The module it is, for `import.meta` and relative imports.
     pub module: Option<u32>,
     /// For text a script made up: the name of the script, which its imports
@@ -1286,10 +1287,7 @@ impl Source {
     }
     fn line_within(&self, at: u32) -> (usize, usize) {
         let at = (at as usize).min(self.text.len());
-        let lines = self.lines.get_or_init(|| {
-            let ends = self.text.iter().enumerate().filter(|t| *t.1 == b'\n');
-            ends.map(|(i, _)| i as u32 + 1).collect()
-        });
+        let lines = self.lines.get_or_init(|| self.text.lines());
         let line = lines.partition_point(|&start| start as usize <= at);
         let start = line.checked_sub(1).map_or(0, |i| lines[i] as usize);
         (line + 1, at - start + 1)
@@ -1338,7 +1336,7 @@ impl FuncTemplate {
         }
         let all = self.source.text.len();
         let text = if self.text_end as usize - self.text_start as usize == all {
-            all
+            self.source.text.weight()
         } else {
             0
         };

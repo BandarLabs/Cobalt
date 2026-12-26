@@ -247,10 +247,10 @@ fn make_data(vm: &mut Vm, source: Str, flags: Str, legacy: bool) -> Res<RegExpDa
 
 /// A pattern object with the library's prototype, not yet in the heap.
 #[inline]
-fn pattern(vm: &Vm, data: RegExpData) -> Object {
+fn pattern(vm: &mut Vm, data: RegExpData) -> Object {
     let shape = vm.heap.obj(kept_obj(vm, PATTERN)).shape;
     let mut o = Object::new(shape, Kind::RegExp(Box::new(data)));
-    o.add_slot(0, Value::ZERO);
+    vm.heap.make_slots(&mut o, std::iter::once(Value::ZERO));
     o
 }
 
@@ -266,7 +266,7 @@ pub(crate) fn new_regexp(vm: &mut Vm, source: Atom, flags: Atom) -> Res<Value> {
     };
     if let Some(o) = earlier.and_then(Value::as_object) {
         let text = vm.heap.name(flags);
-        if let Kind::RegExp(d) = &vm.heap.obj(o).kind {
+        if let Kind::RegExp(d) = &vm.heap.head(o).kind {
             if d.flags_text == text || Flags::parse(vm.heap.peek(text)) == Some(d.flags) {
                 let data = RegExpData {
                     source: d.source,
@@ -318,7 +318,7 @@ pub fn create(vm: &mut Vm, source: Value, flags: Value) -> Res<Value> {
 
 /// Source and flags of a pattern object.
 fn inside(vm: &Vm, v: Value) -> Option<(Str, Str)> {
-    match &vm.heap.obj(v.as_object()?).kind {
+    match &vm.heap.head(v.as_object()?).kind {
         Kind::RegExp(d) => Some((d.source, d.flags_text)),
         _ => None,
     }
@@ -379,10 +379,14 @@ fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 
 fn compile(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let Some((o, legacy)) = c.this.as_object().and_then(|o| match &vm.heap.obj(o).kind {
-        Kind::RegExp(d) => Some((o, d.legacy)),
-        _ => None,
-    }) else {
+    let Some((o, legacy)) = c
+        .this
+        .as_object()
+        .and_then(|o| match &vm.heap.head(o).kind {
+            Kind::RegExp(d) => Some((o, d.legacy)),
+            _ => None,
+        })
+    else {
         return Err(vm.type_error("RegExp.prototype.compile needs a regular expression"));
     };
     if vm.realm_of(o) != vm.realm() {
@@ -482,7 +486,7 @@ struct Rx {
 }
 impl Rx {
     fn of(vm: &Vm, o: Obj) -> Option<Rx> {
-        match &vm.heap.obj(o).kind {
+        match &vm.heap.head(o).kind {
             Kind::RegExp(d) => Some(Rx {
                 program: d.program.clone(),
                 flags: d.flags,
@@ -687,11 +691,8 @@ fn result_array(vm: &mut Vm, rx: &Rx, s: Str) -> Value {
     };
     let shape = vm.heap.obj(kept_obj(vm, which)).shape;
     let mut o = Object::new(shape, Kind::Array(n as u32));
-    vm.heap.note(n * 8);
-    o.set_elems(elems);
-    o.add_slot(0, Value::int(caps[0] as i32));
-    o.add_slot(1, s.into());
-    o.add_slot(2, groups);
+    vm.heap.fill(&mut o, elems.into_iter());
+    let mut named = [Value::int(caps[0] as i32), s.into(), groups, Value::EMPTY];
     if rx.flags.has_indices {
         let pair = |vm: &mut Vm, a: u32, b: u32| -> Value {
             vm.new_array(vec![Value::int(a as i32), Value::int(b as i32)])
@@ -708,9 +709,11 @@ fn result_array(vm: &mut Vm, rx: &Rx, s: Str) -> Value {
         let groups = groups_object(vm, rx, &caps, pair);
         let indices = vm.new_array(elems);
         vm.put_new(indices, Atom::GROUPS, groups, attr::ALL);
-        o.add_slot(3, indices.into());
+        named[3] = indices.into();
     }
     vm.regexp_scratch.caps = caps;
+    let count = 3 + usize::from(rx.flags.has_indices);
+    vm.heap.make_slots(&mut o, named[..count].iter().copied());
     vm.heap.object(o).into()
 }
 
@@ -870,7 +873,7 @@ fn flags(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// Every flag's getter; the number says which.
 fn flag(vm: &mut Vm, c: &Call) -> Res<Value> {
     if let Some(o) = c.this.as_object() {
-        if let Kind::RegExp(d) = &vm.heap.obj(o).kind {
+        if let Kind::RegExp(d) = &vm.heap.head(o).kind {
             let f = d.flags;
             let all = [
                 f.has_indices,
@@ -993,7 +996,7 @@ fn symbol_match_all(vm: &mut Vm, c: &Call) -> Res<Value> {
     let s = vm.to_string(v)?;
     let (matcher, global, unicode, last);
     if plain(vm, o) && plain_species(vm) {
-        let copy = match &vm.heap.obj(o).kind {
+        let copy = match &vm.heap.head(o).kind {
             Kind::RegExp(d) => RegExpData {
                 source: d.source,
                 flags: d.flags,
@@ -1038,12 +1041,15 @@ fn symbol_match_all(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// `at` is 1 while a step runs: like a generator, the iterator cannot be
 /// asked for the next match by the `exec` that is finding this one.
 fn iterator_next(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let state = c.this.as_object().and_then(|o| match &vm.heap.obj(o).kind {
-        Kind::Iter(it) if it.kind == IterKind::RegExpString => {
-            Some((o, it.target, it.extra, it.at))
-        }
-        _ => None,
-    });
+    let state = c
+        .this
+        .as_object()
+        .and_then(|o| match &vm.heap.head(o).kind {
+            Kind::Iter(it) if it.kind == IterKind::RegExpString => {
+                Some((o, it.target, it.extra, it.at))
+            }
+            _ => None,
+        });
     let Some((o, target, extra, running)) = state else {
         return Err(vm.type_error("The receiver is not a RegExp String Iterator"));
     };
@@ -1299,7 +1305,7 @@ pub(crate) fn replace_in(vm: &mut Vm, re: Obj, string: Value, with: Value) -> Re
         Some(vm.to_string(with)?)
     };
     if plain(vm, re) {
-        let global = matches!(&vm.heap.obj(re).kind, Kind::RegExp(d) if d.flags.global);
+        let global = matches!(&vm.heap.head(re).kind, Kind::RegExp(d) if d.flags.global);
         let rx = if global {
             vm.heap.set_slot(re, 0, Value::ZERO);
             vm.heap.flatten(s);

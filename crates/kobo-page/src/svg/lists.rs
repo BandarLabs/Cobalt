@@ -811,7 +811,7 @@ fn new_list(vm: &mut Vm, owner: Value, node: NodeId, attr: &'static str, of: Of)
 }
 /// The number of a list, whose items are made right for the text of now.
 fn list(vm: &mut Vm, v: Value) -> Res<u32> {
-    let kind = v.as_object().map(|o| &vm.heap.obj(o).kind);
+    let kind = v.as_object().map(|o| &vm.heap.head(o).kind);
     if let Some(&Kind::Page { class, id }) = kind {
         if page(vm).part::<Lists>().class == class {
             fresh(vm, id);
@@ -868,7 +868,7 @@ fn fresh(vm: &mut Vm, id: u32) {
 }
 /// Writes a list down after one of its items was changed.
 fn changed(vm: &mut Vm, list: Value) -> Res<()> {
-    let Some(Kind::Page { id, .. }) = list.as_object().map(|o| &vm.heap.obj(o).kind) else {
+    let Some(Kind::Page { id, .. }) = list.as_object().map(|o| &vm.heap.head(o).kind) else {
         return Ok(());
     };
     let id = *id;

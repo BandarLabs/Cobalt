@@ -26,6 +26,7 @@ use shape::{Shaper, Word};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering::Equal;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use tiny_skia::{Path, PathBuilder, Transform};
 use web::{Found, Load, Rule, Status};
@@ -162,7 +163,37 @@ struct Asked {
 /// thousand different ones.
 const WORDS: usize = 6000;
 
-type Words = HashMap<Box<str>, Rc<Word>>;
+type Words = HashMap<Box<str>, Rc<Word>, BuildHasherDefault<WordHasher>>;
+
+/// Takes four letters at a time. Every word of a page is looked up here each
+/// time a line is made, and the usual hash turns numbers of 64 bits, which a
+/// reader of 32 bits has to do in many steps. A page that chooses its words so
+/// that they meet gains little: there are never more than [`WORDS`].
+#[derive(Default)]
+struct WordHasher(u32);
+impl WordHasher {
+    fn add(&mut self, n: u32) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9E37_79B9);
+    }
+}
+impl Hasher for WordHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(4) {
+            let mut four = [0; 4];
+            four[..part.len()].copy_from_slice(part);
+            self.add(u32::from_le_bytes(four));
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.add(u32::from(n));
+    }
+    fn finish(&self) -> u64 {
+        // The map takes its place from the low bits and a mark from the
+        // highest seven of 64.
+        let n = self.0 ^ (self.0 >> 15);
+        (u64::from(n) << 32) | u64::from(n)
+    }
+}
 
 #[derive(Default)]
 struct Shelf {
@@ -256,7 +287,7 @@ impl FontBook {
         }
         shelf.rules = rules;
         shelf.asked.clear();
-        shelf.words.iter_mut().for_each(|w| *w = HashMap::new());
+        shelf.words.iter_mut().for_each(|w| *w = Words::default());
         shelf.kept = 0;
         true
     }
@@ -593,7 +624,7 @@ impl Shelf {
         let style = self.make_style(font);
         let n = self.styles.len();
         self.styles.push(Rc::new(style));
-        self.words.push(HashMap::new());
+        self.words.push(Words::default());
         self.measure_space(n);
         if let Some(at) = self.before.iter().position(|b| is_same(&b.0)) {
             // A face has come, and everything written in this style is

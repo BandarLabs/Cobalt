@@ -86,7 +86,7 @@ fn text(vm: &mut Vm, s: &str) -> Res<Value> {
 fn this_date(vm: &mut Vm, c: &Call) -> Res<(Obj, f64)> {
     if let Some(o) = c.this.as_object() {
         if let Kind::Date(t) = vm.heap.obj(o).kind {
-            return Ok((o, t));
+            return Ok((o, t.0));
         }
     }
     let name = match vm.heap.obj(c.func).kind {
@@ -101,7 +101,7 @@ fn this_date(vm: &mut Vm, c: &Call) -> Res<(Obj, f64)> {
 /// Stores a new time value and gives it back, as every setter does.
 fn store(vm: &mut Vm, o: Obj, t: f64) -> Res<Value> {
     let t = date::time_clip(t);
-    vm.heap.obj_mut(o).kind = Kind::Date(t);
+    vm.heap.obj_mut(o).kind = Kind::date(t);
     Ok(Value::num(t))
 }
 
@@ -135,7 +135,7 @@ fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
         1 => {
             let v = c.arg(vm, 0);
             let same = v.as_object().and_then(|o| match vm.heap.obj(o).kind {
-                Kind::Date(t) => Some(t),
+                Kind::Date(t) => Some(t.0),
                 _ => None,
             });
             match same {
@@ -159,7 +159,7 @@ fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
     };
     let proto = vm.proto_from(c.new_target, |i| i.date_proto)?;
-    Ok(vm.new_with(proto, Kind::Date(t)).into())
+    Ok(vm.new_with(proto, Kind::date(t)).into())
 }
 
 /// The time that year, month, date and so on up to seven arguments name.

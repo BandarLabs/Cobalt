@@ -354,6 +354,8 @@ struct Motions {
     next: u32,
     /// The tree these were looked for in.
     seen: u64,
+    /// The state of the page those that had some were compared in last.
+    looked: Option<(u64, u64, (u64, u32, u32))>,
     is_looking: bool,
 }
 impl Part for Motions {
@@ -494,7 +496,17 @@ pub fn look(vm: &mut Vm) {
     }
     // An animation that a script takes away and gives back begins anew.
     if m.heard[0].is_some() && !m.animations.is_empty() && m.seen != page(vm).dom.version {
-        follow(vm, false);
+        // Once for each state of the page: scripts ask for sizes again and
+        // again without a change between.
+        let now = (
+            page(vm).dom.version,
+            page(vm).states,
+            cascade::sheets_now(vm),
+        );
+        if motions(vm).looked != Some(now) {
+            follow(vm, false);
+            motions(vm).looked = Some(now);
+        }
     }
     let m = motions(vm);
     if m.before.is_empty() {

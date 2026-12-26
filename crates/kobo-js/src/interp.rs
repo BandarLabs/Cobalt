@@ -367,7 +367,7 @@ impl Vm {
                     let callee = self.stack.get($a).as_object();
                     if let Some(o) = callee.filter(|&o| !self.is_foreign(o)) {
                         if let (Kind::Closure { func, env, .. }, 0) =
-                            (&self.heap.obj(o).kind, flags & !mode::ENTRY)
+                            (&self.heap.head(o).kind, flags & !mode::ENTRY)
                         {
                             let (func, env, argc) = (*func, *env, $argc);
                             let to = match code.args_object {
@@ -1224,9 +1224,9 @@ impl Vm {
                     Op::PutElem { obj, key, src } => {
                         let (target, k, v) = (r!(obj), r!(key), r!(src));
                         if let (Some(o), Some(i)) = (target.as_object(), k.as_index()) {
-                            let ob = self.heap.obj_mut(o);
+                            let ob = self.heap.head(o);
                             if ob.flags & (flag::EXOTIC | flag::FROZEN_ELEMS) == 0 {
-                                if let Some(place) = ob.elem_mut(i as usize) {
+                                if let Some(place) = self.heap.elem_mut(o, i as usize) {
                                     if !place.is_empty() {
                                         *place = v;
                                         break 'one;
@@ -1654,18 +1654,9 @@ impl Vm {
                     }
                     Op::Callee { dst } => w!(dst, self.stack.get(base - 2)),
                     Op::Home { dst } => {
-                        let home = match self
-                            .stack
-                            .get(base - 2)
-                            .as_object()
-                            .map(|o| &self.heap.obj(o).kind)
-                        {
-                            Some(Kind::Closure { home, .. }) if !home.is_none() => {
-                                Value::object(*home)
-                            }
-                            _ => Value::UNDEFINED,
-                        };
-                        w!(dst, home);
+                        let f = self.stack.get(base - 2).as_object();
+                        let home = f.and_then(|f| self.heap.home(f));
+                        w!(dst, home.map_or(Value::UNDEFINED, Value::object));
                     }
                     Op::NewTarget { dst } => w!(dst, self.frames.list[fp].new_target()),
 
@@ -2153,9 +2144,7 @@ impl Vm {
             },
         ];
         if known != ShapeId::NONE {
-            for (slot, (_, v, _)) in props.into_iter().enumerate() {
-                o.add_slot(slot as u32, v);
-            }
+            self.heap.make_slots(&mut o, props.iter().map(|p| p.1));
             return self.heap.raw_object(o);
         }
         let o = self.heap.raw_object(o);
@@ -2557,7 +2546,7 @@ impl Vm {
         let mark = self.mark();
         self.depth += 1;
         let reads = std::mem::take(&mut self.reads);
-        let r = match &self.heap.obj(o).kind {
+        let r = match &self.heap.head(o).kind {
             Kind::Closure { .. } if self.is_stopped() => Err(Throw(Value::STOP)),
             // Native code calls others in loops that may have no end. A native
             // one never looks at the time, and a short script does not either.
@@ -2648,7 +2637,7 @@ impl Vm {
         let at = self.sp;
         let mark = self.mark();
         self.depth += 1;
-        let r = match &self.heap.obj(f).kind {
+        let r = match &self.heap.head(f).kind {
             Kind::Closure { .. } if self.is_stopped() => Err(Throw(Value::STOP)),
             Kind::Closure { .. } => self.tick_call().and_then(|()| {
                 self.lay_out(f.into(), Value::UNDEFINED, args);
@@ -2695,7 +2684,7 @@ impl Vm {
         self.stack.set(to, self.stack.get(at));
         self.stack.set(to + 1, self.stack.get(at + 1));
         if let Some(o) = list {
-            for (i, &v) in self.heap.objects[o.0 as usize].elems().iter().enumerate() {
+            for (i, &v) in self.heap.obj(o).elems().iter().enumerate() {
                 self.stack
                     .set(to + 2 + i, if v.is_empty() { Value::UNDEFINED } else { v });
             }
@@ -2742,7 +2731,7 @@ impl Vm {
     /// The promise an asynchronous function gives its caller.
     fn promise_of(&mut self, gen: Obj) -> Obj {
         if !gen.is_none() {
-            if let Kind::Generator(g) = &self.heap.obj(gen).kind {
+            if let Kind::Generator(g) = &self.heap.head(gen).kind {
                 if let Some(p) = g.promise.as_object() {
                     return p;
                 }
@@ -2894,7 +2883,7 @@ impl Vm {
     /// A generator that can be stepped right here.
     fn ready_generator(&self, v: Value) -> Option<Obj> {
         let o = v.as_object().filter(|&o| !self.is_foreign(o))?;
-        match &self.heap.obj(o).kind {
+        match &self.heap.head(o).kind {
             Kind::Generator(g)
                 if g.kind == GenKind::Generator
                     && matches!(g.state, GenState::Start | GenState::Suspended) =>

@@ -133,6 +133,38 @@ impl Value {
         let hole = if HALVES { u64::from(low >> 2) << 32 } else { 0 };
         Value((SPECIAL << 48) | hole | u64::from(low))
     }
+    /// The value in 32 bits, if it fits: what is no number with a fraction and
+    /// neither a large number nor in a place far behind does.
+    #[inline(always)]
+    pub(crate) fn halved(self) -> Option<u32> {
+        let kind = self.tag().checked_sub(INT)? as u32;
+        let low = self.low();
+        let fits = if kind == 0 {
+            (low << 3) as i32 >> 3 == low as i32
+        } else {
+            low >> 29 == 0
+        };
+        fits.then_some(kind << 29 | low & (u32::MAX >> 3))
+    }
+    /// Undoes [`Value::halved`].
+    #[inline(always)]
+    pub(crate) fn from_half(half: u32) -> Value {
+        let low = half & (u32::MAX >> 3);
+        match half >> 29 {
+            0 => Value::int((half << 3) as i32 >> 3),
+            1 => Value::special(low),
+            kind => Value((INT + u64::from(kind)) << 48 | u64::from(low)),
+        }
+    }
+    /// Two halves in the room of one value. This is not one to be looked at.
+    #[inline(always)]
+    pub(crate) fn pair(first: u32, second: u32) -> Value {
+        Value(u64::from(second) << 32 | u64::from(first))
+    }
+    #[inline(always)]
+    pub(crate) fn half(self, second: bool) -> u32 {
+        (if second { self.0 >> 32 } else { self.0 }) as u32
+    }
     /// The object's place in the heap's table, and for anything else a place
     /// no table reaches. Asking the table then answers both questions at once.
     #[inline(always)]

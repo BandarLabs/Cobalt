@@ -191,7 +191,7 @@ fn accessors(vm: &mut Vm, proto: Obj) {
         },
     );
     let o = vm.heap.obj_mut(proto);
-    o.set_kind(Kind::Page { class, id: 0 });
+    o.kind = Kind::Page { class, id: 0 };
     o.flags |= flag::EXOTIC;
 }
 fn accessor(vm: &mut Vm, proto: Obj, key: Atom) {

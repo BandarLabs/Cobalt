@@ -307,8 +307,6 @@ struct Reader<'a, U, const TRACK: bool> {
     steps: Vec<Step>,
     scratch: Text,
     left: u32,
-    /// How many slots the last large object had: the next is likely the same.
-    slots: usize,
     nodes: Vec<Node>,
     kids: Vec<Vec<(Atom, u32)>>,
 }
@@ -331,7 +329,6 @@ impl<'a, U: Unit, const TRACK: bool> Reader<'a, U, TRACK> {
             steps: vec![NO_STEP; steps],
             scratch: Text::default(),
             left: ROUND,
-            slots: 0,
             nodes: Vec::new(),
             kids: Vec::new(),
         }
@@ -519,11 +516,6 @@ impl<'a, U: Unit, const TRACK: bool> Reader<'a, U, TRACK> {
                         );
                     }
                     self.at += 1;
-                    if let Some(top) = self.open.last() {
-                        if top.count > crate::heap::INLINE {
-                            self.slots = top.count.min(64);
-                        }
-                    }
                     v = obj.into();
                 }
                 self.open.pop();
@@ -531,7 +523,7 @@ impl<'a, U: Unit, const TRACK: bool> Reader<'a, U, TRACK> {
                     let kids = self.kids.pop().unwrap_or_default();
                     let is_object = v
                         .as_object()
-                        .is_some_and(|o| matches!(vm.heap.obj(o).kind, Kind::Plain(_)));
+                        .is_some_and(|o| matches!(vm.heap.obj(o).kind, Kind::Plain));
                     self.note(vm, v, self.at, if is_object { by_key(kids) } else { kids })?;
                 }
             }
@@ -642,17 +634,8 @@ impl<'a, U: Unit, const TRACK: bool> Reader<'a, U, TRACK> {
                 };
             }
         }
-        let o = vm.heap.obj_mut(top.obj);
-        o.shape = top.next;
-        if top.count >= crate::heap::INLINE {
-            if top.count == crate::heap::INLINE {
-                o.reserve_slots(self.slots);
-            }
-            o.add_slot(top.count as u32, v);
-            vm.heap.note(8);
-        } else {
-            o.add_slot(top.count as u32, v);
-        }
+        vm.heap.obj_mut(top.obj).shape = top.next;
+        vm.heap.add_slot(top.obj, top.count as u32, v);
         top.count += 1;
         Ok(())
     }
@@ -664,13 +647,12 @@ impl<'a, U: Unit, const TRACK: bool> Reader<'a, U, TRACK> {
         };
         let (o, key) = (top.obj, top.key);
         let i = key.index().unwrap_or(0) as usize;
-        let ob = vm.heap.obj_mut(o);
-        if ob.sparse.is_none() {
-            if let Some(place) = ob.elem_mut(i) {
+        if vm.heap.head(o).sparse.is_none() {
+            if let Some(place) = vm.heap.elem_mut(o, i) {
                 *place = v;
                 return Ok(());
             }
-            if i == ob.elems().len() {
+            if i == vm.heap.obj(o).elems().len() {
                 vm.heap.push_elem(o, v);
                 return Ok(());
             }
