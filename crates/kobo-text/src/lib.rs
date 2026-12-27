@@ -48,21 +48,44 @@ pub mod bundled_face_pair;
 pub mod diagnostic_font_session;
 
 pub mod page_font_session;
+mod world;
 
 use fontdue::{Font, FontSettings};
 use kobo_ui::{BreakOpportunity, DisplayMetrics, Face, FontSize, Typesetter};
 use unicode_linebreak::{linebreaks, BreakOpportunity as UnicodeBreakOpportunity};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// The browser, simulator and device renderer opt in explicitly. Other app
-/// executables need not link the extra face. Parse it only on a missing glyph.
+/// The programs that draw text, and those that measure whole books, ask for
+/// the faces of every script. Others need not carry the 4 MB of files. A face
+/// is parsed, and unpacked where it is packed, when a letter first needs it.
 static HAN_BYTES: OnceLock<&'static [u8]> = OnceLock::new();
+static WORLD: OnceLock<World> = OnceLock::new();
+
 static HAN_FACE: OnceLock<Option<Typeface>> = OnceLock::new();
 
 pub const HAN_FONT: &[u8] = kobo_faces::COBALT_HAN_REGULAR;
 
-pub fn enable_han_fallback() {
+/// What draws letters that the faces of the text lack, reached through
+/// pointers so that a program that never asks for it does not carry it.
+struct World {
+    parts: for<'a> fn(&'a str, &dyn Fn(char) -> bool) -> Vec<world::Part<'a>>,
+    advance: fn(&world::Part, usize, f32) -> f32,
+    draw: world::Draw,
+    find: fn(char) -> Option<usize>,
+}
+
+/// Lets this program draw and measure Korean, Thai, Chinese, the scripts of
+/// India, Arabic, Hebrew, emoji and more, with 4 MB of files that become part
+/// of it. A program that cuts books into pages needs them as much as the one
+/// that draws the pages, or the two disagree on where a page ends.
+pub fn enable_every_script() {
     let _ = HAN_BYTES.set(HAN_FONT);
+    let _ = WORLD.set(World {
+        parts: world::parts,
+        advance: world::advance,
+        draw: world::draw,
+        find: world::find,
+    });
 }
 
 #[must_use]
@@ -78,11 +101,12 @@ fn han_glyph(character: char, metrics: DisplayMetrics) -> Option<&'static Typefa
     HAN_FACE
         .get_or_init(|| {
             Some(Typeface {
-                font: Font::from_bytes_lazy(bytes, FontSettings::default()).ok()?,
+                font: Font::from_static_lazy(bytes, FontSettings::default()).ok()?,
                 metrics,
                 source: PathBuf::from("CobaltHan-Regular.ttf"),
                 cache: Mutex::new(HashMap::new()),
                 advances: Mutex::new(Advances::default()),
+                is_of_a_book: false,
             })
         })
         .as_ref()
@@ -300,6 +324,8 @@ pub struct Typeface {
     source: PathBuf,
     cache: Mutex<HashMap<(char, u32), Raster>>,
     advances: Mutex<Advances>,
+    /// It came with a book, so nothing is known of what it has.
+    is_of_a_book: bool,
 }
 
 /// What measuring needs to know of a character, at a scale of one.
@@ -460,6 +486,7 @@ impl Typeface {
             source: path,
             cache: Mutex::new(HashMap::new()),
             advances: Mutex::new(Advances::default()),
+            is_of_a_book: false,
         })
     }
 
@@ -478,6 +505,7 @@ impl Typeface {
             source: path,
             cache: Mutex::new(HashMap::new()),
             advances: Mutex::new(Advances::default()),
+            is_of_a_book: false,
         })
     }
 
@@ -497,6 +525,7 @@ impl Typeface {
             source: path,
             cache: Mutex::new(HashMap::new()),
             advances: Mutex::new(Advances::default()),
+            is_of_a_book: false,
         })
     }
 
@@ -617,6 +646,34 @@ impl Typeface {
         Some((self, character))
     }
 
+    /// Whether something other than the empty box is drawn for `character`
+    /// without the faces of every script, if only nothing where nothing
+    /// belongs.
+    fn draws(&self, character: char, fallback: Option<&Self>) -> bool {
+        self.pick(character, fallback)
+            .is_none_or(|(face, glyph)| face.has(glyph))
+    }
+
+    /// The faces of every script, if `text` needs them. Nearly no text does,
+    /// and this is asked of all of it.
+    fn world(&self, text: &str, fallback: Option<&Self>) -> Option<&'static World> {
+        // A fallback is offered only where a face of ours lacks a letter.
+        let is_turned = text.starts_with(kobo_ui::FROM_RIGHT);
+        if fallback.is_none() && !self.is_of_a_book && !is_turned {
+            return None;
+        }
+        let world = WORLD.get()?;
+        if is_turned {
+            return Some(world);
+        }
+        if fallback.is_none() && !text.chars().any(world::shapes_first) && self.covers(text) {
+            return None;
+        }
+        text.chars()
+            .any(|c| world::shapes_first(c) || !self.draws(c, fallback))
+            .then_some(world)
+    }
+
     /// The distance from the top of a line to the baseline.
     /// The em at which this face's capitals stand `cap` pixels tall.
     fn pixels_for_cap(&self, cap: i32) -> f32 {
@@ -666,6 +723,20 @@ impl Typeface {
 
     /// How far a proportional run at `pixels` to the em moves the pen.
     fn advance(&self, text: &str, pixels: f32, fallback: Option<&Self>) -> f32 {
+        let Some(world) = self.world(text, fallback) else {
+            return self.own_advance(text, pixels, fallback);
+        };
+        (world.parts)(text, &|c| self.draws(c, fallback))
+            .iter()
+            .map(|part| match part.face {
+                Some(face) => (world.advance)(part, face, pixels),
+                None => self.own_advance(&part.text, pixels, fallback),
+            })
+            .sum()
+    }
+
+    /// [`Self::advance`] of text that needs no face of another script.
+    fn own_advance(&self, text: &str, pixels: f32, fallback: Option<&Self>) -> f32 {
         let mut width = 0f32;
         let mut previous: Option<(&Self, u16)> = None;
         let scale = self.font.scale_factor(pixels);
@@ -692,6 +763,13 @@ impl Typeface {
                 continue;
             };
             let index = face.font.lookup_glyph_index(glyph);
+            if index == 0 && WORLD.get().is_none() {
+                if let Some(ems) = world::usual_width(character) {
+                    width += ems * pixels;
+                    previous = None;
+                    continue;
+                }
+            }
             if let Some((before, previous)) = previous {
                 if std::ptr::eq(before, face) {
                     width += face
@@ -800,7 +878,34 @@ impl Typeface {
         fallback: Option<&Self>,
         row: &mut dyn FnMut(i32, i32, &[u8]),
     ) {
-        let mut pen = x as f32;
+        let pen = x as f32;
+        // In a grid each character has its column, whatever it is.
+        let world = cell.map_or_else(|| self.world(text, fallback), |_| None);
+        let Some(world) = world else {
+            self.draw_own(text, pen, baseline, pixels, cell, fallback, row);
+            return;
+        };
+        (world.parts)(text, &|c| self.draws(c, fallback))
+            .iter()
+            .fold(pen, |pen, part| match part.face {
+                Some(face) => (world.draw)(part, face, pen, baseline, pixels, row),
+                None => self.draw_own(&part.text, pen, baseline, pixels, None, fallback, row),
+            });
+    }
+
+    /// [`Self::draw_on_baseline`] for text that needs no face of another
+    /// script, from `pen` to where it returns.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_own(
+        &self,
+        text: &str,
+        mut pen: f32,
+        baseline: i32,
+        pixels: f32,
+        cell: Option<i32>,
+        fallback: Option<&Self>,
+        row: &mut dyn FnMut(i32, i32, &[u8]),
+    ) -> f32 {
         let mut previous: Option<(&Self, char)> = None;
         for character in text.chars() {
             let Some((face, character)) = self.pick(character, fallback) else {
@@ -844,6 +949,7 @@ impl Typeface {
             }
             previous = Some((face, character));
         }
+        pen
     }
 
     /// The advance every glyph in this face shares, if it is monospaced.
@@ -921,9 +1027,9 @@ impl BookFont {
     /// Returns [`Error::Malformed`] when the bytes are not an outline font
     /// supported by the rasterizer (including compressed WOFF assets).
     pub fn from_bytes(bytes: &[u8], name: &str, metrics: DisplayMetrics) -> Result<Self, Error> {
-        Ok(Self {
-            face: Typeface::from_bytes(bytes, name, metrics)?,
-        })
+        let mut face = Typeface::from_bytes(bytes, name, metrics)?;
+        face.is_of_a_book = true;
+        Ok(Self { face })
     }
 }
 
@@ -979,19 +1085,11 @@ impl Typesetter for BookFont {
     }
 
     fn has_glyph(&self, character: char, _face: Face) -> bool {
-        self.face.has(character)
+        self.face.has(character) || drawn_elsewhere(character)
     }
 
     fn line_breaks(&self, text: &str) -> Vec<(usize, BreakOpportunity)> {
-        linebreaks(text)
-            .map(|(offset, opportunity)| {
-                let opportunity = match opportunity {
-                    UnicodeBreakOpportunity::Allowed => BreakOpportunity::Allowed,
-                    UnicodeBreakOpportunity::Mandatory => BreakOpportunity::Mandatory,
-                };
-                (offset, opportunity)
-            })
-            .collect()
+        line_breaks(text)
     }
 
     fn grapheme_boundaries(&self, text: &str) -> Vec<usize> {
@@ -1357,18 +1455,11 @@ impl Typesetter for SystemFonts {
                 self.fallback(typeface, character.encode_utf8(&mut letter), face),
             )
             .is_none_or(|(drawn, glyph)| drawn.has(glyph))
+            || (face != Face::Mono && drawn_elsewhere(character))
     }
 
     fn line_breaks(&self, text: &str) -> Vec<(usize, BreakOpportunity)> {
-        linebreaks(text)
-            .map(|(offset, opportunity)| {
-                let opportunity = match opportunity {
-                    UnicodeBreakOpportunity::Allowed => BreakOpportunity::Allowed,
-                    UnicodeBreakOpportunity::Mandatory => BreakOpportunity::Mandatory,
-                };
-                (offset, opportunity)
-            })
-            .collect()
+        line_breaks(text)
     }
 
     fn grapheme_boundaries(&self, text: &str) -> Vec<usize> {
@@ -1389,6 +1480,34 @@ impl Typesetter for SystemFonts {
                     .max(1)
             })
     }
+}
+
+/// Whether a face of another script draws `character` in this program.
+fn drawn_elsewhere(character: char) -> bool {
+    WORLD
+        .get()
+        .is_some_and(|world| (world.find)(character).is_some())
+}
+
+/// Where a line of `text` may end and where it must.
+fn line_breaks(text: &str) -> Vec<(usize, BreakOpportunity)> {
+    let mut breaks: Vec<_> = linebreaks(text)
+        .map(|(offset, opportunity)| {
+            let opportunity = match opportunity {
+                UnicodeBreakOpportunity::Allowed => BreakOpportunity::Allowed,
+                UnicodeBreakOpportunity::Mandatory => BreakOpportunity::Mandatory,
+            };
+            (offset, opportunity)
+        })
+        .collect();
+    let more = world::unspaced_breaks(text);
+    if !more.is_empty() {
+        breaks.extend(more.into_iter().map(|at| (at, BreakOpportunity::Allowed)));
+        // Where both have a place, the one that must be stays.
+        breaks.sort_by_key(|&(at, kind)| (at, kind == BreakOpportunity::Allowed));
+        breaks.dedup_by_key(|entry| entry.0);
+    }
+    breaks
 }
 
 /// Whether a character is meant to leave no mark at all.
@@ -2799,7 +2918,7 @@ mod display_letter_tests {
 
 #[test]
 fn browser_han_face_covers_common_chinese_and_japanese_text() {
-    enable_han_fallback();
+    enable_every_script();
     for ch in "中文更新日本語あア。".chars() {
         assert!(han_glyph(ch, kobo_ui::CLARA_BW_METRICS).is_some(), "{ch}");
     }

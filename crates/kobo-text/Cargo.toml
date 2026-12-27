@@ -15,6 +15,8 @@ kobo-faces = { version = "0.1.0", path = "../kobo-faces" }
 kobo-ui = { version = "0.3.2", path = "../kobo-ui" }
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.12"
+# The order of text that is written from right to left, as web pages have it.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 
 [features]
 # Internal font-session capability; compiled when explicitly selected by the app.

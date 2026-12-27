@@ -4054,6 +4054,8 @@ fn tile_pixels(context: &Context) -> (u32, u32) {
 }
 
 fn main() -> ExitCode {
+    // Books in any language, cut into pages by the letters the runtime draws.
+    kobo_text::enable_every_script();
     match kobo_sdk::run("books", Books::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

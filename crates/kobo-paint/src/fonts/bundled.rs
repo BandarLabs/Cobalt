@@ -1,10 +1,8 @@
 //! The faces that come with Browse.
 
 use super::matching::{Request, Slope, Span};
-use super::woff;
 use kobo_faces::packed;
 use kobo_flow::clusters::is_emoji;
-use std::sync::OnceLock;
 
 /// One file and what it is good for.
 pub struct Bundled {
@@ -84,19 +82,14 @@ pub fn file(n: usize) -> &'static Bundled {
     }
     FILES.get(n).unwrap_or_else(|| &LATE[n - FILES.len()])
 }
-/// The bytes of a file as they are read. One that is packed is unpacked once
-/// and stays: a page that has one picture mostly has many, and so has the next
-/// page. All of them together take 7 MB, and hardly anybody needs more than two.
+/// The bytes of a file as they are read. One that is packed is unpacked once.
 pub fn bytes(n: usize) -> &'static [u8] {
-    static UNPACKED: [OnceLock<Vec<u8>>; COUNT] = [const { OnceLock::new() }; COUNT];
     let file = file(n);
     if !file.is_packed() {
         return file.bytes;
     }
-    UNPACKED[n].get_or_init(|| woff::open(file.bytes, MOST).expect("it was packed by us"))
+    packed::open(file.bytes).expect("it was packed by us")
 }
-/// No file of ours is larger once it is unpacked.
-const MOST: usize = 4 << 20;
 pub const COUNT: usize = FILES.len() + LATE.len();
 
 pub static SANS: &[usize] = &[0, 1, 2, 3];

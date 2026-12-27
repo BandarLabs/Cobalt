@@ -6393,7 +6393,7 @@ fn sections_pages(
 }
 
 fn main() -> ExitCode {
-    kobo_text::enable_han_fallback();
+    kobo_text::enable_every_script();
     match kobo_sdk::run("browser", Browser::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

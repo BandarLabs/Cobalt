@@ -8,7 +8,6 @@
 //! Everything kept is in units of the em, so a word is shaped once for all
 //! sizes.
 
-pub mod brotli;
 pub mod bundled;
 mod colors;
 mod formula;
@@ -17,7 +16,7 @@ pub mod matching;
 mod shape;
 mod signs;
 pub mod web;
-pub mod woff;
+pub use kobo_faces::{brotli, woff};
 
 use crate::scene::{Color, Glyph, Run};
 use kobo_flow::style::{Font, FontDetails, Letters};

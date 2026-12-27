@@ -5,7 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "The font files that come with Cobalt, each of them once."
+description = "The font files that come with Cobalt, each of them once, and what unpacks fonts of the web."
 
-[lints]
-workspace = true
+[dependencies]
+# Unpacks fonts of the web in the older of their two forms.
+miniz_oxide = "=0.9.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# The same as in `kobo-paint`, where what unpacks the files comes from.
+[lints.clippy]
+all = { level = "warn", priority = -1 }
