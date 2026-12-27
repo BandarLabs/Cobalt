@@ -60,7 +60,7 @@ const screenshots = {
   magnet: ["magnet.png", "The Kobo hall sensor responding to a magnet"],
   morse: ["morse.png", "A letter filling the Kobo screen while the front light sends Morse code"],
   musicstand: ["musicstand.png", "Music Stand showing the opening of the Prelude from Bach's Cello Suite No. 1 at reading size."],
-  needles: ["needles.png", "Needles row counter showing the current row, section and repeat progress, with +1 row and Undo."],
+  needles: ["needles.png", "Needles showing the row count in large figures, with the pattern and section above it and +1 row and Undo below."],
   nonograms: ["nonograms.png", "A Nonograms puzzle with the selected square and its row and column clues highlighted."],
   panels: ["panels.png", "The Panels comic shelf with a cover and saved progress, page 3 of 4."],
   paperterm: ["paperterm.png", "Paperterm showing a laptop terminal session in portrait, with the keyboard open."],
