@@ -57,6 +57,19 @@ impl Key {
             pixelated,
         })
     }
+    /// The same for a drawing.
+    pub fn of_drawing<const N: usize>(svg: &str, to: Area, seen: Area) -> Option<Key> {
+        let part = seen.moved(-to.left, -to.top);
+        (seen.pixels() >= 1024).then(|| Key {
+            content: digest(svg.as_bytes()),
+            // No picture has this size.
+            size: [0; 2],
+            to: [to.width(), to.height()],
+            part: [part.left, part.top, part.right, part.bottom],
+            planes: N,
+            pixelated: false,
+        })
+    }
 }
 /// A number that is another one for almost any other bytes.
 fn digest(b: &[u8]) -> u64 {

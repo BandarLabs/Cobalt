@@ -147,6 +147,10 @@ fn sample(url: &Url) -> Option<&'static str> {
 type ReadingAnchor = (usize, usize, u32);
 
 /// A document on screen.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each tells of another step of its making, and they come in any order"
+)]
 struct Loaded {
     /// What the text of the page is to be made from, while only the painted
     /// page has been looked at since it changed. Making it takes as long as

@@ -216,7 +216,8 @@ type Due = Box<dyn FnOnce(&mut LivePage)>;
 const MANY: u32 = 32;
 /// Once somebody sees the page, an answer lies here no longer than this while
 /// there is more to read and to run: it may be the picture that is looked at.
-/// Turns can be so long that [`MANY`] of them take many seconds.
+/// Before that it may be the sheet that everything waits for. Turns can be so
+/// long that [`MANY`] of them take many seconds.
 const LIES: Duration = Duration::from_millis(100);
 /// After a frame a page does other things for so many times as long, if there
 /// are any. While it loads it changes all the time and nobody sees most of its
@@ -896,8 +897,10 @@ impl LivePage {
     /// Whether it is time to see what has come from the network.
     fn is_late(&mut self) -> bool {
         let now = self.now();
-        let is_seen = crate::first::is_told(self.page());
-        is_seen && self.heard.is_none_or(|t| now >= t + LIES)
+        let p = self.page();
+        let is_seen = crate::first::is_told(p);
+        let holds = p.options.early && p.scripts.sheets > 0;
+        (is_seen || holds) && self.heard.is_none_or(|t| now >= t + LIES)
     }
     fn arrive(&mut self, wait: Duration) -> bool {
         let wire = page(&mut self.vm).wire.clone();
@@ -1301,6 +1304,48 @@ mod tests {
         fn busy(&self) -> bool {
             true
         }
+    }
+
+    /// Has an answer for everything at once.
+    #[derive(Default)]
+    struct Ready(std::collections::VecDeque<(u64, Arrival)>);
+    impl Net for Ready {
+        fn start(&mut self, id: u64, r: crate::net::Request) {
+            let head = crate::net::Head {
+                status: 200,
+                url: r.url,
+                headers: vec![("Content-Type".into(), "text/css".into())],
+                ..crate::net::Head::default()
+            };
+            let body = Arrival::Data(b"p { color: red }".to_vec());
+            self.0
+                .extend([(id, Arrival::Head(head)), (id, body), (id, Arrival::Done)]);
+        }
+        fn cancel(&mut self, _: u64) {}
+        fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+            self.0.pop_front()
+        }
+        fn busy(&self) -> bool {
+            !self.0.is_empty()
+        }
+    }
+
+    #[test]
+    fn a_sheet_that_has_come_is_taken_in_while_a_long_page_is_still_being_read() {
+        let options = Options {
+            early: true,
+            ..Options::default()
+        };
+        let mut p = LivePage::new("https://a.test/", options, Box::new(Ready::default()));
+        let html = "<link rel=stylesheet href=a.css>".to_string() + &"<p>Text".repeat(25_000);
+        // Nothing of it is read yet, as that would be over before a step on a
+        // machine that is quick.
+        p.take_bytes(html.as_bytes(), true);
+        while p.page().dom.table_len() < 200 || p.loading().sheets > 0 {
+            p.step(Duration::ZERO);
+        }
+        let nodes = p.page().dom.table_len();
+        assert!(nodes < 40_000, "{nodes}");
     }
 
     #[test]

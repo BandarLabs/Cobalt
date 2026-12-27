@@ -1212,8 +1212,17 @@ impl<const N: usize> Job<'_, N> {
         self.repeated(to, [0.0; 2], shown, space, clip, |job, area, seen| {
             let size = [area.width() as u32, area.height() as u32];
             let part = seen.moved(-area.left, -area.top);
+            let key = kept::Key::of_drawing::<N>(svg, area, seen);
+            let have = key.as_ref().and_then(|k| job.painter.kept.find(k, seen));
+            if have.is_some() {
+                return have;
+            }
             let rgba = job.painter.drawings.as_ref()?.draw(svg, size, part)?;
-            Patch::from_rgba(seen, &rgba)
+            let p = Patch::from_rgba(seen, &rgba)?;
+            if let Some(key) = key {
+                job.painter.kept.add(key, &p);
+            }
+            Some(p)
         });
     }
     fn tiles(

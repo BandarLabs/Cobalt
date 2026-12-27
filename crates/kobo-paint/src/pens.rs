@@ -27,6 +27,9 @@ const FAR: f32 = 3e5;
 /// What becomes a whole number there may be this large, so that some of them
 /// can still be added up.
 const WHOLE: f32 = 5e8;
+/// A blur that is still this many pixels wide on a smaller picture looks the
+/// same once that is made larger again.
+const STILL_SOFT: f32 = 6.0;
 /// A blur of so many pixels leaves nothing to be seen.
 const SOFT: f32 = 1e5;
 /// A picture in a drawing has no more bytes than this when it is decoded.
@@ -254,6 +257,38 @@ fn fits(tree: &Tree, to: Transform, canvas: f32) -> Option<bool> {
     }
     Some(most <= ROOM && looked <= LOOKS)
 }
+/// The least blur, in pixels, that all of a drawing has gone through last.
+/// Nothing for one that has anything sharp in it.
+fn softness(tree: &Tree, to: Transform) -> f32 {
+    let size = tree.size();
+    let mut least = f32::INFINITY;
+    for n in tree.root().children() {
+        let Node::Group(g) = n else { return 0.0 };
+        let last = g.filters().last();
+        let Some((f, Kind::GaussianBlur(b))) =
+            last.and_then(|f| Some((f, f.primitives().last()?.kind())))
+        else {
+            return 0.0;
+        };
+        let to = to.pre_concat(g.abs_transform());
+        // The end of its region would be a sharp line.
+        let (x, y) = (size.width() + 0.01, size.height() + 0.01);
+        let is_whole = f.rect().transform(g.abs_transform()).is_some_and(|r| {
+            r.left() <= 0.01 && r.top() <= 0.01 && r.right() >= x - 0.02 && r.bottom() >= y - 0.02
+        });
+        if !is_whole || g.clip_path().is_some() || g.mask().is_some() || to.has_skew() {
+            return 0.0;
+        }
+        let across = b.std_dev_x().get() * to.sx.abs();
+        let down = b.std_dev_y().get() * to.sy.abs();
+        least = least.min(across).min(down);
+    }
+    if least.is_finite() {
+        least
+    } else {
+        0.0
+    }
+}
 /// Whether an effect ends the program when the picture it works on is not
 /// exactly as large as the region of its filter.
 fn is_strict(kind: &Kind) -> bool {
@@ -425,13 +460,21 @@ pub fn paint(tree: &Tree, size: [u32; 2], part: Area) -> Option<Vec<u8>> {
     let to = scale.post_translate(-part.left as f32, -part.top as f32);
     let canvas = bytes(width as f32, height as f32);
     let mut out = Pixmap::new(width, height)?;
-    if fits(tree, scale, canvas)? && regions_agree(tree, to, [width, height]) {
+    let soft = softness(tree, scale);
+    if soft < STILL_SOFT * 2.0
+        && fits(tree, scale, canvas)?
+        && regions_agree(tree, to, [width, height])
+    {
         resvg::render(tree, to, &mut out.as_mut());
         return Some(out.take());
     }
     // What needs more room than there is gets it by being painted smaller,
-    // which leaves it soft but whole.
-    for less in [2, 4, 8] {
+    // which leaves it soft but whole. One that is soft anyway loses nothing,
+    // and to blur all of its pixels takes seconds on a slow device.
+    for less in [2, 4, 8].into_iter().filter(|less| {
+        let next = less * 2;
+        next > 8 || soft < STILL_SOFT * next as f32
+    }) {
         let by = 1.0 / less as f32;
         let (w, h) = (width.div_ceil(less), height.div_ceil(less));
         let to = to.post_scale(by, by);
@@ -906,5 +949,44 @@ mod tests {
         // the machine along.
         trials::watch_memory();
         try_many(trials::long());
+    }
+
+    /// What stands behind a photo on many pages until it has come.
+    const SMUDGE: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 200'>\
+        <filter id='b' color-interpolation-filters='sRGB'>\
+        <feGaussianBlur stdDeviation='20'/>\
+        <feColorMatrix values='1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 100 -1' result='s'/>\
+        <feFlood x='0' y='0' width='100%' height='100%'/>\
+        <feComposite operator='out' in='s'/><feComposite in2='SourceGraphic'/>\
+        <feGaussianBlur stdDeviation='20'/></filter>\
+        <g style='filter: url(#b);'><rect width='150' height='200' fill='#333'/>\
+        <rect x='150' width='150' height='200' fill='#ccc'/></g></svg>";
+
+    #[test]
+    fn a_smudge_is_painted_small_and_looks_as_it_would_have() {
+        let tree = read(SMUDGE).expect("a drawing");
+        let scale = Transform::from_scale(2.0, 2.0);
+        assert!((softness(&tree, scale) - 40.0).abs() < 0.01);
+        let part = Area::new(0, 0, 600, 400);
+        let small = paint(&tree, [600, 400], part).expect("pixels");
+        let mut whole = Pixmap::new(600, 400).expect("room");
+        resvg::render(&tree, scale, &mut whole.as_mut());
+        let off = small.iter().zip(whole.data()).map(|(a, b)| a.abs_diff(*b));
+        // The edges are where making it larger has less to go by.
+        let far = off.filter(|by| *by > 6).count();
+        assert!(far < small.len() / 100, "{far} of {}", small.len());
+    }
+    #[test]
+    fn a_drawing_with_anything_sharp_in_it_is_painted_as_it_is() {
+        for sharp in [
+            "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><path d='M0 0h9v9'/></svg>".into(),
+            SMUDGE.replace("</g>", "</g><path d='M0 0h9v9'/>"),
+            // Something is laid over the blur in the end.
+            SMUDGE.replace("stdDeviation='20'/></filter>", "stdDeviation='20'/><feFlood/></filter>"),
+            SMUDGE.replace("<filter id='b'", "<filter id='b' x='20%' width='50%'"),
+        ] {
+            let tree = read(&sharp).expect("a drawing");
+            assert_eq!(softness(&tree, Transform::identity()), 0.0, "{sharp}");
+        }
     }
 }

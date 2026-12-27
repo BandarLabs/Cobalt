@@ -221,20 +221,27 @@ impl Filling {
         }
     }
 
+    /// Goes one step back: from the years to the days, or out of the sheet with
+    /// what has been typed.
+    fn close(&mut self) -> Did {
+        if let What::Days(d) = &mut self.what {
+            if std::mem::take(&mut d.years) {
+                return Did::Changed;
+            }
+        }
+        let kept = match &self.what {
+            What::Typed(t) => {
+                vec![(self.control.node, Entry::Text(t.field.text().to_owned()))]
+            }
+            _ => Vec::new(),
+        };
+        Did::Over(kept, Then::Stay)
+    }
     pub(crate) fn press(&mut self, action: ActionId, held: &str) -> Did {
         let is = |name: &str| action == action_id(name);
         let node = self.control.node;
         if is("fill-close") || is("kb.cancel") || action == ActionId::BACK || is("back") {
-            if let What::Days(d) = &mut self.what {
-                if std::mem::take(&mut d.years) {
-                    return Did::Changed;
-                }
-            }
-            let kept = match &self.what {
-                What::Typed(t) => vec![(node, Entry::Text(t.field.text().to_owned()))],
-                _ => Vec::new(),
-            };
-            return Did::Over(kept, Then::Stay);
+            return self.close();
         }
         if is("fill-clear") {
             return Did::Over(vec![(node, Entry::Text(String::new()))], Then::Stay);
