@@ -3426,9 +3426,13 @@ const MAX_HOSTED: usize = kobod::navigation::MAX_HOSTED;
 /// Every one of these owns a live process, its own socket, its own store and
 /// its own background work. Only one of them owns the panel.
 struct Hosted {
-    /// The live application that opened this browser visit. A hosted id
-    /// cannot be reused by another instance of the same app.
-    web_source: Option<u64>,
+    /// The way the owner came here through tapped links, which is the way
+    /// Back leads out. Made of hosted ids, which are never reused, so it
+    /// cannot lead into another instance of the same app.
+    visit: kobod::navigation::Visit,
+    /// The tap this application was last given, which is what lets a link it
+    /// asks for open in another application.
+    tap: kobod::navigation::Tap,
     /// Identity that survives the list being reordered. An index would not:
     /// applications are removed from the middle when they end.
     id: u64,
@@ -4240,6 +4244,12 @@ impl Hosted {
         for (id, result) in self.held_answers.ready(request_id, result) {
             let _ = reply(self, id, Message::DeviceResult(result));
         }
+    }
+
+    /// Milliseconds since this application was opened, the clock its taps
+    /// are timed by.
+    fn age_millis(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
     // Still a `Result`, though it no longer fails, so the many places that
@@ -5763,8 +5773,8 @@ fn host_applications(
                                 match escape_route(&apps[index], &home, &mut status, display) {
                                     Some(kobod::navigation::BackRoute::Leave) => {
                                         back_offered.clear();
-                                        if let Some(home_id) =
-                                            return_target(&apps, &home, apps[index].web_source)
+                                        if let Some((home_id, visit)) =
+                                            return_target(&apps, &home, &apps[index].visit)
                                         {
                                             lift_press(&mut pressed, &mut surface);
                                             release_due = None;
@@ -5780,6 +5790,7 @@ fn host_applications(
                                                 &home,
                                                 &mut status,
                                             )?;
+                                            resume_visit(&mut apps, front, visit);
                                         }
                                     }
                                     Some(kobod::navigation::BackRoute::Offer)
@@ -6402,6 +6413,10 @@ fn host_applications(
                     };
                     match disposition {
                         Tap::Handled => {}
+                        Tap::Acted => {
+                            let now = apps[index].age_millis();
+                            apps[index].tap.given(now);
+                        }
                         Tap::Notice => {
                             // Taken off first, cleanly, so the screen it opens
                             // onto is not left with the card's outline.
@@ -6515,11 +6530,10 @@ fn host_applications(
                             // Leave the application running, and reveal the
                             // web link's source if it is still resident.
                             back_offered.clear();
-                            let Some(home_id) = return_target(
-                                &apps,
-                                &home,
-                                index_of(&apps, front).and_then(|i| apps[i].web_source),
-                            ) else {
+                            let came = index_of(&apps, front)
+                                .map(|slot| apps[slot].visit.clone())
+                                .unwrap_or_default();
+                            let Some((home_id, visit)) = return_target(&apps, &home, &came) else {
                                 return Ok(finish(&apps, &visited, "the launcher is gone"));
                             };
                             front = switch_to(
@@ -6533,6 +6547,7 @@ fn host_applications(
                                 &home,
                                 &mut status,
                             )?;
+                            resume_visit(&mut apps, front, visit);
                         }
                     }
                     if let Some((class, damage)) = released {
@@ -7693,7 +7708,8 @@ fn host_applications(
                                 return Ok(finish(&apps, &visited, "the launcher was closed"));
                             }
                             if was_front {
-                                let Some(home_id) = return_target(&apps, &home, gone.web_source)
+                                let Some((home_id, visit)) =
+                                    return_target(&apps, &home, &gone.visit)
                                 else {
                                     stop_hosted(gone);
                                     return Ok(finish(&apps, &visited, "the launcher is gone"));
@@ -7717,48 +7733,100 @@ fn host_applications(
                                 );
                                 stop_hosted(gone);
                                 front = shown?;
+                                resume_visit(&mut apps, front, visit);
                             } else {
                                 stop_hosted(gone);
                             }
                         }
                         Message::Launch { name: target } => {
                             let web = kobo_protocol::is_web_url(&target);
-                            if web
-                                && !may_open_web_link(
-                                    id == front,
-                                    &apps[index].name,
-                                    &apps[index].declared,
-                                )
-                            {
+                            // Spent on this launch whatever becomes of it, so
+                            // one tap never opens two applications.
+                            let now = apps[index].age_millis();
+                            let tapped = apps[index].tap.spend(now);
+                            if web && !may_open_web_link(id == front, &apps[index].declared) {
                                 continue;
                             }
                             if !web && !valid_application_name(&target) {
                                 continue;
                             }
+                            if let Some(effect) = power.abort(kobod::power::Refusal::Busy) {
+                                apply_power_effect(&mut apps, effect)?;
+                            }
+                            // The application that declares this link, if the
+                            // owner tapped it and has that application. What
+                            // stops it opening is printed and no more: the
+                            // page still opens in the browser below.
+                            let handler = (web && tapped)
+                                .then(|| {
+                                    kobo_catalog::links::handler(
+                                        &target,
+                                        &apps[index].name,
+                                        |app| {
+                                            crate::app_store::installed_version_of(
+                                                Path::new(COBALT_ROOT),
+                                                app,
+                                            )
+                                        },
+                                    )
+                                })
+                                .flatten()
+                                .and_then(|app| {
+                                    match open_application(
+                                        &mut apps,
+                                        &mut next_id,
+                                        &catalogue,
+                                        app,
+                                        whole_screen,
+                                        &sender,
+                                        front,
+                                    ) {
+                                        Ok(opened) if takes_links(&apps, opened) => Some(opened),
+                                        Ok(_) => {
+                                            println!("{app} is too old to be handed a link");
+                                            None
+                                        }
+                                        Err(error) => {
+                                            println!("link kept in the browser: {error}");
+                                            None
+                                        }
+                                    }
+                                });
+                            // Making room for it may have moved the list.
+                            let Some(index) = index_of(&apps, id) else {
+                                continue;
+                            };
+                            // The browser asks before it follows a tapped
+                            // link, and the answer that nobody else opens it
+                            // is the link itself, handed back.
+                            if web
+                                && handler.is_none()
+                                && apps[index].name == kobo_protocol::WEB_BROWSER
+                            {
+                                apps[index].send(Message::Launch { name: target })?;
+                                continue;
+                            }
+                            let visit = apps[index].visit.clone();
                             let wanted = if web {
                                 kobo_protocol::WEB_BROWSER
                             } else {
                                 &target
                             };
-                            if let Some(effect) = power.abort(kobod::power::Refusal::Busy) {
-                                apply_power_effect(&mut apps, effect)?;
-                            }
-                            match open_application(
-                                &mut apps,
-                                &mut next_id,
-                                &catalogue,
-                                wanted,
-                                whole_screen,
-                                &sender,
-                                front,
-                            ) {
+                            let opening = match handler {
+                                Some(opened) => Ok(opened),
+                                None => open_application(
+                                    &mut apps,
+                                    &mut next_id,
+                                    &catalogue,
+                                    wanted,
+                                    whole_screen,
+                                    &sender,
+                                    front,
+                                ),
+                            };
+                            match opening {
                                 Ok(opened) => {
-                                    if web
-                                        && !index_of(&apps, opened).is_some_and(|slot| {
-                                            apps[slot].protocol
-                                                >= kobo_protocol::BROWSER_BAR_VERSION
-                                        })
-                                    {
+                                    if web && !takes_links(&apps, opened) {
                                         link_failure = Some(id);
                                         continue;
                                     }
@@ -7774,8 +7842,8 @@ fn host_applications(
                                         &mut status,
                                     )?;
                                     if web {
+                                        resume_visit(&mut apps, front, visit.onward(id, front));
                                         if let Some(slot) = index_of(&apps, front) {
-                                            apps[slot].web_source = Some(id);
                                             apps[slot].send(Message::Launch { name: target })?;
                                         }
                                     }
@@ -9666,10 +9734,30 @@ fn finish(apps: &[Hosted], visited: &[String], why: &str) -> String {
     }
 }
 
-fn return_target(apps: &[Hosted], home: &Path, source: Option<u64>) -> Option<u64> {
-    source
-        .filter(|&id| index_of(apps, id).is_some())
-        .or_else(|| id_of_path(apps, home))
+/// Where Back leads from an application reached by `visit`, with the visit to
+/// take up again there: back along the links that led here, or Home.
+fn return_target(
+    apps: &[Hosted],
+    home: &Path,
+    visit: &kobod::navigation::Visit,
+) -> Option<(u64, kobod::navigation::Visit)> {
+    visit
+        .back(|id| index_of(apps, id).is_some())
+        .or_else(|| id_of_path(apps, home).map(|id| (id, kobod::navigation::Visit::default())))
+}
+
+/// Gives the application now on the panel the rest of the way out. After
+/// [`switch_to`], which ends the visit of whatever it takes off the panel.
+fn resume_visit(apps: &mut [Hosted], front: u64, visit: kobod::navigation::Visit) {
+    if let Some(slot) = index_of(apps, front) {
+        apps[slot].visit = visit;
+    }
+}
+
+/// Whether a hosted application speaks a protocol in which it can be handed a
+/// web address. One that does not would end its session on reading it.
+fn takes_links(apps: &[Hosted], id: u64) -> bool {
+    index_of(apps, id).is_some_and(|slot| apps[slot].protocol >= kobo_protocol::BROWSER_BAR_VERSION)
 }
 
 /// Ends every connection that stays open. The network they went over is about
@@ -9711,7 +9799,7 @@ fn switch_to(
         // A lifecycle notification starts the callback asynchronously. It is
         // not an acknowledgement that the application's saves have finished.
         // A later launch from Home starts a separate visit.
-        apps[previous].web_source = None;
+        apps[previous].visit = kobod::navigation::Visit::default();
         apps[previous].send(Message::Lifecycle(Lifecycle::Background))?;
         apps[previous].tasks.put_away(true);
         // A field still waiting for its application to draw is done waiting:
@@ -10710,7 +10798,8 @@ fn start_application(
         app_data_root
     };
     apps.push(Hosted {
-        web_source: None,
+        visit: kobod::navigation::Visit::default(),
+        tap: kobod::navigation::Tap::default(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id,
         protocol: version,
@@ -10930,9 +11019,10 @@ where
 }
 
 // Launch is application-controlled, even when no tap preceded it.
-// A link must not let an offline Store app perform a GET through Browse.
-fn may_open_web_link(front: bool, name: &str, declared: &Declared) -> bool {
-    front && name != kobo_protocol::WEB_BROWSER && declared.holds(Capability::Network)
+// A link must not let an offline Store app perform a GET through Browse, or
+// through whichever application opens the link instead.
+fn may_open_web_link(front: bool, declared: &Declared) -> bool {
+    front && declared.holds(Capability::Network)
 }
 
 fn valid_application_name(name: &str) -> bool {
@@ -11788,9 +11878,12 @@ fn recover_session_network(
 /// What a tap turned out to mean, once the runtime has had its say.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Tap {
-    /// Nothing the runtime has to act on. Either it hit nothing, or it was an
-    /// ordinary action already on its way to the application.
+    /// Nothing the runtime has to act on: it hit nothing, or what it hit has
+    /// been seen to already.
     Handled,
+    /// An ordinary action, already on its way to the application. Noted,
+    /// because a link the application asks for next was opened by a person.
+    Acted,
     /// The reader asked to leave the application.
     Leave,
     /// The reader asked to go back and the application asked for first refusal
@@ -12068,7 +12161,7 @@ fn deliver_touch(
     Ok(if route == kobod::navigation::BackRoute::Offer {
         Tap::OfferedBack
     } else {
-        Tap::Handled
+        Tap::Acted
     })
 }
 

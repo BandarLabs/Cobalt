@@ -21,8 +21,9 @@ use std::process::ExitCode;
 use download::{Draft, Sent};
 use library::{
     decode_reading, decode_tags, decode_works, encode_reading, encode_tags, encode_works, feed_url,
-    parse_feed, parse_tag, parse_work_page, place_key, shelf_name, tag_feed_id, tag_page_url,
-    work_id, work_url, DownloadState, FeedWork, FollowedTag, ParsedWork, Work, MAX_TAGS, MAX_WORKS,
+    linked_work, parse_feed, parse_tag, parse_work_page, place_key, shelf_name, tag_feed_id,
+    tag_page_url, work_id, work_url, DownloadState, FeedWork, FollowedTag, ParsedWork, Work,
+    MAX_TAGS, MAX_WORKS,
 };
 
 const WORKS_KEY: &str = "works.v2";
@@ -107,6 +108,21 @@ enum Active {
     Spacing(Request),
     Fetching(Request),
     Backoff(Request),
+}
+
+/// A work opened by a link somebody tapped in another application.
+struct Link {
+    id: String,
+    /// The address as it was tapped, which is what the browser is given when
+    /// the page is wanted after all. The browser knows its own link by it.
+    url: String,
+    /// Still to be shown: the link can arrive before the shelf has been read,
+    /// and only the shelf says whether the work is on it already.
+    arriving: bool,
+    /// Whether Back leads to where the link was tapped. It does until this
+    /// application is left; opened from Home after that, Back leads to the
+    /// shelf as it does for any other work.
+    leads_back: bool,
 }
 
 /// One pass of Update all, counted so it can end on a single sentence.
@@ -217,6 +233,8 @@ struct Fanshelf {
     lookup: Option<(String, bool)>,
     /// Why that lookup failed, when it failed on the way to AO3.
     lookup_failed: Option<TaskError>,
+    /// The link that opened the work on screen, if one did.
+    link: Option<Link>,
     /// Whether the open work was reached from a tag feed, which is then
     /// where Back goes.
     from_feed: bool,
@@ -279,6 +297,7 @@ impl Default for Fanshelf {
             confirming: None,
             lookup: None,
             lookup_failed: None,
+            link: None,
             from_feed: false,
             summary_page: 0,
             works_loaded: false,
@@ -528,7 +547,7 @@ impl Fanshelf {
                 .heading("AO3 adult-content notice")
                 .text("AO3 says this work may contain adult content. Fanshelf will only request the adult view if you explicitly continue.")
                 .buttons([("adult-cancel", "Go back"), ("adult-confirm", "Continue")])
-                .owns_back(true)
+                .owns_back(!self.link_leads_back())
                 .build(),
             View::Follow => self.follow_screen(context),
             View::Fandoms => self.fandoms_screen(context),
@@ -696,19 +715,29 @@ impl Fanshelf {
     fn work_screen(&self, context: &Context) -> Screen {
         let Some(work) = self.current() else {
             let screen = ScreenBuilder::new("fs-work").top_bar("Work");
+            let owns_back = !self.link_leads_back();
             // A lookup that could not reach AO3 says why, with the control
             // that fixes it, rather than a line of text and only Back.
             if let (Some(error), None) = (self.lookup_failed, &self.task) {
                 let problem = kobo_sdk::failure::Service::new("AO3").explain(error);
-                return screen
-                    .problem_state(&problem, "lookup-retry")
-                    .owns_back(true)
+                return self
+                    .page_button(screen.problem_state(&problem, "lookup-retry"))
+                    .owns_back(owns_back)
                     .build();
             }
-            return screen
-                .secondary(self.message.as_deref().unwrap_or("Looking up work…"))
-                .owns_back(true)
-                .build();
+            let screen = screen.secondary(self.message.as_deref().unwrap_or("Looking up work…"));
+            // Not while the answer is on its way, when the work is about to
+            // take this screen's place. A wait AO3 asked for can be long, so
+            // that one is offered the page.
+            let screen = if matches!(
+                self.task,
+                Some((_, Active::Fetching(_) | Active::Spacing(_)))
+            ) {
+                screen
+            } else {
+                self.page_button(screen)
+            };
+            return screen.owns_back(owns_back).build();
         };
         let summary = work.summary.trim();
         let full_title = work.title.as_str();
@@ -738,46 +767,114 @@ impl Fanshelf {
         }
     }
 
-    fn work_screen_with(&self, work: &Work, title: &str, summary: &str, cut: bool) -> Screen {
-        // Checking is a step an owner takes now and then, and the Updates tab
-        // checks every work at once, so it waits in the menu. On the page it
-        // was a third full-width button, and at the largest text sizes that
-        // was the room the summary and the warnings needed.
-        let preview = self.preview.is_some();
-        let mut screen = ScreenBuilder::new("fs-work");
-        if preview {
-            screen = screen.top_bar("Work preview");
-            if cut {
-                screen = screen.top_bar_action(
-                    "summary",
-                    if work.details.is_empty() {
-                        "Full summary"
-                    } else {
-                        "Summary & tags"
-                    },
-                );
+    /// The link behind the work on screen. A link is forgotten nowhere in
+    /// particular: opening any other work leaves it naming something else.
+    fn linked(&self) -> Option<&Link> {
+        let shown = self
+            .current()
+            .map(|work| &work.id)
+            .or_else(|| self.lookup.as_ref().map(|(id, _)| id))?;
+        self.link
+            .as_ref()
+            .filter(|link| !link.arriving && link.id == *shown)
+    }
+
+    fn link_leads_back(&self) -> bool {
+        self.linked().is_some_and(|link| link.leads_back)
+    }
+
+    /// The way to the page itself, for a work Fanshelf cannot show. Whoever
+    /// tapped the link wanted to read it, and AO3 may still let them.
+    fn page_button(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        if self.linked().is_some() {
+            screen.button("open-page", "Open page in Browse")
+        } else {
+            screen
+        }
+    }
+
+    /// Shows the work a link names, once the shelf has been read.
+    fn open_link(&mut self, context: &mut Context) {
+        let Some(link) = self.link.as_mut().filter(|link| link.arriving) else {
+            return;
+        };
+        link.arriving = false;
+        let id = link.id.clone();
+        if self.view == View::Reading {
+            self.close_book(context);
+        }
+        self.work_entry = TextEntry::new().address();
+        self.tag_entry = TextEntry::new();
+        self.work_menu = false;
+        self.feed_menu = false;
+        self.confirming = None;
+        self.adult = None;
+        // The link is where this work was reached from, not the feed or the
+        // list that happened to be open before it.
+        self.view = View::Shelf;
+        self.from_feed = false;
+        if self.preview.as_ref().is_some_and(|work| work.id == id) {
+            self.view = View::Work;
+            self.message = None;
+            return;
+        }
+        self.begin_lookup(context, id, false);
+    }
+
+    /// The bar over a work, with what is wanted now and then in its menu.
+    ///
+    /// Checking is a step an owner takes now and then, and the Updates tab
+    /// checks every work at once, so it waits in the menu. On the page it
+    /// was a third full-width button, and at the largest text sizes that was
+    /// the room the summary and the warnings needed.
+    fn work_bar(&self, screen: ScreenBuilder, work: &Work, cut: bool) -> ScreenBuilder {
+        let page = self
+            .linked()
+            .is_some()
+            .then_some(("open-page", "Open page in Browse"));
+        let summary = |whole| {
+            if work.details.is_empty() {
+                whole
+            } else {
+                "Summary & tags"
+            }
+        };
+        let screen = if self.preview.is_some() {
+            let screen = screen.top_bar("Work preview");
+            match page {
+                // The bar holds two of the three. The summary joins the page
+                // in the menu, because Back leads away from here and Shelf is
+                // the only way on into Fanshelf.
+                Some(page) => {
+                    let mut menu = vec![page];
+                    if cut {
+                        menu.push(("summary", summary("Whole summary")));
+                    }
+                    screen.top_bar_overflow("more", self.work_menu, menu)
+                }
+                None if cut => screen.top_bar_action("summary", summary("Full summary")),
+                None => screen,
             }
         } else {
             let mut menu = vec![("check", "Check for new chapters")];
+            menu.extend(page);
             if cut {
-                menu.push((
-                    "summary",
-                    if work.details.is_empty() {
-                        "Whole summary"
-                    } else {
-                        "Summary & tags"
-                    },
-                ));
+                menu.push(("summary", summary("Whole summary")));
             }
             if self.idle() {
                 menu.push(("remove-work", "Remove from shelf"));
             }
-            screen = screen
+            screen
                 .top_bar("Work")
-                .top_bar_overflow("more", self.work_menu, menu);
-        }
-        screen = screen
-            .top_bar_action("shelf", "Shelf")
+                .top_bar_overflow("more", self.work_menu, menu)
+        };
+        screen.top_bar_action("shelf", "Shelf")
+    }
+
+    fn work_screen_with(&self, work: &Work, title: &str, summary: &str, cut: bool) -> Screen {
+        let preview = self.preview.is_some();
+        let mut screen = self
+            .work_bar(ScreenBuilder::new("fs-work"), work, cut)
             .heading(title)
             .secondary(format!(
                 "{} · {}",
@@ -846,7 +943,7 @@ impl Fanshelf {
                 ("confirm-cancel", "Keep"),
             );
         }
-        screen.owns_back(true).build()
+        screen.owns_back(!self.link_leads_back()).build()
     }
 
     /// The summary and archive tags, a page at a time.
@@ -1926,6 +2023,9 @@ impl KoboApp for Fanshelf {
         }
         #[cfg(any(test, not(target_arch = "arm")))]
         self.seed_demo();
+        if self.ready() {
+            self.open_link(context);
+        }
 
         if let Some(progress) = self
             .upload
@@ -2099,6 +2199,16 @@ impl KoboApp for Fanshelf {
                     }
                 }
             }
+        } else if action == action_id("open-page") {
+            if let Some(link) = self.linked() {
+                let url = link.url.clone();
+                context.open_url(&url);
+            }
+        } else if action == action_id("adult-cancel") && self.link_leads_back() && self.idle() {
+            // Back where the link was tapped. Ending is how an application
+            // goes there by itself, and nothing here is under way.
+            context.exit();
+            return;
         } else if action == action_id("adult-cancel") {
             self.adult = None;
             self.view = if self.from_feed && self.open_tag.is_some() {
@@ -2331,6 +2441,31 @@ impl KoboApp for Fanshelf {
             },
         }
         self.show(context);
+    }
+
+    fn on_open_url(&mut self, context: &mut Context, url: &str) {
+        let Some(id) = linked_work(url) else {
+            // Not a work after all, so it is a page.
+            context.open_url(url);
+            return;
+        };
+        self.link = Some(Link {
+            id,
+            url: url.to_owned(),
+            arriving: true,
+            leads_back: true,
+        });
+        if self.ready() {
+            self.open_link(context);
+        }
+        self.show(context);
+    }
+
+    fn on_background(&mut self, context: &mut Context) {
+        if let Some(link) = self.link.as_mut().filter(|link| link.leads_back) {
+            link.leads_back = false;
+            self.show(context);
+        }
     }
 
     fn on_exit(&mut self, context: &mut Context) {
@@ -3565,6 +3700,228 @@ mod tests {
                 ..
             } if url.ends_with("?view_adult=true")
         )));
+    }
+
+    const LINK: &str = "https://archiveofourown.org/works/42/chapters/7";
+
+    fn on_the_shelf(works: Vec<Work>) -> Fanshelf {
+        Fanshelf {
+            works,
+            works_loaded: true,
+            tags_loaded: true,
+            ..Fanshelf::default()
+        }
+    }
+
+    fn drawn(runner: &AppRunner<Fanshelf>) -> Screen {
+        runner.app().screen(&runner.context())
+    }
+
+    fn saves(commands: &[Command]) -> bool {
+        commands.iter().any(|command| {
+            matches!(command, Command::Store(StoreRequest::Save { key, .. }) if key == WORKS_KEY)
+        })
+    }
+
+    #[test]
+    fn a_tapped_link_shows_the_work_and_saves_nothing_until_asked() {
+        let mut runner = AppRunner::new(on_the_shelf(Vec::new()));
+        let commands = runner.open_url(LINK);
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            Command::Spawn { work: Task::Fetch { url, .. }, .. } if url.ends_with("/works/42")
+        )));
+        assert!(
+            !format!("{:?}", drawn(&runner)).contains("Open page in Browse"),
+            "the work is about to take this screen's place"
+        );
+        let commands = answer(&mut runner, page(12));
+        assert!(!saves(&commands));
+        assert!(runner.app().works.is_empty());
+        let screen = drawn(&runner);
+        let shown = format!("{screen:?}");
+        for words in [
+            "A safe synthetic work",
+            "Rating:",
+            "Warnings:",
+            "Save for later",
+        ] {
+            assert!(shown.contains(words), "{words}");
+        }
+        // Back is the runtime's, which leads to where the link was tapped.
+        assert!(!screen.owns_back);
+        assert!(saves(&runner.action(action_id("save"))));
+        assert!(!drawn(&runner).owns_back);
+    }
+
+    #[test]
+    fn a_work_on_the_default_https_port_opens_and_keeps_the_address_tapped() {
+        for url in [
+            "HTTPS://WWW.ArchiveOfOurOwn.org/works/42",
+            "https://archiveofourown.org:443/works/42/chapters/7?view_full_work=true",
+        ] {
+            let mut runner = AppRunner::new(on_the_shelf(Vec::new()));
+            let commands = runner.open_url(url);
+            assert!(commands.iter().any(|command| matches!(
+                command,
+                Command::Spawn { work: Task::Fetch { url, .. }, .. } if url.ends_with("/works/42")
+            )), "{url}");
+            answer(&mut runner, page(12));
+            runner.action(action_id("more"));
+            let commands = runner.action(action_id("open-page"));
+            assert!(commands.contains(&Command::Launch(url.into())));
+        }
+    }
+
+    #[test]
+    fn the_page_itself_is_one_choice_away_and_is_the_address_that_was_tapped() {
+        let mut runner = AppRunner::new(on_the_shelf(Vec::new()));
+        runner.open_url(LINK);
+        answer(&mut runner, page(12));
+        runner.action(action_id("more"));
+        assert!(format!("{:?}", drawn(&runner)).contains("Open page in Browse"));
+        let commands = runner.action(action_id("open-page"));
+        assert!(commands.contains(&Command::Launch(LINK.into())));
+    }
+
+    #[test]
+    fn a_work_fanshelf_cannot_show_offers_the_page_where_it_says_so() {
+        for outcome in [
+            TaskOutcome::Failed(TaskError::NotFound),
+            TaskOutcome::Failed(TaskError::Unauthorized),
+            TaskOutcome::Failed(TaskError::Offline),
+            TaskOutcome::Failed(TaskError::TimedOut),
+            TaskOutcome::Failed(TaskError::RateLimited(600)),
+            TaskOutcome::Completed(b"<html>nothing like a work</html>".to_vec()),
+        ] {
+            let mut runner = AppRunner::new(on_the_shelf(Vec::new()));
+            runner.open_url(LINK);
+            let task = runner.app().task.as_ref().unwrap().0;
+            runner.task_outcome(task, outcome.clone());
+            let screen = drawn(&runner);
+            assert!(
+                format!("{screen:?}").contains("Open page in Browse"),
+                "{outcome:?}"
+            );
+            assert!(!screen.owns_back, "{outcome:?}");
+            let commands = runner.action(action_id("open-page"));
+            assert!(
+                commands.contains(&Command::Launch(LINK.into())),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_that_arrives_before_the_shelf_waits_for_it() {
+        let mut saved = work();
+        saved.download = DownloadState::Downloaded;
+        let mut runner = AppRunner::new(Fanshelf::default());
+        let commands = runner.open_url(LINK);
+        assert_eq!(spawned(&commands), None, "asked AO3 for a work it may have");
+        runner.store_result(StoreResult::Loaded {
+            key: TAGS_KEY.into(),
+            value: None,
+        });
+        runner.store_result(StoreResult::Loaded {
+            key: WORKS_KEY.into(),
+            value: Some(encode_works(&[saved])),
+        });
+        assert_eq!(runner.app().open, Some(0));
+        assert_eq!(runner.app().view, View::Work);
+        assert!(runner.app().task.is_none());
+        assert!(!drawn(&runner).owns_back);
+    }
+
+    #[test]
+    fn the_adult_notice_still_stands_in_front_of_a_linked_work() {
+        let mut runner = AppRunner::new(on_the_shelf(Vec::new()));
+        runner.open_url(LINK);
+        runner.app_mut().task = None;
+        runner.app_mut().view = View::Adult;
+        runner.app_mut().adult = Some(AdultPurpose::Lookup("42".into()));
+        assert!(!drawn(&runner).owns_back);
+        let commands = runner.action(action_id("adult-cancel"));
+        assert!(commands.contains(&Command::Exit));
+        assert_eq!(spawned(&commands), None);
+    }
+
+    #[test]
+    fn once_left_a_linked_work_has_the_shelf_behind_it_like_any_other() {
+        let mut runner = AppRunner::new(on_the_shelf(Vec::new()));
+        runner.open_url(LINK);
+        answer(&mut runner, page(12));
+        let commands = runner.lifecycle(kobo_sdk::Lifecycle::Background);
+        assert!(commands
+            .iter()
+            .any(|command| matches!(command, Command::SetScreen(screen) if screen.owns_back)));
+        runner.lifecycle(kobo_sdk::Lifecycle::Foreground);
+        runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, View::Shelf);
+        // The same link again needs no second trip to AO3 while it is held.
+        runner.open_url(LINK);
+        answer_all(&mut runner);
+        assert_eq!(runner.app().view, View::Work);
+    }
+
+    /// Lets every wait and fetch under way finish with the same page.
+    fn answer_all(runner: &mut AppRunner<Fanshelf>) {
+        while let Some((task, _)) = runner.app().task.clone() {
+            runner.task_outcome(task, TaskOutcome::Completed(page(12)));
+        }
+    }
+
+    #[test]
+    fn an_address_that_is_not_a_work_goes_to_the_browser() {
+        let mut runner = AppRunner::new(on_the_shelf(Vec::new()));
+        for url in [
+            "https://archiveofourown.org/works/search",
+            "https://archiveofourown.org.evil.test/works/42",
+        ] {
+            let commands = runner.open_url(url);
+            assert!(commands.contains(&Command::Launch(url.into())));
+            assert_eq!(spawned(&commands), None);
+            assert_eq!(runner.app().view, View::Shelf);
+        }
+    }
+
+    #[test]
+    fn a_linked_work_fits_at_every_size_held_either_way() {
+        let mut long = work();
+        long.title = "The Long Way Round the Clockwork Garden and Home Again".into();
+        long.summary = "A lantern keeper finds a door in the library. ".repeat(20);
+        long.details = "Tags: Slow Burn".into();
+        for metrics in collection_tests::metrics() {
+            for orientation in [
+                kobo_ui::Orientation::Portrait,
+                kobo_ui::Orientation::Landscape,
+            ] {
+                let metrics = metrics.oriented(orientation);
+                let mut runner = AppRunner::with_metrics(on_the_shelf(Vec::new()), metrics);
+                runner.open_url(LINK);
+                runner.app_mut().task = None;
+                runner.app_mut().message = Some(LOCKED.into());
+                assert!(Fanshelf::fits(&runner.context(), &drawn(&runner)));
+                runner.app_mut().message = None;
+                runner.app_mut().lookup_failed = Some(TaskError::Offline);
+                assert!(Fanshelf::fits(&runner.context(), &drawn(&runner)));
+                runner.app_mut().preview = Some(long.clone());
+                let screen = drawn(&runner);
+                assert!(Fanshelf::fits(&runner.context(), &screen));
+                let layout = screen.layout_with(&metrics, &kobo_ui::Chrome::default());
+                for action in ["shelf", "more", "save", "download"] {
+                    assert!(
+                        layout
+                            .nodes
+                            .iter()
+                            .any(|node| node.kind.acts_on() == Some(action_id(action))),
+                        "{action} has no room at {metrics:?}"
+                    );
+                }
+                runner.action(action_id("more"));
+                assert!(Fanshelf::fits(&runner.context(), &drawn(&runner)));
+            }
+        }
     }
 
     #[test]

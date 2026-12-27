@@ -3,6 +3,8 @@
 
 use kobo_json::Value;
 
+pub mod links;
+
 include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
 
 #[derive(Clone, Debug)]

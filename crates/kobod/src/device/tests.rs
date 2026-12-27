@@ -391,7 +391,8 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         .unwrap();
     let child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
     let mut apps = vec![Hosted {
-        web_source: None,
+        visit: kobod::navigation::Visit::default(),
+        tap: kobod::navigation::Tap::default(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol: kobo_protocol::VERSION,
@@ -549,7 +550,8 @@ pub(super) fn hosted_peer(
         .spawn()
         .expect("a stand-in process");
     let hosted = Hosted {
-        web_source: None,
+        visit: kobod::navigation::Visit::default(),
+        tap: kobod::navigation::Tap::default(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol,
@@ -697,7 +699,7 @@ fn runtime_keeps_protocol_on_tap_and_hold(protocol: u8) {
             false,
         )
         .expect("page turn"),
-        super::Tap::Handled
+        super::Tap::Acted
     );
     let turned = kobo_protocol::read_from(&mut app).expect("action");
     assert_eq!(turned.version, protocol);
@@ -2033,7 +2035,7 @@ fn a_tap_on_each_protocol_16_control_reaches_the_application_as_its_action() {
                 false,
             )
             .expect("tap"),
-            super::Tap::Handled
+            super::Tap::Acted
         );
         let frame = kobo_protocol::read_from(&mut app).expect("action");
         assert_eq!(frame.version, kobo_protocol::CONTROLS_VERSION);
@@ -2400,18 +2402,51 @@ fn a_grabbed_scrollbar_keeps_the_release_even_beyond_the_track() {
 #[test]
 fn only_a_foreground_network_app_can_forward_a_web_address() {
     let network = kobo_policy::Declared::parse(["network"]).unwrap();
-    assert!(super::may_open_web_link(true, "news", &network));
-    assert!(!super::may_open_web_link(false, "news", &network));
+    assert!(super::may_open_web_link(true, &network));
+    assert!(!super::may_open_web_link(false, &network));
     assert!(!super::may_open_web_link(
         true,
-        kobo_protocol::WEB_BROWSER,
-        &network
-    ));
-    assert!(!super::may_open_web_link(
-        true,
-        "notes",
         &kobo_policy::Declared::default()
     ));
+}
+
+#[test]
+fn back_leads_to_the_app_a_link_was_tapped_in_and_home_once_that_has_gone() {
+    use kobod::navigation::Visit;
+    let (mut home, _home_peer, home_root) = hosted_peer(kobo_protocol::VERSION);
+    let (mut browser, _browser_peer, browser_root) = hosted_peer(kobo_protocol::VERSION);
+    let (mut reader, _reader_peer, reader_root) = hosted_peer(kobo_protocol::VERSION);
+    (home.id, browser.id, reader.id) = (1, 2, 3);
+    let launcher = home.path.clone();
+    browser.path = browser_root.join("browser");
+    reader.path = reader_root.join("reader");
+    let mut apps = vec![home, browser, reader];
+    // Another app opened the browser, and a link there opened the reader.
+    let before = Visit::default().onward(9, 2);
+    super::resume_visit(&mut apps, 3, before.onward(2, 3));
+    let visit = apps[2].visit.clone();
+    assert_eq!(
+        super::return_target(&apps, &launcher, &visit),
+        Some((2, before))
+    );
+    apps.remove(1);
+    assert_eq!(
+        super::return_target(&apps, &launcher, &visit),
+        Some((1, Visit::default()))
+    );
+    for root in [home_root, browser_root, reader_root] {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn an_app_older_than_link_messages_is_not_handed_one() {
+    let (current, _peer, root) = hosted_peer(kobo_protocol::VERSION);
+    assert!(super::takes_links(&[current], 1));
+    let (old, _old_peer, old_root) = hosted_peer(kobo_protocol::BROWSER_BAR_VERSION - 1);
+    assert!(!super::takes_links(&[old], 1));
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(old_root);
 }
 
 #[test]

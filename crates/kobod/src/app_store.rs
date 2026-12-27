@@ -1222,6 +1222,26 @@ fn installed_version(
     }
 }
 
+/// The version of an installed application, or `None` when it is absent, was
+/// taken off, or cannot be read.
+///
+/// Asked in the middle of a tap, so the binary is measured and not hashed.
+/// Nothing is run on the strength of the answer: an application it leads to
+/// is verified in full as it opens.
+#[must_use]
+pub fn installed_version_of(root: &Path, id: &str) -> Option<String> {
+    installed_version_using(root, id, &public_key().ok()?)
+}
+
+fn installed_version_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Option<String> {
+    resolve_checked(root, id, key, Check::Listing).ok()?;
+    match installed_manifest_checked(root, id, key, Check::Listing) {
+        Ok(manifest) => Some(manifest.version().to_owned()),
+        Err(DeviceError::NotFound) => managed_builtin(id).map(|app| app.version.to_owned()),
+        Err(_) => None,
+    }
+}
+
 fn installed_manifest_checked(
     root: &Path,
     id: &str,
@@ -2339,7 +2359,19 @@ mod tests {
             1
         );
         assert!(app_binary(&root, "word-count").is_file());
+        // What decides whether a tapped link may open here.
+        let version = |root: &Path| installed_version_using(root, "word-count", &key);
+        let installed = version(&root).expect("a version");
+        assert_eq!(
+            Some(installed),
+            installed_version(&root, "word-count", &key).expect("installed")
+        );
+        assert_eq!(
+            installed_version_using(&root, "never-installed", &key),
+            None
+        );
         uninstall(&root, "word-count").expect("uninstall");
+        assert_eq!(version(&root), None);
         assert!(installed_manifests(&root, &key)
             .expect("installed")
             .is_empty());

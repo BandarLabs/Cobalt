@@ -688,6 +688,40 @@ pub fn work_id(text: &str) -> Option<String> {
         .then(|| part.to_owned())
 }
 
+/// The work a tapped link names, and `None` for every other address.
+///
+/// Stricter than [`work_id`], which reads what an owner typed or pasted and
+/// may be only a number. This text was written by whoever made the page the
+/// link was on, so it has to be on AO3 itself and be a work's own address
+/// from end to end.
+pub fn linked_work(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let (authority, path) = rest.split_once('/')?;
+    let host = authority.strip_suffix(":443").unwrap_or(authority);
+    if !["archiveofourown.org", "www.archiveofourown.org"]
+        .iter()
+        .any(|ours| host.eq_ignore_ascii_case(ours))
+    {
+        return None;
+    }
+    let path = path.split(['?', '#']).next()?.trim_end_matches('/');
+    let pieces = path.split('/').collect::<Vec<_>>();
+    let work = match pieces.as_slice() {
+        ["collections", _, work @ ..] | work => work,
+    };
+    match work {
+        ["works", id] | ["works", id, "chapters", _]
+            if !id.is_empty() && id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            Some((*id).to_owned())
+        }
+        _ => None,
+    }
+}
+
 pub fn encode_works(works: &[Work]) -> Vec<u8> {
     let full = catalogue(works, FANDOM_MAX);
     if full.len() <= kobo_sdk::MAX_STORE_VALUE {
@@ -1163,6 +1197,37 @@ mod tests {
         // v3 round-trips the stamp.
         let stamped = decode_works(v3.as_bytes());
         assert_eq!(stamped[0].last_checked, work.last_checked);
+    }
+
+    #[test]
+    fn a_tapped_link_has_to_be_a_works_own_address_on_ao3() {
+        for url in [
+            "https://archiveofourown.org/works/42",
+            "https://www.archiveofourown.org/works/42/",
+            "https://archiveofourown.org/works/42?view_adult=true",
+            "https://archiveofourown.org/works/42/chapters/7",
+            "https://archiveofourown.org/collections/summer/works/42",
+            "https://archiveofourown.org/collections/summer/works/42/chapters/7",
+        ] {
+            assert_eq!(linked_work(url).as_deref(), Some("42"), "{url}");
+        }
+        for url in [
+            "42",
+            "http://archiveofourown.org/works/42",
+            "https://archiveofourown.org:8443/works/42",
+            "https://archiveofourown.org:443.evil.test/works/42",
+            "https://archiveofourown.org/",
+            "https://archiveofourown.org/works/new",
+            "https://archiveofourown.org/works/42/bookmarks",
+            "https://archiveofourown.org/chapters/7",
+            "https://archiveofourown.org/users/works/works/42",
+            "https://archiveofourown.org.evil.test/works/42",
+            "https://archiveofourown.org@evil.test/works/42",
+            "https://notarchiveofourown.org/works/42",
+            "https://evil.test/https://archiveofourown.org/works/42",
+        ] {
+            assert_eq!(linked_work(url), None, "{url}");
+        }
     }
 
     #[test]

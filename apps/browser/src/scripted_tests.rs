@@ -122,6 +122,10 @@ impl Reader {
                 return Vec::new();
             };
             let (task, work) = match (command, &mut self.store) {
+                (Command::Launch(url), _) => {
+                    queue.extend(self.runner.open_url(&url));
+                    continue;
+                }
                 (Command::Spawn { task, work }, _) => (task, work),
                 // A task keeps its place until its end has been confirmed.
                 (Command::Cancel(task), _) => {

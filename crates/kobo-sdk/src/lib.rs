@@ -1640,9 +1640,12 @@ impl Context {
         })
     }
 
-    /// Open a web address in the system browser. Builders also accept an
-    /// HTTP(S) URL as the action name of a link, row or button. Installed
-    /// apps need the network capability and must be in the foreground.
+    /// Open a web address: in the installed application that declares it opens
+    /// such links, when somebody has just tapped one, and otherwise in the
+    /// system browser. Never in this application, so linking to a page it
+    /// could show itself opens the page. Builders also accept an HTTP(S) URL
+    /// as the action name of a link, row or button. Installed apps need the
+    /// network capability and must be in the foreground.
     /// A true return value means the URL was queued, not that it was opened.
     pub fn open_url(&mut self, url: &str) -> bool {
         if !kobo_protocol::is_web_url(url) {
@@ -3529,7 +3532,14 @@ pub trait KoboApp {
     /// notice announcing it. Sent only to Books.
     fn on_open_document(&mut self, _context: &mut Context, _id: String) {}
 
-    /// Delivered to the designated browser on both cold and warm launches.
+    /// Somebody tapped a link this application opens: any address, for the
+    /// browser, and for others one matching what `opens_links` in their
+    /// `cobalt-app.json` declares. Delivered on cold and warm launches alike,
+    /// so it can arrive before anything asked for in [`KoboApp::on_start`].
+    ///
+    /// The address was written by whoever made the page. Check its host and
+    /// shape here as well, show what it names, and leave anything that saves,
+    /// sends or deletes to a tap of its own.
     fn on_open_url(&mut self, _context: &mut Context, _url: &str) {}
 
     /// Receives the outcome of exactly one earlier [`Context::spawn`].
