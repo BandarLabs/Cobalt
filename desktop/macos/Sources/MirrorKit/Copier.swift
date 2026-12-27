@@ -107,7 +107,7 @@ final class Copier {
         var whole = nodes.map(\.piece)
         for index in nodes.indices.reversed() where !nodes[index].below.isEmpty {
             let parts = whole[nodes[index].below].compactMap { $0 }
-            whole[index]?.children = parts
+            whole[index]?.children = Piece.spoken(parts)
             for below in nodes[index].below { whole[below] = nil }
         }
         return whole[0]

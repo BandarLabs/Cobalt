@@ -1086,9 +1086,10 @@ public struct PageWriter {
 
     /// Whether one box begins on the line the other ended on.
     private static func goesOn(from last: CGRect, to next: CGRect) -> Bool {
-        // A page is not measured down to where nobody has scrolled yet. All
+        // A page is not measured down to where nobody has scrolled yet, and
+        // what has scrolled out of a list is measured as one point high. All
         // that is known there is how far along the line each thing is.
-        if last.height < 1 || next.height < 1 {
+        if last.height <= 1 || next.height <= 1 {
             return abs(next.minY - last.minY) < 1 && next.minX >= last.maxX - 2
         }
         let wraps = next.height > last.height * 1.5
