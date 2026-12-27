@@ -127,9 +127,9 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 const DAY: f64 = 86_400_000.0;
-/// Of what a page suggests for a field, so many are shown. Each takes the
-/// height of two lines from the page.
-const SUGGESTED: usize = 3;
+/// Of what a page suggests for a field, so many are shown. A third would leave
+/// no room between the field and the keyboard to see the page itself.
+const SUGGESTED: usize = 2;
 /// Years on one screen.
 const YEARS: i32 = 24;
 const COLORS: [(&str, &str); 18] = [
