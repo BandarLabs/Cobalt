@@ -3393,6 +3393,10 @@ pub trait KoboApp {
 
     /// Receives a physical page-turn key press, already resolved to intent.
     ///
+    /// A finger drawn across a screen that declares no page turns arrives here
+    /// too: up or left is forward, down or right is back. A screen that does
+    /// declare them hears the declared action instead, from either.
+    ///
     /// The runtime owns the raw keycodes and knows how the reader is held;
     /// an application only hears which way the reader wants to go. Doing
     /// nothing here is the default and is honest: there is no runtime
