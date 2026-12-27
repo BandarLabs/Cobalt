@@ -404,6 +404,7 @@ fn is_only_a_frame(l: &Layer) -> bool {
         && l.corners.is_none()
         && l.mask.is_none()
         && l.blend == Blend::Normal
+        && !l.apart
 }
 /// The place of the end of the layer that begins at each place, and of all
 /// other things their own.

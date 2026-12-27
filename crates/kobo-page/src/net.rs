@@ -60,6 +60,9 @@ pub struct Request {
     /// What in the page it is for, in the words that `performance` has for it.
     /// Empty when no page is told of it.
     pub initiator: &'static str,
+    /// What the element says of the address of its page being told, by its
+    /// `referrerpolicy`. Empty when that goes by the page.
+    pub policy: &'static str,
 }
 /// How a request went, for `performance`.
 #[derive(Clone, Debug)]
@@ -121,9 +124,15 @@ impl Request {
     }
     fn asks_the_same(&self, other: &Request) -> bool {
         let all = |r: &Request| (r.follow, r.credentials, r.picture);
+        // Whoever looks ahead may not have come to what the page says of its
+        // address, for which nothing is fetched twice.
+        let headers = |r: &Request| -> Vec<(String, String)> {
+            let all = r.headers.iter().filter(|h| h.0 != "Referer");
+            all.cloned().collect()
+        };
         self.url == other.url
             && self.method == other.method
-            && self.headers == other.headers
+            && headers(self) == headers(other)
             && self.body == other.body
             && all(self) == all(other)
             && (&self.front, &self.from) == (&other.front, &other.from)

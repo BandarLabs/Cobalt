@@ -157,6 +157,8 @@ struct Flight {
     url: Url,
     why: Why,
     hops: u32,
+    /// The farthest it has been from the one that asks, see [`distance`].
+    far: u8,
     since: Instant,
     /// Under which its answer is kept for the next page of the site.
     key: Option<Key>,
@@ -332,7 +334,8 @@ pub fn write_request(m: Msg, r: &Request) -> Msg {
     let flags: String = [r.follow, r.credentials, r.sent_on, r.report]
         .map(|on| if on { '1' } else { '0' })
         .iter()
-        .collect();
+        .collect::<String>()
+        + r.initiator;
     let mut m = m
         .with(&*r.method)
         .with(&*r.url)
@@ -346,6 +349,65 @@ pub fn write_request(m: Msg, r: &Request) -> Msg {
         m = m.with(&**name).with(&**value);
     }
     m
+}
+/// The kinds of pictures that can be shown.
+const PICTURES: &str = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8";
+/// What in a page something may be for, see [`Request::initiator`].
+const STARTS: [&str; 10] = [
+    "img",
+    "css",
+    "script",
+    "link",
+    "track",
+    "iframe",
+    "fetch",
+    "xmlhttprequest",
+    "beacon",
+    "other",
+];
+/// How far away the one that asks is from the server: 0 for the same origin, 1
+/// for the same site, 2 for another one.
+fn distance(from: &str, to: &Url) -> u8 {
+    let here = to.origin();
+    match () {
+        () if from == here => 0,
+        () if Owner::at(from).is_some() && Owner::at(from) == Owner::at(&here) => 1,
+        () => 2,
+    }
+}
+/// Tells a server what its answer is for, as all browsers do. Many refuse what
+/// is wanted for something else, or by somebody else, than it should be.
+fn purpose(r: &Request, far: u8) -> [(&'static str, &'static str); 3] {
+    let has = |name: &str| r.headers.iter().any(|h| h.0.eq_ignore_ascii_case(name));
+    let (into, mode) = match (r.step, r.initiator) {
+        (Step::Page, _) => ("document", "navigate"),
+        (Step::Frame, _) => ("iframe", "navigate"),
+        (_, "img") => ("image", "no-cors"),
+        (_, "css") if r.rank == Rank::Font => ("font", "cors"),
+        (_, "css") => ("image", "no-cors"),
+        (_, "script") => ("script", "no-cors"),
+        (_, "link") => ("style", "no-cors"),
+        (_, "track") => ("track", "no-cors"),
+        (_, "beacon") => ("empty", "no-cors"),
+        _ => ("empty", "cors"),
+    };
+    let mode = if has("origin") && mode == "no-cors" {
+        "cors"
+    } else {
+        mode
+    };
+    let site = match far {
+        // An address that was typed, which no page has led to.
+        0 if r.step == Step::Page && !has("referer") => "none",
+        0 => "same-origin",
+        1 => "same-site",
+        _ => "cross-site",
+    };
+    [
+        ("Sec-Fetch-Dest", into),
+        ("Sec-Fetch-Mode", mode),
+        ("Sec-Fetch-Site", site),
+    ]
 }
 fn read_request(m: &Msg, at: usize) -> Request {
     let flags = m.text(at + 5);
@@ -375,6 +437,10 @@ fn read_request(m: &Msg, at: usize) -> Request {
         credentials: on(1),
         sent_on: on(2),
         report: on(3),
+        initiator: STARTS
+            .into_iter()
+            .find(|s| flags.get(4..) == Some(*s))
+            .unwrap_or(""),
         front: m.text(at + 6),
         from: m.text(at + 7),
         headers: m.pairs(at + 8),
@@ -514,6 +580,7 @@ impl Broker {
             url,
             why,
             hops: 0,
+            far: 0,
             since: Instant::now(),
             key: None,
         });
@@ -533,7 +600,7 @@ impl Broker {
         });
     }
 
-    fn send(&mut self, f: Flight) {
+    fn send(&mut self, mut f: Flight) {
         let mut headers: Vec<(String, String)> = Vec::new();
         for (name, value) in &f.request.headers {
             // Whatever a page says, its cookies come from the jar.
@@ -548,6 +615,9 @@ impl Broker {
                 "transfer-encoding",
                 "te",
                 "expect",
+                "sec-fetch-dest",
+                "sec-fetch-mode",
+                "sec-fetch-site",
                 "upgrade",
             ];
             if own.iter().any(|o| name.eq_ignore_ascii_case(o)) {
@@ -564,7 +634,13 @@ impl Broker {
             }
         };
         add("User-Agent", AGENT);
-        add("Accept", "*/*");
+        f.far = f.far.max(distance(&f.request.from, &f.url));
+        for (name, value) in purpose(&f.request, f.far) {
+            add(name, value);
+        }
+        let is_picture =
+            matches!(f.request.initiator, "img" | "css") && f.request.rank != Rank::Font;
+        add("Accept", if is_picture { PICTURES } else { "*/*" });
         add("Accept-Language", "en-US,en;q=0.5");
         let to = f.url.without_fragment();
         let cookies = self.jar.for_request(&to, &f.why);
@@ -799,6 +875,26 @@ impl Broker {
                 r.body = Default::default();
                 r.headers
                     .retain(|h| !h.0.to_ascii_lowercase().starts_with("content-"));
+            }
+            let is_new = next.origin() != f.url.origin();
+            if is_new {
+                // It was meant for the site before.
+                r.headers
+                    .retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
+            }
+            for (name, value) in &mut r.headers {
+                // Whoever is asked now hears of the page before only which site
+                // it is from, and what another site has sent on does not count
+                // as asked for by the first.
+                if name.eq_ignore_ascii_case("referer") {
+                    let from = kobo_page::url::origin(value);
+                    if from != next.origin() {
+                        *value = format!("{from}/");
+                    }
+                } else if name.eq_ignore_ascii_case("origin") && is_new && *value != f.url.origin()
+                {
+                    *value = "null".into();
+                }
             }
             f.why = f.why.through(&f.url.href(), &r.method);
             f.url = next;
@@ -1200,6 +1296,7 @@ impl Broker {
                 url: w.url,
                 why,
                 hops: 0,
+                far: 0,
                 since: Instant::now(),
                 key,
             });
@@ -1274,7 +1371,11 @@ impl Broker {
             t.page = None;
             t.wanted.clear();
             eprintln!("page {page} ended: {how}");
-            tell(&Msg::new(b'Z', tab).with("It ended without being asked to.").with("1"));
+            tell(
+                &Msg::new(b'Z', tab)
+                    .with("It ended without being asked to.")
+                    .with("1"),
+            );
         }
         self.left(page);
         self.more();

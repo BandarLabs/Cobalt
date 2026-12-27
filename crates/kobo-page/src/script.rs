@@ -613,6 +613,8 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         false => Rank::Later,
     };
     let p = page(vm);
+    let own = p.dom.attr(n, &LocalName::from("referrerpolicy"));
+    request.policy = crate::reflect::REFERRER.say(own).unwrap_or("");
     let request = p.sign(request);
     let request = p.wire.borrow_mut().start(request);
     p.scripts.expect(request, Coming::Script(id));

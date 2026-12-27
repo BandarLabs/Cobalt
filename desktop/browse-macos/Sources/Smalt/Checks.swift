@@ -18,6 +18,44 @@ enum Checks {
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }.start()
     }
+    /// A window from what its layers hold, as good as that goes.
+    private static func put(_ w: NSWindow, together file: String) -> Bool {
+        guard let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return false }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        guard let c = NSGraphicsContext(bitmapImageRep: rep)?.cgContext, let base = v.layer else { return false }
+        // From the top left, whichever way the view goes.
+        c.translateBy(x: 0, y: v.bounds.height)
+        c.scaleBy(x: 1, y: -1)
+        func walk(_ l: CALayer, _ clip: CGRect) {
+            guard !l.isHidden, l.opacity > 0.01 else { return }
+            var r = base.convert(l.bounds, from: l)
+            if !base.contentsAreFlipped() { r.origin.y = v.bounds.height - r.maxY }
+            let clip = l.masksToBounds ? clip.intersection(r) : clip
+            guard !clip.isNull else { return }
+            if let any = l.contents, CFGetTypeID(any as CFTypeRef) == IOSurfaceGetTypeID() {
+                let s = any as! IOSurface
+                if let i = CIContext().createCGImage(CIImage(ioSurface: unsafeBitCast(s, to: IOSurfaceRef.self)), from: CGRect(x: 0, y: 0, width: s.width, height: s.height)) {
+                    c.saveGState()
+                    c.clip(to: clip)
+                    c.translateBy(x: r.minX, y: r.maxY)
+                    c.scaleBy(x: 1, y: -1)
+                    c.draw(i, in: CGRect(origin: .zero, size: r.size))
+                    c.restoreGState()
+                }
+            } else if let color = l.backgroundColor, color.alpha > 0 {
+                c.setFillColor(color)
+                c.fill(r.intersection(clip))
+            }
+            for s in (l.sublayers ?? []).sorted(by: { $0.zPosition < $1.zPosition }) { walk(s, clip) }
+        }
+        if let b = BrowserWindow.open.first(where: { $0.window === w }), let l = b.page.layer {
+            var r = base.convert(l.bounds, from: l)
+            if !base.contentsAreFlipped() { r.origin.y = v.bounds.height - r.maxY }
+            walk(l, r)
+        }
+        guard let data = rep.representation(using: .png, properties: [:]) else { return false }
+        return (try? data.write(to: URL(fileURLWithPath: file))) != nil
+    }
     private static var window: BrowserWindow? {
         let all = BrowserWindow.open
         return all.first { $0.window?.isKeyWindow == true } ?? all.last { $0.window?.isVisible == true && $0.window?.tabGroup?.selectedWindow ?? $0.window === $0.window } ?? all.last
@@ -132,7 +170,10 @@ enum Checks {
                         try png(i)?.write(to: URL(fileURLWithPath: k == 0 ? file : file.replacingOccurrences(of: ".png", with: "-\(k).png")))
                     }
                     if mine.isEmpty { said = "no window on screen" }
-                } catch { said = "\(error)" }
+                } catch {
+                    // With the display asleep the system gives no pictures.
+                    said = await MainActor.run { put(win, together: file) ? "saved without the system" : "\(error)" }
+                }
                 let s = said
                 await MainActor.run { then(s) }
             }

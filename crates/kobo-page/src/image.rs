@@ -738,6 +738,8 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
     if is_seen {
         request.rank = Rank::Seen;
     }
+    let own = p.dom.attr(n, &LocalName::from("referrerpolicy"));
+    request.policy = REFERRER.say(own).unwrap_or("");
     let request = p.sign(request);
     let id = page(vm).wire.borrow_mut().start(request);
     // An image of another window may want the same file.

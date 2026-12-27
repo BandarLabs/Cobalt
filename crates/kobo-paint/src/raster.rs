@@ -490,6 +490,7 @@ impl<const N: usize> Job<'_, N> {
             || layer.tint.as_ref().is_some_and(|t| tints::<N>(t))
             || layer.blur > 0.0
             || layer.mask.is_some()
+            || layer.apart
             || layer.blend != Blend::Normal;
         // Of layers that others are seen through only the words are left when
         // the screen has been painted over so often.
