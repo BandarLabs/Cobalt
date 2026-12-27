@@ -557,6 +557,104 @@ fn a_page_whose_timers_never_end_is_still_shown() {
     assert!(reader.text().contains("Tick"), "{}", reader.text());
 }
 
+/// Works without a pause, a hundredth of a second at a time, as long as
+/// `more(n)` says so.
+const BUSY: &str = "<script>
+    const line = new MessageChannel();
+    let n = 0;
+    line.port1.onmessage = () => {
+      const from = performance.now();
+      while (performance.now() - from < 10);
+      n += 1;
+      if (more(n)) line.port2.postMessage(0);
+    };
+    line.port2.postMessage(0);
+    </script>";
+
+/// A page that keeps the processor to itself is let rest after a fifth of a
+/// second here.
+fn soon_calm() {
+    scripted::tests::CALM_AFTER.set(Some(std::time::Duration::from_millis(200)));
+}
+fn dozes(reader: &Reader) -> bool {
+    let page = reader.runner.app().scripted.as_ref();
+    page.expect("a page with scripts").dozes()
+}
+
+#[test]
+fn a_page_that_works_on_with_nothing_to_show_for_it_is_let_rest() {
+    soon_calm();
+    let mut reader = Reader::new(&[(
+        HOME,
+        &format!(
+            "<p>All there is to read</p><button id=how>How far</button><p id=far></p>
+             <script>
+               const more = () => true;
+               how.addEventListener('click', () => {{ far.textContent = `heard at ${{n}}` }});
+             </script>{BUSY}"
+        ),
+    )]);
+    // It would never end otherwise.
+    reader.open(HOME);
+    assert!(dozes(&reader));
+    assert!(reader.text().contains("All there is to read"));
+    // It gets a moment now and then.
+    reader.wait();
+    assert!(dozes(&reader));
+    // Whoever taps something is answered at once.
+    reader.tap("How far");
+    assert!(reader.text().contains("heard at"), "{}", reader.text());
+    assert!(dozes(&reader));
+}
+
+#[test]
+fn a_page_that_still_puts_itself_together_is_not_let_rest() {
+    soon_calm();
+    let mut reader = Reader::new(&[(
+        HOME,
+        &format!(
+            "<p id=a></p><p id=b></p><script>
+               const more = (n) => {{
+                 if (n % 10 === 0) a.textContent = `part ${{n / 10}}`;
+                 return n < 80;
+               }};
+             </script>{BUSY}"
+        ),
+    )]);
+    reader.open(HOME);
+    assert!(!dozes(&reader));
+    assert!(reader.text().contains("part 8"), "{}", reader.text());
+}
+
+#[test]
+fn an_answer_wakes_a_page_that_rests() {
+    soon_calm();
+    let mut reader = Reader::new(&[
+        (
+            HOME,
+            &format!(
+                "<p>All there is to read</p><button id=get>Get more</button><p id=a></p>
+                 <script>
+                   const more = () => true;
+                   get.addEventListener('click', async () => {{
+                     const said = await (await fetch('/more')).text();
+                     a.textContent = said;
+                   }});
+                 </script>{BUSY}"
+            ),
+        ),
+        ("https://example.com/more", "what came later"),
+    ]);
+    reader.open(HOME);
+    assert!(dozes(&reader));
+    reader.tap("Get more");
+    assert!(
+        reader.text().contains("what came later"),
+        "{}",
+        reader.text()
+    );
+}
+
 #[test]
 fn a_page_without_scripts_starts_no_engine() {
     let mut reader = Reader::new(&[(HOME, "<p>Only words</p>")]);

@@ -18,6 +18,7 @@ pub mod asker;
 pub mod blob;
 pub mod boxes;
 pub mod budget;
+pub mod calm;
 mod caret_at;
 pub mod changes;
 pub mod charset;
