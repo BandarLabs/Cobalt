@@ -221,6 +221,21 @@ fn choose(
         .collect();
     let ends: Vec<(i32, u64)> = breaks.iter().map(|point| up_to(point.end)).collect();
     let widest = (0..8).map(widths).max().unwrap_or(1);
+    // Places between two letters of a script that has no spaces, before each
+    // break. A line of Chinese or Thai has nothing to stretch, and as all such
+    // lines cost the same, one that ended half way was as good as a full one.
+    let mut between = Vec::with_capacity(breaks.len() + 1);
+    between.push(0_u64);
+    for point in breaks {
+        let letter = text[..point.end].chars().next_back();
+        let is_between = point.end == point.next
+            && !point.hyphen
+            && letter.is_some_and(|letter| {
+                matches!(letter, '\u{e00}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+                    | '\u{3040}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}')
+            });
+        between.push(between[between.len() - 1] + u64::from(is_between));
+    }
 
     // Node 0 is the stretch's start; node k is the place after breaks[k - 1].
     let count = breaks.len();
@@ -269,7 +284,12 @@ fn choose(
             let mut line_cost = LINE.saturating_add(if last {
                 0
             } else {
-                looseness(ends[to - 1].1 - starts[from].1, spare, space_width)
+                let letters = between[to - 1].saturating_sub(between[from]);
+                looseness(
+                    ends[to - 1].1 - starts[from].1 + letters,
+                    spare,
+                    space_width,
+                )
             });
             if end.hyphen {
                 line_cost = line_cost.saturating_add(HYPHEN);
