@@ -1,10 +1,25 @@
-# A stand with nothing sent to it has a song to play, and no command to type.
+# A stand with nothing sent to it has music to play, and no command to type.
 wait-for Included
 expect A Home on the Range
 expect Traditional · words and chords
+expect Minuet in G
 expect-missing kobo
 clean
 shot musicstand-first
+# An included score opens and turns with nothing sent.
+tap Prelude, Cello Suite No. 1
+wait-for Turning pages
+tap Start playing
+wait-for-id next
+clean
+shot musicstand-prelude
+input gpio 1 194 1
+wait-idle
+shot musicstand-prelude-half
+tap-at 536 724
+wait-for-id leave
+tap-id leave
+wait-for Included
 tap Add music
 wait-for Check for music
 tap Check for music
@@ -42,6 +57,4 @@ expect Gavotte
 clean
 shot musicstand-multiple-failures
 tap Minuet
-wait-for Turning pages
-tap-id 4294967295
 wait-for-id next

@@ -9,6 +9,7 @@
 mod arrivals;
 mod chord;
 mod chordpro;
+mod included;
 mod keeping;
 mod library;
 mod pages;

@@ -99,6 +99,8 @@ pub struct Library {
     next: u32,
     pub songs: Vec<Entry>,
     pub scores: Vec<Score>,
+    /// The scores that come with the application.
+    included: Vec<Score>,
     pub setlists: Vec<Setlist>,
 }
 
@@ -108,6 +110,7 @@ impl Default for Library {
             next: SAMPLE + 1,
             songs: vec![sample_entry()],
             scores: Vec::new(),
+            included: crate::included::scores(),
             setlists: Vec::new(),
         }
     }
@@ -186,7 +189,10 @@ impl Library {
     }
 
     pub fn score(&self, id: &str) -> Option<&Score> {
-        self.scores.iter().find(|score| score.id == id)
+        self.scores
+            .iter()
+            .chain(&self.included)
+            .find(|score| score.id == id)
     }
 
     /// The title of a piece, while it is on this reader.
@@ -206,8 +212,8 @@ impl Library {
         !self.scores.is_empty() || self.songs.iter().any(|song| song.id != SAMPLE)
     }
 
-    /// Everything there is to play, by title. The song that comes with the
-    /// application steps aside for the owner's own music.
+    /// Everything there is to play, by title. The music that comes with the
+    /// application steps aside for the owner's own.
     pub fn pieces(&self) -> Vec<Piece> {
         let own = self.has_own();
         let songs = self
@@ -215,9 +221,11 @@ impl Library {
             .iter()
             .filter(|song| song.id != SAMPLE || !own)
             .map(|song| (song.title.as_str(), Piece::Song(song.id)));
+        let included: &[Score] = if own { &[] } else { &self.included };
         let mut pieces: Vec<(&str, Piece)> = self
             .scores
             .iter()
+            .chain(included)
             .map(|score| (score.title.as_str(), Piece::Score(score.id.clone())))
             .chain(songs)
             .collect();
@@ -263,7 +271,7 @@ impl Library {
     }
 
     /// The piece a line of a setlist names, by title or by title and artist.
-    /// The song that comes with the application is the last one asked.
+    /// The music that comes with the application is asked last.
     fn named(&self, line: &str) -> Option<Piece> {
         let wanted = folded(line);
         if wanted.is_empty() {
@@ -290,6 +298,12 @@ impl Library {
                     .iter()
                     .find(song)
                     .map(|song| Piece::Song(song.id))
+            })
+            .or_else(|| {
+                self.included
+                    .iter()
+                    .find(|score| folded(&score.title) == wanted)
+                    .map(|score| Piece::Score(score.id.clone()))
             })
     }
 
@@ -760,7 +774,14 @@ mod tests {
         );
         assert_eq!(by_title("007", "7"), Ordering::Equal);
         assert_eq!(by_title("7", "7a"), Ordering::Less);
-        assert_eq!(Library::default().pieces(), [Piece::Song(SAMPLE)]);
+        assert_eq!(
+            Library::default().pieces(),
+            [
+                Piece::Song(SAMPLE),
+                Piece::Score("score-included-minuet".to_owned()),
+                Piece::Score("score-included-prelude".to_owned()),
+            ]
+        );
     }
 
     #[test]

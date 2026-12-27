@@ -227,6 +227,10 @@ impl ScorePage {
         if score.pdf {
             return self.turn_to_pdf(context, score, left, name);
         }
+        if let Some(bytes) = crate::included::page(&name) {
+            self.load = None;
+            return self.take_page(context, left, name, bytes);
+        }
         // A read of a page already turned past is given up: its answers are
         // no longer asked after.
         if !self.is_for(&name) {
@@ -259,16 +263,25 @@ impl ScorePage {
         }
         let name = load.name().to_owned();
         let bytes = load.take();
+        Some(self.take_page(context, left, name, &bytes))
+    }
+
+    fn take_page(
+        &mut self,
+        context: &mut Context,
+        left: ScoreLeft,
+        name: String,
+        bytes: &[u8],
+    ) -> Result<(), &'static str> {
         // The page before is let go first: two pages in memory at once are
         // more than a reader has to spare.
         self.whole = None;
-        let Ok(page) = kobo_image::decode(&bytes) else {
+        let Ok(page) = kobo_image::decode(bytes) else {
             self.picture = None;
-            return Some(Err(UNREADABLE));
+            return Err(UNREADABLE);
         };
-        drop(bytes);
         self.whole = Some(Whole::new(name, page));
-        Some(self.draw(context, left))
+        self.draw(context, left)
     }
 
     fn draw(&mut self, context: &mut Context, left: ScoreLeft) -> Result<(), &'static str> {

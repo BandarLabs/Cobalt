@@ -5,7 +5,7 @@
   "summary": "Read music scores and chord sheets with setlists and half-page turns. Your music comes from your computer.",
   "page_description": "Scores and chord sheets in one library, with setlists that hold both. Scores turn half a page at a time, so the line being played stays in view. Songs are set with every chord over its own syllable, in any key, with a capo and at any text size. The same tap, page button or pedal turns both.",
   "version": "0.1.20",
-  "release_notes": "PDF scores are sent as they are, with nothing else to install on your computer. Send chord sheets too, and move their key, capo and text size. Setlists hold both, and pedals turn the page.",
+  "release_notes": "Two scores and a song are included, so there is music to play at once. PDFs are sent as they are, with nothing to install on your computer. Send chord sheets too, change their key, and turn pages with a pedal.",
   "glyph": "music",
   "capabilities": [
     "keep-awake"

@@ -12,7 +12,7 @@ expect-missing Included
 clean
 shot pdf-library
 tap two-pages
-wait 3000
+wait 1500
 shot pdf-stand
 tap-id 4294967295
 wait 500

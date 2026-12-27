@@ -246,10 +246,26 @@ impl MusicStand {
             .noticed(ScreenBuilder::new("music-library").top_bar("Music Stand"))
             .top_bar_action(HELP, "Add music");
         screen = self.not_imported(context, screen);
-        let mut lines: Vec<Line> = self
+        let included = !self.library.has_own();
+        let lines: Vec<Line> = self
             .piece_lines(None)
             .into_iter()
-            .map(|(_, line)| line)
+            .map(|(piece, line)| {
+                if !included {
+                    return line;
+                }
+                // Beside nothing of the owner's own, what matters about a
+                // piece is whose it is and what plays it.
+                let by = match &piece {
+                    Piece::Score(id) => crate::included::by(id).unwrap_or_default(),
+                    Piece::Song(_) => "Traditional \u{b7} words and chords",
+                };
+                Line {
+                    glyph: Glyph::Music,
+                    detail: by.to_owned(),
+                    ..line
+                }
+            })
             .collect();
         if lines.is_empty() {
             screen = screen
@@ -261,12 +277,7 @@ impl MusicStand {
                 .primary_button(CHECK, "Check for music");
             return (Self::bar(screen, 0), 1);
         }
-        if !self.library.has_own() {
-            // Beside nothing of the owner's own, what matters about the song
-            // is what kind of thing it is.
-            for line in &mut lines {
-                "Traditional \u{b7} words and chords".clone_into(&mut line.detail);
-            }
+        if included {
             screen = screen.section("Included");
         }
         let (screen, count, shown) = listed(context, screen, &lines, self.pages.library);

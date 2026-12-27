@@ -192,8 +192,15 @@ They are not part of the application.
 
 ## Credits
 
-The screenshots show Bach's Cello Suite No. 1 (BWV 1007), a public-domain
-engraving from the Mutopia Project.
+Two scores are bundled, 240 kB, from the Mutopia Project, whose typesetters
+placed them in the public domain:
+
+- Prelude from Bach's Cello Suite No. 1 (BWV 1007), typeset by Andreas Scherer,
+  Mutopia-2018/01/19-517. It is also in the screenshots.
+- Minuet in G (BWV Anh. 114), attributed to Christian Petzold, typeset by Allen
+  Garvin, Mutopia-2017/01/19-75.
+
+Their pages are in `scores/`, drawn from the PDFs in 16 greys.
 
 One song is bundled, 1.4 kB: four of the seven verses and the chorus of "A Home
 on the Range", from John A. Lomax, *Cowboy Songs and Other Frontier Ballads*

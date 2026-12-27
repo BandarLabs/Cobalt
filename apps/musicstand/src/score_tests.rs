@@ -546,3 +546,39 @@ fn a_turn_or_back_puts_away_how_pages_are_turned_and_leaves_the_page() {
         assert_eq!(half(&reader, "score-a"), (0, true));
     }
 }
+
+#[test]
+fn the_included_scores_open_with_nothing_sent_and_step_aside_for_the_owners_own() {
+    for text_scale in TextScale::STEPS {
+        let mut reader = Reader::new(DisplayMetrics {
+            text_scale,
+            ..CLARA_BW_METRICS
+        });
+        reader.know_how_to_turn();
+        reader.start();
+        for said in ["J. S. Bach \u{b7} cello", "Christian Petzold \u{b7} piano"] {
+            assert!(reader.text().contains(said), "{}", reader.text());
+        }
+        reader.assert_fits("the included music");
+    }
+    let mut reader = Reader::new(CLARA_BW_METRICS);
+    reader.know_how_to_turn();
+    reader.start();
+    let prelude = "score-included-prelude";
+    reader.tap(&format!("open-{prelude}"));
+    for wanted in [(0, true), (1, false), (1, true)] {
+        assert!(reader.runner.app().page.picture.is_some());
+        reader.key(Key::PageDown);
+        assert_eq!(half(&reader, prelude), wanted);
+    }
+    reader.restart();
+    assert_eq!(half(&reader, prelude), (1, true));
+    assert!(reader.runner.app().page.picture.is_some());
+    reader.back();
+    reader.tap("open-score-included-minuet");
+    assert!(reader.runner.app().page.picture.is_some());
+    reader.back();
+    reader.push(&[("score-a", "Gavotte", 1)]);
+    reader.come_back();
+    assert!(!reader.text().contains("Prelude"), "{}", reader.text());
+}
