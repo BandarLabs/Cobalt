@@ -1,4 +1,4 @@
-use super::{Cursor, Opener, Piece, Stream, AHEAD_BYTES, BLOCK_BYTES, HELD_BYTES};
+use super::{Cursor, Opener, Piece, Stream, AHEAD_BYTES, BLOCK_BYTES, HELD_BYTES, TRIES};
 use crate::{Book, Container};
 use kobo_protocol::DeviceError;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -719,4 +719,24 @@ fn a_read_that_waits_for_the_network_ends_when_it_is_wanted_elsewhere() {
     assert!(reader.read(&mut [0; 16]).is_ok());
     control.close();
     assert!(reader.read(&mut [0; 16]).is_err());
+}
+
+#[test]
+fn replaying_the_same_prefix_does_not_buy_another_retry() {
+    let server = Server::new(
+        File::Wave(100_044),
+        Manners {
+            ranges: false,
+            ..Manners::default()
+        },
+    );
+    // After the last break the server would deliver the whole file. The
+    // reader should have given up by then, having made no progress.
+    *server.breaks.lock().expect("breaks") = vec![16_384; TRIES as usize + 1];
+    let stream = server.stream();
+    let mut bytes = Vec::new();
+    assert!(stream.reader().read_to_end(&mut bytes).is_err());
+    assert_eq!(bytes.len(), 16_384);
+    assert_eq!(stream.trouble(), Some(DeviceError::Unreachable));
+    assert_eq!(server.starts().len(), TRIES as usize);
 }
