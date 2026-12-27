@@ -938,7 +938,10 @@ pub(crate) mod tests {
             ),
             (_, "https://bank.example/shared.js") => (
                 200,
-                vec!["Cache-Control: public, max-age=600".into()],
+                vec![
+                    "Cache-Control: public, max-age=6000".into(),
+                    "Content-Type: text/javascript".into(),
+                ],
                 "a.append(' shared')".into(),
             ),
             (_, "https://bank.example/now.js") => (200, vec![], "a.append(' now')".into()),

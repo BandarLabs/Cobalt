@@ -70,6 +70,7 @@ mod saved;
 mod scripted;
 mod search;
 mod sheet_supply;
+mod shelved;
 mod sites;
 mod sockets;
 mod svg_image;
@@ -1008,6 +1009,7 @@ impl Browser {
         let errand = pending.errand.as_ref();
         if let Some(errand) = errand {
             self.kept.sites().ready(context, &errand.goes_to());
+            self.kept.files().ready(context, &errand.goes_to());
         }
         let sent = errand.and_then(|e| {
             let task = e.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES)?;
@@ -1044,6 +1046,7 @@ impl Browser {
             return Err(Held::ForNow);
         }
         self.kept.sites().ready(context, &url.to_string());
+        self.kept.files().ready(context, &url.to_string());
         if let Some(errand) = self.with_cookies(url, form) {
             let task = errand.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES);
             match task.map(|task| errand.send(context, task)) {
@@ -1755,6 +1758,7 @@ impl Browser {
             let _ = self.kept.cookies().keep(context);
             self.kept.sites().keep(context, false);
         }
+        self.kept.keep_files(context, false);
     }
 
     /// Asks for the page that had to wait for a place.
@@ -5469,6 +5473,7 @@ impl KoboApp for Browser {
         let mut font = kobo_sdk::ShelfDownload::new("cjk.ttf").at_most(2 * 1024 * 1024);
         font.start(context);
         self.optional_font = Some(font);
+        shelved::Shelved::start(context);
         self.show(context);
     }
 
@@ -5554,6 +5559,7 @@ impl KoboApp for Browser {
                 self.library.recent.clear();
                 self.save_library(context);
                 self.saved.clear(context);
+                self.kept.clear_files(context);
                 self.history = History::new();
                 self.previous_index = None;
                 drop(self.kept.left().take());
@@ -6124,6 +6130,14 @@ impl KoboApp for Browser {
             self.kept.sites().came(key, kept);
             return;
         }
+        if key == shelved::KEY {
+            let kept = match &result {
+                StoreResult::Loaded { value, .. } => value.as_deref(),
+                _ => None,
+            };
+            self.kept.files().opened(context, kept);
+            return;
+        }
         if key == jar::KEY {
             match result {
                 StoreResult::Loaded { value, .. } => self.kept.cookies().opened(value.as_deref()),
@@ -6147,6 +6161,9 @@ impl KoboApp for Browser {
             }
             return;
         }
+        if key == shelved::KEY {
+            return;
+        }
         if key == jar::KEY {
             if matches!(result, StoreResult::Denied(_)) {
                 self.kept.cookies().not_kept();
@@ -6157,6 +6174,10 @@ impl KoboApp for Browser {
     }
 
     fn on_shelf(&mut self, context: &mut Context, name: &str, result: StoreResult) {
+        if shelved::Shelved::is_theirs(name) {
+            self.kept.file_came(context, name, &result);
+            return;
+        }
         if name == "cjk.ttf" {
             if let Some(font) = &mut self.optional_font {
                 match font.advance(context, &result) {
@@ -6212,6 +6233,7 @@ impl KoboApp for Browser {
             self.kept.cookies().leave(context);
             self.kept.sites().keep(context, true);
         }
+        self.kept.keep_files(context, true);
         self.render_after_pairing = None;
         // A link that opened in another application is part of this visit, so
         // Back still leads to whatever opened Browse once the owner returns.

@@ -834,8 +834,7 @@ fn text_is_as_large_on_a_reader_with_fewer_dots() {
         );
         let (width, height) = crate::glass::size(&metrics, 100).unwrap();
         let expected = match (profile.width, ppi) {
-            (1072, 300) => 536,
-            (758, 212) => 536,
+            (1072, 300) | (758, 212) => 536,
             (1264, 300) => 596,
             (1404, 227) => 742,
             other => panic!("no page has been measured for {} {other:?}", profile.id),

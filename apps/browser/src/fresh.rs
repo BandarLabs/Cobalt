@@ -5,7 +5,9 @@
 //! one costs seconds. A server says with `Cache-Control` or `Expires` for how
 //! long an answer stays good, and for so long the next page has it at once. It
 //! stays in memory until Browse is closed and is gone before that when memory
-//! is short. Nothing is asked again just to hear that it has not changed.
+//! is short; what may be there for the next visit is written down by
+//! [`crate::shelved`]. Nothing is asked again just to hear that it has not
+//! changed.
 
 use crate::jar::Answer;
 use kobo_page::net::Request;
@@ -22,11 +24,11 @@ const PICTURE: usize = 128 << 10;
 /// long a file takes whether its reader has been to another one.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Key {
-    front: String,
-    url: String,
-    from: String,
-    credentials: bool,
-    headers: Vec<(String, String)>,
+    pub(crate) front: String,
+    pub(crate) url: String,
+    pub(crate) from: String,
+    pub(crate) credentials: bool,
+    pub(crate) headers: Vec<(String, String)>,
 }
 
 impl Key {
@@ -56,21 +58,39 @@ impl Key {
     }
 }
 
-struct Kept {
-    key: Key,
-    answer: Answer,
+pub(crate) struct Kept {
+    pub(crate) key: Key,
+    pub(crate) answer: Answer,
     /// By two clocks, as one of them stands still while the reader sleeps and
     /// the other may be set.
     since: (Instant, SystemTime),
     good_for: Duration,
+    /// Anybody who asks gets the same, so it may be written down.
+    is_for_all: bool,
 }
 
 impl Kept {
-    fn is_good(&self) -> bool {
-        let by_the_wall = self.since.1.elapsed().unwrap_or_default();
-        self.since.0.elapsed().max(by_the_wall) < self.good_for
+    /// One that was written down.
+    pub(crate) fn again(key: Key, answer: Answer, good_for: Duration) -> Self {
+        Self {
+            key,
+            answer,
+            since: (Instant::now(), SystemTime::now()),
+            good_for,
+            is_for_all: true,
+        }
     }
-    fn size(&self) -> usize {
+    /// For how much longer it is good.
+    pub(crate) fn left(&self) -> Option<Duration> {
+        let by_the_wall = self.since.1.elapsed().unwrap_or_default();
+        self.good_for
+            .checked_sub(self.since.0.elapsed().max(by_the_wall))
+            .filter(|left| !left.is_zero())
+    }
+    fn is_good(&self) -> bool {
+        self.left().is_some()
+    }
+    pub(crate) fn size(&self) -> usize {
         let headers = self.answer.headers.iter().map(|h| h.0.len() + h.1.len());
         self.answer.body.len() + headers.sum::<usize>() + 2 * self.key.url.len()
     }
@@ -81,6 +101,12 @@ pub(crate) struct Fresh {
     all: Vec<Kept>,
     most: usize,
     picture: usize,
+    /// The sites of which something has come that is not written down yet, and
+    /// when the last of it came.
+    owed: Vec<(String, Instant)>,
+    /// Things were thrown out for want of memory. What is left of a site is
+    /// less than what was written down before.
+    is_short: bool,
 }
 impl Default for Fresh {
     fn default() -> Self {
@@ -95,6 +121,8 @@ impl Fresh {
             all: Vec::new(),
             most,
             picture,
+            owed: Vec::new(),
+            is_short: false,
         }
     }
 
@@ -122,6 +150,11 @@ impl Fresh {
         };
         self.all.retain(|k| k.key != key && k.is_good());
         let mut answer = answer.clone();
+        let is_for_all = is_for_all(&answer);
+        if is_for_all && !self.is_short && good_for >= crate::shelved::LONG_ENOUGH {
+            self.owed.retain(|o| o.0 != key.front);
+            self.owed.push((key.front.clone(), Instant::now()));
+        }
         // A cookie is set by the server and not once more by what it has left
         // here.
         let is_cookie = |h: &(String, String)| h.0.to_ascii_lowercase().starts_with("set-cookie");
@@ -131,16 +164,74 @@ impl Fresh {
             answer,
             since: (Instant::now(), SystemTime::now()),
             good_for,
+            is_for_all,
         });
+        self.make_room();
+    }
+
+    fn make_room(&mut self) {
         let mut all: usize = self.all.iter().map(Kept::size).sum();
         while all > self.most {
             all -= self.all.remove(0).size();
         }
     }
 
+    /// What was written down on an earlier visit. What has come since is newer.
+    pub(crate) fn join(&mut self, written: Vec<Kept>) {
+        for kept in written.into_iter().rev() {
+            if self.all.iter().all(|k| k.key != kept.key) {
+                self.all.push(kept);
+            }
+        }
+        self.make_room();
+    }
+
+    /// All of a site that may be written down, those used last first.
+    pub(crate) fn of_site<'a>(&'a self, front: &'a str) -> impl Iterator<Item = &'a Kept> {
+        let all = self.all.iter().rev();
+        all.filter(move |k| k.is_for_all && k.key.front == front)
+    }
+
+    /// A site of which something is to be written down, if nothing more has
+    /// come for a while.
+    pub(crate) fn owes(&mut self, after: Duration, may: impl Fn(&str) -> bool) -> Option<String> {
+        let is_due = |o: &(String, Instant)| o.1.elapsed() >= after && may(&o.0);
+        let at = self.owed.iter().position(is_due)?;
+        Some(self.owed.remove(at).0)
+    }
+
     pub(crate) fn clear(&mut self) {
         self.all = Vec::new();
+        self.owed.clear();
+        self.is_short = false;
     }
+
+    /// Lets go of everything because memory is short.
+    pub(crate) fn give_back(&mut self) {
+        self.clear();
+        self.is_short = true;
+    }
+}
+
+/// Whether this is the design or the program of a site, as anybody gets it.
+fn is_for_all(answer: &Answer) -> bool {
+    let of = |name: &'static str| {
+        let all = answer.headers.iter();
+        all.filter(move |h| h.0.eq_ignore_ascii_case(name))
+            .map(|h| h.1.trim().to_ascii_lowercase())
+    };
+    let kind = of("content-type").next().unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    let fits = ["font/", "image/", "application/font", "application/x-font"];
+    let fits = fits.iter().any(|f| kind.starts_with(f))
+        || kind == "text/css"
+        || kind == "application/vnd.ms-fontobject"
+        || kind.ends_with("javascript");
+    let is_private = |v: String| {
+        let mut all = v.split(',');
+        all.any(|rule| rule.trim().starts_with("private"))
+    };
+    fits && of("set-cookie").next().is_none() && !of("cache-control").any(is_private)
 }
 
 /// For how long the server lets this be used without asking it again. `None`

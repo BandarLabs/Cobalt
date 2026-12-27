@@ -19,6 +19,7 @@ use crate::jar::{is_at_home, Answer, Cookies, Errand, Led, Sent};
 use crate::left::Left;
 use crate::left_out;
 use crate::room::{Room, Watch};
+use crate::shelved::Shelved;
 use crate::sites::Sites;
 use crate::sockets::{self, Lines};
 use std::cell::{Cell, RefCell, RefMut};
@@ -126,6 +127,7 @@ struct Memory {
     left: Option<Box<Left>>,
     cookies: Cookies,
     fresh: Fresh,
+    shelved: Shelved,
     sites: Sites,
 }
 
@@ -154,6 +156,34 @@ impl Kept {
     fn fresh(&self) -> RefMut<'_, Fresh> {
         RefMut::map(self.0.borrow_mut(), |memory| &mut memory.fresh)
     }
+    /// The files that sites have sent and their pages may use again.
+    pub(crate) fn files(&self) -> RefMut<'_, Shelved> {
+        RefMut::map(self.0.borrow_mut(), |memory| &mut memory.shelved)
+    }
+    /// An answer of the reader about one of them.
+    pub(crate) fn file_came(
+        &self,
+        context: &mut Context,
+        name: &str,
+        result: &kobo_sdk::StoreResult,
+    ) {
+        let memory = &mut *self.0.borrow_mut();
+        memory
+            .shelved
+            .heard(context, &mut memory.fresh, name, result);
+    }
+    /// Writes them down once a page sends for no more, or at once when Browse
+    /// is left.
+    pub(crate) fn keep_files(&self, context: &mut Context, now: bool) {
+        let memory = &mut *self.0.borrow_mut();
+        memory.shelved.keep(context, &mut memory.fresh, now);
+    }
+    /// Forgets them.
+    pub(crate) fn clear_files(&self, context: &mut Context) {
+        let memory = &mut *self.0.borrow_mut();
+        memory.fresh.clear();
+        memory.shelved.clear(context);
+    }
     /// Forgets everything that a site could know its owner by.
     pub(crate) fn clear(&self, context: &mut Context) {
         drop(self.left().take());
@@ -166,6 +196,7 @@ impl Kept {
         memory.cookies.clear(context);
         // Files may have a mark in them that tells one reader from another.
         memory.fresh.clear();
+        memory.shelved.clear(context);
         memory.sites.clear();
     }
 }
@@ -591,7 +622,7 @@ impl Scripted {
         if room == Room::Little {
             // In the order of what is missed least.
             drop(self.kept.left().take());
-            self.kept.fresh().clear();
+            self.kept.fresh().give_back();
             self.live.give_back();
             room = self.room.look();
         }
