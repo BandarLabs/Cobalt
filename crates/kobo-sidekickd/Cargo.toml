@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 kobo-abi = { path = "../kobo-abi" }
 kobo-json = { path = "../kobo-json" }
+kobo-mirror-format = { path = "../kobo-mirror-format" }
 kobo-net = { path = "../kobo-net" }
 command-group = "5"
 nix = { version = "0.27", features = ["signal", "process"] }

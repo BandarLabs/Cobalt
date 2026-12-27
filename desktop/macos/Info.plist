@@ -45,6 +45,12 @@
 	<string>Cobalt listens while you record in Music Stand, to write what you play or sing as a score. Nothing is recorded until you press Record.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Cobalt records the music this Mac is playing while you record in Music Stand, to write it as a score. Nothing is recorded until you press Record.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Cobalt opens the PDF or document you are reading, to show it on your Kobo.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Cobalt opens the PDF or document you are reading, to show it on your Kobo.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Cobalt opens the PDF or document you are reading, to show it on your Kobo.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Cobalt looks for your Kobo on your Wi-Fi network after installing, and sends it the books and articles you choose.</string>
 	<key>CFBundleDocumentTypes</key>

@@ -16,7 +16,7 @@ const shipped = new Set([
 ]);
 
 // Add new setup commands with the first platform release that carries them.
-const introduced = new Map([["stash push", "0.3.83"], ["stash sync", "0.3.83"]]);
+const introduced = new Map([["stash push", "0.3.83"], ["stash sync", "0.3.83"], ["mirror show", "0.3.90"], ["mirror on", "0.3.90"]]);
 
 export function requiredHost(apps) {
   let required = null;

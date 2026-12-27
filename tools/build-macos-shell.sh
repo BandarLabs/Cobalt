@@ -38,6 +38,7 @@ printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
 # asks for macOS 13 and links only system frameworks, so there is no Swift
 # runtime or anything else to carry inside the bundle.
 swift build --package-path "$package" -c release --product Cobalt
+swift build --package-path "$package" -c release --product CobaltMirror
 built=$(swift build --package-path "$package" -c release --show-bin-path)/Cobalt
 [ -x "$built" ] || {
     echo "swift build did not leave $built" >&2
@@ -48,8 +49,11 @@ app="$out/Cobalt.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$built" "$app/Contents/MacOS/Cobalt"
+# What `kobo mirror` runs to read a PDF and to change the switch in the app.
+cp "$(dirname "$built")/CobaltMirror" "$app/Contents/MacOS/cobalt-mirror"
 swiftc -O -target "$(uname -m)-apple-macosx13.0" "$package/../../tools/pdf/Extract.swift" -o "$app/Contents/MacOS/cobalt-extract"
 codesign --force --sign - "$app/Contents/MacOS/cobalt-extract"
+codesign --force --sign - "$app/Contents/MacOS/cobalt-mirror"
 sed "s/@VERSION@/$version/g" "$package/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" > /dev/null
 

@@ -181,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func startWindow() {
         desk.availability.restore()
+        desk.mirroring.restore { [weak self] in self?.showMirror() }
         let launch = launch
         // A build run outside its bundle has no version of its own, and
         // then nothing is compared.
@@ -375,7 +376,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return !SelfUpdate.queueIsClaimed(config: config, now: now)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// With Mirror on, the window can be closed and the page goes on
+    /// following. Its item in the menu bar says so and turns it off.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        !desk.mirroring.state.on
+    }
+
+    private func showMirror() {
+        store.place = .reader
+        store.panel = .mirror
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
 
     // Recheck after a hidden window is restored, even if the app was
     // already active. The store coalesces this with activation and polling.
@@ -443,6 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         store?.pdfConversion?.cancel()
         polling.forEach { $0.cancel() }
         desk.availability.stop()
+        desk.mirroring.quit()
         launch.stop()
         Previews.clear()
     }

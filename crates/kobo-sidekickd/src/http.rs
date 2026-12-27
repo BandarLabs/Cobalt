@@ -13,7 +13,7 @@ use std::time::Duration;
 
 /// The most bytes a request may spend on head plus body. Questions are a
 /// command line and change, so anything larger is not one of ours.
-const MAX_REQUEST: usize = 64 * 1024;
+pub const MAX_REQUEST: usize = 64 * 1024;
 
 /// One parsed request: the line that names it and the body that fills it in.
 pub struct Request {
@@ -54,8 +54,24 @@ impl Request {
 /// phrase for the log; the connection is answered with a 400 by the caller
 /// or simply dropped.
 pub fn read_request(stream: &mut impl Read) -> Result<Request, String> {
+    read_request_within(stream, |_| MAX_REQUEST)
+}
+
+/// Reads one request whose body may be as large as `most` allows its path.
+///
+/// The head keeps the small cap whatever the path. Only the program that
+/// hands over a page for Mirror sends a large body, and it does so over
+/// loopback, so the reader's listener never uses this.
+///
+/// # Errors
+///
+/// The failures of [`read_request`].
+pub fn read_request_within(
+    stream: &mut impl Read,
+    most: impl Fn(&str) -> usize,
+) -> Result<Request, String> {
     let mut buffer = Vec::new();
-    let mut chunk = [0_u8; 1024];
+    let mut chunk = [0_u8; 16 * 1024];
     let head_end = loop {
         if let Some(position) = find_head_end(&buffer) {
             break position;
@@ -80,7 +96,10 @@ pub fn read_request(stream: &mut impl Read) -> Result<Request, String> {
         .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
         .and_then(|(_, value)| value.trim().parse::<usize>().ok())
         .unwrap_or(0);
-    if length > MAX_REQUEST {
+    let path = target
+        .split_once('?')
+        .map_or(target.as_str(), |(path, _)| path);
+    if length > most(path) {
         return Err("request body too large".to_owned());
     }
     let mut body = buffer[head_end + 4..].to_vec();
@@ -151,7 +170,33 @@ pub fn post_local(port: u16, path: &str, body: &str, patience: Duration) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{read_request, Request};
+    use super::{read_request, read_request_within, Request, MAX_REQUEST};
+
+    #[test]
+    fn only_a_path_that_is_allowed_a_large_body_may_send_one() {
+        let most = |path: &str| {
+            if path == "/large" {
+                100_000
+            } else {
+                MAX_REQUEST
+            }
+        };
+        let body = vec![b'x'; 90_000];
+        for (path, taken) in [("/large?token=x", true), ("/ask", false)] {
+            let mut raw = format!(
+                "POST {path} HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            raw.extend_from_slice(&body);
+            let request = read_request_within(&mut raw.as_slice(), most);
+            assert_eq!(
+                request.is_ok_and(|request| request.body == body),
+                taken,
+                "{path}"
+            );
+        }
+    }
 
     #[test]
     fn a_post_with_a_body_parses_into_method_target_and_body() {

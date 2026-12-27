@@ -679,6 +679,41 @@ enum Scenarios {
         return panel("tool-" + name, app, reads: ["apps": ok(["cobalt_version": "0.3.74", "apps": apps])])
     }
 
+    private static func mirror(
+        _ name: String, _ state: MirrorState, never: [String] = [],
+        ocr: OcrModel = OcrModel(here: false, percent: 0, megabytes: 658), fetching: Bool = false
+    ) -> Scenario {
+        var scenario = tool("mirror-" + name, .mirror)
+        let before = scenario.act
+        scenario.act = { store, desk in
+            desk.mirroring.pretend(state, never: never, ocr: ocr, fetching: fetching)
+            await before?(store, desk)
+        }
+        return scenario
+    }
+
+    private static var reading: MirrorState {
+        var state = MirrorState()
+        state.on = true
+        state.open = true
+        state.title = "Common kingfisher"
+        state.source = "en.wikipedia.org"
+        return state
+    }
+
+    private static var waiting: MirrorState {
+        var state = MirrorState()
+        state.on = true
+        return state
+    }
+
+    private static var unpermitted: MirrorState {
+        var state = waiting
+        state.mayRead = false
+        state.mayPicture = false
+        return state
+    }
+
     private static func panel(_ name: String, _ app: PanelApp, reads more: [String: StandIn.Reply] = [:], routes extra: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
         Scenario(
             name: name,
@@ -829,6 +864,12 @@ enum Scenarios {
                 await store.openPaperterm()
                 await store.tick()
             },
+            mirror("off", MirrorState()),
+            mirror("reading", reading, never: ["com.apple.MobileSMS", "com.apple.mail"]),
+            mirror("waiting", waiting),
+            mirror("downloading", reading, ocr: OcrModel(here: false, percent: 43, megabytes: 658), fetching: true),
+            mirror("ocr", reading, ocr: OcrModel(here: true, percent: 100, megabytes: 658)),
+            mirror("permissions", unpermitted),
             tool("sidekick", .sidekick),
             tool("deck", .deck),
             tool("fieldbook", .fieldbook),

@@ -2006,6 +2006,7 @@ fn glyph(name: &str) -> Option<Glyph> {
         "photo" => Glyph::Photo,
         "keyboard" => Glyph::Keyboard,
         "sunrise" => Glyph::Sunrise,
+        "screens" => Glyph::Screens,
         _ => return None,
     })
 }
@@ -2580,7 +2581,7 @@ mod tests {
                 assert_eq!(glyph(earlier), Some(wire), "{name}");
             }
         }
-        assert_eq!(marks, 34);
+        assert_eq!(marks, 35);
     }
 
     /// A glyph name this runtime has never heard of costs the application its

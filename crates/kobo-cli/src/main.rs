@@ -46,6 +46,7 @@ mod harden;
 mod host_release;
 mod kept_apps;
 mod menu;
+mod mirror;
 mod musicstand;
 mod needles;
 mod nonograms;
@@ -1639,6 +1640,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "deck" => deck::command(&arguments[1..]),
         "flashcards" => flashcards::command(&arguments[1..]),
         "frame" => frame::command(&arguments[1..]),
+        "mirror" => mirror::command(&arguments[1..]),
         "musicstand" => musicstand::command(&arguments[1..]),
         "wallpaper" => wallpaper::command(&arguments[1..]),
         "appearance" => wallpaper::appearance_command(&arguments[1..]),
@@ -10327,6 +10329,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
   readlater login --server URL ...  Sign Read Later in to Wallabag
   sync setup DIR --folder NAME | run | status | pause | resume | stop  Keep a folder in sync
   export --app APP --out DIR  Receive a copy an app prepared for you
+  mirror on | off | show FILE|URL  Show what is open on this computer on the reader
   sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
   stream init | status | stop | stream -- COMMAND  Pair Paperterm, then serve it a terminal
 
@@ -10422,6 +10425,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "flashcards",
     "frame",
     "help",
+    "mirror",
     "musicstand",
     "needles",
     "nonograms",
