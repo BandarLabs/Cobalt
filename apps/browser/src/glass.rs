@@ -207,9 +207,18 @@ impl Glass {
         if self.lifted.is_some() {
             return full.min(self.scene.size[1]);
         }
-        self.tops
-            .get(self.screen + 1)
-            .map_or(full, |next| next.min(full))
+        let end = self.tops.get(self.screen + 1).copied().unwrap_or(full);
+        if end < full && self.screen == 0 && self.has_fixed_below(end) {
+            return full;
+        }
+        end.min(full)
+    }
+    /// Whether something that can be tapped stays at the foot of the window,
+    /// such as the buttons of a notice. A screen that ends before the line that
+    /// has no room on it would cut through them.
+    fn has_fixed_below(&self, end: f32) -> bool {
+        let mut all = self.scene.targets.iter().filter(|t| t.fixed);
+        all.any(|t| t.rect.at[1] + t.rect.size[1] > end)
     }
 
     /// Turns to the screen that shows this height of the page.

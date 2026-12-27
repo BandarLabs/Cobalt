@@ -855,3 +855,30 @@ fn text_is_as_large_on_a_reader_with_fewer_dots() {
         assert!(half.abs_diff(width / 2) < 2, "{}", profile.id);
     }
 }
+
+#[test]
+fn a_notice_at_the_foot_of_the_window_is_not_cut_through() {
+    let of = |notice: &str| {
+        // A line that begins on this screen and has no room on it.
+        let page = format!(
+            "<!doctype html><meta name=viewport content='width=device-width'>
+             <style>* {{ margin: 0 }} div {{ height: 400px }}</style><h1>News</h1><div></div>
+             <p style='font-size: 50px; line-height: 100px'>One<br>Two</p>
+             <div></div><div></div><div></div>{notice}"
+        );
+        let mut reader = painted(&[
+            (HOME, &page),
+            ("https://example.com/yes", "<h1>Agreed</h1>"),
+        ]);
+        let shown = glass(&reader).bottom();
+        if !notice.is_empty() {
+            tap(&mut reader, TargetKind::Link);
+            assert!(reader.text().contains("Agreed"));
+        }
+        shown
+    };
+    let ends = of("");
+    assert!((500.0..560.0).contains(&ends), "{ends}");
+    let ends = of("<p style='position: fixed; bottom: 0; height: 60px'><a href=/yes>Agree</a></p>");
+    assert!(ends > 595.0, "{ends}");
+}
