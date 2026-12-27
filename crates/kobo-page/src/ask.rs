@@ -13,6 +13,7 @@ use kobo_dom::NodeId;
 use kobo_js::Vm;
 use std::any::Any;
 use std::fmt;
+use std::sync::Arc;
 
 /// Leaving for another address, by a link, a form or a script.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -22,7 +23,7 @@ pub struct Navigation {
     pub method: String,
     /// Of the body, when there is one.
     pub content_type: Option<String>,
-    pub body: Vec<u8>,
+    pub body: Arc<Vec<u8>>,
     /// The name of the window it is meant for; empty for this one.
     pub target: String,
     /// The page's place in the history goes to the new one.

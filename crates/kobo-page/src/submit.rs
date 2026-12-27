@@ -514,7 +514,7 @@ fn send(
         go.method = "POST".into();
         let (kind, body) = write(vm, &enctype, encoding, &list);
         go.content_type = Some(kind);
-        go.body = body;
+        go.body = body.into();
     } else if web || method != "post" && matches!(&*url.scheme, "file" | "data" | "about") {
         let query = crate::url::write_form(&as_text(vm, &list), encoding);
         url.query = Some(query);

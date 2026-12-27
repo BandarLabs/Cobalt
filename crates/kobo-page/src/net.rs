@@ -9,6 +9,7 @@ use crate::fetch::data;
 use crate::url::Url;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How soon something is wanted. Whoever fetches only a few things at a time
@@ -34,7 +35,8 @@ pub struct Request {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    /// Shared, so that a file is not in memory once more while it is sent.
+    pub body: Arc<Vec<u8>>,
     /// Whether redirects are followed here or told of. A host that can only
     /// follow them says in [`Head::url`] where it ended up.
     pub follow: bool,

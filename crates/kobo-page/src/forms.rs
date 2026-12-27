@@ -22,6 +22,7 @@ use kobo_js::{Call, Marker, Res, Value, Vm};
 use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 // ---- State ----
 
@@ -1574,6 +1575,33 @@ fn set_files(vm: &mut Vm, c: &Call) -> Res<Value> {
         keep_files(vm, n, v);
     }
     Ok(Value::UNDEFINED)
+}
+/// Gives a file field what somebody has picked for it.
+pub fn pick_files(vm: &mut Vm, n: NodeId, files: &[crate::fill::Picked]) -> Res<()> {
+    let dom = &page(vm).dom;
+    if !is_input(dom, n) || input_type(dom, n) != Type::File || is_disabled(dom, n) {
+        return Ok(());
+    }
+    let several = dom.has_attr(n, &local_name!("multiple"));
+    let mut all = Vec::new();
+    for file in files.iter().take(if several { usize::MAX } else { 1 }) {
+        let blob = crate::blob::Blob {
+            data: crate::blob::Bytes::shared(Arc::clone(&file.data)),
+            kind: file.kind.to_ascii_lowercase(),
+            file: None,
+        };
+        let name = Text::from(file.name.as_str());
+        let file = crate::blob::new_file(vm, blob, name, file.modified);
+        vm.root(file.into());
+        all.push(file);
+    }
+    let list = crate::blob::new_file_list(vm, all).into();
+    keep_files(vm, n, list);
+    // The name is drawn beside the button.
+    page(vm).dom.version += 1;
+    crate::event::fire(vm, Target::Node(n), "input", BUBBLES)?;
+    crate::event::fire(vm, Target::Node(n), "change", BUBBLES)?;
+    Ok(())
 }
 fn file_name(vm: &mut Vm, n: NodeId) -> Res<Value> {
     let first = match files_of(vm, n) {

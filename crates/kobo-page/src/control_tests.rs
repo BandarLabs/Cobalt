@@ -1,7 +1,8 @@
 //! Tests of what a program learns of a control, and of what it enters there.
 
+use crate::ask::Ask;
 use crate::control::{Control, Keys, Kind};
-use crate::fill::Entry;
+use crate::fill::{Entry, Picked};
 use crate::frame_tests::shown_with;
 use crate::{LivePage, Options};
 
@@ -158,4 +159,68 @@ fn a_password_is_in_no_copy_of_the_page_even_when_the_page_shows_it() {
     _ = p.eval("a.type = 'text'");
     assert!(!p.snapshot().contains("sesame"));
     assert_eq!(p.eval("a.value").as_deref(), Ok("sesame"));
+}
+
+fn picked(name: &str, kind: &str, data: &[u8]) -> Picked {
+    Picked {
+        name: name.into(),
+        kind: kind.into(),
+        modified: 1_000.0,
+        data: std::sync::Arc::new(data.to_vec()),
+    }
+}
+
+#[test]
+fn a_file_field_takes_what_was_picked_and_its_script_hears_of_it() {
+    let mut p = page_of(
+        "<input id=one type=file accept='image/*, .PDF' onchange='said = one.files[0].name'>
+        <input id=many type=file multiple>
+        <script>var said = '', text = '';
+        one.addEventListener('input', () => one.files[0].text().then(t => text = t))</script>",
+    );
+    let one = control(&mut p, "one");
+    assert_eq!((one.kind, one.several), (Kind::File, false));
+    assert_eq!(one.accepts, ["image/*", ".pdf"]);
+    let two = [
+        picked("a.PNG", "image/PNG", b"one"),
+        picked("b", "", b"two"),
+    ];
+    assert!(p.fill(one.node, &Entry::Files(two.to_vec())));
+    p.run(std::time::Duration::from_secs(1));
+    assert_eq!(
+        say(
+            &mut p,
+            "[said, text, one.files.length, one.files[0].type, one.files[0].lastModified,
+            one.value].join()"
+        ),
+        "a.PNG,one,1,image/png,1000,C:\\fakepath\\a.PNG"
+    );
+    assert_eq!(control(&mut p, "one").value, "a.PNG");
+    let many = control(&mut p, "many");
+    assert!(many.several && many.accepts.is_empty());
+    assert!(p.fill(many.node, &Entry::Files(two.to_vec())));
+    assert_eq!(control(&mut p, "many").value, "a.PNG, b");
+}
+
+#[test]
+fn a_form_goes_off_with_the_bytes_of_its_files() {
+    let mut p = page_of(
+        "<form id=f method=post enctype=multipart/form-data action=https://e.example/up>
+        <input id=file type=file name=pic><button id=go>Send</button></form>",
+    );
+    let file = node(&mut p, "file");
+    let bytes = [0, 159, 146, 150];
+    p.fill(file, &Entry::Files(vec![picked("a.bin", "", &bytes)]));
+    let go = node(&mut p, "go");
+    assert!(p.tap(go));
+    let asks = p.asks();
+    let sent = asks.iter().find_map(|a| match a {
+        Ask::Go(to) => Some(to),
+        _ => None,
+    });
+    let sent = sent.expect("the form was sent");
+    assert_eq!(sent.method, "POST");
+    assert!(sent.body.windows(4).any(|w| w == bytes));
+    let head = String::from_utf8_lossy(&sent.body).into_owned();
+    assert!(head.contains("name=\"pic\"; filename=\"a.bin\""), "{head}");
 }

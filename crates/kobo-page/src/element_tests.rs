@@ -69,7 +69,7 @@ fn a_form_hands_over_what_was_filled_in_with_the_button_that_sent_it() {
         (&*to.url, &*to.method),
         ("https://example.com/find", "POST")
     );
-    assert_eq!(to.body, b"q=a+b&c=on&s=2&t=x%0D%0Ay&by=me");
+    assert_eq!(**to.body, *b"q=a+b&c=on&s=2&t=x%0D%0Ay&by=me");
     let kind = "application/x-www-form-urlencoded";
     assert_eq!(to.content_type.as_deref(), Some(kind));
 }

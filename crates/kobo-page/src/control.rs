@@ -78,6 +78,10 @@ pub struct Control {
     pub step: Option<f64>,
     /// How many UTF-16 units it takes at most.
     pub longest: Option<usize>,
+    /// Whether a file field takes more than one, and which kinds it asks for, as
+    /// in `image/*` and `.pdf`. None are named when it takes any.
+    pub several: bool,
+    pub accepts: Vec<String>,
     pub options: Vec<Choice>,
     /// Shown, but not to be changed by hand.
     pub read_only: bool,
@@ -141,6 +145,10 @@ pub fn describe(vm: &mut Vm, n: NodeId) -> Option<Control> {
         _ => is_input && ty.can_be_read_only() && dom.has_attr(n, &local_name!("readonly")),
     };
     let longest = attr("maxlength").and_then(|m| m.parse().ok());
+    let several = dom.has_attr(n, &local_name!("multiple"));
+    let accepts = attr("accept").unwrap_or_default().to_ascii_lowercase();
+    let accepts = accepts.split(',').map(|a| a.trim().to_owned());
+    let accepts = accepts.filter(|a| !a.is_empty()).collect();
     let enter = attr("enterkeyhint").map(|e| e.to_ascii_lowercase());
     let value = match kind {
         Kind::Editor => written(p, n),
@@ -148,21 +156,38 @@ pub fn describe(vm: &mut Vm, n: NodeId) -> Option<Control> {
         Kind::File => String::new(),
         _ => forms::value_of(p, n).to_str(),
     };
+    let hint = attr("placeholder").unwrap_or_default();
+    let (label, options) = (label(p, n), options(p, n));
+    let value = match kind {
+        Kind::File => file_names(vm, n).join(", "),
+        _ => value,
+    };
     Some(Control {
         node: n.raw(),
         kind,
         value,
-        label: label(p, n),
-        hint: attr("placeholder").unwrap_or_default(),
+        label,
+        hint,
         min: limits.and_then(|l| l.min),
         max: limits.and_then(|l| l.max),
         step: limits.and_then(|l| l.step),
         longest,
-        options: options(p, n),
+        several,
+        accepts,
+        options,
         read_only,
         next: next(vm, n).map(NodeId::raw),
         enter,
     })
+}
+/// What the files of a field are called.
+fn file_names(vm: &mut Vm, n: NodeId) -> Vec<String> {
+    let files = forms::files_of(vm, n).and_then(|v| crate::blob::files_in(vm, v));
+    let names = files.unwrap_or_default().into_iter().filter_map(|f| {
+        let (name, _) = crate::blob::contents(vm, f)?.file?;
+        Some(name.to_str().to_string())
+    });
+    names.collect()
 }
 /// Fields that have held a password. A page that lets its reader see what they
 /// have typed makes a field for text of one, and it is as secret as before.

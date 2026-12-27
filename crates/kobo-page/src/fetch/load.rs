@@ -16,7 +16,8 @@ use crate::url::Url;
 use kobo_js::{Marker, Res, Value, Vm};
 use std::any::Any;
 use std::collections::HashMap;
-use std::rc::Rc;
+
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,7 +53,7 @@ pub struct Ask {
     pub method: String,
     pub url: Url,
     pub headers: List,
-    pub body: Option<Rc<Vec<u8>>>,
+    pub body: Option<Arc<Vec<u8>>>,
     pub mode: Mode,
     pub credentials: Credentials,
     pub cache: &'static str,
@@ -414,7 +415,7 @@ impl Load {
             method: self.ask.method.clone(),
             url: bare(self.here()),
             headers: list,
-            body: self.ask.body.as_ref().map_or(Vec::new(), |b| b.to_vec()),
+            body: self.ask.body.clone().unwrap_or_default(),
             follow: false,
             credentials,
             rank: self.ask.rank,

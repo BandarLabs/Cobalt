@@ -1047,7 +1047,7 @@ fn send_beacon(vm: &mut Vm, c: &Call) -> Res<Value> {
             }
             ask.headers.push(("Content-Type".into(), kind));
         }
-        ask.body = Some(Rc::new(data));
+        ask.body = Some(std::sync::Arc::new(data));
     }
     load::start(vm, ask, |_, _, _| Ok(()), Value::NULL);
     Ok(Value::TRUE)

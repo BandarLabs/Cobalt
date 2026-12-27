@@ -21,12 +21,13 @@ use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Part of some bytes that nobody changes any more, so that a slice of a large
 /// file takes no memory.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Bytes {
-    all: Rc<Vec<u8>>,
+    all: Arc<Vec<u8>>,
     from: usize,
     to: usize,
 }
@@ -34,14 +35,29 @@ impl Bytes {
     /// Roughly how many bytes it takes, with those who share them each taking
     /// a part.
     pub fn weigh(&self) -> usize {
-        self.all.len() / Rc::strong_count(&self.all)
+        self.all.len() / Arc::strong_count(&self.all)
     }
     pub fn new(all: Vec<u8>) -> Bytes {
         Bytes {
             from: 0,
             to: all.len(),
-            all: Rc::new(all),
+            all: Arc::new(all),
         }
+    }
+    /// The same bytes as somebody else has.
+    pub fn shared(all: Arc<Vec<u8>>) -> Bytes {
+        Bytes {
+            from: 0,
+            to: all.len(),
+            all,
+        }
+    }
+    /// All of them for somebody else, without a copy if this is all there is.
+    pub fn share(&self) -> Arc<Vec<u8>> {
+        if self.len() == self.all.len() {
+            return Arc::clone(&self.all);
+        }
+        Arc::new(self.get().to_vec())
     }
     pub fn get(&self) -> &[u8] {
         &self.all[self.from..self.to]

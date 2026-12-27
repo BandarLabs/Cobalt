@@ -12,14 +12,14 @@ use crate::streams::{self, buffer, collect, hold, host_data, of};
 use encoding_rs::UTF_8;
 use kobo_js::data::ElemKind;
 use kobo_js::{Call, Marker, Obj, Res, Throw, Value, Vm};
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Default, Clone)]
 pub struct Body {
     /// False for no body at all, which is not the same as an empty one.
     pub some: bool,
     /// All of it, when it is known. A stream may have been made of it since.
-    pub data: Option<Rc<Vec<u8>>>,
+    pub data: Option<Arc<Vec<u8>>>,
     /// The stream a script sees, made when it first asks for one.
     pub stream: Option<Obj>,
     /// Read without a stream.
@@ -27,13 +27,13 @@ pub struct Body {
 }
 impl Body {
     pub fn weigh(&self) -> usize {
-        let share = |d: &Rc<Vec<u8>>| d.len() / Rc::strong_count(d);
+        let share = |d: &Arc<Vec<u8>>| d.len() / Arc::strong_count(d);
         self.data.as_ref().map_or(0, share)
     }
     pub fn of(data: Vec<u8>) -> Body {
         Body {
             some: true,
-            data: Some(Rc::new(data)),
+            data: Some(Arc::new(data)),
             ..Body::default()
         }
     }
@@ -196,7 +196,7 @@ fn read(vm: &mut Vm, c: &Call) -> Res<Value> {
                 }
                 _ => None,
             };
-            let data = data.map(|d| Rc::try_unwrap(d).unwrap_or_else(|d| d.to_vec()));
+            let data = data.map(|d| Arc::try_unwrap(d).unwrap_or_else(|d| d.to_vec()));
             finish(vm, r.into(), Ok(data.unwrap_or_default()))?;
         }
         Ok(p.into())

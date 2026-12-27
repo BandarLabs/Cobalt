@@ -11,6 +11,7 @@ use crate::page::page;
 use crate::typing::{edit, key_down, key_up, Key};
 use kobo_dom::{local_name, NodeId, Text};
 use kobo_js::{Res, Vm};
+use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Entry {
@@ -19,7 +20,20 @@ pub enum Entry {
     Checked(bool),
     /// The value of the option or of the radio button in the group.
     Chosen(String),
+    /// The files that were picked for an `<input type=file>`.
+    Files(Vec<Picked>),
 }
+/// A file that somebody has picked for a page to have.
+#[derive(Clone, PartialEq)]
+pub struct Picked {
+    pub name: String,
+    /// Such as `image/png`. Empty when nobody knows.
+    pub kind: String,
+    /// In milliseconds since 1970.
+    pub modified: f64,
+    pub data: Arc<Vec<u8>>,
+}
+impl Eq for Picked {}
 
 // It may be a password, and whoever writes down what went wrong need not have
 // it.
@@ -29,6 +43,7 @@ impl std::fmt::Debug for Entry {
             Entry::Text(t) => write!(f, "Text({} bytes)", t.len()),
             Entry::Checked(on) => write!(f, "Checked({on})"),
             Entry::Chosen(_) => f.write_str("Chosen"),
+            Entry::Files(all) => write!(f, "Files({})", all.len()),
         }
     }
 }
@@ -90,6 +105,7 @@ pub fn fill(vm: &mut Vm, n: NodeId, entry: &Entry) -> Res<()> {
             }
             Ok(())
         }
+        Entry::Files(files) => forms::pick_files(vm, n, files),
         Entry::Chosen(value) => {
             let value = Text::from(value.as_str());
             let p = page(vm);

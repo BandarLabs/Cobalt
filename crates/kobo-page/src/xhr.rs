@@ -16,7 +16,7 @@ use crate::url::Url;
 use encoding_rs::{Encoding, UTF_8};
 use kobo_js::data::Kind;
 use kobo_js::{Call, Obj, Res, Value, Vm};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 const UNSENT: u8 = 0;
@@ -530,7 +530,7 @@ fn send(vm: &mut Vm, c: &Call) -> Res<Value> {
             }
             Some(_) => {}
         }
-        data = Some(Rc::new(bytes));
+        data = Some(Arc::new(bytes));
     }
     let upload = of::<Xhr>(vm, o).upload;
     let watched = page(vm)
