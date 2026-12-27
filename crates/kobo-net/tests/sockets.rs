@@ -458,11 +458,18 @@ fn an_application_that_does_not_ask_makes_the_server_wait() {
     });
     let sockets = Sockets::default();
     open(&sockets, 1, &url);
-    thread::sleep(Duration::from_secs(2));
-    let before = sent.load(Ordering::SeqCst);
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(sent.load(Ordering::SeqCst), before, "it goes on");
-    assert!(before < MESSAGES, "all of it was taken");
+    // TCP can still accept a write after the application queue fills.
+    // Wait for a full second without progress, within the server's timeout.
+    let began = Instant::now();
+    loop {
+        let before = sent.load(Ordering::SeqCst);
+        assert!(before < MESSAGES, "all of it was taken");
+        assert!(began.elapsed() < PATIENCE / 2, "still sending at {before}");
+        thread::sleep(Duration::from_secs(1));
+        if before >= ROOM / LENGTH && sent.load(Ordering::SeqCst) == before {
+            break;
+        }
+    }
 
     let mut number = 0;
     loop {
