@@ -3526,7 +3526,13 @@ impl KoboApp for Settings {
     fn on_foreground(&mut self, context: &mut Context) {
         match self.view {
             View::Storage => self.storage.open(context),
-            View::Battery => context.device().read_battery_detail(),
+            View::Battery => {
+                context.device().read_battery_detail();
+                awake_apps::AwakeApps::load(context);
+            }
+            // An app may have gained permission or been removed while
+            // Settings was away. The next switch saves the whole list.
+            View::AwakeApps => awake_apps::AwakeApps::load(context),
             View::Light => self.read_light(context),
             _ => {}
         }

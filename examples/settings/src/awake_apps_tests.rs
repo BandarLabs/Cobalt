@@ -104,6 +104,19 @@ fn battery_lists_what_stays_awake_only_once_something_does() {
 }
 
 #[test]
+fn a_switch_after_resume_preserves_changes_made_while_settings_was_away() {
+    let mut reader = Reader::new(TWO, "on");
+    reader.tap(awake_apps::OPEN);
+    reader
+        .kept
+        .insert(KEY.into(), b"frame Frame\nbirds Birds\n".to_vec());
+    let commands = reader.runner.resume();
+    reader.answer(commands);
+    reader.tap("awake-app-0");
+    assert_eq!(reader.written, [vec!["birds"]]);
+}
+
+#[test]
 fn a_reader_that_goes_back_to_the_stock_software_to_sleep_lists_them_too() {
     // The hold keeps that sleep away as well.
     assert!(Reader::new(TWO, "off").says("Apps that stay awake"));

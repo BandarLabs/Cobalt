@@ -1475,9 +1475,6 @@ fn answered_later(
             Box::new(move || {
                 let _alone = store_writes();
                 let result = crate::app_store::uninstall(root, &id);
-                if result.is_ok() {
-                    kobod::awake::removed(root, &id);
-                }
                 let stop = result.is_ok().then_some(id);
                 (app_store_done(result), None, stop)
             })

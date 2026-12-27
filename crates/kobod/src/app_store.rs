@@ -553,6 +553,9 @@ pub fn uninstall_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<
         }
         return Err(DeviceError::Backend);
     }
+    // USB, Wi-Fi and the reader all commit removal here. A reinstall
+    // should ask before keeping the reader awake again.
+    crate::awake::removed(root, id);
     // The absence of the current directory is now the durable commit. Cleanup
     // can be retried later and must never roll a partially deleted app back.
     let _ignored = remove_directory(&removed);
@@ -2249,7 +2252,12 @@ mod tests {
             1
         );
         assert!(app_binary(&root, "word-count").is_file());
-        uninstall(&root, "word-count").expect("uninstall");
+        crate::awake::agree(&root, "word-count", "Word Count").expect("remember");
+        crate::awake::agree(&root, "frame", "Frame").expect("other app");
+        uninstall_using(&root, "word-count", &key).expect("uninstall over USB");
+        let agreed = crate::awake::agreed(&root);
+        assert_eq!(agreed.len(), 1);
+        assert_eq!(agreed[0].id, "frame");
         assert!(installed_manifests(&root, &key)
             .expect("installed")
             .is_empty());

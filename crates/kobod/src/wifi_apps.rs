@@ -320,7 +320,6 @@ fn remove(root: &Path, channel: UpdateChannel, id: &str) -> Result<Value, Troubl
         },
         other => Trouble::from(other, &format!("remove {id}")),
     })?;
-    kobod::awake::removed(root, id);
     let left = app_store::installed(root)
         .map_err(|error| Trouble::from(error, "read the apps on the reader"))?;
     let sizes = app_store::catalog_sizes(root, channel).unwrap_or_default();
