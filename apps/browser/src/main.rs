@@ -724,7 +724,7 @@ impl Browser {
                     loaded.style_anchor = None;
                     self.scroll_places.remove(&loaded.url.to_string());
                 }
-                context.drop_picture(page_mode::HANDLE);
+                glass::let_go(context, self.glass.as_ref());
                 let page = fragment
                     .and_then(|fragment| self.fragment_page(context, &fragment))
                     .unwrap_or(0);
@@ -2118,7 +2118,7 @@ impl Browser {
         if let Some(task) = self.pager.take() {
             context.cancel(task);
         }
-        context.drop_picture(page_mode::HANDLE);
+        glass::let_go(context, self.glass.as_ref());
         // A new document replaces any staged frame before it is parsed.
         self.css.clear();
         self.sheets.clear(context);
@@ -2670,7 +2670,7 @@ impl Browser {
             loaded.painted = None;
             loaded.linked_images.clear();
             self.images.clear(context);
-            context.drop_picture(page_mode::HANDLE);
+            glass::let_go(context, self.glass.as_ref());
             self.fetch_pictures(context);
             return;
         }
@@ -2851,7 +2851,7 @@ impl Browser {
             return;
         };
         loaded.painted = None;
-        context.drop_picture(page_mode::HANDLE);
+        glass::let_go(context, self.glass.as_ref());
         let (document, full, page) = if let Some(full) = loaded.full.take() {
             let page = self.history.current().map_or(0, |entry| entry.page);
             (full, None, page)
@@ -3495,7 +3495,7 @@ impl Browser {
                 loaded.style_anchor = None;
                 self.scroll_places.remove(&loaded.url.to_string());
             }
-            context.drop_picture(page_mode::HANDLE);
+            glass::let_go(context, self.glass.as_ref());
             if let Some(page) = self.place_page(context, place) {
                 self.view = View::Page;
                 self.turn_to(context, page);
@@ -3512,7 +3512,7 @@ impl Browser {
             self.plain = action == action_id("native-reader");
             self.view = View::Page;
             if self.plain {
-                context.drop_picture(page_mode::HANDLE);
+                glass::let_go(context, self.glass.as_ref());
                 self.fetch_pictures(context);
             }
             return true;
@@ -3586,7 +3586,7 @@ impl Browser {
                 loaded.painted = None;
                 self.restore_article(context);
             }
-            context.drop_picture(page_mode::HANDLE);
+            glass::let_go(context, self.glass.as_ref());
             self.fetch_pictures(context);
         } else {
             return false;
@@ -3893,18 +3893,29 @@ impl Browser {
         self.restore_article(context);
     }
 
+    /// Something else is shown, and its pictures may take the room of the one
+    /// that the page was on.
+    fn forget_glass(&self) {
+        if let Some(glass) = &self.glass {
+            glass.forget();
+        }
+    }
+
     fn show(&mut self, context: &mut Context) {
         if let Some(screen) = self.listening.screen(context) {
+            self.forget_glass();
             context.set_screen(screen);
             return;
         }
         if !self.downloads.previewing_pdf {
             if let Some(screen) = self.downloads.screen(self.pdf_source().is_some()) {
+                self.forget_glass();
                 context.set_screen(screen);
                 return;
             }
         }
         if let Some(live) = &self.live {
+            self.forget_glass();
             live.show(context, self.loading_step());
             return;
         }
@@ -3913,6 +3924,7 @@ impl Browser {
         }
         let shows_text = matches!(self.view, View::Page) && !self.on_glass();
         if shows_text || self.menu_open || self.view.is_of_text() {
+            self.forget_glass();
             self.bring_text_up(context);
         }
         if self.on_glass() {
@@ -3965,7 +3977,7 @@ impl Browser {
                             page.paint_requested = false;
                             page.paint_refused = true;
                         }
-                        context.drop_picture(page_mode::HANDLE);
+                        glass::let_go(context, self.glass.as_ref());
                         self.restore_declined_article(context);
                         self.fetch_pictures(context);
                         context.set_screen(self.screen(&context.metrics()).build());

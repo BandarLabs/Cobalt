@@ -129,6 +129,8 @@ impl Browser {
     ) {
         page.go_on_living(context);
         self.scripted = Some(page);
+        // The page that was left for it has been on the glass since.
+        glass.forget();
         self.glass = Some(glass);
         self.to_paint = true;
         self.view = View::Page;
