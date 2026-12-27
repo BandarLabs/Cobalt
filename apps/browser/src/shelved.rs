@@ -12,7 +12,7 @@
 //! cookies go, since a file can have a mark in it that tells one reader from
 //! another.
 
-use crate::fresh::{Fresh, Kept};
+use crate::fresh::{Fresh, Kept, LONG_ENOUGH};
 use kobo_page::digest::{digest, Sha};
 use kobo_page::url::Url;
 use kobo_sdk::{Context, ShelfDownload, ShelfProgress, ShelfUpload, StoreResult};
@@ -33,8 +33,6 @@ const ALL: u64 = 32 << 20;
 /// site waits after that. The flash wears.
 const AFTER: Duration = Duration::from_secs(5);
 const BETWEEN: Duration = Duration::from_secs(60);
-/// What is not good for this long will not be there for the next visit.
-pub(crate) const LONG_ENOUGH: Duration = Duration::from_secs(600);
 
 struct Known {
     name: String,

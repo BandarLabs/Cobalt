@@ -6,7 +6,7 @@
 //! long an answer stays good, and for so long the next page has it at once. It
 //! stays in memory until Browse is closed and is gone before that when memory
 //! is short; what may be there for the next visit is written down by
-//! [`crate::shelved`]. Nothing is asked again just to hear that it has not
+//! `shelved.rs`. Nothing is asked again just to hear that it has not
 //! changed.
 
 use crate::jar::Answer;
@@ -17,6 +17,8 @@ use std::time::{Duration, Instant, SystemTime};
 const MOST: usize = 8 << 20;
 /// Pictures are many and large, and are kept once more as they are shown.
 const PICTURE: usize = 128 << 10;
+/// What is not good for this long is not worth writing down for another visit.
+pub(crate) const LONG_ENOUGH: Duration = Duration::from_secs(600);
 
 /// What has to be the same for an answer to be the answer to another request.
 ///
@@ -151,7 +153,7 @@ impl Fresh {
         self.all.retain(|k| k.key != key && k.is_good());
         let mut answer = answer.clone();
         let is_for_all = is_for_all(&answer);
-        if is_for_all && !self.is_short && good_for >= crate::shelved::LONG_ENOUGH {
+        if is_for_all && !self.is_short && good_for >= LONG_ENOUGH {
             self.owed.retain(|o| o.0 != key.front);
             self.owed.push((key.front.clone(), Instant::now()));
         }
