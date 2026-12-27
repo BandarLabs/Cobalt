@@ -424,6 +424,25 @@ fn the_next_page_of_a_site_has_the_files_that_may_be_used_again_at_once() {
 }
 
 #[test]
+fn a_site_is_asked_whether_a_file_has_changed_and_does_not_send_it_again() {
+    with_cookies(true, || {
+        let asked = |heard: &[String]| heard.iter().filter(|h| h.contains("asked.js")).count();
+        let mut reader = reader(tests::Store::default());
+        for page in ["https://asks.example/one", "https://asks.example/two"] {
+            assert!(visit(&mut reader, page).contains("Page asked"));
+        }
+        // The second time it said only that it is the same.
+        assert_eq!(asked(&heard(&reader)), 2);
+        // So it does on the next visit, for which the file was written down.
+        let commands = reader.runner.suspend();
+        reader.serve(commands);
+        let mut reader = self::reader(reader.store.take().unwrap());
+        assert!(visit(&mut reader, "https://asks.example/again").contains("Page asked"));
+        assert_eq!(asked(&heard(&reader)), 1);
+    });
+}
+
+#[test]
 fn what_scripts_have_kept_is_there_the_next_time_browse_is_opened() {
     let start = |store: Option<tests::Store>, offers| {
         let mut reader = Reader::new(&[]);

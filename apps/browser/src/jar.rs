@@ -326,6 +326,8 @@ pub(crate) struct Errand {
     turned_away: bool,
     era: u32,
     ask: Ask,
+    /// The headers that ask whether what is kept is still the same.
+    questions: Vec<(&'static str, String)>,
 }
 /// What the next task of an errand is for.
 ///
@@ -438,11 +440,20 @@ impl Errand {
             steps: 0,
             turned_away: false,
             era: cookies.era,
+            questions: Vec::new(),
         })
     }
     /// The address that was asked for first.
     pub(crate) fn asked_for(&self) -> &str {
         &self.request.url
+    }
+    /// Asks the server only for what has changed. The page does not hear of it.
+    pub(crate) fn asks_whether(&mut self, questions: Vec<(&'static str, String)>) {
+        self.questions = questions;
+    }
+    /// The request, if it goes out with such a question of Browse's own.
+    pub(crate) fn asked_whether(&self) -> Option<&Request> {
+        self.request().filter(|_| !self.questions.is_empty())
     }
     /// The request as the page made it, as long as no server has sent it on.
     pub(crate) fn request(&self) -> Option<&Request> {
@@ -505,6 +516,11 @@ impl Errand {
         }
         if !headers.iter().any(|h| h.0.eq_ignore_ascii_case("accept")) {
             headers.push(("Accept", "*/*".into()));
+        }
+        // Another address knows nothing of what is kept from this one.
+        if self.steps == 0 {
+            let all = self.questions.iter().filter(|q| is_theirs(q.0, &q.1));
+            headers.extend(all.cloned());
         }
         let page = if r.step == Step::Page { &url } else { &r.front };
         headers.push(("User-Agent", crate::agent::of(page).into()));

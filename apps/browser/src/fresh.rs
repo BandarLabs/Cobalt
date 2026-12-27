@@ -6,8 +6,10 @@
 //! long an answer stays good, and for so long the next page has it at once. It
 //! stays in memory until Browse is closed and is gone before that when memory
 //! is short; what may be there for the next visit is written down by
-//! `shelved.rs`. Nothing is asked again just to hear that it has not
-//! changed.
+//! `shelved.rs`.
+//!
+//! After that time the server is asked whether the file has changed. Most have
+//! not, and then only a few words come instead of the whole file.
 
 use crate::jar::Answer;
 use kobo_page::net::{Rank, Request};
@@ -19,6 +21,9 @@ const MOST: usize = 8 << 20;
 const PICTURE: usize = 128 << 10;
 /// What is not good for this long is not worth writing down for another visit.
 pub(crate) const LONG_ENOUGH: Duration = Duration::from_secs(600);
+const A_DAY: Duration = Duration::from_secs(24 * 3600);
+/// The longest mark of a file that is sent back to its server.
+const MARK: usize = 256;
 
 /// What has to be the same for an answer to be the answer to another request.
 ///
@@ -71,6 +76,8 @@ pub(crate) struct Kept {
     is_for_all: bool,
     /// How early the page needed it.
     pub(crate) rank: u8,
+    /// A page has wanted it since Browse was opened.
+    is_used: bool,
 }
 
 impl Kept {
@@ -83,6 +90,7 @@ impl Kept {
             good_for,
             is_for_all: true,
             rank,
+            is_used: false,
         }
     }
     /// For how much longer it is good.
@@ -94,6 +102,14 @@ impl Kept {
     }
     fn is_good(&self) -> bool {
         self.left().is_some()
+    }
+    /// Whether it can still save sending the file.
+    pub(crate) fn is_of_use(&self) -> bool {
+        self.is_good() || self.is_of_use_later()
+    }
+    /// Whether that is so also when its time is over.
+    pub(crate) fn is_of_use_later(&self) -> bool {
+        !questions(&self.answer).is_empty()
     }
     pub(crate) fn size(&self) -> usize {
         let headers = self.answer.headers.iter().map(|h| h.0.len() + h.1.len());
@@ -132,11 +148,67 @@ impl Fresh {
     }
 
     pub(crate) fn find(&mut self, key: &Key) -> Option<Answer> {
-        let at = self.all.iter().position(|k| k.key == *key)?;
-        let kept = self.all.remove(at);
-        let answer = kept.is_good().then(|| kept.answer.clone())?;
+        let at = self.at(key).filter(|&at| self.all[at].is_good())?;
+        Some(self.used(at))
+    }
+
+    fn at(&self, key: &Key) -> Option<usize> {
+        self.all.iter().position(|k| k.key == *key)
+    }
+
+    fn used(&mut self, at: usize) -> Answer {
+        let mut kept = self.all.remove(at);
+        kept.is_used = true;
+        let answer = kept.answer.clone();
         self.all.push(kept);
+        answer
+    }
+
+    /// The headers that ask a server whether its file has changed since. There
+    /// are none when it has to send it in any case.
+    pub(crate) fn questions(&self, key: &Key) -> Vec<(&'static str, String)> {
+        let kept = self.at(key).map(|at| &self.all[at].answer);
+        kept.map_or_else(Vec::new, questions)
+    }
+
+    /// The server says that the file is the same as before. What it says about
+    /// it now takes the place of what it said then. `None` when the file is
+    /// not here any more.
+    pub(crate) fn is_the_same(&mut self, key: &Key, said: &Answer) -> Option<Answer> {
+        let at = self.at(key)?;
+        let kept = &mut self.all[at];
+        let is_of_the_file = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            let others = ["content-", "set-cookie", "transfer-encoding"];
+            !others.iter().any(|o| name.starts_with(o))
+        };
+        let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        // How long it had been under way was true of the answer before.
+        let old = |name: &str| is(name, "age") || said.headers.iter().any(|h| is(&h.0, name));
+        let all = &mut kept.answer.headers;
+        all.retain(|h| !(is_of_the_file(&h.0) && old(&h.0)));
+        let new = said.headers.iter().filter(|h| is_of_the_file(&h.0));
+        all.extend(new.cloned());
+        kept.since = (Instant::now(), SystemTime::now());
+        let good_for = good_for(&kept.answer);
+        kept.good_for = good_for.unwrap_or_default();
+        kept.is_for_all &= is_for_all(&kept.answer);
+        // Writing it down is worth it if that saves the question for a while.
+        let is_owed = kept.is_for_all && kept.good_for >= A_DAY;
+        let answer = self.used(at);
+        if good_for.is_none() {
+            self.all.pop();
+        } else if is_owed {
+            self.owe(&key.front);
+        }
         Some(answer)
+    }
+
+    fn owe(&mut self, front: &str) {
+        if !self.is_short {
+            self.owed.retain(|o| o.0 != front);
+            self.owed.push((front.to_owned(), Instant::now()));
+        }
     }
 
     /// Keeps an answer if the server lets it. What it is for says how early it
@@ -155,12 +227,11 @@ impl Fresh {
         let Some(good_for) = good_for(answer) else {
             return;
         };
-        self.all.retain(|k| k.key != key && k.is_good());
+        self.all.retain(|k| k.key != key && k.is_of_use());
         let mut answer = answer.clone();
         let is_for_all = is_for_all(&answer);
-        if is_for_all && !self.is_short && good_for >= LONG_ENOUGH {
-            self.owed.retain(|o| o.0 != key.front);
-            self.owed.push((key.front.clone(), Instant::now()));
+        if is_for_all && (good_for >= LONG_ENOUGH || !questions(&answer).is_empty()) {
+            self.owe(&key.front);
         }
         // A cookie is set by the server and not once more by what it has left
         // here.
@@ -178,6 +249,7 @@ impl Fresh {
                 Rank::Usual | Rank::Later => 2,
                 Rank::Seen | Rank::Picture => 3,
             },
+            is_used: true,
         });
         self.make_room();
     }
@@ -185,7 +257,8 @@ impl Fresh {
     fn make_room(&mut self) {
         let mut all: usize = self.all.iter().map(Kept::size).sum();
         while all > self.most {
-            all -= self.all.remove(0).size();
+            let at = self.all.iter().position(|k| !k.is_good()).unwrap_or(0);
+            all -= self.all.remove(at).size();
         }
     }
 
@@ -199,14 +272,16 @@ impl Fresh {
         self.make_room();
     }
 
-    /// All of a site that may be written down. First what its pages cannot be
-    /// shown without, and of that what was used last.
+    /// All of a site that may be written down. First what has been wanted on
+    /// this visit, as a site gives its files new names when they change. Of
+    /// that first what its pages cannot be shown without, and then what was
+    /// used last.
     pub(crate) fn of_site(&self, front: &str) -> Vec<&Kept> {
         let all = self.all.iter().rev();
         let mut all: Vec<_> = all
             .filter(|k| k.is_for_all && k.key.front == front)
             .collect();
-        all.sort_by_key(|k| k.rank);
+        all.sort_by_key(|k| (!k.is_used, k.rank));
         all
     }
 
@@ -252,8 +327,25 @@ fn is_for_all(answer: &Answer) -> bool {
     fits && of("set-cookie").next().is_none() && !of("cache-control").any(is_private)
 }
 
-/// For how long the server lets this be used without asking it again. `None`
-/// when it does not say, or when the next answer may be another one.
+/// What asks a server whether this is still what it would send.
+fn questions(answer: &Answer) -> Vec<(&'static str, String)> {
+    let asks = [
+        ("etag", "If-None-Match"),
+        ("last-modified", "If-Modified-Since"),
+    ];
+    let question = |(said, ask): (&str, &'static str)| {
+        let mut all = answer.headers.iter();
+        let mark = &all.find(|h| h.0.eq_ignore_ascii_case(said))?.1;
+        let is_plain = mark.bytes().all(|b| matches!(b, b' '..=b'~'));
+        let fits = is_plain && (1..=MARK).contains(&mark.len());
+        fits.then(|| (ask, mark.clone()))
+    };
+    asks.into_iter().filter_map(question).collect()
+}
+
+/// For how long the server lets this be used without asking it again. It is no
+/// time at all when it is to be asked each time. `None` when keeping it is of
+/// no use, or when the next answer may be another one.
 fn good_for(answer: &Answer) -> Option<Duration> {
     if answer.status != 200 {
         return None;
@@ -271,11 +363,12 @@ fn good_for(answer: &Answer) -> Option<Duration> {
     {
         return None;
     }
-    let mut most = None;
+    let (mut most, mut is_asked) = (None, false);
     for rule in of("cache-control").flat_map(|v| v.split(',')) {
         let (name, value) = rule.split_once('=').unwrap_or((rule, ""));
         match &*name.trim().to_ascii_lowercase() {
-            "no-store" | "no-cache" => return None,
+            "no-store" => return None,
+            "no-cache" => is_asked = true,
             "max-age" => most = value.trim().trim_matches('"').parse::<u64>().ok(),
             _ => {}
         }
@@ -291,12 +384,15 @@ fn good_for(answer: &Answer) -> Option<Duration> {
     };
     let most = most
         .or_else(until)
-        .or_else(|| is_silent().then(guess).flatten())?;
+        .or_else(|| is_silent().then(guess).flatten())
+        .filter(|_| !is_asked)
+        .unwrap_or(0);
     // What lies between may have had it for a while already.
     let age = of("age").next().and_then(|v| v.parse().ok()).unwrap_or(0);
     let left = most.saturating_sub(age);
     // A year is the most that servers are to say.
-    (left > 0).then(|| Duration::from_secs(left.min(365 * 24 * 3600)))
+    let is_of_use = left > 0 || !questions(answer).is_empty();
+    is_of_use.then(|| Duration::from_secs(left.min(365 * 24 * 3600)))
 }
 
 #[cfg(test)]
@@ -338,6 +434,56 @@ mod tests {
         );
         assert_eq!(seconds(&[date, ("Expires", "0")]), None);
         assert_eq!(seconds(&[]), None);
+    }
+
+    #[test]
+    fn what_has_not_changed_is_used_again_with_what_the_server_says_now() {
+        let mark = ("ETag", "\"a1\"");
+        let mut fresh = Fresh::default();
+        let of = key("https://example.com", "https://example.com/a.css");
+        let asks = [
+            ("Cache-Control", "no-cache"),
+            mark,
+            ("Age", "7"),
+            ("X-Own", "1"),
+        ];
+        fresh.keep(of.clone(), &answer(&asks, 9), false, Rank::First);
+        // It is never used without asking first.
+        assert!(fresh.find(&of).is_none());
+        assert_eq!(
+            fresh.questions(&of),
+            [("If-None-Match", "\"a1\"".to_owned())]
+        );
+        let mut said = answer(
+            &[("cache-control", "max-age=60"), ("Content-Length", "0")],
+            0,
+        );
+        said.status = 304;
+        let same = fresh.is_the_same(&of, &said).unwrap();
+        assert_eq!((same.status, same.body.len()), (200, 9));
+        let names: Vec<_> = same.headers.iter().map(|h| &*h.0).collect();
+        assert_eq!(names, ["ETag", "X-Own", "cache-control"]);
+        assert!(fresh.find(&of).is_some());
+        // It may say by now that nothing of it is to be kept.
+        said.headers = vec![("Cache-Control".into(), "no-store".into())];
+        assert!(fresh.is_the_same(&of, &said).is_some());
+        assert!(fresh.is_the_same(&of, &said).is_none());
+        assert!(fresh.questions(&of).is_empty());
+    }
+
+    #[test]
+    fn a_mark_that_cannot_be_sent_back_is_no_question() {
+        let long = "x".repeat(MARK + 1);
+        for mark in ["", "\u{e9}", "a\r\nb", &long] {
+            assert_eq!(
+                seconds(&[("ETag", mark), ("Cache-Control", "no-cache")]),
+                None
+            );
+        }
+        let old = ("Last-Modified", "Sat, 26 Dec 2026 10:00:00 GMT");
+        assert_eq!(seconds(&[old, ("Cache-Control", "max-age=0")]), Some(0));
+        assert_eq!(seconds(&[old, ("Cache-Control", "no-store")]), None);
+        assert_eq!(seconds(&[old, ("Vary", "Cookie")]), None);
     }
 
     #[test]
@@ -405,10 +551,10 @@ mod tests {
                 seconds(&[date, changed, ("Cache-Control", "public")]),
             )
         };
-        assert_eq!(of("Wed, 16 Dec 2026"), (Some(24 * 3600), None));
-        assert_eq!(of("Fri, 25 Dec 2026"), (Some(8640), None));
-        assert_eq!(of("Mon, 01 Jan 2024"), (Some(24 * 3600), None));
-        assert_eq!(of("Sun, 27 Dec 2026"), (None, None));
+        assert_eq!(of("Wed, 16 Dec 2026"), (Some(24 * 3600), Some(0)));
+        assert_eq!(of("Fri, 25 Dec 2026"), (Some(8640), Some(0)));
+        assert_eq!(of("Mon, 01 Jan 2024"), (Some(24 * 3600), Some(0)));
+        assert_eq!(of("Sun, 27 Dec 2026"), (Some(0), Some(0)));
     }
 
     #[test]

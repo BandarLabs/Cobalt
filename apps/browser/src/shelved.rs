@@ -280,9 +280,10 @@ fn encode(front: &str, fresh: &Fresh) -> Option<Vec<u8>> {
     let empty = out.len();
     let now = SystemTime::now();
     for kept in fresh.of_site(front) {
-        let Some(left) = kept.left().filter(|left| *left >= LONG_ENOUGH) else {
+        let left = kept.left().unwrap_or_default();
+        if left < LONG_ENOUGH && !kept.is_of_use_later() {
             continue;
-        };
+        }
         if out.len() + kept.size() > ONE_SITE || kept.answer.headers.len() > 255 {
             continue;
         }
@@ -323,7 +324,7 @@ impl<'a> From<'a> {
     }
 }
 
-/// What is still good of a file. `None` when it is not one of these, or of
+/// What is still of use in a file. `None` when it is not one of these, or of
 /// another site.
 fn decode(front: &str, bytes: &[u8]) -> Option<Vec<Kept>> {
     let mut from = From(bytes.strip_prefix(HEAD)?);
@@ -342,7 +343,7 @@ fn decode(front: &str, bytes: &[u8]) -> Option<Vec<Kept>> {
         let (address, said) = (from.text()?, from.headers()?);
         let body = from.bytes()?;
         // A clock that has been set back cannot say how old anything is.
-        if written > now || until <= now {
+        if written > now {
             continue;
         }
         let key = crate::fresh::Key {
@@ -358,12 +359,11 @@ fn decode(front: &str, bytes: &[u8]) -> Option<Vec<Kept>> {
             headers: said,
             body: body.to_vec(),
         };
-        all.push(Kept::again(
-            key,
-            answer,
-            Duration::from_secs(until - now),
-            rank,
-        ));
+        let left = Duration::from_secs(until.saturating_sub(now));
+        let kept = Kept::again(key, answer, left, rank);
+        if kept.is_of_use() {
+            all.push(kept);
+        }
     }
     Some(all)
 }
@@ -498,6 +498,22 @@ mod tests {
         let mut next = Fresh::with_room(32 << 20, 1 << 20);
         next.join(decode(ONE, &encode(ONE, &fresh).unwrap()).unwrap());
         assert_eq!(read(&next), kept);
+    }
+
+    #[test]
+    fn a_name_that_a_site_no_longer_uses_makes_room_for_those_it_uses() {
+        let mut fresh = Fresh::with_room(32 << 20, 1 << 20);
+        let of = |n: u32| key(ONE, &format!("https://one.example/{n}"));
+        for n in 0..3 {
+            fresh.keep(of(n), &answer(&[DAY, CSS], 900 << 10), false, Rank::First);
+        }
+        let mut next = Fresh::with_room(32 << 20, 1 << 20);
+        next.join(decode(ONE, &encode(ONE, &fresh).unwrap()).unwrap());
+        next.keep(of(9), &answer(&[DAY, CSS], 900 << 10), false, Rank::Usual);
+        assert!(next.find(&of(0)).is_some());
+        let all = decode(ONE, &encode(ONE, &next).unwrap()).unwrap();
+        let urls: Vec<_> = all.iter().map(|k| k.key.url.as_str()).collect();
+        assert_eq!(urls[..2], [of(0).url, of(9).url]);
     }
 
     #[test]

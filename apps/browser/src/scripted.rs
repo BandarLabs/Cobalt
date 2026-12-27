@@ -1123,7 +1123,7 @@ impl Scripted {
             };
             let sent_on = self.sent_on.iter().position(|s| has_room(&s.2.url()));
             let sent_on = sent_on.and_then(|at| self.sent_on.remove(at));
-            let (id, sheet, way) = if let Some((id, sheet, errand)) = sent_on {
+            let (id, sheet, mut way) = if let Some((id, sheet, errand)) = sent_on {
                 self.desk.borrow_mut().open -= 1;
                 (id, sheet, Way::With(Box::new(errand)))
             } else {
@@ -1160,6 +1160,13 @@ impl Scripted {
             if let Some(answer) = self.used_again(&way) {
                 self.takes(id, sheet, url, answer);
                 continue;
+            }
+            if let Way::With(errand) = &mut way {
+                let key = errand
+                    .request()
+                    .and_then(|r| Key::of(&self.url.origin(), r));
+                let questions = key.map(|key| self.kept.fresh().questions(&key));
+                errand.asks_whether(questions.unwrap_or_default());
             }
             let long = self.long.contains(&id);
             let length = if long { most } else { FILE };
@@ -1312,7 +1319,8 @@ impl Scripted {
         let url = errand.asked_for().to_owned();
         let origin = self.url.origin();
         let request = errand.request();
-        let key = request.and_then(|r| Some((Key::of(&origin, r)?, r.picture, r.rank)));
+        let mut key = request.and_then(|r| Some((Key::of(&origin, r)?, r.picture, r.rank)));
+        let whether = errand.asked_whether().cloned();
         let led = errand.taken(&mut self.kept.cookies(), outcome);
         match led {
             Led::On(errand) => {
@@ -1338,7 +1346,21 @@ impl Scripted {
             }
             // No page in front is asked for here, so nobody is asked who
             // they are.
-            Led::Done(answer) | Led::Who(_, answer) => {
+            Led::Done(mut answer) | Led::Who(_, mut answer) => {
+                if let (Some(request), 304) = (whether, answer.status) {
+                    let key = key.take().map(|k| k.0);
+                    let same = key.and_then(|k| self.kept.fresh().is_the_same(&k, &answer));
+                    let Some(same) = same else {
+                        // It has been thrown out since, so it has to come
+                        // after all.
+                        let mut desk = self.desk.borrow_mut();
+                        desk.open -= 1;
+                        desk.wanted.push_front((id, request));
+                        drop(desk);
+                        return self.work(context);
+                    };
+                    answer = same;
+                }
                 if let Some((key, is_picture, rank)) = key {
                     self.kept.fresh().keep(key, &answer, is_picture, rank);
                 }
