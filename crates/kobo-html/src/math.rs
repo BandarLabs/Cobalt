@@ -35,6 +35,8 @@
 //! have every small character the table in `scripts` names.
 
 mod alphabets;
+#[cfg(feature = "raster")]
+mod lines;
 mod presentation;
 mod scripts;
 mod written;
@@ -85,6 +87,8 @@ pub struct Room {
     pub em: f32,
     /// The widest the picture may be.
     pub width: u32,
+    /// The tallest it may be when it stands on its own.
+    pub height: u32,
     /// The line it shares with words, or nothing when it stands on its own.
     pub line: Option<Line>,
 }
@@ -99,8 +103,9 @@ const SMALLEST_EM: f32 = 6.0;
 /// Nothing is left for the page to scale afterwards. A picture drawn large
 /// and brought down has every stroke resampled, and strokes a pixel or two
 /// wide come out grey where the letters beside them are black. So a formula
-/// too wide for the column, or too tall for its line, is set in smaller type
-/// here instead of being shrunk there.
+/// too tall for its line, or too wide for the column it shares with words, is
+/// set in smaller type here instead of being shrunk there. One standing on
+/// its own is broken over several lines first; see [`lines`].
 ///
 /// A formula sharing a line with words stands on their baseline. The page
 /// centres an inline picture on its line and is not told where the baseline
@@ -114,8 +119,8 @@ pub fn raster_in(latex: &str, room: &Room) -> Option<Vec<u8>> {
     use ratex_layout::to_display_list;
     use ratex_render::{render_to_png, RenderOptions};
 
-    let mut set = set_type(latex, room.line.is_some())?;
-    let (width, height, depth) = (set.width as f32, set.height as f32, set.depth as f32);
+    let tree = read(latex)?;
+    let mut set = set_type(&tree, room.line.is_some())?;
     // One blank pixel round an inline formula, for the edge of a stroke that
     // falls between two pixels. Any more would be read as a space.
     let padding = if room.line.is_some() {
@@ -126,9 +131,26 @@ pub fn raster_in(latex: &str, room: &Room) -> Option<Vec<u8>> {
     let mut em = room.em;
     // A pixel short, because the picture's width is rounded up to a whole one.
     let widest = room.width as f32 - 2.0 * padding - 1.0;
-    if width * em > widest {
-        em = widest / width;
+    let mut whole = widest / (set.width as f32 * em);
+    if room.line.is_none() {
+        let tallest = room.height as f32 - 2.0 * padding - 1.0;
+        whole = whole.min(tallest / (set.total_height() as f32 * em));
+        let page = lines::Page {
+            em: f64::from(em),
+            width: f64::from(widest),
+            height: f64::from(tallest),
+        };
+        if f64::from(whole) < lines::LEAST_WHOLE {
+            if let Some((over, size)) = lines::broken(&tree, page, f64::from(whole)) {
+                set = over;
+                whole = size as f32;
+            }
+        }
     }
+    if whole < 1.0 {
+        em *= whole;
+    }
+    let (height, depth) = (set.height as f32, set.depth as f32);
     if let Some(line) = room.line {
         let tallest = line.height as f32 - 2.0 * padding;
         // Each part is rounded up to a whole pixel, so the two pixels that can
@@ -185,7 +207,7 @@ fn raster_style(latex: &str, em: f32, inline: bool) -> Option<Vec<u8>> {
     use ratex_layout::to_display_list;
     use ratex_render::{render_to_png, RenderOptions};
 
-    let list = to_display_list(&set_type(latex, inline)?);
+    let list = to_display_list(&set_type(&read(latex)?, inline)?);
     if inline
         && (!(1.0..=64.0).contains(&em)
             || (list.width + 0.25) * f64::from(em) > 960.0
@@ -206,9 +228,27 @@ fn raster_style(latex: &str, em: f32, inline: bool) -> Option<Vec<u8>> {
     .ok()
 }
 
+/// Reads a formula's source into the tree the typesetter lays out.
+#[cfg(feature = "raster")]
+fn read(latex: &str) -> Option<Vec<ratex_parser::ParseNode>> {
+    // A second name for the double-struck letters, from a package the parser
+    // does not carry.
+    let latex = &latex.replace(r"\mathds", r"\mathbb");
+    ratex_parser::parser::parse(latex)
+        .or_else(|error| {
+            // LaTeXML leaves an empty optional alignment after array even
+            // where the renderer expects the mandatory column list directly.
+            if !latex.contains(r"\begin{array}[]") {
+                return Err(error);
+            }
+            ratex_parser::parser::parse(&latex.replace(r"\begin{array}[]", r"\begin{array}"))
+        })
+        .ok()
+}
+
 /// Lays a formula out in ems, in the style of a sentence or of a display.
 #[cfg(feature = "raster")]
-fn set_type(latex: &str, inline: bool) -> Option<ratex_layout::LayoutBox> {
+fn set_type(tree: &[ratex_parser::ParseNode], inline: bool) -> Option<ratex_layout::LayoutBox> {
     use ratex_layout::{layout, LayoutOptions};
     use ratex_types::math_style::MathStyle;
 
@@ -220,20 +260,7 @@ fn set_type(latex: &str, inline: bool) -> Option<ratex_layout::LayoutBox> {
         },
         ..LayoutOptions::default()
     };
-    // A second name for the double-struck letters, from a package the parser
-    // does not carry.
-    let latex = &latex.replace(r"\mathds", r"\mathbb");
-    let tree = ratex_parser::parser::parse(latex)
-        .or_else(|error| {
-            // LaTeXML leaves an empty optional alignment after array even
-            // where the renderer expects the mandatory column list directly.
-            if !latex.contains(r"\begin{array}[]") {
-                return Err(error);
-            }
-            ratex_parser::parser::parse(&latex.replace(r"\begin{array}[]", r"\begin{array}"))
-        })
-        .ok()?;
-    let set = layout(&tree, &options);
+    let set = layout(tree, &options);
     every_glyph_is_ours(&set).then_some(set)
 }
 
@@ -972,7 +999,7 @@ mod tests {
 }
 #[cfg(all(test, feature = "raster"))]
 mod raster_tests {
-    use super::{raster_in, set_type, stand_on_baseline, Line, Room};
+    use super::{raster_in, read, set_type, stand_on_baseline, Line, Room};
 
     const LINE: Line = Line {
         height: 66,
@@ -982,6 +1009,7 @@ mod raster_tests {
     const SENTENCE: Room = Room {
         em: 37.0,
         width: 900,
+        height: 1060,
         line: Some(LINE),
     };
 
@@ -1019,6 +1047,7 @@ mod raster_tests {
         let twice = Room {
             em: 74.0,
             width: 900,
+            height: 1060,
             line: None,
         };
         let once = Room { em: 37.0, ..twice };
@@ -1029,8 +1058,9 @@ mod raster_tests {
 
     #[test]
     fn a_letter_no_face_here_can_draw_refuses_the_formula() {
-        assert!(set_type("\u{1d74e}(B)", true).is_none());
-        assert!(set_type(r"\boldsymbol{\omega}(B)", true).is_some());
-        assert!(set_type(r"\mathds{1}_{A}", true).is_some());
+        let sets = |latex: &str| set_type(&read(latex).unwrap(), true).is_some();
+        assert!(!sets("\u{1d74e}(B)"));
+        assert!(sets(r"\boldsymbol{\omega}(B)"));
+        assert!(sets(r"\mathds{1}_{A}"));
     }
 }

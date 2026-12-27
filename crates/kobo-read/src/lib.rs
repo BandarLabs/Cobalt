@@ -4156,6 +4156,10 @@ struct Placing<'a> {
     /// The room the opening of the picture's caption takes under it, which
     /// has to be on the page the picture is on.
     caption: i32,
+    /// Whether the picture may be drawn smaller to stay on this page. Not
+    /// when it is mathematics, which is set to the size of the words and
+    /// would be the one line on the page in smaller, greyer type.
+    shrinks: bool,
 }
 
 /// A picture put off until the page has turned, with the captions under it.
@@ -4260,7 +4264,8 @@ fn place_picture(
         && *placing.used + placing.gap + placing.seam + height + placing.caption > area.height
     {
         let room = area.height - *placing.used - placing.gap - placing.seam - placing.caption;
-        if let Some((plate_mm, shrunk)) = shrunk_plate(height, room, metrics) {
+        let smaller = shrunk_plate(height, room, metrics).filter(|_| placing.shrinks);
+        if let Some((plate_mm, shrunk)) = smaller {
             piece.plate_mm = Some(plate_mm);
             height = shrunk;
         } else {
@@ -4421,8 +4426,18 @@ fn picture_height(
     } else {
         height
     };
-    let ceiling = metrics.tenth_mm(i32::from(MAX_PICTURE_MM) * 10);
-    fitted.min(ceiling).min(area.height).max(1)
+    fitted.min(tallest_picture(metrics, area)).max(1)
+}
+
+/// The tallest a picture is ever drawn on a page of this shape.
+///
+/// For whoever makes the pictures: mathematics typeset taller than this is
+/// scaled down to it, and comes out grey for the trouble.
+#[must_use]
+pub fn tallest_picture(metrics: &kobo_ui::DisplayMetrics, area: ProseArea) -> i32 {
+    metrics
+        .tenth_mm(i32::from(MAX_PICTURE_MM) * 10)
+        .min(area.height)
 }
 
 /// Where the book itself says a chapter begins.
@@ -5432,6 +5447,7 @@ fn paginate(
                             page: &mut page,
                             used: &mut used,
                             gap,
+                            shrinks: true,
                         },
                         area,
                     );
@@ -5636,6 +5652,7 @@ fn paginate(
                         page: &mut page,
                         used: &mut used,
                         gap,
+                        shrinks: !name.starts_with(kobo_doc::FORMULA_PICTURE_PREFIX),
                     },
                     metrics,
                     area,
@@ -11272,6 +11289,35 @@ mod article_tests {
             first.iter().any(|piece| piece.kind == Kind::Caption),
             "and its caption with it"
         );
+    }
+
+    #[test]
+    fn an_equation_that_misses_the_foot_of_a_page_goes_over_at_its_own_size() {
+        // The same page as above, where a photograph would have been set
+        // smaller. An equation is already the size of the words.
+        let name = format!("{}0", kobo_doc::FORMULA_PICTURE_PREFIX);
+        let mut blocks = paragraphs(12);
+        blocks.push(Block::Picture {
+            name: name.clone(),
+            alt: "a = b".into(),
+            illustration: false,
+        });
+        blocks.push(Block::Paragraph("After.".into()));
+        let mut reader = with_pictures(
+            Document {
+                blocks,
+                ..Document::default()
+            },
+            &[(&name, 600, 4000)],
+        );
+        let pages = pages_drawn(&mut reader);
+        let equation = |page: &[Piece]| {
+            page.iter()
+                .find(|piece| piece.kind == Kind::Picture)
+                .map(|piece| piece.plate_mm)
+        };
+        assert_eq!(equation(&pages[0]), None, "not on the first page");
+        assert_eq!(equation(&pages[1]), Some(None), "and whole on the next");
     }
 
     #[test]

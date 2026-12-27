@@ -243,3 +243,13 @@ fn a_formula_inside_a_formula_leaves_none_of_its_source_in_the_sentence() {
         "{words}"
     );
 }
+
+#[test]
+fn a_line_break_left_at_the_end_of_an_equation_does_not_send_its_number_away() {
+    let document = parse(concat!(
+        r#"<table class="ltx_equation ltx_eqn_table"><tr class="ltx_eqn_row"><td class="ltx_eqn_cell"><math display="block" alttext="a=b\,.\\">"#,
+        r#"<mi>a</mi><mo>=</mo><mi>b</mi></math></td><td class="ltx_eqn_cell ltx_eqn_eqno"><span class="ltx_tag ltx_tag_equation">(12)</span></td></tr></table>"#,
+    ));
+    let sources: Vec<&String> = document.formulae.values().collect();
+    assert_eq!(sources, [r"a=b\,.\qquad(12)"]);
+}

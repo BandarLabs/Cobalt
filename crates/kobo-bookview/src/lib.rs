@@ -137,6 +137,8 @@ struct FormulaType {
     line: u32,
     baseline: u32,
     column: u32,
+    /// The tallest the page draws a picture.
+    page: u32,
 }
 
 impl FormulaType {
@@ -161,6 +163,7 @@ impl FormulaType {
                         .unwrap_or_else(|| line / 2 + em * 3 / 10),
                 ),
                 column: pixels(area.width),
+                page: pixels(kobo_read::tallest_picture(metrics, area)),
             }
         })
     }
@@ -176,6 +179,7 @@ fn draw_formula(formula: &Formula, kind: FormulaType) -> Option<Vec<u8>> {
     let room = kobo_doc::FormulaRoom {
         em: kind.em as f32,
         width: kind.column,
+        height: kind.page,
         line: formula.inline.then_some(kobo_doc::FormulaLine {
             height: kind.line,
             baseline: kind.baseline,

@@ -461,6 +461,14 @@ impl Row {
     }
 }
 
+/// An equation's source without the line break its author left at the end.
+///
+/// `\\` with nothing after it does nothing on paper. Here the number of the
+/// equation comes after it, and was sent to a line of its own at the left.
+fn without_last_break(latex: &str) -> &str {
+    latex.trim().trim_end_matches(r"\\").trim_end()
+}
+
 /// Whether a string is a number a paper would label an equation with.
 ///
 /// `(1)`, `(2.3)`, `(A.1)`. Deliberately narrow: this is checked because the
@@ -1598,8 +1606,8 @@ impl State {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let mut latex = equation.latex.trim().to_owned();
-        let mut alternate = equation.presentation;
+        let mut latex = without_last_break(&equation.latex).to_owned();
+        let mut alternate = without_last_break(&equation.presentation).to_owned();
         if drawn.is_empty() && latex.is_empty() {
             return;
         }
