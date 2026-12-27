@@ -71,7 +71,7 @@ one script, as the text around them has its own.
 |---|---|---|---|---|---|
 | CobaltEmoji.woff2 | NotoEmoji | 1489 | 827668 | 459896 | 4e6b63eca3c8b3b0289e1dcd2312a0e199136d546b52cd24bea0c465830fbd3d |
 | CobaltEthiopic.woff2 | NotoSansEthiopic | 569 | 107096 | 22060 | 89056d7d298af3270ef5390da9cb98df5d735eacbe46f4cf2fe29b671f9127b7 |
-| CobaltHangul.woff2 | NotoSansKR | 11586 | 2681728 | 616136 | 4de0f1037d53e9d0df8420b768fbc916f1e7a9d7c13f74b720d0bd7e0388bd97 |
+| CobaltHangul.woff2 | NotoSansKR | 11746 | 2713964 | 625216 | fdd085f5a23dcc467028bde4b5842fd5566ea9d8f2b4cd46e9a24b5a0f45657b |
 | CobaltHanzi.woff2 | NotoSansTC | 2789 | 989944 | 447096 | 678327d8618bb1c73e18b0a82462e663b80355087a2e3f0808f3e0ee13212ab0 |
 | CobaltKhmer.woff2 | NotoSansKhmer | 193 | 73732 | 18032 | 0b3388653db5b60fb836c319356bde548dfacf2536ae0e6642a0f69ab923533a |
 | CobaltMaths.woff2 | NotoSansMath | 2319 | 273160 | 116892 | ecfd8da9d88983256e59cf5bb9a74de4ab7d6bb385bd1c84b60cb1cca31eea5f |
@@ -92,7 +92,8 @@ one script, as the text around them has its own.
   one drawing each; 14 single ones are newer than the source.
 - Text: Latin, Greek and Cyrillic with their extensions, phonetics, combining
   marks, punctuation, currency, letterlike signs and number forms.
-- Hangul: all 11,172 syllables and the parts they are made of. The 2,350 of
+- Hangul: all 11,172 syllables and the parts they are made of, and numbers and
+  letters in circles, which books of all of East Asia count with. The 2,350 of
   KS X 1001 alone take 159 kB in place of 616 kB. The old syllables that are
   not in Unicode as one character are not joined.
 - Hanzi: the 2,165 characters of the first level of Big5 that Cobalt Han lacks,

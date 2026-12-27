@@ -140,7 +140,7 @@ pub fn is_earlier_glyph(name: &str) -> bool {
 /// `chess-white-knight` were drawable before then but never publishable, so
 /// they stand in for themselves nowhere and take the glyph of the application
 /// that first wore them.
-const MARKS: [(&str, &str); 36] = [
+const MARKS: [(&str, &str); 37] = [
     ("crossword-grid", "grid"),
     ("cell-grid", "grid"),
     ("noughts-crosses", "grid"),
@@ -177,6 +177,7 @@ const MARKS: [(&str, &str); 36] = [
     ("inbox", "rss"),
     ("keyboard", "terminal"),
     ("sunrise", "clock"),
+    ("screens", "reader"),
 ];
 
 /// The glyph runtimes up to 0.3.33 are shown in place of `name`: `name`

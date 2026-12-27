@@ -95,6 +95,7 @@ use std::process::ExitCode;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod app_link;
 mod app_store;
+use kobod::awake;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod autoupdate;
 #[cfg(feature = "device-write")]
@@ -122,7 +123,7 @@ mod touch_calibration;
 mod update;
 
 fn main() -> ExitCode {
-    kobo_text::enable_han_fallback();
+    kobo_text::enable_every_script();
     let arguments = env::args().skip(1).collect::<Vec<_>>();
     match run(&arguments) {
         Ok(()) => ExitCode::SUCCESS,

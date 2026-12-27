@@ -9,6 +9,7 @@
 //! than the device it asked for.
 
 pub mod audio_library;
+pub mod awake;
 pub mod clock;
 pub mod credentials;
 pub mod exports;

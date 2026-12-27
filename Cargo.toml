@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/kobo-bundles",
     "crates/kobo-browser",
     "crates/kobo-web-document",
     "crates/kobo-web-layout",
@@ -31,6 +32,7 @@ members = [
     "crates/kobo-page",
     "crates/kobo-paint",
     "crates/kobo-json",
+    "crates/kobo-mirror-format",
     "crates/kobo-net",
     "crates/kobo-opml",
     "crates/kobo-opds",
@@ -40,6 +42,7 @@ members = [
     "crates/kobo-profile",
     "crates/kobo-read",
     "crates/kobo-protocol",
+    "crates/kobo-screen",
     "crates/kobo-sdk",
     "crates/kobo-shell",
     "crates/kobo-stream",
@@ -94,6 +97,7 @@ members = [
     "apps/kitchencard",
     "apps/lichess",
     "apps/logicpack",
+    "apps/mirror",
     "apps/morse",
     "apps/musicstand",
     "apps/needles",
@@ -119,7 +123,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.3.89"
+version = "0.3.90"
 edition = "2021"
 rust-version = "1.85.1"
 license = "AGPL-3.0-only"
@@ -171,6 +175,37 @@ opt-level = 1
 # not, where one that is none becomes black. Tests with random drawings are to
 # try what readers run.
 [profile.dev.package.resvg]
+debug-assertions = false
+
+[profile.dev.package.kobo-bundles]
+opt-level = 1
+
+# A walk of every welcome screen unpacks each picture many hundred times.
+[profile.dev.package.kobo-image]
+opt-level = 1
+
+[profile.dev.package.image]
+opt-level = 1
+
+[profile.dev.package.png]
+opt-level = 1
+
+[profile.dev.package.fdeflate]
+opt-level = 1
+
+# Without debug assertions these fonts are built into the app, as they are in
+# a release. With them they are read from the disk as they are needed, which
+# the simulator refuses an app, and every formula stayed a line of text there.
+[profile.dev.package.ratex-katex-fonts]
+debug-assertions = false
+
+[profile.dev.package.rust-embed]
+debug-assertions = false
+
+[profile.dev.package.rust-embed-impl]
+debug-assertions = false
+
+[profile.dev.package.rust-embed-utils]
 debug-assertions = false
 
 [profile.release]

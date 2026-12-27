@@ -15,6 +15,9 @@ fn main() {
     }
     paths.sort();
     let mut source = String::from("const SOURCES: &[&str] = &[\n");
+    // Listed apart so that the runtime, which only asks which application
+    // opens a link, does not carry every application's description with it.
+    let mut links = String::from("const LINK_SOURCES: &[&str] = &[\n");
     for path in paths {
         println!("cargo:rerun-if-changed={}", path.display());
         let relative = path
@@ -22,13 +25,20 @@ fn main() {
             .expect("manifest path under repo root")
             .to_str()
             .expect("UTF-8 manifest path");
-        writeln!(
-            source,
+        let line = format!(
             "include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../\", {relative:?})),"
-        )
-        .expect("write source");
+        );
+        writeln!(source, "{line}").expect("write source");
+        if fs::read_to_string(&path)
+            .expect("read manifest")
+            .contains("\"opens_links\"")
+        {
+            writeln!(links, "{line}").expect("write link source");
+        }
     }
     source.push_str("];\n");
+    links.push_str("];\n");
+    source.push_str(&links);
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").expect("output")).join("catalog.rs"),
         source,

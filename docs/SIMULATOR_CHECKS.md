@@ -211,6 +211,14 @@ both, run by `python3 scripts/quality/check-switcher-sim.py --output DIR`. In
 the browser, the page hears a modifier let go only while it has the keys, and
 most desktops keep Alt and Command with Tab for themselves.
 
+## Links that open in another app
+
+`python3 scripts/quality/check-links-sim.py --output DIR` taps a link to an AO3
+work in Browse and follows it into Fanshelf, back to the page it was tapped on
+and out to Browse again, then taps it with no Fanshelf there. It runs the real
+programs under `kobo dev --runtime`. Both sites are a fixture on this machine,
+and no request leaves it.
+
 ## Extra routes
 
 An app's `drive.kobo` runs from the seeded state above. Any

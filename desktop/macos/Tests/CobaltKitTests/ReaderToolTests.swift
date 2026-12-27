@@ -44,7 +44,7 @@ struct ReaderToolTests {
                     if command == "kobo setup" || command.hasPrefix("kobo pair ") { continue }
                     if command == "kobo connect \(app.id)", accounts.contains(app.id) { continue }
                     let tool = try #require(PanelApp.setupTool(command), "No Reader Tool for \(app.id) — \(command)")
-                    #expect(tool == .access || tool.rawValue == app.id || (app.id == "deck" && tool == .sidekick))
+                    #expect(tool == .access || tool.rawValue == app.id || (["deck", "mirror"].contains(app.id) && tool == .sidekick))
                 }
             }
         }

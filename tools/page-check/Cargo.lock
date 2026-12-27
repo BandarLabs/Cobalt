@@ -673,6 +673,9 @@ dependencies = [
 [[package]]
 name = "kobo-faces"
 version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+]
 
 [[package]]
 name = "kobo-flow"
@@ -688,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-js"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "miniz_oxide 0.9.1",
  "regex-syntax",

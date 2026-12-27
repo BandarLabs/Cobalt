@@ -1,0 +1,56 @@
+# A reader that has never been paired opens on the pairing steps. They name
+# the one command that pairs it, and take the address and code it prints when
+# it cannot reach the reader.
+wait-for Pair with your computer
+expect kobo sidekick init
+expect If it cannot reach this reader, enter the address and code it prints.
+clean
+shot pairing
+tap-id enter-address
+type not/one
+tap-id kb.enter
+wait-for That is not an address.
+clean
+shot address-refused
+# Loopback, where nothing listens: refused at once on every machine.
+tap-id enter-address
+type 127.0.0.1
+shot address-field
+tap-id kb.enter
+wait-for Now the pairing code
+clean
+shot code
+tap-id enter-code
+type zz
+tap-id kb.enter
+wait-for A pairing code is six letters and digits.
+clean
+shot code-refused
+# With no network the reader says so, rather than blaming the computer.
+scenario offline
+tap-id enter-code
+type abc234
+tap-id kb.enter
+wait-for This reader is not on Wi-Fi.
+expect-missing Your computer is not answering
+clean
+shot offline
+# Pairing again offers the address in use, and Back returns to it.
+tap Pairing
+wait-for Pair with your computer
+tap-id enter-address
+expect 127.0.0.1:9331
+tap Back
+tap back
+wait-for This reader is not on Wi-Fi.
+scenario host-down
+tap Try again
+wait-for Your computer is not answering.
+clean
+shot host-down
+# The pairing is kept when the app starts again.
+restart
+wait-for Nothing to show yet
+expect-missing Pair with your computer
+clean
+shot paired-after-restart

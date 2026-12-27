@@ -16,7 +16,15 @@ let package = Package(
     platforms: [.macOS(.v13)],
     targets: [
         .target(name: "CobaltKit"),
-        .executableTarget(name: "Cobalt", dependencies: ["CobaltKit"]),
+        .executableTarget(name: "Cobalt", dependencies: ["CobaltKit", "MirrorKit"]),
+        // Mirror: what is on this Mac's screen, read for the Kobo. A library
+        // for the window and a command of its own for everything else, since
+        // it runs with no window open.
+        .target(name: "MirrorKit", swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(
+            name: "CobaltMirror", dependencies: ["CobaltKit", "MirrorKit"],
+            swiftSettings: [.swiftLanguageMode(.v5)]),
         .testTarget(name: "CobaltKitTests", dependencies: ["CobaltKit"]),
+        .testTarget(name: "MirrorKitTests", dependencies: ["MirrorKit"]),
     ]
 )
