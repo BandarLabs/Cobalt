@@ -116,7 +116,14 @@ fn answer(head: &str) -> Vec<u8> {
         let piece = &words.as_bytes()[..words.len().min(last + 1)];
         return framed("206 Partial Content", "", piece);
     }
-    if head.contains("Accept-Encoding: gzip") {
+    if head.contains("Accept-Encoding: br, gzip") {
+        if path.contains("brotli") {
+            let mut packed = Vec::new();
+            brotli::CompressorWriter::new(&mut packed, 4096, 5, 22)
+                .write_all(words.as_bytes())
+                .unwrap();
+            return framed("200 OK", "Content-Encoding: br\r\n", &packed);
+        }
         let mut packed = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
         packed.extend(miniz_oxide::deflate::compress_to_vec(words.as_bytes(), 6));
         packed.extend([0; 4]);
@@ -206,13 +213,13 @@ fn a_page_with_the_longest_address_a_task_may_have_arrives() {
 #[test]
 fn a_page_travels_packed_and_one_too_long_opens_cut_short() {
     let (_turn, seen) = server();
-    for path in ["/plain/20000", "/chunked/20000"] {
+    for path in ["/plain/20000", "/chunked/20000", "/brotli/20000"] {
         assert_eq!(page(path, 1 << 20).unwrap(), text(path));
     }
     let heads = std::mem::take(&mut *seen.heads.lock().unwrap());
-    assert_eq!(heads.len(), 2);
+    assert_eq!(heads.len(), 3);
     for head in heads {
-        assert!(head.contains("Accept-Encoding: gzip\r\n"), "{head}");
+        assert!(head.contains("Accept-Encoding: br, gzip\r\n"), "{head}");
         assert!(!head.contains("Range:"), "{head}");
     }
     let cut = page("/plain/20000", 4096).unwrap();

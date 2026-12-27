@@ -8,7 +8,7 @@
 
 use super::{
     connect, content_length, header, parse, resolve_redirect, transfer_is_chunked,
-    write_request_head, Address, Held, WriteFailure, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS,
+    write_request_head, Address, Held, Reach, WriteFailure, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS,
 };
 use kobo_protocol::TaskError;
 use std::io::{self, ErrorKind, Read};
@@ -73,14 +73,7 @@ pub fn open(url: &str, from: u64, cancel: &Arc<AtomicBool>) -> Result<Flow, Task
             }
             301..=303 | 307 | 308 => {
                 let location = head.location.ok_or(TaskError::Unreachable)?;
-                // Hosts that only count write these by hand: without the
-                // scheme, or with the blanks of a file's name left in.
-                let location = location.replace(' ', "%20");
-                target = if location.starts_with("//") {
-                    format!("https:{location}")
-                } else {
-                    resolve_redirect(&address, &location)?
-                };
+                target = resolve_redirect(&address, &location)?;
             }
             401 | 403 => return Err(TaskError::Unauthorized),
             429 => return Err(TaskError::RateLimited(60)),
@@ -115,7 +108,7 @@ fn answered(head: Head, body: Body, from: u64, address: String) -> Flow {
 
 fn ask(address: &Address, from: u64, cancel: &Arc<AtomicBool>) -> Result<Body, TaskError> {
     let cancelled = || cancel.load(Ordering::SeqCst);
-    let mut held = connect(address, false, &cancelled)?;
+    let mut held = connect(address, Reach::Anywhere, &cancelled)?;
     // The range is sent even for the beginning: the answer to it is how a
     // server says whether it can start in the middle later.
     let request = format!(
