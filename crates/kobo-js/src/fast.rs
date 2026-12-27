@@ -2195,7 +2195,9 @@ fn remember<const METHOD: bool>(m: &mut Run, t: &[Cell<Word>]) {
         cell.set(Word { run, c, n, ..w });
         return;
     }
-    if cache.holder >= SELF {
+    // What was read just now may be of a kind that the place notes nothing of.
+    // Then this is an older note, and the prototype in it may be gone.
+    if cache.holder >= SELF || cache.epoch != m.vm.heap.shapes.epoch {
         return;
     }
     let value = m.vm.heap.obj(Obj(cache.holder)).slot(cache.slot);
