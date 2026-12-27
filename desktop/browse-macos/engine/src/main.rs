@@ -13,6 +13,7 @@
 
 mod broker;
 mod fetch;
+mod haste;
 #[path = "../../../../apps/browser/src/fresh.rs"]
 mod fresh;
 /// What [`fresh`] keeps.

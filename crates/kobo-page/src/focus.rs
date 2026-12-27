@@ -890,6 +890,13 @@ pub static METHODS: &[Method] = &[
         let options = c.arg(vm, 0);
         let still = conv::member_bool(vm, options, "preventScroll", false)?;
         let visible = conv::member(vm, options, "focusVisible")?.map(|v| vm.truthy(v));
+        let to = area_of(page(vm), n);
+        if to.is_some() && to == now(page(vm)) && visible.is_none() {
+            // It has the focus already. Pages say so again after each change,
+            // and measuring all of the page each time to find out that it is
+            // in sight would be most of their work.
+            return Ok(Value::UNDEFINED);
+        }
         // Shown when it was shown where the focus comes from, or came from
         // nowhere: then it is likely moved by the keyboard.
         let visible = visible.unwrap_or_else(|| {

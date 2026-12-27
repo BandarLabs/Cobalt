@@ -56,6 +56,7 @@ impl View {
             b'<' => self.line_news(m),
             b'Q' => {
                 let is_hidden = m.get::<u8>(0) == 1;
+                crate::haste::is_looked_at(!is_hidden);
                 self.on_page(move |vm| ui::set_hidden(vm, is_hidden));
             }
             b'=' => {

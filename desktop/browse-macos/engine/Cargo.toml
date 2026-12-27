@@ -15,13 +15,14 @@ kobo-flow = { path = "../../../crates/kobo-flow" }
 kobo-js = { path = "../../../crates/kobo-js" }
 kobo-net = { path = "../../../crates/kobo-net" }
 kobo-page = { path = "../../../crates/kobo-page", features = ["streams"] }
-kobo-paint = { path = "../../../crates/kobo-paint", features = ["drawings", "files"] }
+kobo-paint = { path = "../../../crates/kobo-paint", features = ["drawings", "files", "large"] }
 kobo-protocol = { path = "../../../crates/kobo-protocol" }
 kobo-web-document = { path = "../../../crates/kobo-web-document" }
 nix = { version = "0.31", default-features = false, features = ["resource", "time"] }
 
 [lints.rust]
-unsafe_code = "forbid"
+# Allowed in one place, `haste.rs`.
+unsafe_code = "deny"
 
 # The repository's own release settings, so that what is measured here is what
 # a reader runs.

@@ -312,6 +312,7 @@ pub fn run() {
 fn live(from: Receiver<Msg>) {
     let Ok(first) = from.recv() else { return };
     let begun = Instant::now();
+    crate::haste::is_looked_at(true);
     let (w, h, scale): (u32, u32, f64) = (first.get(0), first.get(1), first.get(2));
     let (w, h) = (w.clamp(200, 6000), h.clamp(200, 6000));
     let scale = if scale > 0.2 { scale.min(4.0) } else { 2.0 };
