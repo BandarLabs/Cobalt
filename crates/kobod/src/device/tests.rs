@@ -1691,12 +1691,13 @@ fn a_second_tap_beside_a_menu_reaches_the_application_as_one_back() {
         x: 40,
         y: u32::try_from(y).expect("inside the panel"),
     };
-    let (mut runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    let (runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    let runtime = super::outbox(runtime);
     app.set_read_timeout(Some(Duration::from_millis(50)))
         .expect("read timeout");
-    let mut tap = |repeats: bool| {
+    let tap = |repeats: bool| {
         deliver_touch(
-            &mut runtime,
+            &runtime,
             beside,
             Some(&screen),
             &chrome,
