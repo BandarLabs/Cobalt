@@ -26,6 +26,9 @@ pub struct Shape {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Brush {
     Solid(Color),
+    /// A film is shown here by the program, which finds the element by this
+    /// number. Where there is nobody to show it, it is a plain color.
+    Film(u32, Color),
     /// From one point to another, with places from 0 to 1 along the way.
     Linear {
         from: [f32; 2],

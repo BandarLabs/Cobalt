@@ -115,7 +115,16 @@ pub fn of(
                 ratio: (size[0] > 0.0 && size[1] > 0.0).then(|| size[0] / size[1]),
             })
         }
-        "video" => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
+        "video" => match crate::media::film_size(p, n) {
+            Some(size) => {
+                let [w, h] = size.map(|s| s as f32);
+                Kind::Replaced(Natural {
+                    size: [Some(w), Some(h)],
+                    ratio: Some(w / h),
+                })
+            }
+            None => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
+        },
         "audio" => fixed(300.0, 54.0),
         "iframe" | "embed" => fixed(300.0, 150.0),
         "object" => {

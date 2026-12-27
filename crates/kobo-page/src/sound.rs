@@ -32,11 +32,21 @@ pub enum Sound {
     Stop(NodeId),
     /// Somebody tapped the bar of a sound, to do something about it.
     Open(NodeId),
+    /// Asked only of a program that shows films: how long this is and how
+    /// large, before anybody wants to play it. The answer is [`Now::Ready`].
+    Load { node: NodeId, url: String },
+    /// The same: how loud it is, from 0 to 1, and how fast.
+    Tone {
+        node: NodeId,
+        volume: f64,
+        muted: bool,
+        rate: f64,
+    },
 }
 impl Sound {
     pub fn node(&self) -> NodeId {
         match self {
-            Sound::Play { node, .. } => *node,
+            Sound::Play { node, .. } | Sound::Load { node, .. } | Sound::Tone { node, .. } => *node,
             Sound::Pause(n) | Sound::Seek(n, _) | Sound::Stop(n) | Sound::Open(n) => *n,
         }
     }
@@ -54,6 +64,8 @@ pub struct Heard {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Now {
+    /// It is there to be played, and nobody has started it yet.
+    Ready,
     /// Nothing is heard as the network is behind.
     Waiting,
     Playing,
@@ -100,6 +112,47 @@ pub fn can_play(kind: &str) -> &'static str {
     }
 }
 
+/// The same in a program that shows films, for those and for sound.
+pub fn can_show(kind: &str) -> &'static str {
+    let mut parts = kind.split(';');
+    let name = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let known = matches!(
+        &*name,
+        "video/mp4"
+            | "video/x-m4v"
+            | "video/m4v"
+            | "video/quicktime"
+            | "audio/mp4"
+            | "application/vnd.apple.mpegurl"
+            | "application/x-mpegurl"
+            | "audio/mpegurl"
+            | "audio/x-mpegurl"
+    );
+    if !known {
+        return can_play(kind);
+    }
+    let codecs = parts.find_map(|p| {
+        let (name, value) = p.split_once('=')?;
+        let is_it = name.trim().eq_ignore_ascii_case("codecs");
+        is_it.then(|| value.trim().trim_matches('"').to_ascii_lowercase())
+    });
+    const CODECS: &[&str] = &[
+        "avc1.", "avc3.", "hvc1.", "hev1.", "mp4a.40.", "mp4a.67", "mp3", "mp4a.69", "mp4a.6b",
+        "ac-3", "ec-3", "flac",
+    ];
+    match codecs.filter(|c| !c.trim().is_empty()) {
+        Some(all)
+            if all
+                .split(',')
+                .all(|c| CODECS.iter().any(|k| c.trim().starts_with(k))) =>
+        {
+            "probably"
+        }
+        Some(_) => "",
+        None => "maybe",
+    }
+}
+
 /// No program that plays takes an address longer than this.
 const LONGEST: usize = 2048;
 
@@ -109,6 +162,13 @@ const LONGEST: usize = 2048;
 /// `None` for what is no sound by itself: lists of addresses, and what a
 /// script has made.
 pub fn address(url: &str) -> Option<(String, f64)> {
+    one_address(url, false)
+}
+/// The same for a program that shows films, which takes `.m3u8` too.
+pub fn film_address(url: &str) -> Option<(String, f64)> {
+    one_address(url, true)
+}
+fn one_address(url: &str, takes_lists: bool) -> Option<(String, f64)> {
     let (url, place) = url.split_once('#').unwrap_or((url, ""));
     let url = match url.strip_prefix("http://") {
         // The port that is meant for the one is of no use to the other.
@@ -125,7 +185,7 @@ pub fn address(url: &str) -> Option<(String, f64)> {
     let path = url.split('?').next().unwrap_or(&url).to_ascii_lowercase();
     if [".m3u8", ".m3u", ".pls", ".mpd"]
         .iter()
-        .any(|e| path.ends_with(e))
+        .any(|e| path.ends_with(e) && !(takes_lists && *e == ".m3u8"))
     {
         return None;
     }
@@ -151,7 +211,7 @@ fn seconds(t: &str) -> f64 {
 
 /// Whether the program plays sound, which it says once.
 #[derive(Default)]
-struct Plays(Option<bool>);
+struct Plays(Option<bool>, Option<bool>);
 impl Part for Plays {
     fn as_any(&self) -> &dyn Any {
         self
@@ -166,6 +226,15 @@ pub fn is_on(vm: &mut Vm) -> bool {
     }
     let yes = crate::shell::shell(vm).sound();
     page(vm).part::<Plays>().0 = Some(yes);
+    yes
+}
+/// Whether the program shows films.
+pub fn films_are_on(vm: &mut Vm) -> bool {
+    if let Some(yes) = page(vm).part::<Plays>().1 {
+        return yes;
+    }
+    let yes = crate::shell::shell(vm).films();
+    page(vm).part::<Plays>().1 = Some(yes);
     yes
 }
 

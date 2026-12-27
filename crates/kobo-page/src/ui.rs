@@ -106,6 +106,9 @@ pub struct Ui {
     /// Open `details` in the page that others have been compared with. Of
     /// several that come in at once, the first of a name stays open.
     settled: HashSet<NodeId>,
+    /// The page showed a menu of its own when the right button was last used,
+    /// so the program shows none.
+    pub has_own_menu: bool,
 }
 impl Default for Ui {
     fn default() -> Ui {
@@ -127,6 +130,7 @@ impl Default for Ui {
             commanding: 0,
             toggled: Vec::new(),
             settled: HashSet::new(),
+            has_own_menu: false,
         }
     }
 }
@@ -675,7 +679,8 @@ fn mouse_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     if button == 2 {
         if let Some(n) = connected(vm, Some(n)) {
             let s = Shot { detail: 0, ..s };
-            send(vm, &POINTER_EVENT, "contextmenu", n, s)?;
+            let go = send(vm, &POINTER_EVENT, "contextmenu", n, s)?;
+            ui(vm).has_own_menu = !go;
         }
     }
     Ok(())
@@ -1149,7 +1154,7 @@ pub fn can_activate(p: &Page, n: NodeId) -> bool {
     is_link(p, n)
         || p.dom.is_html(n, &LABEL)
         || focus::is_details_summary(p, n)
-        || crate::media::has_bar(p, n)
+        || crate::media::is_pressed(p, n)
 }
 pub fn activate(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
     let p = page(vm);
@@ -1179,7 +1184,7 @@ pub fn activate(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
     if p.dom.is_html(n, &LABEL) {
         return through_label(vm, n, e);
     }
-    if crate::media::has_bar(p, n) {
+    if crate::media::is_pressed(p, n) {
         crate::media::bar_pressed(vm, n);
     }
     Ok(())

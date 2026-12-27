@@ -29,7 +29,7 @@ impl<const N: usize> Gradient<N> {
     /// `None` for a brush that has one color only.
     pub fn new(brush: &Brush, space: Space) -> Option<Self> {
         let (way, stops, repeats) = match brush {
-            Brush::Solid(_) => return None,
+            Brush::Solid(_) | Brush::Film(..) => return None,
             Brush::Linear {
                 from,
                 to,

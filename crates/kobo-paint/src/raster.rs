@@ -756,7 +756,7 @@ impl<const N: usize> Job<'_, N> {
     fn fill(&mut self, shape: &Shape, brush: &Brush, near: &Area, space: &Space, clip: &Clip) {
         let round = Round::new(shape, space);
         let seen = clip.within(near);
-        if let Brush::Solid(color) = brush {
+        if let Brush::Solid(color) | Brush::Film(_, color) = brush {
             let mut ink: Ink<N> = (*color).into();
             let [w, h] = shape.rect.size;
             if (w.min(h) <= FINE) && w.max(h) >= 8.0 {

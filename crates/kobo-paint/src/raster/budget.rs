@@ -24,7 +24,7 @@ pub const LEAST: u64 = 20 << 20;
 pub fn is_see_through(item: &Item) -> bool {
     match item {
         Item::Fill { brush, .. } => match brush {
-            Brush::Solid(c) => c.0[3] < 255,
+            Brush::Solid(c) | Brush::Film(_, c) => c.0[3] < 255,
             Brush::Linear { stops, .. }
             | Brush::Radial { stops, .. }
             | Brush::Conic { stops, .. } => stops.iter().any(|s| s.1 .0[3] < 255),

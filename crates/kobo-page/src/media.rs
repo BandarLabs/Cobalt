@@ -6,6 +6,10 @@
 //! to be played, but not how long it is: nothing of it is fetched before
 //! somebody wants to hear it. Pages know this from telephones, which save their
 //! owners' money the same way.
+//!
+//! A program that shows films, see [`crate::shell::Shell::films`], plays both
+//! as they are wanted, any number of them at once, and says how long and how
+//! large they are before that.
 
 use crate::error::{dom_error, exception};
 use crate::event::{fire, Target, QUIET};
@@ -61,6 +65,10 @@ struct Media {
     /// The `source` that the address is from, and those that will not do.
     source: Option<NodeId>,
     passed: Vec<NodeId>,
+    /// Of a film, as soon as the program has said so.
+    size: [u32; 2],
+    /// It has been played, so its picture gives way to it.
+    begun: bool,
 }
 impl Default for Media {
     fn default() -> Media {
@@ -85,6 +93,8 @@ impl Default for Media {
             waiting: false,
             source: None,
             passed: Vec::new(),
+            size: [0; 2],
+            begun: false,
         }
     }
 }
@@ -98,6 +108,8 @@ struct All {
     /// Somebody has started a sound here. The next one of a list follows by
     /// itself then.
     is_wanted: bool,
+    /// What a program that shows films was asked for.
+    free: HashSet<NodeId>,
 }
 impl Part for All {
     fn as_any(&self) -> &dyn Any {
@@ -115,10 +127,17 @@ impl Part for All {
         }
     }
     fn nodes(&self) -> Vec<NodeId> {
-        self.busy.iter().copied().chain(self.current).collect()
+        let free = self.free.iter().copied();
+        self.busy
+            .iter()
+            .copied()
+            .chain(self.current)
+            .chain(free)
+            .collect()
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.of.retain(|&n, _| !gone(n));
+        self.free.retain(|&n| !gone(n));
     }
 }
 fn state(vm: &mut Vm, n: NodeId) -> &mut Media {
@@ -179,6 +198,16 @@ fn seekable(vm: &mut Vm, c: &Call) -> Res<Value> {
     let end = Some(state(vm, n).length).filter(|l| l.is_finite());
     let proto = crate::idl::install(vm, &TIME_RANGES);
     Ok(vm.new_with(proto, Kind::host(Ranges(end))).into())
+}
+
+/// A program that plays fetches ahead by itself, and does not say how far.
+fn buffered(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = this(vm, c)?;
+    let is_there = sound::films_are_on(vm) && state(vm, n).ready > 0;
+    match is_there {
+        true => seekable(vm, c),
+        false => no_ranges(vm, c),
+    }
 }
 
 /// Why nothing plays. There is only the one reason.
@@ -285,7 +314,7 @@ static ATTRS: &[Attr] = &[
         let n = this(vm, c)?;
         Ok(Value::bool(state(vm, n).paused))
     }),
-    ro("buffered", no_ranges),
+    ro("buffered", buffered),
     ro("played", no_ranges),
     ro("seekable", seekable),
     rw("currentTime", number, set_number).with(TIME),
@@ -306,6 +335,7 @@ static ATTRS: &[Attr] = &[
             state(vm, n).muted = Some(v);
             if was != v {
                 tell(vm, n, "volumechange");
+                tone(vm, n);
             }
             Ok(Value::UNDEFINED)
         },
@@ -337,7 +367,7 @@ static METHODS: &[Method] = &[
         let kind = crate::conv::text(vm, v)?.to_str().to_string();
         // Asked of a video it is about something to be seen.
         let answer = match sounds(vm, n) {
-            true => sound::can_play(&kind),
+            true => can_play(vm, &kind),
             false => "",
         };
         Ok(vm.new_str(answer))
@@ -367,19 +397,22 @@ static METHODS: &[Method] = &[
         if state(vm, n).network == EMPTY {
             load(vm, n);
         }
-        let s = state(vm, n);
-        if !std::mem::replace(&mut s.paused, true) {
-            let old = std::mem::take(&mut s.playing);
-            refuse(vm, old, "AbortError", "It was stopped before it began.");
-            tell(vm, n, "pause");
-            if page(vm).part::<All>().current == Some(n) {
-                want(vm, Sound::Pause(n));
-                redraw(vm, n);
-            }
-        }
+        pause(vm, n);
         Ok(Value::UNDEFINED)
     }),
 ];
+fn pause(vm: &mut Vm, n: NodeId) {
+    let s = state(vm, n);
+    if !std::mem::replace(&mut s.paused, true) {
+        let old = std::mem::take(&mut s.playing);
+        refuse(vm, old, "AbortError", "It was stopped before it began.");
+        tell(vm, n, "pause");
+        if is_on_air(vm, n) {
+            want(vm, Sound::Pause(n));
+            redraw(vm, n);
+        }
+    }
+}
 
 pub fn install(vm: &mut Vm) {
     let proto = crate::idl::install(vm, &MEDIA);
@@ -389,11 +422,17 @@ pub fn install(vm: &mut Vm) {
     }
     let video = crate::idl::install(vm, &VIDEO);
     let side = |vm: &mut Vm, c: &Call| {
-        this_is(vm, c, &VIDEO)?;
-        Ok(Value::ZERO)
+        let n = this_is(vm, c, &VIDEO)?;
+        let side = state(vm, n).size[c.data as usize];
+        Ok(Value::from_u32(side))
     };
     static SIDES: std::sync::OnceLock<[Attr; 2]> = std::sync::OnceLock::new();
-    let sides = SIDES.get_or_init(|| [ro("videoWidth", side), ro("videoHeight", side)]);
+    let sides = SIDES.get_or_init(|| {
+        [
+            ro("videoWidth", side).with(0),
+            ro("videoHeight", side).with(1),
+        ]
+    });
     crate::idl::members(vm, video, sides, &[]);
     // `new Audio(src)`
     crate::global::factory(
@@ -459,6 +498,7 @@ fn set_number(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     if std::mem::replace(place, x) != x {
         tell(vm, n, kind);
+        tone(vm, n);
     }
     Ok(Value::UNDEFINED)
 }
@@ -534,13 +574,47 @@ fn play(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 /// Whether an element is one that is heard.
 fn sounds(vm: &mut Vm, n: NodeId) -> bool {
-    page(vm).dom.is_html(n, &local_name!("audio")) && sound::is_on(vm)
+    match page(vm).dom.is_html(n, &local_name!("audio")) {
+        true => sound::is_on(vm) || sound::films_are_on(vm),
+        false => sound::films_are_on(vm),
+    }
+}
+fn can_play(vm: &mut Vm, kind: &str) -> &'static str {
+    match sound::films_are_on(vm) {
+        true => sound::can_show(kind),
+        false => sound::can_play(kind),
+    }
+}
+/// Whether the program was asked to play this one and may say something of it.
+fn is_on_air(vm: &mut Vm, n: NodeId) -> bool {
+    let all = page(vm).part::<All>();
+    all.current == Some(n) || all.free.contains(&n)
+}
+/// Tells a program that wants to know how loud and how fast something is.
+fn tone(vm: &mut Vm, n: NodeId) {
+    if !sound::films_are_on(vm) || !is_on_air(vm, n) {
+        return;
+    }
+    let muted = is_muted(vm, n);
+    let s = state(vm, n);
+    let what = Sound::Tone {
+        node: n,
+        volume: s.volume,
+        muted,
+        rate: s.rate,
+    };
+    want(vm, what);
 }
 /// A page makes no sound that nobody has asked for, and starts none that its
 /// own script has silenced: pages do that to find out what they may.
 fn may_begin(vm: &mut Vm, n: NodeId) -> bool {
+    let is_free = sound::films_are_on(vm);
     if is_muted(vm, n) || state(vm, n).volume == 0.0 {
-        return false;
+        return is_free;
+    }
+    if is_free {
+        // Whoever has done something on the page knows where a sound is from.
+        return crate::ui::activation(page(vm)).0;
     }
     page(vm).part::<All>().is_wanted || crate::ui::touched_within(page(vm), MEANT)
 }
@@ -561,14 +635,20 @@ fn redraw(vm: &mut Vm, n: NodeId) {
 }
 /// Asks for the sound of an element, from where it is.
 fn begin(vm: &mut Vm, n: NodeId) {
+    let is_free = sound::films_are_on(vm);
     let all = page(vm).part::<All>();
-    all.is_wanted = true;
-    let before = all.current.replace(n).filter(|&b| b != n);
-    if let Some(b) = before {
-        fall_silent(vm, b);
+    if is_free {
+        all.free.insert(n);
+    } else {
+        all.is_wanted = true;
+        let before = all.current.replace(n).filter(|&b| b != n);
+        if let Some(b) = before {
+            fall_silent(vm, b);
+        }
     }
     let title = title(page(vm), n);
     let s = state(vm, n);
+    s.begun = true;
     if std::mem::take(&mut s.ended) {
         s.time = 0.0;
     }
@@ -579,6 +659,7 @@ fn begin(vm: &mut Vm, n: NodeId) {
         from: s.time,
     };
     want(vm, what);
+    tone(vm, n);
     redraw(vm, n);
 }
 /// Another sound is heard now, or the program has put this one away.
@@ -625,7 +706,7 @@ fn go_to(vm: &mut Vm, n: NodeId, to: f64) {
         // It will begin there.
         return;
     }
-    if page(vm).part::<All>().current == Some(n) {
+    if is_on_air(vm, n) {
         want(vm, Sound::Seek(n, to));
     }
     for kind in ["seeking", "timeupdate", "seeked"] {
@@ -639,7 +720,10 @@ fn choose(vm: &mut Vm, n: NodeId) -> Option<(Option<NodeId>, String, f64)> {
     let src = local_name!("src");
     let whole = |vm: &mut Vm, s: &Text| {
         let url = crate::html::address(vm, n, s)?;
-        sound::address(&url)
+        match sound::films_are_on(vm) {
+            true => sound::film_address(&url),
+            false => sound::address(&url),
+        }
     };
     if let Some(own) = page(vm).dom.attr(n, &src).cloned() {
         return whole(vm, &own).map(|(url, from)| (None, url, from));
@@ -653,11 +737,9 @@ fn choose(vm: &mut Vm, n: NodeId) -> Option<(Option<NodeId>, String, f64)> {
         }
         let p = page(vm);
         let kind = p.dom.attr(s, &local_name!("type"));
-        let will_do = kind.is_none_or(|k| {
-            let k = k.to_str();
-            k.trim().is_empty() || !sound::can_play(&k).is_empty()
-        });
-        let own = p.dom.attr(s, &src).cloned().filter(|_| will_do);
+        let kind = kind.map(|k| k.to_str().to_string());
+        let will_do = kind.is_none_or(|k| k.trim().is_empty() || !can_play(vm, &k).is_empty());
+        let own = page(vm).dom.attr(s, &src).cloned().filter(|_| will_do);
         if let Some((url, from)) = own.and_then(|a| whole(vm, &a)) {
             return Some((Some(s), url, from));
         }
@@ -678,11 +760,58 @@ fn settle_on_one(vm: &mut Vm, n: NodeId) -> bool {
         s.time = from;
     }
     let is_awaited = !s.paused;
+    if sound::films_are_on(vm) {
+        look_at(vm, n);
+    }
     tell(vm, n, "suspend");
     if is_awaited {
         begin(vm, n);
     }
     true
+}
+/// Has the program say what there is at the address, and start it if the page
+/// wants that to happen by itself.
+fn look_at(vm: &mut Vm, n: NodeId) {
+    let has = |vm: &mut Vm, a: &str| page(vm).dom.has_attr(n, &LocalName::from(a));
+    let starts = has(vm, "autoplay") && state(vm, n).paused && may_begin(vm, n);
+    let preload = page(vm).dom.attr(n, &local_name!("preload"));
+    let not_yet = preload.is_some_and(|p| p.eq_ignore_case("none"));
+    if starts {
+        let s = state(vm, n);
+        (s.paused, s.waiting) = (false, true);
+        tell(vm, n, "play");
+        tell(vm, n, "waiting");
+        begin(vm, n);
+    } else if !not_yet && state(vm, n).paused {
+        page(vm).part::<All>().free.insert(n);
+        let url = state(vm, n).url.clone();
+        want(vm, Sound::Load { node: n, url });
+        tone(vm, n);
+    }
+}
+/// The program has seen how large a film is.
+pub fn film_is(vm: &mut Vm, n: NodeId, size: [u32; 2]) {
+    if !page(vm).dom.is_html(n, &local_name!("video")) || state(vm, n).size == size {
+        return;
+    }
+    state(vm, n).size = size;
+    crate::boxes::resized(page(vm), n);
+    tell(vm, n, "resize");
+}
+/// How large the film in an element is, once somebody knows.
+pub fn film_size(p: &Page, n: NodeId) -> Option<[u32; 2]> {
+    let all = p.part_ref::<All>()?;
+    let size = all.of.get(&n)?.size;
+    (size[0] > 0 && size[1] > 0).then_some(size)
+}
+/// Whether the program shows the film of an element now, in place of the
+/// picture that stands for it.
+pub fn is_shown(p: &Page, n: NodeId) -> bool {
+    let Some(s) = p.part_ref::<All>().and_then(|a| a.of.get(&n)) else {
+        return false;
+    };
+    let has_picture = p.dom.has_attr(n, &LocalName::from("poster"));
+    p.dom.is_html(n, &local_name!("video")) && s.ready > 0 && (s.begun || !has_picture)
 }
 
 /// The program says how the sound of an element is doing.
@@ -690,15 +819,19 @@ pub fn heard(vm: &mut Vm, n: NodeId, how: Heard) {
     if !is_media(page(vm), n) {
         return;
     }
+    let is_free = sound::films_are_on(vm);
     let all = page(vm).part::<All>();
-    if all.current.is_none() && how.now == Now::Playing {
+    if !is_free && all.current.is_none() && how.now == Now::Playing {
         // Lost a while ago, and played on by whoever is at the player.
         all.current = Some(n);
     }
-    if all.current != Some(n) {
+    if !is_on_air(vm, n) {
         return;
     }
-    let is_there = matches!(how.now, Now::Playing | Now::Paused | Now::Ended);
+    let is_there = matches!(
+        how.now,
+        Now::Ready | Now::Playing | Now::Paused | Now::Ended
+    );
     let s = state(vm, n);
     let length = how.length.filter(|l| *l > 0.0 && *l != s.length);
     if let Some(l) = length {
@@ -713,12 +846,13 @@ pub fn heard(vm: &mut Vm, n: NodeId, how: Heard) {
         }
     }
     let s = state(vm, n);
-    let moved = is_there && s.time != how.at;
+    let moved = is_there && how.now != Now::Ready && s.time != how.at;
     if moved {
         s.time = how.at;
     }
     let was_paused = s.paused;
     match how.now {
+        Now::Ready => page(vm).dom.version += 1,
         Now::Waiting => {
             if !was_paused && !std::mem::replace(&mut s.waiting, true) {
                 tell(vm, n, "waiting");
@@ -753,7 +887,7 @@ pub fn heard(vm: &mut Vm, n: NodeId, how: Heard) {
             return;
         }
         Now::Lost => {
-            page(vm).part::<All>().current = None;
+            is_off(vm, n);
             tell(vm, n, "stalled");
             fall_silent(vm, n);
         }
@@ -766,9 +900,16 @@ pub fn heard(vm: &mut Vm, n: NodeId, how: Heard) {
         redraw(vm, n);
     }
 }
+/// The program has nothing more to do with it.
+fn is_off(vm: &mut Vm, n: NodeId) {
+    let all = page(vm).part::<All>();
+    if !all.free.remove(&n) {
+        all.current = None;
+    }
+}
 /// What came from the address is no sound. The next one of a list may be.
 fn will_not_do(vm: &mut Vm, n: NodeId) {
-    page(vm).part::<All>().current = None;
+    is_off(vm, n);
     let s = state(vm, n);
     if let Some(source) = s.source.take() {
         s.passed.push(source);
@@ -787,14 +928,16 @@ fn will_not_do(vm: &mut Vm, n: NodeId) {
 }
 /// What was taken out of a document falls silent.
 pub fn disconnected(vm: &mut Vm, top: NodeId) {
-    let all = page(vm).part_ref::<All>();
-    let Some(n) = all.and_then(|a| a.current) else {
+    let Some(all) = page(vm).part_ref::<All>() else {
         return;
     };
-    let p = page(vm);
-    if (n == top || p.dom.ancestors(n).any(|a| a == top)) && !state(vm, n).paused {
-        want(vm, Sound::Pause(n));
-        fall_silent(vm, n);
+    let on_air: Vec<NodeId> = all.free.iter().copied().chain(all.current).collect();
+    for n in on_air {
+        let p = page(vm);
+        if (n == top || p.dom.ancestors(n).any(|a| a == top)) && !state(vm, n).paused {
+            want(vm, Sound::Pause(n));
+            fall_silent(vm, n);
+        }
     }
 }
 
@@ -806,6 +949,16 @@ pub struct Bar {
 /// Whether an element has a bar of ours.
 pub fn has_bar(p: &Page, n: NodeId) -> bool {
     p.dom.is_html(n, &local_name!("audio")) && p.dom.has_attr(n, &local_name!("controls"))
+}
+/// Whether pressing an element starts or stops it: the bar of a sound, and the
+/// button on a film as long as only its picture is seen.
+pub fn is_pressed(p: &Page, n: NodeId) -> bool {
+    if has_bar(p, n) {
+        return true;
+    }
+    let is_free = p.part_ref::<All>().is_some_and(|a| a.free.contains(&n));
+    let is_film = p.dom.is_html(n, &local_name!("video"));
+    is_film && p.dom.has_attr(n, &local_name!("controls")) && is_free && !is_shown(p, n)
 }
 pub fn bar(vm: &mut Vm, n: NodeId) -> Option<Bar> {
     if !sounds(vm, n) || !has_bar(page(vm), n) {
@@ -856,6 +1009,8 @@ pub fn bar_pressed(vm: &mut Vm, n: NodeId) {
         if network == IDLE {
             begin(vm, n);
         }
+    } else if sound::films_are_on(vm) {
+        return pause(vm, n);
     }
     want(vm, Sound::Open(n));
 }
@@ -872,15 +1027,15 @@ fn load(vm: &mut Vm, n: NodeId) {
     s.source = None;
     s.passed.clear();
     s.time = 0.0;
+    (s.size, s.begun) = ([0; 2], false);
     s.rate = s.default_rate;
     if was != EMPTY {
         s.paused = true;
         s.network = EMPTY;
     }
     refuse(vm, old, "AbortError", "Something else is to be played now.");
-    let all = page(vm).part::<All>();
-    if all.current == Some(n) {
-        all.current = None;
+    if is_on_air(vm, n) {
+        is_off(vm, n);
         want(vm, Sound::Stop(n));
     }
     if was == LOADING {

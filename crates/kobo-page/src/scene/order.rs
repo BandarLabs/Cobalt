@@ -734,6 +734,13 @@ impl Painter<'_, '_> {
         use crate::film;
         let mut address = crate::image::poster(self.vm, n);
         let r = room.rect;
+        if crate::media::is_shown(page(self.vm), n) {
+            self.keep_whole(r);
+            return self.push(Item::Fill {
+                shape: room,
+                brush: Brush::Film(n.raw(), film::DARK),
+            });
+        }
         let size = film::button_on(r.size).filter(|_| film::waits(&page(self.vm).dom, n));
         let Some(size) = size else {
             return self.picture_at(n, room, address);

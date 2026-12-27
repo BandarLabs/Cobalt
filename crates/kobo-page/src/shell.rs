@@ -48,6 +48,12 @@ pub trait Shell {
     fn sound(&mut self) -> bool {
         false
     }
+    /// Whether this program shows films, where the scene has
+    /// [`kobo_paint::scene::Brush::Film`]. It plays several things at a time
+    /// then, sound as well, each as loud and as fast as the page wants.
+    fn films(&mut self) -> bool {
+        false
+    }
 
     /// The databases of an origin with their plans, which are bytes that mean
     /// something only to the page. Asked for once, and nothing else before it.

@@ -994,6 +994,23 @@ impl LivePage {
         }
         self.on_node(node, true, |vm, n| crate::ui::tap(vm, n, (0.0, 0.0)))
     }
+    /// How large the film is that the page asked for in the same way.
+    pub fn film_is(&mut self, node: u32, size: [u32; 2]) {
+        let Some(n) = kobo_dom::NodeId::from_raw(node) else {
+            return;
+        };
+        self.later(move |p| {
+            if p.stopped || p.page().dom.is_free(node) {
+                return;
+            }
+            _ = p.turn(|vm| {
+                crate::windows::in_realm_of(vm, n, |vm| {
+                    crate::media::film_is(vm, n, size);
+                    Ok(())
+                })
+            });
+        });
+    }
     /// How the sound is doing that the page asked for in
     /// [`crate::ask::Ask::Sound`]. What the element is that plays it need not
     /// be in the document.

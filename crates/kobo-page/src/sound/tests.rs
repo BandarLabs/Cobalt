@@ -368,3 +368,137 @@ fn a_program_that_plays_nothing_says_so_as_before() {
         ",4,3",
     );
 }
+
+// ---- A program that shows films ----
+
+struct Screen;
+impl Shell for Screen {
+    fn films(&mut self) -> bool {
+        true
+    }
+}
+fn open_films(html: &str) -> LivePage {
+    let options = Options {
+        width: 536,
+        height: 600,
+        book: Some(Rc::new(kobo_paint::FontBook::new())),
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://example.com/a/", options, Box::new(Offline::new()));
+    set_shell(&mut p.vm, Box::new(Screen));
+    p.read(START);
+    p.read(html);
+    p.end();
+    p.run(Duration::from_secs(1));
+    p
+}
+fn holes(p: &mut LivePage) -> usize {
+    use kobo_paint::scene::Brush;
+    let scene = p.scene().expect("a page");
+    let is_hole = |i: &&Item| {
+        matches!(
+            i,
+            Item::Fill {
+                brush: Brush::Film(..),
+                ..
+            }
+        )
+    };
+    scene.items.iter().filter(is_hole).count()
+}
+
+#[test]
+fn a_film_is_looked_at_first_and_takes_the_room_that_it_needs() {
+    let mut p = open_films("<video id=v src='b.mp4' style='display:block'></video>");
+    let all = sounds(&mut p);
+    let [Sound::Load { node, url }, Sound::Tone { volume, rate, .. }] = &all[..] else {
+        panic!("{all:?}");
+    };
+    assert_eq!(url, "https://example.com/a/b.mp4");
+    assert_eq!((*volume, *rate), (1.0, 1.0));
+    let node = node.raw();
+    assert_eq!(holes(&mut p), 0);
+    p.film_is(node, [400, 200]);
+    tell(&mut p, node, Now::Ready, 0.0, Some(9.0));
+    says(
+        &mut p,
+        "[v.videoWidth, v.offsetWidth, v.offsetHeight, v.readyState, v.duration, v.paused].join()",
+        "400,400,200,4,9,true",
+    );
+    assert_eq!(holes(&mut p), 1);
+}
+
+#[test]
+fn a_silent_film_starts_by_itself_and_one_with_sound_waits_for_somebody() {
+    let mut p = open_films("<video id=v autoplay muted src='b.mp4'></video>");
+    assert!(matches!(
+        sounds(&mut p)[..],
+        [Sound::Play { .. }, Sound::Tone { muted: true, .. }]
+    ));
+    let mut p = open_films("<video id=v autoplay src='b.mp4'></video>");
+    assert!(matches!(
+        sounds(&mut p)[..],
+        [Sound::Load { .. }, Sound::Tone { .. }]
+    ));
+    does(&mut p, "v.play().catch(e => log.push(e.name))");
+    assert!(sounds(&mut p).is_empty());
+    says(&mut p, "said().includes('NotAllowedError')", "true");
+}
+
+#[test]
+fn several_films_run_side_by_side_and_each_is_as_loud_and_fast_as_its_page_says() {
+    let mut p =
+        open_films("<video id=v muted src='b.mp4'></video><video id=w muted src='c.mp4'></video>");
+    let all = sounds(&mut p);
+    let (v, w) = (all[0].node().raw(), all[2].node().raw());
+    does(&mut p, "v.play(); w.play()");
+    tell(&mut p, v, Now::Playing, 1.0, Some(9.0));
+    tell(&mut p, w, Now::Playing, 2.0, Some(9.0));
+    says(
+        &mut p,
+        "[v.paused, w.paused, v.currentTime, w.currentTime].join()",
+        "false,false,1,2",
+    );
+    sounds(&mut p);
+    does(&mut p, "v.playbackRate = 2; v.volume = 0.5; w.pause()");
+    let all = sounds(&mut p);
+    assert!(
+        matches!(all[..], [
+        Sound::Tone { rate: 2.0, volume: 1.0, .. },
+        Sound::Tone { volume: 0.5, .. },
+        Sound::Pause(n),
+    ] if n.raw() == w),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn a_picture_stands_for_a_film_until_it_is_started_with_its_button() {
+    let mut p =
+        open_films("<video id=v controls poster='p.png' src='b.mp4' width=400 height=200></video>");
+    let node = sounds(&mut p)[0].node().raw();
+    tell(&mut p, node, Now::Ready, 0.0, Some(9.0));
+    assert_eq!(holes(&mut p), 0);
+    tap(&mut p, 0);
+    assert!(sounds(&mut p)
+        .iter()
+        .any(|s| matches!(s, Sound::Play { .. })));
+    tell(&mut p, node, Now::Playing, 0.1, Some(9.0));
+    assert_eq!(holes(&mut p), 1);
+    // From here on the player's own controls are what is pressed.
+    assert!(p.scene().expect("a page").targets.is_empty());
+}
+
+#[test]
+fn a_program_without_films_is_asked_for_none() {
+    let mut p = open("<video id=v autoplay muted src='b.mp4'></video>");
+    assert!(sounds(&mut p).is_empty());
+    says(&mut p, "v.canPlayType('video/mp4')", "");
+    let mut p = open_films("<video id=v></video>");
+    says(
+        &mut p,
+        "['video/mp4', 'video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/webm',
+          'application/vnd.apple.mpegurl'].map(k => v.canPlayType(k)).join()",
+        "maybe,probably,,maybe",
+    );
+}
