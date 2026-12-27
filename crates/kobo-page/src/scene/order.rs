@@ -17,6 +17,7 @@ use crate::page::page;
 use kobo_dom::{LocalName, NodeId};
 use kobo_flow::style::{Display, Position};
 use kobo_flow::{Id, Kind, PAGE};
+use kobo_paint::raster::Blend;
 use kobo_paint::scene::{Brush, Item, Layer, LineStyle, Rect, Shape, Stick};
 use std::rc::Rc;
 
@@ -231,6 +232,14 @@ impl Painter<'_, '_> {
         if stick.is_some() {
             layer.get_or_insert_with(Layer::default).stick = stick;
         }
+        let mut all = if whole { self.lifted(id) } else { Vec::new() };
+        // What mixes with all that is behind it sees no further than the box
+        // that keeps it together with others. Only the page itself lies on
+        // paper.
+        let is_page = self.d.parent(id) == PAGE;
+        if !is_page && all.iter().any(|x| self.mixes(x.1)) {
+            layer.get_or_insert_with(Layer::default).apart = true;
+        }
         // Within pixels of its own there would be nothing behind it.
         let apart = layer.as_ref().is_some_and(|l| {
             let still = Layer {
@@ -268,7 +277,6 @@ impl Painter<'_, '_> {
 
         let (mut below, mut above) = (Vec::new(), Vec::new());
         if whole {
-            let mut all = self.lifted(id);
             if self.has_space(id) {
                 // The nearest is over the others there, whatever their order.
                 let own = self.nearness(id);
@@ -299,6 +307,12 @@ impl Painter<'_, '_> {
         work.extend(f.blocks.into_iter().rev().map(Work::Back));
         work.extend(below.into_iter().rev());
         work.push(Work::Back(id));
+    }
+    fn mixes(&mut self, id: Id) -> bool {
+        let skin = self.skin(id);
+        skin.effects
+            .as_ref()
+            .is_some_and(|e| e.blend != Blend::Normal)
     }
     /// How a box goes along with the screens. What stays in place anyway does
     /// not, and neither does what is in a frame, which is as high as it is.

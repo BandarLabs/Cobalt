@@ -507,6 +507,8 @@ pub struct Layer {
     pub mask: Option<Rc<[Item]>>,
     /// How it is mixed with what is behind it.
     pub blend: Blend,
+    /// What is in it mixes with nothing that is behind it.
+    pub apart: bool,
     /// Moves along when the page is scrolled past it.
     pub stick: Option<Stick>,
 }

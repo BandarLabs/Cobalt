@@ -153,6 +153,28 @@ fn boxes_and_backgrounds_are_mixed_with_what_is_below_them() {
         );
     }
 }
+/// The pieces of many maps are added to each other, in a box of their own. On
+/// white paper there would be nothing left of them.
+#[test]
+fn nothing_mixes_with_what_is_behind_the_box_that_keeps_it() {
+    let of = |around: &str| {
+        let s = Seen::of(&format!(
+            "<div style='background:#fff;width:40px;height:40px'><div style='{around}'>
+             <img style='mix-blend-mode:plus-lighter;background:#404040;width:40px;height:40px;
+             display:block'></div></div>"
+        ));
+        s.grey(20, 20)
+    };
+    assert_eq!(of(""), 255);
+    for around in [
+        "position:relative;z-index:1",
+        "transform:translate(0,0)",
+        "isolation:isolate",
+        "opacity:0.999",
+    ] {
+        assert!(near(of(around), 64), "{around}: {}", of(around));
+    }
+}
 #[test]
 fn a_box_is_on_top_with_a_number_of_any_length() {
     for z in ["999999999999", "calc(999999999999)", "2147483647", "5"] {

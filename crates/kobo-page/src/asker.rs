@@ -98,7 +98,31 @@ impl Page {
     pub fn sign_for(&self, r: RealmId, mut request: Request) -> Signed {
         request.front = front(self, r);
         request.from = origin(self, r);
+        self.tell_from(r, &mut request);
         Signed(request)
+    }
+    /// Says which page a picture, a script or a sheet is for. Servers that
+    /// lend theirs to some pages only give nothing without it. What scripts
+    /// fetch by themselves says it, or not, in its own way.
+    fn tell_from(&self, r: RealmId, request: &mut Request) {
+        let is_part = matches!(
+            request.initiator,
+            "img" | "css" | "script" | "link" | "track"
+        );
+        if !is_part || r != self.realm || crate::workers::maker_of(self, r).is_some() {
+            return;
+        }
+        let Some(to) = crate::url::Url::parse(&request.url, None) else {
+            return;
+        };
+        let policy = match request.policy {
+            "" => crate::fetch::policy::in_page(self),
+            own => own,
+        };
+        let own = crate::windows::address_in(self);
+        if let Some(from) = crate::fetch::policy::referrer(policy, &own, &to) {
+            request.headers.push(("Referer".into(), from));
+        }
     }
     /// Signs a request for the page in a frame, or in a window of its own,
     /// where the window `from` sends it.
@@ -239,6 +263,46 @@ mod tests {
             "www.a.test/x",
             true,
         );
+    }
+    #[test]
+    fn a_server_is_told_which_page_its_files_are_for() {
+        let told = |html: &str| {
+            let web = Web::default();
+            let asked = web.asked.clone();
+            let mut p = LivePage::new(
+                "http://www.a.test/x?y=1#z",
+                Options::default(),
+                Box::new(web),
+            );
+            p.read(html);
+            p.end();
+            p.run(Duration::from_secs(5));
+            let all = asked.borrow();
+            let from = |r: &Request| {
+                let all: Vec<&str> = { r.headers.iter() }
+                    .filter(|h| h.0 == "Referer")
+                    .map(|h| &*h.1)
+                    .collect();
+                all.join("+")
+            };
+            all.iter().map(from).collect::<Vec<_>>().join(" ")
+        };
+        let whole = "http://www.a.test/x?y=1";
+        let site = "http://www.a.test/";
+        assert_eq!(told("<img src=/a>"), whole);
+        assert_eq!(told("<img src=http://b.test/a>"), site);
+        assert_eq!(told("<script src=http://b.test/a></script>"), site);
+        assert_eq!(told("<link rel=stylesheet href=http://b.test/a>"), site);
+        assert_eq!(told("<img src=/a referrerpolicy=no-referrer>"), "");
+        assert_eq!(
+            told("<meta name=referrer content=no-referrer><img src=/a>"),
+            ""
+        );
+        assert_eq!(
+            told("<script>fetch('/a', {referrerPolicy: 'no-referrer'})</script>"),
+            ""
+        );
+        assert_eq!(told("<script>fetch('/a')</script>"), whole);
     }
     #[test]
     fn a_frame_of_another_site_and_all_in_it_go_without() {
