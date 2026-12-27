@@ -12100,9 +12100,8 @@ fn deliver_swipe(
         Meaning::Turn { forward } => {
             if let Some(message) = page_key_message(screen, chrome, forward) {
                 hand_to(
-                    &mut app.stream,
-                    &app.name,
-                    &Frame {
+                    &app.outbox,
+                    Frame {
                         version: app.protocol,
                         request_id: 0,
                         message,
