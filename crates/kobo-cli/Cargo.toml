@@ -27,11 +27,20 @@ resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 kobo-json = { path = "../kobo-json" }
 kobo-zstory = { path = "../kobo-zstory" }
 kobo-comic = { path = "../kobo-comic" }
+# `kobo send FILE --to APP`: the list an app reads its files from, and the
+# three crates that make a file ready on this computer before it is sent.
+kobo-inbox = { path = "../kobo-inbox" }
+kobo-library-host = { path = "../kobo-library-host" }
+kobo-parallel-host = { path = "../kobo-parallel-host" }
+kobo-stitch-host = { path = "../kobo-stitch-host" }
 # `kobo panels push` scales comic pages past the reader's decode limit before
 # sending them, rewriting only those entries. Same pins as kobo-comic and
 # kobo-image, so no new code reaches the build.
 image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png"] }
 zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2"] }
+# Reads the page count of a PDF score out of its packed objects. On Windows it
+# is also the gzip there is no system program for; see `gzip` in main.rs.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 kobo-net = { path = "../kobo-net" }
 kobo-stream = { path = "../kobo-stream" }
 kobo-doc = { path = "../kobo-doc" }
@@ -52,10 +61,6 @@ kobo-wifi-trace = { path = "../kobo-wifi-trace" }
 ring = "0.17"
 rusqlite = { version = "0.37.0", features = ["bundled", "serialize"] }
 serde_json = "1.0"
-
-# Windows has no system gzip to pipe through; see `gzip` in main.rs.
-[target.'cfg(windows)'.dependencies]
-flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 
 [features]
 default = []

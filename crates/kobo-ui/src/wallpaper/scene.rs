@@ -42,6 +42,9 @@ scenes! {
     Reading => ("reading", "Reading life", "Your Books cover, progress, streak and chosen line. Visible while asleep."),
     Sky => ("sky", "Tonight’s sky", "Stars and planets at 9 pm, with approximate local moonrise."),
     Postcards => ("postcards", "Postcards", "A new landscape and place each day."),
+    Poem => ("poem", "Poem of the day", "A whole poem from Verses each day. Open Verses once first."),
+    FrontPage => ("front-page", "Front page", "Saved articles from Read Later. Open it once first. Visible while asleep."),
+    Chess => ("chess", "Chess puzzle", "A Lichess puzzle and yesterday’s answer. Download puzzles in Lichess first."),
     Schedule => ("schedule", "Through the day", "06:00 weather, 10:00 art, 16:00 daylight, 19:00 stars, midnight moons."),
     StaticRandom => ("random-static", "Random pictures", "A different wallpaper on each sleep. Includes your sent pictures."),
 }
@@ -486,6 +489,43 @@ mod tests {
         }
     }
 
+    /// Scenes made of what the owner reads, plays or has planned. An
+    /// application's page is one only when it is picked by name, whether or
+    /// not its words are private.
+    const PICKED_BY_NAME: [SleepScene; 6] = [
+        SleepScene::Agenda,
+        SleepScene::Family,
+        SleepScene::Reading,
+        SleepScene::Poem,
+        SleepScene::FrontPage,
+        SleepScene::Chess,
+    ];
+
+    #[test]
+    fn every_scene_an_application_fills_is_one_that_is_picked_by_name() {
+        for scene in SleepScene::ALL {
+            assert!(scene.page_app().is_none() || PICKED_BY_NAME.contains(&scene));
+        }
+    }
+
+    #[test]
+    fn through_the_day_never_discloses_private_data_at_any_hour() {
+        let at = SleepMoment {
+            unix: 1_797_413_400,
+            offset_minutes: 330,
+        };
+        for hour in 0..24 {
+            let at = SleepMoment {
+                unix: at.instant(at.day_number(), hour),
+                ..at
+            };
+            for desk in [true, false] {
+                let scene = SleepScene::Schedule.resolve(at, desk);
+                assert!(!PICKED_BY_NAME.contains(&scene), "{scene:?} at {hour}");
+            }
+        }
+    }
+
     #[test]
     fn shuffle_changes_at_boundaries_and_never_discloses_private_data() {
         let mut at = SleepMoment {
@@ -495,10 +535,7 @@ mod tests {
         for desk in [true, false] {
             for _ in 0..32 {
                 let scene = SleepScene::Random.resolve(at, desk);
-                assert!(!matches!(
-                    scene,
-                    SleepScene::Agenda | SleepScene::Family | SleepScene::Reading
-                ));
+                assert!(!PICKED_BY_NAME.contains(&scene));
                 let end = SleepScene::Random.next_refresh(at, desk).unwrap();
                 assert!(end > at.unix);
                 at.unix = end - 1;

@@ -1,0 +1,3 @@
+# My calendars
+Family https://calendar.example/family/private-0000/basic.ics
+not a link

@@ -1,0 +1,71 @@
+# A manual is one tap from the first screen.
+wait-for The Kobo application SDK
+tap The Kobo application SDK
+wait-for 1. The shape of an application
+clean
+shot manual-contents
+# A chapter with sections opens the list of them.
+tap 1. The shape of an application
+wait-for Actions are names
+clean
+shot manual-chapter
+tap Actions are names
+wait-idle
+clean
+shot manual-page
+tap Back
+wait-for Declarative, not retained
+tap Back
+# Code keeps its own face, and a line that was broken says so.
+tap 0. Your own application, end to end
+wait-idle
+page next
+wait-idle
+clean
+shot manual-code
+tap Back
+# Every heading can be looked up.
+tap-id search
+type cover sensor
+tap Search
+wait-for The cover sensor
+clean
+shot manual-found
+tap The cover sensor
+wait-idle
+clean
+shot manual-heading
+# The page is there after the reader has been switched off.
+restart
+wait-idle
+expect-missing 1. The shape of an application
+tap Back
+wait-for A to Z
+tap A to Z
+wait-idle
+clean
+shot manual-letters
+tap Recent
+wait-for 10. Hardware
+clean
+shot manual-recent
+tap About
+wait-for AGPL-3.0
+expect Keep the reader awake
+expect While a page is open
+clean
+shot manual-about
+# An open page is kept on the panel unless the owner says otherwise, and the
+# choice is still there after a restart.
+tap Keep the reader awake
+wait-for The reader sleeps at the time chosen in Settings.
+clean
+shot manual-may-sleep
+tap Back
+restart
+wait-for About
+tap About
+wait-for The reader sleeps at the time chosen in Settings.
+tap Keep the reader awake
+wait-idle
+expect-missing The reader sleeps at the time chosen in Settings.

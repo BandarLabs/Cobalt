@@ -1,0 +1,74 @@
+# sweep: offline --bare --seed-root apps/morningpaper/fixtures/kept
+# A morning without Wi-Fi. The new paper cannot be made, the app says so, and
+# the paper from 24 December is there to read to its last page.
+wait-for Read the paper for Thursday 24 December
+wait-for Try again
+clean
+shot paper-offline
+tap-id read-kept
+wait-idle 30000
+clean
+shot paper-kept-front
+tap-at 790,1350
+wait-for The last lamp at Skerry Point
+clean
+shot paper-kept-contents
+page next
+wait-for In brief
+page back
+wait-for The last lamp at Skerry Point
+tap-id story-0
+wait-idle 30000
+clean
+shot paper-kept-lead
+page next
+wait-idle
+clean
+shot paper-kept-inside
+tap-id 4294967295
+wait-idle 30000
+tap-at 790,1350
+wait-for The last lamp
+page next
+wait-for In brief
+tap-id story-6
+wait-idle 30000
+clean
+shot paper-kept-brief
+page next
+page next
+page next
+wait-for The end of the paper
+expect Hill Farm Letter
+clean
+shot paper-last
+# Turning on from the last page goes nowhere.
+page next
+expect The end of the paper
+tap-id earlier
+wait-for Thursday 24 December 2026
+clean
+shot paper-earlier
+# The place is kept through a restart.
+restart
+wait-for Read the paper for Thursday 24 December
+tap-id read-kept
+wait-idle 30000
+tap-at 790,1350
+wait-for The last lamp
+tap-id settings
+wait-for Longest paper
+tap-id length-15
+tap-id front-list
+clean
+shot paper-kept-settings
+tap-id feeds
+wait-for Global Voices
+page next
+wait-idle
+page next
+wait-for Add feeds from your computer
+tap-id own
+wait-for kobo send FILE
+clean
+shot paper-add-feeds

@@ -1,0 +1,41 @@
+known: Glittering Plain
+heading: ^CHAPTER [IVXL]+:
+part: = 22
+
+Hallblithe
+A young man of the House of the Raven, who goes to look for the woman he is to marry.
+> there was once a young man of free kindred and whose name was Hallblithe
+" It has been told that there was once a young man of free kindred and whose name was Hallblithe: he was fair, strong, and not untried in battle; he was of the House of the Raven of old time.
+
+The Hostage
+A woman of the House of the Rose, whom Hallblithe loves.
+> This man loved an exceeding fair damsel called the Hostage, who was of the House of the Rose
+
+The Puny Fox; Fox
+A huge red man of the Isle of Ransom, full of tricks.
+> men call me the Puny Fox
+> Ransom
+
+The Long-hoary man; The Sea-eagle; Sea-eagle
+A very old man, sick in bed in the Isle of Ransom.
+> the Long-hoary man
++ Once a great warrior of the Ravagers, who sails with Hallblithe to be young again.
+> the Sea-eagle who bore the sword and the torch and the terror of the Ravagers over the coal-blue sea
+
+The King of the Glittering Plain [The King {the King that dieth not}]; The Undying King
+The lord of the land where nobody grows old.
+> the King that dieth not
+
+The King's daughter
+A young woman who longs for a man she has not met.
+> the King's daughter
+
+The Warden
+He keeps the Uttermost House, at the edge of the land.
+> Warden
+> Uttermost House
+
+The Erne {who was called the Erne of the Sea-eagles}
+The chief of the Ravagers.
+> who was called the Erne of the Sea-eagles
+> Ravagers

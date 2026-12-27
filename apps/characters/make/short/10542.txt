@@ -1,0 +1,42 @@
+heading: ^[IVX]+$
+part: = 17
+
+The bo'sun
+He commands the lifeboat, and keeps its men alive.
+> a cry from the bo'sun, who had the command of the lifeboat
+
+Josh
+The eldest apprentice, in charge of the other boat.
+> Josh, the eldest 'prentice, who had the charge of our boat
+
+George
+The youngest apprentice, a friend of the man who tells the story.
+> George, the youngest 'prentice boy, who had his seat beside me
+
+Job
+An ordinary seaman.
+> that Job, the ordinary seaman, discovered the island
+
+Jessop
+A sailor who proposes flying a kite over the ship in the weed.
+> Then he bade the man, Jessop by name, who had proposed to fly a kite over the vessel in the weed
+
+Tompkins
+A sailor lost in the valley.
+> Tompkins, that being the name of the lost man
+
+The weed men
+The creatures that come out of the weed at night.
+> I knew that the weed men were upon us
+
+Mary Madison; Mistress Madison
+A girl on the ship in the weed, niece to the captain's wife.
+> niece to the captain's wife, and named Mary Madison
+
+The buxom woman {a very buxom woman}
+One of the women on the ship in the weed, large and kind.
+> a very buxom woman took me into her arms
+
+The second mate {the second mate, who was the only officer remaining}
+The only officer left on the ship in the weed.
+> the second mate, who was the only officer remaining to them

@@ -40,6 +40,11 @@ tap-id sleep-picture-next
 wait-for Reading life
 tap-id sleep-picture-next
 wait-for Through the day
+expect Poem of the day
+expect Chess puzzle
+tap Front page
+wait-for Open it once first
+shot wallpapers-front-page
 tap Through the day
 wait-for 19:00 stars
 shot wallpapers-schedule

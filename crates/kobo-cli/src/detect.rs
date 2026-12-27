@@ -103,7 +103,7 @@ impl Companion {
             Self::Flashcards => "study decks",
             Self::Fanshelf => "EPUB books",
             Self::Needles => "knitting patterns",
-            Self::MusicStand => "sheet music",
+            Self::MusicStand => "sheet music and chord sheets",
             Self::Vault => "Markdown notes",
             Self::Books => "books and documents",
         }
@@ -203,6 +203,10 @@ pub fn candidates(path: &Path) -> Vec<Companion> {
             ) => &[Companion::Books],
             Some("md" | "markdown") => &[Companion::Vault],
             Some("pdf") => &PDF,
+            // Not `pro` and `txt`, which Music Stand also takes: those are
+            // other things as often as they are songs, so they go there only
+            // when `--to` says so.
+            Some("cho" | "crd" | "chopro" | "chordpro" | "setlist") => &[Companion::MusicStand],
             _ => &[],
         };
         if !companions.is_empty() {
@@ -219,8 +223,8 @@ const PDF: [Companion; 3] = [Companion::MusicStand, Companion::Needles, Companio
 /// The companions a folder could go to, from what it holds.
 ///
 /// Notes make it a Vault folder, even with pictures or books beside them,
-/// because an Obsidian vault keeps its attachments there. PDFs make it a set
-/// of scores. EPUBs with no notes make it a folder of books, and with PDFs
+/// because an Obsidian vault keeps its attachments there. PDFs and chord
+/// sheets make it a set of music. EPUBs with no notes make it a folder of books, and with PDFs
 /// beside them it is a question for the owner, as notes and PDFs are.
 /// Pictures with none of those make it an album. Text and HTML files decide
 /// only when nothing else does: a stray `README.txt` in an album or beside a
@@ -254,7 +258,8 @@ pub fn folder_candidates(folder: &Path) -> Vec<Companion> {
             match candidates(&path).as_slice() {
                 [Companion::Vault] => notes = true,
                 [Companion::Frame] => pictures = true,
-                [Companion::MusicStand, Companion::Needles, Companion::Books] => scores = true,
+                [Companion::MusicStand]
+                | [Companion::MusicStand, Companion::Needles, Companion::Books] => scores = true,
                 [Companion::Books] if is_page(&path) => texts = true,
                 [Companion::Books] => books = true,
                 _ => {}
@@ -373,8 +378,8 @@ pub fn choose(candidates: &[Companion], app: Option<&str>) -> Result<Companion, 
         [only] => Ok(*only),
         [] => Err(ChooseError::Message(crate::console::unsupported(
             "No app opens this kind of file. Send understands EPUB books, text and HTML \
-             documents, photos, PDFs, Markdown notes, OPML subscription lists, CBZ comics, \
-             story files and APKG or COLPKG decks. If you know which app should open it, \
+             documents, photos, PDFs, ChordPro songs, Markdown notes, OPML subscription lists, \
+             CBZ comics, story files and APKG or COLPKG decks. If you know which app should open it, \
              name it with --to APP.",
         ))),
         several => Err(ChooseError::Ambiguous(several.to_vec())),
@@ -408,6 +413,26 @@ mod tests {
             candidates(&named_path("Notes.Markdown")),
             [Companion::Vault]
         );
+    }
+
+    #[test]
+    fn a_chord_sheet_goes_to_music_stand_and_plain_text_only_when_told() {
+        for name in ["a.cho", "a.CRD", "a.chopro", "a.chordpro", "gig.setlist"] {
+            assert_eq!(
+                candidates(&named_path(name)),
+                [Companion::MusicStand],
+                "{name}"
+            );
+        }
+        assert_eq!(candidates(&named_path("song.txt")), [Companion::Books]);
+        assert!(candidates(&named_path("song.pro")).is_empty());
+        for file in ["song.txt", "song.pro"] {
+            let found = candidates(&named_path(file));
+            assert_eq!(
+                choose(&found, Some("musicstand")).expect("by name"),
+                Companion::MusicStand
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,33 @@
+with: rules
+tenths: yes
+from: ^Tip Manufactures a Pumpkinhead$
+
+Tip
+" In the Country of the Gillikins, which is at the North of the Land of Oz, lived a youth called Tip.
+
+Mombi; Old Mombi
+" This boy remembered nothing of his parents, for he had been brought when quite young to be reared by the old woman known as Mombi, whose reputation, I am sorry to say, was none of the best.
+
+The Scarecrow
+" She got blown to the Land of Oz by a cyclone, and while she was here the Scarecrow and the Tin Woodman accompanied her on her travels.
+
+The Tin Woodman; Nick Chopper
+" the Tin Woodman rules, everything is yellow.
+
+Jack Pumpkinhead; Jack
+" Jack Pumpkinhead stepped back a pace, at this, and said in a reproachful voice
+
+The Saw-Horse
+" The Saw-Horse, finding himself alive, seemed even more astonished than Tip.
+
+General Jinjur; Jinjur
+" Jinjur spoke these words with an eagerness and decision that proved she was in earnest.
+
+Glinda; Glinda the Good; The Sorceress
+" Glinda the Good, who rules the Quadlings, sent her home again,
+
+The Woggle-Bug
+" Are you really a Woggle-Bug?
+
+The Gump
+" This Gump resembled an Elk’s head, only the nose turned upward in a saucy manner

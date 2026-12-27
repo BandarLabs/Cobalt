@@ -1,0 +1,28 @@
+# Solving Easy 1 in the fewest pushes by taps alone, then going on.
+wait-for-id game-more
+expect Pushes 0 · Fewest 5
+tap-id cell-23
+tap-id cell-16
+tap-id cell-24
+tap-id cell-17
+tap-id cell-16
+tap-id cell-23
+tap-id cell-17
+tap-id cell-18
+tap-id cell-23
+tap-id cell-16
+expect Solved in 5 pushes
+expect 1 of 92 Easy solved
+expect That is the fewest there is.
+expect Next level
+shot solved
+tap-id levels
+expect 1 of 92 solved
+shot ticked
+tap Back
+tap-id next
+expect Easy 2
+restart
+wait-for-id game-more
+expect Easy 2
+shot next

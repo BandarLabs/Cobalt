@@ -1,0 +1,18 @@
+[package]
+name = "kobo-knownwords"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-doc = { path = "../../crates/kobo-doc" }
+kobo-gloss = { path = "../../crates/kobo-gloss" }
+kobo-inbox = { path = "../../crates/kobo-inbox" }
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-text = { path = "../../crates/kobo-text" }
+kobo-ui = { path = "../../crates/kobo-ui" }
+
+[lints]
+workspace = true

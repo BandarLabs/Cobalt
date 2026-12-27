@@ -43,6 +43,8 @@ struct ReaderToolTests {
                     guard let command = step.command, command.hasPrefix("kobo ") else { continue }
                     if command == "kobo setup" || command.hasPrefix("kobo pair ") { continue }
                     if command == "kobo connect \(app.id)", accounts.contains(app.id) { continue }
+                    // Send offers a file to the apps that take it.
+                    if command.hasPrefix("kobo send "), command.hasSuffix(" --to \(app.id)"), PanelApp(rawValue: app.id) == nil { continue }
                     let tool = try #require(PanelApp.setupTool(command), "No Reader Tool for \(app.id) — \(command)")
                     #expect(tool == .access || tool.rawValue == app.id || (app.id == "deck" && tool == .sidekick))
                 }
@@ -51,6 +53,8 @@ struct ReaderToolTests {
         #expect(Set(PanelApp.allCases.filter { $0 != .access && $0 != .receive }.map(\.rawValue)).isSubset(of: seen))
         #expect(PanelApp.setupTool("echo kobo deck") == nil)
         #expect(PanelApp.setupTool("kobo unknown") == nil)
+        #expect(PanelApp.setupTool("kobo send ~/Music/song.cho --to musicstand") == .musicstand)
+        #expect(PanelApp.setupTool("kobo send ~/Downloads/game.sgf --to go") == nil)
     }
 
     @Test("Only the selected Kobo contributes tools and the shared tools appear once")

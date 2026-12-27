@@ -1,0 +1,240 @@
+title: Vanity Fair
+author: William Makepeace Thackeray
+part: = 67
+
+1 Amelia Sedley
+1 = Amelia
+3 = Emmy
+25 = Mrs. Osborne
+1 : A stockbroker's daughter, gentle and well loved, leaving school.
+4 : A stockbroker's daughter, gentle and well loved, attached to George Osborne.
+
+1 Becky Sharp
+2 = Rebecca Sharp
+2 = Rebecca
+1 = Becky
+1 = Miss Sharp
+19 = Mrs. Rawdon Crawley
+1 : An orphan who has taught French at the school, clever and poor.
+
+1 Miss Pinkerton
+11 = Barbara Pinkerton
+1 : The grand headmistress of a school on Chiswick Mall.
+
+1 Miss Jemima
+1 = Jemima
+1 = Jemima Pinkerton
+1 : Miss Pinkerton's kind sister.
+
+1 Miss Swartz
+1 : A rich girl from St. Kitt's, Amelia's schoolfellow.
+
+1 John Sedley
+2 = Mr. Sedley
+1 : Amelia's father, a merchant in Russell Square.
+
+1 Mrs. Sedley
+1 : Amelia's mother.
+
+1 Sambo
+1 : The Sedleys' servant.
+
+2 Joseph Sedley
+2 = Joseph
+4 = Jos
+3 : Amelia's brother, stout, vain and shy, home from India.
+
+2 Sir Pitt Crawley
+2 = Sir Pitt
+7 : A rich baronet, rough and mean, of Queen's Crawley in Hampshire.
+
+4 Mrs. Blenkinsop
+4 : The Sedleys' housekeeper.
+
+4 George Osborne
+4 : A young man the Sedleys have known since he was a child.
+5 : A young officer, the son of a rich merchant, attached to Amelia.
+
+5 Mr. Osborne
+21 = Old Osborne
+14 = John Osborne
+5 : George's father, a rich merchant.
+
+5 William Dobbin
+5 = Dobbin
+5 = Captain Dobbin
+35 = Major Dobbin
+5 = Figs
+5 : An officer in George Osborne's regiment and his friend since school, awkward and loyal.
+
+5 Cuff
+5 : The cock of Dr. Swishtail's school, who fights Dobbin.
+
+7 Mrs. Tinker
+7 = Tinker
+7 : The charwoman in Sir Pitt's London house.
+
+7 Rawdon Crawley
+7 = Rawdon
+11 = Captain Crawley
+33 = Colonel Crawley
+8 : Sir Pitt's second son, an officer who plays high.
+
+7 Bute Crawley
+7 = Reverend Bute Crawley
+7 : Sir Pitt's brother, a country rector.
+
+8 Lady Crawley
+9 = Rose Dawson
+8 : Sir Pitt's second wife, an ironmonger's daughter, whom nobody notices.
+
+8 Pitt Crawley
+8 = Mr. Crawley
+8 = Mr. Pitt
+8 : Sir Pitt's eldest son, proper and pious.
+
+8 Rose Crawley
+8 = Rose
+8 : One of Sir Pitt's young daughters.
+
+8 Violet
+8 : One of Sir Pitt's young daughters.
+
+8 Horrocks
+8 = Mr. Horrocks
+8 : Sir Pitt's butler.
+
+8 Hodson
+8 = Mr. Hodson
+8 : Sir Pitt's man on the estate.
+
+9 Mrs. Bute Crawley
+9 = Mrs. Bute
+9 : The Rector's wife, who manages him.
+
+9 Miss Crawley
+11 = Matilda
+9 : Sir Pitt's rich unmarried half-sister, courted by the whole family.
+
+9 Lady Jane Sheepshanks
+9 = Lady Jane
+9 : Lord Southdown's third daughter, courted by Mr. Pitt Crawley.
+
+11 Firkin
+11 = Mrs. Firkin
+11 : Miss Crawley's maid.
+
+11 Miss Briggs
+11 = Briggs
+11 : Miss Crawley's companion, who puts up with a great deal.
+
+12 Miss Osborne
+23 = Jane Osborne
+12 : George's elder sister.
+
+12 Maria Osborne
+12 = Maria
+12 : George's younger sister.
+
+12 Miss Wirt
+12 : The Osborne sisters' governess.
+
+12 Frederick Bullock
+20 = Fred Bullock
+12 : A young man from a bank, attentive to Maria.
+
+13 Mr. Chopper
+13 = Chopper
+13 : Mr. Osborne's clerk.
+
+13 Peggy O'Dowd
+25 = Mrs. O'Dowd
+13 = Mrs. Major O'Dowd
+13 : Wife of the major of George's regiment.
+
+13 Glorvina
+13 : Mrs. O'Dowd's sister.
+
+13 Ensign Stubble
+13 = Stubble
+13 : A young officer in George's regiment.
+
+17 Mr. Clapp
+17 : Mr. Sedley's clerk.
+
+22 Mrs. Clapp
+22 : The clerk's wife.
+
+25 General Tufto
+25 = Tufto
+25 : The general Rawdon Crawley serves as aide-de-camp.
+
+27 Major O'Dowd
+27 : The major of George's regiment.
+
+28 Isidor
+28 : Jos Sedley's servant abroad.
+
+28 Lady Bareacres
+28 : A countess who travels in style.
+
+31 Pauline
+31 : The cook in the house at Brussels.
+
+32 Regulus
+32 = Van Cutsum
+32 : A young Belgian soldier, Pauline's admirer.
+
+33 Lady Southdown
+33 : Lady Jane's mother, who doctors bodies and souls.
+
+34 James Crawley
+34 : Bute Crawley's son, just from college.
+
+35 Little Georgy
+35 = Georgy
+35 : Amelia's baby son.
+
+36 Little Rawdon
+36 : Becky's young son.
+
+37 Raggles
+37 = Mr. Raggles
+37 : Miss Crawley's old butler, who lets a house in Mayfair.
+
+37 Lord Steyne
+44 = Marquis of Steyne
+37 : A rich nobleman of bad reputation.
+
+38 Mary Clapp
+38 : The Clapps' daughter.
+
+38 Mr. Binny
+38 : A mild curate.
+
+45 Lady Steyne
+45 : Lord Steyne's wife.
+
+51 Wenham
+51 = Mr. Wenham
+51 : A lawyer and wit, Lord Steyne's right-hand man.
+
+51 Mr. Wagg
+51 = Wagg
+51 : A diner-out at great houses.
+
+54 Captain Macmurdo
+54 = Macmurdo
+54 : An old comrade of Rawdon Crawley's.
+
+56 Mr. Veal
+56 = Lawrence Veal
+56 : A clergyman who keeps a school in Bloomsbury.
+
+62 Tapeworm
+63 = Lord Tapeworm
+62 : A British diplomat at a small German court.
+
+64 Major Loder
+64 = Loder
+64 : A gambler met abroad.

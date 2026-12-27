@@ -2,6 +2,9 @@
 wait-for-id game-more
 expect Sudoku · Easy 1
 expect Choose a square · 53 left
+expect Killer Sudoku
+clean
+shot sudoku-first
 # Undo is first at the foot, and says so when there is nothing to undo.
 tap-id game-undo
 wait-idle
@@ -62,6 +65,7 @@ tap Next
 expect original puzzles at each difficulty
 expect-missing Use 1–9 once
 clean
+expect Killer Sudoku is the other kind of puzzle here
 shot sudoku-help-2
 tap Previous
 expect Use 1–9 once

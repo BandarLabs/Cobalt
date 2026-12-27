@@ -1,0 +1,12 @@
+# A save that fails is said over the table, and trying again clears it.
+wait-for Start deal 1
+scenario storage-full
+tap-id start
+wait-for This game is not saved.
+shot mahjong-not-saved
+scenario normal
+tap-id retry-save
+wait-idle
+expect-missing This game is not saved.
+restart
+wait-for Diamond 1

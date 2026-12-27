@@ -1,0 +1,32 @@
+{
+  "id": "pictureschedule",
+  "display_name": "Picture Schedule",
+  "short_label": "Picture Schedule",
+  "summary": "Show what is now and what is next in pictures, one step at a time.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "checklist",
+  "capabilities": [],
+  "setup": {
+    "steps": [
+      {
+        "text": "The app has its own symbols and can be used without this. To add a photo, name the file with the words to show under it, such as Swimming pool.jpg."
+      },
+      {
+        "text": "Make the photo no more than about 1600 pixels wide, then send it. It is under Your photos the next time you open Picture Schedule.",
+        "command": "kobo send ~/swimming-pool.jpg --to pictureschedule"
+      }
+    ]
+  },
+  "companion": {
+    "receives": [
+      {
+        "types": ["jpg", "jpeg", "png"],
+        "one": "photo",
+        "many": "photos",
+        "max_kb": 4096,
+        "keep": "many"
+      }
+    ]
+  }
+}

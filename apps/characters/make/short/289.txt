@@ -1,0 +1,91 @@
+heading: ^[IVX]+\.$
+part: = 12
+
+The Mole; Mole; Moly
+He leaves his spring-cleaning for the open air and finds the river.
+> The Mole had been working very hard all the morning
+" The Mole had been working very hard all the morning, spring-cleaning his little home.
+
+The Water Rat; The Rat; Ratty; Rat
+He lives by the river, rows a boat and writes verses.
+> It was the Water Rat!
+> By it and with it and on it and in it,
+" The Water Rat, like the good little fellow he was, sculled steadily on and forebore to disturb him.
+
+The Otter; Otter
+A friend of the Rat's on the river.
+> the Otter hauled himself out and shook the water from his coat
++ A friend of the Rat's on the river, and the father of Portly.
+> Little Portly is missing again; and you know what a lot his father thinks of him
+" A broad glistening muzzle showed itself above the edge of the bank, and the Otter hauled himself out and shook the water from his coat.
+
+The Badger; Badger
+He lives in the middle of the Wild Wood and does not care for company.
+> He lives right in the heart of it
+> Simply hates Society!
+" The Badger trotted forward a pace or two; then grunted, "H'm! Company," and turned his back and disappeared from view.
+
+The Toad; Toad; Mr. Toad; Toady
+A rich animal who takes up one craze after another.
+> In his brand-new wager-boat
+> Once, it was nothing but sailing
++ The rich owner of Toad Hall, who takes up one craze after another.
+> Toad is rather rich, you know, and this is really one of the nicest houses
+" "Glorious, stirring sight!" murmured Toad, never offering to move.
+
+The hedgehogs
+Two young ones who lost their way to school in the snow and came to the Badger's kitchen.
+> two young hedgehogs sitting on a bench at the table
+> we was trying to find our way to school
+" The hedgehogs dropped their spoons, rose to their feet, and ducked their heads respectfully as the two entered.
+
+Billy {Me and little Billy here}
+The smaller of the two hedgehogs.
+> sent Billy, the smaller hedgehog
+
+The field-mice
+Small carol singers who come to the Mole's door in winter.
+> eight or ten little fieldmice stood in a semicircle
+
+The Chairman of the Bench of Magistrates {observed the Chairman of the Bench of Magistrates}
+He tries Toad for taking the motor-car.
+> observed the Chairman of the Bench of Magistrates cheerfully
+
+The gaoler {an ancient gaoler sat fingering}
+An old man with a bunch of keys, who has Toad in his charge.
+> an ancient gaoler sat fingering a bunch of mighty keys
+
+Portly; Little Portly
+The Otter's small son.
+> Little Portly is missing again; and you know what a lot his father thinks of him
+
+The gaoler's daughter
+A kind girl who is fond of animals and brings Toad his tea.
+> Now the gaoler had a daughter, a pleasant wench and good-hearted
+> She was particularly fond of animals
+" Now the gaoler had a daughter, a pleasant wench and good-hearted, who assisted her father in the lighter duties of his post.
+
+The washerwoman {an aunt who is a washerwoman}
+The aunt of the gaoler's daughter. She does the washing for the prison.
+> I have an aunt who is a washerwoman; she does the washing for all the prisoners in this castle
+
+The engine-driver
+A driver on the railway, who takes Toad up without a ticket.
+> said the good engine-driver
+
+The Sea Rat; The wayfarer {The wayfarer, as he reached him}
+A rat of the sea, on foot from farm to harbour, who tells the Rat about the South.
+> I'm a seafaring rat, I am
+" The wayfarer was lean and keen-featured, ... in his neatly-set well-shaped ears.
+
+The barge-woman
+A stout woman who gives Toad a lift on the canal.
+> its sole occupant a big stout woman wearing a linen sun-bonnet
+
+The gipsy {the gipsy sat and smoked}
+A man with a caravan who offers to buy a horse.
+> Want to sell that there horse of yours?
+
+The Chief Weasel
+The leader of the weasels of the Wild Wood.
+> It's somebody's birthday—the Chief Weasel's

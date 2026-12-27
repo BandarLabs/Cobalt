@@ -1,0 +1,37 @@
+# sweep: --bare
+# A text sent from the computer, its language, and taking it off again.
+wait-for La Parure
+tap-id add
+wait-for kobo send
+clean
+shot knownwords-add
+tap Back
+wait-idle
+companion send apps/knownwords/data/de.txt --to knownwords --sim
+lifecycle background
+lifecycle foreground
+wait-for Added de.
+clean
+shot knownwords-added
+tap-id text-0
+wait-for New words have dots
+tap Read
+wait-for new words known
+tap-id menu
+wait-for Language
+tap Language
+wait-for Language of the text
+clean
+shot knownwords-language
+tap Back
+wait-idle
+tap-id menu
+wait-for Remove
+shot knownwords-own-options
+tap Remove
+wait-for Remove de?
+clean
+shot knownwords-remove
+tap-id remove-now
+wait-for La Parure
+expect-missing Added de.

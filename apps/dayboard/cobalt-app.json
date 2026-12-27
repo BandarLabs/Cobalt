@@ -1,0 +1,35 @@
+{
+  "id": "dayboard",
+  "display_name": "Day Board",
+  "short_label": "Day Board",
+  "summary": "Show the day, the date and notes from family in large type.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "clock",
+  "capabilities": [
+    "network",
+    "keep-awake"
+  ],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "ics"
+        ],
+        "one": "calendar file",
+        "many": "calendar files",
+        "max_kb": 1024,
+        "keep": "many"
+      },
+      {
+        "types": [
+          "txt"
+        ],
+        "one": "list of notes",
+        "many": "lists of notes",
+        "max_kb": 64,
+        "keep": "many"
+      }
+    ]
+  }
+}

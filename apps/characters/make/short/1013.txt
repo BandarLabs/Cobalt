@@ -1,0 +1,54 @@
+heading: ^[IVX]+\.$
+part: = 26
+
+Mr. Bedford; Bedford
+He tells the story. He has failed in business and has gone to Lympne to write a play.
+> Mr. Bedford Meets Mr. Cavor at Lympne
+> cantankerous creditor
+> to write a play
+" It seemed to me, at last, that there was nothing for it but to write a play, unless I wanted to drudge for my living as a clerk.
+
+Mr. Cavor; Cavor
+A little man of science, who is making a substance that cuts off gravity.
+> He was a short, round-bodied, thin-legged little man, with a jerky quality in his motions
+> gravit
+" He was a short, round-bodied, thin-legged little man, with a jerky quality in his motions
+
+Spargus
+One of Cavor's three assistants, once a sailor. He does the cooking and the metal work.
+> One, Spargus, who did the cooking and all the metal work, had been a sailor
+
+Gibbs
+One of Cavor's three assistants, a joiner.
+> a second, Gibbs, was a joiner
+
+The Selenites; Selenites; The Selenite; Selenite
+The people of the moon, who live inside it.
+> Selenite
+> mooncalf
+" We crawled, as it seemed, a long time before we saw either Selenite or mooncalf, though we heard the bellowing and gruntulous noises of these latter continually drawing nearer to us.
+
+Tommy Simmons
+A little boy on the beach at Littlestone.
+> a lean little boy, with a penetrating sniff
+> Littlestone
+> Tommy Simmons
+
+Mr. Julius Wendigee; Mr. Wendigee
+A Dutch electrician who works with wireless messages.
+> Mr. Julius Wendigee
+> Dutch electrician
+
+The Grand Lunar
+The master of the moon.
+> the Grand Lunar, who is Master of the Moon
+
+Phi-oo
+One of the two Selenites who learn English from Cavor.
+> Cavor speaks of them as Phi-oo and Tsi-puff
+> English
+
+Tsi-puff
+The other of the two Selenites who learn English from Cavor.
+> Cavor speaks of them as Phi-oo and Tsi-puff
+> English

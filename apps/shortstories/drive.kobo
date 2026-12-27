@@ -1,0 +1,85 @@
+# sweep: offline
+# The front: the story for tonight, the four lengths and the ways to the
+# others. It is a drawn page, so what is on it is looked for by its actions.
+wait-for-id kinds
+clean
+shot shortstories-front
+# The kinds of story, each with a few of its titles.
+tap-id kinds
+wait-for Kinds of story
+clean
+shot shortstories-kinds
+tap-id kind-0
+wait-for Ghosts
+clean
+shot shortstories-ghosts
+tap-id list-later
+wait-idle
+tap-id list-earlier
+wait-idle
+# The same kind, ten minutes at the most.
+tap-id band-0
+wait-idle
+clean
+shot shortstories-ghosts-ten
+tap Back
+wait-for Kinds of story
+tap Back
+wait-for-id kinds
+# A length shows what there is of it.
+tap-id band-1
+wait-for Kinds of story
+clean
+shot shortstories-twenty
+tap Back
+wait-for-id authors
+tap-id authors
+wait-for By author
+clean
+shot shortstories-authors
+tap-id list-later
+wait-idle
+clean
+tap Back
+wait-for-id kind-11
+tap-id kind-11
+wait-for For reading aloud
+clean
+shot shortstories-aloud
+# The stories of a page can be fetched for a journey, after asking.
+tap-id keep-shelf
+wait-for Fetch the stories on this page?
+clean
+shot shortstories-fetch-page
+tap Not now
+wait-for For reading aloud
+tap Back
+wait-for-id here
+tap-id here
+wait-for Stories you open are kept here
+clean
+shot shortstories-nothing-here
+tap Back
+wait-for-id about
+tap-id about
+wait-for About
+clean
+shot shortstories-about
+tap Back
+# A story is found by its title or its author.
+wait-for-id find
+tap-id find
+wait-for Title or author
+type chekhov dog
+tap-id kb.enter
+wait-for-id story-lady-with-the-dog
+clean
+shot shortstories-found
+# It needs the network the first time, and says so without one.
+scenario offline
+tap-id story-lady-with-the-dog
+wait-for Wi-Fi
+clean
+shot shortstories-offline
+tap Back
+wait-for-id story-lady-with-the-dog

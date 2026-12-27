@@ -1,0 +1,61 @@
+# A reader with no calendar: a week is typed on it, then one is sent from the
+# computer. Nothing here depends on the day it runs on. To see a school
+# morning, start the simulator with KOBO_SIM_CLOCK_MILLIS=1797411600000.
+wait-for No calendars yet
+tap Add a timetable
+wait-for Type a week
+expect kobo send FILE
+clean
+shot timetable-add
+tap Type a week
+wait-for Add to Monday
+clean
+shot timetable-day-empty
+tap Add to Monday
+wait-for Type here
+type 9-10 maths, room 12
+tap Save
+wait-for 09:00 to 10:00, room 12
+clean
+shot timetable-day-typed
+tap-id later
+wait-for Add to Tuesday
+tap Back
+wait-for maths
+clean
+shot timetable-typed
+tap-id this-table
+wait-for No name
+clean
+shot timetable-own-page
+tap Back
+wait-for maths
+tap Calendars
+wait-for 1 entry
+clean
+shot list-timetable-only
+tap Add a timetable
+wait-for Type a week
+companion send apps/calendar/fixtures/maya.csv --to calendar --sim
+tap Check for a sent file
+wait-for Next
+expect maya
+clean
+shot timetable-week
+tap-id column-3
+wait-for History
+clean
+shot timetable-day
+tap Maths
+wait-for Where
+clean
+shot timetable-entry
+tap Back
+wait-for History
+tap Back
+wait-for Next
+tap Today
+wait-idle
+expect-missing No calendars yet
+clean
+shot today-timetable-only

@@ -1,25 +1,53 @@
-# An empty stand points at the companion push command.
-wait-for Music Stand
-wait-for Your stand is empty
+# A stand with nothing sent to it has music to play, and no command to type.
+wait-for Included
+expect A Home on the Range
+expect Traditional · words and chords
+expect Minuet in G
+expect-missing kobo
 clean
-shot musicstand-empty
-# The empty stand names only the push: setup and pairing are the setup steps.
-expect kobo musicstand push score.pdf
-expect-missing kobo musicstand init
-expect-missing kobo pair
-expect Check for scores
-tap Check for scores
-wait-for Your stand is empty
-expect-missing Library
+shot musicstand-first
+# An included score opens and turns with nothing sent.
+tap Prelude, Cello Suite No. 1
+wait-for Turning pages
+clean
+shot musicstand-turning
+tap Start playing
+wait-for-id next
+clean
+shot musicstand-prelude
+# The first press turns the top half and the second the rest of the page.
+input gpio 1 194 1
+wait-idle
+shot musicstand-prelude-half
+input gpio 1 194 1
+wait-idle
+shot musicstand-prelude-next
+# There is no page after it to turn to.
+input gpio 1 194 1
+wait-for Last page.
+shot musicstand-prelude-last
+input gpio 1 193 1
+wait-idle
+tap-at 536 724
+wait-for-id leave
+expect 1 of 2
+expect-missing half
+shot musicstand-prelude-menu
+tap-id leave
+wait-for Included
+tap Add music
+wait-for Check for music
+tap Check for music
+wait-for Nothing new has arrived from your computer.
+expect Included
 # A score sent while the stand is open shows up when the owner comes back to
-# Music Stand, as the about page promises, with no Check needed.
+# Music Stand, with no Check needed.
 companion musicstand push scripts/fixtures/musicstand/Minuet --sim
 lifecycle background
 lifecycle foreground
-wait-for Library
-expect Minuet
+wait-for Minuet
 expect 2 pages
-expect-missing Your stand is empty
+expect-missing Included
 clean
 shot musicstand-arrived
 # A push that fails on one file still adds the rest, and the library says

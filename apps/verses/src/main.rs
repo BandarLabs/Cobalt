@@ -1,6 +1,7 @@
 //! Daily public-domain poetry with an offline shelf and `PoetryDB` search.
 use kobo_sdk::clock::{Clock, Snapshot, SystemClock};
 use kobo_sdk::keyboard::{TextEntry, Typing};
+use kobo_sdk::sleep_page::SleepPage;
 use kobo_sdk::verse::VerseSetting;
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, Glyph, Header, KoboApp, Screen, ScreenBuilder,
@@ -16,7 +17,7 @@ const SETTINGS: &str = "settings";
 /// The search box, which raises the reader's keyboard when it is tapped.
 const SEARCH_FIELD: &str = "search-field";
 const SEARCH_LIMIT: u32 = 512 * 1024;
-const USER_AGENT: &str = "Cobalt Verses/0.1";
+const USER_AGENT: &str = "Cobalt Verses/0.1 (https://github.com/BandarLabs/Cobalt)";
 /// The quote card as it is shown while it is saved, in pixels and in the
 /// millimetres of panel it may take: half the panel, so its words still
 /// read and the line saying where it goes fits under it.
@@ -76,6 +77,8 @@ impl Poem {
 }
 
 mod corpus;
+mod sleep;
+mod sleep_order;
 use corpus::CORPUS;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Hash)]
@@ -1891,7 +1894,28 @@ fn title_rank(title: &str, query: &str) -> u8 {
 impl KoboApp for Verses {
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(SETTINGS);
+        context.store().load(SleepPage::KEY);
         self.show(context);
+    }
+
+    /// The poems left for the sleeping reader are read back only to see
+    /// whether they already start today.
+    fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key != SleepPage::KEY {
+            self.on_store(context, result);
+        } else if let (StoreResult::Loaded { value, .. }, Some(today)) =
+            (result, SleepPage::today())
+        {
+            sleep::leave(context, value.as_deref(), today);
+        }
+    }
+
+    /// `on_store` takes any refusal for a favourite that was not kept, and a
+    /// sleep page that was not kept is no loss to the poem on screen.
+    fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key != SleepPage::KEY {
+            self.on_store(context, result);
+        }
     }
 
     /// The blob a card is written into answers here rather than in `on_store`,

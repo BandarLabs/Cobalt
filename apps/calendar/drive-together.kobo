@@ -1,0 +1,33 @@
+# sweep: offline --bare --seed-root apps/calendar/fixtures/together
+# A family's calendar and two timetables, one of them a week written as plain
+# text, were sent while the app was closed. The page of a day has all of them. To see the day the files were made for, start the
+# simulator with KOBO_SIM_CLOCK_MILLIS=1797411600000.
+wait-for Maya
+tap Today
+wait-idle
+clean
+shot together-today
+tap-id later
+wait-idle
+clean
+shot together-tomorrow
+tap-id later
+wait-idle
+tap-id later
+wait-idle
+tap-id later
+wait-idle
+clean
+shot together-later
+tap Week
+wait-idle
+clean
+shot together-week
+tap Calendars
+wait-for Timetable, 29 entries
+clean
+shot together-list
+tap Family
+wait-for Make a timetable of its week
+clean
+shot one-that-repeats

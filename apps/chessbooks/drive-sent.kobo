@@ -1,0 +1,34 @@
+# A file of games sent from the computer. This route needs `kobo send`.
+wait-for Chess Fundamentals
+companion send apps/chessbooks/fixtures/two-games.pgn --to chessbooks --sim
+lifecycle background
+lifecycle foreground
+wait-for 2 games
+clean
+shot chessbooks-sent
+tap-id file-1
+wait-for Adolf Anderssen
+clean
+shot chessbooks-sent-list
+tap Find
+type kieseritzky
+# The key at the foot of the keyboard, since the title says Find as well.
+tap-at 966,1330
+wait-for 1 game with
+clean
+shot chessbooks-sent-found
+tap-id 4294967295
+tap-id game-1
+page next
+page next
+page next
+page next
+wait-for is the usual reply
+clean
+shot chessbooks-sent-line
+tap-id 4294967295
+tap Remove
+wait-for Remove this file?
+clean
+shot chessbooks-sent-remove
+tap Keep

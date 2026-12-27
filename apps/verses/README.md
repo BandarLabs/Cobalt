@@ -30,6 +30,11 @@ A public-domain poem each day, set as a reading page.
   of each poet's poems are here.
 - Search [PoetryDB](https://poetrydb.org/) by title, poet or line, and keep
   poems you find as offline favourites.
+- **Poem of the day** is a sleep screen, off until it is picked in Settings.
+  It shows one whole short poem a day from 226 of the bundled ones that fit a
+  page, in an order of its own that keeps a poet from coming back within a
+  week. Opening Verses leaves a month of them on the reader, and the reader
+  shows them with Verses closed and Wi-Fi off.
 - Translations appear only when the translation itself is in the public
   domain.
 
@@ -43,6 +48,9 @@ A public-domain poem each day, set as a reading page.
 cargo test -p kobo-verses
 python3 scripts/check-apps-sim.py verses
 ```
+
+`make/sleep_order.py` chooses and orders the poems for the sleep screen and
+writes `src/sleep_order.rs`. Run it again after changing the shelf.
 
 The simulator check builds the app, opens it in a fresh simulator and plays
 `drive.kobo`.

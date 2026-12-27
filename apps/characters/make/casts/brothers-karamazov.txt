@@ -1,0 +1,206 @@
+Fyodor Pavlovitch Karamazov; Fyodor Pavlovitch
+A landowner, father of the three brothers. He has made money, neglected his sons and played the buffoon.
+> Karamazov, a land owner well known in our district
+> had three sons, the eldest, Dmitri
+
+Dmitri Fyodorovitch; Dmitri; Mitya; Mitenka
+The eldest son, by the first wife. An officer, always short of money, and at odds with his father over his inheritance.
+> the eldest, Dmitri, by his first wife
+> the only one of Fyodor Pavlovitch's three sons who grew up in the belief that he had property
+
+Ivan Fyodorovitch; Ivan
+The second son, educated at the university, a writer of articles that are talked about.
+> and two, Ivan and Alexey, by his second
+> Ivan Fyodorovitch always kept up his connection with them
+
+Alexey Fyodorovitch Karamazov; Alexey; Alexey Fyodorovitch; Alyosha
+The youngest son, by the second wife.
+> Alexey Fyodorovitch Karamazov was the third son
++ The youngest son, twenty years old, living in the monastery as a novice.
+> He was only twenty, his brother Ivan was in his twenty-fourth year
+> monastery
+
+Adelaida Ivanovna; Adelaida Ivanovna Miusov
+Fyodor Pavlovitch's first wife and Dmitri's mother.
+> Fyodor Pavlovitch's first wife, Adelaida Ivanovna
+
+Sofya Ivanovna
+Fyodor Pavlovitch's second wife, mother of Ivan and Alexey.
+> He took this second wife, Sofya Ivanovna
+
+Pyotr Alexandrovitch Miusov; Miusov {Pyotr Alexandrovitch Miusov}
+A cousin of Dmitri's mother, a landowner who has lived long in Paris.
+> a cousin of Mitya's mother, Pyotr Alexandrovitch Miusov, happened to return from Paris
+
+Grigory; Grigory Vassilyevitch
+Fyodor Pavlovitch's old servant, who looked after the boys when nobody else did.
+> a faithful servant of the family, Grigory, took the three-year-old Mitya into his care
+
+Marfa Ignatyevna; Marfa {and his old wife Marfa}
+Grigory's wife.
+> His wife, Marfa Ignatyevna
+
+Smerdyakov; Pavel Fyodorovitch
+Fyodor Pavlovitch's valet.
+> Smerdyakov, the valet sent me by my father
++ Fyodor Pavlovitch's young servant and cook, brought up by Grigory and Marfa.
+> and a young man called Smerdyakov
+> cook
+
+Yefim Petrovitch Polenov
+A Marshal of Nobility who looked after Ivan and Alexey as boys.
+> The principal heir, Yefim Petrovitch Polenov, the Marshal of Nobility
+
+Father Zossima; Elder Zossima
+The elder of the monastery, to whom people come for advice and healing. Alyosha's teacher.
+> to confess their sins to Father Zossima and to entreat him for words of advice and healing
+
+Pyotr Fomitch Kalganov; Kalganov
+A young man of twenty, a distant relation of Miusov's.
+> a young man of twenty, called Pyotr Fomitch Kalganov
+> ant relative of his
+
+Maximov
+A landowner of Tula, who attaches himself to the visitors at the monastery.
+> he introduced himself with a honeyed lisp as Maximov, a landowner of Tula
+
+Madame Hohlakov
+A well-off lady with a sick daughter, staying near the monastery.
+> There is a Harkov lady, Madame Hohlakov, waiting there now with her sick daughter
+
+Lise
+Madame Hohlakov's young daughter, who has been ill and cannot walk.
+> You have healed my Lise
+> in her chair
+
+Father Paissy
+A learned monk in poor health.
+> Father Paissy, a very learned man, so they said, in delicate health
+
+Rakitin; Mihail Osipovitch
+A divinity student at the monastery whom Alyosha knows well.
+> Rakitin, the divinity student, whom he knew almost intimately
+
+Doctor Herzenstube; Herzenstube
+The town's doctor.
+> I've called in Doctor Herzenstube
+
+Katerina Ivanovna; Katya
+A young lady who asks Alyosha to come and see her.
+> She particularly begs you to go and see her as soon as possible
++ A young lady engaged to Dmitri.
+> unworthy of his betrothed, Katya
+
+Father Iosif
+The monastery's librarian.
+> said Father Iosif, the librarian
+
+Grushenka; Agrafena Alexandrovna
+The woman for whom Dmitri has left his betrothed. The merchant Samsonov keeps her.
+> he has openly abandoned his betrothed for her
+> who has been the mistress of a dissolute old merchant, Samsonov
+
+Samsonov; Kuzma Samsonov
+An old merchant, Grushenka's protector.
+> a dissolute old merchant, Samsonov
+
+Lizaveta Smerdyastchaya
+A homeless woman who wandered the town years ago.
+> known to the whole town by the nickname of Lizaveta Smerdyastchaya
+
+Agafya Ivanovna
+Katerina Ivanovna's half-sister.
+> fancy, her name was Agafya Ivanovna
+> sister
+
+Father Ferapont
+An old monk who fasts and keeps silence, and is against the elders.
+> Father Ferapont
+> that aged monk so devout in fasting and observing silence
+
+Smurov
+A left-handed schoolboy.
+> Smurov, the left-handed boy
+
+Kolya Krassotkin; Krassotkin
+A schoolboy.
+> He is a beast, he stabbed Krassotkin in class
++ A clever schoolboy of thirteen, looked up to by the others.
+> Kolya Krassotkin
+> fourteen
+
+Captain Snegiryov; Snegiryov
+A poor captain, discharged from the army.
+> His name is Snegiryov. He did something wrong in the army and was discharged
+
+Ilusha
+Captain Snegiryov's little son.
+> That I'd take my Ilusha and thrash him
+
+Nina {here is my daughter Nina}
+Captain Snegiryov's daughter, a gentle invalid.
+> This girl sitting here is my daughter Nina
+
+Varvara {No, Varvara, you are wrong}
+Captain Snegiryov's other daughter, a student.
+> No, Varvara, you are wrong
+> student
+
+Marya Kondratyevna
+A neighbour's daughter, who admires Smerdyakov.
+> Poetry is no good, Marya Kondratyevna
+
+Lyagavy; Gorstkin
+A peasant dealer in timber.
+> He's called Gorstkin, though his real name is Lyagavy
+
+Fenya
+Grushenka's maid.
+> Fenya, fetch him a candle
+
+Pyotr Ilyitch Perhotin; Pyotr Ilyitch; Perhotin
+A young official who lends money to Dmitri on his pistols.
+> Pyotr Ilyitch Perhotin, the young official with whom he had pawned his pistols
+
+Trifon Borissovitch
+The innkeeper at Mokroe.
+> The innkeeper bent down, looked intently
+> Mokroe
+
+Vrublevsky; Pan Vrublevsky
+A tall Pole at the inn.
+> Pan Vrublevsky," put in the Pole on the sofa
+
+Mussyalovitch
+A Pole, once an official in Siberia.
+> His name was Mussyalovitch
+> Siberia
+
+Mihail Makarovitch
+The police captain.
+> was the police captain, Mihail Makarovitch
+
+Ippolit Kirillovitch
+The prosecutor.
+> Ippolit Kirillovitch, the prosecutor (he was really the deputy prosecutor
+
+Nikolay Parfenovitch Nelyudov; Nikolay Parfenovitch
+The young investigating lawyer, two months in the town.
+> Nikolay Parfenovitch Nelyudov, the young investigating lawyer
+
+Varvinsky
+The district doctor, a young man from Petersburg.
+> Varvinsky, our district doctor, a young man
+
+Perezvon
+Kolya Krassotkin's shaggy dog.
+> the big, shaggy, mangy dog, which he had picked up a month before
+
+Kartashov
+A shy schoolboy of about eleven.
+> He was a pretty boy of about eleven, called Kartashov
+
+Fetyukovitch
+A famous lawyer from Petersburg.
+> The counsel Fetyukovitch would have charged more
+> the celebrated

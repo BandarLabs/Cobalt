@@ -13,8 +13,9 @@ pub struct Score {
     pub id: String,
     pub title: String,
     pub pages: u32,
-    pub width: u32,
-    pub height: u32,
+    /// Whether the shelf holds the score's PDF rather than a picture of every
+    /// page. `pages` is then what its computer counted, or 0.
+    pub pdf: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -31,6 +32,10 @@ pub struct Manifest {
 
 pub fn page_name(score_id: &str, index: u32) -> String {
     format!("{score_id}-{index:03}.png")
+}
+
+pub fn pdf_name(score_id: &str) -> String {
+    format!("{score_id}.pdf")
 }
 
 impl Manifest {
@@ -71,10 +76,7 @@ impl Manifest {
                 title: text("title")?,
                 pages: u32::try_from(number("pages")?)
                     .map_err(|_| "a shelf score has too many pages".to_owned())?,
-                width: u32::try_from(number("width")?)
-                    .map_err(|_| "a shelf score page is too wide".to_owned())?,
-                height: u32::try_from(number("height")?)
-                    .map_err(|_| "a shelf score page is too tall".to_owned())?,
+                pdf: entry.get("kind").and_then(Value::as_str) == Some("pdf"),
             });
         }
         let mut failures = Vec::new();
@@ -111,6 +113,9 @@ mod tests {
         assert_eq!(manifest.scores.len(), 1);
         assert_eq!(manifest.scores[0].pages, 6);
         assert_eq!(manifest.failures[0].input, "bad.pdf");
+        assert!(!manifest.scores[0].pdf);
+        let json = json.replace("\"added\"", "\"kind\":\"pdf\",\"added\"");
+        assert!(Manifest::decode(json.as_bytes()).expect("manifest").scores[0].pdf);
     }
 
     #[test]

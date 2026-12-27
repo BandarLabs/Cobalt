@@ -1,0 +1,28 @@
+heading: ^CHAPTER [IVX]+
+part: = 12
+
+Will Green
+A tall archer, the first to speak to the dreamer in the village.
+> "Whence are thy tidings, Will Green?"
+> bow
+
+John Ball
+The hedge-priest who preaches fellowship to the men of Kent.
+> Robin Hood should bring us John Ball
+> hedge-priest
+
+Jack Straw
+A leader of the rebels, who draws up the men for battle.
+> thou Nicholas Woodyer shall be under me Jack Straw in ordering of the staves
+
+Hob Wright
+One of the villagers.
+> Hob Wright
+
+Wat Tyler
+The leader of the men of Kent north of the village.
+> toward Wat Tyler and his men
+
+Will Green's daughter [His daughter]
+A girl of the village.
+> daughter

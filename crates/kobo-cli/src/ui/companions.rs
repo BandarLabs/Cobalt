@@ -541,7 +541,7 @@ pub fn file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         .query("app")
         .filter(|a| matches!(a.as_str(), "frame" | "musicstand" | "wallpaper"))
     else {
-        return bad("Choose a photo, score or wallpaper.");
+        return bad("Choose a photo, a score, a song or a wallpaper.");
     };
     let reader = match reader_named(
         &shared.machine,
@@ -590,8 +590,8 @@ pub fn file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 ///
 /// - Frame: the photos in a drop folder, with `fit` (crop or pad), `album`
 ///   and `replace`.
-/// - Music Stand: the PDFs or page pictures in a drop folder, with
-///   `replace`.
+/// - Music Stand: the PDFs, page pictures, chord sheets and setlists in a
+///   drop folder, with `replace`.
 /// - Vault: a notes folder of the owner's, with `exclude` and `replace`,
 ///   or only its plan with `plan`.
 /// - Sleep pictures: the pictures in a drop folder, added to the ones the
@@ -657,14 +657,15 @@ fn push_line(
         }
         // Each PDF is a score of its own; the page pictures together are
         // one score, named after the folder they are in, which is why the
-        // window puts them in a folder of the score's name.
+        // window puts them in a folder of the score's name. Chord sheets and
+        // setlists go as they are, beside the scores.
         "musicstand" => {
             let Some((folder, entries)) = dropped(scratch, text(body, "drop")) else {
-                return Err(bad("Choose the scores again."));
+                return Err(bad("Choose the music again."));
             };
             let mut line = vec!["musicstand".to_owned(), "push".to_owned()];
             line.extend(entries);
-            ("Sending scores to Music Stand", line, Some(folder))
+            ("Sending music to Music Stand", line, Some(folder))
         }
         "wallpaper" => {
             let Some((folder, pictures)) = dropped(scratch, text(body, "drop")) else {

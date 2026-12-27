@@ -1,0 +1,6 @@
+with: rules
+heading: ^ *CHAPTER [XVIL]+\.$
+part: = 53
+
+The Artful Dodger; The Dodger; Jack Dawkins; Mr. Dawkins; John Dawkins; Mr. John Dawkins
+" his friend’s name was Jack Dawkins, and that he was a peculiar pet and protégé of the elderly gentleman before mentioned.

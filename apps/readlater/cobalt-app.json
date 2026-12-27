@@ -4,8 +4,8 @@
   "short_label": "Read Later",
   "summary": "Read your Wallabag articles anywhere. Needs an account.",
   "page_description": "Bring saved Wallabag articles to your Kobo, then archive or favorite them as you read.",
-  "version": "0.2.13",
-  "release_notes": "Choose phone setup from an outlined button.",
+  "version": "0.2.14",
+  "release_notes": "New sleep screen, Front page: your saved articles, visible while asleep. Pick it in Settings.",
   "glyph": "bookmark",
   "capabilities": [
     "network"

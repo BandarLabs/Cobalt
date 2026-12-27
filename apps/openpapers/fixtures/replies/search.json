@@ -1,0 +1,236 @@
+{
+ "hitCount": 10,
+ "nextCursorMark": "*",
+ "resultList": {
+  "result": [
+   {
+    "pmcid": "PMC539064",
+    "title": "The Evolution of Self-Fertile Hermaphroditism: The Fog Is Clearing",
+    "journalInfo": {
+     "journal": {
+      "title": "PLoS biology"
+     }
+    },
+    "firstPublicationDate": "2004-12-28",
+    "license": "cc by",
+    "pubTypeList": {
+     "pubType": [
+      "Other"
+     ]
+    },
+    "isOpenAccess": "Y"
+   },
+   {
+    "pmcid": "PMC6323098",
+    "title": "<i>Taccakhanhhoaensis</i> V.S. Dang & Vuong (Taccaceae), a new species from southern Vietnam.",
+    "authorString": "Dang VS, Truong BV, Nguyen TPT, Nghia Son Hoang.",
+    "journalInfo": {
+     "journal": {
+      "title": "PhytoKeys"
+     }
+    },
+    "firstPublicationDate": "2018-12-31",
+    "abstractText": "<i>Taccakhanhhoaensis</i> V.S. Dang & Vuong (Taccaceae) is described as a new species from Hon Ba Nature Reserve in southern Vietnam. This species is morphologically similar to <i>T.chantrieri</i> and <i>T.ampliplacenta</i> but differs from its allies by several salient characters: size of leaves and petioles, inflorescent much shorter leaves, number of flowers, stigma lobes, buds colour. A description, conservation assessment, together with photographs and a key to the species of <i>Tacca</i> in Vietnam are presented.",
+    "license": "cc0",
+    "doi": "10.3897/phytokeys.114.29367",
+    "pubTypeList": {
+     "pubType": [
+      "research-article",
+      "Journal Article"
+     ]
+    },
+    "isOpenAccess": "Y"
+   },
+   {
+    "pmcid": "PMC13872693",
+    "title": "Mental health symptomology of adults in Ukraine: results from a cross-sectional, population-based study in 20 oblasts.",
+    "authorString": "Lawry LL, Mani V, Amowitz Z, Nesterova O, Gvozdetska O, Bolton P, Bass J, Asher J.",
+    "journalInfo": {
+     "journal": {
+      "title": "European journal of psychotraumatology"
+     }
+    },
+    "firstPublicationDate": "2026-12-10",
+    "abstractText": "<b>Background:</b> The full-scale Russian Federation invasion of Ukraine in February 2022 led to a rapid escalation of a mental health crisis. The Ministry of Health of Ukraine predicts between 10 and 15 million Ukrainians will need professional psychological assistance because of hostilities.<b>Objectives:</b> This study aimed to comprehensively assess the prevalence of mental health symptoms in Ukraine and to identify the characteristics of those most at risk.<b>Methods:</b> We conducted a household-based, population-level, cross-sectional quantitative study in 20 of 24 oblasts in Ukraine. In total, 4,228 interviews were completed. Main outcome measures included symptom prevalence of mental health disorders, substance use/abuse, suicidal ideation and attempts, and exposure to sexual violence. Associations between demographic characteristics and symptoms of mental health disorders were also examined.<b>Results:</b> Half (50.4%) of the population was estimated to have screening-positive symptoms for depression (95%CI 48.0-52.7%) and 43.8% (95%CI 41.3%-46.3%) for anxiety, with highest rates among females with lifetime exposure to sexual violence. Estimated post-traumatic stress disorder (PTSD) screening-positive symptom rates were associated with lifetime exposure to sexual violence (29.8%[95%CI 21.8%-37.8%]), traumatic brain injury (29.3%[95%CI 23.8%-34.7%]), and individuals with military experience and traumatic brain injury (37.7%[95%CI 29.7%-46.0%]). Nearly 23% (95%CI 20.9-24.9%) of the population was estimated to meet diagnostic criteria for heavy substance use, with higher rates among males. Eleven percent (95%CI 10.0%-12.3%) were estimated to have traumatic brain injury. Females reporting exposure to sexual violence had a 20-fold increased risk of suicide attempts compared with those without sexual violence exposure.<b>Conclusions:</b> This baseline household-based study demonstrates a high prevalence of mental health symptoms in Ukraine. These findings provide a critical baseline for the Ministry of Health to prioritise prevention and treatment efforts and to target interventions for those at highest risk.",
+    "license": "cc0",
+    "doi": "10.1080/20008066.2026.2766824",
+    "pubTypeList": {
+     "pubType": [
+      "research-article",
+      "Journal Article"
+     ]
+    },
+    "isOpenAccess": "Y"
+   },
+   {
+    "pmcid": "PMC13893253",
+    "title": "Time Restricted Eating (TRE) during chemotherapy for breast cancer: A feasibility and acceptability study.",
+    "authorString": "Chakos K, McLeod A, Alstead M, Lima N, Bryner A, Perez JS, Cares K, Lehnert E, Cohen S, Gadi V, Hoskins K, Danciu O, Chen Z, Gabel K.",
+    "journalInfo": {
+     "journal": {
+      "title": "Preventive oncology & epidemiology"
+     }
+    },
+    "firstPublicationDate": "2026-12-19",
+    "abstractText": "<h4>Background</h4>Weight gain during treatment for breast cancer is common. Time restricted eating (TRE) may improve treatment outcomes, body weight, body composition, and glucose regulation. However, research on TRE during chemotherapy for breast cancer is limited.<h4>Objective</h4>To assess the feasibility and acceptability of TRE during chemotherapy for stage I-III breast cancer and explore preliminary effects on body weight and body composition, cardiometabolic disease risk markers, treatment-related side-effects, and cancer-related biomarkers.<h4>Design</h4>We implemented a 12-week single-arm feasibility study of 8-hour TRE among females initiating chemotherapy for stage I-III breast cancer. Historical controls were identified using propensity score matching on age, body mass index (BMI), race, ethnicity, and cancer treatment regimen.<h4>Results</h4>TRE was found to be feasible and acceptable among women receiving chemotherapy for breast cancer, with 89% adherence and 86% retention over the 12-week intervention. Participants in the TRE group experienced reductions in BMI while maintaining lean mass and reported improvements in emotional well-being. No significant differences were seen in treatment-related outcomes or adverse events compared to historical matched controls.<h4>Conclusion</h4>TRE may be an acceptable form of intermittent fasting during chemotherapy for breast cancer and provide a foundation for evaluation in a large, randomized study.",
+    "license": "cc by",
+    "doi": "10.1080/28322134.2026.2716443",
+    "pubTypeList": {
+     "pubType": [
+      "research-article",
+      "Journal Article"
+     ]
+    },
+    "isOpenAccess": "Y"
+   },
+   {
+    "pmcid": "PMC13839238",
+    "title": "clim4health: an R package to harmonise climate datasets for health impact studies.",
+    "authorString": "Ball E, Llabrés-Brustenga A, Milà C, Nunes Rodrigues R, Lührsen D, Lowe R.",
+    "journalInfo": {
+     "journal": {
+      "title": "Wellcome open research"
+     }
+    },
+    "firstPublicationDate": "2026-12-14",
+    "abstractText": "Climate change and extreme climate events adversely impact human health globally, but there are substantial challenges for health users in accessing climate datasets and assessing their quality, as well as in obtaining data at a relevant spatio-temporal resolution for decision-making. These include a lack of training in where to access suitable sources of climate data, and how to spatially and temporally harmonise climate data with epidemiological data. Health impact studies typically require climate data at a fine spatial resolution, meaning that spatial downscaling methodologies are often required to obtain data at a relevant spatial scale due to the native large scale of the models. Furthermore, bias correction methodologies are necessary to overcome potentially large biases of climate models and forecasts, which can present a challenge for health users unfamiliar with these steps. The R package clim4health is developed as a freely-available and easy-to-use tool for researchers, data scientists and public health agencies to build analysis-ready datasets for conducting climate and health analyses (or modelling studies). clim4health contains a suite of functions allowing the user to download, load, plot and save multi-scale spatio-temporal climate datasets, as well as more advanced post-processing tools for calibration, downscaling, and quality assessment. Detailed vignettes and case study examples in climate change hotspots (sites in Colombia, the Dominican Republic, and Brazil) demonstrate and explain methods of calibration, downscaling, verification and postprocessing for different sources of climate data, including reanalyses and weather station data, and seasonal climate predictions.",
+    "license": "cc by",
+    "doi": "10.12688/wellcomeopenres.27413.2",
+    "pubTypeList": {
+     "pubType": [
+      "other",
+      "Journal Article"
+     ]
+    },
+    "commentCorrectionList": {
+     "commentCorrection": [
+      {
+       "source": "PPR",
+       "id": "PPR1324359",
+       "type": "Preprint in",
+       "note": "Link created based on a title-first author match",
+       "orderIn": 10002
+      }
+     ]
+    },
+    "isOpenAccess": "Y"
+   },
+   {
+    "pmcid": "PMC13828641",
+    "title": "P-1188. Malaria Vaccine Awareness and its Acceptance Among Mothers of Under-Five Children at Primary Health Care Centres in Osun State, Nigeria",
+    "journalInfo": {
+     "journal": {
+      "title": "Open forum infectious diseases"
+     }
+    },
+    "firstPublicationDate": "2026-12-01",
+    "license": "cc by",
+    "pubTypeList": {
+     "pubType": [
+      "Abstract"
+     ]
+    },
+    "isOpenAccess": "Y"
+   },
+   {
+    "pmcid": "PMC7261179",
+    "title": "Regulation of alternative polyadenylation in the yeast Saccharomyces cerevisiae by histone H3K4 and H3K36 methyltransferases.",
+    "authorString": "Kaczmarek Michaels K, Mohd Mostafa S, Ruiz Capella J, Moore CL.",
+    "journalInfo": {
+     "journal": {
+      "title": "Nucleic acids research"
+     }
+    },
+    "firstPublicationDate": "2020-06-01",
+    "abstractText": "Adjusting DNA structure via epigenetic modifications, and altering polyadenylation (pA) sites at which precursor mRNA is cleaved and polyadenylated, allows cells to quickly respond to environmental stress. Since polyadenylation occurs co-transcriptionally, and specific patterns of nucleosome positioning and chromatin modifications correlate with pA site usage, epigenetic factors potentially affect alternative polyadenylation (APA). We report that the histone H3K4 methyltransferase Set1, and the histone H3K36 methyltransferase Set2, control choice of pA site in Saccharomyces cerevisiae, a powerful model for studying evolutionarily conserved eukaryotic processes. Deletion of SET1 or SET2 causes an increase in serine-2 phosphorylation within the C-terminal domain of RNA polymerase II (RNAP II) and in the recruitment of the cleavage/polyadenylation complex, both of which could cause the observed switch in pA site usage. Chemical inhibition of TOR signaling, which causes nutritional stress, results in Set1- and Set2-dependent APA. In addition, Set1 and Set2 decrease efficiency of using single pA sites, and control nucleosome occupancy around pA sites. Overall, our study suggests that the methyltransferases Set1 and Set2 regulate APA induced by nutritional stress, affect the RNAP II C-terminal domain phosphorylation at Ser2, and control recruitment of the 3' end processing machinery to the vicinity of pA sites.",
+    "license": "cc by",
+    "doi": "10.1093/nar/gkaa292",
+    "pubTypeList": {
+     "pubType": [
+      "Research Support, Non-U.S. Gov't",
+      "research-article",
+      "Research Support, U.S. Gov't, Non-P.H.S.",
+      "Journal Article"
+     ]
+    },
+    "isOpenAccess": "Y"
+   },
+   {
+    "pmcid": "PMC13527200",
+    "title": "Malaria Vaccine Rollout in Nigeria: Current Status and Challenges.",
+    "authorString": "Oyegbade SA, Adeboye SO, Oni GJ, Oyegbade AP, Oziohu JJ, Duyann ZY, Owoyemi OC.",
+    "journalInfo": {
+     "journal": {
+      "title": "The American journal of tropical medicine and hygiene"
+     }
+    },
+    "firstPublicationDate": "2026-08-27",
+    "abstractText": "Malaria remains a leading cause of morbidity and mortality in Nigeria, particularly among children under 5 years of age, despite ongoing control efforts. The introduction of RTS,S/AS01, and R21/Matrix-M vaccines provides a promising complementary prevention strategy. This systematic review assessed malaria vaccine rollout in Nigeria, focusing on implementation, awareness, acceptance, willingness to pay, and health system readiness. A comprehensive search of PubMed, ScienceDirect, Google Scholar, African Index Medicus, and gray literature (2015-2026) identified 12 eligible studies. Caregiver acceptance ranged from 76.6% in Lagos to 95.6% in Owerri, and exceeding 90% in Enugu, Ondo State, and Gombe. Among health care professionals, only 54.1% of pharmacists were willing to vaccinate their children. Caregiver awareness ranged from 9.7% in Lagos to 72.1% in Enugu. Physicians demonstrated higher adequate knowledge (68.9%) than nurses (35.9%), with 55.5% of nurses having only heard of the vaccine. Pharmacists expressed concerns about vaccine failure (53.6%), adverse effects (63.4%), and storage conditions (77.8%). Willingness to pay was moderate; median willingness in Enugu was USD $0.82 per dose; 71.2% of Lagos caregivers expressed willingness to pay; and 90% of respondents nationally preferred government-funded vaccination. Health system readiness was critically inadequate, with overall facility preparedness scores ranging from 33% to 51%. Advocacy and social mobilization were at 0% across all three facilities, and monitoring and supervision ranged from 0% to 33%, all far below the WHO-recommended 95% threshold. Strengthening health systems, targeted communication, and sustainable public financing are essential for a successful nationwide malaria vaccine rollout.",
+    "license": "cc by",
+    "doi": "10.4269/ajtmh.26-0371",
+    "pubTypeList": {
+     "pubType": [
+      "Systematic Review",
+      "review-article",
+      "Journal Article"
+     ]
+    },
+    "isOpenAccess": "Y"
+   },
+   {
+    "pmcid": "PMC9821450",
+    "title": "Optimization of the Alizarin Red S Assay by Enhancing Mineralization of Osteoblasts.",
+    "authorString": "Bernar A, Gebetsberger JV, Bauer M, Streif W, Schirmer M.",
+    "journalInfo": {
+     "journal": {
+      "title": "International journal of molecular sciences"
+     }
+    },
+    "firstPublicationDate": "2022-12-31",
+    "abstractText": "The alizarin red S assay is considered the gold standard for quantification of osteoblast mineralization and is thus widely used among scientists. However, there are several restrictions to this method, e.g., moderate sensitivity makes it difficult to uncover slight but significant effects of potentially clinically relevant substances. Therefore, an adaptation of the staining method is appropriate and might be obtained by increasing the mineralization ability of osteoblasts. In this study, cell culture experiments with human (SaOs-2) and murine (MC3T3-E1) osteoblasts were performed under the addition of increasing concentrations of calcium chloride (1, 2.5, 5, and 10 mM) or calcitonin (1, 2.5, 5, and 10 nM). After three or four weeks, the mineralization matrix was stained with alizarin red S and the concentration was quantified photometrically. Only calcium chloride was able to significantly increase mineralization, and therefore enhanced the sensitivity of the alizarin red S staining in a dose-dependent manner in both osteoblastic cell lines as well as independent of the cell culture well surface area. This cost- and time-efficient optimization enables a more sensitive analysis of potentially clinically relevant substances in future bone research.",
+    "license": "cc by",
+    "doi": "10.3390/ijms24010723",
+    "pubTypeList": {
+     "pubType": [
+      "research-article",
+      "Journal Article"
+     ]
+    },
+    "isOpenAccess": "Y"
+   },
+   {
+    "pmcid": "PMC8715598",
+    "title": "Ultrasound-guided erector spinae plane catheter versus video-assisted paravertebral catheter placement in minimally invasive thoracic surgery: comparing continuous infusion analgesic techniques on early quality of recovery, respiratory function and chronic persistent surgical pain: study protocol for a double-blinded randomised controlled trial.",
+    "authorString": "Moorthy A, Eochagain AN, Dempsey E, Buggy D.",
+    "journalInfo": {
+     "journal": {
+      "title": "Trials"
+     }
+    },
+    "firstPublicationDate": "2021-12-28",
+    "abstractText": "<h4>Background</h4>Compared to conventional thoracotomy, minimally invasive thoracic surgery (MITS) can reduce postoperative pain, reduce tissue trauma and contribute to better recovery. However, it still causes significant acute postoperative pain. Truncal regional anaesthesia techniques such as paravertebral and erector spinae blocks have shown to contribute to postoperative analgesia after MITS. Satisfactory placement of an ultrasound-guided thoracic paravertebral catheter can be technically challenging compared to an ultrasound-guided erector spinae catheter. However, in MITS, an opportunity arises for directly visualised placement of a paravertebral catheter by the surgeon under thoracoscopic guidance. Alongside with thoracic epidural, a paravertebral block is considered the \"gold standard\" of thoracic regional analgesic techniques. To the best of our knowledge, there are no randomised controlled trials comparing surgeon-administered paravertebral catheter and anaesthesiologist-assisted erector spinae catheter for MITS in terms of patient-centred outcomes such as quality of recovery.<h4>Methods</h4>This trial will be a prospective, double-blinded randomised controlled trial. A total of 80 eligible patients will be randomly assigned to receive either an anaesthesiologist-assisted ultrasound-guided erector spinae catheter or a surgeon-assisted video-assisted paravertebral catheter, in a 1:1 ratio following induction of general anaesthesia for minimally assisted thoracic surgery. Both groups will receive the same standardised analgesia protocol for both intra- and postoperative periods. The primary outcome is defined as Quality of Recovery (QoR-15) score between the two groups at 24 h postoperative. Secondary outcomes include assessment of chronic persistent surgical pain (CPSP) at 3 months postoperative using the Brief Pain Inventory (BPI) Short Form and Short Form McGill (SF-15) questionnaires, assessment of postoperative pulmonary function, area under the curve for Verbal Rating Score for pain at rest and on deep inspiration versus time over 48 h, total opioid consumption over 48 h, QoR-15 at 48 h, and postoperative complications and morbidity as measured by the Comprehensive Complication Index.<h4>Discussion</h4>Despite surgical advancements in thoracic surgery, severe acute postoperative pain following MITS is still prevailing. This study will provide recommendations about the efficacy of an anaesthesia-administered ultrasound-guided erector spinae catheter or surgeon-administered, video-assisted paravertebral catheter techniques for early quality of recovery following MITS.<h4>Trial registration</h4>ClinicalTrials.gov NCT04729712 . Registered on 28 January 2021. All items from the World Health Organization Trial Registration Data Set have been included.",
+    "license": "cc by",
+    "doi": "10.1186/s13063-021-05863-9",
+    "pubTypeList": {
+     "pubType": [
+      "Clinical Trial Protocol",
+      "research-article",
+      "Journal Article"
+     ]
+    },
+    "commentCorrectionList": {
+     "commentCorrection": [
+      {
+       "source": "PPR",
+       "id": "PPR369859",
+       "type": "Preprint in",
+       "note": "CrossRef Pre-print loader",
+       "orderIn": 10002
+      }
+     ]
+    },
+    "isOpenAccess": "Y"
+   }
+  ]
+ }
+}

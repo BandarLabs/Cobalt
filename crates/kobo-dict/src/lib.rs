@@ -441,6 +441,12 @@ pub fn normalize(value: &str) -> String {
     value.nfkc().flat_map(char::to_lowercase).collect()
 }
 
+/// The headwords `word` is looked for under, itself first.
+///
+/// These are guesses to be tried in turn, and a guess that is not a word is
+/// simply not found. The order matters where two of them are: "notes" is
+/// from "note" and not from "not", and "hoped" from "hope" and not from
+/// "hop", which would have doubled its letter.
 fn lookup_keys(word: &str) -> Vec<String> {
     let exact = normalize(word);
     let mut keys = vec![exact.clone()];
@@ -449,24 +455,71 @@ fn lookup_keys(word: &str) -> Vec<String> {
             keys.push(candidate);
         }
     };
-    if let Some(stem) = exact.strip_suffix("'s") {
-        add(stem.to_owned());
-    }
-    if let Some(stem) = exact.strip_suffix("ies") {
-        add(format!("{stem}y"));
-    }
-    for suffix in ["ing", "ed", "es", "s"] {
-        if let Some(stem) = exact
-            .strip_suffix(suffix)
+    let stem = |ending: &str| {
+        exact
+            .strip_suffix(ending)
             .filter(|stem| stem.chars().count() >= 3)
-        {
+    };
+    for possessive in ["'s", "\u{2019}s"] {
+        if let Some(stem) = exact.strip_suffix(possessive) {
             add(stem.to_owned());
-            if matches!(suffix, "ing" | "ed") {
-                add(format!("{stem}e"));
-            }
         }
     }
+    for ending in ["ies", "ied", "ier", "iest"] {
+        if let Some(stem) = exact.strip_suffix(ending) {
+            add(format!("{stem}y"));
+        }
+    }
+    for ending in ["ing", "ed", "er", "est"] {
+        let Some(stem) = stem(ending) else {
+            continue;
+        };
+        let with_e = format!("{stem}e");
+        if lost_an_e(stem) {
+            add(with_e.clone());
+        }
+        add(stem.to_owned());
+        if let Some(single) = undoubled(stem) {
+            add(single.to_owned());
+        }
+        add(with_e);
+    }
+    for ending in ["s", "es"] {
+        if let Some(stem) = stem(ending) {
+            add(stem.to_owned());
+        }
+    }
+    // "goes" and "does", whose words are too short for the rule above.
+    if let Some(stem) = exact.strip_suffix("es").filter(|stem| stem.ends_with('o')) {
+        add(stem.to_owned());
+    }
     keys
+}
+
+const fn is_vowel(letter: char) -> bool {
+    matches!(letter, 'a' | 'e' | 'i' | 'o' | 'u')
+}
+
+/// Whether a stem ends in one vowel and one consonant, as "hop" does. Its
+/// last letter would have been doubled before the ending had there been no
+/// "e" to lose. The letters that are never doubled say nothing either way.
+fn lost_an_e(stem: &str) -> bool {
+    let mut letters = stem.chars().rev();
+    let (Some(last), Some(vowel)) = (letters.next(), letters.next()) else {
+        return false;
+    };
+    !is_vowel(last)
+        && !matches!(last, 'w' | 'x' | 'y')
+        && is_vowel(vowel)
+        && !letters.next().is_some_and(is_vowel)
+}
+
+/// "stop" for "stopp".
+fn undoubled(stem: &str) -> Option<&str> {
+    let mut letters = stem.char_indices().rev();
+    let (at, last) = letters.next()?;
+    let (_, before) = letters.next()?;
+    (last == before && last.is_alphabetic() && !is_vowel(last)).then(|| &stem[..at])
 }
 
 fn bounded_label(value: &str, fallback: &str) -> String {
@@ -498,6 +551,45 @@ mod tests {
         assert_eq!(index.lookup("CAFÉ!", Some("en"))[0].headword, "Café");
         assert_eq!(index.lookup("stories", Some("en"))[0].headword, "story");
         assert_eq!(index.lookup("making", Some("en"))[0].headword, "make");
+    }
+
+    #[test]
+    fn a_form_of_a_word_is_found_under_that_word_and_not_under_a_shorter_one() {
+        let words = [
+            "not", "note", "hop", "hope", "plan", "plane", "stop", "carry", "heron", "box", "sing",
+            "happy", "large", "big", "visit", "bus", "go",
+        ];
+        let source = words.map(|word| word.to_owned() + "\t-\n").concat();
+        let mut index = Index::default();
+        assert!(index.install(Dictionary::from_tsv("Words", &source)));
+        for (form, word) in [
+            ("notes", "note"),
+            ("planes", "plane"),
+            ("plans", "plan"),
+            ("hoped", "hope"),
+            ("hoping", "hope"),
+            ("hopped", "hop"),
+            ("stopping", "stop"),
+            ("carried", "carry"),
+            ("carries", "carry"),
+            ("boxes", "box"),
+            ("singing", "sing"),
+            ("visited", "visit"),
+            ("happiest", "happy"),
+            ("larger", "large"),
+            ("biggest", "big"),
+            ("bus", "bus"),
+            ("goes", "go"),
+            ("heron's", "heron"),
+            ("heron\u{2019}s", "heron"),
+        ] {
+            let found = index.lookup(form, None);
+            assert_eq!(
+                found.first().map(|entry| entry.headword.as_str()),
+                Some(word),
+                "{form}"
+            );
+        }
     }
 
     #[test]

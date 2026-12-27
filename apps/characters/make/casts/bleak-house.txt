@@ -1,0 +1,265 @@
+Lord High Chancellor; Lord Chancellor
+The judge who sits in the Court of Chancery, where the suit of Jarndyce and Jarndyce goes on.
+> sits the Lord High Chancellor in his High Court of Chancery
+
+Mr. Tangle
+A lawyer who knows more of Jarndyce and Jarndyce than anybody.
+> knows more of Jarndyce and Jarndyce than anybody
+
+Lady Dedlock
+Sir Leicester's wife, beautiful, proud and bored, at the top of the fashionable world.
+> My Lady Dedlock has returned to her house in town
+> Sir Leicester is twenty years, full measure, older than my Lady
+
+Sir Leicester Dedlock; Sir Leicester
+A baronet of a very old family, honourable and full of prejudice.
+> Sir Leicester Dedlock is only a baronet, but there is no mightier baronet
+
+Mr. Tulkinghorn
+The Dedlocks' lawyer, an old man who keeps the secrets of great families.
+> shut up in the breast of Mr. Tulkinghorn
+> He is of what is called the old school
+
+Esther Summerson; Esther; Miss Summerson; Dame Durden
+An orphan who tells part of the story, brought up strictly by her aunt.
+> they called me little Esther Summerson
+> Aunt in fact, though not in law
+
+Miss Barbary
+The severe lady who brought Esther up.
+> the late Miss Barbary's affairs
+
+Mrs. Rachael
+Miss Barbary's servant.
+> Mrs. Rachael, our only servant
+
+Mr. Kenge; Conversation Kenge
+A solicitor, fond of his own voice, who acts for Mr. Jarndyce.
+> he was generally called Conversation Kenge
+> Mr. Jarndyce
+
+John Jarndyce; Mr. Jarndyce {Mr. Jarndyce," he pursued}
+The owner of Bleak House, who gives Esther a home.
+> offers to place her at a first-rate establishment
+> Bleak House
+
+Ada Clare; Ada; Miss Clare
+A ward of the court, one of the young cousins in the Jarndyce suit.
+> Miss Ada Clare?
+> ward
+
+Richard Carstone; Richard
+A ward of the court and Ada's distant cousin, nineteen and cheerful.
+> The young gentleman was her distant cousin, she told me, and his name Richard Carstone
+> nineteen
+
+Mrs. Jellyby
+A lady who gives all her time to Africa and none to her house.
+> at Mrs. Jellyby's
+> Africa
+
+Caddy Jellyby; Caddy; Miss Jellyby
+Mrs. Jellyby's eldest daughter, who writes her mother's letters.
+> Where are you, Caddy?
+> dictating
+
+Peepy
+One of the younger Jellybys, always falling.
+> the unfortunate child who had fallen downstairs
+
+Mr. Jellyby
+Mrs. Jellyby's silent husband.
+> I don't know that I can describe him to you
+
+Mr. Quale
+A talkative young man who visits Mrs. Jellyby.
+> a loquacious young man called Mr. Quale
+
+Mr. Guppy
+A clerk at Kenge and Carboy's.
+> Mr. Guppy said yes, they had been sent round
+> Carboy
+
+Miss Flite {Call for Miss Flite up the stairs, sir}
+A little old lady who comes to court every day, and lodges at Krook's.
+> Call for Miss Flite up the stairs, sir
+> little old lady
+
+Krook; Mr. Krook
+Keeper of a rag and bottle shop near the court.
+> My landlord, Krook
+> KROOK, RAG AND BOTTLE WAREHOUSE
+
+Nemo {Address to Nemo, care of Mr. Krook}
+A law-writer who lodges at Krook's.
+> Address to Nemo, care of Mr. Krook, within
+> law-writer
+
+Harold Skimpole; Mr. Skimpole
+A friend of Mr. Jarndyce's, who calls himself a child in money matters.
+> Harold Skimpole's children have tumbled up somehow or other
+> child
+
+Coavinses
+A sheriff's officer who arrests for debt.
+> Or Coavinses
+> A 'ouse
+
+Mrs. Rouncewell
+Housekeeper at Chesney Wold, the Dedlocks' house in Lincolnshire.
+> Mrs. Rouncewell, the old housekeeper at Chesney Wold
+
+Watt {I am glad to see you, Watt}
+Mrs. Rouncewell's grandson.
+> I am glad to see you, Watt
+> grandson
+
+Rosa
+A village girl in training as a maid at Chesney Wold.
+> She is daughter of a widow in the village
+
+Mrs. Pardiggle
+A lady busy with good works, and with five sons.
+> a Mrs. Pardiggle
+> five
+
+Jenny {said, "Jenny! Jenny!"}
+A brickmaker's wife.
+> said, "Jenny! Jenny!"
+> brickmaker
+
+Lawrence Boythorn; Mr. Boythorn
+Mr. Jarndyce's old schoolfellow, loud and warm-hearted.
+> I went to school with this fellow, Lawrence Boythorn
+
+Mr. Snagsby
+A law-stationer in Cook's Court, a mild man.
+> Mr. Snagsby, law-stationer, pursues his lawful calling
+
+Mrs. Snagsby
+Mr. Snagsby's wife, who does the talking for both.
+> to the neighbours' thinking, one voice too
+
+Guster
+The Snagsbys' servant, who has fits.
+> I think my little woman is a-giving it to Guster
+> fits
+
+Little Swills
+A comic singer.
+> Little Swills, the comic vocalist
+
+Jo {Name, Jo.}
+A homeless boy who sweeps a crossing.
+> Name, Jo. Nothing else that he knows on
+> broom
+
+Hortense; Mademoiselle Hortense
+Lady Dedlock's French maid.
+> been in my Lady's service since five years
+
+Mr. Bayham Badger; Bayham Badger; Mr. Badger
+A surgeon at Chelsea, Mr. Kenge's cousin.
+> Mr. Bayham Badger, who had a good practice at Chelsea
+
+Mrs. Bayham Badger; Mrs. Badger
+Mr. Badger's wife, who has been married twice before.
+> some years younger, I should say, than Mrs. Bayham Badger
+> third
+
+Prince Turveydrop; Prince {Mr. Prince Turveydrop!}
+A young dancing master in Newman Street.
+> a little blue-eyed fair man of youthful appearance
+> dance
+
+Mr. Turveydrop {Old Mr. Turveydrop is a very gentlemanly man}; Old Mr. Turveydrop
+Prince's father, celebrated for his deportment.
+> Old Mr. Turveydrop is a very gentlemanly man indeed
+> Deportment
+
+Allan Woodcourt; Mr. Woodcourt
+A young doctor who looks after the poor.
+> My physician, Mr. Woodcourt!
+
+Mrs. Woodcourt
+Mr. Woodcourt's mother, proud of her family, from Wales.
+> She came from Wales
+
+Mr. Gridley; Gridley
+An angry man, ruined by a suit in Chancery.
+> Is it Gridley that's wanted?
+> the man from Shropshire
+
+Charley; Charlotte
+A girl of about thirteen, who works to keep her brother and sister.
+> She's my sister, Charlotte
+> thirteen
+
+Mrs. Blinder
+The kind landlady in Bell Yard.
+> Mrs. Blinder's got the key
+
+Mr. Chadband; Mrs. Chadband
+A preacher, large and oily, who visits the Snagsbys with his wife.
+> Mr. and Mrs. Chadband and no more
+> oil
+
+Young Smallweed; Bart; Bartholomew
+A sharp boy in Kenge and Carboy's office, Mr. Guppy's friend.
+> Young Smallweed (metaphorically called Small
+
+Tony Jobling; Jobling; Mr. Weevle
+Mr. Guppy's friend, short of money and work.
+> Here's Jobling!
+
+Grandfather Smallweed; Mr. Smallweed
+An old money-lender, who cannot leave his chair.
+> representation of Grandfather Smallweed's mind
+> seated in two black horsehair porter's chairs
+
+Judy
+Grandfather Smallweed's granddaughter, Bart's twin.
+> Judy, Bart's twin sister
+
+Mr. George
+A former trooper who keeps a shooting gallery and owes Grandfather Smallweed money.
+> It is one Mr. George, it appears
+> trooper
+> gallery
+
+Phil Squod; Phil
+Mr. George's man at the shooting gallery.
+> cries Phil, scrambling to his feet
+
+Captain Hawdon; Mr. Hawdon
+An officer who owed money, and whom Mr. George knew.
+> You advertised that Mr. Hawdon (Captain Hawdon
+
+Inspector Bucket; Mr. Bucket
+A detective officer.
+> This is only Mr. Bucket
+> detective officer
+
+Liz
+A brickmaker's wife, Jenny's friend.
+> Liz, you're tired and ill
+
+Matthew Bagnet; Mr. Bagnet
+Mr. George's old comrade, who keeps a music shop.
+> Mr. Bagnet is an ex-artilleryman
+
+Mrs. Bagnet
+Mr. Bagnet's wife, who does his thinking.
+> Mrs. Bagnet
+
+Volumnia Dedlock; Volumnia
+Sir Leicester's cousin, a lady of sixty.
+> Volumnia Dedlock, a young lady (of sixty)
+
+Mr. Vholes; Vholes
+Richard's lawyer.
+> Friend and legal adviser
+
+Mrs. Bucket
+Mr. Bucket's wife.
+> Mrs. Bucket is as fond of children as myself

@@ -1,0 +1,56 @@
+# sweep: offline
+# Today's offices, one of them read, and the way back to it.
+wait-for Daily Office
+wait-for Evening Prayer
+wait-idle
+expect Year
+expect Readings
+clean
+shot dailyoffice-today
+tap-id morning
+wait-for Confession of Sin
+wait-idle
+clean
+shot dailyoffice-opening
+tap-id reader-forward
+wait-idle
+tap-id reader-forward
+wait-idle
+clean
+shot dailyoffice-page
+# The contents go straight to the prayers.
+tap-id reader-controls
+wait-for Contents
+clean
+shot dailyoffice-controls
+tap Contents
+wait-idle
+clean
+shot dailyoffice-contents
+tap-paged The Prayers
+wait-for The Lord be with you.
+wait-idle
+clean
+shot dailyoffice-prayers
+# The same page comes back after the app has been stopped.
+restart
+wait-for The Lord be with you.
+tap-id 4294967295
+wait-for Continue Morning Prayer
+clean
+shot dailyoffice-continue
+tap-id evening
+wait-for Evening Prayer
+wait-idle
+clean
+shot dailyoffice-evening
+tap-id 4294967295
+wait-for Day after
+# Another day, and back.
+tap Day after
+wait-idle
+expect-missing Continue
+clean
+shot dailyoffice-day-after
+tap Today
+wait-for Continue Morning Prayer

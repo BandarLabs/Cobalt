@@ -87,6 +87,44 @@ fn an_auto_hidden_top_bar_costs_nothing_for_the_screens_that_never_ask() {
 }
 
 #[test]
+fn taps_to_the_edge_survive_the_wire_and_leave_an_older_runtime_with_a_hidden_bar() {
+    let frame = |screen: kobo_ui::Screen, version: u8| Frame {
+        version,
+        request_id: 0,
+        message: Message::SetScreen(screen),
+    };
+    let bare = kobo_ui::Screen::new(1, Vec::new()).with_auto_hidden_top_bar(true);
+    let barred = bare
+        .clone()
+        .with_top_bar(kobo_ui::TopBar::new(kobo_ui::NodeId(2), "Clock"));
+    for plain in [bare, barred] {
+        let asking = plain.clone().with_taps_to_the_edge(true);
+        let there = |screen: &kobo_ui::Screen, version| {
+            let bytes = encode(&frame(screen.clone(), version)).unwrap();
+            match decode(&bytes).unwrap().message {
+                Message::SetScreen(screen) => (screen, bytes),
+                _ => panic!("screen"),
+            }
+        };
+        assert_eq!(there(&asking, EDGE_TAPS_VERSION).0, asking);
+        let (older, bytes) = there(&asking, EDGE_TAPS_VERSION - 1);
+        assert!(older.auto_hide_top_bar && !older.taps_to_the_edge);
+        assert_eq!(bytes, there(&plain, EDGE_TAPS_VERSION - 1).1);
+        // The byte that an older runtime was never told of is refused there.
+        let mut claimed = there(&asking, EDGE_TAPS_VERSION).1;
+        claimed[4] = EDGE_TAPS_VERSION - 1;
+        assert!(decode(&claimed).is_err());
+    }
+    // A bar that never hides has no edge to give.
+    let shown = kobo_ui::Screen::new(1, Vec::new()).with_taps_to_the_edge(true);
+    let bytes = encode(&frame(shown, VERSION)).unwrap();
+    let Message::SetScreen(back) = decode(&bytes).unwrap().message else {
+        panic!("screen");
+    };
+    assert!(!back.taps_to_the_edge);
+}
+
+#[test]
 fn suspend_still_reaches_an_application_built_before_this_protocol() {
     // Suspend arrived at protocol 14, and the guard that admits it was
     // written as "the current version". Moving the current version left

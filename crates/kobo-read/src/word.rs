@@ -647,6 +647,30 @@ impl Reader {
         drawn
     }
 
+    /// How to add a dictionary that could have this book's words.
+    ///
+    /// The command that fetches an English one needs no file, which is what
+    /// most owners do not have. It is of no use for a book in another
+    /// language, and a book that names none is most often an English one.
+    fn adding_a_dictionary(&self) -> (&'static str, &'static str) {
+        let english = self.document.language.as_deref().is_none_or(|language| {
+            language.split(['-', '_']).next().is_some_and(|tag| {
+                tag.eq_ignore_ascii_case("en") || tag.eq_ignore_ascii_case("eng")
+            })
+        });
+        if english {
+            (
+                "To add an English dictionary, run this on your computer.",
+                "kobo dict install webster-1913",
+            )
+        } else {
+            (
+                "To add one, run this on your computer with a dictionary file.",
+                "kobo dict install FILE",
+            )
+        }
+    }
+
     fn word_page(&self, title: &str, held: &Held, most: usize) -> Screen {
         let screen =
             ScreenBuilder::new("reader-word").top_bar(kobo_ui::drawable_in(title, Face::Text));
@@ -664,14 +688,17 @@ impl Reader {
                 // change it. The command is set as a command: inside the
                 // sentence it would be wrapped at its hyphens and nobody
                 // could type it back.
-                None => screen
-                    .heading(kobo_ui::drawable_in(
-                        held.lookup.as_deref().unwrap_or(&held.word),
-                        Face::Text,
-                    ))
-                    .text("No dictionary on this reader has this word.")
-                    .secondary("To add one, run this on your computer with a dictionary file.")
-                    .command("kobo dict install FILE"),
+                None => {
+                    let (how, command) = self.adding_a_dictionary();
+                    screen
+                        .heading(kobo_ui::drawable_in(
+                            held.lookup.as_deref().unwrap_or(&held.word),
+                            Face::Text,
+                        ))
+                        .text("No dictionary on this reader has this word.")
+                        .secondary(how)
+                        .command(command)
+                }
                 Some(entry) => {
                     let screen = screen
                         .heading(kobo_ui::drawable_in(&entry.headword, Face::Text))
@@ -722,6 +749,10 @@ mod tests {
     use crate::Memory;
     use kobo_doc::{Block, Document};
     use kobo_ui::{Node, QuoteRole, TextScale};
+
+    /// Drawn with a hyphen that does not break, so the command is never
+    /// wrapped inside the word.
+    const COMMAND: &str = "kobo dict install webster\u{2011}1913";
 
     fn panel() -> DisplayMetrics {
         DisplayMetrics::default()
@@ -823,18 +854,39 @@ mod tests {
             [
                 "heron",
                 "No dictionary on this reader has this word.",
-                "To add one, run this on your computer with a dictionary file.",
-                "kobo dict install FILE",
+                "To add an English dictionary, run this on your computer.",
+                COMMAND,
             ]
         );
         assert!(
             screen.nodes.iter().any(|node| matches!(
                 node,
-                Node::Quote { role: QuoteRole::Command, text, .. } if text == "kobo dict install FILE"
+                Node::Quote { role: QuoteRole::Command, text, .. } if text == COMMAND
             )),
             "the command is set as a command, not inside a sentence"
         );
         assert!(crate::shows_whole(&screen, &panel()));
+    }
+
+    #[test]
+    fn a_book_in_another_language_is_not_offered_the_english_dictionary() {
+        let command = |language: Option<&str>| {
+            let document = Document {
+                blocks: vec![Block::Paragraph("The heron stood in the shallows.".into())],
+                language: language.map(str::to_owned),
+                ..Document::default()
+            };
+            let mut reader = Reader::open(document, Memory::default(), &panel());
+            reader.hold(heron(), &panel());
+            reader.define("heron", Vec::new());
+            words(&reader.screen("A Book")).pop().expect("a command")
+        };
+        for english in [None, Some("en"), Some("en-GB"), Some("EN_us"), Some("eng")] {
+            assert_eq!(command(english), COMMAND);
+        }
+        for other in ["fr", "pt-BR", "enm", "ru"] {
+            assert_eq!(command(Some(other)), "kobo dict install FILE");
+        }
     }
 
     #[test]

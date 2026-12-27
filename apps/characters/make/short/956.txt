@@ -1,0 +1,9 @@
+with: rules
+heading: ^Chapter [A-Z][a-z]+([ -][A-Za-z]+)?$
+part: = 25
+
+Ruggedo; The Nome King; The Metal Monarch
+" Why, he's sometimes called the Metal Monarch, and his name is Ruggedo.
+
+The Ugly One
+" The Ugly One has been here for two or three years, to my positive knowledge.

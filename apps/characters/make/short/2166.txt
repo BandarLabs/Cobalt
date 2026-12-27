@@ -1,0 +1,15 @@
+with: rules
+heading: ^CHAPTER [XVI]+\.
+part: = 20
+
+Captain Good; Captain John Good; Good
+" The officer’s name I found out—by referring to the passengers’ lists—was Good—Captain John Good.
+
+Ventvögel
+" Ventvögel I had known before; he was one of the most perfect “spoorers,” that is, game trackers, I ever had to do with, and tough as whipcord.
+
+Khiva
+" one a little Zulu named Khiva, who had the merit of speaking English perfectly.
+
+José Silvestre
+" he told me that his name was José Silvestre, and that he had a place near Delagoa Bay.

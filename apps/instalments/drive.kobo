@@ -1,0 +1,85 @@
+# sweep: offline
+# The first time it is opened, with nothing chosen yet: the novel of the week
+# and the ways into the others. The front is a drawn page, so what is on it is
+# looked for by its actions.
+wait-for-id kind-g
+clean
+shot instalments-front
+tap-id kind-g
+wait-for Ghosts and horror
+clean
+shot instalments-shelf
+tap-id list-later
+wait-idle
+clean
+tap Back
+wait-for-id kind-g
+tap-id spans
+wait-for By length
+clean
+shot instalments-lengths
+tap-id span-1
+wait-for Up to two weeks
+clean
+tap Back
+wait-for By length
+tap Back
+wait-for-id authors
+tap-id authors
+wait-for By author
+clean
+shot instalments-authors
+tap-id list-later
+wait-idle
+clean
+tap Back
+wait-for-id serials
+tap-id serials
+wait-for First printed in parts
+clean
+shot instalments-serials
+tap Back
+wait-for-id about
+tap-id about
+wait-for About
+clean
+shot instalments-about
+tap Back
+# Any novel in the catalogue is found by its title or its author.
+wait-for-id find
+tap-id find
+wait-for Title or author
+type bobbsey twins
+tap-id kb.enter
+wait-for-id list-later
+clean
+shot instalments-found
+tap Back
+wait-for-id kind-d
+tap-id kind-d
+wait-for Crime and detection
+tap-id novel-2554
+wait-for-id start
+clean
+shot instalments-novel
+# The days and the length are chosen before anything is fetched.
+tap-id schedule
+wait-for Minutes a part
+tap-id length-30
+wait-idle
+tap-id weekday-5
+wait-idle
+tap-id weekday-6
+wait-idle
+clean
+shot instalments-schedule
+tap Back
+wait-for-id start
+# Without a network the novel cannot come, and the app says why.
+scenario offline
+tap-id start
+wait-for Wi-Fi
+clean
+shot instalments-offline
+tap Back
+wait-for-id start

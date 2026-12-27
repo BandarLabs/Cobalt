@@ -1,0 +1,26 @@
+# sweep: --bare --seed-root apps/calendar/fixtures/sent
+# Two calendar files were sent while the app was closed. They are taken in on
+# opening and deleted, and the calendars are still there after a restart.
+wait-idle
+tap Calendars
+wait-for Family
+expect Work
+restart
+wait-for Family
+expect Work
+tap-id settings
+wait-for Weeks begin on Sunday
+tap Weeks begin on Sunday
+tap 12-hour clock
+tap Today
+wait-idle
+clean
+shot day-twelve
+tap Week
+wait-idle
+clean
+shot week-sunday
+tap Month
+wait-idle
+clean
+shot month-sunday

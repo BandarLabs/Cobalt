@@ -34,6 +34,10 @@ offline.
   the app is open, **Resume your game** on the home screen returns to an
   unfinished game.
 - Offline puzzles. Solving them does not affect your Lichess rating.
+- **Chess puzzle** is a sleep screen, off until it is picked in Settings. It
+  shows a downloaded puzzle each day, and under it the answer to the day
+  before's, with Lichess closed and Wi-Fi off. One download covers about a
+  month, and then the same puzzles come round again.
 - Two-tap moves, castling, en passant and promotion. The board turns to your
   side.
 - The last move is outlined on the board. A move you send is outlined too,

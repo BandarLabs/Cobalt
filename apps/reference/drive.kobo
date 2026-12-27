@@ -1,0 +1,77 @@
+# With nothing sent, Reference says what to send and has a library and a manual
+# to try. This route is the library. The manual has drive-manual.kobo.
+wait-for kobo send FILE
+expect kobo send FOLDER
+expect Knots
+expect The Kobo application SDK
+clean
+shot reference-shelf
+tap Knots
+wait-for Main page
+expect Find an article
+clean
+shot reference-start
+# An article is found by the beginning of its title or of another name.
+tap-id search
+type bowl
+tap Search
+wait-for Bowline hitch
+clean
+shot reference-found
+tap Bowline
+wait-for used to form a fixed loop
+wait-idle
+clean
+shot reference-article
+# The first link, to Knot, is followed and Back returns to where it was. The
+# number is the action of "https://pack.invalid/0", which has no plain name.
+tap-id 2285063805
+wait-for is an intentional complication
+wait-idle
+clean
+shot reference-link
+tap Back
+wait-for used to form a fixed loop
+tap Back
+wait-for Bowline hitch
+# A word inside a title is looked for when it is asked for.
+tap Search inside titles
+wait-for Found inside
+clean
+shot reference-inside
+tap Back
+wait-for Main page
+tap A to Z
+wait-idle
+clean
+shot reference-letters
+tap A
+wait-for Adjustable hitch
+expect of 279.
+clean
+shot reference-list
+tap-id later
+wait-idle
+expect-missing Adjustable hitch
+tap Back
+tap Recent
+wait-for Bowline
+clean
+shot reference-recent
+tap About
+wait-for CC BY-SA 4.0
+expect-missing Keep the reader awake
+clean
+shot reference-about
+tap Back
+# The article is there after the reader has been switched off.
+tap Recent
+tap Bowline
+wait-for used to form a fixed loop
+restart
+wait-for used to form a fixed loop
+# From the article, Back leads to the library and then to the shelf, where the
+# manual is.
+tap Back
+tap Back
+wait-for The Kobo application SDK

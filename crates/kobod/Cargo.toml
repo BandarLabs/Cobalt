@@ -28,6 +28,9 @@ kobo-wifi-trace = { path = "../kobo-wifi-trace" }
 p256 = { version = "0.13.2", features = ["ecdh", "ecdsa"] }
 ring = "0.17"
 base64 = "0.22"
+# Reads a museum photograph at a half or a quarter of its size, which the
+# ordinary decoder cannot.
+jpeg-decoder = { version = "0.3.2", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 

@@ -1,0 +1,73 @@
+# The clock opens on a page with one passage, whatever the time is. Which
+# passage that is depends on when this is run, so the route reads the menus and
+# the set, which are the same all day.
+wait-idle
+clean
+shot bookclock
+# The middle of the page has the menu.
+tap-at 536 724
+wait-for Lines by the hour
+expect The books
+expect 12-hour clock
+clean
+shot bookclock-menu
+# A line out of the set, by its hour.
+tap Lines by the hour
+wait-for 4 pm
+clean
+shot bookclock-hours
+tap 4 pm
+wait-for 4:00 pm
+clean
+shot bookclock-hour
+tap-id line-0
+wait-idle
+expect 4:00 pm
+clean
+shot bookclock-line
+tap-id page-next
+wait-idle
+tap-id 4294967295
+wait-for 4:00 pm
+tap-id 4294967295
+wait-for 5 pm
+tap-id 4294967295
+wait-for The books
+# The books by their authors, and the lines from one of them.
+tap The books
+wait-for All are at gutenberg.org.
+clean
+shot bookclock-books
+tap-id letter-c
+wait-for Authors under C
+clean
+shot bookclock-shelf
+page next
+wait-idle
+page back
+wait-for-id book-0
+tap-id book-0
+wait-for Project Gutenberg
+clean
+shot bookclock-book
+tap-id 4294967295
+wait-for Authors under C
+tap-id 4294967295
+wait-for All are at gutenberg.org.
+tap-id 4294967295
+wait-for The books
+# The figures over every line, on a 24-hour clock, and still there after the
+# app has been closed.
+tap Settings
+wait-for Time in figures
+clean
+shot bookclock-settings
+tap 19:30
+tap Always show the figures
+wait-for Over every line
+restart
+wait-idle
+clean
+shot bookclock-figures
+tap-at 536 724
+wait-for 24-hour clock

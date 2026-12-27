@@ -1,0 +1,75 @@
+# A new diary opens on today and says how to bring one in.
+wait-for Today
+expect What you write today is kept here
+expect kobo send FILE --to diary
+clean
+shot diary-new
+# An entry written on the keys on the panel.
+tap Write
+wait-for-id kb.enter
+clean
+shot diary-writing-keys
+# The first key from a real keyboard puts the drawn ones away.
+keys Snow at last. Walked to the mill and back before it got dark.
+wait-for Press Enter when you have finished.
+clean
+shot diary-writing
+tap-id keys
+wait-for-id kb.enter
+key enter
+wait-for Snow at last.
+expect Change
+expect-missing kobo send
+clean
+shot diary-today
+# The day after is a page of its own, and Today comes back.
+tap-id day-after
+wait-idle
+expect-missing Snow at last.
+expect Today
+tap Today
+wait-for Snow at last.
+# The entry is still there after the app has been closed.
+restart
+wait-for Snow at last.
+# A diary kept on a computer goes in beside it.
+companion send apps/diary/fixtures/old-diary.md --to diary --sim
+lifecycle background
+lifecycle foreground
+wait-for from old-diary.
+clean
+shot diary-brought-in
+# A word is found in any year, and opens on its day.
+tap-id more
+wait-for Find a word
+clean
+shot diary-menu
+tap Find a word
+type lake
+tap Find
+wait-for In 2 entries.
+clean
+shot diary-found
+tap Walked round the lake
+wait-for 1 January
+expect skin of ice
+expect 2024
+expect 2025
+expect-missing from old-diary
+clean
+shot diary-two-years
+tap-id 4294967295
+wait-for In 2 entries.
+tap-id 4294967295
+wait-for 1 January
+# The dates with something written are shaded.
+tap Dates
+wait-for Shaded dates have something written.
+clean
+shot diary-dates
+tap-id month-after
+wait-for February
+tap-id month-after
+wait-for Nothing is written in this month.
+tap-id 4294967295
+wait-for 1 January

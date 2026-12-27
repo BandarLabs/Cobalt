@@ -1,0 +1,3262 @@
+; Levels by David W. Skinner, from his Microban sets.
+; They may be freely distributed provided they remain properly credited.
+; Each block: set-number|fewest pushes|a solution, then the level.
+
+1-21|5|dlllUdrUlluurDRddlU
+####
+#  ####
+# . . #
+# $$#@#
+##    #
+ ######
+
+1-30|5|luuurDlddrdrUruuLLulD
+####
+#  ###
+# $$ #
+#... #
+# @$ #
+#   ##
+#####
+
+1-5|6|LuurrdLulldDrddrruUlldRldlluR
+ #######
+ #     #
+ # .$. #
+## $@$ #
+#  .$. #
+#      #
+########
+
+1-7|6|rruuuulLullddRluurrrrdddlUdLddlluRdrrU
+#######
+#     #
+# .$. #
+# $.$ #
+# .$. #
+# $.$ #
+#  @  #
+#######
+
+1-31|6|RlDururDDrddlluUluR
+  ####
+ ##  #
+##@$.##
+# $$  #
+# . . #
+###   #
+  #####
+
+1-56|6|luuLulldRurDrddllURuulD
+#####
+#   ###
+#  $  #
+##* . #
+ #   @#
+ ######
+
+2-9|6|ulllddrRlluurrDullddddrrruULuurDlullddddrrU
+######
+#    #
+# #$@#
+# .*.#
+# #$ #
+#    #
+######
+
+2-25|6|luluuurDuurrdLrrddlUddllluurDRddlU
+ #####
+##   ##
+# .$. #
+# $#$ #
+# .$. #
+#    ##
+## @##
+ ####
+
+3-92|6|UrDrddrruuululullDurrdrdrdddlllUruLL
+ #####
+ #   ##
+## #  ##
+# * #  #
+#.@$ # #
+# *  # #
+###    #
+  #  ###
+  ####
+
+4-11|6|lDrddlLUdrrddlUluulluurDldddR
+#######
+#  # @#
+# $.$ #
+# .$. #
+# .$. #
+# $.$ #
+#  #  #
+#######
+
+4-22|6|rddllluUUdddrrruulLDurruullDlluR
+ #######
+ #  .  #
+ #  $# #
+###**@ ##
+ #  $# #
+ #  .  #
+ #######
+
+1-4|7|ullDullddrRuLrurrdLLrrddlUruL
+########
+#      #
+# .**$@#
+#      #
+#####  #
+    ####
+
+1-25|7|urrdLulluurDldRlddrUrruuLLulD
+ ####
+ #  ###
+ # $$ #
+##... #
+#  @$ #
+#   ###
+#####
+
+1-40|7|UdlluRuurrdDuLulDDurD
+ #####
+ #   #
+##   ##
+# $$$ #
+# .+. #
+#######
+
+2-2|7|rdLulldddrrUUruLdddlluuRUrD
+ #####
+ #   #
+##.# #
+#  @ #
+#  $ #
+# #*##
+#   #
+#####
+
+2-10|7|dllUdrruLuulldDuRurDlDurD
+#####
+#   #
+#   ###
+#$$$@ #
+#...  #
+#######
+
+3-68|7|dddrruUrUrruullDDDlddlluuuurRllddddrrrU
+   #####
+####   #
+#  $.# #
+#@#.$  #
+# #$.###
+# #  #
+#    #
+######
+
+1-1|8|dlUrrrdLullddrUluRuulDrddrruLdlUU
+####
+# .#
+#  ###
+#*@  #
+#  $ #
+#  ###
+####
+
+1-34|8|drrrURldllluurrurDrddllURldlluRuRurD
+  ####
+###  ####
+#       #
+#@$***. #
+#       #
+#########
+
+1-38|8|llluuurrrdDuurrrrddllLrrrddlllULURRlldL
+##########
+#        #
+# ##.### #
+# # $$ . #
+# . @$## #
+#####    #
+    ######
+
+1-46|8|dlluuRuRDrUlldlddrrUdlluururrdLddlluuluururrrDD
+ ######
+##    #
+#  ## #
+# # $ #
+#  * .#
+## #@##
+ #   #
+ #####
+
+1-51|8|rddllluURuLdlluurDrrdddrruuLrddllluuulldRurrDulldR
+####
+#  ###
+#    ###
+#  $*@ #
+### .# #
+  #    #
+  ######
+
+1-52|8|ddLruulDllddrdRdrUllluuurDRllddrUluR
+  ####
+### @#
+#  $ #
+#  *.#
+#  *.#
+#  $ #
+###  #
+  ####
+
+1-67|8|uurrdDuullddRluurrdrddLruulullddrRdrrddllUlURuuullddR
+#####
+#   ##
+# #  #
+#@$*.##
+##  . #
+ # $# #
+ ##   #
+  #####
+
+1-95|8|rrDRurrddLruullllldddRUluurrrrrddlDrddllUL
+########
+#@     #
+# .$$. #
+# $..$ #
+# $..$ #
+# .$$. #
+#      #
+########
+
+3-83|8|dlluluurrRRllllddrdrruUruLruLuurrdrddLdllddlluluuruRldlddrdrruurruruululldD
+   #####
+   #   ##
+ ### #  #
+##  $ # #
+#  .*.  #
+# # $  ##
+#  #@###
+##   #
+ #####
+
+3-91|8|luRurrdLulDlddRdrruLULuurrdL
+  #####
+ ##   #
+## *  #
+# .@$##
+#  *  #
+###   #
+#######
+
+3-100|8|rruullDurrddldllluuRDRdrruuullDllddRRluurD
+  #####
+###   #
+# $$# #
+# $@. #
+#  .. #
+#######
+
+1-17|9|ldDurrDulldRddlUUrddrruLUddlUU
+#####
+# @ #
+#...#
+#$$$##
+#    #
+#    #
+######
+
+1-24|9|ullDDlddrruLuuurrdLulDDDullddrRuulD
+# #####
+  #   #
+###$$@#
+#   ###
+#     #
+# . . #
+#######
+
+1-28|9|rDulldRddrruLdlUUluurrdDldRuuulDD
+#####
+#   #
+# @ #
+# $$###
+##. . #
+ #    #
+ ######
+
+1-32|9|ullDullddrUrurrdLLLddrUluRuulDrrrdL
+ ####
+##  ###
+#     #
+#.**$@#
+#   ###
+##  #
+ ####
+
+2-7|9|uuLLrruullDurrddddllluURRluurrdDlllluRdrrruullD
+  #####
+###   #
+#  $# #
+#  .$ #
+## ##.#
+ #   @#
+ ######
+
+2-14|9|rRlddrUrULdlluururDllddrrruruLLDrdL
+ ####
+##  ###
+# .$  #
+#@.$  #
+# .$ ##
+##  ##
+ ####
+
+2-29|9|ruRldlluuurrrDullldddrrdrruLdlluluuurrrdDlDRdrruuLrddllullluuurrrdDldlddrU
+######
+#    #
+# ##$###
+# # $  #
+# @.*. #
+##     #
+ #  ####
+ ####
+
+2-65|9|RUrDrdDuulllddRddllluuuuuuurrrDullldddddddrrruuluurrrddLUruL
+######
+#    #
+# ## ##
+# # * ##
+# #@*  ##
+# # *   #
+# # * $ #
+# ## #.##
+#    ###
+######
+
+3-61|9|lulllddrRllddrrUrUdldlluurRlluurrDRDuurrdLullllddrR
+########
+#      #
+# #$.@ #
+#  $.###
+# #$.#
+#   ##
+#####
+
+3-67|9|urRdRddlUdlluuurrurDDuurrddLruullldlldddrruUddlluuurRurrrddlL
+  ######
+###    #
+#  $.# #
+#@#.$  #
+# #$.###
+#    #
+######
+
+3-79|9|lDrdrddllullluurRDRddrruuLLruulDlllddrRlluurrD
+   ####
+#### @#
+#  $$ ##
+# #$.  #
+#  ..# #
+####   #
+   #####
+
+1-9|10|urrDulldRdRluurDrDDlUruLdlUruL
+#####
+#.  ##
+#@$$ #
+##   #
+ ##  #
+  ##.#
+   ###
+
+1-14|10|uullllddrdrUlluurrrrddLLLrrruullDurrddlLdllURRuullD
+#######
+#     #
+# # # #
+#. $*@#
+#   ###
+#####
+
+1-23|10|dlUrruulluRdrddllUdrruululldRddrruuruLLrdddlluuRurDllluRdrrD
+#######
+#  *  #
+#     #
+## # ##
+ #$@.#
+ #   #
+ #####
+
+1-26|10|rdddlUrdddlUUlldRurrddlUruLruuulldRurDlDurD
+ #####
+ # @ #
+ #   #
+###$ #
+# ...#
+# $$ #
+###  #
+  ####
+
+1-27|10|dlULddlluuuurrrDulllddddrruuLrdrruLuullldDrRdrUUdlllD
+######
+#   .#
+# ## ##
+#  $$@#
+# #   #
+#.  ###
+#####
+
+1-33|10|ulLLdlUrrrrddlLrruullDllddrUluurrrrddlLLruulldDrruL
+#######
+#. #  #
+#  $  #
+#. $#@#
+#  $  #
+#. #  #
+#######
+
+1-107|10|uuuLDlluRdrruuullDDldRuuulllddRRdrUllluurD
+########
+#      #
+# $*** #
+# *  * #
+# *  * #
+# ***. #
+#     @#
+########
+
+2-11|10|drdrruLruulDLrrddllUlURddrruLLrruulDrdL
+######
+#.#  #
+#@$$ #
+#..$ #
+##   #
+ #####
+
+2-17|10|ullDDuurrddLdddlluuRlddrruLuUrruullDDDurD
+ #####
+ #   #
+ #$#@#
+## $ #
+#   ##
+#.*. #
+#    #
+######
+
+2-41|10|luuurrdrrrdddllUdrruulullulldddrRlluuurrdDRurrdddllUUddrruuLrddlluLuuulldddRR
+#####
+#   ####
+# # .  #
+# #$.  #
+# @$*# #
+####   #
+   #####
+
+2-49|10|ruuUddlluRdrruulULulldRDDrdrruuluLrdrddlldlUrrruululuurD
+ #####
+##   #
+#    #
+# .$.##
+##$#$ #
+ #.$. #
+ #    #
+ # @ ##
+ #####
+
+2-71|10|lluurUlllDrrruruulDDlluRlulldRddlddrUUrrdLrdrruL
+########
+#   #  #
+# $.$. #
+##.  $ #
+# $  .##
+# .$.$ #
+#  #  @#
+########
+
+3-84|10|rRRdLulllddrrUruLrruurrddLLdlluuRlddrrurruullDlldddlluuR
+### #####
+#####   #
+### $ # #
+# @.*.  #
+# # $ ###
+#   #####
+##### ###
+
+3-90|10|luurDrDLrrddlUruLullDlddrURUrrdL
+ ####
+ #  ##
+## * ##
+# .@$ #
+#  *  #
+#  #  #
+#######
+
+4-52|10|lluUrUruullldDldRRluuurrrddlLdlUrdddlUrdrruLdlluluurrrruullD
+#######
+##    #
+##.$. #
+# $.$ #
+# .$.##
+# $.$ #
+##   @#
+###  ##
+#######
+
+1-12|11|uululldRdRluurDrDDrddlluRuuulldRurDDrrrddllUdlluR
+#####
+#   ##
+# $  #
+## $ ####
+ ###@.  #
+  #  .# #
+  #     #
+  #######
+
+1-45|11|lluuururrdLulldddrdrruLUULrdddlluuUddRdrUlluurrruLdllddrrUU
+######
+#... #
+#  $ #
+# #$##
+#  $ #
+#  @ #
+######
+
+1-58|11|luluurDRDulldRddrruruuLLrrddlLdlUrrruullLrrrddllUdrruulL
+####
+#  ####
+#.*$  #
+# .$# #
+## @  #
+ #   ##
+ #####
+
+2-3|11|urDurrdLLulldddrrUUddlluuurRlldRlddrruUrULrruulD
+   ####
+####  #
+#  #  #
+# . . #
+# @$$ #
+# # ###
+#   #
+#####
+
+2-8|11|rdLLdddrruLUluRdddlUruuurrdLulllldRurrDDuulldR
+########
+#   @  #
+#   *  #
+###.$###
+  # * #
+  #   #
+  #####
+
+2-15|11|ulDrdLdlluURlluurDldRddrruruulDLLddrUdrU
+####
+#  ####
+#  #  #
+#.$**@#
+##    #
+ #   ##
+ #####
+
+2-40|11|ruuLuUruLdddrddlUUUUllddRluurrruullDurrddldDlluuR
+ #####
+ #   #
+## . #
+#  * #
+# # ##
+#  $ #
+## * #
+ # @ #
+ #####
+
+3-2|11|ddLUlldRRuruulDrdLdlluuRlddrrurrdLuuulDllddrUluR
+  ####
+###  #
+# $.@##
+#  *  #
+#  *  #
+#######
+
+3-3|11|luuRDldddrrruulLrrddllluUddrUluUddrdrruulLulDruuurrdLullDurrdL
+#######
+#     #
+# .$  #
+##.$###
+#  @  #
+# .$# #
+#     #
+#######
+
+3-62|11|ruuuLulldRdRRddlUruurrdLulDuLulldRRldR
+#####
+#   ####
+#  $.  #
+## $.  #
+ ##$.###
+  #@ #
+  ####
+
+3-66|11|uurrurrrddllDlDururruullldDullddddrRlluuuurrdDuullddddrrdrruLUUluullddddrRUddrU
+  ######
+###    #
+#   ## #
+# #$.  #
+#@#.$###
+# #$.##
+#     #
+###   #
+  #####
+
+3-78|11|llddrRlluurrDRDulullddrRdRdrruuuLLrrdddllululluurrDDurrrddL
+#####
+#  @####
+# #$$  #
+#  $.# #
+###..  #
+  ##   #
+   #####
+
+4-4|11|llDurrrrDulldLrurrdLddrrUdlluuullddRluRlulldRurrddldllUdrruruulDrurrdL
+#########
+#   @   #
+#.$$.$$.#
+#$..$..$#
+#   #   #
+#########
+
+4-20|11|ullullDlddrURUdlluRuurrddrrddlULLruuullddlddrUrruuulldRurD
+ #####
+ #   #
+##   ###
+# **.. #
+#  $ $@#
+#  ##  #
+########
+
+1-15|12|DrdddllUUddrruuulLLLdlluRRRRdddrruuLrddlluU
+     ###
+######@##
+#    .* #
+#   #   #
+#####$# #
+    #   #
+    #####
+
+1-53|12|lUluuRurrDrddLdlluUddrruUddlluuUdddrruLdlUrruUddllluurRllddrU
+ #####
+##. .##
+# * * #
+#  #  #
+# $ $ #
+## @ ##
+ #####
+
+1-81|12|luuurrdLDldddrruLUUUruulldDrddlluRdrddlUUrUdlluR
+ #####
+ #   #
+ # . #
+## * #
+#  *##
+#  @##
+## $ #
+ #   #
+ #####
+
+1-103|12|ulLulDrrrddllUUdLrdddlluRdrUlURuulDDD
+  #####
+  # . ##
+### $  #
+# . $#@#
+# #$ . #
+#  $ ###
+## . #
+ #####
+
+2-67|12|uuulDlDurrddlUrdrdrruLuLrddlluRllulldldRdRluuurrddLddrdrUrUdllluurrD
+   ####
+  ##  ##
+ ## *  ##
+## $ .$ ##
+#  . @ * #
+# *   .  #
+## $. $ ##
+ ##  * ##
+  ##  ##
+   ####
+
+2-69|12|ULuRdRldDLUUrddRdLuuurDD
+#######
+# . . #
+#.$$$.#
+# $@$ #
+#.$$$.#
+# . . #
+#######
+
+2-72|12|uuuuuullllDurrrrddLruullllllddddRlddrrrrUdlllluuuuuurrdDuullddRluurrrrrrddlLrruullDullllddddrRllddrrUdrruUddrruuL
+#########
+#       #
+# *$*$* #
+# $...$ #
+# *. .* #
+# $...$ #
+# *$*$* #
+#      @#
+#########
+
+2-73|12|UlDlluururDurrDulllldddrUluurrrrrrdddlUruullllllddrdrrRllllddrUddrruLrRuulDrddrruuL
+#########
+#       #
+# .$.$. #
+# $.$.$ #
+# .$@$. #
+# $.$.$ #
+# .$.$. #
+#       #
+#########
+
+2-77|12|lUrRlddLrDrrruuruullullDuullddlddRluuruurrdrrdrrddlddlddllUllulluurrDrrurDllluluuruurrdrrdrrddlLrddlddllullUdrrU
+  #####
+  #   ###
+ ## #   ###
+ #  .$#   #
+## #$.$.# #
+#  $.@.$  #
+# #.$.$# ##
+#   #$.  #
+###   # ##
+  ###   #
+    #####
+
+3-4|12|rddddLruuuulllddrRDulluurrDrDLdDrUdddlUUUddlluR
+######
+#  @ #
+# #$ #
+# .*.#
+###$ #
+#  * #
+#    #
+###  #
+  ####
+
+3-28|12|luluRlluurDldRdrrruulLrrddrruLrruulDrdLdllllluluurDrrrRlllDurrrDrruulD
+####  ####
+#  ####  #
+# $$  $$ #
+# .$..$. #
+## .  . ##
+ ## @  ##
+  ######
+
+3-35|12|luLUllUdrrUrDllluRlluurrDDldRRddrruuLuL
+####
+#   ###
+# .$. #
+# $*  #
+ #  *$ #
+ # .$. #
+ ###  @#
+    ####
+
+3-89|12|lddrUrUUdLdlluurRuurrdLulDDllddrrruUluurrdLdlDruuulD
+  #####
+ ##   #
+###   #
+#  * ##
+# .@$##
+#  * ##
+##  ##
+#####
+
+3-93|12|llLURuulDDrdrruLdlUluurDldlDRllddrUluR
+  ####
+  #  #
+###  ###
+## $*  #
+#  *. @#
+#   ####
+#  ##
+#####
+
+3-94|12|dlLURdrruulDrdLullluurDldRddlUUruulldRurDD
+#####
+#   #####
+#   #   #
+## $*@  #
+ # *.  ##
+ #  ####
+ ####
+
+3-95|12|rdDDLdlluRdrRlluRUruulDDrrdrddlUlUdrruL
+  ####
+  #@ #
+  #  ##
+###$* ##
+#  *.  #
+#      #
+#####  #
+    ####
+
+3-97|12|ddRRRllluurDldRdrruuLrddrruLdllluluurDrDulldRurrDulldR
+#### ###
+#@ ### #
+# $$ ###
+# $ .  #
+## ..  #
+ #######
+
+4-1|12|DLdlluRRRurrdLdLLullddrUruRldlluRR
+   #####
+####@  #
+#  $*. #
+#     ##
+#  #####
+####
+
+4-3|12|ullllluurDDrrrrddlUruululDLdlluurDldddrrUUddlluuurRRurrdddlLU
+########
+#  #   #
+# $$*. #
+# .  . #
+# .*$$@#
+#   #  #
+########
+
+4-34|12|ruullldddRluLrddlUruuurrrddlLUddlllUluurDRDRlulldRdR
+ ####
+##  #####
+#  * .  #
+#  $.$# #
+#  * *@ #
+## $.$. #
+###  #  #
+#########
+
+4-38|12|uLuurDrurDlllddrrUdlluururrdrddLruulullldddDlluuuRlddRdrrRddlllUdrrUdlluluuuururrrrdrddddL
+ #######
+##     ##
+# $.$.$ #
+# .$.$. #
+# $.@.$ #
+# .$.$. #
+# $.$.$ #
+##     ##
+ #######
+
+4-51|12|lllUluuRlddrrdrruLdlluluuruRurrdLDDrddllluluuruRldlddrUUdddrrruulLrrddlU
+#######
+###   #
+##.$. #
+# $.$##
+# .$. #
+# $.$ #
+##   @#
+#######
+#######
+
+4-61|12|uuLrdddrddlUruLuuulLddLLddlluuRRdRluuuRlluurDldR
+ ####
+ #  #######
+ # $* #   #
+ #  ..$ # #
+### # *   #
+#   * #@###
+# # $..  #
+#   # *$ #
+#######  #
+      ####
+
+4-66|12|luRlddlluuRuurrDDuurrddLddLruuruullllddlddrddrrrUdllluuluuruurrrrddldLUrruulDulllddlddrddrrruUddllluuluuruurrrrddrddL
+ #######
+ #     #
+## **$ ##
+# $.$.  #
+# #.@.# #
+#  .$.$ #
+## **$ ##
+ #     #
+ #######
+
+1-3|13|ruuLLLulDrrrrddlUruLLLddllluurRDrdLuuurDD
+  ####
+###  ####
+#     $ #
+# #  #$ #
+# . .#@ #
+#########
+
+1-18|13|ruuuulllddrRDrUUdllluurrurrdLdddddlUUruuuullldddrRdrUllluururrdLulldddrrrUdllluuurrdLrurrdL
+#######
+#     #
+#. .  #
+# ## ##
+#  $ #
+###$ #
+  #@ #
+  #  #
+  ####
+
+1-41|13|urDurrDulldRurrdddlllUluurrdRlulldRurrrDlulldRRllddrrURldlluururDurD
+#######
+#     #
+#@$$$ ##
+#  #...#
+##    ##
+ ######
+
+2-36|13|urrrDulllddrURurrdLLruuurrrdrdddldlllUdrrruruuululllddldLdlluRuRRdRddrrruruuulullldDllldR
+    ######
+    #    ##
+ #### ##  #
+##      # #
+# @$**. # #
+#   # ##  #
+#####    ##
+    ######
+
+2-39|13|ururrrdddlDuruuullldlddrRuRDrUlldlddrRUdlluururrdLddlluuluururrrDDlddddrruLdlUU
+ ######
+##    #
+#  ## #
+#@# $ #
+#  *..#
+## #$###
+ #     #
+ ###   #
+   #####
+
+3-10|13|dlUruulllddRRdrUllluurrDullddrRlluulldRurrrddllddlluRUrrruullDulldRurrrdddrruLdlU
+########
+#      #
+# $.#..##
+##$.$$@ #
+# $.#   #
+#   #####
+#####
+
+3-49|13|LULuurDDlLDlluRdddrUrUUruulDrdrdL
+  ######
+  ##  ##
+###   ##
+#  .*$ #
+#  *.$@#
+##   ###
+##  ##
+######
+
+3-65|13|dllUllluurrDullddrRDrddlUUUlluurrDRDDrruuLrddlllddrU
+#####
+#   ####
+# #$.  #
+#  .$#@#
+###$.  #
+  #  ###
+  #  #
+  ####
+
+3-70|13|RUdRluUddrdrruLuuulLdlluurDrdddldRuuuulldRurrrdddLrddlUlUdrruL
+####
+#  ####
+#     #
+#  .# #
+###*# ##
+ #@*   #
+ # $   #
+ ###  ##
+   ####
+
+1-48|14|rddDLrurDrddllUdrruulLrrdLuluuulllddddrUUluurrrdddLrrddlUruLuuulllddrDluuurDurrdddL
+######
+#  @ #
+#  # ##
+# .#  ##
+# .$$$ #
+# .#   #
+####   #
+   #####
+
+1-82|14|drrruUlUdrruLuLLulldRDDlddrrrruuuulLrrddddlllUdrrruuuullulDrrrddlUruLL
+#####
+#   ###
+# .   ##
+##*#$  #
+# .# $ #
+# @## ##
+#     #
+#######
+
+1-91|14|rrdrrruulDLrrdLLuLLullllddrrUdlluurRRldRlulldRurrdRlulldRR
+###########
+#    .##  #
+# $$@..$$ #
+#   ##.   #
+###########
+
+1-110|14|uulluuuurDldddlluRdrUdrrddlUruLruurrdLulDDlddrUluLulldRurURuulD
+  ####
+  #  #
+  # $####
+###. .  #
+# $ # $ #
+#  . .###
+####$ #
+   # @#
+   ####
+
+1-116|14|drrrdrruUruulldllDurrurrddlddlluURuRldlddrruUlllLdlluRdrRurrrddllUluuRlddlluRdrUdrU
+     #####
+   ###   #
+####.....#
+# @$$$$$ #
+#     # ##
+#####   #
+    #####
+
+1-146|14|luUluRldlddddrdrrrruruuuululDrrddddldlllluluRluuurrddLdddrrrUdllluuurrdDLruuluulldRdrrddrrruuuullLLrddrRUdD
+ #######
+##  .  ##
+# .$$$. #
+# $. .$ #
+#.$ @ $.#
+# $. .$ #
+# .$$$. #
+##  .  ##
+ #######
+
+2-20|14|luRdrUUrruullDlDRuuulDDrdddlluRdrUUUluurDrrddL
+ ####
+ #  ###
+ #$   #
+ # .# #
+##*.  #
+# $ ###
+# @ #
+#####
+
+2-28|14|uLrddlULUlldRRuRDrruruullllDurrrrddldlluLrdrruLdddlUruuLrddlU
+  #######
+  #     #
+### ### #
+# ..*   #
+#  $$@ ##
+####  ##
+   #  #
+   ####
+
+2-38|14|ruLdlluuururrdLullddddrruUUdddlluRdrUUdlluuurRRllldddrruUruLuurrrddLruullldddddlluuRlddrruU
+  ######
+  #    #
+### ## #
+# ...  #
+#  $ ###
+# #$##
+#  $ #
+#  @ #
+######
+
+2-51|14|ruRuruuLrddldRuuulDlluRRdrddlUrddrruLdlLulldRRuuruLulldRR
+########
+#  $.  #
+#  $.  #
+###  ###
+#  $.  #
+#@ $.  #
+########
+
+2-57|14|uuulDullDRurrddddlluUUluRRlddddrruuuLrdddlluuRuulldldRuurrurrdLdlLrruulDrdL
+   #####
+ ###   #
+##     #
+# **$ ##
+#  * .#
+### #@#
+  #   #
+  #####
+
+2-108|14|UllddlluRdrrdrruUddlluRdrddlUruruulluluRluurDlddDuuurDlddrrruuLLulDrrrddllUdrrurrdL
+   ####
+   #  #
+  ## $###
+  #  .  ###
+### .$.   #
+# $.$@$.$ #
+#   .$. ###
+###  .  #
+  ###$ ##
+    #  #
+    ####
+
+2-112|14|ululldRldddrruruurDldldlluRluurRllddrUdRlluuurrdDlluRdrrruurrdLrdLLLrrrddllUdrruL
+#########
+#   #   #
+# $...$ #
+# $*@*$ #
+# $...$ #
+#   #   #
+#########
+
+2-113|14|ulLrrddlUddlluRdrUruuulldDuurrdddrdrruLLUluulldRlulldRurrrrDRDuurrdL
+###########
+#         #
+#  * . *  #
+##*$*@*$*##
+#  * . *  #
+#    #    #
+###########
+
+2-128|14|urrururrrrdrddddldllluulllUdrUdrrruulDLdlluRRdRddrrruruuuululllldlDururrrrdrddddldllluuluRurrddLruulldldlluRuururrrrdrddddldllluUllluluRdrdrrddrrruruuuululllldlD
+   #######
+  ##     ##
+###  ###  #
+#   #   # #
+#@$***. # #
+##      # #
+ #### ##  #
+    #    ##
+    ######
+
+3-18|14|luUddrruuLDrdLLruuuullldDrRUruLddlluullddRRRllddrUluluurD
+########
+#   .  #
+# $ #  ##
+# ** ** #
+##  # $ #
+ #  . @ #
+ ########
+
+3-19|14|lulululuurDurrdLLrrrdrdrddllluluUddrdrrruululLrrdrddllluUddrrruulLrrddllUdrruululululldRDRDRdR
+######
+#    ##
+#.$$. ##
+# .$$. ##
+## .$$. #
+ ## .$$.#
+  ## @  #
+   ######
+
+3-44|14|rrrruLuUrDlulUluurDrrDullllldRdDrRurDllluuurrDurDlLulD
+  ####
+###  ###
+#      #
+# $ $ $#
+#*.*.*.#
+# $ $ $#
+#*.*.*.#
+# @    #
+########
+
+3-71|14|uuuurrddddLruuLUrdddlUlldRurruullDurrddlUlDlddrUluRurrddLruulldlddrUrUdlluR
+ #####
+ # . #
+ # * #
+## * #
+#  * #
+# @$ #
+#  ###
+####
+
+3-82|14|ruuLDruuulDDrddLdlluuuRRlldddrruUrULuurDlddddlluRdrUU
+  ####
+ ##  #
+###$ #
+# .*.#
+# #$ #
+#  @ #
+#   ##
+#####
+
+4-18|14|uullDRlulldldddrrUdrruruUddldlluRldlluuururrdDuulldRlldddrruUddlluRluururrrdrruLLLLulD
+  #####
+ ##  #####
+ ##      #
+ # .**$  #
+## #  #@##
+#  $**. #
+#      ##
+#####  ##
+   #####
+
+4-26|14|dldlluRUUluRdrrddLdlUrruulluRdrddllUdrruululldRddrrrruuLULuurrdLulD
+   #####
+   #   #
+####   #
+#  ..$##
+#  ..$ #
+##$#@# #
+# $    #
+#   ####
+#####
+
+4-35|14|llluuuuuurrDDrrUdlluullddddddrrrrrruuuuuulLrrddLrddddlllllluuuuuurrddrdrdRlluuluullddddddrrrrrruUllllLrrrrrddlllllluUddrrrrUdlllluurrDullddrRuuruulDuuullddR
+ #######
+#   .   #
+# #$#$# #
+# $. .$ #
+#.#   #.#
+# $. .$ #
+# #$#$# #
+#   +   #
+ #######
+
+1-22|15|drrruulDLdlUUUluRdddrrrdLLuluuuRldddrddlUUUUruLdddrrruuuL
+#####
+#   ###
+#. .  #
+#   # #
+## #  #
+ #@$$ #
+ #    #
+ #  ###
+ ####
+
+1-42|15|rdddLdllluurrRUruulDDDlllddrrrUrUUddldllluurrRddlUruurDluuurDldddldlluurRR
+   ####
+   #  #
+   #@ #
+####$.#
+#   $.#
+# # $.#
+#    ##
+######
+
+2-19|15|ruulllDurrDulldRurrdddddlluluUddrdrruuuuulldRurDDDlUruulldRlulldRRldddrdrrUdlluluuururrDulldR
+#######
+#     #
+# $$$.#
+## #@.#
+ # # .#
+ #  # #
+ ##   #
+  #####
+
+2-64|15|ullDurrdrddlllldlluuluurDrRdddlluUluRRldddrrurrrruululDDLdRuuulDrddlldlluuurRRlDururrdrddL
+#########
+#  ##   ##
+# $ $$*@ #
+#  # . # #
+## #. .  #
+ #   #####
+ #####
+
+2-105|15|uUURurrdrddlLrruulDuulldRlldddrruULulDruuulDrddlluRdrrddllUdrruulUluurDrD
+ ####
+ #  ###
+##    ##
+#  * . #
+# *$*$ #
+## .$. #
+ #@  ###
+ #####
+
+3-52|15|ulllDDuuuurRllddrrrddlLuluuurrDullddrddrruuLrddllullUruurrddLruuurrdLulDDulldDrddrruuLuullddlddRluuruulD
+    #####
+ ####   #
+ #   $  #
+##  #$###
+# * .  #
+#  * #@#
+##  *  #
+ # . ###
+ ##  #
+  ####
+
+3-60|15|ddllddlluluuurRlldddrdrruurruuuululldDrDLuuurrdrddddlllUdrrruuuulullddrdDldRuuulDrddddlluluuuRRlldddrdrruulUrUddddlluluuurRuuurrdrddddLruuuululldddlldddrdrruU
+  #####
+ ##   ##
+### #  #
+###$.# #
+#  $.#@#
+# #$.# #
+# #    #
+#  # ###
+##   ##
+ #####
+
+4-12|15|lldRddDrurDlllddrUluRurrdrddlULUluuRDluuurDlddrrDulluururrdLLulD
+#######
+#  @  #
+# $ $ #
+##.*.##
+##   ##
+# $.$ #
+# .$. #
+#  #  #
+#######
+
+4-64|15|ldRllddrUUllldRRlluuuurrurDllldddrrrrururuulDLDurrdrruLLLrrrddddlluLLrrddlU
+  #######
+###  #  ###
+#   **$ $ #
+# # .$.   #
+# ##.+ ## #
+#   .$. # #
+# $ **$   #
+###  #  ###
+  #######
+
+1-11|16|ulllddddrrrruLdllluuuurrrdDlDurrdLdLLLullddrUluRdrrrruulDrdLLLUllddrUrrrruuuullldD
+  ######
+  #    #
+  # ##@##
+### # $ #
+# ..# $ #
+#       #
+#  ######
+####
+
+1-20|16|urDDDlddrUUrrruulLLLrrrrddlllUdrrruullulldRlulldRurrdRlulldRurrdRlulldRR
+#######
+#     ###
+#  @$$..#
+#### ## #
+  #     #
+  #  ####
+  #  #
+  ####
+
+1-90|16|lDrrurrdLdDlldlluRRdrRuuuullldDururrddddlllluRdrrrurrdLLuuuLLulDDDldR
+ ########
+ #  @   #
+ # $  $ #
+### ## ###
+#  $..$  #
+#   ..   #
+##########
+
+2-1|16|dllUdrruLLUluurDDlDRdrruLdldlUUUruulDrdDldRuuulD
+####
+#  #
+#  #
+#  ###
+#.$$@#
+#  . #
+#  ###
+####
+
+2-6|16|rRRdrdddrruuLLuluurDDDrrddllUlUUruLdddrdrruulLdlUruulLrrddlUruL
+   ####
+####  #
+#@.*  #
+#  #  ###
+####  $ #
+   #  # #
+   ##   #
+    #####
+
+2-33|16|rrUdlluRdrrrrruuuulldlllDRurrurrddddllllUUluRdddrrrruuuullddLruurrddddlllluLuurRllddrUlddlluRRdrUluuRlddrU
+### #######
+## ####   #
+# ## ...# #
+ ###$   # #
+##  $$### #
+## @      #
+###########
+
+2-50|16|LrRllulDlddrrUUrrdrUruullDurrddlLuurDldLLddlluuRRRlluurDldlddrU
+ ########
+ #  #   #
+##  #$  #
+# .*@*. #
+#  $#  ##
+#   #  #
+########
+
+2-76|16|UdLrRlDuuUrrrdddlddlllulluuuruRldRlldddrrdrrruuruuullDurrdddlddllluUddrrruuLrddllluuLdlUrrddrrruulDrdLruuruuulldRurD
+ ######
+ #  . ###
+## $.   #
+#  $*$$ #
+#..*@*..#
+# $$*$  #
+#   .$ ##
+### .  #
+  ######
+
+2-90|16|uUdrruLuulldDRluurrdDlddrDuluuluurDrdDldDrUllldRddrrUULrddlluUddrU
+ #####
+ #   #
+ #   ##
+ #$*$ #
+##. . #
+# .@.##
+# $*$#
+##   #
+ #   #
+ #####
+
+2-98|16|ullLrrrddllLrrruulllDlDDlluuuuurrdDuulldddddrdRluluuuuurrddrruLdlDDDlluuuuurrDDrrrrddllLuuluulldddddrddrUdrruL
+#####
+#   ###
+# # $ ###
+# # $   #
+# #.$##@#
+# #.$   #
+#  .#####
+## .  #
+ #    #
+ ######
+
+2-122|16|UdlluRdrrruruullllDRurrrddldllUUluRdddlUrdrruLLuuRDlddrruruuLulDlddRluurD
+   ####
+ ###  ##
+ #     #
+##*  # #
+# *$*. #
+#  @  ##
+#######
+
+2-127|16|rrDllddrUluurrdrDLrrrurrdLLLLululldddrdrrUdlluRURldlluuurrDulldddrrdrUllluuurrdLulD
+#####
+#@  ######
+#  $ #   #
+#.*.*. $ #
+#  $ #####
+##   #
+ #####
+
+3-73|16|luullddRUdDuuruLdddrUrrddldllUUUluluurrdrDulullddrdrUddddrruruulLulDDululuurrDDlluR
+###### #
+#   ## #
+#  . #
+#  $ ###
+## * @ #
+###$ # #
+  #.#  #
+# #   ##
+# ######
+
+3-74|16|lulullddrRRddLUruLrdrruLdlluurDldRluuullddRluurrdrddlUddddlluuRlddrruUruurrdLullDDuurrdL
+#####
+#   ##
+# #. ###
+#  $ @ #
+###*   #
+#  $ ###
+# #.##
+#   #
+#####
+
+3-76|16|ldddLruuulldRDrUdddlUUdddlluuRlddrruruulDDruuuruulDlDDuurrdLdlUrdddlUllddrdrU
+ ######
+ ###  #
+ # . @#
+ # $  #
+###* ##
+#  $ ##
+# #. #
+#   ##
+##  ##
+######
+
+3-81|16|ruuLrddlUlURdrUUruulDlDDrddlUluluRddrruLrUruulDlDurD
+  #####
+  ##  #
+###   #
+#  $  #
+# .*.##
+## $ #
+###@ #
+  ####
+
+3-86|16|RDDuulullddrRurDrruLLdllluurrDrdLrrddLUddlluRdrUruuulldRluullddRR
+#####
+#   ####
+# #@$  #
+#  $*. #
+####. ##
+ #    #
+ #   ##
+ #####
+
+3-87|16|RDrruLdlLulDrrruLLuurrrrrdddddllllUdrrrruuuuullllldddlluRdrRddrrrruuuuullllldDldRllddrUluRurrDulldR
+  ########
+  #      #
+### #### #
+#  @$  # #
+#  $*. # #
+#  #.### #
+#  #     #
+##########
+
+4-19|16|drRdrruuulLDDRluurrdDlllluuRlddrrrddlUruruululDllddrRlluurrrrddrdLuuullllddrrRRuullDurrddlLddrU
+ #####
+###  ##
+#  $  ##
+#@#$# ##
+# .$. .#
+###    #
+ ##  ###
+  #####
+
+4-28|16|lLDurrdLddlluuluRRluurDlddddrruuruuLrrRdrruLLLLrrruullDldRlddlddlluuRlddrU
+     #####
+ #####   #
+ #  # $# ##
+## **  *  #
+#  *.@#   #
+#  ** #   #
+##   ######
+ #   #
+ #####
+
+4-53|16|lllUluuRuurrdDuullddlddrrdrruLdlluluuruurrdLrdDDrddlUUUUdddlluRlluurDRddlUrdrruL
+#######
+##    #
+##.$. #
+# $.$##
+# .$.##
+# $.$ #
+##   @#
+####  #
+#######
+
+1-50|17|llulDDulldRRurrrrrdddlllllUUluRRldddrrrrruuulldlLrrurrdddllllluUruRldlluRdrruRldlluRdrruRldlluRR
+  ####
+###  #####
+#  $  @..#
+# $    # #
+### #### #
+  #      #
+  ########
+
+2-4|17|rddlDruuulldlddRdRdrUUdlluRuRRurrddlUlllddrUluRRRdrruLuLDlluR
+ #####
+## @ ####
+#  #  . ##
+# #      #
+# $$ #.  #
+##    ####
+ ##   #
+  #####
+
+3-53|17|ullluurRDullddDlddRdrruuruuLrddlddlluRlluurDluUruurrddLruuurrdLulDlldDrrrddlLuuluurrDullddrddrruuLuullddlddRluuruulD
+    #####
+ ####   #
+ #   $  #
+##  #$###
+# * .  #
+#  * #@#
+##  *  #
+ # * .##
+ ##   #
+  #####
+
+3-63|17|llluurRUrDlllddrrUdlluurRuruulDDDllddrrUdrruLUUdddllluurRurDluuurDlddllddrrUdlluurR
+  ####
+  #  #
+  #  #
+###$.#
+#  $.##
+# #$. #
+#   @ #
+#######
+
+4-15|17|rurDrdrruLuLLrrddlUllllluurDldRRRRuulDrdLLLdlUrrrrRddlU
+ ########
+##  #  ###
+##.$#  * ##
+#   @ * * #
+#   ##    #
+######   ##
+     #####
+
+4-16|17|ulDLdddllluurRluRRRlDururrdLdLLulldlddrrrUdllluururrRllldlddrrruUruLrurrdLdllddllluurRllddrrruU
+    #####
+#####   #
+## .**@ #
+#  $   ##
+# ## ####
+#    #
+######
+
+1-79|18|lLLdlluRRRRRlllluurrrDulllddrrRuullDurrdddrrULrruulDrddlluLrdrruLdlluuulldDuurrddLrdrruL
+ #########
+ #    #  #
+## $#$#  #
+#  .$.@  #
+#  .#    #
+##########
+
+1-119|18|drddrruruuuulullldDDuuurrrdrddddldlluuruuLrddlddrruruuuulullldDrDDuulldRurrddlDuruulDDuluuurrrdrddddldlLLrrruruuuululllddrddDuuluuurrrdrddddldldlluRldlluRdrruuuulldRurDD
+  ######
+  #    ##
+ ## ##  #
+ # $$ # #
+ # @$ # #
+ #    # #
+#### #  #
+#  ... ##
+#     ##
+#######
+
+1-145|18|ldDurDRddRDrruulLrrdLLdllDLddrruUddlUUluuLUlldRRldR
+   #####
+   # @ #
+  ##   ##
+###.$$$.###
+#  $...$  #
+#  $.#.$  #
+#  $...$  #
+###.$$$.###
+  ##   ##
+   #   #
+   #####
+
+2-5|18|uulDulldRRurDDrddlUlURuLrddrruLdlluuulldRurrdDuulldRurDlddRluurDrDulldR
+######
+#    #
+# $$ ###
+### @  #
+  #  . #
+  ## .##
+   ####
+
+2-53|18|ldlUruulldRdddlluRdrUruruulldRddlUruulldRdrrrdLLLuuurDldddlluRdrUURuLrddrruLdlU
+ ######
+ #    #
+ #. ..##
+###$ @ #
+# $  $ #
+#   ####
+#####
+
+2-56|18|ddldlluurULdddrruruuLLrruullDlDRlDlluRdrruulDrdLruuurrddLruulldlddrUllldRRurrrddldllUUluR
+   #####
+  ##   #
+### .# #
+#  $*$@#
+#   .# #
+### #  #
+  #   ##
+  #####
+
+2-101|18|dllUlULrdrRuLrddrruLdlluurDllluuurrDulldddrrdRlulluulldRururrdDDllURUddrrddllUdrruulDrurrdL
+  #####
+### . #
+#  . $##
+#  $$. ###
+### .$$@ #
+  ##$ .  #
+   # . ###
+   #####
+
+3-6|18|ruRldlluRluurDDlddrruruLddlluRUrrdrruLLLrruulDrddlLuRlddlluuRRddlUrrrUdlluR
+########
+#  #  ##
+# *#$.##
+# * $. #
+# @    #
+#   ####
+########
+
+3-75|18|luuuulldRurDDDrddlUUdlluRUUdddrruLdlUrUUlluurrDDDDrdL
+#####
+#   #
+# . #
+# $ #
+##* ##
+# $  #
+# . @#
+###  #
+  ####
+
+1-128|19|rrurruulllulldRRlldlluRRurrddLDuruulldldRuurrdLLrrRRurrdLddlldlLuUrurRllulldRRlddddlluRdrU
+  #########
+###   #   #
+# * $ . . #
+#   $ ## ##
+####*#   #
+ #  @  ###
+ #   ###
+ #####
+
+2-18|19|ullDDRdddlluRRuuluurrdrdLuullddDDrdrruLdlUlldRRluuuuurrddLruulldDDDrdLrurrdLulluurD
+ #####
+ #   ##
+ #$#@ #
+ # $  #
+##  ###
+# $.  #
+#. .  #
+#######
+
+2-52|19|drrdLLLruuuruulDDDDLddlluuRRdRUllldRurrUUruulDDDD
+   ####
+   #  #
+   #$ #
+   #  #
+####@###
+#  $   #
+#  ..* #
+#   #  #
+########
+
+3-20|19|rurDluuurDlddrrDulluurrDullddrUldllluurDldRRRurrrDrddlUlULLLLdlUrrrrrdrddlUlU
+    ####
+ ####  ##
+ #  # * ##
+##.$#  * ##
+#   @ * * #
+#   #  *  #
+######    #
+    ###  ##
+      ####
+
+3-50|19|LULuurDldDrruLdlLddrUluRUruulDlDDrddlUlUluRddrruUruulDrdrdL
+  ######
+ ###  ##
+###   ##
+#  .*$ #
+#  *.$@#
+##   ###
+ ##  # #
+  ######
+
+3-77|19|drruuuLUUluurDDDDrdddlluluuRlddrdrruuuruLddddlluluurRUUddRluuluurDDDrddddlluluurRurDurrdL
+ ####
+ #  #
+ #  #
+ #  ####
+###$$  #
+#  $.  #
+# #..###
+# @# #
+##   #
+######
+
+4-27|19|ullluurRDullddrddrruuLLdLLUdrruruuurrdLulDlldDuurrDullddrddrruuLuullddldRuuurrddLDlluRllldRRuruulD
+     #####
+  ####   #
+  #   $  #
+###  #$###
+#  * .  #
+#   * #@#
+#####.  #
+    #####
+
+1-19|20|urrDDDlddrUUUUruLLLdlluRdrRurDllluRdrrDDlddrUUUU
+########
+#   .. #
+#  @$$ #
+##### ##
+   #  #
+   #  #
+   #  #
+   ####
+
+1-142|20|uulDrdrruLdlddrUluUdRluluurDDrddlLUlldRRuUruulDrdrdLDlluRdrruululDrrddlUrdddlUruuurrdL
+  ####
+  #  #
+  #  ####
+###$.$  #
+#  .@.  #
+#  $.$###
+####  #
+   #  #
+   ####
+
+2-26|20|uLDruuullllldddddrruuuRldddlluuuuurrrrrdddlLulDDurrrddlUruLLulDrrruLruulDDDlluRdrruulDrdLLrrddlUruL
+########
+#      #
+# ###$ #
+# #  $ #
+# #.*$@#
+# #.#  #
+#  .#  #
+########
+
+2-62|20|ldlUrdddlULrruulDrddlluRdrUUluRurrddLruulldlddrUrruullulDDDrddlluRldlluRRdrrUdlluRuuurrrddlUruL
+   ####
+   #  ###
+   # .  #
+   #$.@ #
+#### .$ #
+#  $$.###
+#     #
+#######
+
+3-5|20|lluRlLulldRRddlUruLrdrruLrdrruLLdllluurDldRRRuLdlluulldRurrDrrrrdLulllulldRdRluurD
+######
+#    #####
+#   $ $  #
+###$...@ #
+  #  #####
+  ####
+
+3-15|20|ddDuurrdDLddrUUUruLrdrdLulDlddlluRUddrrUUlldRluUluurDDDrrruulLrrddllluluurD
+####
+# @####
+#     ##
+# .#.  #
+##$$$$ #
+# . .###
+#    #
+######
+
+3-48|20|dddrruRldlluRluurDDldRRdrruLuLLdlUruulldRdrdRdrruruLLLrruulDrdddlluuRlddrUrUdlluR
+########
+# @ #  ##
+#  *#$.##
+## * $. #
+##      #
+ ###   ##
+  #######
+
+3-85|20|uuLulldRDRluurDrDulldRddlUUrdRluurDrDLullddrUrrrddlUruLLuululldRdRluurD
+#####
+#   ##
+#  $ ##
+##$*. ##
+ # .@  #
+ #  #  #
+#####  #
+##  ####
+
+3-96|20|ruruulDLDurrdLdLLdlUUluurDRRRddlllUluRRRllddrrrurUruulDlDurrdL
+     ####
+######  #
+#  ##   #
+#   $*  #
+#  #*. ##
+##  @ ##
+ #  ###
+ ####
+
+3-99|20|ULrddlUlUdrruLuulldRurDurDDDllUdrruululldRRurDlDldRRluurDlddRluurD
+######
+#    #
+#    #
+## $$##
+ # $@.#
+ ## ..#
+  #####
+
+4-8|20|luULrdrRULuLDrddlLDurruullDlDRuurrddDRUrULullldddRdRU
+########
+# .  . #
+#.$$$$.#
+# $..$ #
+# $.+$ #
+#.$$$$.#
+# .  . #
+########
+
+4-13|20|lddrDluuurDurrdLLulDDDrUldDlddrUrUUluuRlddrUddrruLdldlluRRluurDluuurDurrdL
+ ######
+ # @  #
+ # *$ #
+ # .###
+## $$ #
+#  .. #
+#   ###
+#  ##
+#####
+
+4-14|20|dDlDDuulldddrdrruruuLuuulDrddrddldlluluuurRlldddrdrruruulUllldddrRuUrrddLdlUUdlluuurRuRldlldddrruUrULuurDDuurrdL
+  ######
+  # @  #
+###$.  #
+# . $###
+# #$. #
+# # # #
+#     #
+##   ##
+ #####
+
+4-21|20|drRdrruuulLDDlluuRlddrrRllluuruRDrrdDlddlUruruullllddrRlluurrrrddrdLuuullllddrrRRuullDurrddlLuuuurDldddrruuLrddlluUddddrU
+ #####
+###  #
+## * ###
+#  $  ##
+#@#$# ##
+# .$. .#
+###    #
+  #  ###
+  #####
+
+4-23|20|rdDDlddrURUrUULDlUrrddrddlUlUdrruLuulldRluluurDDrrruulDLdlluurDldR
+    #
+ #######
+ #  #  #
+ #@ $  #
+ #  *. #
+###* *###
+ # .*  #
+ #  $  #
+ #  #  #
+ #######
+    #
+
+4-54|20|lllUluuRuRurrdLDLDuruLddDlluuRlddrddrUUdrruLUUdddlluRlluurDRddlUrdrruL
+#######
+###   #
+##.$. #
+# $.$##
+# .$.##
+# $.$ #
+##   @#
+##  ###
+#######
+
+4-65|20|llddrUluRurrdrddlULUlldRuuuluurDDDDrRuuLrddlllddrUUrruulDrdLruuruulDDlddrUddrruL
+########
+#   #  #
+#  $*$ #
+#  .$. #
+###.  ###
+ # .@.  #
+ # $*$  #
+ #  #   #
+ ########
+
+1-10|21|rddrruuLLrrddrruuuuurrdddLruuullddDLLddlluuRRllddlluuRlddrrrrrrUdlllllluurRddrrrruUUUddddlluuRlddlluuRRddrruUUdddlluuRlddrruU
+      #####
+      #.  #
+      #.# #
+#######.# #
+# @ $ $ $ #
+# # # # ###
+#       #
+#########
+
+1-13|21|rDlDDRddlUUUdrdrruLdlluuUruLddddrruLdlUUUrDlddrruLdlUruullUdrruLrdddlUruL
+####
+#. ##
+#.@ #
+#. $#
+##$ ###
+ # $  #
+ #    #
+ #  ###
+ ####
+
+1-49|21|ldddRluuurrrddlDDDuulluRluurDDuurrddLdddldRRluuuuruullldddRluurDrDDDlddrruLrdrruLdlluuuuulldRurDDD
+######
+# @  #
+# $# #
+# $  #
+# $ ##
+### ####
+ #  #  #
+ #...  #
+ #     #
+ #######
+
+1-61|21|lDDlDDrrULdlUruuuruullllldddddrRRdrUUUddlluRdrUlldlluuuuurrrrrddLLrruullllldddddrrrruUddrruLdlUlldlluuuuurrrrrddLruullllldddddrrrruU
+########
+#      #
+# #### #
+# #...@#
+# ###$###
+# #     #
+#  $$ $ #
+####   ##
+   #.###
+   ###
+
+3-34|21|lDurrDLdRdrruuLLdlLrrdrUllldlluRRRRuullDurrdddrruuLrddllulLuurDurDllddlluuRRurrdLulD
+  #####
+### @ ###
+# $$$$$ #
+# ..... #
+#   #   #
+#########
+    #
+
+3-69|21|luuuurrdLulDDDlddrUUdrruLUUdddlluRUruruulDlDDrUldDlddrUrUUddlluRdrU
+  ####
+ ##  #
+ # . #
+ # * #
+## *###
+#  $ #
+#  @ #
+#  ###
+####
+
+3-80|21|DDrrddllUUdlluRUUrruullDDDDRUdddrruuLrddlluUluuuurrddLDldldRuururuulldDDD
+ #####
+ #   #
+ # # #
+ # @ #
+##$$###
+# $.  #
+# ..# #
+###   #
+  #####
+
+4-77|21|lDlLrrruuulDlLrrrddlllLDrdLruurrruullDurrddddlULrruuulldDuuluuullddRldRRRddllUddddlluRdrUUUddlluuR
+ #####
+ #   #
+ # # ####
+ # $.*  #
+ # .$ * #
+###*#$.@#
+#  .$ * #
+# #$.*  #
+#    #  #
+#   #####
+#####
+
+1-29|22|lulldRurrdrrddllllllluuRurrdRlulldRurrdRlulldRurrdRlulldRRlllllddrrrrrrruUUUruLdddddllllllluurrrrrRllllllddrrrrrrruUUruulDuulldRdrDuluurDrddlDuruulD
+     #####
+     #   ##
+     #    #
+ ######   #
+##     #. #
+# $ $ @  ##
+# ######.#
+#        #
+##########
+
+1-43|22|ldddlLDLdlluurRRRRllllldRdrUrurrdrUUldlldlluRRRRllldddrUluurrrurDluuurDlddlllddrUluRRR
+     ####
+     # @#
+     #  #
+###### .#
+#   $  .#
+#  $$# .#
+#    ####
+###  #
+  ####
+
+1-47|22|rrruuulldRRddlllluuRRRurDDuurrdLulDllllddrrrRRRdrruLLLLLLdlluuurrrrDulllldddrrurRlldlluRR
+  #######
+###     #
+# $ $   #
+# ### #####
+# @ . .   #
+#   ###   #
+##### #####
+
+1-129|22|rdRRurDlllulldRRlldlluRRurrddLDuruulldldRuurrdLLrrRRddldlLuUrurrurrddLruulldllulldRRldddrrurUdldlldlluRdrU
+  #########
+### @ #   #
+# * $ *.. #
+#   $ #   #
+####*#  ###
+ #     ##
+ #   ###
+ #####
+
+2-48|22|dddrruULulDullDRurrdrddllllUdrrrruurruullDldRlulldRurrdddlllluluRddrrUUddlluuRlddrrrruuulLDDuurrdLruurrddLruulldllDlluRdrrururrddlLL
+     #####
+ #####   #
+##  +  # #
+# $$.$$  #
+#  #.# ###
+##  .  #
+ #######
+
+2-59|22|uululldRDDuuurrddddrruuuLrdddlllLuuuurrDDDuuulldRurDDulldddrRRdrUlllluuurrdDuulldddrRRdrruLLLuuurrdDuulldddrdrruL
+ ######
+ #    ###
+ # $  $ #
+ ##$# # #
+### #@# ##
+# . . .  #
+#   ##   #
+##########
+
+2-78|22|uuulldRurDurrdrddlllllUluRddrrrrrddlUruuululllldddrrddRdrUruuuululldDDlluuRurrrdrddLLLrrruulDuullDurrdLrrddLrddlUruululullldddDlddrUUdR
+ #######
+##     ##
+#  $.$  #
+# $#.#$ #
+##..@.. #
+# $#.#$ #
+#  $.$  #
+#   #  ##
+########
+
+2-79|22|drRRRlllluRuurrdDLdlUrdRllddrUluurrdLruuurrddrddlULLuuurrdDrdLuuullddllDDuurrdLruuurrdddLLullDurrdL
+    ####
+ ####  #
+ #     #
+##.# # ##
+#@$ $#  #
+# .$    #
+##.$##  #
+ #. #####
+ ####
+
+2-88|22|uulldRddlUddlluRdrUrurrdLLLruuulldRurrDulldRddlUruulldRurDldddlluRdrUUUruLdddrUUddrruLdlU
+ ######
+ #. . #
+ #  *.##
+###$ @ #
+# $  $ #
+#   ####
+#####
+
+2-89|22|UdLddlluuRURUdDuuRlddrUrUruulllDDDrruLrruulDulldDuullddRluurrrrrddLuullllddrdRUlluurrrrddLrdL
+########
+#      #
+# #.#  #
+#  *   #
+##$*$ ##
+#  *@##
+# #.##
+#   #
+#####
+
+3-16|22|rddrddlLuLDDlluuRRdrrruullullDurrrdrddllldlluuRlddrrurUUddldlluurRddlddrUluluuruurRllddlddrdrrrUdllluluuruurrdrrddLruullullddrdDuuluurrdrrddlLrruulluurDlllddrDrUdrddlLdlU
+   ####
+ ###@ #
+ #    ##
+##$#.. #
+#  $ # #
+# # $  #
+# ..#$##
+##    #
+ #  ###
+ ####
+
+4-82|22|luUlddlluRdrruuluRllluurDldRDrruUruulDDLLulDrddrrddlUdlluRdrddlUUrrrdLulllulldRRRUU
+     ####
+  ####  #
+  #  #  #
+  # $$$ #
+###.....#
+#  #$.$##
+#   $. ###
+# $  . @ #
+####$.$  #
+   #  ####
+   ####
+
+1-37|23|drruulLuLLdRluullddRluurrdrdRlulullddrRuulDrrrdRlulldRlulldRurrdRlulldRurrdddrruUUUddddlluuRlulldRRddrruUUdddlluuRlddrruU
+      ###
+##### #.#
+#   ###.#
+#   $ #.#
+# $  $  #
+#####@# #
+    #   #
+    #####
+
+1-57|23|dddrdrruLLdLUlldRRRluUUruulDDDDldRurrrddlUruLLLdlluRdrRurDllluRR
+  ####
+  #  #
+  #@ #
+  #  #
+### ####
+#    * #
+#  $   #
+#####. #
+    ####
+
+2-42|23|ldlluuurrRllldddrrurUrULLLrrddldlluuluuurrrrDDllLdddrrurUruLLruulllldDldRuuurrrrddlLLrrruulllldDrrrrrruLdllllluurrrrDrdLLrddldlluUddrruruuuullllddldR
+ #######
+ #     ###
+## ###$  #
+#  .. $  #
+#  .##$ ##
+### # @##
+  #   ##
+  #####
+
+2-43|23|lddddrrruuluLulDDurrdLrrddllULLLulDrrrrdrruulullDurrdLdLLLullddRUrrrruulDrdLLLuLDlluR
+     ####
+     # @##
+###### $ ##
+#  . # $  #
+#      $# #
+## ..#    #
+ ##  ######
+  ####
+
+3-1|23|dllllUUddrruLdlluurDldRurrdrruLLLLuluurDDlDRddlUrRRuLdllUUruulDrdDldRuuulD
+####
+#  #
+#  #
+#  #####
+#.$$ $@#
+#  . . #
+#  #####
+####
+
+3-13|23|ulLulDDDuurrrddlLddrUluUluurDrrddLdldlluRdrruuruullldDuurrrddlLUluRddrddlUUddlluRdrruulUlDuuurDlddrrruuLrddlddlUdlluR
+ ####
+ #  ###
+ # *  #
+ # *#@#
+## *  #
+#  .$##
+#    #
+######
+
+4-79|23|lDruuulDlLuRdrrddllUUluuullddRldRRRddrruuLLLrddLddllluurRRddlUruRuurruulDrdddLDLrrddlU
+ #####
+ #   ####
+ # # #  #
+ # $.*  #
+ # .$ * #
+###*#$.@#
+#  .$.$ #
+# #$.$. #
+#    #  #
+######  #
+     ####
+
+1-105|24|luuLulldRRRdrruLdldlUrrrdddRdrruLLLuurDllldRuruuuRurrdLLDlddrUUllldddLdlluRRUruulDD
+ #### ####
+##  ###  ##
+#   # #   #
+#  *. .*  #
+###$   $###
+ #   @   #
+###$   $###
+#  *. .*  #
+#   # #   #
+##  ###  ##
+ #### ####
+
+2-13|24|UUUruLddddlluRdrUUUlluurrDullddrRdddrruLdlUUUlluurrDDDDuuurrdLululDrDDuulldRurD
+#####
+#   ###
+#     #
+#     #
+###.###
+# $*$ #
+#  +  #
+#######
+
+2-16|24|ulDruuulDDrddLLLuuuRlddddlluRdrUrrruulDruuulDDrddLLLUlDldRurrrruulDrdLLLulDrrruuullD
+    ####
+  ###  #
+  # $$ #
+ ## #  #
+## .#$@#
+#      #
+# ..####
+#####
+
+2-32|24|lluuruurrddLruulllddddrrrdLulluuururrddlLrDDlluUrrddrdddlluUddrruuuluullddRdddrruuLUUdlluuruurrddLLuLrdrddlluUrrddrdddlluUruuullddRdrUUdlluuruulDulldRurrddRluulldRurD
+########
+#      #
+#    # #
+###..$.#
+  # #$##
+  #  @ #
+  ## $ #
+   # # #
+   #   #
+   #####
+
+3-30|24|LuLDlluRdrDDrRRllluuruRldlluRRldddrddlUUUUluRdddrrrdrruLuuLrddLLLdlUUU
+###########
+#  *.*.*  #
+#   $+$   #
+### ### ###
+  #  $   #
+  #  #   #
+  #  #####
+  ####
+
+3-72|24|dRDrdddlluuRuuluRluurDlddrdrDluuluurDuurrddLDuruullldddRUUddddrruLdlUUUrDlddrruLdlUdlddrrUUluUddrruLdlU
+######
+# .  #
+# *# #
+#@*  #
+# * ##
+##$  #
+#    #
+# # ##
+#   #
+#####
+
+3-88|24|RDDuuuurrrrdddddllldlluRuurruLdlddRRRdrUUUUruullllldDDulldRRuuurrrrrddlUruLLLLulDDD
+  ####
+  #  #####
+  #      #
+### ###  #
+# @$  #  #
+# $*. # ##
+###.### #
+ #      #
+ #   #  #
+ ########
+
+3-98|24|ddRRlUdrdrruLuLDlluRluurDDldRRDrruLuLDlUrrddddlluRUruullluurDlddrRlluurDrddddrUluuulldRurD
+####
+#  #
+#@ ###
+# $$ ##
+# $ . #
+###.. #
+ #   ##
+ #   #
+ #####
+
+4-31|24|lluUUlldRurDluuurDrrdDLLUluRddrddlUUUlldRurDluuurDlddrrruuLLulDlddrrrddrUlullluurrrrdrdLLruullllddrUluR
+ ####
+##  ###
+#  .  ##
+#  .#  #
+# $*$$ #
+###.  ##
+  #  @#
+  #####
+
+1-73|25|uulllluurDDrruLdlDuluurDldRurrdrruLLLrrdddddlllluuRuuRRurDDDDuuulllddlddrrrdrruLuuuulllluurDDDurrrddddLLLdlUU
+####
+#  #####
+# $$ $ #
+#      #
+## ## ##
+#...#@#
+# ### ##
+#      #
+#  #   #
+########
+
+1-86|25|drrrUrruullDlDururrddlLdLLdlluuruRuRldldlddrrurrurruululDDulldRDuurrrddlLdLrurruulllldldDuurrurrrddlldlLrrurruullDlDururrddlLdLruullldlddRluurDuurrrddlLrruulDrdL
+    ####
+  ###  ##
+ ## $   #
+## $  # #
+# @#$$  #
+# ..  ###
+# ..###
+#####
+
+1-136|25|rddLLrruulllldlluRuurrrrDulllldddrruLdllddrrrUrrruuLuulllldDuurrrrddLLLrrrrddlllUdrrruullLddrrUruLddllulLrrdrruuuulllldDlDRuuurrrrddddlluuLLrrddrruuLLLrrruulllldD
+ #######
+ #     #
+## ###$##
+#.$   @ #
+# .. #$ #
+#.##  $ #
+#    ####
+######
+
+3-51|25|ullluurRDullddrddrruuLrddlllUlUdrrdrruuluulldDuurrurrdLulDllddldRdrrruulLLuurrDullddddrrruuLLDldRuuruulldDDlluRRdrddlUruLulldRuruulDrurrddrddL
+    #####
+ ####   #
+ #   $  #
+##  #$###
+# * .  #
+#  * #@#
+### .  #
+  #  ###
+  ####
+
+4-17|25|lDDrddlUruUddrrdLuluuluurDrrdDLdllUUddrruLdlUrrruullDDrddrUUlllddRluRuuuulldRurDDDlUruulldRurD
+#####
+#   ###
+#  @  #
+##$*#.#
+ #  $$#
+ # .. #
+ #  * #
+ ######
+
+4-45|25|rrrrrddllUdrruulLdddlldllululuuurrdrrdRlullulldddrdrdrrurruUddllLrrruullulldRDDrdLuuuluulldddrdRluluuurrdrddDrrruulLuurDllDluulldddrdrrrrruuLulldDuurrdrdrruulLLdLruulDlDluulldddrdrRlluluuurrdrdDuurrdLulD
+########
+#   #  ####
+# # @     #
+# # $ $$# #
+#  #*##   #
+##  *.  ###
+ ##.. ###
+  #  ##
+  #  #
+  ####
+
+1-70|26|rdrrrddlUruLLLdRluullddRDDldRuuuluurDDDDDuuuurrdLulDrrurrdLLulldDDrDulldRuuuurrdLulDDD
+#####
+# @ ####
+#      #
+# $ $$ #
+##$##  #
+#   ####
+# ..  #
+##..  #
+ ###  #
+   ####
+
+3-36|26|ruRRdrruuuulUUruulllldLLullddddrDuluuuurrdrrurrrrddlddrddddllulldlllluuRuRRuuUdddlldddrrrurrdrruuuuluuruulllldLddrrRlllddlldddrrrurrdrruuuulUllddDuulldlldddrrruRuuLLrrddldllluuuuluuuurrDrddddLruuuululldRldddrDrruuuururrrrddLruulDullldlddrrrrdrddddllUdrruL
+###########
+#   #     #
+#  .$ ##  #
+# #.$##.. #
+# ##   $$##
+#  #   #  #
+##$$   ## #
+# ..##$.# #
+#  ## $.  #
+#   @ #   #
+###########
+
+4-2|26|rrruulDrrrruulDLdlluRRlldLdlluRRRurrdLdLLullddrUrrruruRllddlluRdrUrururrdLdLLuRldLdlluRuRRlldldlluRR
+      #####
+   ####   #
+####  $*. #
+#  $*.   ##
+# @   #####
+#  ####
+####
+
+4-33|26|lDurrDLLrrrrddllUdrruulLulldRRddlllluuRRurrUrruullDDDlldllddrrrruULulURllluurrDDrddLUrdrddrruuLrddllllUUddlluuR
+#########
+#   #   #
+# # # # #
+#  *$*  #
+###.@.###
+#  *$*  #
+# # # # #
+#       #
+#########
+
+1-39|27|ruuLLLuullddRluurrdDrrrddlUruLLLuullddRRRRurDlllDDllddrrUUUUlluurrDullddrRRRdRUddrruL
+#####
+#   ####
+# # # .#
+#    $ ###
+### #$.  #
+#   #@   #
+# # ######
+#   #
+#####
+
+1-55|27|rdrrrddlUrdddlUUruuLLLulldRRRRurDDDlUddRuuuLLLulldRRRRurDDlddrRlluurDldR
+########
+# @ #  #
+#      #
+#####$ #
+    #  ###
+ ## #$ ..#
+ ## #  ###
+    ####
+
+1-104|27|ulLDuLLDlluRRRRurrdddldlllUUluRdddrrrruuuullddDDlluuuRldddrrrruuuullDDulldddrrrddlUruruuuulldlldddrRlluuurrdDrruuLulDrrddlDLddrUluurruullDD
+    #####
+#####   #
+#    $  #
+#  $#$#@#
+### #   #
+  # ... #
+  ###  ##
+    #  #
+    ####
+
+2-27|27|lldddddddrUUUluuuurrrDulllddrUluRdRlldddrUluurrRurDllllddrUluurRdrruLdlLulDrrrrDDlUdddrddlUUUUruuLLrrddlUdddrUU
+#######
+#  +  #
+# *$* #
+#. # .#
+#  #  #
+#  #  #
+#  #  #
+# $#$ #
+#  #  #
+#######
+
+1-68|28|rUdlluuurrrRdrruLLLLLulDDlddrrruUddllluururRRRdLullldlddrrruUddllluurDuurRdrruLLLulDrrrrdrruLLdllullDurrdrruLLLulD
+ ####
+ #  ######
+##    $  #
+# .# $   #
+# .#$#####
+# .@ #
+######
+
+2-37|28|luuuuluulldDrrrddlLUdrruuluullddldRuuurrddrddlldlUUUddrrruulLDldRRluurrdDllluluRdrdrruuluullDDldRuuurrddLruulldDrDulldRdRluurrrddDuuulllddrRlluurrrdrddlUrdddlUruulllluurDldRR
+ #####
+ #   #
+## # ##
+# $   ##
+#  $#. #
+## $ . #
+ #  #. #
+ #### @#
+    #  #
+    ####
+
+2-61|28|ldllllllUdrrrruRldllURldlluRuulDDrdrruLdlUluurrDDrdrruLLLuullddRdRRlluluurrdDldRuuulDDrrrrdrruLLLLLulldRurD
+#####
+#   #
+#   ######
+#$$$$ $ @#
+#.....   #
+##########
+
+2-106|28|ddlLuuUddddlluRRuuuruulDDDDuuullddRDrUUruLddldDlddrUrUUddlluRurUldddrUluurUrrdddLLUddlluRdrUrruuuluulDrdrdddllluuluuR
+  ####
+###  #
+#  . ##
+# #*  #
+# $.#@#
+##$.# #
+#  $  #
+#   ###
+#  ##
+####
+
+4-7|28|ddRlllluurDldRRRuuuullDDDuuurrddddddrruruuluuuLLLulDDDlddRRlluuruurrrrdddrddldlluUllluurDldRuuuurrrrdddrddldlluuUUddddrruruuluuullllddddRluuuurrrrdddrddlUddlluUddrruuUUddddlluuRlddrruU
+ #######
+ #  ####
+ #   $ #
+##$#.#.#
+#  #@# ##
+# $#.#. #
+#    $  #
+#### #  #
+ ###   ##
+ #######
+
+1-94|29|rdRRurDDulllulldRDuRRRurrdLdDllldlluRuurrRurrdLddrddlUruLuuLLLrrrddLruulllulldRRRRurDDDrddlUruL
+#########
+# @ #   #
+# $ $   #
+##$### ##
+#  ...  #
+#   #   #
+######  #
+     ####
+
+2-70|29|ruuUdddllluuuurDlddrdrrrruuUdllddllluuurDlddrrruuuLrdrruLuurDDldlddllluurUldddrUluurrRllluurDldRlddrdrrruuUruullDDrddldllluuurRRuurrdLDDullllddrUluRRRDrUllldddrrUdrU
+########
+#  #   #
+#  #.. #
+# $$$$$#
+#  #...#
+#  #   #
+#  @   #
+########
+
+4-87|29|luuurrrurrdLLLddLdlluRuuRuRRuulDrddLdLruruulDrdrruLdlUllDlluRRlluurDlddrruRRdrruLdlLulLdlUrrrdrruLdlddLdlluRUU
+#######
+#  #  #
+#.$#$.###
+# * *   #
+#  .  $ #
+## * ####
+#  * #
+#  @##
+#####
+
+1-64|30|ldlluulUluurrrddLLrruulDrdLdddrrurrdLLLdlUUUUruulDDuulldRurrddlDDDuuuruulDDDlUruulldRurDlddrDuluulldRurrDDuulldRurD
+ ######
+##    #
+#   $ #
+#  $$ #
+### .#####
+  ##.# @ #
+   #.  $ #
+   #. ####
+   ####
+
+2-22|30|uulLullDRRRlllDDDllddrrUUUUdddrrrruuuruulDlllulldRurrdrrDDDuuullulldRRRlllddddrrrRurrdLLLLrruuuruulDDDDrdL
+ #########
+ #    #  #
+ # $ $   #
+ ## ###  #
+### # #@###
+#   ###   #
+# # . .   #
+#   #######
+#####
+
+3-12|30|rrruuLrddlluUruullllddrRlluurrrrddrdLuuullllddrrRllluurrrrdDrddlllUdrrruuluullllddrRRUruLLLulDrrrddlddrUUUruLddddrruuLrddlluUrrdLuuulLLrrrddlUruLrddddlUUruulLrrddlUruL
+####
+#  ####
+#...  #
+#.##  ##
+#  $ $ #
+###$ $ #
+  #@   #
+  ######
+
+4-24|30|rrRddddrruuuruulDLLullddRlulldRRuurrdLLrrrrDDDrddlUlluuUdddrrUUUruulDlLullddRluurrdrrDDDrddlUlluuUlllluRdrrrdddrrUUUruL
+      #
+##########
+###   #  #
+# @..*.$ #
+# $ $ #  #
+##### # ###
+    # #  #
+    #    #
+    ###  #
+    ######
+
+1-35|31|llluuuRDrDLddrruLululuuurDrDLuuurDlddddrddlUlUdrruLuurDDlddrruLdlUUruuluurDDDDlddrruLulUUruLrdddddlUUUUUruL
+ ####
+##  #
+#. $#
+#.$ #
+#.$ #
+#.$ #
+#. $##
+#   @#
+##   #
+ #####
+
+1-131|31|ddldRDRddlUUUURlddrUrrdLLuluUUluurDrdLdddrddlUUUUUruulldRurDlddddrrruulDLdlUrrrdLLulUUddrddlUU
+#####
+#   #
+# . #
+#.@.###
+##.#  #
+#  $  #
+# $   #
+##$$  #
+ #  ###
+ #  #
+ ####
+
+2-58|31|uuLLdlDuruLddDrUluurrrddLLdllluuuRldddrrrurruullDlDururrddlLdLLdlluRuuurRdrdrruululDrrddlldlLrrurruulllllddDrddrUluluuurrrrrddlldLrurruullllldddldRuuuurrrrrddlldlLrrurruullDlDururrddlLdLruulullddDuuurrrdddlLrruulDrdL
+    ####
+ ####  ##
+ #    $ #
+ # #  # #
+## #$$$@#
+# ..  ###
+# .. ##
+###  #
+  ####
+
+2-80|31|luuLrddrruuLulDlLulldRDDrddlUUUURRRururrdLdLLrruulDldLLuLDlluRdrrrrurrdLLLLLrrrrrddllUdrruulLL
+ #### #####
+##  ###   #
+#  . #  $ #
+# . .$ $ ##
+###*## # #
+  #  # @ #
+  #  #####
+  #  #
+  ####
+
+2-82|31|lLrdLrurrdLddrrruuUdddllluuruRlllldRurrruurrdLrdLLLLLrrrrdddllllllluuRRllddrrrrrrruuuuulllllldDuurrrrrrddllllLrrDulldRurrrruulDrdLLLLrrrrdddllllllluuRUdlddrrrrrrruuullllLrdLrurrdLLrrurrdddlllUdrrruuulldL
+ ##########
+ #        #
+ #.####   #
+##.$ @ $$ #
+# .*.$ #  #
+# ### ## ##
+#        #
+##########
+
+3-38|31|dDlddrDluuurDrruLLdlddrUluRlddddrUUUddrruLrdrruLLdllluurDldRRRuLdlluurDldRluuuUrDurrdLLulDruuulDrddlDDrUluRddddlU
+####
+# @#
+#  ###
+#.$$ #
+#  . #
+#  #####
+#.$$ $ #
+#  . . #
+#  #####
+####
+
+1-127|32|uRRRdrruLuulluurDrdddLLLuluuRRdRluurDrDDuurrdLulllllddDrrrdrruLuUddLLLuluurrdRlullddldRRRRllllddrUrurrdrUlllulldRRRR
+## ####
+####  ####
+ # $ $.  #
+## #  .$ #
+#   ##.###
+#  $  . #
+# @ #   #
+#  ######
+####
+
+2-12|32|LLLulDrddlluRurrrruulDrdLLLulDrDDuurrrddlUruLLLddlluRdrUlURuulDDrddlluRurRRlllddrUluRlddddrUUluurRllddrUluR
+ #######
+ #  #  #
+ #  #$ #
+##  .*+#
+#   #$ #
+#   #  #
+##  ####
+ #  #
+ ####
+
+2-21|32|lulldddDldddrruUruLdddlluuRUUUUluRddddldddrruUluuuuuRRurDlddrruLullldddddrruLdlUUUUluRRRurDDrddlUlUdrruLuLLLrrrddlUruL
+   ####
+####  #
+#. .  ##
+#  # @ #
+## #   #
+## ##  #
+# $  ###
+#  $ #
+# # ##
+#   #
+#####
+
+1-78|33|uUrRuullDRurrrdDDuuulllddrRlluurDldRlulldRurrurrdDuullllddddrrrRRllllluuurrurrddDuuullddRlulldRRuurrdDuullllddddrrrdrruRldlluRRllllluurruurrddDuuulldRurDDulllldddrrrdrruLLdlluluurrurrdDuulldRurDllllddrdrruRldlluluurrrrDullllddrR
+ #######
+##     ##
+#  $ $  #
+# $ $ $ #
+## ### ####
+ #@  .....#
+ ##     ###
+  #######
+
+4-55|33|rurRdLLLLrrrdDrddlUUUluurrdDrruuLrddlllluurDrdDuulldRlulldlluRRRRdrUrDllullluurDldRRRdrruLLuurDldLLdlUrrrdrdddrruLUddlU
+ #########
+##  #  ####
+##.$#  *  #
+#   @ * * #
+#   #  *  #
+######* ###
+    ##   ##
+    ##   ##
+     #####
+
+1-74|34|lulDDDRRlluurrDRRRurrddlUruLdllllullddrddrruUddlluuluurrdRRRRllllullddrRurrrrurDllluRRlldlldlddrruUluRRRRlllldllldRurrrddllUluRRlddrruUluRRRurD
+ ####
+ #  #######
+ #$ @#   .#
+## #$$   .#
+#  $  ##..#
+#   # #####
+###   #
+  #####
+
+1-75|34|ddlluLuLLdRurRddrruuLLLLdlUUdrrrddlUruLrrrdLulldlluuluRRRlldddrruLdlUUdrrrrdLdlUruLdlluuluRRldddrruLdlUUlldRRdrruLdlUluuRlddrU
+ #######
+## ....##
+#   ######
+#   $ $ @#
+###  $ $ #
+  ###    #
+    ######
+
+2-34|34|lulllddddddrruLdlUUUUUUruulldRdrrrddldLDlUUddddrruLdlUruururuullluurDldRRRurDlddldlluUUruulldRdrrrddrruLulllluurDlddddrddlUUUUURuulldRddddrrurruulLrrddlUruL
+#####
+#   ####
+#  .#  #
+## ..  ##
+ # ## @ #
+ # #    #
+ # $ ####
+ # $##
+ # $ #
+ #   #
+ #####
+
+3-14|34|lllldRdDldRdrrruUlddlluRluuuurrdLulDrrurrdLLulldDDldRdrrruuUdddllluuuuurrdLrurrdLddlDruuuulldRlulldRdddRluuuurrdLulDrrurrdLLulldDDldRuuuurrrdddddLruulDruuulullddddRluuuurrdLulDDDldR
+########
+#    @ #
+# $  $ #
+## ## ##
+# $# $#
+#  .. #
+## .. #
+ ######
+
+3-37|34|dllllllUUddrruLrdrruLLdllluurDldRRRuLdlluurDldRurrrrdrruLLLLLLrrdRRllulluluurDDlDRddlUrRRuLdllUUruulDrdDldRuuulD
+####
+#  #
+#  #
+#  #######
+#.$$ $ $@#
+#  . . . #
+#  #######
+####
+
+1-89|35|ddddrUluuuurrddLruulldDDDrddllluuuuuRllulldRRRddddrdrruLuuurruullDDDDrUluuurrddLruulldDrddddllluuuuuRldddddrrruulDruuulDruruullDurrddldddlLdlUUdrrruulDruuruulldDDrddLLdlUrrruulDrdLLrrdLL
+##########
+#   ##   #
+# $  $@# #
+#### # $ #
+   #.#  ##
+ # #.# $#
+ # #.   #
+ # #.   #
+   ######
+
+1-135|36|ullDurrddlddRRuuluulllldddrRlluuurrdDuulldRurDurrddrddllUdrruuluulllldddrRlluurrDRRRRlddllUdrruurRddLLuuluullddRRRddrruuurDlddlluuRlddrruUllllddRRlluulullddrRurrrddllUluRddrrRluurrrDlullddlluuRRRRdrU
+#######
+#     #####
+# $$#@##..#
+# #       #
+#  $ # #  #
+#### $  ..#
+   ########
+
+2-44|36|lUlldddrrrrrruuuuLLdLLLulDDDuurrrruulDrdLLrrurrddlddllddlllluuRuuuurRdrruulDlllddddRRRRlllluuuurrdLulDrrurrdLLulldDDuuurrdLulDDurrrrurrdddddlUllddlllluuRRllddrrrruurrruuuullllllddDuurrrrurrddddlllddlllluuRuuurrrrurrddlDrdLL
+    ####
+ ####  ###
+ #     $ #
+ #  $$ # #
+ # # @#  #
+## ####  ##
+#  ...    #
+# ### #   #
+#     #####
+#######
+
+3-17|36|llldlluRRRllUdrrRllluUddrruuLuulldRDDurrddldlluRuuuurDldddRRuuLulDDurrdrrrddlUruLuLLddRlldlluRRRuuLrddlluUruulldRdrrrrdLrrddlUruLullllddrrRllluurrrrdrddlUlllluuuurDldRR
+######
+#   ###
+#   ####
+## $ * ##
+##$#... #
+# $   @ #
+#   ##  #
+#########
+
+1-69|37|rurrrurrDrrddllUUrULLruurDDldddrruuLullLulDrdLLrrurrrdrddlluUruLLrrdrdLdlUruullLulDrdLrddllluUUdddrrruulLrrurrrddlUruLLLulDrdddlllluuurDluuurDlddrrRllluurDldRDldRR
+####  ####
+#  ####  #
+#  #  #  #
+#  #    $##
+#  . .#$  #
+#@ ## # $ #
+#   . #   #
+###########
+
+1-96|37|RRdrruLLLrrdddLLdlluRuuULLulldRRRRUUruLdddRRdrruLLLrrdddlLdlluRuuUdddRRlluuuUUruulDDuulldRurrddlDDuuruulDD
+  ######
+  #    #
+  #    #
+#####  #
+#   #.#####
+#   $@$   #
+#####.#   #
+   ## ## ##
+   #   $.#
+   #   ###
+   #####
+
+1-132|37|DrrDDllUdrruulLrrddrruLrdrruLLdlllluurrDullddrRRRuLdllluurrDullddrRRlllddrrUdlluuuurrdrdLLrddlluUrruullulDrrrddllUdrruulLrrdrrrrddlUruLLLdllluurrDrdLLrddlluUrrrurrdLLLddlluuUdddrruuLrddlluU
+####
+# @###
+#.*  #####
+#..#$$ $ #
+##       #
+ # # ##  #
+ #   #####
+ #####
+
+3-21|37|llddlldddrRuLdlUUluRRRuurrddddLLdlluuurrRllldddrruLdlUUluRRRllddrrrruUUdddlllluurrRlllddrrrruUddllddrUllluuurrrrddLLLdlUUdrrrruulllLrruururrdLDDllllddrrrrUdlllluurruuRurDllddllddrrrruruLLLuurrD
+    #####
+   ##   #
+   #  @ #
+#### # ##
+#. .  . #
+#  ###  #
+## $ $ ##
+ #  $ ##
+ ###  #
+   ####
+
+3-64|37|rddLLLdlUrrrrddlUruLLLuLulldRdRRRRUruulDDrDLddrUUUldLLuLulldRdRRlluurDrdRRurDluuurDlddllulldRRRR
+##### ####
+#   ###  #
+#    ##@ #
+##    #$.#
+ ##    $.#
+# ##  #$.#
+## ## #  #
+### ######
+
+4-68|37|lddrddlUruLuurrruulLDurrddlLDlluuuRRlldddlluRdrrruuulldDuurrddrruuLruulDrdddlldlLuuuruRDllluRRlddddrrurruuLrddllLdlUlldRurrrrruulLDurruulDrdddlLuuLuRdddrruuLLrruulDlddddlddrUUULrrruuulldDuurrdLrddlL
+     ####
+ #####  #
+ # $ $$ #
+ # ..*  #
+###.#$# #
+# $..@  #
+#  . $###
+###.  #
+  ##$ #
+   #  #
+   ####
+
+1-80|38|lddrUdrruLUUUllluUddrrrUdddddlluRdrruuluullluuluurDrrdRddllluUddrrruuRRurDDlullddddrddlUUUUUdllluuluurDrrdRddllluUddrrruuRRdrUldddrUluulldddddlluRdrUUUUdllluuluurDrrdRddllluUluRdddrrruuRR
+####
+#  #######
+#  . ## .#
+# $#    .#
+## ## # .#
+ #    #  #
+ #### #  #
+  # @$ ###
+  # $$ #
+  #    #
+  ######
+
+1-16|39|lddrUdrruLLdlUUUruLLLulDDurrrrdrDLdlUrddrruLLuuulllldDrdLdlUruuurrrrddlUruLLLulDDurrrrddddlUUruulllldDrddlluRdrUluuurrrrddlUruLLLulDDDDldR
+ ####
+ #  ####
+ #     ##
+## ##   #
+#. .# @$##
+#   # $$ #
+#  .#    #
+##########
+
+1-133|39|uurrrrrdddLLulLrrddllULUUddrdrruulLdlUrrrdrruLLLrrruullllulldRRurrdrrddllddlluluUddrdrrurruuullulldRRllulldRRldddrdrruulLdlUUdlldRRurrrddllUluuUluRRRllddddrdrruulLdlUUdrrrdLdlUluuUluRddddrruLdlUU
+ #######
+ #  . .###
+ # . . . #
+### #### #
+#  @$  $ #
+#  $$  $ #
+####   ###
+   #####
+
+1-72|40|llLDlluRdrDDrrddlULLdlluurDrruuuluRddddrruLdlUUUluurDDDDrdLLddlluRluurDrruuuuRRdrruLLLLdlluRdrdddllDurruuuluurDDDDrdLLDlluurDldRlddrU
+  ####
+ ##  #####
+ #  $  @ #
+ #  $#   #
+#### #####
+#  #   #
+#    $ #
+# ..#  #
+#  .####
+#  ##
+####
+
+2-31|40|rruuuRRlldddrdrrruulDrdLLLuluuurrurrdLLLrrDDrddlUUUdddllulldRRRdrUllluuuluurDDDuurrurrdLLLrrddrddlUUUdddlluLLruuluurDDDuurrurrdLLLrrddddlllluRuuluurDDDuurrrddddlllllluR
+  ########
+  #  #   #
+  #  $   #
+  #  ##$##
+#### ##  #
+# @...#$ #
+#        #
+######  ##
+     ####
+
+1-65|41|uuuuLrddddlluuRUruulDulldRurrddDDullddrdrruLuuuuulldRDrdddLLuuRurDDulldlluRRRurDluuurDlddllldddrUrrdrruLLLuurrDuluurDDlldLLddrUrrdrruLLLuurrDullddrdrruLLruulllldRlddrUluurrrrddlLLdlU
+  ######
+  #    #
+  #  $ #
+ ####$ #
+## $ $ #
+#....# ##
+#     @ #
+##  #   #
+ ########
+
+1-60|44|urrrrrrdddLLulldRRRllDDrddlUUUddLLdlluRRRllUUluurDDDuuuuurrrrrrddDDDuullulldRRRllddrddlUUUddlldlluRRRlluuuuuurrrrrrddDDullulldRRRllddrddlUUUddllluuuuuurrrrrrddDllulldRRR
+ #########
+ #       #
+##@##### #
+#  #   # #
+#  #   $.#
+#  ##$##.#
+##$##  #.#
+#   $  #.#
+#   #  ###
+########
+
+1-102|44|rrururrrddddLruulDruuulDLLLrrrrddlUruLrddddlUUddlluRdrruuuululldldllluurrDrrurrdLLLrrrrddlUruLrddddlUruuluulldldLLdlUrrrururrrddddlUruululldldlllluurrrDrrurrdLLLrrrrddlUruLulldldLLdlluuurrrDrrurrdLLLddlluLUluRdddlUUrdrdrruLUdLdlUU
+###########
+#....#    #
+#  #   $$ #
+#  @  ##  #
+#     ##$ #
+######  $ #
+     #    #
+     ######
+
+1-118|44|rrruuluuululldRdDDDuuuRluurDrDrddddlldlluRRRlluuuuurrdLulDDurrrddlUruLullddDDuuuurrdrdrddddlUlldlluRRluuuuurrdrdrdddlUruulluulldddddrRlluuuuulldRurDDDDuuuurrdrdrddlUrdddlUUdlldlluRRRlluuuuurrdLulDDDDuuurrddRdrruLdddlUlldlluRRR
+ #####
+##   ##
+#  $  ##
+# $ $  ##
+###$# . ##
+  # # .  #
+ ## ##.  #
+ # @  . ##
+ #   #  #
+ ########
+
+2-107|46|uuuururDllddddddrrrruruuuuulLdDlddDuuuruurrdddddldlLuurUUlddddrruruuuuullLDDrddlddLdlluRuuuuuuRurDrrrdddddldlluuruuUdddlddrruruuuuulLddlDDruuuuLDDruurrdddddldllLdlluRuuuuuuRurDllddddddRRRllluuuuuurrrddddlDuruuuulllddddddrRuuruulLrruullldDDDDuuurrrddlddldlluRuuuurrDruuulDrddlDDuruuLLruulldDDDD
+  ####
+ ##  ####
+ #  $$  #
+ # #  # #
+ # $ $# #
+ # #  # #
+ #@#  # #
+## #$#  #
+# .....##
+#   ####
+#####
+
+2-117|46|drrruurRllddrrUrULLLdldlluuuurrdDDuuullddddrRururrrUrUruulDlDlDururrdLdLdLLLdldlluuuurrdDuullddddrrRuulDuuullddddrRururrruruulDlDurrdLdLLLdlUUdrrrruulDrdLLLdlddrUllluuuururrdLdDDurrrddLruullldDlluuuuRurDDDD
+       ####
+ #######  #
+##   ##   #
+#    #  $ #
+# # ##$  ##
+# #   $ ##
+#@# .#$ ##
+#  ..  ##
+###. ###
+  #  #
+  ####
+
+1-83|47|rruuuuuLullDDDDDrrruulUrdddllluuuRRlluurrDrDDuululldRdRdrDululldddrddlUUUUUruulldRdrrdrdDllluuuuurrDrDDuululldRdRlldddrrrrdLLulluuurrdrDDuululuurDrDDuulldRlldddrrrrdLullluuurrdrDululldddrrRlllddrUluuuurrdrdddLruuuluurDDDDldRuuululldddRldR
+######
+#    ##
+# $ $ ##
+## $$  #
+ # #   #
+ # ## ##
+ #  . .#
+ # @. .#
+ #  ####
+ ####
+
+1-117|47|lllllddrrrdrddlUdlluRUddrruuLuLLLdllddrRRurUruLrdrddlUruLdlldllluurruuurrrrrrddddLLululLrrdrddlUlldllluurrUdllddrrrurUdrruLuLrddlldllluurruUluRdddllddrrrurruulLrrddlldllluurrUrrrddlUruLddlddrUUldllluurruUlDldddrrrrruuulLLdLruulDlDRurrrrddlldlllUdrrrruUruLLLuluurDldDrrrrdrdrruululullLLulD
+ #### ####
+ #  ###  ##
+ #      @ #
+##..###   #
+#      #  #
+#...#$  # #
+# ## $$ $ #
+#  $    ###
+####  ###
+   ####
+
+1-121|47|lluuUruUddldddrrrRlllluuuruulDrurruulllDurrrddllUddlluRdDDDldRRRRdrrULLLLdlUUUUdddrrrrrdrruLLdllullluuuruUlldRddddrrrdrruLrrruullDurrddldlluLLLdlUUUUdddrrrrdrruLdllullluuuUluRdddddrrrdrruLLLLdlUUUU
+ ######
+ # .  #
+##$.# #
+#  *  #
+# ..###
+##$ # #####
+## ## #   #
+#  #### # #
+#   @ $ $ #
+##  #     #
+ ##########
+
+3-7|49|rrruruulullulDDrurrdrddldlllluRdrrruruulullldDDldRRluuururrdrruLLLrrdddlddrUUUUlulLdldddrRlluuuruulDDDDldRRluuururrdrddddlUruuululllddddrRRdrUUdlllluuururrdrruLLLLdldddrrrruUddlllluuuruulDDDDldRRRRdrUUdlllluuururrrrdLullllddddrrrruUUruLLLrrddddlllluuuuurD
+ ####
+ #  #####
+ #$   $ #
+ # .#.  #
+## ### ##
+# $.#. #
+# @   $#
+#####  #
+    ####
+
+1-106|50|rrrurrdLLLulldddrrrrUruullldLulDrrrurrddldllldRlulldRurrrruruLLrddDrrddllUUUlldRlulldRurrrUruullllldDururrdLLulDrrrurrddldllldRurruruLLLrrddllldlluRdrrurrDrrddllUUUlldRllluRdrrurUruullllldDuurrrrrddldldlluRldlluRRluuurrdLulDDurrrurrdLLLLulDrrrrddDllllluRdrrrruuullllDurrrrdddrrddllUU
+ ########
+ #      #
+ #@   $ #
+## ###$ #
+# .....###
+# $ $ $  #
+###### # #
+     #   #
+     #####
+
+1-85|51|luuuurrurrdRlulldlluRdrRurrdLLLLuRRlllDrrrrrurrdLLLLuRRdrruulDllldLrrrurrdLLLulllldDDDldRRRlluuuuurrdLulDrrurrdLLulldDDDldRRlddrrrruuuulldDRllluuuuurrdLulDDDDldRRRllddrrrruUUruLddddlllluurrDullddrR
+       ####
+ #######  #
+ # $      #
+ #   $ $  #
+ # ########
+## # .  #
+#  # #  #
+#  @ . ##
+## # # #
+ #   . #
+ #######
+
+1-100|52|lddrDluuurDrrrDldddrruuLrddlluUrrdLuuullllddrUldddrUUluuRRRurDDDlUruLLLrrrddrddllUUrrdLuuulllulDDDrUluRRRurDDDlUruLLLrrrddrddllUUrrdLuuulllulDDrurrrddlUruLLLrrrddddlUUruulllulDrrrrddlUruLLL
+#######
+# @#  #
+#.$   #
+#. # $##
+#.$#   #
+#. # $ #
+#  #   #
+########
+
+1-141|52|luurUUddrrddrruuLLLLrrrrdLullluuluurDrrRDDDllluUddrrrrddlUUUUddlllLddlluuRRRRRlluuluurDrrdrdDllluUluRRldddrrrrddllUdrruuluuUdddrddlUUUUddLLLLddlluuRRRRRdrUlllllldRurrrrrUdlllllddrUluRRRRdrU
+  ########
+  #  # . #
+  #   .*.#
+  #  # * #
+####$##.##
+#      $ #
+# $ ## $ #
+#   @#   #
+##########
+
+2-47|52|lulldRldddrUUddrruLdlluurDluuurDDuurrdLrrrddLruulllullddddRluurDluuurDlddrrDulluurDurrrrddlLdlDDrdLullddrUluRRRluurruruullllldddRluurDuurrrrddllLDDDrdLullddrUluRdrruRldlluRRluurruruullllldddRluurDrDDDrdLullddrUluRRdrrrruulDrdLLLLullddrUruuuulldRurDD
+######
+#    ###
+# $ @  #
+#  ### #
+# $$ $ #
+#     ###
+### ##  #
+# ....  #
+#       #
+#  ######
+####
+
+3-42|52|ddrruLdlUUURuLLLrrddddlluLrdrruuuulldRluLulldRdRRurrDDDLdRuuuulldlluRdrRurDDDrDulldlluRRdRUUUddrrdLLLruuururrdLLuLDDDllldlluRRRRdRUUUddrrdLLrrddlUruL
+#####
+#   #######
+#   ...   #
+## $ $ $  #
+######@####
+#  $ $ $ ##
+#   ...  #
+#######  #
+      #  #
+      ####
+
+1-87|53|luRluurDllluRUUluRRRRdrruulDrdLLulllddddrruLdlUUdrdddrUdrruLLdlUluurrDLddrruLdlUruulluUluRRRRdrruulDldLrurrdLLullldddrrddllUUUdrrdLuluUluRRRRdrruulDrdLulllldddrddlUUUUluRRRRRurD
+     ####
+######  #
+#       #
+#  ... .#
+##$######
+# $  #
+#   $###
+##  $  #
+ ## @  #
+  ######
+
+3-41|54|drdrrUdlluRlluurrDRRRurDDDDrdLuuuullllullddrdrrUdlluluurrdRRRurDlllddlluRurrrrDDDlDDllulUUddrdrruurrdLuuuullllullddrdrddrdrddrruLdlUluuluululuurrdrrrrdddlDDuruuuullllullddrdrrUdlluluurrdRRRurDlllddlluRurrrrDDuullllddddrddrdrruLuurruLuuullllddrUluRRRurDDDDuuullllddddrddRdrruLuuRuuuullllddddrddRdrUUdlluR
+#########
+#   ##  #
+#@#$    #
+#  $$## ##
+##    # ##
+###$##.  #
+  #  #. .#
+  ##  .###
+   #    #
+   ##   #
+   ######
+
+1-77|55|ddddrruLdlUUUddrrrrruLrdrruLdlllllluururrrrrDDrdLLLuRldLLuRRllddlluuururrrrrdDrdLLruuullllldldddrrururRlllddlluuururrrrrdDuullllldlluRRlddddrruLdlUUUddrrrurrdLLLrrrurrdLLLullddlluuuruRRRllldlluRRlddddrruLdlUUUddrrurrdLLdlluuuruRRlldlluRRlddddrruLdlUUUruRldlluRR
+##########
+# @ .... #
+#   ####$##
+## #  $ $ #
+ # $      #
+ #   ######
+ #####
+
+1-76|56|rddrddrrrrUUlDuuuurrdLulDDDrUluurrdLulDrddddLLLdlUUluuuuurrddddLdlUUUUluRddddrddrrrruulDruuulDDrddLLLdlUUluuuuuurrdddddLdlUUUddrddrrrruulDrdLLLdlUUluluuuururrdddddLdlUluuuurRurDlllddrUluRlddddrUUluururrdDDuuulldRurDlllddrUluRurrdDuulldRurD
+ #####
+##   #
+#    #####
+#  #.#   #
+#@ #.# $ #
+#  #.#  ##
+#    #  #
+##  ##$$#
+ ##     #
+  #  ####
+  ####
+
+1-114|60|dddLdllUUUURlddddrruruuuruLdddlddlluuuurRllluurrrDrDululllddrddddrrururrdLrurrdLullllddlluuuuluurrrdrdDuululllddrrRuullDldRRluurrdrDulullddddddrruuRRlldLrurrdLruRRdLulldLrurrdLullddllUUUUluurrrdrdDuululllddrrRurDlllddddrruuRRRlllddlluuuurrrDulllddddrruuRldLdlUUUddrruruuluulllddRRRuullDldRRluurrdrDululldddddrrurRdLLdlluuuuuurrdrdDuulullddrRurDlllddddrruuRlddlluuuurrrDullldddRdrU
+######
+#    ###
+#  # $ #
+#  $ @ #
+## ## #####
+#  #......#
+# $ $ $ $ #
+##   ######
+ #####
+
+2-129|60|ruuullluuRRlldddlllUUluRRRRRlddrrrdddlldLLLdlUUdrrrruuUddrruuuuruulDDDDDrdLuuulLdlllluuurrrrRllllldddrrrrdddlllluUUUUluRRRRRlllldddrrrrurrdddLruuulldlllldddrrrrUdlllluuuuuurrrdDrdLrurrdddllUUddrruuuuruulDDDDDrdLuuulLddddlllluuuuuurrrrRlllllddddddrrrruuulUrrrdddLruuuuruulDDDDuuullllllddddddrrrrUdlllluuuuuurrrrrrdddDrdLuuuuullllllddddddrrrruUUluRddddlllluuuuuurrrrrrdddddLruuuuullllllddddddrrrrU
+       ####
+########  #
+#     $   #
+#  ##.##  #
+##$##  . ##
+ #  . $# ##
+ # ###.#  #
+ # ### @  #
+ #   $ ####
+ #  ####
+ ####
+
+4-49|60|uurDrUrrdLLulldddlluuuuuurrrrdDuullllddddddrruuurRdrruuLrddllulldddlluuuuuurrrrdDrrddllLrrruullDllDruruuullllddddddrrrUUluuRlddrddllluuuuuurrrrdDrrddlLrruullllddDuuurrrrddllLrrruullDulldDrddLLdlUUUUUddddrrruuluurrrrddlLuullddDuuurrddLruulldDrruLrurrdLLdlddLLdlUUUUdddrrruulDruruullDDrruLdddLLdlUUUddrrruulDruuulDDrddLLdlUUdrrruulDrdLLdlU
+#######
+#     #
+#.### ###
+#.# $ $ #
+#.#  $  #
+#.# $ $ #
+#.#@ ####
+#    #
+#  ###
+####
+
+1-120|64|lluuRRRRRRurDDDuulllllllddrUluRRRRRRurDDrddLLrruulullllllddddldRlddrUUUUUluurrrrrrrdrddllLdlldLrurruulDrrrruulDuulllllllddrUluRRRRRRurDDrddLLrruulullllllddddlddrUUUUluurrrrrrrdrddllLrrruululllllllddrdddrruRldlluuuluurrrrrrrdrddlllulDrrrruulDuulllllllddrUluRRRRRRurDDrddLLLrrruulDrdLL
+      ####
+#######  #
+# $      ##
+# $#####  #
+#  @#  #  #
+## ##..   #
+#  # ..####
+# $  ###
+# $###
+#  #
+####
+
+4-47|64|dlllluuuuuurrrrddDDuuuullllddddddrrrrruUlulluRdrdrruLLrdddllllluuuuuurrrrdDllddRRlluurrDuuullllddddddrrrrruUruuLrddlddllllluuuuuurrrrdDrrddlLDruruullDDuulldRurrrddlddLLLLdlUUUUUddddrrrrruulDruruullDDrruLdddLLLLdlUUUUdddrrrrruulDruuulDDrddLLLLdlUUUddrrrrruulDuulldRurDrddLLLLdlUUdrrrrruulDrdLLLLdlU
+#######
+#     #
+#.### ###
+#.# $ $ #
+#.#  $  #
+#.# $ $ #
+#.###@ ##
+#      #
+#  #####
+####
+
+4-48|68|ldllluuuuuurrrrddDDuuuullllddddddrrruUrurruLdldlluRRldddllluuuuuurrrrdDrrddLLrruullDlDururrddlLuuuullllddddddrrrrUdlllluuuuuurrrrdddlluRRuullllddddddrrrruUrruuLDLdddlllluuuuuurrrrdDllddRDrdLLLdlUUUUUddddrrruuluurDDuurrdLullddrDrdLLLdlUUUUdddrrruuluurDDDrdLLLdlUrrrruUluurrrddLLruulldDrruLdddllllUUddrrrruulDruuulDDrddLLLdlUUdrrrruulDrdLLLdlU
+#######
+#     #
+#.### ###
+#.# $ $ #
+#.#  $  #
+#.# $ $ #
+#.## @###
+#     #
+#  ####
+####
+
+2-96|69|dllllluuruuuRlldddddrrrrruullURuUruulDDDDldRRddllllluuruuurRllldddddrrrrruuluuUdddrdrruLuLrddldllllluuruuurrrdDrDDuulldRuuuruulDDDDrDrddLLLrrruululuulllldddddrUluuruurrrddrrdddlllLrrrruululuullllddddrUldddrUrrrrruulullUrdrrdddlllllluuuururRdrdrdDuulldRurDrddLLLrrruullluuullldddrUldddrUluuuurrrdrdrrdddlllLrrrruulDrdLLLrruuluuUruulDDDDldRurDlluuulllddddrUldddrUluuuuurrrrddrrdddlllLLdlUrUdlUrdrrrrruulDrdLLLLLulldRurDrrrruulluuulllddDuuurrrrddrdddlllllluR
+     ####
+     #  #
+ #####  #
+ #  $ $ #
+ # .#  ###
+ # .#$$  ##
+## .#     #
+#  *###@  #
+#        ##
+## .######
+ ####
+
+4-32|76|urruuUllLrrrdddllllldRRurrrrddlUruLLLLdlluRRRRRurDluuuluurDDDDrdLLLLrrrddrUUluuuurrdLulDDDDrddlUUUUUllldlluRRRRuRDDDuurruLLdlllluurDldRRRRuulDrdLLLrrrurrdLulldlldlUrrrurrdLddDrruLdlUUUddrdddlUruuluuLLLrruRdddrddlUUdlllddrUluRRRuUUddrD
+ #######
+ #  #  ###
+##.$# .. #
+# .$  $$ #
+#   ## ###
+######   #
+# .      #
+# $ @#$.##
+###  #  #
+  #######

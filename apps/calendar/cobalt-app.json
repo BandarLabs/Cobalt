@@ -1,0 +1,61 @@
+{
+  "id": "calendar",
+  "display_name": "Calendar",
+  "short_label": "Calendar",
+  "summary": "Show your calendars by day, week and month from their private links, and keep a school or work timetable beside them.",
+  "page_description": "A day, a week or a month of your calendars on one page, from private links or calendar files, with nothing changed in them. A timetable for a week that repeats is typed on the reader or sent as a spreadsheet, with now and next marked and two weeks that take turns.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "calendar-check",
+  "capabilities": [
+    "network",
+    "keep-awake"
+  ],
+  "setup": {
+    "steps": [
+      {
+        "text": "In your calendar's settings on the web, copy its private link. It may be called a secret address, an iCal link or a webcal link."
+      },
+      {
+        "text": "Put the link in a text file, one calendar on each line, with a name in front of the link if you want one."
+      },
+      {
+        "text": "Send the file. Calendar takes it in the next time you open it.",
+        "command": "kobo send ~/calendars.txt --to calendar"
+      },
+      {
+        "text": "A calendar file can be sent the same way. It shows what was in the file and is not brought up to date.",
+        "command": "kobo send ~/holidays.ics --to calendar"
+      },
+      {
+        "text": "For a timetable, type the week on the reader, or save it from a spreadsheet as CSV and send that. It can have the days along the top and the times down the side.",
+        "command": "kobo send ~/timetable.csv --to calendar"
+      }
+    ]
+  },
+  "companion": {
+    "receives": [
+      {
+        "types": ["ics"],
+        "one": "calendar file",
+        "many": "calendar files",
+        "max_kb": 4096,
+        "keep": "many"
+      },
+      {
+        "types": ["csv"],
+        "one": "timetable from a spreadsheet",
+        "many": "timetables from a spreadsheet",
+        "max_kb": 4096,
+        "keep": "many"
+      },
+      {
+        "types": ["txt"],
+        "one": "list of calendar links or written timetable",
+        "many": "lists of calendar links or written timetables",
+        "max_kb": 256,
+        "keep": "many"
+      }
+    ]
+  }
+}

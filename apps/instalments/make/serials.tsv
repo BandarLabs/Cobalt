@@ -1,0 +1,86 @@
+# Where a novel first came out in parts: its number at Project Gutenberg, what
+# the app says, and where that was read. make/serials.py writes the lines that
+# come from At the Circulating Library. The others were written by hand, each
+# out of the article it names at Wikipedia.
+#
+# At the Circulating Library: A Database of Victorian Fiction, 1837 to 1901, by
+# Troy J. Bassett, https://www.victorianresearch.org/atcl/, CC BY 4.0,
+# https://creativecommons.org/licenses/by/4.0/. Read in December 2026. Magazine
+# names were shortened, and the months left out.
+580	Monthly parts, 1836 to 1837	The Pickwick Papers
+730	Bentley’s Miscellany, 1837 to 1839	Oliver Twist
+967	Monthly parts, 1838 to 1839	Nicholas Nickleby
+700	Master Humphrey’s Clock, 1840 to 1841	The Old Curiosity Shop
+917	Master Humphrey’s Clock, 1841	Barnaby Rudge
+968	Monthly parts, 1843 to 1844	Martin Chuzzlewit
+821	Monthly parts, 1846 to 1848	Dombey and Son
+766	Monthly parts, 1849 to 1850	David Copperfield
+1023	Monthly parts, 1852 to 1853	Bleak House
+786	Household Words, 1854	Hard Times (novel)
+36	Pearson’s Magazine, 1897	At the Circulating Library
+98	All the Year Round, 1859	At the Circulating Library
+107	The Cornhill Magazine, 1874	At the Circulating Library
+110	The Graphic, 1891	At the Circulating Library
+120	Young Folks, 1881 to 1882	At the Circulating Library
+122	Belgravia, 1878	At the Circulating Library
+143	The Graphic, 1886	At the Circulating Library
+153	Harper’s New Monthly Magazine, 1894 to 1895	At the Circulating Library
+155	All the Year Round, 1868	At the Circulating Library
+170	Belgravia, 1878	At the Circulating Library
+224	Tinsley’s Magazine, 1872 to 1873	At the Circulating Library
+225	Good Words for the Young, 1868 to 1869	At the Circulating Library
+421	Young Folks, 1886	At the Circulating Library
+482	Macmillan’s Magazine, 1886 to 1887	At the Circulating Library
+583	All the Year Round, 1859 to 1860	At the Circulating Library
+708	Good Words for the Young, 1870 to 1871	At the Circulating Library
+711	Longman’s Magazine, 1887	At the Circulating Library
+848	Young Folks, 1883	At the Circulating Library
+903	The Cornhill Magazine, 1891	At the Circulating Library
+1013	The Strand Magazine, 1900 to 1901	At the Circulating Library
+1018	Macmillan’s Magazine, 1862 to 1863	At the Circulating Library
+1145	The Pall Mall Magazine, 1897 to 1898	At the Circulating Library
+1207	The Illustrated London News, 1892	At the Circulating Library
+1366	Once a Week, 1859	At the Circulating Library
+1400	All the Year Round, 1860 to 1861	At the Circulating Library
+1438	All the Year Round, 1862 to 1863	At the Circulating Library
+1622	The Graphic, 1874 to 1875	At the Circulating Library
+1848	The Graphic, 1893	At the Circulating Library
+1895	The Cornhill Magazine, 1864 to 1866	At the Circulating Library
+1896	The Illustrated London News, 1894	At the Circulating Library
+1939	Longman’s Magazine, 1893	At the Circulating Library
+2769	The Illustrated London News, 1889	At the Circulating Library
+2833	Macmillan’s Magazine, 1880 to 1881	At the Circulating Library
+2852	The Strand Magazine, 1901 to 1902	At the Circulating Library
+2860	The Cornhill Magazine, 1860 to 1861	At the Circulating Library
+2864	Good Words, 1880	At the Circulating Library
+3155	The Graphic, 1886 to 1887	At the Circulating Library
+3322	The New Monthly Magazine, 1860 to 1861	At the Circulating Library
+3326	The Illustrated London News, 1892	At the Circulating Library
+3622	All the Year Round, 1879 to 1880	At the Circulating Library
+4274	The Cornhill Magazine, 1864 to 1866	At the Circulating Library
+4276	Household Words, 1854 to 1855	At the Circulating Library
+4470	The Fortnightly Review, 1884	At the Circulating Library
+4599	The Cornhill Magazine, 1862 to 1864	At the Circulating Library
+5093	Good Words, 1891	At the Circulating Library
+5148	The Strand Magazine, 1896	At the Circulating Library
+5230	Pearson’s Weekly, 1897	At the Circulating Library
+5658	Blackwood’s Magazine, 1899 to 1900	At the Circulating Library
+6308	Fraser’s Magazine, 1852 to 1853	At the Circulating Library
+7381	The Fortnightly Review, 1871 to 1873	At the Circulating Library
+9817	Harper’s New Monthly Magazine, 1891	At the Circulating Library
+9983	The Dublin University Magazine, 1863 to 1864	At the Circulating Library
+14851	The Dublin University Magazine, 1864	At the Circulating Library
+17226	The Cornhill Magazine, 1901	At the Circulating Library
+17769	The Dublin University Magazine, 1861 to 1863	At the Circulating Library
+18640	The Graphic, 1873 to 1874	At the Circulating Library
+21847	Blackwood’s Magazine, 1880	At the Circulating Library
+24020	The Cornhill Magazine, 1862 to 1863	At the Circulating Library
+30689	The Strand Magazine, 1900	At the Circulating Library
+31324	Pearson’s Weekly, 1893	At the Circulating Library
+35485	Temple Bar, 1864	At the Circulating Library
+35920	Pearson’s Magazine, 1901 to 1902	At the Circulating Library
+39858	Harper’s New Monthly Magazine, 1894	At the Circulating Library
+41286	Blackwood’s Magazine, 1865 to 1866	At the Circulating Library
+42013	Blackwood’s Magazine, 1862 to 1863	At the Circulating Library
+48020	Temple Bar, 1862 to 1863	At the Circulating Library
+49372	The Graphic, 1874	At the Circulating Library

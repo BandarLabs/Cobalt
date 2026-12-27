@@ -1,0 +1,36 @@
+heading: ^CHAP(TER|\.) [IVX]+$
+until: ^NOTES TO _MATHILDA_
+part: = 12
+
+Mathilda
+She tells the story of her life as she is dying.
+> Mathilda
+> dying
+
+Mathilda's father [My father]
+Mathilda's father, who left her as a baby when his wife died.
+> I have said that my aunt was very unlike my father
+> Mathilda
+
+Diana
+Mathilda's mother, whom her father loved from boyhood.
+> Diana
+
+Mathilda's aunt [My aunt]
+The sister of the father, who brings the child up in Scotland and shows her little warmth.
+> I have said that my aunt was very unlike my father
+> Scotland
+
+Gaspar
+The old steward of her father's house.
+> I turned to the old Steward who stood pale and trembling beside me
+> Gaspar
+
+Woodville
+A young poet in sorrow, who becomes Mathilda's friend.
+> The name of my friend was Woodville
+> poems
+
+Elinor
+The heiress whom Woodville was to marry.
+> he became acquainted with Elinor

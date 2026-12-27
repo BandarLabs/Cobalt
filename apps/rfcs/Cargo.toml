@@ -1,0 +1,17 @@
+[package]
+name = "kobo-rfcs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-bookview = { path = "../../crates/kobo-bookview" }
+kobo-doc = { path = "../../crates/kobo-doc" }
+kobo-read = { path = "../../crates/kobo-read" }
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-text = { path = "../../crates/kobo-text" }
+
+[lints]
+workspace = true

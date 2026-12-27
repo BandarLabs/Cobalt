@@ -1,0 +1,20 @@
+[package]
+name = "kobo-instalments"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-bookview = { path = "../../crates/kobo-bookview" }
+kobo-classics = { path = "../../crates/kobo-classics" }
+kobo-doc = { path = "../../crates/kobo-doc" }
+kobo-inbox = { path = "../../crates/kobo-inbox" }
+kobo-read = { path = "../../crates/kobo-read" }
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-text = { path = "../../crates/kobo-text" }
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+
+[lints]
+workspace = true

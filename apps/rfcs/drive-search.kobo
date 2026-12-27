@@ -1,0 +1,38 @@
+# sweep: --bare --seed-root apps/rfcs/fixtures/shelf
+# Finding a memo by words and by number, and following what replaced it.
+wait-for RFCs
+tap Search
+wait-for A number, or words
+type transmission
+tap Search
+wait-for RFCs, as listed on
+expect Transmission Control Protocol
+clean
+shot search-results
+tap Back
+wait-for Where it began
+tap Search
+wait-for A number, or words
+type 793
+tap Search
+wait-for Published
+expect Internet standard
+expect Replaces this one
+clean
+shot replaced
+tap-id open-9293
+wait-for August 2022
+expect Replaced by this one
+clean
+shot replacement
+tap Back
+wait-for September 1981
+tap Back
+wait-for Where it began
+tap Search
+wait-for A number, or words
+type zebra
+tap Search
+wait-for No title or author has these words
+clean
+shot search-nothing

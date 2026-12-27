@@ -1,0 +1,22 @@
+# sweep: offline --bare --seed-root apps/openpapers/fixtures/shelf
+# Removing a paper that was kept, and what is said when one that is not here
+# is asked for with no network.
+wait-for Opened last
+tap-id library
+wait-for On this reader
+tap Self-Fertile Hermaphroditism
+wait-for Yes
+tap-id remove
+wait-for No
+expect CC BY 4.0
+clean
+shot removed
+tap Back
+wait-for On this reader
+expect-missing Self-Fertile Hermaphroditism
+tap Back
+wait-for Brain and nerves
+tap Brain and nerves
+wait-for Try again
+clean
+shot offline

@@ -1,0 +1,106 @@
+edition: the translation by David Wyllie
+heading: ^Chapter (One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten)
+part: = 10
+
+Josef K.; K.
+The chief clerk of a bank. He is arrested in his room one morning and is not told why.
+> about Josef K.
+> he was arrested
+
+Mrs. Grubach
+K.'s landlady, who thinks well of him.
+> Mrs. Grubach
+
+Miss Bürstner
+A typist who has the room next to K.'s.
+> Miss Bürstner
+> typist
+
+Franz
+One of the two policemen who come to arrest K. and eat his breakfast.
+> Didn't Franz tell you?
+> breakfast
+
+Willem
+The other of the two policemen.
+> "Look at this, Willem
+
+The supervisor
+He tells K. that he is under arrest and may go to work.
+> The supervisor wants to see you
+
+Rabensteiner
+A stiff young man from K.'s bank.
+> Rabensteiner, with his stiff demeanour
+
+Kullich
+A fair young man from K.'s bank.
+> Kullich, with his blonde hair
+
+Kaminer
+A young man from K.'s bank, whose face is always grinning.
+> Kaminer, with his involuntary grin
+
+Elsa
+A waitress in a wine bar, whom K. visits once a week.
+> a girl called Elsa who worked as a waitress
+
+Captain Lanz [Lanz]; The captain
+Mrs. Grubach's nephew, who lodges with her.
+> a joiner called Lanz
+
+The washerwoman [The young washerwoman]; The usher's wife [The court usher's wife]
+A young woman at the courtroom door, who shows K. the way in.
+> the young washerwoman
+
+The deputy director
+K.'s rival at the bank.
+> the voice of the deputy director behind him
+
+The student
+A law student who carries off the usher's wife for the examining judge.
+> that man's a student
+
+Miss Montag
+A teacher of French with a slight limp, who moves in with Miss Bürstner.
+> A French teacher, although she was German and called Montag
+
+The whip-man
+He punishes the policemen in a storeroom of the bank.
+> The whip-man
+
+Uncle Karl
+K.'s uncle, a small landowner from the country, once his guardian.
+> K.'s Uncle Karl, a small country land owner
+
+Erna
+Uncle Karl's daughter, who has heard about the trial.
+> "Erna wrote to me," said his uncle
+
+Dr. Huld; Huld; The lawyer
+A lawyer who works from his sickbed, an old friend of Uncle Karl's.
+> Huld, the lawyer
+
+Leni
+The lawyer's maid and nurse.
+> Leni
+
+The manufacturer
+A client of the bank, who has heard of K.'s trial and sends him to the painter.
+> a manufacturer who K. knew well
+
+Titorelli; The painter {He's a painter, Titorelli}
+He paints the portraits of the judges, and knows their ways.
+> Titorelli
+
+Block; Mr. Block
+A businessman whose own trial has gone on for years.
+> Block, the businessman
+
+The Italian
+A business contact of the bank, who is to be shown the cathedral.
+> A very important Italian business contact of the bank
+
+The priest
+He speaks to K. from the pulpit of the cathedral.
+> for the priest to take a full step back

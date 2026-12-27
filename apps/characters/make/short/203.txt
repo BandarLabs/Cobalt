@@ -1,0 +1,25 @@
+with: rules
+heading: ^ *CHAPTER [XVIL]+
+part: = 45
+
+Mr. Shelby; Mas'r Shelby; Shelby
+- George Shelby
+- Mrs. Shelby
+" “Why, the fact is, Haley, Tom is an uncommon fellow;
+
+George Shelby; Mas'r George; Master George; Master George Shelby
+" young Mas’r George, a smart, bright boy of thirteen, who appeared fully to realize the dignity of his position as instructor.
+
+Uncle Tom; Tom
+- Tom Loker
+" The cabin of Uncle Tom was a small log building, close adjoining to “the house,”
+
+Tom Loker; Loker
+
+Augustine St. Clare; St. Clare; Mr. St. Clare; Mas'r St. Clare; Augustine; Cousin Augustine
+- Marie St. Clare
+- Mrs. St. Clare
+" Augustine St. Clare was the son of a wealthy planter of Louisiana.
+
+Simon Legree; Legree; Mr. Legree; Mas'r Legree; Mr. Simon Legree
+" Her master is Mr. Legree, who owns a cotton plantation on the Red River.

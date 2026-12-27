@@ -1,0 +1,12 @@
+{
+  "id": "honeycomb",
+  "display_name": "Seven Letters",
+  "short_label": "Seven Letters",
+  "summary": "Make words from seven letters in two ways: always with the middle letter, or with each letter once. 490 puzzles, offline and with no timer.",
+  "page_description": "Two word games on seven letters, with 245 puzzles each. In one, every word uses the middle letter of a comb and letters can repeat. In the other, each letter is used once and every word to find has its row of squares. They ask for 11 to 32 everyday words. Rarer ones are taken too, and never needed. Each game opens where you left it.",
+  "version": "1.0.0",
+  "minimum_cobalt_version": "0.3.34",
+  "release_notes": "First release, with two ways to play and 245 puzzles for each.",
+  "glyph": "letter-check",
+  "capabilities": []
+}

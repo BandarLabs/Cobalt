@@ -4,8 +4,8 @@
   "short_label": "Verses",
   "summary": "Read a public-domain poem each day.",
   "page_description": "Discover a daily poem, browse its source, and keep favorites for later.",
-  "version": "0.1.24",
-  "release_notes": "Tap either side of a single-page poem to open its menu.",
+  "version": "0.1.25",
+  "release_notes": "New sleep screen, Poem of the day: a whole short poem each day. Pick it in Settings.",
   "glyph": "quote",
   "capabilities": [
     "network"

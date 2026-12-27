@@ -1,0 +1,52 @@
+# Words of our own that are taken when typed but never asked for or shown.
+# In ROT13, so the file does not show them either. A star at the end covers
+# every ENABLE word that starts with the letters before it, and a mark in
+# front takes an ordinary word back out. words.py reads it.
+!encrfrrq !encrfrrqf !fangpu !gvgre !gvgref !obaqntrf !rfpbeg !rfpbegf
+ahggre ahggref ahqr* ahqvf* ahqvg* alzcub* anapl anapr anaprf anmv*
+arpebcuvy* arteb artebrf artebvq* arterff* artevg* avccyr* avttn* avttneq*
+avttre* betl betnf* betvnfg* betvrf bpgbebba* bsnl* cbbc cbbcf cbbcrq
+cbbcvat cbbir* cbbs cbbsf cbbsgre* cbbsl cbea* cbynpx* cebfgvghg* ceng cengf
+cevpx cevpxf chffl chffvrf chgm* chorf chovf* chovp chxr* chxvat* cnafl
+cnafv* cnafvrf cnc cncbbfr* cncf cncvfg* cnrqbcuvy* crarf cravf* cravyr
+crpxre crpxref crqbcuvy* crqrenfg* crr crrf crrq crrvat cunyy* cvff*
+cvpnavaa* cvpxnavaa* cvzc cvzcf cvzcrq cvzcvat dhnqebba* dhrna* dhrre* encr*
+encre encref encrf encrq encvat encvfg* ergneq ergneqf ergneqngr* ergneqrq
+erpghz* erpgny* erqarpx* erqfxva* evzzvat fbq fbqbz* fbqbzl fbqf fbqqrq
+fbqqvat fchax fchaxf fcnfgvp* fcnm* fcrez* fcvp fcvpf fcvpx fcvpxf fdhnj
+fdhnjf fgehzcrg* fgevccre* fhpx* fhpxre fhpxref fhpxvat fhvpvq* fhvpvqrf
+fjnfgvxn* fnintrf fnqvf* fnzob* fnzobrf* fpebg* fperjre fperjref fperjrq
+fpuinegmr* fpuybat* fpuzhpx* frk frkby* frkc* frkh* frkl frkrf frkrq frkv*
+frkvat frky* frzra* fung funt funtf funttrq funttvat furral furravrf furtrgm
+fuvg* fuvxf* fuvxfr* fuxbgmvz fvffl* fvffvre fvffvrf fvffvrfg fxnax* fyhg
+fyhg* fynggrea* fynir* fynire fynire* fyniref fynirerq fynt fyntf gbffcbg*
+gbffre* gebyybc* gehyy* genaal genaavrf gevonq* gheq* gheqf ghfu ghful
+ghfurf ghfuvr* gjng gjngf gnegl gneonol gnvt gnvtf grfgrf grfgvp* grng grngf
+gvg gvgf gvggl gvggvr gvggvrf heva* iblrhe* ihyin* intva* jbc jbcf jbt jbtf
+jnax* jrapu* jrgonpx* juber* juberq jubev* juvgrl* juvgvrf jvttre* lbo lbof
+lboob* lvq lvqf mbbcuvy* mhyh* nahf* nahfrf nany nanyyl nefr nefrf nelna*
+nff nffrf nffubyr* nob nobeg* nobegvba* nobf obaqntr obare* obbo obbof
+obborq obbovat obbtre* obeqryyb* obfbz obfbzf obfbzl obpur* obuhax* obyybpx*
+oebgury* oernfg oernfgf ohat ohatf ohatubyr* ohgg ohggbpx* ohggf ohttre*
+ohttrel onfgneq* onjq onjqf onjql onjqvrf orex orexf orfgvny* ovag ovagf
+ovgpu* ovzob* oynpxnzbbe* oynpxobl* pbaphova* pbba pbbaf pbbav* pbbyl
+pbbyvr* pbchyng* pbpnva* pbpx pbpxf pbpxfhpx* pbvg* penc penccl penccre
+penccref penccrq penccvat pencf pergva* pevccyr* phag* phz phzf pnfgeng*
+pngnzvgr* pubyb* puvax puvaxf pyvg pyvgbe* pyvgf qbex qbexf qbexl qbhpur*
+qbkl qbkvr qbkvrf qjnes qlxr* qnexl qnexvr* qnexvrf qntb qntbf qntbrf qnza*
+qrsrpng* qvpx qvpxf qvyqb* rarzn* rebgvf* rebgvp* rerpgvba* rfxvzb* rhahpu*
+rkperg* rkperzrag* rwnphy* sbeavpng* sevt sevtf sevtt* shpx* shuere* sneg
+snegf snegrq snegvat snrp* sntbg* sntf sntt* srgvfu* srpn* srpr* srro srrof
+sybbml sybbmvr* sybbmvrf synfure* tbbx tbbxf tbetvb* tbl tblvfu tblvz
+tbqqnz* ternfre* ternfronyy* tevatb* tlc tlccre tlccref tlccrq tlccvat tlcf
+tlcfl tlcflf tlcfvrf tnatonat* tnvwva* trabpvq* travgny* tvcfl* tvcfvrf tvg
+tvgf tvzc tvzcf tvzcl tvzcrq tvzcvat ub ubaxl ubaxrl* ubaxvr* ubaxvrf
+ubbxre* ubeal ubeavre* ubeavrfg* ubeavyl ubf ubre ubref ubrf ubzb ubzbf uha
+uhaf uhaxvr* uhaxvrf uhffl uhffvrf uhzc uhzcf uhzcrq uhzcvat ulzra* unaqwbo*
+uneybg* urebva urebvaf uror urorf uryy uryyf uvpx uvpxf uvyyovyy* vaprfg*
+vawha* vqvbg vqvbgf vzorpvy* wnc wncf wrj wrjf wrjrq wrjvat wvfz* wvmm*
+wvtnobb* xabpxre* xenhg* xnssve* xnsve* xvaxl xvxr* ybbal ybbavrf yhangvp
+yhangvpf yhfg yhfgf yhfgrq yhfgvat yhoen* ylapu* yrcebhf* yrcre* yrfo*
+yrfovna* yrm yrmm* yrmmrf yrpu yrpuf yrpure* yrpurf yrpurq yrpuvat yvzrl*
+zbatby zbatby* zbatbybvq* zbatbyf zbatbyvf* zbeba* zbyrfg* zbyrfgre* zheqre*
+zhynggb* znfbpu* znfgheo* zvatr* zvpx zvpxf zvqtrg*

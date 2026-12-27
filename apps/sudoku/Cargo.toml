@@ -7,11 +7,11 @@ license.workspace = true
 publish = false
 
 [dependencies]
-kobo-state = { path = "../../crates/kobo-state" }
+fontdue = { version = "=0.9.3", features = ["std"] }
 kobo-json = { path = "../../crates/kobo-json" }
 kobo-sdk = { path = "../../crates/kobo-sdk" }
-
-[dev-dependencies]
+kobo-state = { path = "../../crates/kobo-state" }
+kobo-text = { path = "../../crates/kobo-text" }
 kobo-ui = { path = "../../crates/kobo-ui" }
 
 [lints]

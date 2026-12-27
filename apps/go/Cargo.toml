@@ -1,0 +1,20 @@
+[package]
+name = "kobo-go"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-inbox = { path = "../../crates/kobo-inbox" }
+kobo-net = { path = "../../crates/kobo-net" }
+kobo-text = { path = "../../crates/kobo-text" }
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-ui = { path = "../../crates/kobo-ui" }
+
+[dev-dependencies]
+kobo-profile = { path = "../../crates/kobo-profile" }
+
+[lints]
+workspace = true

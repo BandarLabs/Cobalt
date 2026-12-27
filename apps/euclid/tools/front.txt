@@ -1,0 +1,78 @@
+# Definitions, postulates and axioms, from the same edition. A definition that
+# points at a small diagram of its own is given here without the letters of it.
+D1.1 A point is that which has position but not dimensions.
+D1.2 A line is length without breadth.
+D1.3 The intersections of lines and their extremities are points.
+D1.4 A line which lies evenly between its extreme points is called a straight or right line.
+D1.5 A surface is that which has length and breadth.
+D1.6 When a surface is such that the right line joining any two arbitrary points in it lies wholly in the surface, it is called a /plane/.
+D1.7 Any combination of points, of lines, or of points and lines in a plane, is called a /plane/ figure. If a figure be formed of points only it is called a /stigmatic/ figure; and if of right lines only, a /rectilineal/ figure.
+D1.8 Points which lie on the same right line are called /collinear/ points. A figure formed of collinear points is called a /row/ of points.
+D1.9 The inclination of two right lines extending out from one point in different directions is called a /rectilineal/ angle.
+D1.10 The two lines are called the /legs/, and the point the /vertex/ of the angle.
+D1.11 A particular angle in a figure is denoted by three letters, as _BAC_, of which the middle one, _A_, is at the vertex, and the other two along the legs. The angle is then read _BAC_.
+D1.12 The angle formed by joining two or more angles together is called their /sum/.
+D1.13 When the sum of two angles _BAC_, _CAD_ is such that the legs _BA_, _AD_ form one right line, they are called /supplements/ of each other. Hence, when one line stands on another, the two angles which it makes on the same side of that on which it stands are supplements of each other.
+D1.14 When one line stands on another, and makes the adjacent angles at both sides of itself equal, each of the angles is called a /right/ angle, and the line which stands on the other is called a /perpendicular/ to it. Hence a right angle is equal to its supplement.
+D1.15 An /acute/ angle is one which is less than a right angle.
+D1.16 An /obtuse/ angle is one which is greater than a right angle. The supplement of an acute angle is obtuse, and conversely, the supplement of an obtuse angle is acute.
+D1.17 When the sum of two angles is a right angle, each is called the /complement/ of the other.
+D1.18 Three or more right lines passing through the same point are called /concurrent/ lines.
+D1.19 A system of more than three concurrent lines is called a /pencil/ of lines. Each line of a pencil is called a /ray/, and the common point through which the rays pass is called the /vertex/.
+D1.20 A /triangle/ is a figure formed by three right lines joined end to end. The three lines are called its /sides/.
+D1.21 A triangle whose three sides are unequal is said to be /scalene/; a triangle having two sides equal, to be /isosceles/; and having all its sides equal, to be /equilateral/.
+D1.22 A /right-angled/ triangle is one that has one of its angles a right angle. The side which subtends the right angle is called the /hypotenuse/.
+D1.23 An /obtuse-angled/ triangle is one that has one of its angles obtuse.
+D1.24 An /acute-angled/ triangle is one that has its three angles acute.
+D1.25 An /exterior/ angle of a triangle is one that is formed by any side and the continuation of another side. Hence a triangle has six exterior angles; and also each exterior angle is the supplement of the adjacent interior angle.
+D1.26 A /rectilineal/ figure bounded by more than three right lines is usually called a polygon.
+D1.27 A polygon is said to be /convex/ when it has no re-entrant angle.
+D1.28 A polygon of four sides is called a /quadrilateral/.
+D1.29 A quadrilateral whose four sides are equal is called a /lozenge/.
+D1.30 A lozenge which has a right angle is called a /square/.
+D1.31 A polygon which has five sides is called a /pentagon/; one which has six sides, a /hexagon/, and so on.
+D1.32 A /circle/ is a plane figure formed by a curved line called the /circumference/, and is such that all right lines drawn from a certain point within the figure to the circumference are equal to one another. This point is called the /centre/.
+D1.33 A /radius/ of a circle is any right line drawn from the centre to the circumference.
+D1.34 A /diameter/ of a circle is a right line drawn through the centre and terminated both ways by the circumference. From the definition of a circle it follows at once that any point _P_ in the plane is inside, outside, or on the circumference of a circle according as its distance from the centre is less than, greater than, or equal to, the radius.
+D1.35 If two right lines in the same plane be such that, when produced indefinitely, they do not meet at any finite distance, they are said to be /parallel/.
+D1.36 A /parallelogram/ is a quadrilateral, both pairs of whose opposite sides are parallel.
+D1.37 The right line joining either pair of opposite angles of a quadrilateral is called a /diagonal/.
+P1 A right line may be drawn from any one point to any other point.
+P2 A terminated right line may be produced to any length in a right line.
+P3 A circle may be described from any centre, and with any distance from that centre as radius.
+A1 Things which are equal to the same, or to equals, are equal to each other.
+A2 If equals be added to equals the sums will be equal.
+A3 If equals be taken from equals the remainders will be equal.
+A4 If equals be added to unequals the sums will be unequal.
+A5 If equals be taken from unequals the remainders will be unequal.
+A6 The doubles of equal magnitudes are equal.
+A7 The halves of equal magnitudes are equal.
+A8 Magnitudes that can be made to coincide are equal.
+A9 The whole is greater than its part. Or, more fully, the whole is equal to the sum of all its parts.
+A10 Two right lines cannot enclose a space.
+A11 All right angles are equal to one another.
+A12 If two right lines (_AB_, _CD_) meet a third line (_AC_), so as to make the sum of the two interior angles (_BAC_, _ACD_) on the same side less than two right angles, these lines being produced shall meet at some finite distance.
+D2.1 If a point _C_ be taken in a line _AB_, the parts _AC_, _CB_ are called /segments/, and _C_ a /point of division/.
+D2.2 If _C_ be taken in the line _AB_ produced, _AC_, _CB_ are still called the segments of the line _AB_; but _C_ is called a point of /external/ division.
+D2.3 A parallelogram whose angles are right angles is called a /rectangle/.
+D2.4 A rectangle is said to be contained by any two adjacent sides. Thus the rectangle _ABCD_ is said to be contained by _AB_, _AD_, or by _AB_, _BC_, and so on.
+D2.5 The rectangle contained by two separate lines such as _AB_ and _CD_ is the parallelogram formed by erecting a perpendicular to _AB_, at _A_, equal to _CD_, and drawing parallels: the area of the rectangle will be _AB_._CD_.
+D2.6 In any parallelogram the figure which is composed of either of the parallelograms about a diagonal and the two complements {1.43|[see I. XLIII.]} is called a /gnomon/.
+D3.1 Equal circles are those whose radii are equal.
+D3.2 A chord of a circle is the line joining two points in its circumference. If the chord be produced both ways, the whole line is called a secant, and each of the parts into which a secant divides the circumference is called an arc, the greater the /major conjugate arc/, and the lesser the /minor conjugate arc/.
+D3.3 A right line is said to touch a circle when it meets the circle, and, being produced both ways, does not cut it; the line is called a /tangent/ to the circle, and the point where it touches it the /point of contact./
+D3.4 Circles are said to touch one another when they meet, but do not intersect. There are two species of contact: 1. when each circle is external to the other; 2. when one is inside the other.
+D3.5 A segment of a circle is a figure bounded by a chord and one of the arcs into which it divides the circumference.
+D3.6 Chords are said to be equally distant from the centre when the perpendiculars drawn to them from the centre are equal.
+D3.7 The angle contained by two lines, drawn from any point in the circumference of a segment to the extremities of its chord, is called an /angle in the segment/.
+D3.8 The angle of a segment is the angle contained between its chord and the tangent at either extremity.
+D3.9 An angle in a segment is said to /stand/ on its conjugate arc.
+D3.10 Similar segments of circles are those that contain equal angles.
+D3.11 A sector of a circle is formed of two radii and the arc included between them.
+D3.12 Concentric circles are those that have the same centre.
+D3.13 Points which lie on the circumference of a circle are said to be /concyclic/.
+D3.14 A /cyclic quadrilateral/ is one which is inscribed in a circle.
+D4.1 If two rectilineal figures be so related that the angular points of one lie on the sides of the other: 1. the former is said to be inscribed in the latter; 2. the latter is said to be described about the former.
+D4.2 A rectilineal figure is said to be inscribed in a circle when its angular points are on the circumference. /Reciprocally/, a rectilineal figure is said to be circumscribed to a circle when each side touches the circle.
+D4.3 A circle is said to be inscribed in a rectilineal figure when it touches each side of the figure. /Reciprocally/, a circle is said to be circumscribed to a rectilineal figure when it passes through each angular point of the figure.
+D4.4 A rectilineal figure which is both equilateral and equiangular is said to be regular.

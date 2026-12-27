@@ -1,0 +1,80 @@
+# A first opening has no day, and offers the saved ones.
+wait-for No day is set up
+clean
+shot pictureschedule-first
+tap Set up a day
+wait-for Nothing in the day yet
+shot pictureschedule-empty-day
+tap-id kept
+wait-for After school
+clean
+shot pictureschedule-saved-days
+tap Morning
+wait-for Use this day
+shot pictureschedule-saved-day
+tap Use this day
+wait-for 0 of 7 activities done
+clean
+shot pictureschedule-day
+tap Back
+# The child's page. Its words are part of the picture, so only the control
+# can be waited for.
+wait-for-id done
+clean
+shot pictureschedule-now-next
+tap-id done
+wait-idle
+shot pictureschedule-second
+# A second tap straight away does not skip an activity, so each waits.
+wait 1600
+tap-id done
+wait 1600
+tap-id done
+wait 1600
+tap-id done
+wait 1600
+tap-id done
+wait 1600
+tap-id done
+wait-idle
+clean
+shot pictureschedule-last
+wait 1600
+tap-id done
+wait-idle
+clean
+shot pictureschedule-finished
+# A hold is a finger kept down, which the tap steps cannot do, so it is
+# replayed as the panel's own touch records on the large picture.
+input touch 3 47 0;3 57 9;3 53 520;3 54 500;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for 7 of 7 activities done
+shot pictureschedule-day-finished
+tap Start again
+wait-for 0 of 7 activities done
+tap-id options
+wait-for Show what comes next
+clean
+shot pictureschedule-options
+tap First, Then
+wait-idle
+tap Show what comes next
+wait-idle
+tap About the pictures
+wait-for Steve Lee
+clean
+shot pictureschedule-sources
+tap Back
+wait-for Show what comes next
+tap Back
+wait-for 0 of 7 activities done
+tap Back
+wait-for-id done
+clean
+shot pictureschedule-first-only
+# Closing and opening again keeps the day and the words over it.
+restart
+wait-for-id done
+clean
+shot pictureschedule-again

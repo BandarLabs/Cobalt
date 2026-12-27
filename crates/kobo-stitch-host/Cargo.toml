@@ -1,0 +1,16 @@
+[package]
+name = "kobo-stitch-host"
+description = "Pictures turned into cross stitch charts on the computer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# Used directly instead of through kobo-image, whose limits are sized for a
+# reader: a photograph straight from a phone is larger than it will decode.
+image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png"] }
+
+[lints]
+workspace = true

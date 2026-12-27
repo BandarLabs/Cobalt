@@ -560,7 +560,8 @@ function openPanel() {
       what === "vault" ? h("div", { class: "actions" }, folder,
         ...["Compare", "Send notes"].map(label => button(label, () => run(() =>
           change("/api/app/push", { reader, app: "vault", folder: folder.value, plan: label === "Compare" })))))
-        : chooseFile(what, what === "frame" ? "Add photo" : "Add score", what === "frame" ? "image/jpeg,image/png" : "application/pdf,image/jpeg,image/png"),
+        : chooseFile(what, what === "frame" ? "Add photo" : "Add score or song",
+          what === "frame" ? "image/jpeg,image/png" : "application/pdf,image/jpeg,image/png,.cho,.crd,.chopro,.chordpro,.pro,.txt,.setlist"),
       h("h3", null, `On ${reader} · ${items.length}`),
       group(items.map(item => row(item.title || item.name || item.path || item.id,
         item.album || (item.pages ? `${item.pages} pages` : item.synced ? "Synced" : null),

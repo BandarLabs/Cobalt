@@ -1,0 +1,96 @@
+# Words that pass the counts but are not fair to ask for, set aside by hand
+# after reading every needed word (make_puzzles.py --words). They belong to
+# science, law or scripture, or are names. They are still taken when typed.
+
+# Science, medicine and trades
+acetate actuated alkali alluvial alumina alveolar anode anodes aorta aortic
+argon axial axon bacilli boron cannula capacitor capillary cardiac carotid
+catheter cathode cathodes cation cations clavicle cognition colloid colloidal
+conical coronal coronary cortex cyclic cyst cysts dermal diode dorsal edema
+ester ether femur fetal fetus flue gamma genus helix hepatic ileum imaging
+inference iodine ionic irradiation lamina laminae laminar larvae larval lateral
+lattice locus lumbar lumen lymph mammalian methane mica mitotic modal modular
+moiety molar mucosa nave neonatal neoplasm neural neuron neurons neutrons
+nitrate nitric nitrite nodal nodes nuclei ovum oxide oxides palpable pancreatic
+para particulate pathogen pelvic pelvis peptide perinatal photon plasma
+platelet plenum radial radially renal retina sera serum soybean spec tectonic
+thallium thoracic tibia titrate toluene topped torque toxin trachea tubular
+uranium urea ureter uterine uterus valence venous ventral vertebra vertebral
+vertex villi virulent
+
+# Law, church and old forms
+abridged adduced adjudged affidavit agrarian ante antecedent appellant
+appellate appellee bailee barony bishopric canons conveyed decedent demurrer
+deponent doth elector epistle executor gage hast hath hector hereafter hereby
+herein hereof hereto hither hitherto indenture intestate lessee lessor lien
+liens liturgy mandamus morrow nay nays nigh papacy paternity pecuniary penal
+plenary pontiff populace prelate rabbinical remand saith shalt spake tenanted
+thee thence thenceforth thereafter thereby therein thereof thereon thereto
+thine thither tort torts unto vestry whence whereas whereby wherein whereof
+wherewith whither wilt wont writ writs yea
+
+# Names, short forms and foreign words
+billy bloody bobby butte calif canton carol chile china coke dale dell derby
+ditto dona donna euro exec fanny folio freeman gaming glen guinea hale hank
+harry hart jack jean jenny jerry jersey jimmy joey kitty lac loch mama mamma
+manila marc mars marshal mart mason math matt mayo mead mesa modem molly mono
+morocco ottoman panama papa perry peter poly prof puritan roger roman romeo
+sally sanders sands sierra thru timothy toby tommy trey turkey vale ware wares
+weir willy yuan
+
+# Hard or grim ones
+aggrieved brigadier brine burr coercion hemp homicide illegitimate illicit lade
+manic mitigate murder notation paradigm partition propaganda quart racial
+racist regimen rend revue rill twill vestibule virgin yoke
+
+# Spelled two ways, so nobody has to guess which side of the Atlantic a puzzle
+# is from
+acknowledgement acknowledgment aeroplane ageing aging airplane anaemia analog
+analogue analyse analyze anemia apologise apologize arbor arbour ardor ardour
+armor armour authorize authorized behavior behaviour caliber calibre canceled
+cancelled candor candour canvas canvass catalog catalogue center centered
+centre centred check cheque civilised civilization civilized clamor clamour
+color colored colors colour coloured colours counsellor counselor criticise
+criticize criticized defence defense dialed dialled dialog dialogue emphasize
+emphasized encyclopaedia encyclopedia endeavor endeavour enquire enquired
+enquiry enrollment favor favorable favored favorite favour favoured fervor
+fervour fiber fibre flavor flavour fueled fuelled fulfil fulfill gauge glamor
+glamour goiter gray grey harbor harbour hauler honor honorable honored honour
+honourable honoured humor humour initialed initialled inquire inquired inquirer
+inquiry installment instalment jewellery jewelry judgement judgment labeled
+labeling labelled labelling labor laborer labour labourer leveled levelled
+licence licenced license licensed likable likeable liter litre lovable loveable
+luster lustre maneuver manoeuvre marvellous marvelous maximise maximize meager
+meagre meter metre minimise minimize modeled modeling modelled modelling mold
+molded molding mould moulded moulding movable moveable naught neighbor
+neighbour nought ocher ochre odor odour offence offense omelet organise
+organised organize organized paediatric pajamas parlor parlour pediatric plough
+plow practice practise pretence pretense program programed programme programmed
+rancor rancour realise realised realize realized recognise recognised recognize
+recognized rumor rumour savior saviour sceptic sceptical signaled signalled
+skeptic skeptical skilful skillful somber sombre specter spectre storey succor
+theater theatergoer theatre tire tonne totaled totalled traveled traveler
+traveling travelled traveller travelling tumor tumour tyre utilise utilize
+utilized valor valour vapor vapour vigor vigour vise whiskey whisky wilful
+willful woolen woollen
+
+# Found on a second reading
+albumin albumins alkaline aluminium aluminum ammonium annealing antigen
+antigens armature arterial axis bromide catalytic cerebral cervical charlie
+coefficient cranial cyanide derivative diminution dioxide electrode electrodes
+elliptical embolism embryos eminently encoding endocrine entropy enzymes
+evidenced ferrous genome geologic hearsay herewith igneous imputed indemnity
+indexes insulin insurer kirk laterally lesion lesions linkage lipid lipids
+lumped martin notary nova ovarian paddy peripheral peroxide placenta polymer
+polymers preamble precinct premisses prenatal probate propriety proteins realty
+receptor receptors remanded silica stella sulfur sulphur telex tenements tenets
+tertiary thereunder thirdly tribune vector vectors vegetative viceroy welsh
+whites yang
+
+# A third reading, when more everyday words were let in: two spellings, an
+# accent or a hyphen that many people would write, and a few nobody should be
+# made to type
+artefact artifact blest cliche coed condom creole crotch datum dependant donut
+entree flier flyer foci gaol imbedded inning kerb maths maxima
+minima mommy momma nonfiction padre polio preempt premiere prewar puree putt
+rigor rigour saute savor savour tsar

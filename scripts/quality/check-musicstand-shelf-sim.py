@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import signal
 import struct
 import subprocess
@@ -47,8 +46,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--score", type=Path, default=None,
-                        help="Real score PDF to push; without it a folder of drawn pages "
-                             "is pushed, which needs no Poppler.")
+                        help="Real score PDF to push, which needs the page drawer beside "
+                             "the simulator (tools/pdf/build.sh); without it a folder of "
+                             "drawn pages is pushed.")
     parser.add_argument("--push-cli", type=Path, default=None,
                         help="CLI binary with `kobo musicstand`; defaults to the built one.")
     parser.add_argument("--scale", default="default")
@@ -72,26 +72,28 @@ def main():
 
         # The shelf is prepared by the real companion CLI, exactly as an owner
         # would on their computer; only the sim root is redirected.
-        if shutil.which("pdftoppm") is None:
-            # Without Poppler a PDF push says what to install, before it
-            # reads anything or touches the shelf.
-            bogus = private / "score.pdf"
-            bogus.write_bytes(b"%PDF-1.4\n")
-            refused = subprocess.run([str(push_cli), "musicstand", "push", str(bogus), "--sim"],
-                                     cwd=ROOT, env=env, capture_output=True, text=True)
-            assert refused.returncode != 0, refused.stdout
-            assert "brew install poppler" in refused.stderr, refused.stderr
-            assert "poppler-utils" in refused.stderr, refused.stderr
-            assert not (private / "cobalt-sim-data" / "musicstand").exists()
+        # A download that is not a PDF is refused, before the shelf is touched.
+        bogus = private / "score.pdf"
+        bogus.write_bytes(b"<html>Sign in to download</html>")
+        refused = subprocess.run([str(push_cli), "musicstand", "push", str(bogus), "--sim"],
+                                 cwd=ROOT, env=env, capture_output=True, text=True)
+        assert refused.returncode != 0, refused.stdout
+        assert "not a PDF" in refused.stderr, refused.stderr
+        assert not (private / "cobalt-sim-data" / "musicstand").exists()
         score = args.score or page_folder(private, TITLE, 6, 0)
         pushed = subprocess.run([str(push_cli), "musicstand", "push", str(score), "--sim"],
                                 cwd=ROOT, env=env, check=True, capture_output=True, text=True)
         assert "Now on the reader: 1 score." in pushed.stdout, pushed.stdout
         shelf = private / "cobalt-sim-data" / "musicstand"
         manifest = json.loads((shelf / "manifest.v1").read_text())
-        pages = sorted(shelf.glob("score-*-*.png"))
         assert manifest["scores"], f"no scores on the shelf: {pushed.stdout}"
-        assert len(pages) == int(manifest["scores"][0]["pages"]), "page files missing"
+        first = manifest["scores"][0]
+        if first.get("kind") == "pdf":
+            pages = [shelf / f"{first['id']}.pdf"]
+            assert pages[0].is_file(), "the PDF is missing"
+        else:
+            pages = sorted(shelf.glob("score-*-*.png"))
+            assert len(pages) == int(first["pages"]), "page files missing"
 
         process = None
         address = None
@@ -138,9 +140,9 @@ def main():
                 start()
                 drive("wait-for Library", "wait-for " + TITLE)
                 capture("musicstand-library")
-                drive("tap " + TITLE, "wait 2500")
+                drive("tap " + TITLE, "wait-for Turning pages", "tap Start playing", "wait 1000")
                 capture("musicstand-stand-page")
-                # The physical page button turns to the bottom half.
+                # The physical page button turns the top half.
                 drive("input gpio 1 194 1", "wait 1500")
                 capture("musicstand-half-turn")
                 drive("input gpio 1 193 1", "wait 1200")
@@ -148,7 +150,7 @@ def main():
                 drive("tap-at 536 724", "wait-for Staff width", "tap Staff width", "wait 2000")
                 capture("musicstand-zoom-staff")
                 drive("tap-at 536 724", "tap-id mark", "wait 800")
-                drive("tap-at 536 724", "wait-for-id library", "tap-id library", "wait-for Library", "wait-for marked")
+                drive("tap-at 536 724", "wait-for-id leave", "tap-id leave", "wait-for Library", "wait-for marked")
                 capture("musicstand-library-marked")
                 drive("expect-missing did not import")
                 result["checks"].append(dict(
@@ -173,10 +175,10 @@ def main():
                     status="passed"))
                 # A setlist is built from the library, reordered and trimmed.
                 drive("tap Setlists", "wait-for Setlists", "tap New setlist",
-                      "wait-for Tap a score to add it", "tap " + TITLE, "tap " + SECOND,
+                      "tap-id kb.enter", "wait-for Tap a piece to add it", "tap " + TITLE, "tap " + SECOND,
                       "wait-for On this setlist as number 2")
                 capture("musicstand-picker")
-                drive("tap Done", "wait-for Resumes at page", "expect 2. " + SECOND)
+                drive("tap Done", "wait-for 1. " + TITLE, "expect 2. " + SECOND)
                 capture("musicstand-setlist")
                 drive("tap-id entry-1-menu", "wait-for Move up")
                 capture("musicstand-entry-menu")
@@ -184,7 +186,7 @@ def main():
                 drive("tap-id entry-1-menu", "tap Remove from setlist",
                       "expect-missing 2. " + TITLE)
                 capture("musicstand-setlist-edited")
-                drive("tap Delete", "wait-for Delete this setlist?", "tap Delete",
+                drive("tap Delete", "wait-for Delete this setlist?", "tap-id yes",
                       "wait-for New setlist", "expect-missing Setlist 1")
                 result["checks"].append(dict(
                     name="setlist editing",

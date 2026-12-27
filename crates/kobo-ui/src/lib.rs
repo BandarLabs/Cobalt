@@ -1182,7 +1182,22 @@ impl ActionId {
             hash ^= u32::from(byte);
             hash = hash.wrapping_mul(0x0100_0193);
         }
-        Self(hash.max(1))
+        let named = Self(hash.max(1));
+        if named.carries_a_position() || named.is_reserved() {
+            // About one name in eighty lands on a number that means a place
+            // on a picture or on the scrollbar, and a button of that name
+            // was taken for a touch there. The same hash with its top bit
+            // turned over is in none of those ranges.
+            Self(named.0 ^ 0x8000_0000)
+        } else {
+            named
+        }
+    }
+
+    /// Whether this number says where something was touched, or how far down
+    /// a document is, rather than which button was pressed.
+    const fn carries_a_position(self) -> bool {
+        matches!(self.0 >> 24, 0x6d..=0x6f) || matches!(self.0 >> 16, 0x7ffb..=0x7ffc)
     }
 
     /// Opt in on a full-size picture link to receive the release position
@@ -1648,9 +1663,12 @@ pub fn top_bar_touch(
     {
         return None;
     }
+    // The page asked for its own top edge back, so a tap there is its own.
+    if screen.taps_to_the_edge && state == TopBarState::Hidden {
+        return None;
+    }
     let height = match state {
-        // 13.5 mm is about 160 pixels on a 300 ppi reader.
-        TopBarState::Hidden => metrics.top_bar_height().max(metrics.tenth_mm(135)),
+        TopBarState::Hidden => hidden_bar_reach(metrics),
         TopBarState::Shown => metrics.top_bar_height(),
     };
     let within_band = (0..height).contains(&y);
@@ -1662,6 +1680,36 @@ pub fn top_bar_touch(
         (TopBarState::Shown, false) => Some(TopBarState::Hidden),
         _ => None,
     }
+}
+
+/// How far down a hidden bar is asked for, which is further than it is tall.
+fn hidden_bar_reach(metrics: &DisplayMetrics) -> i32 {
+    // 13.5 mm is about 160 pixels on a 300 ppi reader.
+    metrics.top_bar_height().max(metrics.tenth_mm(135))
+}
+
+/// Whether a finger that landed at `from` and lifted at `to` drew the bar of
+/// a page that takes taps up to its edge.
+///
+/// On such a page this is the only way to call the bar, and it is the
+/// shell's: it works while the application is busy or has stopped answering.
+/// It has to go further than a finger slides in an ordinary tap.
+#[must_use]
+pub fn top_bar_drawn_down(
+    screen: &Screen,
+    metrics: &DisplayMetrics,
+    chrome: &Chrome,
+    state: TopBarState,
+    from: i32,
+    to: i32,
+) -> bool {
+    screen.auto_hide_top_bar
+        && screen.taps_to_the_edge
+        && state == TopBarState::Hidden
+        && chrome.status.is_none()
+        && !bar_holds_open_panel(screen)
+        && (0..hidden_bar_reach(metrics)).contains(&from)
+        && to.saturating_sub(from) >= metrics.tenth_mm(100)
 }
 
 /// A single tappable label in a bar.
@@ -2229,6 +2277,15 @@ pub struct Screen {
     /// shell repaints from the screen it already holds, so the band answers
     /// even when the application that drew it has stopped answering.
     pub auto_hide_top_bar: bool,
+    /// Whether taps where the hidden bar would be belong to the page.
+    ///
+    /// For a page where a tap that calls the bar would be a tap lost: a
+    /// chess clock's halves reach the edge, and a player who presses one
+    /// there has ended a turn. The bar is then drawn down from the edge with
+    /// a finger instead, see [`top_bar_drawn_down`]. While the bar is away the
+    /// page takes taps in the margin at its other edges too. Means nothing on
+    /// a screen that keeps its bar.
+    pub taps_to_the_edge: bool,
     pub nodes: Vec<Node>,
     /// Authored runs for nodes that carry them beside their text rather than
     /// inside it: a heading or a quote whose words are not all one style.
@@ -2522,6 +2579,7 @@ impl Screen {
             web_links: Vec::new(),
             top_bar: None,
             auto_hide_top_bar: false,
+            taps_to_the_edge: false,
             nodes,
             runs: BTreeMap::new(),
             nav_bar: None,
@@ -2604,6 +2662,14 @@ impl Screen {
     #[must_use]
     pub const fn with_auto_hidden_top_bar(mut self, auto_hide: bool) -> Self {
         self.auto_hide_top_bar = auto_hide;
+        self
+    }
+
+    /// Gives the page the taps along the edge its hidden bar left. See
+    /// [`Screen::taps_to_the_edge`].
+    #[must_use]
+    pub const fn with_taps_to_the_edge(mut self, taps: bool) -> Self {
+        self.taps_to_the_edge = taps;
         self
     }
 
@@ -3104,7 +3170,29 @@ impl Screen {
             width: metrics.width,
             height: metrics.height,
         };
-        let content_bounds = layout.content;
+        // A page that takes taps to its edges takes them at every edge, but
+        // never under a bar that has been called over it.
+        layout.taps = layout.content;
+        if self.taps_to_the_edge && self.auto_hide_top_bar && band == 0 {
+            let foot = if self.top_bar.is_some() {
+                metrics.top_bar_height()
+            } else {
+                0
+            };
+            layout.taps = Rect {
+                y: foot,
+                height: metrics.height - foot,
+                ..panel
+            };
+            for node in &mut layout.nodes {
+                if let LayoutKind::QuietLink(_) = node.kind {
+                    let end = node.rect.y + node.rect.height;
+                    node.rect.y = node.rect.y.max(foot);
+                    node.rect.height = (end - node.rect.y).max(0);
+                }
+            }
+        }
+        let content_bounds = layout.taps;
         let pinned_bottom = self.bottom_action.as_ref().map(|action| action.id);
         layout.nodes.retain(|node| {
             if !is_enabled_interactive(node.kind) {
@@ -5795,6 +5883,33 @@ impl BandSlot {
 /// applications may use the same number without colliding.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PictureHandle(pub u32);
+
+impl PictureHandle {
+    /// The upper half of every handle that names a page of type.
+    const TYPESET: u32 = 0x5459;
+
+    /// A handle for a picture that is type and rules rather than an image.
+    ///
+    /// An application that sets a page of its own, a title page or a grid of
+    /// letters, hands it over as a picture. On a dark screen a photograph has
+    /// to stay as it is, and nothing about the pixels says that a page of type
+    /// should not, so the application says it here. The runtime reverses such a
+    /// picture with the text round it. One from before this reads the number
+    /// as any other and shows the page light, as it always did.
+    ///
+    /// Not for a page with a photograph on it, which would become a negative,
+    /// nor for one where black and white are two sides of a game.
+    #[must_use]
+    pub const fn typeset(number: u16) -> Self {
+        Self((Self::TYPESET << 16) | number as u32)
+    }
+
+    /// Whether this names a picture that turns with the text.
+    #[must_use]
+    pub const fn is_typeset(self) -> bool {
+        self.0 >> 16 == Self::TYPESET
+    }
+}
 /// Limit the hit map independently of the size of the image.
 pub const MAX_PICTURE_LINKS: usize = 128;
 
@@ -7495,6 +7610,9 @@ pub struct Layout {
     pub runs: BTreeMap<NodeId, Vec<RichTextSpan>>,
     /// The band between the bars, which is what the page-turn zones cover.
     pub content: Rect,
+    /// Where the page's own controls answer a tap: the same band, or up to
+    /// the edges on a page that asks (see [`Screen::taps_to_the_edge`]).
+    pub taps: Rect,
     /// Height consumed by flow nodes, including their internal spacing but
     /// excluding the final gap before the next node.
     pub flow_height: i32,
@@ -14053,6 +14171,17 @@ pub enum Face {
     Reading,
 }
 
+/// A cut of the reading face, for a page set as a picture.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum SerifCut {
+    #[default]
+    Regular,
+    /// Headlines.
+    SemiBold,
+    /// Where a story is from.
+    Italic,
+}
+
 /// Supplies real type to the layout and the renderer.
 ///
 /// This layer knows what a heading is; it does not know what a font file is.
@@ -14160,6 +14289,29 @@ pub trait Typesetter: Send + Sync {
         _cap: i32,
         _plot: &mut dyn FnMut(i32, i32, u8),
     ) {
+    }
+
+    /// The advance of `text` in one cut of the reading face, with its
+    /// capitals `cap` pixels tall.
+    ///
+    /// For a page set as a picture, a newspaper or a title page, where the
+    /// weight and the size are chosen together and neither is a size of the
+    /// interface. A typesetter with one cut sets every one of them in it.
+    fn measure_serif(&self, text: &str, _cut: SerifCut, cap: i32) -> Option<i32> {
+        self.measure_initial(text, Face::Reading, cap)
+    }
+
+    /// Draws `text` as [`Self::measure_serif`] measures it, from `x` along a
+    /// baseline.
+    fn draw_serif(
+        &self,
+        text: &str,
+        (x, baseline): (i32, i32),
+        _cut: SerifCut,
+        cap: i32,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) {
+        self.draw_initial(text, x, baseline, Face::Reading, cap, plot);
     }
 
     /// Draws `text` in the italic of `face`, as [`Self::draw`] does upright.
@@ -18651,7 +18803,7 @@ fn validate_content_bounds(
             .collect::<Vec<_>>();
         let offscreen_interactive = laid_out.iter().find(|laid_out| {
             is_enabled_interactive(laid_out.kind)
-                && !rect_is_inside(laid_out.rect, if pinned { panel } else { layout.content })
+                && !rect_is_inside(laid_out.rect, if pinned { panel } else { layout.taps })
         });
         let expected_interactions = node_enabled_interaction_count(node);
         let visible_interactions = laid_out
@@ -20201,6 +20353,7 @@ fn paint_layout(
             // Keep the border inside the overlay so dismissing it leaves
             // no shadow behind on a partial refresh.
             LayoutKind::Overlay if node.rect.width == metrics.width => {
+                scheme::cover(node.rect, 0);
                 fill_clipped(surface, node.rect, tone::PAPER, clip);
                 fill_clipped(
                     surface,
@@ -20214,6 +20367,7 @@ fn paint_layout(
             }
             LayoutKind::Overlay if browser_popup || reading_popup => {
                 let radius = metrics.tenth_mm(15);
+                scheme::cover(node.rect, radius);
                 fill_rounded_clipped(surface, node.rect, radius, tone::PAPER, clip);
                 stroke_rounded_clipped(
                     surface,
@@ -21390,6 +21544,7 @@ fn paint_layout(
                 // draw that row, the layout says instead.
                 let cut = covers_page
                     && cut_top.is_some_and(|top| bar_cuts_a_line(surface, top, clip, straddled));
+                scheme::cover(node.rect, 0);
                 fill_clipped(surface, node.rect, palette.bar(), clip);
                 if cut {
                     cover_cut_line(surface, node.rect, metrics, prose, clip);
@@ -21680,7 +21835,9 @@ fn paint_layout(
             LayoutKind::Picture(handle) => {
                 if let Some(pixels) = pictures.get(handle) {
                     draw_picture(surface, node.rect, pixels, clip);
-                    if !scheme::is_ink_drawing(pixels, node.rect, surface.height) {
+                    if !handle.is_typeset()
+                        && !scheme::is_ink_drawing(pixels, node.rect, surface.height)
+                    {
                         scheme::keep(node.rect);
                     }
                 }
@@ -22338,6 +22495,7 @@ fn paint_layout(
             // The quiet surface the banner uses, so the bar reads as a strip
             // of tools laid over the list rather than one more row of it.
             LayoutKind::SelectionBar => {
+                scheme::cover(node.rect, metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM));
                 fill_rounded_clipped(
                     surface,
                     node.rect,
@@ -22975,6 +23133,7 @@ fn draw_back_arrow(surface: &mut Surface, rect: Rect, clip: Rect) {
 /// A thin boundary separates a sheet from the text behind it. Clear its
 /// whole rectangle first, including the corners where a page may show through.
 fn draw_sheet(surface: &mut Surface, rect: Rect, metrics: &DisplayMetrics, clip: Rect) {
+    scheme::cover(rect, 0);
     fill_clipped(surface, rect, tone::PAPER, clip);
     stroke_rounded_clipped(
         surface,

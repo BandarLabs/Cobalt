@@ -1,0 +1,91 @@
+heading: ^Chapter [IVXL]+$
+part: = 24
+shortest: 200
+
+Dorothy
+An orphan on a farm in Kansas, carried away by a cyclone.
+> Dorothy, who was an orphan
+> Dorothy lived in the midst of the great Kansas prairies
+
+Toto
+Dorothy's little black dog.
+> he was a little black dog
+
+Aunt Em; Aunt
+The farmer's wife who has brought Dorothy up.
+> Aunt Em, who was the farmer's wife
+
+Uncle Henry
+A farmer on the Kansas prairie.
+> with Uncle Henry, who was a farmer
+
+The Witch of the North
+A good witch who gives Dorothy a kiss and tells her the way.
+> I am the Witch of the North
+> But I am a good witch, and the people love me
+
+The Wicked Witch of the East
+Dorothy's house falls on her.
+> She was the Wicked Witch of the East
+
+Oz; The Great Oz; The Wizard
+He rules the City of Emeralds.
+> is ruled by Oz, the Great Wizard I told you of
+" "It is exactly in the center of the country, and is ruled by Oz, the Great Wizard I told you of."
+
+The Wicked Witch of the West
+She rules the country of the Winkies.
+> where the Winkies live, is ruled by the Wicked Witch of the West
+
+The Scarecrow; Scarecrow
+A man of straw taken down from his pole. He wants a brain.
+> a small sack stuffed with straw
+> Oz would give me some brains?
+" I am stuffed, so I have no brains at all
+
+Boq
+A rich Munchkin who gives Dorothy supper.
+> the rich Munchkin himself, whose name was Boq
+
+The Tin Woodman; Tin Woodman; The Woodman
+A man made of tin, found rusted in the forest. He wants a heart.
+> a man made entirely of tin
+> Do you suppose Oz could give me a heart?
+
+The Cowardly Lion; The Lion; Cowardly Lion
+A lion who frightens everybody and is frightened himself. He wants courage.
+> What makes you a coward?
+" "What makes you a coward?" asked Dorothy
+
+The Queen of the Field Mice; The Queen of the Mice; The Queen
+The Tin Woodman saves her from a wildcat.
+> I am a Queen—the Queen of all the Field Mice!
+
+The Guardian of the Gates
+He puts green spectacles on everybody who enters the city.
+> I am the Guardian of the Gates
+> But first you must put on the spectacles.
+
+The soldier with the green whiskers
+He keeps the door of the Palace.
+> a soldier before the door, dressed in a green uniform and wearing a long green beard
+
+The Winged Monkeys; The Monkeys
+They obey whoever owns the Golden Cap.
+> Whoever owned it could call three times upon the Winged Monkeys
+
+The King of the Winged Monkeys; The Monkey King
+He tells how his people came to be slaves of the Golden Cap.
+> we were a free people, living happily in the great forest
+
+Gayelette
+A princess and sorceress of the North, in the Monkey King's story.
+> Her name was Gayelette
+
+Quelala
+The man Gayelette is to marry, in the same story.
+> Quelala, as he was called
+
+Glinda; The Witch of the South
+The most powerful of the witches, who rules the Quadlings.
+> The Witch of the South. She is the most powerful of all the Witches, and rules over the Quadlings.

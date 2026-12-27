@@ -1,0 +1,8 @@
+{
+  "game.png": "An Easy puzzle with pencil notes and an answer",
+  "killer.png": "A Killer Sudoku puzzle with notes in every square",
+  "killer-step.png": "A step of the reasoning toward the next digit",
+  "completed.png": "A completed puzzle",
+  "landscape.png": "An Easy puzzle in landscape",
+  "recovery.png": "Retry saving in More after a save failed"
+}

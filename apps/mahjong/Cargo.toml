@@ -1,0 +1,19 @@
+[package]
+name = "kobo-mahjong"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-json = { path = "../../crates/kobo-json" }
+kobo-pieces = { path = "../../crates/kobo-pieces" }
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-state = { path = "../../crates/kobo-state" }
+
+[dev-dependencies]
+kobo-ui = { path = "../../crates/kobo-ui" }
+
+[lints]
+workspace = true

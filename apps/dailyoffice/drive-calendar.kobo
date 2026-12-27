@@ -1,0 +1,22 @@
+# sweep: offline
+# A month, the ones on either side of it, and back to today.
+wait-for Evening Prayer
+tap Calendar
+wait-for Shaded days are holy days.
+wait-idle
+clean
+shot dailyoffice-month
+tap-id month-after
+wait-idle
+clean
+shot dailyoffice-next-month
+tap-id month-after
+wait-idle
+clean
+tap This month
+wait-idle
+expect Shaded days are holy days.
+tap-id 4294967295
+wait-for Morning Prayer
+clean
+shot dailyoffice-from-calendar

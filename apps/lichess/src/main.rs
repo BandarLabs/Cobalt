@@ -9,11 +9,13 @@
 mod api;
 mod chess;
 mod model;
+mod sleep;
 
 use api::{BoardRecord, Event, SeekPreset};
 use kobo_json::{ObjectBuilder, Value};
 use kobo_sdk::credentials::{CredentialEvent, CredentialSetup};
 use kobo_sdk::keyboard::{TextEntry, Typing};
+use kobo_sdk::sleep_page::SleepPage;
 use kobo_sdk::{
     action_id, ActionId, BandAlign, BannerLevel, Context, ControlState, DeviceRequest,
     DeviceResult, Failure, Glyph, Heartbeat, KoboApp, Orientation, Screen, ScreenBuilder,
@@ -594,6 +596,8 @@ struct Lichess {
     board_backoff: u32,
     suspended: bool,
     puzzles: Vec<Puzzle>,
+    /// The puzzles left for the sleeping reader, once they have been read.
+    sleep_page: Option<SleepPage>,
     current_puzzle: usize,
     puzzle_wrong: u8,
     credential: CredentialSetup,
@@ -671,6 +675,7 @@ impl Default for Lichess {
             board_backoff: 1,
             suspended: false,
             puzzles: Vec::new(),
+            sleep_page: None,
             current_puzzle: 0,
             puzzle_wrong: 0,
             credential: CredentialSetup::new(api::SECRET, "Lichess")
@@ -3198,6 +3203,21 @@ impl Lichess {
         true
     }
 
+    /// Leaves the sleeping reader a puzzle a day out of the batch in hand.
+    /// Without an untouched puzzle in it there is nothing new to leave, and
+    /// whatever is there already stays.
+    fn leave_sleep_page(&mut self, context: &mut Context) {
+        let Some(today) = SleepPage::today() else {
+            return;
+        };
+        if self.puzzles.iter().all(|puzzle| puzzle.cursor > 0) {
+            return;
+        }
+        let page = sleep::page(&self.puzzles, self.sleep_page.as_ref(), today);
+        page.leave(context);
+        self.sleep_page = Some(page);
+    }
+
     fn encode_puzzles(&self) -> Vec<u8> {
         ObjectBuilder::new()
             .set("version", 2_u32)
@@ -3998,6 +4018,7 @@ impl Lichess {
             Pending::Puzzle => {
                 if self.accept_puzzles(bytes) {
                     context.store().save(PUZZLE_KEY, self.encode_puzzles());
+                    self.leave_sleep_page(context);
                     if matches!(
                         self.route,
                         Route::Puzzles | Route::Solve | Route::PuzzleResult
@@ -4818,6 +4839,9 @@ impl KoboApp for Lichess {
         context.store().load(EVENT_RATE_KEY);
         context.store().load(SEEK_RATE_KEY);
         context.store().load(PREFERENCES_KEY);
+        // After the puzzles, so they are here when it turns out there is no
+        // record yet.
+        context.store().load(SleepPage::KEY);
         self.show(context);
     }
 
@@ -4863,6 +4887,11 @@ impl KoboApp for Lichess {
                             "Saved connection settings could not be read. Connecting again.",
                         ));
                     }
+                }
+            } else if key == SleepPage::KEY {
+                self.sleep_page = value.as_deref().and_then(SleepPage::decode);
+                if self.sleep_page.is_none() {
+                    self.leave_sleep_page(context);
                 }
             } else if key == PREFERENCES_KEY {
                 // A choice is a convenience: one that cannot be read is

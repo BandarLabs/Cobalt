@@ -8,6 +8,7 @@ use std::{
     sync::Mutex,
 };
 pub mod feeds;
+mod prints;
 pub mod timer;
 
 fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
@@ -239,6 +240,31 @@ fn family(root: &Path, now: SleepMoment, desk: bool, data: &mut DeskData) {
     }
 }
 
+/// Whether the application `id` is on this reader now.
+///
+/// Removing an application keeps what it stored, on purpose, so a record left
+/// behind says nothing about whether its owner still wants it. The files are
+/// looked at rather than the signatures checked: this runs at every sleep, and
+/// nothing is launched on the strength of it.
+fn installed(root: &Path, id: &str) -> bool {
+    let file = |path: PathBuf| path.symlink_metadata().is_ok_and(|meta| meta.is_file());
+    let (apps, name) = (root.join("apps"), format!("kobo-{id}"));
+    !file(apps.join(format!("{id}.uninstalled")))
+        && (file(apps.join(id).join("bin").join(&name)) || file(root.join("bin").join(&name)))
+}
+
+/// The page an application left in its own store. Whatever is wrong with it,
+/// the scene is left without one and the calendar is drawn instead.
+fn page(root: &Path, scene: Scene, now: SleepMoment, data: &mut DeskData) {
+    let Some(app) = scene.page_app().filter(|app| installed(root, app)) else {
+        return;
+    };
+    let path = root.join("state").join(app).join(Scene::PAGE_KEY);
+    if let Some(text) = record(&path) {
+        data.take_page(scene, &text, now);
+    }
+}
+
 /// Choose an available offline alternative if the owner has no saved city.
 #[must_use]
 pub fn resolve(root: &Path, choice: Scene, now: SleepMoment, desk: bool) -> Scene {
@@ -287,7 +313,10 @@ pub fn local(root: &Path, scene: Scene, now: SleepMoment, desk: bool) -> DeskDat
                 data.events.truncate(3);
             }
         }
-        Scene::Sky | Scene::Weather | Scene::Daylight => data.place = place(root),
+        Scene::Sky | Scene::Weather | Scene::Daylight | Scene::Newspaper => {
+            data.place = place(root);
+        }
+        Scene::Poem | Scene::FrontPage | Scene::Chess => page(root, scene, now, &mut data),
         _ => {}
     }
     data
@@ -331,6 +360,76 @@ mod tests {
         };
         assert_eq!(local(&root, Scene::Reading, later, true).streak, 0);
         assert!(local(&root, Scene::Agenda, later, true).events.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_applications_page_is_read_only_while_the_application_is_installed() {
+        let root = std::env::temp_dir().join(format!("desk-pages-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let at = SleepMoment {
+            unix: 1_797_413_400,
+            offset_minutes: 330,
+        };
+        let shown = |scene: Scene| local(&root, scene, at, false).page.is_some();
+        let kept = root.join("state/verses");
+        fs::create_dir_all(&kept).unwrap();
+        let path = kept.join(Scene::PAGE_KEY);
+        let poem = format!(
+            "sleep-page-v1\nkind\tpoem\nday\t{}\ntitle\tShort\nby\tA poet\nline\tOne line\n",
+            at.day_number()
+        );
+        fs::write(&path, &poem).unwrap();
+        assert!(!shown(Scene::Poem), "a removed application keeps its state");
+
+        let bin = root.join("apps/verses/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("kobo-verses"), "").unwrap();
+        assert!(shown(Scene::Poem));
+        // Nothing but the scene that asked for it gets the page.
+        for other in [Scene::Chess, Scene::FrontPage, Scene::Reading, Scene::Year] {
+            assert!(!shown(other), "{other:?}");
+        }
+
+        let removed = root.join("apps/verses.uninstalled");
+        fs::write(&removed, "committed\n").unwrap();
+        assert!(!shown(Scene::Poem));
+        fs::remove_file(&removed).unwrap();
+
+        for bad in ["", "sleep-page-v1\n", &poem[..poem.len() / 2]] {
+            fs::write(&path, bad).unwrap();
+            assert!(!shown(Scene::Poem), "{bad}");
+        }
+        fs::write(&path, [0xFF, 0xFE]).unwrap();
+        assert!(!shown(Scene::Poem));
+        fs::write(&path, vec![b'a'; 300 * 1024]).unwrap();
+        assert!(!shown(Scene::Poem));
+        fs::remove_file(&path).unwrap();
+        assert!(!shown(Scene::Poem));
+        #[cfg(unix)]
+        {
+            let elsewhere = root.join("elsewhere");
+            fs::write(&elsewhere, &poem).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+            assert!(!shown(Scene::Poem), "a link is not followed");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_newspaper_knows_the_place_for_its_sunrise_and_nothing_else_of_the_owners() {
+        let root = std::env::temp_dir().join(format!("desk-paper-{}", std::process::id()));
+        let settings = root.join("state/settings");
+        fs::create_dir_all(&settings).unwrap();
+        fs::write(settings.join("desk-location"), "12.97,77.59,Bengaluru").unwrap();
+        fs::write(settings.join("desk-highlight"), "A chosen line").unwrap();
+        let at = SleepMoment {
+            unix: 1_797_413_400,
+            offset_minutes: 330,
+        };
+        let paper = local(&root, Scene::Newspaper, at, false);
+        assert_eq!(paper.place.unwrap().name, "Bengaluru");
+        assert!(paper.highlight.is_empty() && paper.headlines.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -323,3 +323,48 @@ fn a_popover_hung_from_words_on_two_lines_stands_clear_of_both() {
         );
     }
 }
+
+/// A page an application set itself is type, and white paper is what somebody
+/// reading at night turned the screen dark to be rid of. A photograph of the
+/// same size has to stay the picture it is.
+#[test]
+fn a_page_of_type_turns_dark_and_a_photograph_does_not() {
+    let metrics = CLARA_BW_METRICS;
+    let (width, height) = (900_u32, 1100_u32);
+    let paint = |handle, scheme| {
+        let mut pictures = PictureCache::new(8 << 20);
+        let paper = vec![tone::PAPER; (width * height) as usize];
+        assert!(pictures.put(handle, width, height, paper));
+        let screen = Screen::new(
+            1,
+            vec![Node::Picture {
+                id: NodeId(1),
+                handle,
+                source: (width, height),
+                max_height_tenths_mm: 2000,
+                framed: false,
+                bleed: false,
+                links: Vec::new(),
+            }],
+        );
+        let mut surface = Surface::new(metrics.width as usize, metrics.height as usize);
+        render_all(
+            &screen,
+            &metrics,
+            &Chrome::default().with_scheme(scheme),
+            &pictures,
+            &mut surface,
+            None,
+        );
+        surface.pixels[surface.pixels.len() / 2 + metrics.width as usize / 2]
+    };
+    assert_eq!(
+        paint(PictureHandle::typeset(1), Scheme::Light),
+        tone::PAPER,
+        "in the light a page of type is as it was drawn"
+    );
+    assert_eq!(paint(PictureHandle::typeset(1), Scheme::Dark), tone::INK);
+    assert_eq!(paint(PictureHandle(1), Scheme::Dark), tone::PAPER);
+    assert!(!PictureHandle(0x7fff_0001).is_typeset());
+    assert!(!PictureHandle(u32::MAX).is_typeset());
+}

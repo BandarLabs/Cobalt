@@ -1,0 +1,17 @@
+with: rules
+heading: ^ *\[ \d+ \]$
+part: = 18
+
+Leopold Bloom; Mr Bloom; Mr Leopold Bloom; Bloom; Poldy
+- Marion Bloom
+- Mrs Bloom
+- Milly Bloom
+- Rudolph Bloom
+" Mr Leopold Bloom ate with relish the inner organs of beasts and fowls.
+
+Molly; Mrs Marion Bloom; Mrs Marion; Marion Bloom; Madame Marion Tweedy; Mrs Bloom
+" A letter for me from Milly, he said carefully, and a card to you.
+
+Milly; Milly Bloom
+
+The citizen

@@ -1,0 +1,69 @@
+# The chart that comes with the app, from the list to a marked stitch.
+wait-for Border from an oriental carpet
+expect 72 by 40 · Not started
+clean
+shot crossstitch-list
+tap Border from an oriental carpet
+wait-for 2,880 stitches
+expect Start sewing
+clean
+shot crossstitch-whole
+tap Closer
+wait-idle
+clean
+shot crossstitch-closer
+page next
+wait-idle
+page back
+wait-idle
+tap Threads
+wait-for DMC 346 Rouge-Cardinal
+expect 12 stitches
+clean
+shot crossstitch-threads
+tap DMC 311 Bleu-Indigo
+wait-for left here
+expect Next with this sign
+clean
+shot crossstitch-block
+tap-id mark
+wait-for here sewn
+expect Undo
+clean
+shot crossstitch-block-marked
+tap Next with this sign
+wait-idle
+expect left here
+tap-id thread
+wait-for Show every thread
+tap Show every thread
+expect-missing Show every thread
+tap Whole chart
+wait-for sewn
+expect Go on sewing
+clean
+shot crossstitch-whole-started
+tap-id more
+wait-for About this chart
+tap About this chart
+wait-for On 14 count cloth
+expect 72 by 40 stitches
+clean
+shot crossstitch-about
+tap-id 4294967295
+wait-for Go on sewing
+# Opened again, it is where it was left.
+restart
+wait-for Go on sewing
+tap Go on sewing
+wait-for Column
+tap-id 4294967295
+wait-for Closer
+tap-id 4294967295
+wait-for % sewn
+tap Add
+wait-for kobo send FILE --to crossstitch
+clean
+shot crossstitch-add
+tap-id 4294967295
+wait-for Border from an oriental carpet

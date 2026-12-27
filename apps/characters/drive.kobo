@@ -1,0 +1,165 @@
+# The novels are here before anything is sent.
+wait-idle
+clean
+shot characters-front
+tap-id next
+wait-idle
+clean
+shot characters-front-2
+tap-id previous
+wait-idle
+# A novel is found by a part of its title or of its author's name.
+tap-id search
+wait-for A title or an author
+type dracula
+tap Find
+wait-for Find a novel
+clean
+shot characters-found
+tap-id book-pg345
+wait-for Chapter 1 read
+clean
+shot characters-title-page
+tap-id 4294967295
+wait-idle
+tap-id search
+wait-for A title or an author
+type bleak
+tap Find
+wait-for Find a novel
+tap-id book-bleak-house
+wait-for Chapter 1 read
+# People come in as their chapters are read.
+tap Chapter 1 read
+wait-for Chapter 2 read
+tap Chapter 2 read
+wait-for Chapter 3 read
+tap Chapter 3 read
+wait-for Chapter 4 read
+clean
+shot characters-cast
+tap-id where
+wait-for Tap the last chapter you have finished.
+clean
+shot characters-chapters
+tap-id chapter-24
+wait-for Chapter 25 read
+clean
+shot characters-cast-later
+tap-id next
+wait-idle
+clean
+shot characters-cast-later-2
+# A name from later in the book gets the answer any unknown name gets.
+tap-id find
+wait-for Any part of a name
+type Bucket
+tap Find
+wait-idle
+clean
+shot characters-find
+tap-id words
+type jarndyce
+tap Find
+wait-idle
+tap-id person-cast-5
+wait-for Write a note
+clean
+shot characters-person
+tap-id note
+type Pays for Richard
+tap Save
+wait-for Change the note
+clean
+shot characters-person-note
+# The person is still open after the app has been closed.
+restart
+wait-for Change the note
+tap-id 4294967295
+wait-for Chapter 25 read
+# Going back hides what the later chapter told.
+tap-id menu
+wait-for Add a person
+clean
+shot characters-menu
+tap-id 4294967295
+tap-id 4294967295
+wait-idle
+clean
+shot characters-front-reading
+# A long novel is chosen by its part first.
+tap-id search
+wait-for A title or an author
+type war and peace
+tap Find
+wait-for Find a novel
+tap-id book-war-and-peace
+wait-for Chapter 1 read
+tap-id where
+wait-for Book 1
+clean
+shot characters-parts
+tap Book 1
+wait-for Tap the last chapter you have finished.
+tap-id chapter-20
+wait-for Chapter 21 read
+clean
+shot characters-long-cast
+tap-id 4294967295
+tap-id 4294967295
+wait-idle
+# Every author and every title, with letters to jump by.
+tap-id authors
+wait-for Authors
+clean
+shot characters-authors
+tap-id letter-d
+wait-idle
+clean
+shot characters-authors-d
+tap-id 4294967295
+wait-idle
+tap-id titles
+wait-for Titles A to Z
+clean
+shot characters-titles
+tap-id letter-t
+wait-idle
+clean
+shot characters-titles-t
+# A novel with no chapters is counted by how much of it is read.
+tap-id 4294967295
+wait-idle
+tap-id search
+wait-for A title or an author
+type mrs. dalloway
+tap Find
+wait-for Find a novel
+tap-id book-pg71865
+wait-for 10% read
+clean
+shot characters-tenths-title
+tap-id where
+wait-for Tap how much of the book you have read.
+clean
+shot characters-tenths-choose
+tap-id chapter-3
+wait-for 40% read
+clean
+shot characters-tenths
+# A novel whose people are called by what they are.
+tap-id 4294967295
+wait-idle
+tap-id search
+wait-for A title or an author
+type willows
+tap Find
+wait-for Find a novel
+tap-id book-pg289
+wait-for Chapter 1 read
+tap-id where
+wait-idle
+tap-id chapter-9
+wait-for Chapter 10 read
+clean
+shot characters-willows

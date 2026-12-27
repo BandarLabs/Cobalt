@@ -1,0 +1,25 @@
+{
+  "id": "characters",
+  "display_name": "Characters",
+  "short_label": "Characters",
+  "summary": "Who is who in a novel, shown only as far as you have read.",
+  "page_description": "Pick one of a thousand well-known novels, say which chapter you have read, and see everybody you have met by then: their names, a sentence of the book that names them, and how often they come up. Nobody is shown before their chapter. Send any other novel as an EPUB and its list is made on the reader.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "person",
+  "capabilities": [],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "epub",
+          "txt"
+        ],
+        "one": "novel",
+        "many": "novels",
+        "max_kb": 8192,
+        "keep": "many"
+      }
+    ]
+  }
+}

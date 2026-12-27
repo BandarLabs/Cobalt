@@ -1,0 +1,46 @@
+edition: the translation by David Wyllie
+heading: ^(I|II|III)$
+part: = 3
+
+Gregor Samsa; Gregor
+A travelling salesman who wakes one morning to find that he has become a vermin. His pay keeps his family.
+> Samsa was a travelling salesman
+> transformed in his bed
+
+His mother; Mrs. Samsa
+Gregor's mother. She calls him when he does not come out to catch his train.
+> it was his mother—"it's quarter to seven
+
+His father; Mr. Samsa
+Gregor's father, whose old debt to the firm Gregor is working to pay off.
+> soon his father came knocking
+> parents' debt
+
+His sister; Grete
+Gregor's sister, who plays the violin.
+> At the other side door his sister came
++ Gregor's sister, a girl of seventeen, who plays the violin. She brings him his food.
+> a child of seventeen
+> violin
+
+The chief clerk
+He comes from the firm to ask why Gregor has missed the train.
+> the chief clerk himself
+
+The maid; Anna
+The servant of the family.
+> the maid in mind
+> "Anna!
+
+The boss; His boss
+The head of Gregor's firm, who is hard of hearing.
+> the boss is hard of hearing
+
+The charwoman
+A big widow with white hair who comes morning and evening, and is not afraid of Gregor.
+> thick-boned charwoman with white hair
+> widow
+
+The three gentlemen
+Three bearded lodgers, who are strict about tidiness.
+> all three of them had full beards

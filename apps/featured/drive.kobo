@@ -1,0 +1,30 @@
+# sweep: needs https://en.wikipedia.org/api/rest_v1/feed/featured/2020/02/29
+# Opening the app brings the day's article, whichever it is. An earlier day is
+# found by its date: the article for 29 February 2020 does not change.
+wait-for Featured Article
+shot featured-fetching
+wait-idle 60000
+wait-for Read,
+# The picture is drawn after the words.
+wait-idle 60000
+clean
+shot featured-title
+tap-id read
+wait-idle 60000
+clean
+shot featured-first-page
+page next
+wait-idle 30000
+clean
+shot featured-second-page
+tap-id 4294967295
+wait-for Go on reading
+tap-id kept
+wait-for Choose a day
+clean
+shot featured-kept
+tap-id day
+wait-idle
+expect Marked days are on the reader
+clean
+shot featured-day

@@ -1,0 +1,35 @@
+{
+  "id": "go",
+  "display_name": "Go",
+  "short_label": "Go",
+  "summary": "Play Go on 9, 13 or 19 lines, against the computer or another person. With a course in the rules, 1,222 problems and 26 old games to go through.",
+  "page_description": "Two people can play on any board, and the computer plays on 9 and 13 lines at three strengths. Choose colours, handicap, and area or territory counting. After a game, step through it and see who led. Fourteen short lessons teach the rules on the board. 355 problems have worked-out answers; 867 more from books of 1347 and 1822 come without them. 26 games from 1682 to 1907 are included, and you can send your own SGF records from a computer.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "circle",
+  "capabilities": [],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "sgf"
+        ],
+        "one": "game record",
+        "many": "game records",
+        "max_kb": 1024,
+        "keep": "many"
+      }
+    ]
+  },
+  "setup": {
+    "steps": [
+      {
+        "text": "Open Go and choose New game, or Learn if the rules are new to you. Nothing has to be set up first."
+      },
+      {
+        "text": "To read your own game records, send them from your computer. They are under Your records the next time you open Go.",
+        "command": "kobo send ~/Downloads/game.sgf --to go"
+      }
+    ]
+  }
+}

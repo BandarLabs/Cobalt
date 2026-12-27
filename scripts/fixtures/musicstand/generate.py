@@ -2,8 +2,8 @@
 """Draw a two-page score of empty staves for Music Stand's routes.
 
 A folder of page images is pushed as one score named after the folder, and
-that needs no Poppler, so a route can put a score on the stand anywhere the
-simulator runs.
+that needs no PDF page drawer, so a route can put a score on the stand
+anywhere the simulator runs.
 """
 import struct
 import zlib

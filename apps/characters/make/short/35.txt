@@ -1,0 +1,62 @@
+heading: ^ [IVX]+\.$
+part: = 16
+
+The Time Traveller
+An inventor who entertains his friends to dinner and has built a machine to travel in time.
+> The Time Traveller (for so it will be convenient to speak of him) was expounding a recondite matter to us
+" His grey eyes shone and twinkled, and his usually pale face was flushed and animated.
+
+Filby
+A guest with red hair, who argues.
+> said Filby, an argumentative person with red hair
+
+The Psychologist
+A guest at the Time Traveller's dinners.
+> "That is all right," said the Psychologist
+
+The Medical Man; The Doctor
+A guest at the Time Traveller's dinners, who thinks that the machine may be a trick.
+> "But," said the Medical Man, staring hard at a coal in the fire
+> Some sleight-of-hand trick or other
+
+The Provincial Mayor
+A guest at the first dinner.
+> said the Provincial Mayor
+" "I think so," murmured the Provincial Mayor; ... repeats mystic words.
+
+The Very Young Man
+A guest at the first dinner.
+> exclaimed the Very Young Man
+" "One might get one's Greek from the very lips of Homer and Plato," the Very Young Man thought.
+
+The Editor; Blank
+The editor of a well-known daily paper, a guest at the second dinner.
+> said the Editor of a well-known daily paper
+
+The Journalist
+A guest at the second dinner, who jokes about the story.
+> said the Journalist
+" The Journalist too, would not believe at any price, and joined the Editor in the easy work of heaping ridicule on the whole thing.
+
+The Silent Man
+A shy man with a beard, who never opens his mouth all the evening.
+> and another—a quiet, shy man with a beard
+> the Silent Man followed suit
+
+Mrs. Watchett
+One of the Time Traveller's household.
+> Mrs. Watchett came in and walked, apparently without seeing me, towards the garden door
+
+Weena
+A small woman of the distant future, who follows the Time Traveller about after he saves her from drowning.
+> found that her name was Weena
+> drown
+" Then I tried talk, and found that her name was Weena, which, though I don't know what it meant, somehow seemed appropriate enough.
+
+The Eloi {the 'Eloi,' the beautiful race}; Eloi {the 'Eloi,' the beautiful race}
+The small and beautiful people who live above the ground.
+> the 'Eloi,' the beautiful race that I already knew
+
+The Morlocks; Morlocks; Morlock
+The pale people who live below the ground.
+> the Morlocks—that, by the bye, was the name by which these creatures were called

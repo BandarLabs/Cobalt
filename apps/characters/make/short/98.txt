@@ -1,0 +1,16 @@
+with: rules
+heading: ^CHAPTER [XVI]+\.$
+part: Book 1 = 6
+part: Book 2 = 24
+part: Book 3 = 15
+
+The Marquis; Monsieur the Marquis
+" “Pardon, Monsieur the Marquis!” said a ragged and submissive man, “it is a child.”
+
+The Vengeance
+" this lieutenant had already earned the complimentary name of The Vengeance.
+
+Miss Pross; Pross
+- Solomon Pross
+
+Solomon Pross; Solomon

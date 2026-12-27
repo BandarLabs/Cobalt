@@ -2,11 +2,11 @@
   "id": "sudoku",
   "display_name": "Sudoku",
   "short_label": "Sudoku",
-  "summary": "Play 600 original Sudoku puzzles with pencil notes, undo and saved games.",
-  "version": "1.0.25",
+  "summary": "Play 600 original Sudoku puzzles and 120 Killer Sudoku puzzles, with pencil notes, undo and saved games.",
+  "version": "1.0.26",
   "glyph": "cell-grid",
   "capabilities": [],
-  "release_notes": "Review restart and resume choices together.",
+  "release_notes": "Adds 120 Killer Sudoku puzzles, one tap from the board. Your Sudoku game is where you left it.",
   "minimum_cobalt_version": "0.3.44",
-  "page_description": "Play 600 original Sudoku puzzles, 200 at each of three difficulties, each with exactly one solution. Pencil notes, undo, an optional mistakes check, and saved games survive reopening."
+  "page_description": "Play 600 original Sudoku puzzles, 200 at each of three difficulties, and 120 Killer Sudoku puzzles, 40 at each. Killer has no given digits, only cages and what they add up to: tap a square twice for the sets of digits that make its sum, or ask for the next step with its reasons. Every puzzle has exactly one solution. Pencil notes, undo and an optional mistakes check work in both, and each kind keeps its own game."
 }

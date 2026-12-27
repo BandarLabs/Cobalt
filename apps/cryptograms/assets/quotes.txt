@@ -1,0 +1,311 @@
+# Made by make/generate.py from make/quotes.txt. Do not edit by hand.
+# name|author|work|year or translator|quotation|kind of work
+29ac66c3|Charles Dickens|Great Expectations|1861|In a word, I was too cowardly to do what I knew to be right, as I had been too cowardly to avoid doing what I knew to be wrong.|A novel
+a205b562|Emily Brontë|Wuthering Heights|1847|A person who has not done one-half his day's work by ten o'clock, runs a chance of leaving the other half undone.|A novel
+0fe1d3ca|Washington Irving|The Legend of Sleepy Hollow|1820|I profess not to know how women's hearts are wooed and won. To me they have always been matters of riddle and admiration.|A tale
+b6cc83b4|Jane Austen|Pride and Prejudice|1813|It is a truth universally acknowledged, that a single man in possession of a good fortune must be in want of a wife.|A novel
+956f3f3e|Francis Bacon|Essays|1625|A crowd is not company; and faces are but a gallery of pictures; and talk but a tinkling cymbal, where there is no love.|An essay
+6e48bf2d|Jane Austen|Northanger Abbey|1817|No man is offended by another man's admiration of the woman he loves; it is the woman only who can make it a torment.|A novel
+b231f405|Robert Louis Stevenson|Travels with a Donkey in the Cévennes|1879|For my part, I travel not to go anywhere, but to go. I travel for travel's sake. The great affair is to move.|A travel book
+d737cf3e|Mark Twain|Adventures of Huckleberry Finn|1884|Hain't we got all the fools in town on our side? And ain't that a big enough majority in any town?|A novel
+7e1310d3|W. E. B. Du Bois|The Souls of Black Folk|1903|To be a poor man is hard, but to be a poor race in a land of dollars is the very bottom of hardships.|An essay
+e23f31d1|Mark Twain|The Adventures of Tom Sawyer|1876|In order to make a man or a boy covet a thing, it is only necessary to make the thing difficult to attain.|A novel
+94d59add|Niccolò Machiavelli|The Prince|translated by W. K. Marriott|The first opinion which one forms of a prince, and of his understanding, is by observing the men he has around him.|Politics
+a72db58b|Mark Twain|Following the Equator|1897|We can secure other people's approval, if we do right and try hard; but our own is worth a hundred of it.|A travel book
+16444bd3|L. Frank Baum|The Wonderful Wizard of Oz|1900|Experience is the only thing that brings knowledge, and the longer you are on earth the more experience you are sure to get.|A children's book
+2d38df43|G. K. Chesterton|Orthodoxy|1908|The madman is not the man who has lost his reason. The madman is the man who has lost everything except his reason.|An essay
+33006594|Mark Twain|Pudd'nhead Wilson|1894|Training is everything. The peach was once a bitter almond; cauliflower is nothing but cabbage with a college education.|A novel
+e10a8761|Francis Bacon|Essays|1625|Revenge is a kind of wild justice; which the more man's nature runs to, the more ought law to weed it out.|An essay
+67f7f89d|George Bernard Shaw|Pygmalion|1913|The difference between a lady and a flower girl is not how she behaves, but how she's treated.|A play
+75b7a1d1|Rudyard Kipling|The Jungle Book|1894|It is the hardest thing in the world to frighten a mongoose, because he is eaten up from nose to tail with curiosity.|A children's book
+43874dc4|Oscar Wilde|The Picture of Dorian Gray|1891|There is no such thing as a moral or an immoral book. Books are well written, or badly written. That is all.|A novel
+cae37647|Herman Melville|Moby-Dick|1851|A good laugh is a mighty good thing, and rather too scarce a good thing; the more's the pity.|A novel
+4f0a3636|George Eliot|Middlemarch|1872|A woman, let her be as good as she may, has got to put up with the life her husband makes for her.|A novel
+6ce124e8|Oscar Wilde|The Importance of Being Earnest|1895|I hope you have not been leading a double life, pretending to be wicked and being really good all the time.|A play
+e76b3b87|Marcus Aurelius|Meditations|translated by George Long|Such as are thy habitual thoughts, such also will be the character of thy mind; for the soul is dyed by the thoughts.|Philosophy
+411dd032|Nathaniel Hawthorne|The Scarlet Letter|1850|Be true! Be true! Be true! Show freely to the world, if not your worst, yet some trait whereby the worst may be inferred!|A novel
+c2de3917|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|Old men delight in giving good advice as a consolation for the fact that they can no longer set bad examples.|Sayings
+7bf1793e|Henry David Thoreau|Walden|1854|The cost of a thing is the amount of what I will call life which is required to be exchanged for it.|A memoir
+1fd9071e|Jane Austen|Pride and Prejudice|1813|A lady's imagination is very rapid; it jumps from admiration to love, from love to matrimony, in a moment.|A novel
+858bcc1b|Mark Twain|The Innocents Abroad|1869|Travel is fatal to prejudice, bigotry and narrow-mindedness, and many of our people need it sorely on these accounts.|A travel book
+39f9b1c6|Frederick Douglass|Narrative of the Life of Frederick Douglass|1845|You have seen how a man was made a slave; you shall see how a slave was made a man.|A memoir
+6d0d3a27|Ralph Waldo Emerson|Essays: First Series|1841|A foolish consistency is the hobgoblin of little minds, adored by little statesmen and philosophers and divines.|An essay
+0c646b6b|Daniel Defoe|Robinson Crusoe|1719|All our discontents about what we want appeared to me to spring from the want of thankfulness for what we have.|A novel
+8aa97bb7|Oscar Wilde|An Ideal Husband|1895|I always pass on good advice. It is the only thing to do with it. It is never of any use to oneself.|A play
+97fbb909|Mark Twain|Following the Equator|1897|Truth is stranger than fiction, but it is because Fiction is obliged to stick to possibilities; Truth isn't.|A travel book
+6319fcf2|Joseph Conrad|Lord Jim|1900|It is my belief no man ever understands quite his own artful dodges to escape from the grim shadow of self-knowledge.|A novel
+bc7058bb|G. K. Chesterton|Heretics|1905|A good novel tells us the truth about its hero; but a bad novel tells us the truth about its author.|An essay
+42b6841d|Rudyard Kipling|The Jungle Book|1894|The reason the beasts give among themselves is that Man is the weakest and most defenseless of all living things.|A children's book
+83800348|George Bernard Shaw|Man and Superman|1903|There are two tragedies in life. One is not to get your heart's desire. The other is to get it.|A play
+03805b62|G. K. Chesterton|Orthodoxy|1908|Tradition means giving votes to the most obscure of all classes, our ancestors. It is the democracy of the dead.|An essay
+851556c0|Herman Melville|Moby-Dick|1851|I know not all that may be coming, but be it what it will, I'll go to it laughing.|A novel
+65fa150b|G. K. Chesterton|Heretics|1905|There is no such thing on earth as an uninteresting subject; the only thing that can exist is an uninterested person.|An essay
+8aba82a3|Oscar Wilde|Lady Windermere's Fan|1892|In this world there are only two tragedies. One is not getting what one wants, and the other is getting it.|A play
+4c03ce5a|H. G. Wells|The War of the Worlds|1898|It is still a matter of wonder how the Martians are able to slay men so swiftly and so silently.|A novel
+b5bd33fa|Jane Austen|Persuasion|1817|My idea of good company is the company of clever, well-informed people, who have a great deal of conversation.|A novel
+5ee1ff84|Thomas Paine|Common Sense|1776|Society in every state is a blessing, but government even in its best state is but a necessary evil.|Politics
+fdf25783|Mark Twain|Adventures of Huckleberry Finn|1884|That is just the way with some people. They get down on a thing when they don't know nothing about it.|A novel
+74406df9|Confucius|The Analects|translated by James Legge|He who aims to be a man of complete virtue in his food does not seek to gratify his appetite.|Philosophy
+4f81a83a|Mark Twain|Following the Equator|1897|Noise proves nothing. Often a hen who has merely laid an egg cackles as if she had laid an asteroid.|A travel book
+672d3702|Charles Dickens|The Pickwick Papers|1837|There are very few moments in a man's existence when he experiences so much ludicrous distress.|A novel
+45879761|Herman Melville|Moby-Dick|1851|There is no folly of the beasts of the earth which is not infinitely outdone by the madness of men.|A novel
+435ec5e1|James Joyce|Dubliners|1914|Better pass boldly into that other world, in the full glory of some passion, than fade and wither dismally with age.|A short story
+2eded82e|Charlotte Brontë|Jane Eyre|1847|I am no bird; and no net ensnares me; I am a free human being with an independent will.|A novel
+a6f9e765|Charles Dickens|Great Expectations|1861|Pause you who read this, and think for a moment of the long chain of iron or gold, of thorns or flowers.|A novel
+58216544|Jane Austen|Mansfield Park|1814|We have all a better guide in ourselves, if we would attend to it, than any other person can be.|A novel
+284537c8|Oscar Wilde|The Importance of Being Earnest|1895|To lose one parent, Mr. Worthing, may be regarded as a misfortune; to lose both looks like carelessness.|A play
+b61b97fa|Jane Austen|Persuasion|1817|One man's ways may be as good as another's, but we all like our own best.|A novel
+70f9a030|William Hazlitt|Table-Talk|1822|One of the pleasantest things in the world is going a journey; but I like to go by myself.|An essay
+0032cd80|Jane Austen|Northanger Abbey|1817|The person, be it gentleman or lady, who has not pleasure in a good novel, must be intolerably stupid.|A novel
+5d3f2ed7|Charles Darwin|On the Origin of Species|1859|From so simple a beginning endless forms most beautiful and most wonderful have been, and are being, evolved.|A work of science
+95a439af|Fyodor Dostoevsky|Crime and Punishment|translated by Constance Garnett|To go wrong in one's own way is better than to go right in someone else's.|A novel
+09e8c3b0|Thomas Paine|Common Sense|1776|A long habit of not thinking a thing wrong, gives it a superficial appearance of being right.|Politics
+cc9f37a3|Charles Dickens|A Tale of Two Cities|1859|Crush humanity out of shape once more, under similar hammers, and it will twist itself into the same tortured forms.|A novel
+2b8eb912|L. M. Montgomery|Anne of Green Gables|1908|Isn't it nice to think that tomorrow is a new day with no mistakes in it yet?|A children's book
+dfb159d2|Robert Louis Stevenson|Virginibus Puerisque|1881|Books are good enough in their own way, but they are a mighty bloodless substitute for life.|An essay
+027fa949|George Eliot|Adam Bede|1859|It's but little good you'll do a-watering the last year's crop.|A novel
+6f402d76|Ralph Waldo Emerson|Essays: First Series|1841|Though we travel the world over to find the beautiful, we must carry it with us, or we find it not.|An essay
+35927de0|Emily Brontë|Wuthering Heights|1847|Treachery and violence are spears pointed at both ends; they wound those who resort to them worse than their enemies.|A novel
+eb888291|Charles Dickens|The Pickwick Papers|1837|Poetry's unnat'ral; no man ever talked poetry 'cept a beadle on boxin'-day.|A novel
+2ee83d6e|Jane Austen|Emma|1815|Surprizes are foolish things. The pleasure is not enhanced, and the inconvenience is often considerable.|A novel
+d6f97f28|Marcus Aurelius|Meditations|translated by George Long|No longer talk at all about the kind of man that a good man ought to be, but be such.|Philosophy
+ae85dd74|Charles Lamb|The Essays of Elia|1823|The human species is composed of two distinct races, the men who borrow, and the men who lend.|An essay
+44c47334|William Makepeace Thackeray|Vanity Fair|1848|The world is a looking-glass, and gives back to every man the reflection of his own face.|A novel
+8aab043d|Samuel Johnson|Rasselas|1759|The world is not yet exhausted: let me see something to-morrow which I never saw before.|A tale
+444d41d7|Robert Louis Stevenson|Virginibus Puerisque|1881|To travel hopefully is a better thing than to arrive, and the true success is to labour.|An essay
+6ebe030e|Mark Twain|The Innocents Abroad|1869|The gentle reader will never, never know what a consummate ass he can become, until he goes abroad.|A travel book
+ece1f25c|Charles Dickens|Great Expectations|1861|Heaven knows we need never be ashamed of our tears, for they are rain upon the blinding dust of earth.|A novel
+5219d7b1|Louisa May Alcott|Little Women|1869|I'm not afraid of storms, for I'm learning how to sail my ship.|A novel
+25b4529a|Francis Bacon|Essays|1625|Some books are to be tasted, others to be swallowed, and some few to be chewed and digested.|An essay
+844c35d6|Henry David Thoreau|Walden|1854|Beware of all enterprises that require new clothes, and not rather a new wearer of clothes.|A memoir
+654761ae|Marcus Aurelius|Meditations|translated by George Long|How much trouble he avoids who does not look to see what his neighbor says or does or thinks.|Philosophy
+5f6fd981|Samuel Johnson|Rasselas|1759|Human life is everywhere a state in which much is to be endured and little to be enjoyed.|A tale
+075a46c8|Henry David Thoreau|Walden|1854|I had three chairs in my house; one for solitude, two for friendship, three for society.|A memoir
+49016b67|Jane Austen|Northanger Abbey|1817|If adventures will not befall a young lady in her own village, she must seek them abroad.|A novel
+c89d4fb9|Lewis Carroll|Alice's Adventures in Wonderland|1865|It's no use going back to yesterday, because I was a different person then.|A children's book
+f759b1fa|Marcus Aurelius|Meditations|translated by George Long|Look within. Within is the fountain of good, and it will ever bubble up, if thou wilt ever dig.|Philosophy
+01b2dbae|Oscar Wilde|The Importance of Being Earnest|1895|I never travel without my diary. One should always have something sensational to read in the train.|A play
+2b3d7b27|Henry David Thoreau|Civil Disobedience|1849|It is not desirable to cultivate a respect for the law, so much as for the right.|An essay
+80d03efc|William Makepeace Thackeray|Vanity Fair|1848|Which of us is happy in this world? Which of us has his desire? or, having it, is satisfied?|A novel
+a38a6e35|Francis Bacon|Essays|1625|He that will not apply new remedies, must expect new evils; for time is the greatest innovator.|An essay
+a89d3deb|Charles Dickens|David Copperfield|1850|I never could have done what I have done, without the habits of punctuality, order, and diligence.|A novel
+22aad098|Fyodor Dostoevsky|Crime and Punishment|translated by Constance Garnett|Pain and suffering are always inevitable for a large intelligence and a deep heart.|A novel
+3b23cafc|Oscar Wilde|The Picture of Dorian Gray|1891|There is only one thing in the world worse than being talked about, and that is not being talked about.|A novel
+410dc65d|Jane Austen|Emma|1815|Silly things do cease to be silly if they are done by sensible people in an impudent way.|A novel
+ba28987a|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|To establish ourselves in the world we do everything to appear as if we were established.|Sayings
+09aa559f|Jane Austen|Pride and Prejudice|1813|For what do we live, but to make sport for our neighbours, and laugh at them in our turn?|A novel
+92dd0495|Mark Twain|Following the Equator|1897|Let us be thankful for the fools. But for them the rest of us could not succeed.|A travel book
+8ef05ef4|Arthur Conan Doyle|The Adventures of Sherlock Holmes|1892|My name is Sherlock Holmes. It is my business to know what other people don't know.|A detective story
+2c0c073f|Oscar Wilde|A Woman of No Importance|1893|One can survive everything nowadays, except death, and live down anything except a good reputation.|A play
+1591cbe5|Marcus Aurelius|Meditations|translated by George Long|Whatever this is that I am, it is a little flesh and breath, and the ruling part.|Philosophy
+cb779490|Leo Tolstoy|War and Peace|translated by Louise and Aylmer Maude|All we can know is that we know nothing. And that's the height of human wisdom.|A novel
+fccfaeb8|Arthur Conan Doyle|The Adventures of Sherlock Holmes|1892|As a rule the more bizarre a thing is the less mysterious it proves to be.|A detective story
+4fb0e981|Lewis Carroll|Alice's Adventures in Wonderland|1865|If everybody minded their own business the world would go round a deal faster than it does.|A children's book
+d05856bf|Arthur Conan Doyle|The Adventures of Sherlock Holmes|1892|It has long been an axiom of mine that the little things are infinitely the most important.|A detective story
+585a8592|Oscar Wilde|The Picture of Dorian Gray|1891|Nothing can cure the soul but the senses, just as nothing can cure the senses but the soul.|A novel
+26dc741b|George Eliot|Middlemarch|1872|Mortals are easily tempted to pinch the life out of their neighbor's buzzing glory.|A novel
+660e3c58|Miguel de Cervantes|Don Quixote|translated by John Ormsby|Truth may run fine but will not break, and always rises above falsehood as oil above water.|A novel
+a7422ab6|Willa Cather|My Ántonia|1918|Some memories are realities, and are better than anything that can ever happen to one again.|A novel
+6f1eea0a|Mary Wollstonecraft|A Vindication of the Rights of Woman|1792|Strengthen the female mind by enlarging it, and there will be an end to blind obedience.|Politics
+bab4451e|George Bernard Shaw|Man and Superman|1903|A lifetime of happiness! No man alive could bear it: it would be hell on earth.|A play
+6a8024f7|H. G. Wells|The War of the Worlds|1898|By the toll of a billion deaths man has bought his birthright of the earth.|A novel
+57333897|Francis Bacon|Essays|1625|God Almighty first planted a garden. And indeed it is the purest of human pleasures.|An essay
+32c994af|Henry David Thoreau|Walden|1854|However mean your life is, meet it and live it; do not shun it and call it hard names.|A memoir
+aa38cf99|Oscar Wilde|The Importance of Being Earnest|1895|All women become like their mothers. That is their tragedy. No man does. That's his.|A play
+47cae278|Edith Wharton|The Age of Innocence|1920|The real loneliness is living among all these kind people who only ask one to pretend!|A novel
+4c3594e8|Jane Austen|Pride and Prejudice|1813|There are few people whom I really love, and still fewer of whom I think well.|A novel
+4e964057|Charlotte Brontë|Jane Eyre|1847|Life appears to me too short to be spent in nursing animosity or registering wrongs.|A novel
+4fc39801|George Eliot|The Mill on the Floss|1860|We could never have loved the earth so well if we had had no childhood in it.|A novel
+b569354e|Arthur Conan Doyle|The Sign of the Four|1890|When you have eliminated the impossible whatever remains, however improbable, must be the truth?|A detective story
+e288d663|Oscar Wilde|A Woman of No Importance|1893|After a good dinner one can forgive anybody, even one's own relations.|A play
+e348f1b5|Jerome K. Jerome|The Idle Thoughts of an Idle Fellow|1886|It is impossible to enjoy idling thoroughly unless one has plenty of work to do.|An essay
+f9f1dc1f|Oscar Wilde|The Picture of Dorian Gray|1891|Experience was of no ethical value. It was merely the name men gave to their mistakes.|A novel
+c223cfde|Niccolò Machiavelli|The Prince|translated by W. K. Marriott|It is much safer to be feared than loved, when, of the two, either must be dispensed with.|Politics
+cfea14b8|George Eliot|Middlemarch|1872|Our deeds still travel with us from afar, And what we have been makes us what we are.|A novel
+76ed6569|Francis Bacon|Essays|1625|Reading maketh a full man; conference a ready man; and writing an exact man.|An essay
+4906aa2d|Oscar Wilde|The Picture of Dorian Gray|1891|The books that the world calls immoral are books that show the world its own shame.|A novel
+1bda968d|Charles Dickens|A Christmas Carol|1843|There is nothing in the world so irresistibly contagious as laughter and good-humour.|A tale
+50516d76|Mark Twain|Following the Equator|1897|Every one is a moon, and has a dark side which he never shows to anybody.|A travel book
+563f8da3|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|If we had no faults we should not take so much pleasure in noting those of others.|Sayings
+33c05a08|Mark Twain|Pudd'nhead Wilson|1894|Few things are harder to put up with than the annoyance of a good example.|A novel
+cf782f9f|Jane Austen|Persuasion|1817|She had been forced into prudence in her youth, she learned romance as she grew older.|A novel
+140ffcb8|Charles Dickens|Great Expectations|1861|Take nothing on its looks; take everything on evidence. There's no better rule.|A novel
+fdb63c1b|Kate Chopin|The Awakening|1899|The bird that would soar above the level plain of tradition and prejudice must have strong wings.|A novel
+4de28565|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|There are few people who would not be ashamed of being beloved when they love no longer.|Sayings
+1a3c3345|Oscar Wilde|The Picture of Dorian Gray|1891|Children begin by loving their parents; as they grow older they judge them; sometimes they forgive them.|A novel
+5c716f34|Leo Tolstoy|Anna Karenina|translated by Constance Garnett|Happy families are all alike; every unhappy family is unhappy in its own way.|A novel
+beba4e99|Jerome K. Jerome|Three Men in a Boat|1889|I like work: it fascinates me. I can sit and look at it for hours.|A novel
+f994018f|Charles Dickens|A Christmas Carol|1843|I will honour Christmas in my heart, and try to keep it all the year.|A tale
+71db8ccb|Willa Cather|O Pioneers!|1913|The history of every country begins in the heart of a man or a woman.|A novel
+22bf7094|Charles Dickens|A Tale of Two Cities|1859|Every human creature is constituted to be that profound secret and mystery to every other.|A novel
+0a8d1521|Jane Austen|Mansfield Park|1814|Selfishness must always be forgiven, you know, because there is no hope of a cure.|A novel
+129bfa56|Bram Stoker|Dracula|1897|There are darknesses in life, and there are lights; you are one of the lights.|A novel
+d00818e8|Jerome K. Jerome|Three Men in a Boat|1889|Throw the lumber over, man! Let your boat of life be light, packed with only what you need.|A novel
+3274e14e|J. M. Barrie|Peter Pan|1911|When the first baby laughed for the first time, its laugh broke into a thousand pieces.|A children's book
+392483a0|Samuel Butler|The Way of All Flesh|1903|All animals, except man, know that the principal business of life is to enjoy it.|A novel
+de47bebd|Lewis Carroll|Through the Looking-Glass|1871|Sometimes I've believed as many as six impossible things before breakfast.|A children's book
+2b8ea12d|Herman Melville|Moby-Dick|1851|There is a wisdom that is woe; but there is a woe that is madness.|A novel
+f4e0a979|Oscar Wilde|Lady Windermere's Fan|1892|We are all in the gutter, but some of us are looking at the stars.|A play
+92dd4960|George Eliot|Middlemarch|1872|What do we live for, if it is not to make life less difficult to each other?|A novel
+1a8d11e0|Samuel Johnson|Rasselas|1759|Nothing will ever be attempted if all possible objections must be first overcome.|A tale
+8ebf5c40|Charles Dickens|A Christmas Carol|1843|No space of regret can make amends for one life's opportunity misused!|A tale
+b542dad9|Jack London|The Call of the Wild|1903|There is an ecstasy that marks the summit of life, and beyond which life cannot rise.|A novel
+6f075e0f|Henry David Thoreau|Civil Disobedience|1849|Any man more right than his neighbors constitutes a majority of one already.|An essay
+e4459cf0|Oscar Wilde|An Ideal Husband|1895|Morality is simply the attitude we adopt towards people whom we personally dislike.|A play
+7f6fd307|Charles Dickens|Bleak House|1853|The one great principle of the English law is to make business for itself.|A novel
+17b7d844|G. K. Chesterton|Heretics|1905|We make our friends; we make our enemies; but God makes our next-door neighbour.|An essay
+f419e7d4|Friedrich Nietzsche|Beyond Good and Evil|translated by Helen Zimmern|He who fights with monsters should be careful lest he thereby become a monster.|Philosophy
+b2b4666d|Jane Austen|Northanger Abbey|1817|There is nothing I would not do for those who are really my friends.|A novel
+0b2c5217|Lewis Carroll|Alice's Adventures in Wonderland|1865|Begin at the beginning and go on till you come to the end: then stop.|A children's book
+cf804224|Oscar Wilde|The Importance of Being Earnest|1895|Ignorance is like a delicate exotic fruit; touch it and the bloom is gone.|A play
+1f512be4|Epictetus|The Enchiridion|translated by Thomas Wentworth Higginson|Men are disturbed not by things, but by the views which they take of things.|Philosophy
+9001bbfe|Edith Wharton|The House of Mirth|1905|The only way not to think about money is to have a great deal of it.|A novel
+d89195b5|Booker T. Washington|Up from Slavery|1901|There is as much dignity in tilling a field as in writing a poem.|A memoir
+7eab875c|Francis Bacon|Essays|1625|There is no excellent beauty, that hath not some strangeness in the proportion.|An essay
+ad4d0410|Jane Austen|Mansfield Park|1814|A large income is the best recipe for happiness I ever heard of.|A novel
+1ff2433e|Jerome K. Jerome|Three Men in a Boat|1889|Everything has its drawbacks, as the man said when his mother-in-law died.|A novel
+32068384|George Eliot|Adam Bede|1859|He was like a cock, who thought the sun had risen to hear him crow.|A novel
+803179ca|Lao Tzu|The Tao Teh King|translated by James Legge|He who knows other men is discerning; he who knows himself is intelligent.|Philosophy
+43d0f9af|Mary Shelley|Frankenstein|1818|Nothing contributes so much to tranquillise the mind as a steady purpose.|A novel
+53d60109|John Stuart Mill|On Liberty|1859|That so few now dare to be eccentric, marks the chief danger of the time.|Politics
+443ad24d|Mary Shelley|Frankenstein|1818|Nothing is so painful to the human mind as a great and sudden change.|A novel
+09183047|Confucius|The Analects|translated by James Legge|The superior man is modest in his speech, but exceeds in his actions.|Philosophy
+2647a87a|Charles Dickens|Oliver Twist|1838|There are books of which the backs and covers are by far the best parts.|A novel
+e1290aae|H. G. Wells|The Time Machine|1895|There is no intelligence where there is no change and no need of change.|A novel
+aee7f36d|John Stuart Mill|On Liberty|1859|Whatever crushes individuality is despotism, by whatever name it may be called.|Politics
+7a7b3900|L. M. Montgomery|Anne of Green Gables|1908|It's delightful when your imaginations come true, isn't it?|A children's book
+c43b9d24|Oscar Wilde|The Picture of Dorian Gray|1891|The only way to get rid of a temptation is to yield to it.|A novel
+a960455b|Anthony Trollope|Barchester Towers|1857|There is no happiness in love, except at the end of an English novel.|A novel
+6ced0fdf|Ralph Waldo Emerson|Essays: Second Series|1844|We live amid surfaces, and the true art of life is to skate well on them.|An essay
+9d289607|Lewis Carroll|Through the Looking-Glass|1871|It takes all the running you can do, to keep in the same place.|A children's book
+f20fc598|Mark Twain|Following the Equator|1897|It takes your enemy and your friend, working together, to hurt you to the heart.|A travel book
+c62cd956|G. K. Chesterton|Tremendous Trifles|1909|The world will never starve for want of wonders; but only for want of wonder.|An essay
+f02244dd|Oscar Wilde|An Ideal Husband|1895|Fashion is what one wears oneself. What is unfashionable is what other people wear.|A play
+b605a094|Samuel Johnson|Rasselas|1759|Do not suffer life to stagnate: it will grow muddy for want of motion.|A tale
+70894776|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|We have all sufficient strength to support the misfortunes of others.|Sayings
+4e767e98|Oscar Wilde|The Picture of Dorian Gray|1891|A man cannot be too careful in the choice of his enemies.|A novel
+87d679e0|H. G. Wells|The Time Machine|1895|Nature never appeals to intelligence until habit and instinct are useless.|A novel
+bb6abb4c|Oscar Wilde|Lady Windermere's Fan|1892|Life is far too important a thing ever to talk seriously about it.|A play
+6846cb90|Francis Bacon|Essays|1625|Suspicions amongst thoughts, are like bats amongst birds, they ever fly by twilight.|An essay
+51e8c15d|George Eliot|Middlemarch|1872|We do not expect people to be deeply moved by what is not unusual.|A novel
+febd2452|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|We promise according to our hopes; we perform according to our fears.|Sayings
+4ab72d6d|Jane Austen|Emma|1815|If I loved you less, I might be able to talk about it more.|A novel
+05153f12|Robert Louis Stevenson|Virginibus Puerisque|1881|There is no duty we so much underrate as the duty of being happy.|An essay
+380303f8|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|We may forgive those who bore us, we cannot forgive those whom we bore.|Sayings
+35983887|Henry David Thoreau|Walden|1854|I never found the companion that was so companionable as solitude.|A memoir
+1caed3bf|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|We own to small faults to persuade others that we have not great ones.|Sayings
+e3920d09|Oscar Wilde|The Importance of Being Earnest|1895|In matters of grave importance, style, not sincerity is the vital thing.|A play
+247801e4|Marcus Aurelius|Meditations|translated by George Long|Men exist for the sake of one another. Teach them then, or bear with them.|Philosophy
+2b000dec|Oscar Wilde|The Importance of Being Earnest|1895|Memory, my dear Cecily, is the diary that we all carry about with us.|A play
+962692af|Jane Austen|Emma|1815|One half of the world cannot understand the pleasures of the other.|A novel
+505c71d2|Fyodor Dostoevsky|Crime and Punishment|translated by Constance Garnett|Taking a new step, uttering a new word is what they fear most.|A novel
+1b79c1bb|Willa Cather|My Ántonia|1918|That is happiness; to be dissolved into something complete and great.|A novel
+e95313d9|Arthur Conan Doyle|A Study in Scarlet|1887|There is nothing new under the sun. It has all been done before.|A detective story
+8adb5ab1|Daniel Defoe|Robinson Crusoe|1719|Thus, fear of danger is ten thousand times more terrifying than danger itself.|A novel
+d1bc0f97|Confucius|The Analects|translated by James Legge|To see what is right and not to do it is want of courage.|Philosophy
+d856f3fb|Lewis Carroll|Alice's Adventures in Wonderland|1865|Everything's got a moral, if only you can find it.|A children's book
+26a916a5|Lao Tzu|The Tao Teh King|translated by James Legge|The journey of a thousand li commenced with a single step.|Philosophy
+5c93f5ea|Miguel de Cervantes|Don Quixote|translated by John Ormsby|There is no book so bad but it has something good in it.|A novel
+296f6c0d|Charles Dickens|The Pickwick Papers|1837|Can I unmoved see thee dying On a log Expiring frog!|A novel
+6ec5445d|John Stuart Mill|On Liberty|1859|He who knows only his own side of the case, knows little of that.|Politics
+1e4e8009|Jane Austen|Pride and Prejudice|1813|I could easily forgive his pride, if he had not mortified mine.|A novel
+4405a46c|Herman Melville|Moby-Dick|1851|Better sleep with a sober cannibal than a drunken Christian.|A novel
+54b04f12|Charlotte Brontë|Jane Eyre|1847|Conventionality is not morality. Self-righteousness is not religion.|A novel
+72a3ac78|Mary Wollstonecraft|A Vindication of the Rights of Woman|1792|I do not wish them to have power over men; but over themselves.|Politics
+643675cf|Confucius|The Analects|translated by James Legge|Learning without thought is labour lost; thought without learning is perilous.|Philosophy
+87a8ff57|Jane Austen|Sense and Sensibility|1811|People always live for ever when there is an annuity to be paid them.|A novel
+eaee2e09|Voltaire|Candide|in an English translation of 1918|If this is the best of possible worlds, what then are the others?|A tale
+60f7621a|Lewis Carroll|Through the Looking-Glass|1871|It's a poor sort of memory that only works backwards.|A children's book
+f2c774fc|Mark Twain|Adventures of Huckleberry Finn|1884|We said there warn't no home like a raft, after all.|A novel
+5f9391b3|Lewis Carroll|Alice's Adventures in Wonderland|1865|Take care of the sense, and the sounds will take care of themselves.|A children's book
+6dff9b1b|Arthur Conan Doyle|The Adventures of Sherlock Holmes|1892|You see, but you do not observe. The distinction is clear.|A detective story
+b083f0dd|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|Quarrels would not last long if the fault was only on one side.|Sayings
+60724147|G. K. Chesterton|The Innocence of Father Brown|1911|The criminal is the creative artist; the detective only the critic.|A detective story
+e5021dab|Charles Dickens|A Tale of Two Cities|1859|Vengeance and retribution require a long time; it is the rule.|A novel
+dbf16dca|Oscar Wilde|A Woman of No Importance|1893|Every saint has a past, and every sinner has a future.|A play
+ef61d2f8|Jane Austen|Pride and Prejudice|1813|Happiness in marriage is entirely a matter of chance.|A novel
+bd3a8eae|Arthur Conan Doyle|The Adventures of Sherlock Holmes|1892|It is a capital mistake to theorise before one has data.|A detective story
+30e8f8ba|Jane Austen|Sense and Sensibility|1811|It is not every one who has your passion for dead leaves.|A novel
+bf9f44f3|Thomas Paine|The Rights of Man, part 2|1792|My country is the world, and my religion is to do good.|Politics
+d2573948|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|Neither the sun nor death can be looked at without winking.|Sayings
+da4c71fa|George Eliot|Adam Bede|1859|Our deeds determine us, as much as we determine our deeds.|A novel
+5e27e185|Oscar Wilde|The Picture of Dorian Gray|1891|I can believe anything, provided that it is quite incredible.|A novel
+bf4ab0f5|Ralph Waldo Emerson|Essays: First Series|1841|In every work of genius we recognize our own rejected thoughts.|An essay
+6a7401b6|Leo Tolstoy|Anna Karenina|translated by Constance Garnett|Respect was invented to cover the empty place where love should be.|A novel
+23b5a7a9|Aesop|Fables|translated by George Fyler Townsend|There is no believing a liar, even when he speaks the truth.|A fable
+9c09fa8f|L. Frank Baum|The Wonderful Wizard of Oz|1900|There is no living thing that is not afraid when it faces danger.|A children's book
+912912bc|Oscar Wilde|An Ideal Husband|1895|To love oneself is the beginning of a lifelong romance.|A play
+06e93bf1|Mark Twain|Following the Equator|1897|Truth is the most valuable thing we have. Let us economize it.|A travel book
+a2c0dbae|Frances Hodgson Burnett|The Secret Garden|1911|Where you tend a rose, my lad, A thistle cannot grow.|A children's book
+1352c1b2|Jane Austen|Pride and Prejudice|1813|How much sooner one tires of anything than of a book!|A novel
+b1f08806|Charles Dickens|Bleak House|1853|I only ask to be free. The butterflies are free.|A novel
+3ad5a380|Mary Shelley|Frankenstein|1818|I was benevolent and good; misery made me a fiend.|A novel
+1d7eef29|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|We are never so happy or so unhappy as we suppose.|Sayings
+c3a1fcd6|Friedrich Nietzsche|Beyond Good and Evil|translated by Helen Zimmern|What is done out of love always takes place beyond good and evil.|Philosophy
+99768ab8|Emily Brontë|Wuthering Heights|1847|Whatever our souls are made of, his and mine are the same.|A novel
+c36eff1e|L. M. Montgomery|Anne of Green Gables|1908|Kindred spirits are not so scarce as I used to think.|A children's book
+080b3fe4|George Eliot|Middlemarch|1872|People are almost always better than their neighbors think they are.|A novel
+c3d45a12|Nathaniel Hawthorne|The Scarlet Letter|1850|She had not known the weight, until she felt the freedom!|A novel
+aefcce30|Jane Austen|Pride and Prejudice|1813|Think only of the past as its remembrance gives you pleasure.|A novel
+7de08694|Louisa May Alcott|Little Women|1869|Christmas won't be Christmas without any presents.|A novel
+4936075a|Leo Tolstoy|Anna Karenina|translated by Constance Garnett|If you look for perfection, you will never be satisfied.|A novel
+b1a81f64|Mark Twain|Pudd'nhead Wilson|1894|Nothing so needs reforming as other people's habits.|A novel
+376748a6|George Eliot|The Mill on the Floss|1860|The happiest women, like the happiest nations, have no history.|A novel
+6e7e9951|Jerome K. Jerome|Three Men in a Boat|1889|We are but the veriest, sorriest slaves of our stomach.|A novel
+3336be75|George Eliot|Middlemarch|1872|Among all forms of mistake, prophecy is the most gratuitous.|A novel
+14ed45c1|Charlotte Brontë|Jane Eyre|1847|There was no possibility of taking a walk that day.|A novel
+919ce7d8|G. K. Chesterton|The Innocence of Father Brown|1911|Where does a wise man hide a leaf? In the forest.|A detective story
+1a1dd958|George Bernard Shaw|Maxims for Revolutionists|1903|Liberty means responsibility. That is why most men dread it.|Sayings
+490563a4|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|Who lives without folly is not so wise as he thinks.|Sayings
+e61d0a05|Ralph Waldo Emerson|Essays: First Series|1841|Whoso would be a man, must be a nonconformist.|An essay
+d5fe11ca|Marcus Aurelius|Meditations|translated by George Long|A man must stand erect, not be kept erect by others.|Philosophy
+f2952530|Herman Melville|Moby-Dick|1851|A whale-ship was my Yale College and my Harvard.|A novel
+78308974|Francis Bacon|Essays|1625|He that hath wife and children hath given hostages to fortune.|An essay
+31f259c2|Mark Twain|Pudd'nhead Wilson|1894|It is easy to find fault, if one has that disposition.|A novel
+0e583b11|Arthur Conan Doyle|The Sign of the Four|1890|My mind rebels at stagnation. Give me problems, give me work.|A detective story
+98c39c55|Jane Austen|Pride and Prejudice|1813|Nothing is more deceitful than the appearance of humility.|A novel
+f7543906|Plato|The Republic|translated by Benjamin Jowett|The beginning is the most important part of any work.|Philosophy
+01041e2b|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|The desire to appear clever often prevents our being so.|Sayings
+8fe7e6bb|Lao Tzu|The Tao Teh King|translated by James Legge|There is nothing in the world more soft and weak than water.|Philosophy
+1bcc5417|Mary Shelley|Frankenstein|1818|Beware, for I am fearless and therefore powerful.|A novel
+ac2ce20c|Oscar Wilde|Lady Windermere's Fan|1892|Experience is the name every one gives to their mistakes.|A play
+ce08196c|Henry David Thoreau|Walden|1854|Heaven is under our feet as well as over our heads.|A memoir
+d50f3320|Francis Bacon|Essays|1625|Houses are built to live in, and not to look on.|An essay
+ef952314|Samuel Johnson|Rasselas|1759|Marriage has many pains, but celibacy has no pleasures.|A tale
+d838dcfd|Charlotte Brontë|Jane Eyre|1847|Feeling without judgment is a washy draught indeed.|A novel
+49ce6975|Jane Austen|Persuasion|1817|How quick come the reasons for approving what we like!|A novel
+0a3e03e6|Herman Melville|Moby-Dick|1851|It is not down in any map; true places never are.|A novel
+e8844fc5|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|Everyone blames his memory, no one blames his judgment.|Sayings
+0db9f549|Henry David Thoreau|Walden|1854|It is never too late to give up our prejudices.|A memoir
+8d403b90|Francis Bacon|Essays|1625|Men fear death, as children fear to go in the dark.|An essay
+30c9572f|Charles Dickens|David Copperfield|1850|Never be mean in anything; never be false; never be cruel.|A novel
+3eb3e80e|Arthur Conan Doyle|The Adventures of Sherlock Holmes|1892|There is nothing so unnatural as the commonplace.|A detective story
+a5de7d65|Charles Dickens|David Copperfield|1850|Accidents will occur in the best-regulated families.|A novel
+28e0e70f|G. K. Chesterton|Orthodoxy|1908|Angels can fly because they can take themselves lightly.|An essay
+fa894ddd|Mark Twain|Following the Equator|1897|Man is the Only Animal that Blushes. Or needs to.|A travel book
+5f72cb6e|Charles Dickens|David Copperfield|1850|Procrastination is the thief of time. Collar him!|A novel
+d404c18a|Oscar Wilde|An Ideal Husband|1895|Questions are never indiscreet. Answers sometimes are.|A play
+f2fc009e|Arthur Conan Doyle|A Study in Scarlet|1887|Where there is no imagination there is no horror.|A detective story
+06031e3a|Henry David Thoreau|Walden|1854|The mass of men lead lives of quiet desperation.|A memoir
+80ae003e|Francis Bacon|Essays|1625|Money is like muck, not good except it be spread.|An essay
+9140f170|George Bernard Shaw|Maxims for Revolutionists|1903|The golden rule is that there are no golden rules.|Sayings
+a1da7c52|Jane Austen|Emma|1815|There is no charm equal to tenderness of heart.|A novel
+a00e5a49|Charlotte Brontë|Jane Eyre|1847|I would always rather be happy than dignified.|A novel
+3cfb5b0f|Benjamin Franklin|Autobiography|1791|It is hard for an empty sack to stand upright.|A memoir
+09ee9108|Mark Twain|Adventures of Huckleberry Finn|1884|Human beings can be awful cruel to one another.|A novel
+7a2c300f|Jane Austen|Mansfield Park|1814|Nobody minds having what is too good for them.|A novel
+0ede5f97|Arthur Conan Doyle|The Adventures of Sherlock Holmes|1892|There is nothing more deceptive than an obvious fact.|A detective story
+dcd1b9dd|Emily Brontë|Wuthering Heights|1847|Proud people breed sad sorrows for themselves.|A novel
+62fb3e17|Marcus Aurelius|Meditations|translated by George Long|The universe is transformation: life is opinion.|Philosophy
+94edb970|Ralph Waldo Emerson|Essays: First Series|1841|Trust thyself: every heart vibrates to that iron string.|An essay
+1c04b1aa|Mark Twain|Following the Equator|1897|Prosperity is the best protector of principle.|A travel book
+575b3b9d|Robert Louis Stevenson|Virginibus Puerisque|1881|The cruellest lies are often told in silence.|An essay
+3aebb18c|Oscar Wilde|Lady Windermere's Fan|1892|I can resist everything except temptation.|A play
+ec2088fc|Ralph Waldo Emerson|Essays: First Series|1841|Nothing great was ever achieved without enthusiasm.|An essay
+7dfd28ef|Oscar Wilde|An Ideal Husband|1895|Only dull people are brilliant at breakfast.|A play
+e350c761|Samuel Johnson|Rasselas|1759|Example is always more efficacious than precept.|A tale
+d85af1c7|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell|Hypocrisy is the homage vice pays to virtue.|Sayings
+f06b2c8b|Henry David Thoreau|Walden|1854|Rather than love, than money, than fame, give me truth.|A memoir
+116f7b98|Ralph Waldo Emerson|Essays: Second Series|1844|The years teach much which the days never know.|An essay
+ca2eb9b6|George Eliot|Middlemarch|1872|What loneliness is more lonely than distrust?|A novel
+a9cae5e0|Mark Twain|Pudd'nhead Wilson|1894|When angry, count four; when very angry, swear.|A novel

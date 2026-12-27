@@ -1,0 +1,44 @@
+# A book from the list, the three ways of setting it, and the chapters.
+wait-for Two Languages
+expect Immensee
+expect Theodor Storm
+clean
+shot parallel-library
+tap Pinocchio
+wait-for Chapter 1 of 36
+clean
+shot parallel-stacked
+page next
+wait-idle
+page back
+wait-idle
+tap-id menu
+wait-for Side by side
+expect Text size
+clean
+shot parallel-menu
+tap-id beside
+wait-for Chapter 1 of 36
+page next
+wait-idle
+clean
+shot parallel-side-by-side
+tap-id menu
+tap-id chapters
+wait-for You are here
+clean
+shot parallel-chapters
+tap-id chapter-2
+wait-for Chapter 3 of 36
+# The page, the layout and the chapter are there after the app is closed.
+restart
+wait-for Chapter 3 of 36
+tap-id menu
+tap-id alone
+wait-for Read in English
+clean
+shot parallel-one-at-a-time
+tap-id swap
+wait-for Read in Italian
+clean
+shot parallel-swapped

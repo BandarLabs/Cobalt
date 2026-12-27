@@ -1,0 +1,15 @@
+with: rules
+heading: ^CHAPTER [XVI]+$
+part: = 15
+
+The lama; Teshoo Lama
+" In open-mouthed wonder the lama turned to this and that
+
+The old lady; The Sahiba
+" The old lady is, after all, intensely human, and lives to look upon life.
+
+The Curator
+" anybody who sought wisdom could ask the Curator to explain.
+
+The Jat
+" “They are all most holy and—most greedy,” said the Jat with bitterness.

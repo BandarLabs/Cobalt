@@ -1,0 +1,118 @@
+heading: ^CHAPTER [IVX]+\.$
+part: = 12
+shortest: 40
+
+Alice; Queen Alice
+A girl who climbs through the looking-glass over the chimney-piece.
+> In another moment Alice was through the glass
+" In another moment Alice was through the glass, and had jumped lightly down into the Looking-glass room.
+
+The black kitten; Kitty
+Alice's kitten, who has been playing with the wool.
+> it was the black kitten's fault entirely
+> Kitty sat very demurely on her knee
+
+Dinah
+Alice's old cat, the mother of the kittens.
+> The way Dinah washed her children's faces was this
+
+The Red Queen; Red Queen
+A chess queen who has come alive.
+> Here are the Red King and the Red Queen
++ A chess queen who runs hard to stay where she is, and sets Alice down as a pawn.
+> it takes all the running you can do, to keep in the same place
+> You can be the White Queen's Pawn
+" The Red Queen shook her head
+
+The Red King; Red King
+A chess king.
+> Here are the Red King and the Red Queen
++ A chess king asleep in the wood.
+> It's only the Red King snoring
+
+The White Queen; White Queen
+A chess queen with a child called Lily.
+> there are the White King and the White Queen sitting on the edge of the shovel
+> My precious Lily!
++ A chess queen who remembers what has not happened yet.
+> It's a poor sort of memory that only works backwards
+
+The White King; White King
+A chess king.
+> there are the White King and the White Queen sitting on the edge of the shovel
++ A chess king who has sent four thousand soldiers after an egg.
+> Four thousand two hundred and seven, that's the exact number
+
+The Tiger-lily; Tiger-lily
+A flower that can talk when there is anybody worth talking to.
+> We can talk," said the Tiger-lily: "when there's anybody worth talking to.
+
+The Rose; Rose
+A flower in the same garden, who finds Alice's petals untidy.
+> It isn't manners for us to begin, you know," said the Rose
+
+The Gnat; Gnat
+An insect the size of a chicken, who makes sad jokes.
+> about the size of a chicken
+> You shouldn't make jokes
+
+The Fawn; Fawn
+It walks with Alice through the wood where things have no names.
+> Just then a Fawn came wandering by
+
+Tweedledum
+A fat little man who speaks by contraries with his brother.
+> two fat little men
+> DUM
+" "Nohow!" 
+
+Tweedledee
+Tweedledum's brother, who recites a poem about oysters.
+> The sun was shining on the sea
+> giving his brother an affectionate hug
+
+The Walrus; Walrus
+He is in Tweedledee's poem, and weeps for the oysters.
+> 'I weep for you,' the Walrus said
+
+The Carpenter; Carpenter
+The Walrus's companion in the poem.
+> The Carpenter said nothing but
+
+The Sheep; Sheep
+She knits in a dark little shop.
+> an old Sheep, sitting in an arm-chair knitting
+
+Humpty Dumpty
+An egg on a wall, for whom words mean what he likes.
+> When I use a word," Humpty Dumpty said in rather a scornful tone, "it means just what I choose it to mean
+" "When I use a word," Humpty Dumpty said in rather a scornful tone, "it means just what I choose it to mean—neither more nor less."
+
+Haigha
+One of the White King's messengers, given to Anglo-Saxon attitudes.
+> His name is Haigha
+
+Hatta
+The White King's other messenger.
+> The other Messenger's called Hatta
+
+The Lion; Lion
+He fights the Unicorn for the White King's crown.
+> The Lion and the Unicorn were fighting for the crown
+
+The Unicorn; Unicorn
+He has always thought children were fabulous monsters.
+> I always thought they were fabulous monsters!" said the Unicorn
+
+The Red Knight; Red Knight
+He gallops up to take Alice prisoner, and falls off his horse.
+> You're my prisoner!
+
+The White Knight; White Knight; The Knight
+He sees Alice through the wood, falling off his horse, and shows her his inventions.
+> the White Knight
+> It's my own invention
+
+The Frog
+An old gardener at Alice's own door.
+> a very old Frog

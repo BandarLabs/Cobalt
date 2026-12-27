@@ -1,0 +1,992 @@
+0	Sirius	α	CMa
+1	Canopus	α	Car
+2	Arcturus	α	Boo
+3	Rigil Kentaurus	α	Cen
+4	Vega	α	Lyr
+5	Capella	α	Aur
+6	Rigel	β	Ori
+7	Procyon	α	CMi
+8	Achernar	α	Eri
+9	Betelgeuse	α	Ori
+10	Hadar	β	Cen
+11	Altair	α	Aql
+12	Acrux	α	Cru
+13	Aldebaran	α	Tau
+15	Spica	α	Vir
+16	Antares	α	Sco
+17	Pollux	β	Gem
+18	Fomalhaut	α	PsA
+19	Mimosa	β	Cru
+20	Deneb	α	Cyg
+21	Toliman	α	Cen
+22	Regulus	α	Leo
+23	Adhara	ε	CMa
+24	Castor	α	Gem
+25	Gacrux	γ	Cru
+26	Shaula	λ	Sco
+27	Bellatrix	γ	Ori
+28	Elnath	β	Tau
+29	Miaplacidus	β	Car
+30	Alnilam	ε	Ori
+31	Alnair	α	Gru
+32	Alnitak	ζ	Ori
+34	Alioth	ε	UMa
+35	Mirfak	α	Per
+36	Kaus Australis	ε	Sgr
+37	Dubhe	α	UMa
+38	Wezen	δ	CMa
+39	Alkaid	η	UMa
+40	Avior	ε	Car
+41	Sargas	θ	Sco
+42	Menkalinan	β	Aur
+43	Atria	α	TrA
+44	Alhena	γ	Gem
+45	Alsephina	δ	Vel
+46	Peacock	α	Pav
+47	Polaris	α	UMi
+48	Mirzam	β	CMa
+49	Alphard	α	Hya
+50	Hamal	α	Ari
+51	Algieba	γ	Leo
+52	Diphda	β	Cet
+53	Nunki	σ	Sgr
+54	Menkent	θ	Cen
+55	Alpheratz	α	And
+56	Mirach	β	And
+57	Saiph	κ	Ori
+58	Kochab	β	UMi
+59	Tiaki	β	Gru
+60	Rasalhague	α	Oph
+61	Algol	β	Per
+62	Almach	γ	And
+63	Denebola	β	Leo
+64	Cih	γ	Cas
+65		γ	Cen
+66	Naos	ζ	Pup
+67	Aspidiske	ι	Car
+68	Alphecca	α	CrB
+69	Suhail	λ	Vel
+70	Mizar	ζ	UMa
+71	Sadr	γ	Cyg
+72	Schedar	α	Cas
+73	Eltanin	γ	Dra
+74	Mintaka	δ	Ori
+75	Caph	β	Cas
+76		ε	Cen
+77	Dschubba	δ	Sco
+78	Larawag	ε	Sco
+79		α	Lup
+80		η	Cen
+81	Merak	β	UMa
+82	Izar	ε	Boo
+83	Enif	ε	Peg
+84		κ	Sco
+85	Ankaa	α	Phe
+86	Phecda	γ	UMa
+87	Sabik	η	Oph
+88	Scheat	β	Peg
+89	Aludra	η	CMa
+90	Alderamin	α	Cep
+91	Markeb	κ	Vel
+92	Aljanah	ε	Cyg
+93	Markab	α	Peg
+94	Menkar	α	Cet
+95		ζ	Oph
+96		ζ	Cen
+97	Zosma	δ	Leo
+98	Acrab	β	Sco
+99	Arneb	α	Lep
+100		δ	Cen
+101	Gienah	γ	Crv
+102	Ascella	ζ	Sgr
+103	Zubeneschamali	β	Lib
+104	Unukalhai	α	Ser
+105	Sheratan	β	Ari
+106	Phact	α	Col
+107	Mahasim	θ	Aur
+108	Kraz	β	Crv
+109	Ruchbah	δ	Cas
+110	Muphrid	η	Boo
+111		β	Lup
+112	Hassaleh	ι	Aur
+113		μ	Vel
+114		α	Mus
+115	Lesath	υ	Sco
+116		π	Pup
+117	Kaus Media	δ	Sgr
+118	Tarazed	γ	Aql
+119	Yed Prior	δ	Oph
+120	Athebyne	η	Dra
+121		θ	Car
+122	Porrima	γ	Vir
+123	Hatysa	ι	Ori
+124		ι	Cen
+125	Zubenelgenubi	α	Lib
+126	Cebalrai	β	Oph
+127	Cursa	β	Eri
+128	Kornephoros	β	Her
+129	Rasalgethi	α	Her
+130	Imai	δ	Cru
+131	Rastaban	β	Dra
+132		γ	Lup
+133	Nihal	β	Lep
+134		ζ	Her
+135		β	Hyi
+136	Paikauhale	τ	Sco
+137	Kaus Borealis	λ	Sgr
+138	Algenib	γ	Peg
+139	Tureis	ρ	Pup
+140		β	TrA
+141		ζ	Per
+142		β	Ara
+143		α	Ara
+144	Alcyone	η	Tau
+145	Castor B	α	Gem
+146	Vindemiatrix	ε	Vir
+147	Deneb Algedi	δ	Cap
+148		α	Hyi
+149	Fawaris	δ	Cyg
+150	Tejat	μ	Gem
+151		γ	TrA
+152		α	Tuc
+153	Acamar	θ	Eri
+154	Albaldah	π	Sgr
+155	Gomeisa	β	CMi
+156	Cor Caroli	α	CVn
+157	Fang	π	Sco
+158		ε	Per
+159	Alniyat	σ	Sco
+160	Sadalsuud	β	Aqr
+161		γ	Per
+162		υ	Car
+163	Matar	η	Peg
+164		τ	Pup
+165	Algorab	δ	Crv
+166	Sadalmelik	α	Aqr
+167	Zaurak	γ	Eri
+168	Tianguan	ζ	Tau
+169	Ras Elased Australis	ε	Leo
+170	Alnasl	γ	Sgr
+171		γ	Hya
+173	Okab	ζ	Aql
+174		β	Tri
+175		ψ	UMa
+176	Pherkad	γ	UMi
+177	Xamidimura	μ	Sco
+178	Aldhanab	γ	Gru
+179		δ	Per
+180	Furud	ζ	CMa
+182		ε	Crv
+183	Almaaz	ε	Aur
+184		β	Mus
+185	Seginus	γ	Boo
+186	Albireo	β	Cyg
+187	Dabih	β	Cap
+188	Mebsuta	ε	Gem
+189	Tania Australis	μ	UMa
+190	Altais	δ	Dra
+191		η	Sgr
+192		ζ	Hya
+193		ν	Hya
+194		λ	Cen
+195		α	Ind
+196	Wazn	β	Col
+197	Talitha	ι	UMa
+198		ζ	Ara
+199	Sarin	δ	Her
+200		κ	Cen
+201		α	Lyn
+203		π	Her
+204		ν	Pup
+205		θ	UMa
+206	Aldhibah	ζ	Dra
+207		φ	Sgr
+208	Haedus	η	Aur
+209		α	Cir
+210	Tabit	π	Ori
+211		ε	Lep
+212		κ	Oph
+213	Fuyue		Sco
+214		ζ	Cyg
+215	Errai	γ	Cep
+216		δ	Lup
+217	Yed Posterior	ε	Oph
+218		η	Ser
+219	Alfirk	β	Cep
+220		α	Pic
+221		θ	Aql
+222		σ	Pup
+223		π	Hya
+224	Brachium	σ	Lib
+225	Sulafat	γ	Lyr
+226		γ	Hyi
+227		δ	And
+228		θ	Oph
+229	Skat	δ	Aqr
+230		μ	Lep
+231		ω	Car
+232	Edasich	ι	Dra
+233		α	Dor
+235	Propus	η	Gem
+236		γ	Ara
+237		β	Phe
+238		ρ	Per
+239	Megrez	δ	UMa
+240		η	Sco
+241		ν	Oph
+242		τ	Sgr
+243		α	Ret
+244	Chertan	θ	Leo
+245	Azmidi	ξ	Pup
+246	Segin	ε	Cas
+247		η	Ori
+248	Alzirr	ξ	Gem
+249	Muscida	ο	UMa
+250		δ	Aql
+251		ε	Lup
+252	Ashlesha	ε	Hya
+253	Heze	ζ	Vir
+254	Meissa	λ	Ori
+256	Minelauva	δ	Vir
+257		ζ	Cep
+258	Chamukuy	θ	Tau
+260		γ	Phe
+261		λ	Tau
+262		ν	Cen
+263		ζ	Lup
+264		η	Cep
+265	Homam	ζ	Peg
+266	Mothallah	α	Tri
+267		η	Lup
+268		μ	Her
+269		β	Pav
+271	Adhafera	ζ	Leo
+272		λ	Aql
+273	Tania Borealis	λ	UMa
+274	Achird	η	Cas
+275		η	Cet
+276		χ	Car
+277		δ	Boo
+278	Kaffaljidhma	γ	Cet
+279		μ	Cen
+280		η	Leo
+281		η	Her
+282		τ	Cet
+283	Nganurganity	σ	CMa
+284	Alula Borealis	ν	UMa
+285	Nekkar	β	Boo
+286		α	Tel
+287		ε	Gru
+288		κ	CMa
+289	Wasat	δ	Gem
+290		ι	Cep
+291		γ	Sge
+292	Sadalbari	μ	Peg
+293	Rana	δ	Eri
+294	Subra	ο	Leo
+295		φ	Vel
+296		γ	Vir
+297	Sheliak	β	Lyr
+299	Biham	θ	Peg
+300	Ain	ε	Tau
+301	Tarf	β	Cnc
+302		ξ	Hya
+303		μ	Ser
+304		ξ	Ser
+306		ζ	Lep
+307		ι	Lup
+308		χ	Dra
+309		δ	Pav
+310		ι	Cet
+311		φ	Eri
+312		δ	Crt
+313	Pipirima	μ	Sco
+314		κ	Gem
+315	Alkaphrah	κ	UMa
+316		ρ	Boo
+318		λ	Gem
+319	Algedi	α	Cap
+320	Nembus		And
+321		τ	Ori
+322		γ	Lep
+323	Zavijava	β	Vir
+324	Ginan	ε	Cru
+325		θ	Cet
+326		θ	Gem
+327		ο	Vel
+328		ψ	Vel
+329		υ	Lib
+330		δ	Ara
+331	Bharani		Ari
+332		ο	Tau
+333		λ	Hya
+334		δ	Mus
+335		η	Pav
+336	Alpherg	η	Psc
+337	Atlas		Tau
+340		ο	And
+341		λ	Mus
+342	Rotanev	β	Del
+343	Prima Hyadum	γ	Tau
+345		β	Ser
+346		θ	Ara
+348	Nusakan	β	CrB
+349		τ	Lib
+350	Thuban	α	Dra
+351		β	Ind
+353		α	Pyx
+354		δ	Sge
+356	Fulu	ζ	Cas
+357		χ	Eri
+358	Saclateni	ζ	Aur
+360	Taiyangshou	χ	UMa
+361	Nashira	γ	Cap
+363		ξ	Her
+364		γ	Psc
+366		η	Lep
+368		ε	Ser
+370	Alshain	β	Aql
+371	Ran	ε	Eri
+372	Electra		Tau
+373		δ	Aur
+374		ξ	Cyg
+375		ξ	Tau
+377	Grumium	ξ	Dra
+378		ν	Oct
+379		λ	Aqr
+380	Baten Kaitos	ζ	Cet
+381		γ	Her
+382		τ	Cyg
+384		γ	Oph
+385		β	Dor
+386		δ	Lep
+387		β	Mon
+388		ο	Sgr
+390		α	Lac
+391	Miram	η	Per
+392		ν	Per
+393	Secunda Hyadum	δ	Tau
+394		σ	Ori
+395		β	Vol
+397		η	Ara
+398	Sualocin	α	Del
+399		ζ	Cap
+400		ι	Peg
+402		ι	Gem
+403		υ	UMa
+405		ζ	Boo
+406	Albali	ε	Aqr
+407	Misam	κ	Per
+408	Praecipua		LMi
+409	Dalim	α	For
+411		δ	Ser
+412		κ	Cyg
+414	Theemin	υ	Eri
+416		γ	CrB
+417		λ	And
+418	Alrescha	α	Psc
+420	Giausar	λ	Dra
+421	Marfik	λ	Oph
+422		ι	Her
+423		μ	Hya
+424		φ	Cen
+425		α	Aps
+426		β	Ret
+427	Atik	ο	Per
+430		ρ	Leo
+432		γ	Mus
+433		ο	Her
+434	Polis	μ	Sgr
+435		ε	Dra
+436		α	Hor
+437		β	Pic
+438		δ	Col
+440		κ	Dra
+441		τ	Cen
+442		γ	Ser
+444		α	Sct
+445		μ	And
+446	Sceptrum		Eri
+447		ε	Col
+448		δ	TrA
+449		γ	Aps
+450		θ	Her
+451	Sadachbia	γ	Aqr
+452	Maia		Tau
+455		μ	Vir
+456	Iklil	ρ	Sco
+457		η	Aql
+458		ε	Phe
+459	Mesarthim	γ	Ari
+460	Rasalas	μ	Leo
+462		ι	Gru
+463	Azha	η	Eri
+465		θ	Hya
+466	Zaniah	η	Vir
+467		η	Cyg
+468	Ukdah	ι	Hya
+469		π	Cen
+471		ν	Tau
+473		σ	Cen
+474		π	Lup
+475	Zubenelhakrabi	γ	Lib
+476		τ	Her
+477		ε	Her
+479	Kitalpha	α	Equ
+480		κ	Phe
+481		δ	Phe
+482		τ	Per
+483		ν	Eri
+484		ζ	Vol
+488	Wurren	ζ	Phe
+489		α	Mon
+491	Asellus Australis	δ	Cnc
+492		ν	Cyg
+495		ζ	UMa
+497		η	Col
+500	Arkab Prior	β	Sgr
+501	Rukbat	α	Sgr
+504	Beemim		Eri
+505		ν	Aur
+506		δ	Vol
+507		β	Pyx
+508		ρ	Cen
+509		χ	Lup
+510		ε	Pav
+512		λ	Peg
+513	Menkib	ξ	Per
+514		ρ	Cyg
+515		υ	Cet
+516		γ	Mon
+518	Alcor		UMa
+519		γ	Tuc
+520		α	Vol
+521		ι	Leo
+522	Jabbah	ν	Sco
+523		φ	Per
+524		μ	Eri
+525	Mekbuda	ζ	Gem
+526		ω	CMa
+528		θ	Dra
+530		ζ	Pav
+532		γ	Pyx
+533	Alchiba	α	Crv
+534		ε	Aql
+536		γ	Tri
+537		β	Cam
+538		ι	Cnc
+541	Aldulfin	ε	Del
+542		ω	Psc
+543	Beid	ο	Eri
+544		ν	Vir
+545		θ	Boo
+546		η	Aqr
+547		ι	Per
+548		α	Cha
+550		σ	Leo
+551		υ	Boo
+552		ψ	Cen
+553		ρ	Lup
+556		υ	Gem
+557		γ	Crt
+558		ε	Mus
+559		ζ	Cru
+562	Syrma	ι	Vir
+563		λ	Lup
+564		β	Cir
+565		δ	Cep
+566		ζ	And
+567		δ	Hyi
+568		δ	Cet
+570		θ	CMa
+572	Alkes	α	Crt
+574		θ	Cap
+577	Gudja	κ	Ser
+578	Titawin	υ	And
+579		θ	Per
+581		ζ	Tel
+582		β	CrA
+583		ι	Eri
+584	Muliphein	γ	CMa
+586	Zhang	υ	Hya
+587		γ	Cha
+589		ε	TrA
+590	Meridiana	α	CrA
+591		ζ	Gru
+592		ε	Hyi
+593		μ	Per
+594		μ	Ori
+595		ο	Vir
+596		ι	Sgr
+597		ω	Cap
+600		ν	Gem
+601		θ	Lib
+602		ψ	Cap
+603		β	Oct
+604		ι	Psc
+606	Merope		Tau
+607		δ	Hya
+608		η	Cru
+609		θ	CrB
+610		ε	CrB
+611		κ	Peg
+613		δ	Mon
+614		ρ	Her
+615		κ	And
+617		ρ	Gem
+619		κ	Cas
+621	Ancha	θ	Aqr
+622	Kang	κ	Vir
+623	Xuange	λ	Boo
+625		ε	Cep
+626		ε	PsA
+631		β	LMi
+632		σ	Her
+633		ξ	Peg
+634		δ	PsA
+637		ε	UMi
+638		θ	Cep
+639		γ	Pav
+643		θ	Lup
+644		χ	Oph
+645		φ	Dra
+646		β	Sct
+647		λ	Pav
+650		σ	Cyg
+651		φ	Aqr
+652		ζ	Tuc
+653		σ	Gem
+654		β	Com
+656		τ	Vir
+657		φ	Her
+658		β	Aps
+659		γ	CrA
+660		μ	Cep
+663		κ	Eri
+664		π	Cet
+665		β	Cha
+666	Chara	β	CVn
+668		ο	Ser
+670		κ	Tuc
+671		λ	Per
+674		λ	Eri
+675	Alsciaukat		Lyn
+678		ν	Cep
+679		φ	And
+680	Torcular	ο	Psc
+681	82 G. Eri		Eri
+683		γ	Dor
+684		α	Cam
+685	Acubens	α	Cnc
+688	Kurhah	ξ	Cep
+689		ε	Psc
+690		μ	Cet
+691		μ	Tau
+693		τ	Tau
+695		μ	Lup
+696	Arkab Posterior	β	Sgr
+698		θ	Psc
+699		υ	Tau
+701		α	Ant
+704		ι	Cap
+706		θ	Gru
+708		λ	Lep
+710		β	Hya
+711		ζ	UMi
+712		φ	Oph
+713		ι	Aqr
+714		β	PsA
+715		ι	And
+716		α	Scl
+718	Taygeta		Tau
+721		π	Aur
+722		η	Hya
+724		υ	Leo
+726		η	Crv
+730		δ	Oct
+731	Alkalurops	μ	Boo
+734		ψ	Per
+737		κ	Aur
+739	Alterf	λ	Leo
+741	Diadem	α	Com
+743		ο	Lup
+744		ν	Ser
+745		γ	CMi
+746	Alula Australis	ξ	UMa
+749	Guniibuu		Oph
+750		π	Pav
+751		κ	Lyr
+752		π	And
+753		ε	And
+754		θ	Cas
+755		δ	Dor
+757		θ	Cha
+761		ω	Lup
+762		σ	Oph
+767	Botein	δ	Ari
+771		ε	Vol
+772		ρ	Hya
+773		γ	Com
+775	Yildun	δ	UMi
+776		ξ	Pav
+777		θ	Lyr
+778		ι	PsA
+780		η	Phe
+782		σ	Per
+784		ω	Eri
+785		κ	Lep
+786		γ	Col
+787		ι	CMa
+788		ζ	Mon
+789		χ	Cen
+790		ι	Aql
+792		κ	Col
+793		τ	CMa
+797		θ	Vir
+798		κ	Cep
+800		β	Scl
+801		ψ	Phe
+805		ε	Mon
+809		ι	Oph
+810		ξ	Oph
+811	Sham	α	Sge
+812		β	Sge
+813		θ	Ind
+814		η	And
+815		ο	Pup
+817		κ	Pav
+818		δ	Ind
+820		τ	Gem
+822	Maasym	λ	Her
+823		ν	Her
+824		υ	Cyg
+825		π	Cep
+827		γ	Scl
+828		ν	Ori
+835		λ	Ser
+837		β	Lac
+838	Alkarab	υ	Peg
+839		π	Eri
+840	Keid	ο	Eri
+842	Aladfar	η	Lyr
+845		δ	Del
+848		δ	Psc
+849		ε	Ret
+850		α	Cae
+855		σ	Lup
+856	Anser	α	Vul
+857		ν	Psc
+858		β	For
+859		ι	Lep
+860		ξ	Ori
+861	Minchir	σ	Hya
+865		φ	Leo
+866		ω	Oph
+867		τ	Dra
+868		μ	Aql
+869		ι	Cas
+871		ρ	Ori
+873		β	Crt
+875		ε	Nor
+876		γ	PsA
+880		λ	CMa
+884		κ	Leo
+887		σ	Boo
+889		δ	Equ
+890		λ	Gru
+891		ο	Cas
+892		γ	Ret
+895		α	Sex
+896		γ	Cir
+897		ψ	Oph
+898	Fumalsamakah	β	Psc
+907		θ	Cyg
+910		λ	Psc
+912		ε	Tuc
+913		ω	Ori
+914		γ	Pic
+918		τ	Boo
+920		ν	Aqr
+922		μ	PsA
+925		σ	And
+926		τ	Psc
+927		τ	Aur
+928		ε	Ant
+930		ι	Ser
+931		ρ	Dra
+932		η	Ind
+933		ε	Cap
+934		δ	Tuc
+935		ρ	Cas
+936	Lilii Borea		Ari
+939	Khambalia	λ	Vir
+940		ψ	Boo
+941		ε	Tel
+942		υ	Sgr
+947		ν	And
+953		λ	Cyg
+960		ξ	Boo
+971		φ	UMa
+973		ο	Sco
+979		δ	Ret
+984		σ	Ara
+988	Cujam	ω	Her
+989		ρ	Oph
+990	Dziban	ψ	Dra
+992		δ	CrA
+1000		μ	Oph
+1001	Salm	τ	Peg
+1002		μ	Phe
+1004		γ	Cam
+1010		δ	CrB
+1014		δ	Scl
+1017		ι	Ant
+1018		ο	Boo
+1020		χ	Her
+1021		π	Dra
+1023		θ	And
+1024		ξ	Psc
+1025		ω	Per
+1030	Castula	υ	Cas
+1032		ι	Tau
+1033		υ	Ori
+1034		κ	Pyx
+1035		χ	Leo
+1039		λ	Cru
+1040		υ	Oph
+1041		ζ	Ser
+1042		θ	CrA
+1043	Alya	θ	Ser
+1044		ε	Ari
+1054		ν	Pav
+1055		ο	Dra
+1056		ψ	Peg
+1066		ν	Aql
+1067		ζ	Del
+1071		ρ	Tau
+1079		π	Vir
+1080		η	Nor
+1081		χ	Psc
+1082		χ	Cet
+1084		π	CMa
+1086	Asellus Borealis	γ	Cnc
+1088		ω	UMa
+1089		χ	Vir
+1094		ζ	Sct
+1096		φ	Psc
+1100		θ	Lep
+1101	Tegmine	ζ	Cnc
+1102		τ	UMa
+1104		γ	Sct
+1106	Alsafi	σ	Dra
+1107		γ	Mic
+1108		χ	Cas
+1110		ν	For
+1111		π	Per
+1114		π	Leo
+1119		φ	Cyg
+1120	Bunda	ξ	Aqr
+1122		π	Tau
+1123		λ	Aur
+1128		ι	Cru
+1129	Azelfafage	π	Cyg
+1130		ε	Ind
+1131		ι	Phe
+1133		θ	Crt
+1134		ο	Hya
+1136		δ	Sct
+1137	Terebellum	ω	Sgr
+1138		γ	Equ
+1141		λ	Cet
+1142		κ	Ret
+1144		ζ	Dor
+1146		χ	Aur
+1147		θ	Pyx
+1148		λ	Pyx
+1149		ζ	Crt
+1152	Libertas	ξ	Aql
+1153		ε	Mic
+1155		ψ	Cas
+1157		υ	Aur
+1158		δ	Pic
+1167		υ	Her
+1169		κ	Cap
+1174		δ	Nor
+1175		τ	CrB
+1176		μ	Aqr
+1177		λ	Cas
+1178		υ	Psc
+1179		σ	Cet
+1185		ρ	UMa
+1188		ρ	Ser
+1190		ζ	CrA
+1193		ο	Aqr
+1196		μ	Mus
+1198		ι	Boo
+1199		κ	Lib
+1202		ο	Cep
+1204		ν	Hyi
+1205	Angetenar	τ	Eri
+1217		ζ	Aps
+1218		λ	Ara
+1228		ψ	Vir
+1229		ω	Dra
+1230		τ	Oph
+1234	Alshat	ν	Cap
+1235		ρ	Cap
+1237		θ	Oct
+1246		θ	Ant
+1249		σ	Vir
+1257		χ	Peg
+1258		λ	Ari
+1262		η	Mus
+1263		κ	CrB
+1270		ξ	Cas
+1272	Zibal	ζ	Eri
+1275		ψ	Eri
+1281	Alula Australis B	ξ	UMa
+1287		ω	Boo
+1293		π	Aqr
+1294		ο	Peg
+1296		θ	Dor
+1297		ο	Col
+1301		ε	Crt
+1302	Elgafar	φ	Vir
+1307		μ	Aur
+1316		π	Ser
+1317		σ	Ser
+1320	Fafnir		Dra
+1321		υ	Dra
+1322		η	Cap
+1324		σ	Aqr
+1328		ω	And
+1329		ε	Cet
+1330		ζ	Hyi
+1341		η	Sct
+1342		ε	CrA
+1343		μ	Psc
+1345		δ	Tri
+1352		ξ	Vir
+1354	Graffias	ξ	Sco
+1359		ρ	Gru
+1360		η	Gru
+1367		ε	Cir
+1370		λ	Tel
+1371		η	Scl
+1374		ζ	Pyx
+1379		ξ	CrB
+1380		μ	Nor
+1385	Ainalrami	ν	Sgr
+1386		ψ	Sgr
+1387		ρ	Pav
+1388		ν	Peg
+1389	Adhil	ξ	And
+1390		ν	Cet
+1391		ζ	Ari
+1395		δ	Pyx
+1401		ρ	Cet
+1404		λ	Col
+1406		ε	Cha
+1407		ρ	Vir
+1411		ε	Sct
+1413		ι	Tel
+1414		τ	Cas
+1416		σ	Cas
+1421	Jishui	ο	Gem
+1428		η	Aps
+1432		α	Mic
+1435		ν	Cas
+1442	Acrab B	β	Sco
+1443		ζ	TrA
+1445		ζ	Ind
+1456		δ	Lib
+1459		μ	Dra
+1460		ψ	Cyg
+1463		ν	Tuc
+1464		ρ	Peg
+1477		ε	Lib
+1483		δ	Hor
+1486		ω	Aur
+1500		ψ	Sco
+1501		κ	Aql
+1502		ξ	Tel
+1506		χ	Aqr
+1512		χ	Gem
+1514	Felis		Hya
+1517		ψ	Hya
+1520		λ	Lyr
+1521		ρ	Aql
+1523		τ	PsA
+1524		π	Cas
+1525		φ	Cas
+1529		τ	Leo
+1532		κ	Nor
+1533		η	UMi
+1537		κ	Psc
+1539		τ	And
+1541		ω	For
+1545		ξ	Aur
+1553		ν	Phe
+1554		ω	Cas
+1556		ι	Ret
+1557		φ	Tau
+1558		ξ	Col
+1559		φ	Gem
+1569		ψ	And
+1572		β	Hor
+1582		ι	CrB
+1584	Alya B	θ	Ser
+1590		δ	For
+1597		ε	CMi
+1599		ω	Hya
+1601		ξ	Leo
+1607		η	CrB
+1612		υ	PsA
+1617	Elkurud	θ	Col
+1619		μ	CMa
+1625		θ	UMi
+1626		ξ	Sco
+1627	Marsic	κ	Her
+1632		γ	CrA
+1636		η	Tuc
+1677	Chalawan		UMa
+1713	Situla	κ	Aqr
+1715	Pleione		Tau
+1765	Guniibuu B		Oph
+1871	Cervantes	μ	Ara
+1875	Albireo B	β	Cyg
+1965	Nahn	ξ	Cnc
+2073	Revati	ζ	Psc
+2112	Veritate		And
+2126	Taiyi		Dra
+2555	Intercrus		UMa
+2612	La Superba		CVn
+2632	Tianyi		Dra
+2681	Celaeno		Tau
+2706	Polaris Australis	σ	Oct
+2710	Helvetios		Peg
+2899	Musica		Del
+3263	Cor Caroli B	α	CVn
+3333	Alrakis	μ	Dra
+3746	96 G. Psc		Psc
+3837	Alruba		Dra
+3851	p Eridani		Eri
+3857	Asterope		Tau
+3881	Merga		Boo
+3984	Tonatiuh		Cam
+4010	268 G. Cet		Cet
+4064	p Eridani		Eri
+4125	Dziban B	ψ	Dra
+4619	Piautos	λ	Cnc
+4836	Copernicus	ρ	Cnc
+5261	Xihe		Lyr
+6651	Marsic B	κ	Her
+6663	Gumala		Sgr
+6933	Citalá		Mon
+6936	Meleph	ε	Cnc
+8103	Groombridge 1830		UMa
+8160	Mago		Cam
+8248	Revati B	ζ	Psc
+8321	Chechia		Aql
+8385	Formosa		Leo
+8527	Mira	ο	Cet

@@ -1,0 +1,43 @@
+heading: ^[IVX]+$
+part: = 9
+
+Mrs. Prest
+A friend in Venice who gives the man who tells the story his plan.
+> I had taken Mrs. Prest into my confidence
+> Venice
+
+Jeffrey Aspern; Aspern
+A great American poet, long dead, whose papers the story turns on.
+> Jeffrey Aspern
+> papers
+
+Miss Bordereau; Juliana
+A very old woman, once loved by Aspern, who lives hidden away in Venice.
+> The old woman
+> Juliana lives out of the world as much as it is possible to live
+> Venice
+
+John Cumnor
+An English editor, who worships the poet as much as the man who tells the story.
+> my English fellow worshipper John Cumnor
+
+Miss Tita; Tita Bordereau
+Miss Bordereau's niece, a tall, timid woman no longer young.
+> the name of this high tremulous spinster
+
+The maidservant; Olimpia
+The Bordereaus' maid, small, red-haired and very young.
+> by a little red-headed, white-faced maidservant, who was very young
+
+Pasquale; My servant {my servant, who is a wonderfully handy fellow}
+The manservant of the man who tells the story.
+> my servant
+> Pasquale
+
+The doctor {the doctor}
+An old friend of the two women, who has given up practice.
+> of a certain doctor, very clever, who was so kind
+
+Pochintesta
+A lawyer who once wrote a poem to Miss Bordereau.
+> of the avvocato Pochintesta, who wrote beautiful poems and had addressed one to her aunt

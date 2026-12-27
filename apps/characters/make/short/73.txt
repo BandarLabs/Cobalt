@@ -1,0 +1,64 @@
+heading: ^Chapter [IVX]+\.$
+part: = 24
+
+The youth; Henry; Henry Fleming; Fleming
+A young private in a new regiment, who does not know whether he will stand or run in his first battle.
+> The youth was in a little trance of astonishment
+> he would not run from a battle
+" The youth was in a little trance of astonishment.
+
+The tall soldier; Jim Conklin; Jim
+A calm soldier of the same company, who brings the news that the army is to move.
+> Once a certain tall soldier developed virtues and went resolutely to wash a shirt
+> too hot for Jim Conklin
+" Once a certain tall soldier developed virtues and went resolutely to wash a shirt.
+
+The loud soldier; Wilson; The friend {The friend}
+A soldier of the same company, who boasts and quarrels.
+> "Oh, you think you know—" began the loud soldier with scorn
++ A soldier of the same company. Since his first battle he is quiet and helpful.
+> He was no more a loud young soldier
+" "Oh, you think you know—" began the loud soldier with scorn.
+
+Henry's mother [His mother]
+She keeps the farm, and did not want him to enlist.
+> But his mother had discouraged him
+> "Henry, don't you be a fool," his mother had replied
+" But his mother had discouraged him.
+@ 1-1
+
+The colonel
+He commands the regiment, on a gigantic horse.
+> the gigantic figure of the colonel on a gigantic horse
+
+The lieutenant; The young lieutenant
+A young officer of the youth's company, free with his sword and his oaths.
+> He was surprised presently by the young lieutenant of his company
+
+The captain {The captain of the company}
+The commander of the youth's company.
+> The captain of the company, tucking his sword under his arm
+" The captain of the company, tucking his sword under his arm, produced a handkerchief and began to bind with it the lieutenant's wound.
+@ 4-24
+
+The spectral soldier
+A man who walks among the wounded, staring into the unknown.
+> the spectral soldier who was staring into the unknown
+
+The tattered man; The tattered soldier
+A wounded man who walks beside the youth and asks him where he is hit.
+> tattered man
+> Where yeh hit
+
+Tom Jamison
+A neighbour of the tattered man's at home.
+> "Yeh know Tom Jamison, he lives next door t' me up home
+
+The man of the cheery voice; The owner of the cheery voice
+A stranger who guides the youth back to his regiment in the dark.
+> At last he heard a cheery voice near his shoulder
+
+The corporal {the corporal}; Simpson
+He looks after the youth's head by the fire.
+> I'll call Simpson
+> the corporal

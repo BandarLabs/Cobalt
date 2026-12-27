@@ -1,0 +1,15 @@
+[package]
+name = "kobo-classics"
+description = "Public-domain books found, fetched and cut into readings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-doc = { path = "../kobo-doc" }
+kobo-sdk = { path = "../kobo-sdk" }
+
+[lints]
+workspace = true

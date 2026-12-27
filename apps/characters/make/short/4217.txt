@@ -1,0 +1,9 @@
+with: rules
+heading: ^ *Chapter [XVIL]+$
+part: = 5
+
+Dante; Mrs Riordan
+" Dante had two brushes in her press.
+
+Temple
+" —I’m a believer in universal brotherhood, said Temple, glancing about him out of his dark oval eyes.

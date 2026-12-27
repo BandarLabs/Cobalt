@@ -1,0 +1,96 @@
+# sweep: --seed-root apps/instalments/fixtures/reading
+# The Hound of the Baskervilles is on the reader with three parts read. The
+# fourth was left on its last page, which is where the app opens. The page of
+# the day is drawn, so what is on it is looked for by its actions.
+wait-for End of part 4 of 14
+wait-idle
+expect Part 5 is for
+clean
+shot instalments-last-page
+# Going on from the last page ends the part and the day. Reading ahead is one
+# tap.
+tap-id reader-forward
+wait-for-id read
+expect-missing End of part 4
+clean
+shot instalments-day-done
+tap-id read
+wait-for Part 5 of 14
+wait-idle
+clean
+shot instalments-first-page
+tap-id reader-forward
+wait-idle
+tap-id reader-controls
+wait-idle
+clean
+shot instalments-controls
+tap-id reader-controls
+wait-idle
+# Closing the part early keeps it for later.
+tap Back
+wait-for-id mark-read
+clean
+shot instalments-half-read
+# The list opens on the page with the next part in it.
+tap-id parts
+wait-for Next
+expect Part 4. Read
+clean
+shot instalments-parts
+# A later part asks before it leaves any out.
+tap-id part-6
+wait-for Go on to part 6
+expect Part 5 is marked as left out.
+clean
+shot instalments-go-on
+tap Stay
+wait-for Next
+tap Back
+wait-for-id schedule
+# The length and the days can be changed at any part.
+tap-id schedule
+wait-for Minutes a part
+clean
+shot instalments-schedule-later
+tap-id length-10
+wait-idle
+tap-id weekday-6
+wait-idle
+expect parts, the last for
+clean
+tap-id length-20
+wait-idle
+tap Back
+wait-for-id mark-read
+# Marked as read by hand, it is behind the reader too.
+tap-id mark-read
+wait-idle
+clean
+tap-id parts
+wait-for Next
+expect Part 5. Read
+tap Back
+# The other novels, with the one on the reader found under its own heading.
+wait-for-id novels
+tap-id novels
+wait-for-id here
+tap-id here
+wait-for On this reader
+clean
+shot instalments-here
+tap-id novel-2852
+wait-for-id start
+clean
+shot instalments-novel-part-way
+# Removing one asks first.
+tap-id remove
+wait-for Remove The Hound of the Baskervilles?
+clean
+shot instalments-remove
+tap Keep
+wait-for-id start
+# The app opened again comes back to the novel being read.
+restart
+wait-for-id read
+clean

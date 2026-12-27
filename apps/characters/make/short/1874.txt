@@ -1,0 +1,18 @@
+with: rules
+heading: ^Chapter [XVI]+\.
+part: = 14
+
+Mother
+" Mother made a piece of poetry to amuse him while the pie was being made.
+
+Father
+" They also had a Father who was just perfect--never cross, never unjust, and always ready for a game
+
+The old gentleman
+" He was a very nice-looking old gentleman, and he looked as if he were nice, too, which is not at all the same thing.
+
+The Station Master
+" “So I've caught you at last, have I, you young thief?” said the Station Master.
+
+The Russian; The Russian gentleman
+" She spoke again in French to the Russian, and everyone could see the surprise and pleasure and gratitude in his eyes.

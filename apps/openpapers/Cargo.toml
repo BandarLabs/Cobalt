@@ -1,0 +1,17 @@
+[package]
+name = "kobo-openpapers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-bookview = { path = "../../crates/kobo-bookview", features = ["raster"] }
+kobo-json = { path = "../../crates/kobo-json" }
+kobo-read = { path = "../../crates/kobo-read" }
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-xml = { path = "../../crates/kobo-xml" }
+
+[lints]
+workspace = true

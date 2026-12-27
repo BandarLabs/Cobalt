@@ -1,0 +1,11 @@
+{
+  "id": "mahjong",
+  "display_name": "Mahjong Solitaire",
+  "short_label": "Mahjong",
+  "summary": "Clear six layouts of mahjong tiles by matching free pairs, in numbered deals that can all be won.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "stack",
+  "capabilities": [],
+  "page_description": "Six layouts of 82 to 132 tiles, with bamboo, circles, characters, winds and dragons drawn large enough to read at a glance. Tiles that are not free yet are printed on grey, or all alike if you prefer. The pair you took last is shown, a hint says whether a win is still open, and undo goes back to the first move, even after closing the app. Every numbered deal has at least one way to win it, and so has every shuffle. Works offline."
+}
