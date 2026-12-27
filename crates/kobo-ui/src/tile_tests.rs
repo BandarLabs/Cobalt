@@ -28,7 +28,7 @@ fn a_square_icons_badge_stays_inside_its_tap_target_without_moving_the_label() {
             let badge = layout
                 .nodes
                 .iter()
-                .find(|n| n.kind == LayoutKind::TileBadge)
+                .find(|n| n.kind == LayoutKind::TileCount)
                 .unwrap();
             let tile = layout.rect_of_action(ActionId(1)).unwrap();
             assert_eq!(
@@ -52,6 +52,45 @@ fn a_square_icons_badge_stays_inside_its_tap_target_without_moving_the_label() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn an_app_count_is_a_solid_disc_with_a_contrasting_digit_in_both_schemes() {
+    let mut screen = grid(1);
+    let Node::TileGrid { tiles, .. } = &mut screen.nodes[0] else {
+        unreachable!()
+    };
+    tiles[0].badge = "5".to_owned();
+    let metrics = CLARA_BW_METRICS;
+    for (scheme, ground, fill) in [
+        (Scheme::Light, tone::PAPER, tone::INK),
+        (Scheme::Dark, tone::INK, tone::PAPER),
+    ] {
+        let chrome = Chrome::measuring(false).with_scheme(scheme);
+        let badge = screen
+            .layout_with(&metrics, &chrome)
+            .nodes
+            .into_iter()
+            .find(|n| n.kind == LayoutKind::TileCount)
+            .unwrap()
+            .rect;
+        assert_eq!(badge.width, badge.height);
+        let mut surface = Surface::new(metrics.width as usize, metrics.height as usize);
+        render_with(&screen, &metrics, &chrome, &mut surface, None);
+        let pixel = |x: i32, y: i32| {
+            surface.pixels[(badge.y + y) as usize * surface.width + (badge.x + x) as usize]
+        };
+        let radius = badge.height / 2;
+        assert_eq!(pixel(0, 0), ground);
+        assert_eq!(pixel(radius / 3, radius), fill);
+        let inside = radius / 2..radius + radius / 2;
+        assert!(
+            inside
+                .clone()
+                .any(|y| inside.clone().any(|x| pixel(x, y) == ground)),
+            "missing digit on {scheme:?}"
+        );
     }
 }
 

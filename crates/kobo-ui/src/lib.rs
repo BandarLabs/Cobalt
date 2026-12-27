@@ -7334,6 +7334,8 @@ pub enum LayoutKind {
     TileState(TileState),
     /// A count or a word in the tile's leading corner, in the same chip.
     TileBadge,
+    /// A count on a square app icon, reversed out of a solid disc.
+    TileCount,
     TileGlyph(Glyph),
     /// A disabled card tile's icon.
     TileGlyphMuted(Glyph),
@@ -12460,33 +12462,46 @@ fn layout_node(
                 }
                 if !tile.badge.is_empty() {
                     let badge: String = tile.badge.chars().take(TILE_BADGE_LIMIT).collect();
-                    let width =
-                        max_i32(chip, measure_text(&badge, FontSize::Caption).0 + inset * 2);
-                    // A small icon can be a long way from the corner of
-                    // its tile. Keep the count beside it when it fits.
-                    let beside = (cell - mark_width) / 2 + mark_width + inset / 2;
-                    let (x, y) = if *shape == TileShape::Square
+                    // Keep an app's count close to its icon. A cover or
+                    // a tile with a state keeps its paired corner chips.
+                    let digits = badge.strip_suffix('+').unwrap_or(&badge);
+                    let count = *shape == TileShape::Square
                         && tile.picture.is_none()
                         && tile.state == TileState::Normal
-                        && beside + width + chip_inset <= cell
-                        && chip <= mark_height
-                    {
-                        (
-                            cell_x + beside,
-                            (group_y - chip / 3).max(cell_y + chip_inset),
-                        )
+                        && !digits.is_empty()
+                        && digits.bytes().all(|byte| byte.is_ascii_digit());
+                    let height = if count { caption + inset / 2 } else { chip };
+                    let width = if count && badge.len() == 1 {
+                        height
                     } else {
-                        (cell_x + chip_inset, cell_y + chip_inset)
+                        max_i32(
+                            height,
+                            measure_text(&badge, FontSize::Caption).0 + inset * 2,
+                        )
                     };
+                    let beside = (cell - mark_width) / 2 + mark_width;
+                    let (x, y) =
+                        if count && beside + width + chip_inset <= cell && height <= mark_height {
+                            (
+                                cell_x + beside,
+                                (group_y - height / 4).max(cell_y + chip_inset),
+                            )
+                        } else {
+                            (cell_x + chip_inset, cell_y + chip_inset)
+                        };
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
                             x,
                             y,
                             width,
-                            height: chip,
+                            height,
                         },
-                        kind: LayoutKind::TileBadge,
+                        kind: if count {
+                            LayoutKind::TileCount
+                        } else {
+                            LayoutKind::TileBadge
+                        },
                         text_lines: vec![badge],
                     });
                 }
@@ -19274,6 +19289,7 @@ fn layout_text_style(node: &LayoutNode) -> Option<(FontSize, Face)> {
         | LayoutKind::CoverTitle
         | LayoutKind::CoverByline
         | LayoutKind::TileBadge
+        | LayoutKind::TileCount
         | LayoutKind::Chip(_, _)
         | LayoutKind::Tab(_, _)
         | LayoutKind::PagePosition
@@ -22364,7 +22380,7 @@ fn paint_layout(
             // Reversed out of ink: the one small thing on a row that has to
             // be seen before the row is read, and small enough that inverting
             // it costs a refresh the size of a fingernail.
-            LayoutKind::RowBadge => {
+            LayoutKind::TileCount | LayoutKind::RowBadge => {
                 fill_rounded_clipped(surface, node.rect, node.rect.height / 2, tone::INK, clip);
                 draw_centered(
                     surface,
