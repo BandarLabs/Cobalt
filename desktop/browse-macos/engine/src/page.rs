@@ -1,0 +1,841 @@
+//! One page in a process that can do nothing but compute and use its pipes.
+
+use crate::broker::write_request;
+use crate::wire::Msg;
+use crate::AGENT;
+use kobo_js::date::Zone;
+use kobo_page::ask::Ask;
+use kobo_page::control::Kind;
+use kobo_page::cookies::Jar;
+use kobo_page::fill::Entry;
+use kobo_page::live::{Cut, Frames, LivePage, Options, Status};
+use kobo_page::net::{Arrival, Head, Net, Rank, Request};
+use kobo_page::rect::Rect;
+use kobo_page::shell::{set_shell, Shell};
+use kobo_page::ui::{self, Key, PointerKind};
+use kobo_page::Text;
+use kobo_page::{caret_at, selection};
+use kobo_paint::raster::{Bands, Painter, Window};
+use kobo_paint::scene::TargetKind;
+use kobo_paint::{FontBook, Scene};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashSet, VecDeque};
+use std::io::{stdin, stdout, BufReader};
+use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+/// Bytes for the scripts of a page, and for all else they make.
+const HEAP: usize = 512 << 20;
+const BESIDE: usize = 512 << 20;
+/// A script that runs for so long is ended.
+const LONGEST: Duration = Duration::from_secs(10);
+/// A script is put aside after so long, for whoever scrolls or clicks.
+const SLICE: Duration = Duration::from_millis(30);
+/// Time between two frames that nobody asked for while a page loads.
+const LOADING: Duration = Duration::from_millis(400);
+const MOVING: Duration = Duration::from_millis(33);
+/// Memory in which nothing is seen of a page that is said nothing about.
+const LOOKS: Duration = Duration::from_millis(500);
+
+struct Desk {
+    from: Receiver<Msg>,
+    came: VecDeque<(u64, Arrival)>,
+    ui: VecDeque<Msg>,
+    open: HashSet<u64>,
+    jar: Jar,
+    /// The answer to what was asked of the broker last.
+    reply: Option<Msg>,
+    asked: usize,
+    failed: Vec<String>,
+}
+impl Desk {
+    fn take(&mut self, m: Msg) {
+        match m.kind {
+            b'H' => {
+                let id = m.get(0);
+                if !self.open.remove(&id) {
+                    return;
+                }
+                let head = Head {
+                    status: m.get(1),
+                    reason: String::new(),
+                    url: m.text(2),
+                    headers: m.pairs(4),
+                };
+                if head.status >= 400 {
+                    self.failed.push(format!("{} {}", head.status, head.url));
+                }
+                self.came.push_back((id, Arrival::Head(head)));
+                let mut m = m;
+                let body = std::mem::take(&mut m.fields[3]);
+                self.came.push_back((id, Arrival::Data(body)));
+                self.came.push_back((id, Arrival::Done));
+            }
+            b'X' => {
+                let id = m.get(0);
+                if self.open.remove(&id) {
+                    self.came.push_back((id, Arrival::Failed(m.text(1))));
+                }
+            }
+            b'j' => self.jar = Jar::read(&m.text(0)),
+            b'l' => self.reply = Some(m),
+            _ => self.ui.push_back(m),
+        }
+    }
+    fn look(&mut self) {
+        while let Ok(m) = self.from.try_recv() {
+            self.take(m);
+        }
+    }
+    /// Waits for something, but not for longer than this.
+    fn wait(&mut self, most: Duration) {
+        use std::sync::mpsc::RecvTimeoutError::Disconnected;
+        match self.from.recv_timeout(most) {
+            Ok(m) => self.take(m),
+            // Nobody is there any more who could want this page.
+            Err(Disconnected) => std::process::exit(0),
+            Err(_) => {}
+        }
+    }
+}
+fn say(m: &Msg) {
+    if m.send(&mut stdout().lock()).is_err() {
+        std::process::exit(0);
+    }
+}
+
+struct Pipe(Rc<RefCell<Desk>>);
+impl Net for Pipe {
+    fn start(&mut self, id: u64, r: Request) {
+        let mut desk = self.0.borrow_mut();
+        desk.open.insert(id);
+        desk.asked += 1;
+        say(&write_request(Msg::new(b'R', 0).num(id), &r));
+    }
+    fn cancel(&mut self, id: u64) {
+        let mut desk = self.0.borrow_mut();
+        desk.open.remove(&id);
+        desk.came.retain(|c| c.0 != id);
+        say(&Msg::new(b'K', 0).num(id));
+    }
+    fn hurry(&mut self, id: u64, rank: Rank) {
+        if self.0.borrow().open.contains(&id) {
+            say(&Msg::new(b'P', 0).num(id).num(rank as u8));
+        }
+    }
+    fn poll(&mut self, wait: Duration) -> Option<(u64, Arrival)> {
+        let mut desk = self.0.borrow_mut();
+        desk.look();
+        if desk.came.is_empty() && desk.ui.is_empty() && !wait.is_zero() {
+            desk.wait(wait);
+        }
+        desk.came.pop_front()
+    }
+    fn busy(&self) -> bool {
+        let desk = self.0.borrow();
+        !desk.came.is_empty() || !desk.open.is_empty()
+    }
+    fn can_wait(&self) -> bool {
+        true
+    }
+}
+struct Outside(Rc<RefCell<Desk>>);
+impl Shell for Outside {
+    fn alert(&mut self, message: &str) {
+        say(&Msg::new(b'A', 0).with(message));
+    }
+    fn cookies(&mut self, url: &str) -> String {
+        let mut desk = self.0.borrow_mut();
+        desk.look();
+        desk.jar.get(url, true)
+    }
+    fn set_cookie(&mut self, url: &str, line: &str) {
+        self.0.borrow_mut().jar.set(url, line, true);
+        say(&Msg::new(b'J', 0).with(url).with(line));
+    }
+    fn stored(&mut self, session: bool, origin: &str) -> Vec<(Text, Text)> {
+        say(&Msg::new(b'Q', 0).num(u8::from(session)).with(origin));
+        let mut desk = self.0.borrow_mut();
+        desk.reply = None;
+        let start = Instant::now();
+        while desk.reply.is_none() && start.elapsed() < Duration::from_secs(5) {
+            desk.wait(Duration::from_millis(100));
+        }
+        let m = desk.reply.take().unwrap_or_default();
+        let all = m.fields.chunks_exact(2);
+        all.map(|p| (units(&p[0]), units(&p[1]))).collect()
+    }
+    fn store(&mut self, session: bool, origin: &str, key: Option<&Text>, value: Option<&Text>) {
+        let mut m = Msg::new(b'Y', 0).num(u8::from(session)).with(origin);
+        for t in [key, value].into_iter().flatten() {
+            m = m.with(t.units().flat_map(u16::to_be_bytes).collect::<Vec<u8>>());
+        }
+        say(&m);
+    }
+}
+fn units(bytes: &[u8]) -> Text {
+    let pairs = bytes.chunks_exact(2);
+    Text::from_units(pairs.map(|b| u16::from_be_bytes([b[0], b[1]])).collect())
+}
+
+fn used() -> f64 {
+    let id = nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID;
+    nix::time::clock_gettime(id).map_or(0.0, |t| Duration::from(t).as_secs_f64())
+}
+
+struct View {
+    p: LivePage,
+    desk: Rc<RefCell<Desk>>,
+    painter: Painter,
+    scene: Option<Rc<Scene>>,
+    bands: Bands,
+    size: [u32; 2],
+    scale: f32,
+    top: f32,
+    /// What it was made from, and when it was looked at.
+    version: u64,
+    looked: Instant,
+    painted: Instant,
+    took: Duration,
+    /// Something somebody did wants a new picture.
+    touched: bool,
+    /// The same picture from another place is enough.
+    moved: bool,
+    shown: bool,
+    title: String,
+    address: String,
+    cursor: (u8, String),
+    /// Where the button went down on text and is held since.
+    drag: Option<(f64, f64)>,
+    /// Marked text in the window.
+    marks: Vec<Rect>,
+    numbers: Numbers,
+}
+/// Where the time goes, in seconds of the processor and of the clock.
+#[derive(Default)]
+struct Numbers {
+    begun: Option<Instant>,
+    first: f64,
+    loaded: f64,
+    rest: f64,
+    scripts: f64,
+    layout: f64,
+    paint: f64,
+    frames: u32,
+    longest: f64,
+    heap: usize,
+    cuts: Vec<String>,
+    /// How often there was more to do, only the network to wait for, a time to
+    /// wait for, and nothing.
+    turns: [u32; 4],
+}
+
+pub fn run() {
+    let (to, from) = channel();
+    std::thread::spawn(move || {
+        let mut pipe = BufReader::with_capacity(1 << 20, stdin());
+        while let Ok(m) = Msg::read(&mut pipe) {
+            if to.send(m).is_err() {
+                return;
+            }
+        }
+    });
+    // Deep pages need a deep stack, and that of a thread can be chosen.
+    let page = std::thread::Builder::new().stack_size(64 << 20);
+    let page = page.spawn(move || live(from));
+    let done = page.map(std::thread::JoinHandle::join);
+    std::process::exit(i32::from(!matches!(done, Ok(Ok(())))));
+}
+
+fn live(from: Receiver<Msg>) {
+    let Ok(first) = from.recv() else { return };
+    let begun = Instant::now();
+    let (w, h, scale): (u32, u32, f64) = (first.get(0), first.get(1), first.get(2));
+    let (w, h) = (w.clamp(200, 6000), h.clamp(200, 6000));
+    let scale = if scale > 0.2 { scale.min(4.0) } else { 2.0 };
+    let desk = Rc::new(RefCell::new(Desk {
+        from,
+        came: VecDeque::new(),
+        ui: VecDeque::new(),
+        open: HashSet::new(),
+        jar: Jar::read(&first.text(6)),
+        reply: None,
+        asked: 0,
+        failed: Vec::new(),
+    }));
+    let url = first.text(3);
+    let headers = first.pairs(7);
+    let options = Options {
+        width: w,
+        height: h,
+        scale,
+        grey: 0,
+        heap: HEAP,
+        beside: BESIDE,
+        patience: LONGEST,
+        slice: Some(SLICE),
+        frame: MOVING,
+        user_agent: AGENT.into(),
+        desk: true,
+        platform: "MacIntel".into(),
+        zone: Rc::new(Zone::system()),
+        zone_data: |name| std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok(),
+        hyphens: Some(Rc::new(crate::words::of_language)),
+        book: Some(Rc::new(FontBook::new())),
+        frames: Frames::Seen,
+        early: true,
+        ahead: 1,
+        headers: headers.clone(),
+        ..Options::default()
+    };
+    let mut p = LivePage::new(&url, options, Box::new(Pipe(desk.clone())));
+    set_shell(&mut p.vm, Box::new(Outside(desk.clone())));
+    p.set_decoder(Box::new(crate::pictures::Files));
+    if let Some((_, kind)) = headers
+        .iter()
+        .find(|h| h.0.eq_ignore_ascii_case("content-type"))
+    {
+        p.set_type(kind);
+    }
+    let mut v = View {
+        p,
+        desk,
+        painter: Painter::with_drawings(Box::new(crate::pictures::Pens::new())),
+        scene: None,
+        bands: Bands::default(),
+        size: [w, h],
+        scale: scale as f32,
+        top: 0.0,
+        version: 0,
+        looked: begun,
+        painted: begun,
+        took: Duration::ZERO,
+        touched: false,
+        moved: false,
+        shown: false,
+        title: String::new(),
+        address: url,
+        cursor: (0, String::new()),
+        drag: None,
+        marks: Vec::new(),
+        numbers: Numbers {
+            begun: Some(begun),
+            ..Numbers::default()
+        },
+    };
+    let before = used();
+    v.p.read_bytes(first.bytes(5));
+    v.p.end();
+    v.numbers.scripts += used() - before;
+    v.tell_loading(true);
+    let mut loading = true;
+    loop {
+        v.hears();
+        let before = used();
+        // What moves has a clock of its own, so this waits for the next of it.
+        let status = v.p.step(Duration::from_millis(10));
+        let took = used() - before;
+        v.numbers.scripts += took;
+        v.numbers.turns[match status {
+            Status::Busy => 0,
+            Status::Waiting => 1,
+            Status::Until(_) => 2,
+            Status::Idle | Status::Stopped => 3,
+        }] += 1;
+        v.numbers.longest = v.numbers.longest.max(took);
+        v.numbers.heap = v.numbers.heap.max(v.p.vm.heap_bytes());
+        v.asks();
+        v.shows(status);
+        let all = v.p.loading();
+        let rests = all.loaded && !v.desk.borrow().open.iter().any(|_| true);
+        if all.loaded && v.numbers.loaded == 0.0 {
+            v.numbers.loaded = begun.elapsed().as_secs_f64();
+        }
+        let quiet = rests || matches!(status, Status::Idle | Status::Stopped);
+        if loading && quiet && v.shown {
+            loading = false;
+            v.numbers.rest = begun.elapsed().as_secs_f64();
+            v.tell_loading(false);
+        }
+        let mut desk = v.desk.borrow_mut();
+        if !desk.ui.is_empty() || !desk.came.is_empty() || v.touched || v.moved {
+            continue;
+        }
+        match status {
+            Status::Busy | Status::Waiting => {}
+            Status::Until(at) => {
+                let left = at.saturating_duration_since(Instant::now());
+                desk.wait(left.min(LOOKS));
+            }
+            Status::Idle | Status::Stopped => desk.wait(LOOKS),
+        }
+    }
+}
+
+impl View {
+    fn tell_loading(&self, on: bool) {
+        say(&Msg::new(b'L', 0).num(u8::from(on)));
+    }
+    /// Does what the window has sent.
+    fn hears(&mut self) {
+        loop {
+            self.desk.borrow_mut().look();
+            let Some(m) = self.desk.borrow_mut().ui.pop_front() else {
+                return;
+            };
+            let at = (m.get::<f64>(0), m.get::<f64>(1));
+            match m.kind {
+                b'r' => {
+                    let size = [
+                        m.get::<u32>(0).clamp(200, 6000),
+                        m.get::<u32>(1).clamp(200, 6000),
+                    ];
+                    let scale: f64 = m.get(2);
+                    self.size = size;
+                    self.scale = scale.clamp(0.25, 6.0) as f32;
+                    self.p.resize(size[0], size[1], f64::from(self.scale));
+                    self.touched = true;
+                }
+                b's' => {
+                    let by: f32 = m.get(1);
+                    let to = if m.get::<u8>(0) == 1 {
+                        self.top + by
+                    } else {
+                        by
+                    };
+                    self.go_to(to);
+                }
+                b'w' => {
+                    let by = (m.get::<f64>(2), m.get::<f64>(3));
+                    self.on_page(move |vm| {
+                        let Some(n) = under(vm, at) else {
+                            return Ok(());
+                        };
+                        if ui::wheel(vm, n, at, by)? {
+                            kobo_page::boxes::scroll::by_wheel(vm, n, by);
+                        }
+                        Ok(())
+                    });
+                    self.moved = true;
+                }
+                b'm' => {
+                    let from = self.drag;
+                    self.on_page(move |vm| {
+                        let id = ui::new_pointer(vm, PointerKind::Mouse);
+                        let n = under(vm, at);
+                        ui::pointer_move(vm, id, n, at)?;
+                        // A hand that shakes while it clicks marks nothing.
+                        if from.is_some_and(|f| (f.0 - at.0).hypot(f.1 - at.1) > 3.0) {
+                            // The page may have been scrolled since, so it goes on
+                            // from the letter where it began.
+                            if let Some((a, b)) = selection::sides(vm).zip(caret_at::at(vm, at)) {
+                                selection::mark(vm, a.0, b);
+                            }
+                        }
+                        Ok(())
+                    });
+                    self.moved |= from.is_some();
+                    self.points(at);
+                }
+                b'd' | b'u' => {
+                    let down = m.kind == b'd';
+                    // What is marked in a field is the field's own affair.
+                    let is_text = self.cursor.0 == 0;
+                    self.drag = (down && is_text).then_some(at);
+                    let times: u32 = m.get(2);
+                    self.on_page(move |vm| {
+                        let id = ui::new_pointer(vm, PointerKind::Mouse);
+                        let n = under(vm, at);
+                        ui::pointer_move(vm, id, n, at)?;
+                        if down {
+                            ui::pointer_down(vm, id, 0)?;
+                            if let Some(c) = caret_at::at(vm, at).filter(|_| is_text) {
+                                selection::mark(vm, c, c);
+                            }
+                            if is_text && times > 1 {
+                                mark_around(vm, at, times > 2);
+                            }
+                            Ok(())
+                        } else {
+                            ui::pointer_up(vm, id, 0)
+                        }
+                    });
+                    self.touched = true;
+                }
+                b'k' => {
+                    let name = m.text(0);
+                    let mut letters = name.chars();
+                    let key = match (letters.next(), letters.next()) {
+                        (Some(c), None) => Key::letter(c),
+                        _ => Key::named(&name),
+                    };
+                    let held = m.text(1);
+                    let with: Vec<Key> = [
+                        ('s', "Shift"),
+                        ('c', "Control"),
+                        ('a', "Alt"),
+                        ('m', "Meta"),
+                    ]
+                    .iter()
+                    .filter(|w| held.contains(w.0))
+                    .map(|w| Key::named(w.1))
+                    .collect();
+                    let is_left = Rc::new(Cell::new(false));
+                    let told = is_left.clone();
+                    let (page, all) = (f64::from(self.size[1]) * 0.875, 1e9);
+                    let by = match (&*name, held.contains('m'), held.contains('s')) {
+                        ("ArrowUp", false, _) => -40.0,
+                        ("ArrowDown", false, _) => 40.0,
+                        ("PageUp", ..) | (" ", false, true) => -page,
+                        ("PageDown", ..) | (" ", false, false) => page,
+                        ("Home", ..) | ("ArrowUp", true, _) => -all,
+                        ("End", ..) | ("ArrowDown", true, _) => all,
+                        _ => 0.0,
+                    };
+                    self.on_page(move |vm| {
+                        for w in &with {
+                            ui::key_down(vm, w, false)?;
+                        }
+                        told.set(kobo_page::typing::press(vm, &key, false)?);
+                        ui::key_up(vm, &key)?;
+                        for w in with.iter().rev() {
+                            ui::key_up(vm, w)?;
+                        }
+                        if told.get() && by != 0.0 {
+                            let doc = kobo_page::page::page(vm).doc();
+                            let from = kobo_page::focus::focused(kobo_page::page::page(vm))
+                                .or_else(|| kobo_page::page::page(vm).dom.document_element(doc));
+                            if let Some(n) = from {
+                                kobo_page::boxes::scroll::by_wheel(vm, n, (0.0, by));
+                            }
+                        }
+                        Ok(())
+                    });
+                    self.moved = true;
+                    self.touched = true;
+                }
+                b't' => {
+                    let text = m.text(0);
+                    self.on_page(move |vm| ui::type_text(vm, &text));
+                    self.touched = true;
+                }
+                b'p' => {
+                    self.p.fill(m.get(0), &Entry::Checked(true));
+                    self.touched = true;
+                }
+                b'e' => {
+                    let (Ok(said) | Err(said)) = self.p.eval(&m.text(0));
+                    say(&Msg::new(b'E', 0).with(said));
+                }
+                b'v' => self.picture_of(m.get(0), m.get(1)),
+                b'q' => self.tell_numbers(),
+                _ => {}
+            }
+        }
+    }
+    fn on_page(&mut self, what: impl FnOnce(&mut kobo_js::Vm) -> kobo_js::Res<()> + 'static) {
+        self.p.later(move |p| {
+            p.act(what);
+        });
+    }
+    fn go_to(&mut self, to: f32) {
+        let high = self.scene.as_ref().map_or(0.0, |s| s.size[1]);
+        let to = to.min(high - self.size[1] as f32).max(0.0);
+        if to != self.top {
+            self.top = to;
+            self.moved = true;
+            self.p.scrolled_to(0.0, to.into());
+        }
+    }
+    /// What the mouse is over, for its shape and the line that says where a
+    /// link leads.
+    fn points(&mut self, at: (f64, f64)) {
+        let Some(scene) = self.scene.clone() else {
+            return;
+        };
+        let (x, y) = (at.0 as f32, at.1 as f32);
+        let hit = scene.targets.iter().rev().find(|t| {
+            let top = if t.fixed { y } else { y + self.top };
+            let [l, u] = t.rect.at;
+            x >= l && x < l + t.rect.size[0] && top >= u && top < u + t.rect.size[1]
+        });
+        let cursor = match hit {
+            None => (0, String::new()),
+            Some(t) => {
+                let kind = if t.kind == TargetKind::Entry { 2 } else { 1 };
+                (kind, self.p.link(t.node).map_or(String::new(), |l| l.0))
+            }
+        };
+        if cursor != self.cursor {
+            say(&Msg::new(b'C', 0).num(cursor.0).with(&*cursor.1));
+            self.cursor = cursor;
+        }
+    }
+
+    /// What the page wants of the window.
+    fn asks(&mut self) {
+        for ask in self.p.asks() {
+            match ask {
+                Ask::Go(to) => {
+                    let mut r = to.request();
+                    if let Some(from) = self.p.referrer(&to) {
+                        r.headers.push(("Referer".into(), from));
+                    }
+                    if let Some(kind) = to.content_type.clone() {
+                        r.headers
+                            .retain(|h| !h.0.eq_ignore_ascii_case("content-type"));
+                        r.headers.push(("Content-Type".into(), kind));
+                    }
+                    say(&write_request(Msg::new(b'G', 0), &r));
+                }
+                Ask::Reload => say(&Msg::new(b'V', 0).with("reload")),
+                Ask::Travel(by) => say(&Msg::new(b'V', 0).with("travel").num(by)),
+                Ask::Copy(text) => say(&Msg::new(b'B', 0).with(text)),
+                Ask::Address(url) => self.is_at(url),
+                Ask::Scroll(_, y) => {
+                    // The page knows already, so it is not told again.
+                    self.top = y as f32;
+                    self.moved = true;
+                }
+                Ask::Picker(node) => self.offers(node.raw()),
+                _ => {}
+            }
+        }
+        if let Some(to) = self.p.moved_to() {
+            self.top = to as f32;
+            self.moved = true;
+        }
+        for cut in self.p.news() {
+            let said = match cut {
+                Cut::TooLong(t) => format!("a script was ended after {:.0} s", t.as_secs_f64()),
+                Cut::OffForTime => "scripts are off: they took too long".into(),
+                Cut::OffForMemory => "scripts are off: they need too much memory".into(),
+                Cut::OffForError(e) => format!("scripts are off: {e}"),
+            };
+            self.numbers.cuts.push(said);
+        }
+        let title = self.p.title().unwrap_or_default();
+        if title != self.title {
+            say(&Msg::new(b'T', 0).with(&*title));
+            self.title = title;
+        }
+    }
+    fn is_at(&mut self, url: String) {
+        if url != self.address {
+            say(&Msg::new(b'U', 0).with(&*url));
+            self.address = url;
+        }
+    }
+    /// A list to choose from is shown by the window.
+    fn offers(&mut self, node: u32) {
+        let Some(c) = self.p.control(node) else {
+            return;
+        };
+        if !matches!(c.kind, Kind::Choice { .. }) {
+            return;
+        }
+        let mut m = Msg::new(b'O', 0);
+        for o in c.options.iter().filter(|o| !o.disabled).take(1000) {
+            m = m.num(o.node).num(u8::from(o.chosen)).with(&*o.label);
+        }
+        say(&m);
+    }
+
+    /// Paints when there is something new to see.
+    fn shows(&mut self, status: Status) {
+        let since = self.painted.elapsed();
+        if !self.shown {
+            // Only the page knows. Until it has said so its scripts are held
+            // back, so drawing it before would leave them waiting for ever.
+            if self.p.is_aside() || !self.p.first_screen() {
+                return;
+            }
+        } else if self.p.is_aside() && !self.moved {
+            return;
+        }
+        let asked = self.touched || !self.shown;
+        // One that takes long to lay out is not laid out all the time.
+        let pause = if self.p.loading().loaded {
+            MOVING
+        } else {
+            LOADING
+        };
+        let is_due = asked || since > pause.max(self.took * 3);
+        let version = self.p.page().dom.version;
+        let is_new = version != self.version
+            || self.p.pictures().0
+            || (self.looked.elapsed() > LOOKS && !matches!(status, Status::Idle | Status::Stopped));
+        if is_due && (asked || is_new) && !self.p.is_aside() {
+            let (start, before) = (Instant::now(), used());
+            self.looked = start;
+            self.version = version;
+            let scene = self.p.scene();
+            self.numbers.layout += used() - before;
+            self.took = start.elapsed();
+            if let Some(scene) = scene {
+                let same = self.scene.as_ref().is_some_and(|s| *s == scene) && !self.p.pictures().0;
+                if !same {
+                    self.bands = Bands::of(&scene);
+                    self.scene = Some(scene);
+                    self.moved = true;
+                } else {
+                    self.moved |= self.touched;
+                }
+            }
+            self.touched = false;
+        }
+        if self.moved || !self.shown {
+            self.paint();
+        }
+    }
+    fn paint(&mut self) {
+        let before = used();
+        let Some(mut scene) = self.scene.clone() else {
+            return;
+        };
+        let high = self.size[1] as f32;
+        self.top = self.top.min(scene.size[1] - high).max(0.0);
+        self.p.develop(&mut scene, self.top, self.top + high);
+        self.scene = Some(scene.clone());
+        self.marks = match self.p.is_aside() {
+            true => Vec::new(),
+            false => self
+                .p
+                .act(|vm| Ok(kobo_page::geometry::marked(vm)))
+                .unwrap_or_default(),
+        };
+        let pixels = self.pixels(&scene, self.top, self.size[1], true);
+        self.numbers.paint += used() - before;
+        self.numbers.frames += 1;
+        if !self.shown {
+            self.numbers.first = self
+                .numbers
+                .begun
+                .map_or(0.0, |b| b.elapsed().as_secs_f64());
+        }
+        (self.moved, self.shown) = (false, true);
+        self.painted = Instant::now();
+        let m = Msg::new(b'F', 0)
+            .num(self.top)
+            .num(scene.size[1])
+            .num(pixels.0)
+            .num(pixels.1)
+            .num(self.scale);
+        say(&m.with(pixels.2));
+    }
+    fn pixels(&mut self, scene: &Scene, top: f32, high: u32, fixed: bool) -> (u32, u32, Vec<u8>) {
+        let dots = |css: u32| (css as f32 * self.scale).round() as u32;
+        let window = Window {
+            top,
+            width: dots(self.size[0]),
+            height: dots(high),
+            scale: self.scale,
+            fixed,
+            stuck: fixed,
+            color: true,
+        };
+        let fonts = self.p.fonts();
+        let mut p = self.painter.paint(scene, &self.bands, &fonts, window);
+        // Marked text has a blue ground, as everywhere on this computer.
+        // Two parts of a line may share a dot, which is not made darker twice.
+        let mut before = [0; 3];
+        for r in &self.marks {
+            let at =
+                |v: f64, most: u32| (v * f64::from(self.scale)).clamp(0.0, most.into()) as usize;
+            let (l, u) = (at(r.x, p.width), at(r.y, p.height));
+            let (e, d) = (at(r.x + r.width, p.width), at(r.y + r.height, p.height));
+            let l = if before[..2] == [u, d] && l < before[2] && e > before[2] {
+                before[2]
+            } else {
+                l
+            };
+            before = [u, d, e];
+            let row = p.width as usize * 3;
+            for line in p.data.chunks_exact_mut(row).take(d).skip(u) {
+                for dot in line[l * 3..e.max(l) * 3].chunks_exact_mut(3) {
+                    for (c, part) in dot.iter_mut().zip([178u16, 215, 255]) {
+                        *c = (u16::from(*c) * part / 255) as u8;
+                    }
+                }
+            }
+        }
+        (p.width, p.height, p.data)
+    }
+    /// A picture of any part of the page, for whoever compares.
+    fn picture_of(&mut self, top: f32, high: u32) {
+        let Some(mut scene) = self.scene.clone() else {
+            return say(&Msg::new(b'E', 0).with("nothing"));
+        };
+        let high = high.clamp(1, 6000);
+        self.p.develop(&mut scene, top, top + high as f32);
+        self.marks.clear();
+        let (w, h, data) = self.pixels(&scene, top, high, true);
+        say(&Msg::new(b'E', 0).num(w).num(h).with(data));
+    }
+    fn tell_numbers(&mut self) {
+        let usage = nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_SELF);
+        let peak = usage.map_or(0, |u| u.max_rss());
+        let n = &self.numbers;
+        let high = self.scene.as_ref().map_or(0.0, |s| s.size[1]);
+        let mut m = Msg::new(b'S', 0);
+        for (name, value) in [
+            ("first", n.first),
+            ("loaded", n.loaded),
+            ("rest", n.rest),
+            ("scripts", n.scripts),
+            ("layout", n.layout),
+            ("paint", n.paint),
+            ("frames", n.frames.into()),
+            ("longest", n.longest),
+            ("heap", n.heap as f64),
+            ("peak", peak as f64),
+            ("processor", used()),
+            ("high", high.into()),
+        ] {
+            m = m.with(name).num(value);
+        }
+        m = m.with("turns").with(format!("{:?}", n.turns));
+        m = m.with("cuts").with(n.cuts.join("; "));
+        m = m.with("title").with(&*self.title);
+        let desk = self.desk.borrow();
+        m = m.with("failed").with(
+            desk.failed
+                .iter()
+                .take(60)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        m = m.with("open").num(desk.open.len());
+        drop(desk);
+        let console: Vec<String> = { self.p.page().console.iter().take(200) }
+            .map(|l| l.chars().take(400).collect())
+            .collect();
+        say(&m.with("console").with(console.join("\n")));
+    }
+}
+
+/// Marks the word at a place, or all of the text it is in.
+fn mark_around(vm: &mut kobo_js::Vm, at: (f64, f64), all: bool) {
+    let Some((n, i)) = caret_at::at(vm, at) else {
+        return;
+    };
+    let p = kobo_page::page::page(vm);
+    let Some(text) = p.dom.char_data(n) else {
+        return;
+    };
+    let units: Vec<u16> = text.units().collect();
+    let is_in = |u: &u16| {
+        all || char::from_u32((*u).into())
+            .is_none_or(|c| c.is_alphanumeric() || c == '\'' || c == '\u{2019}')
+    };
+    let i = (i as usize).min(units.len());
+    let from = i - units[..i].iter().rev().take_while(|u| is_in(u)).count();
+    let to = i + units[i..].iter().take_while(|u| is_in(u)).count();
+    selection::mark(vm, (n, from as u32), (n, to as u32));
+}
+fn under(vm: &mut kobo_js::Vm, at: (f64, f64)) -> Option<kobo_dom::NodeId> {
+    let doc = kobo_page::page::page(vm).doc();
+    kobo_page::geometry::under(vm, doc, at).first().copied()
+}
