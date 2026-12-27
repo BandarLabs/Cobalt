@@ -495,14 +495,17 @@ impl Frame {
         self.load_watch = None;
     }
 
-    /// Starts the slideshow and the watch on a photo being read again, where
-    /// a sleep cancelled them. The photo on the panel gets its whole time from
-    /// here. A timer that is still running is left as it is.
-    fn start_timers(&mut self, context: &mut Context) {
+    /// After an aborted sleep, Resume can arrive before the old timers report
+    /// cancellation. Forget their IDs so those replies cannot stop the new
+    /// timers. Switching back from another app leaves running timers alone.
+    fn start_timers(&mut self, context: &mut Context, after_sleep: bool) {
         for timer in [&mut self.clock, &mut self.load_watch]
             .into_iter()
             .flatten()
         {
+            if after_sleep {
+                timer.stop(context);
+            }
             timer.start(context);
         }
     }
@@ -1359,7 +1362,7 @@ impl KoboApp for Frame {
         if self.startup.started {
             self.stay_awake(context);
         }
-        self.start_timers(context);
+        self.start_timers(context, true);
         self.reload_shelf(context);
         self.show(context);
     }
@@ -1368,7 +1371,7 @@ impl KoboApp for Frame {
         if self.startup.started {
             self.stay_awake(context);
         }
-        self.start_timers(context);
+        self.start_timers(context, false);
         self.reload_shelf(context);
         self.show(context);
     }
@@ -2308,6 +2311,37 @@ mod tests {
         assert_eq!(running.len(), 1, "the slideshow goes on");
         runner.task_outcome(running[0], TaskOutcome::Completed(Vec::new()));
         assert_eq!(runner.app().shown_id.as_deref(), Some(ids[1]));
+    }
+
+    #[test]
+    fn a_cancelled_sleep_can_resume_before_the_old_timers_answer() {
+        let ids = ["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"];
+        let mut runner = opened_on(&ids);
+        runner.app_mut().panel_width = CLARA_BW_METRICS.width as u32;
+        runner.app_mut().panel_height = CLARA_BW_METRICS.height as u32;
+        sleep_under(&mut runner, (0..100).map(TaskId).collect());
+        let old = spawned(&runner.resume());
+        assert_eq!(old.len(), 2);
+
+        // A busy reader can abandon the next sleep before draining cancellations.
+        runner.suspend();
+        let fresh = spawned(&runner.resume());
+        for task in old {
+            runner.task_outcome(task, TaskOutcome::Cancelled);
+        }
+        assert_eq!(fresh.len(), 2, "both timers start again");
+        assert!(runner
+            .app()
+            .load_watch
+            .as_ref()
+            .is_some_and(Heartbeat::is_running));
+        assert!(runner
+            .app()
+            .clock
+            .as_ref()
+            .is_some_and(Heartbeat::is_running));
+        assert!(spawned(&runner.lifecycle(kobo_sdk::Lifecycle::Foreground)).is_empty());
+        assert!(runner.app().unreadable.is_empty());
     }
 
     #[test]
