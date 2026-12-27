@@ -10,7 +10,7 @@
 //! changed.
 
 use crate::jar::Answer;
-use kobo_page::net::Request;
+use kobo_page::net::{Rank, Request};
 use std::time::{Duration, Instant, SystemTime};
 
 /// For all sites together, on a reader.
@@ -69,17 +69,20 @@ pub(crate) struct Kept {
     good_for: Duration,
     /// Anybody who asks gets the same, so it may be written down.
     is_for_all: bool,
+    /// How early the page needed it.
+    pub(crate) rank: u8,
 }
 
 impl Kept {
     /// One that was written down.
-    pub(crate) fn again(key: Key, answer: Answer, good_for: Duration) -> Self {
+    pub(crate) fn again(key: Key, answer: Answer, good_for: Duration, rank: u8) -> Self {
         Self {
             key,
             answer,
             since: (Instant::now(), SystemTime::now()),
             good_for,
             is_for_all: true,
+            rank,
         }
     }
     /// For how much longer it is good.
@@ -136,7 +139,9 @@ impl Fresh {
         Some(answer)
     }
 
-    pub(crate) fn keep(&mut self, key: Key, answer: &Answer, is_picture: bool) {
+    /// Keeps an answer if the server lets it. What it is for says how early it
+    /// is written down.
+    pub(crate) fn keep(&mut self, key: Key, answer: &Answer, is_picture: bool, rank: Rank) {
         // One file that takes more would push out everything else.
         let largest = self.most / 2;
         let most = if is_picture {
@@ -167,6 +172,12 @@ impl Fresh {
             since: (Instant::now(), SystemTime::now()),
             good_for,
             is_for_all,
+            rank: match rank {
+                Rank::First => 0,
+                Rank::Font => 1,
+                Rank::Usual | Rank::Later => 2,
+                Rank::Seen | Rank::Picture => 3,
+            },
         });
         self.make_room();
     }
@@ -188,10 +199,15 @@ impl Fresh {
         self.make_room();
     }
 
-    /// All of a site that may be written down, those used last first.
-    pub(crate) fn of_site<'a>(&'a self, front: &'a str) -> impl Iterator<Item = &'a Kept> {
+    /// All of a site that may be written down. First what its pages cannot be
+    /// shown without, and of that what was used last.
+    pub(crate) fn of_site(&self, front: &str) -> Vec<&Kept> {
         let all = self.all.iter().rev();
-        all.filter(move |k| k.is_for_all && k.key.front == front)
+        let mut all: Vec<_> = all
+            .filter(|k| k.is_for_all && k.key.front == front)
+            .collect();
+        all.sort_by_key(|k| k.rank);
+        all
     }
 
     /// A site of which something is to be written down, if nothing more has
@@ -353,7 +369,7 @@ mod tests {
         let mut fresh = Fresh::default();
         let long = answer(&[("Cache-Control", "max-age=600")], 9);
         let of = |front| key(front, "https://cdn.example/a.css");
-        fresh.keep(of("https://one.example"), &long, false);
+        fresh.keep(of("https://one.example"), &long, false, Rank::Usual);
         assert_eq!(
             fresh.find(&of("https://one.example")).unwrap().body,
             long.body
@@ -372,6 +388,7 @@ mod tests {
             of.clone(),
             &answer(&[("Set-Cookie", "a=1"), long], 9),
             false,
+            Rank::Usual,
         );
         let headers = fresh.find(&of).unwrap().headers;
         assert_eq!(headers, [(long.0.to_owned(), long.1.to_owned())]);
@@ -399,14 +416,14 @@ mod tests {
         let mut fresh = Fresh::default();
         let large = answer(&[("Cache-Control", "max-age=600")], 3 << 20);
         let of = |n: u8| key("https://one.example", &format!("https://one.example/{n}"));
-        fresh.keep(of(1), &large, false);
-        fresh.keep(of(2), &large, false);
+        fresh.keep(of(1), &large, false, Rank::Usual);
+        fresh.keep(of(2), &large, false, Rank::Usual);
         assert!(fresh.find(&of(1)).is_some());
-        fresh.keep(of(3), &large, false);
+        fresh.keep(of(3), &large, false, Rank::Usual);
         assert!(fresh.find(&of(2)).is_none());
         assert!(fresh.find(&of(1)).is_some() && fresh.find(&of(3)).is_some());
         // A large picture does not stay at all.
-        fresh.keep(of(4), &large, true);
+        fresh.keep(of(4), &large, true, Rank::Usual);
         assert!(fresh.find(&of(4)).is_none());
     }
 }

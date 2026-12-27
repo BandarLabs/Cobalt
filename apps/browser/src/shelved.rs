@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 pub(crate) const KEY: &str = "shelved";
 const PREFIX: &str = "shelved-";
 /// How what is written begins. Another way of writing it gets another number.
-const HEAD: &[u8] = b"shelved 1\n";
+const HEAD: &[u8] = b"shelved 2\n";
 /// For one site. Reading it takes the reader a fifth of a second.
 const ONE_SITE: usize = 3 << 20;
 /// For all of them.
@@ -272,8 +272,8 @@ fn put_all(out: &mut Vec<u8>, headers: &[(String, String)]) {
     }
 }
 
-/// All of a site that may be written, those used last first. `None` when there
-/// is nothing.
+/// All of a site that may be written, up to its share. `None` when there is
+/// nothing.
 fn encode(front: &str, fresh: &Fresh) -> Option<Vec<u8>> {
     let mut out = HEAD.to_vec();
     put(&mut out, front.as_bytes());
@@ -288,7 +288,7 @@ fn encode(front: &str, fresh: &Fresh) -> Option<Vec<u8>> {
         }
         put(&mut out, kept.key.url.as_bytes());
         put(&mut out, kept.key.from.as_bytes());
-        put(&mut out, &[u8::from(kept.key.credentials)]);
+        put(&mut out, &[u8::from(kept.key.credentials), kept.rank]);
         put_all(&mut out, &kept.key.headers);
         put(&mut out, &seconds(now).to_le_bytes());
         put(&mut out, &seconds(now + left).to_le_bytes());
@@ -334,7 +334,9 @@ fn decode(front: &str, bytes: &[u8]) -> Option<Vec<Kept>> {
     let mut all = Vec::new();
     while !from.0.is_empty() {
         let (url, asks) = (from.text()?, from.text()?);
-        let credentials = from.bytes()? == [1];
+        let &[credentials, rank] = from.bytes()? else {
+            return None;
+        };
         let headers = from.headers()?;
         let (written, until) = (from.number()?, from.number()?);
         let (address, said) = (from.text()?, from.headers()?);
@@ -347,7 +349,7 @@ fn decode(front: &str, bytes: &[u8]) -> Option<Vec<Kept>> {
             front: front.to_owned(),
             url,
             from: asks,
-            credentials,
+            credentials: credentials == 1,
             headers,
         };
         let answer = crate::jar::Answer {
@@ -356,7 +358,12 @@ fn decode(front: &str, bytes: &[u8]) -> Option<Vec<Kept>> {
             headers: said,
             body: body.to_vec(),
         };
-        all.push(Kept::again(key, answer, Duration::from_secs(until - now)));
+        all.push(Kept::again(
+            key,
+            answer,
+            Duration::from_secs(until - now),
+            rank,
+        ));
     }
     Some(all)
 }
@@ -366,6 +373,7 @@ mod tests {
     use super::*;
     use crate::fresh::Key;
     use crate::jar::Answer;
+    use kobo_page::net::Rank;
     use kobo_page::net::Request;
 
     const ONE: &str = "https://one.example";
@@ -389,7 +397,7 @@ mod tests {
     fn what_is_written_for_a_site_comes_back_as_it_was() {
         let mut fresh = Fresh::default();
         let of = key(ONE, "https://cdn.example/a.css");
-        fresh.keep(of.clone(), &answer(&[DAY, CSS], 5000), false);
+        fresh.keep(of.clone(), &answer(&[DAY, CSS], 5000), false, Rank::Usual);
         let bytes = encode(ONE, &fresh).unwrap();
         let mut next = Fresh::default();
         next.join(decode(ONE, &bytes).unwrap());
@@ -416,7 +424,12 @@ mod tests {
             vec![DAY],
         ] {
             let mut fresh = Fresh::default();
-            fresh.keep(key(ONE, "https://one.example/a"), &answer(&other, 9), false);
+            fresh.keep(
+                key(ONE, "https://one.example/a"),
+                &answer(&other, 9),
+                false,
+                Rank::Usual,
+            );
             assert!(encode(ONE, &fresh).is_none(), "{other:?}");
             assert!(fresh.owes(Duration::ZERO, |_| true).is_none(), "{other:?}");
         }
@@ -431,6 +444,7 @@ mod tests {
                 key(ONE, "https://one.example/a"),
                 &answer(&[DAY, kind(fits)], 9),
                 false,
+                Rank::Usual,
             );
             assert_eq!(
                 fresh.owes(Duration::ZERO, |_| true).as_deref(),
@@ -445,7 +459,7 @@ mod tests {
         let mut fresh = Fresh::with_room(32 << 20, 1 << 20);
         for n in 0..8 {
             let of = key(ONE, &format!("https://one.example/{n}.css"));
-            fresh.keep(of, &answer(&[DAY, CSS], 1 << 20), false);
+            fresh.keep(of, &answer(&[DAY, CSS], 1 << 20), false, Rank::Usual);
         }
         let bytes = encode(ONE, &fresh).unwrap();
         assert!(bytes.len() <= ONE_SITE);
@@ -458,6 +472,32 @@ mod tests {
             urls,
             ["https://one.example/7.css", "https://one.example/6.css"]
         );
+    }
+
+    #[test]
+    fn what_a_page_cannot_be_shown_without_is_written_before_anything_else() {
+        let mut fresh = Fresh::with_room(32 << 20, 1 << 20);
+        let all = [
+            Rank::First,
+            Rank::Later,
+            Rank::Font,
+            Rank::Usual,
+            Rank::First,
+        ];
+        for (n, rank) in all.into_iter().enumerate() {
+            let of = key(ONE, &format!("https://one.example/{n}"));
+            fresh.keep(of, &answer(&[DAY, CSS], 900 << 10), false, rank);
+        }
+        let read = |fresh: &Fresh| {
+            let all = decode(ONE, &encode(ONE, fresh).unwrap()).unwrap();
+            all.iter().map(|k| k.key.url.clone()).collect::<Vec<_>>()
+        };
+        let kept = ["4", "0", "2"].map(|n| format!("https://one.example/{n}"));
+        assert_eq!(read(&fresh), kept);
+        // They have their places also after they have been read again.
+        let mut next = Fresh::with_room(32 << 20, 1 << 20);
+        next.join(decode(ONE, &encode(ONE, &fresh).unwrap()).unwrap());
+        assert_eq!(read(&next), kept);
     }
 
     #[test]

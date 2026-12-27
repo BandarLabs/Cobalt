@@ -1312,7 +1312,7 @@ impl Scripted {
         let url = errand.asked_for().to_owned();
         let origin = self.url.origin();
         let request = errand.request();
-        let key = request.and_then(|r| Some((Key::of(&origin, r)?, r.picture)));
+        let key = request.and_then(|r| Some((Key::of(&origin, r)?, r.picture, r.rank)));
         let led = errand.taken(&mut self.kept.cookies(), outcome);
         match led {
             Led::On(errand) => {
@@ -1339,8 +1339,8 @@ impl Scripted {
             // No page in front is asked for here, so nobody is asked who
             // they are.
             Led::Done(answer) | Led::Who(_, answer) => {
-                if let Some((key, is_picture)) = key {
-                    self.kept.fresh().keep(key, &answer, is_picture);
+                if let Some((key, is_picture, rank)) = key {
+                    self.kept.fresh().keep(key, &answer, is_picture, rank);
                 }
                 self.takes(id, sheet, url, answer);
             }
