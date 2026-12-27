@@ -2971,6 +2971,10 @@ impl Device<'_> {
 
     /// Asks to stay out of suspend for at most `duration`.
     ///
+    /// The owner is asked the first time, and a yes is kept for the times
+    /// after it, until they take it back in Settings or remove the
+    /// application. A no lasts only until the application closes.
+    ///
     /// A granted hold does not outlast the battery. Below the low battery
     /// floor and not charging it stops counting, and the next ask is answered
     /// [`DenyReason::WithheldForBattery`]. On a charger, or a few points back

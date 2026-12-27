@@ -8,11 +8,15 @@
 //! sleep is what keeps the battery alive and an application should not be
 //! able to spend it unseen.
 //!
-//! An answer of yes holds until the application lets the reader sleep
-//! again, leaves, or stops renewing. The application's next ask after
-//! letting go is a new question, so a switch turned off and on again asks
-//! again, and an application that renews a hold it already has, as a frame
-//! does with every photo, is not asked twice.
+//! An answer of yes is written down, and the application is not asked about
+//! again. It used to be forgotten when the application closed, so whoever
+//! opened the same photo frame every evening said yes every evening, and
+//! the question stood over the first page each time. What was agreed to is
+//! listed in Settings, where it can be taken back, and removing the
+//! application takes it back too. See [`kobo_policy::awake`].
+//!
+//! The hold itself is another matter: it lasts until the application lets
+//! the reader sleep again, leaves, or stops renewing.
 //!
 //! An answer of no holds until the application closes. Applications renew
 //! on a timer, Birds with every look at its shelf, and a no that was
@@ -28,8 +32,11 @@
 //! request arrived, a hold granted at 23 percent kept a frame on a shelf
 //! awake past 13 percent, renewing every photo, and would have run it flat.
 
+use kobo_policy::awake::{self as record, Agreed};
 use kobo_policy::{Capability, PowerPolicy};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The longest one ask holds sleep off. An application that is still in use
@@ -66,6 +73,10 @@ pub enum Turn {
 pub struct Holds {
     until: BTreeMap<String, Instant>,
     refused: BTreeSet<String>,
+    /// Those of them whose yes is written down, so that one taken back in
+    /// Settings ends a hold that is already running, and a hold that never
+    /// had a line in the file is left alone.
+    written: BTreeSet<String>,
     /// Whether the battery has ended the holds. One flag rather than one per
     /// application, because the battery is the reader's, not an
     /// application's.
@@ -103,6 +114,28 @@ impl Holds {
         (!self.low_battery).then_some(held)
     }
 
+    /// The yes for `app` is in the file: it was found there, or has just
+    /// been put there.
+    pub fn written_down(&mut self, app: &str) {
+        self.written.insert(app.to_owned());
+    }
+
+    /// Settings changed the file, and `agreed` is what it says now. Whatever
+    /// was taken back stops holding at once. Left to run out, it would keep
+    /// the reader awake for up to an hour after its owner had said otherwise.
+    pub fn settle(&mut self, agreed: &[Agreed]) {
+        let taken_back: Vec<String> = self
+            .written
+            .iter()
+            .filter(|name| !agreed.iter().any(|app| app.id == **name))
+            .cloned()
+            .collect();
+        for name in taken_back {
+            self.until.remove(&name);
+            self.written.remove(&name);
+        }
+    }
+
     /// The owner said no. The application is not asked about again until
     /// it closes.
     pub fn refuse(&mut self, app: &str) {
@@ -111,16 +144,17 @@ impl Holds {
     }
 
     /// The application let go. Its next ask is a new question, unless the
-    /// owner said no to it while it has been open.
+    /// owner's yes is written down or they said no while it has been open.
     pub fn release(&mut self, app: &str) {
         self.until.remove(app);
     }
 
-    /// The application closed. Whatever the owner answered, the next time it
-    /// is opened and asks is a new question.
+    /// The application closed. The next time it is opened and asks, only a
+    /// yes that is written down answers for the owner.
     pub fn forget(&mut self, app: &str) {
         self.until.remove(app);
         self.refused.remove(app);
+        self.written.remove(app);
     }
 
     /// Whether `app` holds sleep off at `now`. Asked only of the
@@ -175,8 +209,77 @@ pub const TITLE: &str = "Turn off auto-sleep?";
 #[must_use]
 pub fn question(app: &str) -> String {
     format!(
-        "Auto-sleep will be off while {app} is in use. The power button still puts the reader to sleep."
+        "Auto-sleep will be off while {app} is in use. The power button still puts the reader to sleep. You can change this in Settings, under Battery & sleep."
     )
+}
+
+fn record_file(root: &Path) -> PathBuf {
+    root.join("state/settings").join(record::KEY)
+}
+
+/// Every application the owner lets keep the reader awake.
+///
+/// A file that cannot be read is no yes to anything, so the owner is asked
+/// again rather than taken at a word they may not have given.
+#[must_use]
+pub fn agreed(root: &Path) -> Vec<Agreed> {
+    std::fs::read(record_file(root))
+        .map(|data| record::decode(&data))
+        .unwrap_or_default()
+}
+
+/// Writes down that the owner let `app`, which they know as `name`, keep the
+/// reader awake.
+///
+/// # Errors
+///
+/// When the card refuses the write. The yes still counts while the
+/// application is open, and is asked for again the next time.
+pub fn agree(root: &Path, app: &str, name: &str) -> std::io::Result<()> {
+    let mut agreed = agreed(root);
+    if agreed.iter().any(|kept| kept.id == app) {
+        return Ok(());
+    }
+    // Newest first, so a list at its limit loses the oldest.
+    agreed.insert(
+        0,
+        Agreed {
+            id: app.to_owned(),
+            name: name.to_owned(),
+        },
+    );
+    write(root, &agreed)
+}
+
+/// Forgets the yes given to `app`, which has been removed from the reader.
+/// Installed again, it is asked about afresh.
+///
+/// Says so in the log and nowhere else when the card refuses the write: the
+/// removal is done, and is not undone for this.
+pub fn removed(root: &Path, app: &str) {
+    let mut agreed = agreed(root);
+    let before = agreed.len();
+    agreed.retain(|kept| kept.id != app);
+    if agreed.len() == before {
+        return;
+    }
+    if let Err(error) = write(root, &agreed) {
+        eprintln!("awake: the answer for {app} could not be forgotten: {error}");
+    }
+}
+
+fn write(root: &Path, agreed: &[Agreed]) -> std::io::Result<()> {
+    let path = record_file(root);
+    let folder = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(folder)?;
+    // Named the way Settings' own store names a write in progress, so the
+    // store never lists half a file as a key.
+    let temporary = folder.join(format!(".{}.writing", record::KEY));
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(&record::encode(agreed))?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, &path)?;
+    kobo_protocol::durability::sync_directory(folder)
 }
 
 #[cfg(test)]
@@ -239,6 +342,57 @@ mod tests {
         assert!(!holds.holds("birds", now));
         holds.forget("birds");
         assert_eq!(holds.ask("birds", 60, now), Ask::Confirm);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("kobod-awake-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    #[test]
+    fn a_yes_is_kept_for_the_application_it_was_given_to_until_it_is_removed() {
+        let root = scratch("kept");
+        assert!(agreed(&root).is_empty(), "nobody has been asked");
+        agree(&root, "musicstand", "Music Stand").expect("written down");
+        agree(&root, "frame", "Frame").expect("written down");
+        agree(&root, "frame", "Frame").expect("already there");
+        let names =
+            |root: &Path| -> Vec<String> { agreed(root).into_iter().map(|app| app.name).collect() };
+        assert_eq!(names(&root), ["Frame", "Music Stand"]);
+        removed(&root, "frame");
+        removed(&root, "never-there");
+        assert_eq!(names(&root), ["Music Stand"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_file_is_where_settings_keeps_its_own_choices() {
+        // Settings reads and writes it through its own store, which has no
+        // way to reach a file anywhere else.
+        assert_eq!(
+            record_file(Path::new("/cobalt")),
+            Path::new("/cobalt/state/settings/awake-apps")
+        );
+    }
+
+    #[test]
+    fn what_settings_takes_back_leaves_every_other_hold_running() {
+        let mut holds = Holds::default();
+        let now = Instant::now();
+        for app in ["frame", "birds", "a-developer"] {
+            let _ = holds.confirm(app, 600, now);
+        }
+        holds.written_down("frame");
+        holds.written_down("birds");
+        holds.settle(&[Agreed {
+            id: "birds".to_owned(),
+            name: "Birds".to_owned(),
+        }]);
+        assert!(!holds.holds("frame", now), "taken back");
+        assert_eq!(holds.ask("frame", 600, now), Ask::Confirm);
+        assert!(holds.holds("birds", now), "still agreed to");
+        assert!(holds.holds("a-developer", now), "never in the file");
     }
 
     #[test]

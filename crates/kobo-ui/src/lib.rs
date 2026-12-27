@@ -3023,10 +3023,10 @@ impl Screen {
         if let Some(action) = &self.bottom_action {
             layout_bottom_action(action, metrics, &mut layout);
         }
-        // The page-turn zones are the content area, which starts below the top
-        // bar and stops above the nav bar. Never the bars themselves: Back and
-        // the navigation are the two things a reader must be able to hit
-        // without thinking, and a mistimed page turn there would be maddening.
+        // The page-turn zones start below the top bar and stop above the nav
+        // bar. Never the bars themselves: Back and the navigation are the two
+        // things a reader must be able to hit without thinking, and a mistimed
+        // page turn there would be maddening.
         layout.page_turns = match self.page_turns {
             Some(turns) => PagingState::Declared(turns),
             None => PagingState::None,
@@ -3099,6 +3099,19 @@ impl Screen {
             y: content_top,
             width: metrics.width,
             height: max(0, content_bottom - content_top),
+        };
+        // With no bar at the foot the zones go on to the end of the panel. The
+        // margin down there is five millimetres of blank paper, exactly where
+        // the thumb of the hand holding the reader rests, and it used to
+        // belong to nothing: a page that turned everywhere else sat still.
+        let barred = self.nav_bar.is_some() || self.bottom_action.is_some();
+        layout.turning = Rect {
+            height: if barred {
+                layout.content.height
+            } else {
+                max(0, metrics.height - content_top)
+            },
+            ..layout.content
         };
         let panel = Rect {
             x: 0,
@@ -7495,8 +7508,11 @@ pub struct Layout {
     /// The screen's authored runs, by node id. Empty for a screen that
     /// carries none, which is every screen built before the map existed.
     pub runs: BTreeMap<NodeId, Vec<RichTextSpan>>,
-    /// The band between the bars, which is what the page-turn zones cover.
+    /// The band between the bars, where what the screen says is drawn.
     pub content: Rect,
+    /// Where a tap that means nothing else turns the page: the content, and
+    /// the margin under it down to the end of the panel when no bar is there.
+    pub turning: Rect,
     /// Height consumed by flow nodes, including their internal spacing but
     /// excluding the final gap before the next node.
     pub flow_height: i32,
@@ -7927,24 +7943,25 @@ impl Layout {
             .find_map(|(rect, hit)| rect.contains(x, y).then_some(*hit))
     }
 
-    /// The page turn a tap on empty content means, if any.
+    /// The page turn a tap on empty paper means, if any.
     #[must_use]
     pub fn hit_page_turn(&self, x: i32, y: i32) -> Option<ActionId> {
         let turns = self.page_turns.declared()?;
-        if !self.content.contains(x, y) {
+        let zone = self.turning;
+        if !zone.contains(x, y) {
             return None;
         }
         let Some(menu) = turns.menu else {
-            return if x < self.content.x + self.content.width / BACK_ZONE {
+            return if x < zone.x + zone.width / BACK_ZONE {
                 Some(turns.previous)
             } else {
                 Some(turns.next)
             };
         };
-        let column = self.content.width / MENU_COLUMNS;
-        if x < self.content.x + column {
+        let column = zone.width / MENU_COLUMNS;
+        if x < zone.x + column {
             Some(turns.previous)
-        } else if x < self.content.x + 2 * column {
+        } else if x < zone.x + 2 * column {
             Some(menu)
         } else {
             Some(turns.next)
