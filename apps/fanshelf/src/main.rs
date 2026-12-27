@@ -3755,6 +3755,25 @@ mod tests {
     }
 
     #[test]
+    fn a_work_on_the_default_https_port_opens_and_keeps_the_address_tapped() {
+        for url in [
+            "HTTPS://WWW.ArchiveOfOurOwn.org/works/42",
+            "https://archiveofourown.org:443/works/42/chapters/7?view_full_work=true",
+        ] {
+            let mut runner = AppRunner::new(on_the_shelf(Vec::new()));
+            let commands = runner.open_url(url);
+            assert!(commands.iter().any(|command| matches!(
+                command,
+                Command::Spawn { work: Task::Fetch { url, .. }, .. } if url.ends_with("/works/42")
+            )), "{url}");
+            answer(&mut runner, page(12));
+            runner.action(action_id("more"));
+            let commands = runner.action(action_id("open-page"));
+            assert!(commands.contains(&Command::Launch(url.into())));
+        }
+    }
+
+    #[test]
     fn the_page_itself_is_one_choice_away_and_is_the_address_that_was_tapped() {
         let mut runner = AppRunner::new(on_the_shelf(Vec::new()));
         runner.open_url(LINK);

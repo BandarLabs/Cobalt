@@ -695,7 +695,12 @@ pub fn work_id(text: &str) -> Option<String> {
 /// link was on, so it has to be on AO3 itself and be a work's own address
 /// from end to end.
 pub fn linked_work(url: &str) -> Option<String> {
-    let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let (authority, path) = rest.split_once('/')?;
+    let host = authority.strip_suffix(":443").unwrap_or(authority);
     if !["archiveofourown.org", "www.archiveofourown.org"]
         .iter()
         .any(|ours| host.eq_ignore_ascii_case(ours))
@@ -1209,6 +1214,8 @@ mod tests {
         for url in [
             "42",
             "http://archiveofourown.org/works/42",
+            "https://archiveofourown.org:8443/works/42",
+            "https://archiveofourown.org:443.evil.test/works/42",
             "https://archiveofourown.org/",
             "https://archiveofourown.org/works/new",
             "https://archiveofourown.org/works/42/bookmarks",
