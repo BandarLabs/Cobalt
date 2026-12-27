@@ -32,16 +32,23 @@ final class Films {
         }
         if verb == "load" || verb == "play" {
             guard let url = URL(string: m.text(2)), url.scheme == "https", m.fields.count == 7 else { return }
-            if all[node]?.url != url {
+            if (all[node] as? FileFilm)?.url != url {
                 all.removeValue(forKey: node)?.end()
                 guard all.count < Self.most else { return tell(node, "unplayable") }
-                all[node] = Film(node, url, cookies: m.text(5), agent: m.text(6), of: self)
+                all[node] = FileFilm(node, url, cookies: m.text(5), agent: m.text(6), of: self)
             }
         }
+        if verb == "stream" {
+            all.removeValue(forKey: node)?.end()
+            guard all.count < Self.most else { return tell(node, "unplayable") }
+            all[node] = StreamFilm(node, of: self)
+        }
         guard let film = all[node] else { return }
+        if let stream = film as? StreamFilm, stream.hear(verb, m) { return }
         switch verb {
         case "play": film.play(from: m.number(4))
-        case "pause": film.player.pause()
+        case "go": film.play(from: m.number(2))
+        case "pause": film.pause()
         case "seek": film.seek(m.number(2))
         case "tone":
             (film.volume, film.rate) = (min(max(m.number(2), 0), 1), min(max(m.number(3), 0.1), 16))
@@ -50,19 +57,17 @@ final class Films {
         }
         page?.placeFilms()
     }
-    fileprivate func tell(_ node: UInt32, _ now: String, _ more: [String] = []) {
+    func tell(_ node: UInt32, _ now: String, _ more: [String] = []) {
         page?.send("a", ["\(node)", now] + more)
     }
-    fileprivate func changed() { page?.filmsChanged() }
+    func changed() { page?.filmsChanged() }
 }
 
 /// What a film stands in within the page. The page counts from its top and the
 /// player from its foot, and one that lies right in the page would be seen
 /// upside down.
 final class FilmBox: NSView {
-    let film: FilmView
-    init(_ film: FilmView) {
-        self.film = film
+    init(_ film: NSView) {
         super.init(frame: .zero)
         wantsLayer = true
         film.autoresizingMask = [.width, .height]
@@ -80,22 +85,53 @@ final class FilmView: AVPlayerView {
     override func hitTest(_ point: NSPoint) -> NSView? { hasBar ? super.hitTest(point) : nil }
 }
 
-final class Film: NSObject {
-    let node: UInt32, url: URL
+/// Something that is played for an element of the page.
+class Film: NSObject {
+    let node: UInt32
+    let box: FilmBox
+    fileprivate(set) var volume = 1.0, rate = 1.0
+    private(set) weak var owner: Films?
+    private(set) var isLoud = false
+    /// Whether it is the page that asks for our own bar on it.
+    var hasBar = false
+
+    init(_ node: UInt32, _ view: NSView, of owner: Films) {
+        (self.node, self.owner, box) = (node, owner, FilmBox(view))
+        super.init()
+    }
+    func end() { box.removeFromSuperview() }
+    func play(from: Double) {}
+    func pause() {}
+    func seek(_ to: Double) {}
+    /// Is as loud and as fast as was said.
+    func tone() {}
+    /// Goes on in a small window of its own, over all others.
+    func float() { NSSound.beep() }
+    /// How its picture lies in its place.
+    func fit(_ how: AVLayerVideoGravity) {}
+    var state: String { "" }
+
+    func sounds(_ loud: Bool) {
+        if loud != isLoud {
+            isLoud = loud
+            owner?.changed()
+        }
+    }
+}
+
+/// One whose file the system fetches by itself.
+final class FileFilm: Film {
+    let url: URL
     let player: AVPlayer
-    let view = FilmView()
-    private(set) lazy var box = FilmBox(view)
-    fileprivate var volume = 1.0, rate = 1.0
-    private weak var owner: Films?
+    private let view = FilmView()
     private var watches: [NSKeyValueObservation] = []
     private var clock: Any?
     private var floats: AVPictureInPictureController?
     private var isWanted = false
     private var last = ""
-    private(set) var isLoud = false
 
     fileprivate init(_ node: UInt32, _ url: URL, cookies: String, agent: String, of owner: Films) {
-        (self.node, self.url, self.owner) = (node, url, owner)
+        self.url = url
         let own = cookies.components(separatedBy: "; ").compactMap { one -> HTTPCookie? in
             guard let at = one.firstIndex(of: "=") else { return nil }
             return HTTPCookie(properties: [
@@ -110,7 +146,7 @@ final class Film: NSObject {
         ])
         let item = AVPlayerItem(asset: asset)
         player = AVPlayer(playerItem: item)
-        super.init()
+        super.init(node, view, of: owner)
         view.player = player
         view.controlsStyle = .none
         view.allowsPictureInPicturePlayback = true
@@ -133,7 +169,7 @@ final class Film: NSObject {
             self.say("playing")
         }
     }
-    fileprivate func end() {
+    override func end() {
         watches = []
         if let clock { player.removeTimeObserver(clock) }
         clock = nil
@@ -141,26 +177,30 @@ final class Film: NSObject {
         player.pause()
         player.replaceCurrentItem(with: nil)
         view.player = nil
-        box.removeFromSuperview()
+        super.end()
     }
 
-    /// Goes on in a small window of its own, over all others.
-    func float() {
+    override var hasBar: Bool { didSet { if hasBar != oldValue { (view.hasBar, view.controlsStyle) = (hasBar, hasBar ? .inline : .none) } } }
+    override func fit(_ how: AVLayerVideoGravity) { view.videoGravity = how }
+    override func pause() { player.pause() }
+    override var state: String { "\(player.timeControlStatus.rawValue)@\(String(format: "%.1f", player.currentTime().seconds))" }
+
+    override func float() {
         guard AVPictureInPictureController.isPictureInPictureSupported(), let layer = view.playerLayerInside else { return NSSound.beep() }
         let c = AVPictureInPictureController(playerLayer: layer)
         floats = c
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { c?.startPictureInPicture() }
     }
-    fileprivate func play(from: Double) {
+    override func play(from: Double) {
         isWanted = true
         if from.isFinite, abs(from - player.currentTime().seconds) > 0.3 { seek(from) }
         player.playImmediately(atRate: Float(rate))
     }
-    fileprivate func seek(_ to: Double) {
+    override func seek(_ to: Double) {
         guard to.isFinite, to >= 0 else { return }
         player.seek(to: CMTime(seconds: to, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
-    fileprivate func tone() {
+    override func tone() {
         player.volume = Float(volume)
         player.isMuted = volume == 0 || owner?.isMuted == true
         player.defaultRate = Float(rate)
@@ -168,11 +208,7 @@ final class Film: NSObject {
         hears()
     }
     private func hears() {
-        let loud = player.timeControlStatus == .playing && !player.isMuted && player.volume > 0
-        if loud != isLoud {
-            isLoud = loud
-            owner?.changed()
-        }
+        sounds(player.timeControlStatus == .playing && !player.isMuted && player.volume > 0)
     }
     private func status(_ item: AVPlayerItem) {
         switch item.status {

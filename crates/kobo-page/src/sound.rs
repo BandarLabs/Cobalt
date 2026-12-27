@@ -42,11 +42,58 @@ pub enum Sound {
         muted: bool,
         rate: f64,
     },
+    /// About a film that a script puts together.
+    #[cfg(feature = "streams")]
+    Stream { node: NodeId, what: Stream },
+}
+/// A film whose pictures and sounds come one by one, each to be decoded and
+/// shown at its time, in billionths of a second. Tracks are known by a number.
+#[cfg(feature = "streams")]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stream {
+    /// Such a film is to be shown here.
+    Begin,
+    /// It is to be played from this second.
+    Play(f64),
+    /// What follows of a track is described by this, a sample entry of MP4.
+    Track {
+        lane: u32,
+        is_picture: bool,
+        codec: [u8; 4],
+        entry: Vec<u8>,
+        size: [u32; 2],
+    },
+    /// In the order in which they are decoded, with their bytes one after
+    /// another.
+    Samples {
+        lane: u32,
+        samples: Vec<Moment>,
+        bytes: Vec<u8>,
+    },
+    /// Those that are decoded between these times, both included, are gone.
+    Cut { lane: u32, from: i64, to: i64 },
+    /// The track is gone.
+    Gone(u32),
+    /// Whether nothing more will follow what is there.
+    Whole(bool),
+    /// In seconds, and infinite for what is still being made.
+    Length(f64),
+}
+#[cfg(feature = "streams")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    pub decoded: i64,
+    pub shown: i64,
+    pub lasts: i64,
+    pub size: u32,
+    pub key: bool,
 }
 impl Sound {
     pub fn node(&self) -> NodeId {
         match self {
             Sound::Play { node, .. } | Sound::Load { node, .. } | Sound::Tone { node, .. } => *node,
+            #[cfg(feature = "streams")]
+            Sound::Stream { node, .. } => *node,
             Sound::Pause(n) | Sound::Seek(n, _) | Sound::Stop(n) | Sound::Open(n) => *n,
         }
     }
@@ -151,6 +198,55 @@ pub fn can_show(kind: &str) -> &'static str {
         Some(_) => "",
         None => "maybe",
     }
+}
+
+/// Whether the computer has a decoder for AV1, which only new ones do.
+#[cfg(feature = "streams")]
+static HAS_AV1: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "streams")]
+pub fn has_av1(yes: bool) {
+    HAS_AV1.store(yes, std::sync::atomic::Ordering::Relaxed);
+}
+/// Whether pieces of this kind can be put together to a film. Scripts ask about
+/// qualities that nobody has, to see whether they get an honest answer.
+#[cfg(feature = "streams")]
+pub fn can_stream(kind: &str) -> bool {
+    let mut parts = kind.split(';').map(str::trim);
+    let name = parts.next().unwrap_or("").to_ascii_lowercase();
+    if !matches!(&*name, "video/mp4" | "audio/mp4") {
+        return false;
+    }
+    let mut codecs = None;
+    for p in parts {
+        let (name, value) = p.split_once('=').unwrap_or((p, ""));
+        let value = value.trim().trim_matches('"').to_ascii_lowercase();
+        let most = |most: f64| value.parse::<f64>().is_ok_and(|v| v <= most);
+        let is_good = match &*name.trim().to_ascii_lowercase() {
+            "codecs" => {
+                codecs = Some(value);
+                true
+            }
+            "width" => most(8192.0),
+            "height" => most(4320.0),
+            "framerate" => most(120.0),
+            "bitrate" => most(400e6),
+            "channels" => most(8.0),
+            "eotf" => matches!(&*value, "bt709" | "smpte2084" | "arib-std-b67"),
+            _ => true,
+        };
+        if !is_good {
+            return false;
+        }
+    }
+    const CODECS: &[&str] = &[
+        "avc1.", "avc3.", "hvc1.", "hev1.", "mp4a.40.", "ac-3", "ec-3", "flac",
+    ];
+    let has_av1 = HAS_AV1.load(std::sync::atomic::Ordering::Relaxed);
+    codecs.is_none_or(|all| {
+        all.split(',').map(str::trim).all(|c| {
+            CODECS.iter().any(|k| c.starts_with(k)) || has_av1 && c.starts_with("av01.")
+        })
+    })
 }
 
 /// No program that plays takes an address longer than this.

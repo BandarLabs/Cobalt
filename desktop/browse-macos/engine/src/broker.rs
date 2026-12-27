@@ -37,6 +37,8 @@ const BESIDE_THE_FIRST: usize = 10;
 const FIRST_FOR: Duration = Duration::from_secs(3);
 const HOPS: u32 = 20;
 /// The number under which a page itself is fetched.
+/// Set to 1 by the window where films of that kind can be decoded.
+pub const AV1: &str = "SMALT_AV1";
 const DOCUMENT: u64 = u64::MAX;
 /// A page that takes more memory than this is ended, in megabytes.
 const MOST_MEMORY: u64 = 1536;
@@ -261,6 +263,8 @@ type Started = (Child, std::process::ChildStdin, std::process::ChildStdout);
 fn start(what: &str, rules: &str) -> std::io::Result<Started> {
     let own = std::env::current_exe()?.canonicalize()?;
     // The clock of this place is all that a page learns of where it runs.
+    // It also learns whether this computer has a decoder for AV1.
+    let has_av1 = std::env::var(AV1).unwrap_or_default();
     let mut child = Command::new("/usr/bin/sandbox-exec")
         .arg("-D")
         .arg(format!("EXE={}", own.display()))
@@ -268,6 +272,7 @@ fn start(what: &str, rules: &str) -> std::io::Result<Started> {
         .arg(&own)
         .arg(what)
         .env_clear()
+        .env(AV1, has_av1)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;

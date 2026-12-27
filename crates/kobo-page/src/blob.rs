@@ -485,7 +485,10 @@ pub const URL_CREATE: Method = op("createObjectURL", 1, |vm, c| {
     need(vm, c, 1)?;
     let v = c.arg(vm, 0);
     let Some(b) = contents(vm, v) else {
-        return Err(vm.type_error("The value is not of type 'Blob'."));
+        return match crate::stream::address(vm, v) {
+            Some(url) => Ok(vm.new_str(&url)),
+            None => Err(vm.type_error("The value is not of type 'Blob'.")),
+        };
     };
     let origin = crate::handler::page_origin(vm);
     let url = format!("blob:{origin}/{}", crate::misc::random_uuid());
@@ -503,6 +506,7 @@ pub const URL_REVOKE: Method = op("revokeObjectURL", 1, |vm, c| {
     let url = vm.to_text(v)?;
     let wire = page(vm).wire.clone();
     wire.borrow_mut().blobs.remove(&*url);
+    crate::stream::forget(vm, &url);
     crate::frame::note_blob(vm, &url, false);
     Ok(Value::UNDEFINED)
 });

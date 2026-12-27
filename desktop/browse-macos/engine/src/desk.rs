@@ -13,7 +13,7 @@ use kobo_page::fill::{Entry, Picked};
 use kobo_page::page::page;
 use kobo_page::scene::pictures::Decoder;
 use kobo_page::sockets::News;
-use kobo_page::sound::{Heard, Now, Sound};
+use kobo_page::sound::{Heard, Now, Sound, Stream};
 use kobo_page::ui::{self, Key, PointerKind};
 use kobo_page::{selection, sockets};
 use kobo_paint::scene::{Brush, Item, Scene};
@@ -310,6 +310,7 @@ impl View {
                 let loud = if muted { 0.0 } else { volume };
                 m.with("tone").num(loud).num(rate)
             }
+            Sound::Stream { what, .. } => stream(m, what),
         });
     }
     fn film_news(&mut self, m: &Msg) {
@@ -483,6 +484,44 @@ impl View {
             );
         }
         out
+    }
+}
+
+/// What is to be said of a film that a script puts together. The samples are a
+/// table with 32 bytes for each, and then what is in them.
+fn stream(m: Msg, what: Stream) -> Msg {
+    match what {
+        Stream::Begin => m.with("stream"),
+        Stream::Play(from) => m.with("go").num(from),
+        Stream::Track {
+            lane,
+            is_picture,
+            codec,
+            entry,
+            ..
+        } => {
+            let m = m.with("track").num(lane).num(u8::from(is_picture));
+            m.with(&codec[..]).with(entry)
+        }
+        Stream::Samples {
+            lane,
+            samples,
+            bytes,
+        } => {
+            let mut table = Vec::with_capacity(samples.len() * 32);
+            for s in &samples {
+                for time in [s.decoded, s.shown, s.lasts] {
+                    table.extend(time.to_be_bytes());
+                }
+                table.extend(s.size.to_be_bytes());
+                table.extend(u32::from(s.key).to_be_bytes());
+            }
+            m.with("samples").num(lane).with(table).with(bytes)
+        }
+        Stream::Cut { lane, from, to } => m.with("cut").num(lane).num(from).num(to),
+        Stream::Gone(lane) => m.with("gone").num(lane),
+        Stream::Whole(yes) => m.with("whole").num(u8::from(yes)),
+        Stream::Length(seconds) => m.with("length").num(seconds),
     }
 }
 

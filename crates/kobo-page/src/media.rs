@@ -30,6 +30,11 @@ const EMPTY: u8 = 0;
 const IDLE: u8 = 1;
 const LOADING: u8 = 2;
 const NO_SOURCE: u8 = 3;
+/// It is known what it is, but not what it looks like now; the picture of now
+/// is there; and some of what follows.
+const METADATA: u8 = 1;
+const CURRENT: u8 = 2;
+const FUTURE: u8 = 3;
 /// As much as anybody needs has come.
 const ENOUGH: u8 = 4;
 /// So long after a tap a page may start a sound that it was tapped for. On a
@@ -69,6 +74,12 @@ struct Media {
     size: [u32; 2],
     /// It has been played, so its picture gives way to it.
     begun: bool,
+    /// What a script puts together for it, see [`crate::stream`].
+    stream: Option<Obj>,
+    /// It goes to another moment, and the page has yet to hear that it is there.
+    seeking: bool,
+    /// A picture of it was there once.
+    shows: bool,
 }
 impl Default for Media {
     fn default() -> Media {
@@ -95,6 +106,9 @@ impl Default for Media {
             passed: Vec::new(),
             size: [0; 2],
             begun: false,
+            stream: None,
+            seeking: false,
+            shows: false,
         }
     }
 }
@@ -121,6 +135,9 @@ impl Part for All {
     fn trace(&self, m: &mut Marker) {
         for s in self.of.values() {
             m.value(s.object);
+            if let Some(o) = s.stream {
+                m.object(o);
+            }
             for &p in &s.playing {
                 m.object(p);
             }
@@ -156,53 +173,64 @@ fn is_muted(vm: &mut Vm, n: NodeId) -> bool {
     said.unwrap_or_else(|| page(vm).dom.has_attr(n, &local_name!("muted")))
 }
 
-/// Stretches of time, of which there is one at most.
-struct Ranges(Option<f64>);
+/// Stretches of time, in their order.
+struct Ranges(Vec<(f64, f64)>);
 host_data!(Ranges, |_s, _m| {});
 pub static TIME_RANGES: Interface = Interface {
     name: "TimeRanges",
     attrs: &[ro("length", |vm, c| {
-        let one = ranges(vm, c)?.is_some();
-        Ok(Value::int(one.into()))
+        let all = match vm.host_data::<Ranges>(c.this) {
+            Some(r) => r.0.len(),
+            None => return illegal_this(vm),
+        };
+        Ok(Value::from_usize(all))
     })],
     methods: &[
-        op("start", 1, |vm, c| time_at(vm, c).map(|_| Value::ZERO)),
-        op("end", 1, |vm, c| time_at(vm, c).map(Value::num)),
+        op("start", 1, |vm, c| range(vm, c).map(|r| Value::num(r.0))),
+        op("end", 1, |vm, c| range(vm, c).map(|r| Value::num(r.1))),
     ],
     ..INTERFACE
 };
-fn ranges(vm: &mut Vm, c: &Call) -> Res<Option<f64>> {
-    match vm.host_data::<Ranges>(c.this) {
-        Some(r) => Ok(r.0),
-        None => illegal_this(vm),
+fn range(vm: &mut Vm, c: &Call) -> Res<(f64, f64)> {
+    if vm.host_data::<Ranges>(c.this).is_none() {
+        return illegal_this(vm);
     }
-}
-fn time_at(vm: &mut Vm, c: &Call) -> Res<f64> {
-    let end = ranges(vm, c)?;
     need(vm, c, 1)?;
     let i = c.arg(vm, 0);
     let i = vm.to_uint32(i)?;
-    if let (0, Some(end)) = (i, end) {
-        return Ok(end);
+    let all = vm.host_data::<Ranges>(c.this);
+    match all.and_then(|r| r.0.get(i as usize).copied()) {
+        Some(r) => Ok(r),
+        None => Err(dom_error(vm, "IndexSizeError", "There is no such stretch.")),
     }
-    Err(dom_error(vm, "IndexSizeError", "There is no such stretch."))
+}
+pub fn stretches(vm: &mut Vm, all: Vec<(f64, f64)>) -> Value {
+    let proto = crate::idl::install(vm, &TIME_RANGES);
+    vm.new_with(proto, Kind::host(Ranges(all))).into()
 }
 fn no_ranges(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c)?;
-    let proto = crate::idl::install(vm, &TIME_RANGES);
-    Ok(vm.new_with(proto, Kind::host(Ranges(None))).into())
+    Ok(stretches(vm, Vec::new()))
 }
 /// Any second of a sound can be gone to, unless it is a station.
 fn seekable(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this(vm, c)?;
-    let end = Some(state(vm, n).length).filter(|l| l.is_finite());
-    let proto = crate::idl::install(vm, &TIME_RANGES);
-    Ok(vm.new_with(proto, Kind::host(Ranges(end))).into())
+    let s = state(vm, n);
+    let all = match (s.stream, s.length.is_finite()) {
+        (Some(o), _) => crate::stream::have(vm, o).seekable,
+        (None, true) => vec![(0.0, s.length)],
+        (None, false) => Vec::new(),
+    };
+    Ok(stretches(vm, all))
 }
 
 /// A program that plays fetches ahead by itself, and does not say how far.
 fn buffered(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this(vm, c)?;
+    if let Some(o) = state(vm, n).stream {
+        let all = crate::stream::have(vm, o).there;
+        return Ok(stretches(vm, all));
+    }
     let is_there = sound::films_are_on(vm) && state(vm, n).ready > 0;
     match is_there {
         true => seekable(vm, c),
@@ -277,7 +305,8 @@ static ATTRS: &[Attr] = &[
         |vm, c| {
             let n = this(vm, c)?;
             let v = c.arg(vm, 0);
-            if !v.is_nullish() && !crate::conv::is_a(vm, v, "Blob") {
+            let is_film = crate::stream::is(vm, v).is_some();
+            if !v.is_nullish() && !is_film && !crate::conv::is_a(vm, v, "Blob") {
                 return Err(vm.type_error("The value is nothing that can be played."));
             }
             state(vm, n).object = if v.is_nullish() { Value::NULL } else { v };
@@ -299,8 +328,8 @@ static ATTRS: &[Attr] = &[
         Ok(Value::int(state(vm, n).ready.into()))
     }),
     ro("seeking", |vm, c| {
-        this(vm, c)?;
-        Ok(Value::FALSE)
+        let n = this(vm, c)?;
+        Ok(Value::bool(state(vm, n).seeking))
     }),
     ro("ended", |vm, c| {
         let n = this(vm, c)?;
@@ -658,6 +687,14 @@ fn begin(vm: &mut Vm, n: NodeId) {
         title,
         from: s.time,
     };
+    #[cfg(feature = "streams")]
+    let what = match state(vm, n).stream {
+        Some(_) => Sound::Stream {
+            node: n,
+            what: sound::Stream::Play(state(vm, n).time),
+        },
+        None => what,
+    };
     want(vm, what);
     tone(vm, n);
     redraw(vm, n);
@@ -702,6 +739,15 @@ fn go_to(vm: &mut Vm, n: NodeId, to: f64) {
     let to = to.clamp(0.0, most);
     s.time = to;
     s.ended = false;
+    if s.stream.is_some() {
+        s.seeking = true;
+        if s.ready > 0 {
+            want(vm, Sound::Seek(n, to));
+            tell(vm, n, "seeking");
+            stream_changed(vm, n);
+        }
+        return;
+    }
     if s.ready == 0 || s.length.is_infinite() {
         // It will begin there.
         return;
@@ -789,6 +835,106 @@ fn look_at(vm: &mut Vm, n: NodeId) {
         tone(vm, n);
     }
 }
+// ---- A film that a script puts together ----
+
+/// Where it is, in seconds.
+#[cfg(feature = "streams")]
+pub fn now(vm: &mut Vm, n: NodeId) -> f64 {
+    state(vm, n).time
+}
+/// Has a film shown whose pieces a script will give.
+fn put_together(vm: &mut Vm, n: NodeId, film: Obj, url: String) {
+    page(vm).part::<All>().busy.remove(&n);
+    page(vm).part::<All>().free.insert(n);
+    let s = state(vm, n);
+    // The film asks for its pieces by itself, so the element rests.
+    (s.stream, s.url, s.network) = (Some(film), url, IDLE);
+    if !crate::stream::attach(vm, film, n) {
+        state(vm, n).stream = None;
+        will_not_do(vm, n);
+    } else if !state(vm, n).paused {
+        begin(vm, n);
+    }
+}
+/// Something has come or gone, or is wanted from another moment: tells the page
+/// what can be played now.
+pub fn stream_changed(vm: &mut Vm, n: NodeId) {
+    let s = state(vm, n);
+    let Some(film) = s.stream else { return };
+    let have = crate::stream::have(vm, film);
+    let s = state(vm, n);
+    if s.length.to_bits() != have.length.to_bits() && !have.length.is_nan() {
+        s.length = have.length;
+        if s.ready > 0 {
+            tell(vm, n, "durationchange");
+        }
+    }
+    if state(vm, n).ready == 0 {
+        if !have.known {
+            return;
+        }
+        state(vm, n).ready = METADATA;
+        if have.size[0] > 0 {
+            film_is(vm, n, have.size);
+        }
+        tell(vm, n, "durationchange");
+        tell(vm, n, "loadedmetadata");
+        page(vm).dom.version += 1;
+        let s = state(vm, n);
+        if s.time > 0.0 {
+            let to = s.time;
+            go_to(vm, n, to);
+            return;
+        }
+    } else if have.size[0] > 0 {
+        film_is(vm, n, have.size);
+    }
+    let s = state(vm, n);
+    let at = s.time;
+    // The first picture may be a little late.
+    let there = have.there.iter().find(|t| t.0 - 0.2 <= at && at < t.1);
+    let is_over = have.ended && at >= have.length - 0.1;
+    let ready = match there.map(|t| t.1 - at) {
+        _ if is_over => ENOUGH,
+        None => METADATA,
+        Some(_) if have.ended => ENOUGH,
+        Some(left) if left < 0.1 => CURRENT,
+        Some(left) if left < 3.0 => FUTURE,
+        Some(_) => ENOUGH,
+    };
+    let was = std::mem::replace(&mut s.ready, ready);
+    let first = ready >= CURRENT && !std::mem::replace(&mut s.shows, true);
+    if s.seeking && ready >= CURRENT {
+        s.seeking = false;
+        tell(vm, n, "timeupdate");
+        tell(vm, n, "seeked");
+    }
+    if first {
+        tell(vm, n, "loadeddata");
+    }
+    if ready >= FUTURE && was < FUTURE {
+        tell(vm, n, "canplay");
+    }
+    if ready == ENOUGH && was < ENOUGH {
+        tell(vm, n, "canplaythrough");
+        let starts = page(vm).dom.has_attr(n, &LocalName::from("autoplay"));
+        if starts && first && state(vm, n).paused && may_begin(vm, n) {
+            let s = state(vm, n);
+            (s.paused, s.waiting) = (false, true);
+            tell(vm, n, "play");
+            begin(vm, n);
+        }
+    }
+}
+/// A piece of it could not be read, or the script has given up.
+#[cfg(feature = "streams")]
+pub fn stream_failed(vm: &mut Vm, n: NodeId) {
+    if state(vm, n).stream.is_some() {
+        state(vm, n).source = None;
+        will_not_do(vm, n);
+        want(vm, Sound::Stop(n));
+    }
+}
 /// The program has seen how large a film is.
 pub fn film_is(vm: &mut Vm, n: NodeId, size: [u32; 2]) {
     if !page(vm).dom.is_html(n, &local_name!("video")) || state(vm, n).size == size {
@@ -833,20 +979,23 @@ pub fn heard(vm: &mut Vm, n: NodeId, how: Heard) {
         Now::Ready | Now::Playing | Now::Paused | Now::Ended
     );
     let s = state(vm, n);
-    let length = how.length.filter(|l| *l > 0.0 && *l != s.length);
+    let is_stream = s.stream.is_some();
+    let length = how.length.filter(|_| !is_stream);
+    let length = length.filter(|l| *l > 0.0 && *l != s.length);
     if let Some(l) = length {
         s.length = l;
         tell(vm, n, "durationchange");
     }
     let s = state(vm, n);
-    if s.ready == 0 && is_there && (how.now == Now::Playing || s.length > 0.0) {
+    if s.ready == 0 && is_there && !is_stream && (how.now == Now::Playing || s.length > 0.0) {
         s.ready = ENOUGH;
         for kind in ["loadedmetadata", "loadeddata", "canplay", "canplaythrough"] {
             tell(vm, n, kind);
         }
     }
     let s = state(vm, n);
-    let moved = is_there && how.now != Now::Ready && s.time != how.at;
+    // One that is on its way elsewhere may still say where it was.
+    let moved = is_there && how.now != Now::Ready && s.time != how.at && !s.seeking;
     if moved {
         s.time = how.at;
     }
@@ -898,6 +1047,9 @@ pub fn heard(vm: &mut Vm, n: NodeId, how: Heard) {
     }
     if was_paused != state(vm, n).paused || length.is_some() {
         redraw(vm, n);
+    }
+    if is_stream && moved {
+        stream_changed(vm, n);
     }
 }
 /// The program has nothing more to do with it.
@@ -1028,6 +1180,8 @@ fn load(vm: &mut Vm, n: NodeId) {
     s.passed.clear();
     s.time = 0.0;
     (s.size, s.begun) = ([0; 2], false);
+    (s.seeking, s.shows) = (false, false);
+    let stream = s.stream.take();
     s.rate = s.default_rate;
     if was != EMPTY {
         s.paused = true;
@@ -1043,6 +1197,9 @@ fn load(vm: &mut Vm, n: NodeId) {
     }
     if was != EMPTY {
         tell(vm, n, "emptied");
+    }
+    if let Some(o) = stream {
+        crate::stream::detach(vm, o);
     }
     select(vm, n);
 }
@@ -1077,6 +1234,16 @@ fn look(vm: &mut Vm, job: Value) -> Res<()> {
     }
     state(vm, n).network = LOADING;
     tell(vm, n, "loadstart");
+    let object = state(vm, n).object;
+    let film = crate::stream::is(vm, object).map(|o| (o, String::new()));
+    let film = film.or_else(|| {
+        let whole = crate::html::address(vm, n, own.as_ref()?)?;
+        crate::stream::behind(vm, &whole).map(|o| (o, whole))
+    });
+    if let Some((film, url)) = film {
+        put_together(vm, n, film, url);
+        return Ok(());
+    }
     if state(vm, n).object.is_null() && sounds(vm, n) {
         if settle_on_one(vm, n) {
             return Ok(());

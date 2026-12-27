@@ -587,7 +587,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         if let u = URL(string: "dict://" + word) { NSWorkspace.shared.open(u) }
     }
     @objc private func searchMarked() { BrowserWindow.show(Search.chosen.url(for: about.text(4)), beside: window, private: engine.isPrivate) }
-    @objc private func copyFilm() { copy(page.films.all[UInt32(about.number(6))]?.url.absoluteString ?? "") }
+    @objc private func copyFilm() { copy((page.films.all[UInt32(about.number(6))] as? FileFilm)?.url.absoluteString ?? field.stringValue) }
     @objc private func floatFilm() { page.films.all[UInt32(about.number(6))]?.float() }
 
     private func fetch(_ m: Msg) {
@@ -793,7 +793,7 @@ extension BrowserWindow {
         page.send("q", [])
     }
     var checked: String {
-        let films = page.films.all.values.map { "\($0.player.timeControlStatus.rawValue)@\(String(format: "%.1f", $0.player.currentTime().seconds)) \($0.box.superview == nil ? "unseen" : "\($0.box.frame)")" }
+        let films = page.films.all.values.map { "\($0.state) \($0.box.superview == nil ? "unseen" : "\($0.box.frame)")" }
         return "\(trail.at + 1)/\(trail.stops.count) \(trail.here?.url ?? "-") top=\(Int(page.top)) loading=\(isLoading) title=\(window?.title ?? "") status=\(status.stringValue) sheet=\(window?.attachedSheet != nil) films=\(films)"
     }
 }

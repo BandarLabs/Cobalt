@@ -288,6 +288,8 @@ struct Numbers {
 }
 
 pub fn run() {
+    let has_av1 = std::env::var(crate::broker::AV1).is_ok_and(|v| v == "1");
+    kobo_page::sound::has_av1(has_av1);
     let (to, from) = channel();
     std::thread::spawn(move || {
         let mut pipe = BufReader::with_capacity(1 << 20, stdin());

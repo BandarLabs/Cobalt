@@ -1,4 +1,5 @@
 import AppKit
+import VideoToolbox
 
 /// What comes for a tab. Tiles have been unpacked on the way.
 enum News {
@@ -88,6 +89,10 @@ final class Engine {
         p.executableURL = named ?? beside
         p.arguments = ["broker"] + (isPrivate ? [] : [Folder.named("Sites").path])
         (p.standardInput, p.standardOutput) = (i, o)
+        var around = ProcessInfo.processInfo.environment
+        // Only where the chip does it. Anything else would eat the battery.
+        around["SMALT_AV1"] = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) ? "1" : "0"
+        p.environment = around
         do { try p.run() } catch {
             return tellAll("The page engine could not be started: \(error.localizedDescription)")
         }

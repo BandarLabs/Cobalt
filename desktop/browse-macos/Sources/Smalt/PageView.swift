@@ -316,11 +316,8 @@ final class PageView: NSView, NSTextInputClient {
                 continue
             }
             if f.box.superview == nil { sheet.addSubview(f.box) }
-            if f.view.hasBar != h.hasBar {
-                f.view.hasBar = h.hasBar
-                f.view.controlsStyle = h.hasBar ? .inline : .none
-            }
-            f.view.videoGravity = h.fit == "cover" ? .resizeAspectFill : h.fit == "fill" ? .resize : .resizeAspect
+            f.hasBar = h.hasBar
+            f.fit(h.fit == "cover" ? .resizeAspectFill : h.fit == "fill" ? .resize : .resizeAspect)
         }
         layFilms()
     }

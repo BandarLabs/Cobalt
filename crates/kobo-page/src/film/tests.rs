@@ -205,6 +205,8 @@ fn the_player_of_a_site_that_cannot_play_shows_the_film_and_not_its_error() {
     assert_eq!(look("https://www.youtube.com/watch?v=a"), "0,280,0");
     assert_eq!(look("https://a.test/"), "-280,34,280");
 }
+// A program that shows films lets a script fetch them.
+#[cfg(not(feature = "streams"))]
 #[test]
 fn no_part_of_a_film_is_fetched() {
     let part = "https://rr1---sn-a.googlevideo.com/videoplayback?id=1";

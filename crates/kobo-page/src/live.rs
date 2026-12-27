@@ -302,6 +302,7 @@ pub fn install(vm: &mut Vm) {
     crate::storage::install(vm);
     crate::idb::install(vm);
     crate::sockets::install(vm);
+    crate::stream::install(vm);
     crate::misc::install(vm);
     crate::console::install(vm);
     crate::performance::install(vm);
