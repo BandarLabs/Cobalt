@@ -1203,7 +1203,7 @@ fn is_picture_message(message: &Message) -> bool {
     )
 }
 
-/// Whether a sweep took a finger's event, and what it sends if it did.
+/// Whether a sweep or a swipe took a finger's event, and what it sends if so.
 enum Swept {
     Taken(Option<Message>),
     Passed,
@@ -1219,6 +1219,9 @@ struct AppState {
     /// A held word being drawn out across more words, as the runtime
     /// follows it.
     sweeper: kobod::sweep::Sweeper,
+    /// The finger that may turn out to be drawn across the page rather than
+    /// tapping it, by the runtime's own rules.
+    swiper: kobod::swipe::Swiper,
     /// The run washed over the screen on the panel, until the application
     /// draws again.
     wash: Option<kobo_ui::TextSweep>,
@@ -1381,6 +1384,7 @@ impl AppState {
         Self {
             screen: Screen::new(0, Vec::new()),
             sweeper: kobod::sweep::Sweeper::default(),
+            swiper: kobod::swipe::Swiper::default(),
             wash: None,
             drawn_screen: Screen::new(0, Vec::new()),
             top_bar: kobo_ui::TopBarState::Hidden,
@@ -1703,12 +1707,84 @@ impl AppState {
             .into_iter()
             .filter_map(|(event, held)| {
                 self.ripen(millis);
+                // One application, one screen: whose it was needs no telling
+                // apart here.
+                let swiped =
+                    self.swiper
+                        .observe(0, event, kobod::swipe::tap_drift(&profile_metrics()));
+                if let kobo_hal::TouchEvent::Down { x, y } = event {
+                    self.excuse_a_sliding_finger(x, y);
+                }
                 match self.sweep_event(event, millis) {
                     Swept::Taken(message) => message,
-                    Swept::Passed => self.input_event(event, held),
+                    Swept::Passed => match swiped.map(|travel| self.swiped(travel)) {
+                        Some(Swept::Taken(message)) => message,
+                        Some(Swept::Passed) | None => self.input_event(event, held),
+                    },
                 }
             })
             .collect()
+    }
+
+    /// Leaves a finger alone that landed on the scrollbar or a keyboard, as
+    /// the runtime does.
+    fn excuse_a_sliding_finger(&mut self, x: u32, y: u32) {
+        let physical = profile_metrics();
+        let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+            return;
+        };
+        let (x, y) = kobo_ui::logical_point(self.orientation, physical.width, x, y);
+        let layout = self
+            .screen
+            .layout_with(&physical.oriented(self.orientation), &self.chrome);
+        if kobod::swipe::follows_the_finger(&layout, x, y) {
+            self.swiper.excuse();
+        }
+    }
+
+    /// What a finger drawn across the page sends the application, if anything.
+    ///
+    /// Passed on when the lift is to be read where it is, as the runtime reads
+    /// it: over the list of open applications, over a text field, and
+    /// wherever [`kobod::swipe::meaning`] calls it a touch after all.
+    fn swiped(&mut self, travel: kobod::swipe::Travel) -> Swept {
+        if self.switcher.is_some() || self.typing.is_some() {
+            return Swept::Passed;
+        }
+        let physical = profile_metrics();
+        let logical = |(x, y): (u32, u32)| {
+            Some(kobo_ui::logical_point(
+                self.orientation,
+                physical.width,
+                i32::try_from(x).ok()?,
+                i32::try_from(y).ok()?,
+            ))
+        };
+        let (Some(from), Some(to)) = (logical(travel.from), logical(travel.to)) else {
+            return Swept::Passed;
+        };
+        let metrics = physical.oriented(self.orientation);
+        let meaning = kobod::swipe::meaning(
+            &self.drawn_screen,
+            &self.screen.layout_with(&metrics, &self.chrome),
+            &metrics,
+            &self.chrome,
+            self.top_bar,
+            from,
+            to,
+        );
+        self.record(format!("swipe: {meaning:?}"));
+        match meaning {
+            kobod::swipe::Meaning::Touch => Swept::Passed,
+            kobod::swipe::Meaning::Bar(state) => {
+                self.top_bar = state;
+                self.compose_chrome();
+                self.commit_frame();
+                Swept::Taken(None)
+            }
+            kobod::swipe::Meaning::Turn { forward } => Swept::Taken(self.page_message(forward)),
+            kobod::swipe::Meaning::Nothing => Swept::Taken(None),
+        }
     }
 
     /// Begins a sweep if a resting finger's hold has come due, as the
@@ -7763,6 +7839,8 @@ mod key_tests;
 
 #[cfg(test)]
 mod sweep_tests;
+#[cfg(test)]
+mod swipe_tests;
 #[cfg(test)]
 mod switcher_tests;
 
