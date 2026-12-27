@@ -210,11 +210,13 @@ impl Work<'_> {
         let Some(dress) = all.get(&(n, i as u8)) else {
             return;
         };
-        let quotes = match dress.content.contains("-quote") {
+        // A long rule can match thousands of boxes. Bound the content
+        // before scanning it for quotes on every one of them.
+        let content = super::within(&page(self.vm).dom, &dress.content);
+        let quotes = match content.contains("-quote") {
             true => quotes(self.vm, k),
             false => Vec::new(),
         };
-        let content = super::within(&page(self.vm).dom, &dress.content);
         let text = written(self.vm, n, content, c, &quotes);
         let text = super::bounded(&page(self.vm).dom, text);
         self.own_text(n, id, &text, dress);

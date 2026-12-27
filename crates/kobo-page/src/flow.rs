@@ -1185,10 +1185,14 @@ pub(crate) mod tests {
     fn closed_details_with_very_many_elements_show_their_first_summary_at_once() {
         // Each of them asks whether it is shown. Were all others looked at for
         // that, this would take very long.
+        let _alone = alone();
         let many = "<i>a</i>".repeat(20_000);
         let mut p = page_of(&format!(
             "<!DOCTYPE html><details>{many}<summary>c</summary><summary>d</summary></details>"
         ));
+        // The summary is at the end. Both read and end can yield before it.
+        p.run(std::time::Duration::from_secs(5));
+        assert!(p.loading().read);
         assert_eq!(texts(&mut p), "c");
     }
 
