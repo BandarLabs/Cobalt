@@ -4,6 +4,7 @@
 //! pixels. A layer gets pixels of its own only when it has to: to be seen
 //! through, to go through a filter or a mask, or because it is turned.
 
+mod again;
 mod area;
 mod bands;
 mod blend;
@@ -19,6 +20,7 @@ mod picture;
 mod shadow;
 mod surface;
 
+pub use again::Last;
 pub use area::Area;
 pub use bands::Bands;
 pub use blend::Blend;
@@ -40,6 +42,7 @@ use kept::Kept;
 use outline::Round;
 use picture::Patch;
 use shadow::{Mask, Soft};
+use std::ops::Range;
 use std::rc::Rc;
 pub(crate) use surface::grey;
 
@@ -104,6 +107,11 @@ impl Painter {
             ..Self::default()
         }
     }
+    /// Lets so many bytes be kept of pictures in the size they are shown at, in
+    /// place of what a reader has room for.
+    pub fn set_room(&mut self, bytes: usize) {
+        self.kept.set_room(bytes);
+    }
     /// Paints what is hidden and what would be too much for a screen too, so
     /// that somebody can see whether that makes a difference.
     pub fn set_thorough(&mut self, on: bool) {
@@ -138,13 +146,8 @@ impl Painter {
         is_over: &dyn Fn() -> bool,
     ) -> Option<Pixels> {
         blur::begin();
-        let data = if window.color {
-            self.pixels::<3>(scene, bands, fonts, window, is_over)
-                .map(Vec::into_flattened)
-        } else {
-            self.pixels::<1>(scene, bands, fonts, window, is_over)
-                .map(Vec::into_flattened)
-        };
+        let rows = 0..window.height as i32;
+        let data = self.rows(scene, bands, fonts, window, rows, is_over);
         self.kept.next();
         Some(Pixels {
             width: window.width,
@@ -152,15 +155,36 @@ impl Painter {
             data: data?,
         })
     }
+    /// The bytes of some of the rows of a window.
+    fn rows(
+        &mut self,
+        scene: &Scene,
+        bands: &Bands,
+        fonts: &FontBook,
+        window: Window,
+        rows: Range<i32>,
+        is_over: &dyn Fn() -> bool,
+    ) -> Option<Vec<u8>> {
+        if window.color {
+            self.pixels::<3>(scene, bands, fonts, window, rows, is_over)
+                .map(Vec::into_flattened)
+        } else {
+            self.pixels::<1>(scene, bands, fonts, window, rows, is_over)
+                .map(Vec::into_flattened)
+        }
+    }
     fn pixels<const N: usize>(
         &mut self,
         scene: &Scene,
         bands: &Bands,
         fonts: &FontBook,
         window: Window,
+        rows: Range<i32>,
         is_over: &dyn Fn() -> bool,
     ) -> Option<Vec<[u8; N]>> {
-        let area = Area::new(0, 0, window.width as i32, window.height as i32);
+        // How much may be painted goes by the whole window.
+        let all = window.width as u64 * u64::from(window.height);
+        let area = Area::new(0, rows.start, window.width as i32, rows.end);
         // Below what is not covered at all there is white paper.
         let ground: Ink<N> = scene.ground.into();
         let paper = ground
@@ -182,7 +206,7 @@ impl Painter {
             work: 0,
             most: match is_thorough {
                 true => u64::MAX,
-                false => budget::OVER * area.pixels() as u64 + budget::LEAST,
+                false => budget::OVER * all + budget::LEAST,
             },
             is_over,
             asked: 0,
@@ -193,56 +217,81 @@ impl Painter {
             area,
             shapes: Vec::new(),
         };
-        let seen = bands.between(window.top, bottom);
-        let item = |i: &u32| scene.items.get(*i as usize);
         let still = Space {
             moved: [0.0; 2],
             ..space
         };
-        let (mut done, mut above) = (0, 0);
-        let between = if window.fixed {
-            &scene.between[..]
-        } else {
-            &[]
-        };
-        for &(before, end) in between {
-            // Within a layer nothing else can be painted, so what belongs
-            // there comes after it.
-            let mut open = 0;
-            let mut to = done;
-            for (n, i) in seen.iter().enumerate().skip(done) {
-                if open == 0 {
-                    to = n;
-                    if *i >= before {
-                        break;
-                    }
-                }
-                match item(i) {
-                    Some(Item::Push(_)) => open += 1,
-                    Some(Item::Pop) => open -= 1,
-                    _ => {}
-                }
-                if open == 0 {
-                    to = n + 1;
-                }
-            }
-            job.items(seen[done..to].iter().filter_map(item), space, clip.clone());
-            let end = (end as usize).clamp(above, scene.fixed.len());
-            job.items(scene.fixed[above..end].iter(), still, clip.clone());
-            (done, above) = (to, end);
-        }
-        job.items(seen[done..].iter().filter_map(item), space, clip.clone());
-        if window.fixed {
-            job.items(scene.fixed[above..].iter(), still, clip);
+        for part in order(scene, bands, &window) {
+            let (items, space) = match part.fixed {
+                true => (&scene.fixed, still),
+                false => (&scene.items, space),
+            };
+            let all = part.items.iter().filter_map(|i| items.get(*i as usize));
+            job.items(all, space, clip.clone());
         }
         let (work, is_stopped, is_deep) = (job.done(), job.is_stopped, job.is_deep);
         let screen = job.sheets.swap_remove(0);
-        self.over = work as f32 / area.pixels().max(1) as f32;
+        self.over = work as f32 / all.max(1) as f32;
         if is_deep {
             self.over = self.over.max(budget::OVER as f32);
         }
         (!is_stopped).then_some(screen.color)
     }
+}
+
+/// Things that are painted one after the other, by their numbers among those
+/// that go along with the page or among the fixed ones.
+struct Part {
+    fixed: bool,
+    items: Vec<u32>,
+}
+/// What is painted of a scene in a window, back to front.
+fn order(scene: &Scene, bands: &Bands, window: &Window) -> Vec<Part> {
+    let bottom = window.top + window.height as f32 / window.scale;
+    let seen = bands.between(window.top, bottom);
+    let mut out = Vec::new();
+    let mut add = |fixed: bool, items: Vec<u32>| {
+        if !items.is_empty() {
+            out.push(Part { fixed, items });
+        }
+    };
+    let (mut done, mut above) = (0, 0);
+    let between = if window.fixed {
+        &scene.between[..]
+    } else {
+        &[]
+    };
+    for &(before, end) in between {
+        // Within a layer nothing else can be painted, so what belongs
+        // there comes after it.
+        let mut open = 0;
+        let mut to = done;
+        for (n, i) in seen.iter().enumerate().skip(done) {
+            if open == 0 {
+                to = n;
+                if *i >= before {
+                    break;
+                }
+            }
+            match scene.items.get(*i as usize) {
+                Some(Item::Push(_)) => open += 1,
+                Some(Item::Pop) => open -= 1,
+                _ => {}
+            }
+            if open == 0 {
+                to = n + 1;
+            }
+        }
+        add(false, seen[done..to].to_vec());
+        let end = (end as usize).clamp(above, scene.fixed.len());
+        add(true, (above as u32..end as u32).collect());
+        (done, above) = (to, end);
+    }
+    add(false, seen[done..].to_vec());
+    if window.fixed {
+        add(true, (above as u32..scene.fixed.len() as u32).collect());
+    }
+    out
 }
 
 /// Makes rows of amounts soft. There must be room around what is in them.

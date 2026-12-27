@@ -1228,6 +1228,29 @@ impl LivePage {
     pub fn set_decoder(&mut self, d: Box<dyn crate::scene::pictures::Decoder>) {
         crate::scene::pictures::set_decoder(&mut self.vm, d);
     }
+    /// Lets pictures have threads of their own and more room than a reader has.
+    /// Without this they are decoded when a screen is put together, by the
+    /// thread that does it.
+    #[cfg(any(test, feature = "helpers"))]
+    pub fn set_picture_means(&mut self, m: crate::scene::pictures::Means) {
+        crate::scene::pictures::set_means(&mut self.vm, m);
+    }
+    /// As [`LivePage::develop`], but waits for all pictures that are seen.
+    pub fn develop_all(
+        &mut self,
+        scene: &mut std::rc::Rc<kobo_paint::Scene>,
+        top: f32,
+        bottom: f32,
+    ) {
+        let density = self.page().options.scale as f32;
+        let scene = std::rc::Rc::make_mut(scene);
+        crate::scene::pictures::develop_all(&mut self.vm, scene, top, bottom, density);
+    }
+    /// Whether other threads have decoded pictures since the last screen was put
+    /// together, and how many they still have to decode.
+    pub fn developed(&mut self) -> (bool, usize) {
+        crate::scene::pictures::made(&mut self.vm)
+    }
     /// Whether pictures have come that the last scene does not have, and how
     /// many it still waits for.
     pub fn pictures(&mut self) -> (bool, usize) {

@@ -2,7 +2,7 @@
 
 use super::{Order, Sheet};
 use crate::raster::grey;
-use crate::scene::Image;
+use crate::scene::Loose;
 
 /// Adds up the rows of a picture to as many as are wanted.
 ///
@@ -246,7 +246,7 @@ impl Shrink {
         })
     }
     /// The picture. What never came of it is not seen.
-    pub fn finish(mut self) -> Option<Image> {
+    pub fn finish(mut self) -> Option<Loose> {
         let pixels = self.to[0] * self.to[1];
         let have = self.plain.len() / self.planes;
         if have == 0 {
@@ -264,7 +264,7 @@ impl Shrink {
             self.planes == 1 || color.chunks_exact(3).all(|p| p[0] == p[1] && p[1] == p[2]);
         let grey = color.chunks_exact(self.planes).map(|p| p[0]);
         let rgba = match (is_grey, is_clear) {
-            (true, false) if self.planes == 1 => color.into(),
+            (true, false) if self.planes == 1 => color,
             (true, false) => grey.collect(),
             (true, true) => grey.zip(&self.alpha).flat_map(|(v, a)| [v, *a]).collect(),
             (false, _) => {
@@ -273,10 +273,10 @@ impl Shrink {
                     let a = self.alpha.get(i).copied().unwrap_or(255);
                     out.extend([p[0], p[1], p[2], a]);
                 }
-                out.into()
+                out
             }
         };
-        Some(Image {
+        Some(Loose {
             size: self.to.map(|n| n as u32),
             rgba,
         })
