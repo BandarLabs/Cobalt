@@ -154,8 +154,17 @@ pub struct Group {
     customs: OnceCell<Rc<Group>>,
     /// See [`Group::goes_by`].
     goes_by: OnceCell<Option<Rc<[Rc<str>]>>>,
+    /// What it says of longhands somebody asked for, where that is the same for
+    /// every element that has it.
+    pub said: RefCell<Vec<(u16, cascade::Raw)>>,
 }
 impl Group {
+    /// Whether some of it may be another one tomorrow.
+    pub fn is_open(&self) -> bool {
+        // What attributes come to is never written into.
+        let is = |h: &Hit| matches!(h.source, Source::Inline(_)) && h.depth != i8::MIN;
+        self.hits.iter().any(is)
+    }
     /// Whether something that a script may write into without another taking
     /// its place has a say in its animations.
     pub fn moves_freely(&self) -> bool {
@@ -521,7 +530,22 @@ fn gather(vm: &mut Vm, n: NodeId) -> Groups {
 /// adds what animations come to.
 fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
     found.all.retain(|h| !h.1.moved);
-    let mut groups = sorted(vm, found.all.clone());
+    let mut groups = if found.late.is_empty() {
+        let groups = sorted(vm, std::mem::take(&mut found.all));
+        let moves = |g: &(u16, Rc<Group>)| g.1.marks() & MOVES != 0;
+        if crate::animation::shown(page(vm), n).is_none() && !groups.iter().any(moves) {
+            return groups;
+        }
+        let hits = |g: &(u16, Rc<Group>)| {
+            let which = g.0;
+            let all: Vec<_> = g.1.hits.iter().map(|h| (which, h.clone())).collect();
+            all
+        };
+        found.all = groups.iter().flat_map(hits).collect();
+        groups
+    } else {
+        sorted(vm, found.all.clone())
+    };
     if !found.late.is_empty() {
         for_now(vm, n, &groups);
         for (which, hit) in std::mem::take(&mut found.late) {

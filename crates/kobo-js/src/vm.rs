@@ -997,6 +997,12 @@ impl Vm {
     /// long as there are things to keep: with few of them it would come round
     /// too often for what it gives back.
     fn next_due(now: usize, least: usize, limit: usize) -> usize {
+        // Where there is a lot of room more of it may lie about. Without a limit
+        // nothing is known about that.
+        let least = match limit {
+            usize::MAX => least,
+            _ => least.max(limit >> 5),
+        };
         let twice = now.saturating_add(now.max(least));
         // A heap that is nearly full may go a little over its limit, as a page
         // would do nothing but collect otherwise.
