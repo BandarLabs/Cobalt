@@ -793,3 +793,21 @@ fn a_page_that_changes_keeps_the_size_it_is_shown_at() {
     reader.act("browser-more");
     assert_eq!(reader.runner.app().zoom, zoom);
 }
+
+#[test]
+fn back_leaves_a_page_that_has_come_but_still_loads_for_the_one_before() {
+    let (first, second) = (TWO[0], "https://example.com/two");
+    let mut reader = painted(&[
+        first,
+        (second, "<script src=/late.js></script><p>The second</p>"),
+        ("https://example.com/late.js", ""),
+    ]);
+    tap(&mut reader, TargetKind::Press);
+    reader.late = Some("https://example.com/late.js");
+    tap(&mut reader, TargetKind::Link);
+    assert!(matches!(reader.runner.app().view, View::Loading(_)));
+    assert!(reader.runner.app().scripted.is_some());
+    reader.act("back");
+    assert!(reader.runner.app().on_glass());
+    assert!(reader.text().contains("Opened"), "{}", reader.text());
+}

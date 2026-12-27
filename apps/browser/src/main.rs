@@ -766,6 +766,22 @@ impl Browser {
         self.stay(context);
     }
 
+    /// Whether the page has arrived but cannot be seen yet, and Back leads to
+    /// the one before. One that has not arrived is only stopped, as the page
+    /// before it is still there.
+    fn comes_after_another(&self) -> bool {
+        let first = match self.web_entry {
+            Some(WebEntry::At(start)) => start,
+            _ => 0,
+        };
+        matches!(self.view, View::Loading(_))
+            && self.pending.is_none()
+            && self.reading.is_none()
+            && self.next.is_none()
+            && self.scripted.is_some()
+            && self.history.position() > first
+    }
+
     fn load(&mut self, context: &mut Context, url: &Url) {
         if let Some(html) = sample(url) {
             self.show_document(context, url, html.as_bytes());
@@ -5729,6 +5745,14 @@ impl KoboApp for Browser {
             && matches!(self.web_entry, Some(WebEntry::Opening))
         {
             context.exit();
+            return;
+        } else if action == action_id("back") && self.comes_after_another() {
+            self.clock.stop(context);
+            self.menu_open = false;
+            self.zoom_panel = false;
+            self.stepped_from = Some(self.history.position());
+            let go = self.history.back();
+            self.led(LedBy::Owner, |browser| browser.carry_out(context, go));
             return;
         } else if matches!(self.view, View::Loading(_))
             && (action == action_id("cancel-load")
