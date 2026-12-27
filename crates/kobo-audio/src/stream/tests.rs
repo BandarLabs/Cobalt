@@ -317,7 +317,8 @@ fn fetching_stops_when_enough_is_at_hand_and_goes_on_when_it_is_used() {
     std::thread::sleep(Duration::from_millis(60));
     assert_eq!(server.served(), full);
     hear(&mut book, 240_000);
-    assert!(eventually(|| server.served() > full + 700_000));
+    // It may have been fetched as soon as half a megabyte was used, or later.
+    assert!(eventually(|| server.served() > full + 400_000));
 }
 
 #[test]
@@ -400,6 +401,8 @@ fn a_server_without_ranges_is_read_forward_and_asked_again_only_to_go_far_back()
     book.seek(195_984).expect("goes back a little");
     assert_eq!(hear(&mut book, 9_600), expected(195_984, 9_600));
     assert_eq!(server.starts().len(), 1, "{:?}", server.starts());
+    // Enough is heard here that nothing from the beginning is held any more.
+    hear(&mut book, 48_000 * 40);
     book.seek(9_984).expect("goes back far");
     assert_eq!(hear(&mut book, 9_600), expected(9_984, 9_600));
     assert_eq!(server.starts().len(), 2, "{:?}", server.starts());
@@ -516,7 +519,8 @@ fn a_station_that_begins_with_the_tag_of_a_song_plays_on_after_that_song() {
 #[test]
 fn a_station_plays_on_past_a_lost_connection_and_never_ends() {
     let file = station(40);
-    let length = file.len() as u64;
+    let mut local = Book::open_bytes(file.clone(), "station.mp3").expect("opens");
+    let once = hear_all(&mut local).len();
     let server = Server::new(
         File::Bytes(Arc::new(file)),
         Manners {
@@ -533,9 +537,10 @@ fn a_station_plays_on_past_a_lost_connection_and_never_ends() {
     assert!(!stream.reader().is_seekable());
     // Its server hangs up at the end of what it has and is asked again, so
     // more is heard than there is in it.
-    let once = u32::try_from(length / 16).expect("short");
-    while book.position_ms() < once + 5_000 {
+    let mut heard = 0;
+    while heard < once + 480_000 {
         assert_eq!(hear(&mut book, 4_096).len(), 8_192);
+        heard += 8_192;
     }
     assert!(server.starts().len() >= 2);
 }

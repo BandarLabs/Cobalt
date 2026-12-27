@@ -206,8 +206,10 @@ impl Held {
     fn keep(&mut self, mut at: u64, mut bytes: &[u8]) {
         let end = at + bytes.len() as u64;
         // On the way to a place far ahead, on a server that only starts at
-        // the beginning, most of what comes past is of no use to anybody.
-        if end + BEHIND_BYTES < self.wanted {
+        // the beginning, most of what comes past is of no use to anybody. While
+        // nobody waits, a place far ahead is only being looked at, as the
+        // index at the end of a file is, and what arrives is for afterwards.
+        if self.waiting && end + BEHIND_BYTES < self.wanted {
             return;
         }
         // A server that starts over sends what is already here once more.
@@ -649,9 +651,10 @@ impl Fetching<'_> {
                 }
                 return Next::Fetch(place);
             }
-            if held.at_end(held.runs_out(held.wanted)) {
+            if held.arriving.is_some_and(|at| held.at_end(at)) {
                 // Nothing more will be asked of a connection that has
-                // delivered the end.
+                // delivered the end. One that has not is kept, as a decoder
+                // that looks at the end of a file soon comes back.
                 held.arriving = None;
                 *body = None;
             }
