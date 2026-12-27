@@ -1,6 +1,6 @@
 # The Ravelry library is reached from More. Without an account on the
 # reader, a sync says which computer command fixes it.
-wait-for Row 0
+wait-for Choose a pattern
 tap More
 wait-for Ravelry library
 tap Ravelry library
@@ -48,5 +48,4 @@ clean
 shot library-host-down
 scenario normal
 tap-id 4294967295
-wait-for Row 0
-expect Read a pattern
+wait-for Choose a pattern

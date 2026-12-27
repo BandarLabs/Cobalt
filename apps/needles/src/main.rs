@@ -1,6 +1,10 @@
 //! Needles keeps patterns and row counters usable without Wi-Fi. Ravelry Basic
 //! credentials are only passed to the runtime by name and never enter app memory.
 
+mod included;
+
+use included::{Included, INCLUDED};
+use kobo_bookview::pdf::Pdf;
 use kobo_bookview::positions::{Progress, KEY as POSITIONS};
 use kobo_bookview::{BookView, Step};
 use kobo_json::Value;
@@ -8,8 +12,8 @@ use kobo_read::Outcome;
 use kobo_sdk::failure::{Cause, Problem, Service};
 use kobo_sdk::{
     action_id, is_valid_key, ActionId, BandAlign, BannerLevel, Context, Credential, Glyph, KoboApp,
-    RowLead, Screen, ScreenBuilder, ShelfDownload, ShelfProgress, SlotWidth, StoreResult, Task,
-    TaskId, TaskOutcome,
+    PictureHandle, RowLead, Screen, ScreenBuilder, ShelfDownload, ShelfProgress, SlotWidth,
+    StoreResult, Task, TaskId, TaskOutcome, TilePicture,
 };
 use std::{cell::Cell, collections::VecDeque, process::ExitCode, time::Duration};
 
@@ -17,9 +21,19 @@ const STATE: &str = "counter-state-v1";
 /// Which way up the owner asked for, kept apart from the counts so turning
 /// the reader never rewrites them: `landscape` or `portrait`.
 const TURN: &str = "turn-v1";
+/// Whether the counter shows its place in a repeat: `on` or `off`. Kept apart
+/// from the counts, whose record an earlier Needles still has to read.
+const REPEAT_SHOWN: &str = "repeat-shown-v1";
+/// The large count, drawn as a picture.
+const COUNT: PictureHandle = PictureHandle(1);
+/// The project that is there before anything is followed.
+const PLAIN: &str = "Row counter";
+/// The repeat a new counter carries whether or not one was asked for.
+const USUAL_REPEAT: u8 = 12;
 /// The one pattern a push wrote before patterns had names of their own.
 const PATTERN_BLOB: &str = "pattern.md";
-/// Patterns pushed since, one shelf file each: `pattern-<name>.md`.
+/// Patterns pushed since, one shelf file each: `pattern-<name>.md`, or `.pdf`
+/// for one sent as its own pages.
 const PATTERN_PREFIX: &str = "pattern-";
 /// The titles of the pushed patterns, one `file<TAB>title` line each, written
 /// by `kobo needles push` so the list shows a pattern's real name before it
@@ -44,10 +58,12 @@ const RAVELRY: Service<'static> =
     Service::new("Ravelry").fixed_by("Run kobo secret set ravelry on your computer.");
 /// What the counter says when a pattern it was asked to open has gone.
 const PATTERN_GONE: &str =
-    "That pattern is no longer on this Kobo. Send it again with kobo needles push.";
+    "That pattern is no longer on this Kobo. Send it again from your computer.";
 /// What the counter says when a pattern arrived but cannot be read.
 const PATTERN_UNREADABLE: &str =
-    "This pattern could not be read. Send it again with kobo needles push.";
+    "This pattern could not be read. Send it again from your computer.";
+/// The answer to a check that brought nothing.
+const NOTHING_NEW: &str = "Nothing new has arrived from your computer.";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Route {
@@ -57,8 +73,10 @@ enum Route {
     Projects,
     Library,
     Pattern,
-    /// The patterns sent from the computer, to choose one to read.
+    /// The patterns that came with Needles and the owner's own.
     Patterns,
+    /// How to send a pattern from a computer.
+    Add,
     Reading,
     /// The project's sections, to pick the one being knitted.
     Sections,
@@ -70,14 +88,16 @@ enum Route {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct CounterShape {
     /// The count and its controls side by side, for a panel held sideways,
-    /// where the one stacked above the other is taller than the panel at
-    /// every text size.
+    /// where the one stacked above the other is taller than the panel.
     beside: bool,
-    /// The shortcut to a pattern sent from the computer.
-    shortcut: bool,
-    /// The bar drawing where the row sits in the repeat.
-    bar: bool,
+    /// The most the drawn count may take of the panel's height, in
+    /// millimetres, or nothing to say it in words.
+    count_mm: Option<u16>,
 }
+
+/// The count as it was last drawn: the number, the panel it was drawn for and
+/// the text size.
+type Drawn = (u32, i32, kobo_sdk::TextScale);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Collection {
@@ -175,11 +195,20 @@ impl Project {
             counters: SECTIONS
                 .iter()
                 .map(|_| Counter {
-                    repeat_total: 12,
+                    repeat_total: USUAL_REPEAT,
                     ..Counter::default()
                 })
                 .collect(),
         }
+    }
+
+    /// Whether this project still counts through the everyday three sections
+    /// and has never left the first of them. Its section is then something
+    /// Needles made up, and naming it would only raise a question.
+    fn is_untouched(&self) -> bool {
+        self.section == 0
+            && self.sections.iter().map(String::as_str).eq(SECTIONS)
+            && self.counters.iter().skip(1).all(|counter| counter.row == 0)
     }
 
     /// The imported pattern's sections become this project's. A section
@@ -206,7 +235,7 @@ impl Project {
                     .position(|known| known == name)
                     .map_or_else(
                         || Counter {
-                            repeat_total: 12,
+                            repeat_total: USUAL_REPEAT,
                             ..Counter::default()
                         },
                         |index| self.counters[index].clone(),
@@ -252,6 +281,8 @@ struct Needles {
     /// The chart being read off the shelf, and its transfer.
     chart: Option<(String, ShelfDownload)>,
     book: BookView,
+    /// The open pattern when it is a PDF, which is shown as its own pages.
+    pdf: Option<Pdf>,
     /// The patterns on this Kobo, in the order they were sent.
     shelved: Vec<Shelved>,
     /// Titles from the push index, by file.
@@ -269,6 +300,13 @@ struct Needles {
     restarted: Option<(usize, usize, Counter)>,
     /// Whether the counter's More menu is open.
     menu_open: bool,
+    /// Whether the owner has asked to follow a repeat, or nothing until the
+    /// record is read or when they never said.
+    repeats: Option<bool>,
+    /// The patterns that were here when the owner asked whether another has
+    /// arrived, while that is being answered.
+    checking: Option<Vec<String>>,
+    count: Cell<Option<(Drawn, TilePicture)>>,
     /// Whether the owner asked for the counter held sideways. The runtime
     /// keeps an app upright until it asks, so the counter turns only on
     /// Use landscape, and stays turned across restarts.
@@ -315,6 +353,9 @@ impl Needles {
             context.set_orientation(orientation);
             self.sent_orientation.set(Some(orientation));
         }
+        if self.route == Route::Project {
+            self.draw_count(context);
+        }
         // An open menu claims Back, so the tap that puts it away does not
         // also close the app.
         context.set_screen(
@@ -330,14 +371,20 @@ impl Needles {
             Route::Library => self.library(context).0,
             Route::Pattern => self.pattern(context),
             Route::Patterns => self.patterns_screen(context).0,
+            Route::Add => self.add_screen(context),
             Route::Sections => self.sections_screen(),
             Route::RepeatLength => self.repeat_screen(),
-            Route::Reading => self.book.screen(self.reading_title()).unwrap_or_else(|| {
-                ScreenBuilder::new("needles-reader")
-                    .top_bar("Pattern")
-                    .secondary("Opening your synced pattern…")
-                    .build()
-            }),
+            Route::Reading => self
+                .pdf
+                .as_ref()
+                .map(Pdf::screen)
+                .or_else(|| self.book.screen(self.reading_title()))
+                .unwrap_or_else(|| {
+                    ScreenBuilder::new("needles-reader")
+                        .top_bar("Pattern")
+                        .secondary("Opening the pattern…")
+                        .build()
+                }),
         }
     }
 
@@ -364,19 +411,65 @@ impl Needles {
         self.projects.len() - 1
     }
 
-    /// The counter, with the shortcut to a sent pattern when there is room.
+    /// Whether the counter shows its place in a repeat.
+    ///
+    /// Every counter has carried a repeat of twelve since the first version,
+    /// asked for or not, and "ready for 1 of 12" was the second thing somebody
+    /// new to Needles read. It is shown once a length has been chosen. A
+    /// length other than twelve was chosen by somebody before there was a
+    /// record of it.
+    fn repeats(&self) -> bool {
+        self.repeats.unwrap_or_else(|| {
+            self.projects
+                .iter()
+                .flat_map(|project| &project.counters)
+                .any(|counter| counter.repeat_total != USUAL_REPEAT)
+        })
+    }
+
+    /// Draws the count for this panel and hands it to the runtime, unless it
+    /// is already there.
+    ///
+    /// The number is what a knitter glances at between stitches, at arm's
+    /// length and in whatever light there is, so it is drawn several times
+    /// larger than any text the interface sets.
+    fn draw_count(&self, context: &mut Context) {
+        let metrics = self.panel(context);
+        let row = self.counter().row;
+        let wanted = (row, metrics.width, metrics.text_scale);
+        if self.count.get().is_some_and(|(drawn, _)| drawn == wanted) {
+            return;
+        }
+        let short = u32::try_from(metrics.width.min(metrics.height)).unwrap_or(0);
+        let word = if row == 1 { "row" } else { "rows" };
+        let caption = u32::try_from(metrics.scaled_type_tenth_mm(40)).unwrap_or(0);
+        // Three digits in ten of the panel's short side stand well inside it.
+        // More are drawn smaller, by the runtime, to the width there is.
+        let picture = kobo_text::numeral(row, short * 3 / 10, word, caption)
+            .and_then(|(width, height, grey)| context.put_picture(COUNT, width, height, grey));
+        self.count.set(picture.map(|picture| (wanted, picture)));
+    }
+
+    /// The drawn count, when it is of the row being shown.
+    fn drawn_count(&self) -> Option<TilePicture> {
+        self.count
+            .get()
+            .filter(|((row, _, _), _)| *row == self.counter().row)
+            .map(|(_, picture)| picture)
+    }
+
+    /// The counter: the pattern being knitted, the count, and the two
+    /// controls that change it.
     ///
     /// A notice over the counter, such as the one saying Undo brings a
-    /// restarted section back, pushed Undo and +1 row off the panel at the
-    /// larger text sizes. The shortcut is the one thing here with another
-    /// way in (Library, then a pattern, then Read a pattern), so it gives
-    /// way first; then the bar under the repeat, which draws what the
-    /// Repeat line already says. The count and its controls never go.
+    /// restarted section back, leaves less room at the larger text sizes, so
+    /// the drawn count is made smaller until everything is on the panel, and
+    /// is said in words when not even a small one fits. The count and its
+    /// controls never go.
     ///
-    /// Held sideways the panel is wide and short, and the count stacked
-    /// over its controls is taller than a Clara at every text size, so
-    /// there the count stands beside its controls, as the audio player's
-    /// book stands beside its transport.
+    /// Held sideways the panel is wide and short, and the count stacked over
+    /// its controls is taller than a Clara at every text size, so there the
+    /// count stands beside its controls.
     fn project(&self, context: &Context) -> Screen {
         let metrics = self.panel(context);
         let beside = metrics.width > metrics.height;
@@ -385,30 +478,29 @@ impl Needles {
                 .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
                 .has_errors()
         };
-        [(true, true), (false, true)]
+        [60, 45, 34, 25]
             .into_iter()
-            .map(|(shortcut, bar)| {
+            .filter(|_| self.drawn_count().is_some())
+            .map(|count_mm| {
                 self.project_with(CounterShape {
                     beside,
-                    shortcut,
-                    bar,
+                    count_mm: Some(count_mm),
                 })
             })
             .find(fits)
             .unwrap_or_else(|| {
                 self.project_with(CounterShape {
                     beside,
-                    shortcut: false,
-                    bar: false,
+                    count_mm: None,
                 })
             })
     }
 
     fn project_with(&self, shape: CounterShape) -> Screen {
         // Projects is the place a knitter goes most, so it is a mark in the
-        // bar rather than another box in a wall of controls. The Ravelry
-        // library and the way up go under More, the bar's second and last
-        // control.
+        // bar. Everything else that is done once a project goes under More,
+        // the bar's second and last control, and leaves the panel to the
+        // count and the two buttons pressed between stitches.
         let mut screen = ScreenBuilder::new("needles-project")
             .top_bar("Needles")
             .top_bar_glyph("projects", "Projects", Glyph::Folder)
@@ -416,8 +508,11 @@ impl Needles {
                 "more",
                 self.menu_open,
                 [
-                    ("library", "Ravelry library"),
+                    ("patterns", "Patterns"),
+                    ("section", "Sections"),
+                    ("repeat-total", "Repeat length"),
                     ("restart-section", "Start section again"),
+                    ("library", "Ravelry library"),
                     (
                         "turn",
                         if self.landscape {
@@ -431,93 +526,79 @@ impl Needles {
         if let Some((level, note)) = &self.notice {
             screen = screen.banner(*level, note);
         }
-        let count = move |screen: ScreenBuilder| self.count(screen, shape);
         if shape.beside {
+            let count = move |screen: ScreenBuilder| self.count_of(screen, shape);
+            let rest = move |screen: ScreenBuilder| Self::controls(self.knitting(screen));
             return screen
                 .band(
-                    BandAlign::Top,
+                    BandAlign::Middle,
                     [
                         (
                             SlotWidth::Fill,
                             Box::new(count) as Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder + '_>,
                         ),
-                        (SlotWidth::Fill, Box::new(Self::controls)),
+                        (SlotWidth::Fill, Box::new(rest)),
                     ],
                 )
                 .build();
         }
-        // The count is what this screen is for, so the controls sit at the
-        // foot where a thumb rests between stitches.
-        Self::controls(count(screen).fill()).build()
+        // The controls sit at the foot, where a thumb rests between stitches,
+        // and the count in the middle of what is left.
+        let screen = self.knitting(screen).fill();
+        Self::controls(self.count_of(screen, shape).fill()).build()
     }
 
-    /// The project, its row count, where the row sits in the repeat, and
-    /// the shortcut to a pattern when the shape has room for it.
-    fn count(&self, screen: ScreenBuilder, shape: CounterShape) -> ScreenBuilder {
-        let counter = self.counter();
-        let project = &self.projects[self.current];
-        let screen = screen
-            .section(project.name.as_str())
-            // The row count is the thing a knitter glances at between
-            // stitches, so it is the heading rather than one fact among four.
-            .heading(format!("Row {}", counter.row))
-            .facts([
-                (
-                    "Section",
-                    project
-                        .sections
-                        .get(project.section)
-                        .cloned()
-                        .unwrap_or_default(),
-                ),
-                (
-                    "Repeat",
-                    if counter.repeat == 0 {
-                        format!("ready for 1 of {}", counter.repeat_total)
-                    } else {
-                        format!("row {} of {}", counter.repeat, counter.repeat_total)
-                    },
-                ),
-            ]);
-        // Where in the repeat the row sits, drawn rather than only said.
-        let screen = if shape.bar {
-            screen.progress(if counter.repeat == 0 {
-                0
-            } else {
-                #[allow(clippy::integer_division)]
-                (u32::from(counter.repeat) * 100 / u32::from(counter.repeat_total))
-                    .min(100)
-                    .try_into()
-                    .unwrap_or(100)
-            })
-        } else {
-            screen
-        };
-        if !shape.shortcut {
-            return screen;
+    fn count_of(&self, screen: ScreenBuilder, shape: CounterShape) -> ScreenBuilder {
+        match shape.count_mm.zip(self.drawn_count()) {
+            Some((tallest, picture)) => screen.unframed_picture(picture, tallest),
+            None => screen.heading(format!("Row {}", self.counter().row)),
         }
-        screen.rows([(
-            "read",
-            "Read a pattern",
-            match self.shelved.len() {
-                0 => "Send one from your computer".to_owned(),
-                1 => self.shelved[0].title.clone(),
-                count => format!("{count} patterns from your computer"),
-            },
-            Glyph::Note,
-        )])
+    }
+
+    /// What is being knitted and the way to its pattern, or the way to choose
+    /// one before anything has been.
+    fn knitting(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        let project = &self.projects[self.current];
+        if project.name == PLAIN && project.is_untouched() && !self.repeats() {
+            return screen.rows([(
+                "read",
+                "Choose a pattern",
+                match self.shelved.len() {
+                    0 => "Three are included, or add your own".to_owned(),
+                    1 => self.shelved[0].title.clone(),
+                    count => format!("{count} patterns from your computer"),
+                },
+                Glyph::Yarn,
+            )]);
+        }
+        let counter = self.counter();
+        let mut detail = if project.is_untouched() {
+            String::new()
+        } else {
+            project
+                .sections
+                .get(project.section)
+                .cloned()
+                .unwrap_or_default()
+        };
+        if self.repeats() {
+            if !detail.is_empty() {
+                detail.push_str(" \u{b7} ");
+            }
+            let total = counter.repeat_total;
+            if counter.repeat == 0 {
+                detail.push_str(&format!("repeat of {total} rows"));
+            } else {
+                detail.push_str(&format!("repeat row {} of {total}", counter.repeat));
+            }
+        }
+        screen.rows([("read", project.name.clone(), detail, Glyph::Yarn)])
     }
 
     /// The counter's controls. +1 row is the one filled control: it is
-    /// pressed a hundred times for every press of anything else, and it was
-    /// the same small box as six things done once a project.
+    /// pressed a hundred times for every press of anything else.
     fn controls(screen: ScreenBuilder) -> ScreenBuilder {
-        screen
-            .choices([
-                ("section", "Change section"),
-                ("repeat-total", "Repeat length"),
-            ])
-            .action_pair(("undo", "Undo"), ("plus", "+1 row"))
+        screen.action_pair(("undo", "Undo"), ("plus", "+1 row"))
     }
 
     /// The project's sections as one answer from a list, the one being
@@ -550,19 +631,28 @@ impl Needles {
             .build()
     }
 
-    /// The repeat lengths, the current one marked. A tap sets it and goes
-    /// back to the count.
+    /// The repeat lengths and none at all, the current one marked. A tap sets
+    /// it and goes back to the count.
     fn repeat_screen(&self) -> Screen {
         let total = self.counter().repeat_total;
+        let chosen = if self.repeats() {
+            REPEATS
+                .iter()
+                .position(|rows| *rows == total)
+                .map(|at| at + 1)
+        } else {
+            Some(0)
+        };
+        let lengths = REPEATS
+            .iter()
+            .map(|rows| (format!("repeat-{rows}"), format!("{rows} rows")));
         let screen = ScreenBuilder::new("needles-repeat")
             .top_bar("Repeat length")
             .choose(
                 "Rows in the repeat",
-                REPEATS
-                    .iter()
-                    .map(|rows| (format!("repeat-{rows}"), format!("{rows} rows"))),
+                std::iter::once(("repeat-none".to_owned(), "No repeat".to_owned())).chain(lengths),
             );
-        match REPEATS.iter().position(|rows| *rows == total) {
+        match chosen {
             Some(index) => screen.chosen(index),
             None => screen,
         }
@@ -771,73 +861,162 @@ impl Needles {
         (screen.bottom_action("sync", sync).build(), pages)
     }
 
-    /// The patterns sent from the computer, newest last, each saying
-    /// whether it has been opened, since that is where it reopens.
+    /// The owner's own patterns, in the order they were sent, and the ones
+    /// that came with Needles.
+    ///
+    /// A pattern somebody went to the trouble of sending is the one they came
+    /// for, so theirs lead. Each says whether it has been opened, since that
+    /// is where it reopens.
     fn patterns_screen(&self, context: &Context) -> (Screen, usize) {
-        let mut screen = ScreenBuilder::new("needles-patterns").top_bar("Patterns");
+        const OWN: &str = "Your patterns";
+        const WITH_NEEDLES: &str = "Included";
+        let mut screen = ScreenBuilder::new("needles-patterns")
+            .top_bar("Patterns")
+            .top_bar_action("add", "Add your own");
         if let Some((level, note)) = &self.notice {
             screen = screen.banner(*level, note);
         }
-        if self.shelved.is_empty() {
-            return (Self::no_patterns(context, &screen), 1);
-        }
-        let rows = self
-            .shelved
+        let own = self.shelved.iter().enumerate().map(|(index, pattern)| {
+            let opened = self
+                .positions
+                .has_read(&position_id(&pattern.file))
+                .unwrap_or(false);
+            (
+                format!("shelved-{index}"),
+                context.clamped_row(&pattern.title, 2, false),
+                if opened {
+                    "Opens where you left it".to_owned()
+                } else {
+                    "Not opened yet".to_owned()
+                },
+                Glyph::Yarn,
+            )
+        });
+        let with_needles = INCLUDED.iter().enumerate().map(|(index, pattern)| {
+            (
+                format!("included-{index}"),
+                pattern.title.to_owned(),
+                pattern.detail.to_owned(),
+                Glyph::Yarn,
+            )
+        });
+        let rows: Vec<_> = own.chain(with_needles).collect();
+        let labels: Vec<_> = rows
             .iter()
-            .enumerate()
-            .map(|(index, pattern)| {
-                let opened = self
-                    .positions
-                    .has_read(&position_id(&pattern.file))
-                    .unwrap_or(false);
-                (
-                    format!("shelved-{index}"),
-                    context.clamped_row(&pattern.title, 2, false),
-                    if opened {
-                        "Opens where you left it".to_owned()
-                    } else {
-                        "Not opened yet".to_owned()
-                    },
-                    RowLead::Icon(Glyph::Note),
-                )
-            })
-            .collect::<Vec<_>>();
-        let (screen, pages) = Self::paged_rows(context, screen, &rows, self.patterns_page, false);
-        (screen.build(), pages)
+            .map(|(_, title, detail, _)| (title.as_str(), detail.as_str()))
+            .collect();
+        // Either heading, or both, may stand on a page, so every page is
+        // measured with both.
+        let measured = screen.clone().section(OWN).section(WITH_NEEDLES).build();
+        let pages =
+            context.paginate_rows_under(&labels, false, kobo_sdk::Position::AtTheFoot, &measured);
+        let count = pages.len().max(1);
+        let page = self.patterns_page.min(count - 1);
+        let visible = pages.get(page).map(Vec::as_slice).unwrap_or_default();
+        let (own, with_needles): (Vec<usize>, Vec<usize>) =
+            visible.iter().partition(|&&row| row < self.shelved.len());
+        for (heading, group) in [(OWN, own), (WITH_NEEDLES, with_needles)] {
+            if !group.is_empty() {
+                screen = screen
+                    .section(heading)
+                    .rows(group.into_iter().map(|row| rows[row].clone()));
+            }
+        }
+        if count > 1 {
+            screen = screen
+                .page_turns("list-previous", "list-next")
+                .page_position(
+                    u16::try_from(page + 1).unwrap_or(u16::MAX),
+                    u16::try_from(count).unwrap_or(u16::MAX),
+                );
+        }
+        (screen.build(), count)
     }
 
-    /// No pattern on this Kobo yet: what to run on the computer, and Check
-    /// for patterns directly under the command, the shape Vault and Music
-    /// Stand use. Where a notice leaves no room, the mark goes first and
-    /// then the sentence; the heading, the command and the check stay.
-    fn no_patterns(context: &Context, screen: &ScreenBuilder) -> Screen {
-        let with = |mark: Option<Glyph>, sentence: &str| {
+    /// How a pattern gets here, as the three things to do on the computer.
+    ///
+    /// It used to be a command to type. Everybody who set Cobalt up has the
+    /// window it can be done in, and the command is in its help for those who
+    /// would rather. Where a notice and large text leave no room, the line on
+    /// charts goes, and then the first sentence.
+    fn add_screen(&self, context: &Context) -> Screen {
+        let with = |sentence: bool, charts: bool| {
+            let mut screen = ScreenBuilder::new("needles-add").top_bar("Add a pattern");
+            if let Some((level, note)) = &self.notice {
+                screen = screen.banner(*level, note);
+            }
+            if sentence {
+                screen = screen.text("Send it from your computer over Wi-Fi.");
+            }
+            screen = screen.rows([
+                (
+                    "step-1",
+                    "Open Cobalt on your computer",
+                    "Get it at bandarlabs.github.io/Cobalt",
+                    RowLead::Number(1),
+                ),
+                (
+                    "step-2",
+                    "Click Needles",
+                    "In the list under Reader Tools",
+                    RowLead::Number(2),
+                ),
+                (
+                    "step-3",
+                    "Choose your pattern and send it",
+                    "A PDF or a text file",
+                    RowLead::Number(3),
+                ),
+            ]);
+            if charts {
+                screen = screen.secondary("Charts and photos stay on the page.");
+            }
             screen
-                .clone()
-                .splash(mark, "No patterns yet", sentence)
-                .section("On your computer")
-                .command("kobo needles push PATTERN.pdf")
-                .button("check-patterns", "Check for patterns")
+                .fill()
+                .primary_button("check-patterns", "Check for patterns")
                 .build()
         };
-        let sentence = "Send a pattern you own from a computer.";
         let metrics = context.metrics();
-        [(Some(Glyph::Note), sentence), (None, sentence), (None, "")]
+        [(true, true), (true, false), (false, false)]
             .into_iter()
-            .map(|(mark, sentence)| with(mark, sentence))
+            .map(|(sentence, charts)| with(sentence, charts))
             .find(|candidate| {
                 !candidate
                     .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
                     .has_errors()
             })
-            .unwrap_or_else(|| with(None, ""))
+            .unwrap_or_else(|| with(false, false))
     }
 
     fn reading_title(&self) -> &str {
         self.reading
             .as_ref()
-            .and_then(|file| self.shelved.iter().find(|pattern| &pattern.file == file))
-            .map_or("Pattern", |pattern| pattern.title.as_str())
+            .and_then(|file| self.title_of(file))
+            .unwrap_or("Pattern")
+    }
+
+    fn title_of(&self, file: &str) -> Option<&str> {
+        let own = self.shelved.iter().find(|pattern| pattern.file == file);
+        own.map(|pattern| pattern.title.as_str()).or_else(|| {
+            INCLUDED
+                .iter()
+                .find(|pattern| pattern.file == file)
+                .map(|pattern| pattern.title)
+        })
+    }
+
+    /// The file of the pattern the current project is knitted from. A project
+    /// is named after its pattern, and the owner's own of that name comes
+    /// before one that came with Needles.
+    fn pattern_being_knitted(&self) -> Option<String> {
+        let name = &self.projects[self.current].name;
+        let own = self.shelved.iter().find(|pattern| pattern.title == *name);
+        own.map(|pattern| pattern.file.clone()).or_else(|| {
+            INCLUDED
+                .iter()
+                .find(|pattern| pattern.title == name)
+                .map(|pattern| pattern.file.to_owned())
+        })
     }
 
     /// Reads the shelf again: what is on it, and what the push index calls
@@ -859,6 +1038,18 @@ impl Needles {
             .filter(|name| is_pattern_file(name))
             .collect();
         self.arrange();
+        // Somebody who asked whether their pattern has arrived is shown it,
+        // or told that it has not.
+        if let Some(before) = self.checking.take() {
+            let arrived = |pattern: &Shelved| !before.contains(&pattern.file);
+            if self.shelved.iter().any(arrived) {
+                self.notice = None;
+                self.patterns_page = 0;
+                self.route = Route::Patterns;
+            } else {
+                self.notice = Some((BannerLevel::Info, NOTHING_NEW.to_owned()));
+            }
+        }
     }
 
     /// The listed patterns in the push index's order with its titles, then
@@ -902,21 +1093,18 @@ impl Needles {
         self.arrange();
     }
 
-    /// Opens the one pattern there is, or the list when there are several.
-    fn choose_pattern(&mut self, context: &mut Context) {
-        if let [only] = self.shelved.as_slice() {
-            let file = only.file.clone();
-            self.open_pattern(context, file);
-        } else {
-            self.patterns_page = 0;
-            self.route = Route::Patterns;
-            self.notice = None;
-        }
+    fn choose_pattern(&mut self) {
+        self.patterns_page = 0;
+        self.route = Route::Patterns;
+        self.notice = None;
     }
 
     /// Leaves the pattern being read, keeping its page for next time.
     fn close_pattern(&mut self, context: &mut Context) {
         self.keep_position(context);
+        if let Some(pdf) = self.pdf.take() {
+            pdf.close(context);
+        }
         self.book.close(context);
         self.reading = None;
         self.charts.clear();
@@ -926,9 +1114,21 @@ impl Needles {
 
     /// Keeps the open pattern's page, so it reopens there.
     fn keep_position(&mut self, context: &mut Context) {
-        if let (Some(file), Some(memory)) = (&self.reading, self.book.memory()) {
-            self.positions
-                .keep(context, position_id(file), memory.clone());
+        let Some(file) = &self.reading else {
+            return;
+        };
+        // A PDF's place is a page and a part of it, kept as Books keeps one.
+        let memory = match &self.pdf {
+            Some(pdf) => pdf.displayed_place().map(|(page, part)| kobo_read::Memory {
+                at: page,
+                within: u32::from(part),
+                scale: self.positions.text_scale(),
+                ..kobo_read::Memory::default()
+            }),
+            None => self.book.memory().cloned(),
+        };
+        if let Some(memory) = memory {
+            self.positions.keep(context, position_id(file), memory);
         }
     }
 
@@ -989,7 +1189,7 @@ impl Needles {
     ///
     /// Held sideways at the larger text sizes, a banner over the pattern
     /// leaves no room for everything, so the sentence on sending a PDF goes
-    /// first (Read a pattern leads to the command), and then the two
+    /// first (Read a pattern leads to how it is sent), and then the two
     /// buttons stand side by side. Both buttons stay at every size.
     fn pattern(&self, context: &Context) -> Screen {
         let metrics = context.metrics();
@@ -1017,9 +1217,7 @@ impl Needles {
         }
         screen = screen.heading(title);
         if sentence {
-            screen = screen.text(
-                "To read it here, send a PDF you own from your computer with kobo needles push.",
-            );
+            screen = screen.text("To read it here, send a PDF you own from your computer.");
         }
         if !beside {
             return screen
@@ -1132,6 +1330,7 @@ impl Needles {
             .into_iter()
             .find(|rows| action == action_id(&format!("repeat-{rows}")))
             .filter(|_| self.route == Route::RepeatLength);
+        let no_repeat = action == action_id("repeat-none") && self.route == Route::RepeatLength;
         if action == action_id("turn") {
             self.landscape = !self.landscape;
             context.store().save(
@@ -1159,11 +1358,22 @@ impl Needles {
             self.notice = None;
         } else if let Some(total) = picked_total {
             self.set_repeat_total(context, total);
+            self.show_repeat(context, true);
+            self.route = Route::Project;
+        } else if no_repeat {
+            self.show_repeat(context, false);
             self.route = Route::Project;
         } else {
             return false;
         }
         true
+    }
+
+    fn show_repeat(&mut self, context: &mut Context, shown: bool) {
+        self.repeats = Some(shown);
+        context
+            .store()
+            .save(REPEAT_SHOWN, if shown { "on" } else { "off" });
     }
 
     /// Sets the repeat of the section being knitted. The place in the
@@ -1174,6 +1384,56 @@ impl Needles {
         counter.repeat_total = total;
         counter.repeat = counter.repeat.min(total);
         self.save(context);
+    }
+
+    /// The ways to a pattern: the row over the count, the list, how to add
+    /// one, and the patterns themselves. Says whether the action was one.
+    fn pattern_choice(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id("read") {
+            let knitted = self
+                .pattern_being_knitted()
+                .filter(|_| self.route == Route::Project);
+            match knitted {
+                Some(file) => self.open_pattern(context, file),
+                None => self.choose_pattern(),
+            }
+        } else if action == action_id("patterns") {
+            self.choose_pattern();
+        } else if action == action_id("add") {
+            self.route = Route::Add;
+            self.notice = None;
+        } else if let Some((_, included)) = INCLUDED
+            .iter()
+            .enumerate()
+            .find(|(index, _)| action == action_id(&format!("included-{index}")))
+        {
+            self.open_included(context, included);
+        } else if let Some(index) =
+            (0..self.shelved.len()).find(|index| action == action_id(&format!("shelved-{index}")))
+        {
+            let file = self.shelved[index].file.clone();
+            self.open_pattern(context, file);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Gives an action to the open PDF. Says whether there was one to take it.
+    fn act_on_pdf(&mut self, context: &mut Context, action: ActionId) -> bool {
+        let Some(pdf) = &mut self.pdf else {
+            return false;
+        };
+        let before = pdf.displayed_place();
+        let leaving = pdf.act(context, action);
+        let turned = pdf.displayed_place() != before;
+        if leaving {
+            self.close_pattern(context);
+            self.route = Route::Project;
+        } else if turned {
+            self.keep_position(context);
+        }
+        true
     }
 
     fn sync(&mut self, context: &mut Context) {
@@ -1227,6 +1487,14 @@ impl Needles {
         }
         self.charts.clear();
         self.chart = None;
+        if let Some(included) = INCLUDED.iter().find(|pattern| pattern.file == file) {
+            self.open_included(context, included);
+            return;
+        }
+        if is_pdf(&file) {
+            self.open_pdf(context, file);
+            return;
+        }
         let mut loading = ShelfDownload::new(file.clone()).at_most(MAX_PATTERN);
         loading.start(context);
         self.loading = Some(loading);
@@ -1235,6 +1503,59 @@ impl Needles {
             BannerLevel::Info,
             "Opening the pattern sent from your computer.".to_owned(),
         ));
+    }
+
+    fn open_included(&mut self, context: &mut Context, included: &Included) {
+        self.reading = Some(included.file.to_owned());
+        self.show_text(context, included.file, included.text.as_bytes());
+    }
+
+    /// Opens a PDF as its own pages, drawn by the runtime from the file on
+    /// the shelf. Its words are never read, so it brings no sections, and the
+    /// project it is counted under has the everyday ones.
+    fn open_pdf(&mut self, context: &mut Context, file: String) {
+        let title = self.title_of(&file).unwrap_or("Pattern").to_owned();
+        let memory = self.positions.memory(&position_id(&file));
+        let part = u8::try_from(memory.within)
+            .ok()
+            .filter(|part| *part <= 4)
+            .unwrap_or(0);
+        self.current = self.project_for(&title);
+        self.save(context);
+        self.pdf = Some(Pdf::resume(
+            context,
+            file.clone(),
+            title,
+            true,
+            (memory.at, part),
+        ));
+        self.reading = Some(file);
+        self.route = Route::Reading;
+        self.notice = None;
+    }
+
+    /// Opens the words of a pattern in the reader.
+    ///
+    /// The pattern being read is the work being counted: its own sections
+    /// take over the project it belongs to, named after its title heading.
+    fn show_text(&mut self, context: &mut Context, file: &str, bytes: &[u8]) {
+        let memory = self.positions.memory(&position_id(file));
+        if self.book.open_bytes(context, file, bytes, memory).is_err() {
+            self.reading = None;
+            self.notice = Some((BannerLevel::Error, PATTERN_UNREADABLE.to_owned()));
+            return;
+        }
+        let (title, sections) = parse_pattern(bytes);
+        let counting = title.map_or(self.current, |title| self.project_for(&title));
+        self.current = counting;
+        if !sections.is_empty() {
+            self.projects[counting].adopt_sections(sections);
+        }
+        self.save(context);
+        self.charts = self.book.missing_pictures().into_iter().collect();
+        self.load_next_chart(context);
+        self.route = Route::Reading;
+        self.notice = None;
     }
 
     /// Reads the pattern's charts off the shelf one at a time. A chart only
@@ -1367,7 +1688,7 @@ impl Needles {
         };
         let name = unhex(selected)
             .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| "Row counter".to_owned());
+            .unwrap_or_else(|| PLAIN.to_owned());
         let mut project = Project::new(name);
         project.section = section;
         project.counters = counters;
@@ -1380,7 +1701,7 @@ impl Default for Needles {
     fn default() -> Self {
         Self {
             route: Route::Project,
-            projects: vec![Project::new("Row counter")],
+            projects: vec![Project::new(PLAIN)],
             current: 0,
             collection: Collection::Library,
             project_page: 0,
@@ -1397,6 +1718,7 @@ impl Default for Needles {
             charts: VecDeque::new(),
             chart: None,
             book: BookView::new(),
+            pdf: None,
             shelved: Vec::new(),
             titles: Vec::new(),
             listed: Vec::new(),
@@ -1406,6 +1728,9 @@ impl Default for Needles {
             positions: Progress::default(),
             restarted: None,
             menu_open: false,
+            repeats: None,
+            checking: None,
+            count: Cell::new(None),
             landscape: false,
             sent_orientation: Cell::new(None),
         }
@@ -1523,8 +1848,15 @@ fn is_pattern_file(name: &str) -> bool {
     name == PATTERN_BLOB
         || name
             .strip_prefix(PATTERN_PREFIX)
-            .and_then(|rest| rest.strip_suffix(".md"))
+            .and_then(|rest| {
+                rest.strip_suffix(".md")
+                    .or_else(|| rest.strip_suffix(".pdf"))
+            })
             .is_some_and(|stem| !stem.is_empty())
+}
+
+fn is_pdf(file: &str) -> bool {
+    file.strip_suffix(".pdf").is_some()
 }
 
 /// A readable name for a pattern the push index does not list, from its
@@ -1536,6 +1868,7 @@ fn title_from_file(file: &str) -> String {
     let words = file
         .trim_start_matches(PATTERN_PREFIX)
         .trim_end_matches(".md")
+        .trim_end_matches(".pdf")
         .replace(['-', '_'], " ");
     let mut letters = words.trim().chars();
     letters.next().map_or_else(
@@ -1581,6 +1914,7 @@ impl KoboApp for Needles {
         }
         context.store().load(POSITIONS);
         context.store().load(TURN);
+        context.store().load(REPEAT_SHOWN);
         self.refresh_shelf(context);
         self.show(context);
     }
@@ -1644,6 +1978,8 @@ impl KoboApp for Needles {
                 }
             } else if key == TURN {
                 self.landscape = value.as_deref() == Some(b"landscape".as_slice());
+            } else if key == REPEAT_SHOWN {
+                self.repeats = value.as_deref().map(|shown| shown == b"on");
             } else if let Some(collection) = Collection::ALL
                 .into_iter()
                 .find(|collection| key == collection.key())
@@ -1668,26 +2004,7 @@ impl KoboApp for Needles {
                     };
                     let file = loading.name().to_owned();
                     let bytes = loading.take();
-                    let memory = self.positions.memory(&position_id(&file));
-                    if self.book.open_bytes(context, &file, &bytes, memory).is_ok() {
-                        // The pattern being read is the work being
-                        // counted: its own sections take over the project
-                        // it belongs to, named after its title heading.
-                        let (title, sections) = parse_pattern(&bytes);
-                        let counting = title.map_or(self.current, |title| self.project_for(&title));
-                        self.current = counting;
-                        if !sections.is_empty() {
-                            self.projects[counting].adopt_sections(sections);
-                        }
-                        self.save(context);
-                        self.charts = self.book.missing_pictures().into_iter().collect();
-                        self.load_next_chart(context);
-                        self.route = Route::Reading;
-                        self.notice = None;
-                    } else {
-                        self.reading = None;
-                        self.notice = Some((BannerLevel::Error, PATTERN_UNREADABLE.to_owned()));
-                    }
+                    self.show_text(context, &file, &bytes);
                 }
                 ShelfProgress::Failed(_) => {
                     self.loading = None;
@@ -1723,6 +2040,10 @@ impl KoboApp for Needles {
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
         if self.route == Route::Reading {
+            if self.act_on_pdf(context, action) {
+                self.show(context);
+                return;
+            }
             if let Some(outcome) = self.book.act(context, action) {
                 if matches!(outcome, Outcome::Close) {
                     self.close_pattern(context);
@@ -1743,14 +2064,16 @@ impl KoboApp for Needles {
             self.menu_open = !menu_was_open;
         } else if self.counter_choice(context, action) {
             // The section or the repeat length, asked and answered.
+        } else if self.pattern_choice(context, action) {
+            // A pattern to read, or the way to one.
         } else if action == ActionId::BACK {
             if self.route == Route::Reading {
                 self.close_pattern(context);
             }
-            self.route = if self.route == Route::Pattern {
-                Route::Library
-            } else {
-                Route::Project
+            self.route = match self.route {
+                Route::Pattern => Route::Library,
+                Route::Add => Route::Patterns,
+                _ => Route::Project,
             };
             self.notice = None;
         } else if action == action_id("list-next") {
@@ -1764,6 +2087,8 @@ impl KoboApp for Needles {
         } else if action == action_id("projects") {
             self.route = Route::Projects;
         } else if action == action_id("check-patterns") {
+            let there = self.shelved.iter().map(|pattern| pattern.file.clone());
+            self.checking = Some(there.collect());
             self.refresh_shelf(context);
         } else if action == action_id("library") {
             self.route = Route::Library;
@@ -1782,15 +2107,8 @@ impl KoboApp for Needles {
             self.route = Route::Project;
             context.device().keep_awake(Duration::from_secs(14_400));
             self.save(context);
-        } else if action == action_id("read") {
-            self.choose_pattern(context);
         } else if action == action_id("restart-section") {
             self.restart_section(context);
-        } else if let Some(index) =
-            (0..self.shelved.len()).find(|index| action == action_id(&format!("shelved-{index}")))
-        {
-            let file = self.shelved[index].file.clone();
-            self.open_pattern(context, file);
         } else if let Some(index) =
             (0..self.projects.len()).find(|index| action == action_id(&format!("project-{index}")))
         {
@@ -1816,7 +2134,9 @@ impl KoboApp for Needles {
             } else {
                 kobo_read::action::BACK
             };
-            let _ = self.book.act(context, action_id(action));
+            if !self.act_on_pdf(context, action_id(action)) {
+                let _ = self.book.act(context, action_id(action));
+            }
             self.show(context);
             return;
         }
@@ -1833,6 +2153,18 @@ impl KoboApp for Needles {
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        let page = self
+            .pdf
+            .as_mut()
+            .and_then(|pdf| pdf.woke(context, task, &outcome));
+        if let Some(changed) = page {
+            // A page read ahead of time changes nothing on the panel.
+            if changed {
+                self.keep_position(context);
+                self.show(context);
+            }
+            return;
+        }
         if self.book.woke(context, task, &outcome) != Step::Elsewhere {
             self.show(context);
             return;
@@ -2290,9 +2622,8 @@ mod tests {
     /// matters most, was refused by the reader at the largest size. Held
     /// sideways the stacked counter was taller than a Clara at every size,
     /// the default included, until the count stood beside its controls.
-    /// The pattern failures are errors, whose mark narrows the words.
     #[test]
-    fn the_counter_keeps_undo_and_the_increment_under_any_notice_at_every_text_size_held_either_way(
+    fn the_counter_keeps_its_count_and_controls_under_any_notice_at_every_text_size_held_either_way(
     ) {
         let notices = [
             None,
@@ -2312,36 +2643,34 @@ mod tests {
                     Needles::default(),
                     clara(text_scale, Orientation::Portrait),
                 );
-                for notice in notices {
-                    let at = format!("{text_scale:?} {orientation:?} {notice:?}");
-                    let app = Needles {
+                for (notice, row) in notices.into_iter().flat_map(|n| [(n, 0), (n, 1348)]) {
+                    let at = format!("{text_scale:?} {orientation:?} {row} {notice:?}");
+                    let mut app = Needles {
                         notice: notice.map(|(level, words)| (level, words.to_owned())),
                         landscape: orientation == Orientation::Landscape,
                         ..Needles::default()
                     };
+                    app.counter_mut().row = row;
+                    app.show(&mut runner.context());
                     let screen = app.screen(&runner.context());
                     let chrome = Chrome::measuring(true);
                     let issues = screen.diagnostics(&metrics, &chrome).issues;
                     assert!(issues.is_empty(), "{at}: {issues:?}");
                     let layout = screen.layout_with(&metrics, &chrome);
-                    for action in ["undo", "plus", "section", "repeat-total", "more"] {
+                    for action in ["undo", "plus", "read", "more"] {
                         assert!(
                             layout.rect_of_action(action_id(action)).is_some(),
                             "{at}: {action}"
                         );
                     }
                     let drawn = format!("{screen:?}");
-                    for said in ["Row 0", "Body", "ready for 1 of 12"] {
-                        assert!(drawn.contains(said), "{at}: {said}");
-                    }
-                    if let Some((_, words)) = notice {
-                        assert!(drawn.contains(words), "{at}");
-                    }
-                    if notice.is_none() {
-                        assert!(
-                            layout.rect_of_action(action_id("read")).is_some(),
-                            "{at}: the shortcut to a pattern went with no notice"
-                        );
+                    assert!(
+                        drawn.contains("Picture {") || drawn.contains(&format!("Row {row}")),
+                        "{at}: the count is gone"
+                    );
+                    match notice {
+                        Some((_, words)) => assert!(drawn.contains(words), "{at}"),
+                        None => assert!(drawn.contains("Picture {"), "{at}: not drawn large"),
                     }
                 }
             }
@@ -2414,7 +2743,9 @@ mod tests {
                 _ => None,
             })
             .expect("the lengths as a choice");
-        assert_eq!((count, selected), (4, Some(2)));
+        // No repeat, and then the four lengths. A counter carries twelve
+        // whether or not anybody asked for it.
+        assert_eq!((count, selected), (5, Some(0)));
         runner.action(action_id("repeat-16"));
         assert_eq!(runner.app().route, Route::Project);
         assert_eq!(
@@ -2430,6 +2761,13 @@ mod tests {
         runner.action(action_id("repeat-8"));
         assert_eq!(runner.app().counter().repeat, 8);
         assert_eq!(runner.app().counter().row, 22);
+        let said =
+            |runner: &AppRunner<Needles>| format!("{:?}", runner.app().screen(&runner.context()));
+        assert!(said(&runner).contains("repeat row 8 of 8"));
+        runner.action(action_id("repeat-total"));
+        runner.action(action_id("repeat-none"));
+        assert!(!said(&runner).contains("repeat row"));
+        assert_eq!(runner.app().counter().row, 22, "the count is not touched");
     }
 
     /// Twelve sections, the most a pattern brings, are all reachable from
@@ -2552,72 +2890,206 @@ mod tests {
         }
     }
 
-    /// With no pattern on the reader, Patterns says what to run on the
-    /// computer under "On your computer" and offers Check for patterns
-    /// directly under it, as Vault and Music Stand do, at every size held
-    /// either way and under a notice. The check reads the shelf again.
+    /// A pattern is sent from the window on the computer, so the reader says
+    /// where to click and not what to type, with all three steps and the check
+    /// on the panel at every text size and under a notice.
     #[test]
-    fn no_patterns_shows_the_command_on_your_computer_with_check_under_it_held_either_way() {
+    fn adding_a_pattern_is_three_steps_with_the_check_at_the_foot_at_every_text_size() {
         for text_scale in TextScale::STEPS {
-            for orientation in HELD {
-                let metrics = clara(text_scale, orientation);
-                for notice in [None, Some((BannerLevel::Error, PATTERN_GONE.to_owned()))] {
-                    let at = format!("{text_scale:?} {orientation:?} {notice:?}");
-                    let mut runner = AppRunner::with_metrics(
-                        Needles {
-                            route: Route::Patterns,
-                            notice,
-                            ..Needles::default()
-                        },
-                        metrics,
-                    );
-                    let screen = runner.app().screen(&runner.context());
-                    let diagnostics = screen.diagnostics(&metrics, &Chrome::measuring(true));
-                    assert!(
-                        diagnostics.issues.is_empty(),
-                        "{at}: {:?}",
-                        diagnostics.issues
-                    );
-                    let drawn = format!("{screen:?}");
-                    for said in [
-                        "No patterns yet",
-                        "On your computer",
-                        "kobo needles push PATTERN.pdf",
-                    ] {
-                        assert!(drawn.contains(said), "{at}: {said}");
-                    }
-                    let command = screen
-                        .nodes
-                        .iter()
-                        .position(|node| {
-                            matches!(node, kobo_sdk::Node::Quote { text, .. }
-                                if text.contains("kobo needles push"))
-                        })
-                        .expect("the command");
-                    assert!(
-                        matches!(
-                            screen.nodes.get(command + 1),
-                            Some(kobo_sdk::Node::Button { label, .. }) if label == "Check for patterns"
-                        ),
-                        "{at}: Check for patterns is not under the command"
-                    );
-                    assert!(
-                        diagnostics
-                            .layout
-                            .rect_of_action(action_id("check-patterns"))
-                            .is_some(),
-                        "{at}"
-                    );
-                    let commands = runner.action(action_id("check-patterns"));
-                    assert!(
-                        commands.iter().any(|command| matches!(
-                            command,
-                            kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfList)
-                        )),
-                        "{at}: the shelf was not read again"
-                    );
+            let metrics = clara(text_scale, Orientation::Portrait);
+            for notice in [
+                None,
+                Some((BannerLevel::Info, super::NOTHING_NEW.to_owned())),
+            ] {
+                let at = format!("{text_scale:?} {notice:?}");
+                let mut runner = AppRunner::with_metrics(
+                    Needles {
+                        route: Route::Add,
+                        notice,
+                        ..Needles::default()
+                    },
+                    metrics,
+                );
+                let screen = runner.app().screen(&runner.context());
+                let diagnostics = screen.diagnostics(&metrics, &Chrome::measuring(true));
+                assert!(
+                    diagnostics.issues.is_empty(),
+                    "{at}: {:?}",
+                    diagnostics.issues
+                );
+                let drawn = format!("{screen:?}");
+                for said in [
+                    "Open Cobalt on your computer",
+                    "Click Needles",
+                    "Choose your pattern and send it",
+                ] {
+                    assert!(drawn.contains(said), "{at}: {said}");
                 }
+                assert!(!drawn.contains("kobo needles"), "{at}: a command to type");
+                assert!(diagnostics
+                    .layout
+                    .rect_of_action(action_id("check-patterns"))
+                    .is_some());
+                let commands = runner.action(action_id("check-patterns"));
+                assert!(
+                    commands.iter().any(|command| matches!(
+                        command,
+                        kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfList)
+                    )),
+                    "{at}: the shelf was not read again"
+                );
             }
+        }
+    }
+
+    fn shelf(files: &[&str]) -> StoreResult {
+        StoreResult::Shelf(files.iter().map(|file| ((*file).to_owned(), 10)).collect())
+    }
+
+    #[test]
+    fn a_check_shows_the_pattern_that_arrived_or_says_that_none_has() {
+        let mut runner = AppRunner::new(Needles::default());
+        runner.start();
+        runner.store_result(shelf(&[]));
+        runner.action(action_id("read"));
+        assert_eq!(runner.app().route, Route::Patterns);
+        runner.action(action_id("add"));
+        runner.action(action_id("check-patterns"));
+        runner.store_result(shelf(&[]));
+        assert_eq!(runner.app().route, Route::Add);
+        assert_eq!(
+            runner.app().notice,
+            Some((BannerLevel::Info, super::NOTHING_NEW.to_owned()))
+        );
+        runner.action(action_id("check-patterns"));
+        runner.store_result(shelf(&["pattern-cabled-mitts.pdf"]));
+        assert_eq!(runner.app().route, Route::Patterns);
+        assert_eq!(runner.app().notice, None);
+        let drawn = format!("{:?}", runner.app().screen(&runner.context()));
+        assert!(drawn.contains("Cabled mitts") && drawn.contains("Your patterns"));
+        // A pattern that arrives unasked for does not take the owner away
+        // from the count.
+        runner.action(ActionId::BACK);
+        runner.store_result(shelf(&["pattern-cabled-mitts.pdf", "pattern-hat.md"]));
+        assert_eq!(runner.app().route, Route::Project);
+    }
+
+    #[test]
+    fn an_included_pattern_opens_in_one_tap_and_is_counted_by_its_own_sections() {
+        let mut runner = AppRunner::new(Needles::default());
+        runner.start();
+        let first = format!("{:?}", runner.app().screen(&runner.context()));
+        assert!(first.contains("Choose a pattern"));
+        assert!(first.contains("Three are included, or add your own"));
+        assert!(!first.contains("Body"), "a section nobody chose: {first}");
+        runner.action(action_id("read"));
+        runner.action(action_id("included-2"));
+        assert_eq!(runner.app().route, Route::Reading);
+        assert_eq!(runner.app().reading_title(), "Plain socks");
+        runner.action(ActionId::BACK);
+        assert_eq!(runner.app().route, Route::Project);
+        let counting = format!("{:?}", runner.app().screen(&runner.context()));
+        assert!(counting.contains("Plain socks") && counting.contains("Cuff"));
+        assert_eq!(runner.app().projects[1].sections.len(), 7);
+        // The row over the count goes back to the pattern being knitted, not
+        // to the list it was chosen from.
+        runner.action(action_id("read"));
+        assert_eq!(runner.app().route, Route::Reading);
+    }
+
+    /// The page of a PDF on the shelf that `commands` ask the runtime for.
+    fn asked_for(
+        commands: Vec<kobo_sdk::Command>,
+    ) -> Option<(kobo_sdk::TaskId, String, bool, u32)> {
+        commands.into_iter().find_map(|command| match command {
+            kobo_sdk::Command::Spawn {
+                task,
+                work:
+                    kobo_sdk::Task::PdfPage {
+                        id, shelf, page, ..
+                    },
+            } => Some((task, id, shelf, page)),
+            _ => None,
+        })
+    }
+
+    /// One white dot, as page of three.
+    fn drawn_page() -> kobo_sdk::TaskOutcome {
+        let mut data: Vec<u8> = [3_u32, 1, 1, 1]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect();
+        data.push(255);
+        kobo_sdk::TaskOutcome::Completed(data)
+    }
+
+    #[test]
+    fn a_pdf_is_shown_as_its_own_pages_from_the_shelf_and_reopens_where_it_was_left() {
+        let mut runner = AppRunner::new(Needles::default());
+        runner.start();
+        runner.store_result(StoreResult::Loaded {
+            key: super::POSITIONS.to_owned(),
+            value: None,
+        });
+        runner.store_result(shelf(&["pattern-cabled-mitts.pdf"]));
+        runner.action(action_id("patterns"));
+        let (task, id, on_shelf, page) =
+            asked_for(runner.action(action_id("shelved-0"))).expect("the first page");
+        assert_eq!(
+            (id.as_str(), on_shelf, page),
+            ("pattern-cabled-mitts.pdf", true, 0)
+        );
+        let (ahead, .., next) = asked_for(runner.task_outcome(task, drawn_page())).expect("next");
+        assert_eq!(next, 1);
+        runner.task_outcome(ahead, drawn_page());
+        runner.action(action_id(kobo_read::action::FORWARD));
+        runner.action(ActionId::BACK);
+        assert_eq!(runner.app().route, Route::Project);
+        assert!(runner.app().pdf.is_none());
+        let counting = format!("{:?}", runner.app().screen(&runner.context()));
+        assert!(counting.contains("Cabled mitts"), "{counting}");
+        assert!(
+            !counting.contains("Body"),
+            "a PDF names no sections: {counting}"
+        );
+        // The second page is where it was left, so it is the first asked for.
+        let (.., page) = asked_for(runner.action(action_id("read"))).expect("a page");
+        assert_eq!(page, 1);
+    }
+
+    /// Sixty patterns of the owner's own and the three that came with Needles
+    /// are all reachable, each page with room for the heading over its rows.
+    #[test]
+    fn every_pattern_is_reachable_at_every_text_size() {
+        for text_scale in TextScale::STEPS {
+            let metrics = clara(text_scale, Orientation::Portrait);
+            let mut runner = AppRunner::with_metrics(Needles::default(), metrics);
+            runner.start();
+            let files: Vec<String> = (0..60)
+                .map(|at| format!("pattern-a-cardigan-with-a-long-name-{at:02}.pdf"))
+                .collect();
+            let files: Vec<&str> = files.iter().map(String::as_str).collect();
+            runner.store_result(shelf(&files));
+            runner.action(action_id("patterns"));
+            let mut reached = std::collections::BTreeSet::new();
+            let pages = runner.app().patterns_screen(&runner.context()).1;
+            for _ in 0..pages {
+                let screen = runner.app().screen(&runner.context());
+                let drawn = screen.diagnostics(&metrics, &Chrome::measuring(true));
+                assert!(
+                    drawn.issues.is_empty(),
+                    "{text_scale:?}: {:?}",
+                    drawn.issues
+                );
+                let names = (0..60)
+                    .map(|at| format!("shelved-{at}"))
+                    .chain((0..3).map(|at| format!("included-{at}")));
+                reached.extend(
+                    names.filter(|name| drawn.layout.rect_of_action(action_id(name)).is_some()),
+                );
+                runner.action(action_id("list-next"));
+            }
+            assert_eq!(reached.len(), 63, "{text_scale:?}");
         }
     }
 
@@ -2656,7 +3128,14 @@ mod tests {
         runner.action(action_id("more"));
         assert_eq!(
             menu(&runner),
-            ["Ravelry library", "Start section again", "Use landscape"]
+            [
+                "Patterns",
+                "Sections",
+                "Repeat length",
+                "Start section again",
+                "Ravelry library",
+                "Use landscape"
+            ]
         );
         let commands = runner.action(action_id("turn"));
         assert_eq!(turned(&commands), Some(Orientation::Landscape));
@@ -2669,7 +3148,14 @@ mod tests {
         runner.action(action_id("more"));
         assert_eq!(
             menu(&runner),
-            ["Ravelry library", "Start section again", "Use portrait"]
+            [
+                "Patterns",
+                "Sections",
+                "Repeat length",
+                "Start section again",
+                "Ravelry library",
+                "Use portrait"
+            ]
         );
         let commands = runner.action(ActionId::BACK);
         assert!(!runner.app().menu_open, "a tap beside More closes it");
@@ -2785,32 +3271,42 @@ mod tests {
     }
 
     #[test]
-    fn the_row_count_is_the_biggest_thing_on_the_screen() {
-        let mut app = Needles::default();
-        let mut context = Context::default();
-        for _ in 0..7 {
-            app.on_action(&mut context, action_id("plus"));
-        }
-        let drawn = format!("{:?}", app.project(&Context::default()));
+    fn the_row_count_is_drawn_far_larger_than_any_text_and_changes_with_the_count() {
+        let mut runner = AppRunner::with_metrics(Needles::default(), CLARA_BW_METRICS);
+        let sent = |commands: &[kobo_sdk::Command]| {
+            commands
+                .iter()
+                .any(|command| matches!(command, kobo_sdk::Command::PutPicture { .. }))
+        };
+        assert!(sent(&runner.start()));
+        assert!(sent(&runner.action(action_id("plus"))));
         assert!(
-            drawn.contains("Heading") && drawn.contains("Row 7"),
-            "the row count is not the heading: {drawn}"
+            !sent(&runner.action(action_id("more"))),
+            "the same count was drawn and sent again"
         );
+        runner.action(ActionId::BACK);
+        let picture = runner.app().drawn_count().expect("a drawn count");
+        assert!(picture.source.1 >= 320, "{:?}", picture.source);
     }
 
     #[test]
-    fn the_repeat_progress_is_drawn_not_only_said() {
-        let mut app = Needles::default();
-        let mut context = Context::default();
-        // Six rows into a twelve-row repeat is half way.
-        for _ in 0..6 {
-            app.on_action(&mut context, action_id("plus"));
-        }
-        let drawn = format!("{:?}", app.project(&Context::default()));
-        assert!(
-            drawn.contains("Progress") && drawn.contains("50"),
-            "the repeat progress is not drawn: {drawn}"
-        );
+    fn a_repeat_is_shown_only_once_its_length_has_been_chosen() {
+        let mut runner = AppRunner::new(Needles::default());
+        let drawn =
+            |runner: &AppRunner<Needles>| format!("{:?}", runner.app().screen(&runner.context()));
+        runner.action(action_id("plus"));
+        assert!(!drawn(&runner).contains("repeat"), "{}", drawn(&runner));
+        // One chosen before there was a record of it is still shown.
+        runner.store_result(StoreResult::Loaded {
+            key: super::STATE.to_owned(),
+            value: Some(format!("3\n0\n{}\t0\t{}\t9,1,8", hex("Hat"), hex("Brim")).into()),
+        });
+        assert!(drawn(&runner).contains("Brim \u{b7} repeat row 1 of 8"));
+        runner.store_result(StoreResult::Loaded {
+            key: super::REPEAT_SHOWN.to_owned(),
+            value: Some(b"off".to_vec()),
+        });
+        assert!(!drawn(&runner).contains("repeat row"));
     }
 
     #[test]

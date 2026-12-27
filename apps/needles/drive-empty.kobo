@@ -1,23 +1,51 @@
 # sweep: --bare
-# A first run is a plain row counter with no pattern on the reader yet.
-wait-for Row counter
-expect Row 0
-expect Send one from your computer
+# A first run: a count, a pattern to choose, and nothing asked of a computer.
+wait-for Choose a pattern
+expect Three are included, or add your own
+expect-missing Body
 clean
 shot first-run
-tap Read a pattern
-wait-for No patterns yet
-expect kobo needles push PATTERN.pdf
-expect Check for patterns
+tap Choose a pattern
+wait-for Included
+expect Garter stitch scarf
+expect Ribbed hat
+expect Plain socks
+expect-missing Your patterns
 clean
-shot no-patterns
+shot patterns-included
+# How to add one, and what a check says when nothing has come.
+tap Add your own
+wait-for Add a pattern
+expect Open Cobalt on your computer
+expect Click Needles
+expect Choose your pattern and send it
+clean
+shot add-pattern
 tap Check for patterns
-wait-for No patterns yet
+wait-for Nothing new has arrived from your computer.
+clean
+shot nothing-new
 companion needles push apps/needles/fixtures/pattern.md --sim
 tap Check for patterns
-wait-for Winter socks
+wait-for Your patterns
+expect Winter socks
+expect Garter stitch scarf
 clean
 shot first-pattern
+# Back goes to the count, which still has a pattern to choose.
 tap-id 4294967295
-wait-for Row counter
-expect Winter socks
+wait-for Winter socks
+# An included pattern opens in one tap and is counted by its own sections.
+tap More
+wait-for Patterns
+tap Patterns
+wait-for Included
+tap Ribbed hat
+wait-for A close-fitting hat
+clean
+shot included-pattern
+tap-id 4294967295
+wait-for Ribbed hat
+expect Cast on
+clean
+shot included-counting
