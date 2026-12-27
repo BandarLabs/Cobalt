@@ -139,6 +139,11 @@ impl Vm {
             self.unpacked.push_back(Rc::downgrade(source));
         }
     }
+    /// Whether scripts and their code take a good part of the room there is for
+    /// them, so that making them smaller cannot wait.
+    pub fn is_code_heavy(&self) -> bool {
+        self.heap.code > self.heap.most_code / 8
+    }
     /// For a host whose page rests: makes what is kept of its scripts a little
     /// smaller, and tells whether it did. It is over in a moment, so that the
     /// host can look after every call whether something else is due.

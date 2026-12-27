@@ -97,6 +97,31 @@ pub fn fill(text: &str, look: &mut dyn FnMut(&str) -> Look) -> Result<String, St
     put(text, &toks, 0, look, &mut out)?;
     Ok(out.text)
 }
+/// The custom properties that a text may ask for, whatever others have to say.
+/// `None` where one of them says which.
+pub fn names(text: &str) -> Option<Vec<Rc<str>>> {
+    let toks = kobo_dom::token::all(text);
+    let mut out: Vec<Rc<str>> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match &t.t {
+            Token::Function(f) if is_later(f) => {
+                let mut rest = toks[i + 1..].iter();
+                let first = rest.find(|t| t.t != Token::White);
+                if !first.is_some_and(|t| matches!(t.t, Token::Ident(_))) {
+                    return None;
+                }
+            }
+            Token::Ident(n) if n.starts_with("--") => {
+                let n: &str = n;
+                if out.iter().all(|o| **o != *n) {
+                    out.push(n.into());
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
 #[derive(Default)]
 struct Built {
     text: String,
@@ -234,6 +259,16 @@ mod tests {
     fn a_comment_keeps_two_words_apart_that_stood_in_different_places() {
         assert_eq!(filled("var(--a)var(--a)").as_deref(), Some("foo/**/foo"));
         assert_eq!(filled("var(--a) , 1px").as_deref(), Some("foo , 1px"));
+    }
+    #[test]
+    fn a_text_tells_which_properties_it_may_ask_for() {
+        let names = |t: &str| super::names(t).map(|all| all.join(" "));
+        assert_eq!(
+            names("1s var( --a, var(--b)) VAR(--\\63 )").as_deref(),
+            Some("--a --b --c")
+        );
+        assert_eq!(names("slide 1s").as_deref(), Some(""));
+        assert_eq!(names("var(var(--a))"), None);
     }
     #[test]
     fn what_to_take_instead_counts_only_when_there_is_nothing() {

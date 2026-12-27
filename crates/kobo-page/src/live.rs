@@ -848,8 +848,11 @@ impl LivePage {
         if self.draws(busy) {
             return Status::Busy;
         }
-        // Nothing is due, whether the network still has something or not.
-        if self.vm.pack_scripts() {
+        // Nothing is due. While a page still loads, what comes next calls
+        // functions of the same scripts that have not run yet, and each of
+        // them would have its text unpacked again.
+        let rests = !busy && self.loading().loaded;
+        if (rests || self.vm.is_code_heavy()) && self.vm.pack_scripts() {
             return Status::Busy;
         }
         let busy = self.page().wire.borrow().busy();
@@ -1339,6 +1342,30 @@ mod tests {
         fn busy(&self) -> bool {
             !self.0.is_empty()
         }
+    }
+
+    #[test]
+    fn the_text_of_scripts_is_packed_once_the_page_rests_and_not_while_it_loads() {
+        let mut script = String::new();
+        for i in 0..4000 {
+            script += &format!("function f{i}(a) {{ return a + {i} }}\n");
+        }
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://example.org/", Options::default(), net);
+        p.read(&format!(
+            "<!DOCTYPE html><script>{script}</script><p>text</p>"
+        ));
+        p.run(Duration::from_millis(20));
+        p.vm.collect_garbage();
+        p.run(Duration::from_millis(20));
+        assert!(
+            p.vm.pack_scripts(),
+            "nobody has done it while more may come"
+        );
+        p.end();
+        p.run(Duration::from_millis(50));
+        assert!(!p.vm.pack_scripts(), "all of it is done");
+        assert_eq!(p.eval("f7(1) + f3999(1)").as_deref(), Ok("4008"));
     }
 
     #[test]

@@ -716,6 +716,80 @@ impl Vm {
         }
         Value::EMPTY
     }
+    /// What an object has at a place that its list of elements does not hold:
+    /// what it keeps apart, as tables with large numbers for names do, what
+    /// it inherits, or nothing. The empty value when it takes more than
+    /// looking.
+    #[inline(never)]
+    pub(crate) fn by_number(&self, v: Value, k: Value) -> Value {
+        let (Some(mut at), Some(i)) = (v.as_object(), k.as_index()) else {
+            return Value::EMPTY;
+        };
+        if k.as_int().is_none() {
+            return Value::EMPTY;
+        }
+        for _ in 0..8 {
+            if self.heap.obj(at).flags & flag::EXOTIC != 0 {
+                return Value::EMPTY;
+            }
+            match self.own_elem(at, i) {
+                Own::Here(f) if f.attrs & attr::ACCESSOR != 0 => return Value::EMPTY,
+                Own::Here(f) => return f.value,
+                _ => {}
+            }
+            at = self.heap.shapes.proto(self.heap.obj(at).shape);
+            if at.is_none() {
+                return Value::UNDEFINED;
+            }
+        }
+        Value::EMPTY
+    }
+    /// Whether an object or one it inherits from has a property of this name.
+    /// Nothing when it takes more than looking.
+    pub(crate) fn has_quick(&mut self, o: Obj, key: Atom) -> Option<bool> {
+        if key.index().is_some() {
+            return None;
+        }
+        let odd = if is_lazy_key(key) {
+            flag::EXOTIC | flag::LAZY
+        } else {
+            flag::EXOTIC
+        };
+        let mut at = o;
+        for _ in 0..8 {
+            let ob = self.heap.obj(at);
+            let shape = ob.shape;
+            if ob.flags & odd != 0 {
+                return None;
+            }
+            // Which is in no shape.
+            if key == Atom::LENGTH && matches!(ob.kind, Kind::Array(_)) {
+                return Some(true);
+            }
+            if self.heap.shapes.find_quick(shape, key).is_some() {
+                return Some(true);
+            }
+            at = self.heap.shapes.proto(shape);
+            if at.is_none() {
+                return Some(false);
+            }
+        }
+        None
+    }
+    /// Gives an object a property under a name that neither it nor what it
+    /// inherits from has, as when a table is filled. False when that is not all
+    /// there is to do.
+    #[inline(never)]
+    pub(crate) fn add_by_name(&mut self, o: Value, k: Value, v: Value) -> bool {
+        let key = k.as_string().and_then(|s| self.heap.known_atom(s));
+        let (Some(o), Some(key)) = (o.as_object(), key) else {
+            return false;
+        };
+        let odd = flag::EXOTIC | flag::LAZY | flag::PROTOTYPE | flag::NOT_EXTENSIBLE;
+        self.heap.obj(o).flags & odd == 0
+            && self.has_quick(o, key) == Some(false)
+            && self.add(o, key, v, attr::ALL)
+    }
     /// Writes a property that the object itself has under such a name. False
     /// when that is not all there is to do.
     #[inline(never)]
@@ -2251,6 +2325,29 @@ impl Vm {
         let r = self.for_in_step(&mut d);
         self.heap.obj_mut(it).kind = Kind::ForIn(d);
         Ok(r?.map(|key| self.atom_str(key)))
+    }
+
+    /// The next name of a plain object that still looks as it did when the
+    /// loop began. The empty value when it takes more than that to tell.
+    #[inline(never)]
+    pub(crate) fn for_in_quick(&mut self, it: Value) -> Value {
+        let Some(it) = it.as_object() else {
+            return Value::EMPTY;
+        };
+        let Kind::ForIn(d) = &self.heap.obj(it).kind else {
+            return Value::EMPTY;
+        };
+        let Some(&key) = d.keys.get(d.at) else {
+            return Value::EMPTY;
+        };
+        let is_sure = d.fast && !d.object.is_none() && d.visited.is_empty() && !key.is_symbol();
+        if !is_sure || key.index().is_some() || self.heap.obj(d.object).shape != d.shape {
+            return Value::EMPTY;
+        }
+        if let Kind::ForIn(d) = &mut self.heap.obj_mut(it).kind {
+            d.at += 1;
+        }
+        self.heap.name(key).into()
     }
 
     fn for_in_step(&mut self, d: &mut ForInData) -> Res<Option<Atom>> {
