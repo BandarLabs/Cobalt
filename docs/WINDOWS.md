@@ -140,6 +140,16 @@ Cobalt in your browser. Closing the tab leaves the service running. Use
 `kobo.exe daemon stop` to stop it. Keep `flashcards-import.exe` beside `kobo.exe`. Open
 **Reader tools → Flashcards** to import a deck.
 
+### Where the host tools keep their files
+
+Keys, saved readers, receipts, the Sync home and the trust roots live under
+the home directory, exactly as on Unix. Windows shells do not set `HOME`, so
+`kobo_abi::home_directory` reads `HOME` when it is set and `USERPROFILE`
+otherwise. The files therefore land under the account's profile, whose ACL
+is what keeps them private on Windows. Pointing `HOME`, `KOBO_CONFIG_DIR` or
+`KOBO_SYNC_HOME` outside the profile gives up that protection, because
+nothing on Windows narrows the inherited ACL the way `0600` does on Unix.
+
 ### OpenSSL for Paperterm and Sidekick
 
 Pairing Paperterm and starting Sidekick need OpenSSL to create the computer's
@@ -151,16 +161,6 @@ can be selected with `KOBO_OPENSSL` set to its absolute path.
 Install [Git for Windows](https://gitforwindows.org/) or OpenSSL if none is
 available. There is no need to change the system PATH, reinstall Cobalt or
 disable Windows security. Reopen the companion after changing its environment.
-
-### Where the host tools keep their files
-
-Keys, saved readers, receipts, the Sync home and the trust roots live under
-the home directory, exactly as on Unix. Windows shells do not set `HOME`, so
-`kobo_abi::home_directory` reads `HOME` when it is set and `USERPROFILE`
-otherwise. The files therefore land under the account's profile, whose ACL
-is what keeps them private on Windows. Pointing `HOME`, `KOBO_CONFIG_DIR` or
-`KOBO_SYNC_HOME` outside the profile gives up that protection, because
-nothing on Windows narrows the inherited ACL the way `0600` does on Unix.
 
 ### Known boundary: the simulator channel on Windows
 
