@@ -94,6 +94,11 @@ pub struct Options {
     /// that can wait comes before the first screen: scripts that are `async`, or
     /// wait for the end of the document, run after it.
     pub early: bool,
+    /// The program can draw at next to no cost, so whatever there is once the
+    /// document has been read is the first screen, also if that is only shapes
+    /// for what scripts have yet to bring. On a slow panel they would only be
+    /// in the way of the page.
+    pub draws_often: bool,
     /// How many screens below what is in sight count as seen once the page has
     /// loaded and waits for nothing, so that what it fetches or shows only
     /// when it is reached is there when the reader turns to it. They are added
@@ -154,6 +159,7 @@ impl Default for Options {
             popups: false,
             shows_windows: false,
             early: false,
+            draws_often: false,
             ahead: 0,
         }
     }
@@ -1238,6 +1244,29 @@ impl LivePage {
     /// kept.
     pub fn set_decoder(&mut self, d: Box<dyn crate::scene::pictures::Decoder>) {
         crate::scene::pictures::set_decoder(&mut self.vm, d);
+    }
+    /// Lets pictures have threads of their own and more room than a reader has.
+    /// Without this they are decoded when a screen is put together, by the
+    /// thread that does it.
+    #[cfg(any(test, feature = "helpers"))]
+    pub fn set_picture_means(&mut self, m: crate::scene::pictures::Means) {
+        crate::scene::pictures::set_means(&mut self.vm, m);
+    }
+    /// As [`LivePage::develop`], but waits for all pictures that are seen.
+    pub fn develop_all(
+        &mut self,
+        scene: &mut std::rc::Rc<kobo_paint::Scene>,
+        top: f32,
+        bottom: f32,
+    ) {
+        let density = self.page().options.scale as f32;
+        let scene = std::rc::Rc::make_mut(scene);
+        crate::scene::pictures::develop_all(&mut self.vm, scene, top, bottom, density);
+    }
+    /// Whether other threads have decoded pictures since the last screen was put
+    /// together, and how many they still have to decode.
+    pub fn developed(&mut self) -> (bool, usize) {
+        crate::scene::pictures::made(&mut self.vm)
     }
     /// Whether pictures have come that the last scene does not have, and how
     /// many it still waits for.

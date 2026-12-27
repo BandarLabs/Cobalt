@@ -21,7 +21,7 @@ pub struct Bands {
 const MANY: usize = 16;
 
 /// From the left, the top, the right and the bottom edge.
-type Sides = [f32; 4];
+pub type Sides = [f32; 4];
 const NOWHERE: Sides = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
 fn both(a: Sides, b: Sides) -> Sides {
     [
@@ -130,91 +130,109 @@ struct Open {
     shadow: Option<DropShadow>,
     blur: f32,
 }
+/// Where each thing is on the page, whatever matrices are around it.
+///
+/// What sticks may be anywhere on its way, unless it is said which part of the
+/// page is `seen`: then it is where it is on that screen, and whatever is in a
+/// layer that spreads is where all of that layer is.
+pub fn places(items: &[&Item], seen: Option<[f32; 2]>) -> Vec<Sides> {
+    let mut places = vec![NOWHERE; items.len()];
+    let mut open: Vec<Open> = Vec::new();
+    let close = |open: &mut Vec<Open>, places: &mut Vec<Sides>, end: usize| {
+        let Some(o) = open.pop() else { return };
+        let mut all = o.all;
+        if o.blur > 0.0 && all[0] <= all[2] {
+            all = grown(all, o.blur.min(500.0) * 3.2 + 2.0);
+        }
+        if let Some(s) = o.shadow.filter(|_| all[0] <= all[2]) {
+            let far = grown(all, s.sigma.clamp(0.0, 500.0) * 3.2 + 2.0);
+            let [x, y] = s.offset;
+            all = both(all, [far[0] + x, far[1] + y, far[2] + x, far[3] + y]);
+        }
+        if let Some(l) = o.lean.filter(|_| all[0] <= all[2]) {
+            let corners = [[0, 1], [2, 1], [0, 3], [2, 3]].map(|c| c.map(|i| all[i]));
+            let mut seen = NOWHERE;
+            for p in corners {
+                // Too near to say where it is.
+                let [x, y] = l.seen(p).unwrap_or([l.at[0], l.at[1]]);
+                seen = both(seen, [x, y, x, y]);
+            }
+            all = both(all, seen);
+        }
+        if let Some(m) = o.matrix.filter(|_| all[0] <= all[2]) {
+            all = turned(all, &m);
+            // What is inside goes the same way. Where that is not only
+            // along the page, all of it counts as one.
+            let still = Space {
+                scale: [1.0; 2],
+                moved: [0.0; 2],
+            }
+            .with(&m)
+            .is_some()
+                && o.lean.is_none();
+            for p in &mut places[o.at + 1..end] {
+                if p[0] <= p[2] {
+                    *p = if still { turned(*p, &m) } else { all };
+                }
+            }
+        }
+        if seen.is_some() && (o.blur > 0.0 || o.shadow.is_some() || o.lean.is_some()) {
+            let inside = &mut places[o.at + 1..end];
+            inside.iter_mut().for_each(|p| *p = all);
+        }
+        // It may be on any screen from its place to where it stops.
+        if let Some(s) = o.stick.filter(|_| all[0] <= all[2]) {
+            let [up, down] = match seen {
+                Some([top, bottom]) => [s.moved(top, bottom); 2],
+                None => [
+                    if s.bottom.is_some() { s.least } else { 0.0 },
+                    if s.top.is_some() { s.most } else { 0.0 },
+                ],
+            };
+            let along = |p: &mut Sides| {
+                p[1] += up;
+                p[3] += down;
+            };
+            along(&mut all);
+            let inside = &mut places[o.at + 1..end];
+            inside.iter_mut().filter(|p| p[0] <= p[2]).for_each(along);
+        }
+        places[o.at] = all;
+        if end < places.len() {
+            places[end] = all;
+        }
+        if let Some(o) = open.last_mut() {
+            o.all = both(o.all, all);
+        }
+    };
+    for (i, &item) in items.iter().enumerate() {
+        match item {
+            Item::Push(l) => open.push(Open {
+                at: i,
+                all: NOWHERE,
+                matrix: l.matrix,
+                lean: l.lean,
+                stick: l.stick,
+                shadow: l.shadow,
+                blur: l.blur,
+            }),
+            Item::Pop => close(&mut open, &mut places, i),
+            _ => {
+                places[i] = sides(&bounds(item).unwrap_or_default());
+                if let Some(o) = open.last_mut() {
+                    o.all = both(o.all, places[i]);
+                }
+            }
+        }
+    }
+    while !open.is_empty() {
+        close(&mut open, &mut places, items.len());
+    }
+    places
+}
 impl Bands {
     pub fn of(scene: &Scene) -> Self {
-        let items = &scene.items;
-        // Where each thing is on the page, whatever matrices are around it.
-        let mut places = vec![NOWHERE; items.len()];
-        let mut open: Vec<Open> = Vec::new();
-        let close = |open: &mut Vec<Open>, places: &mut Vec<Sides>, end: usize| {
-            let Some(o) = open.pop() else { return };
-            let mut all = o.all;
-            if o.blur > 0.0 && all[0] <= all[2] {
-                all = grown(all, o.blur.min(500.0) * 3.2 + 2.0);
-            }
-            if let Some(s) = o.shadow.filter(|_| all[0] <= all[2]) {
-                let far = grown(all, s.sigma.clamp(0.0, 500.0) * 3.2 + 2.0);
-                let [x, y] = s.offset;
-                all = both(all, [far[0] + x, far[1] + y, far[2] + x, far[3] + y]);
-            }
-            if let Some(l) = o.lean.filter(|_| all[0] <= all[2]) {
-                let corners = [[0, 1], [2, 1], [0, 3], [2, 3]].map(|c| c.map(|i| all[i]));
-                let mut seen = NOWHERE;
-                for p in corners {
-                    // Too near to say where it is.
-                    let [x, y] = l.seen(p).unwrap_or([l.at[0], l.at[1]]);
-                    seen = both(seen, [x, y, x, y]);
-                }
-                all = both(all, seen);
-            }
-            if let Some(m) = o.matrix.filter(|_| all[0] <= all[2]) {
-                all = turned(all, &m);
-                // What is inside goes the same way. Where that is not only
-                // along the page, all of it counts as one.
-                let still = Space {
-                    scale: [1.0; 2],
-                    moved: [0.0; 2],
-                }
-                .with(&m)
-                .is_some()
-                    && o.lean.is_none();
-                for p in &mut places[o.at + 1..end] {
-                    if p[0] <= p[2] {
-                        *p = if still { turned(*p, &m) } else { all };
-                    }
-                }
-            }
-            // It may be on any screen from its place to where it stops.
-            if let Some(s) = o.stick.filter(|_| all[0] <= all[2]) {
-                let along = |p: &mut Sides| {
-                    p[1] += if s.bottom.is_some() { s.least } else { 0.0 };
-                    p[3] += if s.top.is_some() { s.most } else { 0.0 };
-                };
-                along(&mut all);
-                let inside = &mut places[o.at + 1..end];
-                inside.iter_mut().filter(|p| p[0] <= p[2]).for_each(along);
-            }
-            places[o.at] = all;
-            if end < places.len() {
-                places[end] = all;
-            }
-            if let Some(o) = open.last_mut() {
-                o.all = both(o.all, all);
-            }
-        };
-        for (i, item) in items.iter().enumerate() {
-            match item {
-                Item::Push(l) => open.push(Open {
-                    at: i,
-                    all: NOWHERE,
-                    matrix: l.matrix,
-                    lean: l.lean,
-                    stick: l.stick,
-                    shadow: l.shadow,
-                    blur: l.blur,
-                }),
-                Item::Pop => close(&mut open, &mut places, i),
-                _ => {
-                    places[i] = sides(&bounds(item).unwrap_or_default());
-                    if let Some(o) = open.last_mut() {
-                        o.all = both(o.all, places[i]);
-                    }
-                }
-            }
-        }
-        while !open.is_empty() {
-            close(&mut open, &mut places, items.len());
-        }
+        let places = places(&scene.items.iter().collect::<Vec<_>>(), None);
         let end = scene.size[1].clamp(0.0, 4.0e6);
         let count = (end / HEIGHT) as usize + 1;
         let mut bands = vec![Vec::new(); count];

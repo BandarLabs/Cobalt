@@ -20,6 +20,10 @@ thread_local! {
 pub fn begin() {
     LEFT.set(MOST);
 }
+/// What part of what is allowed has been made soft since then.
+pub fn used() -> f32 {
+    1.0 - LEFT.get() as f32 / MOST as f32
+}
 /// Whether so many more are worked on.
 fn is_allowed(pixels: usize) -> bool {
     let left = LEFT.get().checked_sub(pixels);

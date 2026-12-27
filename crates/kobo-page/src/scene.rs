@@ -12,6 +12,11 @@ pub mod drawing;
 #[cfg(test)]
 mod extreme;
 pub mod filters;
+#[cfg(any(test, feature = "helpers"))]
+pub mod helpers;
+#[cfg(not(any(test, feature = "helpers")))]
+#[path = "scene/no_helpers.rs"]
+mod helpers;
 pub mod order;
 pub mod pictures;
 pub mod read;
