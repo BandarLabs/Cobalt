@@ -20,7 +20,12 @@ final class Films {
         all = [:]
     }
     var isLoud: Bool { all.values.contains { $0.isLoud } }
+    #if CHECKS
+    // Whoever tries things out may do so at night.
+    var isMuted = true { didSet { all.values.forEach { $0.tone() } } }
+    #else
     var isMuted = false { didSet { all.values.forEach { $0.tone() } } }
+    #endif
 
     func hear(_ m: Msg) {
         guard let node = UInt32(m.text(0)) else { return }

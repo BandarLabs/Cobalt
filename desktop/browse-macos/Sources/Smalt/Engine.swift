@@ -97,6 +97,7 @@ final class Engine {
             return tellAll("The page engine could not be started: \(error.localizedDescription)")
         }
         (process, input) = (p, i.fileHandleForWriting)
+        if !isPrivate, !Library.loud.all.isEmpty { send(Msg("l", 0, Library.loud.all)) }
         if !Self.leavesOutAds { send(Msg("b", 0, ["0"])) }
         let from = o.fileHandleForReading
         let reader = Thread { [weak self] in

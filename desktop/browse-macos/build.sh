@@ -1,17 +1,34 @@
 #!/bin/sh
-# Builds Smalt.app for the Mac this runs on and prints where it is.
+# Builds Smalt.app for the Mac this runs on, prints where it is, and with
+# --open starts it.
 #
-#   desktop/browse-macos/build.sh [OUT_DIR]
+#   desktop/browse-macos/build.sh [--open] [OUT_DIR]
+#
+# PROFILE=quick builds the engine in a fraction of the time, to try things out.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+opens=no
+if [ "${1:-}" = --open ]; then
+    opens=yes
+    shift
+fi
+if ! command -v swiftc >/dev/null; then
+    echo "Apple's command line tools are missing: xcode-select --install" >&2
+    exit 1
+fi
+if ! command -v cargo >/dev/null; then
+    echo "Rust is missing: https://rustup.rs" >&2
+    exit 1
+fi
 out=${1:-"$here/out"}
 app="$out/Smalt.app"
 work="$out/work"
+profile=${PROFILE:-release}
 mkdir -p "$out" "$work"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # The two halves have nothing to do with each other until they are packed.
-(cd "$here/engine" && cargo build --release --locked --offline --target-dir "$here/engine/target") &
+(cd "$here/engine" && cargo build --profile "$profile" --locked --target-dir "$here/engine/target") &
 engine=$!
 # The compiler alone will do, and it is there also where only Apple's command
 # line tools are installed.
@@ -25,7 +42,7 @@ if [ ! -f "$work/Smalt.icns" ] || [ "$here/Icon.swift" -nt "$work/Smalt.icns" ];
 fi
 wait "$engine"
 cp "$work/Smalt.icns" "$app/Contents/Resources/"
-cp "$here/engine/target/release/browse-engine" "$app/Contents/MacOS/"
+cp "$here/engine/target/$profile/browse-engine" "$app/Contents/MacOS/"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 revision=$(git -C "$here" describe --always --dirty 2>/dev/null || echo unknown)
 plutil -replace SmaltRevision -string "$revision" "$app/Contents/Info.plist"
@@ -33,3 +50,6 @@ for one in "$app/Contents/MacOS/browse-engine" "$app"; do
     codesign --force --options runtime --sign - "$one"
 done
 echo "$app"
+if [ "$opens" = yes ]; then
+    open "$app"
+fi

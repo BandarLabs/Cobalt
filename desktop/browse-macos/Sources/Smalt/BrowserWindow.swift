@@ -106,7 +106,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         page.send("h", ["1"])
         page.canStep = { [weak self] by in by < 0 ? self?.trail.canGoBack == true : self?.trail.canGoForward == true }
         page.step = { [weak self] in self?.step($0) }
-        page.filmsChanged = { [weak self] in self?.showTab() }
+        page.filmsChanged = { [weak self] in
+            guard let self else { return }
+            self.showTab()
+            if self.page.films.isLoud, !self.engine.isPrivate { Library.heard(on: self.trail.here?.url ?? "") }
+        }
+        page.leaves = { [weak self] in self?.fill(false) }
         page.dropped = { [weak self] all in
             guard let self, let url = all.first else { return }
             if url.scheme?.hasPrefix("http") == true { self.go(url.absoluteString) }
@@ -150,14 +155,22 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             bars.topAnchor.constraint(equalTo: content.topAnchor),
             bars.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             bars.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            page.topAnchor.constraint(equalTo: bars.bottomAnchor),
-            page.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            page.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            page.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             status.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             status.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             status.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor, multiplier: 0.6),
         ])
+        // Made again after the page has had the whole screen.
+        putPage = { [unowned self, unowned content] in
+            page.translatesAutoresizingMaskIntoConstraints = false
+            if page.superview !== content { content.addSubview(page, positioned: .below, relativeTo: status) }
+            NSLayoutConstraint.activate([
+                page.topAnchor.constraint(equalTo: bars.bottomAnchor),
+                page.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+                page.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                page.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            ])
+        }
+        putPage()
         func button(_ symbol: String, _ what: String, _ action: Selector) -> NSButton {
             let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: what) ?? NSImage(), target: self, action: action)
             (b.bezelStyle, b.toolTip) = (.accessoryBarAction, what)
@@ -299,6 +312,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         case "!":
             guard isMeant else { return }
             if m.text(0) == "print" { printPage(nil) } else if trail.stops.count == 1 { window?.performClose(nil) }
+        case "F":
+            if m.text(0) != "1" { fill(false, byPage: true) } else if window?.isKeyWindow == true || isChecked { fill(true) } else { page.send("F", []) }
         case "P":
             guard isMeant else { return say("A window that this page wanted to open was held back") }
             BrowserWindow.show(m.text(1), beside: window, behind: m.text(2) == "behind", private: engine.isPrivate, ticket: m.text(0))
@@ -330,7 +345,50 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         }
         update()
     }
+    // MARK: The whole screen
+
+    private var isChecked: Bool {
+        #if CHECKS
+        return true
+        #else
+        return false
+        #endif
+    }
+    private var wide: WideWindow?
+    private var putPage: () -> Void = {}
+    /// Lets the page have all of the screen, in a window that has nothing else,
+    /// or takes it back.
+    ///
+    /// The system's own way would make a new space for it, with the bar and the
+    /// tabs still there, and takes most of a second to get to it and back.
+    private func fill(_ yes: Bool, byPage: Bool = false) {
+        guard yes != (wide != nil), let window else { return }
+        if yes {
+            guard let screen = window.screen ?? NSScreen.main else { return page.send("F", []) }
+            let w = WideWindow(screen)
+            wide = w
+            page.isWide = true
+            page.removeFromSuperview()
+            page.translatesAutoresizingMaskIntoConstraints = true
+            page.frame = NSRect(origin: .zero, size: screen.frame.size)
+            page.autoresizingMask = [.width, .height]
+            w.contentView?.addSubview(page)
+            w.makeKeyAndOrderFront(nil)
+            w.makeFirstResponder(page)
+        } else {
+            let w = wide
+            wide = nil
+            page.isWide = false
+            page.removeFromSuperview()
+            putPage()
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(page)
+            w?.orderOut(nil)
+            if !byPage { page.send("F", []) }
+        }
+    }
     private func arrived(_ url: String, _ status: Double) {
+        fill(false, byPage: true)
         let top = trail.arrived(url, leaving: page.top)
         icon = Library.icons[Library.host(url)]
         named("")
@@ -786,6 +844,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
 #if CHECKS
 extension BrowserWindow {
     /// What a check wants to know of it, in one line.
+    func asks(_ script: String, _ then: @escaping (String) -> Void) {
+        var isDone = false
+        let once = { (said: String) in if !isDone { isDone = true; then(said) } }
+        answers.append(once)
+        page.send("e", [script])
+        // A page that is left meanwhile says nothing any more.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { once("no answer") }
+    }
     func counted(_ then: @escaping (String) -> Void) {
         numbers.append { all in
             then(["loaded", "rest", "scripts", "longest", "peak", "asked", "left out", "failed", "waits", "console"].compactMap { k in all[k].map { "\(k): \($0.prefix(1500))" } }.joined(separator: "\n"))

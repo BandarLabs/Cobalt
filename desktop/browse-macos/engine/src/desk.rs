@@ -62,6 +62,10 @@ impl View {
                 self.p.close_window();
                 self.touched = true;
             }
+            b'F' => {
+                self.p.leaves_whole_screen();
+                self.touched = true;
+            }
             // Back or forward, as far as that is within the page.
             b'V' => {
                 let by: i32 = m.get(0);
@@ -144,6 +148,7 @@ impl View {
         match ask {
             Ask::Sound(s) => self.plays(s),
             Ask::Socket(s) => speaks(s),
+            Ask::Fill(yes) => say(&Msg::new(b'F', 0).num(u8::from(yes))),
             Ask::Print => say(&Msg::new(b'!', 0).with("print")),
             Ask::Close => say(&Msg::new(b'!', 0).with("close")),
             _ => {}

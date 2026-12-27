@@ -12,7 +12,7 @@ enum Checks {
         Thread {
             while let line = readLine() {
                 let done = DispatchSemaphore(value: 0)
-                DispatchQueue.main.async { run(line.split(separator: " ", maxSplits: 9).map(String.init)) { print($0); done.signal() } }
+                DispatchQueue.main.async { run(line.split(separator: " ", maxSplits: 40).map(String.init)) { print($0); done.signal() } }
                 done.wait()
             }
             DispatchQueue.main.async { NSApp.terminate(nil) }
@@ -47,8 +47,10 @@ enum Checks {
             then("ok")
         case "click":
             let m = mods(w.count > 3 ? w[3] : "")
-            win.sendEvent(mouse(.leftMouseDown, m))
-            win.sendEvent(mouse(.leftMouseUp, m))
+            // The first press on a window that is not in front only brings it there.
+            let to: (NSEvent) -> Void = win.isKeyWindow || n(2) < 0 ? { win.sendEvent($0) } : { $0.type == .leftMouseDown ? b.page.mouseDown(with: $0) : b.page.mouseUp(with: $0) }
+            to(mouse(.leftMouseDown, m))
+            to(mouse(.leftMouseUp, m))
             then("ok")
         case "right":
             b.page.rightMouseDown(with: mouse(.rightMouseDown, []))
@@ -90,6 +92,7 @@ enum Checks {
             if to === b, !b.validateMenuItem(m.items[i]) { return then("disabled") }
             then(NSApp.sendAction(a, to: to, from: m.items[i]) ? "ok" : "refused")
         case "numbers": b.counted(then)
+        case "js": b.asks(w.dropFirst().joined(separator: " "), then)
         case "state": then(b.checked)
         case "tabs": then(BrowserWindow.open.map { ($0.window?.title ?? "") + ($0 === b ? " *" : "") }.joined(separator: " | "))
         case "shot":

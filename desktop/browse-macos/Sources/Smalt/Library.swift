@@ -43,6 +43,9 @@ enum Library {
     static let bookmarks = Kept<[Entry]>("Bookmarks", [])
     static let windows = Kept<[Tabs]>("Windows", [])
     static let zooms = Kept<[String: Double]>("Zoom", [:])
+    /// Sites on which somebody has heard a film. Their next one may start by
+    /// itself, as it does in other browsers.
+    static let loud = Kept<[String]>("Loud", [])
     /// The small picture of each site.
     static var icons: [String: NSImage] = [:]
     static let changed = Notification.Name("smalt.library")
@@ -53,9 +56,16 @@ enum Library {
         bookmarks.write()
         windows.write()
         zooms.write()
+        loud.write()
     }
     static func host(_ url: String) -> String { URL(string: url)?.host ?? "" }
 
+    static func heard(on url: String) {
+        let host = host(url)
+        guard !host.isEmpty, !loud.all.contains(host) else { return }
+        loud.all = Array(([host] + loud.all).prefix(500))
+        Engine.shared.send(Msg("l", 0, loud.all))
+    }
     static func visited(_ url: String) {
         var all = history.all
         var e = Entry(url: url, title: "", at: Date())

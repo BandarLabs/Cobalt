@@ -13,6 +13,9 @@ final class PageView: NSView, NSTextInputClient {
     private(set) var touchedAt = 0.0
     private(set) lazy var films = Films(self)
     var filmsChanged: () -> Void = {}
+    /// It has the whole screen, and what to do for somebody who wants out.
+    var isWide = false
+    var leaves: () -> Void = {}
     /// Files that are dropped on the page and that it does not want are opened.
     var dropped: ([URL]) -> Void = { _ in }
     var zoomed: () -> Void = {}
@@ -516,6 +519,7 @@ final class PageView: NSView, NSTextInputClient {
         send("k", [name, held])
     }
     override func keyDown(with e: NSEvent) {
+        if isWide, e.keyCode == 53 { return leaves() }
         if told != top { tell(now: true) }
         NSCursor.setHiddenUntilMouseMoves(true)
         // While a word is being put together its keys are for the input method.

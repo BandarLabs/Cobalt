@@ -175,6 +175,9 @@ impl Shell for Outside {
     fn films(&mut self) -> bool {
         true
     }
+    fn fills_screen(&mut self) -> bool {
+        true
+    }
     fn cookies(&mut self, url: &str) -> String {
         let mut desk = self.0.borrow_mut();
         desk.look();
@@ -353,6 +356,9 @@ fn live(from: Receiver<Msg>) {
     let mut p = LivePage::new(&url, options, Box::new(Pipe(desk.clone())));
     set_shell(&mut p.vm, Box::new(Outside(desk.clone())));
     p.set_decoder(Box::new(crate::pictures::Files));
+    if headers.iter().any(|h| h.0 == crate::broker::LOUD) {
+        kobo_page::sound::trust(&mut p.vm);
+    }
     if let Some((_, kind)) = headers
         .iter()
         .find(|h| h.0.eq_ignore_ascii_case("content-type"))
