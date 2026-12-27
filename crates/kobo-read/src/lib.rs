@@ -841,6 +841,9 @@ pub struct Reader {
     visits: Option<&'static str>,
     /// The address of the link that was pressed, while it is being shown.
     visiting: Option<String>,
+    /// The same destinations as on the page, including relative links.
+    /// Built only for apps that follow links themselves.
+    visit_targets: std::sync::OnceLock<BTreeMap<kobo_ui::ActionId, String>>,
     /// Whether the page can be put among the owner's books; see
     /// [`Reader::offer_keep`].
     offers_keep: bool,
@@ -939,6 +942,7 @@ impl Reader {
             offers_marks: true,
             visits: None,
             visiting: None,
+            visit_targets: std::sync::OnceLock::new(),
             offers_keep: false,
             web_source: None,
             word: None,
@@ -2118,9 +2122,18 @@ impl Reader {
 
     fn pressed_link(&self, action: kobo_ui::ActionId) -> Option<&str> {
         self.visits?;
-        self.every_link()
-            .map(|link| link.target.trim())
-            .find(|target| kobo_sdk::action_id(&format!("{}{target}", action::VISIT)) == action)
+        self.visit_targets
+            .get_or_init(|| {
+                self.every_link()
+                    .filter_map(|link| {
+                        let name = self.link_action(link)?;
+                        let target = name.strip_prefix(action::VISIT)?;
+                        Some((kobo_sdk::action_id(&name), target.to_owned()))
+                    })
+                    .collect()
+            })
+            .get(&action)
+            .map(String::as_str)
     }
 
     /// What pressing a link to the web opens, at its words: the address, and
@@ -2150,6 +2163,7 @@ impl Reader {
 
     /// Offer the original page under Links and resolve its relative anchors.
     pub fn set_web_source(&mut self, url: &str) {
+        self.visit_targets.take();
         self.web_source = kobo_sdk::is_web_url(url).then(|| url.to_owned());
     }
 
@@ -2991,12 +3005,15 @@ impl Reader {
             return Some(format!("{}{block}", action::LINK));
         }
         let target = link.target.trim();
-        if kobo_sdk::is_web_url(target) {
-            return Some(if self.visits.is_some() {
-                format!("{}{target}", action::VISIT)
+        let action_for = |url: String| {
+            if self.visits.is_some() {
+                format!("{}{url}", action::VISIT)
             } else {
-                target.to_owned()
-            });
+                url
+            }
+        };
+        if kobo_sdk::is_web_url(target) {
+            return Some(action_for(target.to_owned()));
         }
         if target.is_empty() || target.starts_with('#') || target.contains('\\') {
             return None;
@@ -3007,7 +3024,7 @@ impl Reader {
             url.push('#');
             url.push_str(fragment);
         }
-        kobo_sdk::is_web_url(&url).then_some(url)
+        kobo_sdk::is_web_url(&url).then(|| action_for(url))
     }
 
     /// Where inside one paragraph the links are, and what each one answers.
@@ -7871,6 +7888,26 @@ mod tests {
         assert_eq!(links[2].1, "https://news.example/other");
         reader.set_web_source("file:///tmp/secret");
         assert!(reader.links_here().is_empty());
+    }
+
+    #[test]
+    fn visits_resolve_relative_article_links_before_offering_them() {
+        let doc = kobo_doc::html::parse(r#"<p><a href="../notes#top">See</a></p>"#);
+        let mut reader = Reader::open(doc, Memory::default(), &panel());
+        reader.set_web_source("https://news.example/a/story");
+        reader.offer_visits(Some("Open there"));
+        let name = reader.links_here()[1].1.clone();
+        assert!(!kobo_sdk::is_web_url(&name));
+        let link = kobo_sdk::action_id(&name);
+        let target = Some("https://news.example/notes#top");
+        assert_eq!(reader.act_on(link, &panel()), Outcome::Repaint);
+        assert_eq!(reader.visit(kobo_sdk::action_id(action::OPEN)), target);
+        reader.set_chrome(Chrome::Links, &panel());
+        assert_eq!(reader.visit(link), target);
+        reader.set_web_source("https://other.example/a/story");
+        assert_eq!(reader.visit(link), None);
+        reader.offer_visits(None);
+        assert_eq!(reader.links_here()[1].1, "https://other.example/notes#top");
     }
 
     #[test]

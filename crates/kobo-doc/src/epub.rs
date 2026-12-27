@@ -1713,8 +1713,6 @@ pub struct Page {
     /// writer wraps it and does not check it, because only the caller knows
     /// what it meant to write.
     pub body: String,
-    /// The headings in it that the contents list also leads to.
-    pub sections: Vec<Section>,
 }
 
 /// A part of a [`Page`] with a line of its own in the contents, under the
@@ -1754,6 +1752,19 @@ pub struct Resource {
 /// resource name would escape the package or collide with the book's own
 /// files.
 pub fn write_publication(book: &Publication) -> Result<Vec<u8>, zip::Fault> {
+    write_publication_with_sections(book, &[])
+}
+
+/// Writes a book with each page's headings under it in both contents lists.
+/// The lists follow the pages in order. A page without a list has no headings.
+///
+/// # Errors
+///
+/// Returns the same errors as [`write_publication`].
+pub fn write_publication_with_sections(
+    book: &Publication,
+    sections: &[&[Section]],
+) -> Result<Vec<u8>, zip::Fault> {
     let identifier = book
         .identifier
         .clone()
@@ -1787,7 +1798,15 @@ pub fn write_publication(book: &Publication) -> Result<Vec<u8>, zip::Fault> {
             "    <item id=\"{id}\" href=\"{href}\" media-type=\"application/xhtml+xml\"/>"
         );
         let _ = writeln!(spine, "    <itemref idref=\"{id}\"/>");
-        contents_entries(page, &id, &href, &mut order, &mut nav, &mut ncx);
+        contents_entries(
+            page,
+            sections.get(index).copied().unwrap_or_default(),
+            &id,
+            &href,
+            &mut order,
+            &mut nav,
+            &mut ncx,
+        );
         let xhtml = page_xhtml(&page.title, language, link, &page.body);
         files.push((format!("OEBPS/{href}"), xhtml.into_bytes()));
     }
@@ -1906,6 +1925,7 @@ fn page_xhtml(title: &str, language: &str, link: &str, body: &str) -> String {
 /// Writes a page's line in both contents lists, with its sections under it.
 fn contents_entries(
     page: &Page,
+    sections: &[Section],
     id: &str,
     href: &str,
     order: &mut usize,
@@ -1928,7 +1948,7 @@ fn contents_entries(
     // How many lists are open under the page's line. The last line written is
     // left open, for the next may belong inside it.
     let mut depth = 0;
-    for (index, section) in page.sections.iter().enumerate() {
+    for (index, section) in sections.iter().enumerate() {
         let wanted = section.depth.clamp(1, depth + 1);
         if wanted > depth {
             nav.push_str("\n      <ol>\n");
@@ -3177,7 +3197,6 @@ mod tests {
                 Page {
                     title: "Tides & Moons".to_owned(),
                     body: "<h1>Tides &amp; Moons</h1><p>Example News</p>".to_owned(),
-                    ..Page::default()
                 },
                 Page {
                     title: "Article".to_owned(),
@@ -3185,7 +3204,6 @@ mod tests {
                            <figure><img src=\"images/1.png\" alt=\"A chart\"/>\
                            <figcaption>Twice a day.</figcaption></figure>"
                         .to_owned(),
-                    ..Page::default()
                 },
             ],
             resources: vec![Resource {
@@ -3235,13 +3253,14 @@ mod tests {
              <h3 id=\"b\">Spring</h3><p>Two.</p><h3 id=\"c\">Neap</h3><p>Three.</p>\
              <h2 id=\"d\">Tables</h2><p>Four.</p>"
             .to_owned();
-        book.pages[1].sections = vec![
+        let sections = [
             section("a", "Springs & neaps", 1),
             section("b", "Spring", 2),
             section("c", "Neap", 2),
             section("d", "Tables", 1),
         ];
-        let bytes = write_publication(&book).expect("a small book fits a zip");
+        let bytes = write_publication_with_sections(&book, &[&[], &sections])
+            .expect("a small book fits a zip");
         let document = parse(&bytes).expect("what we wrote must parse");
         let lines: Vec<(&str, u8)> = document
             .contents
