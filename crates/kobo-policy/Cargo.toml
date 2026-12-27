@@ -20,5 +20,9 @@ kobo-protocol = { version = "0.3.2", path = "../kobo-protocol" }
 ring = "0.17"
 rusqlite = { version = "0.37.0", features = ["bundled"] }
 
+[dev-dependencies]
+# The servers the tests of open connections talk to.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
 [lints]
 workspace = true

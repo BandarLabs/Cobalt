@@ -54,12 +54,12 @@ impl AppProcess {
         // An application reads nothing of its environment on a reader. Kept
         // here are the variables that choose a fixture, which are Cobalt's or
         // carry the application's own name.
-        let own = executable
+        let name = executable
             .file_stem()
             .and_then(|name| name.to_str())
             .map(|name| name.strip_prefix("kobo-").unwrap_or(name))
-            .map(|name| format!("{}_", name.replace('-', "_").to_ascii_uppercase()))
             .unwrap_or_default();
+        let own = format!("{}_", name.replace('-', "_").to_ascii_uppercase());
         let mut command = rehearsal::command(executable, socket, |name| {
             name.starts_with("KOBO_")
                 || name.starts_with("COBALT_")
@@ -69,7 +69,7 @@ impl AppProcess {
         command.env("KOBO_SIM_CALLBACKS", "1");
         command.env(
             kobo_policy::offers::VARIABLE,
-            kobo_policy::offers::Offers::HERE.to_words(),
+            kobo_policy::offers::Offers::for_app(name).to_words(),
         );
         if let Some(minutes) = crate::reader_offset_for_app() {
             command.env(

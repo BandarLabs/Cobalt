@@ -1067,6 +1067,9 @@ fn serve_application(
         TaskRunner::simulated(&app_data_root)
             .with_fetch(std::sync::Arc::new(kobo_net::fetch_from_controlled))
             .with_post(std::sync::Arc::new(kobo_net::post_controlled))
+            .with_exchanges(std::sync::Arc::new(kobo_net::exchange_framed))
+            .with_sockets(std::sync::Arc::new(kobo_net::sockets::greet))
+            .for_app(name)
             .with_line_streams(std::sync::Arc::new(kobo_net::LineStreams::default()))
             .with_app_secrets(&secrets, name)
             .with_credential_policy(std::sync::Arc::new(
