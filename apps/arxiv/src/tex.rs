@@ -5,9 +5,10 @@
 //! "Gr{\'e}goire" or "Gr{é}gory", a title as "Fig.~3 and the \emph{only} case",
 //! and on the panel the braces and backslashes read as a broken application.
 //!
-//! Only text is decoded. Mathematics between `$` signs or `\(` and `\)` is left
-//! exactly as typed: there is no way to set it here, and "$O(n^2)$" is still
-//! readable where a half-decoded formula is not.
+//! Mathematics between `$` signs or `\(` and `\)` is written out as a line of
+//! text, "$10^{-3}$" as "10⁻³", because these places hold only text. A formula
+//! with any part that cannot be written that way is left exactly as typed: the
+//! source is still readable where a half-decoded formula is not.
 
 use unicode_normalization::UnicodeNormalization as _;
 
@@ -120,7 +121,7 @@ fn styling(name: &str) -> bool {
 #[must_use]
 pub fn untex(text: &str) -> String {
     // Most metadata has no TeX in it at all, and is handed back untouched.
-    if !text.contains(['\\', '{', '}', '~', '`']) && !text.contains("''") {
+    if !text.contains(['\\', '{', '}', '~', '`', '$']) && !text.contains("''") {
         return text.to_owned();
     }
     let chars: Vec<char> = text.chars().collect();
@@ -130,14 +131,27 @@ pub fn untex(text: &str) -> String {
         let c = chars[at];
         match c {
             '$' => {
-                // Copied through to the matching sign, `$$` included.
+                // Read to the matching sign, `$$` included.
                 let fence = if chars.get(at + 1) == Some(&'$') {
                     2
                 } else {
                     1
                 };
                 if let Some(end) = closing_dollar(&chars, at + fence, fence) {
-                    out.extend(&chars[at..end + fence]);
+                    let inside: String = chars[at + fence..end].iter().collect();
+                    // Two prices in a sentence have a pair of signs between
+                    // them as well, and a space inside only one of the two.
+                    if inside.starts_with(char::is_whitespace)
+                        != inside.ends_with(char::is_whitespace)
+                    {
+                        out.push('$');
+                        at += 1;
+                        continue;
+                    }
+                    match kobo_html::math::written(&inside) {
+                        Some(written) => out.push_str(&written),
+                        None => out.extend(&chars[at..end + fence]),
+                    }
                     at = end + fence;
                 } else {
                     out.push('$');
@@ -191,7 +205,7 @@ fn command(chars: &[char], at: usize, out: &mut String) -> usize {
         out.push('\\');
         return at + 1;
     };
-    // A formula written `\( ... \)` or `\[ ... \]` is copied through like `$`.
+    // A formula written `\( ... \)` or `\[ ... \]` is read like `$`.
     if next == '(' || next == '[' {
         let close = if next == '(' { ')' } else { ']' };
         let mut end = at + 2;
@@ -199,7 +213,11 @@ fn command(chars: &[char], at: usize, out: &mut String) -> usize {
             end += 1;
         }
         let stop = (end + 2).min(chars.len());
-        out.extend(&chars[at..stop]);
+        let inside: String = chars[at + 2..end.max(at + 2)].iter().collect();
+        match kobo_html::math::written(&inside) {
+            Some(written) if stop == end + 2 => out.push_str(&written),
+            _ => out.extend(&chars[at..stop]),
+        }
         return stop;
     }
     if let Some(mark) = symbol_accent(next) {
@@ -419,29 +437,39 @@ mod tests {
     }
 
     #[test]
-    fn mathematics_is_left_exactly_as_typed() {
-        let formula = "a bound of $O(n^{2})$ for {graphs} and $$\\sum_{i} x_i$$";
+    fn mathematics_is_written_out_as_a_line_of_text() {
         assert_eq!(
-            untex(formula),
-            "a bound of $O(n^{2})$ for graphs and $$\\sum_{i} x_i$$"
+            untex("a bound of $O(n^{2})$ for {graphs} and $$\\sum_{i} x_i$$"),
+            "a bound of O(n²) for graphs and ∑ᵢxᵢ"
         );
+        assert_eq!(untex("cost \\(n^{2}\\) in {time}"), "cost n² in time");
+        assert_eq!(untex("a $^{18}$F and CO$_2$ study"), "a ¹⁸F and CO₂ study");
         assert_eq!(
-            untex("cost \\(n^{2}\\) in {time}"),
-            "cost \\(n^{2}\\) in time"
+            untex("the equation \\[ u^{\\frac{n+2}{n-2}} \\setminus\\{0\\} \\] in {R}"),
+            "the equation u^((n+2)/(n\u{2212}2)) \\ {0} in R"
         );
-        assert_eq!(untex("costs \\$5 and $x$"), "costs $5 and $x$");
-        // An unclosed sign is a dollar, not the start of a formula.
-        assert_eq!(untex("US$ {5}"), "US$ 5");
-        // Displayed equations too, braces and line breaks and all.
-        let display = "the equation \\[ u^{\\frac{n+2}{n-2}} \\setminus\\{0\\} \\] in {R}";
+    }
+
+    #[test]
+    fn mathematics_with_an_unknown_part_is_left_exactly_as_typed() {
         assert_eq!(
-            untex(display),
-            "the equation \\[ u^{\\frac{n+2}{n-2}} \\setminus\\{0\\} \\] in R"
+            untex("at $10\\,\\jpsi^{2}$ and {then} \\(\\jpsi\\)"),
+            "at $10\\,\\jpsi^{2}$ and then \\(\\jpsi\\)"
         );
         let equation = "with \\begin{equation*} |u|^{p-2}u \\\\ v \\end{equation*} for {all}";
         assert_eq!(
             untex(equation),
             "with \\begin{equation*} |u|^{p-2}u \\\\ v \\end{equation*} for all"
+        );
+    }
+
+    #[test]
+    fn a_price_is_not_the_start_of_a_formula() {
+        assert_eq!(untex("costs \\$5 and $x$"), "costs $5 and x");
+        assert_eq!(untex("US$ {5}"), "US$ 5");
+        assert_eq!(
+            untex("from $5 and $10 to $n^2$ dollars"),
+            "from $5 and $10 to n² dollars"
         );
     }
 

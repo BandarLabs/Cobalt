@@ -24,17 +24,22 @@
 //! carries the characters an author would have used -- `θ`, `∗`, `=` -- and
 //! only the structure needs saying.
 //!
-//! # Why the structure is written in ASCII
+//! # Why some of the structure is written in ASCII
 //!
-//! Unicode has superscripts and subscripts, and they would be prettier. They
-//! are also sparse: there is no subscript `q`, no superscript `θ`, and a face
-//! that has the letter often lacks its subscript. A missing glyph on the panel
-//! is a hole, and a formula rendered half in raised digits and half in holes is
-//! worse than one rendered plainly. `x^2` and `\theta_q` are drawable
-//! everywhere, so the structure is spelled with `^` and `_` and grouped with
-//! parentheses when the group is longer than a single character.
+//! Unicode has superscripts and subscripts, and `10⁻³` reads better than
+//! `10^(-3)` to everybody. They are also sparse: there is no subscript `q`
+//! and no superscript `θ`. So a script made only of characters that have a
+//! small form is written in them, and any other is spelled with `^` or `_`
+//! and grouped with parentheses when it is longer than a single character.
+//! Never half of one and half of the other. The faces the reader draws with
+//! have every small character the table in `scripts` names.
 
+mod alphabets;
 mod presentation;
+mod scripts;
+mod written;
+
+pub use written::text as written;
 
 /// Sets a formula the way its author's typesetter would have.
 ///
@@ -64,31 +69,123 @@ pub fn raster_inline(latex: &str, em: f32) -> Option<Vec<u8>> {
     raster_style(latex, em, true)
 }
 
+/// The line of prose a formula is set into, in pixels from the line's top.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Line {
+    /// From one baseline to the next.
+    pub height: u32,
+    /// From the top of the line to the baseline its letters stand on.
+    pub baseline: u32,
+}
+
+/// The place on the page a formula is typeset for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    /// The size of the text around the formula, in pixels.
+    pub em: f32,
+    /// The widest the picture may be.
+    pub width: u32,
+    /// The line it shares with words, or nothing when it stands on its own.
+    pub line: Option<Line>,
+}
+
+/// The smallest a formula is set, in pixels to the em. Below this it is a
+/// smudge on the panel, and the line of text it would replace says more.
+#[cfg(feature = "raster")]
+const SMALLEST_EM: f32 = 6.0;
+
+/// Typesets a formula at the size it will be shown.
+///
+/// Nothing is left for the page to scale afterwards. A picture drawn large
+/// and brought down has every stroke resampled, and strokes a pixel or two
+/// wide come out grey where the letters beside them are black. So a formula
+/// too wide for the column, or too tall for its line, is set in smaller type
+/// here instead of being shrunk there.
+///
+/// A formula sharing a line with words stands on their baseline. The page
+/// centres an inline picture on its line and is not told where the baseline
+/// inside it runs, so the picture carries enough blank paper above or below
+/// the ink for the centre of the one to put the baseline of the other in
+/// place.
+#[cfg(feature = "raster")]
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+pub fn raster_in(latex: &str, room: &Room) -> Option<Vec<u8>> {
+    use ratex_layout::to_display_list;
+    use ratex_render::{render_to_png, RenderOptions};
+
+    let mut set = set_type(latex, room.line.is_some())?;
+    let (width, height, depth) = (set.width as f32, set.height as f32, set.depth as f32);
+    // One blank pixel round an inline formula, for the edge of a stroke that
+    // falls between two pixels. Any more would be read as a space.
+    let padding = if room.line.is_some() {
+        1.0
+    } else {
+        room.em / 8.0
+    };
+    let mut em = room.em;
+    // A pixel short, because the picture's width is rounded up to a whole one.
+    let widest = room.width as f32 - 2.0 * padding - 1.0;
+    if width * em > widest {
+        em = widest / width;
+    }
+    if let Some(line) = room.line {
+        let tallest = line.height as f32 - 2.0 * padding;
+        // Each part is rounded up to a whole pixel, so the two pixels that can
+        // add are left out of what the ink may fill.
+        if (height * em).ceil() + (depth * em).ceil() > tallest {
+            em = (tallest - 2.0) / (height + depth);
+        }
+        if !em.is_finite() || em < SMALLEST_EM {
+            return None;
+        }
+        let (above, below) = stand_on_baseline(height * em, depth * em, tallest, line);
+        set.height = f64::from(above / em);
+        // A hair short, so that rounding cannot add a row of pixels and move
+        // the centre by half of one.
+        set.depth = f64::from((below - 0.02) / em);
+    }
+    if !em.is_finite() || em < SMALLEST_EM {
+        return None;
+    }
+    render_to_png(
+        &to_display_list(&set),
+        &RenderOptions {
+            font_size: em,
+            padding,
+            ..RenderOptions::default()
+        },
+    )
+    .ok()
+}
+
+/// How far a picture has to reach above and below the baseline of the ink in
+/// it, so that centring it on `line` puts that baseline on the line's own.
+#[cfg(feature = "raster")]
+#[allow(clippy::cast_precision_loss)]
+fn stand_on_baseline(height: f32, depth: f32, tallest: f32, line: Line) -> (f32, f32) {
+    let (height, depth) = (height.ceil(), depth.ceil());
+    let lift = 2.0 * line.baseline as f32 - line.height as f32;
+    let (above, below) = if height - depth < lift {
+        (depth + lift, depth)
+    } else {
+        (height, height - lift)
+    };
+    if above + below <= tallest {
+        return (above, below);
+    }
+    // Too little of the line left to do it exactly: the ink is what matters,
+    // so it gets the whole line and sits as near its baseline as it fits.
+    let above = above.min(tallest - depth).max(height);
+    (above, (tallest - above).max(depth))
+}
+
 #[cfg(feature = "raster")]
 fn raster_style(latex: &str, em: f32, inline: bool) -> Option<Vec<u8>> {
-    use ratex_layout::{layout, to_display_list, LayoutOptions};
+    use ratex_layout::to_display_list;
     use ratex_render::{render_to_png, RenderOptions};
-    use ratex_types::math_style::MathStyle;
 
-    let options = LayoutOptions {
-        style: if inline {
-            MathStyle::Text
-        } else {
-            MathStyle::Display
-        },
-        ..LayoutOptions::default()
-    };
-    let tree = ratex_parser::parser::parse(latex)
-        .or_else(|error| {
-            // LaTeXML leaves an empty optional alignment after array even
-            // where the renderer expects the mandatory column list directly.
-            if !latex.contains(r"\begin{array}[]") {
-                return Err(error);
-            }
-            ratex_parser::parser::parse(&latex.replace(r"\begin{array}[]", r"\begin{array}"))
-        })
-        .ok()?;
-    let list = to_display_list(&layout(&tree, &options));
+    let list = to_display_list(&set_type(latex, inline)?);
     if inline
         && (!(1.0..=64.0).contains(&em)
             || (list.width + 0.25) * f64::from(em) > 960.0
@@ -107,6 +204,66 @@ fn raster_style(latex: &str, em: f32, inline: bool) -> Option<Vec<u8>> {
         },
     )
     .ok()
+}
+
+/// Lays a formula out in ems, in the style of a sentence or of a display.
+#[cfg(feature = "raster")]
+fn set_type(latex: &str, inline: bool) -> Option<ratex_layout::LayoutBox> {
+    use ratex_layout::{layout, LayoutOptions};
+    use ratex_types::math_style::MathStyle;
+
+    let options = LayoutOptions {
+        style: if inline {
+            MathStyle::Text
+        } else {
+            MathStyle::Display
+        },
+        ..LayoutOptions::default()
+    };
+    // A second name for the double-struck letters, from a package the parser
+    // does not carry.
+    let latex = &latex.replace(r"\mathds", r"\mathbb");
+    let tree = ratex_parser::parser::parse(latex)
+        .or_else(|error| {
+            // LaTeXML leaves an empty optional alignment after array even
+            // where the renderer expects the mandatory column list directly.
+            if !latex.contains(r"\begin{array}[]") {
+                return Err(error);
+            }
+            ratex_parser::parser::parse(&latex.replace(r"\begin{array}[]", r"\begin{array}"))
+        })
+        .ok()?;
+    let set = layout(&tree, &options);
+    every_glyph_is_ours(&set).then_some(set)
+}
+
+/// Whether the faces this carries can draw every character of a formula.
+///
+/// One they cannot is left out of the picture without a word: a blank as wide
+/// as the letter, in an equation that then says something else. The renderer
+/// looks through the machine's own fonts first, so a computer hides this and a
+/// reader, which has none of them, does not. A formula refused here is set
+/// from its other spelling, or read as the words it stands for.
+#[cfg(feature = "raster")]
+fn every_glyph_is_ours(set: &ratex_layout::LayoutBox) -> bool {
+    use ratex_font::{get_char_metrics, FontId};
+    use ratex_types::display_item::DisplayItem;
+
+    ratex_layout::to_display_list(set)
+        .items
+        .iter()
+        .all(|item| match item {
+            DisplayItem::GlyphPath {
+                font, char_code, ..
+            } => {
+                char::from_u32(*char_code).is_some_and(char::is_whitespace)
+                    || FontId::parse(font)
+                        .into_iter()
+                        .chain([FontId::MainRegular])
+                        .any(|face| get_char_metrics(face, *char_code).is_some())
+            }
+            _ => true,
+        })
 }
 
 /// Renders one `<math>` element as a line of text.
@@ -136,7 +293,10 @@ fn linear(element: &str, nodes: &[Node]) -> String {
     // Formulae are set into a sentence, so what is returned is joined to the
     // words either side of it and cannot carry the layout whitespace the
     // markup was indented with.
-    let drawn = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let drawn = apply_functions(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     // A trailing operator has no right-hand side to hang on, and `LaTeXML`
     // answers that by leaving it out of the rendering altogether: `4\times`
     // arrives as the presentation `<mn>4</mn>` and nothing else. The paper's
@@ -149,6 +309,30 @@ fn linear(element: &str, nodes: &[Node]) -> String {
     }
     drawn
 }
+
+/// Sets a function apart from what it is applied to: `log m` and `log(m)`.
+///
+/// `MathML` marks the place with a character that prints nothing, which is
+/// carried this far so that both of its sides can be seen. Dropped where it
+/// stood, `\log m\log n` became the word `logmlogn`.
+fn apply_functions(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(APPLIED) {
+        out.push_str(before);
+        // A function name after a letter is a word of its own as well, but
+        // where that name began is not marked; one before it is.
+        if after.starts_with(|c: char| c.is_alphanumeric() || c == '√' || c == '|') {
+            out.push(' ');
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The character `MathML` puts between a function and its argument.
+const APPLIED: char = '\u{2061}';
 
 /// The commands that turn up as a formula's whole content.
 ///
@@ -485,11 +669,23 @@ fn is_accent(over: &str) -> bool {
     MARKS.contains(&over)
 }
 
-/// Writes one `^` or `_` and its argument, grouping when the argument is more
-/// than a single character so that `x^2y` cannot be read as `x^(2y)`.
+/// Raises or lowers an argument.
+///
+/// In small characters when all of it has them. Otherwise with `^` or `_`,
+/// grouping when the argument is more than a single character so that `x^θy`
+/// cannot be read as `x^(θy)`.
 fn attach(out: &mut String, marker: &str, attached: &str) {
     let attached = attached.trim();
     if attached.is_empty() {
+        return;
+    }
+    let small = if marker == "^" {
+        scripts::raised(attached)
+    } else {
+        scripts::lowered(attached)
+    };
+    if let Some(small) = small {
+        out.push_str(&small);
         return;
     }
     out.push_str(marker);
@@ -499,6 +695,10 @@ fn attach(out: &mut String, marker: &str, attached: &str) {
 /// Parenthesises unless the text is a single character or already bracketed.
 fn grouped(text: &str) -> String {
     let text = text.trim();
+    // A number is one thing however many digits it takes.
+    if text.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return text.to_owned();
+    }
     if text.chars().take(2).count() < 2 {
         return text.to_owned();
     }
@@ -542,7 +742,7 @@ fn push_characters(text: &str, out: &mut String) {
         // meant without printing anything for it. They are structure, not
         // characters, and on a panel they are at best nothing and at worst a
         // missing-glyph box in the middle of a formula.
-        if matches!(character, '\u{2061}'..='\u{2064}' | '\u{200b}' | '\u{feff}') {
+        if matches!(character, '\u{2062}'..='\u{2064}' | '\u{200b}' | '\u{feff}') {
             continue;
         }
         // Preserve the operator in the linear fallback when a table cell
@@ -579,68 +779,7 @@ fn push_characters(text: &str, out: &mut String) {
 /// author would have typed, and `E` and `1` are what a reader says out loud,
 /// so that is what is drawn.
 fn plain(character: char) -> Option<char> {
-    // The block is a run of alphabets, each 52 letters, with the digit runs
-    // at the end. Anything irregular falls through to the letter tables.
-    const DIGITS: u32 = 0x1D7CE;
-    let code = character as u32;
-    if (0x2100..=0x214F).contains(&code) {
-        return letterlike(character);
-    }
-    if !(0x1D400..=0x1D7FF).contains(&code) {
-        return None;
-    }
-    if code >= DIGITS {
-        let digit = (code - DIGITS) % 10;
-        return char::from_u32('0' as u32 + digit);
-    }
-    let offset = (code - 0x1D400) % 52;
-    if offset < 26 {
-        char::from_u32('A' as u32 + offset)
-    } else {
-        char::from_u32('a' as u32 + offset - 26)
-    }
-}
-
-/// The same, for the letters given code points of their own before the
-/// alphabets above existed.
-///
-/// `\mathcal{L}` is `ℒ`, not the `𝓛` of the run above, and `\mathbb{R}` is
-/// `ℝ`: the letters mathematicians were already using went into Letterlike
-/// Symbols, and the later block was left with holes where they would have
-/// been. The reading face covers that block no better than the other, so a
-/// paper whose loss is called `\mathcal{L}` -- which it says on every second
-/// line -- came out as a row of boxes where it had written a name.
-///
-/// Letters only. The block also holds `№`, `℃` and the ounce sign, none of
-/// which is a letter wearing a style, and those are left as they are.
-fn letterlike(character: char) -> Option<char> {
-    Some(match character {
-        '\u{2102}' | '\u{212D}' => 'C',
-        '\u{2107}' | '\u{2130}' => 'E',
-        '\u{210A}' => 'g',
-        '\u{210B}' | '\u{210C}' | '\u{210D}' => 'H',
-        '\u{210E}' | '\u{210F}' => 'h',
-        '\u{2110}' | '\u{2111}' => 'I',
-        '\u{2112}' => 'L',
-        '\u{2113}' => 'l',
-        '\u{2115}' => 'N',
-        '\u{2118}' | '\u{2119}' => 'P',
-        '\u{211A}' => 'Q',
-        '\u{211B}' | '\u{211C}' | '\u{211D}' => 'R',
-        '\u{2124}' | '\u{2128}' => 'Z',
-        // Canonically the Greek letter, which the reading face does cover.
-        '\u{2126}' => '\u{3a9}',
-        '\u{212C}' => 'B',
-        '\u{212F}' | '\u{2147}' => 'e',
-        '\u{2131}' => 'F',
-        '\u{2133}' => 'M',
-        '\u{2134}' => 'o',
-        '\u{2145}' => 'D',
-        '\u{2146}' => 'd',
-        '\u{2148}' => 'i',
-        '\u{2149}' => 'j',
-        _ => return None,
-    })
+    alphabets::unstyled(character).map(|(letter, _)| letter)
 }
 
 #[cfg(test)]
@@ -655,6 +794,18 @@ mod tests {
         assert_eq!(
             render(r"<math><mo>≥</mo><annotation>\geqother</annotation></math>"),
             "≥"
+        );
+    }
+
+    #[test]
+    fn a_function_named_in_words_stands_apart_from_its_argument() {
+        assert_eq!(
+            render("<math><mi>log</mi><mo>\u{2061}</mo><mi>m</mi></math>"),
+            "log m"
+        );
+        assert_eq!(
+            render("<math><mi>log</mi><mo>\u{2061}</mo><mo>(</mo><mi>m</mi><mo>)</mo></math>"),
+            "log(m)"
         );
     }
 
@@ -678,11 +829,14 @@ mod tests {
     }
 
     #[test]
-    fn a_subscript_and_a_superscript_are_spelled_out_where_they_attach() {
+    fn a_subscript_and_a_superscript_are_set_where_they_attach() {
         let squared = "<math><msup><mi>x</mi><mn>2</mn></msup></math>";
-        assert_eq!(render(squared), "x^2");
+        assert_eq!(render(squared), "x\u{b2}");
         let indexed = "<math><msub><mi>a</mi><mi>n</mi></msub></math>";
-        assert_eq!(render(indexed), "a_n");
+        assert_eq!(render(indexed), "a\u{2099}");
+        // No small theta exists, so the marker says it.
+        let greek = "<math><msub><mi>a</mi><mi>\u{3b8}</mi></msub></math>";
+        assert_eq!(render(greek), "a_\u{3b8}");
     }
 
     /// `x^2y` would be read as `x` raised to `2y`, which is a different
@@ -742,10 +896,10 @@ mod tests {
         // Still a limit when what is over the base is not a mark.
         let sum = "<math><munder><mo>\u{2211}</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn>\
                    </mrow></munder></math>";
-        assert_eq!(render(sum), "\u{2211}_(i=1)");
+        assert_eq!(render(sum), "\u{2211}\u{1d62}\u{208c}\u{2081}");
         // And still an exponent when it was written as one.
         let square = "<math><msup><mi>x</mi><mn>2</mn></msup></math>";
-        assert_eq!(render(square), "x^2");
+        assert_eq!(render(square), "x\u{b2}");
     }
 
     /// Including the letters that were given code points before that plane
@@ -762,7 +916,7 @@ mod tests {
         let loss = "<math><msub><mi>\u{2112}</mi><mrow><mi>V</mi><mi>Q</mi></mrow></msub></math>";
         assert_eq!(render(loss), "L_(VQ)");
         let reals = "<math><msup><mi>\u{211d}</mi><mi>k</mi></msup></math>";
-        assert_eq!(render(reals), "R^k");
+        assert_eq!(render(reals), "R\u{1d4f}");
         let script = "<math><mrow><mi>\u{212c}</mi><mi>\u{2130}</mi><mi>\u{2131}</mi>\
                       <mi>\u{2133}</mi><mi>\u{2113}</mi></mrow></math>";
         assert_eq!(render(script), "BEFMl");
@@ -780,7 +934,7 @@ mod tests {
              </mrow><mi>n</mi></munderover></math>";
         let text = render(markup);
         assert!(text.contains('\u{2211}'), "{text}");
-        assert!(text.contains('n'), "{text}");
+        assert!(text.contains('\u{207f}'), "{text}");
     }
 
     /// `LaTeXML` leaves a trailing operator out of the rendering entirely, so
@@ -814,5 +968,69 @@ mod tests {
         assert_eq!(render("<math><mi>x</mi"), "x");
         assert_eq!(render("<math><mrow><mi>y</mi></math>"), "y");
         assert_eq!(render(""), "");
+    }
+}
+#[cfg(all(test, feature = "raster"))]
+mod raster_tests {
+    use super::{raster_in, set_type, stand_on_baseline, Line, Room};
+
+    const LINE: Line = Line {
+        height: 66,
+        baseline: 44,
+    };
+
+    const SENTENCE: Room = Room {
+        em: 37.0,
+        width: 900,
+        line: Some(LINE),
+    };
+
+    /// The width and height a PNG says it has.
+    fn size(png: &[u8]) -> (u32, u32) {
+        let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+        (side(16), side(20))
+    }
+
+    #[test]
+    fn a_formula_centred_on_its_line_stands_on_the_baseline_of_the_words() {
+        // An x, a fraction, a deep index and a tall sum.
+        for (height, depth) in [(16.0, 0.0), (32.4, 13.0), (16.0, 9.2), (30.0, 28.0)] {
+            let (above, below) = stand_on_baseline(height, depth, 64.0, LINE);
+            assert!(above >= height && below >= depth, "ink was cut off");
+            if above + below < 64.0 {
+                let top = (66.0 - (above + below)) / 2.0;
+                assert!((top + above - 44.0).abs() < 0.01, "{height} over {depth}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_inline_formula_never_outgrows_its_line_or_its_column() {
+        let tall = r"\sum_{\substack{i=1\\ j=1}}^{n}\frac{\frac{a}{b}}{\frac{c}{d}}";
+        let long = "a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z=0";
+        for latex in ["x", r"\frac{1}{2}", tall, long] {
+            let (width, height) = size(&raster_in(latex, &SENTENCE).expect(latex));
+            assert!(height <= 66 && width <= 900, "{latex}: {width} by {height}");
+        }
+    }
+
+    #[test]
+    fn a_formula_is_set_as_large_as_the_words_it_is_set_among() {
+        let twice = Room {
+            em: 74.0,
+            width: 900,
+            line: None,
+        };
+        let once = Room { em: 37.0, ..twice };
+        let (small, _) = size(&raster_in("x+y", &once).unwrap());
+        let (large, _) = size(&raster_in("x+y", &twice).unwrap());
+        assert!(large.abs_diff(small * 2) <= 2, "{small} and {large}");
+    }
+
+    #[test]
+    fn a_letter_no_face_here_can_draw_refuses_the_formula() {
+        assert!(set_type("\u{1d74e}(B)", true).is_none());
+        assert!(set_type(r"\boldsymbol{\omega}(B)", true).is_some());
+        assert!(set_type(r"\mathds{1}_{A}", true).is_some());
     }
 }

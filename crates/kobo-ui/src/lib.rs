@@ -13994,6 +13994,16 @@ impl FontSize {
             .max(1)
     }
 
+    /// From the top of a line to the baseline its letters stand on, when the
+    /// typeface in use can say.
+    ///
+    /// For whatever is set beside words without being made of them: a formula
+    /// that hangs even a few pixels off this looks dropped into the sentence.
+    #[must_use]
+    pub fn ascent_in(self, face: Face) -> Option<i32> {
+        with_typesetter(face, |typesetter| typesetter.ascent(self, face)).flatten()
+    }
+
     /// The built-in bitmap's line height, at the current type size.
     ///
     /// Scaled like the real one. Without this a host test could not tell two

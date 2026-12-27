@@ -152,10 +152,16 @@ pub(crate) fn parse_styled(
             // The whole element, opening tag included, because the renderer
             // reads the tree rather than the text: the children are the
             // symbols and the structure between them is the formula.
-            let after = skip_element(rest, &name);
+            let mut after = skip_element(rest, &name);
+            // A symbol its author built out of pieces has a formula inside
+            // the formula. Stopping at the end of the inner one spilled the
+            // rest of the outer one, its source included, into the sentence.
+            if rest[..rest.len() - after.len()].contains("<math") {
+                after = skip_nested(rest, &name);
+            }
             let taken = rest.len().saturating_sub(after.len());
             let element = &tail[..(end + 1).saturating_add(taken)];
-            state.math(inside, element, after);
+            state.math(inside, element);
             rest = after;
             continue;
         }
@@ -206,26 +212,31 @@ pub(crate) fn parse_styled(
             rest = skip_element(rest, &name);
             continue;
         }
-        // LaTeXML emits this label even for empty author affiliations.
-        // The affiliation itself follows the label in its own span.
-        if !closing
-            && name == "span"
-            && has_class(inside, &["ltx_contact_name"])
-            && rest.split_once('<').is_some_and(|(label, tail)| {
-                label.trim() == "Affiliation:" && tail.starts_with("/span>")
-            })
-        {
-            rest = skip_element(rest, &name);
+        if !closing && name == "span" && state.said_already(inside, rest) {
+            rest = skip_nested(rest, &name);
             continue;
         }
         if !closing && OPAQUE.contains(&name.as_str()) {
             rest = skip_element(rest, &name);
             continue;
         }
+        if !closing && name == "div" && class_of(inside).contains("ltx_lstlisting") {
+            let after = skip_nested(rest, &name);
+            if let Some(code) = listing_text(&rest[..rest.len() - after.len()]) {
+                state.open("pre", inside);
+                state.words(&code);
+                state.close("pre");
+                rest = after;
+                continue;
+            }
+        }
         if closing {
             state.close(&name);
         } else {
             state.open(&name, inside);
+            if name == "div" && has_class(inside, &["ltx_listingline"]) {
+                state.block_style.first_line_indent_em = step_indent(rest);
+            }
         }
     }
     state.words(rest);
@@ -255,8 +266,29 @@ fn heads_the_row_below(groups: &[String], names: &[String]) -> bool {
 /// The groups are not kept beside the names. `Multimodal Learnability Text`
 /// is a column heading no panel this size can set, and the caption under a
 /// results table says what the groups were.
+///
+/// Except where two columns have the same name. `Easy`, `Hard`, `Easy`,
+/// `Hard` over two benchmarks is four numbers and no way to say which
+/// benchmark any of them is for, so those names carry their group.
 fn join_headings(groups: Row, names: Row) -> Row {
     let mut cells = names.cells;
+    let repeated: Vec<bool> = cells
+        .iter()
+        .map(|cell| {
+            let same = |other: &&String| other.trim() == cell.trim();
+            !cell.trim().is_empty() && cells.iter().filter(same).count() > 1
+        })
+        .collect();
+    for (column, cell) in cells.iter_mut().enumerate() {
+        let group = groups
+            .written_in
+            .get(column)
+            .and_then(|written| groups.cells.get(*written))
+            .map_or("", |group| group.trim());
+        if repeated[column] && !group.is_empty() && group != cell.trim() {
+            *cell = format!("{group} {}", cell.trim());
+        }
+    }
     for (column, group) in groups.cells.into_iter().enumerate() {
         match cells.get_mut(column) {
             Some(cell) if cell.trim().is_empty() => *cell = group,
@@ -268,6 +300,164 @@ fn join_headings(groups: Row, names: Row) -> Row {
         cells,
         header: true,
         ..Row::default()
+    }
+}
+
+/// What follows an element that may hold others of its own name.
+///
+/// [`skip_element`] stops at the first end tag, which is right for a formula
+/// or a script and wrong for a `<div>` of `<div>`s.
+fn skip_nested<'a>(after: &'a str, name: &str) -> &'a str {
+    let mut depth = 0_usize;
+    let mut rest = after;
+    while let Some(at) = rest.find('<') {
+        let tail = &rest[at + 1..];
+        let Some(end) = tail.find('>') else {
+            return "";
+        };
+        let inside = &tail[..end];
+        rest = &tail[end + 1..];
+        if element_name(inside) != name || inside.ends_with('/') {
+            continue;
+        }
+        if !inside.starts_with('/') {
+            depth += 1;
+        } else if depth == 0 {
+            return rest;
+        } else {
+            depth -= 1;
+        }
+    }
+    ""
+}
+
+/// A program listing as the lines it was typed in, still written as markup.
+///
+/// `LaTeXML` writes each line as a `<div>` of its own and never as a `<pre>`,
+/// so a program read as prose: every line a paragraph, and the indents that
+/// say what belongs to what folded away with the rest of the white space.
+///
+/// `None` when it is not made of lines, and is left to be read as it stands.
+fn listing_text(body: &str) -> Option<String> {
+    let mut code = String::new();
+    let mut rest = body;
+    while let Some(at) = rest.find("<div") {
+        let inside_from = &rest[at + 1..];
+        let end = inside_from.find('>')?;
+        let inside = &inside_from[..end];
+        let within = &inside_from[end + 1..];
+        if !has_class(inside, &["ltx_listingline"]) {
+            // The program again, encoded for a browser to download.
+            rest = if has_class(inside, &["ltx_listing_data"]) {
+                skip_nested(within, "div")
+            } else {
+                within
+            };
+            continue;
+        }
+        let after = skip_nested(within, "div");
+        let mut line = &within[..within.len() - after.len()];
+        let starts_at = code.len();
+        while let Some(open) = line.find('<') {
+            code.push_str(&line[..open]);
+            let element = &line[open..];
+            let close = element.find('>')?;
+            line = &element[close + 1..];
+            if element_name(&element[1..close]) == "math" && !element.starts_with("</") {
+                let following = skip_element(line, "math");
+                let whole = &element[..element.len() - following.len()];
+                code.push_str(&escape_markup(&kobo_html::math::render(whole)));
+                line = following;
+            }
+        }
+        code.push_str(line);
+        // The end of the line and no further: a blank one is part of the
+        // program too.
+        code.truncate(starts_at + code[starts_at..].trim_end().len());
+        code.push('\n');
+        rest = after;
+    }
+    code.truncate(code.trim_end().len());
+    (!code.is_empty()).then_some(code)
+}
+
+/// Plain text written so that reading it as markup gives it back.
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// How far in a step of an algorithm starts, in hundredths of an em.
+///
+/// The step is a paragraph with spaces of fixed widths written before its
+/// words, after its number: so many for each loop or branch it is inside. They
+/// folded away with the white space of the source, and what ran inside a loop
+/// and what ran after it read the same.
+fn step_indent(line: &str) -> i16 {
+    /// Six levels of the deepest algorithm anybody can follow on a small page.
+    const DEEPEST: i16 = 900;
+    let mut indent = 0_i16;
+    let mut rest = line;
+    loop {
+        if let Some(tail) = rest.strip_prefix('<') {
+            let Some((inside, within)) = tail.split_once('>') else {
+                break;
+            };
+            let name = element_name(inside);
+            if inside.starts_with('/') && name == "div" || name == "math" {
+                break;
+            }
+            let passed_over = has_class(inside, &["ltx_tag_listingline"]) || name == "svg";
+            rest = if passed_over {
+                skip_nested(within, &name)
+            } else {
+                within
+            };
+            continue;
+        }
+        let entity = rest
+            .starts_with('&')
+            .then(|| rest.split_once(';').map(|(name, _)| name.len() + 1))
+            .flatten()
+            .filter(|length| *length <= 8);
+        let decoded = entity.map(|length| decode_entities(&rest[..length]));
+        let character = decoded.as_deref().unwrap_or(rest).chars().next();
+        let length = entity.unwrap_or_else(|| character.map_or(0, char::len_utf8));
+        indent += match character {
+            Some('\u{2003}') => 100,
+            Some('\u{2002}') => 50,
+            Some('\u{a0}') => 25,
+            Some('\u{2006}') => 17,
+            Some('\u{200a}') => 8,
+            Some(' ' | '\n' | '\t' | '\r') => 0,
+            _ => break,
+        };
+        if indent >= DEEPEST {
+            return DEEPEST;
+        }
+        rest = &rest[length..];
+    }
+    indent
+}
+
+/// Whether a footnote's body holds no words of the author's.
+///
+/// `\footnotemark` is a mark whose words are somewhere else, and `LaTeXML`
+/// fills its body with the command's own name.
+fn says_no_note(text: &str) -> bool {
+    let beside_the_name = text.replacen("footnotemark:", "", 1);
+    beside_the_name.trim().is_empty()
+        || beside_the_name.len() < text.len()
+            && beside_the_name
+                .chars()
+                .all(|c| c.is_ascii_digit() || c.is_whitespace())
+}
+
+impl Row {
+    /// Whether this is a row of headings rather than a row with a name.
+    const fn names_columns(&self) -> bool {
+        self.header && (self.heads || !self.values)
     }
 }
 
@@ -293,37 +483,6 @@ fn is_equation_tag(number: &str) -> bool {
 /// The classes an element was given, or nothing when it was given none.
 fn class_of(inside: &str) -> &str {
     attribute(inside, "class").unwrap_or_default()
-}
-
-/// Whether the next thing a reader will see binds to what came before it.
-///
-/// Only ever asked about the space after a formula. Tags are stepped over,
-/// because the mark may sit outside a span the formula was wrapped in, and so
-/// is whitespace: a document that wrote a space in front of its own comma
-/// still meant the comma to be set against the word, and a formula is a word.
-///
-/// Looking past the end of a block can at worst drop a space that was going to
-/// be trimmed off the end of it anyway.
-fn punctuation_follows(after: &str) -> bool {
-    const BINDS: [char; 11] = [
-        ',', '.', ';', ':', '!', '?', ')', ']', '}', '\u{2019}', '\u{201d}',
-    ];
-    let mut rest = after;
-    loop {
-        rest = rest.trim_start();
-        if rest.starts_with('<') {
-            if let Some(after_bracket) = skip_bracketed(rest) {
-                rest = after_bracket;
-                continue;
-            }
-            let Some(end) = rest.find('>') else {
-                return false;
-            };
-            rest = &rest[end + 1..];
-            continue;
-        }
-        return rest.starts_with(BINDS);
-    }
 }
 
 const MAX_CSS_BYTES: usize = 256 * 1024;
@@ -362,7 +521,10 @@ struct OpenNote {
 const MAX_HOISTED_NOTES: usize = 16;
 
 /// How long a list mark may be before it is prose wearing a mark's clothes.
-const MAX_MARK: usize = 12;
+///
+/// Long enough for the labels papers give their hypotheses and cases, such as
+/// `Assumption 1 (smoothness).`, which are the only name the item has.
+const MAX_MARK: usize = 120;
 
 /// Whether an element is the body of a footnote rather than its mark.
 ///
@@ -518,6 +680,88 @@ struct Equation {
     drawn: String,
     /// The number the paper gives the equation, when it numbers one.
     number: String,
+    /// Whether the cell being read is the margin the number is set in.
+    in_margin: bool,
+    /// How many characters of the equation are words rather than mathematics.
+    said: usize,
+    /// The same parts one by one, for an equation that turns out to be prose.
+    pieces: Vec<Piece>,
+}
+
+/// One part of an equation row, in the order the row sets them.
+enum Piece {
+    Words(String),
+    Formula {
+        latex: String,
+        drawn: String,
+        presentation: Option<String>,
+    },
+}
+
+/// How many characters of words an equation may hold and still be typeset as
+/// one line.
+///
+/// "for all x in R" belongs beside its formula. A sentence does not: drawn as
+/// a single line it is shrunk to the width of the column until nobody can
+/// read it, so an equation that is mostly words is set as the prose it is.
+const MAX_WORDS_IN_EQUATION: usize = 40;
+
+impl Equation {
+    /// Takes words written in the row.
+    fn words(&mut self, text: &str) {
+        let words = text.trim();
+        if words.is_empty() {
+            return;
+        }
+        if self.in_margin || is_equation_tag(words) {
+            if !self.number.is_empty() {
+                self.number.push(' ');
+            }
+            self.number.push_str(words);
+            return;
+        }
+        // Spaced as written, because a word and the formula after it are
+        // told apart by nothing else.
+        let head = if text.starts_with(char::is_whitespace) {
+            " "
+        } else {
+            ""
+        };
+        let tail = if text.ends_with(char::is_whitespace) {
+            " "
+        } else {
+            ""
+        };
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.said += words.chars().count();
+        if !self.drawn.is_empty() {
+            self.drawn.push(' ');
+        }
+        self.drawn.push_str(&words);
+        let set = format!("\\text{{{head}{}{tail}}}", escape_tex(&words));
+        self.latex.push_str(&set);
+        self.presentation.push_str(&set);
+        self.pieces
+            .push(Piece::Words(format!("{head}{words}{tail}")));
+    }
+}
+
+/// Spells words so that TeX sets them as they are written.
+fn escape_tex(words: &str) -> String {
+    let mut out = String::with_capacity(words.len());
+    for character in words.chars() {
+        match character {
+            '#' | '$' | '%' | '&' | '_' | '{' | '}' => {
+                out.push('\\');
+                out.push(character);
+            }
+            // The three TeX has no short escape for are rare in an equation,
+            // and one that failed to parse would cost the whole of it.
+            '\\' | '^' | '~' => out.push(' '),
+            _ => out.push(character),
+        }
+    }
+    out
 }
 
 /// How many columns one cell may claim to span.
@@ -529,11 +773,26 @@ const MAX_CELL_SPAN: usize = 32;
 
 /// A table row part way through being read.
 #[derive(Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is one independent thing a cell of the row said"
+)]
 struct Row {
     cells: Vec<String>,
     /// Set by the first `th` in the row. A row of headings names the columns
     /// and is drawn differently from one that fills them.
     header: bool,
+    /// Whether a cell says outright that it heads a column.
+    heads: bool,
+    /// Whether any cell of the row holds a value.
+    ///
+    /// A table marks the name at the start of each row with the same `th` it
+    /// marks the headings with. A results table does that on every row, so
+    /// one `th` was enough to have the whole table drawn as headings: grey,
+    /// and ruled off line by line.
+    values: bool,
+    /// Whether the open cell is one that holds a value.
+    value: bool,
     /// Whether a cell is open, so that the words collected since belong to it
     /// rather than to the row's stray text.
     open: bool,
@@ -548,6 +807,9 @@ struct Row {
     down: usize,
     /// Whether any cell in this row covered more than its own square.
     spanned: bool,
+    /// For each column, the column its cell was written in: its own, unless
+    /// a cell to the left of it reaches over.
+    written_in: Vec<usize>,
 }
 
 impl State {
@@ -599,18 +861,12 @@ impl State {
             // Two adjacent tags, which is most of an EPUB.
             return;
         }
-        // The only words in an equation row are the number in its margin.
-        // Kept apart from the formula so that "(1)" is not read as part of
-        // the mathematics, and so that it survives being drawn as a picture.
+        // The number in the margin is kept apart from the formula so that
+        // "(1)" is not read as part of the mathematics, and so that it
+        // survives being drawn as a picture. Any other words are part of what
+        // the row says.
         if let Some(equation) = &mut self.equation {
-            let decoded = decode_entities(text);
-            let number = decoded.trim();
-            if !number.is_empty() {
-                if !equation.number.is_empty() {
-                    equation.number.push(' ');
-                }
-                equation.number.push_str(number);
-            }
+            equation.words(&decode_entities(text));
             return;
         }
         // A document with no block-level tags at all is one paragraph as long
@@ -651,10 +907,19 @@ impl State {
                 self.said_plainly = true;
             }
         }
+        // A footnote opens with the number it hangs on, in the style that
+        // number was just written in. Joined to it, the note's own number
+        // stayed behind when the body was lifted out, the runs stopped
+        // spelling out the paragraph, and the paragraph lost every emphasis
+        // and every typeset formula it had.
+        let begins_a_note = self
+            .note
+            .as_ref()
+            .is_some_and(|note| note.spans_from == self.spans.len());
         if let Some(last) = self
             .spans
             .last_mut()
-            .filter(|last| last.style == self.inline && last.formula.is_none())
+            .filter(|last| !begins_a_note && last.style == self.inline && last.formula.is_none())
         {
             last.text.push_str(text);
         } else {
@@ -694,6 +959,38 @@ impl State {
         self.synthetic(if one_line { " " } else { LINE_BREAK });
     }
 
+    /// Whether a span says again, or says nothing, and is left out.
+    ///
+    /// `rest` is what follows its opening tag. Five of these reach a page:
+    /// the number a footnote repeats for a printer that sets notes at the foot
+    /// of one, which read "1 1 See"; the comma `LaTeXML` puts between two
+    /// contributors who are each set on a line of their own; the lines of
+    /// a conference template nobody filled in; and the name of a command the
+    /// converter did not know, left in the sentence as `\seq_gput_right:Ne`.
+    fn said_already(&self, inside: &str, rest: &str) -> bool {
+        let classes = class_of(inside);
+        if classes.contains("ltx_tag_note") {
+            return self
+                .note
+                .as_ref()
+                .is_some_and(|note| note.keep && !self.text[note.text_from..].trim().is_empty());
+        }
+        if classes.contains("ltx_author_before") || classes.contains("ltx_ERROR") {
+            return true;
+        }
+        // Written even for an empty affiliation, and the affiliation itself
+        // follows it in a span of its own.
+        if classes.contains("ltx_contact_name") {
+            return rest.split_once('<').is_some_and(|(label, tail)| {
+                label.trim() == "Affiliation:" && tail.starts_with("/span>")
+            });
+        }
+        classes.contains("ltx_pubnote ") && {
+            let body = &rest[..rest.len() - skip_nested(rest, "span").len()];
+            body.contains("XXXXXXX") || body.contains("Make sure to enter the correct")
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     fn open(&mut self, name: &str, inside: &str) {
         // Inside a `<pre>`, nothing but its own end tag changes anything. A
@@ -731,6 +1028,16 @@ impl State {
                 spans_from: self.spans.len(),
                 keep: is_a_note_body(inside),
             });
+        }
+        // A title's conference, its DOI and its subject classes are one note
+        // with nothing between them but the end of a tag.
+        if has_class(inside, &["ltx_pubnote"])
+            && self
+                .note
+                .as_ref()
+                .is_some_and(|note| !self.text[note.text_from..].trim().is_empty())
+        {
+            self.synthetic(" \u{b7} ");
         }
         if name == "nav" {
             self.nav += 1;
@@ -952,7 +1259,11 @@ impl State {
             // Inside an equation the cells are the halves of one formula and
             // the margin it is numbered in, none of which is a column of
             // anything.
-            "td" | "th" if self.equation.is_some() => {}
+            "td" | "th" if self.equation.is_some() => {
+                if let Some(equation) = &mut self.equation {
+                    equation.in_margin = class_of(inside).contains("ltx_eqn_eqno");
+                }
+            }
             "td" | "th" => {
                 // A cell outside any row is a cell in a table written without
                 // one, which is common enough in hand-written HTML. It opens
@@ -972,6 +1283,11 @@ impl State {
                 if let Some(row) = &mut self.row {
                     row.open = true;
                     row.header |= name == "th";
+                    row.heads |= name == "th"
+                        && (class_of(inside).contains("ltx_th_column")
+                            || attribute(inside, "scope")
+                                .is_some_and(|scope| scope.trim().starts_with("col")));
+                    row.value = name == "td";
                     row.span = span;
                     row.down = down;
                     row.spanned |= span > 1 || down > 1;
@@ -1149,6 +1465,7 @@ impl State {
         self.said_plainly = false;
         let Some(row) = &mut self.row else { return };
         row.open = false;
+        row.values |= row.value && !cell.trim().is_empty();
         let (span, down) = (row.span.max(1), row.down.max(1));
         row.span = 1;
         row.down = 1;
@@ -1179,6 +1496,10 @@ impl State {
             }
             row.cells.push(String::new());
         }
+        while row.written_in.len() < at {
+            row.written_in.push(row.written_in.len());
+        }
+        row.written_in.resize(row.cells.len(), at);
         // And the rows it reaches down over, so the rows below leave its
         // columns free. Counted from here because `end_row` takes one off
         // every column at the end of the row this was written in.
@@ -1218,6 +1539,42 @@ impl State {
             }
             equation.drawn.push_str(drawn);
         }
+        equation.pieces.push(Piece::Formula {
+            latex: latex.to_owned(),
+            drawn: drawn.to_owned(),
+            presentation: presentation.map(str::to_owned),
+        });
+    }
+
+    /// Sets an equation that is mostly words as a paragraph, its mathematics
+    /// typeset inside the sentence.
+    fn end_worded_equation(&mut self, equation: Equation) {
+        self.flush();
+        for piece in equation.pieces {
+            match piece {
+                Piece::Words(words) => self.synthetic(&words),
+                Piece::Formula {
+                    latex,
+                    drawn,
+                    presentation,
+                } => {
+                    let source = Some(latex.as_str()).filter(|latex| !latex.trim().is_empty());
+                    if !drawn.is_empty()
+                        && !self.inline_source(
+                            source.or(presentation.as_deref()),
+                            &drawn,
+                            presentation.as_deref(),
+                        )
+                    {
+                        self.synthetic(&drawn);
+                    }
+                }
+            }
+        }
+        if !equation.number.is_empty() {
+            self.synthetic(&format!("  {}", equation.number));
+        }
+        self.flush();
     }
 
     /// Sets the equation that has been gathered, as a formula on its own line.
@@ -1232,6 +1589,10 @@ impl State {
         let Some(equation) = self.equation.take() else {
             return;
         };
+        if equation.said > MAX_WORDS_IN_EQUATION {
+            self.end_worded_equation(equation);
+            return;
+        }
         let drawn = equation
             .drawn
             .split_whitespace()
@@ -1300,7 +1661,7 @@ impl State {
             return;
         }
         self.builder.push(Block::Row {
-            header: row.header,
+            header: row.names_columns(),
             cells: row.cells,
         });
     }
@@ -1359,7 +1720,7 @@ impl State {
         }
         self.rows_seen += 1;
         self.builder.push(Block::Row {
-            header: row.header,
+            header: row.names_columns(),
             cells: row.cells,
         });
     }
@@ -1376,13 +1737,23 @@ impl State {
             // A number or a letter is the only name the item has, and the
             // page it is set on draws no numbers of its own, so it leads the
             // item's words instead of being lost. A bullet names nothing.
-            let mark = text.trim();
+            let mark = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace('\u{200b}', "");
             if mark.chars().any(char::is_alphanumeric) && mark.len() <= MAX_MARK {
-                self.mark = Some(format!("{mark} "));
+                // An item already owed a number takes this one instead of it.
+                // Kept beside it, the second hypothesis of a theorem read
+                // "2. (ii)", and "by (ii)" named neither.
+                match &mut self.owed {
+                    Some((owed, _)) if self.item => *owed = format!("{mark} "),
+                    _ => self.mark = Some(format!("{mark} ")),
+                }
             }
             return;
         }
-        if text.trim().is_empty() || self.notes.len() >= MAX_HOISTED_NOTES {
+        if says_no_note(&text) || self.notes.len() >= MAX_HOISTED_NOTES {
             return;
         }
         self.notes.push((text, spans));
@@ -1540,7 +1911,7 @@ impl State {
         });
     }
 
-    fn math(&mut self, inside: &str, element: &str, after: &str) {
+    fn math(&mut self, inside: &str, element: &str) {
         let (drawn, presentation) = kobo_html::math::with_presentation(element);
         // A failed LaTeXML conversion can put whole sections, even the
         // bibliography, in the mtext of an unparsed formula. They need
@@ -1570,21 +1941,17 @@ impl State {
             return;
         }
         if !drawn.is_empty() {
-            // Spaced on both sides because an equation sits inside a
-            // sentence, and the tags either side of it carry no
-            // whitespace of their own.
-            self.words(" ");
+            // Spaced as the document wrote it and no further. A space used to
+            // be put on both sides, for fear that the tags carried none of
+            // their own. They do: across a few hundred papers the only
+            // formulas with nothing beside them were the ones their authors
+            // meant to touch their neighbours, and `1.3 ×`, `2 D-Ising` and
+            // `p -rank` are what the extra space made of those.
+            if let Some(mark) = self.mark.take().filter(|_| self.text.trim().is_empty()) {
+                self.synthetic(&mark);
+            }
             if !self.inline_formula(inside, &drawn, presentation.as_deref()) {
                 self.words(&drawn);
-            }
-            // Except where a mark of punctuation follows, which is set
-            // tight against whatever it ends. `LaTeXML` writes the comma
-            // straight onto the closing tag -- `</math>, we randomly` --
-            // so the space put here was one nothing in the document asked
-            // for: seventy lines of a 163-page paper read "the split
-            // 𝒯⁽ʲ⁾ . We write" and "0.91 , an absolute gain".
-            if !punctuation_follows(after) {
-                self.words(" ");
             }
         }
     }
@@ -1661,13 +2028,23 @@ impl State {
     ///
     /// Returns whether the formula was taken.
     fn inline_formula(&mut self, inside: &str, drawn: &str, presentation: Option<&str>) -> bool {
+        let latex = attribute(inside, "alttext")
+            .filter(|s| !s.trim().is_empty())
+            .or(presentation);
+        self.inline_source(latex, drawn, presentation)
+    }
+
+    /// [`Self::inline_formula`], for a formula whose source is in hand.
+    fn inline_source(
+        &mut self,
+        latex: Option<&str>,
+        drawn: &str,
+        presentation: Option<&str>,
+    ) -> bool {
         if drawn.trim().is_empty() {
             return false;
         }
-        let Some(latex) = attribute(inside, "alttext")
-            .filter(|s| !s.trim().is_empty())
-            .or(presentation)
-        else {
+        let Some(latex) = latex else {
             return false;
         };
         if self.text.len() > MAX_BLOCK_TEXT {
@@ -1676,7 +2053,8 @@ impl State {
         let name = if let Some(name) = self.inline_names.get(latex) {
             name.clone()
         } else {
-            if self.formula_budget_spent(inside) {
+            if !self.allowance.open(self.formulae.len()) {
+                self.formulae_as_text = true;
                 return false;
             }
             let name = format!("{}{}", crate::FORMULA_PICTURE_PREFIX, self.formulae.len());
@@ -2296,6 +2674,9 @@ fn breaks_a_block(name: &str) -> bool {
             | "noscript"
     )
 }
+
+#[cfg(test)]
+mod paper_tests;
 
 #[cfg(test)]
 mod tests {

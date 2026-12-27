@@ -4778,8 +4778,15 @@ fn names_figures(blocks: &[Block], first: usize, cells: &[String]) -> bool {
             .any(|cells| !kobo_ui::row_names_the_columns(cells))
 }
 
-fn table_columns(blocks: &[Block], from: usize, area: ProseArea) -> Vec<u16> {
+fn table_columns(
+    blocks: &[Block],
+    from: usize,
+    metrics: &DisplayMetrics,
+    area: ProseArea,
+) -> Vec<u16> {
     let mut wants: Vec<u16> = Vec::new();
+    // The widest thing in each column that a line cannot be broken inside.
+    let mut words: Vec<i32> = Vec::new();
     for block in &blocks[from.min(blocks.len())..] {
         let Block::Row { cells, .. } = block else {
             break;
@@ -4793,9 +4800,136 @@ fn table_columns(blocks: &[Block], from: usize, area: ProseArea) -> Vec<u16> {
                 Some(want) => *want = (*want).max(width),
                 None => wants.push(width),
             }
+            let word = widest_word(&loosened(cell), area);
+            match words.get_mut(column) {
+                Some(widest) => *widest = (*widest).max(word),
+                None => words.push(word),
+            }
         }
     }
-    wants
+    share_columns(&wants, &words, metrics, area).unwrap_or(wants)
+}
+
+/// How wide the longest unbroken run of a cell is.
+fn widest_word(cell: &str, area: ProseArea) -> i32 {
+    cell.split_whitespace()
+        .map(|word| kobo_ui::measure_text_in(word, FontSize::Body, area.face).0)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Shares a page's width between columns that want more of it than there is.
+///
+/// The layout shares it in proportion to what each column asked for beyond a
+/// bare minimum. That takes a little from every column, and a little is
+/// enough to break `40001+3500` or `IAUGKS` across two lines in a column a
+/// letter too narrow, beside a column of sentences with room to spare. So the
+/// short columns are given what they asked for here and the long ones divide
+/// what is left, and no column is made narrower than its longest word.
+///
+/// Where even the longest words do not all fit, the shorter ones do and the
+/// longest are broken: one ragged column instead of a table of them.
+///
+/// `None` leaves it to the layout: everything fits, or nothing sensible does.
+/// The widths handed back fit the page as they are, so the layout uses them
+/// unchanged and every runtime draws the table that was measured.
+fn share_columns(
+    wants: &[u16],
+    words: &[i32],
+    metrics: &DisplayMetrics,
+    area: ProseArea,
+) -> Option<Vec<u16>> {
+    let count = i32::try_from(wants.len()).ok().filter(|count| *count > 0)?;
+    let between = metrics
+        .space(kobo_ui::Space::Small)
+        .saturating_mul(count - 1);
+    let usable = area.width - between;
+    let minimum = metrics.tenth_mm(kobo_ui::MIN_TABLE_COLUMN_TENTH_MM);
+    let columns: Vec<(i32, i32)> = wants
+        .iter()
+        .zip(words)
+        .map(|(want, word)| {
+            let want = i32::from(*want);
+            ((*word).max(minimum).min(want), want)
+        })
+        .collect();
+    let sum = |width: &dyn Fn(i32, i32) -> i32| -> i32 {
+        columns
+            .iter()
+            .map(|(least, want)| width(*least, *want))
+            .fold(0, i32::saturating_add)
+    };
+    if sum(&|_, want| want) <= usable || sum(&|least, _| least.min(minimum)) > usable {
+        return None;
+    }
+    let words_fit = sum(&|least, _| least) <= usable;
+    let width = |level: i32, least: i32, want: i32| {
+        if words_fit {
+            level.clamp(least, want)
+        } else {
+            level.max(minimum).min(least)
+        }
+    };
+    // The widest any column may be for all of them to fit.
+    let (mut low, mut high) = (0, usable);
+    while low < high {
+        let middle = low + (high - low + 1) / 2;
+        if sum(&|least, want| width(middle, least, want)) <= usable {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    columns
+        .iter()
+        .map(|(least, want)| u16::try_from(width(low, *least, *want)).ok())
+        .collect()
+}
+
+/// A measurement written so that a line can end inside it.
+///
+/// `(3.71±5.12)×10⁹` is one unbroken word, and in a column too narrow for it
+/// the line ended wherever it ran out: `×1` on one line and `0⁹` under it,
+/// which reads as another number. With room round its signs it ends at one.
+fn loosened(cell: &str) -> std::borrow::Cow<'_, str> {
+    if !cell.contains(['±', '×']) {
+        return std::borrow::Cow::Borrowed(cell);
+    }
+    let mut out = String::with_capacity(cell.len() + 8);
+    for (at, character) in cell.char_indices() {
+        if matches!(character, '±' | '×') {
+            // Nothing to its left means it belongs to what follows.
+            if at > 0 && !out.ends_with([' ', '(']) {
+                out.push(' ');
+            }
+            out.push(character);
+            if at > 0 && !cell[at + character.len_utf8()..].starts_with([' ', ')']) {
+                out.push(' ');
+            }
+        } else {
+            out.push(character);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// The cells of a row as they are set, given the columns they go in.
+fn set_cells(cells: &[String], widths: &[i32], stacked: bool, area: ProseArea) -> Vec<String> {
+    cells
+        .iter()
+        .enumerate()
+        .map(|(column, cell)| {
+            let fits = stacked
+                || widths
+                    .get(column)
+                    .is_none_or(|width| widest_word(cell, area) <= *width);
+            if fits {
+                cell.clone()
+            } else {
+                loosened(cell).into_owned()
+            }
+        })
+        .collect()
 }
 
 /// The width the layout will give each column of a table, and whether it
@@ -5206,7 +5340,7 @@ fn paginate(
         // on its own: half a row is the top half of several columns at once.
         if let Block::Row { cells, header } = block {
             if columns.is_empty() {
-                columns = table_columns(&document.blocks, index_of(index), area);
+                columns = table_columns(&document.blocks, index_of(index), metrics, area);
                 // A row the book marked as the heading is one, whatever is
                 // under it; only an unmarked row is judged by what follows.
                 head = (*header || names_figures(&document.blocks, index_of(index), cells))
@@ -5214,7 +5348,8 @@ fn paginate(
                 row_index = 0;
             }
             let labels = head.as_ref().map_or(&[][..], |(_, cells)| cells.as_slice());
-            let stacked = column_widths(&columns, metrics, area).1;
+            let (widths, stacked) = column_widths(&columns, metrics, area);
+            let cells = &set_cells(cells, &widths, stacked, area);
             // Marked as the heading it is, whatever the markup called it:
             // LaTeXML writes every cell as data, and the layout has to know
             // which row names the others before it can say so beside them.
@@ -5225,7 +5360,7 @@ fn paginate(
             };
             let header = matches!(kind, Kind::Row { header: true });
             let next_row = match document.blocks.get(index_of(index) + 1) {
-                Some(Block::Row { cells, .. }) => Some(cells),
+                Some(Block::Row { cells, .. }) => Some(set_cells(cells, &widths, stacked, area)),
                 _ => None,
             };
             // Stacked, the heading row is not drawn at all: its headings are
@@ -5234,7 +5369,7 @@ fn paginate(
             // beside and it is read as the one row it is.
             let under = next_row.map(|next| {
                 row_drawn(
-                    row_height(next, &columns, labels, 1, metrics, area),
+                    row_height(&next, &columns, labels, 1, metrics, area),
                     false,
                     stacked,
                     metrics,
@@ -9602,6 +9737,85 @@ mod tests {
         assert!(!rows[1].header);
         assert_eq!(rows[1].cells, vec!["Small", "71.2", "5M"]);
         assert_eq!(weights.len(), 3, "one measured width per column");
+    }
+
+    /// The area of a book's page and the widths these cells would be given.
+    fn widths_of(rows: &[&[&str]]) -> (super::ProseArea, Vec<i32>) {
+        let panel = panel();
+        let area = panel.book_page_area(true);
+        let blocks: Vec<Block> = rows
+            .iter()
+            .map(|cells| Block::Row {
+                header: false,
+                cells: cells.iter().map(|cell| (*cell).to_owned()).collect(),
+            })
+            .collect();
+        let columns = super::table_columns(&blocks, 0, &panel, area);
+        (area, super::column_widths(&columns, &panel, area).0)
+    }
+
+    #[test]
+    fn a_short_column_is_not_broken_to_make_room_beside_a_long_one() {
+        let long = "secure over the air updates with signed firmware and rollback support";
+        let rows: [&[&str]; 2] = [
+            &["Steps", "Method", "Notes"],
+            &["40001+3500", "IAUGKS", long],
+        ];
+        let (area, widths) = widths_of(&rows);
+        for (column, cell) in rows[1][..2].iter().enumerate() {
+            let wanted = super::widest_word(cell, area);
+            assert!(
+                widths[column] >= wanted,
+                "{cell} is {wanted} wide in a column of {}",
+                widths[column]
+            );
+        }
+    }
+
+    #[test]
+    fn a_measurement_too_wide_for_its_column_breaks_at_a_sign() {
+        assert_eq!(super::loosened("(3.71±5.12)×10⁹"), "(3.71 ± 5.12) × 10⁹");
+        assert_eq!(super::loosened("±0.2"), "±0.2");
+        assert_eq!(super::loosened("plain"), "plain");
+        let panel = panel();
+        let area = panel.book_page_area(true);
+        let cells = ["70.31±9.03".to_owned()];
+        let wide = super::set_cells(&cells, &[area.width], false, area);
+        assert_eq!(wide, cells, "a cell with room for it is left as written");
+        let narrow = super::set_cells(&cells, &[1], false, area);
+        assert_eq!(narrow, ["70.31 ± 9.03"]);
+    }
+
+    #[test]
+    fn a_crowded_table_is_drawn_the_way_it_was_measured() {
+        let cells = |row: usize| -> Vec<String> {
+            [
+                "restart-rand",
+                "(3.71±5.12)×10⁹",
+                "5.92±0.40",
+                "0.94±0.01",
+                "characteristics",
+            ]
+            .iter()
+            .map(|cell| format!("{cell}{row}"))
+            .collect()
+        };
+        let mut reader = Reader::open(
+            Document {
+                blocks: (0..60)
+                    .map(|row| Block::Row {
+                        header: row == 0,
+                        cells: cells(row),
+                    })
+                    .collect(),
+                ..Document::default()
+            },
+            Memory::default(),
+            &panel(),
+        );
+        no_cell_falls_off_a_page(&reader);
+        reader.act("reader-next", &panel());
+        no_cell_falls_off_a_page(&reader);
     }
 
     #[test]

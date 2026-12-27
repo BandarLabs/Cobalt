@@ -134,8 +134,10 @@ const FULL_TEXT_BYTES: u32 = 4 * 1024 * 1024;
 
 // Bound both the download and the number of markup tokens the reader must
 // allocate. A dense table or MathML document can fit millions of tiny tags.
+// The longest papers seen carry about 150,000, a thousand formulae or more
+// each written out twice, and those are papers somebody wants to read.
 fn within_render_budget(bytes: &[u8]) -> bool {
-    const MAX_TAGS: usize = 100_000;
+    const MAX_TAGS: usize = 200_000;
     bytes.len() <= FULL_TEXT_BYTES as usize
         && bytes.iter().filter(|&&b| b == b'<').nth(MAX_TAGS).is_none()
 }
@@ -4172,7 +4174,7 @@ mod tests {
     /// arrive is still the paper.
     #[test]
     fn dense_markup_is_rejected_before_parsing_a_download_or_cached_paper() {
-        assert!(!super::within_render_budget(&b"<i>".repeat(100_001)));
+        assert!(!super::within_render_budget(&b"<i>".repeat(200_001)));
         let mut plain = vec![b'a'; super::FULL_TEXT_BYTES as usize];
         assert!(super::within_render_budget(&plain));
         plain.push(b'a');
