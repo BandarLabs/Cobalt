@@ -625,6 +625,14 @@ fn upright_the_page_fills_the_panel_and_sideways_or_with_staff_width_half_of_it_
     reader.key(Key::Right);
     assert_eq!(half(&reader, "score-a"), (0, true));
     assert!(!reader.text().contains("Last page."));
+    // In landscape both widths show half a page. Neither switch turns it.
+    for zoomed in [true, false] {
+        reader.tap(screens::MENU);
+        assert_eq!(reader.text().contains("Half a page with margins"), zoomed);
+        reader.tap(screens::ZOOM);
+        assert_eq!(reader.runner.app().place.score("score-a").zoomed, zoomed);
+        assert_eq!(half(&reader, "score-a"), (0, true));
+    }
 }
 
 #[test]

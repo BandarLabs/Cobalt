@@ -600,7 +600,8 @@ impl MusicStand {
 
     fn score_controls(&self, over: ScreenBuilder, context: &Context, id: &str) -> ScreenBuilder {
         let left = self.place.score(id);
-        let half = match (by_halves(left.zoomed, &context.metrics()), left.bottom_half) {
+        let halves = by_halves(left.zoomed, &context.metrics());
+        let half = match (halves, left.bottom_half) {
             (false, _) => "",
             (true, false) => " \u{b7} top half",
             (true, true) => " \u{b7} bottom half",
@@ -612,6 +613,8 @@ impl MusicStand {
                 "Staff width",
                 if left.zoomed {
                     "Margins cropped, staves larger"
+                } else if halves {
+                    "Half a page with margins"
                 } else {
                     "The whole page"
                 },

@@ -552,8 +552,10 @@ impl MusicStand {
                 let left = self.place.score_mut(id);
                 if name == screens::ZOOM {
                     left.zoomed = !left.zoomed;
-                    // The half that was in sight is on the whole page.
-                    left.bottom_half &= left.zoomed;
+                    // Sideways both widths still show the same half.
+                    if !pages::by_halves(left.zoomed, &context.metrics()) {
+                        left.bottom_half = false;
+                    }
                     self.said = None;
                     self.show_score_page(context);
                 } else {
