@@ -627,7 +627,7 @@ impl Fetching<'_> {
                 continue;
             };
             let read = open.read(&mut buffer);
-            if self.arrived(read, &buffer) {
+            if self.arrived(place, read, &buffer) {
                 body = None;
             }
         }
@@ -713,7 +713,11 @@ impl Fetching<'_> {
         if !opening.is_empty() {
             held.keep(start, &opening);
         }
-        held.arriving = Some(start + opening.len() as u64);
+        let end = start + opening.len() as u64;
+        if end > place {
+            self.failures = 0;
+        }
+        held.arriving = Some(end);
         drop(held);
         self.shared.changed.notify_all();
         Ok(piece.body)
@@ -721,13 +725,18 @@ impl Fetching<'_> {
 
     /// Takes in one read of the connection. Answers whether the connection
     /// is finished with.
-    fn arrived(&mut self, read: io::Result<usize>, buffer: &[u8]) -> bool {
+    fn arrived(&mut self, place: u64, read: io::Result<usize>, buffer: &[u8]) -> bool {
         let mut held = self.shared.lock();
         let at = held.arriving.unwrap_or(held.wanted);
         match read {
             Ok(read) if read > 0 => {
-                self.failures = 0;
-                held.arriving = Some(at + read as u64);
+                // A server without ranges starts over after each break.
+                // Only bytes beyond the requested offset count as progress.
+                let end = at + read as u64;
+                if end > place {
+                    self.failures = 0;
+                }
+                held.arriving = Some(end);
                 held.keep(at, &buffer[..read]);
                 drop(held);
                 self.shared.changed.notify_all();
