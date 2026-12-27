@@ -1750,6 +1750,43 @@ fn painted_forms_offer_native_controls_without_discarding_authored_page() {
 }
 
 #[test]
+fn a_page_nested_too_deeply_to_paint_stays_open_in_reader() {
+    // Either page used to end the app as soon as Page view was asked for: the
+    // first in the XML reader, the second in the painter.
+    let nested = |open: &str, close: &str| {
+        format!(
+            "{}<p>Visible reader content.</p>{}",
+            open.repeat(2_000),
+            close.repeat(2_000)
+        )
+    };
+    for page in [
+        format!(
+            "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body>{}</body></html>",
+            nested("<i>", "</i>")
+        ),
+        format!("<!doctype html><body>{}", nested("<div>", "</div>")),
+    ] {
+        let mut runner = runner(TextScale::Default);
+        let mut context = runner.context();
+        runner.app_mut().show_document(
+            &mut context,
+            &Url::parse("https://journey.invalid/deep").unwrap(),
+            page.as_bytes(),
+        );
+        runner.app_mut().view = View::Page;
+        runner.action(action_id("page-view"));
+        let loaded = runner.app().loaded.as_ref().unwrap();
+        assert!(loaded.paint_refused);
+        assert!(loaded.painted.is_none());
+        assert!(loaded
+            .document
+            .visible_text()
+            .contains("Visible reader content."));
+    }
+}
+
+#[test]
 fn painted_fragment_link_uses_native_anchor_offsets() {
     let mut runner = runner(TextScale::Default);
     runner.action(action_id("page-view"));

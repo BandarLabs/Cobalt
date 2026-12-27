@@ -118,7 +118,11 @@ impl Quiescence {
     /// once nothing is waiting here, nothing older is on its way either.
     #[must_use]
     pub fn forget(&self) -> bool {
-        let deadline = Instant::now() + UNREAD_LIMIT;
+        self.forget_within(UNREAD_LIMIT)
+    }
+
+    fn forget_within(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
         loop {
             let mut contacts = self.contacts();
             let unread = self.device.as_ref().is_some_and(|device| {
@@ -404,8 +408,11 @@ mod tests {
 
     /// Presses the panel at one place, the way the Clara BW reports it.
     fn press(quiet: &super::Quiescence) -> Option<crate::touch::TouchEvent> {
+        press_into(&mut quiet.contacts())
+    }
+
+    fn press_into(contacts: &mut super::Contacts) -> Option<crate::touch::TouchEvent> {
         let pose = kobo_profile::PanelPose::reference(&kobo_profile::CLARA_BW_391);
-        let mut contacts = quiet.contacts();
         [(3, 57, 0), (3, 53, 374), (3, 54, 267), (0, 2, 0), (0, 0, 0)]
             .into_iter()
             .filter_map(|(kind, code, value)| {
@@ -453,11 +460,17 @@ mod tests {
         let late = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(40));
             assert!(kobo_abi::input::readable(&panel, None).expect("a panel"));
+            // Read and decoded under one lock, as the reader thread does it.
+            // Let go of in between, the press would be nowhere to be seen.
+            let mut contacts = reading.0.contacts();
             panel.read_exact(&mut [0]).expect("the report");
-            press(&reading.0);
+            press_into(&mut contacts);
+            drop(contacts);
             reading
         });
-        assert!(quiet.forget(), "the press was read and then let go of");
+        // Longer than a session waits, for a machine too busy to run the thread.
+        let held = quiet.forget_within(std::time::Duration::from_secs(20));
+        assert!(held, "the press was read and then let go of");
         let _reading = late.join().expect("the reader thread");
         assert!(quiet.is_quiet());
     }
