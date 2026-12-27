@@ -1771,7 +1771,7 @@ fn request_head(
                 write!(head, "{name}: {value}\r\n").expect("writing to a String cannot fail");
             }
             if let Some(sign_in) = exchange.sign_in {
-                write!(head, "Authorization: Basic {}\r\n", sign_in.pair)
+                write!(head, "Authorization: {}\r\n", sign_in.value)
                     .expect("writing to a String cannot fail");
             }
             if let Some(length) = exchange.length() {

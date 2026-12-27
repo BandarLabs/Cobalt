@@ -42,30 +42,30 @@
 //! refused, because half a script does nothing.
 
 //!
-//! # What somebody has typed for a site
+//! # What signs somebody in to a site
 //!
 //! `authorization` cannot be a header of a frame. Every key an application
 //! uses is installed by the owner, bound to the hosts it is for, and put on by
 //! the runtime, so an application that could write that header itself would be
-//! a way around all of it. One kind of site asks for a name and a password in
-//! a way that only a browser can answer, though: with a 401 that says `Basic`.
-//! What the owner types then is typed into the browser, so it cannot be kept
-//! from it. What can be kept is where it goes. A frame carries it in a line of
-//! its own in front of the headers, together with the one host and port that
-//! it was typed for:
+//! a way around all of it. A browser needs it nevertheless. One kind of site
+//! asks for a name and a password with a 401 that says `Basic`, and the
+//! scripts of many others keep a token and send it with each request, which is
+//! to them what a cookie is to the rest. Both are typed into or made up in the
+//! browser, so they cannot be kept from it. What can be kept is where they go.
+//! A frame carries them in a line of its own in front of the headers, together
+//! with the one host and port that they are for:
 //!
 //! ```text
 //! \0Cobalt-Request GET
-//! x-cobalt-sign-in: example.org:443 bmFtZTpwYXNz
+//! x-cobalt-sign-in: example.org:443 Basic bmFtZTpwYXNz
 //! accept: text/html
 //!
 //! ```
 //!
 //! The runtime sends it only there, so a browser that follows a redirect and
 //! forgets to leave it out is refused instead of giving a password to somebody
-//! else. It is only taken from the browser, nothing but a name and a password
-//! fits in it, no key that the owner has installed is ever sent this way, and
-//! nothing here keeps it.
+//! else. It is only taken from the browser, no key that the owner has installed
+//! is ever sent this way, and nothing here keeps it.
 
 use super::{has_origin, whole_body, TaskError, Upload, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS};
 use std::borrow::Cow;
@@ -90,6 +90,7 @@ pub const MAX_REQUEST_VALUE: usize = 8 * 1024;
 const SIGNED_IN: &str = "x-cobalt-sign-in: ";
 /// The longest a name and a password may be together, before they are encoded.
 const MAX_SIGN_IN: usize = 4 * 1024;
+const _: () = assert!("Basic ".len() + MAX_SIGN_IN.div_ceil(3) * 4 <= MAX_REQUEST_VALUE);
 
 const ASKED: &str = "\0Cobalt-Request ";
 const ANSWERED: &[u8] = b"\0Cobalt-Exchange ";
@@ -103,8 +104,8 @@ const MAX_ADDRESS: usize = kobo_protocol::MAX_TASK_URL_LEN;
 /// with it, where a request ends and who it is meant for: two servers behind
 /// one address that read them differently can be made to see a second request
 /// in the body of the first. `authorization` belongs to the runtime because
-/// an application never holds a credential: see [`SignIn`] for the one that
-/// its owner types into a browser.
+/// an application never holds a credential: see [`SignIn`] for those that
+/// belong to a site in a browser.
 const OWNED: &[&str] = &[
     "host",
     "connection",
@@ -261,7 +262,7 @@ impl<'a> Asking<'a> {
         self.written(None)
     }
 
-    /// The same, with what the owner has typed for the site it goes to. The
+    /// The same, with what signs its owner in to the site it goes to. The
     /// runtime takes such a frame only from the browser, and only where it has
     /// offered to.
     #[must_use]
@@ -275,7 +276,7 @@ impl<'a> Asking<'a> {
         }
         let mut framed = format!("{ASKED}{}\n", self.verb.as_str());
         if let Some(sign_in) = sign_in {
-            framed.extend([SIGNED_IN, &sign_in.origin, " ", &sign_in.pair, "\n"]);
+            framed.extend([SIGNED_IN, &sign_in.origin, " ", &sign_in.value, "\n"]);
         }
         for (name, value) in &self.headers {
             framed.extend([*name, ": ", *value, "\n"]);
@@ -314,8 +315,8 @@ impl<'a> Asking<'a> {
     }
 }
 
-/// A name and a password that the owner has typed for one site, which asked
-/// for them with a 401 and `WWW-Authenticate: Basic`.
+/// What signs the owner in to one site: a name and a password that they have
+/// typed for it, or a token that a page of the site has.
 ///
 /// It belongs to one host and port from the moment it is made, and the runtime
 /// sends it to no other. Whoever has it keeps it in memory for as long as the
@@ -324,16 +325,18 @@ impl<'a> Asking<'a> {
 pub struct SignIn {
     /// Host and port, always both.
     origin: String,
-    pair: String,
+    /// The whole value of `Authorization`.
+    value: String,
 }
 
 impl SignIn {
+    /// For a site that asks with a 401 and `WWW-Authenticate: Basic`.
+    ///
     /// `None` when the address is not `https`, when the name holds a colon,
     /// which would become part of the password, when either holds a control
     /// character, or when both together are too long.
     #[must_use]
     pub fn basic(url: &str, name: &str, password: &str) -> Option<Self> {
-        let address = super::parse(url).ok()?;
         let is_odd = |text: &str| text.chars().any(char::is_control);
         if name.contains(':')
             || is_odd(name)
@@ -342,9 +345,20 @@ impl SignIn {
         {
             return None;
         }
-        Some(Self {
+        let pair = base64(format!("{name}:{password}").as_bytes());
+        Self::of_page(url, &format!("Basic {pair}"))
+    }
+
+    /// The `Authorization` that a page has written for this address itself.
+    ///
+    /// `None` when the address is not `https`, and when it could not be the
+    /// value of a header.
+    #[must_use]
+    pub fn of_page(url: &str, value: &str) -> Option<Self> {
+        let address = super::parse(url).ok()?;
+        is_value(value).then(|| Self {
             origin: format!("{}:{}", address.host.to_ascii_lowercase(), address.port),
-            pair: base64(format!("{name}:{password}").as_bytes()),
+            value: value.to_owned(),
         })
     }
 
@@ -353,13 +367,13 @@ impl SignIn {
     pub fn is_for(&self, url: &str) -> bool {
         SignedIn {
             origin: &self.origin,
-            pair: &self.pair,
+            value: &self.value,
         }
         .is_for(url)
     }
 }
 
-/// Neither the name nor the password is for a log.
+/// None of it is for a log.
 impl fmt::Debug for SignIn {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "SignIn({})", self.origin)
@@ -370,17 +384,20 @@ impl fmt::Debug for SignIn {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct SignedIn<'a> {
     origin: &'a str,
-    pub(crate) pair: &'a str,
+    pub(crate) value: &'a str,
+}
+
+fn is_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.len() <= MAX_REQUEST_VALUE
+        && value.parse::<http::HeaderValue>().is_ok()
 }
 
 impl<'a> SignedIn<'a> {
     fn parse(line: &'a str) -> Option<Self> {
-        let (origin, pair) = line.split_once(' ')?;
-        let is_pair = |byte: &u8| byte.is_ascii_alphanumeric() || b"+/=".contains(byte);
-        (!pair.is_empty()
-            && pair.len() <= MAX_SIGN_IN.div_ceil(3) * 4
-            && pair.as_bytes().iter().all(is_pair))
-        .then_some(Self { origin, pair })
+        let (origin, value) = line.split_once(' ')?;
+        is_value(value).then_some(Self { origin, value })
     }
 
     fn is_for(&self, url: &str) -> bool {
@@ -831,7 +848,7 @@ mod tests {
         assert!(
             framed
                 == asked(
-                    "GET\nx-cobalt-sign-in: example.org:443 QWxhZGRpbjpvcGVuIHNlc2FtZQ==\nAccept: text/html\n\n"
+                    "GET\nx-cobalt-sign-in: example.org:443 Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==\nAccept: text/html\n\n"
                 )
         );
         // Whoever cannot send it does not take the request for another one.
@@ -860,7 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_but_a_name_and_a_password_fits_in_a_sign_in() {
+    fn a_sign_in_that_is_not_one_value_for_one_address_is_refused() {
         for (name, password) in [
             ("a:b", "c"),
             ("a\nb", "c"),
@@ -871,11 +888,21 @@ mod tests {
         }
         assert!(SignIn::basic("http://a.example/", "a", "b").is_none());
         assert!(SignIn::basic("https://a.example/", "", "").is_some());
+        assert!(SignIn::of_page("https://a.example/", "Bearer a.b-c_d").is_some());
+        for value in [
+            "",
+            " Bearer a",
+            "Bearer a\r\nCookie: c",
+            "Bearer a\nCookie: c",
+        ] {
+            assert!(SignIn::of_page("https://a.example/", value).is_none());
+        }
+        assert!(SignIn::of_page("http://a.example/", "Bearer a").is_none());
         for line in [
             "x-cobalt-sign-in: a.example:443",
             "x-cobalt-sign-in: a.example:443 ",
-            "x-cobalt-sign-in: a.example:443 Bearer abc",
-            "x-cobalt-sign-in: a.example:443 a\"b",
+            "x-cobalt-sign-in: a.example:443  Bearer abc",
+            "x-cobalt-sign-in: a.example:443 a\rb",
             "x-cobalt-sign-in: a.example:443 YTpi\nx-cobalt-sign-in: a.example:443 YTpi",
             "accept: a\nx-cobalt-sign-in: a.example:443 YTpi",
             "Authorization: Basic YTpi",
