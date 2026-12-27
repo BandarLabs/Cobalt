@@ -1363,8 +1363,14 @@ impl Browser {
                 }
                 self.see_to_wishes(context);
             }
-            News::Link(url) => {
-                let by = self.who_leaves();
+            News::Link { url, scripted } => {
+                // Only Ask::Go leaves a script referrer. A direct tap is led
+                // by the page on screen even when its scripts are asleep.
+                let by = if scripted {
+                    self.who_leaves()
+                } else {
+                    self.page_leads()
+                };
                 if !self.offer_link(context, &url, by.clone()) {
                     self.led(by, |browser| browser.open(context, &url));
                 }
