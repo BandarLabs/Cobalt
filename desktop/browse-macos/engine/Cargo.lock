@@ -163,6 +163,7 @@ name = "browse-engine"
 version = "0.1.0"
 dependencies = [
  "kobo-dom",
+ "kobo-flow",
  "kobo-js",
  "kobo-net",
  "kobo-page",

@@ -9,6 +9,7 @@ description = "The page engine of Browse for a window on the Mac, each page in a
 [dependencies]
 resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
 kobo-dom = { path = "../../../crates/kobo-dom" }
+kobo-flow = { path = "../../../crates/kobo-flow" }
 kobo-js = { path = "../../../crates/kobo-js" }
 kobo-net = { path = "../../../crates/kobo-net" }
 kobo-page = { path = "../../../crates/kobo-page" }
