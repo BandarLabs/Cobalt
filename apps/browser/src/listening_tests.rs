@@ -309,3 +309,11 @@ fn a_sound_the_page_named_keeps_that_name() {
     all.tap();
     assert!(all.drawn().contains("The night train"), "{}", all.drawn());
 }
+
+#[test]
+fn a_start_beyond_the_players_clock_still_opens_the_player() {
+    let mut all = Sounding::new(&BAR.replace("/17.mp3", "/17.mp3#t=1e30"));
+    all.tap();
+    assert!(all.is_open());
+    assert!(all.position_ms <= all.duration_ms);
+}

@@ -6,14 +6,18 @@
 //! stack or never return, and a test runner linked into the same process would
 //! go down with it and report nothing.
 
+mod agents;
 mod bench;
 mod conformance;
 mod front;
+mod fuzz;
+mod long;
 mod modules;
 mod paths;
 mod report;
 mod run;
 mod skips;
+mod steps;
 mod worker;
 
 use std::process::ExitCode;
@@ -25,7 +29,9 @@ js-check conformance [--filter TEXT]... [--jobs N] [--list-failures FILE] [--exp
     Exits with 1 only when --expected is given and something not listed there failed.
 
 js-check run FILE.js... [--module] [--time] [--result] [--heap-mib N] [--time-limit SECONDS]
+             [--agents]
     Runs scripts, in order, in one realm. --result prints the last one's value.
+    --agents lets them start others by $262.agent.
 
 js-check bench [--suites DIR] [--engines DIR] [--only ENGINE]... [--filter TEXT]...
                [--runs N] [--time-limit SECONDS] [--save FILE] [--against FILE]...
@@ -34,6 +40,22 @@ js-check bench [--suites DIR] [--engines DIR] [--only ENGINE]... [--filter TEXT]
     in the engines folder, and prints one table for each suite. Results saved
     earlier and named by --against are used instead of running an engine again.
     On a busy machine read the cycles, not the clock.
+
+js-check fuzz [--seed N] [--seconds N] [--jobs 1|2] [--kind change|write|call|read|nest|fill]...
+              [--save DIR] [--heap-mib N] [--print] [FILE.js...]
+    Tries the engine with made up programs and keeps the smallest form of each
+    that takes the process down, or runs over its time or its heap. With files
+    it tries just these. --print shows the program of a seed instead. The best
+    build for it is the checked one.
+
+js-check long [--times N] [--stack-kib N]
+    Goes round a hundred thousand times in everything that calls back, and
+    exits with 1 when something comes out other than from a plain loop. The
+    build to try is the release one, whose steps jump to one another.
+
+js-check steps PROGRAM...
+    Reads the machine code of programs with the engine in them, and exits with 1
+    when one of its quick steps calls the next one instead of jumping to it.
 ";
 
 fn main() -> ExitCode {
@@ -46,7 +68,11 @@ fn main() -> ExitCode {
         "conformance" => conformance::main(rest),
         "run" => run::main(rest),
         "bench" => bench::main(rest),
+        "fuzz" => fuzz::main(rest),
+        fuzz::COMMAND => fuzz::work(rest),
         worker::COMMAND => worker::main(rest),
+        "long" => long::main(rest),
+        "steps" => steps::main(rest),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;

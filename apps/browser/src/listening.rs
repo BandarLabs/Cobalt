@@ -99,7 +99,7 @@ impl Listening {
                     player = player.keep_title();
                 }
                 if from > 0.0 {
-                    player = player.resuming_at(Duration::from_secs_f64(from));
+                    player = player.resuming_at(position(from));
                 }
                 self.stop(context);
                 player.start(context);
@@ -275,7 +275,12 @@ impl Playing {
     }
 }
 
+/// The reader counts milliseconds in a u32. A page may ask for a
+/// starting time beyond even what a Duration can hold.
+fn position(seconds: f64) -> Duration {
+    Duration::from_secs_f64(seconds.clamp(0.0, 4_000_000.0))
+}
+
 fn seek(context: &mut Context, seconds: f64) {
-    let place = Duration::from_secs_f64(seconds.clamp(0.0, 4_000_000.0));
-    context.device().seek_audio(place);
+    context.device().seek_audio(position(seconds));
 }

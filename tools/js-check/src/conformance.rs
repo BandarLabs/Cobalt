@@ -88,7 +88,7 @@ pub fn main(arguments: &[String]) -> Result<ExitCode, String> {
             .map_err(|error| format!("{name}: {error}"))?;
         let front = Front::parse(&String::from_utf8_lossy(&bytes))
             .map_err(|error| format!("{name}: {error}"))?;
-        match skips.reason(&name, &front) {
+        match skips.reason(&front) {
             Some(reason) => report.skip(&name, &front.features, &reason),
             None => {
                 report.expect(&name, &front.features);
