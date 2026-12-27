@@ -5,8 +5,8 @@ setlists that hold both.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/stand.png" alt="The top half of a page at reading size"><br>The top half of a page at reading size</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/half-turn.png" alt="A half-page turn keeps the current line in view"><br>A half-page turn keeps the current line in view</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/stand.png" alt="A whole page of a score"><br>A whole page of a score</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/half-turn.png" alt="The next page above, and the foot of this one still below"><br>The first tap turns the top half</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/song.png" alt="A song with its chords"><br>A song with its chords</td>
@@ -32,9 +32,11 @@ setlists that hold both.
 - Music Stand opens again on the page it was closed on. Each piece keeps its
   own settings.
 
-A score turns half a page at a time: each page is split into two overlapping
-halves, so the line you are reading stays in view after a turn. **Staff width**
-crops the margins so the staves are larger, for dense passages.
+A score is shown a whole page at a time and turns in two steps. The first tap
+turns only the top half of the page, so you can play on from the bottom half. The
+second turns the rest. **Staff width** crops the margins so the staves are larger,
+for dense passages, and shows half a page at a time. So does a reader held
+sideways.
 
 A song has its key, its capo and the size of its words in the menu, and "Fit on
 one page". Raising the key changes how the song sounds. Moving the capo changes

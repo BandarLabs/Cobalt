@@ -44,7 +44,7 @@ shot plain-sheet
 tap-id next
 wait-idle
 tap-at 536,724
-wait-for 1 of 2 · top half
+wait-for 1 of 2
 expect Corner mark
 clean
 shot score-after-song

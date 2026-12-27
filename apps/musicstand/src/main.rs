@@ -29,9 +29,7 @@ use keeping::Keeping;
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::prelude::*;
 use kobo_sdk::{BannerLevel, Key, KeyPress, StoreError, TaskId, TaskOutcome};
-use library::{
-    file_name, Item, Library, Piece, Place, ScoreLeft, Setlist, Tab, MAX_ENTRIES, MAX_SETLISTS,
-};
+use library::{file_name, Item, Library, Piece, Place, Setlist, Tab, MAX_ENTRIES, MAX_SETLISTS};
 use pages::ScorePage;
 use screens::numbered;
 use sheet::Sheet;
@@ -244,7 +242,9 @@ impl MusicStand {
             Piece::Score(id) => {
                 let left = self.place.score(id);
                 let pages = self.score(id).map_or(0, |score| score.pages);
-                pages > 0 && pages <= left.page + 1 && left.bottom_half
+                let to_the_end =
+                    left.bottom_half || !pages::by_halves(left.zoomed, &context.metrics());
+                pages > 0 && pages <= left.page + 1 && to_the_end
             }
             Piece::Song(id) => self.place.song(*id).ended,
         };
@@ -252,15 +252,9 @@ impl MusicStand {
             self.go_to_start(&piece);
         }
         self.page.clear(context);
-        // Somebody who has turned a page of a score here before knows how.
-        if self.turning == Turning::Untold
-            && matches!(piece, Piece::Score(_))
-            && self
-                .place
-                .scores
-                .values()
-                .all(|left| *left == ScoreLeft::default())
-        {
+        // Somebody who has played from here before is told too: a page used to
+        // turn another way.
+        if self.turning == Turning::Untold && matches!(piece, Piece::Score(_)) {
             self.turning = Turning::Telling;
         }
         self.put_on_stand(context, piece, position);
@@ -371,7 +365,9 @@ impl MusicStand {
                 if uncounted && self.page.is_loading() {
                     return false;
                 }
-                self.turn_score(&id, forward)
+                let zoomed = self.place.score(&id).zoomed;
+                let halves = pages::by_halves(zoomed, &context.metrics());
+                self.turn_score(&id, forward, halves)
             }
             Some((Piece::Song(_), _)) => {
                 // A song still on its way from the shelf has no pages to
@@ -429,14 +425,22 @@ impl MusicStand {
     }
 
     /// Half a page at a time, so that the line being played stays in sight.
-    fn turn_score(&mut self, id: &str, forward: bool) -> Turned {
+    ///
+    /// Where whole pages are shown, being at the bottom half means that the
+    /// top one has turned already. The last page has nothing to turn to, so
+    /// there it means nothing.
+    fn turn_score(&mut self, id: &str, forward: bool, halves: bool) -> Turned {
         let Some(pages) = self.score(id).map(|score| score.pages) else {
             return Turned::Past;
         };
         let last = pages.saturating_sub(1);
         let left = self.place.score_mut(id);
         left.page = left.page.min(last);
-        if forward && !left.bottom_half {
+        let ends_whole = !halves && left.page == last;
+        if ends_whole {
+            left.bottom_half = false;
+        }
+        if forward && !left.bottom_half && !ends_whole {
             left.bottom_half = true;
         } else if forward && left.page < last {
             left.page += 1;
@@ -548,6 +552,8 @@ impl MusicStand {
                 let left = self.place.score_mut(id);
                 if name == screens::ZOOM {
                     left.zoomed = !left.zoomed;
+                    // The half that was in sight is on the whole page.
+                    left.bottom_half &= left.zoomed;
                     self.said = None;
                     self.show_score_page(context);
                 } else {
@@ -985,7 +991,10 @@ impl MusicStand {
             return;
         };
         let left = self.place.score(id);
-        match self.page.on_shelf(context, left, result) {
+        let Some(score) = self.score(id) else {
+            return;
+        };
+        match self.page.on_shelf(context, &score, left, result) {
             None => return,
             Some(Ok(())) => {}
             Some(Err(why)) => self.said = Some((BannerLevel::Error, why.to_owned())),

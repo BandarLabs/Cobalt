@@ -76,11 +76,9 @@ wait-for-id next
 wait-idle
 tap-id next
 wait-idle
-tap-id next
-wait-idle
 tap-at 536,724
 wait-for Minuet
-expect 1 of 2 · top half
+expect 1 of 2
 # Leaving goes back to the setlist.
 tap-id leave
 wait-for 1. Gavotte

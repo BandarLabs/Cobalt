@@ -41,6 +41,8 @@ fn a_reader_with_the_released_version_opens_with_its_library_setlists_and_marks(
     assert!(!text.contains("A Home on the Range"), "{text}");
     assert!(!text.contains("Included"), "{text}");
     reader.tap("open-score-5e1f");
+    assert!(reader.text().contains("Turning pages"), "it is new to them");
+    reader.tap(screens::START);
     assert_eq!(half(&reader, "score-5e1f"), (2, true));
     reader.tap(screens::MENU);
     let text = reader.text();
@@ -74,7 +76,7 @@ fn a_setlist_of_scores_and_songs_is_turned_through_with_one_pedal() {
     reader.tap("list-0");
     reader.assert_fits("a setlist of both kinds");
     reader.tap("entry-0");
-    for wanted in [(0, true), (1, false), (1, true)] {
+    for wanted in [(0, true), (1, false)] {
         reader.key(Key::PageDown);
         assert_eq!(half(&reader, "score-a"), wanted);
     }
@@ -83,16 +85,16 @@ fn a_setlist_of_scores_and_songs_is_turned_through_with_one_pedal() {
     reader.key(Key::PageDown);
     assert_eq!(half(&reader, "score-b"), (0, false));
     reader.key(Key::PageDown);
-    reader.key(Key::PageDown);
     assert!(reader.text().contains("End of the setlist."));
     reader.assert_fits("the end of a setlist");
     // Back the same way, each piece at its last page.
     reader.key(Key::PageUp);
-    assert_eq!(half(&reader, "score-b"), (0, false));
-    reader.key(Key::PageUp);
     assert_eq!(reader.sheet().page + 1, reader.sheet().pages.len());
     reader.key(Key::PageUp);
-    assert_eq!(half(&reader, "score-a"), (1, true));
+    assert_eq!(half(&reader, "score-a").0, 1);
+    reader.key(Key::PageUp);
+    assert_eq!(half(&reader, "score-a"), (0, true));
+    reader.key(Key::PageDown);
     reader.tap(screens::MENU);
     reader.tap(screens::LEAVE);
     assert!(reader.text().contains("1. Prelude"), "back on the setlist");
@@ -106,7 +108,7 @@ fn a_setlist_of_scores_and_songs_is_turned_through_with_one_pedal() {
 fn a_turn_of_a_score_costs_one_screen() {
     let mut reader = with_scores(&[("score-a", "Prelude", 3)]);
     reader.tap("open-score-a");
-    for wanted in [(0, true), (1, false), (1, true)] {
+    for wanted in [(0, true), (1, false), (1, true), (2, false)] {
         let before = reader.drawn;
         reader.key(Key::Right);
         assert_eq!(half(&reader, "score-a"), wanted);
@@ -119,7 +121,6 @@ fn the_end_of_a_score_is_said_once_and_the_page_stays() {
     let mut reader = with_scores(&[("score-a", "Prelude", 1)]);
     reader.tap("open-score-a");
     reader.key(Key::Right);
-    reader.key(Key::Right);
     assert!(reader.text().contains("Last page."));
     assert!(reader.runner.app().page.picture.is_some());
     reader.assert_fits("the last page");
@@ -128,7 +129,7 @@ fn the_end_of_a_score_is_said_once_and_the_page_stays() {
     assert_eq!(reader.drawn, drawn);
     reader.key(Key::Left);
     assert!(!reader.text().contains("Last page."));
-    // At the first half there is nothing to turn back to, and no flash.
+    // At the first page there is nothing to turn back to, and no flash.
     let drawn = reader.drawn;
     reader.key(Key::Left);
     assert_eq!(reader.drawn, drawn);
@@ -139,10 +140,9 @@ fn a_score_played_through_opens_at_its_first_page_and_one_left_halfway_does_not(
     let mut reader = with_scores(&[("score-a", "Prelude", 2)]);
     reader.tap("open-score-a");
     reader.key(Key::Right);
-    reader.key(Key::Right);
     reader.back();
     reader.tap("open-score-a");
-    assert_eq!(half(&reader, "score-a"), (1, false));
+    assert_eq!(half(&reader, "score-a"), (0, true));
     reader.key(Key::Right);
     reader.back();
     reader.tap("open-score-a");
@@ -157,15 +157,20 @@ fn a_missing_page_says_what_to_do_and_the_next_one_can_still_be_turned_to() {
         .shelf
         .insert("score-a-002.png".to_owned(), b"nonsense".to_vec());
     reader.tap("open-score-a");
+    // The first tap would show the missing page above this one. This one is
+    // still being played, so it stays.
     reader.key(Key::Right);
+    assert!(reader.text().contains("The next page is missing"));
+    assert!(reader.runner.app().page.picture.is_some());
+    reader.assert_fits("a page before a missing one");
     reader.key(Key::Right);
-    assert!(reader.text().contains("missing or damaged"));
+    assert!(reader.text().contains("This page is missing or damaged"));
     reader.assert_fits("a missing page");
     reader.key(Key::Right);
     reader.key(Key::Right);
     assert_eq!(half(&reader, "score-a"), (2, false));
     assert!(reader.text().contains("missing or damaged"));
-    for _ in 0..3 {
+    for _ in 0..4 {
         reader.key(Key::Left);
     }
     assert!(!reader.text().contains("missing or damaged"));
@@ -426,7 +431,7 @@ fn both_panels_keep_every_control_at_every_size_held_either_way() {
 }
 
 #[test]
-fn a_pdf_score_turns_by_half_pages_and_its_next_page_is_drawn_before_it_is_turned_to() {
+fn a_pdf_score_turns_in_two_steps_and_its_next_page_is_drawn_before_it_is_turned_to() {
     let mut reader = Reader::new(CLARA_BW_METRICS);
     // Its computer could not count the pages.
     reader.push_pdf("score-a", "Prelude", 0, 3);
@@ -443,8 +448,12 @@ fn a_pdf_score_turns_by_half_pages_and_its_next_page_is_drawn_before_it_is_turne
     }
     assert_eq!(reader.asked, [0, 1, 2]);
     reader.tap(screens::MENU);
-    assert!(reader.text().contains("2 of 3 \u{b7} top half"));
+    assert!(reader.text().contains("2 of 3"));
+    assert!(!reader.text().contains("half"), "the whole page is there");
     reader.tap(screens::ZOOM);
+    reader.tap(screens::MENU);
+    assert!(reader.text().contains("2 of 3 \u{b7} top half"));
+    reader.back();
     for _ in 0..4 {
         reader.key(Key::PageDown);
     }
@@ -566,13 +575,13 @@ fn the_included_scores_open_with_nothing_sent_and_step_aside_for_the_owners_own(
     reader.start();
     let prelude = "score-included-prelude";
     reader.tap(&format!("open-{prelude}"));
-    for wanted in [(0, true), (1, false), (1, true)] {
+    for wanted in [(0, true), (1, false)] {
         assert!(reader.runner.app().page.picture.is_some());
         reader.key(Key::PageDown);
         assert_eq!(half(&reader, prelude), wanted);
     }
     reader.restart();
-    assert_eq!(half(&reader, prelude), (1, true));
+    assert_eq!(half(&reader, prelude), (1, false));
     assert!(reader.runner.app().page.picture.is_some());
     reader.back();
     reader.tap("open-score-included-minuet");
@@ -581,4 +590,63 @@ fn the_included_scores_open_with_nothing_sent_and_step_aside_for_the_owners_own(
     reader.push(&[("score-a", "Gavotte", 1)]);
     reader.come_back();
     assert!(!reader.text().contains("Prelude"), "{}", reader.text());
+}
+
+#[test]
+fn upright_the_page_fills_the_panel_and_sideways_or_with_staff_width_half_of_it_is_shown() {
+    let shown = |reader: &Reader| {
+        let picture = reader.runner.app().page.picture.expect("a page");
+        picture.source
+    };
+    let mut reader = with_scores(&[("score-a", "Prelude", 2)]);
+    reader.tap("open-score-a");
+    let panel = (1072, 1448);
+    assert_eq!(shown(&reader), panel);
+    reader.key(Key::Right);
+    assert_eq!(shown(&reader), panel);
+    // Staff width goes to the half that was being played, and back again to
+    // the page it is on.
+    reader.tap(screens::MENU);
+    reader.tap(screens::ZOOM);
+    assert_eq!(half(&reader, "score-a"), (0, true));
+    assert_ne!(shown(&reader), panel);
+    reader.tap(screens::MENU);
+    reader.tap(screens::ZOOM);
+    assert_eq!(half(&reader, "score-a"), (0, false));
+    assert_eq!(shown(&reader), panel);
+
+    let mut reader = Reader::new(CLARA_BW_METRICS.oriented(Orientation::Landscape));
+    reader.push(&[("score-a", "Prelude", 1)]);
+    reader.start();
+    reader.tap("open-score-a");
+    assert!(reader.text().contains("the next half page"));
+    reader.tap(screens::START);
+    assert!(shown(&reader).0 > shown(&reader).1, "half a page");
+    reader.key(Key::Right);
+    assert_eq!(half(&reader, "score-a"), (0, true));
+    assert!(!reader.text().contains("Last page."));
+}
+
+#[test]
+fn a_last_page_left_at_its_bottom_half_by_an_earlier_version_is_shown_whole_and_turned_back() {
+    let mut reader = Reader::new(CLARA_BW_METRICS);
+    reader.push(&[("score-a", "Prelude", 2)]);
+    reader.store.insert(
+        STATE.to_owned(),
+        b"v1\nlast\tscore-a\nscore\tscore-a\t1\t1\t0\t0\n".to_vec(),
+    );
+    reader.start();
+    reader.tap("open-score-a");
+    reader.tap(screens::START);
+    // It was left at its end, so it opens at its start.
+    assert_eq!(half(&reader, "score-a"), (0, false));
+    reader.runner.app_mut().place.score_mut("score-a").page = 1;
+    reader
+        .runner
+        .app_mut()
+        .place
+        .score_mut("score-a")
+        .bottom_half = true;
+    reader.key(Key::Left);
+    assert_eq!(half(&reader, "score-a"), (0, true));
 }

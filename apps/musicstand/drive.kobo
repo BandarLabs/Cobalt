@@ -9,15 +9,30 @@ shot musicstand-first
 # An included score opens and turns with nothing sent.
 tap Prelude, Cello Suite No. 1
 wait-for Turning pages
+clean
+shot musicstand-turning
 tap Start playing
 wait-for-id next
 clean
 shot musicstand-prelude
+# The first press turns the top half and the second the rest of the page.
 input gpio 1 194 1
 wait-idle
 shot musicstand-prelude-half
+input gpio 1 194 1
+wait-idle
+shot musicstand-prelude-next
+# There is no page after it to turn to.
+input gpio 1 194 1
+wait-for Last page.
+shot musicstand-prelude-last
+input gpio 1 193 1
+wait-idle
 tap-at 536 724
 wait-for-id leave
+expect 1 of 2
+expect-missing half
+shot musicstand-prelude-menu
 tap-id leave
 wait-for Included
 tap Add music

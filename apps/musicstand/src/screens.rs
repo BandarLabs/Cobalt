@@ -2,6 +2,7 @@
 //! to send music, and the stand itself.
 
 use crate::library::{Item, Piece, Setlist, Tab, SAMPLE};
+use crate::pages::by_halves;
 use crate::{Asked, Asking, MusicStand, View};
 use kobo_sdk::{BannerLevel, Chrome, Context, Glyph, Position, RowLead, Screen, ScreenBuilder};
 
@@ -569,7 +570,7 @@ impl MusicStand {
     }
 
     /// The page of a score, or what is keeping it off the stand.
-    fn score_screen(&self, id: &str) -> ScreenBuilder {
+    fn score_screen(&self, context: &Context, id: &str) -> ScreenBuilder {
         let mut screen = ScreenBuilder::new("music-stand");
         if let Some((level, said)) = &self.said {
             screen = screen.banner(*level, said);
@@ -580,11 +581,14 @@ impl MusicStand {
                 .banner(BannerLevel::Error, "This score is no longer on the reader.")
                 .button(LEAVE, self.way_back());
         };
-        // Inside the side margins rather than to the bezel: with Staff width
-        // on, the margins are cropped off the page and the staves would
-        // otherwise run into the frame of the reader.
+        // A whole page brings its own margins and has the panel to itself.
+        // Half a page is kept inside the side margins: with Staff width on,
+        // its own are cropped off, and the staves would otherwise run into
+        // the frame of the reader.
+        let halves = by_halves(self.place.score(id).zoomed, &context.metrics());
         screen = match self.page.picture {
-            Some(picture) => screen.unframed_picture(picture, 500),
+            Some(picture) if halves => screen.unframed_picture(picture, 500),
+            Some(picture) => screen.full_bleed_picture(picture, 500),
             None if self.page.is_loading() => screen.activity("Opening the page", None),
             None => screen,
         };
@@ -594,28 +598,25 @@ impl MusicStand {
             .reading_menu(MENU)
     }
 
-    fn score_controls(&self, over: ScreenBuilder, id: &str) -> ScreenBuilder {
+    fn score_controls(&self, over: ScreenBuilder, context: &Context, id: &str) -> ScreenBuilder {
         let left = self.place.score(id);
-        let half = if left.bottom_half {
-            "bottom half"
-        } else {
-            "top half"
+        let half = match (by_halves(left.zoomed, &context.metrics()), left.bottom_half) {
+            (false, _) => "",
+            (true, false) => " \u{b7} top half",
+            (true, true) => " \u{b7} bottom half",
         };
         let pages = self.score(id).map_or(0, |score| score.pages);
-        over.facts([(
-            "Page",
-            format!("{} of {pages} \u{b7} {half}", left.page + 1),
-        )])
-        .toggle(
-            ZOOM,
-            "Staff width",
-            if left.zoomed {
-                "Margins cropped, staves larger"
-            } else {
-                "The whole page"
-            },
-            left.zoomed,
-        )
+        over.facts([("Page", format!("{} of {pages}{half}", left.page + 1))])
+            .toggle(
+                ZOOM,
+                "Staff width",
+                if left.zoomed {
+                    "Margins cropped, staves larger"
+                } else {
+                    "The whole page"
+                },
+                left.zoomed,
+            )
     }
 
     /// Where leaving the stand leads: back to the setlist the piece was
@@ -632,7 +633,7 @@ impl MusicStand {
     /// and the middle of the page opens the panel of controls.
     fn stand_screen(&self, context: &Context, piece: &Piece) -> Screen {
         let mut screen = match (piece, &self.sheet) {
-            (Piece::Score(id), _) => self.score_screen(id),
+            (Piece::Score(id), _) => self.score_screen(context, id),
             (Piece::Song(_), Some(sheet)) => self.sheet_screen(context, sheet),
             (Piece::Song(_), None) => ScreenBuilder::new("song").top_bar("Music Stand"),
         };
@@ -641,7 +642,7 @@ impl MusicStand {
             let marked = self.place.marked(piece);
             screen = screen.modal(kobo_sdk::drawable(title), |over| {
                 match piece {
-                    Piece::Score(id) => self.score_controls(over, id),
+                    Piece::Score(id) => self.score_controls(over, context, id),
                     Piece::Song(_) => self.sheet_controls(over, context),
                 }
                 .toggle(
@@ -659,9 +660,18 @@ impl MusicStand {
         } else if self.is_telling() {
             // Nothing on a page of music says that it can be tapped. This is
             // said over the first score anybody opens, and never again.
+            let zoomed = matches!(piece, Piece::Score(id) if self.place.score(id).zoomed);
+            let halves = by_halves(zoomed, &context.metrics());
             screen = screen.modal("Turning pages", |over| {
-                over.text("Tap the right side for the next half page and the left side to go back.")
-                    .text("Tap the middle for the menu.")
+                let over = if halves {
+                    over.text(
+                        "Tap the right side for the next half page and the left side to go back.",
+                    )
+                } else {
+                    over.text("Tap the right side to go on and the left side to go back.")
+                        .text("The top half turns first, so you can play on from the bottom half.")
+                };
+                over.text("Tap the middle for the menu.")
                     .primary_button(START, "Start playing")
             });
         }

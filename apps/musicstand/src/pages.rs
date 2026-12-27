@@ -1,13 +1,15 @@
 //! A page of a score: reading its picture from the shelf, or having it drawn
-//! from the score's PDF, and cutting out the half that goes on the stand.
+//! from the score's PDF, and making of it what goes on the stand: a whole
+//! page, the half way of a turn between two, or half of a page.
 
 use crate::library::ScoreLeft;
 use crate::shelf::{page_name, pdf_name, Score};
 use kobo_image::Picture;
 use kobo_sdk::{
-    Context, PictureHandle, ShelfDownload, ShelfProgress, StoreResult, Task, TaskError, TaskId,
-    TaskOutcome, TilePicture,
+    Context, DisplayMetrics, PictureHandle, ShelfDownload, ShelfProgress, StoreResult, Task,
+    TaskError, TaskId, TaskOutcome, TilePicture,
 };
+use std::ops::Range;
 
 pub const PAGE_HANDLE: PictureHandle = PictureHandle(1);
 const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -27,46 +29,78 @@ const UNREADABLE: &str =
     "This page is missing or damaged. Send the score from your computer again.";
 const LOCKED: &str = "This PDF needs a password. Send a copy without one from your computer.";
 
-/// The score page on the stand.
+/// What is said when the half turn has no next page to show.
+const NEXT_UNREADABLE: &str =
+    "The next page is missing or damaged. Send the score from your computer again.";
+
+/// Whether a score is shown half a page at a time.
 ///
-/// The whole page is kept once it has been read, because the turn from its
-/// top half to its bottom half is the turn a player makes with both hands
-/// busy, and it should not wait for the shelf a second time.
+/// Held upright the reader has the shape of a sheet of music, and half a page
+/// on it leaves the rest of the panel white without printing the notes any
+/// larger. So the whole page is shown there. Held sideways, or with the
+/// margins cropped off, half a page is as much as is large enough to read.
+pub fn by_halves(zoomed: bool, metrics: &DisplayMetrics) -> bool {
+    zoomed || metrics.width > metrics.height
+}
+
+/// The score page on the stand, and the page after it.
+///
+/// The next page is read, or drawn, before it is asked for. It is half of what
+/// the first tap of a turn shows, and that tap comes in the middle of a line
+/// of music from a player with both hands busy.
 #[derive(Default)]
 pub struct ScorePage {
-    /// What is drawn. While the next page is on its way this is still the
-    /// page before it.
+    /// What is drawn. While a page is on its way this is still the one
+    /// before it.
     pub picture: Option<TilePicture>,
-    whole: Option<Whole>,
-    load: Option<ShelfDownload>,
-    /// The PDF page being drawn, and the name it goes by here.
-    drawing: Option<(TaskId, String)>,
-    /// The page after the one on the stand, drawn before it is asked for. A
-    /// page takes the reader a moment, and the turn to it comes in the middle
-    /// of a line of music.
-    ahead: Option<(String, Picture)>,
-    /// The page the owner turned to and is waiting for, when it is still to
-    /// be drawn.
-    wanted: Option<String>,
+    /// No more than the two pages that are of use now.
+    held: Vec<Page>,
+    fetching: Option<Fetching>,
+    /// The pages that could not be had since the last turn, and why.
+    failed: Vec<(String, &'static str)>,
+    /// The owner has turned to a page that is still on its way.
+    waiting: bool,
+}
+
+/// A page on its way here.
+enum Fetching {
+    Shelf(ShelfDownload),
+    /// Being drawn from a PDF, with the name the page goes by here.
+    Drawn(TaskId, String),
+}
+
+impl Fetching {
+    fn name(&self) -> &str {
+        match self {
+            Self::Shelf(load) => load.name(),
+            Self::Drawn(_, name) => name,
+        }
+    }
 }
 
 /// What came of a PDF page that was being drawn.
 pub struct Drawn {
     /// How many pages the PDF has.
     pub pages: Option<u32>,
-    /// Whether it is the page on the stand, and whether that went well.
-    /// `None` for one drawn ahead of time, which changes nothing in sight.
+    /// Whether the stand has changed, and whether that went well. `None` for
+    /// a page drawn ahead of time, which changes nothing in sight.
     pub shown: Option<Result<(), &'static str>>,
 }
 
-/// What a page of a PDF goes by, where a picture goes by its shelf file.
-fn pdf_page_name(id: &str, page: u32) -> String {
-    format!("{}#{page}", pdf_name(id))
+/// What a page goes by: its shelf file, and for a PDF the page in it too.
+fn name_of(score: &Score, page: u32) -> String {
+    if score.pdf {
+        format!("{}#{page}", pdf_name(&score.id))
+    } else {
+        page_name(&score.id, page)
+    }
 }
 
-struct Whole {
+struct Page {
     name: String,
-    page: Picture,
+    picture: Picture,
+    /// The page as large as the panel holds it, once it has been shown so.
+    fitted: Option<Fitted>,
     /// Where the music sits across the page. Both halves share one width, so
     /// a half turn does not change the size of the notes.
     music: Option<(u32, u32)>,
@@ -75,86 +109,219 @@ struct Whole {
     scanned: bool,
 }
 
-impl Whole {
-    const fn new(name: String, page: Picture) -> Self {
+impl Page {
+    const fn new(name: String, picture: Picture) -> Self {
         Self {
             name,
-            page,
+            picture,
+            fitted: None,
             music: None,
             scanned: false,
         }
     }
+
+    /// The whole page on a panel of this size. Scaling a page is slow on a
+    /// reader, so it is done once, and for the next page ahead of the turn.
+    fn fit(&mut self, panel: (u32, u32)) -> Option<&Fitted> {
+        if self.fitted.as_ref().is_none_or(|fit| fit.panel != panel) {
+            self.fitted = Fitted::new(&self.picture, panel);
+        }
+        self.fitted.as_ref()
+    }
+
+    /// The half of the page that `left` is at, as wide as the panel.
+    fn half(&mut self, left: ScoreLeft, panel: u32) -> Option<Picture> {
+        if left.zoomed && !self.scanned {
+            self.music = music_span(&self.picture);
+            self.scanned = true;
+        }
+        let size = (self.picture.width(), self.picture.height());
+        let (x, y, width, height) = crop_region(size, left, self.music);
+        let crop = self.picture.crop(x, y, width, height).ok()?;
+        match zoomed_size(left.zoomed, crop.width(), crop.height(), panel) {
+            Some((wide, tall)) => crop.fit_enlarging(wide, tall).ok(),
+            None => Some(crop),
+        }
+    }
+}
+
+fn panel_of(metrics: &DisplayMetrics) -> (u32, u32) {
+    let pixels = |length: i32| u32::try_from(length).unwrap_or(0);
+    (pixels(metrics.width), pixels(metrics.height))
 }
 
 impl ScorePage {
     pub fn is_for(&self, name: &str) -> bool {
-        self.load.as_ref().is_some_and(|load| load.name() == name)
+        matches!(&self.fetching, Some(Fetching::Shelf(load)) if load.name() == name)
     }
 
     pub const fn is_loading(&self) -> bool {
-        self.load.is_some() || self.wanted.is_some()
+        self.waiting
     }
 
-    /// Lets the page and its picture go, when something else is on the stand.
+    /// Lets the pages and the picture go, when something else is on the
+    /// stand.
     pub fn clear(&mut self, context: &mut Context) {
-        if let Some((task, _)) = self.drawing.take() {
-            context.cancel(task);
-        }
+        self.give_up(context);
         *self = Self::default();
     }
 
-    /// Has a page of a PDF drawn, in place of any other that was being drawn.
-    fn have_drawn(&mut self, context: &mut Context, score: &Score, page: u32) -> bool {
-        let name = pdf_page_name(&score.id, page);
-        if let Some((task, drawing)) = self.drawing.take() {
-            if drawing == name {
-                self.drawing = Some((task, drawing));
-                return true;
-            }
+    /// Stops fetching. A shelf read has nothing to stop: its answers are no
+    /// longer asked after.
+    fn give_up(&mut self, context: &mut Context) {
+        if let Some(Fetching::Drawn(task, _)) = self.fetching.take() {
             context.cancel(task);
         }
-        self.drawing = context
-            .spawn(Task::PdfPage {
-                id: pdf_name(&score.id),
-                shelf: true,
-                page,
-                pane: 0,
-                width: PDF_BOX.0,
-                height: PDF_BOX.1,
-                colour: false,
-            })
-            .map(|task| (task, name));
-        self.drawing.is_some()
     }
 
-    fn turn_to_pdf(
+    /// Asks for a page, in place of any other that was asked for. Says
+    /// whether it is on its way.
+    fn fetch(&mut self, context: &mut Context, score: &Score, page: u32) -> bool {
+        let name = name_of(score, page);
+        if self.fetching.as_ref().is_some_and(|on| on.name() == name) {
+            return true;
+        }
+        self.give_up(context);
+        self.fetching = if score.pdf {
+            context
+                .spawn(Task::PdfPage {
+                    id: pdf_name(&score.id),
+                    shelf: true,
+                    page,
+                    pane: 0,
+                    width: PDF_BOX.0,
+                    height: PDF_BOX.1,
+                    colour: false,
+                })
+                .map(|task| Fetching::Drawn(task, name))
+        } else {
+            let mut load = ShelfDownload::new(name).at_most(MAX_PAGE_BYTES);
+            load.start(context);
+            Some(Fetching::Shelf(load))
+        };
+        self.fetching.is_some()
+    }
+
+    /// Puts the place a score is open at on the stand, now if its pages are
+    /// in hand and otherwise once they are. The error is a sentence for the
+    /// owner.
+    pub fn turn_to(
+        &mut self,
+        context: &mut Context,
+        score: &Score,
+        left: ScoreLeft,
+    ) -> Result<(), &'static str> {
+        // A page that failed is asked for again when it is turned to again.
+        self.failed.clear();
+        self.go_on(context, score, left)
+    }
+
+    /// Shows the place if it can be shown, and fetches the next page that is
+    /// missing either way.
+    fn go_on(
+        &mut self,
+        context: &mut Context,
+        score: &Score,
+        left: ScoreLeft,
+    ) -> Result<(), &'static str> {
+        let first = if score.pdf {
+            left.page
+        } else {
+            left.page.min(score.pages.saturating_sub(1))
+        };
+        let mut wanted = vec![first];
+        if first + 1 < score.pages {
+            wanted.push(first + 1);
+        }
+        let halves = by_halves(left.zoomed, &context.metrics());
+        // Half way through a turn both pages are in sight.
+        let in_sight = if left.bottom_half && !halves {
+            wanted.len()
+        } else {
+            1
+        };
+        let names: Vec<String> = wanted.iter().map(|page| name_of(score, *page)).collect();
+        self.held.retain(|page| names.contains(&page.name));
+        let unwanted = |on: &Fetching| !names.iter().any(|name| name == on.name());
+        if self.fetching.as_ref().is_some_and(unwanted) {
+            self.give_up(context);
+        }
+        self.waiting = false;
+        for (at, (page, name)) in wanted.iter().zip(&names).enumerate().take(in_sight) {
+            if self.held.iter().any(|held| held.name == *name) {
+                continue;
+            }
+            if let Some(bytes) = crate::included::page(name) {
+                if let Ok(picture) = kobo_image::decode(bytes) {
+                    self.held.push(Page::new(name.clone(), picture));
+                    continue;
+                }
+            }
+            let failed = self.failed.iter().find(|(failed, _)| failed == name);
+            let why = match failed.map(|(_, why)| *why) {
+                Some(why) => why,
+                None if self.fetch(context, score, *page) => {
+                    self.waiting = true;
+                    return Ok(());
+                }
+                None => UNREADABLE,
+            };
+            if at == 0 {
+                self.picture = None;
+                return Err(why);
+            }
+            // The page being played stays, rather than going for a message
+            // about one that nobody is reading yet.
+            self.draw(context, &names[..1], halves, left)?;
+            return Err(NEXT_UNREADABLE);
+        }
+        let shown = self.draw(context, &names[..in_sight], halves, left);
+        self.look_ahead(context, score, &wanted, &names);
+        shown
+    }
+
+    /// Fetches the page after the one on the stand, when it is not here. An
+    /// included page is at hand whenever it is turned to.
+    fn look_ahead(
+        &mut self,
+        context: &mut Context,
+        score: &Score,
+        pages: &[u32],
+        names: &[String],
+    ) {
+        let (Some(page), Some(name)) = (pages.get(1), names.get(1)) else {
+            return;
+        };
+        let known = self.held.iter().any(|held| held.name == *name)
+            || self.failed.iter().any(|(failed, _)| failed == name)
+            || crate::included::page(name).is_some();
+        if !known {
+            let _ = self.fetch(context, score, *page);
+        }
+    }
+
+    /// Takes a page that was fetched. The answer is `None` when it was
+    /// fetched ahead of time, which changes nothing in sight.
+    fn arrived(
         &mut self,
         context: &mut Context,
         score: &Score,
         left: ScoreLeft,
         name: String,
-    ) -> Result<(), &'static str> {
-        if let Some((_, page)) = self.ahead.take_if(|(ahead, _)| *ahead == name) {
-            self.whole = Some(Whole::new(name, page));
-            self.wanted = None;
-            let shown = self.draw(context, left);
-            self.look_ahead(context, score, left.page);
-            return shown;
+        read: Result<Picture, &'static str>,
+    ) -> Option<Result<(), &'static str>> {
+        match read {
+            Ok(picture) => {
+                let mut page = Page::new(name, picture);
+                let metrics = context.metrics();
+                if !by_halves(left.zoomed, &metrics) {
+                    page.fit(panel_of(&metrics));
+                }
+                self.held.push(page);
+            }
+            Err(why) => self.failed.push((name, why)),
         }
-        self.ahead = None;
-        if !self.have_drawn(context, score, left.page) {
-            self.wanted = None;
-            self.picture = None;
-            return Err(UNREADABLE);
-        }
-        self.wanted = Some(name);
-        Ok(())
-    }
-
-    fn look_ahead(&mut self, context: &mut Context, score: &Score, page: u32) {
-        if page + 1 < score.pages {
-            let _ = self.have_drawn(context, score, page + 1);
-        }
+        self.waiting.then(|| self.go_on(context, score, left))
     }
 
     /// Takes the answer to a page that was being drawn, or `None` when the
@@ -167,151 +334,185 @@ impl ScorePage {
         task: TaskId,
         outcome: TaskOutcome,
     ) -> Option<Drawn> {
-        let (_, name) = self.drawing.take_if(|(drawing, _)| *drawing == task)?;
-        let asked = self.wanted.as_ref() == Some(&name);
-        let read = match outcome {
-            TaskOutcome::Completed(bytes) => read_drawn(bytes).ok_or(UNREADABLE),
-            TaskOutcome::Failed(TaskError::Unauthorized) => Err(LOCKED),
-            _ => Err(UNREADABLE),
+        let ours =
+            |on: &mut Fetching| matches!(on, Fetching::Drawn(drawing, _) if *drawing == task);
+        let Some(Fetching::Drawn(_, name)) = self.fetching.take_if(ours) else {
+            return None;
         };
-        let pages = read.as_ref().ok().map(|(pages, _)| *pages);
-        if !asked {
-            // One that failed ahead of time is asked for again if it is ever
-            // turned to, and says why then.
-            self.ahead = read.ok().map(|(_, page)| (name, page));
-            return Some(Drawn { pages, shown: None });
-        }
-        self.wanted = None;
-        self.whole = None;
-        let shown = match read {
-            Ok((count, page)) => {
-                self.whole = Some(Whole::new(name, page));
-                let shown = self.draw(context, left);
-                let score = Score {
-                    pages: count,
-                    ..score.clone()
-                };
-                self.look_ahead(context, &score, left.page);
-                shown
-            }
-            Err(why) => {
-                self.picture = None;
-                Err(why)
-            }
+        let (pages, read) = match outcome {
+            TaskOutcome::Completed(bytes) => match read_drawn(bytes) {
+                Some((pages, picture)) => (Some(pages), Ok(picture)),
+                None => (None, Err(UNREADABLE)),
+            },
+            TaskOutcome::Failed(TaskError::Unauthorized) => (None, Err(LOCKED)),
+            _ => (None, Err(UNREADABLE)),
         };
-        Some(Drawn {
-            pages,
-            shown: Some(shown),
-        })
+        let score = Score {
+            pages: pages.unwrap_or(score.pages),
+            ..score.clone()
+        };
+        let shown = self.arrived(context, &score, left, name, read);
+        Some(Drawn { pages, shown })
     }
 
-    /// Puts the half a score is open at on the stand, now if the page is in
-    /// hand and otherwise once it has been read. The error is a sentence for
-    /// the owner.
-    pub fn turn_to(
+    /// Takes an answer about the page being read. `None` while there is more
+    /// of it to come, and for a page read ahead of time.
+    pub fn on_shelf(
         &mut self,
         context: &mut Context,
         score: &Score,
         left: ScoreLeft,
-    ) -> Result<(), &'static str> {
-        let name = if score.pdf {
-            pdf_page_name(&score.id, left.page)
-        } else {
-            page_name(&score.id, left.page.min(score.pages.saturating_sub(1)))
-        };
-        if self.whole.as_ref().is_some_and(|whole| whole.name == name) {
-            self.load = None;
-            self.wanted = None;
-            return self.draw(context, left);
-        }
-        if score.pdf {
-            return self.turn_to_pdf(context, score, left, name);
-        }
-        if let Some(bytes) = crate::included::page(&name) {
-            self.load = None;
-            return self.take_page(context, left, name, bytes);
-        }
-        // A read of a page already turned past is given up: its answers are
-        // no longer asked after.
-        if !self.is_for(&name) {
-            let mut load = ShelfDownload::new(name).at_most(MAX_PAGE_BYTES);
-            load.start(context);
-            self.load = Some(load);
-        }
-        Ok(())
-    }
-
-    /// Takes an answer about the page being read. `None` while there is more
-    /// of it to come.
-    pub fn on_shelf(
-        &mut self,
-        context: &mut Context,
-        left: ScoreLeft,
         result: &StoreResult,
     ) -> Option<Result<(), &'static str>> {
-        let mut load = self.load.take()?;
-        match load.advance(context, result) {
-            ShelfProgress::Done => {}
-            ShelfProgress::Failed(_) => {
-                self.picture = None;
-                return Some(Err(UNREADABLE));
-            }
-            ShelfProgress::Moving { .. } | ShelfProgress::Elsewhere => {
-                self.load = Some(load);
-                return None;
-            }
-        }
+        let Some(Fetching::Shelf(load)) = &mut self.fetching else {
+            return None;
+        };
+        let read = match load.advance(context, result) {
+            ShelfProgress::Moving { .. } | ShelfProgress::Elsewhere => return None,
+            ShelfProgress::Done => kobo_image::decode(load.bytes()).map_err(|_| UNREADABLE),
+            ShelfProgress::Failed(_) => Err(UNREADABLE),
+        };
         let name = load.name().to_owned();
-        let bytes = load.take();
-        Some(self.take_page(context, left, name, &bytes))
+        self.fetching = None;
+        self.arrived(context, score, left, name, read)
     }
 
-    fn take_page(
+    /// Draws the pages of these names, which are held: one, or two for the
+    /// half way of a turn.
+    fn draw(
         &mut self,
         context: &mut Context,
+        names: &[String],
+        halves: bool,
         left: ScoreLeft,
-        name: String,
-        bytes: &[u8],
     ) -> Result<(), &'static str> {
-        // The page before is let go first: two pages in memory at once are
-        // more than a reader has to spare.
-        self.whole = None;
-        let Ok(page) = kobo_image::decode(bytes) else {
-            self.picture = None;
-            return Err(UNREADABLE);
-        };
-        self.whole = Some(Whole::new(name, page));
-        self.draw(context, left)
-    }
-
-    fn draw(&mut self, context: &mut Context, left: ScoreLeft) -> Result<(), &'static str> {
-        let Some(whole) = &mut self.whole else {
-            return Ok(());
-        };
-        if left.zoomed && !whole.scanned {
-            whole.music = music_span(&whole.page);
-            whole.scanned = true;
-        }
-        let size = (whole.page.width(), whole.page.height());
-        let (x, y, width, height) = crop_region(size, left, whole.music);
-        let panel = context.metrics().width;
-        let crop = whole.page.crop(x, y, width, height).and_then(|crop| {
-            match zoomed_size(left.zoomed, crop.width(), crop.height(), panel) {
-                Some((wide, tall)) => crop.fit_enlarging(wide, tall),
-                None => Ok(crop),
+        let panel = panel_of(&context.metrics());
+        let mut pages: Vec<&mut Page> = Vec::new();
+        for page in &mut self.held {
+            if names.contains(&page.name) {
+                pages.push(page);
             }
-        });
-        let Ok(crop) = crop else {
+        }
+        // The page being played first, whichever of them was fetched first.
+        pages.sort_by_key(|page| names.iter().position(|name| *name == page.name));
+        let drawn = match pages.as_mut_slice() {
+            [page] if halves => page
+                .half(left, panel.0)
+                .map(|half| (half.width(), half.height(), half.into_grey())),
+            [page] => page
+                .fit(panel)
+                .map(|fit| (panel.0, panel.1, fit.grey.clone())),
+            [page, next] => match (page.fit(panel), next.fit(panel)) {
+                (Some(page), Some(next)) => Some((panel.0, panel.1, half_turned(page, next))),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((width, height, grey)) = drawn else {
             self.picture = None;
             return Err("This page could not be shown. Send the score from your computer again.");
         };
-        self.picture =
-            context.put_picture(PAGE_HANDLE, crop.width(), crop.height(), crop.into_grey());
+        self.picture = context.put_picture(PAGE_HANDLE, width, height, grey);
         if self.picture.is_none() {
             return Err("This page is larger than Music Stand can show.");
         }
         Ok(())
     }
+}
+
+/// A page in the middle of a white panel, as large as fits.
+struct Fitted {
+    panel: (u32, u32),
+    grey: Vec<u8>,
+    /// The rows of the panel the page is on.
+    rows: Range<usize>,
+}
+
+impl Fitted {
+    fn new(page: &Picture, panel: (u32, u32)) -> Option<Self> {
+        let page = page.fit_enlarging(panel.0, panel.1).ok()?;
+        let size = |length: u32| usize::try_from(length).ok();
+        let (width, height) = (size(panel.0)?, size(panel.1)?);
+        let (across, down) = (size(page.width())?, size(page.height())?);
+        let (x, y) = (
+            width.checked_sub(across)? / 2,
+            height.checked_sub(down)? / 2,
+        );
+        let mut grey = vec![u8::MAX; width * height];
+        for (to, from) in grey
+            .chunks_exact_mut(width)
+            .skip(y)
+            .zip(page.grey().chunks_exact(across))
+        {
+            to[x..x + across].copy_from_slice(from);
+        }
+        Some(Self {
+            panel,
+            grey,
+            rows: y..y + down,
+        })
+    }
+
+    fn width(&self) -> usize {
+        self.grey.len() / usize::try_from(self.panel.1).unwrap_or(1).max(1)
+    }
+
+    /// The row in `rows` with the least printed around it, which on a page of
+    /// music is the space between two lines of it. Of several as empty as
+    /// each other, the one nearest `near`.
+    fn quietest(&self, rows: Range<usize>, near: usize) -> usize {
+        let ink: Vec<usize> = self
+            .grey
+            .chunks_exact(self.width().max(1))
+            .skip(rows.start)
+            .take(rows.len())
+            .map(|row| row.iter().filter(|shade| **shade <= INK).count())
+            .collect();
+        let around = |at: usize| -> usize {
+            let to = (at + GAP + 1).min(ink.len());
+            ink[at.saturating_sub(GAP)..to].iter().sum()
+        };
+        let least = (0..ink.len()).map(around).min().unwrap_or(0);
+        (0..ink.len())
+            .filter(|at| around(*at) <= least + INK_MIN_SAMPLES)
+            .map(|at| rows.start + at)
+            .min_by_key(|row| row.abs_diff(near))
+            .unwrap_or(near)
+    }
+}
+
+/// How many clear rows either side make a space between lines of music. Less
+/// than there is between any two, and more than between a note and its slur.
+const GAP: usize = 5;
+/// The shade of the line between the two pages of a half turn.
+const DIVIDER: u8 = 0x88;
+
+/// The first tap of a turn: the next page above, and below it the foot of the
+/// page that is still being played, exactly where it was.
+///
+/// The change is made between two lines of music of the page being played, and
+/// the next page stops at its own last space above that. So no line of music
+/// is cut through on either.
+fn half_turned(page: &Fitted, next: &Fitted) -> Vec<u8> {
+    let span = page.rows.len();
+    let middle = page.rows.start + span / 2;
+    let cut = page.quietest(middle - span / 8..middle + span / 8, middle);
+    let end = next.quietest(cut.saturating_sub(span / 5)..cut, cut);
+    let width = page.width();
+    let mut grey = page.grey.clone();
+    let (above, below) = grey.split_at_mut(cut * width);
+    above.fill(u8::MAX);
+    above[..end * width].copy_from_slice(&next.grey[..end * width]);
+    let margin = width / 24;
+    let thick = (page.grey.len() / width.max(1) / 500).max(1);
+    let from = above.len() - (thick * width).min(above.len());
+    for row in above[from..]
+        .chunks_exact_mut(width)
+        .chain(below.chunks_exact_mut(width).take(thick))
+    {
+        row[margin..width - margin].fill(DIVIDER);
+    }
+    grey
 }
 
 /// The page the runtime drew, and how many the PDF has: four numbers, for the
@@ -428,8 +629,7 @@ fn music_span(picture: &Picture) -> Option<(u32, u32)> {
 /// the staves smaller than the whole page did. The crop is grown until it is
 /// as wide as the panel, by no more than the image crate allows. `None` when
 /// it is already wide enough or Staff width is off.
-fn zoomed_size(zoomed: bool, width: u32, height: u32, panel: i32) -> Option<(u32, u32)> {
-    let panel = u32::try_from(panel).ok()?;
+fn zoomed_size(zoomed: bool, width: u32, height: u32, panel: u32) -> Option<(u32, u32)> {
     if !zoomed || width == 0 || width >= panel {
         return None;
     }
@@ -549,5 +749,69 @@ mod tests {
         assert_eq!(zoomed_size(true, 714, 868, 1072), Some((1072, 1303)));
         assert_eq!(zoomed_size(true, 1102, 1403, 1072), None);
         assert_eq!(zoomed_size(false, 1072, 868, 1072), None);
+    }
+
+    /// Staves of five lines on white, one every `pitch` rows from `first`.
+    fn staves(first: u32, pitch: u32) -> Picture {
+        let (width, height) = (PANEL.0, PANEL.1);
+        let mut grey = vec![255_u8; (width * height) as usize];
+        for top in (first..height - 60).step_by(pitch as usize) {
+            for line in 0..5 {
+                let row = ((top + line * 10) * width) as usize;
+                grey[row + 60..row + width as usize - 60].fill(0);
+            }
+            // The bar line ties the five into one line of music.
+            for y in top..top + 41 {
+                grey[(y * width + 500) as usize] = 0;
+            }
+        }
+        Picture::from_grey(width, height, grey).expect("a page")
+    }
+
+    const PANEL: (u32, u32) = (1072, 1448);
+
+    #[test]
+    fn a_half_turn_shows_the_next_page_above_and_cuts_through_no_line_of_music() {
+        for (first, pitch) in [(40, 90), (71, 90), (25, 130), (60, 213)] {
+            let page = Fitted::new(&staves(40, 97), PANEL).expect("fits");
+            let next = Fitted::new(&staves(first, pitch), PANEL).expect("fits");
+            let turned = half_turned(&page, &next);
+            let width = PANEL.0 as usize;
+            let row = |grey: &[u8], y: usize| grey[y * width..(y + 1) * width].to_vec();
+            let divider = (0..1448)
+                .find(|y| turned[y * width + 536] == DIVIDER)
+                .expect("a line between the two");
+            assert!((543..=905).contains(&divider), "{divider}");
+            for y in divider + 8..1448 {
+                assert_eq!(row(&turned, y), row(&page.grey, y), "the foot moved at {y}");
+            }
+            // Above, whole staves of the next page and then nothing.
+            let printed = |grey: &[u8], to: usize| {
+                (0..to)
+                    .filter(|y| grey[y * width + 100] == 0)
+                    .collect::<Vec<_>>()
+            };
+            let above = printed(&turned, divider);
+            assert_eq!(above.len() % 5, 0, "a staff of the next page was cut");
+            assert_eq!(above, printed(&next.grey, divider)[..above.len()]);
+            assert!(above.len() >= 10, "{}", above.len());
+            // And whole staves of the page below.
+            let below = printed(&turned, 1448).len() - above.len();
+            assert_eq!(below % 5, 0, "a staff of the page was cut");
+        }
+    }
+
+    #[test]
+    fn pages_of_any_shape_are_shown_whole_and_a_blank_or_solid_one_turns_too() {
+        let shapes = [(300, 420), (2100, 900), (500, 2400), (1072, 1448)];
+        for (width, height) in shapes {
+            for shade in [0, 255] {
+                let grey = vec![shade; (width * height) as usize];
+                let page = Picture::from_grey(width, height, grey).expect("a page");
+                let fit = Fitted::new(&page, PANEL).expect("fits");
+                assert_eq!(fit.grey.len(), 1072 * 1448);
+                assert_eq!(half_turned(&fit, &fit).len(), 1072 * 1448);
+            }
+        }
     }
 }

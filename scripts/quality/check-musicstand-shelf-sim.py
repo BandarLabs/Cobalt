@@ -142,7 +142,7 @@ def main():
                 capture("musicstand-library")
                 drive("tap " + TITLE, "wait-for Turning pages", "tap Start playing", "wait 1000")
                 capture("musicstand-stand-page")
-                # The physical page button turns to the bottom half.
+                # The physical page button turns the top half.
                 drive("input gpio 1 194 1", "wait 1500")
                 capture("musicstand-half-turn")
                 drive("input gpio 1 193 1", "wait 1200")

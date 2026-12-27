@@ -59,7 +59,7 @@ const screenshots = {
   launcher: ["launcher.png", "Twelve apps on the Cobalt launcher, with Books, Browse, Settings and Kobo reader tabs below"],
   magnet: ["magnet.png", "The Kobo hall sensor responding to a magnet"],
   morse: ["morse.png", "A letter filling the Kobo screen while the front light sends Morse code"],
-  musicstand: ["musicstand.png", "Music Stand showing the opening of the Prelude from Bach's Cello Suite No. 1 at reading size."],
+  musicstand: ["musicstand.png", "Music Stand showing the first page of the Prelude from Bach's Cello Suite No. 1."],
   needles: ["needles.png", "Needles row counter showing the current row, section and repeat progress, with +1 row and Undo."],
   nonograms: ["nonograms.png", "A Nonograms puzzle with the selected square and its row and column clues highlighted."],
   panels: ["panels.png", "The Panels comic shelf with a cover and saved progress, page 3 of 4."],

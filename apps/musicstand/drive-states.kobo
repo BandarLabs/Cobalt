@@ -42,7 +42,8 @@ clean
 shot stand
 tap-at 536,724
 wait-for Staff width
-expect 1 of 2 · top half
+expect 1 of 2
+expect-missing half
 expect The whole page
 expect Not marked
 clean
@@ -51,30 +52,33 @@ shot stand-menu
 tap-id 4294967295
 wait-idle
 expect-missing Staff width
-# A turn moves half a page at a time, so the line being played stays in
-# sight, then on to the next page.
+# The first tap turns the top half, so the line being played stays in sight,
+# and the second goes on to the next page.
 tap-id next
 wait-idle
+shot stand-half-turned
 tap-at 536,460
-wait-for 1 of 2 · bottom half
+wait-for 1 of 2
 tap-id 4294967295
 wait-idle
 tap-id next
 wait-idle
 tap-at 536,460
-wait-for 2 of 2 · top half
+wait-for 2 of 2
 tap-id 4294967295
 wait-idle
 tap-id previous
 wait-idle
 tap-at 536,460
-wait-for 1 of 2 · bottom half
-# Staff width crops the margins; the switch says so and closes the menu.
+wait-for 1 of 2
+# Staff width crops the margins and shows the half that was being played; the
+# switch says so and closes the menu.
 tap Staff width
 wait-idle
 expect-missing Staff width
 tap-at 536,460
 wait-for Margins cropped, staves larger
+expect 1 of 2 · bottom half
 clean
 shot stand-zoomed
 # The corner mark is shown in the library beside the score.
@@ -117,12 +121,10 @@ wait-for-id next
 wait-idle
 tap-id 4294967295
 wait-for Setlists
-# Past the last half of the last page the stand says it is the end, rather
-# than taking the press and showing nothing.
+# Past the last page the stand says it is the end, rather than taking the
+# press and showing nothing.
 tap Gavotte
 wait-for-id next
-wait-idle
-tap-id next
 wait-idle
 tap-id next
 wait-idle
