@@ -127,8 +127,10 @@ enum Questions {
         panel.prompt = "Send"
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         panel.beginSheetModal(for: window) { response in
-            guard response == .OK, let url = panel.url else { return }
-            Drops.take(url, into: store)
+            Task { @MainActor in
+                guard response == .OK, let url = panel.url else { return }
+                Drops.take(url, into: store)
+            }
         }
     }
 }
@@ -316,9 +318,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let question = desk.tools.quitQuestion ?? store.quitQuestion {
             guard !quietly else { relaunching = false; return }
             Questions.alert(for: question).beginSheetModal(for: window.attachedSheet ?? window) { [weak self] response in
-                guard let self else { return }
-                guard response == .alertSecondButtonReturn else { self.relaunching = false; return }
-                self.startReplacement(target, quietly: false, confirmed: true)
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    guard response == .alertSecondButtonReturn else { self.relaunching = false; return }
+                    self.startReplacement(target, quietly: false, confirmed: true)
+                }
             }
         } else {
             startReplacement(target, quietly: quietly, confirmed: false)
@@ -414,9 +418,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard !agreedToLeave, let question = desk.tools.quitQuestion ?? store.quitQuestion else { return true }
         Questions.alert(for: question).beginSheetModal(for: sender) { [weak self] response in
-            guard response == .alertSecondButtonReturn else { return }
-            self?.agreedToLeave = true
-            sender.close()
+            Task { @MainActor [weak self] in
+                guard response == .alertSecondButtonReturn else { return }
+                self?.agreedToLeave = true
+                sender.close()
+            }
         }
         return false
     }
@@ -424,9 +430,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !agreedToLeave, let question = desk.tools.quitQuestion ?? store?.quitQuestion, let window, window.isVisible else { return .terminateNow }
         Questions.alert(for: question).beginSheetModal(for: window) { [weak self] response in
-            let leave = response == .alertSecondButtonReturn
-            self?.agreedToLeave = leave
-            sender.reply(toApplicationShouldTerminate: leave)
+            Task { @MainActor [weak self] in
+                let leave = response == .alertSecondButtonReturn
+                self?.agreedToLeave = leave
+                sender.reply(toApplicationShouldTerminate: leave)
+            }
         }
         return .terminateLater
     }
@@ -621,11 +629,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 panel.message = "Includes version numbers, item counts and file types. Excludes file contents, keys, full serial numbers and paths."
                 panel.prompt = "Save"
                 panel.beginSheetModal(for: window) { [weak self] response in
-                    guard response == .OK, let url = panel.url else { return }
-                    do {
-                        try text.write(to: url, atomically: true, encoding: .utf8)
-                    } catch {
-                        self?.say("Couldn’t save the report.", error.localizedDescription)
+                    Task { @MainActor [weak self] in
+                        guard response == .OK, let url = panel.url else { return }
+                        do {
+                            try text.write(to: url, atomically: true, encoding: .utf8)
+                        } catch {
+                            self?.say("Couldn’t save the report.", error.localizedDescription)
+                        }
                     }
                 }
             case .failure(let failure):
