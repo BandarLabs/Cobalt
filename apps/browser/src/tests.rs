@@ -3400,11 +3400,8 @@ fn only_visible_scrolled_links_open() {
         .unwrap();
     assert!(p.scroll_position() > 0);
     let metrics = runner.context().metrics();
-    let layout = runner
-        .app()
-        .screen(&metrics)
-        .build()
-        .layout_with(&metrics, &Chrome::measuring(true));
+    let screen = runner.app().screen(&metrics).build();
+    let layout = screen.layout_with(&metrics, &page_mode::drawn_around(&screen));
     let r = layout
         .nodes
         .iter()

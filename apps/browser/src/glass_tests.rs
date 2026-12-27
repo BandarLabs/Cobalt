@@ -861,14 +861,16 @@ fn text_is_as_large_on_a_reader_with_fewer_dots() {
 #[test]
 fn a_screen_is_filled_down_to_the_bar_and_the_next_begins_with_what_was_cut() {
     let page = "<!doctype html><meta name=viewport content='width=device-width'>
-        <style>* { margin: 0 } div { height: 400px }</style><h1>News</h1><div></div>
+        <style>* { margin: 0 } div { height: 440px }</style><h1>News</h1><div></div>
         <p style='font-size: 50px; line-height: 100px'>One<br>Two<br>Three<br>Four</p>
         <div></div><div></div>
         <p style='position: fixed; bottom: 0; height: 60px'><a href=/yes>Agree</a></p>";
     let mut reader = painted(&[(HOME, page), ("https://example.com/yes", "<h1>Agreed</h1>")]);
     let metrics = kobo_ui::CLARA_BW_METRICS;
     let screen = reader.runner.app().screen(&metrics).build();
-    let layout = screen.layout_with(&metrics, &kobo_ui::Chrome::measuring(true));
+    assert!(screen.reading, "the reader draws no clock above it");
+    let around = kobo_ui::Chrome::for_screen(&screen, false, None);
+    let layout = screen.layout_with(&metrics, &around);
     let picture = { layout.nodes.iter() }
         .find(|n| matches!(n.kind, kobo_ui::LayoutKind::Picture(_)))
         .unwrap();

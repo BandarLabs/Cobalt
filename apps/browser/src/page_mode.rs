@@ -60,6 +60,24 @@ pub(crate) fn frame(
     }
 }
 
+/// What the runtime draws around a screen. A page that is read has no strip
+/// with the clock above it, and measured with one it ended short of the bar.
+pub(crate) fn drawn_around(screen: &kobo_sdk::Screen) -> kobo_ui::Chrome {
+    if screen.reading {
+        kobo_ui::Chrome::for_screen(screen, false, None)
+    } else {
+        kobo_ui::Chrome::measuring(true)
+    }
+}
+
+/// How high the page is on a screen.
+pub(crate) fn height_on(screen: &kobo_sdk::Screen, metrics: &DisplayMetrics) -> Option<u32> {
+    let layout = screen.layout_with(metrics, &drawn_around(screen));
+    let mut all = layout.nodes.iter();
+    let page = all.find(|n| matches!(n.kind, kobo_ui::LayoutKind::Picture(HANDLE)))?;
+    u32::try_from(page.rect.height).ok()
+}
+
 // A page border or a solid banner can survive a bad CSS layout while
 // every word and image ends up off screen. Check the existing first raster
 // for detail within rows before replacing the readable document.
@@ -265,7 +283,7 @@ impl PageMode {
         .build();
         // Full bleed removes horizontal margins, but the last line and its
         // links must remain above the transport controls.
-        let layout = placeholder.layout_with(metrics, &kobo_ui::Chrome::measuring(true));
+        let layout = placeholder.layout_with(metrics, &drawn_around(&placeholder));
         let picture = layout
             .nodes
             .iter()
@@ -418,7 +436,7 @@ impl PageMode {
         ))
         .keyboard(keyboard, "Go")
         .build();
-        kobo_web_layout::picture_box(&preview, &self.metrics, HANDLE).map_or(1, |(_, room)| {
+        height_on(&preview, &self.metrics).map_or(1, |room| {
             if self.scroll_top.is_some() {
                 return room.min(height).max(1);
             }

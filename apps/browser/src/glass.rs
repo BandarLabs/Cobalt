@@ -5,7 +5,7 @@
 //! one screen at a time to be painted, and finds the element under a tap.
 
 use crate::decoder::Drawn;
-use crate::page_mode::{frame, pad_link_targets, PageMode, HANDLE};
+use crate::page_mode::{frame, height_on, pad_link_targets, PageMode, HANDLE};
 use kobo_paint::raster::{Bands, Last, Painter};
 use kobo_paint::scene::Target;
 use kobo_paint::{FontBook, Scene, Window};
@@ -376,8 +376,7 @@ impl Glass {
         ))
         .keyboard(keyboard, "Go")
         .build();
-        kobo_web_layout::picture_box(&preview, &self.metrics, HANDLE)
-            .map_or(1, |(_, room)| room.min(height).max(1))
+        height_on(&preview, &self.metrics).map_or(1, |room| room.min(height).max(1))
     }
 
     pub(crate) fn screen(
@@ -408,8 +407,7 @@ impl Glass {
         let (width, height) = self.room;
         let picture = TilePicture::new(HANDLE, width, height);
         let preview = below(above.unframed_picture(picture, 500)).build();
-        kobo_web_layout::picture_box(&preview, &self.metrics, HANDLE)
-            .map_or(1, |(_, room)| room.min(height).max(1))
+        height_on(&preview, &self.metrics).map_or(1, |room| room.min(height).max(1))
     }
     /// The page at that height, with all on it that can be tapped.
     pub(crate) fn between(&self, builder: ScreenBuilder, height: u32) -> ScreenBuilder {
