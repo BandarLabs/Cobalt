@@ -317,7 +317,8 @@ pub fn is_waiting(vm: &mut Vm, doc: NodeId) -> bool {
 
 /// Reads a `style` element that came into a document or has other text now.
 pub fn style(vm: &mut Vm, n: NodeId) -> Res<()> {
-    if !page(vm).dom.node(n).connected {
+    let dom = &page(vm).dom;
+    if !dom.node(n).connected || dom.is_being_read(n) {
         return Ok(());
     }
     if !is_css(attr(vm, n, "type")) {

@@ -56,6 +56,12 @@ pub struct Options {
     pub zone_data: fn(&str) -> Option<Vec<u8>>,
     /// `navigator.onLine` at the start.
     pub online: bool,
+    /// The page is on a computer with a mouse and a screen that changes at
+    /// once, and not on a reader that is touched. Pages ask, and many bring
+    /// what they have for phones where there is only a finger.
+    pub desk: bool,
+    /// What `navigator.platform` says. It has to fit `user_agent`.
+    pub platform: String,
     /// Lays the page out for its scripts, with text as wide as these fonts
     /// say. `None` for no layout, unless the program puts one in with
     /// [`LivePage::set_layout`]. [`kobo_flow::Average`] will do for a start.
@@ -132,11 +138,13 @@ impl Default for Options {
             slice: None,
             frame: Duration::from_millis(125),
             headers: Vec::new(),
-            user_agent: "Mozilla/5.0 (Linux; E-Reader) Browse/1.0".into(),
+            user_agent: "Mozilla/5.0 (X11; Linux armv7l) Browse/1.0".into(),
             languages: vec!["en-US".into(), "en".into()],
             zone: Rc::new(Zone::utc()),
             zone_data: |_| None,
             online: true,
+            desk: false,
+            platform: "Linux armv7l".into(),
             fonts: None,
             book: None,
             hyphens: None,

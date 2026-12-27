@@ -55,6 +55,7 @@ pub use upload::Upload;
 use kobo_protocol::{TaskError, MAX_TASK_URL_LEN};
 use moment::Moment;
 use std::borrow::Cow;
+use std::cell::{OnceCell, RefCell};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -98,17 +99,36 @@ fn connect_attempt(pass: u32) -> Duration {
 /// A request head is small and must not pin application shutdown.
 const REQUEST_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a server has to finish the handshake once it can be reached.
+///
+/// It was as short as the time for a request head. A connection that loses
+/// packets sends each of them again after a second, then two, then four, and
+/// was given up while the answer was on its way.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a connection may take to be ready before a second one is opened
+/// beside it, and whichever is ready first is used.
+///
+/// Two connections to one server may take different ways through the network,
+/// and when one of those loses most of what it carries the other is often
+/// good. Long enough that a slow radio or a satellite does not pay for two
+/// handshakes each time.
+const SPARE_AFTER: Duration = Duration::from_secs(2);
+
 /// DNS can return many addresses; attempting an unbounded list would turn one
 /// application task into an unbounded number of sockets.
 const MAX_RESOLVED_ADDRESSES: usize = 8;
 
 /// Blocking system resolution is confined to this many process-wide workers.
-/// A web page names some eight hosts, most of them at the same moment.
-const RESOLVER_WORKERS: usize = 4;
+///
+/// A web page names some eight hosts, and one with advertisements forty, most
+/// of them at the same moment. Where a question or its answer is lost the
+/// system asks again only after seconds, and four such names used to hold up
+/// all the others. A worker that has nothing to do costs a few kilobytes.
+const RESOLVER_WORKERS: usize = 12;
 
 /// Canceled lookups can wait behind a blocked resolver, but never without a
-/// strict process-wide bound. One that finds no room fails, so there is room
-/// for everything that two applications may have at work.
+/// strict process-wide bound. One that finds no room waits outside.
 const RESOLVER_QUEUE: usize = 24;
 
 /// How long a server that has accepted the connection may stay silent.
@@ -121,6 +141,10 @@ const RESOLVER_QUEUE: usize = 24;
 /// project generates failed as "the network was too slow to answer" -- which
 /// was the runtime giving up, not the network.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// How often somebody looks for room in the resolver's queue, which is hardly
+/// ever full.
+const RESOLVER_ROOM_POLL: Duration = Duration::from_millis(20);
 
 /// How often a blocking socket wakes to notice task cancellation.
 const IO_POLL: Duration = Duration::from_millis(250);
@@ -225,7 +249,7 @@ const MAX_RESPONSE_HEADERS: usize = 64;
 const MAX_REDIRECTS: usize = 5;
 
 /// A URL split into the parts a request needs.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Address {
     pub host: String,
     pub port: u16,
@@ -2215,24 +2239,151 @@ fn request_shared(
     Err(NotShared::Alone(None))
 }
 
-/// Opens a socket to `address`.
-///
-/// Name resolution runs in a fixed-size service because the standard resolver
-/// has no cancellation API. The application task polls its bounded reply and
-/// performs socket attempts in short intervals, so either phase can stop
-/// promptly without creating an unbounded number of resolver threads.
+/// Opens a connection to `address` that is ready for a request.
 fn connect(
     address: &Address,
     reach: Reach,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Held, TaskError> {
-    connect_with(tls_config()?, address, reach, cancelled)
+    connect_ready(&tls_config()?, address, reach, cancelled)?.ok_or(TaskError::Unreachable)
 }
 
+/// A second connection that is being opened because the first one takes long.
+struct Spare {
+    ready: Receiver<Result<Option<Held>, TaskError>>,
+    /// Nobody wants it any more.
+    stop: Arc<AtomicBool>,
+}
+
+impl Spare {
+    fn open(
+        config: &Arc<rustls::ClientConfig>,
+        address: &Address,
+        reach: Reach,
+    ) -> std::io::Result<Self> {
+        let (tell, ready) = sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let is_stopped = Arc::clone(&stop);
+        let (config, address) = (Arc::clone(config), address.clone());
+        thread::Builder::new()
+            .name("kobo-spare".to_owned())
+            .spawn(move || {
+                let cancelled = || is_stopped.load(Ordering::SeqCst);
+                // From the next address on, which often is one of the other
+                // kind. The first may lead nowhere from here.
+                let _ = tell.send(shake_hands(config, &address, reach, 1, &cancelled));
+            })?;
+        Ok(Self { ready, stop })
+    }
+}
+
+impl Drop for Spare {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Opens a connection and finishes its handshake, with the help of a second
+/// one if that takes long. `None` where the server can be reached and does not
+/// speak this protocol, or not with what was offered.
+fn connect_ready(
+    config: &Arc<rustls::ClientConfig>,
+    address: &Address,
+    reach: Reach,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Held>, TaskError> {
+    let began = Instant::now();
+    let spare: OnceCell<Option<Spare>> = OnceCell::new();
+    let won: RefCell<Option<Held>> = RefCell::new(None);
+    // Whoever opens the first asks this several times a second. So there is no
+    // other thread as long as all goes well.
+    let is_over = || {
+        if cancelled() || won.borrow().is_some() {
+            return true;
+        }
+        if began.elapsed() < SPARE_AFTER {
+            return false;
+        }
+        let spare = spare.get_or_init(|| Spare::open(config, address, reach).ok());
+        match spare.as_ref().map(|spare| spare.ready.try_recv()) {
+            Some(Ok(Ok(Some(held)))) => {
+                *won.borrow_mut() = Some(held);
+                true
+            }
+            _ => false,
+        }
+    };
+    let first = shake_hands(Arc::clone(config), address, reach, 0, &is_over);
+    // What has come of it in the meantime is as good as the first, unless
+    // that got there after all.
+    if matches!(first, Ok(Some(_)) | Err(TaskError::Denied)) {
+        return first;
+    }
+    if let Some(held) = won.take() {
+        return Ok(Some(held));
+    }
+    while let Some(spare) = spare.get().and_then(Option::as_ref) {
+        if cancelled() {
+            return Err(TaskError::TimedOut);
+        }
+        match spare.ready.recv_timeout(IO_POLL) {
+            Ok(Ok(Some(held))) => return Ok(Some(held)),
+            Ok(_) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+    first
+}
+
+/// One connection, from the lookup of its host to the end of its handshake.
+fn shake_hands(
+    config: Arc<rustls::ClientConfig>,
+    address: &Address,
+    reach: Reach,
+    turn: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Held>, TaskError> {
+    let mut held = connect_with(config, address, reach, turn, cancelled)?;
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    while held.connection.is_handshaking() {
+        if cancelled() || Instant::now() >= deadline {
+            return Err(TaskError::TimedOut);
+        }
+        match held.connection.complete_io(&mut held.socket) {
+            Ok(_) => {}
+            Err(error) if is_a_pause(&error) => {}
+            // Nothing that is offered makes a certificate better.
+            Err(error) if is_about_the_certificate(&error) => return Err(TaskError::Unreachable),
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(Some(held))
+}
+
+fn is_a_pause(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    matches!(error.kind(), WouldBlock | TimedOut | Interrupted)
+}
+
+fn is_about_the_certificate(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(|error| matches!(error, rustls::Error::InvalidCertificate(_)))
+}
+
+/// Opens a socket to `address`, beginning with the so-manieth of those that
+/// its host has.
+///
+/// Name resolution runs in a fixed-size service because the standard resolver
+/// has no cancellation API. The application task polls its bounded reply and
+/// performs socket attempts in short intervals, so either phase can stop
+/// promptly without creating an unbounded number of resolver threads.
 fn connect_with(
     config: Arc<rustls::ClientConfig>,
     address: &Address,
     reach: Reach,
+    turn: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Held, TaskError> {
     if cancelled() {
@@ -2253,7 +2404,7 @@ fn connect_with(
     // asked which kind of failure it was, because a name that will not resolve
     // and a socket that will not open are the same event on a reader whose
     // radio is off, and different events on one that is on a network.
-    let socket = connect_socket(address, reach, cancelled)?;
+    let socket = connect_socket(address, reach, turn, cancelled)?;
     if cancelled() {
         return Err(TaskError::TimedOut);
     }
@@ -2391,6 +2542,7 @@ fn public_destinations(addresses: &[SocketAddr]) -> Result<(), TaskError> {
 fn connect_socket(
     address: &Address,
     reach: Reach,
+    turn: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<TcpStream, TaskError> {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
@@ -2401,13 +2553,40 @@ fn connect_socket(
         }
     }
     let resolver = resolver_service()?;
-    let dial = |found: &[SocketAddr]| connect_resolved(found, deadline, cancelled);
+    let dial = |found: &[SocketAddr]| {
+        let mut found = found.to_vec();
+        let turn = turn % found.len().max(1);
+        found.rotate_left(turn);
+        connect_resolved(&found, deadline, cancelled)
+    };
     if reach == Reach::Public {
         let found = resolve_for_connection(resolver, address, reach, deadline, cancelled)?;
         return dial(&found);
     }
     let look_up = || resolve_addresses(resolver, address, deadline, cancelled);
-    connect_by_name(&names::NAMES, address, reach, &look_up, cancelled, &dial)
+    let socket = connect_by_name(&names::NAMES, address, reach, &look_up, cancelled, &dial)?;
+    if let Ok(peer) = socket.peer_addr() {
+        names::NAMES.prefer(&(address.host.clone(), address.port), peer);
+    }
+    Ok(socket)
+}
+
+/// Puts addresses of both kinds in turn, beginning with the kind that the
+/// system has put first.
+///
+/// All of one kind came before any of the other. On a network where one kind
+/// leads nowhere, a host with four such addresses cost two seconds for each
+/// connection, and one with eight was never reached.
+fn in_turn(addresses: impl Iterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut addresses = addresses.peekable();
+    let first_kind = addresses.peek().is_some_and(SocketAddr::is_ipv6);
+    let (first, second): (Vec<_>, Vec<_>) =
+        addresses.partition(|address| address.is_ipv6() == first_kind);
+    (0..first.len().max(second.len()))
+        .flat_map(|at| first.get(at).into_iter().chain(second.get(at)))
+        .take(MAX_RESOLVED_ADDRESSES)
+        .copied()
+        .collect()
 }
 
 /// Connects to a host whose addresses may be known from a moment ago.
@@ -2472,12 +2651,8 @@ struct ResolverService {
 
 impl ResolverService {
     fn system() -> Option<Self> {
-        let resolver: Arc<Resolver> = Arc::new(|host, port| {
-            (host, port)
-                .to_socket_addrs()
-                .map_err(|_| ())
-                .map(|addresses| addresses.take(MAX_RESOLVED_ADDRESSES).collect())
-        });
+        let resolver: Arc<Resolver> =
+            Arc::new(|host, port| (host, port).to_socket_addrs().map_err(|_| ()).map(in_turn));
         Self::with_resolver(&resolver, RESOLVER_WORKERS, RESOLVER_QUEUE)
     }
 
@@ -2587,10 +2762,23 @@ fn resolve_addresses(
         stop: Arc::clone(&stop),
         reply,
     };
-    match service.sender.try_send(job) {
-        Ok(()) => {}
-        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-            return Err(TaskError::Unreachable);
+    // A full queue says nothing about the host. It used to be reported as one
+    // that cannot be reached.
+    let mut waiting = Some(job);
+    while let Some(job) = waiting.take() {
+        match service.sender.try_send(job) {
+            Ok(()) => {}
+            Err(TrySendError::Disconnected(_)) => return Err(TaskError::Unreachable),
+            Err(TrySendError::Full(job)) => {
+                if cancelled() {
+                    return Err(TaskError::TimedOut);
+                }
+                if Instant::now() >= deadline {
+                    return Err(could_not_connect());
+                }
+                thread::sleep(RESOLVER_ROOM_POLL);
+                waiting = Some(job);
+            }
         }
     }
     loop {
@@ -3230,6 +3418,26 @@ mod tests {
     }
 
     #[test]
+    fn addresses_of_both_kinds_are_tried_in_turn() {
+        let at = |ip: &str| super::SocketAddr::new(ip.parse().unwrap(), 443);
+        let six = |last: u8| at(&format!("2001:db8::{last}"));
+        let four = |last: u8| at(&format!("192.0.2.{last}"));
+        let turns = |all: Vec<super::SocketAddr>| super::in_turn(all.into_iter());
+        assert_eq!(
+            turns(vec![six(1), six(2), six(3), four(1), four(2)]),
+            [six(1), four(1), six(2), four(2), six(3)]
+        );
+        assert_eq!(
+            turns(vec![four(1), four(2), six(1)]),
+            [four(1), six(1), four(2)]
+        );
+        assert_eq!(turns(vec![four(2), four(1)]), [four(2), four(1)]);
+        assert!(turns(Vec::new()).is_empty());
+        // As many of one kind as are ever tried leave room for the other.
+        assert!(turns((0..9).map(six).chain([four(1)]).collect()).contains(&four(1)));
+    }
+
+    #[test]
     fn a_kept_connection_serves_only_what_asks_for_no_more_than_was_checked() {
         use super::Reach::{Anywhere, NotHome, Public};
         for (kept, asked, serves) in [
@@ -3447,15 +3655,11 @@ mod tests {
             .map(|caller| caller.join().expect("resolver caller"))
             .collect::<Vec<_>>();
         assert!(cancelled_at.elapsed() < Duration::from_secs(1));
-        let waiting = results
+        // Also those for which there was no room in the queue: nobody has
+        // found out anything about their hosts.
+        assert!(results
             .iter()
-            .filter(|result| matches!(result, Err(TaskError::TimedOut)))
-            .count();
-        assert!((WORKERS..=WORKERS + QUEUE).contains(&waiting));
-        assert!(results.iter().all(|result| matches!(
-            result,
-            Err(TaskError::TimedOut | TaskError::Unreachable | TaskError::Offline)
-        )));
+            .all(|result| matches!(result, Err(TaskError::TimedOut))));
         assert_eq!(maximum.load(Ordering::SeqCst), WORKERS);
         assert_eq!(live.load(Ordering::SeqCst), WORKERS);
 

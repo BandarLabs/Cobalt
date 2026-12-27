@@ -1,6 +1,7 @@
 //! `performance`: the page's clock, and the marks and measures scripts make
 //! with it.
 
+use crate::as_owner;
 use crate::conv;
 use crate::error::dom_error;
 use crate::event::EVENT_TARGET;
@@ -326,60 +327,89 @@ pub static PERFORMANCE: Interface = Interface {
     name: "Performance",
     parent: Some(&EVENT_TARGET),
     attrs: &[
-        ro("timeOrigin", |vm, c| {
-            this_single(vm, c, &PERFORMANCE)?;
-            Ok(Value::num(part(vm).origin))
-        }),
-        ro("timing", |vm, c| {
-            this_single(vm, c, &PERFORMANCE)?;
-            Ok(part(vm).singles[1])
-        }),
-        ro("navigation", |vm, c| {
-            this_single(vm, c, &PERFORMANCE)?;
-            Ok(part(vm).singles[2])
-        }),
+        ro(
+            "timeOrigin",
+            as_owner!(|vm, c| {
+                this_single(vm, c, &PERFORMANCE)?;
+                Ok(Value::num(part(vm).origin))
+            }),
+        ),
+        ro(
+            "timing",
+            as_owner!(|vm, c| {
+                this_single(vm, c, &PERFORMANCE)?;
+                Ok(part(vm).singles[1])
+            }),
+        ),
+        ro(
+            "navigation",
+            as_owner!(|vm, c| {
+                this_single(vm, c, &PERFORMANCE)?;
+                Ok(part(vm).singles[2])
+            }),
+        ),
     ],
     methods: &[
-        op("now", 0, |vm, c| {
-            this_single(vm, c, &PERFORMANCE)?;
-            Ok(Value::num(page(vm).time()))
-        }),
-        op("getEntries", 0, entries).with(0),
-        op("getEntriesByType", 1, entries).with(1),
-        op("getEntriesByName", 1, entries).with(2),
-        op("mark", 1, |vm, c| {
-            this_single(vm, c, &PERFORMANCE)?;
-            let e = read_mark(vm, c)?;
-            let o = new_object(vm, &PERFORMANCE_MARK, e);
-            add(vm, o)?;
-            Ok(o.into())
-        }),
-        op("clearMarks", 0, clear).with(0),
-        op("measure", 1, measure),
-        op("clearMeasures", 0, clear).with(1),
-        op("clearResourceTimings", 0, |vm, c| {
-            this_single(vm, c, &PERFORMANCE)?;
-            part(vm).trips.clear();
-            let mut list = std::mem::take(&mut part(vm).entries);
-            list.retain(|&o| {
-                let e = vm.host_data::<Entry>(o.into());
-                e.is_some_and(|e| e.kind != "resource")
-            });
-            part(vm).entries = list;
-            Ok(Value::UNDEFINED)
-        }),
-        op("setResourceTimingBufferSize", 1, |vm, c| {
-            this_single(vm, c, &PERFORMANCE)?;
-            need(vm, c, 1)?;
-            let most = c.arg(vm, 0);
-            let most = conv::unsigned_long(vm, most)?;
-            part(vm).most = Some(most as usize);
-            Ok(Value::UNDEFINED)
-        }),
-        op("toJSON", 0, |vm, c| {
-            this_single(vm, c, &PERFORMANCE)?;
-            json(vm, c.this, &["timeOrigin", "timing", "navigation"])
-        }),
+        op(
+            "now",
+            0,
+            as_owner!(|vm, c| {
+                this_single(vm, c, &PERFORMANCE)?;
+                Ok(Value::num(page(vm).time()))
+            }),
+        ),
+        op("getEntries", 0, as_owner!(entries)).with(0),
+        op("getEntriesByType", 1, as_owner!(entries)).with(1),
+        op("getEntriesByName", 1, as_owner!(entries)).with(2),
+        op(
+            "mark",
+            1,
+            as_owner!(|vm, c| {
+                this_single(vm, c, &PERFORMANCE)?;
+                let e = read_mark(vm, c)?;
+                let o = new_object(vm, &PERFORMANCE_MARK, e);
+                add(vm, o)?;
+                Ok(o.into())
+            }),
+        ),
+        op("clearMarks", 0, as_owner!(clear)).with(0),
+        op("measure", 1, as_owner!(measure)),
+        op("clearMeasures", 0, as_owner!(clear)).with(1),
+        op(
+            "clearResourceTimings",
+            0,
+            as_owner!(|vm, c| {
+                this_single(vm, c, &PERFORMANCE)?;
+                part(vm).trips.clear();
+                let mut list = std::mem::take(&mut part(vm).entries);
+                list.retain(|&o| {
+                    let e = vm.host_data::<Entry>(o.into());
+                    e.is_some_and(|e| e.kind != "resource")
+                });
+                part(vm).entries = list;
+                Ok(Value::UNDEFINED)
+            }),
+        ),
+        op(
+            "setResourceTimingBufferSize",
+            1,
+            as_owner!(|vm, c| {
+                this_single(vm, c, &PERFORMANCE)?;
+                need(vm, c, 1)?;
+                let most = c.arg(vm, 0);
+                let most = conv::unsigned_long(vm, most)?;
+                part(vm).most = Some(most as usize);
+                Ok(Value::UNDEFINED)
+            }),
+        ),
+        op(
+            "toJSON",
+            0,
+            as_owner!(|vm, c| {
+                this_single(vm, c, &PERFORMANCE)?;
+                json(vm, c.this, &["timeOrigin", "timing", "navigation"])
+            }),
+        ),
     ],
     ..INTERFACE
 };

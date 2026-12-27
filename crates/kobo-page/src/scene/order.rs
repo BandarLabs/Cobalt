@@ -608,7 +608,7 @@ impl Painter<'_, '_> {
         f.border.size[1] -= down;
         let mut of = Of(self.vm);
         let sink = &mut self.sinks[self.on];
-        boxes::background(sink, skin, &f, None, &mut of);
+        boxes::grounds(sink, skin, &f, None, &mut of);
         let edge = f.shape(skin, Area::Border);
         let [x, y] = f.border.at;
         let [w, h] = f.border.size;

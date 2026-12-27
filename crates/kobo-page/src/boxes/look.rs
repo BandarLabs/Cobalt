@@ -46,8 +46,9 @@ pub enum Trade {
     File,
     /// A list of which several lines are seen.
     List,
-    /// Tick boxes and what else has no text.
+    /// Tick boxes, and what else has no text.
     Tick,
+    Slider,
     Swatch,
     /// What is laid out as one thing, such as a picture.
     Thing,
@@ -56,11 +57,31 @@ pub enum Trade {
     /// Shown over the page.
     Top,
     Pseudo,
+    /// In a document that is read as in old times: its body, a cell, and what
+    /// has margins by itself that those do not show at their start, or neither
+    /// at their start nor at their end.
+    OldBody,
+    OldCell,
+    Spaced,
+    Paragraph,
+}
+/// Edges are drawn in whole dots of the panel, and take as much room as is
+/// drawn. A thin one is at least one dot.
+fn whole_dots(wide: f32, scale: f32) -> f32 {
+    let dots = wide * scale;
+    // A width that is only a sum of parts may come out a little too small.
+    match (dots + 0.001).floor() {
+        whole if whole.is_finite() && scale > 0.0 && wide > 0.0 => whole.max(1.0) / scale,
+        _ => wide,
+    }
 }
 impl Trade {
     fn is_one_thing(self) -> bool {
         use Trade::*;
-        matches!(self, Drawing | Field | File | List | Tick | Swatch | Thing)
+        matches!(
+            self,
+            Drawing | Field | File | List | Tick | Slider | Swatch | Thing
+        )
     }
     /// How it is laid out, whatever its styles say.
     fn fit(self, display: Display) -> Display {
@@ -989,7 +1010,8 @@ fn make(
                 } else if let Some(i) = side(name, "padding-") {
                     s.padding[i] = c.len(name);
                 } else if let Some(i) = side(name, "border-") {
-                    s.border[i] = c.px(&format!("border-{}-width", SIDES[i]));
+                    let wide = c.px(&format!("border-{}-width", SIDES[i]));
+                    s.border[i] = whole_dots(wide, page(c.vm).options.scale as f32);
                 }
             }
         }
@@ -1094,7 +1116,9 @@ fn make(
     match trade {
         // The window shows what would be cut off here.
         Trade::Root => s.overflow = [Overflow::Visible; 2],
-        Trade::Body if up.is_some_and(|u| u.overflow == [Overflow::Visible; 2]) => {
+        Trade::Body | Trade::OldBody
+            if up.is_some_and(|u| u.overflow == [Overflow::Visible; 2]) =>
+        {
             s.overflow = [Overflow::Visible; 2];
         }
         Trade::Button => {
@@ -1107,11 +1131,27 @@ fn make(
         Trade::Field => s.stands = Stands::Middle,
         Trade::File => s.stands = Stands::Top,
         Trade::List => s.stands = Stands::Above(4.0),
-        Trade::Tick => s.stands = Stands::Border,
+        Trade::Tick | Trade::Slider => s.stands = Stands::Border,
         Trade::Swatch => s.stands = Stands::Contents,
         // Unlike other pictures it may be made as narrow as its room is.
         Trade::Drawing if is_item && s.min[0] == Len::Auto => s.min[0] = Len::Px(0.0),
         _ => {}
+    }
+    if trade == Trade::Tick && !d.bare {
+        // One that looks as it does by itself has an edge of its own. A page
+        // that gives it another also gives it room for its own drawing, which
+        // is not to be seen until it takes the usual looks away.
+        s.border = [0.0; 4];
+        s.padding = [Len::Px(0.0); 4];
+    }
+    s.sheds = matches!(trade, Trade::OldBody | Trade::OldCell);
+    if matches!(trade, Trade::Spaced | Trade::Paragraph) {
+        // Those that the page asks for are shown everywhere.
+        let mut is_own = |a, b| !cascade::is_authored(c.vm, k, &[props::id(a), props::id(b)]);
+        s.soft = [
+            is_own("margin-top", "margin-block-start"),
+            trade == Trade::Paragraph && is_own("margin-bottom", "margin-block-end"),
+        ];
     }
     // An item without a mark is a block like others: with nothing in it, it
     // takes no room.

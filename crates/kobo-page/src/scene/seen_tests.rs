@@ -538,3 +538,11 @@ fn what_a_page_hides_from_others_is_not_drawn_as_it_is() {
     let first = signs.next().and_then(|s| s.split(',').next()).unwrap_or("");
     assert_eq!(signs.filter(|s| s.starts_with(first)).count(), 3, "{all}");
 }
+#[test]
+fn a_box_with_a_title_on_its_edge_has_a_shadow_too() {
+    let s = Seen::of(
+        "<fieldset style='margin:0;border:0;padding:0;width:50px;height:50px;
+         box-shadow:10px 10px #000'><legend>a</legend></fieldset>",
+    );
+    assert_eq!((s.grey(55, 40), s.grey(65, 40)), (0, 255));
+}

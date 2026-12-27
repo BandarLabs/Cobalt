@@ -463,6 +463,7 @@ impl Scripted {
             // One for each page, as pages bring faces along.
             book: Some(Rc::new(FontBook::new())),
             headers: said,
+            user_agent: crate::agent::of(&url.to_string()).into(),
             popups: true,
             shows_windows: true,
             // Charts, posts and questions about cookies come from other sites.

@@ -332,6 +332,10 @@ impl TreeSink for Sink {
                 } else {
                     script_flag::PARSED | script_flag::NOT_ASYNC
                 };
+            } else if e.name.local == local_name!("style") && e.name.ns == ns!(html) {
+                // Only of this kind the parser always says when it ends. One
+                // in a drawing may be left behind without a word.
+                e.script = script_flag::OPEN;
             }
         }
         if let Some(is) = is {
@@ -437,6 +441,7 @@ impl TreeSink for Sink {
         if is_option {
             self.tree().show_option(*node);
         }
+        self.dom.borrow_mut().closed(*node);
         self.closed.borrow_mut().push(*node);
     }
     fn get_template_contents(&self, target: &NodeId) -> NodeId {

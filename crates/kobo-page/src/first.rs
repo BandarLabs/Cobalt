@@ -7,10 +7,10 @@
 //! a long menu has as many as a story.
 
 use crate::css::cascade;
-use crate::flow::{self, Shown};
+use crate::flow::{self, Shown, Source};
 use crate::page::{page, Page, Part};
 use crate::reader::{self, Stage};
-use kobo_dom::NodeId;
+use kobo_dom::{local_name, NodeId};
 use kobo_flow::style::Overflow;
 use kobo_flow::{Id, Kind};
 use kobo_js::Vm;
@@ -320,7 +320,9 @@ fn is_there(vm: &mut Vm, is_read: bool, rests: bool) -> (bool, f32) {
     let mut more = MORE[1];
     let seen = flow::read(vm, |vm, tree| {
         let d = tree.page()?;
-        let (reached, wanted) = (place(d)?, DOWN * d.view()[1]);
+        // All there is may have a place of its own.
+        let reached = place(d).unwrap_or(0.0);
+        let wanted = DOWN * d.view()[1];
         let is_far = reached >= wanted;
         more = (wanted / reached.max(1.0)).clamp(MORE[0], MORE[1]);
         if !is_far && !is_read {
@@ -334,7 +336,7 @@ fn is_there(vm: &mut Vm, is_read: bool, rests: bool) -> (bool, f32) {
         let is_enough = lines(vm, d, d.view()[1], wanted) >= wanted;
         // Text that begins below the screen is all there is when nothing more
         // comes.
-        Some(is_enough || rests && lines(vm, d, f32::INFINITY, 1) > 0)
+        Some(is_enough || rests && (lines(vm, d, f32::INFINITY, 1) > 0 || has_marks(vm, d)))
     });
     (seen.flatten() == Some(true), more)
 }
@@ -396,6 +398,51 @@ fn lines(vm: &mut Vm, d: Shown, end: f32, most: usize) -> usize {
     }
     found.len()
 }
+/// Whether there is anything on the screen but text: a picture, or a box that
+/// has a colour or an edge. The colour of the page itself is not anything.
+///
+/// Some pages never have more, and some have only a grey shape for what a
+/// script never brings. Whoever waits for one should still see that it is there.
+fn has_marks(vm: &mut Vm, d: Shown) -> bool {
+    let mut open = HashSet::new();
+    let mut work: Vec<Id> = d.root().into_iter().collect();
+    while let Some(id) = work.pop() {
+        work.extend(d.kids(id).iter().rev());
+        let is_picture = matches!(d.kind(id), Kind::Replaced(_));
+        if !is_picture && !matches!(d.kind(id), Kind::Box) || d.is_in_lines(id) && !is_picture {
+            continue;
+        }
+        let [x, y, w, h] = d.rect(id);
+        let is_on = x + w > 0.0 && x < d.view()[0] && y + h > 0.0 && y < d.view()[1];
+        if !is_on || w <= 1.0 || h <= 1.0 {
+            continue;
+        }
+        let is_drawn = is_picture
+            || match d.source(id) {
+                Some(Source::Element(n)) => !is_page(vm, n) && has_colour(vm, d, id),
+                _ => false,
+            };
+        if is_drawn && is_seen(vm, d, id, &mut open) {
+            return true;
+        }
+    }
+    false
+}
+/// Whether an element is the page as a whole, whose colour lies behind all.
+fn is_page(vm: &mut Vm, n: NodeId) -> bool {
+    let whole = [local_name!("html"), local_name!("body")];
+    whole.iter().any(|name| page(vm).dom.is_html(n, name))
+}
+fn has_colour(vm: &mut Vm, d: Shown, id: Id) -> bool {
+    let Some(k) = d.key(vm, id) else {
+        return false;
+    };
+    let colour = cascade::named(vm, k, "background-color");
+    let colour = crate::scene::read::color(&colour);
+    colour.is_some_and(|c| c.0[3] > 0)
+        || &*cascade::named(vm, k, "background-image") != "none"
+        || d.place(id).border.iter().any(|e| *e > 0.0)
+}
 /// Whether text is not hidden, by itself or by something it is in. Pages often
 /// hide all of themselves until a script has run, and have text for those who
 /// listen to them in boxes of one dot.
@@ -408,10 +455,15 @@ fn is_seen(vm: &mut Vm, d: Shown, id: Id, open: &mut HashSet<Id>) -> bool {
     }
     let mut at = d.parent(id);
     let mut way = Vec::new();
+    // What has a place of its own is only cut by what it is measured from, and
+    // by what that is in. Often it is all there is, in a page of no height.
+    let mut until = None;
     while at != kobo_flow::PAGE && !open.contains(&at) {
         let look = d.look(at);
         let [w, h] = d.place(at).size;
-        let is_cut = look.overflow != [Overflow::Visible; 2] && !d.is_in_lines(at);
+        until = until.filter(|&u| u != at);
+        let is_cut =
+            until.is_none() && look.overflow != [Overflow::Visible; 2] && !d.is_in_lines(at);
         if is_cut && (w <= 1.0 || h <= 1.0) {
             return false;
         }
@@ -420,7 +472,10 @@ fn is_seen(vm: &mut Vm, d: Shown, id: Id, open: &mut HashSet<Id>) -> bool {
                 return false;
             }
         }
-        way.push(at);
+        if until.is_none() {
+            way.push(at);
+            until = look.is_out().then(|| d.place(at).holder);
+        }
         at = d.parent(at);
     }
     open.extend(way);

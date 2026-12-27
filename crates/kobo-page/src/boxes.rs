@@ -559,6 +559,9 @@ pub fn fonts_changed(p: &mut Page) {
         b.docs.clear();
         b.recs.clear();
         b.all = true;
+        // Who shows the page goes by this number, and a page that rests would
+        // stay as it was painted before the font came.
+        p.dom.version += 1;
         crate::layout::changed(p);
     }
 }
@@ -1813,18 +1816,34 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
     let Some(e) = e.filter(|e| e.name.ns == ns!(html)) else {
         return Trade::Plain;
     };
+    let is_old = || {
+        let d = p.dom.document(p.dom.node(n).doc);
+        d.is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks)
+    };
     match &*e.name.local {
         "body"
             if p.dom
                 .parent(up)
                 .is_some_and(|d| p.dom.document(d).is_some()) =>
         {
-            Trade::Body
+            match is_old() {
+                true => Trade::OldBody,
+                false => Trade::Body,
+            }
+        }
+        "td" | "th" if is_old() => Trade::OldCell,
+        "p" | "pre" | "listing" | "plaintext" | "xmp" if is_old() => Trade::Paragraph,
+        "blockquote" | "dir" | "dl" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "menu" | "ol"
+        | "ul"
+            if is_old() =>
+        {
+            Trade::Spaced
         }
         "button" => Trade::Button,
         "input" => match crate::forms::input_type(&p.dom, n) {
             Type::Submit | Type::Reset | Type::Button => Trade::Button,
-            Type::Checkbox | Type::Radio | Type::Range => Trade::Tick,
+            Type::Checkbox | Type::Radio => Trade::Tick,
+            Type::Range => Trade::Slider,
             Type::Color => Trade::Swatch,
             Type::File => Trade::File,
             Type::Image | Type::Hidden => Trade::Thing,

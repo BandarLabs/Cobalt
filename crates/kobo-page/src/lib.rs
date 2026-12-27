@@ -18,7 +18,7 @@ pub mod asker;
 pub mod blob;
 pub mod boxes;
 pub mod budget;
-mod caret_at;
+pub mod caret_at;
 pub mod changes;
 pub mod charset;
 pub mod clipboard;

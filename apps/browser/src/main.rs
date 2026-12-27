@@ -22,6 +22,7 @@ use kobo_web_layout::{
 };
 use sites::Sites;
 
+mod agent;
 mod archive;
 #[cfg(test)]
 mod arrival_observation;

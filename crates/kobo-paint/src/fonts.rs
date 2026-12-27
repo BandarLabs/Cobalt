@@ -13,6 +13,7 @@ pub mod bundled;
 mod colors;
 mod formula;
 mod ink;
+mod letters;
 pub mod matching;
 mod shape;
 mod signs;
@@ -120,8 +121,8 @@ struct Candidate {
     scale: f32,
     /// Room behind each letter, in units of the em.
     apart: f32,
-    /// How wide each number is made, in units of the em, unless it is 0.
-    numbers: f32,
+    /// How wide each letter is made, where that is not up to the file.
+    room: Option<letters::Room>,
     /// With what its rule says in place of the file, at the size of the text.
     height: Height,
     /// It has shaped letters in the places of the plain ones.
@@ -153,6 +154,8 @@ struct Style {
     /// How wide a space is, and whether that depends on what is beside it.
     space: f32,
     space_kerns: bool,
+    /// Signs may come from the family of the interface.
+    interface: bool,
 }
 impl Style {
     fn waits_for(&self, url: &str) -> bool {
@@ -171,8 +174,9 @@ struct Asked {
     stretch: f32,
     spaced: bool,
     details: Option<Rc<FontDetails>>,
-    /// The size, for a face that is drawn differently at each.
     size: f32,
+    /// It is drawn differently at each size.
+    by_size: bool,
 }
 
 /// So many words are kept before all are let go. A long page has a few
@@ -231,7 +235,8 @@ struct Shelf {
     given: Vec<(Rc<[u8]>, Option<usize>)>,
     /// Bytes of all files that came with the page.
     taken: usize,
-    /// Some face is drawn differently at each size.
+    /// Some face of the style that is being made is drawn differently at each
+    /// size.
     sized: bool,
     /// Text is measured that is on no page, so no file is asked for.
     trying: bool,
@@ -568,10 +573,10 @@ impl Fonts for FontBook {
             }
         });
         if is_elsewhere {
-            for [ascent, descent, gap] in text
-                .chars()
-                .filter_map(|c| bundled::height_of(c, &style.language))
-            {
+            for [ascent, descent, gap] in text.chars().filter_map(|c| {
+                bundled::height_of(c, &style.language)
+                    .or_else(|| bundled::height_of_sign(c, style.interface))
+            }) {
                 add(Height {
                     ascent,
                     descent,
@@ -681,11 +686,8 @@ impl Shelf {
             stretch: font.stretch,
             spaced: font.letter != 0.0,
             details: font.details.clone(),
-            size: if self.sized || has_small {
-                font.size
-            } else {
-                0.0
-            },
+            size: font.size,
+            by_size: has_small,
         };
         // Most elements share the list of families itself.
         let is_same = |a: &Asked| {
@@ -693,7 +695,7 @@ impl Shelf {
                 && a.italic == asked.italic
                 && a.stretch == asked.stretch
                 && a.spaced == asked.spaced
-                && a.size == asked.size
+                && (!a.by_size || a.size == asked.size)
                 && (Rc::ptr_eq(&a.family, &asked.family) || a.family == asked.family)
                 && a.details == asked.details
         };
@@ -702,6 +704,7 @@ impl Shelf {
             self.asked[..=at].rotate_right(1);
             return self.asked[0].1;
         }
+        self.sized = false;
         let style = self.make_style(font);
         let n = self.styles.len();
         self.styles.push(Rc::new(style));
@@ -714,7 +717,8 @@ impl Shelf {
             let words: Vec<&str> = words.keys().map(|w| &**w).collect();
             self.shape_all(n, &words);
         }
-        self.asked.insert(0, (asked, n));
+        let by_size = asked.by_size || self.sized;
+        self.asked.insert(0, (Asked { by_size, ..asked }, n));
         n
     }
     /// The rules of a family that are for this style, the last first. There
@@ -748,7 +752,18 @@ impl Shelf {
         let mut has_told = false;
         let mut rare = Vec::new();
         let language = matching::language(&font.family);
-        let room = |name: &str| bundled::room_in_style(name, wanted.weight >= BOLD, wanted.italic);
+        let is_bold = wanted.weight >= BOLD;
+        let apart = |name: &str| bundled::room_in_style(name, is_bold, wanted.italic);
+        let has = |tag: &[u8; 4]| details.features.iter().any(|f| f.0 == *tag && f.1 != 0);
+        let room = |name: &str| {
+            let of = [wanted.weight, font.size];
+            let mut room = letters::Room::new(name, of, is_bold, wanted.italic)?;
+            room.leaves_numbers = has(b"pnum");
+            if has(b"tnum") {
+                room.line_up_numbers();
+            }
+            Some(room)
+        };
         for name in matching::names(&font.family) {
             let rules = self.nearest(&name, &wanted);
             if rules.is_empty() && matches!(&*name, "math" | "ui-math") {
@@ -759,11 +774,16 @@ impl Shelf {
                 // The faces of a language are as wide in every style.
                 let there = || {
                     let mut f = bundled::family(&name)?;
-                    f.apart += room(&name);
+                    f.apart += apart(&name);
+                    f.height = bundled::height_in_style(&name, is_bold, wanted.italic).or(f.height);
                     Some(f)
                 };
-                if let Some(f) = bundled::family_in(language, &name).or_else(there) {
-                    let c = self.of_family(&f, &wanted, details);
+                let of_language = bundled::family_in(language, &name);
+                let room = room(&name).filter(|_| of_language.is_none());
+                if let Some(f) = of_language.or_else(there) {
+                    let mut c = self.of_family(&f, &wanted, details);
+                    self.sized |= room.is_some() && letters::is_sized(&name);
+                    c.room = room;
                     match f.is_rare {
                         true => rare.push(c),
                         false => candidates.push(c),
@@ -781,12 +801,16 @@ impl Shelf {
             }
         }
         candidates.append(&mut rare);
-        let usual = bundled::family_in(language, "").unwrap_or_else(|| {
+        let of_language = bundled::family_in(language, "");
+        let room = room("serif").filter(|_| of_language.is_none());
+        let usual = of_language.unwrap_or_else(|| {
             let mut f = bundled::USUAL;
-            f.apart += room("serif");
+            f.apart += apart("serif");
             f
         });
-        candidates.push(self.of_family(&usual, &wanted, details));
+        let mut c = self.of_family(&usual, &wanted, details);
+        c.room = room;
+        candidates.push(c);
         let after_signs = candidates.len() + bundled::AFTER_SIGNS;
         for (spans, files) in bundled::FALLBACK {
             candidates.push(self.of_bundled(files, Some(spans), &wanted, details));
@@ -813,7 +837,9 @@ impl Shelf {
                 let by = (share / high(c)).max(0.001);
                 c.scale *= by;
                 c.apart *= by;
-                c.numbers *= by;
+                if let Some(r) = &mut c.room {
+                    r.scale(by);
+                }
                 c.height = c.height.scaled(by);
             }
         }
@@ -833,6 +859,8 @@ impl Shelf {
             let c = &candidates[n];
             c.waits.is_none() && ascii.all(|l| is_for(c, l) && holds(letters(c), l))
         });
+        let of_interface = |c: &Candidate| c.room.as_ref().is_some_and(|r| r.is_interface);
+        let interface = candidates.iter().any(of_interface);
         Style {
             language: language.into(),
             plain,
@@ -845,6 +873,7 @@ impl Shelf {
             candidates,
             space: 0.0,
             space_kerns: false,
+            interface,
         }
     }
     fn of_family(
@@ -856,10 +885,6 @@ impl Shelf {
         let mut c = self.of_bundled(family.files, None, wanted, details);
         c.scale = family.scale;
         c.apart = family.apart;
-        let is_told = |f: &([u8; 4], u32)| f.0 == *b"pnum" && f.1 != 0;
-        if !details.features.iter().any(is_told) {
-            c.numbers = family.numbers;
-        }
         c.height = c.height.scaled(family.scale);
         if let Some([ascent, descent, gap]) = family.height {
             c.height = Height {
@@ -914,7 +939,7 @@ impl Shelf {
             fake_italic: wanted.italic && !from.italic && details.fake_italic,
             scale: 1.0,
             apart: 0.0,
-            numbers: 0.0,
+            room: None,
             height: self.files[file].height,
             shaped: false,
             waits: None,
@@ -942,7 +967,7 @@ impl Shelf {
             fake_italic: wanted.italic && rule.slope == Slope::Normal && details.fake_italic,
             scale: rule.scale,
             apart: 0.0,
-            numbers: 0.0,
+            room: None,
             height: Height::default(),
             hides: rule.hides,
             shaped: false,

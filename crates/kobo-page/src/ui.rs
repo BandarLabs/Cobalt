@@ -1851,6 +1851,37 @@ mod tests {
         p.run(Duration::from_millis(300));
         assert_eq!(p.eval("log.length + ' ' + scrollY").as_deref(), Ok("1 300"));
     }
+    #[test]
+    fn a_key_is_left_for_scrolling_when_nothing_on_the_page_has_a_use_for_it() {
+        let html = "<p>text</p><button id=b>B</button><input id=i>\
+                    <textarea id=t></textarea><input id=c type=checkbox>\
+                    <div id=e contenteditable>x</div>";
+        let mut p = page_with(html, &[]);
+        let mut left = |on: &str, key: &str| {
+            let n = (!on.is_empty()).then(|| node(&mut p, on));
+            p.eval("document.activeElement.blur(); 1").ok();
+            p.act(|vm| {
+                if let Some(n) = n {
+                    crate::focus::focus(vm, n, true)?;
+                }
+                crate::typing::press(vm, &Key::named(key), false)
+            })
+        };
+        for key in ["ArrowDown", "PageDown", "Home", " "] {
+            assert_eq!(left("", key), Some(true), "{key} with no focus");
+            assert_eq!(left("i", key), Some(false), "{key} in a field");
+            assert_eq!(left("t", key), Some(false), "{key} in a text area");
+            assert_eq!(left("e", key), Some(false), "{key} in editable text");
+        }
+        assert_eq!(left("b", " "), Some(false), "it clicks a button");
+        assert_eq!(left("b", "ArrowDown"), Some(true));
+        assert_eq!(left("c", "PageDown"), Some(true));
+        assert_eq!(left("", "Tab"), Some(false), "it moves the focus");
+        p.eval("addEventListener('keydown', e => e.preventDefault()); 1")
+            .ok();
+        let got = p.act(|vm| crate::typing::press(vm, &Key::named("PageDown"), false));
+        assert_eq!(got, Some(false), "a listener has forbidden it");
+    }
     fn written(before: &str, act: impl FnOnce(&mut Vm) -> Res<()>) -> String {
         let mut p = page_with(&format!("<div id=e contenteditable>{before}</div>"), &[]);
         let e = node(&mut p, "e");

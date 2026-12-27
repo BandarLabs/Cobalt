@@ -11,10 +11,8 @@ use crate::jar::Answer;
 use kobo_page::net::Request;
 use std::time::{Duration, Instant, SystemTime};
 
-/// For all sites together.
+/// For all sites together, on a reader.
 const MOST: usize = 8 << 20;
-/// One file that takes more would push out everything else.
-const LARGEST: usize = MOST / 2;
 /// Pictures are many and large, and are kept once more as they are shown.
 const PICTURE: usize = 128 << 10;
 
@@ -78,42 +76,70 @@ impl Kept {
     }
 }
 
-/// The last one used is the last in the list.
-#[derive(Default)]
-pub(crate) struct Fresh(Vec<Kept>);
+pub(crate) struct Fresh {
+    /// The last one used is the last in the list.
+    all: Vec<Kept>,
+    most: usize,
+    picture: usize,
+}
+impl Default for Fresh {
+    fn default() -> Self {
+        Self::with_room(MOST, PICTURE)
+    }
+}
 
 impl Fresh {
+    /// Holds so many bytes in all, and no picture that is larger than that.
+    pub(crate) fn with_room(most: usize, picture: usize) -> Self {
+        Self {
+            all: Vec::new(),
+            most,
+            picture,
+        }
+    }
+
     pub(crate) fn find(&mut self, key: &Key) -> Option<Answer> {
-        let at = self.0.iter().position(|k| k.key == *key)?;
-        let kept = self.0.remove(at);
+        let at = self.all.iter().position(|k| k.key == *key)?;
+        let kept = self.all.remove(at);
         let answer = kept.is_good().then(|| kept.answer.clone())?;
-        self.0.push(kept);
+        self.all.push(kept);
         Some(answer)
     }
 
     pub(crate) fn keep(&mut self, key: Key, answer: &Answer, is_picture: bool) {
-        let most = if is_picture { PICTURE } else { LARGEST };
+        // One file that takes more would push out everything else.
+        let largest = self.most / 2;
+        let most = if is_picture {
+            self.picture.min(largest)
+        } else {
+            largest
+        };
         if answer.body.len() > most {
             return;
         }
         let Some(good_for) = good_for(answer) else {
             return;
         };
-        self.0.retain(|k| k.key != key && k.is_good());
-        self.0.push(Kept {
+        self.all.retain(|k| k.key != key && k.is_good());
+        let mut answer = answer.clone();
+        // A cookie is set by the server and not once more by what it has left
+        // here.
+        let is_cookie = |h: &(String, String)| h.0.to_ascii_lowercase().starts_with("set-cookie");
+        answer.headers.retain(|h| !is_cookie(h));
+        self.all.push(Kept {
             key,
-            answer: answer.clone(),
+            answer,
             since: (Instant::now(), SystemTime::now()),
             good_for,
         });
-        let mut all: usize = self.0.iter().map(Kept::size).sum();
-        while all > MOST {
-            all -= self.0.remove(0).size();
+        let mut all: usize = self.all.iter().map(Kept::size).sum();
+        while all > self.most {
+            all -= self.all.remove(0).size();
         }
     }
 
     pub(crate) fn clear(&mut self) {
-        self.0 = Vec::new();
+        self.all = Vec::new();
     }
 }
 
@@ -128,10 +154,6 @@ fn good_for(answer: &Answer) -> Option<Duration> {
         all.filter(move |h| h.0.eq_ignore_ascii_case(name))
             .map(|h| h.1.trim())
     };
-    // It would set the cookie once more, or for somebody else.
-    if of("set-cookie").next().is_some() {
-        return None;
-    }
     // All other headers are part of the key or the same for every request.
     let varies = |v: &str| v.eq_ignore_ascii_case("cookie") || v == "*";
     if of("vary")
@@ -149,10 +171,18 @@ fn good_for(answer: &Answer) -> Option<Duration> {
             _ => {}
         }
     }
-    let most = most.or_else(|| {
-        let date = |name| kobo_page::cookies::read_date(of(name).next()?);
-        u64::try_from(date("expires")? - date("date")?).ok()
-    })?;
+    let date = |name| kobo_page::cookies::read_date(of(name).next()?);
+    let until = || u64::try_from(date("expires")? - date("date")?).ok();
+    // A server that says nothing leaves it to the browser. What has not changed
+    // for ten days will hardly do so within one.
+    let is_silent = || of("cache-control").chain(of("expires")).next().is_none();
+    let guess = || {
+        let age = u64::try_from(date("date")? - date("last-modified")?).ok()?;
+        Some((age / 10).min(24 * 3600))
+    };
+    let most = most
+        .or_else(until)
+        .or_else(|| is_silent().then(guess).flatten())?;
     // What lies between may have had it for a while already.
     let age = of("age").next().and_then(|v| v.parse().ok()).unwrap_or(0);
     let left = most.saturating_sub(age);
@@ -209,7 +239,6 @@ mod tests {
             ("Cache-Control", "No-Store"),
             ("Vary", "Accept-Encoding, Cookie"),
             ("Vary", "*"),
-            ("Set-Cookie", "a=1"),
             ("Age", "600"),
         ] {
             assert_eq!(seconds(&[long, other]), None, "{other:?}");
@@ -239,6 +268,37 @@ mod tests {
         assert!(fresh.find(&of("https://two.example")).is_none());
         fresh.clear();
         assert!(fresh.find(&of("https://one.example")).is_none());
+    }
+
+    #[test]
+    fn a_file_that_came_with_a_cookie_is_kept_without_it() {
+        let mut fresh = Fresh::default();
+        let of = key("https://one.example", "https://one.example/a.css");
+        let long = ("Cache-Control", "public, max-age=600");
+        fresh.keep(
+            of.clone(),
+            &answer(&[("Set-Cookie", "a=1"), long], 9),
+            false,
+        );
+        let headers = fresh.find(&of).unwrap().headers;
+        assert_eq!(headers, [(long.0.to_owned(), long.1.to_owned())]);
+    }
+
+    #[test]
+    fn what_a_silent_server_has_not_changed_for_long_is_good_for_a_while() {
+        let date = ("Date", "Sat, 26 Dec 2026 10:00:00 GMT");
+        let of = |day: &str| {
+            let day = format!("{day} 10:00:00 GMT");
+            let changed = ("Last-Modified", &*day);
+            (
+                seconds(&[date, changed]),
+                seconds(&[date, changed, ("Cache-Control", "public")]),
+            )
+        };
+        assert_eq!(of("Wed, 16 Dec 2026"), (Some(24 * 3600), None));
+        assert_eq!(of("Fri, 25 Dec 2026"), (Some(8640), None));
+        assert_eq!(of("Mon, 01 Jan 2024"), (Some(24 * 3600), None));
+        assert_eq!(of("Sun, 27 Dec 2026"), (None, None));
     }
 
     #[test]

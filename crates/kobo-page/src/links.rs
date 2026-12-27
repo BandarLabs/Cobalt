@@ -110,15 +110,20 @@ fn url_of(vm: &mut Vm, n: NodeId) -> Option<Url> {
 fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this(vm, c)?;
     let which = c.data & 15;
+    if which == HREF {
+        // What most scripts ask for, and it is written out already.
+        let Some(t) = page(vm).dom.attr(n, &local_name!("href")).cloned() else {
+            return Ok(vm.new_str(""));
+        };
+        return Ok(match address(vm, n, &t) {
+            Some(full) => vm.new_str(&full),
+            None => conv::value(vm, &t.well_formed()),
+        });
+    }
     let url = url_of(vm, n);
     let s = match (url, which) {
-        (None, HREF) => {
-            let t = page(vm).dom.attr(n, &local_name!("href")).cloned();
-            return Ok(conv::value(vm, &t.unwrap_or_default().well_formed()));
-        }
         (None, PROTOCOL) => ":".into(),
         (None, _) => String::new(),
-        (Some(u), HREF) => u.href(),
         (Some(u), ORIGIN) => u.origin(),
         (Some(u), PROTOCOL) => format!("{}:", u.scheme),
         (Some(u), USERNAME) => u.username,

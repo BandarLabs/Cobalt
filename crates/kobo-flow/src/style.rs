@@ -661,6 +661,11 @@ pub struct Style {
     pub framed: bool,
     /// It is such a title.
     pub title: bool,
+    /// Its margins above and below are those that such boxes have by
+    /// themselves, which cells of old documents do not show at their ends.
+    pub soft: [bool; 2],
+    /// It is such a cell, or the body of such a document.
+    pub sheds: bool,
 }
 /// `shape-outside`. Lengths are so many pixels and a share of the whole.
 #[derive(Clone, PartialEq, Debug)]
@@ -815,6 +820,8 @@ impl Default for Style {
             stands: Stands::Edge,
             framed: false,
             title: false,
+            soft: [false; 2],
+            sheds: false,
         }
     }
 }

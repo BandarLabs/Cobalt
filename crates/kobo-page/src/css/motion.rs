@@ -446,8 +446,34 @@ const WITHIN: usize = 400;
 const BESIDE: usize = 8;
 
 fn note(vm: &mut Vm, k: Key) {
+    if !can_have_box(vm, k) {
+        return;
+    }
     let now = page(vm).time();
     motions(vm).met.entry(k).or_insert(now);
+}
+/// Whether something of an element can be in the page at all. Styles can be
+/// asked for of any part, but those of a transition between two views, say,
+/// are parts of the page as a whole and only there while it goes on. A rule for
+/// them is about every element otherwise, and each would be heard to move.
+fn can_have_box(vm: &mut Vm, k: Key) -> bool {
+    cascade::pseudo_name(vm, k.1)
+        .is_none_or(|p| matches!(&*p.name, "before" | "after" | "marker" | "backdrop"))
+}
+/// Whether it is in the page now.
+fn has_box(vm: &mut Vm, k: Key) -> bool {
+    if !page(vm).dom.node(k.0).connected || !cascade::is_shown(vm, k.0) {
+        return false;
+    }
+    let Some(part) = cascade::pseudo_name(vm, k.1) else {
+        return true;
+    };
+    let is_there = match &*part.name {
+        "backdrop" => crate::popover::in_top_layer(page(vm), k.0),
+        "marker" => cascade::named(vm, (k.0, 0), "display").contains("list-item"),
+        _ => !matches!(&*cascade::named(vm, k, "content"), "none" | "normal"),
+    };
+    is_there && &*cascade::named(vm, k, "display") != "none"
 }
 /// Somebody listens for events of this kind.
 pub fn listened(vm: &mut Vm, kind: &str) {
@@ -928,7 +954,7 @@ fn follow(vm: &mut Vm, is_all: bool) {
     });
     all.sort_by_key(|(k, _)| *k);
     for (k, since) in all {
-        let is_there = page(vm).dom.node(k.0).connected && cascade::is_shown(vm, k.0);
+        let is_there = has_box(vm, k);
         let with = is_there.then(|| cascade::held(vm, k));
         let sheets = cascade::sheets_now(vm);
         let is = |(a, b): (&Rc<dyn Any>, &Rc<dyn Any>)| Rc::ptr_eq(a, b);
@@ -1252,6 +1278,24 @@ mod tests {
         );
         p.run(Duration::from_millis(400));
         assert_eq!(said(&mut p, "log.join()"), log);
+    }
+
+    #[test]
+    fn only_what_is_in_the_page_is_heard_to_move() {
+        let mut p = page(
+            "<style>@keyframes a1 { to { opacity: 0 } }
+             ::view-transition-new(x), ::view-transition-old(*) { animation: a1 20ms }
+             p::before { animation: a1 20ms } .on::before { content: 'x' }
+             </style><p id=a>x</p><p id=b class=on>x</p>
+             <script>var log = [];
+             document.addEventListener('animationstart',
+               e => log.push(e.target.id + e.pseudoElement));</script>",
+        );
+        p.run(Duration::from_millis(200));
+        assert_eq!(said(&mut p, "log.join()"), "b::before");
+        said(&mut p, "a.className = 'on'");
+        p.run(Duration::from_millis(200));
+        assert_eq!(said(&mut p, "log.join()"), "b::before,a::before");
     }
 
     #[test]

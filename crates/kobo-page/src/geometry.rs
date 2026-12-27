@@ -540,19 +540,30 @@ const RANGE_METHODS: &[Method] = &[
     op("getClientRects", 0, |vm, c| {
         layout::wait_for(vm, What::Boxes)?;
         let r = crate::range::this(vm, c)?.get();
-        let all = range_rects(vm, r);
+        let all = range_rects(vm, r, false);
         Ok(rect_list(vm, &all))
     }),
     op("getBoundingClientRect", 0, |vm, c| {
         layout::wait_for(vm, What::Boxes)?;
         let r = crate::range::this(vm, c)?.get();
-        let all = range_rects(vm, r);
+        let all = range_rects(vm, r, false);
         let r = crate::boxes::query::joined(&all);
         Ok(crate::rect::object(vm, r))
     }),
 ];
+/// Where the text stands that is marked, for whoever paints that.
+pub fn marked(vm: &mut Vm) -> Vec<Rect> {
+    match crate::selection::ordered(vm) {
+        Some((start, end)) if start != end => range_rects(vm, (start, end), true),
+        _ => Vec::new(),
+    }
+}
 /// The boxes of all elements in a range, and those of the text between.
-fn range_rects(vm: &mut Vm, (start, end): ((NodeId, u32), (NodeId, u32))) -> Vec<Rect> {
+fn range_rects(
+    vm: &mut Vm,
+    (start, end): ((NodeId, u32), (NodeId, u32)),
+    only_text: bool,
+) -> Vec<Rect> {
     let p = page(vm);
     if layout::own(p).is_none() || !p.dom.node(start.0).connected {
         return Vec::new();
@@ -583,7 +594,7 @@ fn range_rects(vm: &mut Vm, (start, end): ((NodeId, u32), (NodeId, u32))) -> Vec
         } else if dom.is_element(n) {
             // Only those that are in it as a whole, and not what is in them
             // a second time.
-            if !not_whole.contains(&n) {
+            if !only_text && !not_whole.contains(&n) {
                 parts.push((n, None));
             }
         }

@@ -182,9 +182,14 @@ pub fn grown(s: Shape, by: f32) -> Shape {
     }
 }
 
-/// Everything of a box but its outline. `whole` is the box its pictures are
-/// laid out in, when that is another one, as with the rows of a table.
-pub fn paint(out: &mut Sink, skin: &Skin, f: &Frame, whole: Option<&Frame>, art: &mut dyn Gallery) {
+/// The background of a box with the shadows under it and on it.
+pub fn grounds(
+    out: &mut Sink,
+    skin: &Skin,
+    f: &Frame,
+    whole: Option<&Frame>,
+    art: &mut dyn Gallery,
+) {
     let edge = f.shape(skin, Area::Border);
     for s in skin.shadows.iter().rev().filter(|s| !s.inset) {
         out.push(shadow(edge, s));
@@ -194,6 +199,12 @@ pub fn paint(out: &mut Sink, skin: &Skin, f: &Frame, whole: Option<&Frame>, art:
     for s in skin.shadows.iter().rev().filter(|s| s.inset) {
         out.push(shadow(inner, s));
     }
+}
+/// Everything of a box but its outline. `whole` is the box its pictures are
+/// laid out in, when that is another one, as with the rows of a table.
+pub fn paint(out: &mut Sink, skin: &Skin, f: &Frame, whole: Option<&Frame>, art: &mut dyn Gallery) {
+    let edge = f.shape(skin, Area::Border);
+    grounds(out, skin, f, whole, art);
     let picture = skin.border_picture.as_ref();
     if !picture.is_some_and(|p| border_picture(out, p, f, art)) {
         border(out, skin, f, edge);

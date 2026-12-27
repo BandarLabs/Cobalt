@@ -37,8 +37,8 @@
 //! sent twice and may have been read.
 
 use super::{
-    connect_with, Address, Held, Method, Reach, IDLE_CONNECTIONS, IDLE_LIMIT, IO_POLL, JUST_USED,
-    KEPT_PATIENCE, MAX_HEADER_BYTES, REQUEST_HEAD_TIMEOUT, RESPONSE_TIMEOUT,
+    connect_ready, is_a_pause, Address, Held, Method, Reach, IDLE_CONNECTIONS, IDLE_LIMIT, IO_POLL,
+    JUST_USED, KEPT_PATIENCE, MAX_HEADER_BYTES, RESPONSE_TIMEOUT,
 };
 use crate::exchanged::Verb;
 use crate::moment::Moment;
@@ -327,38 +327,13 @@ fn open(
     reach: Reach,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Opened, TaskError> {
-    let mut held = connect_with(config()?, address, reach, cancelled)?;
-    let deadline = Instant::now() + REQUEST_HEAD_TIMEOUT;
-    while held.connection.is_handshaking() {
-        if cancelled() || Instant::now() >= deadline {
-            return Err(TaskError::TimedOut);
-        }
-        match held.connection.complete_io(&mut held.socket) {
-            Ok(_) => {}
-            Err(error) if is_a_pause(&error) => {}
-            // Nothing that is offered makes a certificate better.
-            Err(error) if is_about_the_certificate(&error) => return Err(TaskError::Unreachable),
-            Err(_) => return Ok(Opened::Alone(None)),
-        }
-    }
+    let Some(held) = connect_ready(&config()?, address, reach, cancelled)? else {
+        return Ok(Opened::Alone(None));
+    };
     if held.connection.alpn_protocol() != Some(OFFERED[0]) {
         return Ok(Opened::Alone(Some(Box::new(held))));
     }
     Ok(Line::start(held).map_or(Opened::Alone(None), |line| Opened::Shared(Arc::new(line))))
-}
-
-fn is_a_pause(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-    )
-}
-
-fn is_about_the_certificate(error: &io::Error) -> bool {
-    error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-        .is_some_and(|error| matches!(error, rustls::Error::InvalidCertificate(_)))
 }
 
 /// The encrypted side of a connection.

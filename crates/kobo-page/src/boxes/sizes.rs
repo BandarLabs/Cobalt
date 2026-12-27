@@ -6,7 +6,7 @@ use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
 use crate::page::{page, Page};
 use kobo_dom::{local_name, ns, LocalName, NodeId};
-use kobo_flow::style::Font;
+use kobo_flow::style::{Font, Look};
 use kobo_flow::text::{self, Fonts};
 use kobo_flow::{Kind, Natural};
 use kobo_js::Vm;
@@ -162,7 +162,7 @@ pub fn of(
             // the same.
             let narrow = fonts.width(&style.font, "i") == letter;
             let letter = if narrow { letter } else { em * 0.521_25 };
-            return input(vm, fonts, n, &style.font, [line, letter], d.bare);
+            return input(vm, fonts, n, &d.look, [line, letter], d.bare);
         }
         _ => return kids,
     };
@@ -255,10 +255,11 @@ fn input(
     vm: &mut Vm,
     fonts: &dyn Fonts,
     n: NodeId,
-    font: &Font,
+    look: &Look,
     [line, letter]: [f32; 2],
     bare: bool,
 ) -> (Kind, Inside) {
+    let font = &look.font;
     let p = page(vm);
     let ty = forms::input_type(&p.dom, n);
     let kind = match ty {
@@ -297,7 +298,9 @@ fn input(
                 true => count(p, n, "size", 20, 10_000) as f32,
                 false => 20.0,
             };
-            fixed(size * letter, line)
+            // What is typed has to fit: lines may only be higher than usual.
+            let usual = text::metrics(fonts, look).line;
+            fixed(size * letter, line.max(usual))
         }
     };
     (kind, Inside::Nothing)
