@@ -27,7 +27,8 @@ Cobalt reflowed the text and scaled the plot for the screen.
 - Browse every arXiv category, newest first, under arXiv's own headings
   (Computer Science, Mathematics, Astrophysics and the rest), or search the
   whole archive.
-- Papers open on their abstract. **Full text** opens arXiv's HTML version,
+- Papers open on their abstract, with paragraph breaks preserved. **Full text**
+  opens the offline copy if you have one. Otherwise it opens arXiv's HTML version,
   available for papers submitted since December 2023. Older papers say that no
   full text is available.
 - Mathematics is typeset inline or on its own line. Repeated expressions
@@ -41,7 +42,8 @@ Cobalt reflowed the text and scaled the plot for the screen.
   Some HTML editions omit images that appear in the PDF. The reader marks
   missing image links and keeps their captions.
 - **Keep for offline** puts a paper and its figures in **Library**, where it
-  opens without a connection. A saved paper has an 8 MiB limit. Figures
+  opens without a connection. You can browse other papers while it downloads.
+  A saved paper has an 8 MiB limit. Figures
   that do not fit are left out and their captions stay in the text.
   **Remove from library** undoes it. Library shows how many papers are
   ready offline and how much room they take.
