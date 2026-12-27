@@ -15,6 +15,7 @@ pub mod exports;
 pub mod library;
 mod pdf;
 mod persistence;
+pub mod private;
 pub mod services;
 pub mod shelf;
 pub mod storage;

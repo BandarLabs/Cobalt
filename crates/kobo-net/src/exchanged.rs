@@ -1,0 +1,852 @@
+//! One HTTP exchange, sent as the application wrote it and handed back
+//! exactly as it was.
+//!
+//! Every other way through the transport answers with a body alone: redirects
+//! are followed, refusals become a [`TaskError`], and the response's headers
+//! are gone. That is right for an application that wants a document, and
+//! wrong for a browser. A sign-in is a chain of redirects that each set a
+//! cookie, and a page's script is entitled to the status and the headers its
+//! server sent.
+//!
+//! The request travels in the body of an ordinary `Post`, because the headers
+//! of a task are too few and too short for one: a task carries eight of 256
+//! bytes, and a single session cookie can be several thousand. So the protocol
+//! is unchanged, and the method, which a task has no room for either, comes
+//! along:
+//!
+//! ```text
+//! \0Cobalt-Request GET
+//! accept: text/html
+//! cookie: seen=1; shade=grey
+//!
+//! ```
+//!
+//! The answer travels as ordinary task bytes:
+//!
+//! ```text
+//! \0Cobalt-Exchange 302 https://example.org/sign-in
+//! location: /home
+//! set-cookie: seen=1
+//! set-cookie: shade=grey
+//!
+//! the body
+//! ```
+//!
+//! Every answer to a framed request is framed. A server that writes a frame
+//! into its own body therefore only ever writes it behind the real one, and
+//! what is read as the status, the address and the headers is always what the
+//! runtime saw.
+
+use super::{whole_body, TaskError, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS};
+use std::borrow::Cow;
+
+/// The `content_type` of a `Post` whose body is a framed request.
+///
+/// It never reaches a server: what is sent as `Content-Type` is the frame's.
+/// It is fixed so that a body meant for a site can never be taken for a
+/// request that nobody asked for.
+pub const REQUEST_TYPE: &str = "application/x-cobalt-request";
+
+/// The most headers a framed request may carry.
+pub const MAX_REQUEST_HEADERS: usize = 64;
+/// The longest the front of a framed request may be, up to its body. Servers
+/// commonly refuse a longer one themselves.
+pub const MAX_REQUEST_HEAD: usize = 16 * 1024;
+/// The longest one value may be. A whole `Cookie` line is one value.
+pub const MAX_REQUEST_VALUE: usize = 8 * 1024;
+
+const ASKED: &str = "\0Cobalt-Request ";
+const ANSWERED: &[u8] = b"\0Cobalt-Exchange ";
+
+/// The longest address a frame carries: the longest that can be asked for.
+const MAX_ADDRESS: usize = kobo_protocol::MAX_EXCHANGE_URL_LEN;
+
+/// Headers a framed request may not set.
+///
+/// The runtime writes the first group itself. The second decides, together
+/// with it, where a request ends and who it is meant for: two servers behind
+/// one address that read them differently can be made to see a second request
+/// in the body of the first. `authorization` belongs to the runtime because
+/// an application never holds a credential.
+const OWNED: &[&str] = &[
+    "host",
+    "connection",
+    "content-length",
+    "transfer-encoding",
+    "accept-encoding",
+    "range",
+    "authorization",
+    "te",
+    "trailer",
+    "upgrade",
+    "expect",
+    "keep-alive",
+    "http2-settings",
+];
+
+/// What a framed request may do to the address it is sent to.
+///
+/// `CONNECT` and `TRACE` are missing on purpose. The first asks for a tunnel,
+/// and the second for a copy of the request, cookies included.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Verb {
+    Get,
+    Head,
+    Post,
+    Options,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl Verb {
+    /// Reads a method spelled exactly as it is sent. Methods are case
+    /// sensitive, and a server is free to treat `get` as something else.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "GET" => Self::Get,
+            "HEAD" => Self::Head,
+            "POST" => Self::Post,
+            "OPTIONS" => Self::Options,
+            "PUT" => Self::Put,
+            "PATCH" => Self::Patch,
+            "DELETE" => Self::Delete,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Head => "HEAD",
+            Self::Post => "POST",
+            Self::Options => "OPTIONS",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
+
+    /// Whether asking twice is the same as asking once, so that a request may
+    /// go out again when the kept connection it was written to turns out to
+    /// have been closed. `PUT` and `DELETE` are often called repeatable too,
+    /// but a second one can undo what somebody else did in between.
+    #[must_use]
+    pub const fn repeats(self) -> bool {
+        matches!(self, Self::Get | Self::Head | Self::Options)
+    }
+
+    /// Whether a request with no body still says so. A server may refuse a
+    /// `POST` that does not name its length, and be puzzled by a `GET` that
+    /// does.
+    pub(crate) const fn always_has_length(self) -> bool {
+        matches!(self, Self::Post | Self::Put | Self::Patch)
+    }
+}
+
+/// A framed request: what [`Asking::framed`] writes and [`Asking::parse`]
+/// reads, with the same rules on both sides.
+#[derive(Clone, Eq, PartialEq)]
+pub struct Asking<'a> {
+    pub verb: Verb,
+    /// Names and values in the order they are sent. No name comes twice, and
+    /// `Content-Type` is one of them when the body needs it.
+    pub headers: Vec<(&'a str, &'a str)>,
+    pub body: &'a str,
+}
+
+/// Written by hand so that a stray `{:?}` in a log, or in the message of a
+/// failed assertion, cannot print somebody's session.
+impl std::fmt::Debug for Asking<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Asking")
+            .field("verb", &self.verb)
+            .field("headers", &self.headers.len())
+            .field("body", &self.body.len())
+            .finish()
+    }
+}
+
+impl<'a> Asking<'a> {
+    /// Reads a framed request, or `None` when anything about it is not as it
+    /// must be. Nothing is mended or left out: a request that lost a header
+    /// on the way fails at the far end, where nobody can tell why.
+    #[must_use]
+    pub fn parse(framed: &'a str) -> Option<Self> {
+        let mut rest = framed.strip_prefix(ASKED)?;
+        let mut next = || {
+            let (line, after) = rest.split_once('\n')?;
+            rest = after;
+            Some(line)
+        };
+        let verb = Verb::parse(next()?)?;
+        let mut headers = Vec::new();
+        loop {
+            let line = next()?;
+            if line.is_empty() {
+                break;
+            }
+            if headers.len() == MAX_REQUEST_HEADERS {
+                return None;
+            }
+            headers.push(line.split_once(": ")?);
+        }
+        let asking = Self {
+            verb,
+            headers,
+            body: rest,
+        };
+        (framed.len() - rest.len() <= MAX_REQUEST_HEAD && asking.is_allowed()).then_some(asking)
+    }
+
+    /// Writes the body of the `Post` that asks for this, or `None` when the
+    /// runtime would refuse it.
+    #[must_use]
+    pub fn framed(&self) -> Option<String> {
+        if !self.is_allowed() {
+            return None;
+        }
+        let mut framed = format!("{ASKED}{}\n", self.verb.as_str());
+        for (name, value) in &self.headers {
+            framed.extend([*name, ": ", *value, "\n"]);
+        }
+        framed.push('\n');
+        if framed.len() > MAX_REQUEST_HEAD {
+            return None;
+        }
+        framed.push_str(self.body);
+        Some(framed)
+    }
+
+    /// Whether the application says itself what it is.
+    pub(crate) fn names_the_client(&self) -> bool {
+        self.headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+    }
+
+    fn is_allowed(&self) -> bool {
+        // A body behind a request that has none is how one request is made to
+        // look like two.
+        let bodyless = matches!(self.verb, Verb::Get | Verb::Head);
+        self.headers.len() <= MAX_REQUEST_HEADERS
+            && (self.body.is_empty() || !bodyless)
+            && self.headers.iter().enumerate().all(|(at, (name, value))| {
+                is_theirs(name)
+                    && value.len() <= MAX_REQUEST_VALUE
+                    && value.parse::<http::HeaderValue>().is_ok()
+                    // Two lines of one name are read as the first, the last or
+                    // both, and not by every server alike.
+                    && !self.headers[..at]
+                        .iter()
+                        .any(|(earlier, _)| earlier.eq_ignore_ascii_case(name))
+            })
+    }
+}
+
+/// Whether a framed request may set this header.
+fn is_theirs(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name.len() <= kobo_protocol::MAX_HEADER_NAME
+        && name.parse::<http::HeaderName>().is_ok()
+        && !lower.starts_with("proxy-")
+        && !lower.starts_with("x-cobalt-")
+        && !OWNED.contains(&lower.as_str())
+}
+
+/// A framed answer, read back without copying any of it.
+#[derive(Clone, Eq, PartialEq)]
+pub struct Exchanged<'a> {
+    pub status: u16,
+    /// The address that was asked. No redirect was followed to get here.
+    pub address: &'a str,
+    /// Names and values in the order the server sent them. A value is bytes
+    /// because servers do send ones that are not UTF-8.
+    ///
+    /// These describe the response as it travelled. The body has already been
+    /// put together and unpacked, so `content-length`, `transfer-encoding`
+    /// and `content-encoding` no longer apply to it.
+    pub headers: Vec<(&'a str, &'a [u8])>,
+    pub body: &'a [u8],
+}
+
+/// By hand for the same reason as that of [`Asking`].
+impl std::fmt::Debug for Exchanged<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Exchanged")
+            .field("status", &self.status)
+            .field("headers", &self.headers.len())
+            .field("body", &self.body.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> Exchanged<'a> {
+    /// Reads a framed answer, or `None` for anything that is not a whole one.
+    ///
+    /// Only for the answer to a framed request. The bytes of any other answer
+    /// belong to the server, which could have written a frame.
+    #[must_use]
+    pub fn parse(bytes: &'a [u8]) -> Option<Self> {
+        let (first, mut rest) = line(bytes.strip_prefix(ANSWERED)?)?;
+        let (status, address) = std::str::from_utf8(first).ok()?.split_once(' ')?;
+        if status.len() != 3 || !status.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let status = status.parse().ok().filter(|status| is_final(*status))?;
+        if !is_address(address) {
+            return None;
+        }
+        let mut headers = Vec::new();
+        loop {
+            let (field, after) = line(rest)?;
+            rest = after;
+            if field.is_empty() {
+                break;
+            }
+            let colon = field.iter().position(|&byte| byte == b':')?;
+            let name = std::str::from_utf8(&field[..colon]).ok()?;
+            let value = field[colon + 1..].strip_prefix(b" ")?;
+            if headers.len() == MAX_RESPONSE_HEADERS || !is_field(name, value) {
+                return None;
+            }
+            headers.push((name, value));
+        }
+        Some(Self {
+            status,
+            address,
+            headers,
+            body: rest,
+        })
+    }
+
+    /// Every value sent under `name`, in order. `Set-Cookie` is the header
+    /// that must be read this way: its lines cannot be joined into one.
+    pub fn all<'n>(&'n self, name: &'n str) -> impl Iterator<Item = &'a [u8]> + 'n {
+        self.headers
+            .iter()
+            .filter(move |header| header.0.eq_ignore_ascii_case(name))
+            .map(|header| header.1)
+    }
+
+    /// The first value sent under `name`.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&'a [u8]> {
+        self.all(name).next()
+    }
+}
+
+/// Splits after the first line feed, which is not part of either side.
+fn line(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let end = bytes.iter().position(|&byte| byte == b'\n')?;
+    Some((&bytes[..end], &bytes[end + 1..]))
+}
+
+/// Whether a status ends an exchange. A 1xx only announces an answer.
+fn is_final(status: u16) -> bool {
+    (200..=599).contains(&status)
+}
+
+fn is_address(address: &str) -> bool {
+    address.starts_with("https://")
+        && address.len() <= MAX_ADDRESS
+        && !address.bytes().any(|byte| byte.is_ascii_control())
+}
+
+/// Whether a header fits on one line of the frame and cannot start another.
+fn is_field(name: &str, value: &[u8]) -> bool {
+    name.parse::<http::HeaderName>().is_ok()
+        && !value.iter().any(|byte| matches!(byte, b'\r' | b'\n' | 0))
+}
+
+/// Everything of a framed answer that stands before the body.
+fn front(
+    status: u16,
+    address: &str,
+    headers: &[httparse::Header<'_>],
+) -> Result<Vec<u8>, TaskError> {
+    if !is_final(status) || headers.iter().any(|h| !is_field(h.name, h.value)) {
+        return Err(TaskError::Unreachable);
+    }
+    if !is_address(address) {
+        return Err(TaskError::TooLarge);
+    }
+    let mut front = ANSWERED.to_vec();
+    front.extend_from_slice(format!("{status} {address}\n").as_bytes());
+    for header in headers {
+        front.extend_from_slice(header.name.as_bytes());
+        front.extend_from_slice(b": ");
+        front.extend_from_slice(header.value);
+        front.push(b'\n');
+    }
+    front.push(b'\n');
+    Ok(front)
+}
+
+/// Turns the raw response to `verb` into a framed answer, at most `limit`
+/// bytes long.
+///
+/// The front takes its room from the end of the body, as the address in front
+/// of a page does: a body within a front's length of the cap gives up its last
+/// bytes rather than failing altogether. A front that does not fit by itself
+/// is refused, because half a list of cookies is not one to act on.
+///
+/// The body is moved inside the memory it arrived in whenever it needed no
+/// unpacking, so that a picture of several megabytes is not held twice.
+pub(crate) fn frame(
+    mut response: Vec<u8>,
+    verb: Verb,
+    address: &str,
+    limit: u32,
+) -> Result<Vec<u8>, TaskError> {
+    let (front, head_end, unpacked) = {
+        let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
+        let mut parsed = httparse::Response::new(&mut headers);
+        let head_end = match parsed.parse(&response) {
+            Ok(httparse::Status::Complete(end)) if end <= MAX_HEADER_BYTES => end,
+            _ => return Err(TaskError::Unreachable),
+        };
+        let status = parsed.code.ok_or(TaskError::Unreachable)?;
+        let front = front(status, address, parsed.headers)?;
+        let sent = &response[head_end..];
+        let body = match status {
+            // None of these has a body, though they may name the length of the
+            // one they stand for.
+            _ if verb == Verb::Head => Cow::Owned(Vec::new()),
+            204 | 304 => Cow::Owned(Vec::new()),
+            // Nobody is shown what a redirect says under its address. One
+            // that cannot be read is no reason to lose the way onward.
+            300..=399 => whole_body(parsed.headers, sent, limit).unwrap_or(Cow::Owned(Vec::new())),
+            _ => whole_body(parsed.headers, sent, limit)?,
+        };
+        if body.len() > limit as usize {
+            return Err(TaskError::TooLarge);
+        }
+        let unpacked = match body {
+            Cow::Owned(body) => Some(body),
+            Cow::Borrowed(_) => None,
+        };
+        (front, head_end, unpacked)
+    };
+    let room = (limit as usize)
+        .checked_sub(front.len())
+        .ok_or(TaskError::TooLarge)?;
+    let (mut framed, start) = match unpacked {
+        Some(body) => (body, 0),
+        None => (std::mem::take(&mut response), head_end),
+    };
+    framed.truncate(start + room);
+    framed.splice(..start, front);
+    framed.shrink_to_fit();
+    Ok(framed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{frame, front, Asking, Exchanged, Verb};
+    use crate::TaskError;
+
+    const HERE: &str = "https://example.org/sign-in";
+    const LIMIT: u32 = 64 * 1024;
+
+    fn framed(response: &[u8]) -> Result<Vec<u8>, TaskError> {
+        frame(response.to_vec(), Verb::Get, HERE, LIMIT)
+    }
+
+    fn asked(rest: &str) -> String {
+        format!("\0Cobalt-Request {rest}")
+    }
+
+    #[test]
+    fn a_framed_request_reads_back_as_it_was_written() {
+        let cookie = format!("session={}", "v".repeat(4000));
+        for (verb, name) in [
+            (Verb::Get, "GET"),
+            (Verb::Head, "HEAD"),
+            (Verb::Post, "POST"),
+            (Verb::Options, "OPTIONS"),
+            (Verb::Put, "PUT"),
+            (Verb::Patch, "PATCH"),
+            (Verb::Delete, "DELETE"),
+        ] {
+            let body = match verb {
+                Verb::Get | Verb::Head => "",
+                _ => "two\n\nlines: \0Cobalt-Request GET\n",
+            };
+            let asking = Asking {
+                verb,
+                headers: vec![("Cookie", &cookie), ("Origin", "https://example.org")],
+                body,
+            };
+            let text = asking.framed().unwrap();
+            assert!(text.starts_with(&asked(&format!("{name}\nCookie: session="))));
+            assert!(Asking::parse(&text) == Some(asking));
+        }
+    }
+
+    #[test]
+    fn a_method_outside_the_seven_or_spelled_otherwise_is_refused() {
+        for verb in [
+            "CONNECT", "TRACE", "TRACK", "get", "Get", "GET ", " GET", "GET /x", "PURGE", "",
+            "GET\r",
+        ] {
+            assert!(
+                Asking::parse(&asked(&format!("{verb}\n\n"))).is_none(),
+                "{verb:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_head_that_is_not_exactly_one_is_refused() {
+        assert!(Asking::parse(&asked("GET\n\n")).is_some());
+        for bad in [
+            "GET",
+            "GET\n",
+            "GET\na: b",
+            "GET\na: b\n",
+            "GET\n\nbody",
+            "HEAD\n\nbody",
+            "POST\na:b\n\n",
+            "POST\nno colon\n\n",
+            "POST\n: empty\n\n",
+            "POST\na b: c\n\n",
+            "POST\n a: b\n\n",
+            "POST\na: b\r\n\r\n",
+            "POST\na: b\rcookie: c\n\n",
+            "POST\na: b\0c\n\n",
+            "POST\na: b\x7f\n\n",
+            "POST\n\0Cobalt-Request GET\n\n",
+            "POST\nCobalt-Request GET\n\n",
+        ] {
+            assert!(Asking::parse(&asked(bad)).is_none(), "{bad:?}");
+        }
+        for bad in [
+            "",
+            "\0",
+            "GET\n\n",
+            "Cobalt-Request GET\n\n",
+            "\0Cobalt-Exchange GET\n\n",
+        ] {
+            assert!(Asking::parse(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn headers_that_move_the_end_of_a_request_or_belong_to_the_runtime_are_refused() {
+        for name in [
+            "Host",
+            "Connection",
+            "Content-Length",
+            "Transfer-Encoding",
+            "Accept-Encoding",
+            "Range",
+            "Authorization",
+            "TE",
+            "Trailer",
+            "Upgrade",
+            "Expect",
+            "Keep-Alive",
+            "HTTP2-Settings",
+            "Proxy-Authorization",
+            "proxy-connection",
+            "X-Cobalt-Exchange",
+            "x-cobalt-final-url",
+        ] {
+            for name in [name.to_owned(), name.to_lowercase(), name.to_uppercase()] {
+                assert!(
+                    Asking::parse(&asked(&format!("POST\n{name}: 1\n\n"))).is_none(),
+                    "{name}"
+                );
+            }
+        }
+        for name in [
+            "Cookie",
+            "Origin",
+            "Referer",
+            "Sec-Fetch-Site",
+            "Content-Type",
+            "X-CSRF",
+        ] {
+            assert!(
+                Asking::parse(&asked(&format!("POST\n{name}: 1\n\n"))).is_some(),
+                "{name}"
+            );
+        }
+        assert!(Asking::parse(&asked("POST\ncookie: a=1\nCookie: a=2\n\n")).is_none());
+    }
+
+    #[test]
+    fn a_request_head_past_one_of_its_limits_is_refused_on_both_sides() {
+        let value = |length| format!("POST\ncookie: {}\n\n", "v".repeat(length));
+        assert!(Asking::parse(&asked(&value(8 * 1024))).is_some());
+        assert!(Asking::parse(&asked(&value(8 * 1024 + 1))).is_none());
+
+        let lines = |count: usize| {
+            let mut text = asked("POST\n");
+            for index in 0..count {
+                text.extend(["x-", &index.to_string(), ": 1\n"]);
+            }
+            text + "\n"
+        };
+        assert!(Asking::parse(&lines(64)).is_some());
+        assert!(Asking::parse(&lines(65)).is_none());
+
+        let long = "v".repeat(8 * 1024);
+        let mut asking = Asking {
+            verb: Verb::Post,
+            headers: vec![("a", &long), ("b", &long)],
+            body: "",
+        };
+        assert!(asking.framed().is_none());
+        assert!(Asking::parse(&asked(&format!("POST\na: {long}\nb: {long}\n\n"))).is_none());
+        // The limits are the head's: a long body behind a short one is fine.
+        asking.headers.truncate(1);
+        let body = "b".repeat(100_000);
+        asking.body = &body;
+        assert!(Asking::parse(&asking.framed().unwrap()).is_some());
+    }
+
+    #[test]
+    fn an_exchange_keeps_its_status_address_and_headers_in_the_order_they_came() {
+        let bytes = framed(
+            b"HTTP/1.1 302 Found\r\nLocation: /home\r\nSet-Cookie: a=1; Path=/\r\nX-Between: yes\r\nset-cookie: b=2\r\nContent-Length: 4\r\n\r\ngone",
+        )
+        .unwrap();
+        assert!(
+            bytes
+                == b"\0Cobalt-Exchange 302 https://example.org/sign-in\nLocation: /home\nSet-Cookie: a=1; Path=/\nX-Between: yes\nset-cookie: b=2\nContent-Length: 4\n\ngone"
+        );
+        let seen = Exchanged::parse(&bytes).unwrap();
+        assert_eq!((seen.status, seen.address), (302, HERE));
+        assert_eq!(seen.headers.len(), 5);
+        assert_eq!(seen.header("LOCATION"), Some(&b"/home"[..]));
+        assert!(seen.all("Set-Cookie").eq([&b"a=1; Path=/"[..], b"b=2"]));
+        assert_eq!(seen.header("absent"), None);
+        assert_eq!(seen.body, b"gone");
+    }
+
+    #[test]
+    fn a_status_that_used_to_be_a_failure_comes_back_with_its_body() {
+        for status in [200, 301, 400, 401, 403, 404, 416, 429, 500, 503] {
+            let response =
+                format!("HTTP/1.1 {status} Said\r\nContent-Length: 4\r\nX-Why: so\r\n\r\nwhat");
+            let bytes = framed(response.as_bytes()).unwrap();
+            let seen = Exchanged::parse(&bytes).unwrap();
+            assert_eq!((seen.status, seen.body), (status, &b"what"[..]));
+            assert_eq!(seen.header("x-why"), Some(&b"so"[..]));
+        }
+    }
+
+    #[test]
+    fn a_body_that_holds_a_frame_stays_a_body() {
+        let forged = b"\0Cobalt-Exchange 200 https://bank.example/\nset-cookie: s=forged\n\nhello";
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            forged.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(forged);
+        let bytes = framed(&response).unwrap();
+        let seen = Exchanged::parse(&bytes).unwrap();
+        assert_eq!(seen.address, HERE);
+        assert_eq!(seen.header("set-cookie"), None);
+        assert_eq!(seen.body, forged);
+    }
+
+    #[test]
+    fn a_header_line_that_could_be_split_is_refused() {
+        // From the wire: a lone carriage return or a NUL inside a value, and
+        // a value folded onto a second line.
+        for field in ["X: a\rSet-Cookie: s=1", "X: a\0b", "X: a\r\n b", "X\0Y: a"] {
+            let response = format!("HTTP/1.1 200 OK\r\n{field}\r\nContent-Length: 0\r\n\r\n");
+            assert_eq!(
+                framed(response.as_bytes()),
+                Err(TaskError::Unreachable),
+                "{field:?}"
+            );
+        }
+        // And at the frame itself, should the reader of the wire ever let one
+        // through.
+        for (name, value) in [
+            ("X", &b"a\nSet-Cookie: s=1"[..]),
+            ("X", b"a\r"),
+            ("X", b"a\0"),
+            ("X\nY", b"a"),
+            ("X: Y", b"a"),
+            ("", b"a"),
+        ] {
+            assert!(front(200, HERE, &[httparse::Header { name, value }]).is_err());
+        }
+        assert!(front(200, "https://example.org/\nset-cookie: s=1", &[]).is_err());
+    }
+
+    #[test]
+    fn a_server_that_sends_two_hundred_cookies_is_refused_whole() {
+        let answer = |count: usize| {
+            let cookies = "Set-Cookie: c=1\r\n".repeat(count);
+            framed(format!("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n{cookies}\r\n").as_bytes())
+        };
+        assert_eq!(answer(200), Err(TaskError::Unreachable));
+        let bytes = answer(63).unwrap();
+        let seen = Exchanged::parse(&bytes).unwrap();
+        assert_eq!(seen.all("set-cookie").count(), 63);
+    }
+
+    #[test]
+    fn headers_that_fill_the_limit_cut_the_body_and_past_it_are_refused() {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nX-Long: {}\r\nContent-Length: 500\r\n\r\n{}",
+            "v".repeat(1000),
+            "b".repeat(500)
+        );
+        let cut = |limit: usize| {
+            let limit = u32::try_from(limit).unwrap();
+            frame(response.clone().into_bytes(), Verb::Get, HERE, limit)
+        };
+        let whole = cut(LIMIT as usize).unwrap().len();
+        let front = whole - 500;
+        for (limit, body) in [(whole, 500), (whole - 1, 499), (front + 1, 1), (front, 0)] {
+            let bytes = cut(limit).unwrap();
+            assert_eq!(bytes.len(), front + body);
+            let seen = Exchanged::parse(&bytes).unwrap();
+            assert_eq!(seen.header("x-long").map(<[u8]>::len), Some(1000));
+            assert_eq!(seen.body.len(), body);
+        }
+        assert_eq!(cut(front - 1), Err(TaskError::TooLarge));
+        // More head than the transport reads at all.
+        let flood = format!("HTTP/1.1 200 OK\r\nX: {}\r\n\r\n", "v".repeat(33 * 1024));
+        assert_eq!(framed(flood.as_bytes()), Err(TaskError::Unreachable));
+    }
+
+    #[test]
+    fn a_body_in_pieces_arrives_whole_and_a_broken_one_is_refused() {
+        let bytes = framed(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
+        )
+        .unwrap();
+        assert_eq!(Exchanged::parse(&bytes).unwrap().body, b"abcde");
+        for broken in [
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab"[..],
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n",
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nshort",
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: 1\r\n\r\nx",
+        ] {
+            assert_eq!(framed(broken), Err(TaskError::Unreachable));
+        }
+    }
+
+    #[test]
+    fn a_redirect_keeps_its_cookies_when_its_body_cannot_be_read() {
+        let bytes = framed(
+            b"HTTP/1.1 302 Found\r\nLocation: /home\r\nSet-Cookie: s=1\r\nContent-Encoding: br\r\nContent-Length: 1\r\n\r\nx",
+        )
+        .unwrap();
+        let seen = Exchanged::parse(&bytes).unwrap();
+        assert_eq!(seen.header("set-cookie"), Some(&b"s=1"[..]));
+        assert_eq!(seen.body, b"");
+    }
+
+    #[test]
+    fn an_answer_defined_to_have_no_body_may_name_the_length_of_one() {
+        for (verb, status) in [
+            (Verb::Get, 204),
+            (Verb::Get, 304),
+            (Verb::Head, 200),
+            (Verb::Head, 404),
+        ] {
+            let response = format!(
+                "HTTP/1.1 {status} None\r\nContent-Encoding: gzip\r\nContent-Length: 90\r\n\r\n"
+            );
+            let bytes = frame(response.into_bytes(), verb, HERE, LIMIT).unwrap();
+            let seen = Exchanged::parse(&bytes).unwrap();
+            assert_eq!((seen.status, seen.body), (status, &b""[..]));
+            assert_eq!(seen.header("content-length"), Some(&b"90"[..]));
+        }
+    }
+
+    #[test]
+    fn a_status_that_ends_nothing_is_not_an_answer() {
+        for status in ["100", "101", "103", "600", "999"] {
+            let response = format!("HTTP/1.1 {status} Odd\r\nContent-Length: 0\r\n\r\n");
+            assert_eq!(framed(response.as_bytes()), Err(TaskError::Unreachable));
+        }
+    }
+
+    #[test]
+    fn a_header_value_that_is_not_text_is_carried_as_it_is() {
+        let bytes =
+            framed(b"HTTP/1.1 200 OK\r\nX-Name: caf\xe9\r\nContent-Length: 0\r\n\r\n").unwrap();
+        let seen = Exchanged::parse(&bytes).unwrap();
+        assert_eq!(seen.header("x-name"), Some(&b"caf\xe9"[..]));
+    }
+
+    #[test]
+    fn a_damaged_frame_is_not_read_and_never_stops_the_reader() {
+        let good = framed(
+            b"HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nX-Name: caf\xc3\xa9\r\nContent-Length: 2\r\n\r\nok",
+        )
+        .unwrap();
+        // Cut anywhere before the body it is nothing, and with any one byte
+        // changed it is read or not, but it returns.
+        for end in 0..good.len() - 2 {
+            assert!(Exchanged::parse(&good[..end]).is_none(), "{end}");
+        }
+        for at in 0..good.len() {
+            for byte in 0..=u8::MAX {
+                let mut bad = good.clone();
+                bad[at] = byte;
+                let _ = Exchanged::parse(&bad);
+                if let Ok(text) = std::str::from_utf8(&bad) {
+                    let _ = Asking::parse(text);
+                }
+            }
+        }
+        for bad in [
+            &b""[..],
+            b"\0Cobalt-Exchange ",
+            b"\0Cobalt-Exchange 200\n\n",
+            b"\0Cobalt-Exchange 20 https://a.example/\n\n",
+            b"\0Cobalt-Exchange +20 https://a.example/\n\n",
+            b"\0Cobalt-Exchange 99999999999 https://a.example/\n\n",
+            b"\0Cobalt-Exchange 101 https://a.example/\n\n",
+            b"\0Cobalt-Exchange 200 http://a.example/\n\n",
+            b"\0Cobalt-Exchange 200 https://a.example/\rx\n\n",
+            b"\0Cobalt-Exchange 200 https://a.example/\nno colon\n\n",
+            b"\0Cobalt-Exchange 200 https://a.example/\n: empty\n\n",
+            b"\0Cobalt-Exchange 200 https://a.example/\na:b\n\n",
+            b"\0Cobalt-Exchange 200 https://a.example/\na: b\r\n\n",
+            b"\0Cobalt-Exchange 200 https://a.example/\na: b\n",
+            b"\0Cobalt-Exchange 200 \xff\n\n",
+            b"\0Cobalt-URL https://a.example/\n\n",
+        ] {
+            assert!(Exchanged::parse(bad).is_none());
+        }
+        let mut many = b"\0Cobalt-Exchange 200 https://a.example/\n".to_vec();
+        many.extend_from_slice(&b"a: b\n".repeat(65));
+        many.push(b'\n');
+        assert!(Exchanged::parse(&many).is_none());
+    }
+
+    #[test]
+    fn printing_either_side_for_a_log_shows_no_cookie_and_no_address() {
+        let bytes =
+            framed(b"HTTP/1.1 200 OK\r\nSet-Cookie: s=secret\r\nContent-Length: 7\r\n\r\nprivate")
+                .unwrap();
+        assert_eq!(
+            format!("{:?}", Exchanged::parse(&bytes).unwrap()),
+            "Exchanged { status: 200, headers: 2, body: 7, .. }"
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                Asking::parse(&asked("POST\nCookie: s=secret\n\nprivate")).unwrap()
+            ),
+            "Asking { verb: Post, headers: 1, body: 7 }"
+        );
+    }
+}
