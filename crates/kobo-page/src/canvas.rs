@@ -887,6 +887,12 @@ mod tests {
             "10px sans-serif 1",
         );
         is("x.getImageData(0, 0, 2, 3).data.length", "24");
+        // As far away as numbers go there is nothing, and that is no fault.
+        is(
+            "var far = x.getImageData(1e30, -1e30, 2, 3); x.putImageData(far, 1e30, 1e30);
+            [...far.data].some(v => v)",
+            "false",
+        );
     }
     #[test]
     fn what_a_script_draws_is_there_to_be_read_and_to_be_seen() {

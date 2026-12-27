@@ -353,13 +353,14 @@ impl Canvas {
         let (w, h) = (self.map.width(), self.map.height());
         Some(of(y, h) * w as usize + of(x, w))
     }
-    /// The colors of a rectangle, not premultiplied, into as much room.
+    /// The colors of a rectangle, not premultiplied, into as much room. It may
+    /// be as far away as numbers go.
     pub fn read(&self, [x, y]: [i64; 2], [w, h]: [u32; 2], to: &mut [u8]) {
         let from = self.map.pixels();
         let row = w as usize * 4;
         for (n, to) in to.chunks_exact_mut(row.max(4)).take(h as usize).enumerate() {
             for (i, to) in to.chunks_exact_mut(4).enumerate() {
-                if let Some(at) = self.own(x + i as i64, y + n as i64) {
+                if let Some(at) = self.own(x.saturating_add(i as i64), y.saturating_add(n as i64)) {
                     to.copy_from_slice(&plain(from[at]));
                 }
             }
@@ -376,7 +377,7 @@ impl Canvas {
                 let Some(&[r, g, b, a]) = rgba.get(from..from + 4) else {
                     return;
                 };
-                if let Some(at) = self.own(x + i64::from(i), y + i64::from(n)) {
+                if let Some(at) = self.own(x.saturating_add(i.into()), y.saturating_add(n.into())) {
                     let c = tiny_skia::ColorU8::from_rgba(r, g, b, a);
                     self.map.pixels_mut()[at] = c.premultiply();
                 }
