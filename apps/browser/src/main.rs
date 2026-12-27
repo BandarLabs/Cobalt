@@ -775,6 +775,9 @@ impl Browser {
             _ => 0,
         };
         matches!(self.view, View::Loading(_))
+            // A touch beside the menu says "back" as well, and only closes it.
+            && !self.menu_open
+            && !self.zoom_panel
             && self.pending.is_none()
             && self.reading.is_none()
             && self.next.is_none()
@@ -5751,8 +5754,6 @@ impl KoboApp for Browser {
             return;
         } else if action == action_id("back") && self.comes_after_another() {
             self.clock.stop(context);
-            self.menu_open = false;
-            self.zoom_panel = false;
             self.stepped_from = Some(self.history.position());
             let go = self.history.back();
             self.led(LedBy::Owner, |browser| browser.carry_out(context, go));

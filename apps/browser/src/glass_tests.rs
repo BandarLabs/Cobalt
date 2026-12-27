@@ -807,6 +807,12 @@ fn back_leaves_a_page_that_has_come_but_still_loads_for_the_one_before() {
     tap(&mut reader, TargetKind::Link);
     assert!(matches!(reader.runner.app().view, View::Loading(_)));
     assert!(reader.runner.app().scripted.is_some());
+    // The menu closes first, and the page goes on.
+    reader.act("browser-more");
+    assert!(reader.runner.app().menu_open);
+    reader.act("back");
+    assert!(!reader.runner.app().menu_open);
+    assert!(matches!(reader.runner.app().view, View::Loading(_)));
     reader.act("back");
     assert!(reader.runner.app().on_glass());
     assert!(reader.text().contains("Opened"), "{}", reader.text());
