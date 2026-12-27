@@ -44,6 +44,7 @@ public final class Engine {
     private var cuts = 0
     private var waiting: DispatchWorkItem?
 
+    private var stopped = false
     private var watching = false
     private var held = false
     private var chosen: UInt32?
@@ -149,12 +150,32 @@ public final class Engine {
         self.timer = timer
     }
 
-    public func stop() {
+    /// Remove the AppKit monitors on the thread that installed them. The
+    /// window lets the engine drain on its own queue. The command waits for
+    /// the same cleanup before exiting.
+    public func stop(whenFinished: (@Sendable () -> Void)? = nil) {
         timer?.cancel()
         notices.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         notices = []
         monitors.forEach(NSEvent.removeMonitor)
         monitors = []
+        turnLock.withLock { turn += 1 }
+        if let whenFinished {
+            queue.async {
+                self.finishStopping()
+                whenFinished()
+            }
+        } else {
+            queue.sync { finishStopping() }
+        }
+    }
+
+    private func finishStopping() {
+        stopped = true
+        watching = false
+        waiting?.cancel()
+        placing?.cancel()
+        listen(to: 0)
         feed.stop()
         try? FileManager.default.removeItem(at: Self.scratch)
         Scribe.shared.end()
@@ -182,10 +203,17 @@ public final class Engine {
     // MARK: Noticing
 
     private func heard(_ said: [String: Any]) {
+        guard !stopped else { return }
         switch said["say"] as? String {
         case "watching":
             watching = said["watching"] as? Bool ?? false
             say(.watching(watching))
+            if !watching && !settings.always {
+                waiting?.cancel()
+                placing?.cancel()
+                listen(to: 0)
+                shown = nil
+            }
             if watching {
                 // The first look takes the system a while to get ready for.
                 looking.async { Sight.warm() }
@@ -283,6 +311,7 @@ public final class Engine {
         guard let place = CGEvent(source: nil)?.location else { return }
         cutShort()
         queue.async {
+            guard !self.stopped, self.watching || self.settings.always, !Scene.isLocked else { return }
             let scene = Scene.now(never: self.settings.never, only: self.settings.only)
             // Something never shown, or the menu bar, chooses nothing.
             guard let window = scene.window(at: place) else { return }
@@ -305,6 +334,7 @@ public final class Engine {
     /// Another program came forward, by whatever way that was done. That is
     /// choosing it, as much as a click is.
     private func cameForward() {
+        guard !stopped, watching || settings.always, !Scene.isLocked else { return }
         let scene = Scene.now(never: settings.never, only: settings.only)
         guard scene.order.first?.id != nil else { return }
         // Programs change places by themselves while a link is opened.
@@ -322,7 +352,7 @@ public final class Engine {
 
     private func tick() {
         ticks += 1
-        guard (watching || settings.always) && !held, !Scene.isLocked else { return }
+        guard !stopped, watching || settings.always, !held, !Scene.isLocked else { return }
         let now = Scene.now(never: settings.never, only: settings.only)
         if now != seen {
             look(after: 0)
@@ -370,6 +400,7 @@ public final class Engine {
                 CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
         }
         observer = nil
+        guard pid != 0 else { return }
         var made: AXObserver?
         let callback: AXObserverCallback = { _, element, name, context in
             guard let context else { return }
@@ -407,7 +438,7 @@ public final class Engine {
     // MARK: Looking
 
     private func look(after seconds: Double) {
-        guard watching || settings.always, !held else { return }
+        guard !stopped, watching || settings.always, !held else { return }
         waiting?.cancel()
         turnLock.withLock { turn += 1 }
         let item = DispatchWorkItem { [weak self] in Room.run { self?.lookNow() } }
@@ -431,6 +462,7 @@ public final class Engine {
     private func isOver(_ mine: Int) -> Bool { turnLock.withLock { turn != mine } }
 
     private func lookNow() {
+        guard !stopped, watching || settings.always, !held else { return }
         let mine = turnLock.withLock { turn }
         guard !Scene.isLocked else { return }
         seen = Scene.now(never: settings.never, only: settings.only)
@@ -504,7 +536,8 @@ public final class Engine {
         guard shown != nil, !held else { return }
         placing?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self, let shown = self.shown else { return }
+            guard let self, !self.stopped, self.watching || self.settings.always, !self.held,
+                let shown = self.shown else { return }
             let mine = self.turnLock.withLock { self.turn }
             guard
                 let place = Eyes.wordsAtTop(

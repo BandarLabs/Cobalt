@@ -19,6 +19,7 @@ final class Mirroring: NSObject, ObservableObject, NSMenuDelegate {
 
     private let choices = MirrorChoices(.standard)
     private var engine: Engine?
+    private var stopping = false
     private var item: NSStatusItem?
     private var waiting: Task<Void, Never>?
     private var showWindow: (() -> Void)?
@@ -64,10 +65,16 @@ final class Mirroring: NSObject, ObservableObject, NSMenuDelegate {
     func quit() {
         waiting?.cancel()
         waiting = nil
-        let ended = engine
+        stopEngine()
+    }
+
+    private func stopEngine() {
+        guard let ended = engine else { return }
         engine = nil
-        // Off the main thread: it waits for the command to finish.
-        Task.detached { ended?.stop() }
+        stopping = true
+        ended.stop { [weak self] in
+            Task { @MainActor in self?.stopping = false }
+        }
     }
 
     func hold(_ held: Bool) {
@@ -139,7 +146,7 @@ final class Mirroring: NSObject, ObservableObject, NSMenuDelegate {
             while !Task.isCancelled {
                 guard let self else { return }
                 self.permissions()
-                if self.engine == nil, self.state.mayRead {
+                if self.engine == nil, !self.stopping, self.state.mayRead {
                     await self.startHelper()
                     guard !Task.isCancelled, self.state.on else { return }
                     self.startEngine()
@@ -180,7 +187,7 @@ final class Mirroring: NSObject, ObservableObject, NSMenuDelegate {
     }
 
     private func heard(_ event: Engine.Event) {
-        guard state.on else { return }
+        guard state.on, engine != nil else { return }
         switch event {
         case .watching(let open):
             state.open = open
@@ -196,7 +203,7 @@ final class Mirroring: NSObject, ObservableObject, NSMenuDelegate {
             state.held = false
         case .ended:
             // Left out of `trouble`: it is started again within two seconds.
-            engine = nil
+            stopEngine()
             state.open = false
         }
     }
