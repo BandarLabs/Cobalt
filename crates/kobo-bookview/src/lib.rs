@@ -364,6 +364,13 @@ pub struct BookView {
     line_ends: Option<kobo_read::LineEnds>,
     /// Whether the application has said it forwards sweeps.
     sweeps: bool,
+    /// Whether what is open is gone when the next thing comes.
+    passing: bool,
+    /// What following a link to the web is called, when the application does
+    /// that itself.
+    visits: Option<&'static str>,
+    /// Whether the application can put the page among the owner's books.
+    keeps: bool,
     /// The copy of the reader's notes being made for a computer, while its
     /// screen is up.
     copy: Option<kobo_sdk::exports::Export>,
@@ -430,6 +437,40 @@ impl BookView {
             reader.offer_sweeps(true);
         }
         self
+    }
+
+    /// The same view, for pages that come and go and are not kept.
+    ///
+    /// They are read as a book is, without the bookmarks, highlights and
+    /// notes a book would have kept. Those would go with the page.
+    #[must_use]
+    pub fn passing(mut self) -> Self {
+        self.passing = true;
+        if let Some(reader) = &mut self.reader {
+            reader.offer_marks(false);
+        }
+        self
+    }
+
+    /// Says that links to the web are the application's to follow, with what
+    /// its button for that says, or that they are not.
+    ///
+    /// What was chosen is asked of [`Reader::visit`], before the press is
+    /// handed on to [`BookView::act`].
+    pub fn offer_visits(&mut self, label: Option<&'static str>) {
+        self.visits = label;
+        if let Some(reader) = &mut self.reader {
+            reader.offer_visits(label);
+        }
+    }
+
+    /// Says whether the application can put what is open among the owner's
+    /// books. It answers [`kobo_read::action::KEEP`] itself.
+    pub fn offer_keep(&mut self, offered: bool) {
+        self.keeps = offered;
+        if let Some(reader) = &mut self.reader {
+            reader.offer_keep(offered);
+        }
     }
 
     /// A view holding a document somebody else opened.
@@ -564,6 +605,9 @@ impl BookView {
         }
         reader.offer_sweeps(self.sweeps);
         self.formula_type = Some(FormulaType::of(&reader, &metrics));
+        reader.offer_marks(!self.passing);
+        reader.offer_visits(self.visits);
+        reader.offer_keep(self.keeps);
         self.reader = Some(reader);
         // Give the runtime the first page before decoding pictures or
         // measuring the remaining chapters.
@@ -1228,7 +1272,32 @@ impl BookView {
             return Step::Elsewhere;
         }
         self.plating = None;
-        self.decode_more(context)
+        let step = self.decode_more(context);
+        // Which may have been waiting for that picture.
+        self.schedule_layout(context);
+        step
+    }
+
+    /// Whether a picture on the page being read is still being made.
+    ///
+    /// A book shows its words at once and each picture when it is ready. A
+    /// page that has just taken the place of another one is better drawn
+    /// once: on this panel a second drawing is a flash, and it takes longer
+    /// than most pictures do to make.
+    #[must_use]
+    pub fn is_drawing(&self) -> bool {
+        // Nothing is being made that no pass has been asked for.
+        if self.plating.is_none() {
+            return false;
+        }
+        let Some(reader) = &self.reader else {
+            return false;
+        };
+        reader.pictures_on_page().into_iter().any(|name| {
+            (self.sources.contains_key(name) && !self.held.contains_key(name))
+                || self.unset.iter().any(|unset| unset == name)
+                || self.diagrams.iter().any(|(diagram, _)| diagram == name)
+        })
     }
 
     /// Every picture the document refers to and could not supply.
@@ -1881,6 +1950,11 @@ impl BookView {
     }
 
     fn schedule_layout(&mut self, context: &mut Context) {
+        // A page that has just been put up is drawn when its pictures are
+        // ready, so measuring the rest of a long one is not done in between.
+        if self.passing && self.is_drawing() {
+            return;
+        }
         if self.layout_task.is_none() && self.reader.as_ref().is_some_and(Reader::layout_pending) {
             self.layout_task = context.spawn(Task::Sleep { seconds: 0 });
         }

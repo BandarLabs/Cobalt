@@ -2540,6 +2540,7 @@ mod tests {
             pages: vec![kobo_doc::epub::Page {
                 title: title.to_owned(),
                 body: "<p>As it read a week ago.</p>".to_owned(),
+                ..kobo_doc::epub::Page::default()
             }],
             resources: Vec::new(),
         })

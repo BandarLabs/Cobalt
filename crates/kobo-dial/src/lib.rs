@@ -66,6 +66,44 @@ pub fn confirms(record: Option<&[u8]>, address: &str, code: &str) -> bool {
             .is_some_and(|text| text.trim() == confirmed_record(address, code))
 }
 
+/// The address of a computer as somebody typed it, cleaned, and with `port`
+/// filled in when they gave none. `None` when it could not be an address.
+///
+/// Refused where it was typed, because one that is saved fails later and
+/// elsewhere, as a computer that does not answer.
+#[must_use]
+pub fn typed_address(typed: &str, port: u16) -> Option<String> {
+    let typed: String = typed.split_whitespace().collect();
+    let typed = typed
+        .strip_prefix("https://")
+        .unwrap_or(&typed)
+        .trim_end_matches('/');
+    let fits = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
+    if typed.is_empty() || !typed.chars().all(fits) {
+        return None;
+    }
+    // A bare address of the newer kind is all colons, and is told from one
+    // with a port by the brackets it has to stand in to have one.
+    let has_port = if typed.starts_with('[') {
+        typed.contains("]:")
+    } else {
+        typed.contains(':')
+    };
+    Some(if has_port {
+        typed.to_owned()
+    } else {
+        format!("{typed}:{port}")
+    })
+}
+
+/// A pairing code as somebody typed it, if it is one the computer could have
+/// made: six letters and digits.
+#[must_use]
+pub fn typed_code(typed: &str) -> Option<String> {
+    let code = typed.trim().to_ascii_lowercase();
+    (code.len() == 6 && code.chars().all(|c| c.is_ascii_alphanumeric())).then_some(code)
+}
+
 /// The most hosts one pairing holds.
 ///
 /// Two places, two hosts. A third would mean a third full connection
@@ -240,7 +278,9 @@ impl Hosts {
 
 #[cfg(test)]
 mod tests {
-    use super::{confirmed_record, confirms, not_there, record, Hosts, TaskError};
+    use super::{
+        confirmed_record, confirms, not_there, record, typed_address, typed_code, Hosts, TaskError,
+    };
 
     #[test]
     fn a_confirmation_is_believed_only_for_the_pairing_it_names() {
@@ -397,6 +437,29 @@ mod tests {
         let again = Hosts::paired(HOME, Some(saved.as_bytes()), read);
         assert_eq!(again.all(), [AWAY, HOME]);
         assert_eq!(record(&[HOME, AWAY]), format!("{HOME}\n{AWAY}"));
+    }
+
+    #[test]
+    fn a_typed_address_is_cleaned_and_given_the_port_it_was_typed_without() {
+        let typed = |text| typed_address(text, 9331);
+        let given = Some("192.168.1.20:9331".to_owned());
+        assert_eq!(typed("192.168.1.20"), given);
+        assert_eq!(typed(" https://192.168.1.20:9331/ "), given);
+        assert_eq!(
+            typed("mac.tail.ts.net:80"),
+            Some("mac.tail.ts.net:80".into())
+        );
+        assert_eq!(typed("[fd7a::1]"), Some("[fd7a::1]:9331".into()));
+        assert_eq!(typed("[fd7a::1]:80"), Some("[fd7a::1]:80".into()));
+        assert_eq!(typed(""), None);
+        assert_eq!(typed("my mac/home"), None);
+    }
+
+    #[test]
+    fn a_typed_code_is_six_letters_and_digits_whatever_their_case() {
+        assert_eq!(typed_code(" ABC234 "), Some("abc234".into()));
+        assert_eq!(typed_code("abc23"), None);
+        assert_eq!(typed_code("abc-23"), None);
     }
 
     #[test]

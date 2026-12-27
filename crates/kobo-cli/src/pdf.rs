@@ -193,6 +193,7 @@ fn publication(
             let plate = Page {
                 body: format!(r#"<figure><img src="{name}" alt="{title}"/></figure>"#),
                 title,
+                ..Page::default()
             };
             if body.is_empty() {
                 book.pages.push(plate);
@@ -210,6 +211,7 @@ fn publication(
             book.pages.push(Page {
                 title: heading,
                 body,
+                ..Page::default()
             });
         }
     }
