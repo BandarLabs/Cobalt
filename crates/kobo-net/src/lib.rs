@@ -2102,7 +2102,10 @@ fn write_all_cancellable(
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
             Err(_) => return Err(WriteFailure::Io),
         }
     }
@@ -2128,7 +2131,10 @@ fn flush_cancellable(
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
             Err(_) => return Err(WriteFailure::Io),
         }
     }
@@ -2887,6 +2893,25 @@ fn send_upload(
     response: &mut Vec<u8>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), Failed> {
+    // A timed-out blocking send on Windows can have sent part of a TLS
+    // record without reporting how much. Use nonblocking writes instead so
+    // the TLS stream knows exactly which bytes are still pending.
+    held.socket
+        .set_nonblocking(true)
+        .map_err(|_| Failed::Real(TaskError::Unreachable))?;
+    let sent = send_pieces(held, upload, response, cancelled);
+    held.socket
+        .set_nonblocking(false)
+        .map_err(|_| Failed::Real(TaskError::Unreachable))?;
+    sent
+}
+
+fn send_pieces(
+    held: &mut Held,
+    upload: &Upload,
+    response: &mut Vec<u8>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Failed> {
     while let Some(piece) = upload.next(cancelled).map_err(Failed::Real)? {
         for part in piece.chunks(16 * 1024) {
             if hear_early(held, response) {
@@ -2910,9 +2935,6 @@ fn send_upload(
 /// waiting for any. Says whether that is the beginning of its answer, or its
 /// end, and not only the announcement of one.
 fn hear_early(held: &mut Held, response: &mut Vec<u8>) -> bool {
-    if held.socket.set_nonblocking(true).is_err() {
-        return true;
-    }
     let mut piece = [0; 4096];
     let mut is_over = false;
     while response.len() <= MAX_HEADER_BYTES {
@@ -2936,7 +2958,6 @@ fn hear_early(held: &mut Held, response: &mut Vec<u8>) -> bool {
             Err(_) => is_over = true,
         }
     }
-    is_over |= held.socket.set_nonblocking(false).is_err();
     // `HTTP/1.1 1xx` only announces an answer, and may not be all here yet.
     let begins = |response: &[u8]| response.get(9).is_some_and(|digit| *digit != b'1');
     is_over || pass_announcements(response).is_err() || begins(response)
@@ -3014,17 +3035,7 @@ fn exchange(
             Ok(None) => {}
             Err(error) => return Err(Failed::Real(error)),
         }
-        if let Some(whole) = framing.announced() {
-            // Known before it is sent, so nobody waits for what is refused.
-            if whole > ceiling {
-                return Err(Failed::Real(TaskError::TooLarge));
-            }
-            // Room that grows by itself is doubled each time, and a script of
-            // ten megabytes took sixteen, and more while it was moved.
-            if response.capacity() < whole {
-                response.reserve_exact(whole - response.len());
-            }
-        }
+        framing.reserve(&mut response, ceiling)?;
         match tls.read(&mut buffer) {
             // The far end hung up. If it had already sent a whole response
             // the loop above would have returned, so this is either a
@@ -3108,12 +3119,21 @@ impl Framing {
         })
     }
 
-    /// How long the whole response is to be, where the server has said it.
-    fn announced(&self) -> Option<usize> {
-        match self.head {
-            Some((start, Body::Length(length))) => Some(start.saturating_add(length)),
-            _ => None,
+    /// Make room for the whole response as soon as its length is known.
+    fn reserve(&self, response: &mut Vec<u8>, ceiling: usize) -> Result<(), Failed> {
+        let Some((start, Body::Length(length))) = self.head else {
+            return Ok(());
+        };
+        let whole = start.saturating_add(length);
+        if whole > ceiling {
+            return Err(Failed::Real(TaskError::TooLarge));
         }
+        // Room that grows by itself is doubled each time, and a script of
+        // ten megabytes took sixteen, and more while it was moved.
+        if response.capacity() < whole {
+            response.reserve_exact(whole - response.len());
+        }
+        Ok(())
     }
 }
 

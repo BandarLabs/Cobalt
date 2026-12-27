@@ -314,12 +314,20 @@ fn assert_gone(page: &str, book: &Book, furniture: &[&str]) {
     }
 }
 
+/// A page without the names its headings were given for the contents list.
+fn unnamed(body: &str) -> String {
+    let mut parts = body.split(" id=\"section-");
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        plain.push_str(part.split_once('"').map_or("", |(_, rest)| rest));
+    }
+    plain
+}
+
 fn assert_kept(book: &Book, wanted: &[&str]) {
+    let body = unnamed(&book.body);
     for words in wanted {
-        assert!(
-            book.body.contains(words),
-            "{words:?} is missing from the book"
-        );
+        assert!(body.contains(words), "{words:?} is missing from the book");
     }
 }
 
@@ -667,7 +675,18 @@ fn an_abstract_page_is_made_into_a_book_of_the_paper_where_the_paper_is_served_i
     );
     let archive = Archive::open(&clipping.epub).expect("a zip");
     let body = String::from_utf8(archive.read("oebps/p1.xhtml").expect("a body")).expect("UTF-8");
-    assert!(body.contains("<h2>4 Discussion</h2>"), "{body}");
+    assert!(unnamed(&body).contains("<h2>4 Discussion</h2>"), "{body}");
+    let book = kobo_doc::epub::parse(&clipping.epub).expect("a book");
+    let lines: Vec<&str> = book
+        .contents
+        .iter()
+        .map(|line| line.title.as_str())
+        .collect();
+    assert_eq!(lines[0], "Tide tables from a single pressure sensor");
+    assert_eq!(
+        lines[4], "4 Discussion",
+        "its sections are in its contents: {lines:?}"
+    );
     assert!(body.contains("Discussion, paragraph 4."));
     assert!(body.contains("<figcaption>Figure 1: Predicted and measured high water."));
     assert_eq!(clipping.title, "Tide tables from a single pressure sensor");

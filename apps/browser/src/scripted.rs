@@ -296,6 +296,11 @@ pub(crate) enum News {
     Look,
     /// The page wants to leave for another address.
     Go(Url),
+    /// A tap that actually followed the link under the finger.
+    Link {
+        url: Url,
+        scripted: bool,
+    },
     /// The same, sending a form of this type with it.
     Post(Url, String, Arc<Vec<u8>>),
     Reload,
@@ -310,7 +315,7 @@ impl std::fmt::Debug for News {
             Self::Nothing => f.write_str("Nothing"),
             Self::Page(page) => write!(f, "Page({} bytes)", page.len()),
             Self::Look => f.write_str("Look"),
-            Self::Go(url) => write!(f, "Go({url})"),
+            Self::Go(url) | Self::Link { url, .. } => write!(f, "Go({url})"),
             Self::Post(url, _, body) => write!(f, "Post({url}, {} bytes)", body.len()),
             Self::Reload => f.write_str("Reload"),
             Self::Travel(steps) => write!(f, "Travel({steps})"),
@@ -1391,7 +1396,12 @@ impl Scripted {
     pub(crate) fn tap(&mut self, context: &mut Context, node: u32) -> Option<News> {
         self.stir();
         let leads = self.live.link(node);
-        let go = |to: &str| Url::parse(to).ok().map(|to| News::Go(to.upgraded()));
+        let go = |to: &str| {
+            Url::parse(to).ok().map(|to| News::Link {
+                url: to.upgraded(),
+                scripted: false,
+            })
+        };
         // While a script is half done the page comes to a tap only when it is
         // over. Whoever taps a link that no script would hear of need not wait.
         if let (true, Some((to, false))) = (self.live.is_aside(), &leads) {
@@ -1403,7 +1413,17 @@ impl Scripted {
             return leads.and_then(|(to, _)| go(&to));
         }
         self.sleep(context, Status::Busy);
-        Some(self.wants_to_leave().unwrap_or(News::Nothing))
+        let news = self.wants_to_leave().unwrap_or(News::Nothing);
+        // A handler that chose a different destination is script navigation.
+        if let (News::Go(url), Some((href, _))) = (&news, leads) {
+            if Url::parse(&href).is_ok_and(|link| link.upgraded() == *url) {
+                return Some(News::Link {
+                    url: url.clone(),
+                    scripted: true,
+                });
+            }
+        }
+        Some(news)
     }
 
     /// What the page has asked of its sound since this was last asked.

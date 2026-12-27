@@ -560,6 +560,9 @@ pub fn uninstall_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<
         }
         return Err(DeviceError::Backend);
     }
+    // USB, Wi-Fi and the reader all commit removal here. A reinstall
+    // should ask before keeping the reader awake again.
+    crate::awake::removed(root, id);
     // The absence of the current directory is now the durable commit. Cleanup
     // can be retried later and must never roll a partially deleted app back.
     let _ignored = remove_directory(&removed);
@@ -1219,6 +1222,26 @@ fn installed_version(
             _ => Ok(None),
         },
         Err(error) => Err(error),
+    }
+}
+
+/// The version of an installed application, or `None` when it is absent, was
+/// taken off, or cannot be read.
+///
+/// Asked in the middle of a tap, so the binary is measured and not hashed.
+/// Nothing is run on the strength of the answer: an application it leads to
+/// is verified in full as it opens.
+#[must_use]
+pub fn installed_version_of(root: &Path, id: &str) -> Option<String> {
+    installed_version_using(root, id, &public_key().ok()?)
+}
+
+fn installed_version_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Option<String> {
+    resolve_checked(root, id, key, Check::Listing).ok()?;
+    match installed_manifest_checked(root, id, key, Check::Listing) {
+        Ok(manifest) => Some(manifest.version().to_owned()),
+        Err(DeviceError::NotFound) => managed_builtin(id).map(|app| app.version.to_owned()),
+        Err(_) => None,
     }
 }
 
@@ -1983,6 +2006,7 @@ fn glyph(name: &str) -> Option<Glyph> {
         "photo" => Glyph::Photo,
         "keyboard" => Glyph::Keyboard,
         "sunrise" => Glyph::Sunrise,
+        "screens" => Glyph::Screens,
         _ => return None,
     })
 }
@@ -2339,7 +2363,24 @@ mod tests {
             1
         );
         assert!(app_binary(&root, "word-count").is_file());
-        uninstall(&root, "word-count").expect("uninstall");
+        // What decides whether a tapped link may open here.
+        let version = |root: &Path| installed_version_using(root, "word-count", &key);
+        let installed = version(&root).expect("a version");
+        assert_eq!(
+            Some(installed),
+            installed_version(&root, "word-count", &key).expect("installed")
+        );
+        assert_eq!(
+            installed_version_using(&root, "never-installed", &key),
+            None
+        );
+        crate::awake::agree(&root, "word-count", "Word Count").expect("remember");
+        crate::awake::agree(&root, "frame", "Frame").expect("other app");
+        uninstall_using(&root, "word-count", &key).expect("uninstall over USB");
+        let agreed = crate::awake::agreed(&root);
+        assert_eq!(agreed.len(), 1);
+        assert_eq!(agreed[0].id, "frame");
+        assert_eq!(version(&root), None);
         assert!(installed_manifests(&root, &key)
             .expect("installed")
             .is_empty());
@@ -2540,7 +2581,7 @@ mod tests {
                 assert_eq!(glyph(earlier), Some(wire), "{name}");
             }
         }
-        assert_eq!(marks, 34);
+        assert_eq!(marks, 35);
     }
 
     /// A glyph name this runtime has never heard of costs the application its

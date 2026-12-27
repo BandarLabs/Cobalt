@@ -8606,7 +8606,7 @@ const fn earlier_glyph(glyph: Glyph) -> Glyph {
         Glyph::Binoculars => Glyph::Search,
         Glyph::CalendarCheck | Glyph::Checklist => Glyph::Check,
         Glyph::House => Glyph::Light,
-        Glyph::Cutlery | Glyph::ComicPanels => Glyph::Reader,
+        Glyph::Cutlery | Glyph::ComicPanels | Glyph::Screens => Glyph::Reader,
         Glyph::Inbox => Glyph::Rss,
         Glyph::Keyboard => Glyph::Terminal,
         Glyph::Sunrise => Glyph::Clock,
@@ -8728,6 +8728,7 @@ const fn encode_glyph(glyph: Glyph) -> u8 {
         Glyph::Keyboard => 101,
         Glyph::Sunrise => 102,
         Glyph::Bell => 103,
+        Glyph::Screens => 104,
     }
 }
 
@@ -8841,6 +8842,7 @@ const fn decode_glyph(tag: u8) -> Option<Glyph> {
         101 => Glyph::Keyboard,
         102 => Glyph::Sunrise,
         103 => Glyph::Bell,
+        104 => Glyph::Screens,
 
         _ => return None,
     })

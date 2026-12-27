@@ -79,6 +79,99 @@ pub fn chromium() -> Option<PathBuf> {
     find_chromium(&Places::for_chromium())
 }
 
+/// The OpenSSL executable used by Paperterm and Sidekick to mint TLS certificates.
+/// On Windows Git for Windows ships it in usr/bin, which is intentionally not
+/// on the default PATH of many desktop installations. Do not change the
+/// process-wide PATH (that could also change which ssh and other tools run).
+///
+/// # Errors
+/// If OpenSSL is not installed in a searched location.
+pub fn openssl_command() -> Result<std::process::Command, String> {
+    let places = Places {
+        chosen: chosen("KOBO_OPENSSL"),
+        path: std::env::var_os("PATH"),
+        system: system_openssl(),
+        ..Places::default()
+    };
+    let executable = find_openssl(&places).ok_or_else(|| {
+        "OpenSSL was not found. Install OpenSSL (on Windows, Git for Windows includes it), or set KOBO_OPENSSL to the absolute path of openssl.".to_owned()
+    })?;
+    let command = std::process::Command::new(executable);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt as _;
+        let mut command = command;
+        // Certificate creation captures stdout/stderr; no console is needed.
+        command.creation_flags(0x0800_0000);
+        command
+    };
+    Ok(command)
+}
+
+fn openssl_name() -> &'static str {
+    if cfg!(windows) {
+        "openssl.exe"
+    } else {
+        "openssl"
+    }
+}
+
+/// A selected executable, an absolute PATH entry, or a known installation.
+#[must_use]
+pub fn find_openssl(places: &Places) -> Option<PathBuf> {
+    let on_path = places
+        .path
+        .as_ref()
+        .map(|path| std::env::split_paths(path).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(openssl_name()));
+    places
+        .chosen
+        .iter()
+        .cloned()
+        .chain(on_path)
+        .chain(places.system.iter().cloned())
+        .find(|candidate| candidate.is_absolute() && runnable(candidate))
+}
+
+fn windows_openssl_candidates(
+    program_roots: &[PathBuf],
+    local_app_data: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for root in program_roots {
+        for relative in [
+            "Git/usr/bin/openssl.exe",
+            "OpenSSL-Win64/bin/openssl.exe",
+            "OpenSSL-Win32/bin/openssl.exe",
+        ] {
+            candidates.push(root.join(relative));
+        }
+    }
+    if let Some(local) = local_app_data {
+        candidates.push(local.join("Programs/Git/usr/bin/openssl.exe"));
+    }
+    candidates
+}
+
+fn system_openssl() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        windows_openssl_candidates(&program_files(), windows_folder("LOCALAPPDATA").as_deref())
+    } else {
+        [
+            "/opt/homebrew/opt/openssl@3/bin/openssl",
+            "/usr/local/opt/openssl@3/bin/openssl",
+            "/usr/local/bin/openssl",
+            "/usr/bin/openssl",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
+    }
+}
+
 /// The file Node is installed as.
 fn node_name() -> &'static str {
     if cfg!(windows) {
@@ -345,6 +438,43 @@ mod tests {
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
         }
         path.to_path_buf()
+    }
+
+    #[test]
+    fn openssl_is_found_in_git_even_when_desktop_path_does_not_name_it() {
+        let root = scratch("git-openssl");
+        let programs = root.join("Program Files");
+        let local = root.join("Local");
+        let installed = program(&programs.join("Git/usr/bin/openssl.exe"));
+        let places = Places {
+            path: Some(std::env::join_paths([root.join("empty")]).expect("a PATH")),
+            system: windows_openssl_candidates(&[programs], Some(&local)),
+            ..Places::default()
+        };
+        assert_eq!(find_openssl(&places), Some(installed));
+        fs::remove_dir_all(root).expect("clean up");
+    }
+
+    #[test]
+    fn openssl_prefers_the_owner_choice_then_path_and_rejects_missing_programs() {
+        let root = scratch("openssl-choice");
+        let chosen = program(&root.join("chosen").join(openssl_name()));
+        let on_path = program(&root.join("path").join(openssl_name()));
+        let system = program(&root.join("system").join(openssl_name()));
+        let mut places = Places {
+            chosen: Some(chosen.clone()),
+            path: Some(std::env::join_paths([root.join("path")]).expect("a PATH")),
+            system: vec![system.clone()],
+            ..Places::default()
+        };
+        assert_eq!(find_openssl(&places), Some(chosen));
+        places.chosen = None;
+        assert_eq!(find_openssl(&places), Some(on_path));
+        places.path = None;
+        assert_eq!(find_openssl(&places), Some(system));
+        places.system.clear();
+        assert_eq!(find_openssl(&places), None);
+        fs::remove_dir_all(root).expect("clean up");
     }
 
     #[test]
