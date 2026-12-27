@@ -102,7 +102,10 @@ private struct MirrorForm: View {
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         panel.beginSheetModal(for: window) { response in
             guard response == .OK else { return }
-            mirroring.refuse(mirroring.never + panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier })
+            Task { @MainActor in
+                let added = panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
+                mirroring.refuse(mirroring.never + added)
+            }
         }
     }
 }

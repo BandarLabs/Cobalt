@@ -106,11 +106,12 @@ cp "$root/assets/wallpapers/great-wave.jpg" "$app/Contents/Resources/great-wave.
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
-# The bundle has the app, PDF extractor, plist, icon, book face,
+# The bundle has the app, PDF extractor, Mirror helper, plist, icon, book face,
 # launcher and sleep pictures and the signature over them. Anything else
 # in it arrived by accident and would ship.
 extra=$(cd "$app" && find . ! -type d \
     ! -path ./Contents/MacOS/cobalt-extract \
+    ! -path ./Contents/MacOS/cobalt-mirror \
     ! -path ./Contents/MacOS/Cobalt \
     ! -path ./Contents/Info.plist \
     ! -path ./Contents/Resources/Cobalt.icns \
