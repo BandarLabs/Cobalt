@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "icon-import"
-version = "0.3.89"
+version = "0.3.90"
 
 [[package]]
 name = "icu_collections"
@@ -1287,14 +1287,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-abi"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "kobo-app-store"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-net",
@@ -1304,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-article"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "dom_query",
  "dom_smoothie",
@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-arxiv"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-audio"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-doc",
  "kobo-protocol",
@@ -1343,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-audiobook"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-doc",
  "kobo-image",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-backgammon"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-sdk",
  "kobo-ui",
@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-birds"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-image",
  "kobo-json",
@@ -1378,7 +1378,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-books"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-dial",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-bookview"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "image",
  "jpeg-decoder",
@@ -1415,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-brief"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-browser"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "gif",
  "image",
@@ -1469,7 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-bundles"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-image",
  "kobo-sdk",
@@ -1477,7 +1477,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-calibre-web"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-json",
@@ -1491,7 +1491,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-catalog"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-policy",
@@ -1499,7 +1499,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-chat"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-sdk",
@@ -1509,7 +1509,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-cli"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "flate2",
  "image",
@@ -1550,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-comic"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "flate2",
  "kobo-image",
@@ -1561,7 +1561,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-crossword"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-sdk",
@@ -1571,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-deck"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-dial",
  "kobo-image",
@@ -1583,21 +1583,21 @@ dependencies = [
 
 [[package]]
 name = "kobo-dial"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-protocol",
 ]
 
 [[package]]
 name = "kobo-dict"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "unicode-normalization",
 ]
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-html",
  "miniz_oxide 0.9.1",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-doctor"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-hal",
  "kobo-profile",
@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-draft"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-sdk",
@@ -1639,7 +1639,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-fanshelf"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-fieldbook"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-image",
  "kobo-json",
@@ -1661,7 +1661,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-flashcards"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "fsrs",
  "kobo-flashcards-format",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-flashcards-format"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "flate2",
  "kobo-image",
@@ -1702,7 +1702,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-frame"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "blake3",
  "kobo-image",
@@ -1712,7 +1712,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-frame-host"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "blake3",
  "image",
@@ -1720,14 +1720,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-frame-plan"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-ui",
 ]
 
 [[package]]
 name = "kobo-gallery"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-profile",
  "kobo-sdk",
@@ -1737,7 +1737,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-grimoire"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
@@ -1748,7 +1748,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-guard"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-hal",
  "kobo-profile",
@@ -1756,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-gutenbird"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
@@ -1771,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-habits"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-image",
  "kobo-sdk",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-hal"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-abi",
  "kobo-audio",
@@ -1792,21 +1792,21 @@ dependencies = [
 
 [[package]]
 name = "kobo-handoff"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-hal",
 ]
 
 [[package]]
 name = "kobo-hello"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-sdk",
 ]
 
 [[package]]
 name = "kobo-hn"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-homepanel"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-sdk",
@@ -1828,7 +1828,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "ratex-font",
  "ratex-layout",
@@ -1839,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-image"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "image",
  "kobo-avif",
@@ -1847,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-inkling"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-sdk",
  "kobo-ui",
@@ -1855,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-js"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "miniz_oxide 0.9.1",
  "regex-syntax",
@@ -1865,11 +1865,11 @@ dependencies = [
 
 [[package]]
 name = "kobo-json"
-version = "0.3.89"
+version = "0.3.90"
 
 [[package]]
 name = "kobo-kitchencard"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-sdk",
@@ -1878,7 +1878,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-launcher"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bundles",
  "kobo-image",
@@ -1890,7 +1890,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-lichess"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-profile",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-linkwarden"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-image",
@@ -1916,7 +1916,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-logicpack"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-sdk",
@@ -1926,7 +1926,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-magnet"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-sdk",
  "kobo-ui",
@@ -1934,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-morse"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-sdk",
  "kobo-text",
@@ -1943,7 +1943,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-music-host"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "blake3",
  "image",
@@ -1953,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-musicstand"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-image",
  "kobo-json",
@@ -1963,7 +1963,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-needles"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
@@ -1976,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-net"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "brotli",
  "brotli-decompressor",
@@ -2000,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-nonograms"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-image",
  "kobo-json",
@@ -2012,7 +2012,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-opds"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-xml",
@@ -2020,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-opml"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-net",
  "kobo-xml",
@@ -2077,7 +2077,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-panels"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-comic",
@@ -2093,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-paperterm"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-dial",
  "kobo-json",
@@ -2106,7 +2106,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-parlor"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-sdk",
  "kobo-ui",
@@ -2114,7 +2114,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-parser"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-sdk",
  "kobo-text",
@@ -2124,7 +2124,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-policy"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-abi",
  "kobo-dict",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-post"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-net",
@@ -2150,21 +2150,21 @@ dependencies = [
 
 [[package]]
 name = "kobo-profile"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
 ]
 
 [[package]]
 name = "kobo-protocol"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-ui",
 ]
 
 [[package]]
 name = "kobo-pubquiz"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-sdk",
@@ -2173,7 +2173,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-read"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-doc",
  "kobo-image",
@@ -2186,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-readeck"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-image",
@@ -2200,7 +2200,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-readlater"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-html",
  "kobo-image",
@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-rss"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
@@ -2229,7 +2229,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-rss-miniflux"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-sdk"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-abi",
  "kobo-json",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-settings"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-app-store",
  "kobo-image",
@@ -2273,7 +2273,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-shell"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-abi",
  "kobo-policy",
@@ -2282,7 +2282,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-sidekick"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-dial",
  "kobo-json",
@@ -2292,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-sidekickd"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "command-group",
  "kobo-abi",
@@ -2306,7 +2306,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-sim"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-abi",
  "kobo-app-store",
@@ -2328,14 +2328,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-smoke"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-hal",
 ]
 
 [[package]]
 name = "kobo-stash"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-html",
  "kobo-image",
@@ -2347,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-state"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-policy",
@@ -2356,7 +2356,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-stockfish"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "cc",
  "shakmaty",
@@ -2364,7 +2364,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-store"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bundles",
  "kobo-catalog",
@@ -2378,7 +2378,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-stream"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-abi",
  "kobo-json",
@@ -2388,7 +2388,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-sudoku"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-json",
  "kobo-sdk",
@@ -2398,7 +2398,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-svg"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "roxmltree",
  "simplecss",
@@ -2406,7 +2406,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-syncthing"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-sdk",
  "kobo-ui",
@@ -2414,7 +2414,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-tailscale"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-sdk",
  "kobo-ui",
@@ -2422,7 +2422,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-tap"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-abi",
  "kobo-hal",
@@ -2431,7 +2431,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-term"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-ui",
  "vt100",
@@ -2439,7 +2439,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-terminal"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-policy",
  "kobo-sdk",
@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-text"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "fontdue",
  "kobo-faces",
@@ -2463,7 +2463,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-tictactoe"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-sdk",
  "kobo-ui",
@@ -2471,7 +2471,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-todo"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-sdk",
  "kobo-ui",
@@ -2479,7 +2479,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-image",
  "kobo-profile",
@@ -2490,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-vault"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-html",
  "kobo-image",
@@ -2502,7 +2502,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-vault-host"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "blake3",
  "kobo-json",
@@ -2510,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-verses"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-image",
  "kobo-sdk",
@@ -2547,7 +2547,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-wifi-trace"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-abi",
  "kobo-json",
@@ -2556,11 +2556,11 @@ dependencies = [
 
 [[package]]
 name = "kobo-xml"
-version = "0.3.89"
+version = "0.3.90"
 
 [[package]]
 name = "kobo-zotero-reader"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
@@ -2571,11 +2571,11 @@ dependencies = [
 
 [[package]]
 name = "kobo-zstory"
-version = "0.3.89"
+version = "0.3.90"
 
 [[package]]
 name = "kobod"
-version = "0.3.89"
+version = "0.3.90"
 dependencies = [
  "base64",
  "kobo-abi",
