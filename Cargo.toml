@@ -203,3 +203,6 @@ html5ever = { path = "vendor/html5ever" }
 # leave out what a small grey picture does not show. See
 # vendor/heifer-av1-dec/COBALT-CHANGES.md.
 heifer-av1-dec = { path = "vendor/heifer-av1-dec" }
+# The allocator of Browse on the reader, which leaves large pieces to the
+# system. See vendor/dlmalloc/COBALT-CHANGES.md.
+dlmalloc = { path = "vendor/dlmalloc" }

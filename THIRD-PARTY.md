@@ -137,6 +137,13 @@ out what a small grey picture does not show.
 both licences. Its one dependency is `bytemuck` (Zlib, Apache-2.0 or MIT),
 which the drawing library uses too.
 
+## Allocator
+
+`dlmalloc` 0.2.14 (MIT or Apache-2.0) hands out memory in Browse on a reader.
+It is built from a copy in `vendor/dlmalloc` that leaves large pieces to the
+system. `vendor/dlmalloc/COBALT-CHANGES.md` lists the change, and the copy
+keeps both licences.
+
 ## Bundled content
 
 | Application | Content | Terms |

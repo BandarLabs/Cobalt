@@ -35,6 +35,10 @@
 //! page-check speed-repeat [--data DIR] CASE STEP    one step for ever, to profile
 //! ```
 
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static MEMORY: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
+
 mod deep;
 mod driver;
 mod files;
