@@ -22,11 +22,24 @@ mod load_result_tests;
 mod segmented_tests;
 #[cfg(test)]
 mod selected_grid_tests;
+mod sockets;
 mod suspend;
 
+pub use sockets::{SocketId, SocketMessage, SocketNews, MAX_SOCKET_ANSWER, MAX_SOCKET_MESSAGE};
+
+/// A request written out in full, its answer, and what the owner typed for a
+/// site. The task that carries one is a `Post` of [`REQUEST_TYPE`] whose
+/// [`EXCHANGE_HEADER`] says `framed`.
+pub use kobo_net::{exchanged::REQUEST_TYPE, Asking, Exchanged, SignIn, Verb};
+/// What the runtime does beyond what every one does, for tests that stand in
+/// for one.
+pub use kobo_policy::offers::{Offers, SITE_PREFIX};
 use kobo_protocol::channel;
 pub use kobo_protocol::is_web_url;
 pub use kobo_protocol::printed;
+pub use kobo_protocol::EXCHANGE_HEADER;
+pub use kobo_protocol::LARGE_ANSWER_HEADER;
+use kobo_protocol::MAX_TASK_BYTES_U32;
 pub use kobo_protocol::{
     is_valid_key, AppInfo, AppLinkState, AudioChapter, AudioDetail, AudioEntry, AudioPlaybackState,
     AudioSource, BatteryDetail, BluetoothDevice, BluetoothDeviceKind, Credential, DenyReason,
@@ -38,7 +51,7 @@ pub use kobo_protocol::{
     MAX_LIBRARY_DOCUMENT_BYTES, MAX_LIBRARY_OPENABLE_BYTES, MAX_LIBRARY_RANGE_BYTES,
     MAX_LOOKUP_WORD_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_CHUNK_BYTES, MAX_RADIO_DEVICES,
     MAX_RADIO_NAME, MAX_SHELF_CHUNK, MAX_SHELL_CHUNK, MAX_STORE_KEYS, MAX_STORE_VALUE,
-    MAX_TASK_BYTES, MAX_URL_LEN,
+    MAX_TASK_BYTES, MAX_TASK_URL_LEN, MAX_URL_LEN,
 };
 /// A key pressed on a connected keyboard, as [`KoboApp::on_key`] hears it.
 pub use kobo_protocol::{Key, KeyModifiers, KeyPress, HOLD_VERSION, KEYBOARD_VERSION};
@@ -79,8 +92,8 @@ pub use kobo_ui::{with_room_given_up, Typography};
 /// small to show it.
 pub use kobo_ui::{DeskData, DeskPlace, DeskWeather, NewsEdition, SleepMoment, SleepScene};
 pub use kobo_ui::{PencilBoard, PencilEdge, PencilMark, PencilMarkKind};
-use std::collections::BTreeMap;
 use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::time::Duration;
@@ -101,6 +114,7 @@ pub mod failure;
 pub mod feedback;
 pub mod game;
 pub mod imports;
+mod inbox;
 /// Common application and builder types.
 pub mod keyboard;
 mod page_memo;
@@ -113,6 +127,7 @@ pub mod verse;
 pub mod when;
 
 pub use audio::{AudioMetadata, AudioPlayer};
+pub use inbox::owner_is_waiting;
 
 pub mod prelude {
     pub use crate::{
@@ -606,6 +621,9 @@ pub struct Context {
     commands: Vec<Command>,
     next_task: u32,
     in_flight: usize,
+    /// Timers under way, where they take no place from other work.
+    timers: BTreeSet<TaskId>,
+    offers: Offers,
     metrics: DisplayMetrics,
     /// Whether the reader's panel shows colour, as the runtime said when this
     /// application connected. False under a runner that never connected, so
@@ -617,6 +635,11 @@ pub struct Context {
     /// fresh for every callback and anything kept in it would be forgotten
     /// before the answer arrived.
     retrying: Vec<(TaskId, Task)>,
+    /// The connections that can be spoken over.
+    sockets: sockets::Waiting,
+    /// Those that cannot any more, and have not ended yet.
+    sockets_ending: usize,
+    orders: Vec<sockets::Order>,
 }
 
 impl Context {
@@ -1617,9 +1640,12 @@ impl Context {
         })
     }
 
-    /// Open a web address in the system browser. Builders also accept an
-    /// HTTP(S) URL as the action name of a link, row or button. Installed
-    /// apps need the network capability and must be in the foreground.
+    /// Open a web address: in the installed application that declares it opens
+    /// such links, when somebody has just tapped one, and otherwise in the
+    /// system browser. Never in this application, so linking to a page it
+    /// could show itself opens the page. Builders also accept an HTTP(S) URL
+    /// as the action name of a link, row or button. Installed apps need the
+    /// network capability and must be in the foreground.
     /// A true return value means the URL was queued, not that it was opened.
     pub fn open_url(&mut self, url: &str) -> bool {
         if !kobo_protocol::is_web_url(url) {
@@ -1843,13 +1869,21 @@ impl Context {
     /// name printed at a terminal nobody on a reader is looking at. A request
     /// too large to send is the application's problem to show, not the
     /// runtime's problem to die of.
+    ///
+    /// How many may be in flight is [`Self::tasks_at_once`].
     pub fn spawn(&mut self, work: Task) -> Option<TaskId> {
-        if self.in_flight >= MAX_TASKS_IN_FLIGHT || !work.is_sendable() {
+        let is_free = matches!(work, Task::Sleep { .. }) && self.timers.len() < self.offers.timers;
+        if !(is_free || self.in_flight < self.offers.tasks) || !self.can_send(&work) {
             return None;
         }
+        let work = within(self.offers.answer, work);
         self.next_task = self.next_task.saturating_add(1);
         let task = TaskId(self.next_task);
-        self.in_flight += 1;
+        if is_free {
+            self.timers.insert(task);
+        } else {
+            self.in_flight += 1;
+        }
         self.commands.push(Command::Spawn { task, work });
         Some(task)
     }
@@ -1875,8 +1909,10 @@ impl Context {
     /// and a reader watching a spinner is owed an answer rather than a loop.
     /// `Task::Update` is always sent once, even through this helper: a lost
     /// reply can follow an applied change. Reconcile state before retrying it.
+    /// A `Post` that carries a framed request goes by the method in its frame:
+    /// only `GET`, `HEAD` and `OPTIONS` are tried again.
     pub fn spawn_retrying(&mut self, work: Task) -> Option<TaskId> {
-        if matches!(work, Task::Update { .. }) {
+        if !kobo_policy::tasks::may_repeat(&work) {
             return self.spawn(work);
         }
         let task = self.spawn(work.clone())?;
@@ -1891,13 +1927,67 @@ impl Context {
     }
 
     /// Records that a task has reported back, freeing one slot.
-    pub(crate) fn settle(&mut self) {
-        self.in_flight = self.in_flight.saturating_sub(1);
+    pub(crate) fn settle(&mut self, task: TaskId) {
+        if !self.timers.remove(&task) {
+            self.in_flight = self.in_flight.saturating_sub(1);
+        }
     }
 
+    /// The tasks that have not reported back, without the timers that take no
+    /// place.
     #[must_use]
     pub const fn tasks_in_flight(&self) -> usize {
         self.in_flight
+    }
+
+    /// How many tasks this application may have in flight:
+    /// [`MAX_TASKS_IN_FLIGHT`], or more if it said that it
+    /// [`has many files to fetch`](KoboApp::fetches_many_files) and the
+    /// runtime that started it does more.
+    #[must_use]
+    pub const fn tasks_at_once(&self) -> usize {
+        self.offers.tasks
+    }
+
+    /// The longest answer that a [`Task::Fetch`] of this application can
+    /// bring. One that asks for more is held to this.
+    ///
+    /// No more than two answers past [`MAX_TASK_BYTES`] are on their way at
+    /// once, so it is quicker to ask for that much first, with
+    /// [`LARGE_ANSWER_HEADER`] to be told when there is more, and for the few
+    /// files that need it again.
+    #[must_use]
+    pub const fn longest_answer(&self) -> u32 {
+        self.offers.answer
+    }
+
+    /// The longest address that a task of this application can go to, in
+    /// bytes: [`MAX_URL_LEN`], or more where the runtime that started it takes
+    /// more.
+    #[must_use]
+    pub const fn longest_address(&self) -> usize {
+        self.offers.address
+    }
+
+    /// Whether the runtime keeps what an application saves under
+    /// [`SITE_PREFIX`] sealed and off the
+    /// card. It does so for the web browser and for no other application, and
+    /// an older one puts it on the card like everything else.
+    #[must_use]
+    pub const fn keeps_sites_apart(&self) -> bool {
+        self.offers.sites
+    }
+
+    /// Whether the runtime takes this task at all, now or once there is a
+    /// place for it.
+    ///
+    /// [`Self::spawn`] says no to one that it does not take just as it does
+    /// when every place is taken. An application that keeps what found no
+    /// place and tries again would try this one for ever, so it asks first.
+    #[must_use]
+    pub fn can_send(&self, work: &Task) -> bool {
+        let fits = |url: &str| url.len() <= self.offers.address;
+        work.is_sendable() && work.url().is_none_or(fits)
     }
 
     /// Hardware operations, expressed as intent rather than device access.
@@ -2881,6 +2971,10 @@ impl Device<'_> {
 
     /// Asks to stay out of suspend for at most `duration`.
     ///
+    /// The owner is asked the first time, and a yes is kept for the times
+    /// after it, until they take it back in Settings or remove the
+    /// application. A no lasts only until the application closes.
+    ///
     /// A granted hold does not outlast the battery. Below the low battery
     /// floor and not charging it stops counting, and the next ask is answered
     /// [`DenyReason::WithheldForBattery`]. On a charger, or a few points back
@@ -3318,6 +3412,19 @@ pub trait KoboApp {
         None
     }
 
+    /// Whether this application fetches many files at once, as a web page
+    /// asks for.
+    ///
+    /// One that does may have as many tasks in flight as the runtime offers,
+    /// with four timers beside them, and answers longer than
+    /// [`MAX_TASK_BYTES`]. It learns how many and how long from
+    /// [`Context::tasks_at_once`] and [`Context::longest_answer`], and has to
+    /// work with four of 4 MB as well: a reader that has not been updated does
+    /// no more. Asked once, when the application starts.
+    fn fetches_many_files(&self) -> bool {
+        false
+    }
+
     /// Receives a held word in stable application text coordinates. A tap
     /// on a tinted highlight on a sweep-enabled page also picks out a word.
     /// Applications that have not opted into selection retain the historical
@@ -3393,6 +3500,10 @@ pub trait KoboApp {
 
     /// Receives a physical page-turn key press, already resolved to intent.
     ///
+    /// A finger drawn across a screen that declares no page turns arrives here
+    /// too: up or left is forward, down or right is back. A screen that does
+    /// declare them hears the declared action instead, from either.
+    ///
     /// The runtime owns the raw keycodes and knows how the reader is held;
     /// an application only hears which way the reader wants to go. Doing
     /// nothing here is the default and is honest: there is no runtime
@@ -3425,7 +3536,14 @@ pub trait KoboApp {
     /// notice announcing it. Sent only to Books.
     fn on_open_document(&mut self, _context: &mut Context, _id: String) {}
 
-    /// Delivered to the designated browser on both cold and warm launches.
+    /// Somebody tapped a link this application opens: any address, for the
+    /// browser, and for others one matching what `opens_links` in their
+    /// `cobalt-app.json` declares. Delivered on cold and warm launches alike,
+    /// so it can arrive before anything asked for in [`KoboApp::on_start`].
+    ///
+    /// The address was written by whoever made the page. Check its host and
+    /// shape here as well, show what it names, and leave anything that saves,
+    /// sends or deletes to a tap of its own.
     fn on_open_url(&mut self, _context: &mut Context, _url: &str) {}
 
     /// Receives the outcome of exactly one earlier [`Context::spawn`].
@@ -3433,6 +3551,15 @@ pub trait KoboApp {
     /// Like device results, a task always reports back, including when it fails
     /// or is cancelled, so an application never has to time out its own work.
     fn on_task(&mut self, _context: &mut Context, _task: TaskId, _outcome: TaskOutcome) {}
+
+    /// Receives what becomes of a connection that was opened with
+    /// [`Context::open_socket`]: the server's answer, every message in the
+    /// order it was sent, how much of what was said has left, and the end.
+    ///
+    /// The next messages are asked for when this has returned, so an
+    /// application that takes its time makes the server wait and not the
+    /// reader's memory grow.
+    fn on_socket(&mut self, _context: &mut Context, _socket: SocketId, _news: SocketNews) {}
 
     /// The reader left this application for another one.
     ///
@@ -3492,7 +3619,59 @@ pub trait KoboApp {
 /// reader's only remaining option would be a hard power cycle.
 pub const CALLBACK_DEADLINE: Duration = Duration::from_millis(250);
 
-/// The ceiling on tasks in flight for one application at once.
+/// What of the runtime's offers is this application's. A longer address costs
+/// it nothing, and the rest it gets when it asks for it.
+fn offers_for(app: &impl KoboApp, all: Offers) -> Offers {
+    if app.fetches_many_files() {
+        all
+    } else {
+        Offers {
+            address: all.address,
+            sites: all.sites,
+            sockets: all.sockets,
+            body: all.body,
+            sign_in: all.sign_in,
+            ..Offers::default()
+        }
+    }
+}
+
+/// A fetch, or a request written out in full, that asks for no more than the
+/// runtime brings, and that says so
+/// when it can take a long answer: one that did not would be sent none.
+fn within(longest: u32, mut work: Task) -> Task {
+    let may_be_long = match &work {
+        Task::Fetch { .. } => true,
+        Task::Post { headers, .. } => kobo_protocol::is_exchange(headers),
+        _ => false,
+    };
+    if let Task::Fetch {
+        max_bytes, headers, ..
+    }
+    | Task::Post {
+        max_bytes, headers, ..
+    } = &mut work
+    {
+        if !may_be_long {
+            return work;
+        }
+        *max_bytes = (*max_bytes).min(longest);
+        let says_so = headers
+            .iter()
+            .any(|header| header.name.eq_ignore_ascii_case(LARGE_ANSWER_HEADER));
+        if *max_bytes > MAX_TASK_BYTES_U32 && !says_so {
+            if headers.len() < MAX_HEADERS {
+                headers.push(Header::new(LARGE_ANSWER_HEADER, "1"));
+            } else {
+                *max_bytes = MAX_TASK_BYTES_U32;
+            }
+        }
+    }
+    work
+}
+
+/// The ceiling on tasks in flight for one application at once, unless it asks
+/// for more: see [`KoboApp::fetches_many_files`].
 ///
 /// Each task is a real connection or file handle, and an unbounded queue is an
 /// unbounded amount of radio time.
@@ -3529,7 +3708,10 @@ pub struct AppRunner<A> {
     /// report back as one.
     next_task: u32,
     in_flight: usize,
-    settled: bool,
+    timers: BTreeSet<TaskId>,
+    offers: Offers,
+    lines: sockets::Lines,
+    settled: Option<TaskId>,
     /// Work handed over by [`Context::spawn_retrying`] that has not yet been
     /// given its second chance, keyed by the identifier the application holds.
     retrying: BTreeMap<TaskId, Task>,
@@ -3575,7 +3757,10 @@ impl<A: KoboApp> AppRunner<A> {
         // uppercase fallback nothing ever draws with.
         #[cfg(feature = "text")]
         let _ = kobo_text::install(DisplayMetrics::default());
+        let offers = offers_for(&app, Offers::of_the_runtime());
         Self {
+            timers: BTreeSet::new(),
+            offers,
             app,
             metrics: DisplayMetrics::default(),
             colour_panel: false,
@@ -3585,7 +3770,8 @@ impl<A: KoboApp> AppRunner<A> {
             pending_stores: VecDeque::new(),
             next_task: 0,
             in_flight: 0,
-            settled: false,
+            lines: sockets::Lines::default(),
+            settled: None,
             retrying: BTreeMap::new(),
             napping: BTreeMap::new(),
             attempts: BTreeMap::new(),
@@ -3595,6 +3781,13 @@ impl<A: KoboApp> AppRunner<A> {
             suspend_generation: 0,
             scheduled_occurrence: 0,
         }
+    }
+
+    /// Runs an application as if the runtime offered this much, for its tests.
+    #[must_use]
+    pub fn offered(mut self, offers: Offers) -> Self {
+        self.offers = offers;
+        self
     }
 
     /// Runs an application against a specific panel.
@@ -3632,9 +3825,14 @@ impl<A: KoboApp> AppRunner<A> {
             commands: Vec::new(),
             next_task: self.next_task,
             in_flight: self.in_flight,
+            timers: self.timers.clone(),
+            offers: self.offers,
             metrics: self.metrics,
             colour_panel: self.colour_panel,
             retrying: Vec::new(),
+            sockets: self.lines.waiting(),
+            sockets_ending: self.sockets_ending(),
+            orders: Vec::new(),
         }
     }
 
@@ -3865,12 +4063,16 @@ impl<A: KoboApp> AppRunner<A> {
     /// keeps starting work can keep starting it, while one that never hears
     /// back stays capped.
     pub fn task_outcome(&mut self, task: TaskId, outcome: TaskOutcome) -> Vec<Command> {
+        let outcome = match self.line_outcome(task, outcome) {
+            Ok(commands) => return commands,
+            Err(outcome) => outcome,
+        };
         // A nap between two attempts finishing is not news for the
         // application, which never learned there was one.
         if let Some((waiting_on, work)) = self.napping.remove(&task) {
             if matches!(outcome, TaskOutcome::Cancelled) || self.suspend_barrier.is_some() {
                 self.settle_refused(waiting_on);
-                self.settled = true;
+                self.settled = Some(waiting_on);
                 return self.dispatch(|app, context| {
                     app.on_task(context, waiting_on, TaskOutcome::Cancelled);
                 });
@@ -3895,18 +4097,19 @@ impl<A: KoboApp> AppRunner<A> {
         }
         self.retrying.remove(&task);
         self.settle_refused(task);
-        self.settled = true;
+        self.settled = Some(task);
         self.dispatch(|app, context| app.on_task(context, task, outcome))
     }
 
     /// Starts work the application did not ask for directly.
     ///
     /// One task has just settled and one is starting in its place, so the
-    /// count of tasks in flight does not move and `settled` stays false: there
+    /// count of tasks in flight does not move and `settled` stays empty: there
     /// is no callback coming that would settle it.
     fn hand_over(&mut self, work: Task) -> (TaskId, Command) {
         self.next_task = self.next_task.saturating_add(1);
         let task = TaskId(self.next_task);
+        let work = within(self.offers.answer, work);
         (task, Command::Spawn { task, work })
     }
 
@@ -4002,12 +4205,17 @@ impl<A: KoboApp> AppRunner<A> {
             commands: Vec::new(),
             next_task: self.next_task,
             in_flight: self.in_flight,
+            timers: self.timers.clone(),
+            offers: self.offers,
             metrics: self.metrics,
             colour_panel: self.colour_panel,
             retrying: Vec::new(),
+            sockets: self.lines.waiting(),
+            sockets_ending: self.sockets_ending(),
+            orders: Vec::new(),
         };
-        if std::mem::take(&mut self.settled) {
-            context.settle();
+        if let Some(task) = self.settled.take() {
+            context.settle(task);
         }
         let started = std::time::Instant::now();
         // Measurement inside app callbacks uses the same interface scale as
@@ -4022,9 +4230,11 @@ impl<A: KoboApp> AppRunner<A> {
         let elapsed = started.elapsed();
         self.next_task = context.next_task;
         self.in_flight = context.in_flight;
+        self.timers = std::mem::take(&mut context.timers);
         for (task, work) in std::mem::take(&mut context.retrying) {
             self.retrying.insert(task, work);
         }
+        let orders = std::mem::take(&mut context.orders);
         let mut commands = context.take_commands();
         // An application cancelling a task names it by the identifier it was
         // given, which is not what the runtime is holding once a second
@@ -4100,6 +4310,9 @@ impl<A: KoboApp> AppRunner<A> {
             );
         }
         self.append_suspend_reply(&mut commands);
+        // After it: a connection is no work that a reader waits for before it
+        // sleeps, and is closed by then.
+        self.take_orders(orders, &mut commands);
         commands
     }
 }
@@ -4176,6 +4389,8 @@ impl From<StreamError> for ClientError {
 #[derive(Debug)]
 pub struct Client {
     stream: channel::Stream,
+    /// The same connection, for reading.
+    inbox: std::rc::Rc<std::cell::RefCell<inbox::Inbox>>,
     next_request: u32,
     metrics: DisplayMetrics,
     simulator_callbacks: bool,
@@ -4227,8 +4442,10 @@ impl Client {
         else {
             return Err(ClientError::UnexpectedMessage);
         };
+        let inbox = inbox::Inbox::new(stream.try_clone().map_err(StreamError::from)?);
         Ok(Self {
             stream,
+            inbox,
             next_request: 2,
             simulator_callbacks: std::env::var("KOBO_SIM_CALLBACKS").as_deref() == Ok("1"),
             metrics: DisplayMetrics {
@@ -4395,7 +4612,7 @@ impl Client {
     /// Returns a stream/protocol error or `UnexpectedMessage` for a message that
     /// is not an application event.
     pub fn next_event(&mut self) -> Result<ClientEvent, ClientError> {
-        match kobo_protocol::read_from(&mut self.stream)?.message {
+        match kobo_protocol::read_from(&mut *self.inbox.borrow_mut())?.message {
             Message::Launch { name } if kobo_protocol::is_web_url(&name) => {
                 Ok(ClientEvent::OpenUrl(name))
             }
@@ -4957,9 +5174,12 @@ mod tests {
             commands: Vec::new(),
             next_task: 1,
             in_flight: 0,
+            timers: BTreeSet::new(),
+            offers: Offers::default(),
             metrics: DisplayMetrics::default(),
             colour_panel: false,
             retrying: Vec::new(),
+            ..Context::default()
         }
     }
 
@@ -5705,9 +5925,12 @@ mod tests {
             commands: Vec::new(),
             next_task: 1,
             in_flight: 0,
+            timers: BTreeSet::new(),
+            offers: Offers::default(),
             metrics: CLARA_BW_METRICS,
             colour_panel: false,
             retrying: Vec::new(),
+            ..Context::default()
         };
         assert!(context
             .put_colour_picture(PictureHandle(1), 2, 2, vec![0; 4])
@@ -5857,6 +6080,117 @@ mod task_tests {
             assert_eq!(runner.app().outcomes, vec![outcome]);
         }
     }
+
+    /// Starts one request through `spawn_retrying`, fails it, and answers what
+    /// the runtime was asked for next and how much was reported.
+    fn failed_once(work: &Task) -> (Vec<(TaskId, Task)>, usize) {
+        struct Asker {
+            work: Option<Task>,
+            reported: usize,
+        }
+        impl KoboApp for Asker {
+            fn on_start(&mut self, context: &mut Context) {
+                context.spawn_retrying(self.work.take().expect("one request"));
+            }
+            fn on_action(&mut self, _: &mut Context, _: ActionId) {}
+            fn on_task(&mut self, _: &mut Context, _: TaskId, _: TaskOutcome) {
+                self.reported += 1;
+            }
+        }
+        let mut runner = AppRunner::new(Asker {
+            work: Some(work.clone()),
+            reported: 0,
+        });
+        let first = spawned_work(&runner.start());
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].1, *work);
+        let next = spawned_work(
+            &runner.task_outcome(first[0].0, TaskOutcome::Failed(TaskError::Unreachable)),
+        );
+        (next, runner.app().reported)
+    }
+
+    fn framed(header: &str, body: String) -> Task {
+        Task::Post {
+            url: "https://example.invalid/sign-in".into(),
+            body,
+            content_type: kobo_net::exchanged::REQUEST_TYPE.into(),
+            credential: None,
+            headers: vec![Header {
+                name: header.into(),
+                value: "framed".into(),
+            }],
+            max_bytes: 1024,
+        }
+    }
+
+    #[test]
+    fn a_framed_request_is_tried_again_only_when_its_method_may_repeat() {
+        for (verb, repeats) in [
+            (kobo_net::Verb::Get, true),
+            (kobo_net::Verb::Head, true),
+            (kobo_net::Verb::Options, true),
+            (kobo_net::Verb::Post, false),
+            (kobo_net::Verb::Put, false),
+            (kobo_net::Verb::Patch, false),
+            (kobo_net::Verb::Delete, false),
+        ] {
+            let frame = kobo_net::Asking {
+                verb,
+                headers: Vec::new(),
+                body: "",
+            }
+            .framed()
+            .expect("a frame");
+            for header in ["x-cobalt-exchange", "X-Cobalt-Exchange"] {
+                let work = framed(header, frame.clone());
+                let (next, reported) = failed_once(&work);
+                if repeats {
+                    assert!(matches!(next[..], [(_, Task::Sleep { .. })]), "{verb:?}");
+                    assert_eq!(reported, 0, "{verb:?} was reported too early");
+                } else {
+                    assert!(next.is_empty(), "{verb:?} was sent again");
+                    assert_eq!(reported, 1, "{verb:?} was not reported");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_read_is_not_tried_again() {
+        for body in ["", "GET / HTTP/1.1", "\0Cobalt-Request get\n\n"] {
+            let (next, reported) = failed_once(&framed("x-cobalt-exchange", body.into()));
+            assert!(next.is_empty(), "{body:?} was sent again");
+            assert_eq!(reported, 1);
+        }
+    }
+
+    #[test]
+    fn a_plain_post_is_still_tried_again() {
+        // What applications send this way today asks a question. Taking the
+        // second attempt from them would bring back the failure this is for.
+        let Task::Post {
+            url,
+            body,
+            credential,
+            max_bytes,
+            ..
+        } = framed("x", "{}".into())
+        else {
+            unreachable!()
+        };
+        let (next, reported) = failed_once(&Task::Post {
+            url,
+            body,
+            content_type: "application/json".into(),
+            credential,
+            headers: Vec::new(),
+            max_bytes,
+        });
+        assert!(matches!(next[..], [(_, Task::Sleep { .. })]));
+        assert_eq!(reported, 0);
+    }
+
     #[test]
     fn a_retryable_failure_naps_and_tries_again_without_telling_the_application() {
         // The radio powers down when idle. The first request after a while
@@ -6095,6 +6429,190 @@ mod task_tests {
         let commands = runner.start();
         assert_eq!(spawned(&commands).len(), MAX_TASKS_IN_FLIGHT);
         assert_eq!(runner.app().0, MAX_TASKS_IN_FLIGHT);
+    }
+
+    /// Starts whatever it is told to, and keeps what became of it.
+    struct Reader {
+        many: bool,
+        works: Vec<Task>,
+        started: Vec<Option<TaskId>>,
+        ended: Vec<TaskId>,
+    }
+
+    impl KoboApp for Reader {
+        fn fetches_many_files(&self) -> bool {
+            self.many
+        }
+        fn on_start(&mut self, _context: &mut Context) {}
+        fn on_action(&mut self, context: &mut Context, _action: ActionId) {
+            for work in self.works.drain(..) {
+                self.started.push(context.spawn_retrying(work));
+            }
+        }
+        fn on_task(&mut self, _context: &mut Context, task: TaskId, _outcome: TaskOutcome) {
+            self.ended.push(task);
+        }
+    }
+
+    fn file(max_bytes: u32) -> Task {
+        Task::Fetch {
+            url: "https://example.org/program.js".into(),
+            offset: 0,
+            max_bytes,
+            credential: None,
+            headers: Vec::new(),
+        }
+    }
+
+    fn reader(offers: Offers) -> AppRunner<Reader> {
+        let app = Reader {
+            many: true,
+            works: Vec::new(),
+            started: Vec::new(),
+            ended: Vec::new(),
+        };
+        AppRunner::new(app).offered(offers)
+    }
+
+    #[test]
+    fn an_application_with_many_files_gets_what_the_runtime_offers_and_timers_beside_it() {
+        let mut runner = reader(Offers::HERE);
+        let nap = || Task::Sleep { seconds: 1 };
+        runner.app_mut().works = [vec![nap(); 4], vec![file(100); 12]].concat();
+        let commands = runner.action(ActionId(1));
+        assert_eq!(spawned(&commands).len(), 16);
+        assert_eq!(runner.tasks_in_flight(), 12);
+        // No fifth timer without a place, and no place is left.
+        runner.app_mut().works = vec![nap(), file(100)];
+        assert!(spawned(&runner.action(ActionId(1))).is_empty());
+        // A timer that ends leaves room for a timer and not for a file.
+        let timer = runner.app().started[0].expect("started");
+        runner.task_outcome(timer, TaskOutcome::Completed(Vec::new()));
+        assert_eq!(runner.tasks_in_flight(), 12);
+        runner.app_mut().works = vec![file(100), nap()];
+        assert_eq!(spawned(&runner.action(ActionId(1))).len(), 1);
+        // A file that ends leaves room for a file.
+        let first = runner.app().started[4].expect("started");
+        runner.task_outcome(first, TaskOutcome::Completed(Vec::new()));
+        assert_eq!(runner.tasks_in_flight(), 11);
+        assert_eq!(runner.app().ended, [timer, first]);
+    }
+
+    #[test]
+    fn a_runtime_that_offers_nothing_is_asked_for_nothing_new() {
+        let mut runner = reader(Offers::default());
+        let mut works = vec![Task::Sleep { seconds: 1 }];
+        works.extend(vec![file(10_000_000); 9]);
+        runner.app_mut().works = works;
+        let commands = runner.action(ActionId(1));
+        let works = spawned_work(&commands);
+        assert_eq!(works.len(), MAX_TASKS_IN_FLIGHT);
+        for (_, work) in &works[1..] {
+            let Task::Fetch {
+                max_bytes, headers, ..
+            } = work
+            else {
+                panic!("not a fetch: {work:?}");
+            };
+            assert_eq!(*max_bytes, MAX_TASK_BYTES_U32);
+            assert!(headers.is_empty(), "an older runtime refuses {headers:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_address_goes_only_to_a_runtime_that_takes_it() {
+        let at = |length: usize| {
+            let mut work = file(100);
+            if let Task::Fetch { url, .. } = &mut work {
+                *url = format!("{url}?{}", "a".repeat(length - url.len() - 1));
+            }
+            work
+        };
+        for (offers, longest) in [
+            (Offers::HERE, MAX_TASK_URL_LEN),
+            (Offers::default(), MAX_URL_LEN),
+        ] {
+            let mut runner = reader(offers);
+            assert_eq!(runner.context().longest_address(), longest);
+            assert!(!runner.context().can_send(&at(longest + 1)));
+            // The one that is refused takes no place from the others.
+            runner.app_mut().works = vec![at(longest + 1), at(longest)];
+            let commands = runner.action(ActionId(1));
+            assert_eq!(spawned_work(&commands).len(), 1);
+            assert_eq!(runner.tasks_in_flight(), 1);
+            assert!(runner.app().started[0].is_none());
+        }
+        // It is there without asking for anything, and nothing else is.
+        let mut plain = reader(Offers::HERE);
+        plain.app_mut().many = false;
+        let offers = offers_for(plain.app(), Offers::HERE);
+        assert_eq!(offers.address, MAX_TASK_URL_LEN);
+        let plain = Offers::default();
+        assert_eq!((offers.tasks, offers.answer), (plain.tasks, plain.answer));
+    }
+
+    #[test]
+    fn a_long_answer_is_asked_for_by_name_also_the_second_time() {
+        let mut runner = reader(Offers::HERE);
+        runner.app_mut().works = vec![file(u32::MAX), file(100)];
+        let commands = runner.action(ActionId(1));
+        let check = |work: &Task, large: bool| {
+            let Task::Fetch {
+                max_bytes, headers, ..
+            } = work
+            else {
+                panic!("not a fetch: {work:?}");
+            };
+            assert_eq!(headers.len(), usize::from(large));
+            assert_eq!(*max_bytes, if large { Offers::HERE.answer } else { 100 });
+        };
+        let works = spawned_work(&commands);
+        check(&works[0].1, true);
+        check(&works[1].1, false);
+        let first = runner.app().started[0].expect("started");
+        let failed = TaskOutcome::Failed(TaskError::Unreachable);
+        let nap = spawned(&runner.task_outcome(first, failed))[0];
+        let again = runner.task_outcome(nap, TaskOutcome::Completed(Vec::new()));
+        check(&spawned_work(&again)[0].1, true);
+        assert_eq!(runner.tasks_in_flight(), 2);
+    }
+
+    #[test]
+    fn a_framed_request_may_have_a_long_answer_and_address_only_where_both_are_taken() {
+        for offers in [Offers::HERE, Offers::default()] {
+            let mut runner = reader(offers);
+            let works = ["x-cobalt-exchange", "accept"].map(|name| {
+                let mut work = framed(name, String::new());
+                if let Task::Post { url, max_bytes, .. } = &mut work {
+                    *max_bytes = u32::MAX;
+                    *url = format!("{url}?{}", "a".repeat(offers.address - url.len() - 1));
+                }
+                work
+            });
+            let mut past = works[0].clone();
+            if let Task::Post { url, .. } = &mut past {
+                url.push('a');
+            }
+            assert!(!runner.context().can_send(&past));
+            runner.app_mut().works = works.to_vec();
+            let commands = runner.action(ActionId(1));
+            let sent = spawned_work(&commands);
+            assert_eq!(sent.len(), 2);
+            let is_long = offers == Offers::HERE;
+            for (at, (_, work)) in sent.iter().enumerate() {
+                let Task::Post {
+                    max_bytes, headers, ..
+                } = work
+                else {
+                    panic!("not a post: {work:?}");
+                };
+                let long = is_long && at == 0;
+                assert_eq!(headers.len(), 1 + usize::from(long));
+                if at == 0 {
+                    assert_eq!(*max_bytes, offers.answer);
+                }
+            }
+        }
     }
 
     #[test]

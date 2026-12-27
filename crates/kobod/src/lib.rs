@@ -11,6 +11,7 @@ pub mod fonts;
 pub mod memory;
 pub mod navigation;
 pub mod notices;
+pub mod outbox;
 pub mod power;
 pub mod print;
 pub mod reader_settings;
@@ -18,6 +19,7 @@ pub mod ssh_hardening;
 #[cfg(unix)]
 pub mod storage;
 pub mod sweep;
+pub mod swipe;
 pub mod switcher;
 pub mod text_entry;
 pub mod time_zone;

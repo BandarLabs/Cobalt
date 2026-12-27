@@ -1,0 +1,125 @@
+verdana|10|12|10|2
+verdana|13.3333|16.5|13.5|3
+verdana|15|18|15|3
+verdana|16|19.5|16|3.5
+verdana|18|22|18|4
+verdana|20|24|20|4
+verdana|24|29|24|5
+verdana|32|38.5|32|6.5
+georgia|10|11|9|2
+georgia|10.6667|12.5|10|2.5
+georgia|11|12.5|10|2.5
+georgia|13|15|12|3
+georgia|13.3333|15|12|3
+georgia|14|16|13|3
+georgia|15|17.5|14|3.5
+georgia|16|18|14.5|3.5
+georgia|18|20.5|16.5|4
+georgia|24|27.5|22|5.5
+georgia|32|36.5|29.5|7
+times|10|11.5|9|2.5
+times|11|13|10|3
+times|13.3333|15.5|12|3.5
+times|14|16|12.5|3.5
+times|15|18|14|4
+times|16|18.5|14.5|4
+times|18|20.5|16|4.5
+times|20|23|18|5
+times|24|27.5|21.5|6
+times|28|32|25|7
+times|32|37|29|8
+times new roman|10|11.5|9|2
+times new roman|11|13|10|2.5
+times new roman|13|15|11.5|3
+times new roman|13.3333|15.5|12|3
+times new roman|14|16|12.5|3
+times new roman|15|17|13.5|3
+times new roman|16|18.5|14.5|3.5
+times new roman|17|19|15|3.5
+times new roman|18|21|16|4
+times new roman|20|23.5|18|4.5
+times new roman|24|27.5|21.5|5
+times new roman|28|32|25|6
+times new roman|32|37|28.5|7
+arial|10|11.5|9|2
+arial|11|13|10|2.5
+arial|13.3333|15.5|12|3
+arial|14|16|12.5|3
+arial|15|17|13.5|3
+arial|16|18.5|14.5|3.5
+arial|18|21|16.5|4
+arial|20|22.5|18|4
+arial|24|27.5|21.5|5
+arial|32|37|29|7
+helvetica|10|11.5|9|2.5
+helvetica|11|12.5|10|2.5
+helvetica|13|15|12|3
+helvetica|13.3333|15.5|12.5|3
+helvetica|14|16|13|3
+helvetica|15|17.5|14|3.5
+helvetica|16|18.5|15|3.5
+helvetica|18|20.5|16.5|4
+helvetica|24|27.5|22|5.5
+helvetica|28|32|25.5|6.5
+helvetica|32|37|29.5|7.5
+system-ui|13|15|12.5|2.5
+system-ui|13.3333|16|13|3
+system-ui|15|17.5|14.5|3
+system-ui|16|19|15.5|3.5
+system-ui|18|21.5|17.5|4
+system-ui|24|28|23|5
+system-ui|32|38|31|7
+helvetica neue|10|12|9.5|2
+helvetica neue|10.6667|13|10|2.5
+helvetica neue|13|16|12.5|3
+helvetica neue|13.3333|16|12.5|3
+helvetica neue|15|18|14.5|3
+helvetica neue|16|19|15|3.5
+helvetica neue|17|20|16|3.5
+helvetica neue|18|21.5|17|4
+helvetica neue|19|22.5|18|4
+helvetica neue|20|24|19|4.5
+helvetica neue|24|28.5|23|5
+helvetica neue|32|38.5|30.5|7
+courier new|9|10|7.5|2.5
+courier new|10|11.5|8.5|3
+courier new|12|13.5|10|3.5
+courier new|13|15|11|4
+courier new|13.3333|15|11|4
+courier new|15|17|12.5|4.5
+courier new|16|18.5|13.5|5
+courier new|18|20.5|15|5.5
+courier new|19|21.5|16|5.5
+courier new|24|27|20|7
+courier new|28|32|23.5|8.5
+courier new|32|36|26.5|9.5
+tahoma|10|12|10|2
+tahoma|13.3333|16.5|13.5|3
+tahoma|15|18|15|3
+tahoma|16|19.5|16|3.5
+tahoma|18|21.5|18|3.5
+tahoma|20|24|20|4
+tahoma|24|29|24|5
+tahoma|32|38.5|32|6.5
+trebuchet ms|10|11.5|9.5|2
+trebuchet ms|10.6667|12.5|10|2.5
+trebuchet ms|13|15|12|3
+trebuchet ms|13.3333|15.5|12.5|3
+trebuchet ms|14|16|13|3
+trebuchet ms|15|17.5|14|3.5
+trebuchet ms|16|18.5|15|3.5
+trebuchet ms|17|20|16|4
+trebuchet ms|18|21|17|4
+trebuchet ms|19|22|18|4
+trebuchet ms|24|28|22.5|5.5
+trebuchet ms|32|37|30|7
+palatino|9|10|7.5|2.5
+palatino|10|11|8|3
+palatino|12|13.5|10|3.5
+palatino|13.3333|14.5|11|3.5
+palatino|15|16.5|12.5|4
+palatino|16|17.5|13|4.5
+palatino|18|20|15|5
+palatino|22|24|18|6
+palatino|24|26|19.5|6.5
+palatino|32|35.5|26.5|9

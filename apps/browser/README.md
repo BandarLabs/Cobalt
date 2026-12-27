@@ -62,18 +62,13 @@ For the repeatable desktop comparison with Chrome, see the
 [Web Platform Tests runner](tests/wpt/README.md). It checks the native
 Page painter. Reader deliberately reflows text to fit the panel.
 
-## Optional JavaScript rendering
+## Pages without JavaScript
 
-Browse loads pages directly on the reader. Open **…** and choose **Render
-with JavaScript** to send the current public HTTPS address to a paired computer.
-The same menu is available when a site refuses a request. The choice applies
-to this page only. A normal reload uses the reader again.
-The menu explains setup if needed. The paired computer receives the address,
-including the query and any explicit port. Private hosts and addresses with
-fragments stay local. Snapshot pairing returns a read-only page.
-[Interactive pairing](../../crates/kobo-browser/CHROMIUM.md) shares taps and
-committed text with Chrome, including for Google Maps. Choose **Read on Kobo**
-to return to the local page.
+Pages run their scripts on the reader. When a page is slow or misbehaves,
+open **…** and choose **Render without JavaScript**. The page loads again as
+it came, with what its site made for browsers that run no scripts. The choice
+is about this page only and stays until you choose **Render with JavaScript**
+in the same place.
 
 ## Export to Reader
 

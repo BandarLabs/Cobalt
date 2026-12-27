@@ -65,6 +65,7 @@
         "deck",
         "frame",
         "homepanel",
+        "mirror",
         "morse",
         "paperterm",
         "syncthing",
@@ -706,6 +707,14 @@
         "height": 1448
       }
     ],
+    "mirror": [
+      {
+        "name": "mirror.png",
+        "caption": "A NASA Science story from a web page on the computer, set as a page on a Kobo.",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "morse": [
       {
         "name": "morse.png",
@@ -743,19 +752,19 @@
     "needles": [
       {
         "name": "needles.png",
-        "caption": "Row counter and repeat progress",
+        "caption": "The row count for the section being knitted",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "needles/pattern.png",
-        "caption": "Reading a pattern sent from the computer",
+        "caption": "One of the three included patterns",
         "width": 1072,
         "height": 1448
       },
       {
-        "name": "needles/section.png",
-        "caption": "A pattern opened at its section",
+        "name": "needles/patterns.png",
+        "caption": "Your patterns and the included ones",
         "width": 1072,
         "height": 1448
       }

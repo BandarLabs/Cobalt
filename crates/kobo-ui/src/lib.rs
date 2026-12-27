@@ -1052,8 +1052,10 @@ pub const MAX_ACTION_BAR_ACTIONS: usize = 3;
 mod balance;
 mod colour;
 mod environment;
+mod from_right;
 mod hyphenate;
 mod kept;
+pub use from_right::{reads_from_right, FROM_RIGHT};
 pub use hyphenate::Hyphenation;
 mod deck_icons;
 mod scheme;
@@ -3021,10 +3023,10 @@ impl Screen {
         if let Some(action) = &self.bottom_action {
             layout_bottom_action(action, metrics, &mut layout);
         }
-        // The page-turn zones are the content area, which starts below the top
-        // bar and stops above the nav bar. Never the bars themselves: Back and
-        // the navigation are the two things a reader must be able to hit
-        // without thinking, and a mistimed page turn there would be maddening.
+        // The page-turn zones start below the top bar and stop above the nav
+        // bar. Never the bars themselves: Back and the navigation are the two
+        // things a reader must be able to hit without thinking, and a mistimed
+        // page turn there would be maddening.
         layout.page_turns = match self.page_turns {
             Some(turns) => PagingState::Declared(turns),
             None => PagingState::None,
@@ -3097,6 +3099,19 @@ impl Screen {
             y: content_top,
             width: metrics.width,
             height: max(0, content_bottom - content_top),
+        };
+        // With no bar at the foot the zones go on to the end of the panel. The
+        // margin down there is five millimetres of blank paper, exactly where
+        // the thumb of the hand holding the reader rests, and it used to
+        // belong to nothing: a page that turned everywhere else sat still.
+        let barred = self.nav_bar.is_some() || self.bottom_action.is_some();
+        layout.turning = Rect {
+            height: if barred {
+                layout.content.height
+            } else {
+                max(0, metrics.height - content_top)
+            },
+            ..layout.content
         };
         let panel = Rect {
             x: 0,
@@ -6765,6 +6780,9 @@ pub enum Glyph {
     Sunrise,
     /// A bell: the runtime's notices, and the list that keeps them.
     Bell,
+    /// A wide screen with a small upright one before it: what is on the
+    /// computer, on the reader too.
+    Screens,
 }
 
 impl Glyph {
@@ -6775,7 +6793,7 @@ impl Glyph {
     /// the set was twenty-one: `Light` and `Close` were authored, shipped, and
     /// covered by none of the tests that walk every glyph. A glyph nobody
     /// rasterises in a test is a blank space beside a label on the panel.
-    pub const ALL: [Self; 104] = [
+    pub const ALL: [Self; 105] = [
         Self::App,
         Self::Book,
         Self::Note,
@@ -6880,6 +6898,7 @@ impl Glyph {
         Self::Keyboard,
         Self::Sunrise,
         Self::Bell,
+        Self::Screens,
     ];
 }
 
@@ -7493,8 +7512,11 @@ pub struct Layout {
     /// The screen's authored runs, by node id. Empty for a screen that
     /// carries none, which is every screen built before the map existed.
     pub runs: BTreeMap<NodeId, Vec<RichTextSpan>>,
-    /// The band between the bars, which is what the page-turn zones cover.
+    /// The band between the bars, where what the screen says is drawn.
     pub content: Rect,
+    /// Where a tap that means nothing else turns the page: the content, and
+    /// the margin under it down to the end of the panel when no bar is there.
+    pub turning: Rect,
     /// Height consumed by flow nodes, including their internal spacing but
     /// excluding the final gap before the next node.
     pub flow_height: i32,
@@ -7925,24 +7947,25 @@ impl Layout {
             .find_map(|(rect, hit)| rect.contains(x, y).then_some(*hit))
     }
 
-    /// The page turn a tap on empty content means, if any.
+    /// The page turn a tap on empty paper means, if any.
     #[must_use]
     pub fn hit_page_turn(&self, x: i32, y: i32) -> Option<ActionId> {
         let turns = self.page_turns.declared()?;
-        if !self.content.contains(x, y) {
+        let zone = self.turning;
+        if !zone.contains(x, y) {
             return None;
         }
         let Some(menu) = turns.menu else {
-            return if x < self.content.x + self.content.width / BACK_ZONE {
+            return if x < zone.x + zone.width / BACK_ZONE {
                 Some(turns.previous)
             } else {
                 Some(turns.next)
             };
         };
-        let column = self.content.width / MENU_COLUMNS;
-        if x < self.content.x + column {
+        let column = zone.width / MENU_COLUMNS;
+        if x < zone.x + column {
             Some(turns.previous)
-        } else if x < self.content.x + 2 * column {
+        } else if x < zone.x + 2 * column {
             Some(menu)
         } else {
             Some(turns.next)
@@ -8597,7 +8620,7 @@ struct PlacedRun {
 /// Stretch only ordinary inter-word spaces, within a modest limit. Short
 /// lines and deliberate line breaks keep their natural spacing.
 fn justification(line: &str, spare: i32, face: Face) -> i32 {
-    if spare <= 0 || line.contains("  ") || line.contains('\t') {
+    if spare <= 0 || line.contains("  ") || line.contains('\t') || from_right::has_any(line) {
         return 0;
     }
     let gaps = line.matches(' ').count() as i32;
@@ -8748,6 +8771,11 @@ fn initial_letter(
         (0, first)
     };
     if !letter.chars().next().is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    // From Hebrew to Khmer a first letter is joined to the next, stands at the
+    // other side of the page or goes beyond the height of capitals.
+    if letter.contains(|c| matches!(c, '\u{590}'..='\u{109f}' | '\u{1780}'..='\u{17ff}')) {
         return None;
     }
     let end = at + letter.len();
@@ -9473,6 +9501,7 @@ fn layout_node(
             // Keep one logical range for both halves of a hyphenated word.
             // The rectangles remain on their own lines.
             let mut words = text.unicode_word_indices().peekable();
+            let turned = from_right::reads_from_right(text);
             for (line_index, &(from, to)) in ranges.iter().take(visible_lines).enumerate() {
                 if layout.nodes.len() >= rich_text_limit {
                     break;
@@ -9645,7 +9674,11 @@ fn layout_node(
                             height: line_height,
                         },
                         kind: LayoutKind::RichText(styled),
-                        text_lines: vec![run.to_owned()],
+                        text_lines: vec![if turned {
+                            from_right::within(run)
+                        } else {
+                            run.to_owned()
+                        }],
                     });
                     placed.push(PlacedRun {
                         extra: 0,
@@ -9689,7 +9722,22 @@ fn layout_node(
                         }
                     }
                 }
-                let x_at = |offset: usize| placed_x(text, &placed, line_x, offset, prose);
+                // The room a line from right to left has on its own side, and
+                // the indent of its first line, are at the right.
+                let edge = turned.then(|| match presentation.alignment {
+                    ParagraphAlignment::Start | ParagraphAlignment::Justify => {
+                        x.saturating_add(width).saturating_sub(first_indent.max(0))
+                    }
+                    ParagraphAlignment::Center => line_x.saturating_add(line_width),
+                    ParagraphAlignment::End => x.saturating_add(line_width),
+                });
+                if let Some(edge) = edge {
+                    from_right::turn(line_x, edge, &mut placed, &mut layout.nodes[first_node..]);
+                }
+                let x_at = |offset: usize| match edge {
+                    Some(edge) => from_right::placed_x(text, &placed, edge, offset, prose),
+                    None => placed_x(text, &placed, line_x, offset, prose),
+                };
                 for link in links.iter().take(MAX_TEXT_LINKS) {
                     if layout.nodes.len() >= rich_text_limit {
                         break;
@@ -9701,8 +9749,8 @@ fn layout_node(
                         // written: a formula earlier on the line takes the width
                         // of its picture, and measuring the words it stands for
                         // instead puts every target after it in the wrong place.
-                        let left = x_at(start);
-                        let right = x_at(end);
+                        let (start, end) = (x_at(start), x_at(end));
+                        let (left, right) = (min(start, end), max(start, end));
                         layout.nodes.push(LayoutNode {
                             id: *id,
                             rect: Rect {
@@ -9760,11 +9808,16 @@ fn layout_node(
                             continue;
                         };
                         let left = joined.map_or_else(|| x_at(start.max(from)), |rect| rect.x);
+                        let right = x_at(end);
                         layout.text_hits.push((
                             Rect {
-                                x: left,
+                                x: min(left, right),
                                 y: line_y,
-                                width: x_at(end).saturating_sub(left).max(1),
+                                width: if edge.is_some() {
+                                    left.saturating_sub(right).max(1)
+                                } else {
+                                    right.saturating_sub(left).max(1)
+                                },
                                 height: line_height,
                             },
                             TextHit {
@@ -13992,6 +14045,16 @@ impl FontSize {
         with_typesetter(face, |typesetter| typesetter.em(self, face))
             .unwrap_or_else(|| self.fallback_line_height_in(face))
             .max(1)
+    }
+
+    /// From the top of a line to the baseline its letters stand on, when the
+    /// typeface in use can say.
+    ///
+    /// For whatever is set beside words without being made of them: a formula
+    /// that hangs even a few pixels off this looks dropped into the sentence.
+    #[must_use]
+    pub fn ascent_in(self, face: Face) -> Option<i32> {
+        with_typesetter(face, |typesetter| typesetter.ascent(self, face)).flatten()
     }
 
     /// The built-in bitmap's line height, at the current type size.
@@ -21066,15 +21129,15 @@ fn paint_layout(
                     );
                 }
             }
-            LayoutKind::Heading(level) => draw_lines(
-                surface,
-                &node.text_lines,
-                node.rect.x,
-                node.rect.y,
-                FontSize::for_heading_level(level),
-                tone::INK,
-                clip,
-            ),
+            LayoutKind::Heading(level) => {
+                let size = FontSize::for_heading_level(level);
+                let mut y = node.rect.y;
+                for line in &node.text_lines {
+                    let x = from_right::heading_x(line, node.rect, size);
+                    draw_text(surface, line, x, y, size, tone::INK, clip);
+                    y = y.saturating_add(size.line_height());
+                }
+            }
             LayoutKind::ColouredQuoteText(role, presentation) => {
                 if let Some(wash) = presentation.background {
                     fill_colour_clipped(surface, node.rect, wash, clip);

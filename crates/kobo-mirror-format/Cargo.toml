@@ -1,0 +1,16 @@
+[package]
+name = "kobo-mirror-format"
+version.workspace = true
+edition.workspace = true
+publish = false
+rust-version.workspace = true
+license.workspace = true
+description = "How a page crosses from a computer's screen to Mirror on the reader"
+
+# Shared by the helper, the kobo command and the app on the reader, so it
+# knows JSON and nothing else.
+[dependencies]
+kobo-json = { path = "../kobo-json" }
+
+[lints]
+workspace = true

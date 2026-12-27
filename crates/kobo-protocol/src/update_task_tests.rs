@@ -188,3 +188,100 @@ fn update_tasks_enforce_existing_body_and_header_bounds() {
     assert!(!work.is_sendable());
     assert!(encoded_task_len(&work).is_err());
 }
+
+#[test]
+fn a_change_keeps_to_the_shorter_address_whatever_its_headers_say() {
+    let mut change = update(UpdateMethod::Put);
+    for (length, arrives) in [(MAX_URL_LEN, true), (MAX_URL_LEN + 1, false)] {
+        if let Task::Update { url, headers, .. } = &mut change {
+            *url = format!("https://example.org/{}", "x".repeat(length - 20));
+            *headers = vec![Header::new(EXCHANGE_HEADER, "framed")];
+        }
+        assert_eq!(change.is_sendable(), arrives);
+        let sent = encode(&Frame {
+            version: VERSION,
+            request_id: 1,
+            message: Message::Spawn {
+                task: TaskId(1),
+                work: change.clone(),
+            },
+        })
+        .expect("strings of this length can be written");
+        assert_eq!(decode(&sent).is_ok(), arrives, "both ends must agree");
+    }
+}
+
+#[test]
+fn only_a_request_written_out_in_full_may_ask_for_a_long_answer() {
+    let limit = |headers: &[(&str, &str)]| {
+        let work = Task::Post {
+            url: "https://example.org/".into(),
+            body: String::new(),
+            content_type: "text/plain".into(),
+            credential: None,
+            headers: headers.iter().map(|h| Header::new(h.0, h.1)).collect(),
+            max_bytes: u32::MAX,
+        };
+        let expected = work.answer_limit();
+        let sent = encode(&Frame {
+            version: VERSION,
+            request_id: 1,
+            message: Message::Spawn {
+                task: TaskId(1),
+                work,
+            },
+        })
+        .unwrap();
+        let Message::Spawn {
+            work: Task::Post { max_bytes, .. },
+            ..
+        } = decode(&sent).unwrap().message
+        else {
+            panic!("not a post");
+        };
+        assert_eq!(max_bytes, expected);
+        max_bytes
+    };
+    let (framed, long) = (("X-Cobalt-Exchange", "framed"), (LARGE_ANSWER_HEADER, "1"));
+    assert_eq!(limit(&[]), MAX_TASK_BYTES_U32);
+    assert_eq!(limit(&[long]), MAX_TASK_BYTES_U32);
+    assert_eq!(limit(&[framed]), MAX_TASK_BYTES_U32);
+    assert_eq!(limit(&[framed, long]), MAX_LARGE_ANSWER);
+}
+
+#[test]
+fn what_a_site_was_sent_and_what_it_answered_is_not_written_about() {
+    let secret = "session=0123";
+    let work = Task::Post {
+        url: "https://example.org/".into(),
+        body: format!("\0Cobalt-Request GET\ncookie: {secret}\n\n"),
+        content_type: "application/x-cobalt-request".into(),
+        credential: None,
+        headers: vec![Header::new(EXCHANGE_HEADER, "framed")],
+        max_bytes: 100,
+    };
+    let answer = format!("\0Cobalt-Exchange 200 https://example.org/\nset-cookie: {secret}\n\n");
+    let outcome = TaskOutcome::Completed(answer.clone().into_bytes());
+    let bytes = format!("{:?}", answer.as_bytes());
+    for written in [
+        format!("{work:?}"),
+        format!("{outcome:?}"),
+        format!(
+            "{:?}",
+            Message::TaskOutcome {
+                task: TaskId(1),
+                outcome
+            }
+        ),
+        format!(
+            "{:#?}",
+            Message::Spawn {
+                task: TaskId(1),
+                work
+            }
+        ),
+    ] {
+        assert!(!written.contains(secret), "{written}");
+        assert!(!written.contains(&bytes[1..40]), "{written}");
+    }
+}

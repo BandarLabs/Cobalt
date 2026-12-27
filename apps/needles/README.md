@@ -4,31 +4,40 @@ Row counters and your Ravelry library, with patterns you own readable offline.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/project.png" alt="A section's row counter"><br>A section's row counter</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/pattern.png" alt="Reading a pattern sent from the computer"><br>Reading a pattern sent from the computer</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/project.png" alt="The row count for the section being knitted"><br>The row count for the section being knitted</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/pattern.png" alt="One of the three included patterns"><br>One of the three included patterns</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/section.png" alt="A pattern opened at its section"><br>A pattern opened at its section</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/patterns.png" alt="Your patterns and the included ones"><br>Your patterns and the included ones</td>
 </tr>
 </table>
 
 ## Features
 
-- A separate row and repeat counter for each section of a project.
-  **Change section** lists the sections with each one's row, and **Repeat
-  length** sets the repeat to 4, 8, 12 or 16 rows in one tap.
-- **+1 row** saves on every tap. **Undo** reverses the last count.
+- The row count fills the middle of the screen, to be read at arm's length.
+  **+1 row** saves on every tap. **Undo** reverses the last count.
+- Three patterns are included: a garter stitch scarf, a ribbed hat and plain
+  socks. **Choose a pattern** lists them, and **Add your own** says how to
+  send one.
+- Opening a pattern starts a project named after it, with a separate count
+  for each of its sections. The row over the count goes back to the pattern,
+  on the page you left it at. **Projects** in the top bar switches between
+  projects.
+- A PDF is shown as its own pages, so its charts and photos stay in place.
+
+Under More, the three dots in the top bar:
+
+- **Patterns** lists every pattern, and **Sections** each section with its
+  row.
+- **Repeat length** follows a repeat of 4, 8, 12 or 16 rows, or none.
 - **Start section again** sets the section back to row 0 for the second
   sleeve or the second sock. Undo brings the old count back.
-- **Follow this pattern** on a pattern starts a project with its own
-  counters, and **Projects** in the top bar switches between them.
-- Keep several patterns. Each opens on the page you left it at.
-- Following a project keeps the screen on.
-- **Use landscape**, under More, turns the counter on its side with the
-  count beside its controls.
-- Browse your Ravelry Library, Queue and Favorites (More, then Ravelry
-  library).
-- Counters, Ravelry details and patterns stay available offline.
+- **Ravelry library** browses your Library, Queue and Favorites.
+- **Use landscape** turns the counter on its side with the count beside its
+  controls.
+
+Following a project keeps the screen on. Counters, Ravelry details and
+patterns stay available offline.
 
 ## Setup
 
@@ -44,32 +53,49 @@ endpoints, and never sees it.
 
 ## Adding a pattern you own
 
-`kobo needles` converts a pattern to Markdown and sends it to the reader:
+Open Cobalt on your computer, click Needles under Reader Tools, choose the
+pattern and send it. Or use the command:
 
 ```sh
-kobo needles preview PATTERN.pdf                     # outline, charts and first lines
-kobo needles prepare PATTERN.pdf --out PATTERN.md    # keep the Markdown to review
-kobo needles push PATTERN.pdf                        # send it to the reader
-kobo needles push PATTERN.md --sim                   # or to the simulator
+kobo needles preview PATTERN.pdf      # what would be sent
+kobo needles push PATTERN.pdf         # send it to the reader
+kobo needles push PATTERN.md --sim    # or to the simulator
 ```
+
+A PDF is sent as it is and the reader draws its pages. This needs Needles
+0.1.23 or later on the reader, which needs Cobalt 0.3.76 or later. A PDF that
+asks for a password is refused.
 
 Each push adds the pattern to the ones on the reader and prints the list. A
 pattern with the same title replaces the old copy. `--replace` leaves only
-the pattern you send. Needles shows a new pattern the next time it opens or
-the reader wakes; **Read a pattern** lists them all.
+the pattern you send. In Needles, **Check for patterns** shows a new pattern
+at once; it also appears the next time Needles opens or the reader wakes.
 
-PDFs are converted with Poppler's `pdftotext`, which `kobo needles setup`
-installs. Scanned, encrypted or damaged PDFs are refused with a reason, and
-pages that hold only a chart or photo are listed in the report.
+### Text patterns
 
-Charts travel as PNG files next to the pattern. A pattern that refers to
-`chart-lace.png` picks up that file and shows it inline.
+A Markdown or text pattern sets its own text size and brings its sections:
+each `##` heading becomes a section to count. Charts travel as PNG files next
+to the pattern. One that refers to `chart-lace.png` picks up that file and
+shows it inline.
+
+A PDF can be turned into Markdown first, to edit it or to have its sections
+counted:
+
+```sh
+kobo needles prepare PATTERN.pdf --out PATTERN.md
+kobo needles push PATTERN.md
+```
+
+This uses Poppler's `pdftotext`, which `kobo needles setup` installs. Scanned,
+encrypted or damaged PDFs are refused with a reason, and pages that hold only
+a chart or photo are listed in the report.
 
 ## Limits
 
-- Charts are not extracted from PDFs. Export them as PNG files and keep them
-  next to the pattern. Give charts of different patterns different names:
-  they share one folder on the reader.
+- A PDF brings no sections of its own. Its project starts with Body, Sleeve
+  and Finishing.
+- Give the PNG charts of different text patterns different names: they share
+  one folder on the reader.
 - Project notes cannot be written back to Ravelry. Edit them on ravelry.com.
 
 ## Permissions
@@ -92,5 +118,8 @@ The simulator check builds the app, opens it in a fresh simulator and plays
 Needles is not affiliated with Ravelry. It reads metadata from your own
 account only and does not redistribute patterns.
 
-PDF conversion uses Poppler's `pdftotext`, a separately installed tool licensed
-under the GPL. Needles runs it on your computer and does not bundle it.
+The three included patterns were written for Needles and carry the project's
+own licence.
+
+Turning a PDF into Markdown uses Poppler's `pdftotext`, a separately installed
+tool licensed under the GPL. It runs on your computer and is not bundled.

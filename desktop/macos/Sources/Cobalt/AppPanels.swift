@@ -55,6 +55,8 @@ private struct ToolHeader: View {
 
     private var introduction: (title: String, detail: String) {
         switch app {
+        case .mirror:
+            return ("Screen mirroring", "Articles, documents and PDFs open on this Mac appear on your Kobo as pages.")
         case .frame:
             return ("Photo albums", "Create an album and choose how photos fit your Kobo’s screen.")
         case .musicstand:

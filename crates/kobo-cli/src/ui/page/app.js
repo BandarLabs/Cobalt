@@ -734,9 +734,9 @@ function noReader() {
       h("h2", null, "Set up your Kobo"),
       h("p", null, "Plug in your Kobo with a USB data cable and tap Connect on its screen."))),
     view.state.computer.os === "windows" && !view.state.computer.release &&
-      h("p", { class: "service-note" }, "This Windows package needs the ",
-        h("a", { href: "https://bandarlabs.github.io/Cobalt/install/", target: "_blank", rel: "noopener noreferrer" }, "browser installer"),
-        " for the first USB installation. Come back here to manage the reader."),
+      h("p", { class: "service-note" }, "This Windows package does not include the verified device release needed to link this computer. Follow the ",
+        h("a", { href: "https://github.com/BandarLabs/Cobalt/blob/main/docs/WINDOWS.md#link-a-kobo-installed-from-the-browser", target: "_blank", rel: "noopener noreferrer" }, "Windows setup instructions"),
+        " to prepare it and reopen the companion."),
     h("h3", null, "Next steps"),
     group(row("Review the installation", "Check your model and firmware before you install."),
       row("Pair over Wi-Fi", "Follow the instructions here after your Kobo restarts.")),

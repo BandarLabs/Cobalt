@@ -278,6 +278,15 @@ pub fn item_mark_len(text: &str) -> usize {
     if text.starts_with("[x] ") || text.starts_with("[ ] ") {
         return 4;
     }
+    // A label a paper gives its hypotheses: "(ii) ", "(H2) ".
+    if let Some((label, _)) = text
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(") "))
+    {
+        if (1..=5).contains(&label.len()) && label.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return label.len() + 3;
+        }
+    }
     let mut characters = text.char_indices();
     let Some((_, first)) = characters.next() else {
         return 0;
@@ -346,6 +355,21 @@ const FORMULA_PICTURE_EM_F32: f32 = 48.0;
 #[must_use]
 pub fn draw_formula(latex: &str) -> Option<Vec<u8>> {
     kobo_html::math::raster(latex, FORMULA_PICTURE_EM_F32)
+}
+
+#[cfg(feature = "raster")]
+pub use kobo_html::math::{Line as FormulaLine, Room as FormulaRoom};
+
+/// Typesets one formula at exactly the size and place `room` describes.
+///
+/// [`draw_formula`] is for somebody who does not know yet how large the page
+/// will want it. A reader with the page in front of it does know, and a
+/// formula drawn at its own size keeps strokes as black as the letters it
+/// stands between.
+#[cfg(feature = "raster")]
+#[must_use]
+pub fn draw_formula_in(latex: &str, room: &FormulaRoom) -> Option<Vec<u8>> {
+    kobo_html::math::raster_in(latex, room)
 }
 
 /// How big a formula's picture should be drawn, for a given reading em.
@@ -585,6 +609,12 @@ pub struct Document {
     /// them were flattened to plain text, so the words stayed and the going
     /// there did not. Kept in reading order.
     pub links: Vec<Link>,
+    /// Where an EPUB points outside itself, to a page on the web.
+    ///
+    /// Apart from `links`, because a book is mostly read where nothing can be
+    /// fetched, and one full of citations would be full of underlined words
+    /// that leave it. Whoever opens the book says whether these are offered.
+    pub outside: Vec<Link>,
 }
 
 /// One font declared by an EPUB package.
@@ -606,6 +636,10 @@ pub struct Link {
     /// The block the words sit in, as an index into [`Document::blocks`].
     pub block: usize,
     pub text: String,
+    /// Where in the block's text the words begin, in bytes, for a format that
+    /// says. The same words are often in a paragraph twice with only one of
+    /// them a link, and a note's mark is a figure that any number may hold.
+    pub at: Option<usize>,
     /// What it points at, in the same spelling [`Document::anchors`] uses.
     ///
     /// A target that is not in the anchors is one this book cannot reach: a
@@ -762,8 +796,11 @@ impl Builder {
     ///
     /// Recorded against the block it will become, the same way an anchor is,
     /// because the words of a link are part of a paragraph that has not been
-    /// pushed yet.
-    pub(crate) fn record_link(&mut self, text: &str, target: &str) {
+    /// pushed yet. `before` is what that paragraph says up to the link.
+    pub(crate) fn record_link(&mut self, before: &str, text: &str, target: &str) {
+        let start = collapse(before).len();
+        let spaced = before.ends_with(char::is_whitespace) || text.starts_with(char::is_whitespace);
+        let at = start + usize::from(start > 0 && spaced);
         let text = collapse(text);
         if text.is_empty() || target.trim().is_empty() || self.document.links.len() >= MAX_LINKS {
             return;
@@ -771,6 +808,7 @@ impl Builder {
         self.document.links.push(Link {
             block: self.document.blocks.len(),
             text,
+            at: Some(at),
             target: target.to_owned(),
         });
     }
@@ -778,6 +816,11 @@ impl Builder {
     /// Replaces the links, once a caller has resolved their targets.
     pub(crate) fn set_links(&mut self, links: Vec<Link>) {
         self.document.links = links;
+    }
+
+    /// Records the links that leave the book for the web.
+    pub(crate) fn set_outside(&mut self, links: Vec<Link>) {
+        self.document.outside = links;
     }
 
     /// Records the pictures the book refers to.
@@ -986,13 +1029,15 @@ impl Builder {
                 (at < kept).then_some((name, at))
             })
             .collect();
-        self.document.links.retain_mut(|link| {
-            let Some(block) = link.block.checked_sub(removed_from_front) else {
-                return false;
-            };
-            link.block = block;
-            block < kept
-        });
+        for links in [&mut self.document.links, &mut self.document.outside] {
+            links.retain_mut(|link| {
+                let Some(block) = link.block.checked_sub(removed_from_front) else {
+                    return false;
+                };
+                link.block = block;
+                block < kept
+            });
+        }
         self.document.rich = std::mem::take(&mut self.document.rich)
             .into_iter()
             .filter_map(|(at, rich)| {

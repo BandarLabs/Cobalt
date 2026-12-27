@@ -1,0 +1,137 @@
+%relative
+0=teraz;1za # sekundę|3za # sekundy|4za # sekund|5za # sekundy;1# sekundę temu|3# sekundy temu|4# sekund temu|5# sekundy temu
+0=teraz;za # sek.;# sek. temu
+0=teraz;za # s;# s temu
+0=ta minuta;1za # minutę|3za # minuty|4za # minut|5za # minuty;1# minutę temu|3# minuty temu|4# minut temu|5# minuty temu
+0=ta minuta;za # min;# min temu
+0=ta minuta;za # min;# min temu
+0=ta godzina;1za # godzinę|3za # godziny|4za # godzin|5za # godziny;1# godzinę temu|3# godziny temu|4# godzin temu|5# godziny temu
+0=ta godzina;za # godz.;# godz. temu
+0=ta godzina;za # g.;# g. temu
+-2=przedwczoraj|-1=wczoraj|0=dzisiaj|1=jutro|2=pojutrze;1za # dzień|3za # dni|4za # dni|5za # dnia;1# dzień temu|3# dni temu|4# dni temu|5# dnia temu
+-2=przedwczoraj|-1=wczoraj|0=dzisiaj|1=jutro|2=pojutrze;1za # dzień|3za # dni|4za # dni|5za # dnia;1# dzień temu|3# dni temu|4# dni temu|5# dnia temu
+-2=przedwczoraj|-1=wcz.|0=dziś|1=jutro|2=pojutrze;1za # dzień|3za # dni|4za # dni|5za # dnia;1# dzień temu|3# dni temu|4# dni temu|5# dnia temu
+-1=w zeszłym tygodniu|0=w tym tygodniu|1=w przyszłym tygodniu;1za # tydzień|3za # tygodnie|4za # tygodni|5za # tygodnia;1# tydzień temu|3# tygodnie temu|4# tygodni temu|5# tygodnia temu
+-1=w zeszłym tyg.|0=w tym tyg.|1=w przyszłym tyg.;1za # tydz.|3za # tyg.|4za # tyg.|5za # tyg.;1# tydz. temu|3# tyg. temu|4# tyg. temu|5# tyg. temu
+-1=w zeszłym tyg.|0=w tym tyg.|1=w przyszłym tyg.;1za # tydz.|3za # tyg.|4za # tyg.|5za # tyg.;1# tydz. temu|3# tyg. temu|4# tyg. temu|5# tyg. temu
+-1=w zeszłym miesiącu|0=w tym miesiącu|1=w przyszłym miesiącu;1za # miesiąc|3za # miesiące|4za # miesięcy|5za # miesiąca;1# miesiąc temu|3# miesiące temu|4# miesięcy temu|5# miesiąca temu
+-1=w zeszłym mies.|0=w tym mies.|1=w przyszłym mies.;za # mies.;# mies. temu
+-1=w zeszłym mies.|0=w tym mies.|1=w przyszłym mies.;za # mies.;# mies. temu
+-1=w zeszłym kwartale|0=w tym kwartale|1=w przyszłym kwartale;1za # kwartał|3za # kwartały|4za # kwartałów|5za # kwartału;1# kwartał temu|3# kwartały temu|4# kwartałów temu|5# kwartału temu
+-1=w zeszłym kwartale|0=w tym kwartale|1=w przyszłym kwartale;za # kw.;# kw. temu
+-1=w zeszłym kwartale|0=w tym kwartale|1=w przyszłym kwartale;za # kw.;# kw. temu
+-1=w zeszłym roku|0=w tym roku|1=w przyszłym roku;1za # rok|3za # lata|4za # lat|5za # roku;1# rok temu|3# lata temu|4# lat temu|5# roku temu
+-1=w zeszłym roku|0=w tym roku|1=w przyszłym roku;1za # rok|3za # lata|4za # lat|5za # roku;1# rok temu|3# lata temu|4# lat temu|5# roku temu
+-1=w zeszłym roku|0=w tym roku|1=w przyszłym roku;1za # rok|3za # lata|4za # lat|5za # roku;1# rok temu|3# lata temu|4# lat temu|5# roku temu
+%units
+1# akr|3# akry|4# akrów|5# akra
+1# bit|3# bity|4# bitów|5# bita;# b
+1# bajt|3# bajty|4# bajtów|5# bajta;# B
+1# stopień Celsjusza|3# stopnie Celsjusza|4# stopni Celsjusza|5# stopnia Celsjusza;#°C;#°
+1# centymetr|3# centymetry|4# centymetrów|5# centymetra;# cm
+1# dzień|3# dni|4# dni|5# dnia;1# dzień|3# dni|4# dni|5# dnia;1# d.|3# dn.|4# dn.|5# dn.
+1# stopień|3# stopnie|4# stopni|5# stopnia;#°
+1# stopień Fahrenheita|3# stopnie Fahrenheita|4# stopni Fahrenheita|5# stopnia Fahrenheita;#°F
+1# uncja płynu amerykańska|3# uncje płynu amerykańskie|4# uncji płynu amerykańskich|5# uncji płynu amerykańskiej;# fl oz am.
+1# stopa|3# stopy|4# stóp|5# stopy;# ft
+1# galon amerykański|3# galony amerykańskie|4# galonów amerykańskich|5# galona amerykańskiego;# gal am.
+1# gigabit|3# gigabity|4# gigabitów|5# gigabita;# Gb
+1# gigabajt|3# gigabajty|4# gigabajtów|5# gigabajta;# GB
+1# gram|3# gramy|4# gramów|5# grama;# g
+1# hektar|3# hektary|4# hektarów|5# hektara;# ha
+1# godzina|3# godziny|4# godzin|5# godziny;# godz.;#h
+1# cal|3# cale|4# cali|5# cala;1# cal|3# cale|4# cali|5# cala;#″
+1# kilobit|3# kilobity|4# kilobitów|5# kilobita;# kb
+1# kilobajt|3# kilobajty|4# kilobajtów|5# kilobajta;# kB
+1# kilogram|3# kilogramy|4# kilogramów|5# kilograma;# kg
+1# kilometr|3# kilometry|4# kilometrów|5# kilometra;# km
+1# litr|3# litry|4# litrów|5# litra;# l
+1# megabit|3# megabity|4# megabitów|5# megabita;# Mb
+1# megabajt|3# megabajty|4# megabajtów|5# megabajta;# MB
+1# metr|3# metry|4# metrów|5# metra;# m
+1# mikrosekunda|3# mikrosekundy|4# mikrosekund|5# mikrosekundy;# μs
+1# mila|3# mile|4# mil|5# mili;1# mila|3# mile|4# mil|5# mili;# mi
+1# mila skandynawska|3# mile skandynawskie|4# mil skandynawskich|5# mili skandynawskiej;# smi
+1# mililitr|3# mililitry|4# mililitrów|5# mililitra;# ml
+1# milimetr|3# milimetry|4# milimetrów|5# milimetra;# mm
+1# milisekunda|3# milisekundy|4# milisekund|5# milisekundy;# ms
+1# minuta|3# minuty|4# minut|5# minuty;# min;#min
+1# miesiąc|3# miesiące|4# miesięcy|5# miesiąca;# mies.;1# m-c|3# m-ce|4# m-cy|5# m-ca
+1# nanosekunda|3# nanosekundy|4# nanosekund|5# nanosekundy;# ns
+1# uncja|3# uncje|4# uncji|5# uncji;# oz
+# procent;#%
+1# petabajt|3# petabajty|4# petabajtów|5# petabajta;# PB
+# lb
+1# sekunda|3# sekundy|4# sekund|5# sekundy;# sek.;#s
+1# kamień|3# kamienie|4# kamieni|5# kamienia;# st
+1# terabit|3# terabity|4# terabitów|5# terabita;# Tb
+1# terabajt|3# terabajty|4# terabajtów|5# terabajta;# TB
+1# tydzień|3# tygodnie|4# tygodni|5# tygodnia;1# tydz.|3# tyg.|4# tyg.|5# tyg.;1# t.|3# tyg.|4# t.|5# t.
+1# jard|3# jardy|4# jardów|5# jarda;# yd
+1# rok|3# lata|4# lat|5# roku;1# rok|3# lata|4# lat|5# roku;1# r.|3# l.|4# l.|5# r.
+%per
+@ na 
+=;@/akr;@/akr
+=
+=
+=
+=
+@ na dobę;@/dobę;@/d.
+=
+=
+=
+@ na stopę;=;=
+=
+=
+=
+=
+=
+@ na godzinę;@/h;=
+=;@/cal;@/cal
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/mila;=
+=
+=
+=
+=
+@ na minutę;=;=
+=;=;@/m-c
+=
+@ na uncję;=;=
+=
+=
+@ na funt;=;=
+@ na sekundę;@/s;=
+=
+=
+=
+=;@/tydz.;=
+=
+=;@/rok;@/rok
+%speeds
+1# kilometr na godzinę|3# kilometry na godzinę|4# kilometrów na godzinę|5# kilometra na godzinę;# km/godz.;1# km/h|3# km/h|4# km/h|5#km/h
+1# litr na kilometr|3# litry na kilometr|4# litrów na kilometr|5# litra na kilometr;# l/km
+1# metr na sekundę|3# metry na sekundę|4# metrów na sekundę|5# metra na sekundę;# m/s
+1# mila na galon|3# mile na galon|4# mil na galon|5# mili na galon;# mpg
+1# mila na godzinę|3# mile na godzinę|4# mil na godzinę|5# mili na godzinę;1# mila/h|3# mile/h|4# mil/h|5# mili/h;# mph
+%dates
+ce=naszej ery/n.e./n.e.
+bce=przed naszą erą/p.n.e./p.n.e.
+be=e.b.
+cop=AM
+ah=AH
+roc=ROC
+broc=przed ROC/Przed ROC/przed ROC
+islamic=Muharram,Safar,Rabiʻ I,Rabiʻ II,Dżumada I,Dżumada II,Radżab,Szaban,Ramadan,Szawwal,Zu al-kada,Zu al-hidżdża
+islamic.short=Mhrm.,Safr.,Rab. I,Rab. II,Dżu. I,Dżu. II,Ra.,Sza.,Rmdn.,Szaw.,Zu al-k.,Zu al-h.
+hebrew=Tiszri,Cheszwan,Kislew,Tewet,Szwat,Adar I,Adar,Nisan,Ijar,Siwan,Tamuz,Aw,Elul,Adar II
+persian=Farwardin,Ordibeheszt,Chordād,Tir,Mordād,Szahriwar,Mehr,Ābān,Āsar,Déi,Bahman,Esfand
+indian=Ćajtra,Wajśakha,Dźjesztha,Aszadha,Śrawana,Bhadrapada,Aświna,Karttika,Margaśirsza-Agrahayana,Pausza,Magha,Phalguna

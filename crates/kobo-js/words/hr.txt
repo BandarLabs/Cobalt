@@ -1,0 +1,131 @@
+%relative
+0=sad;1za # sekundu|3za # sekunde|5za # sekundi;1prije # sekundu|3prije # sekunde|5prije # sekundi
+0=sad;za # s;prije # s
+0=sad;za # s;prije # s
+0=ova minuta;1za # minutu|3za # minute|5za # minuta;1prije # minutu|3prije # minute|5prije # minuta
+0=ova minuta;za # min;prije # min
+0=ova minuta;za # min;prije # min
+0=ovaj sat;1za # sat|3za # sata|5za # sati;1prije # sat|3prije # sata|5prije # sati
+0=ovaj sat;za # h;prije # h
+0=ovaj sat;za # h;prije # h
+-2=prekjučer|-1=jučer|0=danas|1=sutra|2=prekosutra;1za # dan|3za # dana|5za # dana;1prije # dan|3prije # dana|5prije # dana
+-2=prekjučer|-1=jučer|0=danas|1=sutra|2=prekosutra;1za # dan|3za # dana|5za # dana;1prije # dan|3prije # dana|5prije # dana
+-2=prekjučer|-1=jučer|0=danas|1=sutra|2=prekosutra;za # d;prije # d
+-1=prošli tjedan|0=ovaj tjedan|1=sljedeći tjedan;1za # tjedan|3za # tjedna|5za # tjedana;1prije # tjedan|3prije # tjedna|5prije # tjedana
+-1=prošli tj.|0=ovaj tj.|1=sljedeći tj.;za # tj.;prije # tj.
+-1=prošli tj.|0=ovaj tj.|1=sljedeći tj.;za # tj.;prije # tj.
+-1=prošli mjesec|0=ovaj mjesec|1=sljedeći mjesec;1za # mjesec|3za # mjeseca|5za # mjeseci;1prije # mjesec|3prije # mjeseca|5prije # mjeseci
+-1=prošli mj.|0=ovaj mj.|1=sljedeći mj.;za # mj.;prije # mj.
+-1=prošli mj.|0=ovaj mj.|1=sljedeći mj.;za # mj.;prije # mj.
+-1=prošli kvartal|0=ovaj kvartal|1=sljedeći kvartal;1za # kvartal|3za # kvartala|5za # kvartala;1prije # kvartal|3prije # kvartala|5prije # kvartala
+-1=prošli kv.|0=ovaj kv.|1=sljedeći kv.;za # kv.;prije # kv.
+-1=prošli kv.|0=ovaj kv.|1=sljedeći kv.;za # kv.;prije # kv.
+-1=prošle godine|0=ove godine|1=sljedeće godine;1za # godinu|3za # godine|5za # godina;1prije # godinu|3prije # godine|5prije # godina
+-1=prošle god.|0=ove god.|1=sljedeće god.;za # g.;prije # g.
+-1=prošle g.|0=ove g.|1=sljedeće g.;za # g.;prije # g.
+%units
+1# katastarsko jutro|3# katastarska jutra|5# katastarskih jutara;# kj
+1# bit|3# bita|5# bitova
+1# bajt|3# bajta|5# bajtova
+1# Celzijev stupanj|3# Celzijeva stupnja|5# Celzijevih stupnjeva;# °C
+1# centimetar|3# centimetra|5# centimetara;# cm
+1# dan|3# dana|5# dana;1# dan|3# dana|5# dana;# d.
+1# stupanj|3# stupnja|5# stupnjeva;#°
+1# Fahrenheitov stupanj|3# Fahrenheitova stupnja|5# Fahrenheitovih stupnjeva;# °F
+1# tekuća unca|3# tekuće unce|5# tekućih unci;# fl oz
+1# stopa|3# stope|5# stopa;# ft;#′
+1# galon|3# galona|5# galona;# gal
+1# gigabit|3# gigabita|5# gigabita;# Gb
+1# gigabajt|3# gigabajta|5# gigabajta;# GB
+1# gram|3# grama|5# grama;# g
+1# hektar|3# hektra|5# hektara;# ha
+1# sat|3# sata|5# sati;# h
+1# inč|3# inča|5# inča;# in;#″
+1# kilobit|3# kilobita|5# kilobita;# kb
+1# kilobajt|3# kilobajta|5# kilobajta;# kB
+1# kilogram|3# kilograma|5# kilograma;# kg
+1# kilometar|3# kilometra|5# kilometara;# km
+1# litra|3# litre|5# litara;# l
+1# megabit|3# megabita|5# megabita;# Mb
+1# megabajt|3# megabajta|5# megabajta;# MB
+1# metar|3# metra|5# metara;# m
+1# mikrosekunda|3# mikrosekunde|5# mikrosekundi;# μs
+1# milja|3# milje|5# milja;# mi
+1# skandinavska milja|3# skandinavske milje|5# skandinavskih milja;# smi
+1# mililitar|3# mililitra|5# mililitara;# ml
+1# milimetar|3# milimetra|5# milimetara;# mm
+1# milisekunda|3# milisekunde|5# milisekundi;# ms
+1# minuta|3# minute|5# minuta;# min;# m
+1# mjesec|3# mjeseca|5# mjeseci;# mj.
+1# nanosekunda|3# nanosekunde|5# nanosekundi;# ns
+1# unca|3# unce|5# unci;# oz
+# posto;# %
+1# petabajt|3# petabajta|5# petabajta;# PB
+1# funta|3# funte|5# funti;# lb
+1# sekunda|3# sekunde|5# sekundi;# s
+1# kamen|3# kamena|5# kamena;# st
+1# terabit|3# terabita|5# terabita;# Tb
+1# terabajt|3# terabajta|5# terabajta;# TB
+1# tjedan|3# tjedna|5# tjedana;# tj.
+1# jard|3# jarda|5# jardi;# yd
+1# godina|3# godine|5# godina;# g.
+%per
+@/
+=
+=;@/bit;@/bit
+=;@/bajt;@/bajt
+=
+@/cm;=;=
+@ dnevno;@/d.;=
+=
+=
+=
+@/ft;=;@/ft
+@/gal;=;=
+=
+=
+@/g;=;=
+=
+@/h;=;=
+@/in;=;@/in
+=
+=
+@/kg;=;=
+@/km;=;=
+@/l;=;=
+=
+=
+@/m;=;=
+=
+=
+=
+=
+=
+=
+@/min;=;@/min
+@ mjesečno;=;=
+=
+@/oz;=;=
+=
+=
+@/lb;=;=
+@/s;=;=
+=
+=
+=
+@ tjedno;=;=
+=
+@ godišnje;=;=
+%speeds
+1# kilometar na sat|3# kilometra na sat|5# kilometara na sat;# km/h
+1# litra po kilometru|3# litre po kilometru|5# litara po kilometru;# l/km
+1# metar u sekundi|3# metra u sekundi|5# metara u sekundi;# m/s
+1# milja po galonu|3# milje po galonu|5# milja po galonu;# mpg
+1# milja na sat|3# milje na sat|5# milja na sat;# mi/h
+%dates
+ce=poslije Krista/po. Kr./AD
+bce=prije Krista/pr. Kr./pr.n.e.
+cop=AM
+ah=AH
+roc=ROC
+broc=prije R.O.C.
