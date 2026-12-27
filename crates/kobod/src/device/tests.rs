@@ -492,6 +492,7 @@ fn cancelled_touch_cannot_activate_an_app_control() {
         kobo_ui::LandscapeTurn::Clockwise,
         kobo_protocol::VERSION,
         kobo_ui::TopBarState::Hidden,
+        false,
     )
     .unwrap();
     assert!(matches!(result, super::Tap::Handled));
@@ -689,6 +690,7 @@ fn runtime_keeps_protocol_on_tap_and_hold(protocol: u8) {
             kobo_ui::LandscapeTurn::Clockwise,
             protocol,
             kobo_ui::TopBarState::Hidden,
+            false,
         )
         .expect("page turn"),
         super::Tap::Handled
@@ -714,6 +716,7 @@ fn runtime_keeps_protocol_on_tap_and_hold(protocol: u8) {
             kobo_ui::LandscapeTurn::Clockwise,
             protocol,
             kobo_ui::TopBarState::Hidden,
+            false,
         )
         .expect("text hold"),
         super::Tap::Handled
@@ -1649,6 +1652,67 @@ fn back_is_reported_from_the_chrome_the_frame_was_drawn_with() {
 }
 
 #[test]
+fn a_second_tap_beside_a_menu_reaches_the_application_as_one_back() {
+    let chrome = Chrome::with_back(true);
+    let button = |id, action, label: &str| kobo_ui::Node::Button {
+        id: kobo_ui::NodeId(id),
+        action: ActionId(action),
+        label: label.to_owned(),
+        state: kobo_ui::ControlState::Enabled,
+        emphasis: kobo_ui::Emphasis::Normal,
+    };
+    let screen = Screen::new(1, vec![button(1, 5, "More")])
+        .with_own_back(true)
+        .with_overlay(kobo_ui::Overlay::popover(
+            kobo_ui::NodeId(40),
+            ActionId(5),
+            vec![button(41, 6, "Share")],
+        ));
+    let layout = screen.layout_with(&crate::device_metrics(), &chrome);
+    let y = (0..crate::device_metrics().height)
+        .step_by(20)
+        .rev()
+        .find(|y| layout.hit_test(40, *y) == Some(ActionId::BACK))
+        .expect("room beside the menu");
+    let beside = TouchEvent::Up {
+        x: 40,
+        y: u32::try_from(y).expect("inside the panel"),
+    };
+    let (mut runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    app.set_read_timeout(Some(Duration::from_millis(50)))
+        .expect("read timeout");
+    let mut tap = |repeats: bool| {
+        deliver_touch(
+            &mut runtime,
+            beside,
+            Some(&screen),
+            &chrome,
+            false,
+            kobo_ui::Orientation::Portrait,
+            kobo_ui::LandscapeTurn::Clockwise,
+            kobo_protocol::VERSION,
+            kobo_ui::TopBarState::Hidden,
+            repeats,
+        )
+        .expect("route the tap")
+    };
+    assert_eq!(tap(false), Tap::OfferedBack);
+    assert_eq!(tap(true), Tap::Handled);
+    assert!(matches!(
+        kobo_protocol::read_from(&mut app)
+            .expect("the application is told")
+            .message,
+        Message::Action {
+            action: ActionId::BACK
+        }
+    ));
+    assert!(
+        kobo_protocol::read_from(&mut app).is_err(),
+        "the page under the menu was told to go back as well"
+    );
+}
+
+#[test]
 fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
     // The defect this covers: the runtime swallowed Back entirely, so an
     // application with screens of its own could not return to the one the
@@ -1681,6 +1745,7 @@ fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
             kobo_ui::LandscapeTurn::Clockwise,
             kobo_protocol::VERSION,
             kobo_ui::TopBarState::Hidden,
+            false,
         )
         .expect("route the tap"),
         Tap::Leave,
@@ -1699,6 +1764,7 @@ fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
             kobo_ui::LandscapeTurn::Clockwise,
             kobo_protocol::VERSION,
             kobo_ui::TopBarState::Hidden,
+            false,
         )
         .expect("route the tap"),
         Tap::OfferedBack
@@ -1754,6 +1820,7 @@ fn overlay_close_is_delivered_before_a_root_back_leaves() {
                 kobo_ui::LandscapeTurn::Clockwise,
                 kobo_protocol::VERSION,
                 kobo_ui::TopBarState::Hidden,
+                false,
             )
             .unwrap(),
             expected,
@@ -1949,6 +2016,7 @@ fn a_tap_on_each_protocol_16_control_reaches_the_application_as_its_action() {
                 kobo_ui::LandscapeTurn::Clockwise,
                 kobo_protocol::CONTROLS_VERSION,
                 kobo_ui::TopBarState::Hidden,
+                false,
             )
             .expect("tap"),
             super::Tap::Handled

@@ -58,6 +58,18 @@ impl BackOffer {
     pub fn clear(&mut self) {
         self.0 = None;
     }
+    /// Whether a Back from `app`'s overlay only says again what the last one
+    /// said.
+    ///
+    /// The overlay stays on the panel until the application draws without it,
+    /// and an application in the middle of something takes a moment to. A
+    /// second tap beside a menu in that moment is aimed at the same menu.
+    /// Delivered, it reached an application whose menu was already shut,
+    /// which took it as Back from the page and closed the paper being read.
+    #[must_use]
+    pub fn repeats(&self, app: u64, has_overlay: bool) -> bool {
+        has_overlay && self.0.is_some_and(|(waiting, _)| waiting == app)
+    }
     #[must_use]
     pub fn remaining(&self, now: u64) -> Option<Duration> {
         self.0.map(|(_, start)| {
@@ -135,6 +147,23 @@ mod tests {
         offer.offer(1, 10_000);
         assert!(!offer.take_expired(2, 12_000));
         assert_eq!(offer.remaining(12_000), None);
+    }
+
+    #[test]
+    fn a_second_back_from_a_menu_the_application_has_not_put_away_yet_is_the_same_one() {
+        let mut offer = BackOffer::default();
+        assert!(!offer.repeats(1, true), "the first Back was dropped");
+        offer.offer(1, 100);
+        assert!(offer.repeats(1, true));
+        assert!(!offer.repeats(2, true), "another application's Back");
+        assert!(
+            !offer.repeats(1, false),
+            "a page with nothing over it has history to go back through"
+        );
+        // Drawn again, with the menu gone or with another one up: the next
+        // Back is about what is there now.
+        offer.answer(1);
+        assert!(!offer.repeats(1, true));
     }
 
     #[test]

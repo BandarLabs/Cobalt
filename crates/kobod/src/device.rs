@@ -5736,6 +5736,14 @@ fn host_applications(
                                             )?;
                                         }
                                     }
+                                    Some(kobod::navigation::BackRoute::Offer)
+                                        if back_offered.repeats(
+                                            front,
+                                            apps[index]
+                                                .screen
+                                                .as_ref()
+                                                .is_some_and(|screen| screen.overlay.is_some()),
+                                        ) => {}
                                     Some(route) => {
                                         apps[index].send(Message::Action {
                                             action: ActionId::BACK,
@@ -6311,6 +6319,12 @@ fn host_applications(
                             landscape_turn,
                             protocol,
                             top_bar,
+                            back_offered.repeats(
+                                front,
+                                screen
+                                    .as_ref()
+                                    .is_some_and(|screen| screen.overlay.is_some()),
+                            ),
                         )?
                     };
                     match disposition {
@@ -11891,6 +11905,7 @@ fn deliver_touch(
     landscape_turn: kobo_ui::LandscapeTurn,
     protocol: u8,
     top_bar: kobo_ui::TopBarState,
+    back_repeats: bool,
 ) -> Result<Tap, String> {
     let logical_event = match event {
         TouchEvent::Up { x, y } => {
@@ -11969,6 +11984,9 @@ fn deliver_touch(
     );
     if route == kobod::navigation::BackRoute::Leave {
         return Ok(Tap::Leave);
+    }
+    if route == kobod::navigation::BackRoute::Offer && back_repeats {
+        return Ok(Tap::Handled);
     }
     hand_to(
         stream,
