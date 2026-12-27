@@ -37,7 +37,7 @@ pub(super) fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, Pat
         jail: None,
         identity_slot: None,
         child: super::ApplicationChild::ordinary(child),
-        stream: runtime,
+        outbox: super::outbox(runtime),
         store: kobo_policy::store::Store::new(root.join("state")),
         shelf: kobo_policy::shelf::Shelf::new(root.join("shelf")),
         tasks: TaskRunner::simulated(root.join("data")),
