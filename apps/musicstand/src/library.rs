@@ -637,8 +637,7 @@ mod tests {
             id: id.to_owned(),
             title: title.to_owned(),
             pages: 3,
-            width: 1072,
-            height: 1448,
+            pdf: false,
         }
     }
 

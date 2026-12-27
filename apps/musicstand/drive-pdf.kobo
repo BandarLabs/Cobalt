@@ -1,0 +1,18 @@
+# A PDF goes to the reader as it is, with its length counted on the computer.
+# The page drawer is built separately from the simulator, so without one the
+# stand says the page could not be read; the library, the menu and the way back
+# are the same either way.
+wait-for Included
+companion musicstand push apps/musicstand/fixtures/two-pages.pdf --sim
+lifecycle background
+lifecycle foreground
+wait-for two-pages
+expect 2 pages
+expect-missing Included
+clean
+shot pdf-library
+tap two-pages
+wait 3000
+shot pdf-stand
+tap-id 4294967295
+wait 500

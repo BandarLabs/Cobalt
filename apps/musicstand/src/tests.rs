@@ -3,7 +3,7 @@
 
 use super::*;
 use kobo_inbox::Sent;
-use kobo_sdk::{Chrome, Command, DisplayMetrics, TextScale, CLARA_BW_METRICS};
+use kobo_sdk::{Chrome, Command, DisplayMetrics, Task, TaskError, TextScale, CLARA_BW_METRICS};
 use kobo_ui::{Face, FontSize, Layout, LayoutKind};
 use library::SAMPLE;
 use std::collections::{BTreeMap, VecDeque};
@@ -20,6 +20,10 @@ pub struct Reader {
     /// Requests to stay awake and to be allowed to sleep, in order.
     pub awake: Vec<bool>,
     pub full: bool,
+    /// The PDF pages asked for, in order.
+    pub asked: Vec<u32>,
+    /// PDF pages are asked for and do not come.
+    pub slow: bool,
     /// The record the store will not hand over.
     pub refused: Option<String>,
 }
@@ -60,6 +64,8 @@ impl Reader {
             drawn: 0,
             awake: Vec::new(),
             full: false,
+            asked: Vec::new(),
+            slow: false,
             refused: None,
         }
     }
@@ -112,6 +118,40 @@ impl Reader {
             listed.join(",")
         );
         self.shelf.insert(MANIFEST.to_owned(), list.into_bytes());
+    }
+
+    /// Puts one PDF score on the shelf, whose computer counted `listed` pages
+    /// in it. The file here is only the number of pages it has.
+    pub fn push_pdf(&mut self, id: &str, title: &str, listed: u32, pages: u32) {
+        let list = format!(
+            r#"{{"format":"musicstand-shelf","version":"1","scores":[{{"id":"{id}","title":"{title}","digest":"d","pages":"{listed}","width":"0","height":"0","added":"1","kind":"pdf"}}]}}"#
+        );
+        self.shelf.insert(MANIFEST.to_owned(), list.into_bytes());
+        self.shelf
+            .insert(shelf::pdf_name(id), pages.to_string().into_bytes());
+    }
+
+    /// Draws a page the way the runtime does, small.
+    fn drawn_page(&self, id: &str, page: u32) -> TaskOutcome {
+        let pages = self.shelf.get(id).map(|file| {
+            std::str::from_utf8(file)
+                .ok()
+                .and_then(|pages| pages.parse::<u32>().ok())
+        });
+        match pages {
+            None => TaskOutcome::Failed(TaskError::NotFound),
+            Some(None) => TaskOutcome::Failed(TaskError::Unauthorized),
+            Some(Some(pages)) if page >= pages => TaskOutcome::Failed(TaskError::Unreachable),
+            Some(Some(pages)) => {
+                let picture = kobo_image::decode(&page_picture(page)).expect("a page");
+                let mut bytes: Vec<u8> = [pages, WIDE, TALL, 1]
+                    .into_iter()
+                    .flat_map(u32::to_be_bytes)
+                    .collect();
+                bytes.extend(picture.into_grey());
+                TaskOutcome::Completed(bytes)
+            }
+        }
     }
 
     pub fn answer(&mut self, request: StoreRequest) -> StoreResult {
@@ -181,11 +221,32 @@ impl Reader {
                     self.screen = Some(screen);
                     self.drawn += 1;
                 }
+                Command::Spawn {
+                    task,
+                    work:
+                        Task::PdfPage {
+                            id,
+                            shelf: true,
+                            page,
+                            ..
+                        },
+                } => {
+                    self.asked.push(page);
+                    if !self.slow {
+                        let drawn = self.drawn_page(&id, page);
+                        waiting.extend(self.runner.task_outcome(task, drawn));
+                    }
+                }
                 Command::Device(DeviceRequest::KeepAwake { .. }) => self.awake.push(true),
                 Command::Device(DeviceRequest::AllowSleep) => self.awake.push(false),
                 _ => {}
             }
         }
+    }
+
+    /// Makes this a reader whose owner has been told how pages are turned.
+    pub fn know_how_to_turn(&mut self) {
+        self.store.insert(TURNING.to_owned(), b"told".to_vec());
     }
 
     pub fn start(&mut self) {
@@ -318,12 +379,26 @@ fn layout_turns(screen: &Screen, name: &str) -> bool {
 const SHEET: &str = "Title: Early Train\nArtist: Anon\n\nVerse 1:\nG          C\nI took the early train\nD7            G\nin the falling rain\n";
 
 #[test]
-fn before_anything_is_sent_there_is_a_song_to_try_and_the_command_to_type() {
-    let reader = Reader::started(CLARA_BW_METRICS);
-    let text = reader.text().replace('\u{2011}', "-");
-    assert!(text.contains("A Home on the Range"), "{text}");
-    assert!(text.contains("kobo send FILE --to musicstand"), "{text}");
-    reader.assert_fits("the first screen");
+fn before_anything_is_sent_there_is_a_song_to_play_and_no_command_to_type() {
+    for text_scale in TextScale::STEPS {
+        let mut reader = Reader::started(DisplayMetrics {
+            text_scale,
+            ..CLARA_BW_METRICS
+        });
+        let text = reader.text();
+        assert!(text.contains("Included A Home on the Range"), "{text}");
+        assert!(text.contains("words and chords"), "{text}");
+        reader.assert_fits("the first screen");
+        reader.tap(screens::HELP);
+        let text = reader.text();
+        for said in ["Open Cobalt", "Click Music Stand", "Choose your sheet"] {
+            assert!(text.contains(said), "{text}");
+        }
+        assert!(!text.contains("kobo send"), "{text}");
+        reader.assert_fits("how to add music");
+        reader.tap(screens::CHECK);
+        assert!(reader.text().contains("Nothing new has arrived"));
+    }
 }
 
 #[test]
@@ -786,7 +861,9 @@ fn on_the_small_panel() {
 fn every_screen_fits(panels: &[DisplayMetrics]) {
     let sheet = "{t: A Rather Long Title for a Song about the Weather}\n{artist: Somebody}\n[G]Oh my [Xyz]word\n";
     for metrics in panels {
-        let mut reader = Reader::started(*metrics);
+        let mut reader = Reader::new(*metrics);
+        reader.know_how_to_turn();
+        reader.start();
         reader.assert_fits("nothing sent yet");
         reader.push(&[("score-a", "Suite No. 1 in G major, with a long title", 2)]);
         reader.send(&[

@@ -3,7 +3,7 @@
 
 use crate::library::{Item, Piece, Setlist, Tab, SAMPLE};
 use crate::{Asked, Asking, MusicStand, View};
-use kobo_sdk::{BannerLevel, Context, Glyph, Position, Screen, ScreenBuilder};
+use kobo_sdk::{BannerLevel, Chrome, Context, Glyph, Position, RowLead, Screen, ScreenBuilder};
 
 pub const LIBRARY: &str = "library";
 pub const SETLISTS: &str = "setlists";
@@ -29,8 +29,7 @@ pub const MENU: &str = "menu";
 pub const ZOOM: &str = "zoom";
 pub const MARK: &str = "mark";
 pub const LEAVE: &str = "leave";
-/// What the owner types on the computer, letter for letter.
-pub const SEND: &str = "kobo send FILE --to musicstand";
+pub const START: &str = "start-playing";
 
 /// One line of a list.
 struct Line {
@@ -181,8 +180,10 @@ impl MusicStand {
     fn detail(&self, piece: &Piece) -> String {
         match piece {
             Piece::Score(id) => {
-                let count = self.library.score(id).map_or(0, |score| score.pages);
-                let pages = counted(usize::try_from(count).unwrap_or(0), "page");
+                let pages = match self.score(id).map_or(0, |score| score.pages) {
+                    0 => "PDF".to_owned(),
+                    count => counted(usize::try_from(count).unwrap_or(0), "page"),
+                };
                 let left = self.place.score(id);
                 if left.marked {
                     format!("{pages} \u{b7} page {} marked", left.page + 1)
@@ -245,7 +246,7 @@ impl MusicStand {
             .noticed(ScreenBuilder::new("music-library").top_bar("Music Stand"))
             .top_bar_action(HELP, "Add music");
         screen = self.not_imported(context, screen);
-        let lines: Vec<Line> = self
+        let mut lines: Vec<Line> = self
             .piece_lines(None)
             .into_iter()
             .map(|(_, line)| line)
@@ -257,16 +258,16 @@ impl MusicStand {
                     "Your stand is empty",
                     "Scores and songs you send from your computer are listed here.",
                 )
-                .command(SEND)
                 .primary_button(CHECK, "Check for music");
             return (Self::bar(screen, 0), 1);
         }
         if !self.library.has_own() {
-            screen = screen
-                .text("Scores and songs you send from your computer are listed here. On the computer, type:")
-                .command(SEND)
-                .button(CHECK, "Check for music")
-                .section("One to try");
+            // Beside nothing of the owner's own, what matters about the song
+            // is what kind of thing it is.
+            for line in &mut lines {
+                "Traditional \u{b7} words and chords".clone_into(&mut line.detail);
+            }
+            screen = screen.section("Included");
         }
         let (screen, count, shown) = listed(context, screen, &lines, self.pages.library);
         let screen = self.piece_menu(screen, &lines, &shown);
@@ -496,16 +497,47 @@ impl MusicStand {
         (screen.bottom_action(DONE_ADDING, "Done"), count)
     }
 
-    fn help_screen() -> ScreenBuilder {
-        ScreenBuilder::new("music-add")
-            .top_bar("Add music")
-            .text("On your computer, type:")
-            .command(SEND)
-            .text("Scores are PDF files or folders of page pictures. A PDF needs Poppler on the computer.")
-            .text("Songs are ChordPro files, or text with the chords on the line above the words.")
-            .text("A text file of titles, saved with a name that ends in .setlist, becomes a setlist.")
-            .text("Only send music you have the right to use.")
-            .bottom_action(CHECK, "Check for music")
+    /// How music gets here, as the three things to do on the computer.
+    ///
+    /// It used to be a command to type. Everybody who set Cobalt up has the
+    /// window it can be done in, and the command is in its help for those who
+    /// would rather. Where large text leaves no room, the first sentence goes.
+    fn help_screen(context: &Context) -> ScreenBuilder {
+        let with = |sentence: bool| {
+            let mut screen = ScreenBuilder::new("music-add").top_bar("Add music");
+            if sentence {
+                screen = screen.text("Send it from your computer over Wi-Fi.");
+            }
+            screen
+                .rows([
+                    (
+                        "step-1",
+                        "Open Cobalt on your computer",
+                        "Get it at bandarlabs.github.io/Cobalt",
+                        RowLead::Number(1),
+                    ),
+                    (
+                        "step-2",
+                        "Click Music Stand",
+                        "In the list under Reader Tools",
+                        RowLead::Number(2),
+                    ),
+                    (
+                        "step-3",
+                        "Choose your sheet music and send it",
+                        "PDFs, or pictures of the pages",
+                        RowLead::Number(3),
+                    ),
+                ])
+                .secondary("Only send music you have the right to use.")
+                .fill()
+                .primary_button(CHECK, "Check for music")
+        };
+        let fits = !with(true)
+            .build()
+            .diagnostics(&context.metrics(), &Chrome::measuring(true))
+            .has_errors();
+        with(fits)
     }
 
     /// The field for a search or for the name of a setlist.
@@ -558,7 +590,7 @@ impl MusicStand {
         } else {
             "top half"
         };
-        let pages = self.library.score(id).map_or(0, |score| score.pages);
+        let pages = self.score(id).map_or(0, |score| score.pages);
         over.facts([(
             "Page",
             format!("{} of {pages} \u{b7} {half}", left.page + 1),
@@ -613,6 +645,14 @@ impl MusicStand {
                 )
                 .button(LEAVE, self.way_back())
             });
+        } else if self.is_telling() {
+            // Nothing on a page of music says that it can be tapped. This is
+            // said over the first score anybody opens, and never again.
+            screen = screen.modal("Turning pages", |over| {
+                over.text("Tap the right side for the next half page and the left side to go back.")
+                    .text("Tap the middle for the menu.")
+                    .primary_button(START, "Start playing")
+            });
         }
         screen
             .build()
@@ -645,7 +685,7 @@ impl MusicStand {
             .setlist
             .and_then(|at| self.library.setlists.get(at));
         let (screen, count) = match (self.view, list) {
-            (View::Help, _) => (Self::help_screen(), 1),
+            (View::Help, _) => (Self::help_screen(context), 1),
             (View::Found, _) => self.found_screen(context),
             (View::Setlist, Some(list)) => self.setlist_screen(context, list),
             (View::Picker, Some(list)) => self.picker_screen(context, list),

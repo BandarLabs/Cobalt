@@ -1,5 +1,7 @@
 # Library and its setlists after a score is pushed from the computer.
 companion musicstand push scripts/fixtures/musicstand/Minuet scripts/fixtures/musicstand/Gavotte --sim
+tap Add music
+wait-for Check for music
 tap Check for music
 wait-for Minuet
 expect 2 pages
@@ -7,12 +9,12 @@ expect Gavotte
 expect 1 page
 clean
 shot library
-# Add music says what can be sent and how, and leads back to the library.
+# Add music says what to do on the computer, and leads back to the library.
 tap Add music
-wait-for On your computer, type
-expect kobo send FILE --to musicstand
-expect Poppler
-expect ChordPro
+wait-for Open Cobalt on your computer
+expect Click Music Stand
+expect Choose your sheet music and send it
+expect-missing kobo send
 clean
 shot add-music
 tap-id 4294967295
@@ -25,9 +27,16 @@ tap-id library
 wait-for Minuet
 # The score on the stand has the panel: no clock or title over the staves,
 # and the middle of the page opens the menu.
+# How pages are turned is said over the first score, and not again.
 tap Minuet
-wait-for-id next
+wait-for Turning pages
+expect Tap the middle for the menu.
+clean
+shot turning-pages
+tap Start playing
 wait-idle
+expect-missing Turning pages
+wait-for-id next
 expect-missing Library
 clean
 shot stand

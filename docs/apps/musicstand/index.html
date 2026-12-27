@@ -22,7 +22,7 @@
 <meta name="twitter:description" content="Scores and chord sheets in one library, with setlists that hold both. Scores turn half a page at a time, so the line being played stays in view. Songs are set with every chord over its own syllable, in any key, with a capo and at any text size. The same tap, page button or pedal turns both. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/musicstand.png">
 <meta name="twitter:image:alt" content="Music Stand showing the opening of the Prelude from Bach's Cello Suite No. 1 at reading size.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-QM0XFppAn+AdNZ+RzFgEjVFvLgLsA8ZhxPoEhsuOB/M='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-yKJwfbahlOB9Bu2C+Tq+2esXbr9fNQ5wlaBKy+SgOM8='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
@@ -41,7 +41,7 @@
       "applicationSuite": "Cobalt",
       "applicationCategory": "ReferenceApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "0.1.19",
+      "softwareVersion": "0.1.20",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -103,7 +103,7 @@
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/apps/musicstand">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>0.1.19</dd></div>
+        <div><dt>Version</dt><dd>0.1.20</dd></div>
         <div><dt>Needs</dt><dd>Cobalt 0.3.90 or newer</dd></div>
         <div><dt>May use</dt><dd>Keeping the screen on</dd></div>
       </dl>
@@ -134,8 +134,6 @@
         <code class="setup-command">kobo setup</code></li>
       <li>Send a chord sheet: a ChordPro file, or plain text with the chords above the words. A text file of titles with a name ending in .setlist becomes a setlist.
         <code class="setup-command">kobo send ~/Music/song.cho --to musicstand</code></li>
-      <li>To send PDF scores, install Poppler on your Mac or Linux computer first: brew install poppler on a Mac, or sudo apt install poppler-utils on Debian or Ubuntu.
-        <code class="setup-command">brew install poppler</code></li>
       <li>Send PDF scores, page images, or a folder of them. Each push adds to your library.
         <code class="setup-command">kobo musicstand push ~/Scores</code></li>
       <li>Open Music Stand. Tap the right of a page to go on, the left to go back, and the middle for the controls.</li>
@@ -175,8 +173,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 0.1.19</h2>
-    <p>Send ChordPro files and plain chord sheets as well as scores, and move their key, capo and text size. Setlists hold scores and songs together and get a name of their own. Pedals turn the page.</p>
+    <h2>New in 0.1.20</h2>
+    <p>PDF scores are sent as they are, with nothing else to install on your computer. Send chord sheets too, and move their key, capo and text size. Setlists hold both, and pedals turn the page.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>

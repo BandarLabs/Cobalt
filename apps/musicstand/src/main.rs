@@ -27,13 +27,16 @@ use arrivals::{Arrivals, News};
 use keeping::Keeping;
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::prelude::*;
-use kobo_sdk::{BannerLevel, Key, KeyPress, StoreError};
-use library::{file_name, Item, Library, Piece, Place, Setlist, Tab, MAX_ENTRIES, MAX_SETLISTS};
+use kobo_sdk::{BannerLevel, Key, KeyPress, StoreError, TaskId, TaskOutcome};
+use library::{
+    file_name, Item, Library, Piece, Place, ScoreLeft, Setlist, Tab, MAX_ENTRIES, MAX_SETLISTS,
+};
 use pages::ScorePage;
 use screens::numbered;
 use sheet::Sheet;
-use shelf::{ImportFailure, Manifest, MANIFEST, MAX_MANIFEST};
+use shelf::{ImportFailure, Manifest, Score, MANIFEST, MAX_MANIFEST};
 use song::Song;
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -41,6 +44,9 @@ use std::time::Duration;
 /// the first release.
 const STATE: &str = "musicstand-state";
 const SONGS: &str = "musicstand-songs";
+/// Whether the owner has been told how pages are turned: `told`, once they
+/// have.
+const TURNING: &str = "musicstand-turning";
 /// Where a record that would not read is put, so that writing a new one does
 /// not lose it.
 const DAMAGED_STATE: &str = "musicstand-state.damaged";
@@ -95,6 +101,17 @@ enum Turned {
     Past,
 }
 
+/// What the owner knows of how pages are turned.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Turning {
+    /// They have not been told.
+    #[default]
+    Untold,
+    /// It is to be said over the page on the stand, once that is there.
+    Telling,
+    Told,
+}
+
 /// The answer to a check that brought nothing.
 const NOTHING_NEW: &str = "Nothing new has arrived from your computer.";
 
@@ -113,6 +130,10 @@ struct MusicStand {
     /// The owner asked whether anything has arrived and has to be told.
     checking: bool,
     page: ScorePage,
+    /// How many pages each PDF opened since the start has, as the reader
+    /// counted them.
+    counted: BTreeMap<String, u32>,
+    turning: Turning,
     sheet: Option<Sheet>,
     /// What the last turn came to, on the stand: the end of the music is
     /// news, and a page that cannot be read is an error.
@@ -195,21 +216,52 @@ impl MusicStand {
         }
     }
 
+    /// A score with the pages it has turned out to have.
+    fn score(&self, id: &str) -> Option<Score> {
+        let mut score = self.library.score(id)?.clone();
+        if let Some(pages) = self.counted.get(id) {
+            score.pages = *pages;
+        }
+        Some(score)
+    }
+
+    /// Whether how pages are turned is over the page.
+    pub const fn is_telling(&self) -> bool {
+        matches!(self.turning, Turning::Telling) && self.page.picture.is_some()
+    }
+
+    /// Puts away how pages are turned, for good.
+    fn heard(&mut self, context: &mut Context) {
+        self.turning = Turning::Told;
+        context.store().save(TURNING, "told");
+    }
+
     /// Opens a piece where it was left, or at its beginning when it was left
     /// at its end.
     fn open_piece(&mut self, context: &mut Context, piece: Piece, position: Option<usize>) {
         let played = match &piece {
             Piece::Score(id) => {
                 let left = self.place.score(id);
-                let last = self.library.score(id).map_or(0, |score| score.pages) <= left.page + 1;
-                last && left.bottom_half
+                let pages = self.score(id).map_or(0, |score| score.pages);
+                pages > 0 && pages <= left.page + 1 && left.bottom_half
             }
             Piece::Song(id) => self.place.song(*id).ended,
         };
         if played {
             self.go_to_start(&piece);
         }
-        self.page.clear();
+        self.page.clear(context);
+        // Somebody who has turned a page of a score here before knows how.
+        if self.turning == Turning::Untold
+            && matches!(piece, Piece::Score(_))
+            && self
+                .place
+                .scores
+                .values()
+                .all(|left| *left == ScoreLeft::default())
+        {
+            self.turning = Turning::Telling;
+        }
         self.put_on_stand(context, piece, position);
     }
 
@@ -228,7 +280,6 @@ impl MusicStand {
         match piece {
             Piece::Score(id) => {
                 let last = self
-                    .library
                     .score(id)
                     .map_or(0, |score| score.pages.saturating_sub(1));
                 let left = self.place.score_mut(id);
@@ -260,7 +311,7 @@ impl MusicStand {
                 load.start(context);
                 sheet.load = Some(load);
             }
-            self.page.clear();
+            self.page.clear(context);
             self.sheet = Some(sheet);
             self.set_pages(context);
             self.keep_place();
@@ -279,8 +330,8 @@ impl MusicStand {
             return;
         };
         let left = self.place.score(id);
-        if let Some(score) = self.library.score(id) {
-            if let Err(why) = self.page.turn_to(context, score, left) {
+        if let Some(score) = self.score(id) {
+            if let Err(why) = self.page.turn_to(context, &score, left) {
                 self.said = Some((BannerLevel::Error, why.to_owned()));
             }
         }
@@ -289,7 +340,10 @@ impl MusicStand {
     fn leave_stand(&mut self, context: &mut Context) {
         let from_setlist = matches!(self.place.open.take(), Some((_, Some(_))));
         self.sheet = None;
-        self.page.clear();
+        self.page.clear(context);
+        if self.turning == Turning::Telling {
+            self.turning = Turning::Untold;
+        }
         self.said = None;
         self.panel = false;
         self.view = if from_setlist && self.place.setlist.is_some() {
@@ -310,6 +364,12 @@ impl MusicStand {
         let turned = match &self.place.open {
             Some((Piece::Score(id), _)) => {
                 let id = id.clone();
+                // Until its first page is here nobody may know how many pages
+                // a PDF has, and a press must not turn past the last one.
+                let uncounted = self.score(&id).is_some_and(|score| score.pages == 0);
+                if uncounted && self.page.is_loading() {
+                    return false;
+                }
                 self.turn_score(&id, forward)
             }
             Some((Piece::Song(_), _)) => {
@@ -369,7 +429,7 @@ impl MusicStand {
 
     /// Half a page at a time, so that the line being played stays in sight.
     fn turn_score(&mut self, id: &str, forward: bool) -> Turned {
-        let Some(pages) = self.library.score(id).map(|score| score.pages) else {
+        let Some(pages) = self.score(id).map(|score| score.pages) else {
             return Turned::Past;
         };
         let last = pages.saturating_sub(1);
@@ -640,6 +700,8 @@ impl MusicStand {
     fn back(&mut self, context: &mut Context) {
         if self.panel {
             self.panel = false;
+        } else if self.is_telling() {
+            self.heard(context);
         } else if self.asking.is_some() {
             self.asking = None;
         } else if self.menu.is_some() {
@@ -682,6 +744,13 @@ impl MusicStand {
     /// Page buttons, a keyboard and a pedal all come here.
     fn turn(&mut self, context: &mut Context, forward: bool) {
         if self.asked.is_some() || self.asking.is_some() || self.panel || !self.ready() {
+            return;
+        }
+        // A turn is an answer to being told how to turn: it puts that away and
+        // turns nothing, so the page under it is seen first.
+        if self.is_telling() {
+            self.heard(context);
+            self.show(context);
             return;
         }
         // Where nothing moved nothing is drawn: a flash with the same page
@@ -844,6 +913,8 @@ impl MusicStand {
             .find(|name| is(name))
         {
             self.switch(context, name);
+        } else if is(screens::START) {
+            self.heard(context);
         } else if is(screens::MENU) {
             self.open_panel(context);
         } else if is(screens::LEAVE) {
@@ -913,10 +984,7 @@ impl MusicStand {
             return;
         };
         let left = self.place.score(id);
-        let Some(score) = self.library.score(id) else {
-            return;
-        };
-        match self.page.on_shelf(context, score, left, result) {
+        match self.page.on_shelf(context, left, result) {
             None => return,
             Some(Ok(())) => {}
             Some(Err(why)) => self.said = Some((BannerLevel::Error, why.to_owned())),
@@ -999,6 +1067,7 @@ impl KoboApp for MusicStand {
         // White, so it disappears into the page wherever it is drawn.
         let _ = context.put_picture(sheet::SPACER, 1, 1, vec![255]);
         context.listen_for_keys(true);
+        context.store().load(TURNING);
         context.store().load(STATE);
         context.store().load(SONGS);
         self.look_for_scores(context);
@@ -1006,6 +1075,14 @@ impl KoboApp for MusicStand {
     }
 
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == TURNING {
+            // One that cannot be read counts as told: to be told again each
+            // time would be worse than never.
+            if !matches!(result, StoreResult::Loaded { value: None, .. }) {
+                self.turning = Turning::Told;
+            }
+            return;
+        }
         let kept = match key {
             STATE => &mut self.keeping.state,
             SONGS => &mut self.keeping.songs,
@@ -1085,6 +1162,28 @@ impl KoboApp for MusicStand {
             let news = self.arrivals.on_shelf(context, &mut self.library, &result);
             self.heed(context, news, busy.as_deref());
         }
+    }
+
+    fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        let Some((Piece::Score(id), _)) = self.place.open.clone() else {
+            return;
+        };
+        let Some(score) = self.score(&id) else {
+            return;
+        };
+        let left = self.place.score(&id);
+        let Some(drawn) = self.page.on_task(context, &score, left, task, outcome) else {
+            return;
+        };
+        if let Some(pages) = drawn.pages {
+            self.counted.insert(id, pages);
+        }
+        match drawn.shown {
+            None => return,
+            Some(Ok(())) => {}
+            Some(Err(why)) => self.said = Some((BannerLevel::Error, why.to_owned())),
+        }
+        self.show(context);
     }
 
     fn on_foreground(&mut self, context: &mut Context) {

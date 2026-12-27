@@ -47,15 +47,19 @@ music.
 
 ## Sending music
 
-Set up the reader once over USB, if you have not already: `kobo setup`. Then:
+On a Mac, open Cobalt, click Music Stand under Reader Tools, choose your music
+and send it. On any computer, use the command:
 
 ```sh
 kobo send song.cho --to musicstand
 kobo send Prelude.pdf song.cho gig.setlist --to musicstand
 ```
 
-Music you send appears the next time you come back to Music Stand. Only send
-music you have the right to use.
+Set up the reader once over USB, if you have not already: `kobo setup`.
+
+Music you send appears the next time you come back to Music Stand, or with
+**Check for music** under **Add music**. Only send music you have the right to
+use.
 
 ### Songs and setlists
 
@@ -82,9 +86,9 @@ to Music Stand only with `--to musicstand`, and a folder leaves them out.
 
 ### Scores
 
-To send PDF scores, install Poppler on your computer: `brew install poppler` on
-a Mac, or `sudo apt install poppler-utils` on Debian or Ubuntu. Its `pdftoppm`
-turns each page into a picture. Folders of page images do not need it.
+A PDF goes to the reader as it is, and the reader draws its pages. This needs
+Music Stand 0.1.20 or later there, and Cobalt 0.3.76 or later. A PDF may be
+32 MB. Page images are scaled on your computer first.
 
 ```sh
 kobo musicstand push Prelude.pdf Sarabande.pdf
@@ -170,9 +174,10 @@ python3 scripts/check-apps-sim.py musicstand
 
 The simulator check builds the app, opens it in a fresh simulator and plays
 `drive.kobo`. The other routes are `drive-states.kobo` for scores,
-`drive-songs.kobo` for songs, `drive-setlists.kobo`, and `drive-sent.kobo` for
-songs and a score sent together. `fixtures/` holds three traditional songs and a
-setlist for that route. They are not part of the application.
+`drive-songs.kobo` for songs, `drive-setlists.kobo`, `drive-pdf.kobo` for a PDF,
+and `drive-sent.kobo` for songs and a score sent together. `fixtures/` holds
+three traditional songs and a setlist for that route, and a PDF of empty staves.
+They are not part of the application.
 `scripts/quality/check-musicstand-shelf-sim.py` covers sending a score.
 
 ## Limits

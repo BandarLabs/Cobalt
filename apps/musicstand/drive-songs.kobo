@@ -1,4 +1,4 @@
-# A chord sheet on the stand: the one that is here to try, its panel and its
+# A chord sheet on the stand: the one that is included, its panel and its
 # settings.
 wait-for A Home on the Range
 tap A Home on the Range
@@ -39,7 +39,7 @@ restart
 wait-for Capo 2
 tap-id menu
 tap-id leave
-wait-for One to try
+wait-for Included
 # Finding, by title or artist.
 tap Find
 wait-for-id kb.enter

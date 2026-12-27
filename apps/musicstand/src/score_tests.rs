@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 fn with_scores(scores: &[(&str, &str, u32)]) -> Reader {
     let mut reader = Reader::new(CLARA_BW_METRICS);
     reader.push(scores);
+    reader.know_how_to_turn();
     reader.start();
     reader
 }
@@ -38,7 +39,7 @@ fn a_reader_with_the_released_version_opens_with_its_library_setlists_and_marks(
     );
     assert!(text.contains("page 1 marked"), "{text}");
     assert!(!text.contains("A Home on the Range"), "{text}");
-    assert!(!text.contains("One to try"), "{text}");
+    assert!(!text.contains("Included"), "{text}");
     reader.tap("open-score-5e1f");
     assert_eq!(half(&reader, "score-5e1f"), (2, true));
     reader.tap(screens::MENU);
@@ -62,6 +63,7 @@ fn a_reader_with_the_released_version_opens_with_its_library_setlists_and_marks(
 fn a_setlist_of_scores_and_songs_is_turned_through_with_one_pedal() {
     let mut reader = Reader::new(CLARA_BW_METRICS);
     reader.push(&[("score-a", "Prelude", 2), ("score-b", "Gavotte", 1)]);
+    reader.know_how_to_turn();
     reader.send(&[
         ("a", "cho", b"{t: Alpha}\n[G]A\n"),
         ("Gig", "setlist", b"Prelude\nAlpha\nGavotte\n"),
@@ -197,14 +199,15 @@ fn closing_on_the_stand_opens_there_again_and_a_score_taken_off_opens_the_librar
 #[test]
 fn a_score_pushed_while_the_stand_was_away_is_there_when_its_owner_comes_back() {
     let mut reader = Reader::started(CLARA_BW_METRICS);
-    assert!(reader.text().contains("One to try"));
+    assert!(reader.text().contains("Included"));
+    reader.tap(screens::HELP);
     reader.tap(screens::CHECK);
     assert!(reader.text().contains("Nothing new has arrived"));
     reader.push(&[("score-a", "Prelude", 1)]);
     reader.come_back();
     assert!(reader.text().contains("Prelude"));
     assert!(!reader.text().contains("Nothing new"), "no longer true");
-    assert!(!reader.text().contains("One to try"));
+    assert!(!reader.text().contains("Included"));
     reader.push(&[("score-a", "Prelude", 1), ("score-b", "Gavotte", 1)]);
     reader.tap(screens::HELP);
     reader.tap(screens::CHECK);
@@ -419,5 +422,127 @@ fn both_panels_keep_every_control_at_every_size_held_either_way() {
                 assert!(found.is_some(), "{at}: {name}");
             }
         }
+    }
+}
+
+#[test]
+fn a_pdf_score_turns_by_half_pages_and_its_next_page_is_drawn_before_it_is_turned_to() {
+    let mut reader = Reader::new(CLARA_BW_METRICS);
+    // Its computer could not count the pages.
+    reader.push_pdf("score-a", "Prelude", 0, 3);
+    reader.know_how_to_turn();
+    reader.start();
+    assert!(reader.text().contains("PDF"), "{}", reader.text());
+    reader.tap("open-score-a");
+    assert_eq!(reader.asked, [0, 1], "the page, and the one after it");
+    for wanted in [(0, true), (1, false)] {
+        let before = reader.drawn;
+        reader.key(Key::PageDown);
+        assert_eq!(half(&reader, "score-a"), wanted);
+        assert_eq!(reader.drawn - before, 1, "one screen for a turn");
+    }
+    assert_eq!(reader.asked, [0, 1, 2]);
+    reader.tap(screens::MENU);
+    assert!(reader.text().contains("2 of 3 \u{b7} top half"));
+    reader.tap(screens::ZOOM);
+    for _ in 0..4 {
+        reader.key(Key::PageDown);
+    }
+    assert!(reader.text().contains("Last page."), "{}", reader.text());
+    assert_eq!(
+        reader.asked,
+        [0, 1, 2],
+        "nothing is drawn twice, or past the end"
+    );
+    reader.assert_fits("the last page of a PDF");
+    reader.key(Key::PageUp);
+    reader.key(Key::PageUp);
+    assert_eq!(half(&reader, "score-a"), (1, true));
+    // Closed there, it opens there, and the library now knows its length.
+    reader.back();
+    assert!(reader.text().contains("3 pages"), "{}", reader.text());
+    reader.tap("open-score-a");
+    reader.restart();
+    assert_eq!(half(&reader, "score-a"), (1, true));
+    assert!(reader.runner.app().page.picture.is_some());
+}
+
+#[test]
+fn a_press_before_the_first_page_of_a_pdf_is_there_does_not_turn_past_it() {
+    let mut reader = Reader::new(CLARA_BW_METRICS);
+    reader.push_pdf("score-a", "Prelude", 0, 3);
+    reader.know_how_to_turn();
+    reader.slow = true;
+    reader.start();
+    reader.tap("open-score-a");
+    assert!(reader.text().contains("Opening the page"));
+    reader.assert_fits("a page on its way");
+    reader.key(Key::PageDown);
+    assert_eq!(half(&reader, "score-a"), (0, false));
+    assert!(!reader.text().contains("Last page."));
+}
+
+#[test]
+fn a_pdf_that_is_locked_or_gone_says_what_to_do() {
+    for (file, said) in [
+        (Some(b"locked".to_vec()), "needs a password"),
+        (None, "missing or damaged"),
+    ] {
+        let mut reader = Reader::new(CLARA_BW_METRICS);
+        reader.push_pdf("score-a", "Prelude", 3, 3);
+        reader.shelf.remove("score-a.pdf");
+        if let Some(file) = file {
+            reader.shelf.insert("score-a.pdf".to_owned(), file);
+        }
+        reader.start();
+        reader.tap("open-score-a");
+        assert!(reader.text().contains(said), "{}", reader.text());
+        assert!(!reader.text().contains("Turning pages"), "over no page");
+        reader.assert_fits(said);
+    }
+}
+
+#[test]
+fn how_pages_are_turned_is_said_over_the_first_score_and_never_again() {
+    for text_scale in TextScale::STEPS {
+        let mut reader = Reader::new(DisplayMetrics {
+            text_scale,
+            ..CLARA_BW_METRICS
+        });
+        reader.push(&[("score-a", "Prelude", 2), ("score-b", "Gavotte", 1)]);
+        reader.start();
+        reader.tap("open-score-a");
+        assert!(reader.text().contains("Turning pages"));
+        reader.assert_fits("how pages are turned");
+        reader.tap(screens::START);
+        assert!(!reader.text().contains("Turning pages"));
+        assert_eq!(half(&reader, "score-a"), (0, false));
+        reader.back();
+        reader.tap("open-score-b");
+        assert!(!reader.text().contains("Turning pages"));
+        reader.back();
+        reader.restart();
+        reader.tap("open-score-a");
+        assert!(!reader.text().contains("Turning pages"));
+    }
+}
+
+#[test]
+fn a_turn_or_back_puts_away_how_pages_are_turned_and_leaves_the_page() {
+    for back in [false, true] {
+        let mut reader = Reader::new(CLARA_BW_METRICS);
+        reader.push(&[("score-a", "Prelude", 2)]);
+        reader.start();
+        reader.tap("open-score-a");
+        if back {
+            reader.back();
+        } else {
+            reader.key(Key::PageDown);
+        }
+        assert!(!reader.text().contains("Turning pages"));
+        assert_eq!(reader.runner.app().view, View::Stand);
+        assert_eq!(half(&reader, "score-a"), (0, false));
+        reader.key(Key::PageDown);
+        assert_eq!(half(&reader, "score-a"), (0, true));
     }
 }
