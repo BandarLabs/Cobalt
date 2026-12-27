@@ -39,7 +39,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -326,7 +326,7 @@ fn running_program(pid: u32) -> Option<PathBuf> {
 /// path a program was started by on a Mac.
 #[cfg(target_os = "macos")]
 fn running_program(pid: u32) -> Option<PathBuf> {
-    let output = Command::new("ps")
+    let output = std::process::Command::new("ps")
         .args(["-o", "comm=", "-p", &pid.to_string()])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -717,7 +717,7 @@ fn start() -> Result<(), String> {
             |_| PathBuf::from("kobo"),
             |exe| crate::clip_install::lasting_command(&exe),
         );
-    let output = Command::new(&kobo)
+    let output = crate::console::background_command(&kobo)
         .args(["sidekick", "run"])
         .stdin(Stdio::null())
         .output()
