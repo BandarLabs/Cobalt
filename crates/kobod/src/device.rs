@@ -1475,6 +1475,9 @@ fn answered_later(
             Box::new(move || {
                 let _alone = store_writes();
                 let result = crate::app_store::uninstall(root, &id);
+                if result.is_ok() {
+                    kobod::awake::removed(root, &id);
+                }
                 let stop = result.is_ok().then_some(id);
                 (app_store_done(result), None, stop)
             })
@@ -3655,10 +3658,14 @@ fn answer_keep_awake(
     request_id: u32,
     request: &kobo_protocol::DeviceRequest,
     services: &DeviceServices,
+    root: &Path,
     holds: &mut kobod::awake::Holds,
     now: Instant,
 ) -> Option<kobo_protocol::DeviceResult> {
     use kobo_protocol::{DenyReason, DeviceRequest, DeviceResult};
+    let granted = |held: Duration| DeviceResult::Granted {
+        seconds: u32::try_from(held.as_secs()).unwrap_or(u32::MAX),
+    };
     if !app.declared.holds(Capability::KeepAwake) {
         return Some(DeviceResult::Denied(DenyReason::NotDeclared));
     }
@@ -3679,16 +3686,24 @@ fn answer_keep_awake(
         return Some(DeviceResult::Denied(DenyReason::PolicyRejected));
     }
     match holds.ask(&app.name, seconds, now) {
-        kobod::awake::Ask::Granted(held) => Some(DeviceResult::Granted {
-            seconds: u32::try_from(held.as_secs()).unwrap_or(u32::MAX),
-        }),
+        kobod::awake::Ask::Granted(held) => Some(granted(held)),
         kobod::awake::Ask::Refused => Some(DeviceResult::Denied(DenyReason::PolicyRejected)),
         // Told the way a request refused for the battery always was, so an
         // application already showing its low battery line needs nothing new.
         kobod::awake::Ask::LowBattery => Some(DeviceResult::Denied(DenyReason::WithheldForBattery)),
+        // The file is read only here, where the owner would otherwise be
+        // interrupted, and not at every renewal of a hold.
         kobod::awake::Ask::Confirm => {
-            ask_to_keep_awake(app, request_id, seconds);
-            None
+            let agreed = kobod::awake::agreed(root);
+            if !agreed.iter().any(|kept| kept.id == app.name) {
+                ask_to_keep_awake(app, request_id, seconds);
+                return None;
+            }
+            holds.written_down(&app.name);
+            Some(holds.confirm(&app.name, seconds, now).map_or(
+                DeviceResult::Denied(DenyReason::WithheldForBattery),
+                granted,
+            ))
         }
     }
 }
@@ -3722,6 +3737,7 @@ fn answer_awake(
     shown: Option<&Screen>,
     chrome: &Chrome,
     landscape_turn: kobo_ui::LandscapeTurn,
+    root: &Path,
     holds: &mut kobod::awake::Holds,
 ) -> Result<Tap, String> {
     let TouchEvent::Up { x, y } = event else {
@@ -3749,6 +3765,10 @@ fn answer_awake(
     let result = match action {
         Some(AWAKE_OK) => {
             trace(&format!("{} may keep the reader awake", app.name));
+            match kobod::awake::agree(root, &app.name, &app_title(app)) {
+                Ok(()) => holds.written_down(&app.name),
+                Err(error) => eprintln!("awake: the answer could not be kept: {error}"),
+            }
             // The battery can fall below the floor while the question is up.
             // The yes is kept for when it allows, and the application is told
             // what it would be told had it asked a moment later.
@@ -6281,6 +6301,7 @@ fn host_applications(
                             screen.as_ref(),
                             &chrome,
                             landscape_turn,
+                            Path::new(COBALT_ROOT),
                             &mut awake_holds,
                         )?
                     } else if apps[index].asking_sender.is_some() {
@@ -6750,6 +6771,7 @@ fn host_applications(
                                 frame.request_id,
                                 &request,
                                 &services,
+                                Path::new(COBALT_ROOT),
                                 &mut awake_holds,
                                 Instant::now(),
                             );
@@ -7505,6 +7527,10 @@ fn host_applications(
                             if apps[index].name == "settings" {
                                 if let kobo_protocol::StoreResult::Saved { key } = &result {
                                     wallpaper.saved(key, wifi.as_ref());
+                                    if key == kobo_policy::awake::KEY {
+                                        let root = Path::new(COBALT_ROOT);
+                                        awake_holds.settle(&kobod::awake::agreed(root));
+                                    }
                                 }
                             }
                             // Sync asks for a window by saving its settings or
