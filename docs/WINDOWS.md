@@ -196,6 +196,18 @@ is what keeps them private on Windows. Pointing `HOME`, `KOBO_CONFIG_DIR` or
 `KOBO_SYNC_HOME` outside the profile gives up that protection, because
 nothing on Windows narrows the inherited ACL the way `0600` does on Unix.
 
+### OpenSSL for Paperterm and Sidekick
+
+Pairing Paperterm and starting Sidekick need OpenSSL to create the computer's
+TLS identity. The companion uses OpenSSL on PATH, Git for Windows' bundled
+`usr/bin/openssl.exe`, or a standard OpenSSL installation. A per-user Git for
+Windows installation is also detected. An explicitly installed executable
+can be selected with `KOBO_OPENSSL` set to its absolute path.
+
+Install [Git for Windows](https://gitforwindows.org/) or OpenSSL if none is
+available. There is no need to change the system PATH, reinstall Cobalt or
+disable Windows security. Reopen the companion after changing its environment.
+
 ### Known boundary: the simulator channel on Windows
 
 On Unix the local app channel is a Unix-domain socket with owner-only mode
