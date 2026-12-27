@@ -225,6 +225,28 @@ const PLATE_HEIGHT_MM: u16 = 90;
 /// which is the page being read and a few turns either side of it.
 const PLATE_SHARE: usize = kobo_ui::DEFAULT_PICTURE_BUDGET / 2;
 
+/// How many bytes of words make a web page long enough to lay out in steps.
+///
+/// Laying out the whole of a 60 page paper takes a Clara BW 390 milliseconds,
+/// and it was done again for each batch of formulas that arrived. At this
+/// length it is about a hundred, which nobody waits for, and a page laid out
+/// whole knows its count from the first.
+const LONG_PAGE_TEXT: usize = 64 * 1024;
+
+fn layout_for_page(document: &Document) -> LayoutMode {
+    let words: usize = document
+        .blocks
+        .iter()
+        .filter_map(kobo_doc::Block::text)
+        .map(str::len)
+        .sum();
+    if words > LONG_PAGE_TEXT {
+        LayoutMode::ToPlace
+    } else {
+        LayoutMode::Complete
+    }
+}
+
 /// What a step of the picture pipeline left behind.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Step {
@@ -244,6 +266,9 @@ enum LayoutMode {
     #[default]
     Complete,
     Incremental,
+    /// From the start as far as the page being read, and the rest between
+    /// events. See [`Reader::open_to_place`].
+    ToPlace,
 }
 
 /// A document, open, with everything it costs the device accounted for.
@@ -523,10 +548,15 @@ impl BookView {
             }
         }
         self.layout_mode = layout_mode;
-        let mut reader = if layout_mode == LayoutMode::Incremental {
-            Reader::open_incremental(document, memory, &metrics, self.reserved.clone())
-        } else {
-            Reader::open_with_pictures(document, memory, &metrics, self.reserved.clone())
+        let reserved = self.reserved.clone();
+        let mut reader = match layout_mode {
+            LayoutMode::Complete => {
+                Reader::open_with_pictures(document, memory, &metrics, reserved)
+            }
+            LayoutMode::Incremental => {
+                Reader::open_incremental(document, memory, &metrics, reserved)
+            }
+            LayoutMode::ToPlace => Reader::open_to_place(document, memory, &metrics, reserved),
         };
         reader.offer_copy(self.copies);
         if let Some(ends) = self.line_ends {
@@ -611,7 +641,8 @@ impl BookView {
         if document.blocks.is_empty() {
             return false;
         }
-        self.open(context, document, memory);
+        let layout_mode = layout_for_page(&document);
+        self.open_document(context, document, memory, layout_mode);
         self.formulae_as_text = formulae_as_text;
         self.origin = Some(origin.to_owned());
         self.wanted = self.missing_pictures().into_iter().collect();
@@ -664,7 +695,8 @@ impl BookView {
         if document.blocks.is_empty() {
             return false;
         }
-        self.open(context, document, memory);
+        let layout_mode = layout_for_page(&document);
+        self.open_document(context, document, memory, layout_mode);
         self.formulae_as_text = formulae_as_text;
         for (name, bytes) in kept.pictures {
             self.provide_picture(&name, bytes);
@@ -733,8 +765,12 @@ impl BookView {
             self.wanted.push_front(name);
             return;
         }
-        // Nothing left to ask for, so whatever did arrive is measured in.
-        if self.settle_pictures(context) {
+        // Nothing left to ask for, so whatever did arrive is measured in. A
+        // paper still typesetting its formulas has more coming, and they are
+        // measured together once it is done: this is asked on every page
+        // turn, and taking in what there was so far laid a long paper out
+        // again before each page could be shown.
+        if self.unset.is_empty() && self.settle_pictures(context) {
             self.settled = true;
         }
     }
@@ -932,7 +968,7 @@ impl BookView {
         // document with more pictures than the runtime holds comes to rest
         // with the far ones undecoded, and the turn that brings the reader
         // near them is what makes them worth decoding.
-        if self.plating.is_none() && self.has_work(context) {
+        if self.plating.is_none() && !self.counting_first() && self.has_work(context) {
             self.decode_more(context);
         }
         // A page turn is also the moment the pictures on the page turned to
@@ -1131,6 +1167,7 @@ impl BookView {
             self.layout_task = None;
             let changed = self.reader.as_mut().is_some_and(Reader::advance_layout);
             self.schedule_layout(context);
+            self.kick(context);
             // The book counted at last, or a turn back that was waiting on
             // the count has landed. A resumed window may need to settle at a
             // chapter boundary. Identical screens are deduplicated by the
@@ -1286,12 +1323,12 @@ impl BookView {
         }
         let reserved = self.reserved.clone();
         if let Some(reader) = &mut self.reader {
-            if self.layout_mode == LayoutMode::Incremental {
-                reader.set_pictures_incremental(reserved, &metrics);
-                self.schedule_layout(context);
-            } else {
-                reader.set_pictures(reserved, &metrics);
+            match self.layout_mode {
+                LayoutMode::Complete => reader.set_pictures(reserved, &metrics),
+                LayoutMode::Incremental => reader.set_pictures_incremental(reserved, &metrics),
+                LayoutMode::ToPlace => reader.set_pictures_to_place(reserved, &metrics),
             }
+            self.schedule_layout(context);
         }
         self.kick(context);
         true
@@ -1376,25 +1413,54 @@ impl BookView {
     /// slots from each other in whatever order the document mentioned them.
     fn room_for(&self, name: &str) -> bool {
         let formula = name.starts_with(FORMULA_PICTURE_PREFIX);
+        let most = if formula {
+            kobo_doc::MAX_FORMULA_PICTURES
+        } else {
+            MAX_PICTURES
+        };
+        // Fewer pictures of both kinds than one kind may have. Telling them
+        // apart reads every name held, and a paper hands over two thousand
+        // formulas together: counting for each took the reader half a second.
+        if self.reserved.len() < most {
+            return true;
+        }
         let held = self
             .reserved
             .keys()
             .filter(|held| held.starts_with(FORMULA_PICTURE_PREFIX) == formula)
             .count();
-        held < if formula {
-            kobo_doc::MAX_FORMULA_PICTURES
-        } else {
-            MAX_PICTURES
-        }
+        held < most
     }
 
     /// Asks the runtime to carry the pipeline forward, if there is anything
     /// left to carry and nothing already carrying it.
     fn kick(&mut self, context: &mut Context) {
-        if self.plating.is_some() || !self.has_work(context) {
+        if self.plating.is_some() || self.counting_first() || !self.has_work(context) {
             return;
         }
         self.plating = context.spawn(Task::Sleep { seconds: 0 });
+    }
+
+    /// Whether the pictures still to come should wait for the page count.
+    ///
+    /// Nobody is looking at them, the count takes a fraction of a second, and
+    /// Go to is missing from the controls until it is known. The last step of
+    /// the count sets the pictures going again.
+    fn counting_first(&self) -> bool {
+        self.layout_mode == LayoutMode::ToPlace
+            && self.layout_task.is_some()
+            && !self.page_wants_work()
+    }
+
+    /// Whether a picture on the page being read is not on the panel yet.
+    fn page_wants_work(&self) -> bool {
+        self.reader.as_ref().is_some_and(|reader| {
+            reader.pictures_on_page().iter().any(|&name| {
+                !self.held.contains_key(name)
+                    && (self.sources.contains_key(name)
+                        || self.unset.iter().any(|unset| unset == name))
+            })
+        })
     }
 
     /// Whether a pass of the pipeline would do anything.
@@ -2206,6 +2272,104 @@ mod tests {
                 .is_none(),
             "a formula had a picture before anything had drawn one"
         );
+    }
+
+    /// A web page of `paragraphs`, each with a formula in it.
+    fn long_page(paragraphs: usize) -> String {
+        let paragraph = |index| {
+            format!(
+                "<p>Paragraph {index} goes on for long enough to be a paragraph of a paper, \
+                 and takes <math alttext=\"x_{{{index}}}\"><mi>x</mi></math> as given before \
+                 it says what follows from it.</p>"
+            )
+        };
+        (0..paragraphs).map(paragraph).collect::<Vec<_>>().concat()
+    }
+
+    fn opened_page(context: &mut Context, html: &str) -> BookView {
+        let mut view = BookView::new();
+        assert!(view.open_html(
+            context,
+            html,
+            "https://arxiv.org/html/2401.00001v2/",
+            Memory::default(),
+        ));
+        view
+    }
+
+    /// Turning the page measures nothing that is not on it.
+    ///
+    /// Every turn asks whether a figure can be fetched, and a paper with none
+    /// left to fetch took that for the end of its pictures: it measured in
+    /// whatever formulas were typeset by then, and laid the whole paper out
+    /// again before the page turned to could be shown. On a Clara BW a turn
+    /// in a 60 page paper took half a second until the last formula was in.
+    #[cfg(feature = "raster")]
+    #[test]
+    fn turning_a_page_does_not_measure_formulas_for_the_pages_after_it() {
+        let mut context = Context::default();
+        let mut view = opened_page(&mut context, &long_page(120));
+        let far = view.unset.pop_back().expect("a formula to typeset");
+        let drawn = super::draw_formula(
+            &view.formulae[&far],
+            view.formula_type.expect("the size of the words"),
+        )
+        .expect("a typeset formula");
+        view.offered.insert(far.clone(), drawn);
+
+        let _ = view.act(
+            &mut context,
+            kobo_sdk::action_id(kobo_read::action::FORWARD),
+        );
+
+        assert_eq!(view.reader().expect("a paper").page_number(), 2);
+        assert!(
+            view.offered.contains_key(&far),
+            "a formula from the end of the paper was measured on the way to page 2"
+        );
+        drain(&mut view);
+        assert!(
+            view.reader()
+                .expect("a paper")
+                .picture_named(&far)
+                .is_some(),
+            "a formula that waited was never measured"
+        );
+    }
+
+    /// A long web page answers before all of it is laid out, and the whole of
+    /// it is still laid out and typeset in the end.
+    #[cfg(feature = "raster")]
+    #[test]
+    fn a_long_web_page_is_laid_out_between_taps_and_finishes_its_formulas() {
+        let mut context = Context::default();
+        let short = opened_page(&mut context, &long_page(40));
+        assert!(!short.reader().expect("a page").layout_pending());
+
+        let mut view = opened_page(&mut context, &long_page(1_200));
+        assert!(view.reader().expect("a paper").layout_pending());
+
+        for _ in 0..3 {
+            let _ = view.act(
+                &mut context,
+                kobo_sdk::action_id(kobo_read::action::FORWARD),
+            );
+        }
+        let mut steps = 0;
+        while let Some(task) = view.layout_task.or(view.plating) {
+            let mut context = Context::default();
+            let _ = view.woke(&mut context, task, &TaskOutcome::Completed(Vec::new()));
+            steps += 1;
+            assert!(steps < 20_000, "the paper never came to rest");
+        }
+
+        let reader = view.reader().expect("a paper");
+        assert!(!reader.layout_pending());
+        assert_eq!(reader.page_number(), 4, "the page moved under its reader");
+        assert!(view.unset.is_empty() && view.offered.is_empty());
+        let last = format!("{}1199", kobo_doc::FORMULA_PICTURE_PREFIX);
+        assert!(reader.picture_named(&last).is_some());
+        assert!(!view.page_wants_work());
     }
 
     /// And then every one of them is drawn, off the opening callback.

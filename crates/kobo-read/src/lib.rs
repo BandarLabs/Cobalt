@@ -873,6 +873,28 @@ impl Reader {
         reader
     }
 
+    /// Lays a document out from its start as far as the saved place, and
+    /// leaves the rest to [`Self::advance_layout`].
+    ///
+    /// [`Self::open_incremental`] starts at the place instead, which is what a
+    /// long novel left near its end needs: laying out everything before it is
+    /// most of the book. The page it cuts there is cut again once the pages
+    /// before it are known, and in a book that happens once. A paper takes in
+    /// its formulas a batch at a time as they are typeset, and starting at the
+    /// place for each would move the words under the reader after every one.
+    #[must_use]
+    pub fn open_to_place(
+        document: Document,
+        memory: Memory,
+        panel: &DisplayMetrics,
+        pictures: BTreeMap<String, kobo_ui::TilePicture>,
+    ) -> Self {
+        let mut reader = Self::unmeasured(document, memory, panel, pictures);
+        reader.in_steps = true;
+        reader.lay_out_again(panel);
+        reader
+    }
+
     fn unmeasured(
         document: Document,
         memory: Memory,
@@ -3596,6 +3618,27 @@ impl Reader {
             self.set_chrome(Chrome::Controls, panel);
         }
         self.start_layout();
+    }
+
+    /// Reflow late formula and diagram sizes as far as the page being read.
+    ///
+    /// The pages up to this one are certain when it returns, so what is drawn
+    /// next stays where it is while the rest is counted.
+    ///
+    /// Somebody on the go-to screen is typing a page number against the count
+    /// in front of them. That count is kept true for them, at the price of
+    /// laying the whole document out at once.
+    pub fn set_pictures_to_place(
+        &mut self,
+        pictures: BTreeMap<String, kobo_ui::TilePicture>,
+        panel: &DisplayMetrics,
+    ) {
+        self.pictures = pictures;
+        if self.chrome == Chrome::GoTo {
+            self.repaginate(panel);
+        } else {
+            self.lay_out_again(panel);
+        }
     }
 
     /// Every picture the book refers to, in the order it refers to them.
@@ -6467,6 +6510,75 @@ mod tests {
             );
             assert_eq!(r.top(), 600, "{name} moved the page under it");
         }
+    }
+
+    #[test]
+    fn a_paper_opened_as_far_as_its_place_shows_the_page_it_will_still_be_on_once_counted() {
+        let memory = Memory {
+            at: 600,
+            ..Memory::default()
+        };
+        let whole = Reader::open(book(1000), memory.clone(), &panel());
+        let mut r = Reader::open_to_place(book(1000), memory, &panel(), BTreeMap::new());
+        assert!(r.layout_pending(), "the whole paper was laid out");
+        assert_eq!(r.page(), whole.page());
+        assert_eq!(r.page_number(), whole.page_number());
+
+        // The page before is known too, so a turn back does not wait.
+        assert_eq!(r.act(action::BACK, &panel()), Outcome::Save);
+        assert_eq!(r.page_number(), whole.page_number() - 1);
+        assert_eq!(r.act(action::FORWARD, &panel()), Outcome::Save);
+
+        while r.layout_pending() {
+            r.advance_layout();
+            assert_eq!(r.page(), whole.page(), "the page moved while counting");
+        }
+        assert_eq!(r.pages, whole.pages);
+    }
+
+    #[test]
+    fn pictures_that_arrive_late_move_no_page_that_is_already_being_read() {
+        let mut document = book(1000);
+        for at in [300, 900] {
+            document.blocks[at] = Block::Picture {
+                name: format!("formula:{at}"),
+                alt: "x".into(),
+                illustration: false,
+            };
+        }
+        let memory = Memory {
+            at: 600,
+            ..Memory::default()
+        };
+        let mut r =
+            Reader::open_to_place(document.clone(), memory.clone(), &panel(), BTreeMap::new());
+        let pictures: BTreeMap<_, _> = [300_u32, 900]
+            .into_iter()
+            .map(|at| {
+                let picture = kobo_ui::TilePicture::new(kobo_ui::PictureHandle(at), 400, 300);
+                (format!("formula:{at}"), picture)
+            })
+            .collect();
+        let whole = Reader::open_with_pictures(document, memory, &panel(), pictures.clone());
+
+        r.set_pictures_to_place(pictures.clone(), &panel());
+        assert!(r.layout_pending());
+        assert_eq!(r.page(), whole.page());
+        assert_eq!(r.page_number(), whole.page_number());
+        while r.layout_pending() {
+            r.advance_layout();
+        }
+        assert_eq!(r.pages, whole.pages);
+
+        // A page number is being typed against the count on the screen, so
+        // the count is not taken away in the middle of it.
+        r.act(action::CONTROLS, &panel());
+        r.act(action::GO_TO, &panel());
+        assert_eq!(r.chrome(), Chrome::GoTo);
+        r.set_pictures_to_place(pictures, &panel());
+        assert_eq!(r.chrome(), Chrome::GoTo);
+        assert_eq!(r.page_count(), whole.page_count());
+        assert!(!r.layout_pending());
     }
 
     #[test]
