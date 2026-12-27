@@ -1554,15 +1554,11 @@ fn send_preview(
         detect::Companion::Parser => parser_command(&["inspect".to_owned(), file.to_owned()]),
         detect::Companion::Vault => vault::command(&["preview".to_owned(), file.to_owned()]),
         detect::Companion::Needles => {
-            let out = out.ok_or_else(|| {
-                console::usage(format!("a {app_name} preview needs --out DIRECTORY"))
-            })?;
-            needles::command(&[
-                "preview".to_owned(),
-                file.to_owned(),
-                "--out".to_owned(),
-                out.to_owned(),
-            ])
+            let mut forwarded = vec!["preview".to_owned(), file.to_owned()];
+            if let Some(out) = out {
+                forwarded.extend(["--out".to_owned(), out.to_owned()]);
+            }
+            needles::command(&forwarded)
         }
         detect::Companion::MusicStand => {
             println!(

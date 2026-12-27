@@ -1,7 +1,10 @@
 //! Owner-attended preparation and transfer for Needles pattern documents.
 //!
-//! PDF parsing belongs on the host: this keeps the reader application small,
-//! lets the shared book reader handle reflow, and never sends credentials here.
+//! A PDF goes to the reader as it is, so its charts and photographs arrive
+//! where the designer put them and no converter is needed on this computer. A
+//! text pattern goes as Markdown, which the reader sets at any size. Turning a
+//! PDF into Markdown is still here for somebody who asks for it, and only
+//! that needs Poppler.
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -12,15 +15,18 @@ use std::process::{Command, Stdio};
 
 const MAX_PDF: usize = 32 * 1024 * 1024;
 const MAX_PATTERN: usize = 4 * 1024 * 1024;
+/// The first Needles that shows a PDF. An earlier one leaves the file out of
+/// its list, so a send to it would succeed and show nothing.
+const SHOWS_PDF: &str = "0.1.23";
 /// The single pattern file pushes wrote before each pattern had its own.
 const BLOB: &str = "pattern.md";
-/// Each pattern's own shelf file is `pattern-<name>.md`.
+/// Each pattern's own shelf file is `pattern-<name>.md`, or `.pdf`.
 const PATTERN_PREFIX: &str = "pattern-";
 /// One `file<TAB>title` line per pattern on the reader, in the order they
 /// were sent, so Needles can list real titles without opening each file.
 const INDEX: &str = "patterns.tsv";
-/// Shelf names stop at 64 characters; the prefix and `.md` take 11.
-const MAX_STEM: usize = 53;
+/// Shelf names stop at 64 characters; the prefix and `.pdf` take 12.
+const MAX_STEM: usize = 52;
 /// How much of the extracted pattern a printed preview shows against its source.
 const PREVIEW_LINES: usize = 12;
 const USAGE: &str = concat!(
@@ -32,6 +38,8 @@ const USAGE: &str = concat!(
     "[", crate::targets::target_flags!(), " | --out FILE]",
     " [--title TITLE] [--section HEADING] [--replace]\n",
     "A push adds the pattern to the ones already on the reader, replacing one of the same title.\n",
+    "A PDF is sent as it is, with its charts and photos. Turning one into Markdown, with prepare,\n",
+    "--out or --section, needs Poppler, which kobo needles setup installs.\n",
     "--replace leaves only this pattern there.\n",
     crate::targets::saved_reader_note!(),
     crate::app_sends::waits_note!(),
@@ -62,12 +70,32 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         replace,
     } = parse_options(arguments)?;
     let input_path = Path::new(input);
+    // A named section is a piece of the text, so asking for one is asking for
+    // the words rather than the pages.
+    if has_extension(input_path, "pdf") && section.is_none() && out.is_none() {
+        let parcel = Parcel::pdf(input_path, title)?;
+        return match (verb, target) {
+            ("preview", _) => {
+                println!(
+                    "Pattern: {}\nSent as a PDF ({}), so its charts and photos stay on the page.",
+                    parcel.title,
+                    super::books::size_words(parcel.size())
+                );
+                Ok(())
+            }
+            (_, Some("")) => transfer_sim(&parcel, replace),
+            (_, Some(host)) => {
+                shows_pdf(crate::apps::wifi::version_on(host, "needles").as_deref())?;
+                transfer(&parcel, host, replace)
+            }
+            _ => Err(USAGE.to_owned()),
+        };
+    }
     let report = prepare_any(input_path, title, section)?;
     match verb {
         "prepare" => write_pattern(
             Path::new(out.ok_or_else(|| USAGE.to_owned())?),
             &report.markdown,
-            CopyState::Prepared,
         ),
         "preview" => {
             if let Some(directory) = out {
@@ -78,10 +106,10 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             }
         }
         "push" => match (target, out) {
-            (Some(""), None) => transfer_sim(&report, input_path, replace),
-            (Some(host), None) => transfer(&report, input_path, host, replace),
+            (Some(""), None) => transfer_sim(&Parcel::text(&report, input_path)?, replace),
+            (Some(host), None) => transfer(&Parcel::text(&report, input_path)?, host, replace),
             (None, Some(path)) => {
-                write_pattern(Path::new(path), &report.markdown, CopyState::Prepared)?;
+                write_pattern(Path::new(path), &report.markdown)?;
                 if !report.charts.is_empty() {
                     println!(
                         "Charts travel with a push to the reader or simulator, not into one file."
@@ -93,6 +121,118 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         },
         _ => Err(USAGE.to_owned()),
     }
+}
+
+/// Refuses a PDF for a Needles that would leave it out of its list.
+fn shows_pdf(installed: Option<&str>) -> Result<(), String> {
+    let numbers = |version: &str| -> Vec<u32> {
+        version
+            .split('.')
+            .map(|part| part.parse().unwrap_or(0))
+            .collect()
+    };
+    match installed {
+        Some(version) if numbers(version) < numbers(SHOWS_PDF) => Err(format!(
+            "Needles on this Kobo is {version}, which cannot show a PDF, so nothing was sent. \
+             Update Needles from the App Store on your Kobo, or with kobo apps update needles, \
+             then send the pattern again."
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// A pattern ready to go: its shelf file, and the charts that go beside it.
+#[derive(Debug)]
+struct Parcel {
+    title: String,
+    file: String,
+    bytes: Vec<u8>,
+    charts: Vec<(String, Vec<u8>)>,
+}
+
+impl Parcel {
+    /// A text pattern, with the charts kept next to it on this computer.
+    fn text(report: &Report, input: &Path) -> Result<Self, String> {
+        let mut charts = Vec::new();
+        for chart in &report.charts {
+            let Some(path) = chart_beside(input, chart) else {
+                continue;
+            };
+            let bytes = std::fs::read(&path)
+                .map_err(|error| format!("could not read chart {}: {error}", path.display()))?;
+            charts.push((chart.clone(), bytes));
+        }
+        Ok(Self {
+            title: report.title.clone(),
+            file: pattern_file(&report.title, "md"),
+            bytes: report.markdown.clone(),
+            charts,
+        })
+    }
+
+    /// A PDF, byte for byte.
+    fn pdf(input: &Path, title: Option<&str>) -> Result<Self, String> {
+        let length = checked_pdf(input)?;
+        let bytes = std::fs::read(input)
+            .map_err(|error| format!("could not read {}: {error}", input.display()))?;
+        // The mark may follow a few stray bytes, which readers allow for.
+        let head = &bytes[..bytes.len().min(1024)];
+        if length == 0 || !head.windows(5).any(|window| window == b"%PDF-") {
+            return Err(format!("{} is not a PDF", input.display()));
+        }
+        let title = title.map_or_else(|| title_from_stem(input), str::to_owned);
+        Ok(Self {
+            file: pattern_file(&title, "pdf"),
+            title,
+            bytes,
+            charts: Vec::new(),
+        })
+    }
+
+    fn size(&self) -> u64 {
+        let charts: usize = self.charts.iter().map(|(_, bytes)| bytes.len()).sum();
+        u64::try_from(self.bytes.len() + charts).unwrap_or(u64::MAX)
+    }
+
+    /// The same title's file from the other kind of send. A pattern sent as
+    /// text and then as a PDF is one pattern, not two of one name.
+    fn other_copy(&self) -> String {
+        let kind = if has_extension(Path::new(&self.file), "pdf") {
+            "md"
+        } else {
+            "pdf"
+        };
+        pattern_file(&self.title, kind)
+    }
+
+    fn sent(&self, place: &str) -> String {
+        if self.charts.is_empty() {
+            format!("Sent to {place}: {}.", self.title)
+        } else {
+            format!(
+                "Sent to {place}: {} and {} chart(s).",
+                self.title,
+                self.charts.len()
+            )
+        }
+    }
+}
+
+/// The length of a PDF that is a file and not too large to send.
+fn checked_pdf(input: &Path) -> Result<u64, String> {
+    let metadata = std::fs::metadata(input)
+        .map_err(|error| format!("could not read {}: {error}", input.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("{} is not a regular file", input.display()));
+    }
+    if usize::try_from(metadata.len()).unwrap_or(usize::MAX) > MAX_PDF {
+        return Err(format!(
+            "{} is larger than {} MB; split the pattern before sending it",
+            input.display(),
+            MAX_PDF / (1024 * 1024)
+        ));
+    }
+    Ok(metadata.len())
 }
 
 struct Options<'a> {
@@ -215,7 +355,7 @@ fn converter_command(arguments: &[String]) -> Result<(), String> {
             } else if command_exists("pacman") {
                 ("sudo", &["pacman", "-S", "--needed", "poppler"])
             } else {
-                return Err("No supported package manager found. Needles can prepare Markdown and text now, but PDF preparation needs Poppler pdftotext.".to_owned());
+                return Err("No supported package manager found. PDF, Markdown and text patterns can all be sent without it; turning a PDF into Markdown needs Poppler pdftotext.".to_owned());
             };
             println!(
                 "Installing Needles PDF support with {program} {}",
@@ -246,7 +386,7 @@ fn converter_status() -> Result<(), String> {
         }
         Err(_) => {
             println!(
-                "Needles PDF support is not installed. Run `kobo needles converter install`, or use a Markdown/text pattern now."
+                "The PDF converter is not installed. Sending a PDF does not need it. To turn one into Markdown, run `kobo needles converter install`."
             );
         }
     }
@@ -535,34 +675,19 @@ fn prepare_pdf(
         has_images,
     ))
 }
-#[derive(Clone, Copy)]
-enum CopyState {
-    Prepared,
-    Simulator,
-}
-
-fn completion(state: CopyState, path: &Path) -> String {
-    match state {
-        CopyState::Prepared => format!(
-            "Prepared locally (not sent): {}\nThis copy is ready to review without a reader.",
-            path.display()
-        ),
-        CopyState::Simulator => format!(
-            "Sent to simulator: {}\nAvailable offline in Needles.",
-            path.display()
-        ),
-    }
-}
-
-fn write_pattern(path: &Path, bytes: &[u8], state: CopyState) -> Result<(), String> {
+fn write_pattern(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("could not write {}: {e}", path.display()))?;
-    println!("{}", completion(state, path));
+    println!(
+        "Prepared locally (not sent): {}\nThis copy is ready to review without a reader.",
+        path.display()
+    );
     Ok(())
 }
+
 /// The shelf file a pattern goes to, named after its title so a second
 /// push of the same pattern replaces it and a different pattern sits beside
 /// it. A title with no Latin letters or digits is named by its digest.
-fn pattern_file(title: &str) -> String {
+fn pattern_file(title: &str, kind: &str) -> String {
     let mut stem = String::new();
     for character in title.to_lowercase().chars() {
         if character.is_ascii_alphanumeric() {
@@ -577,14 +702,17 @@ fn pattern_file(title: &str) -> String {
     }
     stem.truncate(MAX_STEM);
     let stem = stem.trim_end_matches('-');
-    format!("{PATTERN_PREFIX}{stem}.md")
+    format!("{PATTERN_PREFIX}{stem}.{kind}")
 }
 
 fn is_pattern_file(name: &str) -> bool {
     name == BLOB
         || name
             .strip_prefix(PATTERN_PREFIX)
-            .and_then(|rest| rest.strip_suffix(".md"))
+            .and_then(|rest| {
+                rest.strip_suffix(".md")
+                    .or_else(|| rest.strip_suffix(".pdf"))
+            })
             .is_some_and(|stem| !stem.is_empty())
 }
 
@@ -608,22 +736,26 @@ fn index_title(title: &str) -> String {
     }
 }
 
-/// The index after sending `file`: earlier patterns keep their place, the
+/// The index after sending `parcel`: earlier patterns keep their place, the
 /// one sent goes last, and `--replace` leaves only it.
-fn updated_index(existing: &str, file: &str, title: &str, replace: bool) -> String {
+fn updated_index(existing: &str, parcel: &Parcel, replace: bool) -> String {
     let mut out = String::new();
+    let other = parcel.other_copy();
     if !replace {
         for line in existing.lines() {
-            if line
-                .split_once('\t')
-                .is_some_and(|(known, _)| known != file && is_pattern_file(known))
-            {
+            if line.split_once('\t').is_some_and(|(known, _)| {
+                known != parcel.file && known != other && is_pattern_file(known)
+            }) {
                 out.push_str(line);
                 out.push('\n');
             }
         }
     }
-    out.push_str(&format!("{file}\t{}\n", index_title(title)));
+    out.push_str(&format!(
+        "{}\t{}\n",
+        parcel.file,
+        index_title(&parcel.title)
+    ));
     out
 }
 
@@ -658,50 +790,31 @@ fn print_on_reader(titles: &[String]) {
 
 /// Lays the pattern, and the charts that sit next to it, onto the
 /// simulator's shelf the way a device transfer would place them.
-fn transfer_sim(report: &Report, input: &Path, replace: bool) -> Result<(), String> {
+fn transfer_sim(parcel: &Parcel, replace: bool) -> Result<(), String> {
     let root = kobo_sim::simulated_data_root("needles");
     std::fs::create_dir_all(&root).map_err(|e| format!("create Needles shelf: {e}"))?;
-    let file = pattern_file(&report.title);
-    write_blob(&root, &file, &report.markdown)?;
-    let mut sent = 0;
-    for chart in &report.charts {
-        let Some(path) = chart_beside(input, chart) else {
-            continue;
-        };
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("could not read chart {}: {error}", path.display()))?;
-        write_blob(&root, chart, &bytes)?;
-        sent += 1;
+    write_blob(&root, &parcel.file, &parcel.bytes)?;
+    for (chart, bytes) in &parcel.charts {
+        write_blob(&root, chart, bytes)?;
     }
-    if replace {
-        for entry in std::fs::read_dir(&root).map_err(|e| format!("read Needles shelf: {e}"))? {
-            let name = entry
-                .map_err(|e| format!("read Needles shelf: {e}"))?
-                .file_name();
-            let name = name.to_string_lossy();
-            if is_pattern_file(&name) && name != file.as_str() {
-                std::fs::remove_file(root.join(name.as_ref()))
-                    .map_err(|e| format!("remove {name}: {e}"))?;
-            }
+    let shelf = || -> Result<Vec<String>, String> {
+        Ok(std::fs::read_dir(&root)
+            .map_err(|e| format!("read Needles shelf: {e}"))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect())
+    };
+    let other = parcel.other_copy();
+    for name in shelf()? {
+        if name == other || (replace && is_pattern_file(&name) && name != parcel.file) {
+            std::fs::remove_file(root.join(&name)).map_err(|e| format!("remove {name}: {e}"))?;
         }
     }
     let existing = std::fs::read_to_string(root.join(INDEX)).unwrap_or_default();
-    let index = updated_index(&existing, &file, &report.title, replace);
+    let index = updated_index(&existing, parcel, replace);
     write_blob(&root, INDEX, index.as_bytes())?;
-    let files = std::fs::read_dir(&root)
-        .map_err(|e| format!("read Needles shelf: {e}"))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    if sent > 0 {
-        println!(
-            "Sent to simulator: {} and {sent} chart(s)\nAvailable offline in Needles.",
-            root.join(&file).display()
-        );
-    } else {
-        println!("{}", completion(CopyState::Simulator, &root.join(&file)));
-    }
-    print_on_reader(&patterns_on_reader(&files, &index));
+    println!("{}", parcel.sent("simulator"));
+    print_on_reader(&patterns_on_reader(&shelf()?, &index));
     Ok(())
 }
 
@@ -774,18 +887,7 @@ fn prepare(input: &Path) -> Result<Vec<u8>, String> {
     if !has_extension(input, "pdf") {
         return Err("Needles preparation accepts a .pdf file".to_owned());
     }
-    let metadata = std::fs::metadata(input)
-        .map_err(|error| format!("could not read {}: {error}", input.display()))?;
-    if !metadata.is_file() {
-        return Err(format!("{} is not a regular file", input.display()));
-    }
-    if usize::try_from(metadata.len()).unwrap_or(usize::MAX) > MAX_PDF {
-        return Err(format!(
-            "{} is larger than {} MB; split the pattern before preparing it",
-            input.display(),
-            MAX_PDF / (1024 * 1024)
-        ));
-    }
+    checked_pdf(input)?;
 
     let mut child = Command::new("pdftotext")
         .arg("-layout")
@@ -823,7 +925,7 @@ fn prepare(input: &Path) -> Result<Vec<u8>, String> {
     let body = text.replace('\0', " ").trim().to_owned();
     if body.is_empty() {
         return Err(
-            "this PDF has no extractable text. Scanned pages and charts need image support, which Needles v1 does not yet transfer."
+            "this PDF has no text to turn into Markdown. Send the PDF itself with kobo needles push."
                 .to_owned(),
         );
     }
@@ -883,26 +985,18 @@ fn read_limited(reader: &mut impl Read, limit: usize) -> Result<Vec<u8>, String>
     }
 }
 
-fn transfer(report: &Report, input: &Path, host: &str, replace: bool) -> Result<(), String> {
-    let file = pattern_file(&report.title);
+fn transfer(parcel: &Parcel, host: &str, replace: bool) -> Result<(), String> {
     let mut script =
         "set -e\nroot=/mnt/onboard/.adds/cobalt/data/needles\nmkdir -p \"$root\"\n".to_owned();
-    script.push_str(&blob_script(&file, &report.markdown));
-    let mut sent = 0;
-    for chart in &report.charts {
-        let Some(path) = chart_beside(input, chart) else {
-            continue;
-        };
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("could not read chart {}: {error}", path.display()))?;
-        script.push_str(&blob_script(chart, &bytes));
-        sent += 1;
+    script.push_str(&blob_script(&parcel.file, &parcel.bytes));
+    for (chart, bytes) in &parcel.charts {
+        script.push_str(&blob_script(chart, bytes));
     }
-    script.push_str(&index_script(&file, &report.title, replace));
+    script.push_str(&index_script(parcel, replace));
     let output = super::run_remote_shell(
         &format!("root@{host}"),
         &script,
-        super::REMOTE_COMMAND_TIMEOUT,
+        super::books::patience_for(parcel.size()),
     )
     .map_err(super::unreachable_device)?;
     if !output.status.success() {
@@ -921,30 +1015,30 @@ fn transfer(report: &Report, input: &Path, host: &str, replace: bool) -> Result<
         .filter(|line| !line.is_empty() && *line != "--files")
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    if sent > 0 {
-        println!("Sent to reader: {} and {sent} chart(s).", report.title);
-    } else {
-        println!("Sent to reader: {}.", report.title);
-    }
+    println!("{}", parcel.sent("reader"));
     print_on_reader(&patterns_on_reader(&files, index));
     Ok(())
 }
 
 /// Rewrites the reader's index the way [`updated_index`] does, and prints
 /// the shelf and the index back so the computer can say what is there now.
-fn index_script(file: &str, title: &str, replace: bool) -> String {
-    let line = super::base64_encode(format!("{file}\t{}\n", index_title(title)).as_bytes());
+fn index_script(parcel: &Parcel, replace: bool) -> String {
+    let file = &parcel.file;
+    let other = parcel.other_copy();
+    let line = super::base64_encode(format!("{file}\t{}\n", index_title(&parcel.title)).as_bytes());
     let clear = if replace {
         format!(
-            "for old in \"$root\"/pattern.md \"$root\"/pattern-*.md; do\n\
+            "for old in \"$root\"/pattern.md \"$root\"/pattern-*.md \"$root\"/pattern-*.pdf; do\n\
              \x20 if [ -e \"$old\" ] && [ \"$old\" != \"$root/{file}\" ]; then rm -f \"$old\"; fi\n\
              done\n\
              : > \"$root/{INDEX}.new\"\n"
         )
     } else {
         format!(
-            "touch \"$root/{INDEX}\"\n\
-             awk -F '\\t' -v sent='{file}' '$1 != sent' \"$root/{INDEX}\" > \"$root/{INDEX}.new\"\n"
+            "rm -f \"$root/{other}\"\n\
+             touch \"$root/{INDEX}\"\n\
+             awk -F '\\t' -v sent='{file}' -v other='{other}' '$1 != sent && $1 != other' \
+             \"$root/{INDEX}\" > \"$root/{INDEX}.new\"\n"
         )
     };
     format!(
@@ -1044,24 +1138,12 @@ mod tests {
     }
 
     use super::{
-        command, completion, has_extension, has_text_extension, index_script, is_pattern_file,
-        pattern_file, patterns_on_reader, prepare_any, read_limited, read_pattern, select_section,
-        transfer_sim, updated_index, CopyState, BLOB, INDEX, USAGE,
+        command, has_extension, has_text_extension, index_script, is_pattern_file, pattern_file,
+        patterns_on_reader, prepare_any, read_limited, read_pattern, select_section, shows_pdf,
+        transfer_sim, updated_index, Parcel, BLOB, INDEX, USAGE,
     };
     use std::io::Cursor;
     use std::path::{Path, PathBuf};
-
-    #[test]
-    fn completion_keeps_prepared_and_sent_states_distinct() {
-        let path = Path::new("pattern.md");
-        let prepared = completion(CopyState::Prepared, path);
-        assert!(prepared.contains("Prepared locally (not sent)"));
-        assert!(prepared.contains("without a reader"));
-        let sent = completion(CopyState::Simulator, path);
-        assert!(sent.contains("Sent to simulator"));
-        assert!(sent.contains("Available offline"));
-        assert!(!sent.contains("not sent"));
-    }
 
     #[test]
     fn help_succeeds() {
@@ -1185,7 +1267,8 @@ mod tests {
         let chart = path.parent().expect("parent").join("chart-cuff.png");
         std::fs::write(&chart, b"png-bytes").expect("chart fixture");
         let report = prepare_any(&path, None, None).expect("prepared");
-        transfer_sim(&report, &path, false).expect("transfer");
+        let parcel = Parcel::text(&report, &path).expect("parcel");
+        transfer_sim(&parcel, false).expect("transfer");
         let root = kobo_sim::simulated_data_root("needles");
         let written = std::fs::read(root.join("pattern-simmed.md")).expect("shelf blob");
         assert_eq!(written, report.markdown);
@@ -1204,30 +1287,75 @@ mod tests {
 
     #[test]
     fn each_pattern_gets_its_own_shelf_file_named_after_its_title() {
-        assert_eq!(pattern_file("Winter Socks"), "pattern-winter-socks.md");
         assert_eq!(
-            pattern_file("Hitchhiker's Shawl (v2)"),
+            pattern_file("Winter Socks", "md"),
+            "pattern-winter-socks.md"
+        );
+        assert_eq!(
+            pattern_file("Hitchhiker's Shawl (v2)", "md"),
             "pattern-hitchhiker-s-shawl-v2.md"
         );
-        assert!(pattern_file("編み物").starts_with("pattern-"));
-        let long = pattern_file(&"very long name ".repeat(10));
+        assert!(pattern_file("編み物", "md").starts_with("pattern-"));
+        let long = pattern_file(&"very long name ".repeat(10), "pdf");
         assert!(long.len() <= 64, "{long}");
         assert!(is_pattern_file(&long));
+    }
+
+    fn named(title: &str, kind: &str) -> Parcel {
+        Parcel {
+            title: title.to_owned(),
+            file: pattern_file(title, kind),
+            bytes: Vec::new(),
+            charts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_pdf_goes_as_it_is_and_takes_the_place_of_a_text_copy_of_the_same_title() {
+        let path = write_temp("Cabled mitts.pdf", b"%PDF-1.7\nnot read here\n");
+        let parcel = Parcel::pdf(&path, None).expect("a PDF");
+        assert_eq!(parcel.title, "Cabled mitts");
+        assert_eq!(parcel.file, "pattern-cabled-mitts.pdf");
+        assert_eq!(parcel.bytes, b"%PDF-1.7\nnot read here\n");
+        assert!(is_pattern_file(&parcel.file));
+        assert_eq!(
+            updated_index("pattern-cabled-mitts.md\tCabled mitts\n", &parcel, false),
+            "pattern-cabled-mitts.pdf\tCabled mitts\n"
+        );
+        let renamed = Parcel::pdf(&path, Some("Mitts")).expect("a PDF");
+        assert_eq!(renamed.file, "pattern-mitts.pdf");
+        std::fs::remove_file(path).expect("cleanup");
+    }
+
+    #[test]
+    fn a_file_that_is_only_named_pdf_is_refused_before_anything_is_sent() {
+        let path = write_temp("page.pdf", b"<html>Sign in to download</html>");
+        assert!(Parcel::pdf(&path, None).unwrap_err().contains("not a PDF"));
+        std::fs::remove_file(path).expect("cleanup");
+    }
+
+    #[test]
+    fn a_needles_too_old_to_show_a_pdf_is_said_and_one_that_cannot_answer_is_not_refused() {
+        let error = shows_pdf(Some("0.1.22")).unwrap_err();
+        assert!(error.contains("Update Needles"), "{error}");
+        for fine in [Some("0.1.23"), Some("0.2.0"), Some("1.0"), None] {
+            assert!(shows_pdf(fine).is_ok(), "{fine:?}");
+        }
     }
 
     #[test]
     fn a_push_adds_to_the_index_and_replace_leaves_one_pattern() {
         let existing = "pattern-winter-socks.md\tWinter Socks\npattern-lace.md\tLace\n";
         assert_eq!(
-            updated_index(existing, "pattern-lace.md", "Lace Shawl", false),
-            "pattern-winter-socks.md\tWinter Socks\npattern-lace.md\tLace Shawl\n"
+            updated_index(existing, &named("Lace", "md"), false),
+            existing
         );
         assert_eq!(
-            updated_index(existing, "pattern-hat.md", "Hat\tand\nscarf", false),
-            format!("{existing}pattern-hat.md\tHat and scarf\n")
+            updated_index(existing, &named("Hat\tand\nscarf", "md"), false),
+            format!("{existing}pattern-hat-and-scarf.md\tHat and scarf\n")
         );
         assert_eq!(
-            updated_index(existing, "pattern-hat.md", "Hat", true),
+            updated_index(existing, &named("Hat", "md"), true),
             "pattern-hat.md\tHat\n"
         );
         let files = [
@@ -1249,10 +1377,11 @@ mod tests {
 
     #[test]
     fn the_device_script_keeps_other_patterns_unless_told_to_replace() {
-        let adding = index_script("pattern-hat.md", "Hat", false);
+        let adding = index_script(&named("Hat", "md"), false);
         assert!(adding.contains("awk -F"));
-        assert!(!adding.contains("rm -f"));
-        let replacing = index_script("pattern-hat.md", "Hat", true);
+        assert_eq!(adding.matches("rm -f").count(), 1);
+        assert!(adding.contains("rm -f \"$root/pattern-hat.pdf\""));
+        let replacing = index_script(&named("Hat", "md"), true);
         assert!(replacing.contains("rm -f \"$old\""));
         assert!(replacing.contains("!= \"$root/pattern-hat.md\""));
     }
