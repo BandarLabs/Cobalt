@@ -75,6 +75,10 @@ const SOON: Duration = Duration::from_millis(1500);
 /// A page with fewer lines of text than this may still be putting itself
 /// together, and what it says so far is likely "Loading".
 const LINES: usize = 8;
+/// A page that keeps itself covered until all of it is there is uncovered so
+/// long after it has been read, though a picture further down or a script that
+/// watches its visitors is still to come.
+const LOAD_WAITS: Duration = Duration::from_secs(3);
 /// How far waits are skipped while a page loads. Without an end, a page that
 /// sets the next timer in each timer would never come to rest.
 const SKIPPED: Duration = Duration::from_secs(5);
@@ -460,6 +464,7 @@ impl Scripted {
             zone_data: |name| std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok(),
             ahead: AHEAD,
             early: true,
+            load_waits: Some(LOAD_WAITS),
             // The patterns that Books breaks its lines with.
             hyphens: Some(Rc::new(|language, word| {
                 kobo_ui::Hyphenation::of_language(language)

@@ -99,6 +99,12 @@ pub struct Options {
     /// for what scripts have yet to bring. On a slow panel they would only be
     /// in the way of the page.
     pub draws_often: bool,
+    /// How long after `DOMContentLoaded` the `load` event waits for pictures
+    /// and for scripts that other scripts have added, or for ever as the
+    /// standard has it. Many a page takes its curtain away at `load`. On a slow
+    /// reader a script that only counts its visitors, or a picture far below,
+    /// would keep it up for a minute.
+    pub load_waits: Option<Duration>,
     /// How many screens below what is in sight count as seen once the page has
     /// loaded and waits for nothing, so that what it fetches or shows only
     /// when it is reached is there when the reader turns to it. They are added
@@ -160,6 +166,7 @@ impl Default for Options {
             shows_windows: false,
             early: false,
             draws_often: false,
+            load_waits: None,
             ahead: 0,
         }
     }
@@ -878,7 +885,14 @@ impl LivePage {
         let frame = self.next_frame(now, busy);
         let p = page(&mut self.vm);
         let first = crate::first::until(p);
-        let next = [frame, p.tasks.next_timer(), first, workers::next_timer(p)];
+        let load = reader::until(p);
+        let next = [
+            frame,
+            p.tasks.next_timer(),
+            first,
+            load,
+            workers::next_timer(p),
+        ];
         let next = next.into_iter().flatten().min();
         let wait = next.map_or(wait, |t| wait.min(t.saturating_duration_since(now)));
         if busy {

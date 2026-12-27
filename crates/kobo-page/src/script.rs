@@ -169,6 +169,8 @@ struct Job {
     charset: String,
     integrity: String,
     made: Option<Made>,
+    /// Another script has put it there.
+    is_added: bool,
 }
 
 /// The scripts of one piece of markup that is streamed into the page.
@@ -291,6 +293,10 @@ impl Scripts {
         let open = self.streams.iter().filter(|s| !s.ended);
         let held: usize = open.map(|s| s.deferred.len()).sum();
         self.count() > held
+    }
+    /// Whether all that are still to come have been added by other scripts.
+    pub fn are_extra(&self) -> bool {
+        self.jobs().all(|j| j.is_added)
     }
     fn stream(&mut self, id: u32) -> &mut Streamed {
         let at = self.streams.iter().position(|s| s.id == id);
@@ -531,6 +537,7 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     p.scripts.last += 1;
     let id = p.scripts.last;
     let mut job = Job {
+        is_added: parsed.is_none(),
         id,
         node: n,
         doc,
