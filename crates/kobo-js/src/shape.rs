@@ -11,7 +11,7 @@
 
 use crate::atom::Atom;
 use crate::value::Obj;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 /// A quick hasher for small integer keys. Nothing hashed with it is chosen
@@ -42,6 +42,7 @@ impl Hasher for QuickHasher {
     }
 }
 pub type QuickMap<K, V> = HashMap<K, V, BuildHasherDefault<QuickHasher>>;
+pub type QuickSet<K> = HashSet<K, BuildHasherDefault<QuickHasher>>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct ShapeId(pub u32);

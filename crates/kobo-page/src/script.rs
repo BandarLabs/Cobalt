@@ -937,13 +937,21 @@ fn run_classic(vm: &mut Vm, n: NodeId, script: Script) -> Res<Value> {
     let run = |vm: &mut Vm| rest::script(vm, ours, |vm| vm.eval_part(script));
     rest::then(vm, ours, &[], run, move |vm, r, _| {
         let ours = rest::takes(vm);
-        page(vm).scripts.current = old;
-        match r {
-            Err(t) if t.is_stopped() => return Err(t),
-            Err(t) => report_first(vm, t.value())?,
-            Ok(_) => {}
-        }
-        rest::nothing(rest::opened(vm, ours, checkpoint))
+        // The microtasks a script leaves are still part of its run, and ask
+        // which one it is.
+        let run = |vm: &mut Vm| {
+            let ours = rest::takes(vm);
+            match r {
+                Err(t) if t.is_stopped() => return Err(t),
+                Err(t) => report_first(vm, t.value())?,
+                Ok(_) => {}
+            }
+            rest::nothing(rest::opened(vm, ours, checkpoint))
+        };
+        rest::then(vm, ours, &[], run, move |vm, done, _| {
+            page(vm).scripts.current = old;
+            done
+        })
     })
 }
 /// Tells the page about an error of a script, and all who listen hear of it

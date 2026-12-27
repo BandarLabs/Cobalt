@@ -465,7 +465,9 @@ pub(crate) const DEPTH: u32 = 220;
 /// the last of them does.
 pub(crate) const ROOM: usize = 400 << 10;
 
-/// How many bytes of code are made before that which is not in use goes.
+/// How many bytes of code are made before that which is not in use goes. Where
+/// there is a lot of room it is a share of that: what goes too early is only
+/// compiled again.
 const MORE_CODE: usize = 1 << 20;
 
 pub struct Vm {
@@ -2207,7 +2209,8 @@ impl Vm {
         // Most tasks of a page leave no job behind and end here all the same.
         self.kept.clear();
         // Seeing who is called makes the next call of each function slower.
-        if self.heap.code > self.code_left + MORE_CODE {
+        let more = MORE_CODE.max(self.limits.heap >> 6);
+        if self.heap.code > self.code_left + more {
             self.let_code_go();
         }
         Ok(())

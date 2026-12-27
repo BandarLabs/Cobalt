@@ -1969,6 +1969,26 @@ mod tests {
         }
     }
     #[test]
+    fn a_wheel_says_how_far_it_turned_in_the_old_way_too() {
+        let mut p = page_with("<p id=a>x", &[]);
+        p.eval(
+            "var said = []; addEventListener('wheel', e => {
+               said.push([e.wheelDelta, e.wheelDeltaX, e.wheelDeltaY].join()); e.preventDefault();
+             }, { passive: false })",
+        )
+        .unwrap();
+        let n = p.page().doc();
+        for by in [(0.0, 100.0), (50.0, 0.0), (10.0, -5.0)] {
+            let goes = p.act(|vm| wheel(vm, n, (1.0, 1.0), by)).unwrap();
+            assert!(!goes);
+        }
+        let said = p.eval("said.join(' ')");
+        assert_eq!(said.as_deref(), Ok("-120,0,-120 -60,-60,0 6,-12,6"));
+        let still = p.eval("new WheelEvent('wheel').wheelDelta");
+        assert_eq!(still.as_deref(), Ok("0"));
+    }
+
+    #[test]
     fn a_page_can_tell_how_far_it_is_scrolled_and_that_its_end_is_near() {
         let mut p = page_with("<p id=a>a<p id=b hidden>b", &["scroll"]);
         p.act(|vm| {

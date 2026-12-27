@@ -16,16 +16,16 @@ use super::sheets;
 use super::speaks::{self, kind_name, names_of, Felt, Name};
 use super::style::inline_block;
 use crate::boxes::Over;
+use crate::global::Way;
 use crate::page::{page, Page};
 use crate::ui::{Touched, WithTouched};
 use kobo_dom::select::{Matcher, Memory, Part as Piece, FIXED};
 use kobo_dom::tree::Touch;
 use kobo_dom::{local_name, Dom, LocalName, NodeId, Text};
-use kobo_js::shape::QuickMap;
+use kobo_js::shape::{QuickHasher, QuickMap, QuickSet};
 use kobo_js::Vm;
 use std::cell::{OnceCell, RefCell};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::{Rc, Weak};
 
@@ -152,8 +152,34 @@ pub struct Group {
     moving: OnceCell<(Rc<[u16]>, bool)>,
     /// See [`customs_in`].
     customs: OnceCell<Rc<Group>>,
+    /// See [`Group::goes_by`].
+    goes_by: OnceCell<Option<Rc<[Rc<str>]>>>,
 }
 impl Group {
+    /// Whether something that a script may write into without another taking
+    /// its place has a say in its animations.
+    pub fn moves_freely(&self) -> bool {
+        let is_open = |h: &Hit| matches!(h.source, Source::Inline(_));
+        let mut open = self.hits.iter().filter(|h| is_open(h));
+        open.any(|h| h.source.with(motion::has_a_say))
+    }
+    /// The custom properties its animations go by. `None` where that cannot be
+    /// told.
+    pub fn goes_by(&self) -> Option<&Rc<[Rc<str>]>> {
+        if self.moves_freely() {
+            return None;
+        }
+        let all = || {
+            let mut out = Vec::new();
+            for h in &self.hits {
+                if !matches!(h.source, Source::Inline(_)) {
+                    h.source.with(|b| motion::goes_by(b, &mut out))?;
+                }
+            }
+            Some(out.into())
+        };
+        self.goes_by.get_or_init(all).as_ref()
+    }
     pub fn marks(&self) -> u8 {
         let all = || self.hits.iter().fold(0, |all, h| all | h.marks());
         *self.marks.get_or_init(all)
@@ -250,7 +276,7 @@ pub struct Shared {
 }
 impl Shared {
     fn one(&mut self, hits: Vec<Hit>) -> Rc<Group> {
-        let mut h = DefaultHasher::new();
+        let mut h = QuickHasher::default();
         for hit in &hits {
             match &hit.source {
                 Source::Rule(ix, e) => (Rc::as_ptr(ix) as usize, *e).hash(&mut h),
@@ -519,10 +545,16 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
     let by_others = groups.iter().any(|g| moves(g) && g.1.hits.iter().any(far));
     for_now(vm, n, &groups);
     if by_others {
-        let marks = cascade::customs(vm, (n, 0)).marks();
-        let of = styles(vm).asking.entry(n).or_insert(Some(marks));
+        // What a pseudo-element says of its own may hang on any others.
+        let mut moving = groups.iter().filter(|g| moves(g));
+        let names = match (moving.next(), moving.next()) {
+            (Some((0, g)), None) => g.goes_by().cloned(),
+            _ => None,
+        };
+        let marks = marks_for(vm, n, names.as_ref());
+        let of = styles(vm).asking.entry(n).or_insert(Some(Moves::default()));
         if of.is_some() {
-            *of = Some(marks);
+            *of = Some(Moves { names, marks });
         }
     }
     let mut count = 0;
@@ -548,6 +580,17 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
         add(0, Source::Inline(b));
     }
     sorted(vm, found.all)
+}
+/// What the animations of an element go by.
+#[derive(Clone, Default)]
+pub struct Moves {
+    /// The custom properties, unless it may be any of them.
+    names: Option<Rc<[Rc<str>]>>,
+    marks: [u128; 2],
+}
+fn marks_for(vm: &mut Vm, n: NodeId, names: Option<&Rc<[Rc<str>]>>) -> [u128; 2] {
+    let all = cascade::customs(vm, (n, 0));
+    names.map_or_else(|| all.marks(), |names| all.marks_of(names))
 }
 /// Lets questions about an element be answered by a part of its rules. Whoever
 /// calls this puts all of them in the place afterwards.
@@ -616,11 +659,13 @@ fn from_other_trees(vm: &mut Vm, n: NodeId, host: Option<NodeId>, out: &mut Foun
 fn hints(vm: &mut Vm, n: NodeId) -> Option<SharedBlock> {
     let p = &*page(vm);
     let by_text = p.dom.node(n).connected && crate::global::goes_by_text(&p.dom, n);
+    let by_text = by_text.then(|| crate::global::direction(p, n));
     let block = super::hints::of(p, n);
     let s = styles(vm);
-    if by_text {
-        s.by_text.insert(n);
-    }
+    match by_text {
+        Some(way) => s.by_text.insert(n, way),
+        None => s.by_text.remove(&n),
+    };
     let block = block?;
     let mut h = DefaultHasher::new();
     for d in &block.borrow().list {
@@ -956,7 +1001,7 @@ pub fn resized(vm: &mut Vm, n: NodeId) {
 /// between are forgotten with those they hang on.
 pub(super) struct Owed {
     suspects: Vec<NodeId>,
-    undone: HashSet<NodeId>,
+    undone: QuickSet<NodeId>,
     all_undone: bool,
     ask: Vec<(NodeId, usize)>,
     /// Elements whose rules ask a container and that had no turn yet.
@@ -1000,23 +1045,23 @@ struct Catch<'a> {
     vm: &'a mut Vm,
     /// Elements whose rules have to be looked for again.
     suspects: Vec<NodeId>,
-    suspected: HashSet<NodeId>,
+    suspected: QuickSet<NodeId>,
     /// Elements all of whose insides are among them already.
-    wide: HashSet<NodeId>,
+    wide: QuickSet<NodeId>,
     /// Those about which nothing is known any more, with all in them.
-    dropped: HashSet<NodeId>,
+    dropped: QuickSet<NodeId>,
     /// Those whose values are forgotten, with all in them.
-    undone: HashSet<NodeId>,
+    undone: QuickSet<NodeId>,
     /// The values of all elements are forgotten.
     all_undone: bool,
     /// The same from work that was given up earlier.
-    undone_before: HashSet<NodeId>,
+    undone_before: QuickSet<NodeId>,
     /// Questions to ask again.
     ask: Vec<(NodeId, usize)>,
     /// Those left that ask a container, from work that was given up.
     late: Vec<NodeId>,
     /// Elements whose `:has()` is asked again already.
-    climbed: HashSet<NodeId>,
+    climbed: QuickSet<NodeId>,
     /// It is asked again for another reason than that something came or left.
     renamed: bool,
     /// Something left the tree.
@@ -1066,15 +1111,15 @@ impl<'a> Catch<'a> {
             vm,
             patience,
             suspects: Vec::new(),
-            suspected: HashSet::new(),
-            wide: HashSet::new(),
-            dropped: HashSet::new(),
-            undone: HashSet::new(),
+            suspected: QuickSet::default(),
+            wide: QuickSet::default(),
+            dropped: QuickSet::default(),
+            undone: QuickSet::default(),
             all_undone: false,
             ask: Vec::new(),
             late: Vec::new(),
-            undone_before: HashSet::new(),
-            climbed: HashSet::new(),
+            undone_before: QuickSet::default(),
+            climbed: QuickSet::default(),
             renamed: false,
             left: false,
             over: None,
@@ -1174,7 +1219,7 @@ impl<'a> Catch<'a> {
         styles(vm).questions = None;
         // Another question may get the number of one that is gone.
         if turns.iter().any(|t| !t.1.gone.is_empty()) {
-            let live: HashSet<usize> = self
+            let live: QuickSet<usize> = self
                 .runs()
                 .iter()
                 .flat_map(|r| r.speaks.asked.keys().copied().collect::<Vec<_>>())
@@ -1410,9 +1455,13 @@ impl<'a> Catch<'a> {
         }
         if text || wanted.way {
             wanted.way = true;
-            for n in std::mem::take(&mut styles(self.vm).by_text) {
-                self.suspect(n);
-            }
+            // A text says something new about few of them.
+            let p = &*page(self.vm);
+            let all = p.part_ref::<Styles>().map(|s| &s.by_text);
+            let turned =
+                |(n, way): (&NodeId, &Way)| (crate::global::direction(p, *n) != *way).then_some(*n);
+            let turned: Vec<NodeId> = all.into_iter().flatten().filter_map(turned).collect();
+            turned.into_iter().for_each(|n| self.suspect(n));
         }
         self.gather_questions(&wanted);
         self.ask_again();
@@ -1426,7 +1475,7 @@ impl<'a> Catch<'a> {
     /// what was answered about those, so the answers are not forgotten but
     /// asked for again.
     fn slotted(&mut self, runs: &[Rc<Index>], n: NodeId) {
-        let none = HashSet::new();
+        let none = QuickSet::default();
         let all = below(&page(self.vm).dom, n, &none);
         for b in all.into_iter().chain([n]) {
             self.suspect(b);
@@ -1814,6 +1863,24 @@ impl<'a> Catch<'a> {
             return;
         };
         let new = gather(self.vm, n);
+        self.renewed(n, old, new);
+    }
+    /// The same where only the custom properties are other ones, and no rule
+    /// asks a container. All that hangs on them is what its animations come to,
+    /// and these are in place of the last ones among its rules.
+    fn move_again(&mut self, n: NodeId) {
+        let Some(old) = styles(self.vm).kept.get(&n).map(|k| k.groups.clone()) else {
+            return;
+        };
+        let mut found = Found::default();
+        for (which, g) in old.iter() {
+            let own = g.hits.iter().filter(|h| !h.moved);
+            found.all.extend(own.map(|h| (*which, h.clone())));
+        }
+        let new = settled(self.vm, n, found);
+        self.renewed(n, old, new);
+    }
+    fn renewed(&mut self, n: NodeId, old: Groups, new: Groups) {
         let mut both = old.iter().zip(new.iter());
         let same = both.all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1));
         if !(same && old.len() == new.len()) {
@@ -1843,8 +1910,12 @@ impl<'a> Catch<'a> {
         }
         let mut all: Vec<NodeId> = styles(self.vm).asking.keys().copied().collect();
         all.retain(|n| self.all_undone || self.undone.contains(n));
+        if let Some(g) = &styles(self.vm).glance {
+            // Those of all others are again what they were by the end.
+            all.retain(|n| g.is_asked(*n));
+        }
         let mut some: Vec<(usize, NodeId)> = Vec::new();
-        let mut depths: HashMap<NodeId, usize> = HashMap::new();
+        let mut depths: QuickMap<NodeId, usize> = QuickMap::default();
         for n in all {
             let mut line = Vec::new();
             let mut at = Some((n, 0));
@@ -1866,18 +1937,22 @@ impl<'a> Catch<'a> {
             let Some(n) = some.next() else { return };
             // Any change to an outer element comes by here, and few of them
             // turn a custom property.
-            let asked = styles(self.vm).asking.get(&n).copied().flatten();
+            let asked = styles(self.vm).asking.get(&n).cloned().flatten();
             let is_kept = styles(self.vm).kept.contains_key(&n);
-            let same = asked.filter(|_| is_kept);
-            if same.is_none_or(|m| cascade::customs(self.vm, (n, 0)).marks() != m) {
-                self.renew(n);
+            match asked.filter(|_| is_kept) {
+                None => self.renew(n),
+                Some(m) => {
+                    if marks_for(self.vm, n, m.names.as_ref()) != m.marks {
+                        self.move_again(n);
+                    }
+                }
             }
             self.is_over();
         }
         // What the others turn is all in them, and they come after what they
         // are in.
         self.late = some.collect();
-        (self.all_undone, self.undone) = (false, HashSet::new());
+        (self.all_undone, self.undone) = (false, QuickSet::default());
         self.owe(Vec::new());
     }
 }
@@ -1886,7 +1961,7 @@ fn next_element(dom: &Dom, n: NodeId) -> Option<NodeId> {
 }
 /// The elements within one, in shadow trees and slots too, without those that
 /// `known` holds and what is in them.
-fn below(dom: &Dom, top: NodeId, known: &HashSet<NodeId>) -> Vec<NodeId> {
+fn below(dom: &Dom, top: NodeId, known: &QuickSet<NodeId>) -> Vec<NodeId> {
     let mut out = Vec::new();
     let mut work = vec![top];
     while let Some(n) = work.pop() {
