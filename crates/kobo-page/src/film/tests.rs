@@ -218,3 +218,22 @@ fn no_part_of_a_film_is_fetched() {
     assert_eq!(p.eval("said").unwrap(), "TypeError");
     assert!(asked.borrow().is_empty());
 }
+#[test]
+fn many_films_are_each_looked_at_with_what_is_near_them() {
+    // Each second one has a button of its own.
+    let own = "<i style='position:absolute;left:280px;top:90px;width:20px;height:20px;\
+        background:red'></i>";
+    let film = |i: usize| {
+        let over = if i % 2 == 0 { own } else { "" };
+        format!(
+            "<div style='position:relative;height:200px'><video controls \
+            style='width:500px;height:200px'></video>{over}</div>"
+        )
+    };
+    let all: String = (0..6000).map(film).collect();
+    let (mut p, _) = page("https://a.test/", &all);
+    p.scene();
+    let begun = std::time::Instant::now();
+    assert_eq!(buttons(&mut p).len(), 3000);
+    assert!(begun.elapsed().as_secs_f64() < 1.0, "{:?}", begun.elapsed());
+}

@@ -10,6 +10,7 @@ use crate::url::Url;
 use kobo_dom::{local_name, Dom, LocalName, NodeId};
 use kobo_js::Vm;
 use kobo_paint::scene::{Brush, Color, Item, Rect};
+use std::collections::BTreeMap;
 
 /// Behind a film without a picture.
 pub const DARK: Color = Color([0x22, 0x22, 0x22, 255]);
@@ -170,15 +171,51 @@ pub struct Painted {
     pub button: Rect,
     pub film: Rect,
 }
+/// Buttons that nothing covers so far, by how far down the page they begin, as
+/// a page may show thousands and each of them has only a few things near it.
+#[derive(Default)]
+struct Open {
+    rows: BTreeMap<i64, Vec<(usize, Bounds, Bounds)>>,
+    highest: f32,
+}
+impl Open {
+    fn row(y: f32) -> i64 {
+        (y / 256.0).floor() as i64
+    }
+    fn add(&mut self, k: usize, button: Bounds, film: Bounds) {
+        self.highest = self.highest.max(button.0[3] - button.0[1]);
+        let row = self.rows.entry(Self::row(button.0[1])).or_default();
+        row.push((k, button, film));
+    }
+    /// Takes out those that something covers and tells which they are.
+    fn cover(&mut self, at: Bounds, covered: &mut Vec<usize>) {
+        let (from, to) = (Self::row(at.0[1] - self.highest), Self::row(at.0[3]));
+        if from > to {
+            return;
+        }
+        for (_, row) in self.rows.range_mut(from..=to) {
+            row.retain(|(k, button, film)| {
+                let covers = at.meets(button) && !at.holds(film);
+                if covers {
+                    covered.push(*k);
+                }
+                !covers
+            });
+        }
+    }
+}
 /// Takes back the buttons under others that pages draw over their films. What
 /// covers a whole film is not one.
 pub fn give_way(items: &mut [Item], all: &[Painted]) {
     let Some(first) = all.iter().filter_map(|p| p.items.first()).min().copied() else {
         return;
     };
+    let last = |k: usize| all[k].items.last().copied();
+    let mut order: Vec<usize> = (0..all.len()).filter(|k| last(*k).is_some()).collect();
+    order.sort_by_key(|k| last(*k));
+    let mut order = order.into_iter().peekable();
     let mut layers: Vec<Layered> = vec![Layered::default()];
-    // Where each one is on the page, once it is come by.
-    let mut open: Vec<(usize, Bounds, Bounds)> = Vec::new();
+    let mut open = Open::default();
     let mut covered: Vec<usize> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let now = layers.last().copied().unwrap_or_default();
@@ -190,19 +227,13 @@ pub fn give_way(items: &mut [Item], all: &[Painted]) {
         if i < first {
             continue;
         }
-        if let Some(at) = extent(item).filter(|_| !open.is_empty() && !now.is_unseen) {
-            let at = now.seen(at);
-            open.retain(|(k, button, film)| {
-                let covers = at.meets(button) && !at.holds(film);
-                if covers {
-                    covered.push(*k);
-                }
-                !covers
-            });
+        if let Some(at) = extent(item).filter(|_| !open.rows.is_empty() && !now.is_unseen) {
+            open.cover(now.seen(at), &mut covered);
         }
-        let ends = |p: &Painted| p.items.last() == Some(&i);
-        for (k, p) in all.iter().enumerate().filter(|x| ends(x.1)) {
-            open.push((k, now.on_page(p.button), now.on_page(p.film)));
+        // Where each one is on the page, once it is come by.
+        while let Some(k) = order.next_if(|k| last(*k) <= Some(i)) {
+            let p = &all[k];
+            open.add(k, now.on_page(p.button), now.on_page(p.film));
         }
     }
     for i in covered
