@@ -343,7 +343,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         case "Z":
             isLoading = false
             page.films.stop()
-            stopped(m.text(0))
+            stopped(m.text(0), byItself: m.text(1) == "1")
         default: return
         }
         update()
@@ -432,18 +432,25 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         if field.currentEditor() != nil, field.stringValue.isEmpty, trail.here != nil { window?.makeFirstResponder(page) }
         if field.currentEditor() == nil { field.stringValue = trail.here?.url ?? "" }
     }
+    private var lastStop = Date.distantPast
     private func say(_ what: String) {
         let what = isLoading && what.isEmpty ? status.stringValue.trimmingCharacters(in: .whitespaces) : what
         status.stringValue = what.isEmpty ? "" : " \(what) "
         status.isHidden = what.isEmpty
     }
-    private func stopped(_ why: String) {
+    private func stopped(_ why: String, byItself: Bool) {
+        // Opened again without a question, but not over and over.
+        if byItself, Date().timeIntervalSince(lastStop) > 60, trail.here != nil {
+            lastStop = Date()
+            reloadPage(nil)
+            return say("This page stopped working and was reloaded")
+        }
         guard let window, window.attachedSheet == nil else { return }
         let a = NSAlert()
         (a.messageText, a.informativeText) = ("This page has stopped", String(why.prefix(600)))
         a.addButton(withTitle: "Reload")
         a.addButton(withTitle: "Close")
-        a.beginSheetModal(for: window) { [weak self] in if $0 == .alertFirstButtonReturn { self?.reloadPage(nil) } }
+        a.asks(window) { [weak self] in if $0 == .alertFirstButtonReturn { self?.reloadPage(nil) } }
     }
     /// The page stands still until it has an answer.
     private func ask(_ m: Msg) {
@@ -460,7 +467,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             a.accessoryView = text
             a.window.initialFirstResponder = text
         }
-        a.beginSheetModal(for: window) { [weak self] in
+        a.asks(window) { [weak self] in
             if kind != "alert" { self?.page.send("z", [$0 == .alertFirstButtonReturn ? "1" : "0", text.stringValue]) }
         }
     }
@@ -471,7 +478,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         a.informativeText = String(url.prefix(200))
         a.addButton(withTitle: "Open")
         a.addButton(withTitle: "Cancel")
-        a.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(u) } }
+        a.asks(window) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(u) } }
     }
 
     // ---- What is chosen for the page ----
@@ -525,7 +532,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             a.accessoryView = p
             read = { f.string(from: p.dateValue) }
         }
-        a.beginSheetModal(for: window) { [weak self] in
+        a.asks(window) { [weak self] in
             NSColorPanel.shared.orderOut(nil)
             if $0 == .alertFirstButtonReturn { self?.page.send("J", [node, read()]) }
             if $0 == .alertThirdButtonReturn { self?.page.send("J", [node, ""]) }
@@ -535,6 +542,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         guard let window else { return }
         let p = NSOpenPanel()
         p.allowsMultipleSelection = several
+        p.preventsApplicationTerminationWhenModal = false
         p.beginSheetModal(for: window) { [weak self] in
             guard $0 == .OK, let self else { return }
             var m = Msg("j", self.tab, [node]), size = 0
@@ -549,7 +557,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
                 let a = NSAlert()
                 a.messageText = "These files are too large"
                 a.informativeText = "Smalt can hand a page up to 40 MB at once."
-                return a.beginSheetModal(for: window)
+                return a.asks(window)
             }
             self.engine.send(m)
         }
@@ -867,6 +875,15 @@ extension BrowserWindow {
     }
 }
 #endif
+
+extension NSAlert {
+    /// Hangs on a window. The program can be quit without an answer, which the
+    /// system does not allow by itself.
+    func asks(_ over: NSWindow, _ then: @escaping (NSApplication.ModalResponse) -> Void = { _ in }) {
+        window.preventsApplicationTerminationWhenModal = false
+        beginSheetModal(for: over, completionHandler: then)
+    }
+}
 
 /// The pictures of a page, one on each sheet of paper.
 private final class Sheets: NSView {

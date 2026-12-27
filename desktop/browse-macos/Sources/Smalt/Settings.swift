@@ -56,7 +56,7 @@ final class SettingsWindow: NSWindowController {
         (a.messageText, a.informativeText) = (what, more)
         a.addButton(withTitle: yes)
         a.addButton(withTitle: "Cancel")
-        a.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { then() } }
+        a.asks(window) { if $0 == .alertFirstButtonReturn { then() } }
     }
     @objc private func clearSites() { ask("Clear cookies and site data?", "You will be signed out of websites in Smalt.", "Clear") { Engine.forgetAll() } }
     @objc private func clearHistory() {

@@ -342,17 +342,22 @@ fn named(s: &Scene, item: usize) -> Option<&str> {
 
 /// A number that is another one for almost any other bytes.
 fn mark(form: &str, b: &[u8]) -> u64 {
-    let mut h = b.len() as u64 ^ (form.len() as u64) << 40;
-    let mut add = |v: u64| {
-        h = (h ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        h ^= h >> 29;
+    let add = |h: &mut u64, v: u64| {
+        *h = (*h ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        *h ^= *h >> 29;
     };
-    let eights = b.chunks_exact(8);
-    let rest = eights.remainder();
-    for e in eights {
-        add(u64::from_le_bytes(std::array::from_fn(|i| e[i])));
+    // Four at a time, as none of them waits for the others.
+    let mut four = [1, 2, 3, 4u64];
+    let blocks = b.chunks_exact(32);
+    let rest = blocks.remainder();
+    for block in blocks {
+        for (h, e) in four.iter_mut().zip(block.chunks_exact(8)) {
+            add(h, u64::from_le_bytes(std::array::from_fn(|i| e[i])));
+        }
     }
-    rest.iter().for_each(|v| add(u64::from(*v)));
+    let mut h = b.len() as u64 ^ (form.len() as u64) << 40;
+    rest.iter().for_each(|v| add(&mut h, u64::from(*v)));
+    four.iter().for_each(|v| add(&mut h, *v));
     h | 1
 }
 
@@ -400,7 +405,8 @@ fn paint(
     if !p.is_clear && films.is_empty() {
         let data = painter.paint(&p.scene, &p.bands, fonts, window).data;
         let first = [data[0], data[1], data[2]];
-        if data.chunks_exact(3).all(|d| d == first) {
+        // Every pixel is like the one before it.
+        if data[3..] == data[..data.len() - 3] {
             return Made {
                 place,
                 at,

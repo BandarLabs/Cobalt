@@ -1273,7 +1273,8 @@ impl Broker {
         if let Some(t) = self.tabs.get_mut(&tab).filter(|t| t.page == Some(page)) {
             t.page = None;
             t.wanted.clear();
-            tell(&Msg::new(b'Z', tab).with(format!("This page stopped working ({how}).")));
+            eprintln!("page {page} ended: {how}");
+            tell(&Msg::new(b'Z', tab).with("It ended without being asked to.").with("1"));
         }
         self.left(page);
         self.more();
