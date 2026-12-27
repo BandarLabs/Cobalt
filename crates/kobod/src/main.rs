@@ -95,6 +95,7 @@ use std::process::ExitCode;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod app_link;
 mod app_store;
+use kobod::awake;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod autoupdate;
 #[cfg(feature = "device-write")]

@@ -12,6 +12,7 @@ use kobo_sdk::{
 };
 use std::process::ExitCode;
 
+mod awake_apps;
 mod release_notes;
 mod sleep_picture;
 mod storage;
@@ -278,6 +279,8 @@ enum View {
     TimeZoneCities(usize),
     /// The pictures a sleeping reader may show, under Battery.
     SleepPicture,
+    /// The applications let keep the reader awake, under Battery.
+    AwakeApps,
 }
 
 /// What the owner's kept word for sleeping in place says.
@@ -726,6 +729,7 @@ struct Settings {
     storage: storage::Storage,
     view: View,
     sleep_picture: sleep_picture::Picker,
+    awake_apps: awake_apps::AwakeApps,
     home_page: usize,
     bluetooth_state: RadioState,
     devices: Vec<BluetoothDevice>,
@@ -924,6 +928,7 @@ impl Settings {
             View::TimeZone => self.time_zones(),
             View::TimeZoneCities(region) => self.region_screen(context, region),
             View::SleepPicture => self.sleep_picture.screen(),
+            View::AwakeApps => self.awake_apps.screen(context),
         };
         context.set_screen(screen);
     }
@@ -2213,8 +2218,9 @@ impl Settings {
         // Only while sleeping in place: a reader that goes back to the Kobo
         // reader to sleep waits the hour leaving Cobalt deserves, and a
         // choice that changed nothing would mislead.
+        // An application that keeps the reader awake does so either way.
         let Some(minutes) = self.sleep_after.filter(|_| on) else {
-            return screen;
+            return self.awake_apps.row(screen);
         };
         if header {
             screen = screen.section("Sleep after");
@@ -2231,12 +2237,12 @@ impl Settings {
         );
         // Only while sleeping in place too: a reader that goes back to the
         // Kobo reader to sleep shows the Kobo reader's own picture.
-        screen.rows([(
+        self.awake_apps.row(screen.rows([(
             SLEEP_PICTURE,
             "Sleep wallpaper",
             self.sleep_picture.summary(),
             RowLead::Icon(Glyph::Photo),
-        )])
+        )]))
     }
 
     /// Keeps a new wait before sleeping. The segment moves on the tap and
@@ -3520,7 +3526,13 @@ impl KoboApp for Settings {
     fn on_foreground(&mut self, context: &mut Context) {
         match self.view {
             View::Storage => self.storage.open(context),
-            View::Battery => context.device().read_battery_detail(),
+            View::Battery => {
+                context.device().read_battery_detail();
+                awake_apps::AwakeApps::load(context);
+            }
+            // An app may have gained permission or been removed while
+            // Settings was away. The next switch saves the whole list.
+            View::AwakeApps => awake_apps::AwakeApps::load(context),
             View::Light => self.read_light(context),
             _ => {}
         }
@@ -3605,7 +3617,7 @@ impl KoboApp for Settings {
                 View::UpdateChannelConfirm => View::UpdateOptions,
                 View::UpdateOptions => View::Update,
                 View::Wifi => self.wifi_back,
-                View::SleepPicture => View::Battery,
+                View::SleepPicture | View::AwakeApps => View::Battery,
                 _ => View::Home,
             };
             self.show(context);
@@ -3627,6 +3639,7 @@ impl KoboApp for Settings {
             context.store().load(SLEEP_IN_PLACE);
             context.store().load(SLEEP_AFTER);
             context.store().load(sleep_picture::CHOICE);
+            awake_apps::AwakeApps::load(context);
             self.show(context);
         } else if action == action_id(SLEEP_PICTURE) && self.view == View::Battery {
             self.view = View::SleepPicture;
@@ -3637,6 +3650,12 @@ impl KoboApp for Settings {
             }
             self.show(context);
         } else if self.view == View::SleepPicture && self.sleep_picture.on_action(context, action) {
+            self.show(context);
+        } else if action == action_id(awake_apps::OPEN) && self.view == View::Battery {
+            self.view = View::AwakeApps;
+            self.awake_apps.open(context);
+            self.show(context);
+        } else if self.view == View::AwakeApps && self.awake_apps.on_action(context, action) {
             self.show(context);
         } else if action == action_id(LIGHT) {
             self.view = View::Light;
@@ -3744,7 +3763,8 @@ impl KoboApp for Settings {
                 | View::TimeZone
                 | View::TimeZoneCities(_)
                 | View::Storage
-                | View::SleepPicture => {}
+                | View::SleepPicture
+                | View::AwakeApps => {}
             }
         } else if action == action_id(RESCAN) {
             match self.view {
@@ -3772,7 +3792,8 @@ impl KoboApp for Settings {
                 | View::TimeZone
                 | View::TimeZoneCities(_)
                 | View::Storage
-                | View::SleepPicture => {}
+                | View::SleepPicture
+                | View::AwakeApps => {}
             }
             self.show(context);
         } else if action == action_id(MORE) {
@@ -3958,7 +3979,7 @@ impl KoboApp for Settings {
             }
             return;
         }
-        if self.sleep_picture.on_load(key, &result) {
+        if self.sleep_picture.on_load(key, &result) || self.awake_apps.on_load(key, &result) {
             self.show(context);
             return;
         }
@@ -4075,6 +4096,11 @@ impl KoboApp for Settings {
 
     fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         if key == sleep_picture::CHOICE {
+            return;
+        }
+        if key == kobo_policy::awake::KEY {
+            self.awake_apps.saved(&result);
+            self.show(context);
             return;
         }
         if key == APPEARANCE {
@@ -6952,6 +6978,21 @@ mod tests {
             assert!(storage.action(&mut context, kobo_sdk::ActionId::BACK));
             assert_eq!(storage.screen(&context), second);
             assert!(!storage.action(&mut context, kobo_sdk::ActionId::BACK));
+        }
+    }
+
+    #[test]
+    fn the_apps_that_stay_awake_are_in_reach_on_every_panel_at_every_text_size() {
+        on_every_panel_in_a_process_of_its_own(
+            "the_apps_that_stay_awake_are_in_reach_on_this_panel_at_every_text_size",
+        );
+    }
+
+    #[test]
+    #[ignore = "started once for each panel by the test above"]
+    fn the_apps_that_stay_awake_are_in_reach_on_this_panel_at_every_text_size() {
+        for metrics in this_panel_at_every_size() {
+            crate::awake_apps_tests::everything_is_in_reach(metrics);
         }
     }
 
@@ -9900,7 +9941,8 @@ mod tests {
                 "sleep-in-place-default",
                 "sleep-in-place",
                 "sleep-after",
-                "sleep-picture-choice"
+                "sleep-picture-choice",
+                "awake-apps"
             ]
         );
         load_sleep(
@@ -10176,6 +10218,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod awake_apps_tests;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]
