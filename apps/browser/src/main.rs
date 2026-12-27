@@ -151,7 +151,7 @@ struct Loaded {
     /// What the text of the page is to be made from, while only the painted
     /// page has been looked at since it changed. Making it takes as long as
     /// painting does, and most pages are left without it.
-    newer_text: Option<String>,
+    newer_text: Option<Vec<u8>>,
     /// The text of this page has been made since its scripts began.
     text_was_made: bool,
     reader_scale: Option<kobo_ui::TextScale>,
@@ -1567,9 +1567,11 @@ impl Browser {
         self.changed_page = None;
         let title = self.scripted.as_mut().and_then(scripted::Scripted::title);
         if let Some(loaded) = &mut self.loaded {
-            loaded.newer_text = Some(html);
-            if let Some(title) = title {
+            loaded.newer_text = Some(html.into_bytes());
+            if let Some(title) = title.filter(|title| *title != loaded.title) {
+                self.library.visit(loaded.url.without_fragment(), &title);
                 loaded.title = title;
+                self.save_library(context);
             }
         }
         let (waiting, reading) = self.waiting_or_reading();
@@ -1618,11 +1620,11 @@ impl Browser {
             self.clock.stop(context);
         }
         self.view = View::Page;
-        self.set_text(context, &url, &html, waiting);
+        self.set_text(context, &url, html.as_bytes(), waiting);
         self.show(context);
     }
 
-    fn set_text(&mut self, context: &mut Context, url: &Url, html: &str, waiting: bool) {
+    fn set_text(&mut self, context: &mut Context, url: &Url, html: &[u8], waiting: bool) {
         // The page numbers of a changed page mean nothing, so a reader who has
         // turned pages is taken back to the text that was in front of them.
         // Before that it is a page that is still arriving, and opens like one.
@@ -1634,7 +1636,7 @@ impl Browser {
         if self.opened_at.is_some() {
             self.history.set_position(0, None);
         }
-        self.show_document_noted(context, url, html.as_bytes(), None, None);
+        self.show_document_noted(context, url, html, None, None);
         if let Some(reading) = reading {
             let place = self
                 .loaded
@@ -1937,7 +1939,15 @@ impl Browser {
                     }
                     let kept = note.clone();
                     self.to_paint = !self.plain && sample(&url).is_none();
-                    self.show_document_noted(context, &url, body, note, None);
+                    if self.to_paint && note.is_none() {
+                        // Its text would only keep it from being painted.
+                        self.show_document_noted(context, &url, &[], None, None);
+                        if let Some(loaded) = &mut self.loaded {
+                            loaded.newer_text = Some(body.to_vec());
+                        }
+                    } else {
+                        self.show_document_noted(context, &url, body, note, None);
+                    }
                     self.view = View::Page;
                     let came_back = stepped_from.is_some();
                     self.run_scripts(context, &url, body, came_back, kept.as_deref());

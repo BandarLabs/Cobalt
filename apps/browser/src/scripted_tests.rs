@@ -242,8 +242,7 @@ impl Reader {
         // It is made when somebody wants to have it.
         if let Some(html) = &loaded.newer_text {
             let limits = &kobo_web_document::Limits::DEFAULT;
-            return kobo_web_document::parse_document(html.as_bytes(), &loaded.url, limits)
-                .visible_text();
+            return kobo_web_document::parse_document(html, &loaded.url, limits).visible_text();
         }
         loaded.document.visible_text()
     }
