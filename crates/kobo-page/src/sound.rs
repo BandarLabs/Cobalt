@@ -243,9 +243,9 @@ pub fn can_stream(kind: &str) -> bool {
     ];
     let has_av1 = HAS_AV1.load(std::sync::atomic::Ordering::Relaxed);
     codecs.is_none_or(|all| {
-        all.split(',').map(str::trim).all(|c| {
-            CODECS.iter().any(|k| c.starts_with(k)) || has_av1 && c.starts_with("av01.")
-        })
+        all.split(',')
+            .map(str::trim)
+            .all(|c| CODECS.iter().any(|k| c.starts_with(k)) || has_av1 && c.starts_with("av01."))
     })
 }
 
@@ -307,7 +307,7 @@ fn seconds(t: &str) -> f64 {
 
 /// Whether the program plays sound, which it says once.
 #[derive(Default)]
-struct Plays(Option<bool>, Option<bool>);
+struct Plays(Option<bool>, Option<bool>, bool);
 impl Part for Plays {
     fn as_any(&self) -> &dyn Any {
         self
@@ -323,6 +323,14 @@ pub fn is_on(vm: &mut Vm) -> bool {
     let yes = crate::shell::shell(vm).sound();
     page(vm).part::<Plays>().0 = Some(yes);
     yes
+}
+/// Whoever is there has played films of this site before, so its pages may start
+/// one by themselves, with its sound.
+pub fn trust(vm: &mut Vm) {
+    page(vm).part::<Plays>().2 = true;
+}
+pub fn is_trusted(vm: &mut Vm) -> bool {
+    page(vm).part::<Plays>().2
 }
 /// Whether the program shows films.
 pub fn films_are_on(vm: &mut Vm) -> bool {

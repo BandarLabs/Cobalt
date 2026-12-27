@@ -62,7 +62,10 @@ fn does(p: &mut LivePage, js: &str) -> String {
 }
 fn begun() -> LivePage {
     let mut p = film();
-    does(&mut p, "b = film.addSourceBuffer('video/mp4; codecs=\"avc1.4d401f\"')");
+    does(
+        &mut p,
+        "b = film.addSourceBuffer('video/mp4; codecs=\"avc1.4d401f\"')",
+    );
     p
 }
 fn asked(p: &mut LivePage) -> Vec<Stream> {
@@ -78,23 +81,41 @@ fn a_page_hears_of_each_step_as_a_film_is_put_together() {
     let mut p = begun();
     assert_eq!(does(&mut p, "said()"), "loadstart open");
     assert_eq!(asked(&mut p), [Stream::Begin]);
-    does(&mut p, "b.onupdateend = () => log.push('there'); b.appendBuffer(front)");
-    assert_eq!(does(&mut p, "said()"), "there resize durationchange loadedmetadata");
+    does(
+        &mut p,
+        "b.onupdateend = () => log.push('there'); b.appendBuffer(front)",
+    );
+    assert_eq!(
+        does(&mut p, "said()"),
+        "there resize durationchange loadedmetadata"
+    );
     let size = "[v.videoWidth, v.videoHeight, v.readyState, ranges(v.buffered)].join()";
     assert_eq!(does(&mut p, size), "640,360,1,");
     does(&mut p, "b.appendBuffer(one)");
-    assert_eq!(does(&mut p, "said()"), "there loadeddata canplay canplaythrough");
+    assert_eq!(
+        does(&mut p, "said()"),
+        "there loadeddata canplay canplaythrough"
+    );
     assert_eq!(does(&mut p, "ranges(v.buffered)"), "0.00-4.00");
     let all = asked(&mut p);
     let [Stream::Track { size, .. }, Stream::Samples { samples, bytes, .. }] = &all[..] else {
         panic!("{all:?}");
     };
     assert_eq!((*size, samples.len(), bytes.len()), ([640, 360], 100, 500));
-    assert_eq!((samples[2].shown, samples[2].lasts), (80_000_000, 40_000_000));
+    assert_eq!(
+        (samples[2].shown, samples[2].lasts),
+        (80_000_000, 40_000_000)
+    );
     does(&mut p, "b.appendBuffer(two)");
     does(&mut p, "film.endOfStream()");
-    assert_eq!(does(&mut p, "v.duration + ' ' + film.readyState"), "8 ended");
-    assert_eq!(asked(&mut p)[1..], [Stream::Length(8.0), Stream::Whole(true)]);
+    assert_eq!(
+        does(&mut p, "v.duration + ' ' + film.readyState"),
+        "8 ended"
+    );
+    assert_eq!(
+        asked(&mut p)[1..],
+        [Stream::Length(8.0), Stream::Whole(true)]
+    );
 }
 
 #[test]
@@ -106,19 +127,35 @@ fn a_film_goes_on_where_somebody_wants_it_once_that_is_there() {
     does(&mut p, "said(), v.play()");
     let node = p.eval("0").map(|_| ()).ok().and_then(|()| {
         p.asks().into_iter().find_map(|a| match a {
-            Ask::Sound(Sound::Stream { node, what: Stream::Play(at) }) if at == 0.0 => Some(node.raw()),
+            Ask::Sound(Sound::Stream {
+                node,
+                what: Stream::Play(at),
+            }) if at == 0.0 => Some(node.raw()),
             _ => None,
         })
     });
     let node = node.expect("it was to be played");
     let heard = |p: &mut LivePage, now, at| {
-        p.heard(node, Heard { now, at, length: None });
+        p.heard(
+            node,
+            Heard {
+                now,
+                at,
+                length: None,
+            },
+        );
         p.run(Duration::from_secs(1));
     };
     heard(&mut p, Now::Playing, 0.5);
-    assert_eq!(does(&mut p, "said() + v.currentTime"), "play waiting playing0.5");
+    assert_eq!(
+        does(&mut p, "said() + v.currentTime"),
+        "play waiting playing0.5"
+    );
     does(&mut p, "v.currentTime = 20.5");
-    assert_eq!(does(&mut p, "said() + v.seeking + v.readyState"), "seekingtrue1");
+    assert_eq!(
+        does(&mut p, "said() + v.seeking + v.readyState"),
+        "seekingtrue1"
+    );
     // What it says of where it was is not where it is now.
     heard(&mut p, Now::Waiting, 0.75);
     assert_eq!(does(&mut p, "v.currentTime + said()"), "20.5waiting");
@@ -150,7 +187,10 @@ fn what_is_removed_or_replaced_goes_from_the_program_too() {
         "{all:?}"
     );
     does(&mut p, "b.timestampOffset = 10; b.appendBuffer(one)");
-    assert_eq!(does(&mut p, "ranges(b.buffered)"), "0.00-1.00,4.00-8.00,10.00-14.00");
+    assert_eq!(
+        does(&mut p, "ranges(b.buffered)"),
+        "0.00-1.00,4.00-8.00,10.00-14.00"
+    );
     does(&mut p, "film.removeSourceBuffer(b)");
     assert!(matches!(asked(&mut p)[..], [.., Stream::Gone(_)]));
     assert_eq!(does(&mut p, "film.sourceBuffers.length"), "0");
@@ -160,19 +200,31 @@ fn what_is_removed_or_replaced_goes_from_the_program_too() {
 fn a_script_is_told_what_it_may_not_do() {
     let mut p = begun();
     let refused = |p: &mut LivePage, js: &str| {
-        does(p, &format!("(() => {{ try {{ {js}; return 'fine' }} catch (e) {{ return e.name }} }})()"))
+        does(
+            p,
+            &format!("(() => {{ try {{ {js}; return 'fine' }} catch (e) {{ return e.name }} }})()"),
+        )
     };
     does(&mut p, "0");
     let twice = "b.appendBuffer(front); b.appendBuffer(front)";
     assert_eq!(refused(&mut p, twice), "InvalidStateError");
     let kind = "film.addSourceBuffer('video/webm; codecs=vp9')";
     assert_eq!(refused(&mut p, kind), "NotSupportedError");
-    assert_eq!(refused(&mut p, "new MediaSource().endOfStream()"), "InvalidStateError");
+    assert_eq!(
+        refused(&mut p, "new MediaSource().endOfStream()"),
+        "InvalidStateError"
+    );
     assert_eq!(refused(&mut p, "film.duration = -1"), "TypeError");
     let says = "['video/mp4; codecs=\"avc1.4d401f, mp4a.40.2\"', 'video/mp4; codecs=\"avc1.4d401f\"; width=99999',
         'video/mp4; codecs=\"avc1.4d401f\"; eotf=strobe', 'text/plain'].map(k => +MediaSource.isTypeSupported(k)).join()";
     assert_eq!(does(&mut p, says), "1,0,0,0");
-    assert_eq!(does(&mut p, "film.sourceBuffers.length + '' + (film.sourceBuffers[0] === b)"), "1true");
+    assert_eq!(
+        does(
+            &mut p,
+            "film.sourceBuffers.length + '' + (film.sourceBuffers[0] === b)"
+        ),
+        "1true"
+    );
 }
 
 #[test]
@@ -181,5 +233,8 @@ fn a_piece_that_is_broken_ends_the_film_and_a_new_address_begins_another() {
     does(&mut p, "said(); b.onerror = () => log.push('broken'); b.appendBuffer(new Uint8Array(40).fill(1).fill(0, 0, 8))");
     assert_eq!(does(&mut p, "said() + v.error.code"), "broken over error4");
     does(&mut p, "film = new MediaSource(); film.onsourceopen = () => log.push('open'); v.src = URL.createObjectURL(film)");
-    assert_eq!(does(&mut p, "said() + film.readyState"), "emptied closed loadstart openopen");
+    assert_eq!(
+        does(&mut p, "said() + film.readyState"),
+        "emptied closed loadstart openopen"
+    );
 }

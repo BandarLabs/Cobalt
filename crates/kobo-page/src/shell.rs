@@ -55,6 +55,12 @@ pub trait Shell {
         false
     }
 
+    /// Whether this program can let a page have the whole screen, as
+    /// [`crate::ask::Ask::Fill`] asks for.
+    fn fills_screen(&mut self) -> bool {
+        false
+    }
+
     /// The databases of an origin with their plans, which are bytes that mean
     /// something only to the page. Asked for once, and nothing else before it.
     fn databases(&mut self, _origin: &str) -> Vec<(Text, Vec<u8>)> {

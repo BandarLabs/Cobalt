@@ -31,8 +31,10 @@ pub fn install(vm: &mut Vm) {
 
 /// What queries are asked against.
 pub fn screen(vm: &mut Vm) -> Screen {
+    let whole = crate::whole::is_on(page(vm));
     let o = &page(vm).options;
     Screen {
+        whole,
         device: (f64::from(o.width), f64::from(o.height)),
         width: f64::from(o.width),
         height: f64::from(o.height),

@@ -1094,7 +1094,25 @@ pub fn before_frame(vm: &mut Vm) -> Res<()> {
 }
 /// And what it ends with.
 pub fn after_frame(vm: &mut Vm) -> Res<()> {
+    tell_frames(vm)?;
     each_window(vm, focus::fix_up)
+}
+/// Tells the windows of frames that they are larger or smaller now.
+fn tell_frames(vm: &mut Vm) -> Res<()> {
+    let changed = crate::boxes::other_views(page(vm));
+    if changed.is_empty() {
+        return Ok(());
+    }
+    for r in crate::frame::windows(page(vm)) {
+        let p = page(vm);
+        let is_one = p.doc_of(r).is_some_and(|doc| changed.contains(&doc));
+        if is_one && crate::frame::is_live(p, r) {
+            let tell =
+                |vm: &mut Vm| fire(vm, Target::Obj(vm.global), "resize", crate::event::QUIET);
+            vm.in_realm(r, tell)?;
+        }
+    }
+    Ok(())
 }
 fn each_window(vm: &mut Vm, what: fn(&mut Vm) -> Res<()>) -> Res<()> {
     for r in crate::frame::windows(page(vm)) {

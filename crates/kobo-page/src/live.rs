@@ -1001,6 +1001,15 @@ impl LivePage {
         }
         self.on_node(node, true, |vm, n| crate::ui::tap(vm, n, (0.0, 0.0)))
     }
+    /// Whoever is there has left the whole screen by themselves.
+    pub fn leaves_whole_screen(&mut self) {
+        self.later(|p| {
+            _ = p.turn(|vm| {
+                crate::whole::leave(vm);
+                Ok(())
+            });
+        });
+    }
     /// How large the film is that the page asked for in the same way.
     pub fn film_is(&mut self, node: u32, size: [u32; 2]) {
         let Some(n) = kobo_dom::NodeId::from_raw(node) else {

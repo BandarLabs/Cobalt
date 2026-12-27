@@ -196,7 +196,11 @@ impl Part for Boxes {
 /// How large what a frame shows is, for the queries of its styles. It stands
 /// apart since styles are asked for while boxes are being made.
 #[derive(Default)]
-struct Views(HashMap<NodeId, [f64; 2]>);
+struct Views {
+    of: HashMap<NodeId, [f64; 2]>,
+    /// Those whose windows have not heard yet that they have another size.
+    changed: Vec<NodeId>,
+}
 impl Part for Views {
     fn as_any(&self) -> &dyn Any {
         self
@@ -205,11 +209,19 @@ impl Part for Views {
         self
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
-        self.0.retain(|n, _| !gone(*n));
+        self.of.retain(|n, _| !gone(*n));
+        self.changed.retain(|n| !gone(*n));
+    }
+}
+/// The documents in frames that are larger or smaller since this was asked.
+pub fn other_views(p: &mut Page) -> Vec<NodeId> {
+    match p.part_ref::<Views>() {
+        Some(v) if !v.changed.is_empty() => std::mem::take(&mut p.part::<Views>().changed),
+        _ => Vec::new(),
     }
 }
 pub fn view_of(p: &Page, doc: NodeId) -> Option<[f64; 2]> {
-    p.part_ref::<Views>()?.0.get(&doc).copied()
+    p.part_ref::<Views>()?.of.get(&doc).copied()
 }
 
 /// Turns the layout of this crate on, with the fonts it measures text by.
@@ -1748,7 +1760,7 @@ impl Work<'_> {
                     Some(w) => Some([w.width.into(), w.height.into()]),
                     None => self.b.content_size(p, f),
                 };
-                let old = p.part_ref::<Views>().and_then(|v| v.0.get(&doc).copied());
+                let old = p.part_ref::<Views>().and_then(|v| v.of.get(&doc).copied());
                 let Some(view) = view else {
                     if self.b.docs.contains_key(&doc) {
                         // Those without a box of their own know of others.
@@ -1762,7 +1774,15 @@ impl Work<'_> {
                 let is_new = !self.b.docs.contains_key(&doc);
                 let waits = self.b.anew.as_mut().is_some_and(|d| d.insert(doc));
                 if old != Some(view) {
-                    page(self.vm).part::<Views>().0.insert(doc, view);
+                    let views = page(self.vm).part::<Views>();
+                    views.of.insert(doc, view);
+                    // Its window hears of that in the next frame. The first
+                    // size is no news, and a window of its own hears of it
+                    // when somebody changes it.
+                    if old.is_some() && own.is_none() {
+                        views.changed.push(doc);
+                        page(self.vm).tasks.draw();
+                    }
                     cascade::forget_in(page(self.vm), doc);
                     if let Some(d) = self.b.docs.get_mut(&doc) {
                         d.wardrobe.forget();

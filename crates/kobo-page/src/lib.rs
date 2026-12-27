@@ -111,12 +111,12 @@ pub mod snapshot;
 pub mod sockets;
 pub mod sound;
 pub mod storage;
-pub mod streaming;
 #[cfg(feature = "streams")]
 pub mod stream;
 #[cfg(not(feature = "streams"))]
 #[path = "stream/none.rs"]
 mod stream;
+pub mod streaming;
 pub mod streams;
 pub mod suffixes;
 pub mod task;
@@ -171,3 +171,6 @@ pub mod svg;
 pub mod tables;
 pub mod tracks;
 pub mod validity;
+pub mod whole;
+#[cfg(test)]
+mod whole_tests;

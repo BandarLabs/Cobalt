@@ -367,6 +367,7 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) -> Res<()> {
     crate::frame::disconnected(vm, top);
     crate::dialog::removed(vm, top);
     crate::media::disconnected(vm, top);
+    crate::whole::removed(vm, top);
     crate::popover::removed(vm, top)
 }
 pub fn attribute_changed(

@@ -23,6 +23,10 @@ pub struct Site {
 /// The player says that no video can be played, puts the video out of sight and
 /// shows buttons that do nothing. In its place the picture of the video is
 /// seen, with the button that every video has here: see [`crate::film`].
+///
+/// A program that plays what scripts put together has no need of it, and there
+/// it would take away the player's own buttons.
+#[cfg(not(feature = "streams"))]
 const YOUTUBE: Site = Site {
     starts: &["https://www.youtube.com/", "https://m.youtube.com/"],
     sheet: "
@@ -41,7 +45,11 @@ const NEW_YORK_TIMES: Site = Site {
         :has(> [data-testid=StandardAd]):not(:has(iframe)) { display: none !important }
     ",
 };
-const ALL: &[Site] = &[YOUTUBE, NEW_YORK_TIMES];
+const ALL: &[Site] = &[
+    #[cfg(not(feature = "streams"))]
+    YOUTUBE,
+    NEW_YORK_TIMES,
+];
 
 /// What there is for the page with this address, by its number in the list.
 pub fn of(address: &str) -> Option<(usize, &'static Site)> {
@@ -70,6 +78,27 @@ mod tests {
         let code = "['div-gpt-ad-1', 'div-gpt-ad-2', 'other']
             .map(i => document.getElementById(i).offsetHeight).join()";
         assert_eq!(p.eval(code).unwrap(), "0,50,330");
+    }
+
+    #[test]
+    fn the_buttons_of_a_player_are_left_where_films_are_shown() {
+        let options = Options {
+            fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let mut p = LivePage::new(
+            "https://www.youtube.com/watch?v=a",
+            options,
+            Box::new(Offline::new()),
+        );
+        p.read("<div class=html5-video-player><div id=bar style='height: 40px'></div></div>");
+        p.end();
+        let shown = if cfg!(feature = "streams") { "40" } else { "0" };
+        assert_eq!(
+            p.eval("document.getElementById('bar').offsetHeight")
+                .unwrap(),
+            shown
+        );
     }
 
     #[test]

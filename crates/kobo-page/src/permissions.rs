@@ -7,7 +7,7 @@
 
 use crate::conv;
 use crate::error::dom_error;
-use crate::event::{fire, Target, BUBBLES, EVENT_TARGET};
+use crate::event::EVENT_TARGET;
 use crate::handler::on;
 use crate::idl::{
     illegal_this, members, need, new_object, op, promised, ro, this_single, Interface, INTERFACE,
@@ -125,30 +125,6 @@ fn not_kept(vm: &mut Vm, c: &Call) -> Res<Value> {
     })
 }
 
-// ---- The whole screen ----
-
-fn not_whole(vm: &mut Vm, c: &Call) -> Res<Value> {
-    promised(vm, |vm| {
-        let n = conv::this_element(vm, c)?;
-        fire(vm, Target::Node(n), "fullscreenerror", BUBBLES)?;
-        Err(vm.type_error("A page cannot fill the screen here."))
-    })
-}
-fn no_longer_whole(vm: &mut Vm, c: &Call) -> Res<Value> {
-    promised(vm, |vm| {
-        conv::this_document(vm, c)?;
-        Err(vm.type_error("No page fills the screen."))
-    })
-}
-fn nothing_whole(vm: &mut Vm, c: &Call) -> Res<Value> {
-    conv::this_document(vm, c)?;
-    Ok(if c.data == 0 {
-        Value::FALSE
-    } else {
-        Value::NULL
-    })
-}
-
 // ---- What a document is allowed ----
 
 /// A frame of another site sees none of what it keeps as a page.
@@ -254,8 +230,8 @@ pub fn install(vm: &mut Vm) {
         element,
         &[on("onfullscreenchange"), on("onfullscreenerror")],
         &[
-            op("requestFullscreen", 0, not_whole),
-            op("webkitRequestFullscreen", 0, not_whole),
+            op("requestFullscreen", 0, crate::whole::request),
+            op("webkitRequestFullscreen", 0, crate::whole::request),
         ],
     );
     let doc = crate::idl::install(vm, &crate::document::DOCUMENT);
@@ -263,11 +239,12 @@ pub fn install(vm: &mut Vm) {
         vm,
         doc,
         &[
-            ro("fullscreenEnabled", nothing_whole),
-            ro("fullscreen", nothing_whole),
-            ro("fullscreenElement", nothing_whole).with(1),
-            ro("webkitFullscreenEnabled", nothing_whole),
-            ro("webkitFullscreenElement", nothing_whole).with(1),
+            ro("fullscreenEnabled", crate::whole::element).with(2),
+            ro("fullscreen", crate::whole::element).with(1),
+            ro("fullscreenElement", crate::whole::element),
+            ro("webkitFullscreenEnabled", crate::whole::element).with(2),
+            ro("webkitIsFullScreen", crate::whole::element).with(1),
+            ro("webkitFullscreenElement", crate::whole::element),
             on("onfullscreenchange"),
             on("onfullscreenerror"),
             ro("featurePolicy", |vm, c| {
@@ -280,8 +257,8 @@ pub fn install(vm: &mut Vm) {
             }),
         ],
         &[
-            op("exitFullscreen", 0, no_longer_whole),
-            op("webkitExitFullscreen", 0, no_longer_whole),
+            op("exitFullscreen", 0, crate::whole::exit),
+            op("webkitExitFullscreen", 0, crate::whole::exit),
             op("hasStorageAccess", 0, storage_access),
             op("requestStorageAccess", 0, storage_access).with(1),
         ],

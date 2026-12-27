@@ -77,13 +77,15 @@ struct Buffer {
     window: (f64, f64),
     lanes: Vec<Lane>,
 }
-host_data!(Buffer, |s, m| {
-    if let Some(o) = s.source {
-        m.object(o);
-    }
-}, |s| {
-    300 + s.waiting.len() + s.lanes.iter().map(|l| l.kept.len() * 40).sum::<usize>()
-});
+host_data!(
+    Buffer,
+    |s, m| {
+        if let Some(o) = s.source {
+            m.object(o);
+        }
+    },
+    |s| 300 + s.waiting.len() + s.lanes.iter().map(|l| l.kept.len() * 40).sum::<usize>()
+);
 /// One track, whatever quality its pieces are of.
 struct Lane {
     /// What the program knows it by.
@@ -447,7 +449,11 @@ fn remove_buffer(vm: &mut Vm, c: &Call) -> Res<Value> {
     let b = crate::streams::is::<Buffer>(vm, v);
     let s = of::<Source>(vm, o);
     let Some(at) = b.and_then(|b| s.buffers.iter().position(|&x| x == b)) else {
-        return Err(dom_error(vm, "NotFoundError", "It is not one of this film."));
+        return Err(dom_error(
+            vm,
+            "NotFoundError",
+            "It is not one of this film.",
+        ));
     };
     let b = s.buffers.remove(at);
     let (list, active) = (s.list, s.active);
@@ -514,7 +520,10 @@ fn end_of_stream(vm: &mut Vm, c: &Call) -> Res<Value> {
         true => None,
         false => Some(conv::text(vm, why)?.to_str()),
     };
-    if let Some(w) = why.as_deref().filter(|w| !matches!(*w, "network" | "decode")) {
+    if let Some(w) = why
+        .as_deref()
+        .filter(|w| !matches!(*w, "network" | "decode"))
+    {
         return Err(vm.type_error(&format!("'{w}' is no way for a film to end.")));
     }
     let (o, _) = open(vm, c)?;
@@ -958,7 +967,10 @@ fn there(vm: &mut Vm, b: Obj) -> Stretches {
         t
     };
     let first = lanes.first().map(one).unwrap_or_default();
-    lanes.iter().skip(1).fold(first, |all, l| both(&all, &one(l)))
+    lanes
+        .iter()
+        .skip(1)
+        .fold(first, |all, l| both(&all, &one(l)))
 }
 
 /// How a film is doing, for the element that shows it.

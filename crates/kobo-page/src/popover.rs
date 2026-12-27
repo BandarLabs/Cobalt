@@ -65,6 +65,8 @@ pub fn top_layer(p: &Page) -> Vec<NodeId> {
         .part_ref::<Popovers>()
         .map_or(Vec::new(), |s| s.open.keys().copied().collect());
     all.extend(dialog::modals(p));
+    // Beneath those, which may well be about it.
+    all.splice(0..0, crate::whole::over(p));
     all
 }
 /// What a popover was opened with. It stands by that, if it is placed by
@@ -76,7 +78,7 @@ pub fn source(p: &Page, n: NodeId) -> Option<NodeId> {
 }
 /// Whether an element lies over the page: an open popover or modal dialog.
 pub fn in_top_layer(p: &Page, n: NodeId) -> bool {
-    is_open(p, n) || dialog::is_modal(p, n)
+    is_open(p, n) || dialog::is_modal(p, n) || crate::whole::over(p).any(|o| o == n)
 }
 pub fn kind(dom: &Dom, n: NodeId) -> Option<&'static str> {
     POPOVER.say(dom.attr(n, &local_name!("popover")))

@@ -643,7 +643,7 @@ fn may_begin(vm: &mut Vm, n: NodeId) -> bool {
     }
     if is_free {
         // Whoever has done something on the page knows where a sound is from.
-        return crate::ui::activation(page(vm)).0;
+        return crate::ui::activation(page(vm)).0 || sound::is_trusted(vm);
     }
     page(vm).part::<All>().is_wanted || crate::ui::touched_within(page(vm), MEANT)
 }
