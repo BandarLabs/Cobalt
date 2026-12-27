@@ -13,8 +13,12 @@ kobo mirror on
 ```
 
 `kobo sidekick init` pairs the reader once. `kobo mirror on` stays on, and
-starts again whenever you log in. The screen is read only while Mirror is open
-on the reader. Pages go from the computer to the reader over your own network
+starts again whenever you log in. Mirror asks for pages while it is on the
+reader's screen. Switching apps, closing Mirror or putting the reader to sleep
+stops those requests. The computer stops reading the screen 40 seconds after
+the last request if no other reader is following it.
+
+Pages go from the computer to the reader over your own network
 or Tailscale, encrypted, and are not written to disk by the helper that hands
 them over.
 

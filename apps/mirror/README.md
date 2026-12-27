@@ -70,8 +70,11 @@ kobo mirror show notes.md
 
 ## What is read
 
-The computer's screen is read only while Mirror is open on the reader and the
-computer is unlocked. Pages go from the computer to the reader over your
+Mirror asks for pages while it is on the reader's screen. The computer must
+be unlocked. When the last reader leaves Mirror or sleeps, the computer stops
+reading the screen about 40 seconds after the last request.
+
+Pages go from the computer to the reader over your
 network or Tailscale, encrypted. Password managers, system settings and private
 browser windows are always left out, and `kobo mirror never APP` leaves out another
 app.

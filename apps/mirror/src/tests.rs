@@ -29,7 +29,6 @@ fn book_saying(opening: &str, sentence: &str, extra: usize, count: usize) -> Vec
         pages: vec![Page {
             title: "The kingfisher".into(),
             body,
-            ..Page::default()
         }],
         ..Publication::default()
     })
@@ -880,7 +879,6 @@ fn illustrated() -> Vec<u8> {
             body: "<h1>The boat</h1><p><img src=\"images/1.png\" alt=\"A boat\"/></p>\
                    <p>It came in at six, before the fog had lifted.</p>"
                 .into(),
-            ..Page::default()
         }],
         resources: vec![Resource {
             name: "images/1.png".into(),
@@ -921,4 +919,28 @@ fn a_page_with_a_picture_is_drawn_once_with_the_picture_in_it() {
     }
     assert_eq!((screens, pictures), (1, 1));
     assert!(words_now(&runner).contains("It came in at six"));
+}
+
+#[test]
+fn another_app_on_the_panel_stops_mirror_until_it_returns() {
+    use kobo_sdk::Lifecycle;
+    let (mut runner, task, _) = paired();
+    let away = runner.lifecycle(Lifecycle::Background);
+    assert!(away.contains(&Command::Cancel(task)));
+    let late = runner.task_outcome(task, TaskOutcome::Cancelled);
+    assert!(asked(&late).is_none());
+    runner.suspend();
+    assert!(asked(&runner.resume()).is_none());
+    assert!(asked(&runner.lifecycle(Lifecycle::Foreground)).is_some());
+    assert!(asked(&runner.lifecycle(Lifecycle::Foreground)).is_none());
+}
+
+#[test]
+fn sleep_cancels_a_retry_without_requesting_a_page_until_wake() {
+    let (mut runner, task, _) = paired();
+    let commands = runner.task_outcome(task, TaskOutcome::Completed(Vec::new()));
+    let retry = pause(&commands).expect("try again after an unreadable answer");
+    runner.suspend();
+    assert!(asked(&runner.task_outcome(retry, TaskOutcome::Cancelled)).is_none());
+    assert!(asked(&runner.resume()).is_some());
 }

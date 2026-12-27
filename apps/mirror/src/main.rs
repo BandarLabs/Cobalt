@@ -135,6 +135,9 @@ struct App {
     /// How pages are read, with no place in one.
     reading: Memory,
     picture: Option<TilePicture>,
+    /// Waking the reader resumes every app, including the ones behind it.
+    background: bool,
+    suspended: bool,
     /// The request held open for the next page.
     asking: Option<TaskId>,
     /// The pause before trying a computer that did not answer.
@@ -277,7 +280,12 @@ impl App {
     fn ask(&mut self, context: &mut Context) {
         // Nor while another computer is being named: a page from this one
         // would take the place of what is being typed.
-        if self.asking.is_some() || self.code.is_empty() || self.view == View::Pairing {
+        if self.background
+            || self.suspended
+            || self.asking.is_some()
+            || self.code.is_empty()
+            || self.view == View::Pairing
+        {
             return;
         }
         let (sequence, held) = (self.follow.sequence(), self.follow.held());
@@ -980,11 +988,23 @@ impl KoboApp for App {
         self.keep_asking(context);
     }
 
+    fn on_background(&mut self, context: &mut Context) {
+        self.background = true;
+        self.stop_asking(context);
+    }
+
+    fn on_suspend(&mut self, context: &mut Context) {
+        self.suspended = true;
+        self.stop_asking(context);
+    }
+
     fn on_resume(&mut self, context: &mut Context) {
+        self.suspended = false;
         self.ask_afresh(context);
     }
 
     fn on_foreground(&mut self, context: &mut Context) {
+        self.background = false;
         if self.code.is_empty() {
             // The computer may have paired this reader while the app sat on
             // the page that says to.
