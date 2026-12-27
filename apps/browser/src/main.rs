@@ -2393,8 +2393,10 @@ impl Browser {
             // Reader is cheaper for prose. Preserve the layout of link-heavy
             // indexes on monochrome readers and authored RGB on colour panels.
             // Keep native forms, fragment/history positions and saved-copy notices
-            // until those semantics have a matching painted presentation.
+            // until those semantics have a matching painted presentation. A page
+            // that paints itself needs none of it.
             if !article
+                && !self.paints_itself()
                 && page == 0
                 && bytes.len() <= AUTO_PAGE_BYTES
                 && (self.pictures.colour()
@@ -2492,7 +2494,8 @@ impl Browser {
 
     /// Begin only after the first readable frame is ready. Identity includes the painter's CSS width.
     fn refresh_painted_sheets(&mut self, context: &mut Context) {
-        if self.pending.is_some()
+        if self.paints_itself()
+            || self.pending.is_some()
             || self.reading.is_some()
             || matches!(
                 self.view,
@@ -3161,11 +3164,15 @@ impl Browser {
         true
     }
 
+    /// Whether the page in front is painted from its own styles and scripts,
+    /// and fetches the files for that by itself.
+    fn paints_itself(&self) -> bool {
+        let is_whole = |page: &Loaded| page.full.is_none();
+        self.to_paint && !self.plain && self.loaded.as_ref().is_some_and(is_whole)
+    }
+
     fn fetch_pictures(&mut self, context: &mut Context) {
-        // A painted page fetches its own.
-        let painted = self.to_paint && !self.plain;
-        let whole = self.loaded.as_ref().is_some_and(|page| page.full.is_none());
-        if self.panel.is_some() || (painted && whole) {
+        if self.panel.is_some() || self.paints_itself() {
             return;
         }
         let Some(loaded) = self.loaded.as_ref() else {

@@ -1147,3 +1147,26 @@ fn how_long_the_owner_waits_at_most() {
         println!("{took:?} {what}");
     }
 }
+
+#[test]
+fn a_page_that_paints_itself_asks_for_each_of_its_files_once() {
+    let links = "<a href=/one>One</a> ".repeat(12);
+    let page = format!(
+        "<!doctype html><link rel=stylesheet href=/s.css><h1>News</h1>{links}
+        <img src=/a.png width=40 height=40><img src=/b.png width=40 height=40>"
+    );
+    let mut reader = Reader::new(&[
+        (HOME, &page),
+        ("https://example.com/s.css", "h1 { color: red }"),
+    ]);
+    reader.runner.app_mut().plain = false;
+    reader.open(HOME);
+    for _ in 0..4 {
+        reader.wait();
+    }
+    assert!(reader.runner.app().on_glass());
+    for file in ["s.css", "a.png", "b.png"] {
+        let asked = reader.asked.iter().filter(|url| url.ends_with(file));
+        assert_eq!(asked.count(), 1, "{file}: {:?}", reader.asked);
+    }
+}
