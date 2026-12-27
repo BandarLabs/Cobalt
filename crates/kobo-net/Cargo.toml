@@ -35,8 +35,12 @@ url = { version = "2.5", default-features = false, features = ["std"] }
 # Reads names in other scripts with the small tables of the unicode-rs crates.
 # Later versions bring those of ICU, and need a newer compiler.
 idna_adapter = "=1.1.0"
+# Waits for several connections at once, which the standard library cannot. Of
+# all it can do only that is compiled.
+rustix = { version = "1.1", default-features = false, features = ["std", "event"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
+kobo-abi = { path = "../kobo-abi" }
 kobo-protocol = { path = "../kobo-protocol" }
 
 [dev-dependencies]

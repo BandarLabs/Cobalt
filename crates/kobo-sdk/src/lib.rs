@@ -22,14 +22,22 @@ mod load_result_tests;
 mod segmented_tests;
 #[cfg(test)]
 mod selected_grid_tests;
+mod sockets;
 mod suspend;
 
+pub use sockets::{SocketId, SocketMessage, SocketNews, MAX_SOCKET_ANSWER, MAX_SOCKET_MESSAGE};
+
+/// A request written out in full, its answer, and what the owner typed for a
+/// site. The task that carries one is a `Post` of [`REQUEST_TYPE`] whose
+/// [`EXCHANGE_HEADER`] says `framed`.
+pub use kobo_net::{exchanged::REQUEST_TYPE, Asking, Exchanged, SignIn, Verb};
 /// What the runtime does beyond what every one does, for tests that stand in
 /// for one.
-pub use kobo_policy::offers::Offers;
+pub use kobo_policy::offers::{Offers, SITE_PREFIX};
 use kobo_protocol::channel;
 pub use kobo_protocol::is_web_url;
 pub use kobo_protocol::printed;
+pub use kobo_protocol::EXCHANGE_HEADER;
 pub use kobo_protocol::LARGE_ANSWER_HEADER;
 use kobo_protocol::MAX_TASK_BYTES_U32;
 pub use kobo_protocol::{
@@ -625,6 +633,11 @@ pub struct Context {
     /// fresh for every callback and anything kept in it would be forgotten
     /// before the answer arrived.
     retrying: Vec<(TaskId, Task)>,
+    /// The connections that can be spoken over.
+    sockets: sockets::Waiting,
+    /// Those that cannot any more, and have not ended yet.
+    sockets_ending: usize,
+    orders: Vec<sockets::Order>,
 }
 
 impl Context {
@@ -1949,6 +1962,15 @@ impl Context {
     #[must_use]
     pub const fn longest_address(&self) -> usize {
         self.offers.address
+    }
+
+    /// Whether the runtime keeps what an application saves under
+    /// [`SITE_PREFIX`] sealed and off the
+    /// card. It does so for the web browser and for no other application, and
+    /// an older one puts it on the card like everything else.
+    #[must_use]
+    pub const fn keeps_sites_apart(&self) -> bool {
+        self.offers.sites
     }
 
     /// Whether the runtime takes this task at all, now or once there is a
@@ -3514,6 +3536,15 @@ pub trait KoboApp {
     /// or is cancelled, so an application never has to time out its own work.
     fn on_task(&mut self, _context: &mut Context, _task: TaskId, _outcome: TaskOutcome) {}
 
+    /// Receives what becomes of a connection that was opened with
+    /// [`Context::open_socket`]: the server's answer, every message in the
+    /// order it was sent, how much of what was said has left, and the end.
+    ///
+    /// The next messages are asked for when this has returned, so an
+    /// application that takes its time makes the server wait and not the
+    /// reader's memory grow.
+    fn on_socket(&mut self, _context: &mut Context, _socket: SocketId, _news: SocketNews) {}
+
     /// The reader left this application for another one.
     ///
     /// Nothing is stopped: work in flight keeps running and answers keep
@@ -3580,6 +3611,10 @@ fn offers_for(app: &impl KoboApp, all: Offers) -> Offers {
     } else {
         Offers {
             address: all.address,
+            sites: all.sites,
+            sockets: all.sockets,
+            body: all.body,
+            sign_in: all.sign_in,
             ..Offers::default()
         }
     }
@@ -3659,6 +3694,7 @@ pub struct AppRunner<A> {
     in_flight: usize,
     timers: BTreeSet<TaskId>,
     offers: Offers,
+    lines: sockets::Lines,
     settled: Option<TaskId>,
     /// Work handed over by [`Context::spawn_retrying`] that has not yet been
     /// given its second chance, keyed by the identifier the application holds.
@@ -3718,6 +3754,7 @@ impl<A: KoboApp> AppRunner<A> {
             pending_stores: VecDeque::new(),
             next_task: 0,
             in_flight: 0,
+            lines: sockets::Lines::default(),
             settled: None,
             retrying: BTreeMap::new(),
             napping: BTreeMap::new(),
@@ -3777,6 +3814,9 @@ impl<A: KoboApp> AppRunner<A> {
             metrics: self.metrics,
             colour_panel: self.colour_panel,
             retrying: Vec::new(),
+            sockets: self.lines.waiting(),
+            sockets_ending: self.sockets_ending(),
+            orders: Vec::new(),
         }
     }
 
@@ -4007,6 +4047,10 @@ impl<A: KoboApp> AppRunner<A> {
     /// keeps starting work can keep starting it, while one that never hears
     /// back stays capped.
     pub fn task_outcome(&mut self, task: TaskId, outcome: TaskOutcome) -> Vec<Command> {
+        let outcome = match self.line_outcome(task, outcome) {
+            Ok(commands) => return commands,
+            Err(outcome) => outcome,
+        };
         // A nap between two attempts finishing is not news for the
         // application, which never learned there was one.
         if let Some((waiting_on, work)) = self.napping.remove(&task) {
@@ -4150,6 +4194,9 @@ impl<A: KoboApp> AppRunner<A> {
             metrics: self.metrics,
             colour_panel: self.colour_panel,
             retrying: Vec::new(),
+            sockets: self.lines.waiting(),
+            sockets_ending: self.sockets_ending(),
+            orders: Vec::new(),
         };
         if let Some(task) = self.settled.take() {
             context.settle(task);
@@ -4171,6 +4218,7 @@ impl<A: KoboApp> AppRunner<A> {
         for (task, work) in std::mem::take(&mut context.retrying) {
             self.retrying.insert(task, work);
         }
+        let orders = std::mem::take(&mut context.orders);
         let mut commands = context.take_commands();
         // An application cancelling a task names it by the identifier it was
         // given, which is not what the runtime is holding once a second
@@ -4246,6 +4294,9 @@ impl<A: KoboApp> AppRunner<A> {
             );
         }
         self.append_suspend_reply(&mut commands);
+        // After it: a connection is no work that a reader waits for before it
+        // sleeps, and is closed by then.
+        self.take_orders(orders, &mut commands);
         commands
     }
 }
@@ -5108,6 +5159,7 @@ mod tests {
             metrics: DisplayMetrics::default(),
             colour_panel: false,
             retrying: Vec::new(),
+            ..Context::default()
         }
     }
 
@@ -5858,6 +5910,7 @@ mod tests {
             metrics: CLARA_BW_METRICS,
             colour_panel: false,
             retrying: Vec::new(),
+            ..Context::default()
         };
         assert!(context
             .put_colour_picture(PictureHandle(1), 2, 2, vec![0; 4])
