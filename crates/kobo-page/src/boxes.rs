@@ -479,7 +479,8 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
             let mut bits = 0;
             match &**name {
                 "style" => bits = mark::OWN,
-                "dir" | "popover" | "multiple" => bits = mark::DEEP,
+                // Each language has fonts of its own.
+                "dir" | "lang" | "popover" | "multiple" => bits = mark::DEEP,
                 "open" if p.dom.is_html(n, &local_name!("details")) => bits = mark::DEEP,
                 "slot" => marks.extend(parent(n).map(|u| (u, mark::DEEP))),
                 "name" if p.dom.is_html(n, &local_name!("slot")) => {
@@ -501,6 +502,9 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
                 marks.push((n, bits));
             }
         }
+        Change::Attribute {
+            target, name, ns, ..
+        } if *ns == ns!(xml) && *name == local_name!("lang") => marks.push((*target, mark::DEEP)),
         _ => {}
     }
     let b = p.part::<Boxes>();

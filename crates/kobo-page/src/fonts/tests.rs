@@ -253,6 +253,13 @@ fn text_is_in_the_faces_of_its_language_which_goes_down_to_what_is_in_an_element
             .map(e => e.getBoundingClientRect().height).join();</script>",
     );
     assert_eq!(value(&mut p, "high()"), "16,18,22,18");
+    // Another language that is told later counts at once.
+    let later = "(document.documentElement.lang = 'en',
+        document.querySelector('i').lang = 'zh-TW', high())";
+    assert_eq!(value(&mut p, later), "18,18,22,22");
+    let xml = "(document.querySelector('span')
+        .setAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang', 'zh-TW'), high())";
+    assert_eq!(value(&mut p, xml), "22,18,22,22");
     assert_eq!(
         value(
             &mut p,
