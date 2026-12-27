@@ -646,6 +646,25 @@ struct JudgeTests {
         #expect(PageWriter.write(box((0..<30).flatMap { _ in told })).stretch > 1500)
     }
 
+    @Test func aNumberThatIsOnlyDrawnIsReadWithTheWordsRoundIt() {
+        func row(_ name: String, y: Double = 100, height: Double = 20) -> [Piece] {
+            Piece.spoken([
+                Piece("AXStaticText", value: "Ran ", frame: CGRect(x: 0, y: 100, width: 30, height: height)),
+                Piece("AXGroup", subrole: "AXEmptyGroup", title: name, label: name, frame: CGRect(x: 30, y: y, width: 9, height: height)),
+                Piece("AXStaticText", value: " commands", frame: CGRect(x: 39, y: 100, width: 80, height: height)),
+            ])
+        }
+        #expect(PageWriter.write(box(row("5"))).html == "\n<p>Ran 5 commands</p>")
+        // The same before anybody has scrolled to it, and after it has
+        // scrolled out of a list.
+        #expect(PageWriter.write(box(row("5", height: 0))).html == "\n<p>Ran 5 commands</p>")
+        #expect(PageWriter.write(box(row("5", height: 1))).html == "\n<p>Ran 5 commands</p>")
+        // What describes a thing is not a word of the line, nor is a box that
+        // stands on another line.
+        #expect(!PageWriter.write(box(row("Drag to resize"))).html.contains("Drag"))
+        #expect(!PageWriter.write(box(row("5", y: 300))).html.contains("5"))
+    }
+
     @Test func versesAreReadThoughNoLineOfThemIsLong() {
         let line = box([words("Two roads diverged in a yellow wood,")])
         let poem = PageWriter.write(box(Array(repeating: line, count: 20)))

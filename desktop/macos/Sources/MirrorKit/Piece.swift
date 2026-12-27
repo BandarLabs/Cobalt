@@ -53,6 +53,39 @@ public struct Piece: Equatable, Sendable {
         self.children = children
     }
 
+    /// The parts of one thing, with a word that is only drawn put back among
+    /// the words it stands in.
+    ///
+    /// A number that rolls as it counts has no letters for anybody to copy.
+    /// It is an empty box with a name, for somebody who cannot see it, and
+    /// passed over as empty it left "Ran 5 commands" as two paragraphs with
+    /// nothing between them. A name longer than a word describes the thing.
+    static func spoken(_ parts: [Piece]) -> [Piece] {
+        guard parts.count > 1, parts.contains(where: { $0.subrole == "AXEmptyGroup" }) else {
+            return parts
+        }
+        return parts.indices.map { index in
+            let piece = parts[index]
+            let name = piece.title.isEmpty ? piece.label : piece.title
+            guard piece.subrole == "AXEmptyGroup", (1...12).contains(name.count),
+                !name.contains(where: \.isWhitespace),
+                [index - 1, index + 1].contains(where: {
+                    parts.indices.contains($0) && parts[$0].isWords(level: piece.frame)
+                })
+            else { return piece }
+            return Piece("AXStaticText", value: name, frame: piece.frame)
+        }
+    }
+
+    /// Whether this is a run of words on the line a box is on. A line that is
+    /// out of sight has a place and no height to speak of: none in a page, and
+    /// a single point in a list that scrolls inside its window.
+    private func isWords(level box: CGRect) -> Bool {
+        guard role == "AXStaticText", !value.isEmpty else { return false }
+        if frame.height <= 1 || box.height <= 1 { return abs(frame.minY - box.minY) < 1 }
+        return frame.minY < box.maxY - 4 && frame.maxY > box.minY + 4
+    }
+
     /// The page without what is put in front of it and sold in it.
     var cleared: Piece { Adverts.removed(from: Notices.removed(from: self)) }
 }
