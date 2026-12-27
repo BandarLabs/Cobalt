@@ -1051,6 +1051,21 @@ pub const SIDEKICK: Service = Service {
     instead: "keep kobo sidekick keep running, or leave the Cobalt window open",
 };
 
+/// What follows the screen for Mirror, where that is not the Mac app's work.
+/// Windows has no service of this kind, and starts it another way.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const MIRROR: Service = Service {
+    label: "io.github.bandarlabs.cobalt.mirror",
+    unit: "cobalt-mirror.service",
+    arguments: &["mirror", "watch"],
+    description: "Show what is open on this computer in Mirror on a Kobo",
+    config_variable: "KOBO_CONFIG_DIR",
+    log: "mirror/watch.log",
+    off_mark: "mirror/background-off",
+    name: "Mirror",
+    instead: "keep kobo mirror watch running",
+};
+
 /// The name the queue's service goes by, to the system that runs it.
 #[cfg(test)]
 const LABEL: &str = QUEUE.label;

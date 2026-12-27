@@ -65,6 +65,7 @@
         "deck",
         "frame",
         "homepanel",
+        "mirror",
         "morse",
         "paperterm",
         "syncthing",
@@ -702,6 +703,14 @@
       {
         "name": "magnet/no-magnet.png",
         "caption": "Waiting for a magnet",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "mirror": [
+      {
+        "name": "mirror.png",
+        "caption": "A NASA Science story from a web page on the computer, set as a page on a Kobo.",
         "width": 1072,
         "height": 1448
       }
