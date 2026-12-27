@@ -94,6 +94,11 @@ pub struct Options {
     /// that can wait comes before the first screen: scripts that are `async`, or
     /// wait for the end of the document, run after it.
     pub early: bool,
+    /// The program can draw at next to no cost, so whatever there is once the
+    /// document has been read is the first screen, also if that is only shapes
+    /// for what scripts have yet to bring. On a slow panel they would only be
+    /// in the way of the page.
+    pub draws_often: bool,
     /// How many screens below what is in sight count as seen once the page has
     /// loaded and waits for nothing, so that what it fetches or shows only
     /// when it is reached is there when the reader turns to it. They are added
@@ -154,6 +159,7 @@ impl Default for Options {
             popups: false,
             shows_windows: false,
             early: false,
+            draws_often: false,
             ahead: 0,
         }
     }

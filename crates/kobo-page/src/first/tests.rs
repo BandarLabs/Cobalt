@@ -546,6 +546,49 @@ fn a_page_without_text_is_shown_once_nothing_more_comes_if_there_is_anything_to_
             was_there = p.first_screen();
         }
         assert_eq!(was_there, is_there, "{html}");
-        assert!(!was_there || p.now() >= begun + Duration::from_secs(10));
+        assert!(!was_there || p.now() >= begun + super::LOADED);
+        assert!(!was_there || p.now() < begun + super::LOADED * 2);
     }
+}
+
+/// How long it takes until the page is shown, with nobody else to wait for.
+fn takes(p: &mut LivePage) -> Duration {
+    let begun = p.now();
+    for _ in 0..1000 {
+        if p.first_screen() {
+            return p.now() - begun;
+        }
+        if let Status::Until(t) = p.step(Duration::ZERO) {
+            p.page().tasks.skip_to(t);
+        }
+    }
+    panic!("it is never shown");
+}
+#[test]
+fn a_short_page_that_has_loaded_and_stands_still_does_not_wait_for_its_timers() {
+    let html = "<p>One line<script>setInterval(() => 0, 50)</script>";
+    let took = takes(&mut open(html).0);
+    assert!(took >= super::STILL && took < super::ASKS, "{took:?}");
+    // One that waits for an answer has a little longer to come up with more.
+    let html = "<p>One line<script>setInterval(() => 0, 50); fetch('/never')</script>";
+    let took = takes(&mut open(html).0);
+    assert!(took >= super::ASKS && took < super::HELD / 2, "{took:?}");
+}
+#[test]
+fn a_program_that_draws_at_little_cost_shows_shapes_as_soon_as_the_page_is_read() {
+    let html = "<div style='width: 200px; height: 40px; background: #ccc'></div>
+        <script>setInterval(() => 0, 50); fetch('/never')</script>";
+    assert!(!shows(&mut open(html).0));
+    let options = || Options {
+        width: 536,
+        height: 635,
+        fonts: Some(Rc::new(kobo_flow::Average)),
+        early: true,
+        draws_often: true,
+        ..Options::default()
+    };
+    assert!(shows(&mut open_with(html, options()).0));
+    // There is nothing to see of this one yet.
+    let html = "<body style='background: #ccc'><script>setInterval(() => 0, 50)</script>";
+    assert!(!shows(&mut open_with(html, options()).0));
 }

@@ -145,10 +145,13 @@ impl Frame {
         }
     }
 }
+/// No corner is as large as this. Pages ask for the largest number there is to
+/// have the ends of a box round, and two of those have no sum.
+const ROUND: f32 = 1e9;
 /// The radii of a box, less where two of them would meet.
 fn corners(radii: &[[Size; 2]; 4], size: [f32; 2]) -> [[f32; 2]; 4] {
     let mut r: [[f32; 2]; 4] =
-        std::array::from_fn(|i| std::array::from_fn(|j| radii[i][j].of(size[j]).max(0.0)));
+        std::array::from_fn(|i| std::array::from_fn(|j| radii[i][j].of(size[j]).clamp(0.0, ROUND)));
     let sides = [
         (size[0], r[0][0] + r[1][0]),
         (size[1], r[1][1] + r[2][1]),
@@ -721,6 +724,11 @@ mod tests {
     fn corners_that_would_meet_become_a_half_circle() {
         let r = std::array::from_fn(|_| [Size::Sum(999.0, 0.0), Size::Sum(999.0, 0.0)]);
         assert_eq!(corners(&r, [100.0, 40.0]), [[20.0; 2]; 4]);
+        // The largest number there is, which is how pages ask for round ends.
+        let r = std::array::from_fn(|_| [Size::Sum(f32::MAX, 0.0), Size::Sum(f32::MAX, 0.0)]);
+        for r in corners(&r, [100.0, 40.0]).into_iter().flatten() {
+            assert!((r - 20.0).abs() < 0.01, "{r}");
+        }
     }
     #[test]
     fn a_picture_that_covers_keeps_its_shape() {

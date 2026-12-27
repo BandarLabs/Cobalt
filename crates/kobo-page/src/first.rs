@@ -48,6 +48,13 @@ const FONTS: Duration = Duration::from_secs(1);
 /// So long scripts that can wait do so for the first screen, which may never
 /// come: a sheet can stay away.
 const HELD: Duration = Duration::from_secs(10);
+/// A page that has loaded and stood still for so long is what it will be, even
+/// if it has timers that go on without end.
+const STILL: Duration = Duration::from_millis(400);
+/// The same for one that still waits for an answer.
+const ASKS: Duration = Duration::from_millis(1500);
+/// And one that never stands still is shown so long after it has loaded.
+const LOADED: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum How {
@@ -87,6 +94,10 @@ pub struct First {
     wasted: Duration,
     /// When the page was first given time.
     begun: Option<Instant>,
+    /// The version of the tree that was seen last, and since when.
+    still: Option<(u64, Instant)>,
+    /// When the page was first seen to have loaded.
+    loaded: Option<Instant>,
     /// Scripts wait no longer.
     is_free: bool,
     /// The last look was broken off.
@@ -221,7 +232,9 @@ pub fn ask(vm: &mut Vm) -> bool {
         How::Wanted => {}
     }
     let version = p.dom.version;
-    let is_read = reader::stage(vm) != Stage::Reading;
+    let stage = reader::stage(vm);
+    let is_read = stage != Stage::Reading;
+    note_changes(page(vm), stage == Stage::Loaded);
     let stands = is_read || reader::stands(vm);
     let p = page(vm);
     let due = is_due(p);
@@ -240,13 +253,13 @@ pub fn ask(vm: &mut Vm) -> bool {
     let from = kobo_js::clock::now();
     let rests = is_read && rests(p);
     // Somebody may have tapped what was read before. The next look goes on.
-    let there = crate::boxes::giving_way(vm, |vm| is_there(vm, is_read, rests));
+    let there = crate::boxes::giving_way(vm, |vm| look(vm, is_read, rests));
     let p = page(vm);
     p.part::<First>().is_broken = there.is_none();
     let Some((there, more)) = there else {
         return false;
     };
-    if !there {
+    if there == There::Nothing {
         let version = p.dom.version;
         let nodes = p.dom.table_len();
         let now = p.tasks.now();
@@ -264,7 +277,7 @@ pub fn ask(vm: &mut Vm) -> bool {
         }
         return false;
     }
-    if !crate::fonts::are_coming(vm) {
+    if there == There::Shapes || !crate::fonts::are_coming(vm) {
         return tell(vm);
     }
     let p = page(vm);
@@ -296,10 +309,30 @@ pub fn until(p: &Page) -> Option<Instant> {
             let last = f.last.filter(|_| p.scripts.sheets == 0);
             let changed = last.filter(|l| l.version != p.dom.version);
             let over = last.filter(|l| !l.rests).and(f.begun).map(|b| b + HELD);
-            let all = [held, changed.map(|l| l.again()), over];
+            let still = last.filter(|l| !l.rests).and(settles(p));
+            let all = [held, changed.map(|l| l.again()), over, still];
             all.into_iter().flatten().filter(|t| *t > now).min()
         }
     }
+}
+
+fn note_changes(p: &mut Page, has_loaded: bool) {
+    let (version, now) = (p.dom.version, p.tasks.now());
+    let f = p.part::<First>();
+    if f.still.is_none_or(|(v, _)| v != version) {
+        f.still = Some((version, now));
+    }
+    if has_loaded {
+        f.loaded.get_or_insert(now);
+    }
+}
+/// When a page that has loaded counts as being what it will be.
+fn settles(p: &Page) -> Option<Instant> {
+    let f = p.part_ref::<First>()?;
+    let loaded = f.loaded?;
+    let is_wanted = p.wire.borrow().is_wanted();
+    let since = f.still.map_or(loaded, |(_, t)| t.max(loaded));
+    Some((since + if is_wanted { ASKS } else { STILL }).min(loaded + LOADED))
 }
 
 /// Whether a page has nothing left to do that could put something on it, or
@@ -312,11 +345,20 @@ fn rests(p: &Page) -> bool {
     let has_run =
         p.scripts.count() == 0 && !p.tasks.has_ready() && p.tasks.next_timer().is_none_or(is_far);
     let is_done = (has_run || !p.scripting) && !p.wire.borrow().is_wanted();
-    is_done || begun.is_some_and(|b| now >= b + HELD)
+    is_done || settles(p).is_some_and(|t| now >= t) || begun.is_some_and(|b| now >= b + HELD)
 }
-/// Whether the first screen is there, and if not, how much larger the tree
-/// should be before anybody looks again.
-fn is_there(vm: &mut Vm, is_read: bool, rests: bool) -> (bool, f32) {
+/// What there is of a first screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum There {
+    Nothing,
+    /// Only what needs no fonts.
+    Shapes,
+    Text,
+}
+/// Looks for the first screen, and if it is not there, tells how much larger
+/// the tree should be before anybody looks again.
+fn look(vm: &mut Vm, is_read: bool, rests: bool) -> (There, f32) {
+    let rests = rests || is_read && page(vm).options.draws_often;
     let mut more = MORE[1];
     let seen = flow::read(vm, |vm, tree| {
         let d = tree.page()?;
@@ -326,19 +368,26 @@ fn is_there(vm: &mut Vm, is_read: bool, rests: bool) -> (bool, f32) {
         let is_far = reached >= wanted;
         more = (wanted / reached.max(1.0)).clamp(MORE[0], MORE[1]);
         if !is_far && !is_read {
-            return Some(false);
+            return Some(There::Nothing);
         }
         let wanted = match () {
             () if is_far => LINES,
             () if rests => 1,
             () => SHORT,
         };
-        let is_enough = lines(vm, d, d.view()[1], wanted) >= wanted;
+        if lines(vm, d, d.view()[1], wanted) >= wanted {
+            return Some(There::Text);
+        }
         // Text that begins below the screen is all there is when nothing more
         // comes.
-        Some(is_enough || rests && (lines(vm, d, f32::INFINITY, 1) > 0 || has_marks(vm, d)))
+        Some(match () {
+            () if !rests => There::Nothing,
+            () if has_marks(vm, d) => There::Shapes,
+            () if lines(vm, d, f32::INFINITY, 1) > 0 => There::Text,
+            () => There::Nothing,
+        })
     });
-    (seen.flatten() == Some(true), more)
+    (seen.flatten().unwrap_or(There::Nothing), more)
 }
 /// How far down the last thing stands that has been read. What is placed by
 /// itself may be anywhere, so it does not count.
