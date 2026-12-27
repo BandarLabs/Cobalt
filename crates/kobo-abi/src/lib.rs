@@ -170,6 +170,29 @@ pub fn shared_udp_port(port: u16) -> io::Result<std::net::UdpSocket> {
     std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
 }
 
+/// Lets everything else on the processor go before the calling thread, as far
+/// as `by` steps of niceness do that.
+///
+/// For work nobody touches or hears. A reader has one core, and a dozen
+/// answers being unpacked at once would otherwise each count as much there as
+/// the thread that answers a finger, or the one that feeds the speaker.
+#[cfg(target_os = "linux")]
+pub fn give_way(by: i32) {
+    // SAFETY: Neither call takes a pointer. Linux keeps niceness for each
+    // thread, and 0 names the calling one. A priority of -1 is
+    // indistinguishable from an error here and is as good a start as any.
+    unsafe {
+        let now = libc::getpriority(libc::PRIO_PROCESS, 0);
+        // Failing leaves the thread as it was, which only costs smoothness.
+        let _ = libc::setpriority(libc::PRIO_PROCESS, 0, now.saturating_add(by));
+    }
+}
+
+/// Only a reader has a single core to share, and elsewhere this would slow the
+/// whole process down.
+#[cfg(not(target_os = "linux"))]
+pub fn give_way(_by: i32) {}
+
 /// Waits until this open file holds the exclusive advisory lock on what it
 /// names, and keeps it until the file is closed.
 ///

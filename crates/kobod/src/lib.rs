@@ -11,6 +11,7 @@ pub mod fonts;
 pub mod memory;
 pub mod navigation;
 pub mod notices;
+pub mod outbox;
 pub mod power;
 pub mod print;
 pub mod reader_settings;

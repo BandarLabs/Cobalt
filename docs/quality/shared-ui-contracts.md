@@ -125,7 +125,7 @@ Save changed marks through acknowledged durable state. `restore` rejects changed
 
 Network scenario failures enter `TaskRunner::submit_with_fault` through normal admission. Missing credentials hide the secret store for that request; they never bypass destination authorization. Transport faults occur after header/credential checks, so an invalid request still reports its real earlier refusal. Stream close performs local cleanup while offline. Network faults leave local reads and timers usable.
 
-Both runtime hosts and the simulator use the same admission outcome: a full task budget returns the existing `Denied` wire result; reusing an active task ID produces no extra completion for it. Apps should use the SDK task allocator and keep at most four tasks in flight. Queued refusals hold their ID until drained. The simulator counts duplicate attempts without replacing active-task metadata or pretending the connection ended.
+Both runtime hosts and the simulator use the same admission outcome: a full task budget returns the existing `Denied` wire result; reusing an active task ID produces no extra completion for it. Apps should use the SDK task allocator and keep at most four tasks in flight, or what `Context::tasks_at_once` says in an app that asks for more. Queued refusals hold their ID until drained. The simulator counts duplicate attempts without replacing active-task metadata or pretending the connection ended.
 
 
 ## Board surface and viewport
