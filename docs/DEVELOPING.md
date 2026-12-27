@@ -157,6 +157,10 @@ words. The rectangles and the points `tap` and `swipe` take are the same
 pixels, the ones a `grab` saves, so the middle of a rectangle is where to tap
 it. An app drawn sideways does not change them.
 
+A finger that goes further than 5 mm, 59 pixels at 300 to the inch, is a swipe
+and presses nothing. Up or left turns the page forward and down or right turns
+it back, when it goes at least twice as far that way as across it.
+
 These differ from `tap --device` above in where they enter. That one writes to
 the kernel's touch node, so it also tests the digitiser's transform and the
 decoder. These are handed to the running Cobalt session as the touch and key

@@ -47,6 +47,44 @@ const SCREEN_NAME: &str = "cobalt.keyboard";
 /// of it does not fit above the keys.
 const TAILS: [usize; 2] = [80, 24];
 
+/// The keys a terminal adds to the shared keyboard's, as the SDK's terminal
+/// keys and Paperterm name them.
+pub const TERMINAL_KEYS: [&str; 7] = [
+    "term.ctrl",
+    "term.esc",
+    "term.tab",
+    "term.up",
+    "term.down",
+    "term.left",
+    "term.right",
+];
+
+/// Whether `action` is a key on an on-screen keyboard: the shared
+/// keyboard's `kb.*` keys, or the `term.*` keys a terminal adds to them.
+///
+/// Matched by name because a keyboard reaches the runtime as ordinary grids
+/// of cells; nothing in the screen marks them as keys. The character keys
+/// are named by position, so every position a keyboard could draw is
+/// covered, with room for rows and columns it does not have yet.
+#[must_use]
+pub fn is_keyboard_key(action: ActionId) -> bool {
+    use keyboard::{key_name, AT, BACKSPACE, CANCEL, DOT, ENTER, LAYER, SHIFT, SLASH, SPACE};
+    static KEYS: std::sync::OnceLock<std::collections::BTreeSet<ActionId>> =
+        std::sync::OnceLock::new();
+    KEYS.get_or_init(|| {
+        let named = [
+            SHIFT, LAYER, SPACE, BACKSPACE, ENTER, CANCEL, AT, SLASH, DOT, REVEAL,
+        ]
+        .into_iter()
+        .chain(TERMINAL_KEYS)
+        .map(ActionId::from_name);
+        let positions = (0..6)
+            .flat_map(|row| (0..16).map(move |column| ActionId::from_name(&key_name(row, column))));
+        named.chain(positions).collect()
+    })
+    .contains(&action)
+}
+
 /// A text field the runtime is holding open for an application.
 pub struct Field {
     prompt: String,
