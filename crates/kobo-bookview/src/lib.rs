@@ -40,7 +40,7 @@
 //! reader stays on the block they were reading rather than the page number
 //! that block used to be on.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 pub mod comic;
@@ -120,6 +120,10 @@ const FIND_PASS: Duration = Duration::from_millis(60);
 /// The source and not only the picture, because the picture is drawn for one
 /// size of type. A reader who enlarges the words has to get the mathematics
 /// enlarged with them, and that means setting it again.
+#[cfg_attr(
+    not(feature = "raster"),
+    allow(dead_code, reason = "only the rasteriser reads formula sources")
+)]
 #[derive(Debug)]
 struct Formula {
     latex: String,
@@ -498,9 +502,19 @@ impl BookView {
         // could name it.
         self.release(context);
         let mut images = std::mem::take(&mut document.images);
+        // The words for each formula are already in the text. Builds without
+        // the rasteriser never need its source or a turn in the drawing queue.
+        #[cfg(not(feature = "raster"))]
+        {
+            document.formulae.clear();
+            document.presented_formulae.clear();
+        }
+        #[cfg(feature = "raster")]
         let mut formulae = std::mem::take(&mut document.formulae);
+        #[cfg(feature = "raster")]
         let mut alternatives = std::mem::take(&mut document.presented_formulae);
-        let displayed: BTreeSet<&str> = document
+        #[cfg(feature = "raster")]
+        let displayed: std::collections::BTreeSet<&str> = document
             .blocks
             .iter()
             .filter_map(|block| match block {
@@ -521,6 +535,7 @@ impl BookView {
         // is a megabyte off the radio, a formula is three kilobytes this
         // machine already has everything it needs to make.
         for name in Reader::document_pictures(&document) {
+            #[cfg(feature = "raster")]
             if let Some(latex) = formulae.remove(name) {
                 if self.formulae.len() < kobo_doc::MAX_FORMULA_PICTURES {
                     self.unset.push_back(name.to_owned());
@@ -2276,6 +2291,8 @@ mod tests {
 
         view.open(&mut context, mathematical(200), Memory::default());
 
+        #[cfg(not(feature = "raster"))]
+        assert!(view.formulae.is_empty() && view.unset.is_empty());
         assert!(
             handed(&context.take_commands()).is_empty(),
             "a formula was drawn while the paper was opening"
@@ -2290,6 +2307,7 @@ mod tests {
     }
 
     /// A web page of `paragraphs`, each with a formula in it.
+    #[cfg(feature = "raster")]
     fn long_page(paragraphs: usize) -> String {
         let paragraph = |index| {
             format!(
@@ -2301,6 +2319,7 @@ mod tests {
         (0..paragraphs).map(paragraph).collect::<Vec<_>>().concat()
     }
 
+    #[cfg(feature = "raster")]
     fn opened_page(context: &mut Context, html: &str) -> BookView {
         let mut view = BookView::new();
         assert!(view.open_html(
