@@ -2596,17 +2596,7 @@ fn exchange(
             Ok(None) => {}
             Err(error) => return Err(Failed::Real(error)),
         }
-        if let Some(whole) = framing.announced() {
-            // Known before it is sent, so nobody waits for what is refused.
-            if whole > ceiling {
-                return Err(Failed::Real(TaskError::TooLarge));
-            }
-            // Room that grows by itself is doubled each time, and a script of
-            // ten megabytes took sixteen, and more while it was moved.
-            if response.capacity() < whole {
-                response.reserve_exact(whole - response.len());
-            }
-        }
+        framing.reserve(&mut response, ceiling)?;
         match tls.read(&mut buffer) {
             // The far end hung up. If it had already sent a whole response
             // the loop above would have returned, so this is either a
@@ -2690,12 +2680,21 @@ impl Framing {
         })
     }
 
-    /// How long the whole response is to be, where the server has said it.
-    fn announced(&self) -> Option<usize> {
-        match self.head {
-            Some((start, Body::Length(length))) => Some(start.saturating_add(length)),
-            _ => None,
+    /// Make room for the whole response as soon as its length is known.
+    fn reserve(&self, response: &mut Vec<u8>, ceiling: usize) -> Result<(), Failed> {
+        let Some((start, Body::Length(length))) = self.head else {
+            return Ok(());
+        };
+        let whole = start.saturating_add(length);
+        if whole > ceiling {
+            return Err(Failed::Real(TaskError::TooLarge));
         }
+        // Room that grows by itself is doubled each time, and a script of
+        // ten megabytes took sixteen, and more while it was moved.
+        if response.capacity() < whole {
+            response.reserve_exact(whole - response.len());
+        }
+        Ok(())
     }
 }
 
