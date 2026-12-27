@@ -80,6 +80,7 @@ fn server() -> (MutexGuard<'static, ()>, &'static Seen) {
     let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let seen = SEEN.get_or_init(start);
     kobo_net::fixture::forget_hosts();
+    kobo_net::be_patient_for(Duration::from_secs(10));
     seen.asked.lock().unwrap().clear();
     seen.connections.store(0, Ordering::SeqCst);
     seen.called_off.store(0, Ordering::SeqCst);
@@ -812,6 +813,21 @@ fn a_connection_that_the_network_has_lost_is_given_up_for_a_new_one() {
     let by: Vec<_> = asked.iter().map(|asked| asked.connection).collect();
     assert_eq!(by, [1, 2, 3]);
     assert!(asked.iter().all(|asked| asked.is_shared));
+}
+
+#[test]
+fn a_program_in_a_hurry_gives_a_lost_connection_up_sooner() {
+    let (_turn, seen) = server();
+    kobo_net::be_patient_for(Duration::from_millis(400));
+    framed(Verb::Get, "/plain/1", &[], "").unwrap();
+    seen.silent_below.store(1, Ordering::SeqCst);
+    thread::sleep(DELAY * 5);
+    let began = Instant::now();
+    framed(Verb::Get, "/plain/2", &[], "").unwrap();
+    let took = began.elapsed();
+    assert!((700..2500).contains(&took.as_millis()), "{took:?}");
+    let by: Vec<_> = seen.asked().iter().map(|asked| asked.connection).collect();
+    assert_eq!(by, [1, 2]);
 }
 
 /// A server that takes its time over an answer still says that it is there.

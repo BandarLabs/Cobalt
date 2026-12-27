@@ -24,8 +24,13 @@ const LARGEST: u32 = 48 << 20;
 /// from the dock gets 256, and each request may need a connection.
 const MOST_OPEN: u64 = 1024;
 
+/// How long a server may say nothing before it is asked whether it is still
+/// there, and again to answer that. Somebody is looking at a blank page.
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(2500);
+
 pub fn run() {
     use nix::sys::resource::{getrlimit, setrlimit, Resource::RLIMIT_NOFILE};
+    kobo_net::be_patient_for(PATIENCE);
     if let Ok((_, most)) = getrlimit(RLIMIT_NOFILE) {
         let _ = setrlimit(RLIMIT_NOFILE, MOST_OPEN.min(most), most);
     }

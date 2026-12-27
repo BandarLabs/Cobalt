@@ -47,7 +47,7 @@ pub use exchanged::{Asking, Exchange, Exchanged, SignIn, Verb};
 pub use lines::{LineStreamAction, LineStreamOwner, LineStreams, MAX_RETAINED_STREAMS};
 pub use refusal::Refusal;
 pub use reply::Reply;
-pub use shared::is_shared;
+pub use shared::{be_patient_for, is_shared};
 use shared::Lost;
 pub use sockets::Sockets;
 pub use upload::Upload;
