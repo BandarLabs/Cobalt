@@ -12,8 +12,12 @@ static RULES: &str = include_str!("../data/suffixes.txt");
 
 /// Whether a rule is there, looked for by halves in the text as it is.
 fn has(sign: &str, name: &str) -> bool {
-    let start = RULES.find('\n').map_or(RULES.len(), |i| i + 1);
-    let all = &RULES.as_bytes()[start..];
+    contains(RULES, sign, name)
+}
+
+fn contains(rules: &str, sign: &str, name: &str) -> bool {
+    let start = rules.find('\n').map_or(rules.len(), |i| i + 1);
+    let all = &rules.as_bytes()[start..];
     let wanted = || sign.bytes().chain(name.bytes());
     let (mut low, mut high) = (0, all.len());
     while low < high {
@@ -22,7 +26,9 @@ fn has(sign: &str, name: &str) -> bool {
         let begin = begin.map_or(low, |i| low + i + 1);
         let end = all[begin..].iter().position(|&b| b == b'\n');
         let end = end.map_or(all.len(), |i| begin + i);
-        match all[begin..end].iter().copied().cmp(wanted()) {
+        let line = &all[begin..end];
+        let rule = line.strip_suffix(b"\r").unwrap_or(line);
+        match rule.iter().copied().cmp(wanted()) {
             std::cmp::Ordering::Equal => return true,
             std::cmp::Ordering::Less => low = end + 1,
             std::cmp::Ordering::Greater => high = begin,
@@ -101,8 +107,20 @@ mod tests {
     }
     #[test]
     fn the_rules_are_what_the_list_says() {
-        assert!(RULES == made(), "run the test write_the_rules");
+        assert!(
+            RULES.replace("\r\n", "\n") == made(),
+            "run the test write_the_rules"
+        );
     }
+    #[test]
+    fn a_windows_checkout_recognises_the_same_owners() {
+        let rules = "# rules\r\n!city.example\r\n*.example\r\ngithub.io\r\n";
+        assert!(contains(rules, "!", "city.example"));
+        assert!(contains(rules, "*.", "example"));
+        assert!(contains(rules, "", "github.io"));
+        assert!(!contains(rules, "", "github.i"));
+    }
+
     #[test]
     fn every_rule_is_found_and_nothing_else() {
         for rule in RULES.lines().skip(1) {
