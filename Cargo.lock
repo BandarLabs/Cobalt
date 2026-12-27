@@ -1682,6 +1682,7 @@ dependencies = [
  "kobo-net",
  "kobo-protocol",
  "kobo-state",
+ "ring",
  "rusqlite",
 ]
 

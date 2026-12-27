@@ -9,7 +9,7 @@
 use kobo_net::{LineStreamAction, LineStreamOwner, LineStreams, RequestOptions, WriteMethod};
 use kobo_protocol::{
     Credential, CredentialUse, SecretHeader, Task, TaskError, TaskId, TaskOutcome, UpdateMethod,
-    MAX_TASK_BYTES, MAX_TASK_BYTES_U32,
+    EXCHANGE_HEADER, MAX_TASK_BYTES, MAX_TASK_BYTES_U32,
 };
 use std::collections::HashMap;
 use std::io::Read;
@@ -237,6 +237,28 @@ const LINE_STREAM_HEADER: &str = "x-cobalt-line-stream";
 const WAIT_HEADER: &str = "x-cobalt-wait-until-cancelled";
 const RATE_LIMIT_HEADER: &str = "x-cobalt-rate-limit";
 
+/// Whether work that failed may be sent once more without asking anybody.
+///
+/// A lost answer does not say that the request was lost, so what changes
+/// something at the other end goes out once. An update is such a request. A
+/// framed one says its method in its body: it may repeat when that method
+/// may, and a frame that cannot be read is not repeated either, since it is
+/// refused the same way each time.
+#[must_use]
+pub fn may_repeat(work: &Task) -> bool {
+    match work {
+        Task::Update { .. } => false,
+        Task::Post { headers, body, .. }
+            if headers
+                .iter()
+                .any(|header| header.name.eq_ignore_ascii_case(EXCHANGE_HEADER)) =>
+        {
+            kobo_net::Asking::parse(body).is_some_and(|asking| asking.verb.repeats())
+        }
+        _ => true,
+    }
+}
+
 /// Whether an application may set this header itself.
 #[must_use]
 pub fn header_is_the_applications_to_set(name: &str) -> bool {
@@ -326,11 +348,16 @@ fn credential_is_authorized(
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is one control header that is there or not"
+)]
 struct Controls {
     report_address: bool,
     stream: Option<LineStreamAction>,
     wait_until_cancelled: bool,
     report_rate_limit: bool,
+    exchange: bool,
 }
 
 struct PreparedHeaders<'a> {
@@ -379,6 +406,12 @@ fn own_headers(headers: &[kobo_protocol::Header]) -> Result<PreparedHeaders<'_>,
                     return Err(TaskError::Denied);
                 }
                 controls.report_rate_limit = true;
+            }
+            EXCHANGE_HEADER => {
+                if controls.exchange || header.value != "framed" {
+                    return Err(TaskError::Denied);
+                }
+                controls.exchange = true;
             }
             _ if name.starts_with("x-cobalt-")
                 || !header_is_the_applications_to_set(&header.name) =>
@@ -1165,6 +1198,7 @@ fn run_fetch(
     };
     let (extra, controls) = (prepared.forwarded, prepared.controls);
     if controls.wait_until_cancelled
+        || controls.exchange
         || (controls.report_address
             && (offset != 0
                 || wanted.is_some()
@@ -1200,6 +1234,7 @@ fn run_fetch(
                         report_address: controls.report_address,
                         report_rate_limit: controls.report_rate_limit,
                         wait_until_cancelled: false,
+                        exchange: false,
                     },
                     cancel,
                 ) {
@@ -1249,6 +1284,7 @@ fn run_fetch(
                 report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: false,
+                exchange: false,
             },
             cancel,
         ) {
@@ -1286,12 +1322,42 @@ fn run_fetch(
             report_address: controls.report_address,
             report_rate_limit: controls.report_rate_limit,
             wait_until_cancelled: false,
+            exchange: false,
         },
         cancel,
     ) {
         Ok(bytes) => TaskOutcome::Completed(bytes),
         Err(error) => TaskOutcome::Failed(error),
     }
+}
+
+/// Whether a framed request may go out: a `Post` of the one type, with nothing
+/// beside it, holding exactly one request the runtime would send.
+///
+/// The transport refuses the same things again. They are asked here first
+/// because this is where the runtime's own headers are named, so that one
+/// added to that list is refused in a frame from the same day.
+fn may_exchange(
+    method: WriteMethod,
+    body: &str,
+    content_type: &str,
+    wanted: Option<&Credential>,
+    prepared: &PreparedHeaders<'_>,
+) -> bool {
+    let alone = Controls {
+        exchange: true,
+        ..Controls::default()
+    };
+    method == WriteMethod::Post
+        && content_type == kobo_net::exchanged::REQUEST_TYPE
+        && wanted.is_none()
+        && prepared.controls == alone
+        && prepared.forwarded.is_empty()
+        && kobo_net::Asking::parse(body).is_some_and(|asking| {
+            asking.headers.iter().all(|(name, _)| {
+                name.eq_ignore_ascii_case("content-type") || header_is_the_applications_to_set(name)
+            })
+        })
 }
 
 #[allow(
@@ -1318,13 +1384,15 @@ fn run_body(
         Ok(prepared) => prepared,
         Err(error) => return TaskOutcome::Failed(error),
     };
-    let (extra, controls) = (prepared.forwarded, prepared.controls);
+    let controls = prepared.controls;
     if controls.report_address
         || controls.stream.is_some()
         || (controls.wait_until_cancelled && (wanted.is_none() || method != WriteMethod::Post))
+        || (controls.exchange && !may_exchange(method, body, content_type, wanted, &prepared))
     {
         return TaskOutcome::Failed(TaskError::Denied);
     }
+    let extra = prepared.forwarded;
     let resolved = match resolved_credential(
         wanted,
         url,
@@ -1358,6 +1426,7 @@ fn run_body(
                 report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: controls.wait_until_cancelled,
+                exchange: controls.exchange,
             },
             cancel,
         )
@@ -1376,6 +1445,7 @@ fn run_body(
                 report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: controls.wait_until_cancelled,
+                exchange: false,
             },
             cancel,
         )
@@ -2177,6 +2247,160 @@ mod tests {
         assert!(headers.controls.report_address);
         assert!(headers.forwarded.is_empty());
         assert!(super::own_headers(&[control.clone(), control]).is_err());
+    }
+
+    const FRAMED: &str = "\0Cobalt-Request DELETE\ncookie: s=1\ncontent-type: text/plain\n\nx";
+
+    fn framed_post(body: &str) -> Task {
+        Task::Post {
+            url: "https://example.invalid/item".into(),
+            body: body.into(),
+            content_type: kobo_net::exchanged::REQUEST_TYPE.into(),
+            credential: None,
+            headers: vec![Header::new("X-Cobalt-Exchange", "framed")],
+            max_bytes: 1024,
+        }
+    }
+
+    #[test]
+    fn a_framed_request_reaches_the_transport_whole_and_its_control_does_not() {
+        let mut runner = TaskRunner::simulated(temp_root("framed"))
+            .with_capabilities([Capability::Network])
+            .with_post(Arc::new(
+                |_, body, _, credential, headers, limit, options, _| {
+                    assert!(body == FRAMED.as_bytes());
+                    assert!(credential.is_none() && headers.is_empty());
+                    assert_eq!(limit, 1024);
+                    assert_eq!(
+                        options,
+                        kobo_net::RequestOptions {
+                            exchange: true,
+                            ..Default::default()
+                        }
+                    );
+                    Ok(b"framed answer".to_vec())
+                },
+            ));
+        runner.submit(TaskId(1), framed_post(FRAMED)).unwrap();
+        assert_eq!(
+            collect(&mut runner, 1)[0].outcome,
+            TaskOutcome::Completed(b"framed answer".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_framed_request_that_is_not_alone_or_not_exact_is_denied_before_the_network() {
+        let mut refused = Vec::new();
+        for body in [
+            "",
+            "plain text",
+            "\0Cobalt-Request TRACE\n\n",
+            "\0Cobalt-Request CONNECT\n\n",
+            "\0Cobalt-Request GET\n",
+            "\0Cobalt-Request GET\n\0Cobalt-Request GET\n\n",
+            "\0Cobalt-Request GET\ncookie: a\rb\n\n",
+        ] {
+            refused.push(framed_post(body));
+        }
+        // Whatever the runtime keeps for itself anywhere, it keeps here.
+        for name in super::RESERVED_HEADERS {
+            if *name != "content-type" {
+                refused.push(framed_post(&format!(
+                    "\0Cobalt-Request POST\n{name}: 1\n\n"
+                )));
+            }
+        }
+        let mut with = |change: &dyn Fn(&mut Task)| {
+            let mut work = framed_post(FRAMED);
+            change(&mut work);
+            refused.push(work);
+        };
+        for (name, value) in [
+            ("X-Cobalt-Exchange", "framed"),
+            ("X-Cobalt-Final-URL", "1"),
+            ("X-Cobalt-Rate-Limit", "1"),
+            ("X-Cobalt-Wait-Until-Cancelled", "1"),
+            ("X-Cobalt-Line-Stream", "open"),
+            ("X-Cobalt-Unknown", "1"),
+            ("Cookie", "s=1"),
+        ] {
+            with(&|work| {
+                if let Task::Post { headers, .. } = work {
+                    headers.push(Header::new(name, value));
+                }
+            });
+        }
+        for value in ["1", "Framed", ""] {
+            with(&|work| {
+                if let Task::Post { headers, .. } = work {
+                    headers[0].value = value.into();
+                }
+            });
+        }
+        with(&|work| {
+            if let Task::Post { credential, .. } = work {
+                *credential = Some(Credential::bearer("openai"));
+            }
+        });
+        with(&|work| {
+            if let Task::Post { content_type, .. } = work {
+                *content_type = "text/plain".into();
+            }
+        });
+        with(&|work| {
+            *work = Task::Update {
+                method: kobo_protocol::UpdateMethod::Put,
+                url: "https://example.invalid/item".into(),
+                body: FRAMED.into(),
+                content_type: kobo_net::exchanged::REQUEST_TYPE.into(),
+                credential: None,
+                headers: vec![Header::new("X-Cobalt-Exchange", "framed")],
+                max_bytes: 1024,
+            };
+        });
+        with(&|work| {
+            *work = Task::Fetch {
+                url: "https://example.invalid/item".into(),
+                offset: 0,
+                max_bytes: 1024,
+                credential: None,
+                headers: vec![Header::new("X-Cobalt-Exchange", "framed")],
+            };
+        });
+        let mut runner = TaskRunner::simulated(temp_root("framed-refused"))
+            .with_secrets(secret_dir("framed-refused"))
+            .with_credential_policy(Arc::new(|_, _, _, _, _, _| true))
+            .with_capabilities([Capability::Network])
+            .with_line_streams(Arc::new(LineStreams::default()))
+            .with_fetch(Arc::new(|_, _, _, _, _, _, _| {
+                panic!("reached the network")
+            }))
+            .with_updates(Arc::new(|_, _, _, _, _, _, _, _, _| {
+                panic!("reached the network")
+            }))
+            .with_post(Arc::new(|_, _, _, _, _, _, _, _| {
+                panic!("reached the network")
+            }));
+        for (at, work) in refused.into_iter().enumerate() {
+            runner.submit(TaskId(1), work).unwrap();
+            assert_eq!(
+                collect(&mut runner, 1)[0].outcome,
+                TaskOutcome::Failed(TaskError::Denied),
+                "case {at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_framed_request_needs_the_network_like_any_other() {
+        let mut runner = TaskRunner::simulated(temp_root("framed-capability")).with_post(Arc::new(
+            |_, _, _, _, _, _, _, _| panic!("reached the network"),
+        ));
+        runner.submit(TaskId(1), framed_post(FRAMED)).unwrap();
+        assert_eq!(
+            collect(&mut runner, 1)[0].outcome,
+            TaskOutcome::Failed(TaskError::Denied)
+        );
     }
 
     #[test]
