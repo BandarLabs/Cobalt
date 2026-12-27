@@ -1,0 +1,131 @@
+%relative
+0=bây giờ;sau # giây nữa;# giây trước
+0=bây giờ;sau # giây nữa;# giây trước
+0=bây giờ;sau # giây nữa;# giây trước
+0=phút này;sau # phút nữa;# phút trước
+0=phút này;sau # phút nữa;# phút trước
+0=phút này;sau # phút nữa;# phút trước
+0=giờ này;sau # giờ nữa;# giờ trước
+0=giờ này;sau # giờ nữa;# giờ trước
+0=giờ này;sau # giờ nữa;# giờ trước
+-2=Hôm kia|-1=Hôm qua|0=Hôm nay|1=Ngày mai|2=Ngày kia;sau # ngày nữa;# ngày trước
+-2=Hôm kia|-1=hôm qua|0=hôm nay|1=ngày mai|2=Ngày kia;sau # ngày nữa;# ngày trước
+-2=Hôm kia|-1=hôm qua|0=hôm nay|1=ngày mai|2=Ngày kia;sau # ngày nữa;# ngày trước
+-1=tuần trước|0=tuần này|1=tuần sau;sau # tuần nữa;# tuần trước
+-1=tuần trước|0=tuần này|1=tuần sau;sau # tuần nữa;# tuần trước
+-1=tuần trước|0=tuần này|1=tuần sau;sau # tuần nữa;# tuần trước
+-1=tháng trước|0=tháng này|1=tháng sau;sau # tháng nữa;# tháng trước
+-1=tháng trước|0=tháng này|1=tháng sau;sau # tháng nữa;# tháng trước
+-1=tháng trước|0=tháng này|1=tháng sau;sau # tháng nữa;# tháng trước
+-1=quý trước|0=quý này|1=quý sau;sau # quý nữa;# quý trước
+-1=quý trước|0=quý này|1=quý sau;sau # quý nữa;# quý trước
+-1=quý trước|0=quý này|1=quý sau;sau # quý nữa;# quý trước
+-1=năm ngoái|0=năm nay|1=năm sau;sau # năm nữa;# năm trước
+-1=năm ngoái|0=năm nay|1=năm sau;sau # năm nữa;# năm trước
+-1=năm ngoái|0=năm nay|1=năm sau;sau # năm nữa;# năm trước
+%units
+# mẫu
+# bit
+# byte;# byte;# B
+# độ C;#°C
+# xentimét;# cm;#cm
+# ngày;# ngày;#ngày
+# độ;#°
+# độ F;#°F
+# aoxơ chất lỏng;# fl oz
+# feet;# ft;#'
+# gallon;# gal
+# gigabit;# Gb
+# gigabyte;# GB
+# gam;# g
+# héc-ta;# ha;#ha
+# giờ;# giờ;#g
+# inch;# inch;#"
+# kilobit;# kb
+# kilobyte;# kB
+# kilôgam;# kg
+# kilômét;# km;#km
+# lít;# L;#L
+# megabit;# Mb
+# megabyte;# MB
+# mét;# m;#m
+# micrô giây
+# dặm
+# dặm scandinavia;# smi
+# mililít;# mL
+# milimét;# mm;#mm
+# mili giây
+# phút;# phút;#ph
+# tháng;# tháng;#tháng
+# nano giây
+# aoxơ;# oz
+#%
+# PB
+# pao;# lb;#lb
+# giây;# giây;#gi
+# st
+# terabit;# Tb
+# terabyte;# TB
+# tuần;# tuần;#tuần
+# yard;# yd;#yd
+# năm;# năm;#năm
+%per
+@/
+=
+=
+=
+=
+@/cm;=;=
+=
+=
+=
+=
+@/ft;=;@/ft
+@/gal;=;=
+=
+=
+=
+=
+=;=;@/giờ
+=;@/in;@/in
+=
+=
+@/kg;=;=
+@/km;=;=
+@/l;=;@/l
+=
+=
+@/m;=;=
+=
+=
+=
+=
+=
+=
+=;=;@/phút
+=
+=
+=
+=
+=
+@/lb;=;=
+=;=;@/giây
+=
+=
+=
+=
+=
+=
+%speeds
+# kilômét/giờ;# km/h
+# lít/km;# l/km
+# mét/giây;# m/s
+# dặm/gallon;# mpg
+# dặm/giờ;# mph
+%dates
+ce=Sau Công Nguyên/SCN/CN
+bce=Trước Chúa Giáng Sinh/TCN/TCN
+cop=AM
+ah=AH
+roc=ROC
+broc=Trước R.O.C

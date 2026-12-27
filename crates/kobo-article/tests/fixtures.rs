@@ -425,7 +425,7 @@ fn a_news_page_figures_keep_their_captions_and_take_the_best_copy_of_each_pictur
             "alt=\"Waves breaking over the east harbour wall\"",
         ],
     );
-    // The WebP at panel width, not the AVIF the reader cannot decode and not
+    // The WebP at panel width, not the AVIF the reader is slow with and not
     // the small fallback; the lazy diagram's real address, not its
     // placeholder; no tracking pixel and no author photo.
     assert_eq!(

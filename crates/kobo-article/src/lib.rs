@@ -23,7 +23,7 @@
 //! time spent on each, and the book. A page that cannot be made into a book
 //! is refused with a sentence that says why.
 //!
-//! This is a host crate. Nothing that runs on the reader depends on it.
+//! It runs on the owner's computer and, in Browse, on the reader itself.
 
 pub use kobo_doc::address;
 pub mod body;
@@ -887,11 +887,7 @@ fn lead_picture(
     options: &Options,
     allowance: &mut Allowance,
 ) -> Option<picture::Prepared> {
-    let lead = article.lead_image.as_deref()?;
-    let lower = lead.to_ascii_lowercase();
-    if NOT_A_LEAD.iter().any(|word| lower.contains(word)) {
-        return None;
-    }
+    let lead = lead_address(article)?;
     let wanted = body::Picture {
         address: lead.to_owned(),
         alt: String::new(),
@@ -908,7 +904,19 @@ fn lead_picture(
     )
     .pop()
     .flatten()
-    .filter(|ready| opens_a_book(ready.width, ready.height, opening_room(options.panel).1))
+    .filter(|ready| is_a_lead(ready, options))
+}
+
+/// Where the page's preview picture is, if its name does not give it away as
+/// something else.
+fn lead_address(article: &extract::Article) -> Option<&str> {
+    let lead = article.lead_image.as_deref()?;
+    let lower = lead.to_ascii_lowercase();
+    (!NOT_A_LEAD.iter().any(|word| lower.contains(word))).then_some(lead)
+}
+
+fn is_a_lead(ready: &picture::Prepared, options: &Options) -> bool {
+    opens_a_book(ready.width, ready.height, opening_room(options.panel).1)
 }
 
 /// Lets pictures into `room` bytes in page order, the lead first, and
@@ -1109,113 +1117,232 @@ fn clip_as(
     options: &Options,
     passage: Option<&str>,
 ) -> Result<Clipping, Refusal> {
-    check_page(html, page)?;
-    let article = extract::extract(html, page)?;
-    let title = if article.title.is_empty() {
-        address::host_of(page).unwrap_or_else(|| "Article".to_owned())
-    } else {
-        article.title.clone()
-    };
-    let mut body = rebuilt_body(&article, page, &title)?;
-
+    let mut draft = Draft::new(html, page, passage)?;
     let mut notes = Vec::new();
-    let (mut prepared, mut lead) = all_pictures(&article, &body, page, fetch, options, &mut notes);
-
-    let language = article.language.clone().unwrap_or_else(|| "en".to_owned());
-    let site = article.site.clone().or_else(|| address::host_of(page));
-    // What the book says it was saved from, and what it is known by: the
-    // same article reached under another name is the same book.
-    let source = article.canonical.as_deref().unwrap_or(page);
-    let byline = byline_of(&article, &body, site.as_deref());
-    let date = article
-        .published
-        .as_deref()
-        .map(|date| book::spoken_date(date, &language))
-        .or_else(|| body.dateline.clone());
-    let opening = |lead: Option<&str>| {
-        book::opening(&book::Opening {
-            title: &title,
-            site: site.as_deref(),
-            dek: article.dek.as_deref(),
-            byline: byline.as_deref(),
-            date: date.as_deref(),
-            lead,
-        })
-    };
-    let closing = book::closing(source);
-
-    // Text first: it is the book. Pictures then join in page order for as
-    // long as they fit.
-    let lead_name = lead
-        .as_ref()
-        .map(|lead| format!("images/lead.{}", lead.extension));
-    let all_names = picture_names(&prepared);
-    let mut text = opening(lead_name.as_deref());
-    body::render_body(&body, &all_names, &mut text);
-    // The package, navigation, style sheet and archive headers.
-    let text_bytes = text.len() + closing.len() + book::STYLESHEET.len() + 16 * 1024;
-    if text_bytes > options.max_book_bytes {
-        return Err(Refusal::BookTooLarge {
-            bytes: text_bytes,
-            limit: options.max_book_bytes,
-        });
-    }
-    let over_budget = fit_pictures(
-        &mut lead,
-        &mut prepared,
-        options.max_book_bytes - text_bytes,
+    (draft.prepared, draft.lead) = all_pictures(
+        &draft.article,
+        &draft.body,
+        page,
+        fetch,
+        options,
+        &mut notes,
     );
-    if over_budget > 0 {
-        notes.push(format!(
-            "Left out {} to keep the book under {}.",
-            pictures_word(over_budget),
-            megabytes(options.max_book_bytes)
-        ));
+    draft.bind(options, notes)
+}
+
+/// An article that has been found in its page, and waits for its pictures.
+///
+/// [`clip`] fetches each picture and goes on when it is there. An app on the
+/// reader cannot wait like that: it asks for something, gives the panel back
+/// and is called when the answer comes. So it makes a draft, sees what the
+/// draft [wants](Self::wanted), [gives](Self::give) it what arrives, and has
+/// it [finished](Self::finish) with whatever is there by then.
+#[derive(Debug)]
+pub struct Draft {
+    article: extract::Article,
+    body: body::Body,
+    title: String,
+    page: String,
+    identifier: String,
+    prepared: Vec<Option<picture::Prepared>>,
+    lead: Option<picture::Prepared>,
+}
+
+/// Finds the article in `html`, which came from `page`, for a book whose
+/// pictures are still to come.
+///
+/// # Errors
+///
+/// The refusals of [`clip`].
+pub fn draft(html: &str, page: &str) -> Result<Draft, Refusal> {
+    Draft::new(html, page, None)
+}
+
+impl Draft {
+    fn new(html: &str, page: &str, passage: Option<&str>) -> Result<Self, Refusal> {
+        check_page(html, page)?;
+        let article = extract::extract(html, page)?;
+        let title = if article.title.is_empty() {
+            address::host_of(page).unwrap_or_else(|| "Article".to_owned())
+        } else {
+            article.title.clone()
+        };
+        let body = rebuilt_body(&article, page, &title)?;
+        // What the book says it was saved from, and what it is known by: the
+        // same article reached under another name is the same book.
+        let source = article.canonical.as_deref().unwrap_or(page);
+        Ok(Self {
+            identifier: identifier(source, passage),
+            prepared: vec![None; body.pictures.len()],
+            lead: None,
+            title,
+            page: page.to_owned(),
+            article,
+            body,
+        })
     }
 
-    let names: Vec<Option<String>> = prepared
-        .iter()
-        .zip(all_names)
-        .map(|(picture, name)| picture.as_ref().and(name))
-        .collect();
-    body::settle(&mut body.nodes, &names);
-    let lead = lead.zip(lead_name);
-    // One file: the opening, the story under it, and the closing line. A
-    // file of its own for the opening would be a page of its own.
-    let mut article_xhtml = opening(lead.as_ref().map(|(_, name)| name.as_str()));
-    body::render_body(&body, &names, &mut article_xhtml);
-    article_xhtml.push_str(&closing);
-    let resources = picture_files(lead, prepared, &names, &article_xhtml);
-    let pictures = resources.len();
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
 
-    let epub = write_book(
-        &Publication {
-            title: title.clone(),
-            author: byline,
-            language,
-            publisher: site.clone(),
-            date: article.published.clone(),
-            source: Some(source.to_owned()),
-            identifier: Some(identifier(source, passage)),
-            modified: modified_time(options),
-            stylesheet: Some(book::STYLESHEET.to_owned()),
-            pages: vec![Page {
+    /// The addresses of the pictures the article shows, in page order. One
+    /// that shows none is opened with the picture its page is announced by.
+    #[must_use]
+    pub fn wanted(&self) -> Vec<String> {
+        if self.body.pictures.is_empty() {
+            return lead_address(&self.article)
+                .map(str::to_owned)
+                .into_iter()
+                .collect();
+        }
+        let mut wanted: Vec<String> = Vec::new();
+        for picture in &self.body.pictures {
+            if !wanted.contains(&picture.address) {
+                wanted.push(picture.address.clone());
+            }
+        }
+        wanted
+    }
+
+    /// Takes the file that came from `address`. One that cannot be used is
+    /// left out, as [`clip`] leaves it out.
+    pub fn give(&mut self, address: &str, bytes: &[u8], options: &Options) {
+        let prepare = |opening: bool| {
+            let room = if opening {
+                opening_room(options.panel)
+            } else {
+                options.panel
+            };
+            picture::prepare(bytes, room, options.colour).ok()
+        };
+        if self.body.pictures.is_empty() {
+            if lead_address(&self.article) == Some(address) {
+                self.lead = prepare(true).filter(|ready| is_a_lead(ready, options));
+            }
+            return;
+        }
+        for (picture, ready) in self.body.pictures.iter().zip(&mut self.prepared) {
+            if picture.address == address {
+                *ready = prepare(picture.opening);
+            }
+        }
+    }
+
+    /// Makes the book with the pictures that have been given.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BookTooLarge`] when the text alone is over the limit.
+    pub fn finish(self, options: &Options) -> Result<Clipping, Refusal> {
+        self.bind(options, Vec::new())
+    }
+
+    fn bind(self, options: &Options, mut notes: Vec<String>) -> Result<Clipping, Refusal> {
+        let Self {
+            article,
+            mut body,
+            title,
+            page,
+            identifier,
+            mut prepared,
+            mut lead,
+        } = self;
+        let language = article.language.clone().unwrap_or_else(|| "en".to_owned());
+        let site = article.site.clone().or_else(|| address::host_of(&page));
+        let source = article.canonical.as_deref().unwrap_or(&page);
+        let byline = byline_of(&article, &body, site.as_deref());
+        let date = article
+            .published
+            .as_deref()
+            .map(|date| book::spoken_date(date, &language))
+            .or_else(|| body.dateline.clone());
+        let opening = |lead: Option<&str>| {
+            book::opening(&book::Opening {
+                title: &title,
+                site: site.as_deref(),
+                dek: article.dek.as_deref(),
+                byline: byline.as_deref(),
+                date: date.as_deref(),
+                lead,
+            })
+        };
+        let closing = book::closing(source);
+
+        // Text first: it is the book. Pictures then join in page order for as
+        // long as they fit.
+        let lead_name = lead
+            .as_ref()
+            .map(|lead| format!("images/lead.{}", lead.extension));
+        let all_names = picture_names(&prepared);
+        let mut text = opening(lead_name.as_deref());
+        body::render_body(&body, &all_names, &mut text);
+        // The package, navigation, style sheet and archive headers.
+        let text_bytes = text.len() + closing.len() + book::STYLESHEET.len() + 16 * 1024;
+        if text_bytes > options.max_book_bytes {
+            return Err(Refusal::BookTooLarge {
+                bytes: text_bytes,
+                limit: options.max_book_bytes,
+            });
+        }
+        let over_budget = fit_pictures(
+            &mut lead,
+            &mut prepared,
+            options.max_book_bytes - text_bytes,
+        );
+        if over_budget > 0 {
+            notes.push(format!(
+                "Left out {} to keep the book under {}.",
+                pictures_word(over_budget),
+                megabytes(options.max_book_bytes)
+            ));
+        }
+
+        let names: Vec<Option<String>> = prepared
+            .iter()
+            .zip(all_names)
+            .map(|(picture, name)| picture.as_ref().and(name))
+            .collect();
+        body::settle(&mut body.nodes, &names);
+        let lead = lead.zip(lead_name);
+        // One file: the opening, the story under it, and the closing line. A
+        // file of its own for the opening would be a page of its own.
+        let mut article_xhtml = opening(lead.as_ref().map(|(_, name)| name.as_str()));
+        body::render_body(&body, &names, &mut article_xhtml);
+        article_xhtml.push_str(&closing);
+        let resources = picture_files(lead, prepared, &names, &article_xhtml);
+        let pictures = resources.len();
+
+        let epub = write_book(
+            &Publication {
                 title: title.clone(),
-                body: article_xhtml,
-            }],
-            resources,
-        },
-        options.max_book_bytes,
-    )?;
-    Ok(Clipping {
-        file_name: book::file_name(&title),
-        site,
-        title,
-        epub,
-        pictures,
-        letters: body::letters_kept(&body.nodes),
-        notes,
-    })
+                author: byline,
+                language,
+                publisher: site.clone(),
+                date: article.published.clone(),
+                source: Some(source.to_owned()),
+                identifier: Some(identifier),
+                modified: modified_time(options),
+                stylesheet: Some(book::STYLESHEET.to_owned()),
+                pages: vec![Page {
+                    title: title.clone(),
+                    body: article_xhtml,
+                }],
+                resources,
+            },
+            options.max_book_bytes,
+        )?;
+        Ok(Clipping {
+            file_name: book::file_name(&title),
+            site,
+            title,
+            epub,
+            pictures,
+            letters: body::letters_kept(&body.nodes),
+            notes,
+        })
+    }
 }
 
 fn has_words(nodes: &[body::Node]) -> bool {
@@ -1352,6 +1479,48 @@ mod tests {
                 body: self.0.as_bytes().to_vec(),
                 address: request.address.to_owned(),
             })
+        }
+    }
+
+    /// What the reader does in steps gives the same book as doing it at once.
+    #[test]
+    fn a_draft_that_is_given_its_pictures_becomes_the_same_book_as_a_clip() {
+        struct Photos(Vec<u8>);
+        impl Fetch for Photos {
+            fn fetch(&self, request: &Request<'_>) -> Result<Answer, String> {
+                Ok(Answer {
+                    body: self.0.clone(),
+                    address: request.address.to_owned(),
+                })
+            }
+        }
+        let photo = picture::tests::photograph(1600, 900, image::ImageFormat::Jpeg);
+        let options = Options {
+            modified: Some("2026-12-26T00:00:00Z".into()),
+            ..Options::default()
+        };
+        for figures in [
+            "<figure><img src=\"/crab.jpg\"><figcaption>A crab.</figcaption></figure>\
+             <figure><img src=\"/tide.jpg\"></figure>",
+            "",
+        ] {
+            let html = format!(
+                "<html><head><title>Tides</title>\
+                 <meta property=\"og:image\" content=\"https://example.com/shore.jpg\"></head>\
+                 <body><article><h1>Tides</h1>{}{figures}{}</article></body></html>",
+                paragraph(1),
+                paragraph(2).repeat(5)
+            );
+            let mut draft = draft(&html, PAGE).expect("an article");
+            let wanted = draft.wanted();
+            assert_eq!(wanted.len(), if figures.is_empty() { 1 } else { 2 });
+            for address in wanted {
+                draft.give(&address, &photo, &options);
+            }
+            let once = clip(&html, PAGE, &Photos(photo.clone()), &options);
+            let steps = draft.finish(&options);
+            assert_eq!(steps, once);
+            assert!(steps.is_ok_and(|book| book.pictures > 0));
         }
     }
 

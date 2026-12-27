@@ -683,6 +683,8 @@ pub mod action {
     pub const SELECTED_LOOKUP: &str = "reader-selected-lookup";
     /// Looks for the words picked out everywhere else in the book.
     pub const SELECTED_FIND: &str = "reader-selected-find";
+    /// Keeps a book that is only shown, see [`super::Reader::offer_keeping`].
+    pub const KEEP: &str = "reader-keep";
     /// Opens the search of this book: the places last found if there are
     /// any, the field to type in if not.
     pub const FIND: &str = "reader-find";
@@ -824,6 +826,8 @@ pub struct Reader {
     offers_sweeps: bool,
     /// Only the public article address, never an app's API endpoint.
     web_source: Option<String>,
+    /// For a book that is only shown and could be kept: whether it is.
+    kept: Option<bool>,
     /// The word a finger is being held to account for, while its screen is up.
     word: Option<word::Held>,
     /// The field a note on that word is typed into.
@@ -893,6 +897,7 @@ impl Reader {
             offers_copy: false,
             offers_sweeps: false,
             web_source: None,
+            kept: None,
             word: None,
             note: kobo_sdk::keyboard::TextEntry::new(),
             line_ends: if document.is_epub {
@@ -1965,6 +1970,13 @@ impl Reader {
         self.offers_sweeps = offered;
     }
 
+    /// Offers to keep a book that is gone once it is closed, or says that it
+    /// has been kept. Whoever opened it answers [`action::KEEP`] before it
+    /// reaches the reader, which has nowhere to put a book.
+    pub const fn offer_keeping(&mut self, kept: bool) {
+        self.kept = Some(kept);
+    }
+
     /// Offer the original page under Links and resolve its relative anchors.
     pub fn set_web_source(&mut self, url: &str) {
         self.web_source = kobo_sdk::is_web_url(url).then(|| url.to_owned());
@@ -2681,7 +2693,13 @@ impl Reader {
 
         // Keep the names short enough to read alongside one another. The
         // shelf gives the icon and its name the same touch target.
-        let mut row = vec![(
+        let mut row = Vec::new();
+        match self.kept {
+            Some(false) => row.push((action::KEEP.to_owned(), "Save article", Glyph::Download)),
+            Some(true) => row.push((action::KEEP.to_owned(), "In library", Glyph::Check)),
+            None => {}
+        }
+        row.push((
             action::BOOKMARK.to_owned(),
             if self.is_bookmarked() {
                 "Bookmarked"
@@ -2689,14 +2707,16 @@ impl Reader {
                 "Bookmark"
             },
             Glyph::Bookmark,
-        )];
+        ));
         if !self.markable().is_empty() {
             row.push((action::MARKING.to_owned(), "Mark text", Glyph::Tag));
         }
         // Offered only for a book that published its own contents. A button
         // that opens an empty list is a dead end somebody has to back out of,
-        // and the parts worked out from headings are not a contents list.
-        if !self.document.contents.is_empty() {
+        // and the parts worked out from headings are not a contents list. Nor
+        // is one with a single place in it, as an article has.
+        let is_article = self.kept.is_some() && self.document.contents.len() < 2;
+        if !self.document.contents.is_empty() && !is_article {
             row.push((action::CONTENTS.to_owned(), "Contents", Glyph::Book));
         }
         // Offered only where there is somewhere to go from, so the control

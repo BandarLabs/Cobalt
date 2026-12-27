@@ -1,0 +1,172 @@
+arial|16|400||Hello, World|86.84375|18.5
+arial|16|400||AVATAR To Yo|102.578125|18.5
+arial|16|400||fine office affluent|124.8359375|18.5
+arial|16|400||1234 A 1 1|75.6328125|18.5
+arial|16|400||The quick brown fox jumps over the lazy dog.|321.046875|18.5
+arial|16|400||“Quoted” — it’s…|123.296875|18.5
+arial|16|400||Tyre P. Yes. L’eau r, f. (V)|178.4765625|18.5
+arial|16|400||Привет мир|86.6328125|18.5
+arial|16|400||café naïve Ångström|146.7421875|18.5
+arial|16|400||-|5.328125|18.5
+arial|16|400||a  b|26.6875|18.5
+arial|16|700||Hello, World|93.0390625|18.5
+arial|16|700||AVATAR To Yo|108.1328125|18.5
+arial|16|700||fine office affluent|137.78125|18.5
+arial|16|700||1234 A 1 1|77.09375|18.5
+arial|16|700||The quick brown fox jumps over the lazy dog.|346.7109375|18.5
+arial|16|700||“Quoted” — it’s…|135.40625|18.5
+arial|16|700||Tyre P. Yes. L’eau r, f. (V)|185.875|18.5
+arial|16|700||Привет мир|93.1484375|18.5
+arial|16|700||café naïve Ångström|157.3828125|18.5
+arial|16|700||-|5.328125|18.5
+arial|16|700||a  b|27.5625|18.5
+arial|16|400|italic|Hello, World|87.1328125|18.5
+arial|16|400|italic|AVATAR To Yo|104.3671875|18.5
+arial|16|400|italic|fine office affluent|125.4140625|18.5
+arial|16|400|italic|1234 A 1 1|76.2109375|18.5
+arial|16|400|italic|The quick brown fox jumps over the lazy dog.|321.046875|18.5
+arial|16|400|italic|“Quoted” — it’s…|123.296875|18.5
+arial|16|400|italic|Tyre P. Yes. L’eau r, f. (V)|178.7578125|18.5
+arial|16|400|italic|Привет мир|92.6484375|18.5
+arial|16|400|italic|café naïve Ångström|146.7421875|18.5
+arial|16|400|italic|-|5.328125|18.5
+arial|16|400|italic|a  b|26.6875|18.5
+arial|13|400||Hello, World|70.5625|15.5
+arial|13|400||AVATAR To Yo|83.3515625|15.5
+arial|13|400||fine office affluent|101.4296875|15.5
+arial|13|400||1234 A 1 1|61.453125|15.5
+arial|13|400||The quick brown fox jumps over the lazy dog.|260.8515625|15.5
+arial|13|400||“Quoted” — it’s…|100.1796875|15.5
+arial|13|400||Tyre P. Yes. L’eau r, f. (V)|145.015625|15.5
+arial|13|400||Привет мир|70.390625|15.5
+arial|13|400||café naïve Ångström|119.234375|15.5
+arial|13|400||-|4.3359375|15.5
+arial|13|400||a  b|21.6875|15.5
+arial|27.5|400||Hello, World|149.265625|32
+arial|27.5|400||AVATAR To Yo|176.3125|32
+arial|27.5|400||fine office affluent|214.5625|32
+arial|27.5|400||1234 A 1 1|130|32
+arial|27.5|400||The quick brown fox jumps over the lazy dog.|551.8046875|32
+arial|27.5|400||“Quoted” — it’s…|211.921875|32
+arial|27.5|400||Tyre P. Yes. L’eau r, f. (V)|306.7578125|32
+arial|27.5|400||Привет мир|148.90625|32
+arial|27.5|400||café naïve Ångström|252.21875|32
+arial|27.5|400||-|9.1640625|32
+arial|27.5|400||a  b|45.875|32
+literata|16|400||Hello, World|97.046875|24
+literata|16|400||AVATAR To Yo|109.328125|24
+literata|16|400||fine office affluent|141.015625|24
+literata|16|400||1234 A 1 1|66.421875|24
+literata|16|400||The quick brown fox jumps over the lazy dog.|343.84375|24
+literata|16|400||“Quoted” — it’s…|130.546875|24
+literata|16|400||Tyre P. Yes. L’eau r, f. (V)|183.96875|24
+literata|16|400||café naïve Ångström|154.7890625|24
+literata|16|400||-|5.6640625|24
+literata|16|400||a  b|24.7421875|24
+literata|16|700||Hello, World|100.65625|24
+literata|16|700||AVATAR To Yo|111.3671875|24
+literata|16|700||fine office affluent|147.6640625|24
+literata|16|700||1234 A 1 1|67.765625|24
+literata|16|700||The quick brown fox jumps over the lazy dog.|357.4609375|24
+literata|16|700||“Quoted” — it’s…|134.2734375|24
+literata|16|700||Tyre P. Yes. L’eau r, f. (V)|190.2109375|24
+literata|16|700||café naïve Ångström|161.328125|24
+literata|16|700||-|5.5234375|24
+literata|16|700||a  b|25.5078125|24
+literata|16|400|italic|Hello, World|88.9609375|24
+literata|16|400|italic|AVATAR To Yo|101.1875|24
+literata|16|400|italic|fine office affluent|133.234375|24
+literata|16|400|italic|1234 A 1 1|63.984375|24
+literata|16|400|italic|The quick brown fox jumps over the lazy dog.|321.96875|24
+literata|16|400|italic|“Quoted” — it’s…|123.3125|24
+literata|16|400|italic|Tyre P. Yes. L’eau r, f. (V)|172.2109375|24
+literata|16|400|italic|café naïve Ångström|148.4375|24
+literata|16|400|italic|-|5.6484375|24
+literata|16|400|italic|a  b|24.2734375|24
+literata|13|400||Hello, World|78.8515625|19.5
+literata|13|400||AVATAR To Yo|88.8359375|19.5
+literata|13|400||fine office affluent|114.5703125|19.5
+literata|13|400||1234 A 1 1|53.96875|19.5
+literata|13|400||The quick brown fox jumps over the lazy dog.|279.375|19.5
+literata|13|400||“Quoted” — it’s…|106.0703125|19.5
+literata|13|400||Tyre P. Yes. L’eau r, f. (V)|149.4765625|19.5
+literata|13|400||café naïve Ångström|125.765625|19.5
+literata|13|400||-|4.609375|19.5
+literata|13|400||a  b|20.1015625|19.5
+literata|27.5|400||Hello, World|166.7890625|41
+literata|27.5|400||AVATAR To Yo|187.9140625|41
+literata|27.5|400||fine office affluent|242.359375|41
+literata|27.5|400||1234 A 1 1|114.15625|41
+literata|27.5|400||The quick brown fox jumps over the lazy dog.|590.9765625|41
+literata|27.5|400||“Quoted” — it’s…|224.375|41
+literata|27.5|400||Tyre P. Yes. L’eau r, f. (V)|316.1953125|41
+literata|27.5|400||café naïve Ångström|266.0390625|41
+literata|27.5|400||-|9.7421875|41
+literata|27.5|400||a  b|42.515625|41
+dejavu sans mono|16|400||Hello, World|115.59375|19
+dejavu sans mono|16|400||AVATAR To Yo|115.59375|19
+dejavu sans mono|16|400||fine office affluent|192.65625|19
+dejavu sans mono|16|400||1234 A 1 1|96.328125|19
+dejavu sans mono|16|400||The quick brown fox jumps over the lazy dog.|423.84375|19
+dejavu sans mono|16|400||“Quoted” — it’s…|154.125|19
+dejavu sans mono|16|400||Tyre P. Yes. L’eau r, f. (V)|269.71875|19
+dejavu sans mono|16|400||Привет мир|96.328125|19
+dejavu sans mono|16|400||café naïve Ångström|183.0234375|19
+dejavu sans mono|16|400||-|9.6328125|19
+dejavu sans mono|16|400||a  b|38.53125|19
+dejavu sans mono|16|700||Hello, World|115.59375|19
+dejavu sans mono|16|700||AVATAR To Yo|115.59375|19
+dejavu sans mono|16|700||fine office affluent|192.65625|19
+dejavu sans mono|16|700||1234 A 1 1|96.328125|19
+dejavu sans mono|16|700||The quick brown fox jumps over the lazy dog.|423.84375|19
+dejavu sans mono|16|700||“Quoted” — it’s…|154.125|19
+dejavu sans mono|16|700||Tyre P. Yes. L’eau r, f. (V)|269.71875|19
+dejavu sans mono|16|700||Привет мир|96.328125|19
+dejavu sans mono|16|700||café naïve Ångström|183.0234375|19
+dejavu sans mono|16|700||-|9.6328125|19
+dejavu sans mono|16|700||a  b|38.53125|19
+dejavu sans mono|16|400|italic|Hello, World|115.59375|19
+dejavu sans mono|16|400|italic|AVATAR To Yo|115.59375|19
+dejavu sans mono|16|400|italic|fine office affluent|192.65625|19
+dejavu sans mono|16|400|italic|1234 A 1 1|96.328125|19
+dejavu sans mono|16|400|italic|The quick brown fox jumps over the lazy dog.|423.84375|19
+dejavu sans mono|16|400|italic|“Quoted” — it’s…|154.125|19
+dejavu sans mono|16|400|italic|Tyre P. Yes. L’eau r, f. (V)|269.71875|19
+dejavu sans mono|16|400|italic|Привет мир|96.328125|19
+dejavu sans mono|16|400|italic|café naïve Ångström|183.0234375|19
+dejavu sans mono|16|400|italic|-|9.6328125|19
+dejavu sans mono|16|400|italic|a  b|38.53125|19
+dejavu sans mono|13|400||Hello, World|93.921875|15
+dejavu sans mono|13|400||AVATAR To Yo|93.921875|15
+dejavu sans mono|13|400||fine office affluent|156.5390625|15
+dejavu sans mono|13|400||1234 A 1 1|78.2734375|15
+dejavu sans mono|13|400||The quick brown fox jumps over the lazy dog.|344.375|15
+dejavu sans mono|13|400||“Quoted” — it’s…|125.2265625|15
+dejavu sans mono|13|400||Tyre P. Yes. L’eau r, f. (V)|219.1484375|15
+dejavu sans mono|13|400||Привет мир|78.2734375|15
+dejavu sans mono|13|400||café naïve Ångström|148.7109375|15
+dejavu sans mono|13|400||-|7.828125|15
+dejavu sans mono|13|400||a  b|31.3125|15
+dejavu sans mono|27.5|400||Hello, World|198.6796875|32
+dejavu sans mono|27.5|400||AVATAR To Yo|198.6796875|32
+dejavu sans mono|27.5|400||fine office affluent|331.1328125|32
+dejavu sans mono|27.5|400||1234 A 1 1|165.5703125|32
+dejavu sans mono|27.5|400||The quick brown fox jumps over the lazy dog.|728.484375|32
+dejavu sans mono|27.5|400||“Quoted” — it’s…|264.90625|32
+dejavu sans mono|27.5|400||Tyre P. Yes. L’eau r, f. (V)|463.5859375|32
+dejavu sans mono|27.5|400||Привет мир|165.5703125|32
+dejavu sans mono|27.5|400||café naïve Ångström|314.578125|32
+dejavu sans mono|27.5|400||-|16.5625|32
+dejavu sans mono|27.5|400||a  b|66.2265625|32
+noto sans arabic,arial|16|400||مرحبا بالعالم|77.09375|34
+noto sans arabic,arial|16|400||السلام عليكم ١٢٣|104.7578125|34
+noto sans arabic,arial|16|400||لا إله|29.21875|34
+noto sans hebrew,arial|16|400||שלום עולם|73.5546875|21.5
+noto sans hebrew,arial|16|400||שָׁלוֹם|35.6328125|21.5
+noto sans devanagari,arial|16|400||नमस्ते दुनिया|72.7265625|21
+noto sans devanagari,arial|16|400||क्षत्रिय|33.6484375|21
+noto sans devanagari,arial|16|400||हिन्दी में|43.78125|21
+noto sans sc,arial|16|400||漢字かな交じり文|128|23
+noto sans tamil,arial|16|400||தமிழ் மொழி|105.3125|20
+noto sans bengali,arial|16|400||বাংলা ভাষা|71.09375|21
+arial,dejavu sans mono|16|400||→ ✓ ★ ok|65.5|19

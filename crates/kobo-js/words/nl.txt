@@ -1,0 +1,136 @@
+%relative
+0=nu;1over # seconde|5over # seconden;1# seconde geleden|5# seconden geleden
+0=nu;over # sec.;# sec. geleden
+0=nu;over # sec.;# sec. geleden
+0=binnen een minuut;1over # minuut|5over # minuten;1# minuut geleden|5# minuten geleden
+0=binnen een minuut;over # min.;# min. geleden
+0=binnen een minuut;over # min.;# min. geleden
+0=binnen een uur;over # uur;# uur geleden
+0=binnen een uur;over # uur;# uur geleden
+0=binnen een uur;over # uur;# uur geleden
+-2=eergisteren|-1=gisteren|0=vandaag|1=morgen|2=overmorgen;1over # dag|5over # dagen;1# dag geleden|5# dagen geleden
+-2=eergisteren|-1=gisteren|0=vandaag|1=morgen|2=overmorgen;1over # dag|5over # dgn;1# dag geleden|5# dgn geleden
+-2=eergisteren|-1=gisteren|0=vandaag|1=morgen|2=overmorgen;1over # dag|5over # dgn;1# dag geleden|5# dgn geleden
+-1=vorige week|0=deze week|1=volgende week;1over # week|5over # weken;1# week geleden|5# weken geleden
+-1=vorige week|0=deze week|1=volgende week;1over # week|5over # weken;1# week geleden|5# weken geleden
+-1=vorige week|0=deze week|1=volgende week;1over # week|5over # weken;1# week geleden|5# weken geleden
+-1=vorige maand|0=deze maand|1=volgende maand;1over # maand|5over # maanden;1# maand geleden|5# maanden geleden
+-1=vorige maand|0=deze maand|1=volgende maand;1over # maand|5over # maanden;1# maand geleden|5# maanden geleden
+-1=vorige maand|0=deze maand|1=volgende maand;1over # maand|5over # maanden;1# maand geleden|5# maanden geleden
+-1=vorig kwartaal|0=dit kwartaal|1=volgend kwartaal;1over # kwartaal|5over # kwartalen;1# kwartaal geleden|5# kwartalen geleden
+-1=vorig kwartaal|0=dit kwartaal|1=volgend kwartaal;over # kwart.;# kwart. geleden
+-1=vorig kwartaal|0=dit kwartaal|1=volgend kwartaal;over # kw.;# kw. geleden
+-1=vorig jaar|0=dit jaar|1=volgend jaar;over # jaar;# jaar geleden
+-1=vorig jaar|0=dit jaar|1=volgend jaar;over # jaar;# jaar geleden
+-1=vorig jaar|0=dit jaar|1=volgend jaar;over # jaar;# jaar geleden
+%units
+1# acre|5# acres
+1# bit|5# bits
+# byte
+1# graad Celsius|5# graden Celsius;# °C;#°
+# centimeter;# cm
+1# dag|5# dagen;1# dag|5# dagen;# d
+1# booggraad|5# booggraden;#°
+1# graad Fahrenheit|5# graden Fahrenheit;# °F;#°F
+# fluid ounce;# fl oz
+# voet;# ft
+# gallon;# gal
+1# gigabit|5# gigabits;# Gb
+# gigabyte;# GB
+# gram;# g
+# hectare;# ha
+# uur;# uur;# u
+1# inch|5# inches;# in;#″
+1# kilobit|5# kilobits;# kb
+# kilobyte;# kB
+# kilogram;# kg
+# kilometer;# km
+# liter;# l
+1# megabit|5# megabits;# Mb
+# megabyte;# MB
+# meter;# m
+1# microseconde|5# microseconden;# μs
+# mijl;# mi
+# Scandinavische mijl;# smi
+# milliliter;# ml
+# millimeter;# mm
+1# milliseconde|5# milliseconden;# ms
+1# minuut|5# minuten;# min;# m
+1# maand|5# maanden;# mnd;# m
+1# nanoseconde|5# nanoseconden;# ns
+# ounce;# oz
+# procent;#%
+# petabyte;# PB
+# pound;# lb
+1# seconde|5# seconden;# sec;# s
+# stone;# st
+1# terabit|5# terabits;# Tb
+# terabyte;# TB
+1# week|5# weken;1# wk|5# wkn;# w
+1# yard|5# yards;# yd
+# jaar;# jr
+%per
+@ per 
+=;@/acre;@/acre
+=;@/bit;@/bit
+=
+=
+=
+=;@/dag;=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;=;@/in
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/wk;=
+=
+=
+%speeds
+# kilometer per uur;# km/u
+# liter per kilometer;# l/km
+# meter per seconde;# m/s
+# mijl per gallon;# mpg
+# mijl per uur;# mi/h
+%dates
+ce=na Christus/n.Chr./n.C.
+bce=voor Christus/v.Chr./v.C.
+cop=AM
+ah=Saʻna Hizjria/AH/AH
+broc=voor R.O.C.
+islamic=Moeharram,Safar,Rabiʻa al awal,Rabiʻa al thani,Joemadʻal awal,Joemadʻal thani,Rajab,Sjaʻaban,Ramadan,Sjawal,Doe al kaʻaba,Doe al hizja
+islamic.short=Moeh.,Saf.,Rab. I,Rab. II,Joem. I,Joem. II,Raj.,Sja.,Ram.,Sjaw.,Doe al k.,Doe al h.
+hebrew=Tisjrie,Chesjwan,Kislev,Tevet,Sjevat,Adar A,Adar,Nisan,Ijar,Sivan,Tammoez,Av,Elloel,Adar B
+coptic=Tut,Babah,Hatur,Kiyahk,Tubah,Amshir,Baramhat,Baramundah,Bashans,Ba’unah,Abib,Misra,Nasi
+ethiopic=Mäskäräm,Teqemt,Hedar,Tahsas,T’er,Yäkatit,Mägabit,Miyazya,Genbot,Säne,Hamle,Nähase,Pagumän
+indian=Chaitra,Vaishakha,Jyeshtha,Aashaadha,Shraavana,Bhaadrapada,Ashvina,Kaartika,Agrahayana,Pausha,Maagha,Phaalguna

@@ -1,0 +1,165 @@
+use super::*;
+
+fn flex(tracks: Tracks) -> Style {
+    Style {
+        display: Display::Flex,
+        tracks: Some(Rc::new(tracks)),
+        ..block()
+    }
+}
+fn item(grow: f32, shrink: f32, basis: Len) -> Style {
+    Style {
+        tracks: Some(Rc::new(Tracks {
+            grow,
+            shrink,
+            basis,
+            ..Tracks::default()
+        })),
+        ..block()
+    }
+}
+/// A page of a flexible box with these in it.
+fn page(look: Style, items: &[Style]) -> (Page, Id, Vec<Id>) {
+    let mut p = Page::new(block());
+    let f = p.add(p.root, look);
+    let all = items.iter().map(|s| p.add(f, s.clone())).collect();
+    (p, f, all)
+}
+fn all(p: &mut Page, ids: &[Id]) -> Vec<[f32; 4]> {
+    ids.iter().map(|&i| p.at(i)).collect()
+}
+
+#[test]
+fn a_gap_stays_where_an_automatic_margin_takes_the_rest() {
+    let mut last = sized(20.0, 10.0);
+    last.margin[3] = Len::Auto;
+    let mut look = flex(Tracks::default());
+    look.gap = [Len::Px(5.0); 2];
+    // The second is as wide as what the gaps leave.
+    let mut wide = sized(0.0, 10.0);
+    wide.size[0] = Len::Auto;
+    wide.tracks = item(1.0, 1.0, Len::Px(0.0)).tracks;
+    let (mut p, _, k) = page(look.clone(), &[sized(20.0, 10.0), last.clone()]);
+    assert_eq!(
+        all(&mut p, &k),
+        [[0.0, 0.0, 20.0, 10.0], [80.0, 0.0, 20.0, 10.0]]
+    );
+    let (mut p, _, k) = page(look, &[sized(20.0, 10.0), wide, last]);
+    assert_eq!(p.at(k[1]), [25.0, 0.0, 50.0, 10.0]);
+    assert_eq!(p.at(k[2]), [80.0, 0.0, 20.0, 10.0]);
+}
+
+#[test]
+fn items_do_not_shrink_under_their_longest_word_unless_told_to() {
+    let mut narrow = item(0.0, 1.0, Len::Px(80.0));
+    let (mut p, _, k) = page(flex(Tracks::default()), &[narrow.clone(), narrow.clone()]);
+    p.text(k[0], "abcdef gh");
+    assert_eq!(p.at(k[0]), [0.0, 0.0, 60.0, 20.0]);
+    assert_eq!(p.at(k[1]), [60.0, 0.0, 40.0, 20.0]);
+    narrow.min[0] = Len::ZERO;
+    let (mut p, _, k) = page(flex(Tracks::default()), &[narrow.clone(), narrow]);
+    p.text(k[0], "abcdef gh");
+    assert_eq!(p.at(k[0]), [0.0, 0.0, 50.0, 20.0]);
+}
+
+#[test]
+fn a_flexible_box_in_a_column_is_no_wider_than_the_column() {
+    let column = flex(Tracks {
+        direction: FlexDirection::Column,
+        ..Tracks::default()
+    });
+    let (mut p, f, k) = page(column, &[flex(Tracks::default())]);
+    let text = p.add(k[0], block());
+    p.text(text, "abc def ghi jkl");
+    assert_eq!(p.at(k[0]), [0.0, 0.0, 100.0, 20.0]);
+    assert_eq!(p.at(f), [0.0, 0.0, 100.0, 20.0]);
+}
+
+#[test]
+fn lines_share_the_height_that_is_left_and_may_go_up_the_page() {
+    let look = |wrap, align_content| {
+        let mut s = flex(Tracks {
+            wrap,
+            align_content,
+            ..Tracks::default()
+        });
+        s.size[1] = Len::Px(60.0);
+        s
+    };
+    let three = [sized(60.0, 10.0), sized(60.0, 10.0), sized(40.0, 20.0)];
+    let tops = |wrap, content| {
+        let (mut p, _, k) = page(look(wrap, content), &three);
+        all(&mut p, &k).iter().map(|r| r[1]).collect::<Vec<_>>()
+    };
+    // Lines of 10 and 20 leave 30, half of it for each.
+    assert_eq!(tops(FlexWrap::Wrap, None), [0.0, 25.0, 25.0]);
+    assert_eq!(
+        tops(FlexWrap::Wrap, Some(AlignContent::SpaceBetween)),
+        [0.0, 40.0, 40.0]
+    );
+    // Upward each stands at the lower edge of its line.
+    assert_eq!(
+        tops(FlexWrap::WrapReverse, Some(AlignContent::FlexStart)),
+        [50.0, 40.0, 30.0]
+    );
+    assert_eq!(
+        tops(FlexWrap::WrapReverse, Some(AlignContent::Start)),
+        [20.0, 10.0, 0.0]
+    );
+}
+
+#[test]
+fn what_does_not_fit_sticks_out_at_the_end_and_not_on_both_sides() {
+    let rigid = |w: f32| Style {
+        tracks: item(0.0, 0.0, Len::Auto).tracks,
+        ..sized(w, 10.0)
+    };
+    let look = |justify_content| {
+        flex(Tracks {
+            justify_content: Some(justify_content),
+            ..Tracks::default()
+        })
+    };
+    let first = |c| {
+        let (mut p, _, k) = page(look(c), &[rigid(80.0), rigid(60.0)]);
+        p.at(k[0])[0]
+    };
+    assert_eq!(first(AlignContent::SpaceAround), 0.0);
+    assert_eq!(first(AlignContent::SpaceBetween), 0.0);
+    // Asked for by name, it is in the middle all the same.
+    assert_eq!(first(AlignContent::Center), -20.0);
+    assert_eq!(first(AlignContent::FlexEnd), -40.0);
+}
+
+#[test]
+fn a_row_asks_for_no_more_than_its_items_may_take() {
+    // One item starts at 30 and may not grow, whatever is in it.
+    let mut p = Page::new(block());
+    let f = p.add(
+        p.root,
+        Style {
+            float: Float::Left,
+            ..flex(Tracks::default())
+        },
+    );
+    let a = p.add(f, item(0.0, 1.0, Len::Px(30.0)));
+    p.text(a, "ab cd ef");
+    let b = p.add(f, sized(10.0, 10.0));
+    assert_eq!(p.at(f), [0.0, 0.0, 40.0, 30.0]);
+    assert_eq!(p.at(b), [30.0, 0.0, 10.0, 10.0]);
+}
+
+#[test]
+fn an_item_with_a_shape_is_not_made_narrower_than_its_height_asks_for() {
+    let mut p = Page::new(flex(Tracks::default()));
+    let mut look = sized(0.0, 40.0);
+    look.size[0] = Len::Auto;
+    look.ratio = Some((1.0, false));
+    let a = p.add(p.root, look.clone());
+    let b = p.add(p.root, sized(90.0, 10.0));
+    assert_eq!(p.at(a)[2], 40.0);
+    assert_eq!(p.at(b)[2], 60.0);
+    look.min[0] = Len::Px(0.0);
+    p.flow.set_look(a, Look::new(look));
+    assert!(p.at(a)[2] < 35.0);
+}

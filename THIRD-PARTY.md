@@ -26,6 +26,7 @@ cargo metadata --format-version 1 --all-features
 | Apache-2.0 and Unicode-3.0 | `idna_mapping`, whose tables are made from the Unicode data files |
 | GPL-3.0-or-later | `shakmaty`, `kobo-stockfish` |
 | Zlib | `foldhash` |
+| Unicode-3.0 | `icu_collections`, `icu_locale`, `icu_locale_core`, `icu_locale_data`, `icu_provider`, `icu_segmenter`, `icu_segmenter_data`, `litemap`, `potential_utf`, `tinystr`, `writeable`, `yoke`, `zerofrom`, `zerotrie`, `zerovec` |
 
 Proc-macro and build-script crates (`unicode-ident` and its dependents, `cc`,
 and similar) run at compile time only; no code from them ships in a binary, so
@@ -127,6 +128,15 @@ shows both paths. Their notices are in `licenses/LICENSE-Rust-dependencies.txt`.
 reader may not start another. `vendor/jpeg-decoder/COBALT-CHANGES.md` lists the
 change, and the copy keeps both licences.
 
+## AVIF decoder
+
+`heifer-av1-dec` 1.10.0 (MIT or Apache-2.0) is built from a copy in
+`vendor/heifer-av1-dec` that builds with this project's compiler and can leave
+out what a small grey picture does not show.
+`vendor/heifer-av1-dec/COBALT-CHANGES.md` lists the changes, and the copy keeps
+both licences. Its one dependency is `bytemuck` (Zlib, Apache-2.0 or MIT),
+which the drawing library uses too.
+
 ## Bundled content
 
 | Application | Content | Terms |
@@ -184,6 +194,7 @@ the artifacts that contain them.
 | Noto Sans Bengali, Gujarati, Gurmukhi, Kannada, Malayalam, Tamil and Telugu | SIL Open Font License 1.1 | `crates/kobo-text/fonts/indic/OFL.txt` and `crates/kobo-text/fonts/indic/README.md` |
 | Cobalt Han (Noto Sans SC subset) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-Cobalt-Han.txt` and `crates/kobo-text/fonts/subset_han.py` |
 | Cobalt Japanese (derived Noto Sans CJK JP subset) | SIL Open Font License 1.1 | `licenses/LICENSE-Cobalt-Japanese-font.txt`; source and deterministic subset recipe in `licenses/SOURCE-Cobalt-Japanese-font.md` |
+| KaTeX formula fonts, in books and Browse, from the package `ratex-katex-fonts` (MIT) | SIL Open Font License 1.1 | `licenses/LICENSE-Formula-fonts.txt` |
 
 Both licences permit embedding and redistribution. The OFL forbids selling the font on
 its own and requires the reserved name to be kept, which embedding does not
@@ -205,6 +216,34 @@ header with the copyright and licence notice; the notices are also in
 Patterns for other languages are not included. Several are under terms that
 need separate review, and those languages fall back to choosing whole-word
 line breaks without hyphens.
+
+## Fonts and locale data of Browse
+
+Browse paints web pages with Liberation Sans, whose letters are as wide as
+those of the faces most pages ask for. It is under the SIL Open Font License
+1.1, see `licenses/LICENSE-LiberationSans.txt`; the files are in
+`crates/kobo-paint/fonts`.
+
+For emoji, signs, mathematics and scripts that Liberation Sans lacks, among
+them Korean, Thai, Khmer, Burmese and Tibetan, it has fourteen subsets of the
+Noto fonts under the same licence, see `crates/kobo-text/fonts/world/OFL.txt`.
+What each has and how it is made is in `crates/kobo-text/fonts/NOTO-SUBSETS.md`.
+
+Where a line of Thai, Lao, Khmer or Burmese may end is found with the word
+lists of `icu_segmenter`, under the Unicode License v3.
+
+The script engine (`crates/kobo-js`) carries names of months, units, eras,
+currencies and languages, and patterns for numbers and dates, taken from the
+Unicode locale data (CLDR). They are under the Unicode License v3, see
+`licenses/LICENSE-Unicode-locale-data.txt`.
+
+Which addresses belong to one owner, and so which site a cookie is for, is
+told by the Public Suffix List of publicsuffix.org, unmodified in
+`crates/kobo-page/data/public_suffix_list.dat`, and by `suffixes.txt` beside
+it, which is made from it. Both are under the Mozilla Public License 2.0.
+
+Files packed with Brotli are read with the word list that RFC 7932 defines in
+its Appendix A, in `crates/kobo-paint/data/brotli-words.bin`.
 
 ## Flashcards host conversion
 

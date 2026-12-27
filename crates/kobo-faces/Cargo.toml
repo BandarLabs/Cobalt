@@ -1,0 +1,11 @@
+[package]
+name = "kobo-faces"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "The font files that come with Cobalt, each of them once."
+
+[lints]
+workspace = true
