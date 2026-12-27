@@ -19,6 +19,74 @@ pub fn eviction<T: Copy + Ord>(
         .map(|(index, _)| index)
 }
 
+/// The applications a chain of tapped links passed through, first to last,
+/// so that Back walks out the way the owner walked in.
+///
+/// One remembered application was enough while links only ever led to the
+/// browser. Now a story tapped in a feed can open in the browser, a link on
+/// that page in a third application, and "Open page in Browse" there leads
+/// back into the browser, so what is remembered is the whole way.
+///
+/// It belongs to the application on the panel and ends with the visit. An
+/// application opened from Home starts with an empty one.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Visit(Vec<u64>);
+
+impl Visit {
+    /// The visit of `opened`, reached by a link in `sender`, whose own visit
+    /// this is.
+    ///
+    /// Opening an application already on the way is going back to it, not a
+    /// step further: the browser reached again from the application it opened
+    /// is the browser the owner left. Counting it twice would have Back go
+    /// round the two of them and never out.
+    #[must_use]
+    pub fn onward(&self, sender: u64, opened: u64) -> Self {
+        let mut way = self.0.clone();
+        way.push(sender);
+        if let Some(before) = way.iter().position(|app| *app == opened) {
+            way.truncate(before);
+        }
+        Self(way)
+    }
+
+    /// Where Back leads, and the visit to take up there: the nearest
+    /// application on the way that is still running. `None` when none is,
+    /// which means Home.
+    #[must_use]
+    pub fn back(&self, running: impl Fn(u64) -> bool) -> Option<(u64, Self)> {
+        let at = self.0.iter().rposition(|app| running(*app))?;
+        Some((self.0[at], Self(self.0[..at].to_vec())))
+    }
+}
+
+/// How long after a tap reaches an application a link it asks for is still
+/// taken to be that tap's doing. Generous, because a reader with one core can
+/// be seconds behind a finger, and it is spent on the first link either way.
+pub const TAP_LASTS: Duration = Duration::from_secs(10);
+
+/// The last tap an application was given and has not yet spent on a link.
+///
+/// Another application is opened only by a person. A page that redirects,
+/// refreshes itself or runs a script gets no tap, so whatever it does is left
+/// in the browser.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tap(Option<u64>);
+
+impl Tap {
+    pub fn given(&mut self, now_millis: u64) {
+        self.0 = Some(now_millis);
+    }
+
+    /// Whether a tap stands behind what the application asks now. One tap
+    /// answers for one link.
+    pub fn spend(&mut self, now_millis: u64) -> bool {
+        self.0.take().is_some_and(|given| {
+            Duration::from_millis(now_millis.saturating_sub(given)) <= TAP_LASTS
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackRoute {
     Deliver,
@@ -145,6 +213,47 @@ mod tests {
         }
         assert_eq!(route(true, false, false), BackRoute::Leave);
         assert_eq!(route(true, true, false), BackRoute::Offer);
+    }
+
+    #[test]
+    fn back_walks_out_through_every_app_a_chain_of_links_came_through() {
+        let all = |_| true;
+        // A feed (2) opens the browser (3), which opens a third app (4).
+        let browser = Visit::default().onward(2, 3);
+        let third = browser.onward(3, 4);
+        let (to, visit) = third.back(all).unwrap();
+        assert_eq!((to, &visit), (3, &browser));
+        let (to, visit) = visit.back(all).unwrap();
+        assert_eq!((to, &visit), (2, &Visit::default()));
+        assert_eq!(visit.back(all), None);
+    }
+
+    #[test]
+    fn opening_the_page_in_the_browser_after_all_does_not_make_back_go_round() {
+        let browser = Visit::default().onward(2, 3);
+        let third = browser.onward(3, 4);
+        assert_eq!(third.onward(4, 3), browser);
+        // Reached from Home instead, the app is a step on the way back.
+        let browser = Visit::default().onward(4, 3);
+        assert_eq!(browser.back(|_| true), Some((4, Visit::default())));
+    }
+
+    #[test]
+    fn an_app_stopped_on_the_way_is_stepped_over() {
+        let visit = Visit::default().onward(2, 3).onward(3, 4);
+        assert_eq!(visit.back(|app| app != 3), Some((2, Visit::default())));
+        assert_eq!(visit.back(|_| false), None);
+    }
+
+    #[test]
+    fn one_tap_answers_for_one_link_and_not_for_long() {
+        let mut tap = Tap::default();
+        assert!(!tap.spend(0));
+        tap.given(1_000);
+        assert!(tap.spend(1_500));
+        assert!(!tap.spend(1_500));
+        tap.given(1_000);
+        assert!(!tap.spend(11_001));
     }
 
     #[test]

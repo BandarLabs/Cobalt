@@ -32,6 +32,7 @@ mod bundled_pair_adapter;
 mod css_stage;
 mod downloads;
 mod forms;
+mod handoff;
 #[cfg(test)]
 mod hn_tests;
 mod image_supply;
@@ -303,6 +304,29 @@ enum WebEntry {
     At(usize),
 }
 
+impl WebEntry {
+    /// Where this entry stands once a page has been added to the history,
+    /// which was at `before` and is now at `after`.
+    fn moved(self, go: &Go, before: usize, after: usize) -> Self {
+        match self {
+            Self::Opening => Self::At(after),
+            // At capacity the oldest entry slides out of history.
+            Self::At(start) if !matches!(go, Go::Stay) && before == after => {
+                Self::At(start.saturating_sub(1))
+            }
+            at @ Self::At(_) => at,
+        }
+    }
+
+    /// Whether `position` is this entry or one after it.
+    fn reached(self, position: usize) -> bool {
+        match self {
+            Self::Opening => true,
+            Self::At(start) => position >= start,
+        }
+    }
+}
+
 #[derive(PartialEq, Eq)]
 enum LibraryState {
     Loading,
@@ -314,6 +338,8 @@ struct Browser {
     history: History,
     /// History depth at which Back returns to the app that opened this link.
     web_entry: Option<WebEntry>,
+    /// Links another application may open instead.
+    handoff: handoff::Handoff,
     /// One small painted index, so Back returns to the links in their original order.
     previous_index: Option<IndexSnapshot>,
     downloads: downloads::Downloads,
@@ -384,6 +410,7 @@ impl Default for Browser {
         Self {
             history: History::new(),
             web_entry: None,
+            handoff: handoff::Handoff::default(),
             previous_index: None,
             downloads: downloads::Downloads::default(),
             companion: renderer::Companion::default(),
@@ -468,17 +495,50 @@ impl Browser {
     fn navigate(&mut self, url: Url) -> Go {
         let before = self.history.position();
         let go = self.history.navigate(url);
-        self.web_entry = match self.web_entry {
-            Some(WebEntry::Opening) => Some(WebEntry::At(self.history.position())),
-            // At capacity the oldest entry slides out of history.
-            Some(WebEntry::At(start))
-                if !matches!(go, Go::Stay) && before == self.history.position() =>
-            {
-                Some(WebEntry::At(start.saturating_sub(1)))
-            }
-            other => other,
-        };
+        let after = self.history.position();
+        self.web_entry = self.web_entry.map(|entry| entry.moved(&go, before, after));
+        if let Some(kept) = self.handoff.kept_entry() {
+            *kept = kept.moved(&go, before, after);
+        }
         go
+    }
+
+    /// Asks who opens a link somebody tapped on the page. True when the
+    /// answer is awaited; it comes to [`KoboApp::on_open_url`], or not at all
+    /// when another application has taken the panel.
+    fn offer_link(&mut self, context: &mut Context, target: &Url) -> bool {
+        if self.downloads.busy() {
+            return false;
+        }
+        let page = self.loaded.as_ref().map(|loaded| &loaded.url);
+        let position = self.history.position();
+        self.handoff
+            .ask(context, page, position, &target.upgraded())
+    }
+
+    /// Pictures of the page on screen that found every task taken.
+    fn fetch_waiting_pictures(&mut self, context: &mut Context) {
+        if self.pictures.waiting_for_slot()
+            && self.pending.is_none()
+            && matches!(self.view, View::Page)
+        {
+            self.fetch_pictures(context);
+        }
+    }
+
+    /// Follows a link the runtime left to Browse. True when `task` was the
+    /// wait for its answer. Called first, before the page's own pictures take
+    /// the task that just finished.
+    fn handoff_task(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
+        if let Some(url) = self.handoff.unanswered(task, outcome) {
+            self.open(context, &url);
+            return true;
+        }
+        if let Some(url) = self.handoff.due(context) {
+            self.open(context, &url);
+        }
+        self.handoff.time(context);
+        false
     }
 
     fn open(&mut self, context: &mut Context, url: &Url) {
@@ -541,6 +601,7 @@ impl Browser {
 
     /// Stops a page on its way and goes back to the one on screen.
     fn stop(&mut self, context: &mut Context) {
+        self.handoff.moved_on(context);
         self.clock.stop(context);
         if let Some((url, _, stepped_from)) = self.reading.take() {
             self.saved.stop_reading(&cache_key(&url));
@@ -677,6 +738,7 @@ impl Browser {
     }
 
     fn begin_navigation(&mut self, context: &mut Context) {
+        self.handoff.moved_on(context);
         self.render_after_pairing = None;
         self.forget_reading();
         if let Some(pending) = self.pending.take() {
@@ -3979,6 +4041,19 @@ impl KoboApp for Browser {
     }
 
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
+        if let Some(url) = self.handoff.returned(context, target) {
+            if context.tasks_in_flight() < kobo_sdk::MAX_TASKS_IN_FLIGHT {
+                self.open(context, &url);
+            } else {
+                // The page being left still holds every task for its
+                // pictures. The new page takes the first to come back.
+                self.begin_navigation(context);
+                self.view = View::Loading(url.clone());
+                self.handoff.owe(url);
+                self.show(context);
+            }
+            return;
+        }
         self.opening_home = false;
         self.render_after_pairing = None;
         self.end_live(context);
@@ -4377,7 +4452,9 @@ impl KoboApp for Browser {
                 .and_then(|loaded| loaded.document.links.get(index))
                 .map(|link| link.target.clone())
             {
-                self.open(context, &target);
+                if !self.offer_link(context, &target) {
+                    self.open(context, &target);
+                }
                 return;
             }
         }
@@ -4385,12 +4462,10 @@ impl KoboApp for Browser {
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
-        if self.pictures.waiting_for_slot()
-            && self.pending.is_none()
-            && matches!(self.view, View::Page)
-        {
-            self.fetch_pictures(context);
+        if self.handoff_task(context, task, &outcome) {
+            return;
         }
+        self.fetch_waiting_pictures(context);
         if self.pdf_result(context, task, &outcome) {
             return;
         }
@@ -4569,7 +4644,11 @@ impl KoboApp for Browser {
 
     fn on_background(&mut self, context: &mut Context) {
         self.render_after_pairing = None;
-        self.web_entry = None;
+        // A link that opened in another application is part of this visit, so
+        // Back still leads to whatever opened Browse once the owner returns.
+        if !self.handoff.left(context) {
+            self.web_entry = None;
+        }
         if self.live.is_some() {
             self.end_live(context);
             self.show(context);
