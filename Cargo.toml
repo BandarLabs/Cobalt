@@ -163,8 +163,10 @@ opt-level = 1
 [profile.test.package.kobo-js]
 opt-level = 1
 
+# Exercise the full generated-content layout within its five-second
+# budget on Windows, including debug assertions.
 [profile.test.package.kobo-page]
-opt-level = 1
+opt-level = 2
 
 [profile.dev.package.fontdue]
 opt-level = 1
