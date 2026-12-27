@@ -138,6 +138,21 @@ opt-level = 1
 [profile.dev.package.fontdue]
 opt-level = 1
 
+# Without debug assertions these fonts are built into the app, as they are in
+# a release. With them they are read from the disk as they are needed, which
+# the simulator refuses an app, and every formula stayed a line of text there.
+[profile.dev.package.ratex-katex-fonts]
+debug-assertions = false
+
+[profile.dev.package.rust-embed]
+debug-assertions = false
+
+[profile.dev.package.rust-embed-impl]
+debug-assertions = false
+
+[profile.dev.package.rust-embed-utils]
+debug-assertions = false
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
