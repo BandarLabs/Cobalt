@@ -9,7 +9,7 @@ const SCRIPTING: Reading = Reading {
     registry: None,
 };
 
-fn page(html: &str) -> (Dom, NodeId) {
+pub(crate) fn page(html: &str) -> (Dom, NodeId) {
     let mut dom = Dom::new();
     let doc = dom.make_document(DocumentData {
         html: true,

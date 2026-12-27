@@ -1,0 +1,440 @@
+//! Pieces of markup of the plainest kind, read without the whole parser.
+//!
+//! Pages that make themselves give their elements a few tags at a time, again
+//! and again, and nearly always as tidy as a program writes them: each element
+//! is closed where it ends and nothing stands where the parser would have to
+//! move it. For those the parser would do the same as is done here, but ten
+//! times as much work on the way. Whatever is not surely of that kind is left
+//! to it: the markup is looked through first, and nothing is made before all
+//! of it is known.
+
+use crate::text::Text;
+use crate::tree::{html_name, plain_name, Attribute, Change, Dom, NodeId};
+use html5ever::{ns, LocalName};
+use std::borrow::Cow;
+
+/// Longer ones are read a piece at a time, so that they can be broken off.
+const LONGEST: usize = 256 << 10;
+/// The parser stops elements from being read into one another further down.
+const DEEPEST: usize = 200;
+
+enum Step<'a> {
+    Open {
+        name: Cow<'a, str>,
+        /// How many of the attributes are its own.
+        attrs: usize,
+        /// Nothing can be in it.
+        is_void: bool,
+    },
+    Text(Cow<'a, str>),
+    Close,
+}
+struct Steps<'a> {
+    steps: Vec<Step<'a>>,
+    attrs: Vec<(Cow<'a, str>, Cow<'a, str>)>,
+}
+
+/// What opens a paragraph's end without a word where one is open.
+fn ends_a_paragraph(name: &str) -> bool {
+    matches!(
+        name,
+        "article"
+            | "aside"
+            | "blockquote"
+            | "div"
+            | "footer"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hr"
+            | "li"
+            | "main"
+            | "nav"
+            | "ol"
+            | "p"
+            | "section"
+            | "ul"
+    )
+}
+fn is_heading(name: &str) -> bool {
+    matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+}
+fn is_within_text(name: &str) -> bool {
+    matches!(
+        name,
+        "a" | "abbr"
+            | "b"
+            | "button"
+            | "cite"
+            | "code"
+            | "em"
+            | "i"
+            | "kbd"
+            | "label"
+            | "small"
+            | "span"
+            | "strong"
+            | "sub"
+            | "sup"
+            | "time"
+            | "u"
+    )
+}
+fn is_void(name: &str) -> bool {
+    matches!(name, "br" | "hr" | "img" | "input" | "wbr")
+}
+/// Elements that change nothing about how their contents are read.
+fn is_plain_place(name: &str) -> bool {
+    is_within_text(name) || (ends_a_paragraph(name) && name != "hr") || name == "body"
+}
+
+/// Whether an element may begin where these are open, with nothing of them
+/// ending for it.
+fn may_begin(name: &str, open: &[Cow<str>]) -> bool {
+    let has = |what: &str| open.iter().any(|o| o == what);
+    if ends_a_paragraph(name) && has("p") {
+        return false;
+    }
+    match name {
+        "a" | "button" => !has(name),
+        "li" => {
+            // One ends the last, as far as the list that both are in.
+            let mut out = open.iter().rev();
+            let last = out.find(|o| *o == "li" || *o == "ul" || *o == "ol");
+            last.is_none_or(|o| o != "li")
+        }
+        _ if is_heading(name) => !open.last().is_some_and(|o| is_heading(o)),
+        _ => true,
+    }
+}
+
+/// Puts in what stands for a character that means something in markup.
+fn spelled(t: &str) -> Option<Cow<'_, str>> {
+    if !t.contains('&') {
+        return Some(Cow::Borrowed(t));
+    }
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let (c, long) = [
+            ("amp;", '&'),
+            ("lt;", '<'),
+            ("gt;", '>'),
+            ("quot;", '"'),
+            ("nbsp;", '\u{a0}'),
+            ("#39;", '\''),
+            ("#x27;", '\''),
+        ]
+        .iter()
+        .find(|e| rest.starts_with(e.0))
+        .map(|e| (e.1, e.0.len()))?;
+        out.push(c);
+        rest = &rest[long..];
+    }
+    out.push_str(rest);
+    Some(Cow::Owned(out))
+}
+fn small(name: &str) -> Cow<'_, str> {
+    match name.bytes().any(|b| b.is_ascii_uppercase()) {
+        true => Cow::Owned(name.to_ascii_lowercase()),
+        false => Cow::Borrowed(name),
+    }
+}
+fn is_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\n' | b'\t' | 0x0c)
+}
+
+/// Looks through the markup. `None` if it is not plain.
+fn look_through(t: &str) -> Option<Steps<'_>> {
+    let b = t.as_bytes();
+    if b.len() > LONGEST || b.iter().any(|b| matches!(b, 0 | b'\r')) {
+        return None;
+    }
+    let mut out = Steps {
+        steps: Vec::new(),
+        attrs: Vec::new(),
+    };
+    let mut open: Vec<Cow<str>> = Vec::new();
+    let mut at = 0;
+    while at < b.len() {
+        if b[at] != b'<' {
+            let end = t[at..].find('<').map_or(b.len(), |n| at + n);
+            out.steps.push(Step::Text(spelled(&t[at..end])?));
+            at = end;
+            continue;
+        }
+        let ends = b.get(at + 1) == Some(&b'/');
+        let from = at + 1 + usize::from(ends);
+        let long = b[from..].iter().take_while(|b| b.is_ascii_alphanumeric());
+        let long = long.count();
+        if !b.get(from).is_some_and(u8::is_ascii_alphabetic) {
+            return None;
+        }
+        let name = small(&t[from..from + long]);
+        at = from + long;
+        if ends {
+            if b.get(at) != Some(&b'>') || open.pop()? != name {
+                return None;
+            }
+            out.steps.push(Step::Close);
+            at += 1;
+            continue;
+        }
+        let is_void = is_void(&name);
+        let is_known = is_void || (is_plain_place(&name) && name != "body");
+        if !is_known || open.len() >= DEEPEST || !may_begin(&name, &open) {
+            return None;
+        }
+        let first = out.attrs.len();
+        loop {
+            let gap = b[at..].iter().take_while(|b| is_space(**b)).count();
+            at += gap;
+            match b.get(at)? {
+                b'>' => {
+                    at += 1;
+                    break;
+                }
+                b'/' if is_void && b.get(at + 1) == Some(&b'>') => {
+                    at += 2;
+                    break;
+                }
+                _ if gap == 0 => return None,
+                _ => {}
+            }
+            let is_part = |b: &&u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':');
+            let long = b[at..].iter().take_while(is_part).count();
+            let name = small(&t[at..at + long]);
+            let is_known = |a: &(Cow<str>, Cow<str>)| a.0 == name;
+            if long == 0
+                || matches!(&*name, "is" | "customelementregistry" | "xmlns")
+                || out.attrs[first..].iter().any(is_known)
+            {
+                return None;
+            }
+            at += long;
+            let mut value = Cow::Borrowed("");
+            if b.get(at) == Some(&b'=') {
+                at += 1;
+                let quote = *b.get(at)?;
+                let (from, end) = if matches!(quote, b'"' | b'\'') {
+                    let from = at + 1;
+                    (from, from + b[from..].iter().position(|b| *b == quote)?)
+                } else {
+                    let is_part =
+                        |b: &&u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+                    (at, at + b[at..].iter().take_while(is_part).count())
+                };
+                // One without quotes goes on over all but a gap and the end.
+                let is_whole =
+                    from != at || matches!(b.get(end), Some(c) if is_space(*c) || *c == b'>');
+                if end == at || !is_whole {
+                    return None;
+                }
+                value = spelled(&t[from..end])?;
+                at = end + usize::from(from != at);
+            }
+            out.attrs.push((name, value));
+        }
+        out.steps.push(Step::Open {
+            name: name.clone(),
+            attrs: out.attrs.len() - first,
+            is_void,
+        });
+        if !is_void {
+            open.push(name);
+        }
+    }
+    open.is_empty().then_some(out)
+}
+
+/// Reads markup for a place in the page. `None` if the parser has to do it,
+/// and then nothing was made.
+pub fn read(dom: &mut Dom, context: NodeId, text: &str) -> Option<NodeId> {
+    let is_plain = dom.is_html_doc(context)
+        && dom
+            .element(context)
+            .is_some_and(|e| e.name.ns == ns!(html) && is_plain_place(&e.name.local));
+    if !is_plain || dom.is_full() {
+        return None;
+    }
+    let all = look_through(text)?;
+    let before = dom.changes.len();
+    let doc = dom.node(context).doc;
+    let fragment = dom.make_fragment(doc);
+    let mut attrs = all.attrs.into_iter();
+    let mut open = vec![fragment];
+    for step in all.steps {
+        if dom.is_full() {
+            dom.cut_short();
+            break;
+        }
+        let parent = *open.last()?;
+        match step {
+            Step::Text(t) => {
+                let n = dom.make_text(doc, Text::from(&*t));
+                dom.append(n, parent);
+            }
+            Step::Close => {
+                open.pop();
+            }
+            Step::Open {
+                name,
+                attrs: count,
+                is_void,
+            } => {
+                let n = dom.make_element(doc, html_name(&name));
+                if count > 0 {
+                    let own = attrs.by_ref().take(count).map(|(name, value)| Attribute {
+                        name: plain_name(LocalName::from(&*name)),
+                        value: Text::from(&*value),
+                        node: None,
+                    });
+                    dom.element_mut(n)?.attrs = own.collect();
+                    dom.note_handlers(n);
+                    if matches!(&*name, "img" | "input") {
+                        dom.changes.push(Change::Read(n));
+                    }
+                }
+                dom.append(n, parent);
+                if !is_void {
+                    open.push(n);
+                }
+            }
+        }
+    }
+    // Nobody is to hear how the fragment came about.
+    let own = dom.changes.split_off(before);
+    let made = |c: &Change| matches!(c, Change::Made(_) | Change::Read(_) | Change::Handlers(_));
+    dom.changes.extend(own.into_iter().filter(made));
+    Some(fragment)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::{parse_anything, Reading};
+
+    /// All that is in a node, one line for each with its attributes.
+    fn told(dom: &Dom, n: NodeId, deep: usize, out: &mut String) {
+        for c in dom.children(n) {
+            let node = dom.node(c);
+            let data = match dom.element(c) {
+                Some(e) => format!("{:?} {:?} {:?} {}", e.name, e.attrs, e.registry, e.script),
+                None => format!("{:?}", dom.char_data(c).map(|t| t.to_string())),
+            };
+            out.push_str(&format!(
+                "{deep} {:?} {} {data}\n",
+                node.doc, node.connected
+            ));
+            told(dom, c, deep + 1, out);
+        }
+    }
+
+    #[test]
+    fn plain_markup_becomes_what_the_parser_makes_of_it() {
+        let mut dice = 5u32;
+        let mut throw = |n: usize| {
+            dice ^= dice << 13;
+            dice ^= dice >> 17;
+            dice ^= dice << 5;
+            dice as usize % n
+        };
+        let names = [
+            "div", "p", "li", "ul", "a", "b", "button", "span", "h1", "h2", "label", "section",
+            "hr", "br", "input", "img", "SPAN", "ol", "em", "table", "x-y", "svg", "select",
+        ];
+        let attrs = [
+            " class=\"a b\"",
+            " ID='x'",
+            " checked",
+            " data-a=1",
+            " title=\"&lt;&amp;\"",
+            "\n href=\"/a?b=c&amp;d\"",
+            " onclick=\"go()\"",
+            " value=\"\"",
+            " src=x.png",
+            " alt=\"&copy;\"",
+            " is=\"a\"",
+            " a=1 a=2",
+        ];
+        let texts = [
+            "one",
+            " ",
+            "a &amp; b",
+            "\n  ",
+            "&nbsp;&#39;",
+            "é — ü",
+            "&ltx",
+            "a > b",
+            "\u{1f600}",
+        ];
+        let (mut dom, page) = crate::tests::page("<body>");
+        let root = dom.document_element(page).expect("it has one");
+        let body = dom.children(root).last().expect("a body");
+        let mut count = 0;
+        for round in 0..6000 {
+            let mut t = String::new();
+            let mut open: Vec<&str> = Vec::new();
+            // Most of it is tidy, and the rest is anything.
+            let few = if round % 3 == 0 { names.len() } else { 19 };
+            for _ in 0..throw(14) {
+                match throw(4) {
+                    0 => t.push_str(texts[throw(texts.len())]),
+                    1 if !open.is_empty() => {
+                        let last = match throw(40) {
+                            0 => names[throw(names.len())],
+                            _ => open.pop().expect("one is open"),
+                        };
+                        t.push_str(&format!("</{last}>"));
+                    }
+                    _ => {
+                        let name = names[throw(few)];
+                        t.push_str(&format!("<{name}"));
+                        for _ in 0..throw(3) {
+                            t.push_str(attrs[throw(attrs.len())]);
+                        }
+                        t.push_str(["", " "][throw(2)]);
+                        let is_void = is_void(name);
+                        t.push_str(if is_void && throw(2) == 0 { "/>" } else { ">" });
+                        if !is_void {
+                            open.push(name);
+                        }
+                    }
+                }
+            }
+            for o in open.iter().rev() {
+                t.push_str(&format!("</{o}>"));
+            }
+            let place = dom.make_element(page, html_name(names[throw(12)]));
+            dom.append(place, body);
+            dom.changes.clear();
+            let Some(own) = read(&mut dom, place, &t) else {
+                assert!(dom.changes.is_empty(), "{t}");
+                dom.remove(place);
+                continue;
+            };
+            count += 1;
+            let ours: Vec<String> = dom.changes.drain(..).map(kind).collect();
+            let other = parse_anything(&mut dom, place, &t, Reading::default(), &|| false);
+            let theirs: Vec<String> = dom.changes.drain(..).map(kind).collect();
+            let [mut a, mut b] = [String::new(), String::new()];
+            told(&dom, own, 0, &mut a);
+            told(&dom, other, 0, &mut b);
+            assert_eq!(a, b, "{t}");
+            assert_eq!(ours, theirs, "{t}");
+            dom.remove(place);
+        }
+        assert!(count > 1500, "{count}");
+    }
+    /// What a change is about, without which node.
+    fn kind(c: Change) -> String {
+        let all = format!("{c:?}");
+        all.split('(').next().unwrap_or_default().to_string()
+    }
+}

@@ -20,7 +20,7 @@ mod picture;
 mod shadow;
 mod surface;
 
-pub use again::Last;
+pub use again::{rows_that_differ, Last};
 pub use area::Area;
 pub use bands::Bands;
 pub use blend::Blend;

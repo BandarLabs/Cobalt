@@ -223,9 +223,7 @@ pub fn fill_whole(on: &mut PixmapMut, r: Rect, ink: Option<PremultipliedColorU8>
         match ink.map(bytes) {
             None => row.fill(0),
             Some(ink) if ink[3] == 255 => row.as_chunks_of_four().for_each(|to| *to = ink),
-            Some(ink) => row
-                .as_chunks_of_four()
-                .for_each(|to| lay(to, ink, 255)),
+            Some(ink) => row.as_chunks_of_four().for_each(|to| lay(to, ink, 255)),
         }
     }
 }
@@ -290,7 +288,11 @@ mod tests {
             let mut paint = Paint::default();
             paint.set_color_rgba8(ink.red(), ink.green(), ink.blue(), ink.alpha());
             other.fill_path(&path, &paint, rule, Transform::identity(), cut);
-            let far = own.data().iter().zip(other.data()).map(|(a, b)| a.abs_diff(*b));
+            let far = own
+                .data()
+                .iter()
+                .zip(other.data())
+                .map(|(a, b)| a.abs_diff(*b));
             let painted = other.pixels().iter().filter(|p| p.red() != 230).count();
             let sum: f64 = far.map(f64::from).sum();
             // The painter counts sixteen points of a pixel, which is as far
@@ -311,8 +313,15 @@ mod tests {
         let path = b.finish().expect("a path");
         let mut map = Pixmap::new(8, 4).expect("it has a size");
         let black = ColorU8::from_rgba(0, 0, 0, 255).premultiply();
-        assert!(fill(&mut map.as_mut(), &path, FillRule::Winding, black, None));
-        let row = |y: u32| [0, 1, 2, 4, 5, 6].map(|x| map.pixel(x, y).expect("it is there").alpha());
+        assert!(fill(
+            &mut map.as_mut(),
+            &path,
+            FillRule::Winding,
+            black,
+            None
+        ));
+        let row =
+            |y: u32| [0, 1, 2, 4, 5, 6].map(|x| map.pixel(x, y).expect("it is there").alpha());
         assert_eq!(row(0), [0; 6]);
         assert_eq!(row(1), [0, 191, 255, 255, 128, 0]);
         assert_eq!(row(2), [0, 96, 128, 128, 64, 0]);
