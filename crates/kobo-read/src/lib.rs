@@ -247,6 +247,9 @@ pub enum Chrome {
     Note,
     /// The field the words to find are typed into.
     Find,
+    /// Where a link to the web leads, under the words that make it, and a way
+    /// to open it.
+    Visit,
     /// Where those words are in the book, each place a way to it.
     Found,
     /// The stepper through the book and the digits of a page, for going
@@ -647,6 +650,14 @@ pub mod action {
     /// One internal link target, distinct from a TOC/mark jump because it
     /// records an origin that Back can return to.
     pub const LINK: &str = "reader-link-";
+    /// One link to the web, suffixed with its address, for an application
+    /// that follows them itself. See [`super::Reader::visit`].
+    pub const VISIT: &str = "reader-visit-";
+    /// Opens the link whose address is being shown.
+    pub const OPEN: &str = "reader-open";
+    /// Puts the page being read among the owner's books. The application
+    /// answers this one itself.
+    pub const KEEP: &str = "reader-keep";
     /// Turns a list drawn over the book (the contents, the notes, the links
     /// on a page) back a page.
     pub const LIST_BACK: &str = "reader-list-back";
@@ -822,6 +833,17 @@ pub struct Reader {
     /// Whether a held word may be drawn out into a highlight; see
     /// [`Reader::offer_sweeps`].
     offers_sweeps: bool,
+    /// Whether what somebody marks here is kept; see
+    /// [`Reader::offer_marks`].
+    offers_marks: bool,
+    /// What following a link to the web is called, when that is the
+    /// application's to do; see [`Reader::offer_visits`].
+    visits: Option<&'static str>,
+    /// The address of the link that was pressed, while it is being shown.
+    visiting: Option<String>,
+    /// Whether the page can be put among the owner's books; see
+    /// [`Reader::offer_keep`].
+    offers_keep: bool,
     /// Only the public article address, never an app's API endpoint.
     web_source: Option<String>,
     /// The word a finger is being held to account for, while its screen is up.
@@ -914,6 +936,10 @@ impl Reader {
             go_to: goto::GoTo::default(),
             offers_copy: false,
             offers_sweeps: false,
+            offers_marks: true,
+            visits: None,
+            visiting: None,
+            offers_keep: false,
             web_source: None,
             word: None,
             note: kobo_sdk::keyboard::TextEntry::new(),
@@ -1523,6 +1549,65 @@ impl Reader {
         }
     }
 
+    /// Turns to the page on which `words` are written, and says whether that
+    /// is another page than the one showing. `None` when they are nowhere in
+    /// the document.
+    ///
+    /// For a page followed from somewhere else, such as a computer's screen,
+    /// where the only thing both sides know about a place is what is written
+    /// there. The two seldom hold the paragraph letter for letter, since one
+    /// has a link or a note mark the other set apart, so fewer and fewer of
+    /// the opening words are tried until some are found. Never fewer than
+    /// four of a longer place, because three words are in most documents
+    /// twice. A place of three is tried as it is: it is a heading, and all
+    /// there was to see.
+    ///
+    /// Words written more than once are taken where they are nearest to the
+    /// block `near`: a refrain is the one beside the place being read, not
+    /// the first in the book.
+    ///
+    /// Unlike [`Self::follow`] this leaves no way back, because the reader
+    /// did not press anything to come here.
+    pub fn turn_to_words(
+        &mut self,
+        words: &str,
+        near: Locator,
+        panel: &DisplayMetrics,
+    ) -> Option<bool> {
+        let words: Vec<&str> = words.split_whitespace().collect();
+        let hit = [12, 7, 4]
+            .into_iter()
+            .filter(|most| *most == 4 || *most <= words.len())
+            .find_map(|most| {
+                let opening = words.get(..most.min(words.len()))?.join(" ");
+                self.search(&opening, MAX_SEARCH_RESULTS)
+                    .into_iter()
+                    .min_by_key(|hit| hit.at.abs_diff(near))
+            })?;
+        let page = self.page_holding_place(hit.at, hit.offset);
+        // While the document is still being laid out, a place on a page that
+        // is cut already is gone to there, under the title it stands under.
+        // Any other is laid out from, as a book opened at it would be.
+        let is_cut = page + 1 < self.pages.len()
+            && self.pages[0]
+                .first()
+                .is_some_and(|first| first.block <= hit.at);
+        if self.layout_pending() && !is_cut {
+            self.memory.at = hit.at;
+            self.memory.within = hit.offset;
+            self.panel = *panel;
+            self.start_layout();
+            return Some(true);
+        }
+        let moved = page != self.page;
+        if moved {
+            self.page = page;
+            self.found = None;
+            self.remember_position();
+        }
+        Some(moved)
+    }
+
     /// Goes to a linked/search result while preserving an exact logical way
     /// back. Page numbers are deliberately never stored here.
     pub fn follow(&mut self, block: Locator, panel: &DisplayMetrics) {
@@ -1955,6 +2040,12 @@ impl Reader {
         self.tell(BannerLevel::Attention, problem);
     }
 
+    /// Says what is being done, in a line at the foot of the page, until the
+    /// next thing the reader does.
+    pub fn say(&mut self, words: impl Into<String>) {
+        self.tell(BannerLevel::Info, words);
+    }
+
     /// Says something on the next repaint at `level`.
     fn tell(&mut self, level: BannerLevel, problem: impl Into<String>) {
         self.problem = Some(problem.into());
@@ -1985,6 +2076,76 @@ impl Reader {
     /// is said.
     pub const fn offer_sweeps(&mut self, offered: bool) {
         self.offers_sweeps = offered;
+    }
+
+    /// Says whether bookmarks, highlights and notes may be made.
+    ///
+    /// They may unless this says otherwise. A page that is only passing
+    /// through, such as one followed from a computer's screen, is gone when
+    /// the next one comes, and a highlight made in it would go with it.
+    pub const fn offer_marks(&mut self, offered: bool) {
+        self.offers_marks = offered;
+    }
+
+    /// Says that links to the web are the application's to follow, and what
+    /// the button that does it says.
+    ///
+    /// A link pressed is ordinarily opened in the reader's own browser, and an
+    /// EPUB's are not offered at all, since a book is mostly read where there
+    /// is nothing to open them with. An application that has somewhere better
+    /// to take one says so here, and asks [`Reader::visit`] what was chosen.
+    ///
+    /// Pressing the words shows where they lead first. The sides of the page
+    /// turn it, and on a page thick with links about one turn in twenty lands
+    /// on one: that has to cost a tap beside the box and not the page.
+    pub const fn offer_visits(&mut self, label: Option<&'static str>) {
+        self.visits = label;
+    }
+
+    /// The address to open, when `action` chose one that is the application's
+    /// to follow.
+    #[must_use]
+    pub fn visit(&self, action: kobo_ui::ActionId) -> Option<&str> {
+        match self.chrome {
+            Chrome::Visit if action == kobo_sdk::action_id(action::OPEN) => {
+                self.visiting.as_deref()
+            }
+            // In the list the words are read before they are pressed.
+            Chrome::Links => self.pressed_link(action),
+            _ => None,
+        }
+    }
+
+    fn pressed_link(&self, action: kobo_ui::ActionId) -> Option<&str> {
+        self.visits?;
+        self.every_link()
+            .map(|link| link.target.trim())
+            .find(|target| kobo_sdk::action_id(&format!("{}{target}", action::VISIT)) == action)
+    }
+
+    /// What pressing a link to the web opens, at its words: the address, and
+    /// the button.
+    fn visit_box(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        let address = self.visiting.as_deref().unwrap_or_default();
+        screen.popover(format!("{}{address}", action::VISIT), |panel| {
+            panel
+                .secondary(address_in_brief(address))
+                .button(action::OPEN, self.visits.unwrap_or_default())
+        })
+    }
+
+    /// Says whether the page can be put among the owner's books. The
+    /// application makes the copy, and answers [`action::KEEP`] itself.
+    pub const fn offer_keep(&mut self, offered: bool) {
+        self.offers_keep = offered;
+    }
+
+    /// Whether an action would make a mark where none are kept. A finger held
+    /// beside the words asks for the list of what can be marked, whether or
+    /// not the page has a control for it.
+    fn refuses(&self, name: &str) -> bool {
+        let marks = [action::BOOKMARK, action::MARKING, action::HIGHLIGHTS];
+        !self.offers_marks && (marks.contains(&name) || name.starts_with(action::MARK))
     }
 
     /// Offer the original page under Links and resolve its relative anchors.
@@ -2074,6 +2235,7 @@ impl Reader {
                 self.set_chrome(next, panel);
                 Outcome::Repaint
             }
+            _ if self.refuses(name) => Outcome::Repaint,
             // Back to the book puts every panel away, the type panel too.
             action::BOOK
             | action::HIGHLIGHTS
@@ -2265,6 +2427,11 @@ impl Reader {
             self.return_from_link(panel);
             return Outcome::Save;
         }
+        if let Some(address) = self.pressed_link(action).map(str::to_owned) {
+            self.set_chrome(Chrome::Visit, panel);
+            self.visiting = Some(address);
+            return Outcome::Repaint;
+        }
         let mut names: Vec<String> = vec![
             action::FORWARD.into(),
             action::BACK.into(),
@@ -2404,6 +2571,7 @@ impl Reader {
             | Chrome::Hidden
             | Chrome::Word
             | Chrome::Selected
+            | Chrome::Visit
             | Chrome::Note
             | Chrome::Find
             | Chrome::Found
@@ -2620,6 +2788,7 @@ impl Reader {
                 screen.popover(action::SELECTED, |panel| self.selection_menu(panel))
             }
             Chrome::Word => screen.popover(action::SELECTED, |panel| self.definition_menu(panel)),
+            Chrome::Visit => self.visit_box(screen),
             _ => screen.popover(action::CONTROLS, |panel| self.controls_panel(panel)),
         }
         .build()
@@ -2703,17 +2872,20 @@ impl Reader {
 
         // Keep the names short enough to read alongside one another. The
         // shelf gives the icon and its name the same touch target.
-        let mut row = vec![(
-            action::BOOKMARK.to_owned(),
-            if self.is_bookmarked() {
-                "Bookmarked"
-            } else {
-                "Bookmark"
-            },
-            Glyph::Bookmark,
-        )];
-        if !self.markable().is_empty() {
-            row.push((action::MARKING.to_owned(), "Mark text", Glyph::Tag));
+        let mut row = Vec::new();
+        if self.offers_marks {
+            row.push((
+                action::BOOKMARK.to_owned(),
+                if self.is_bookmarked() {
+                    "Bookmarked"
+                } else {
+                    "Bookmark"
+                },
+                Glyph::Bookmark,
+            ));
+            if !self.markable().is_empty() {
+                row.push((action::MARKING.to_owned(), "Mark text", Glyph::Tag));
+            }
         }
         // Offered only for a book that published its own contents. A button
         // that opens an empty list is a dead end somebody has to back out of,
@@ -2727,7 +2899,12 @@ impl Reader {
         if !self.links_here().is_empty() {
             row.push((action::LINKS.to_owned(), "Links", Glyph::Globe));
         }
-        row.push((action::HIGHLIGHTS.to_owned(), "Saved", Glyph::Note));
+        if self.offers_marks {
+            row.push((action::HIGHLIGHTS.to_owned(), "Saved", Glyph::Note));
+        }
+        if self.offers_keep {
+            row.push((action::KEEP.to_owned(), "Save", Glyph::Download));
+        }
         // A lens, which is what every search anywhere is drawn as. The words
         // to look for are typed, so this is the one control here that leads
         // to a keyboard, and it says nothing until it has been asked.
@@ -2798,13 +2975,28 @@ impl Reader {
         }
     }
 
+    /// The links the document makes, with those that leave it where somebody
+    /// has said they can be followed.
+    fn every_link(&self) -> impl Iterator<Item = &kobo_doc::Link> {
+        let outside: &[kobo_doc::Link] = if self.visits.is_some() {
+            &self.document.outside
+        } else {
+            &[]
+        };
+        self.document.links.iter().chain(outside)
+    }
+
     fn link_action(&self, link: &kobo_doc::Link) -> Option<String> {
         if let Some(block) = self.document.destination(link) {
             return Some(format!("{}{block}", action::LINK));
         }
         let target = link.target.trim();
         if kobo_sdk::is_web_url(target) {
-            return Some(target.to_owned());
+            return Some(if self.visits.is_some() {
+                format!("{}{target}", action::VISIT)
+            } else {
+                target.to_owned()
+            });
         }
         if target.is_empty() || target.starts_with('#') || target.contains('\\') {
             return None;
@@ -2820,25 +3012,21 @@ impl Reader {
 
     /// Where inside one paragraph the links are, and what each one answers.
     ///
-    /// Found by the words rather than by an offset, because a paragraph cut
-    /// across a page break arrives here as a piece of itself with its lines
-    /// rejoined, so an offset into the block would land in the wrong place or
-    /// off the end. A link whose words cannot be found in this piece -- cut in
-    /// half by the break, or rewritten by the parser -- is simply left out, and
-    /// the list under "Links on this page" still has it.
+    /// A link whose words cannot be found in this piece -- on the page after,
+    /// or rewritten by the parser -- is simply left out, and the list under
+    /// "Links on this page" still has it.
     fn links_in(&self, piece: &Piece) -> Vec<(String, usize, usize)> {
         let mut found: Vec<(String, usize, usize)> = Vec::new();
-        for link in &self.document.links {
+        for link in self.every_link() {
             if Locator::try_from(link.block) != Ok(piece.block) {
                 continue;
             }
             let Some(name) = self.link_action(link) else {
                 continue;
             };
-            let Some(start) = piece.text.find(&link.text) else {
+            let Some((start, end)) = words_of(link, piece) else {
                 continue;
             };
-            let end = start + link.text.len();
             // Two links over the same words would draw two underlines in the
             // same place and give the second one a target the first covers.
             if found.iter().any(|(_, from, to)| start < *to && *from < end) {
@@ -2865,7 +3053,7 @@ impl Reader {
         if let Some(url) = &self.web_source {
             found.push(("Open original in Browse".into(), url.clone()));
         }
-        for link in &self.document.links {
+        for link in self.every_link() {
             let Ok(at) = Locator::try_from(link.block) else {
                 continue;
             };
@@ -3346,6 +3534,56 @@ fn list_chrome(name: &str) -> Chrome {
         action::MARKING => Chrome::Marking,
         _ => Chrome::Hidden,
     }
+}
+
+/// The part of `piece` that is the words of `link`.
+///
+/// By where the book says they are, when both that and where the piece begins
+/// are known. A paragraph cut by a page break may have the words on the other
+/// page, or half of them on each, and may say them a second time where they
+/// are no link at all. What was put together some other way is searched for
+/// the words, as whole words if there are any.
+fn words_of(link: &kobo_doc::Link, piece: &Piece) -> Option<(usize, usize)> {
+    let offset = piece
+        .source_offset
+        .and_then(|offset| usize::try_from(offset).ok());
+    if let (Some(at), Some(offset)) = (link.at, offset) {
+        let from = at.max(offset);
+        let to = (at + link.text.len()).min(offset + piece.text.len());
+        if from >= to {
+            return None;
+        }
+        let here = piece.text.get(from - offset..to - offset);
+        if here.is_some() && here == link.text.get(from - at..to - at) {
+            return Some((from - offset, to - offset));
+        }
+    }
+    let is_whole = |start: usize| {
+        let before = piece.text[..start].chars().next_back();
+        let after = piece.text[start + link.text.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    };
+    let mut places = piece.text.match_indices(&link.text).map(|(start, _)| start);
+    let start = places
+        .find(|start| is_whole(*start))
+        .or_else(|| piece.text.find(&link.text))?;
+    Some((start, start + link.text.len()))
+}
+
+/// An address as somebody would say it: without the scheme, and cut where it
+/// would run past a line.
+fn address_in_brief(address: &str) -> String {
+    const MOST: usize = 44;
+    let plain = address
+        .split_once("://")
+        .map_or(address, |(_, rest)| rest)
+        .trim_start_matches("www.")
+        .trim_end_matches('/');
+    if plain.chars().count() <= MOST {
+        return plain.to_owned();
+    }
+    let start: String = plain.chars().take(MOST).collect();
+    format!("{start}\u{2026}")
 }
 
 /// The block a `reader-mark-`, `reader-go-` or `reader-place-` action
@@ -6464,6 +6702,7 @@ mod tests {
         let mut document = book(1000);
         document.links.push(kobo_doc::Link {
             block: 600,
+            at: None,
             text: "Paragraph number 599".into(),
             target: "far-on".into(),
         });
@@ -7114,6 +7353,7 @@ mod tests {
             anchors: [("note-1".to_owned(), 1usize)].into_iter().collect(),
             links: vec![kobo_doc::Link {
                 block: 0,
+                at: None,
                 text: "1".into(),
                 target: "note-1".into(),
             }],
@@ -7151,6 +7391,7 @@ mod tests {
             anchors: [("appendix".to_owned(), 1usize)].into_iter().collect(),
             links: vec![kobo_doc::Link {
                 block: 0,
+                at: None,
                 text: "the appendix".into(),
                 target: "appendix".into(),
             }],
@@ -7187,6 +7428,119 @@ mod tests {
         assert_eq!(elsewhere, Some(kobo_sdk::action_id(action::FORWARD)));
     }
 
+    /// A book that cites a page on the web, on its first page.
+    fn citing() -> Document {
+        Document {
+            blocks: vec![Block::Paragraph(
+                "As the survey found, rabbits are numerous.".into(),
+            )],
+            outside: vec![kobo_doc::Link {
+                block: 0,
+                at: None,
+                text: "the survey".into(),
+                target: "https://example.org/survey?year=2026#rabbits".into(),
+            }],
+            ..Document::default()
+        }
+    }
+
+    #[test]
+    fn a_link_out_of_a_book_is_offered_only_where_something_can_follow_it() {
+        let mut reader = Reader::open(citing(), Memory::default(), &panel());
+        assert!(reader.links_here().is_empty());
+        reader.offer_visits(Some("Open there"));
+        let (words, name) = reader.links_here().remove(0);
+        assert_eq!(words, "the survey");
+        // Under a name of its own, or the runtime would open the address in
+        // the reader's browser before the application was asked.
+        assert!(!kobo_sdk::is_web_url(&name));
+        reader.set_chrome(Chrome::Links, &panel());
+        assert_eq!(
+            reader.visit(kobo_sdk::action_id(&name)),
+            Some("https://example.org/survey?year=2026#rabbits")
+        );
+    }
+
+    #[test]
+    fn pressing_a_link_out_of_the_book_shows_where_it_leads_and_a_tap_beside_it_stays() {
+        let mut reader = Reader::open(citing(), Memory::default(), &panel());
+        reader.offer_visits(Some("Open there"));
+        let link = kobo_sdk::action_id(&reader.links_here()[0].1);
+        let open = kobo_sdk::action_id(action::OPEN);
+        assert_eq!(reader.visit(link), None, "a press alone goes nowhere");
+        assert_eq!(reader.act_on(link, &panel()), Outcome::Repaint);
+        let shown = reader.screen("A Book");
+        let layout = shown.layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let says = |words: &str| {
+            let mut lines = layout.nodes.iter().flat_map(|node| &node.text_lines);
+            lines.any(|line| line.contains(words))
+        };
+        assert!(says("example.org/survey?year=2026"));
+        assert_eq!(
+            reader.visit(open),
+            Some("https://example.org/survey?year=2026#rabbits")
+        );
+        let beside = reader.act_on(kobo_ui::ActionId::BACK, &panel());
+        assert_eq!(beside, Outcome::Repaint);
+        assert_eq!(reader.chrome(), Chrome::Hidden);
+        assert_eq!(reader.visit(open), None);
+    }
+
+    #[test]
+    fn a_link_is_drawn_on_its_own_words_and_not_where_they_are_said_first() {
+        let words = "The Eurasian kingfisher is found across Eurasia, and a kingfisher eats fish.";
+        let at = words.find("Eurasia,").expect("the place");
+        let document = Document {
+            blocks: vec![Block::Paragraph(words.into())],
+            outside: vec![kobo_doc::Link {
+                block: 0,
+                at: Some(at),
+                text: "Eurasia".into(),
+                target: "https://example.org/eurasia".into(),
+            }],
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document.clone(), Memory::default(), &panel());
+        reader.offer_visits(Some("Open there"));
+        let links = reader.links_in(&reader.pages[0][0]);
+        assert_eq!((links[0].1, links[0].2), (at, at + "Eurasia".len()));
+        // One that does not say where it is goes by whole words.
+        let mut unplaced = document;
+        unplaced.outside[0].at = None;
+        let mut reader = Reader::open(unplaced, Memory::default(), &panel());
+        reader.offer_visits(Some("Open there"));
+        assert_eq!(reader.links_in(&reader.pages[0][0])[0].1, at);
+    }
+
+    #[test]
+    fn a_link_cut_by_the_end_of_a_page_is_drawn_on_both_sides_of_it() {
+        let link = kobo_doc::Link {
+            block: 0,
+            at: Some(10),
+            text: "the morning ferry".into(),
+            target: "https://example.org/ferry".into(),
+        };
+        let reader = Reader::open(citing(), Memory::default(), &panel());
+        let mut piece = reader.pages[0][0].clone();
+        piece.source_offset = Some(0);
+        piece.text = "Going out the morning".into();
+        assert_eq!(words_of(&link, &piece), Some((10, 21)));
+        piece.source_offset = Some(22);
+        piece.text = "ferry, and the morning ferry again".into();
+        assert_eq!(words_of(&link, &piece), Some((0, 5)));
+        piece.source_offset = Some(29);
+        piece.text = "and the morning ferry again".into();
+        assert_eq!(words_of(&link, &piece), None, "it was on the page before");
+    }
+
+    #[test]
+    fn an_address_is_said_without_its_scheme_and_cut_to_a_line() {
+        assert_eq!(address_in_brief("https://www.example.org/"), "example.org");
+        let long = format!("https://example.org/{}", "a".repeat(80));
+        let brief = address_in_brief(&long);
+        assert!(brief.chars().count() == 45 && brief.ends_with('\u{2026}'));
+    }
+
     /// A contents page a book sets into its own text is a list, every entry
     /// of it a link, and a list was drawn with no targets at all: the titles
     /// were on the page and none of them answered a finger.
@@ -7218,11 +7572,13 @@ mod tests {
             links: vec![
                 kobo_doc::Link {
                     block: 1,
+                    at: None,
                     text: "The Wealth of Nations".into(),
                     target: "OEBPS/book001.xhtml".into(),
                 },
                 kobo_doc::Link {
                     block: 2,
+                    at: None,
                     text: "Book II: capital".into(),
                     target: "OEBPS/book001.xhtml#s4".into(),
                 },
@@ -7426,6 +7782,7 @@ mod tests {
                 .enumerate()
                 .map(|(block, title)| kobo_doc::Link {
                     block,
+                    at: None,
                     text: title.clone(),
                     target: "chapter".into(),
                 })
@@ -7466,6 +7823,7 @@ mod tests {
             blocks: vec![Block::Paragraph("A sentence citing the website.".into())],
             links: vec![kobo_doc::Link {
                 block: 0,
+                at: None,
                 text: "the website".into(),
                 target: target.into(),
             }],
@@ -8259,6 +8617,7 @@ mod tests {
         doc.anchors.insert("second".into(), 15);
         doc.links.push(kobo_doc::Link {
             block: 1,
+            at: None,
             text: "Paragraph".into(),
             target: "second".into(),
         });
@@ -9391,6 +9750,54 @@ mod tests {
         assert!(reader.search("paper lantern", 0).is_empty());
     }
 
+    /// Twenty chapters under the same two-word heading, each long enough that
+    /// no two of them share a page.
+    fn followed() -> Reader {
+        let blocks = (0..20)
+            .flat_map(|n| {
+                let long = "The path goes on by the water and past the mill. ".repeat(30);
+                [
+                    Block::Heading {
+                        level: 2,
+                        text: "The mill".into(),
+                    },
+                    Block::Paragraph(format!(
+                        "In chapter {n} the keeper wrote[{n}] of a boat that came by. {long}"
+                    )),
+                ]
+            })
+            .collect();
+        let document = Document {
+            blocks,
+            ..Document::default()
+        };
+        Reader::open(document, Memory::default(), &panel())
+    }
+
+    #[test]
+    fn words_that_go_on_differently_still_turn_to_the_page_they_begin_on() {
+        let mut reader = followed();
+        // The screen being followed has no note mark in the sentence.
+        let words = "In chapter 9 the keeper wrote of a boat that came by. The path goes on";
+        assert_eq!(reader.turn_to_words(words, 0, &panel()), Some(true));
+        assert_eq!(reader.page, reader.page_holding_place(19, 0));
+        assert_eq!(reader.turn_to_words(words, 0, &panel()), Some(false));
+        assert_eq!(
+            reader.turn_to_words("Nobody wrote this down here", 0, &panel()),
+            None
+        );
+        assert_eq!(reader.page, reader.page_holding_place(19, 0));
+    }
+
+    #[test]
+    fn a_heading_used_again_and_again_is_the_one_nearest_the_place_being_read() {
+        let mut reader = followed();
+        assert_eq!(reader.turn_to_words("The mill", 24, &panel()), Some(true));
+        let page = reader.page;
+        assert_eq!(reader.turn_to_words("The mill", 38, &panel()), Some(true));
+        assert!(reader.page > page);
+    }
+
     #[test]
     fn a_search_result_shows_the_words_that_were_searched_for() {
         let filler = "word ".repeat(80);
@@ -9804,6 +10211,7 @@ mod tests {
         document.anchors.insert("note".into(), 30);
         document.links.push(kobo_doc::Link {
             block: 1,
+            at: None,
             text: "footnote".into(),
             target: "note".into(),
         });
@@ -11739,6 +12147,7 @@ mod article_tests {
     fn story_with_links() -> Reader {
         let link = |block: usize, text: &str| kobo_doc::Link {
             block,
+            at: None,
             text: text.into(),
             target: format!("note-{block}"),
         };

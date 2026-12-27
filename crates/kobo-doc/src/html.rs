@@ -1375,7 +1375,8 @@ impl State {
         if name == "a" {
             if let Some((target, from)) = self.link.take() {
                 let words = self.text.get(from..).unwrap_or_default().to_owned();
-                self.builder.record_link(&words, &target);
+                let before = self.text.get(..from).unwrap_or_default();
+                self.builder.record_link(before, &words, &target);
             }
             return;
         }
