@@ -1784,6 +1784,64 @@ fn source_set(value: &str, drawn_width: Option<u32>) -> Vec<(String, u32)> {
     out
 }
 
+/// Every source the page offers for an `img`, with the width each stands for,
+/// and apart from them those that are taken only when there are no others.
+/// Earlier entries win ties, so a lazy page's real source beats the
+/// placeholder in `src`.
+fn sources(
+    image: &NodeRef<'_>,
+    picture: Option<&NodeRef<'_>>,
+    width: Option<u32>,
+) -> [Vec<(String, u32)>; 2] {
+    let mut candidates: Vec<(String, u32)> = Vec::new();
+    let mut slow: Vec<(String, u32)> = Vec::new();
+    if let Some(picture) = picture {
+        for source in picture.children() {
+            if source.node_name().as_deref() != Some("source") {
+                continue;
+            }
+            let kind = source.attr("type");
+            let kind = kind.map(|kind| kind.trim().to_ascii_lowercase());
+            let into = match kind.as_deref() {
+                None
+                | Some("image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/gif") => {
+                    &mut candidates
+                }
+                Some("image/avif") => &mut slow,
+                Some(_) => continue,
+            };
+            for set in SOURCE_SETS {
+                if let Some(value) = source.attr(set) {
+                    into.extend(source_set(&value, width));
+                }
+            }
+        }
+    }
+    for lazy in LAZY_SOURCES {
+        if let Some(value) = image.attr(lazy) {
+            candidates.push((value.trim().to_owned(), width.unwrap_or(1)));
+        }
+    }
+    for set in SOURCE_SETS {
+        if let Some(value) = image.attr(set) {
+            candidates.extend(source_set(&value, width));
+        }
+    }
+    if let Some(value) = image.attr("src") {
+        candidates.push((value.trim().to_owned(), width.unwrap_or(1)));
+    }
+    [candidates, slow]
+}
+
+/// Whether an address names the format that takes a reader longest, so that any
+/// other one is taken before it.
+fn slow_format(address: &str) -> bool {
+    let path = address.split(['?', '#']).next().unwrap_or(address);
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("avif"))
+}
+
 /// Whether an address names a format the pipeline cannot decode.
 fn unreadable_format(address: &str) -> bool {
     let path = address.split(['?', '#']).next().unwrap_or(address);
@@ -1791,7 +1849,7 @@ fn unreadable_format(address: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            ["svg", "svgz", "avif"]
+            ["svg", "svgz"]
                 .iter()
                 .any(|unreadable| extension.eq_ignore_ascii_case(unreadable))
         })
@@ -3132,52 +3190,21 @@ impl Walk<'_> {
             return None;
         }
 
-        // Every source the page offers, with the width each stands for.
-        // Earlier entries win ties, so a lazy page's real source beats the
-        // placeholder in `src`.
-        let mut candidates: Vec<(String, u32)> = Vec::new();
-        if let Some(picture) = picture {
-            for source in picture.children() {
-                if source.node_name().as_deref() != Some("source") {
-                    continue;
-                }
-                let acceptable = source.attr("type").is_none_or(|kind| {
-                    matches!(
-                        kind.trim().to_ascii_lowercase().as_str(),
-                        "image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/gif"
-                    )
-                });
-                if !acceptable {
-                    continue;
-                }
-                for set in SOURCE_SETS {
-                    if let Some(value) = source.attr(set) {
-                        candidates.extend(source_set(&value, width));
-                    }
-                }
-            }
+        let [candidates, slow] = sources(image, picture, width);
+        let usable = |all: Vec<(String, u32)>| -> Vec<(String, u32)> {
+            all.into_iter()
+                .filter_map(|(source, width)| {
+                    address::resolve(self.page, &source).map(|address| (address, width))
+                })
+                .filter(|(address, _)| !is_no_picture(address, &alt))
+                .collect()
+        };
+        let mut resolved = usable(candidates);
+        if resolved.iter().any(|(address, _)| !slow_format(address)) {
+            resolved.retain(|(address, _)| !slow_format(address));
+        } else {
+            resolved.extend(usable(slow));
         }
-        for lazy in LAZY_SOURCES {
-            if let Some(value) = image.attr(lazy) {
-                candidates.push((value.trim().to_owned(), width.unwrap_or(1)));
-            }
-        }
-        for set in SOURCE_SETS {
-            if let Some(value) = image.attr(set) {
-                candidates.extend(source_set(&value, width));
-            }
-        }
-        if let Some(value) = image.attr("src") {
-            candidates.push((value.trim().to_owned(), width.unwrap_or(1)));
-        }
-
-        let resolved: Vec<(String, u32)> = candidates
-            .into_iter()
-            .filter_map(|(source, width)| {
-                address::resolve(self.page, &source).map(|address| (address, width))
-            })
-            .filter(|(address, _)| !is_no_picture(address, &alt))
-            .collect();
         let large_enough = resolved
             .iter()
             .filter(|(_, width)| *width >= WANTED_WIDTH)
@@ -3816,6 +3843,29 @@ mod tests {
             r#"<body><picture><source type="image/avif" srcset="p.avif 1600w"><source type="image/webp" srcset="p.webp 1600w"><img src="p.jpg" width="400" height="300"></picture></body>"#,
         );
         assert_eq!(body.pictures[0].address, "https://example.org/news/p.webp");
+    }
+
+    #[test]
+    fn a_format_the_reader_is_slow_with_is_taken_only_where_there_is_no_other() {
+        for (sources, wanted) in [
+            (
+                r#"<source type="image/avif" srcset="p.avif 1600w"><img src="p.jpg" width="400" height="300">"#,
+                "p.jpg",
+            ),
+            (
+                r#"<source type="image/avif" srcset="p.avif 1600w"><img alt="A pier" width="400" height="300">"#,
+                "p.avif",
+            ),
+            (
+                r#"<img src="p.avif" srcset="small.jpg 300w, large.avif 1600w" width="400" height="300">"#,
+                "small.jpg",
+            ),
+            (r#"<img src="p.avif" width="400" height="300">"#, "p.avif"),
+        ] {
+            let body = rebuilt(&format!("<body><picture>{sources}</picture></body>"));
+            let wanted = format!("https://example.org/news/{wanted}");
+            assert_eq!(body.pictures[0].address, wanted, "{sources}");
+        }
     }
 
     #[test]

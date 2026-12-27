@@ -823,6 +823,55 @@ fn picture_backgrounds(document: &Document) {
     }
 }
 
+/// Puts the still a video shows before it plays in the video's place.
+///
+/// A book cannot play a video, and leaving it out whole left the words that
+/// speak of it pointing at nothing. The still is the picture the page itself
+/// shows there. A video that starts alone and goes round without sound is
+/// decoration and names no still worth keeping.
+fn keep_video_stills(document: &Document) {
+    for video in document.select("video[poster]").nodes() {
+        let still = video.attr("poster").unwrap_or_default();
+        let still = still.trim();
+        if still.is_empty() || still.starts_with("data:") || video.has_attr("loop") {
+            continue;
+        }
+        let described = video.attr("aria-label").or_else(|| video.attr("title"));
+        video.replace_with_html(format!(
+            r#"<figure><img src="{}" alt="{}"></figure>"#,
+            crate::body::escape(&still.replace(' ', "%20")),
+            crate::body::escape(described.as_deref().unwrap_or("Video").trim())
+        ));
+    }
+}
+
+/// Raises the marks of footnotes that a page raises with its style sheet only.
+///
+/// Such a mark is a bare number in a link to a place further down, and without
+/// the sheet it reads as part of the word before it. The number at the note
+/// itself has no text before it and stays as it is.
+fn raise_footnote_marks(document: &Document) {
+    for link in document.select(r##"a[href*="#"]"##).nodes() {
+        let mark = link.text();
+        let mark = mark.trim().trim_matches(['[', ']']);
+        let is_mark = !mark.is_empty()
+            && mark.len() <= 3
+            && (mark.bytes().all(|b| b.is_ascii_digit()) || matches!(mark, "*" | "†" | "‡"));
+        let follows_text = link
+            .prev_sibling()
+            .is_some_and(|before| !before.text().trim().is_empty());
+        let named = link.attr("class").is_some_and(|c| c.contains("footnote"))
+            || link.attr("id").is_some_and(|id| id.contains("fn"));
+        let is_raised = !link.element_children().is_empty()
+            || link
+                .parent()
+                .is_some_and(|parent| parent.node_name().as_deref() == Some("sup"));
+        if is_mark && follows_text && named && !is_raised {
+            link.wrap_html("<sup></sup>");
+        }
+    }
+}
+
 /// Gives an `img` that names no source of its own the list its `picture`
 /// offers.
 ///
@@ -1540,6 +1589,8 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     lift_headings(&document);
     part_at_double_breaks(&document);
     adopt_picture_sources(&document);
+    keep_video_stills(&document);
+    raise_footnote_marks(&document);
     let deks = find_deks(&document);
     let headlines = find_headlines(&document);
     drop_named_notes(&document);
@@ -1926,6 +1977,40 @@ mod tests {
             ["Before the list.", "Still before.", "After the list."]
         );
         assert_eq!(document.select("div > ul").length(), 1);
+    }
+
+    #[test]
+    fn a_video_leaves_the_still_it_shows_before_it_plays() {
+        let html = r#"<html><body><video poster="/a still.png?at=Dec 26" title="A harbour at dawn"><a href="/film.mp4">Film</a></video><video poster="/sea.jpg" autoplay muted loop></video><video src="/bare.mp4"></video></body></html>"#;
+        let document = Document::from(html);
+        keep_video_stills(&document);
+        let images = document.select("figure > img");
+        let images = images.nodes();
+        assert_eq!(images.len(), 1);
+        assert_eq!(
+            images[0].attr("src").as_deref(),
+            Some("/a%20still.png?at=Dec%2026")
+        );
+        assert_eq!(images[0].attr("alt").as_deref(), Some("A harbour at dawn"));
+        assert_eq!(document.select("video").length(), 2);
+    }
+
+    #[test]
+    fn a_footnote_mark_is_raised_and_the_number_at_its_note_is_not() {
+        let html = r##"<html><body><p id="a">Carbon<a class="footnote-anchor" href="#footnote-1">1</a>. It <a id="fnref2" href="#fn2">[2]</a> and <sup><a class="footnote" href="#n3">3</a></sup> in <a href="#1984">19</a>.</p><div><a class="footnote-number" href="#footnote-anchor-1">1</a><p>A note.</p></div></body></html>"##;
+        let document = Document::from(html);
+        raise_footnote_marks(&document);
+        let raised: Vec<String> = document
+            .select("sup")
+            .nodes()
+            .iter()
+            .map(|mark| mark.text().to_string())
+            .collect();
+        assert_eq!(raised, ["1", "[2]", "3"]);
+        assert_eq!(
+            document.select("#a").text().as_ref(),
+            "Carbon1. It [2] and 3 in 19."
+        );
     }
 
     #[test]

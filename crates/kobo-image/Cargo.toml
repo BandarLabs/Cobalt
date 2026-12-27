@@ -11,6 +11,12 @@ license.workspace = true
 # will never meet, and every one of them is code that runs on a reader.
 # 0.25.9 raised its MSRV above the workspace's documented Rust 1.85.
 image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png"] }
+kobo-avif = { path = "../kobo-avif", optional = true }
+
+[features]
+# Pictures of web pages. Only an application that gets some asks for this: the
+# decoder would be a good part of the size of a small one.
+avif = ["dep:kobo-avif"]
 
 [lints]
 workspace = true

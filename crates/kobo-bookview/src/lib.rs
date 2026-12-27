@@ -542,6 +542,21 @@ impl BookView {
         }
     }
 
+    /// Offers to keep a book that is only shown, or says that it has been. See
+    /// [`kobo_read::Reader::offer_keeping`].
+    pub fn offer_keeping(&mut self, kept: bool) {
+        if let Some(reader) = self.reader_mut() {
+            reader.offer_keeping(kept);
+        }
+    }
+
+    /// Says in the open book that something has gone wrong.
+    pub fn say(&mut self, problem: &str) {
+        if let Some(reader) = self.reader_mut() {
+            reader.report(problem);
+        }
+    }
+
     /// Opens a web page fetched from a link, cut to the article in it.
     ///
     /// For a page somebody else's site serves, where the article is a minority

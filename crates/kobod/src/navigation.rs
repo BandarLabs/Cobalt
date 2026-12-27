@@ -80,6 +80,33 @@ impl BackOffer {
     }
 }
 
+/// How often a home screen that died is started again.
+///
+/// Every way back in a session leads to the home screen, so a session without
+/// one is over. It is a program like any other, though, and the kernel may
+/// pick it when the reader runs out of memory because of something else. That
+/// is worth a second start. One that dies as often as it is started is not:
+/// the session would never end and the owner would never get the reader back.
+#[derive(Clone, Debug, Default)]
+pub struct HomeRestarts(Vec<u64>);
+
+impl HomeRestarts {
+    pub const MOST: usize = 3;
+    pub const WITHIN_MILLIS: u64 = 5 * 60 * 1_000;
+
+    /// Whether it may be started once more at `now`, in monotonic
+    /// milliseconds. A yes is counted.
+    pub fn allow(&mut self, now: u64) -> bool {
+        self.0
+            .retain(|then| now.saturating_sub(*then) < Self::WITHIN_MILLIS);
+        if self.0.len() >= Self::MOST {
+            return false;
+        }
+        self.0.push(now);
+        true
+    }
+}
+
 /// What one verdict from the reader's orientation sensor says about how it
 /// is held: upright or on its side.
 ///
@@ -114,6 +141,18 @@ mod tests {
         for way in [Way::FaceUp, Way::FaceDown] {
             assert_eq!(held(way), None);
         }
+    }
+
+    #[test]
+    fn a_home_screen_that_dies_is_started_again_but_not_for_ever() {
+        let mut restarts = HomeRestarts::default();
+        assert!(restarts.allow(1_000));
+        assert!(restarts.allow(2_000));
+        assert!(restarts.allow(3_000));
+        assert!(!restarts.allow(4_000));
+        // The first of them is long enough ago by now to count no more.
+        assert!(restarts.allow(1_000 + HomeRestarts::WITHIN_MILLIS));
+        assert!(!restarts.allow(1_001 + HomeRestarts::WITHIN_MILLIS));
     }
 
     #[test]

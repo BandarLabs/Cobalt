@@ -6,19 +6,55 @@
 //! decoded here, fitted to the panel, turned grey unless the owner asked to
 //! keep colour, and written in whichever of the two formats is smaller for
 //! what it shows.
+//!
+//! All of this happens on the reader too, where a photograph of a camera has
+//! no room as a whole. So a file is read by its rows and added up to twice the
+//! size it is shown at, and the finer filter goes from there.
 
 use std::io::Cursor;
 
-use image::imageops::FilterType;
-use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Limits};
+use image::{
+    DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits, Pixel as _,
+};
+use kobo_paint::files::{on_paper, Sheet};
 
 /// The largest picture decoded, in pixels. A 12 megapixel photograph is
 /// common; a 40 megapixel one is a poster, and past that is a page trying
 /// to exhaust memory.
 const MAX_SOURCE_PIXELS: u64 = 40_000_000;
 
-/// The most memory one decode may ask for.
-const MAX_DECODE_ALLOCATION: u64 = 512 * 1024 * 1024;
+/// What reading one picture may take.
+#[derive(Clone, Copy)]
+struct Means {
+    /// For those that are read by their rows.
+    rows: kobo_paint::files::Means,
+    /// The most pixels of one that has to be there as a whole.
+    whole: u64,
+}
+
+/// A reader leaves an application 256 MB, and a page takes a good part of
+/// that. This keeps every picture within 30 or so.
+const READER: Means = Means {
+    rows: kobo_paint::files::Means {
+        room: 20 << 20,
+        avif: kobo_avif::MOST_PIXELS,
+    },
+    whole: 2_500_000,
+};
+
+const COMPUTER: Means = Means {
+    rows: kobo_paint::files::Means {
+        room: 512 << 20,
+        avif: MAX_SOURCE_PIXELS,
+    },
+    whole: MAX_SOURCE_PIXELS,
+};
+
+const HERE: Means = if cfg!(target_arch = "arm") {
+    READER
+} else {
+    COMPUTER
+};
 
 /// Pictures smaller than this on their short side are icons, rules and
 /// spacers, not illustrations.
@@ -75,42 +111,91 @@ pub fn fitted(source: (u32, u32), panel: (u32, u32)) -> (u32, u32) {
     }
 }
 
-fn decode(bytes: &[u8]) -> Result<(DynamicImage, bool), Unusable> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|_| Unusable::Undecodable)?;
-    let format = reader.format().ok_or(Unusable::Undecodable)?;
-    // A lossless source may be line art, where a PNG is both smaller and
-    // sharper than a JPEG; a JPEG source is a photograph already.
-    let maybe_line_art = !matches!(format, image::ImageFormat::Jpeg);
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(MAX_DECODE_ALLOCATION);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(|_| Unusable::Undecodable)?;
-    let (width, height) = decoder.dimensions();
+/// Refuses a picture by its size alone, before there are any pixels of it.
+fn check(width: u32, height: u32, most: u64) -> Result<(), Unusable> {
     let pixels = u64::from(width) * u64::from(height);
-    if pixels > MAX_SOURCE_PIXELS {
+    if pixels > most {
         return Err(Unusable::TooBig);
     }
     if width.min(height) < MIN_SHORT_SIDE || pixels < MIN_AREA {
         return Err(Unusable::TooSmall);
     }
-    let orientation = decoder.orientation().ok();
-    let mut image = DynamicImage::from_decoder(decoder).map_err(|_| Unusable::Undecodable)?;
-    if let Some(orientation) = orientation {
-        image.apply_orientation(orientation);
+    Ok(())
+}
+
+/// What the first bytes of a file say of its picture.
+struct Head {
+    /// As it is stored.
+    size: (u32, u32),
+    /// The number of a camera for how it was held, one to eight.
+    way: u8,
+    /// A lossless source may be line art, where a PNG is both smaller and
+    /// sharper than a JPEG; a JPEG source is a photograph already.
+    maybe_line_art: bool,
+}
+
+fn head(bytes: &[u8]) -> Result<Head, Unusable> {
+    if kobo_avif::is_avif(bytes) {
+        let own = kobo_avif::Avif::open(bytes).map_err(|_| Unusable::Undecodable)?;
+        return Ok(Head {
+            size: (own.size[0], own.size[1]),
+            way: own.way,
+            maybe_line_art: true,
+        });
     }
-    Ok((image, maybe_line_art))
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| Unusable::Undecodable)?;
+    let format = reader.format().ok_or(Unusable::Undecodable)?;
+    if !matches!(
+        format,
+        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Gif | ImageFormat::WebP
+    ) {
+        return Err(Unusable::Undecodable);
+    }
+    let mut decoder = reader.into_decoder().map_err(|_| Unusable::Undecodable)?;
+    Ok(Head {
+        size: decoder.dimensions(),
+        way: decoder
+            .orientation()
+            .map_or(1, image::metadata::Orientation::to_exif),
+        maybe_line_art: format != ImageFormat::Jpeg,
+    })
+}
+
+/// The few files that cannot be read by their rows, read whole.
+fn read_whole(bytes: &[u8], colour: bool) -> Result<Sheet, Unusable> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| Unusable::Undecodable)?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(HERE.rows.room as u64);
+    reader.limits(limits);
+    let image = whole_on_paper(reader.decode().map_err(|_| Unusable::Undecodable)?);
+    let size = [image.width(), image.height()];
+    Ok(if colour {
+        Sheet {
+            size,
+            each: 3,
+            pixels: image.into_rgb8().into_raw(),
+        }
+    } else {
+        Sheet {
+            size,
+            each: 1,
+            pixels: image.into_luma8().into_raw(),
+        }
+    })
 }
 
 /// Lays a picture with transparency on white paper, which is what the page
 /// behind it was. Left transparent, a black logo on a clear background turns
 /// into a black square once the alpha is dropped.
-fn on_paper(image: DynamicImage) -> DynamicImage {
+fn whole_on_paper(image: DynamicImage) -> DynamicImage {
     if !image.color().has_alpha() {
         return image;
     }
-    let mut rgba = image.to_rgba8();
+    let mut rgba = image.into_rgba8();
     for pixel in rgba.pixels_mut() {
         let alpha = u16::from(pixel[3]);
         for channel in 0..3 {
@@ -121,7 +206,7 @@ fn on_paper(image: DynamicImage) -> DynamicImage {
         }
         pixel[3] = 255;
     }
-    DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(rgba).to_rgb8())
+    DynamicImage::ImageRgba8(rgba)
 }
 
 /// How far a pixel may stray from the tone of a mat and still be part of
@@ -147,16 +232,24 @@ const LEAST_MAT: u32 = 50;
 /// A mat is a flat tone that is not white, all the way round, the same on
 /// every side. All four are needed. A flat band on one side is sky, or a
 /// table top, and is the picture.
-fn mat_of(grey: &image::GrayImage) -> Option<(u32, u32, u32, u32)> {
-    let (width, height) = grey.dimensions();
+fn mat_of(sheet: &Sheet) -> Option<(u32, u32, u32, u32)> {
+    let [width, height] = sheet.size;
     if width < 64 || height < 64 {
         return None;
     }
-    let tone = grey.get_pixel(0, 0)[0];
+    let grey = |x: u32, y: u32| {
+        let at = (y as usize * width as usize + x as usize) * sheet.each;
+        match sheet.pixels.get(at..at + sheet.each) {
+            Some(&[red, green, blue]) => image::Rgb([red, green, blue]).to_luma()[0],
+            Some(&[grey]) => grey,
+            _ => PAPER,
+        }
+    };
+    let tone = grey(0, 0);
     if tone >= PAPER {
         return None;
     }
-    let strays = |x: u32, y: u32| grey.get_pixel(x, y)[0].abs_diff(tone) > MAT_TOLERANCE;
+    let strays = |x: u32, y: u32| grey(x, y).abs_diff(tone) > MAT_TOLERANCE;
     let within = |strayed: usize, length: u32| {
         u32::try_from(strayed).unwrap_or(u32::MAX) <= length / MAT_SPECKS
     };
@@ -182,16 +275,81 @@ fn mat_of(grey: &image::GrayImage) -> Option<(u32, u32, u32, u32)> {
 /// the card is a pale box round every picture, the picture inside it is a
 /// fifth smaller than it could be, and no rule about how a figure is drawn
 /// can remove it, because it is part of the file.
-fn without_mat(image: DynamicImage) -> DynamicImage {
-    let Some((left, top, right, bottom)) = mat_of(&image.to_luma8()) else {
-        return image;
+fn without_mat(sheet: Sheet) -> Sheet {
+    let Some((left, top, right, bottom)) = mat_of(&sheet) else {
+        return sheet;
     };
-    image.crop_imm(
-        left,
-        top,
-        image.width() - left - right,
-        image.height() - top - bottom,
-    )
+    let size = [sheet.size[0] - left - right, sheet.size[1] - top - bottom];
+    let row = sheet.size[0] as usize * sheet.each;
+    let own = left as usize * sheet.each..(left + size[0]) as usize * sheet.each;
+    let rows = sheet.pixels.chunks_exact(row).skip(top as usize);
+    let rows = rows.take(size[1] as usize);
+    Sheet {
+        size,
+        each: sheet.each,
+        pixels: rows.flat_map(|row| &row[own.clone()]).copied().collect(),
+    }
+}
+
+/// How many pixels of the source a part of the smaller picture stands for.
+fn stands_for(part: u32, small: u32, source: u32) -> u32 {
+    let (part, small, source) = (u64::from(part), u64::from(small), u64::from(source));
+    u32::try_from((part * source + small / 2) / small.max(1)).unwrap_or(u32::MAX)
+}
+
+/// The picture as it is shown on a panel of `panel` pixels: on white paper,
+/// without a mat, fitted, and the way up it was taken.
+fn shown(
+    bytes: &[u8],
+    head: &Head,
+    panel: (u32, u32),
+    colour: bool,
+    means: Means,
+) -> Result<Sheet, Unusable> {
+    // All of this is about the picture as it is stored.
+    let on_its_side = head.way > 4;
+    let panel = if on_its_side {
+        (panel.1, panel.0)
+    } else {
+        panel
+    };
+    let (width, height) = fitted(head.size, panel);
+    // A mat takes less than half of each side, so that what it leaves is
+    // still as fine as it is shown.
+    let twice = [width.saturating_mul(2), height.saturating_mul(2)];
+    let sheet = match on_paper(bytes, twice, !colour, means.rows) {
+        Some(sheet) => sheet,
+        None if u64::from(head.size.0) * u64::from(head.size.1) > means.whole => {
+            return Err(Unusable::TooBig)
+        }
+        None if kobo_avif::is_avif(bytes) => return Err(Unusable::Undecodable),
+        None => read_whole(bytes, colour)?,
+    };
+    let all = sheet.size;
+    let sheet = without_mat(sheet);
+    let from = (sheet.size[0], sheet.size[1]);
+    let to = fitted(
+        (
+            stands_for(from.0, all[0], head.size.0),
+            stands_for(from.1, all[1], head.size.1),
+        ),
+        panel,
+    );
+    let sheet = if from == to {
+        sheet
+    } else {
+        let pixels = if sheet.each == 3 {
+            kobo_image::scaled::<3>(&sheet.pixels, from, to)
+        } else {
+            kobo_image::scaled::<1>(&sheet.pixels, from, to)
+        };
+        Sheet {
+            size: [to.0, to.1],
+            each: sheet.each,
+            pixels,
+        }
+    };
+    Ok(sheet.turned(head.way))
 }
 
 /// Prepares one picture for a panel of `panel` pixels.
@@ -201,18 +359,25 @@ fn without_mat(image: DynamicImage) -> DynamicImage {
 /// [`Unusable`] when the picture cannot be read, is too large to decode, is
 /// an icon or a pixel, or cannot be written again.
 pub fn prepare(bytes: &[u8], panel: (u32, u32), colour: bool) -> Result<Prepared, Unusable> {
-    let (image, maybe_line_art) = decode(bytes)?;
-    let image = without_mat(on_paper(image));
-    let (width, height) = fitted((image.width(), image.height()), panel);
-    let image = if (width, height) == (image.width(), image.height()) {
-        image
+    prepare_within(bytes, panel, colour, HERE)
+}
+
+fn prepare_within(
+    bytes: &[u8],
+    panel: (u32, u32),
+    colour: bool,
+    means: Means,
+) -> Result<Prepared, Unusable> {
+    let head = head(bytes)?;
+    check(head.size.0, head.size.1, MAX_SOURCE_PIXELS)?;
+    let maybe_line_art = head.maybe_line_art;
+    let sheet = shown(bytes, &head, panel, colour, means)?;
+    let [width, height] = sheet.size;
+    let raw = sheet.pixels;
+    let colour_type = if colour {
+        image::ExtendedColorType::Rgb8
     } else {
-        image.resize_exact(width, height, FilterType::Lanczos3)
-    };
-    let (raw, colour_type) = if colour {
-        (image.to_rgb8().into_raw(), image::ExtendedColorType::Rgb8)
-    } else {
-        (image.to_luma8().into_raw(), image::ExtendedColorType::L8)
+        image::ExtendedColorType::L8
     };
 
     let mut jpeg = Vec::new();
@@ -283,6 +448,55 @@ pub(crate) mod tests {
             .write_to(&mut out, image::ImageFormat::Png)
             .expect("encodes");
         out.into_inner()
+    }
+
+    #[test]
+    fn an_avif_photograph_becomes_one_that_books_have() {
+        let file = include_bytes!("../../kobo-avif/samples/tiles.avif");
+        let ready = prepare(file, (150, 1448), false).expect("a picture");
+        assert_eq!((ready.width, ready.height), (150, 100));
+        assert!(image::load_from_memory(&ready.bytes).is_ok());
+        assert_eq!(
+            prepare(&file[..900], (150, 1448), false),
+            Err(Unusable::Undecodable)
+        );
+    }
+
+    #[test]
+    fn a_photograph_of_a_camera_is_read_in_the_room_a_reader_has() {
+        let file = photograph(6000, 4000, ImageFormat::Jpeg);
+        let ready = prepare_within(&file, (1072, 1448), false, READER).expect("a picture");
+        assert_eq!((ready.width, ready.height), (1072, 714));
+        // What is kept of it before the last filter is twice what is shown.
+        let kept = on_paper(&file, [2144, 1428], false, READER.rows).expect("a picture");
+        assert_eq!(kept.pixels.len(), 2144 * 1428 * 3);
+    }
+
+    #[test]
+    fn a_picture_read_by_its_rows_looks_as_one_that_is_read_whole() {
+        // Slopes and edges, in strong colours.
+        let picture = image::RgbImage::from_fn(1500, 1000, |x, y| {
+            let slope = |by: u32| u8::try_from((x * by + y) / 24 % 200).unwrap_or(0);
+            image::Rgb([1, 2, 3].map(slope))
+        });
+        let mut file = Cursor::new(Vec::new());
+        let picture = DynamicImage::ImageRgb8(picture);
+        picture.write_to(&mut file, ImageFormat::Png).unwrap();
+        let file = file.into_inner();
+        let head = head(&file).unwrap();
+        for colour in [true, false] {
+            let got = shown(&file, &head, (500, 700), colour, READER).unwrap();
+            let want = picture.resize_exact(500, 333, image::imageops::FilterType::Lanczos3);
+            let want = if colour {
+                want.to_rgb8().into_raw()
+            } else {
+                want.to_luma8().into_raw()
+            };
+            assert_eq!((got.size, got.pixels.len()), ([500, 333], want.len()));
+            let far = got.pixels.iter().zip(&want);
+            let far: usize = far.map(|(a, b)| usize::from(a.abs_diff(*b))).sum();
+            assert!(far < want.len() * 2, "{far} of {}", want.len());
+        }
     }
 
     #[test]
@@ -370,11 +584,19 @@ pub(crate) mod tests {
         );
     }
 
+    fn sheet(image: image::RgbImage) -> Sheet {
+        Sheet {
+            size: [image.width(), image.height()],
+            each: 3,
+            pixels: image.into_raw(),
+        }
+    }
+
     /// A photograph `inner` in size set in a flat card of `tone`, `border`
     /// wide on every side, with the grain a lossy format leaves in it.
-    fn mounted(inner: (u32, u32), border: u32, tone: u8) -> DynamicImage {
+    fn mounted(inner: (u32, u32), border: u32, tone: u8) -> Sheet {
         let (width, height) = (inner.0 + 2 * border, inner.1 + 2 * border);
-        DynamicImage::ImageRgb8(image::RgbImage::from_fn(width, height, |x, y| {
+        sheet(image::RgbImage::from_fn(width, height, |x, y| {
             let inside = x >= border && x < width - border && y >= border && y < height - border;
             let noise =
                 (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)).wrapping_mul(2_654_435_761);
@@ -391,20 +613,20 @@ pub(crate) mod tests {
     #[test]
     fn a_grey_card_round_a_photograph_is_taken_off() {
         let trimmed = without_mat(mounted((600, 400), 60, 228));
-        assert_eq!((trimmed.width(), trimmed.height()), (600, 400));
+        assert_eq!(trimmed.size, [600, 400]);
     }
 
     #[test]
     fn a_white_margin_is_paper_already_and_is_left() {
         let kept = without_mat(mounted((600, 400), 60, 255));
-        assert_eq!((kept.width(), kept.height()), (720, 520));
+        assert_eq!(kept.size, [720, 520]);
     }
 
     #[test]
     fn a_flat_band_on_one_side_is_the_picture_and_is_left() {
         // A photograph under a flat grey sky: flat along the top, and
         // nowhere else.
-        let sky = DynamicImage::ImageRgb8(image::RgbImage::from_fn(600, 400, |x, y| {
+        let sky = sheet(image::RgbImage::from_fn(600, 400, |x, y| {
             if y < 120 {
                 image::Rgb([200; 3])
             } else {
@@ -415,13 +637,13 @@ pub(crate) mod tests {
             }
         }));
         let kept = without_mat(sky);
-        assert_eq!((kept.width(), kept.height()), (600, 400));
+        assert_eq!(kept.size, [600, 400]);
     }
 
     #[test]
     fn a_hairline_border_is_the_photographers_and_is_left() {
         let kept = without_mat(mounted((600, 400), 3, 120));
-        assert_eq!((kept.width(), kept.height()), (606, 406));
+        assert_eq!(kept.size, [606, 406]);
     }
 
     #[test]
@@ -429,6 +651,6 @@ pub(crate) mod tests {
         // More card than photograph: what is inside is small print on a
         // ground, and trimming to it would enlarge a label.
         let kept = without_mat(mounted((200, 100), 200, 180));
-        assert_eq!((kept.width(), kept.height()), (600, 500));
+        assert_eq!(kept.size, [600, 500]);
     }
 }

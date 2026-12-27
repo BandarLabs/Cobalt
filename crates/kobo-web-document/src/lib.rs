@@ -210,6 +210,25 @@ pub struct Form {
     pub urlencoded: bool,
 }
 
+impl Form {
+    /// Whether this is one field that a page's scripts use by itself, outside
+    /// any form of the page. Such a field is filled in where it stands: a
+    /// screen of its own would have nothing else on it, not even a button.
+    #[must_use]
+    pub fn stands_alone(&self) -> bool {
+        let [Field::Text { name, .. }
+        | Field::TextArea { name, .. }
+        | Field::Checkbox { name, .. }
+        | Field::Select { name, .. }] = &self.fields[..]
+        else {
+            return false;
+        };
+        name.strip_prefix("kobo-")
+            .and_then(|rest| rest.split('-').next())
+            .is_some_and(|number| number.parse::<u32>().is_ok())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Method {
     Get,
@@ -273,6 +292,9 @@ pub struct Link {
     pub target: Url,
     /// The words of the link, flattened, for the link list.
     pub text: String,
+    /// Whether it is a button of a page whose scripts run, which is drawn as
+    /// one rather than as words that lead somewhere.
+    pub button: bool,
 }
 
 /// Something the reader should be told was left out or changed.

@@ -375,6 +375,7 @@ fn decode_uri(uri: &str, budget: usize) -> Option<Vec<u8>> {
         "data:image/png;base64",
         "data:image/jpeg;base64",
         "data:image/webp;base64",
+        "data:image/avif;base64",
     ]
     .iter()
     .any(|h| header.eq_ignore_ascii_case(h))

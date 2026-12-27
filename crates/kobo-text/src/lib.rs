@@ -59,7 +59,7 @@ use unicode_segmentation::UnicodeSegmentation;
 static HAN_BYTES: OnceLock<&'static [u8]> = OnceLock::new();
 static HAN_FACE: OnceLock<Option<Typeface>> = OnceLock::new();
 
-pub static HAN_FONT: &[u8] = include_bytes!("../fonts/CobaltHan-Regular.ttf");
+pub const HAN_FONT: &[u8] = kobo_faces::COBALT_HAN_REGULAR;
 
 pub fn enable_han_fallback() {
     let _ = HAN_BYTES.set(HAN_FONT);
@@ -92,9 +92,9 @@ fn han_glyph(character: char, metrics: DisplayMetrics) -> Option<&'static Typefa
 /// The monospace face, compiled in because the device has none.
 ///
 /// See `fonts/LICENSE-DejaVu.txt`, which travels with it.
-pub const MONO_FONT: &[u8] = include_bytes!("../fonts/DejaVuSansMono.ttf");
+pub const MONO_FONT: &[u8] = kobo_faces::DEJA_VU_SANS_MONO;
 /// The true bold mono cut, shared by Page font admission and construction.
-pub static MONO_BOLD_FONT: &[u8] = include_bytes!("../fonts/DejaVuSansMono-Bold.ttf");
+pub const MONO_BOLD_FONT: &[u8] = kobo_faces::DEJA_VU_SANS_MONO_BOLD;
 
 /// Share only the exact embedded mono regular face. A weak slot never keeps the
 /// geometry alive after its last owner is dropped. Other font bytes stay private.
@@ -143,7 +143,7 @@ pub const DEVICE_FONT_CANDIDATES: &[&str] = &[
 /// saw the device's. A compiled-in face makes the preview identical everywhere
 /// and close to the panel. The device's own copy still wins when it is
 /// present, because that one is exact by definition.
-pub const TEXT_FONT: &[u8] = include_bytes!("../fonts/AtkinsonHyperlegible-Regular.ttf");
+pub const TEXT_FONT: &[u8] = kobo_faces::ATKINSON_HYPERLEGIBLE_REGULAR;
 
 /// The bold cut of the same face, for the two sizes that head a screen.
 ///
@@ -160,7 +160,7 @@ pub const TEXT_FONT: &[u8] = include_bytes!("../fonts/AtkinsonHyperlegible-Regul
 ///
 /// Same family, same licence, same file as the regular travels under; see
 /// `fonts/LICENSE-AtkinsonHyperlegible.txt`.
-pub const DISPLAY_FONT: &[u8] = include_bytes!("../fonts/AtkinsonHyperlegible-Bold.ttf");
+pub const DISPLAY_FONT: &[u8] = kobo_faces::ATKINSON_HYPERLEGIBLE_BOLD;
 
 /// The serif for titles, headings and books where the reader carries none.
 ///
@@ -181,10 +181,10 @@ pub const DISPLAY_FONT: &[u8] = include_bytes!("../fonts/AtkinsonHyperlegible-Bo
 /// Literata was drawn for Google Play Books to be read on screens for hours,
 /// e-ink included. Subset to Latin to keep it small; the recipe is in
 /// `licenses/SOURCE-Literata.md` and the licence in `fonts/LICENSE-Literata.txt`.
-pub const SERIF_FONT: &[u8] = include_bytes!("../fonts/Literata-Regular.ttf");
+pub const SERIF_FONT: &[u8] = kobo_faces::LITERATA_REGULAR;
 
 /// The semibold cut of the same serif, for the size that heads a screen.
-pub const SERIF_HEADING_FONT: &[u8] = include_bytes!("../fonts/Literata-SemiBold.ttf");
+pub const SERIF_HEADING_FONT: &[u8] = kobo_faces::LITERATA_SEMI_BOLD;
 
 /// The italic cut of the same serif, for emphasis in prose.
 ///
@@ -194,7 +194,7 @@ pub const SERIF_HEADING_FONT: &[u8] = include_bytes!("../fonts/Literata-SemiBold
 /// letterforms, and a poem's title or a book's stressed word reads as set
 /// rather than as faked. Only paired with the bundled regular: set beside a
 /// different serif it would be a third face on the page.
-pub const SERIF_ITALIC_FONT: &[u8] = include_bytes!("../fonts/Literata-Italic.ttf");
+pub const SERIF_ITALIC_FONT: &[u8] = kobo_faces::LITERATA_ITALIC;
 
 /// Bold is looked for on the device first, so a firmware that carries the cut
 /// is used rather than the compiled-in copy, exactly as the regular is.
