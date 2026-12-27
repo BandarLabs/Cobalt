@@ -1034,9 +1034,13 @@ fn picture_names(prepared: &[Option<picture::Prepared>]) -> Vec<Option<String>> 
 }
 
 /// Writes the book, refusing one that came out over the limit.
-fn write_book(publication: &Publication, limit: usize) -> Result<Vec<u8>, Refusal> {
+fn write_book(
+    publication: &Publication,
+    sections: &[kobo_doc::epub::Section],
+    limit: usize,
+) -> Result<Vec<u8>, Refusal> {
     let text: usize = publication.pages.iter().map(|page| page.body.len()).sum();
-    let epub = kobo_doc::epub::write_publication(publication)
+    let epub = kobo_doc::epub::write_publication_with_sections(publication, &[sections])
         .map_err(|_| Refusal::BookTooLarge { bytes: text, limit })?;
     if epub.len() > limit {
         return Err(Refusal::BookTooLarge {
@@ -1424,10 +1428,10 @@ impl Draft {
                 pages: vec![Page {
                     title: title.clone(),
                     body: article_xhtml,
-                    sections,
                 }],
                 resources,
             },
+            &sections,
             options.max_book_bytes,
         )?;
         Ok(Clipping {
@@ -1553,11 +1557,11 @@ pub fn document(
             pages: vec![Page {
                 title: title.clone(),
                 body: text,
-                sections,
             }],
             resources,
             ..Publication::default()
         },
+        &sections,
         options.max_book_bytes,
     )?;
     Ok(Clipping {
