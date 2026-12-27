@@ -312,10 +312,10 @@ final class PageView: NSView, NSTextInputClient {
         guard let plan else { return }
         for (node, f) in films.all {
             guard let h = plan.holes.first(where: { $0.node == node }), !isPast else {
-                f.view.removeFromSuperview()
+                f.box.removeFromSuperview()
                 continue
             }
-            if f.view.superview == nil { sheet.addSubview(f.view) }
+            if f.box.superview == nil { sheet.addSubview(f.box) }
             if f.view.hasBar != h.hasBar {
                 f.view.hasBar = h.hasBar
                 f.view.controlsStyle = h.hasBar ? .inline : .none
@@ -327,7 +327,7 @@ final class PageView: NSView, NSTextInputClient {
     private func layFilms() {
         guard let plan else { return }
         for h in plan.holes {
-            guard let v = films.all[h.node]?.view, v.superview === sheet, let s = sheets[h.sheet] else { continue }
+            guard let v = films.all[h.node]?.box, v.superview === sheet, let s = sheets[h.sheet] else { continue }
             let r = CGRect(x: h.rect.minX * unit, y: h.rect.minY * unit + s.down, width: h.rect.width * unit, height: h.rect.height * unit)
             if v.frame != r { v.frame = r }
             // Beneath the sheet that has the hole, and above the ones below it.

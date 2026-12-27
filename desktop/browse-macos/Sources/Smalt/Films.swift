@@ -56,6 +56,20 @@ final class Films {
     fileprivate func changed() { page?.filmsChanged() }
 }
 
+/// What a film stands in within the page. The page counts from its top and the
+/// player from its foot, and one that lies right in the page would be seen
+/// upside down.
+final class FilmBox: NSView {
+    let film: FilmView
+    init(_ film: FilmView) {
+        self.film = film
+        super.init(frame: .zero)
+        wantsLayer = true
+        film.autoresizingMask = [.width, .height]
+        addSubview(film)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
 /// Without its bar it is only seen, and the mouse is the page's.
 final class FilmView: AVPlayerView {
     var hasBar = false
@@ -70,6 +84,7 @@ final class Film: NSObject {
     let node: UInt32, url: URL
     let player: AVPlayer
     let view = FilmView()
+    private(set) lazy var box = FilmBox(view)
     fileprivate var volume = 1.0, rate = 1.0
     private weak var owner: Films?
     private var watches: [NSKeyValueObservation] = []
@@ -126,7 +141,7 @@ final class Film: NSObject {
         player.pause()
         player.replaceCurrentItem(with: nil)
         view.player = nil
-        view.removeFromSuperview()
+        box.removeFromSuperview()
     }
 
     /// Goes on in a small window of its own, over all others.

@@ -442,6 +442,7 @@ impl View {
             return;
         }
         let r = kobo_page::net::Request {
+            method: "GET".into(),
             url: address,
             rank: kobo_page::net::Rank::Later,
             follow: true,

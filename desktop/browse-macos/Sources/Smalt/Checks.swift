@@ -89,6 +89,7 @@ enum Checks {
             let to: AnyObject? = m.items[i].target ?? (b.responds(to: a) ? b : b.page.responds(to: a) ? b.page : win)
             if to === b, !b.validateMenuItem(m.items[i]) { return then("disabled") }
             then(NSApp.sendAction(a, to: to, from: m.items[i]) ? "ok" : "refused")
+        case "numbers": b.counted(then)
         case "state": then(b.checked)
         case "tabs": then(BrowserWindow.open.map { ($0.window?.title ?? "") + ($0 === b ? " *" : "") }.joined(separator: " | "))
         case "shot":

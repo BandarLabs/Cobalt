@@ -786,8 +786,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
 #if CHECKS
 extension BrowserWindow {
     /// What a check wants to know of it, in one line.
+    func counted(_ then: @escaping (String) -> Void) {
+        numbers.append { all in
+            then(["loaded", "rest", "scripts", "longest", "peak", "asked", "left out", "failed", "waits", "console"].compactMap { k in all[k].map { "\(k): \($0.prefix(1500))" } }.joined(separator: "\n"))
+        }
+        page.send("q", [])
+    }
     var checked: String {
-        let films = page.films.all.values.map { "\($0.player.timeControlStatus.rawValue)@\(String(format: "%.1f", $0.player.currentTime().seconds)) \($0.view.superview == nil ? "unseen" : "\($0.view.frame)")" }
+        let films = page.films.all.values.map { "\($0.player.timeControlStatus.rawValue)@\(String(format: "%.1f", $0.player.currentTime().seconds)) \($0.box.superview == nil ? "unseen" : "\($0.box.frame)")" }
         return "\(trail.at + 1)/\(trail.stops.count) \(trail.here?.url ?? "-") top=\(Int(page.top)) loading=\(isLoading) title=\(window?.title ?? "") status=\(status.stringValue) sheet=\(window?.attachedSheet != nil) films=\(films)"
     }
 }
