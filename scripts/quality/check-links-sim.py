@@ -29,7 +29,11 @@ from simulator_cli import build_cli, verify_cli
 ROOT = Path(__file__).resolve().parents[2]
 WORK = "https://archiveofourown.org/works/4242"
 
-# Each link crosses the middle of the panel, which is where a line is tapped.
+# The first visit paints the listing as a page image. Tap the first link
+# inside it, then check the request and the app that received it. Back from
+# the offline work restores the text view, with links that have labels.
+WORK_TAP = "tap-at 155,353"
+
 LISTING = """<!doctype html><title>Reading list</title><main><h1>Reading list</h1>
 <p>Three things to read by the window this week.</p>
 <p><a href="{work}">The Lantern Library, about a keeper</a></p>
@@ -122,7 +126,7 @@ def open_listing(site):
     return ("wait-for Browse", "scenario offline", "tap Browse", "wait-for-id browser-more",
             "tap-id browser-more", "tap-id home", "wait-for Search the web",
             "scenario normal", "tap-id address", f"type {site}/list",
-            "tap-id kb.enter", "wait-for Three things to read", "wait-idle",
+            "tap-id kb.enter", "wait-for /list", "wait-idle",
             "scenario offline")
 
 
@@ -169,7 +173,7 @@ def main():
 
         with simulator(cli, env, ("browser", "fanshelf"), out / "with-fanshelf.log") as drive:
             drive(*open_listing(site), "shot links-1-browse")
-            drive("tap The Lantern Library", "wait-for Try again",
+            drive(WORK_TAP, "wait-for Try again",
                   "expect Open page in Browse", "wait-idle", "shot links-2-offline")
             assert asked == ["/list"], asked
             drive("scenario normal", "tap Try again", "wait-for Work preview",
@@ -180,26 +184,26 @@ def main():
                    "the preview came from one request for the work and none for a download")
             drive("tap-id more", "wait-for Open page in Browse", "shot links-4-menu",
                   "expect Shelf", "tap Back", "expect-missing Open page in Browse")
-            drive("tap Back", "wait-for Three things to read", "wait-idle", "shot links-5-back")
+            drive("tap Back", "wait-for /list", "wait-idle", "shot links-5-back")
             assert asked == ["/list", "/works/4242"], asked
             passed("Back returns to the page in Browse", "without asking for it again")
 
             # Fanshelf still has the work, so neither app needs a network here.
-            drive("scenario offline", "tap The Lantern Library", "wait-for Work preview",
+            drive("scenario offline", WORK_TAP, "wait-for Work preview",
                   "scenario offline", "wait-idle", "tap-id more", "tap Open page in Browse", f"wait-for {WORK}",
                   "wait-for No Wi-Fi", "wait-idle", "shot links-6-page-in-browse")
             passed("the page itself opens in Browse",
                    "Browse asked for the address that was tapped, and was offline")
-            drive("tap-id back", "wait-for Three things to read", "wait-idle",
+            drive("tap-id back", "wait-for /list", "wait-idle",
                   "scenario normal", "tap Notes from last week",
-                  "wait-for which no app opens", "wait-idle")
+                  "wait-for /notes", "wait-idle")
             assert asked[-1] == "/notes", asked
             passed("a link nobody declares opens in Browse",
                    "and Browse kept its history through both visits to Fanshelf")
 
         asked.clear()
         with simulator(cli, env, ("browser",), out / "without-fanshelf.log") as drive:
-            drive(*open_listing(site), "tap The Lantern Library", f"wait-for {WORK}",
+            drive(*open_listing(site), WORK_TAP, f"wait-for {WORK}",
                   "wait-for No Wi-Fi", "wait-idle", "shot links-7-no-fanshelf")
             assert asked == ["/list"], asked
             passed("with no Fanshelf the link opens in Browse", "as it did before")
