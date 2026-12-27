@@ -2,11 +2,15 @@
 # The sheet is owed only when whats-new.txt is for the running version, and
 # between releases it is for the next one. The sweep cannot hand one route an
 # environment variable, so this route is run by hand, with the version the
-# file names standing in for the running one. --bare leaves out the sweep's
-# seed, which marks the notes as read for every other launcher route:
+# file names standing in for the running one. An empty reader sees Welcome.
+# Start with the previous notes read so the launcher shows the update once.
 #
+#   seed=target/sim-check-before-update
+#   mkdir -p "$seed/cobalt-sim-state/launcher"
+#   printf %s 0.3.89 > "$seed/cobalt-sim-state/launcher/whats-new-seen"
 #   KOBO_LAUNCHER_NOTES_VERSION=0.3.90 python3 scripts/check-apps-sim.py launcher \
-#     --bare --route examples/launcher/drive-whats-new.kobo --out target/sim-check-whats-new
+#     --bare --seed-root "$seed" --route examples/launcher/drive-whats-new.kobo \
+#     --out target/sim-check-whats-new
 #
 # The version and the leads below are this release's. Rewrite them with the
 # file.
