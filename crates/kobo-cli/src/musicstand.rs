@@ -3,20 +3,21 @@
 
 #[path = "musicstand_notation.rs"]
 mod notation;
+#[path = "musicstand_pdf.rs"]
+mod pdf;
 #[path = "musicstand_score.rs"]
 mod score;
 #[path = "musicstand_songs.rs"]
 mod songs;
 
 use kobo_music_host::{
-    decode_page, digest, plan, ImportFailure, IncomingScore, Manifest, Panel, Push, MANIFEST,
-    MAX_SCORES,
+    decode_page, digest, plan, ImportFailure, IncomingScore, Manifest, Music, Panel, Push, Score,
+    MANIFEST, MAX_SCORES,
 };
 pub(crate) use songs::is_song;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
 const ROOT: &str = "/mnt/onboard/.adds/cobalt/data/musicstand";
@@ -55,16 +56,16 @@ const USAGE: &str = concat!(
                      text file with one title on each line. From a folder, .txt and\n\
                      .pro files are left out; name them to send them. Songs need\n\
                      Music Stand 0.1.19 or later on the reader.\n\
-                     PDFs need Poppler's pdftoppm: brew install poppler on a Mac,\n\
-                     sudo apt install poppler-utils on Debian or Ubuntu.\n",
+                     A PDF is sent as it is and the reader draws its pages. That\n\
+                     needs Music Stand 0.1.20 or later on the reader.\n",
     crate::targets::saved_reader_note!(),
     crate::app_sends::waits_note!(),
 );
-/// What an owner without Poppler is told, before anything is read or sent.
-const NO_POPPLER: &str = "Music Stand needs Poppler to prepare PDF scores, and pdftoppm \
-                          is not installed on this computer. Install it with brew install \
-                          poppler on a Mac, or sudo apt install poppler-utils on Debian or \
-                          Ubuntu, then push again.";
+/// The first Music Stand that shows a PDF score.
+const SHOWS_PDF: &str = "0.1.20";
+/// The largest PDF sent as a score. The reader draws from the file each time
+/// a page is turned to, and one core has to find its way through it.
+const MAX_PDF: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Target {
@@ -296,19 +297,22 @@ pub(crate) fn can_go(named: &[String]) -> Result<(), String> {
     songs::read(&inputs(named)?.songs).map(|_| ())
 }
 
-/// Checks for Poppler before a PDF is read or the reader is asked for
-/// anything, so an owner without it hears the one thing to install rather
-/// than a failure per score after a wait.
-fn require_poppler(sources: &[Source]) -> Result<(), String> {
-    let needs = sources
-        .iter()
-        .any(|source| matches!(source, Source::File(path) if is_pdf(path)));
-    if !needs {
-        return Ok(());
-    }
-    match Command::new("pdftoppm").arg("-v").output() {
-        Ok(_) => Ok(()),
-        Err(_) => Err(NO_POPPLER.to_owned()),
+/// Refuses PDF scores for a Music Stand that would list them and then find no
+/// pages to show.
+fn shows_pdf(installed: Option<&str>) -> Result<(), String> {
+    let numbers = |version: &str| -> Vec<u32> {
+        version
+            .split('.')
+            .map(|part| part.parse().unwrap_or(0))
+            .collect()
+    };
+    match installed {
+        Some(version) if numbers(version) < numbers(SHOWS_PDF) => Err(format!(
+            "Music Stand on this Kobo is {version}, which cannot show a PDF, so nothing was sent. \
+             Update Music Stand from the App Store on your Kobo, or with kobo apps update \
+             musicstand, then send the score again."
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -323,88 +327,24 @@ fn is_image(path: &Path) -> bool {
         })
 }
 
-/// Rasterize a PDF with Poppler into a temporary directory of PNG pages.
-fn pdf_pages(input: &Path, temporary: &Path) -> Result<Vec<PathBuf>, String> {
-    let prefix = temporary.join("page");
-    let output = Command::new("pdftoppm")
-        .arg("-png")
-        .arg("-r")
-        .arg("200")
-        .arg(input)
-        .arg(&prefix)
-        .output()
-        .map_err(|_| NO_POPPLER.to_owned())?;
-    if !output.status.success() {
-        return Err(format!(
-            "pdftoppm could not rasterize {}; it may be encrypted or malformed",
-            input.display()
-        ));
-    }
-    image_files(temporary)
-}
-
 fn image_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let mut paths = folder_entries(folder)?;
     paths.retain(|path| is_image(path));
     Ok(paths)
 }
 
-/// Walk the input into page files: a PDF is rasterized into a staging
-/// directory, an image directory becomes its images in name order, and one
-/// image becomes a one-page score.
-fn collect_page_paths(
-    input: &Path,
-    pages_dir: &mut Option<PathBuf>,
-) -> Result<Vec<PathBuf>, Vec<ImportFailure>> {
-    if input.is_dir() {
-        return image_files(input).map_err(|reason| {
-            vec![ImportFailure {
-                input: input.display().to_string(),
-                reason,
-            }]
-        });
-    }
-    if input
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
-    {
-        let staged = std::env::temp_dir().join(format!("cobalt-musicstand-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&staged);
-        if let Err(error) = fs::create_dir_all(&staged) {
-            return Err(vec![ImportFailure {
-                input: input.display().to_string(),
-                reason: format!("could not stage rasterized pages: {error}"),
-            }]);
-        }
-        return match pdf_pages(input, &staged) {
-            Ok(paths) => {
-                *pages_dir = Some(staged);
-                Ok(paths)
-            }
-            Err(reason) => {
-                let _ = fs::remove_dir_all(staged);
-                Err(vec![ImportFailure {
-                    input: input.display().to_string(),
-                    reason,
-                }])
-            }
-        };
-    }
-    if is_image(input) {
-        return Ok(vec![input.to_path_buf()]);
-    }
-    Err(vec![ImportFailure {
-        input: input.display().to_string(),
-        reason: "not a PDF or a PNG/JPEG image".to_owned(),
-    }])
-}
-
+/// Reads one score: the PDF as it is, or the pictures of its pages. The page
+/// images in a folder are one score in name order, and one image is a score
+/// of one page.
 fn offer(
     input: &Path,
     panel: Panel,
     folder_of_pages: bool,
 ) -> Result<IncomingScore, Vec<ImportFailure>> {
+    let failed = |path: &Path, reason: String| ImportFailure {
+        input: path.display().to_string(),
+        reason,
+    };
     let name = if folder_of_pages {
         input.file_name()
     } else {
@@ -413,56 +353,75 @@ fn offer(
     let title = name
         .and_then(|name| name.to_str())
         .map_or_else(|| "Untitled score".to_owned(), str::to_owned);
+    let added = fs::metadata(input)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_secs());
+    if !input.is_dir() && is_pdf(input) {
+        let bytes = whole_pdf(input).map_err(|reason| vec![failed(input, reason)])?;
+        return Ok(IncomingScore {
+            title,
+            digest: digest(&bytes),
+            added,
+            music: Music::Pdf {
+                pages: pdf::pages(&bytes).unwrap_or(0),
+                bytes,
+            },
+        });
+    }
+    let page_paths = if input.is_dir() {
+        image_files(input).map_err(|reason| vec![failed(input, reason)])?
+    } else if is_image(input) {
+        vec![input.to_path_buf()]
+    } else {
+        let reason = "not a PDF or a PNG/JPEG image".to_owned();
+        return Err(vec![failed(input, reason)]);
+    };
     let mut failures = Vec::new();
-    let mut pages_dir: Option<PathBuf> = None;
-    let page_paths: Vec<PathBuf> = collect_page_paths(input, &mut pages_dir)?;
     let mut pages = Vec::new();
     let mut source_bytes = Vec::new();
     for path in &page_paths {
-        match bounded_file(path) {
-            Ok(bytes) => {
-                source_bytes.extend_from_slice(&bytes);
-                // Read with the computer's limit, not the reader's: a 300 dpi
-                // scan is past what the reader decodes, and was refused here
-                // although the page that reaches the reader is scaled to fit.
-                match decode_page(&bytes, panel) {
-                    Ok(page) => pages.push(page),
-                    Err(reason) => failures.push(ImportFailure {
-                        input: path.display().to_string(),
-                        reason,
-                    }),
-                }
-            }
-            Err(reason) => failures.push(ImportFailure {
-                input: path.display().to_string(),
-                reason,
-            }),
+        // Read with the computer's limit, not the reader's: a 300 dpi scan is
+        // past what the reader decodes, and was refused here although the
+        // page that reaches the reader is scaled to fit.
+        let page = bounded_file(path).and_then(|bytes| {
+            source_bytes.extend_from_slice(&bytes);
+            decode_page(&bytes, panel)
+        });
+        match page {
+            Ok(page) => pages.push(page),
+            Err(reason) => failures.push(failed(path, reason)),
         }
-    }
-    if let Some(staged) = pages_dir {
-        let _ = fs::remove_dir_all(staged);
     }
     // A skipped page changes the music and the numbering of every later mark.
     if !failures.is_empty() {
         return Err(failures);
     }
     if pages.is_empty() {
-        return Err(vec![ImportFailure {
-            input: input.display().to_string(),
-            reason: "no readable pages".to_owned(),
-        }]);
+        return Err(vec![failed(input, "no readable pages".to_owned())]);
     }
-    let added = fs::metadata(input)
-        .ok()
-        .and_then(|metadata| metadata.modified().ok())
-        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |duration| duration.as_secs());
     Ok(IncomingScore {
         title,
         digest: digest(&source_bytes),
         added,
-        pages,
+        music: Music::Pages(pages),
     })
+}
+
+/// The bytes of a PDF score, once it is known to be one and not too large.
+fn whole_pdf(input: &Path) -> Result<Vec<u8>, String> {
+    let bytes = bounded_file(input)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PDF {
+        return Err(format!(
+            "larger than {} MB; split it into shorter scores",
+            MAX_PDF / (1024 * 1024)
+        ));
+    }
+    if !pdf::is_pdf(&bytes) {
+        return Err("not a PDF, although it is named as one".to_owned());
+    }
+    Ok(bytes)
 }
 
 fn sim_root() -> PathBuf {
@@ -491,14 +450,14 @@ fn publish_local(push: &Push) -> Result<(), String> {
     let root = sim_root();
     fs::create_dir_all(&root)
         .map_err(|error| format!("create Music Stand simulator shelf: {error}"))?;
-    for prepared in &push.pages {
-        let name = Push::page_name(&prepared.score_id, prepared.index);
-        let dest = root.join(&name);
+    for file in &push.files {
+        let name = &file.name;
+        let dest = root.join(name);
         let partial = root.join(format!(".{name}.writing"));
-        fs::write(&partial, &prepared.png)
-            .map_err(|error| format!("write Music Stand page {name}: {error}"))?;
+        fs::write(&partial, &file.bytes)
+            .map_err(|error| format!("write Music Stand file {name}: {error}"))?;
         fs::rename(&partial, &dest)
-            .map_err(|error| format!("publish Music Stand page {name}: {error}"))?;
+            .map_err(|error| format!("publish Music Stand file {name}: {error}"))?;
     }
     let dest = root.join(MANIFEST);
     let partial = root.join(format!(".{MANIFEST}.writing"));
@@ -506,10 +465,8 @@ fn publish_local(push: &Push) -> Result<(), String> {
         .map_err(|error| format!("write Music Stand manifest: {error}"))?;
     fs::rename(&partial, &dest)
         .map_err(|error| format!("publish Music Stand manifest: {error}"))?;
-    for removed in &push.removed {
-        for index in 0..removed.pages {
-            let _ = fs::remove_file(root.join(Push::page_name(&removed.id, index)));
-        }
+    for name in push.removed.iter().flat_map(Score::files) {
+        let _ = fs::remove_file(root.join(name));
     }
     Ok(())
 }
@@ -521,16 +478,23 @@ fn print_plan(push: &Push, existing: &Manifest) {
         } else {
             "add"
         };
-        println!(
-            "{state} {} · {} · {} page(s)",
-            score.id, score.title, score.pages
-        );
+        println!("{state} {} · {} · {}", score.id, score.title, long(score));
     }
     for removed in &push.removed {
         println!("remove {} · {}", removed.id, removed.title);
     }
     for failure in &push.manifest.failures {
         println!("could not import {}: {}", failure.input, failure.reason);
+    }
+}
+
+/// How long a score is: `1 page`, `6 pages`, or that it is a PDF when its
+/// pages could not be counted here.
+fn long(score: &Score) -> String {
+    match score.pages {
+        0 => "PDF".to_owned(),
+        1 => "1 page".to_owned(),
+        pages => format!("{pages} pages"),
     }
 }
 
@@ -543,8 +507,7 @@ fn on_the_reader(manifest: &Manifest) -> String {
         if count == 1 { "" } else { "s" }
     );
     for score in &manifest.scores {
-        let plural = if score.pages == 1 { "" } else { "s" };
-        let _ = writeln!(text, "  {} ({} page{plural})", score.title, score.pages);
+        let _ = writeln!(text, "  {} ({})", score.title, long(score));
     }
     text
 }
@@ -578,8 +541,11 @@ fn push(arguments: &[String], plan_only: bool) -> Result<(), String> {
 
 /// Prepares the scores on this computer and publishes them with their list.
 fn push_scores(sources: &[Source], options: &PushOptions, plan_only: bool) -> Result<(), String> {
-    require_poppler(sources)?;
     let target = &options.target;
+    let named_pdf = |source: &Source| matches!(source, Source::File(path) if is_pdf(path));
+    if let (Target::Device(host), true) = (target, sources.iter().any(named_pdf)) {
+        shows_pdf(crate::apps::wifi::version_on(host, "musicstand").as_deref())?;
+    }
     let (existing, panel) = match target {
         Target::Device(host) => (read_manifest(host)?, reader_panel(host)?),
         Target::Sim => (read_local_manifest()?, sim_panel()),
@@ -608,7 +574,7 @@ fn push_scores(sources: &[Source], options: &PushOptions, plan_only: bool) -> Re
         return Err(format!("Music Stand holds at most {MAX_SCORES} scores"));
     }
     if plan_only {
-        println!("Plan only. No pages were transferred or removed.");
+        println!("Plan only. No scores were sent or removed.");
         return Ok(());
     }
     match target {
@@ -632,8 +598,8 @@ fn push_scores(sources: &[Source], options: &PushOptions, plan_only: bool) -> Re
         }
     }
     println!(
-        "Sent {} new page file(s) and removed {} score(s).",
-        push.pages.len(),
+        "Sent {} new file(s) and removed {} score(s).",
+        push.files.len(),
         push.removed.len()
     );
     print!("{}", on_the_reader(&push.manifest));
@@ -668,7 +634,7 @@ fn list(arguments: &[String]) -> Result<(), String> {
         println!("The Music Stand shelf is empty.");
     }
     for score in &manifest.scores {
-        println!("{} · {} · {} page(s)", score.id, score.title, score.pages);
+        println!("{} · {} · {}", score.id, score.title, long(score));
     }
     for failure in &manifest.failures {
         println!("could not import {}: {}", failure.input, failure.reason);
@@ -697,7 +663,7 @@ fn remove(arguments: &[String]) -> Result<(), String> {
     let removed = manifest.scores.remove(position);
     let push = Push {
         manifest,
-        pages: Vec::new(),
+        files: Vec::new(),
         removed: vec![removed.clone()],
     };
     match &target {
@@ -733,9 +699,9 @@ fn reader_panel(host: &str) -> Result<Panel, String> {
 
 fn transfer(host: &str, push: &Push) -> Result<(), String> {
     let mut script = format!("set -eu\nroot='{ROOT}'\nmkdir -p \"$root\"\nchmod 700 \"$root\"\n");
-    for prepared in &push.pages {
-        let name = Push::page_name(&prepared.score_id, prepared.index);
-        let encoded = super::base64_encode(&prepared.png);
+    for file in &push.files {
+        let name = &file.name;
+        let encoded = super::base64_encode(&file.bytes);
         let _ = write!(
             script,
             "partial=\"$root/.{name}.writing\"\nbase64 -d > \"$partial\" <<'COBALT_MUSIC_PAGE'\n{encoded}\nCOBALT_MUSIC_PAGE\nchmod 600 \"$partial\"\nmv -f \"$partial\" \"$root/{name}\"\n"
@@ -746,22 +712,26 @@ fn transfer(host: &str, push: &Push) -> Result<(), String> {
         script,
         "partial=\"$root/.{MANIFEST}.writing\"\nbase64 -d > \"$partial\" <<'COBALT_MUSIC_MANIFEST'\n{encoded}\nCOBALT_MUSIC_MANIFEST\nchmod 600 \"$partial\"\nmv -f \"$partial\" \"$root/{MANIFEST}\"\nsync\n"
     );
-    for removed in &push.removed {
-        for index in 0..removed.pages {
-            let _ = writeln!(
-                script,
-                "rm -f \"$root/{}\"",
-                Push::page_name(&removed.id, index)
-            );
-        }
+    for name in push.removed.iter().flat_map(Score::files) {
+        let _ = writeln!(script, "rm -f \"$root/{name}\"");
     }
     script.push_str("sync\n");
-    let _ = remote(host, &script)?;
+    let size = u64::try_from(script.len()).unwrap_or(u64::MAX);
+    let _ = remote_within(host, &script, super::books::patience_for(size))?;
     Ok(())
 }
 
 fn remote(host: &str, script: &str) -> Result<super::RemoteShellOutput, String> {
-    let output = super::run_remote_shell(&format!("root@{host}"), script, TRANSFER_TIMEOUT)
+    remote_within(host, script, TRANSFER_TIMEOUT)
+}
+
+fn remote_within(
+    host: &str,
+    script: &str,
+    patience: Duration,
+) -> Result<super::RemoteShellOutput, String> {
+    let patience = patience.max(TRANSFER_TIMEOUT);
+    let output = super::run_remote_shell(&format!("root@{host}"), script, patience)
         .map_err(super::unreachable_device)?;
     if output.status.success() {
         Ok(output)
@@ -857,15 +827,34 @@ mod tests {
     }
 
     #[test]
-    fn a_push_without_pdfs_never_asks_for_poppler() {
-        assert!(require_poppler(&[Source::File(PathBuf::from("page.png"))]).is_ok());
-        assert!(require_poppler(&[Source::Pages(PathBuf::from("pages"))]).is_ok());
+    fn a_pdf_is_offered_as_it_is_and_one_that_is_not_a_pdf_says_so() {
+        let folder = std::env::temp_dir().join(format!("musicstand-pdf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).expect("folder");
+        let panel = Panel {
+            width: 1072,
+            height: 1448,
+        };
+        let score = folder.join("Prelude.pdf");
+        let bytes = b"%PDF-1.4\n1 0 obj<</Type/Pages/Kids[]/Count 3>>endobj";
+        fs::write(&score, bytes).expect("a score");
+        let sent = offer(&score, panel, false).unwrap_or_else(|failures| panic!("{failures:?}"));
+        assert_eq!(sent.title, "Prelude");
+        assert!(matches!(sent.music, Music::Pdf { bytes: sent, pages: 3 } if sent == bytes));
+        let page = folder.join("Download.pdf");
+        fs::write(&page, b"<html>Sign in</html>").expect("a page");
+        let failures = offer(&page, panel, false).err().expect("not a score");
+        assert!(failures[0].reason.contains("not a PDF"), "{failures:?}");
+        let _ = fs::remove_dir_all(&folder);
     }
 
     #[test]
-    fn missing_poppler_names_the_package_to_install_on_each_system() {
-        assert!(NO_POPPLER.contains("brew install poppler"));
-        assert!(NO_POPPLER.contains("poppler-utils"));
+    fn a_music_stand_too_old_to_show_a_pdf_is_said_and_one_that_cannot_answer_is_not_refused() {
+        let error = shows_pdf(Some("0.1.19")).unwrap_err();
+        assert!(error.contains("Update Music Stand"), "{error}");
+        for fine in [Some("0.1.20"), Some("0.2.0"), Some("1.0"), None] {
+            assert!(shows_pdf(fine).is_ok(), "{fine:?}");
+        }
     }
 
     #[test]
@@ -908,18 +897,20 @@ mod tests {
         );
         let _ = fs::remove_file(&path);
         let score = prepared.unwrap_or_else(|failures| panic!("{failures:?}"));
-        assert_eq!(score.pages.len(), 1);
-        assert_eq!(score.pages[0].width(), 2144);
+        let Music::Pages(pages) = score.music else {
+            panic!("a picture sent as a PDF");
+        };
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].width(), 2144);
         assert!(
-            u64::from(score.pages[0].width()) * u64::from(score.pages[0].height())
-                <= kobo_image::MAX_PIXELS
+            u64::from(pages[0].width()) * u64::from(pages[0].height()) <= kobo_image::MAX_PIXELS
         );
     }
 
     #[test]
     fn a_push_ends_by_naming_every_score_on_the_reader() {
         let manifest = Manifest {
-            scores: vec![kobo_music_host::Score {
+            scores: vec![Score {
                 id: "score-a".to_owned(),
                 title: "Prelude".to_owned(),
                 digest: "d".to_owned(),
@@ -927,6 +918,7 @@ mod tests {
                 width: 2144,
                 height: 3000,
                 added: 1,
+                pdf: false,
             }],
             failures: Vec::new(),
         };

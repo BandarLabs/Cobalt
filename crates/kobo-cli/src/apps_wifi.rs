@@ -327,6 +327,21 @@ fn ask(host: &str, words: &[&str], timeout: Duration) -> Result<Answer, String> 
     }))
 }
 
+/// The version of the app `id` on the reader at `host`, or nothing when the
+/// app is not there or the reader cannot say.
+///
+/// For a send that needs an app new enough to show what is being sent. A
+/// reader that does not answer is left to the send itself, which says so in
+/// its own words.
+pub(crate) fn version_on(host: &str, id: &str) -> Option<String> {
+    let answer = ask(host, &["installed"], ASK_TIMEOUT).ok()?;
+    let value = done(host, answer).ok()?;
+    listed(&value)
+        .into_iter()
+        .find(|(app, _)| app.id == id)
+        .map(|(app, _)| app.installed_version.unwrap_or(app.version))
+}
+
 /// The answer to a question that must be done, or the sentence that says
 /// why it is not.
 fn done(host: &str, answer: Answer) -> Result<Value, String> {

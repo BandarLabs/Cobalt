@@ -1,8 +1,8 @@
 //! Chord sheets and setlists for Music Stand.
 //!
-//! A score is turned into pictures on this computer, because the reader
-//! cannot draw a PDF. A chord sheet is words, which the reader sets itself at
-//! the size and in the key its owner wants, so the file goes over as it is.
+//! A score is pages, and is listed on the reader by this computer. A chord
+//! sheet is words, which the reader sets itself at the size and in the key its
+//! owner wants, so the file goes over as it is and is listed there.
 //! The app says in its manifest which files those are and how large they may
 //! be, and they travel the way every such app's files do, through
 //! `app_inbox`.

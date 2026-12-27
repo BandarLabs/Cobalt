@@ -30,6 +30,30 @@ pub struct Score {
     pub width: u32,
     pub height: u32,
     pub added: u64,
+    /// Whether the shelf holds the score's PDF, whose pages the reader draws,
+    /// rather than a picture of every page. `pages` is then what the computer
+    /// counted, or 0 when it could not, and there is no size to give.
+    pub pdf: bool,
+}
+
+impl Score {
+    /// The shelf files the score is made of.
+    pub fn files(&self) -> Vec<String> {
+        if self.pdf {
+            return vec![pdf_name(&self.id)];
+        }
+        (0..self.pages)
+            .map(|index| page_name(&self.id, index))
+            .collect()
+    }
+}
+
+pub fn page_name(score_id: &str, index: u32) -> String {
+    format!("{score_id}-{index:03}.png")
+}
+
+pub fn pdf_name(score_id: &str) -> String {
+    format!("{score_id}.pdf")
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -50,15 +74,19 @@ impl Manifest {
             .scores
             .iter()
             .map(|score| {
-                ObjectBuilder::new()
+                let entry = ObjectBuilder::new()
                     .set("id", score.id.clone())
                     .set("title", score.title.clone())
                     .set("digest", score.digest.clone())
                     .set("pages", score.pages.to_string())
                     .set("width", score.width.to_string())
                     .set("height", score.height.to_string())
-                    .set("added", score.added.to_string())
-                    .build()
+                    .set("added", score.added.to_string());
+                if score.pdf {
+                    entry.set("kind", "pdf").build()
+                } else {
+                    entry.build()
+                }
             })
             .collect();
         let failures: Vec<Value> = self
@@ -124,6 +152,7 @@ impl Manifest {
                 height: u32::try_from(number("height")?)
                     .map_err(|_| "a shelf score page is too tall".to_owned())?,
                 added: number("added")?,
+                pdf: entry.get("kind").and_then(Value::as_str) == Some("pdf"),
             });
         }
         let mut failures = Vec::new();
@@ -157,25 +186,27 @@ pub struct IncomingScore {
     pub title: String,
     pub digest: String,
     pub added: u64,
-    pub pages: Vec<Picture>,
+    pub music: Music,
 }
 
-pub struct PreparedPage {
-    pub score_id: String,
-    pub index: u32,
-    pub png: Vec<u8>,
+/// What a score is sent as.
+pub enum Music {
+    /// A picture of every page, prepared on the computer.
+    Pages(Vec<Picture>),
+    /// The PDF itself, and how many pages the computer counted in it, or 0.
+    Pdf { bytes: Vec<u8>, pages: u32 },
+}
+
+/// One file to put on the shelf.
+pub struct ShelfFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
 }
 
 pub struct Push {
     pub manifest: Manifest,
-    pub pages: Vec<PreparedPage>,
+    pub files: Vec<ShelfFile>,
     pub removed: Vec<Score>,
-}
-
-impl Push {
-    pub fn page_name(score_id: &str, index: u32) -> String {
-        format!("{score_id}-{index:03}.png")
-    }
 }
 
 /// The most pixels a page may decode to on the computer.
@@ -306,7 +337,7 @@ pub fn fit_page(page: &Picture, panel: Panel) -> Result<Picture, String> {
 }
 
 /// Merge incoming scores into the existing shelf: unchanged digests are kept,
-/// new scores get fresh page files, and failures ride the manifest so the app
+/// new scores get fresh files, and failures ride the manifest so the app
 /// can report them honestly.
 ///
 /// A push adds to the shelf unless `replace` asks for the shelf to become
@@ -332,20 +363,20 @@ pub fn plan(
         .map(|score| score.id.clone())
         .collect();
     let mut scores = Vec::new();
-    let mut pages = Vec::new();
+    let mut files = Vec::new();
     let mut sent_digests = BTreeSet::new();
-    for mut offer in incoming {
-        if offer.pages.is_empty() {
+    for offer in incoming {
+        let refused = match &offer.music {
+            Music::Pages(pages) if pages.is_empty() => Some("no readable pages".to_owned()),
+            Music::Pages(pages) if pages.len() > MAX_PAGES_PER_SCORE => {
+                Some(format!("more than {MAX_PAGES_PER_SCORE} pages"))
+            }
+            Music::Pages(_) | Music::Pdf { .. } => None,
+        };
+        if let Some(reason) = refused {
             failures.push(ImportFailure {
                 input: offer.title,
-                reason: "no readable pages".to_owned(),
-            });
-            continue;
-        }
-        if offer.pages.len() > MAX_PAGES_PER_SCORE {
-            failures.push(ImportFailure {
-                input: offer.title,
-                reason: format!("more than {MAX_PAGES_PER_SCORE} pages"),
+                reason,
             });
             continue;
         }
@@ -357,10 +388,6 @@ pub fn plan(
             scores.push((*old).clone());
             continue;
         }
-        let first = offer.pages.first().expect("non-empty");
-        let width = first.width();
-        let height = first.height();
-        let page_count = u32::try_from(offer.pages.len()).unwrap_or(u32::MAX);
         let base = format!("score-{}", &offer.digest[..16.min(offer.digest.len())]);
         let mut id = base.clone();
         let mut suffix = 2_u32;
@@ -368,26 +395,45 @@ pub fn plan(
             id = format!("{base}-{suffix}");
             suffix = suffix.saturating_add(1);
         }
-        for (index, page) in offer.pages.drain(..).enumerate() {
-            let index = u32::try_from(index).map_err(|_| "too many pages".to_owned())?;
-            let grey = page.into_grey_picture();
-            let png = kobo_image::encode_png_grey(grey.width(), grey.height(), grey.grey())
-                .map_err(|error| format!("could not encode a score page: {error}"))?;
-            pages.push(PreparedPage {
-                score_id: id.clone(),
-                index,
-                png,
-            });
-        }
-        scores.push(Score {
+        let mut score = Score {
             id,
             title: offer.title,
             digest: offer.digest,
-            pages: page_count,
-            width,
-            height,
+            pages: 0,
+            width: 0,
+            height: 0,
             added: offer.added,
-        });
+            pdf: false,
+        };
+        match offer.music {
+            Music::Pdf { bytes, pages } => {
+                score.pdf = true;
+                score.pages = pages;
+                files.push(ShelfFile {
+                    name: pdf_name(&score.id),
+                    bytes,
+                });
+            }
+            Music::Pages(pages) => {
+                for page in pages {
+                    let grey = page.into_grey_picture();
+                    if score.pages == 0 {
+                        (score.width, score.height) = (grey.width(), grey.height());
+                    }
+                    files.push(ShelfFile {
+                        name: page_name(&score.id, score.pages),
+                        bytes: kobo_image::encode_png_grey(
+                            grey.width(),
+                            grey.height(),
+                            grey.grey(),
+                        )
+                        .map_err(|error| format!("could not encode a score page: {error}"))?,
+                    });
+                    score.pages += 1;
+                }
+            }
+        }
+        scores.push(score);
         if scores.len() > MAX_SCORES {
             return Err(format!("Music Stand holds at most {MAX_SCORES} scores"));
         }
@@ -426,7 +472,7 @@ pub fn plan(
         .collect();
     Ok(Push {
         manifest: Manifest { scores, failures },
-        pages,
+        files,
         removed,
     })
 }
@@ -457,6 +503,7 @@ mod tests {
                 width: 2144,
                 height: 3032,
                 added: 42,
+                pdf: false,
             }],
             failures: vec![ImportFailure {
                 input: "bad.pdf".to_owned(),
@@ -552,6 +599,7 @@ mod tests {
                     width: 2144,
                     height: 3000,
                     added: 1,
+                    pdf: false,
                 },
                 Score {
                     id: "score-gone".to_owned(),
@@ -561,6 +609,7 @@ mod tests {
                     width: 2144,
                     height: 3000,
                     added: 1,
+                    pdf: false,
                 },
             ],
             failures: Vec::new(),
@@ -570,21 +619,21 @@ mod tests {
                 title: "Kept".to_owned(),
                 digest: "same-digest-padded".to_owned(),
                 added: 2,
-                pages: vec![grey_page(2144, 2800, 1)],
+                music: Music::Pages(vec![grey_page(2144, 2800, 1)]),
             },
             IncomingScore {
                 title: "New".to_owned(),
                 digest: "brand-new-digest0".to_owned(),
                 added: 3,
-                pages: vec![grey_page(2144, 2800, 2), grey_page(2144, 2800, 3)],
+                music: Music::Pages(vec![grey_page(2144, 2800, 2), grey_page(2144, 2800, 3)]),
             },
         ];
         let push = plan(&existing, incoming, Vec::new(), true).expect("plan");
         assert_eq!(push.manifest.scores.len(), 2);
         assert_eq!(push.manifest.scores[0].id, "score-old");
         assert_eq!(push.manifest.scores[1].id, "score-brand-new-digest");
-        assert_eq!(push.pages.len(), 2);
-        assert_eq!(Push::page_name("score-x", 7), "score-x-007.png");
+        assert_eq!(push.files.len(), 2);
+        assert_eq!(page_name("score-x", 7), "score-x-007.png");
         assert_eq!(push.removed.len(), 1);
         assert_eq!(push.removed[0].id, "score-gone");
     }
@@ -598,6 +647,7 @@ mod tests {
             width: 2144,
             height: 3000,
             added: 1,
+            pdf: false,
         }
     }
 
@@ -613,7 +663,7 @@ mod tests {
                 title: "Sarabande".to_owned(),
                 digest: "bbbb-digest-padded".to_owned(),
                 added: 2,
-                pages: vec![grey_page(2144, 2800, 1)],
+                music: Music::Pages(vec![grey_page(2144, 2800, 1)]),
             }],
             Vec::new(),
             false,
@@ -644,7 +694,7 @@ mod tests {
                 title: "Prelude".to_owned(),
                 digest: "dddd-digest-padded".to_owned(),
                 added: 2,
-                pages: vec![grey_page(2144, 2800, 1)],
+                music: Music::Pages(vec![grey_page(2144, 2800, 1)]),
             }],
             Vec::new(),
             false,
@@ -666,7 +716,7 @@ mod tests {
             title: "Prelude".to_owned(),
             digest: "aaaa-digest-padded".to_owned(),
             added: 1,
-            pages: vec![grey_page(10, 10, 1)],
+            music: Music::Pages(vec![grey_page(10, 10, 1)]),
         };
         let bad = || ImportFailure {
             input: "Gigue.pdf".to_owned(),
@@ -679,8 +729,38 @@ mod tests {
         let push = plan(&existing, vec![good(), good()], vec![bad()], false).unwrap();
         assert_eq!(push.manifest.scores, existing.scores);
         assert_eq!(push.manifest.failures, [bad()]);
-        assert!(push.pages.is_empty());
+        assert!(push.files.is_empty());
         assert!(push.removed.is_empty());
+    }
+
+    #[test]
+    fn a_pdf_goes_to_the_shelf_as_one_file_and_leaves_as_one() {
+        let prelude = || IncomingScore {
+            title: "Prelude".to_owned(),
+            digest: "eeee-digest-padded".to_owned(),
+            added: 2,
+            music: Music::Pdf {
+                bytes: b"%PDF-1.7".to_vec(),
+                pages: 4,
+            },
+        };
+        // Sent before as pictures, under the same name.
+        let existing = Manifest {
+            scores: vec![score("score-a", "Prelude", "aaaa-digest-padded")],
+            failures: Vec::new(),
+        };
+        let push = plan(&existing, vec![prelude()], Vec::new(), false).expect("plan");
+        assert_eq!(push.removed[0].files(), ["score-a-000.png"]);
+        let sent = &push.manifest.scores[0];
+        assert_eq!((sent.pdf, sent.pages), (true, 4));
+        assert_eq!(push.files.len(), 1);
+        assert_eq!(sent.files(), [push.files[0].name.clone()]);
+        assert_eq!(push.files[0].name, "score-eeee-digest-padd.pdf");
+        // The list says so, and the same PDF sent again is already there.
+        let there = Manifest::decode(&push.manifest.encode()).expect("a list");
+        assert_eq!(there, push.manifest);
+        let again = plan(&there, vec![prelude()], Vec::new(), false).expect("plan");
+        assert!(again.files.is_empty() && again.removed.is_empty());
     }
 
     #[test]
@@ -691,7 +771,7 @@ mod tests {
                 title: "empty.pdf".to_owned(),
                 digest: "d".to_owned(),
                 added: 0,
-                pages: Vec::new(),
+                music: Music::Pages(Vec::new()),
             }],
             Vec::new(),
             false,
