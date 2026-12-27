@@ -40,7 +40,9 @@ const LONGEST: Duration = Duration::from_secs(10);
 const SLICE: Duration = Duration::from_millis(30);
 /// Time between two frames that nobody asked for while a page loads.
 const LOADING: Duration = Duration::from_millis(400);
-const MOVING: Duration = Duration::from_millis(33);
+/// Scripts that are due go before the painter for no longer than this.
+const HOLDS: Duration = Duration::from_millis(4);
+const MOVING: Duration = Duration::from_micros(16_667);
 /// Memory in which nothing is seen of a page that is said nothing about.
 const LOOKS: Duration = Duration::from_millis(500);
 
@@ -246,6 +248,8 @@ struct View {
     looked: Instant,
     painted: Instant,
     took: Duration,
+    /// Since when scripts go before the painter.
+    held: Option<Instant>,
     /// Something somebody did wants a new picture.
     touched: bool,
     /// The same picture from another place is enough.
@@ -352,6 +356,7 @@ fn live(from: Receiver<Msg>) {
         popups: true,
         closes_ads: headers.iter().any(|h| h.0 == crate::broker::WITHOUT_ADS),
         shows_windows: true,
+        keeps_scripts: true,
         headers: headers.clone(),
         ..Options::default()
     };
@@ -379,6 +384,7 @@ fn live(from: Receiver<Msg>) {
         version: 0,
         looked: begun,
         painted: begun,
+        held: None,
         took: Duration::ZERO,
         touched: false,
         moved: false,
@@ -422,7 +428,15 @@ fn live(from: Receiver<Msg>) {
         v.numbers.longest = v.numbers.longest.max(took);
         v.numbers.heap = v.numbers.heap.max(v.p.vm.heap_bytes());
         v.asks();
-        v.shows(status);
+        // What a page does right after a frame is mostly part of the same
+        // change, so it has its turn before the pixels are made.
+        let now = Instant::now();
+        let first = v.shown && !v.touched && !v.moved && v.p.has_due();
+        let held = first.then(|| *v.held.get_or_insert(now));
+        if held.is_none_or(|h| now - h > HOLDS) {
+            v.shows(status);
+            v.held = None;
+        }
         v.paints_ahead();
         let all = v.p.loading();
         let rests = all.loaded && !v.desk.borrow().open.iter().any(|_| true);

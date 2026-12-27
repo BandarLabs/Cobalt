@@ -24,6 +24,29 @@ final class WireTests: XCTestCase {
         XCTAssertNil(tile("rgb", 12, ["1", "0", "2", "0", "1024", "-2", "-2"]))
         XCTAssertNil(tile("rgb", 12, ["1", "0", "99999999999", "0", "1024", "2", "2"]))
     }
+    func testNewRowsAreWrittenOverAnOlderPictureOfTheSameTile() throws {
+        func rows(_ form: String, _ y: Int, _ high: Int, _ v: UInt8) -> Tile? {
+            var m = Msg("i", 1, ["1", "0", "0", "0", "\(y)", "4", "\(high)", form])
+            m.fields.append(Data(repeating: v, count: 4 * high * 3))
+            return Tile(m)
+        }
+        var t = try XCTUnwrap(rows("rgb", 0, 8, 10))
+        let news: [(Int, Int, UInt8)] = [(1, 2, 20), (4, 1, 30), (2, 3, 40), (7, 1, 50)]
+        var wanted = [UInt8](repeating: 10, count: 8)
+        for (y, high, v) in news {
+            t.takes(try XCTUnwrap(rows("part", y, high, v)))
+            for i in y..<y + high { wanted[i] = v }
+            let s = try XCTUnwrap(t.surface)
+            s.lock(options: .readOnly, seed: nil)
+            let got = (0..<8).map { s.baseAddress.load(fromByteOffset: $0 * s.bytesPerRow + 12, as: UInt8.self) }
+            s.unlock(options: .readOnly, seed: nil)
+            XCTAssertEqual(got, wanted)
+        }
+        // What does not belong to it changes nothing.
+        let same = t.surface
+        t.takes(try XCTUnwrap(rows("part", 7, 3, 60)))
+        XCTAssertTrue(t.surface === same)
+    }
     private func plan(_ change: (inout [String]) -> Void = { _ in }) -> Plan? {
         var f = ["3", "1280", "800", "5000", "2", "255,0,0", "1", "to 40", "0",
                  "0 page\n20000 stick:0,-,0,900 0,0,10,20\n", "p d 1 2 3 4\n", "0:3 0:4", "p 1 2 3 4\n", "0 9 1 2 3 4 1 cover\n0 9 1 2\n"]

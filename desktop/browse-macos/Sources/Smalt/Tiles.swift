@@ -14,7 +14,12 @@ struct Tile {
     /// In dots from the corner of its sheet.
     let rect: CGRect
     let isOpaque: Bool
-    let surface: IOSurface?
+    /// Only some rows of one that is there already.
+    let isPart: Bool
+    private(set) var surface: IOSurface?
+    /// What was shown before the last rows came, to be written on next, and
+    /// the rows in which it is older.
+    private var spare: (surface: IOSurface, old: Range<Int>)?
     let color: CGColor?
     /// Whether something is painted at a place of its sheet, given in dots.
     func covers(_ p: CGPoint) -> Bool {
@@ -39,13 +44,14 @@ struct Tile {
         self.plan = plan
         place = Place(sheet: sheet, row: row)
         rect = CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
+        isPart = m.text(7) == "part"
         switch m.text(7) {
         case "none" where data.isEmpty:
             (isOpaque, surface, color) = (false, nil, nil)
         case "flat" where data.count == 3:
             let c = data.map { CGFloat($0) / 255 }
             (isOpaque, surface, color) = (true, nil, CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: 1))
-        case "rgb" where data.count == n[2] * n[3] * 3:
+        case "rgb" where data.count == n[2] * n[3] * 3, "part" where data.count == n[2] * n[3] * 3:
             guard let s = Self.surface(n[2], n[3], data, 3) else { return nil }
             (isOpaque, surface, color) = (true, s, nil)
         case "rgba" where data.count == n[2] * n[3] * 4:
@@ -55,12 +61,49 @@ struct Tile {
         }
     }
 
+    /// Puts newer rows in. The system may still show what is there, so they
+    /// are written on another surface that takes its place.
+    mutating func takes(_ rows: Tile) {
+        guard let now = surface, let new = rows.surface, isOpaque, !isPart,
+              rows.rect.minX == rect.minX, new.width == now.width else { return }
+        let from = Int(rows.rect.minY - rect.minY)
+        let changed = from..<from + new.height
+        guard from >= 0, changed.upperBound <= now.height else { return }
+        var old = 0..<now.height
+        var next: IOSurface?
+        if let spare, !spare.surface.isInUse, spare.surface.bytesPerRow == now.bytesPerRow {
+            (next, old) = (spare.surface, spare.old)
+        }
+        guard let to = next ?? Self.empty(now.width, now.height), to.bytesPerRow == now.bytesPerRow else { return }
+        to.lock(options: [], seed: nil)
+        now.lock(options: .readOnly, seed: nil)
+        new.lock(options: .readOnly, seed: nil)
+        defer {
+            to.unlock(options: [], seed: nil)
+            now.unlock(options: .readOnly, seed: nil)
+            new.unlock(options: .readOnly, seed: nil)
+        }
+        let row = now.bytesPerRow
+        if !old.isEmpty {
+            memcpy(to.baseAddress + old.lowerBound * row, now.baseAddress + old.lowerBound * row, old.count * row)
+        }
+        for y in 0..<new.height {
+            memcpy(to.baseAddress + (from + y) * row, new.baseAddress + y * new.bytesPerRow, now.width * 4)
+        }
+        surface = to
+        spare = (now, changed)
+    }
+
     private static let space = CGColorSpace(name: CGColorSpace.sRGB)?.copyPropertyList()
-    private static func surface(_ w: Int, _ h: Int, _ data: Data, _ each: Int) -> IOSurface? {
-        guard let s = IOSurface(properties: [
+    private static func empty(_ w: Int, _ h: Int) -> IOSurface? {
+        let s = IOSurface(properties: [
             .width: w, .height: h, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
-        ]) else { return nil }
-        if let space { s.setAttachment(space, forKey: kIOSurfaceColorSpace as String) }
+        ])
+        if let s, let space { s.setAttachment(space, forKey: kIOSurfaceColorSpace as String) }
+        return s
+    }
+    private static func surface(_ w: Int, _ h: Int, _ data: Data, _ each: Int) -> IOSurface? {
+        guard let s = empty(w, h) else { return nil }
         s.lock(options: [], seed: nil)
         defer { s.unlock(options: [], seed: nil) }
         let done = data.withUnsafeBytes { from -> vImage_Error in

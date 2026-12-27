@@ -39,6 +39,10 @@ enum Checks {
         }
         switch verb {
         case "wait": DispatchQueue.main.asyncAfter(deadline: .now() + n(1) / 1000) { then("waited") }
+        case "size":
+            guard let win = b.window else { return then("none") }
+            win.setFrame(CGRect(origin: win.frame.origin, size: CGSize(width: n(1), height: n(2))), display: true)
+            then("\(win.frame.size)")
         case "go":
             b.go(w[1])
             then("ok")

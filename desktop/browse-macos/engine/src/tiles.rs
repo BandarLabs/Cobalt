@@ -11,11 +11,12 @@ use crate::wire::Msg;
 use kobo_flow::style::{Overflow, Position};
 use kobo_page::boxes::scroll;
 use kobo_page::page::page;
-use kobo_paint::raster::Window;
+use kobo_paint::raster::{rows_that_differ, Window};
 use kobo_paint::scene::{Brush, Color, Item, Scene};
 use kobo_paint::{FontBook, Painter};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,10 @@ struct Have {
     lacks: bool,
     /// The page looks otherwise there now.
     old: bool,
+    /// Only in these rows of it, if that is known.
+    news: Option<Vec<Range<i32>>>,
+    /// It is nothing but colors, with nothing seen through it.
+    is_whole: bool,
 }
 /// Where the page wants to be scrolled to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -241,14 +246,44 @@ impl Tiles {
                 return false;
             };
             let (top, bottom) = (place.1 as f32 * high, (place.1 + 1) as f32 * high);
-            h.old |= at != h.at && is.is_clear && !fits(at, h.at);
-            h.old |= (news && h.lacks) || !looks_the_same(was, is, top, bottom);
+            let before = std::mem::replace(&mut h.old, true).then(|| h.news.take());
+            if h.is_whole && !h.lacks && before != Some(None) && at == h.at {
+                if !looks_the_same(was, is, top, bottom) {
+                    let window = window(at, scale);
+                    let [old, new] = [was, is].map(|p| (&p.scene, &p.bands));
+                    let new = has_same_pictures(was, is, top, bottom)
+                        .then(|| rows_that_differ(old, new, window))
+                        .flatten();
+                    h.news = new.map(|n| all_of(before.flatten().unwrap_or_default(), n));
+                } else {
+                    h.news = before.flatten();
+                    h.old = h.news.is_some();
+                }
+                return true;
+            }
+            h.old = before.is_some()
+                || (at != h.at && is.is_clear && !fits(at, h.at))
+                || (news && h.lacks)
+                || !looks_the_same(was, is, top, bottom);
             true
         });
         self.have = kept;
         self.made_of = Some(scene.clone());
         self.rests = false;
     }
+}
+/// The rows that are in either, in order and none twice.
+fn all_of(mut a: Vec<Range<i32>>, b: Vec<Range<i32>>) -> Vec<Range<i32>> {
+    a.extend(b);
+    a.sort_unstable_by_key(|r| r.start);
+    let mut out: Vec<Range<i32>> = Vec::with_capacity(a.len());
+    for r in a {
+        match out.last_mut() {
+            Some(l) if r.start <= l.end => l.end = l.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
 }
 /// Of places where the window or the mouse was one after another, only the last
 /// is of use to a page that had no time for them.
@@ -277,6 +312,24 @@ fn looks_the_same(a: &Plate, b: &Plate, top: f32, bottom: f32) -> bool {
             a.scene.items[i] == b.scene.items[j] && named(&a.scene, i) == named(&b.scene, j)
         })
 }
+/// Whether the same pictures are there, which the scenes do not say themselves.
+fn has_same_pictures(a: &Plate, b: &Plate, top: f32, bottom: f32) -> bool {
+    let all = |p: &Plate| -> Vec<Option<String>> {
+        let all = p.bands.between(top, bottom).into_iter();
+        all.filter(|i| matches!(p.scene.items[*i as usize], Item::Image { .. }))
+            .map(|i| named(&p.scene, i as usize).map(str::to_string))
+            .collect()
+    };
+    all(a) == all(b)
+}
+/// Whether pictures are to be seen between two heights that have not come yet.
+fn lacks_pictures(p: &Plate, top: f32, bottom: f32) -> bool {
+    p.bands.between(top, bottom).into_iter().any(|i| {
+        let i = i as usize;
+        matches!(&p.scene.items[i], Item::Image { image, .. } if image.rgba.is_empty())
+            && named(&p.scene, i).is_some()
+    })
+}
 /// The address of a picture whose pixels are elsewhere.
 fn named(s: &Scene, item: usize) -> Option<&str> {
     if !matches!(s.items[item], Item::Image { .. }) {
@@ -303,6 +356,19 @@ fn mark(form: &str, b: &[u8]) -> u64 {
     h | 1
 }
 
+/// The part of the page that is on a tile.
+fn window([left, top, wide, high]: [i32; 4], scale: f32) -> Window {
+    Window {
+        top: top as f32 / scale,
+        width: (left + wide) as u32,
+        height: high as u32,
+        scale,
+        fixed: false,
+        stuck: false,
+        color: true,
+    }
+}
+
 /// Paints one row of a sheet. Pixels of its pictures have to be there.
 fn paint(
     painter: &mut Painter,
@@ -313,15 +379,7 @@ fn paint(
     scale: f32,
 ) -> Made {
     let [left, top, wide, high] = at;
-    let window = Window {
-        top: top as f32 / scale,
-        width: (left + wide) as u32,
-        height: high as u32,
-        scale,
-        fixed: false,
-        stuck: false,
-        color: true,
-    };
+    let window = window(at, scale);
     // Where there is a film the window shows it through a hole.
     let films: Vec<usize> = {
         p.bands
@@ -551,6 +609,48 @@ impl View {
         self.numbers.paint += used() - before;
     }
     /// Paints one tile and sends it, unless the window has the very same.
+    /// Paints only the rows of a tile that are others now. False if it is not
+    /// known which those are.
+    fn paints_news(&mut self, place: Place, sheet: usize) -> bool {
+        let Some(have) = self.tiles.have.get_mut(&place) else {
+            return false;
+        };
+        let Some(rows) = have.news.take() else {
+            return false;
+        };
+        let (scale, at) = (self.tiles.scale, have.at);
+        let fonts = self.p.fonts();
+        let plate = &mut self.tiles.plates[sheet];
+        let has_pictures = !plate.scene.pictures.is_empty();
+        let mut lacks = false;
+        for r in rows {
+            let (top, high) = (at[1] + r.start, r.end - r.start);
+            if has_pictures {
+                let (from, to) = (top as f32 / scale, (top + high) as f32 / scale);
+                self.p.develop(&mut plate.scene, from, to);
+                lacks |= lacks_pictures(plate, from, to);
+            }
+            let window = window(at, scale);
+            let data = self
+                .painter
+                .paint_rows(&plate.scene, &plate.bands, &fonts, window, r);
+            // Another number for each of what it has been.
+            have.mark = (have.mark ^ mark("part", &data)).rotate_left(7) | 1;
+            let mut m = Msg::new(b'i', 0)
+                .num(self.tiles.plan)
+                .num(place.0)
+                .num(place.1);
+            for v in [at[0], top, at[2], high] {
+                m = m.num(v);
+            }
+            say(&m.with("part").with(data));
+        }
+        if has_pictures {
+            self.p.develop(&mut plate.scene, -2e9, -1e9);
+        }
+        (have.old, have.lacks) = (false, lacks);
+        true
+    }
     fn paints(&mut self, place: Place) {
         let scale = self.tiles.scale;
         let fonts = self.p.fonts();
@@ -559,20 +659,16 @@ impl View {
         };
         let at = self.tiles.part(&self.tiles.plates[n], place.1);
         let at = at.unwrap_or([0, place.1 * HIGH, 1, 1]);
+        if self.paints_news(place, n) {
+            return;
+        }
         let (top, bottom) = (at[1] as f32 / scale, (at[1] + at[3]) as f32 / scale);
         let plate = &mut self.tiles.plates[n];
         let has_pictures = !plate.scene.pictures.is_empty();
         if has_pictures {
             self.p.develop(&mut plate.scene, top, bottom);
         }
-        let lacks = has_pictures && {
-            let all = plate.bands.between(top, bottom);
-            all.iter().any(|i| {
-                let i = *i as usize;
-                matches!(&plate.scene.items[i], Item::Image { image, .. } if image.rgba.is_empty())
-                    && named(&plate.scene, i).is_some()
-            })
-        };
+        let lacks = has_pictures && lacks_pictures(plate, top, bottom);
         let made = paint(&mut self.painter, &fonts, plate, place, at, scale);
         if has_pictures {
             // Only the addresses stay, or no two scenes would be the same.
@@ -588,6 +684,8 @@ impl View {
                 mark,
                 lacks,
                 old: false,
+                news: None,
+                is_whole: made.form == "rgb",
             },
         );
         if !is_there {

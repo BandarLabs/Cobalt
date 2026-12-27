@@ -93,6 +93,10 @@ pub struct Options {
     /// Nothing that shows advertisements is let through, so the boxes that
     /// pages keep for them are closed. See [`crate::mending`].
     pub closes_ads: bool,
+    /// There is room enough to keep the text of scripts as it is. Otherwise it
+    /// is packed while nothing else is to do, and what is called for the first
+    /// time later on has to wait for its text.
+    pub keeps_scripts: bool,
     /// The program asks [`LivePage::first_screen`] after each step, so nothing
     /// that can wait comes before the first screen: scripts that are `async`, or
     /// wait for the end of the document, run after it.
@@ -162,6 +166,7 @@ impl Default for Options {
             popups: false,
             shows_windows: false,
             closes_ads: false,
+            keeps_scripts: false,
             early: false,
             draws_often: false,
             ahead: 0,
@@ -776,6 +781,12 @@ impl LivePage {
             live && self.did(|vm| vm.in_realm(r, &what))
         })
     }
+    /// Whether a script waits for its turn that could have it at once.
+    pub fn has_due(&mut self) -> bool {
+        let now = self.now();
+        let tasks = &self.page().tasks;
+        tasks.has_ready() || tasks.next_timer().is_some_and(|t| t <= now)
+    }
     /// How far the page has come.
     pub fn loading(&mut self) -> Loading {
         let stage = reader::stage(&mut self.vm);
@@ -863,7 +874,8 @@ impl LivePage {
         // functions of the same scripts that have not run yet, and each of
         // them would have its text unpacked again.
         let rests = !busy && self.loading().loaded;
-        if (rests || self.vm.is_code_heavy()) && self.vm.pack_scripts() {
+        let packs = !self.page().options.keeps_scripts;
+        if packs && (rests || self.vm.is_code_heavy()) && self.vm.pack_scripts() {
             return Status::Busy;
         }
         let busy = self.page().wire.borrow().busy();

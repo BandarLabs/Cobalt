@@ -141,6 +141,13 @@ final class PageView: NSView, NSTextInputClient {
 
     private func put(_ t: Tile) {
         guard let s = sheets[t.place.sheet] else { return }
+        if t.isPart {
+            guard var whole = tiles[t.place] else { return }
+            whole.takes(t)
+            tiles[t.place] = whole
+            s.tiles[t.place.row]?.contents = whole.surface
+            return
+        }
         // A page says less than this. One that does not is not to be trusted.
         guard bytes + t.bytes - (tiles[t.place]?.bytes ?? 0) < 400 << 20 else { return }
         bytes += t.bytes - (tiles[t.place]?.bytes ?? 0)

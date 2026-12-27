@@ -8,11 +8,11 @@
 //! density of the panel. A page that is turned is only rastered again.
 
 pub mod canvas;
+mod dabs;
 pub mod drawing;
 #[cfg(feature = "files")]
 pub mod files;
 pub mod fonts;
-mod dabs;
 mod lines;
 #[cfg(feature = "drawings")]
 pub mod pens;

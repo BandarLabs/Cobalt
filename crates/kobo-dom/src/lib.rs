@@ -8,6 +8,7 @@ mod attributes;
 pub mod instruction;
 pub mod parse;
 mod patch;
+mod plain;
 pub mod range;
 pub mod select;
 pub mod stream;

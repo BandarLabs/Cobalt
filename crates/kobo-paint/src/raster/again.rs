@@ -117,6 +117,43 @@ impl Painter {
         Some(true)
     }
 }
+impl Painter {
+    /// Only these rows of a window, as they are when all of it is painted.
+    pub fn paint_rows(
+        &mut self,
+        scene: &Scene,
+        bands: &Bands,
+        fonts: &FontBook,
+        window: Window,
+        rows: Range<i32>,
+    ) -> Vec<u8> {
+        blur::begin();
+        let own = self.rows(scene, bands, fonts, window, rows, &|| false);
+        self.kept.next();
+        own.unwrap_or_default()
+    }
+}
+/// The rows of a window in which one scene looks otherwise than another, for
+/// whoever keeps the pixels. `None` if that is all of them.
+pub fn rows_that_differ(
+    old: (&Rc<Scene>, &Bands),
+    new: (&Rc<Scene>, &Bands),
+    window: Window,
+) -> Option<Vec<Range<i32>>> {
+    let last = Last {
+        scene: old.0.clone(),
+        window,
+        parts: order(old.0, old.1, &window),
+        spent: 0.0,
+        pixels: Pixels::default(),
+    };
+    let parts = order(new.0, new.1, &window);
+    let rows = last
+        .is_like(new.0, &window)
+        .then(|| news(&last, new.0, &parts))?;
+    let count: i32 = rows.iter().map(|r| r.end - r.start).sum();
+    (count * 4 < window.height as i32 * 3).then_some(rows)
+}
 impl Last {
     /// Whether it is the same part of the page on the same ground.
     fn is_like(&self, scene: &Scene, window: &Window) -> bool {
@@ -634,6 +671,18 @@ mod tests {
                 }
                 _ => window.height as i32,
             };
+            // The same for who keeps the pixels elsewhere.
+            if let (Some(l), Some(old)) = (&last, &before) {
+                let was = Bands::of(&l.scene);
+                let rows = rows_that_differ((&l.scene, &was), (&now, &bands), window);
+                let rows = rows.filter(|_| l.window == window);
+                let (mut own, line) = (Pixels::clone(old), old.data.len() / 200);
+                for r in rows.iter().flatten() {
+                    let new = painter.paint_rows(&now, &bands, &fonts, window, r.clone());
+                    own.data[r.start as usize * line..r.end as usize * line].copy_from_slice(&new);
+                }
+                assert!(rows.is_none() || own == whole, "seed {seed}, step {step}");
+            }
             let is_new = painter.paint_again(&mut last, &now, &bands, &fonts, window, &|| false);
             let is_new = is_new.expect("nobody stops it");
             let got = &last.as_ref().expect("it is kept").pixels;

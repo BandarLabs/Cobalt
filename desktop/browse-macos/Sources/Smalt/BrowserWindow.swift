@@ -185,6 +185,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         done.bezelStyle = .accessoryBarAction
         lay(findBar, [NSView(), findCount, findField, button("chevron.left", "Find Previous", #selector(findPrevious)), button("chevron.right", "Find Next", #selector(findNext)), done])
         overName.lineBreakMode = .byTruncatingMiddle
+        // Addresses may be thousands of letters long, and one that would not be
+        // cut off makes the window as wide as itself.
+        for text in [status, overName, findCount] { text.setContentCompressionResistancePriority(.init(1), for: .horizontal) }
         let close = NSButton(title: "Close", target: self, action: #selector(closeOver))
         close.bezelStyle = .accessoryBarAction
         lay(overBar, [NSImageView(image: NSImage(systemSymbolName: "macwindow.on.rectangle", accessibilityDescription: "Window of this page")!), overName, NSView(), close])
