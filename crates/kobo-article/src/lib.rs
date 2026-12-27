@@ -29,7 +29,9 @@ pub use kobo_doc::address;
 pub mod body;
 pub mod book;
 pub mod extract;
+mod matching;
 pub mod picture;
+mod recipe;
 mod streamed;
 mod web;
 
@@ -83,6 +85,13 @@ pub trait Fetch {
     ///
     /// A plain sentence saying what went wrong.
     fn fetch(&self, request: &Request<'_>) -> Result<Answer, String>;
+
+    /// The size a picture will be, when it is still on its way and the words
+    /// are wanted without it. The book keeps the picture's place, so that
+    /// nothing on the page moves when it comes.
+    fn on_its_way(&self, _address: &str) -> Option<(u32, u32)> {
+        None
+    }
 }
 
 /// A fetched page: its text, and the address it was served from.
@@ -90,6 +99,21 @@ pub trait Fetch {
 pub struct WebPage {
     pub html: String,
     pub address: String,
+}
+
+/// Where a page comes from, which settles what the book says of it and what
+/// is done to its pictures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Origin {
+    /// Saved from the web, and the book closes with a line saying where.
+    Saved,
+    /// Still open on the computer. Nothing was saved, so nothing says so.
+    Open,
+    /// A document open on the computer, with pictures made there for a
+    /// reader's panel. A PNG that fits the panel is used as it is: making it
+    /// again can only cost it something, and lettering most of all. Nothing
+    /// is around the words that is not part of it.
+    MadeHere,
 }
 
 /// How a clip is made.
@@ -111,6 +135,17 @@ pub struct Options {
     pub pictures_deadline: Duration,
     /// The largest book written.
     pub max_book_bytes: usize,
+    pub origin: Origin,
+    /// Keep formulas as the markup they are, for a reader that typesets it.
+    /// Without this a formula is the line of text it says, which every
+    /// reader can show.
+    pub formulas: bool,
+    /// How sentences begin that somebody had in front of them when they asked
+    /// for the page. A page can hold several things to read, a question and
+    /// its answers, and the largest is not always the one that is open. A
+    /// story is refused when it lacks the first of these and most of the
+    /// others. Empty when nobody was looking.
+    pub seen: Vec<String>,
     /// The modified time written into the book. Left empty, the current
     /// time; tests set it so the same page gives the same bytes.
     pub modified: Option<String>,
@@ -127,6 +162,9 @@ impl Default for Options {
             picture_timeout: Duration::from_secs(20),
             pictures_deadline: Duration::from_secs(90),
             max_book_bytes: 20 * 1024 * 1024,
+            origin: Origin::Saved,
+            formulas: false,
+            seen: Vec::new(),
             modified: None,
         }
     }
@@ -151,6 +189,8 @@ pub enum Refusal {
     /// Most of what was found sits in menus, side notes or forms, which a
     /// book leaves out, so what would be saved is not the article.
     MostlyLeftOut,
+    /// What was found is not the part of the page somebody had open.
+    AnotherPart,
     /// The page has more elements than extraction will walk.
     TooComplex { elements: usize, limit: usize },
     /// The page itself is too large.
@@ -197,6 +237,9 @@ impl std::fmt::Display for Refusal {
             Self::MostlyLeftOut => out.write_str(
                 "Most of this page's text is in menus, side notes or forms, so Cobalt can’t extract a complete article.",
             ),
+            Self::AnotherPart => {
+                out.write_str("The article on this page is not the part of it that is open.")
+            }
             Self::TooComplex { elements, limit } => write!(
                 out,
                 "The page has {elements} elements. Cobalt can process up to {limit}."
@@ -812,6 +855,7 @@ fn rebuilt_body(
     article: &extract::Article,
     page: &str,
     title: &str,
+    formulas: bool,
 ) -> Result<body::Body, Refusal> {
     let content = dom_query::Document::from(article.content.as_str());
     let marked = content.select("#readability-page-1");
@@ -835,6 +879,7 @@ fn rebuilt_body(
             article.byline.as_deref(),
             article.dek.as_deref(),
             names,
+            formulas,
         )
     };
     // Weighed together. Names and kinds each taking a third leave a third,
@@ -1102,13 +1147,44 @@ pub fn identifier(source: &str, passage: Option<&str>) -> String {
     }
 }
 
-fn clip_as(
+/// Whether a story is the part of its page that was open: it has the first of
+/// the sentences that begin as `seen` do, or most of them. An answer that
+/// quotes the question has one, and a promotion printed over an article is
+/// the only one the article lacks.
+///
+/// Only letters and digits are held against each other: a screen has its own
+/// spaces and quotation marks.
+fn is_part_seen(body: &body::Body, dek: Option<&str>, seen: &[String]) -> bool {
+    let plain = |text: &str| -> String {
+        text.chars()
+            .filter(|letter| letter.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let seen: Vec<&String> = seen
+        .iter()
+        .filter(|sentence| !body::is_said_by_the_site(sentence))
+        .collect();
+    if seen.is_empty() {
+        return true;
+    }
+    let mut text = dek.unwrap_or_default().to_owned();
+    body::plain_text(&body.nodes, &mut text);
+    let text = plain(&text);
+    let found: Vec<bool> = seen
+        .iter()
+        .map(|sentence| text.contains(&plain(sentence)))
+        .collect();
+    found[0] || found.iter().filter(|found| **found).count() * 2 > found.len()
+}
+
+/// The story a page tells, what it is called and its text, when it is the
+/// part of the page that was asked for.
+fn story_of(
     html: &str,
     page: &str,
-    fetch: &dyn Fetch,
     options: &Options,
-    passage: Option<&str>,
-) -> Result<Clipping, Refusal> {
+) -> Result<(extract::Article, String, body::Body), Refusal> {
     check_page(html, page)?;
     let article = extract::extract(html, page)?;
     let title = if article.title.is_empty() {
@@ -1116,8 +1192,21 @@ fn clip_as(
     } else {
         article.title.clone()
     };
-    let mut body = rebuilt_body(&article, page, &title)?;
+    let body = rebuilt_body(&article, page, &title, options.formulas)?;
+    if !is_part_seen(&body, article.dek.as_deref(), &options.seen) {
+        return Err(Refusal::AnotherPart);
+    }
+    Ok((article, title, body))
+}
 
+fn clip_as(
+    html: &str,
+    page: &str,
+    fetch: &dyn Fetch,
+    options: &Options,
+    passage: Option<&str>,
+) -> Result<Clipping, Refusal> {
+    let (article, title, mut body) = story_of(html, page, options)?;
     let mut notes = Vec::new();
     let (mut prepared, mut lead) = all_pictures(&article, &body, page, fetch, options, &mut notes);
 
@@ -1142,7 +1231,11 @@ fn clip_as(
             lead,
         })
     };
-    let closing = book::closing(source);
+    let closing = if options.origin == Origin::Saved {
+        book::closing(source)
+    } else {
+        String::new()
+    };
 
     // Text first: it is the book. Pictures then join in page order for as
     // long as they fit.
@@ -1179,6 +1272,7 @@ fn clip_as(
         .map(|(picture, name)| picture.as_ref().and(name))
         .collect();
     body::settle(&mut body.nodes, &names);
+    let sections = body::sections(&mut body.nodes, &title);
     let lead = lead.zip(lead_name);
     // One file: the opening, the story under it, and the closing line. A
     // file of its own for the opening would be a page of its own.
@@ -1202,6 +1296,7 @@ fn clip_as(
             pages: vec![Page {
                 title: title.clone(),
                 body: article_xhtml,
+                sections,
             }],
             resources,
         },
@@ -1210,6 +1305,135 @@ fn clip_as(
     Ok(Clipping {
         file_name: book::file_name(&title),
         site,
+        title,
+        epub,
+        pictures,
+        letters: body::letters_kept(&body.nodes),
+        notes,
+    })
+}
+
+/// Whether a document prints a title of its own: it opens with a heading, or
+/// one near its start says what the document is called. A paper may have the
+/// name of its journal over the title.
+fn has_title(nodes: &[body::Node], title: &str) -> bool {
+    let mut blocks = nodes.iter().filter_map(|node| match node {
+        body::Node::Element(element) => Some(element),
+        _ => None,
+    });
+    let is_heading = |element: &body::Element| matches!(element.name, "h1" | "h2" | "h3");
+    let says = |element: &body::Element| {
+        let mut text = String::new();
+        body::plain_text(&element.children, &mut text);
+        is_heading(element) && body::comparable(&text) == body::comparable(title)
+    };
+    blocks.next().is_some_and(is_heading) || blocks.take(7).any(says)
+}
+
+/// Makes a book of a page that is known to be the reading and nothing else:
+/// a note, a letter, a document out of a word processor.
+///
+/// Nothing is looked for in it and nothing is left out by name. [`clip`]
+/// guesses which box of a web page holds the story, and every guess it makes
+/// is wrong about a page with no boxes: a list of notes is taken for a menu,
+/// two lines for a leftover. `page` is only what the pictures' addresses are
+/// read against, so the book does not say it was saved from there.
+///
+/// The title is printed over the text unless the text opens with a heading,
+/// which is what somebody wrote as its title.
+///
+/// # Errors
+///
+/// [`Refusal::NotAnArticle`] when there is not a word or a picture in it,
+/// and the size refusals of [`clip`].
+pub fn document(
+    html: &str,
+    title: &str,
+    page: &str,
+    fetch: &dyn Fetch,
+    options: &Options,
+) -> Result<Clipping, Refusal> {
+    if html.len() > MAX_PAGE_BYTES {
+        return Err(Refusal::PageTooLarge {
+            bytes: html.len(),
+            limit: MAX_PAGE_BYTES,
+        });
+    }
+    let content = dom_query::Document::from(html);
+    let bodies = content.select("body");
+    let root = bodies.nodes().first().ok_or(Refusal::NotAnArticle)?;
+    let names = match options.origin {
+        Origin::MadeHere => body::Names::Own,
+        Origin::Saved | Origin::Open => body::Names::Ignored,
+    };
+    let mut body = body::rebuild(root, page, "", None, None, names, options.formulas);
+    if !has_words(&body.nodes) && !has_pictures(&body.nodes) {
+        return Err(Refusal::NotAnArticle);
+    }
+    let mut notes = Vec::new();
+    let mut allowance = Allowance::new(options);
+    let mut prepared = fetch_pictures(
+        &body.pictures,
+        page,
+        fetch,
+        options,
+        &mut allowance,
+        &mut notes,
+    );
+    let mut text = String::new();
+    if !has_title(&body.nodes, title) && !title.trim().is_empty() {
+        text.push_str("<h1>");
+        text.push_str(&body::escape(title.trim()));
+        text.push_str("</h1>\n");
+    }
+    let names = picture_names(&prepared);
+    let mut measured = text.clone();
+    body::render_body(&body, &names, &mut measured);
+    let space = options
+        .max_book_bytes
+        .saturating_sub(measured.len() + book::STYLESHEET.len() + 16 * 1024);
+    let over = fit_pictures(&mut None, &mut prepared, space);
+    if over > 0 {
+        notes.push(format!(
+            "Left out {} to keep the book under {}.",
+            pictures_word(over),
+            megabytes(options.max_book_bytes)
+        ));
+    }
+    let names: Vec<Option<String>> = prepared
+        .iter()
+        .zip(names)
+        .map(|(picture, name)| picture.as_ref().and(name))
+        .collect();
+    body::settle(&mut body.nodes, &names);
+    let sections = body::sections(&mut body.nodes, title);
+    body::render_body(&body, &names, &mut text);
+    let resources = picture_files(None, prepared, &names, &text);
+    let pictures = resources.len();
+    let title = Some(title.trim())
+        .filter(|title| !title.is_empty())
+        .unwrap_or("Untitled")
+        .to_owned();
+    let epub = write_book(
+        &Publication {
+            title: title.clone(),
+            language: "en".to_owned(),
+            identifier: Some(identifier(page, Some(html))),
+            modified: modified_time(options),
+            stylesheet: Some(book::STYLESHEET.to_owned()),
+            pages: vec![Page {
+                title: title.clone(),
+                body: text,
+                sections,
+            }],
+            resources,
+            ..Publication::default()
+        },
+        options.max_book_bytes,
+    )?;
+    Ok(Clipping {
+        file_name: book::file_name(&title),
+        site: None,
         title,
         epub,
         pictures,
@@ -1292,6 +1516,15 @@ fn fetch_pictures(
             continue;
         }
         allowance.pictures -= 1;
+        let room = if wanted.opening {
+            opening_room(options.panel)
+        } else {
+            options.panel
+        };
+        if let Some(size) = fetch.on_its_way(&wanted.address) {
+            out.push(picture::blank(size, room));
+            continue;
+        }
         let answer = fetch.fetch(&Request {
             address: &wanted.address,
             referer: Some(page),
@@ -1299,13 +1532,12 @@ fn fetch_pictures(
             max_bytes: options.max_picture_bytes,
             timeout: options.picture_timeout.min(left),
         });
-        let room = if wanted.opening {
-            opening_room(options.panel)
-        } else {
-            options.panel
-        };
-        let ready = match answer.map(|answer| picture::prepare(&answer.body, room, options.colour))
-        {
+        let ready = match answer.map(|answer| {
+            (options.origin == Origin::MadeHere)
+                .then(|| picture::as_it_is(&answer.body, options.panel))
+                .flatten()
+                .map_or_else(|| picture::prepare(&answer.body, room, options.colour), Ok)
+        }) {
             Ok(Ok(ready)) => Some(ready),
             // An icon or a tracking pixel is meant to be left out, and is not
             // worth a note.
@@ -1369,6 +1601,37 @@ mod tests {
             fetch_page(PAGE, &Serves(page)).map(|page| page.html.len()),
             Ok(page.len())
         );
+    }
+
+    /// What a site says around its story is on the screen beside it, and says
+    /// nothing of which part of the page is being read.
+    #[test]
+    fn a_story_is_the_part_on_the_screen_whatever_the_site_says_above_it() {
+        let page = format!(
+            "<html><head><title>Tides</title></head><body><p>Sponsored by: Harbour Paints, for \
+             hulls of every size.</p><article><h1>Tides</h1>{}</article><p>This is Tides by the \
+             harbour master, posted on Monday.</p></body></html>",
+            (1..9).map(paragraph).collect::<String>()
+        );
+        let told = |seen: &[&str]| {
+            let options = Options {
+                seen: seen.iter().map(|&sentence| sentence.to_owned()).collect(),
+                ..Options::default()
+            };
+            story_of(&page, PAGE, &options).map(|_| ())
+        };
+        let (paint, note) = (
+            "Sponsored by: Harbour Paints",
+            "This is Tides by the harbour",
+        );
+        assert_eq!(told(&[paint, "Paragraph 1. The tide comes", note]), Ok(()));
+        assert_eq!(told(&[paint]), Ok(()));
+        let elsewhere = [
+            "A reply to it",
+            "And a reply to that",
+            "Paragraph 1. The tide comes",
+        ];
+        assert_eq!(told(&elsewhere), Err(Refusal::AnotherPart));
     }
 
     /// A short article that quotes the words a check uses is still an
@@ -1527,7 +1790,7 @@ mod tests {
             content: format!("<div id=\"readability-page-1\">{article_html}</div>"),
             ..extract::Article::default()
         };
-        let body = rebuilt_body(&article, PAGE, "Tides")?;
+        let body = rebuilt_body(&article, PAGE, "Tides", false)?;
         let mut out = String::new();
         body::render_body(&body, &[], &mut out);
         Ok(out)

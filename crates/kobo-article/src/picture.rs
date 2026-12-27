@@ -250,9 +250,81 @@ pub fn prepare(bytes: &[u8], panel: (u32, u32), colour: bool) -> Result<Prepared
     })
 }
 
+/// How dark the place of a picture that is still coming is: a shade a panel
+/// of sixteen greys has, light enough that words are what is seen.
+const PLACE_SHADE: u8 = 0xEE;
+
+/// The place of a picture that is still on its way, as large as a picture of
+/// `size` will be drawn, or nothing when one so small would be left out.
+#[must_use]
+pub fn blank(size: (u32, u32), panel: (u32, u32)) -> Option<Prepared> {
+    let (width, height) = size;
+    let pixels = u64::from(width) * u64::from(height);
+    if width.min(height) < MIN_SHORT_SIDE || pixels < MIN_AREA {
+        return None;
+    }
+    let (width, height) = fitted(size, panel);
+    let area = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new_with_quality(
+        &mut bytes,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Up,
+    )
+    .write_image(
+        &vec![PLACE_SHADE; area],
+        width,
+        height,
+        image::ExtendedColorType::L8,
+    )
+    .ok()?;
+    Some(Prepared {
+        bytes,
+        media_type: "image/png",
+        extension: "png",
+        width,
+        height,
+    })
+}
+
+/// A PNG already made for the panel, or nothing when it is not one.
+#[must_use]
+pub fn as_it_is(bytes: &[u8], panel: (u32, u32)) -> Option<Prepared> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let header = bytes.strip_prefix(SIGNATURE)?;
+    if header.get(4..8)? != b"IHDR" {
+        return None;
+    }
+    let side = |at: usize| {
+        let four = header.get(at..at + 4)?;
+        Some(u32::from_be_bytes(four.try_into().ok()?))
+    };
+    let (width, height) = (side(8)?, side(12)?);
+    (width > 0 && height > 0 && width <= panel.0 && height <= panel.1).then(|| Prepared {
+        bytes: bytes.to_vec(),
+        media_type: "image/png",
+        extension: "png",
+        width,
+        height,
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_made_for_the_panel_is_kept_and_a_larger_one_is_not() {
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[200; 60], 20, 3, image::ExtendedColorType::L8)
+            .expect("a png");
+        let kept = as_it_is(&png, (1072, 1448)).expect("kept");
+        assert_eq!((kept.width, kept.height), (20, 3));
+        assert_eq!(kept.bytes, png);
+        assert!(as_it_is(&png, (10, 10)).is_none());
+        assert!(as_it_is(b"GIF89a", (1072, 1448)).is_none());
+    }
 
     /// A photograph-like picture: smooth noise in every channel.
     pub(crate) fn photograph(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
@@ -343,6 +415,21 @@ pub(crate) mod tests {
             assert!(matches!(prepared.media_type, "image/jpeg" | "image/png"));
             assert!(image::load_from_memory(&prepared.bytes).is_ok());
         }
+    }
+
+    #[test]
+    fn a_picture_on_its_way_is_given_the_place_it_will_take() {
+        let panel = (1072, 1448);
+        let place = blank((2000, 1000), panel).expect("a place");
+        let come = prepare(
+            &photograph(2000, 1000, image::ImageFormat::Jpeg),
+            panel,
+            false,
+        )
+        .expect("a picture");
+        assert_eq!((place.width, place.height), (come.width, come.height));
+        assert!(place.bytes.len() < 20_000, "{}", place.bytes.len());
+        assert!(blank((40, 40), panel).is_none(), "an icon is left out");
     }
 
     #[test]

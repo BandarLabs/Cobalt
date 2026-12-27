@@ -4,6 +4,7 @@ use dom_query::{Document, NodeRef};
 use dom_smoothie::{Config, Readability, ReadabilityError};
 
 use crate::address;
+use crate::matching::Matching;
 use crate::Refusal;
 
 /// The most elements a page may have before extraction is refused. A long
@@ -269,9 +270,10 @@ fn prose_opening(node: &NodeRef<'_>) -> Option<String> {
 fn in_furniture(node: &NodeRef<'_>) -> bool {
     std::iter::once(*node)
         .chain(node.ancestors_it(None))
-        .take_while(|element| !element.is("body, html"))
+        .take_while(|element| !element.is_any_of("body, html"))
         .any(|element| {
-            element.is("nav, aside, footer, form, header") || crate::body::names_furniture(&element)
+            element.is_any_of("nav, aside, footer, form, header")
+                || crate::body::names_furniture(&element)
         })
 }
 
@@ -414,7 +416,7 @@ fn part_at_double_breaks(document: &Document) {
         .filter(|parent| seen.insert(parent.id))
         .collect();
     for parent in parents {
-        if parent.is("pre, pre *, textarea, script, style") {
+        if parent.is_any_of("pre, pre *, textarea, script, style") {
             continue;
         }
         part_children_at_double_breaks(document, &parent);
@@ -451,7 +453,7 @@ fn part_children_at_double_breaks(document: &Document, parent: &NodeRef<'_>) {
             run.append(&mut held);
         }
         breaks = 0;
-        if child.is_element() && child.is(STANDS_ALONE) {
+        if child.is_element() && child.is_any_of(STANDS_ALONE) {
             runs.push(std::mem::take(&mut run));
         } else {
             run.push(child);
@@ -504,7 +506,7 @@ fn drop_cookie_notices(document: &Document) {
         }
         if node
             .descendants_it()
-            .any(|inner| inner.is("article, main, h1"))
+            .any(|inner| inner.is_any_of("article, main, h1"))
         {
             continue;
         }
@@ -530,7 +532,7 @@ fn drop_named_notes(document: &Document) {
         let holds_blocks = node
             .element_children()
             .iter()
-            .any(|child| child.is(STANDS_ALONE));
+            .any(|child| child.is_any_of(STANDS_ALONE));
         let size = letters(node);
         if holds_blocks || size == 0 || size > NAMED_NOTE_LETTERS {
             continue;
@@ -555,15 +557,15 @@ const CAPTION_BOX_LETTERS: usize = 600;
 /// picture.
 fn name_captions(document: &Document) {
     for node in document.select("div, p").nodes() {
-        if !crate::body::names_a_caption(node) || node.is("figure *, figcaption *") {
+        if !crate::body::names_a_caption(node) || node.is_any_of("figure *, figcaption *") {
             continue;
         }
         let holds_blocks = node
             .descendants_it()
-            .any(|inner| inner.is_element() && inner.is(STANDS_ALONE));
+            .any(|inner| inner.is_element() && inner.is_any_of(STANDS_ALONE));
         let holds_picture = node
             .descendants_it()
-            .any(|inner| inner.is("img, picture, video, iframe"));
+            .any(|inner| inner.is_any_of("img, picture, video, iframe"));
         let size = letters(node);
         if holds_blocks || holds_picture || size == 0 || size > CAPTION_BOX_LETTERS {
             continue;
@@ -586,7 +588,7 @@ fn set_as_figure(caption: &NodeRef<'_>) {
     let Some(parent) = caption.parent() else {
         return;
     };
-    if !parent.is("div") || parent.is("figure *") {
+    if !parent.is_any_of("div") || parent.is_any_of("figure *") {
         return;
     }
     let others: Vec<_> = parent
@@ -596,12 +598,14 @@ fn set_as_figure(caption: &NodeRef<'_>) {
         .collect();
     let picture_only = !others.is_empty()
         && others.iter().all(|child| {
-            child.is("img, picture")
-                || (child.descendants_it().any(|inner| inner.is("img, picture"))
+            child.is_any_of("img, picture")
+                || (child
+                    .descendants_it()
+                    .any(|inner| inner.is_any_of("img, picture"))
                     && letters(child) == 0
                     && !child
                         .descendants_it()
-                        .any(|inner| inner.is_element() && inner.is(STANDS_ALONE)))
+                        .any(|inner| inner.is_element() && inner.is_any_of(STANDS_ALONE)))
         });
     if picture_only {
         parent.rename("figure");
@@ -706,7 +710,7 @@ fn name_headings(document: &Document) {
         if !seen_prose || !names_a_heading(node) || crate::body::names_a_caption(node) {
             continue;
         }
-        if node.is(
+        if node.is_any_of(
             "header *, nav *, aside *, footer *, figure *, figcaption *, form *, a *, li *, \
              h1 *, h2 *, h3 *, h4 *, h5 *, h6 *",
         ) {
@@ -714,10 +718,10 @@ fn name_headings(document: &Document) {
         }
         let holds_blocks = node
             .descendants_it()
-            .any(|inner| inner.is_element() && inner.is(STANDS_ALONE));
+            .any(|inner| inner.is_element() && inner.is_any_of(STANDS_ALONE));
         let holds_picture = node
             .descendants_it()
-            .any(|inner| inner.is("img, picture, video, iframe, svg"));
+            .any(|inner| inner.is_any_of("img, picture, video, iframe, svg"));
         let text = node.text();
         let line = text.trim();
         let size = letters(node);
@@ -799,7 +803,9 @@ fn picture_backgrounds(document: &Document) {
         let Some(address) = background_address(&style) else {
             continue;
         };
-        if node.is("img, picture, svg, figure, a, button, header *, nav *, footer *, aside *") {
+        if node
+            .is_any_of("img, picture, svg, figure, a, button, header *, nav *, footer *, aside *")
+        {
             continue;
         }
         let described = node.attr("title").or_else(|| node.attr("aria-label"));
@@ -809,7 +815,9 @@ fn picture_backgrounds(document: &Document) {
         if words < BACKGROUND_DESCRIPTION_WORDS && !(shown_as_image && words > 0) {
             continue;
         }
-        let holds_picture = node.descendants_it().any(|inner| inner.is("img, picture"));
+        let holds_picture = node
+            .descendants_it()
+            .any(|inner| inner.is_any_of("img, picture"));
         if holds_picture {
             continue;
         }
@@ -964,13 +972,13 @@ fn dek_under(body: &NodeRef<'_>, headline: &NodeRef<'_>) -> Option<String> {
         }
         let within = (DEK_LETTERS.0..=DEK_LETTERS.1).contains(&letters);
         let plain = !node.descendants_it().any(|inner| {
-            inner.is("a, button, input, form, img, picture, svg, time, ul, ol, table")
+            inner.is_any_of("a, button, input, form, img, picture, svg, time, ul, ol, table")
         });
         // A cookie notice describes each kind of cookie in a box its
         // template calls a description, and a notice is often set at the
         // foot of the page under a heading of its own.
         let outside = !node.ancestors_it(None).any(|ancestor| {
-            ancestor.is("nav, aside, footer, form, a, button")
+            ancestor.is_any_of("nav, aside, footer, form, a, button")
                 || crate::body::names_a_cookie_notice(&ancestor)
         }) && !crate::body::names_a_cookie_notice(&node);
         if within && plain && outside {
@@ -1071,6 +1079,43 @@ fn headline_of(headlines: &[String], title: &str) -> Option<String> {
                         .any(|separator| rest.starts_with(separator))
                 })
         })
+        .cloned()
+}
+
+/// Marks between the steps of a window title written as the way to the page.
+const STEPS: [&str; 3] = [" \u{bb} ", " \u{203a} ", " > "];
+
+/// The last step of a window title that is written as the way to the page,
+/// "Harbour Blog \u{bb} Archive \u{bb} Spring tides", when the page prints it as a
+/// heading.
+///
+/// The end of a title is usually the site's name and is what the extractor
+/// cuts off, which left every post of such a blog called "Harbour Blog \u{bb}
+/// Archive". However short the name is, the page printing it settles that it
+/// is the page's own, unless it is the site's, by the name the site gives
+/// itself or by its address.
+fn end_of_path(
+    headlines: &[String],
+    title: Option<&str>,
+    site: Option<&str>,
+    page: &str,
+) -> Option<String> {
+    let title = title?;
+    let last = STEPS
+        .iter()
+        .find_map(|mark| title.rsplit_once(mark))
+        .map(|(_, last)| comparable(last))?;
+    let only_letters = |text: &str| -> String {
+        let letters = text.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let host = only_letters(&address::host_of(page).unwrap_or_default());
+    if site.is_some_and(|site| comparable(site) == last) || host.contains(&only_letters(&last)) {
+        return None;
+    }
+    headlines
+        .iter()
+        .find(|headline| comparable(headline) == last)
         .cloned()
 }
 
@@ -1468,6 +1513,74 @@ const CREDIT_LABELS: [&str; 8] = [
 /// Bylines taken from metadata are sometimes a profile address, and one
 /// read off the page is sometimes only the label that stood before the
 /// name, or a line of contact details: none of them is who wrote it.
+/// The writer's name as it is printed under the headline: a line of its own
+/// that says "by" and a name.
+///
+/// The extractor goes by what a page calls the line, and one that calls it
+/// nothing lost its writer. A poem came out with no poet.
+fn printed_byline(document: &Document) -> Option<String> {
+    let heading = document.select("h1").nodes().first().copied()?;
+    let body = document.select("body").nodes().first().copied()?;
+    let mut after = 0;
+    for node in body
+        .descendants_it()
+        .skip_while(|node| node.id != heading.id)
+        .skip(1)
+        .filter(|node| !node.ancestors_it(None).any(|outer| outer.id == heading.id))
+    {
+        if node.is_text() {
+            after += letters(&node);
+            if after > 200 {
+                return None;
+            }
+        } else if node.is_any_of("p, div, span, address, h2, h3, h4") {
+            let text = node.text();
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if let Some(name) = line.get(..3).filter(|by| by.eq_ignore_ascii_case("by ")) {
+                return a_name(&line[name.len()..]);
+            }
+        }
+    }
+    None
+}
+
+/// A line that is a person's name and nothing else, in the letters a name is
+/// written in: a page often prints one all in capitals.
+fn a_name(line: &str) -> Option<String> {
+    let words: Vec<&str> = line.split(' ').collect();
+    let small = [
+        "de", "la", "van", "von", "der", "den", "and", "da", "di", "al", "bin", "of",
+    ];
+    let is_name = (2..=6).contains(&words.len())
+        && words.iter().all(|word| {
+            small.contains(word)
+                || (word.starts_with(char::is_uppercase)
+                    && word
+                        .chars()
+                        .all(|c| c.is_alphabetic() || ".'’-,".contains(c)))
+        });
+    if !is_name {
+        return None;
+    }
+    if line.chars().any(char::is_lowercase) {
+        return Some(line.to_owned());
+    }
+    let mut starts = true;
+    Some(
+        line.chars()
+            .flat_map(|c| {
+                let written = if starts {
+                    c.to_string()
+                } else {
+                    c.to_lowercase().to_string()
+                };
+                starts = !c.is_alphabetic();
+                written.chars().collect::<Vec<_>>()
+            })
+            .collect(),
+    )
+}
+
 fn byline_of(value: Option<String>) -> Option<String> {
     let value = cleaned(value)?;
     if address::is_web_address(&value) || value.len() > 200 || value.contains('@') {
@@ -1506,7 +1619,9 @@ fn lift_headings(document: &Document) {
             .element_children()
             .iter()
             .filter(|child| {
-                child.is("h1, h2, h3, h4, h5, h6, p, img, picture, figure, ul, ol, table, div")
+                child.is_any_of(
+                    "h1, h2, h3, h4, h5, h6, p, img, picture, figure, ul, ol, table, div",
+                )
             })
             .count();
         // Only the heading itself, and at most a word or two beside it.
@@ -1514,6 +1629,67 @@ fn lift_headings(document: &Document) {
             continue;
         }
         wrapper.replace_with(heading);
+    }
+}
+
+/// Takes the word "authority" out of the names a page gives its parts.
+///
+/// The extractor finds a byline by looking for a part named `author`. A wiki
+/// closes every article with a box of catalogue numbers named
+/// `authority-control`, and on a page with no metadata the box's title,
+/// "Authority control databases", went under the headline as its writer.
+fn tell_authorities_from_authors(document: &Document) {
+    for name in ["class", "id", "rel"] {
+        for node in document.select(&format!("[{name}*=\"uthority\"]")).nodes() {
+            if let Some(value) = node.attr(name) {
+                node.set_attr(name, &value.replace("uthority", ""));
+            }
+        }
+    }
+}
+
+/// Takes the word "header" out of the names a page gives its headings.
+///
+/// The extractor leaves out what a page names a header, which is where the
+/// site's name and its menus are. A host of newsletters calls every heading
+/// `header-anchor-post`, and a long essay lost the name of each of its
+/// parts. An element that is a heading already is one, whatever it is
+/// called. A link to one follows it to its new name.
+fn tell_headings_from_headers(document: &Document) {
+    let without = |value: &str| {
+        let value = value.replace("header", "heading");
+        value
+            .replace("Header", "Heading")
+            .replace("HEADER", "HEADING")
+    };
+    let mut moved: Vec<(String, String)> = Vec::new();
+    for heading in document.select("h1, h2, h3, h4, h5, h6").nodes() {
+        for name in ["class", "id"] {
+            let Some(before) = heading.attr(name) else {
+                continue;
+            };
+            let after = without(&before);
+            if *before != *after {
+                heading.set_attr(name, &after);
+                if name == "id" {
+                    moved.push((format!("#{before}"), format!("#{after}")));
+                }
+            }
+        }
+    }
+    if moved.is_empty() {
+        return;
+    }
+    for link in document.select("a[href*=\"#\"]").nodes() {
+        let Some(href) = link.attr("href") else {
+            continue;
+        };
+        let follows = moved
+            .iter()
+            .find_map(|(before, after)| Some((href.strip_suffix(before.as_str())?, after)));
+        if let Some((page, after)) = follows {
+            link.set_attr("href", &format!("{page}{after}"));
+        }
     }
 }
 
@@ -1537,6 +1713,8 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     crate::streamed::assemble(&document);
     let labels = labels(&document);
     let page_text = page_text(&document);
+    tell_authorities_from_authors(&document);
+    tell_headings_from_headers(&document);
     lift_headings(&document);
     part_at_double_breaks(&document);
     adopt_picture_sources(&document);
@@ -1549,6 +1727,8 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     name_headings(&document);
     let story_parts = mark_story_parts(&document);
     let lead_figure = find_lead_figure(&document);
+    let recipe = crate::recipe::find(&document);
+    let printed_byline = printed_byline(&document);
     let mut readability = Readability::with_document(document, Some(page), Some(config))
         .map_err(|error| refusal(&error))?;
     let article = readability.parse().map_err(|error| refusal(&error))?;
@@ -1556,6 +1736,7 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
         return Err(Refusal::NotAnArticle);
     }
     let content = join_story_parts(&article.content, &story_parts);
+    let content = crate::recipe::put_back(&content, &recipe);
     let lead_image = article
         .image
         .as_deref()
@@ -1569,12 +1750,15 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
             .iter()
             .any(|name| name.eq_ignore_ascii_case(byline))
     });
+    let byline = byline.or(printed_byline);
     let title = without_marks(&cleaned(Some(article.title)).unwrap_or_default());
     let title = without_site(&title, site.as_deref());
     // A title that names its writer after the headline names them where
     // the byline does.
     let title = without_site(&title, byline.as_deref());
-    let title = headline_of(&headlines, &title).unwrap_or(title);
+    let title = end_of_path(&headlines, labels.title.as_deref(), site.as_deref(), page)
+        .or_else(|| headline_of(&headlines, &title))
+        .unwrap_or(title);
     Ok(Article {
         dek: dek_for(&deks, &title),
         title,
@@ -1807,6 +1991,20 @@ mod tests {
     }
 
     #[test]
+    fn a_box_of_catalogue_numbers_is_not_the_writer() {
+        let story =
+            "The kingfisher sits by the water and waits for a fish to come near. ".repeat(6);
+        let page = format!(
+            r#"<html><head><title>Kingfisher</title></head><body><article><h1>Kingfisher</h1>
+            <p>{story}</p><p>{story}</p><p>{story}</p>
+            <div class="authority-control"><a id="Authority_control">Authority control databases</a>
+            </div></article></body></html>"#
+        );
+        let article = extract(&page, "https://example.org/kingfisher").expect("an article");
+        assert_eq!(article.byline, None);
+    }
+
+    #[test]
     fn a_byline_that_is_an_address_is_not_a_name() {
         assert_eq!(byline_of(Some("https://example.org/me".into())), None);
         assert_eq!(
@@ -2034,6 +2232,48 @@ mod tests {
         assert_eq!(document.select("div.sidebar").length(), 1);
         assert_eq!(document.select("div.share").length(), 0);
         assert_eq!(document.select("div.story").length(), 1);
+    }
+
+    #[test]
+    fn a_window_title_written_as_the_way_to_the_page_ends_in_the_pages_name() {
+        let title = |title: &str, headline: &str| {
+            let page = format!(
+                "<html><head><title>{title}</title></head><body><h1>{headline}</h1>\
+                 <article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"
+            );
+            extract(&page, "https://harbour.example.org/spring-tides")
+                .expect("an article")
+                .title
+        };
+        assert_eq!(
+            title(
+                "Harbour Blog \u{bb} Archive \u{bb} Spring Tides",
+                "Spring tides"
+            ),
+            "Spring tides"
+        );
+        assert_ne!(
+            title("What the moon does to a harbour \u{bb} Harbour", "Harbour"),
+            "Harbour",
+            "the site's own name printed over the page is not the page's"
+        );
+    }
+
+    #[test]
+    fn a_heading_a_page_calls_a_header_stays_in_the_story() {
+        let page = format!(
+            "<html><head><title>What was mended</title></head><body><main>\
+             <h1 class=\"gb-header\">What was mended</h1>\
+             <p>See <a href=\"#header-2\">the south pier</a>. {SENTENCES}</p>\
+             <h2 class=\"gb-header alignment\">North pier</h2><p>{SENTENCES}</p>\
+             <h2 class=\"gb-Header\" id=\"header-2\">South pier</h2><p>{SENTENCES}</p></main></body></html>"
+        );
+        let content = extract(&page, "https://example.org/mended")
+            .expect("an article")
+            .content;
+        assert!(content.contains("North pier"), "{content}");
+        assert!(content.contains("South pier"), "{content}");
+        assert!(content.contains("#heading-2\"") && content.contains("id=\"heading-2\""));
     }
 
     #[test]
@@ -2392,5 +2632,54 @@ mod tests {
             let article = extract(&html, "https://example.org/tides").expect("an article");
             assert!(article.content.contains("moon"), "{embed}");
         }
+    }
+
+    // An encyclopedia sets each part in a box and links many of its words. The
+    // extractor took such a box for a menu when it had few commas, and none in
+    // Arabic ever had one it counted.
+    #[test]
+    fn a_paragraph_full_of_links_is_still_part_of_the_story() {
+        let link = |words: &str| format!("<a href=\"/wiki/x\">{words}</a>");
+        let linked = format!(
+            "The heron is a {} of the family {} found by {} and {} across most of {}. \
+             It stands for an hour at a time at the edge of the water, waiting for something \
+             to come within its reach.",
+            link("long-legged bird"),
+            link("Ardeidae"),
+            link("rivers"),
+            link("estuaries"),
+            link("the northern hemisphere"),
+        );
+        let menu = format!(
+            "<div id=\"m2\">{} {}</div>",
+            link("Herons of the world"),
+            link("Birds of the river")
+        );
+        let html = format!(
+            "<html><head><title>Heron</title></head><body><main><h1>Heron</h1>\
+             <div id=\"m1\"><p>{linked}</p></div><p>{SENTENCES}</p><p>{SENTENCES}</p>\
+             <p>{SENTENCES}</p>{menu}</main></body></html>"
+        );
+        let article = extract(&html, "https://example.org/heron").expect("an article");
+        assert!(article.content.contains("of the family"));
+        assert!(!article.content.contains("Herons of the world"));
+    }
+
+    #[test]
+    fn a_name_printed_under_the_headline_is_the_writers_whatever_the_page_calls_it() {
+        let by = |line: &str| {
+            let html = format!(
+                "<html><head><title>The Tide</title></head><body><article><h1>The Tide</h1>\
+                 <div>{line}</div><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p>\
+                 </article></body></html>"
+            );
+            extract(&html, "https://example.org/tide")
+                .expect("an article")
+                .byline
+        };
+        assert_eq!(by("BY <a>ROSE O'NEIL</a>").as_deref(), Some("Rose O'Neil"));
+        assert_eq!(by("By Ana de la Mar").as_deref(), Some("Ana de la Mar"));
+        assert_eq!(by("By the time the tide turned, we had gone."), None);
+        assert_eq!(by("By 1910 it was over"), None);
     }
 }
