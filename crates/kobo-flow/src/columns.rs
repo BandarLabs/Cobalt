@@ -103,8 +103,12 @@ impl Flow {
         let mut end = top;
         // How far each part has gone, for those that are measured from it.
         let mut gone: Vec<[f32; 2]> = Vec::with_capacity(parts.len());
-        for part in &parts {
+        // Those in which something was moved. Another time they are to be laid
+        // out anew and not taken as they are.
+        let mut stirred = vec![false; parts.len()];
+        for (i, part) in parts.iter().enumerate() {
             let id = part.id;
+            let mut moved = [0.0; 2];
             let up = part.up.map_or([0.0; 2], |i| gone[i]);
             let line = self.is_in_lines(id).then(|| self.around(id, block));
             let is_out = self.node(id).look.is_out();
@@ -119,6 +123,7 @@ impl Flow {
                     // Its middle, as its edges are rounded.
                     let [a, b] = line(f);
                     let [x, y] = by((a + b) / 2.0);
+                    moved = [moved[0] + x.abs(), moved[1] + y.abs()];
                     f.at = [f.at[0] + x, f.at[1] + y];
                     f.base += y;
                     end = end.max(part.from + up[1] + line(f)[1]);
@@ -126,11 +131,13 @@ impl Flow {
             } else if is_out {
                 // It is put where it goes later on.
                 let [x, y] = by(p.still[1]);
+                moved = [x, y];
                 p.still = [p.still[0] + x, p.still[1] + y];
             } else {
                 let at = part.from + p.at[1];
                 own = shift(at);
                 let [x, y] = by(p.at[1]);
+                moved = [x, y];
                 p.at = [p.at[0] + x, p.at[1] + y];
                 let mut high = p.size[block];
                 // Its first piece is the one that has its background.
@@ -138,15 +145,26 @@ impl Flow {
                 if let Some(next) = next.filter(|s| part.divided && **s < at + high - 0.01) {
                     high = next - at;
                     p.size[block] = high;
-                    // What is in it was moved, so another time it is to be laid
-                    // out anew and not taken as it is.
-                    if let Some(Done::InFlow(_, out)) = self.node_mut(id).done.as_deref_mut() {
-                        out.mixed = true;
-                    }
+                    stirred[i] = true;
                 }
                 end = end.max(at + own[1] + high);
             }
+            if let Some(up) = part.up.filter(|_| moved != [0.0; 2]) {
+                stirred[up] = true;
+            }
             gone.push(own);
+        }
+        // Each is in one that comes before it here.
+        for (i, part) in parts.iter().enumerate().rev() {
+            if !stirred[i] {
+                continue;
+            }
+            if let Some(Done::InFlow(_, out)) = self.node_mut(part.id).done.as_deref_mut() {
+                out.mixed = true;
+            }
+            if let Some(up) = part.up {
+                stirred[up] = true;
+            }
         }
         let high = high.min((end - top).max(0.0));
         let between = (1..starts.len()).map(|c| [c as f32 * (each + gap) - gap / 2.0, top, high]);
