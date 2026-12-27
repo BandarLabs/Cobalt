@@ -912,6 +912,12 @@ mod tests {
         p.end();
         let mut most = 0;
         let long = std::time::Duration::from_millis(100);
+        // The whole height is known once the fake network has delivered
+        // the dimensions of all 200 pictures. A single slice can stop early.
+        assert_eq!(
+            p.run(std::time::Duration::from_secs(5)),
+            crate::Status::Idle
+        );
         // Down over all of it and back to where it began.
         for top in (0..160).chain([80, 0]).map(|n| n as f32 * 1000.0) {
             let mut is_shown = false;
