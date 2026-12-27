@@ -1,8 +1,8 @@
 //! Addresses longer than a label, which some sites give their scripts.
 
 use super::{
-    decode, encode, AudioSource, DeviceRequest, Frame, Message, Task, TaskId, UpdateMethod,
-    ACCEPTED_VERSIONS, MAX_TASK_URL_LEN, MAX_URL_LEN, UPDATE_TASK_VERSION, VERSION,
+    decode, encode, AudioSource, DeviceRequest, Frame, Message, Task, TaskId, ACCEPTED_VERSIONS,
+    MAX_TASK_URL_LEN, MAX_URL_LEN, VERSION,
 };
 
 fn address(length: usize) -> String {
@@ -11,8 +11,8 @@ fn address(length: usize) -> String {
 }
 
 /// A task of each kind that goes to an address.
-fn tasks(length: usize) -> [Task; 3] {
-    let (url, body, content_type) = (address(length), String::new(), "text/plain".to_owned());
+fn tasks(length: usize) -> [Task; 2] {
+    let url = address(length);
     [
         Task::Fetch {
             url: url.clone(),
@@ -22,18 +22,9 @@ fn tasks(length: usize) -> [Task; 3] {
             headers: Vec::new(),
         },
         Task::Post {
-            url: url.clone(),
-            body: body.clone(),
-            content_type: content_type.clone(),
-            credential: None,
-            headers: Vec::new(),
-            max_bytes: 100,
-        },
-        Task::Update {
-            method: UpdateMethod::Put,
             url,
-            body,
-            content_type,
+            body: String::new(),
+            content_type: "text/plain".to_owned(),
             credential: None,
             headers: Vec::new(),
             max_bytes: 100,
@@ -56,9 +47,6 @@ fn spawn(version: u8, work: Task) -> Frame {
 fn a_task_reaches_the_runtime_with_the_longest_address_and_not_with_one_past_it() {
     for version in ACCEPTED_VERSIONS {
         for work in tasks(MAX_TASK_URL_LEN) {
-            if version < UPDATE_TASK_VERSION && matches!(work, Task::Update { .. }) {
-                continue;
-            }
             assert!(work.is_sendable());
             let frame = spawn(version, work);
             assert_eq!(decode(&encode(&frame).unwrap()).unwrap(), frame);

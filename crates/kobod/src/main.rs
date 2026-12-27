@@ -103,6 +103,7 @@ mod blackbox;
 mod consent;
 #[cfg(feature = "device-write")]
 mod device;
+mod private_place;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod syncthing;
 mod wifi_apps;
@@ -234,16 +235,7 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         .first()
         .is_some_and(|argument| argument == "--apps")
     {
-        return match wifi_apps::command(Path::new("/mnt/onboard/.adds/cobalt"), &arguments[1..]) {
-            Ok(said) => {
-                println!("{said}");
-                Ok(())
-            }
-            Err(said) => {
-                println!("{said}");
-                Err("the apps request did not succeed".into())
-            }
-        };
+        return answer_about_apps(&arguments[1..]);
     }
     // A computer asking the running session to tap, type, describe its
     // screen or stay awake. Whether it may is the session's to say, from
@@ -326,6 +318,36 @@ fn developer_command(words: &[String], socket: &Path) -> Result<String, String> 
         .read_to_string(&mut answer)
         .map_err(|error| format!("Cobalt did not answer: {error}"))?;
     kobod::developer::read_answer(&answer)
+}
+
+/// Lists, installs or removes an app for a computer that asked over SSH.
+fn answer_about_apps(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let root = Path::new("/mnt/onboard/.adds/cobalt");
+    let answer = wifi_apps::command(root, arguments);
+    if arguments.first().is_some_and(|verb| verb == "remove") {
+        finish_removal(root);
+    }
+    match answer {
+        Ok(said) => {
+            println!("{said}");
+            Ok(())
+        }
+        Err(said) => {
+            println!("{said}");
+            Err("the apps request did not succeed".into())
+        }
+    }
+}
+
+/// Clears what a removed Browse, or a removed Cobalt, kept off the card.
+///
+/// The removal itself is done by now, so a failure here is said and not
+/// returned. The next start tries again, and until it succeeds nothing reads
+/// what is there.
+fn finish_removal(root: &Path) {
+    if let Err(error) = private_place::settle(root) {
+        eprintln!("clear what a removed app kept off the card: {error}");
+    }
 }
 
 /// A narrow device-side surface for the host acceptance harness.
@@ -412,6 +434,7 @@ fn beta_store_maintenance(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             require_beta_store_unlock(UNLOCK)?;
             app_store::uninstall(Path::new(ROOT), id)
                 .map_err(|error| format!("uninstall Beta application: {error}"))?;
+            finish_removal(Path::new(ROOT));
             println!("uninstalled={id}");
             Ok(())
         }

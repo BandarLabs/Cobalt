@@ -16,6 +16,7 @@ pub mod library;
 pub mod offers;
 mod pdf;
 mod persistence;
+pub mod private;
 pub mod services;
 pub mod shelf;
 pub mod storage;
