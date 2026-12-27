@@ -1,11 +1,12 @@
 //! The addresses of hosts looked up lately, shared by all requests.
 
+use crate::moment::Moment;
 use crate::IO_POLL;
 use kobo_protocol::TaskError;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long the addresses of a host are used again without asking.
 ///
@@ -30,7 +31,7 @@ pub struct Names {
 }
 
 struct Lookup {
-    since: Instant,
+    since: Moment,
     /// `None` until it is answered.
     answer: Mutex<Option<Result<Vec<SocketAddr>, TaskError>>>,
     answered: Condvar,
@@ -95,18 +96,18 @@ impl Names {
     fn join(&self, key: &HostPort) -> (Arc<Lookup>, bool) {
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         let known = known.get_or_insert_with(HashMap::new);
-        known.retain(|_, lookup| lookup.since.elapsed() < NAME_LIMIT);
+        known.retain(|_, lookup| lookup.since.age() < NAME_LIMIT);
         if let Some(lookup) = known.get(key) {
             return (Arc::clone(lookup), false);
         }
         if known.len() >= NAMES_KEPT {
-            let oldest = known.iter().min_by_key(|(_, lookup)| lookup.since);
+            let oldest = known.iter().max_by_key(|(_, lookup)| lookup.since.age());
             if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
                 known.remove(&oldest);
             }
         }
         let lookup = Arc::new(Lookup {
-            since: Instant::now(),
+            since: Moment::now(),
             answer: Mutex::new(None),
             answered: Condvar::new(),
         });
@@ -124,11 +125,11 @@ impl Names {
 
 #[cfg(test)]
 mod tests {
-    use super::Names;
+    use super::{Lookup, Names, NAME_LIMIT};
     use kobo_protocol::TaskError;
     use std::net::SocketAddr;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{mpsc, Arc};
+    use std::sync::{mpsc, Arc, Condvar, Mutex};
     use std::thread;
     use std::time::Duration;
 
@@ -166,6 +167,38 @@ mod tests {
         names.forget(&key);
         let again = ask(Err(TaskError::Unreachable)).join().expect("a thread");
         assert_eq!(again, Err(TaskError::Unreachable));
+    }
+
+    /// Another network may be around the reader when it wakes, and the clock
+    /// that was used here before had stood still.
+    #[test]
+    fn a_host_looked_up_before_a_night_asleep_is_looked_up_again() {
+        let names = Names::new();
+        let key = ("a.example".to_owned(), 443);
+        let address = |last| SocketAddr::from(([192, 0, 2, last], 443));
+        let find = |last| {
+            names
+                .find(&key, &|| false, || Ok(vec![address(last)]))
+                .expect("the host")
+        };
+        assert_eq!(find(1), (vec![address(1)], true));
+        assert_eq!(find(2), (vec![address(1)], false));
+        let mut known = names.known.lock().expect("the table");
+        let known_then = known.take().expect("a table").into_iter();
+        *known = Some(
+            known_then
+                .map(|(key, lookup)| {
+                    let slept = Lookup {
+                        since: lookup.since.slept(NAME_LIMIT),
+                        answer: Mutex::new(lookup.answer.lock().expect("an answer").clone()),
+                        answered: Condvar::new(),
+                    };
+                    (key, Arc::new(slept))
+                })
+                .collect(),
+        );
+        drop(known);
+        assert_eq!(find(3), (vec![address(3)], true));
     }
 
     #[test]

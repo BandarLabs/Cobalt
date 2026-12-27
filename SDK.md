@@ -1136,11 +1136,11 @@ The application says what it wants. Everything below is the runtime's, and
 none of it can be set from a manifest or a header, because getting any of it
 wrong is a way to be slow or to be unsafe.
 
-- **Replies arrive compressed.** The runtime asks for gzip and expands what
-  comes back, so a feed search that is 153 KB of JSON crosses the radio as
-  15 KB. `max_bytes` is measured against the **expanded** size, which is the
-  size the application has to hold, and is also what stops a small reply
-  expanding into a large one.
+- **Replies arrive compressed.** The runtime asks for Brotli or gzip and
+  expands what comes back, so a feed search that is 153 KB of JSON crosses the
+  radio as 15 KB. `max_bytes` is measured against the **expanded** size, which
+  is the size the application has to hold, and is also what stops a small
+  reply expanding into a large one.
 - **A ranged read is the exception.** `offset` names bytes as the server
   stores them, and a window into a compressed stream cannot be expanded on its
   own, so a piece of a document is asked for uncompressed. The bytes counted
@@ -1151,9 +1151,14 @@ wrong is a way to be slow or to be unsafe.
   and asks the next question on one of them, which on a slow link roughly halves
   the time to fill that screen. Only a `Fetch` does this: a `Post` may have been
   acted on by the far end, so it is never the request that gets repeated.
-- **One host is asked six things at a time.** A seventh waits in the runtime
-  until one of them is answered. It has its place and its `TaskId` meanwhile,
-  and can be cancelled like any other.
+- **One connection carries many requests.** Where a server speaks HTTP/2, every
+  `Fetch` and every framed request to it goes over one connection, all at once,
+  and what the `Accept` header asks for decides what the server should send
+  first: pages and style sheets before pictures. A server that does not is asked
+  over HTTP/1.1 as before.
+- **Any other host is asked six things at a time.** A seventh waits in the
+  runtime until one of them is answered. It has its place and its `TaskId`
+  meanwhile, and can be cancelled like any other.
 
 None of this changes what `on_task` receives. It is the same bytes, sooner.
 
