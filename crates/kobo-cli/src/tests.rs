@@ -3377,3 +3377,16 @@ fn piped_keys_keep_the_destination_and_never_mix_sources() {
         super::read_credential(&vec![b'x'; super::SECRET_MAXIMUM_BYTES + 1][..], path).is_err()
     );
 }
+
+#[test]
+fn only_an_interactive_shell_requests_a_remote_terminal() {
+    use super::{plain_ssh_command, SshUse};
+    for (purpose, flag) in [
+        (SshUse::Logs, "-T"),
+        (SshUse::Background, "-T"),
+        (SshUse::Terminal, "-t"),
+    ] {
+        let ssh = plain_ssh_command(purpose, None);
+        assert_eq!(ssh.get_args().next(), Some(std::ffi::OsStr::new(flag)));
+    }
+}
