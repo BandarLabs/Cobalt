@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 pub fn main(arguments: &[String]) -> Result<ExitCode, String> {
     let mut options = Options::new(arguments);
     let mut files = Vec::new();
-    let (mut module, mut time, mut result) = (false, false, false);
+    let (mut module, mut time, mut result, mut agents) = (false, false, false, false);
     let mut heap = 2048;
     let mut limit = None;
     while let Some(option) = options.next() {
         match option {
             "--module" => module = true,
+            "--agents" => agents = true,
             "--time" => time = true,
             "--result" => result = true,
             "--heap-mib" => heap = options.number(option)?,
@@ -32,8 +33,14 @@ pub fn main(arguments: &[String]) -> Result<ExitCode, String> {
         heap: heap.saturating_mul(1024 * 1024),
         deadline: limit.map(|seconds| started + Duration::from_secs(seconds as u64)),
     });
+    // What a page may have besides.
+    vm.beside_limit = 60 << 20;
     vm.install_test_host();
     modules::install(&mut vm);
+    if agents {
+        let end = started + Duration::from_secs(limit.unwrap_or(3600) as u64);
+        crate::agents::install(&mut vm, 512 << 20, end);
+    }
     if time {
         eprintln!("start: {:.3} ms", milliseconds(started));
     }
@@ -63,13 +70,13 @@ pub fn main(arguments: &[String]) -> Result<ExitCode, String> {
         }
         let failure = match outcome {
             Err(throw) if throw.is_stopped() => Some("stopped by the time or heap limit".into()),
-            Err(throw) => Some(vm.describe(throw.value())),
+            Err(throw) => Some(shown(&mut vm, throw.value())),
             Ok(value) => {
                 last = Some(value);
                 if module {
                     match vm.promise_state(value) {
                         PromiseState::Fulfilled(_) => None,
-                        PromiseState::Rejected(reason) => Some(vm.describe(reason)),
+                        PromiseState::Rejected(reason) => Some(shown(&mut vm, reason)),
                         PromiseState::Pending => Some("the module never finished".into()),
                     }
                 } else {
@@ -96,7 +103,8 @@ fn milliseconds(since: Instant) -> f64 {
 }
 
 /// Runs what the script left to be done, waiting for `Atomics.waitAsync` where
-/// it gave a time. The engine never sleeps by itself: that is the host's part.
+/// it gave a time or another agent can wake it. The engine never sleeps by
+/// itself: that is the host's part.
 pub fn drain(vm: &mut Vm) -> Result<(), Throw> {
     let started = Instant::now();
     loop {
@@ -105,9 +113,28 @@ pub fn drain(vm: &mut Vm) -> Result<(), Throw> {
         vm.run_jobs()?;
         match next {
             Some(wait) if started.elapsed() < Duration::from_secs(10) => {
-                std::thread::sleep(wait.min(Duration::from_millis(100)));
+                let wait = wait.min(Duration::from_millis(100));
+                match crate::agents::others_live() {
+                    true => vm.take_turns(Some(Instant::now() + wait))?,
+                    false => std::thread::sleep(wait),
+                }
+            }
+            _ if vm.has_waits() && crate::agents::others_live() => {
+                vm.take_turns(Some(Instant::now() + Duration::from_millis(1)))?;
+                if vm.is_over_time() {
+                    return Ok(());
+                }
             }
             _ => return Ok(()),
         }
+    }
+}
+
+/// An error with the place it came from.
+fn shown(vm: &mut Vm, error: kobo_js::Value) -> String {
+    let text = vm.describe(error);
+    match vm.place_of(error) {
+        Some(p) => format!("{text} ({}:{}:{})", p.name, p.line, p.column),
+        None => text,
     }
 }
