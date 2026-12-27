@@ -148,6 +148,12 @@ type ReadingAnchor = (usize, usize, u32);
 
 /// A document on screen.
 struct Loaded {
+    /// What the text of the page is to be made from, while only the painted
+    /// page has been looked at since it changed. Making it takes as long as
+    /// painting does, and most pages are left without it.
+    newer_text: Option<String>,
+    /// The text of this page has been made since its scripts began.
+    text_was_made: bool,
     reader_scale: Option<kobo_ui::TextScale>,
     page_source: Option<Vec<u8>>,
     resource_width: Option<u32>,
@@ -237,6 +243,22 @@ enum View {
     /// The reviewed form and the submit button that requested the write.
     PostConfirm(usize, Option<usize>),
     PostFailed(Failure),
+}
+
+impl View {
+    /// Whether it is made of the text of the page.
+    fn is_of_text(&self) -> bool {
+        matches!(
+            self,
+            Self::Links(_)
+                | Self::Sections(_)
+                | Self::Navigate
+                | Self::Form(..)
+                | Self::Forms(_)
+                | Self::Options(..)
+                | Self::PostConfirm(..)
+        )
+    }
 }
 
 /// Who leads to a page, which decides on the cookies that go along. Where Browse
@@ -1205,6 +1227,13 @@ impl Browser {
         {
             self.shelve_sheets(context);
             self.page_news(context, news);
+            // Whoever opens the menu does not wait for it then.
+            let waits = |page: &Loaded| page.newer_text.is_some() && !page.text_was_made;
+            if self.loaded.as_ref().is_some_and(waits)
+                && self.scripted.as_mut().is_some_and(|page| page.is_quiet())
+            {
+                self.bring_text_up(context);
+            }
             return true;
         }
         false
@@ -1251,7 +1280,11 @@ impl Browser {
             News::Nothing => self.see_to_wishes(context),
             News::Page(html) => {
                 self.paint_page(context);
-                self.scripts_changed(context, html);
+                if self.shows_glass() {
+                    self.glass_changed(context, html);
+                } else {
+                    self.scripts_changed(context, html);
+                }
                 self.see_to_wishes(context);
             }
             News::Look => {
@@ -1508,8 +1541,8 @@ impl Browser {
         }
     }
 
-    /// Shows what the page's scripts have made of it, at the same place.
-    fn scripts_changed(&mut self, context: &mut Context, html: String) {
+    /// Whether the page waits to be shown, and whether it is being read.
+    fn waiting_or_reading(&self) -> (bool, bool) {
         let waiting = matches!(self.view, View::Loading(_)) && self.pending.is_none();
         let reading = matches!(self.view, View::Page)
             && !self.address.is_open()
@@ -1517,6 +1550,62 @@ impl Browser {
             && self.filling.is_none()
             && !self.menu_open
             && !self.zoom_panel;
+        (waiting, reading)
+    }
+
+    /// Whether the page is painted wherever it is shown, and its text is only
+    /// there for the menu.
+    fn shows_glass(&self) -> bool {
+        self.glass.is_some()
+            && !self.plain
+            && self.loaded.as_ref().is_some_and(|page| page.full.is_none())
+    }
+
+    /// Shows a painted page that has changed. Its text waits, see
+    /// [`Self::bring_text_up`].
+    fn glass_changed(&mut self, context: &mut Context, html: String) {
+        self.changed_page = None;
+        let title = self.scripted.as_mut().and_then(scripted::Scripted::title);
+        if let Some(loaded) = &mut self.loaded {
+            loaded.newer_text = Some(html);
+            if let Some(title) = title {
+                loaded.title = title;
+            }
+        }
+        let (waiting, reading) = self.waiting_or_reading();
+        if !waiting && !reading {
+            return;
+        }
+        if waiting {
+            self.clock.stop(context);
+        }
+        self.view = View::Page;
+        self.show(context);
+    }
+
+    /// Makes the text of the page anew if it has changed since that was done.
+    fn bring_text_up(&mut self, context: &mut Context) {
+        let Some(loaded) = &mut self.loaded else {
+            return;
+        };
+        let Some(html) = loaded.newer_text.take() else {
+            return;
+        };
+        let url = loaded.url.clone();
+        let zoom = self.zoom;
+        self.set_text(context, &url, &html, false);
+        if let Some(loaded) = &mut self.loaded {
+            loaded.text_was_made = true;
+        }
+        // That is of the painted page, which stays as it is.
+        if self.glass.is_some() {
+            self.zoom = zoom;
+        }
+    }
+
+    /// Shows what the page's scripts have made of it, at the same place.
+    fn scripts_changed(&mut self, context: &mut Context, html: String) {
+        let (waiting, reading) = self.waiting_or_reading();
         if !waiting && !reading {
             self.changed_page = Some(html);
             return;
@@ -1529,6 +1618,11 @@ impl Browser {
             self.clock.stop(context);
         }
         self.view = View::Page;
+        self.set_text(context, &url, &html, waiting);
+        self.show(context);
+    }
+
+    fn set_text(&mut self, context: &mut Context, url: &Url, html: &str, waiting: bool) {
         // The page numbers of a changed page mean nothing, so a reader who has
         // turned pages is taken back to the text that was in front of them.
         // Before that it is a page that is still arriving, and opens like one.
@@ -1540,7 +1634,7 @@ impl Browser {
         if self.opened_at.is_some() {
             self.history.set_position(0, None);
         }
-        self.show_document_noted(context, &url, html.as_bytes(), None, None);
+        self.show_document_noted(context, url, html.as_bytes(), None, None);
         if let Some(reading) = reading {
             let place = self
                 .loaded
@@ -1552,7 +1646,6 @@ impl Browser {
         } else {
             self.opened_at = self.loaded.as_ref().map(|loaded| loaded.page);
         }
-        self.show(context);
     }
 
     /// Moves the bar that says how long a page has been on its way. False when
@@ -2110,6 +2203,8 @@ impl Browser {
             styling_limited: false,
             paint_requested: false,
             article_before_paint: None,
+            newer_text: None,
+            text_was_made: false,
             reader_return_place: None,
             style_anchor: None,
             style_scroll: None,
@@ -3782,6 +3877,10 @@ impl Browser {
         if self.show_who(context) || self.show_filling(context) {
             return;
         }
+        let shows_text = matches!(self.view, View::Page) && !self.on_glass();
+        if shows_text || self.menu_open || self.view.is_of_text() {
+            self.bring_text_up(context);
+        }
         if self.on_glass() {
             let wide = self.scripted.as_mut().map_or(1.0, scripted::Scripted::wide);
             let zoomed = self
@@ -4052,6 +4151,7 @@ impl Browser {
         if let Some(index) = edited {
             // Return in a field that stands alone is for the page's scripts,
             // as it is on a keyboard.
+            self.bring_text_up(context);
             if !self.return_sends(index) || !self.page_sends_form(context, index, None) {
                 self.tell_form(context, index);
             }

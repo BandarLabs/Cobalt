@@ -1261,6 +1261,12 @@ impl LivePage {
     pub fn zoom(&mut self) -> f64 {
         crate::viewport::zoom(self.page())
     }
+    /// What the page calls itself. `None` if that is nothing.
+    pub fn title(&mut self) -> Option<String> {
+        let page = self.page();
+        let title = crate::document::title_of(page, page.doc());
+        Some(title).filter(|title| !title.is_empty())
+    }
     /// The page as it looks now, without scripts, for whoever lays it out.
     pub fn snapshot(&mut self) -> String {
         crate::snapshot::html(&mut self.vm)

@@ -750,3 +750,46 @@ fn the_page_in_front_goes_on_when_the_next_one_is_stopped_on_its_way() {
     tap(&mut reader, TargetKind::Press);
     assert!(reader.text().contains("Opened"), "{}", reader.text());
 }
+
+#[test]
+fn the_text_of_a_painted_page_is_made_when_it_is_wanted_and_then_says_what_the_page_says() {
+    let mut reader = painted(&[(
+        HOME,
+        "<title>Before</title><p id=p>First<button id=b>Tap</button><script>
+         b.onclick = () => { p.firstChild.data = 'Second'; document.title = 'After' };
+         </script>",
+    )]);
+    let made = |reader: &Reader| {
+        let loaded = reader.runner.app().loaded.as_ref().unwrap();
+        let text = loaded.document.visible_text();
+        (text, loaded.title.clone(), loaded.newer_text.is_some())
+    };
+    tap(&mut reader, TargetKind::Press);
+    // The page is shown and has its new name, and nobody waited for the rest.
+    let (text, title, waits) = made(&reader);
+    assert!(text.contains("First") && waits);
+    assert_eq!(title, "After");
+    reader.act("browser-more");
+    let (text, title, waits) = made(&reader);
+    assert!(text.contains("Second") && !waits);
+    assert_eq!(title, "After");
+    assert!(reader.runner.app().glass.is_some());
+}
+
+#[test]
+fn a_page_that_changes_keeps_the_size_it_is_shown_at() {
+    let mut reader = painted(&[(
+        HOME,
+        "<p id=p>First<button id=b>Tap</button><script>
+         b.onclick = () => p.append('more');</script>",
+    )]);
+    reader.act("browser-zoom");
+    reader.act("zoom-more");
+    reader.act("zoom-done");
+    let zoom = reader.runner.app().zoom;
+    assert!(zoom > 100);
+    tap(&mut reader, TargetKind::Press);
+    assert_eq!(reader.runner.app().zoom, zoom);
+    reader.act("browser-more");
+    assert_eq!(reader.runner.app().zoom, zoom);
+}

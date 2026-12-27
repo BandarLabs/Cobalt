@@ -83,6 +83,9 @@ const SKIPPED_AFTER_TAP: Duration = Duration::from_secs(1);
 /// Time between two changes that nobody asked for, such as a ticker's. Each
 /// makes the panel flash.
 const UNASKED: Duration = Duration::from_secs(5);
+/// So long after somebody has last done something, what may be wanted next is
+/// got ready.
+const QUIET: Duration = Duration::from_secs(3);
 /// How long a page keeps its clock after the last tap.
 const AWAKE: Duration = Duration::from_secs(60);
 /// What scripts may use. An app has 256 MB in all, and the page has to be laid
@@ -1410,6 +1413,21 @@ impl Scripted {
     pub(crate) fn heard(&mut self, context: &mut Context, node: u32, how: Heard) {
         self.live.heard(node, how);
         self.sleep(context, Status::Busy);
+    }
+
+    /// What the page calls itself, if it does.
+    pub(crate) fn title(&mut self) -> Option<String> {
+        self.live.title()
+    }
+
+    /// Whether the page has been at rest for a while and nobody wants
+    /// anything.
+    pub(crate) fn is_quiet(&mut self) -> bool {
+        !self.settling
+            && !self.held
+            && self.asked.is_empty()
+            && (cfg!(test) || self.touched.elapsed() > QUIET)
+            && !owner_is_waiting()
     }
 
     /// The document as it is now.

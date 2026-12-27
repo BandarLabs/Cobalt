@@ -35,6 +35,8 @@ pub(super) struct Reader {
     pub(super) devices: Vec<kobo_sdk::DeviceRequest>,
     /// What was shown last.
     pub(super) screen: Option<kobo_sdk::Screen>,
+    /// How long each thing took that Browse was told, if a test wants to know.
+    steps: Option<Vec<(std::time::Duration, String)>>,
 }
 
 impl Reader {
@@ -70,6 +72,7 @@ impl Reader {
             interrupts: false,
             devices,
             screen: None,
+            steps: None,
         }
     }
 
@@ -148,6 +151,7 @@ impl Reader {
             if matches!(work, Task::Fetch { .. } | Task::Post { .. }) {
                 self.sent.push(work.clone());
             }
+            let told = self.steps.is_some().then(|| format!("{work:.80?}"));
             let outcome = match work {
                 // A test says itself what becomes of a connection.
                 Task::Post { ref headers, .. }
@@ -198,7 +202,12 @@ impl Reader {
                 }
                 _ => continue,
             };
+            let since = std::time::Instant::now();
             queue.extend(self.runner.task_outcome(task, outcome));
+            if let (Some(steps), Some(mut told)) = (&mut self.steps, told) {
+                told.truncate(120);
+                steps.push((since.elapsed(), told));
+            }
         }
         panic!("the page never came to rest");
     }
@@ -230,6 +239,12 @@ impl Reader {
 
     pub(super) fn text(&self) -> String {
         let loaded = self.runner.app().loaded.as_ref().expect("a page");
+        // It is made when somebody wants to have it.
+        if let Some(html) = &loaded.newer_text {
+            let limits = &kobo_web_document::Limits::DEFAULT;
+            return kobo_web_document::parse_document(html.as_bytes(), &loaded.url, limits)
+                .visible_text();
+        }
         loaded.document.visible_text()
     }
 
@@ -1095,4 +1110,37 @@ fn a_page_for_which_there_is_no_memory_loses_its_scripts_and_can_still_be_read()
         reader.text()
     );
     assert!(!reader.text().contains("Scripts ran"));
+}
+
+/// How long Browse does not listen while a page from a file is opened, step by
+/// step. For a look at what keeps its reader waiting.
+#[test]
+#[ignore = "wants a page: FROM=address PAGE=file, and FILES=name=file,name=file"]
+fn how_long_the_owner_waits_at_most() {
+    let of = |name: &str| std::env::var(name).unwrap_or_default();
+    let from: &'static str = of("FROM").leak();
+    let read = |path: &str| std::fs::read_to_string(path).expect("a file");
+    let mut files = vec![(from, read(&of("PAGE")))];
+    for pair in of("FILES").split(',').filter(|p| !p.is_empty()) {
+        let (name, path) = pair.split_once('=').expect("name=file");
+        files.push((name.to_owned().leak(), read(path)));
+    }
+    let files: Vec<_> = files.iter().map(|f| (f.0, &*f.1)).collect();
+    let mut reader = Reader::with_shelf(&files);
+    reader.runner.app_mut().plain = false;
+    reader.steps = Some(Vec::new());
+    reader.open(from);
+    for _ in 0..4 {
+        reader.wait();
+    }
+    for _ in 0..3 {
+        reader.act("page-next");
+    }
+    let mut steps = reader.steps.take().unwrap_or_default();
+    let all: std::time::Duration = steps.iter().map(|s| s.0).sum();
+    steps.sort_by_key(|s| std::cmp::Reverse(s.0));
+    println!("{all:?} in {} steps", steps.len());
+    for (took, what) in steps.iter().take(15) {
+        println!("{took:?} {what}");
+    }
 }
