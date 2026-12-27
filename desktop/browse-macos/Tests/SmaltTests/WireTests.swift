@@ -48,6 +48,12 @@ final class WireTests: XCTestCase {
         let s = Plan.Stick(top: 100, bottom: nil, least: 0, most: 300)
         XCTAssertEqual([0, 150, 1000].map { s.moved($0, $0 + 800) }, [0, 50, 300])
     }
+    func testAFileWithoutAnEndGetsOneFromWhatItIs() {
+        XCTAssertEqual(Downloads.named("", "text/csv"), "download.csv")
+        XCTAssertEqual(Downloads.named("table", "text/csv"), "table.csv")
+        XCTAssertEqual(Downloads.named("a.txt", "text/csv"), "a.txt")
+        XCTAssertEqual(Downloads.named("a", "nobody/knows"), "a")
+    }
     func testWhatIsTypedBecomesAnAddressOrASearch() {
         XCTAssertEqual(address(from: " example.com/a "), "https://example.com/a")
         XCTAssertEqual(address(from: "http://example.com"), "http://example.com")

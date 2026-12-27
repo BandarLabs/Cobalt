@@ -72,6 +72,11 @@ impl Navigation {
             ..Request::get(&self.url)
         }
     }
+    /// Whether it leads to something that the page has made, a `blob:` or `data:`
+    /// address. The request has it with it then.
+    pub fn is_made_here(&self) -> bool {
+        self.url.starts_with("blob:") || self.url.starts_with("data:")
+    }
     pub fn get(url: impl Into<String>) -> Navigation {
         Navigation {
             url: url.into(),
@@ -200,9 +205,33 @@ impl Part for Asked {
     }
 }
 
+/// What a page has made by itself is at no address that anybody else could ask,
+/// and mostly the page throws it away as soon as the link has been pressed. So
+/// it goes along with the request.
+fn take_along(vm: &mut Vm, to: &mut Navigation) {
+    if !to.is_made_here() || !to.body.is_empty() {
+        return;
+    }
+    let Some(mut url) = crate::url::Url::parse(&to.url, None) else {
+        return;
+    };
+    let found = if url.scheme == "data" {
+        crate::fetch::data::read(&url).map(|(kind, body)| (kind.write(), Arc::new(body)))
+    } else {
+        crate::blob::hold(vm, &mut url);
+        url.blob.map(|(data, kind)| (kind, data.share()))
+    };
+    if let Some((kind, body)) = found {
+        to.content_type = Some(kind);
+        to.body = body;
+    }
+}
 /// Leaves a request. Of several navigations asked for in a row only the last
 /// happens, so an earlier one is dropped.
-pub fn ask(vm: &mut Vm, what: Ask) {
+pub fn ask(vm: &mut Vm, mut what: Ask) {
+    if let Ask::Go(to) = &mut what {
+        take_along(vm, to);
+    }
     let what = match what {
         // Such an address is a script for a page that is there, and no page.
         Ask::Go(to) if to.url.starts_with("javascript:") => return,
@@ -220,7 +249,10 @@ pub fn ask(vm: &mut Vm, what: Ask) {
 pub fn leave(p: &mut Page, what: Ask) {
     let asked = &mut p.part::<Asked>().0;
     if let Ask::Go(new) = &what {
-        asked.retain(|a| !matches!(a, Ask::Go(old) if old.target == new.target));
+        // What is saved leaves the page where it is, so there may be several.
+        let is_step = |to: &Navigation| to.download.is_none();
+        let is_gone = |old: &Navigation| is_step(old) && old.target == new.target;
+        asked.retain(|a| !(is_step(new) && matches!(a, Ask::Go(old) if is_gone(old))));
     }
     match &what {
         Ask::Scroll(..) => asked.retain(|a| !matches!(a, Ask::Scroll(..))),
@@ -239,4 +271,70 @@ pub fn leave(p: &mut Page, what: Ask) {
 /// Takes what was asked for since the last time.
 pub fn take(vm: &mut Vm) -> Vec<Ask> {
     std::mem::take(&mut page(vm).part::<Asked>().0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ask, Navigation};
+    use crate::live::{LivePage, Options};
+    use crate::net::Offline;
+    use std::time::Duration;
+
+    fn goes(html: &str) -> Option<Navigation> {
+        let options = Options::default();
+        let mut p = LivePage::new("https://a.test/", options, Box::new(Offline::new()));
+        p.read(html);
+        p.end();
+        p.run(Duration::from_millis(500));
+        p.asks().into_iter().find_map(|a| match a {
+            Ask::Go(to) => Some(to),
+            _ => None,
+        })
+    }
+    #[test]
+    fn a_file_that_a_page_makes_goes_along_though_it_is_thrown_away_at_once() {
+        let to = goes(
+            "<body><script>const a = document.createElement('a');
+             a.href = URL.createObjectURL(new Blob(['a,b\\n1,2'], {type: 'text/csv'}));
+             a.download = 'table.csv'; document.body.append(a); a.click(); a.remove();
+             URL.revokeObjectURL(a.href)</script>",
+        );
+        let to = to.expect("it is asked for");
+        assert_eq!(to.download.as_deref(), Some("table.csv"));
+        assert_eq!(to.content_type.as_deref(), Some("text/csv"));
+        assert_eq!(&**to.body, b"a,b\n1,2");
+        assert!(to.is_made_here());
+    }
+    #[test]
+    fn so_does_what_stands_in_an_address() {
+        let to = goes(
+            "<a id=a download href='data:text/plain;base64,aGk='>x</a><script>a.click()</script>",
+        );
+        let to = to.expect("it is asked for");
+        assert_eq!(&**to.body, b"hi");
+        assert_eq!(to.download.as_deref(), Some(""));
+    }
+    #[test]
+    fn two_files_are_two_and_neither_keeps_the_page_from_leaving() {
+        let options = Options::default();
+        let mut p = LivePage::new("https://a.test/", options, Box::new(Offline::new()));
+        p.read(
+            "<a id=a download=1 href=/1>x</a><a id=b href=/old>x</a><a id=c href=/new>x</a>
+             <a id=d download=2 href=/2>x</a><script>a.click(); b.click(); c.click(); d.click()</script>",
+        );
+        p.end();
+        p.run(Duration::from_millis(500));
+        let asks = p.asks();
+        let to = asks.iter().filter_map(|a| match a {
+            Ask::Go(to) => to.url.rsplit('/').next(),
+            _ => None,
+        });
+        assert_eq!(to.collect::<Vec<_>>(), ["1", "new", "2"]);
+    }
+    #[test]
+    fn a_link_to_a_server_takes_nothing_along() {
+        let to =
+            goes("<a id=a download href=/b.zip>x</a><script>a.click()</script>").expect("it is");
+        assert!(to.body.is_empty() && !to.is_made_here());
+    }
 }

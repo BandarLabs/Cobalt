@@ -120,8 +120,25 @@ impl View {
             self.goes(Navigation::get(&to));
         }
     }
+    /// Something that the page has made is to be kept as a file. Nobody else has
+    /// it, so it goes to the window as it is.
+    fn gives(&mut self, to: &Navigation) {
+        let is_known = self.p.act(|vm| Ok(ui::activation(kobo_page::page::page(vm)).0));
+        // A page that nobody has touched puts nothing on the disk.
+        if is_known != Some(true) || to.body.is_empty() {
+            return;
+        }
+        let name = to.download.clone().unwrap_or_default();
+        let kind = to.content_type.clone().unwrap_or_default();
+        let kind = kind.split(';').next().unwrap_or("").trim().to_string();
+        let m = Msg::new(b'w', 0).with(self.p.address()).with(name).with(kind);
+        say(&m.with(&**to.body));
+    }
     /// The page wants to be left for another, or for one beside it.
     pub(super) fn goes(&mut self, to: Navigation) {
+        if to.is_made_here() {
+            return self.gives(&to);
+        }
         let mut r = to.request();
         if let Some(from) = self.p.referrer(&to) {
             r.headers.push(("Referer".into(), from));

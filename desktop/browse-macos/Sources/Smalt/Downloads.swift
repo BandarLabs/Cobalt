@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 /// What is being saved, and what was.
 final class Download {
@@ -52,6 +53,11 @@ final class Downloads: NSObject, URLSessionDownloadDelegate {
         return s.isEmpty ? "Download" : s
     }
     /// A place in the folder where nothing is yet.
+    /// A name for something that came with none, or with no hint of what it is.
+    static func named(_ name: String, _ kind: String) -> String {
+        guard (name as NSString).pathExtension.isEmpty, let end = UTType(mimeType: kind)?.preferredFilenameExtension else { return name }
+        return (name.isEmpty ? "download" : name) + "." + end
+    }
     static func place(_ name: String, in folder: URL = folder) -> URL {
         let s = safe(name) as NSString
         let (base, end) = (s.deletingPathExtension, s.pathExtension)

@@ -319,7 +319,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             BrowserWindow.show(m.text(1), beside: window, behind: m.text(2) == "behind", private: engine.isPrivate, ticket: m.text(0))
         case "W": fetch(m)
         case "w":
-            Downloads.shared.keep(m.fields.count > 3 ? m.fields[3] : Data(), m.text(1), m.text(0))
+            Downloads.shared.keep(m.fields.count > 3 ? m.fields[3] : Data(), Downloads.named(m.text(1), m.text(2)), m.text(0))
             isLoading = false
             say("")
             showDownloads(nil)

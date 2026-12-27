@@ -1147,7 +1147,7 @@ impl Broker {
             }
             // What the window shows of it. The number of the tab is ours.
             b'F' | b'f' | b'i' | b'g' | b'T' | b'L' | b'O' | b'A' | b'C' | b'V' | b'E' | b'B'
-            | b'M' | b'n' | b'I' | b'z' | b'=' | b'!' => {
+            | b'M' | b'n' | b'I' | b'z' | b'=' | b'!' | b'w' => {
                 let is_front = self.tabs.get(&tab).is_some_and(|t| t.page == Some(page));
                 if is_front {
                     tell(&Msg { tab, ..m });
