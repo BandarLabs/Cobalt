@@ -444,10 +444,10 @@ impl Scripted {
         let began = Rc::new(Cell::new(Instant::now()));
         let since = Rc::clone(&began);
         let options = Options {
-            // Page view draws two dots of the panel for each CSS pixel.
+            // As much of a page to an inch on every panel.
             width: size.map_or(536, |s| s.0),
             height: size.map_or(724, |s| s.1),
-            scale: glass::dots(zoom),
+            scale: glass::dots(metrics, zoom),
             // The panel has sixteen greys. Pictures take a quarter of the room
             // when they are kept in greys only.
             grey: if color { 0 } else { 4 },
@@ -1498,8 +1498,9 @@ impl Scripted {
 
     /// Lays the page out for another width.
     pub(crate) fn resize(&mut self, context: &mut Context, zoom: u16) {
-        if let Some((width, height)) = glass::size(&context.metrics(), zoom) {
-            let scale = glass::dots(zoom);
+        let metrics = context.metrics();
+        if let Some((width, height)) = glass::size(&metrics, zoom) {
+            let scale = glass::dots(&metrics, zoom);
             self.stir();
             self.live.resize(width, height, scale);
             self.sleep(context, Status::Busy);

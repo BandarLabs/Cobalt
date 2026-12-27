@@ -17,9 +17,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// Dots of the panel to one CSS pixel when nothing is enlarged. A phone shows
-/// about as much of a page on the same size of glass.
-const DENSITY: f32 = 2.0;
+/// CSS pixels to an inch of what the interface is laid out at when nothing is
+/// enlarged: two dots for each on a panel of 300 to the inch. A phone shows
+/// about as much of a page on the same size of glass, and letters are as large
+/// on a panel with fewer dots.
+const TO_AN_INCH: f32 = 150.0;
 
 /// The most of a screen left empty so that nothing is cut in two. Something
 /// taller than that is cut after all.
@@ -69,7 +71,7 @@ pub(crate) struct Glass {
 /// The width in CSS pixels a page is laid out for, and the height of a screen.
 pub(crate) fn size(metrics: &DisplayMetrics, zoom: u16) -> Option<(u32, u32)> {
     let (width, height) = PageMode::viewport(metrics, "", zoom)?;
-    let scale = scale(zoom);
+    let scale = scale(metrics, zoom);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -81,12 +83,14 @@ pub(crate) fn size(metrics: &DisplayMetrics, zoom: u16) -> Option<(u32, u32)> {
 }
 
 /// Dots of the panel to one CSS pixel at this zoom.
-pub(crate) fn dots(zoom: u16) -> f64 {
-    f64::from(scale(zoom))
+pub(crate) fn dots(metrics: &DisplayMetrics, zoom: u16) -> f64 {
+    f64::from(scale(metrics, zoom))
 }
 
-fn scale(zoom: u16) -> f32 {
-    DENSITY * f32::from(zoom.max(25)) / 100.0
+fn scale(metrics: &DisplayMetrics, zoom: u16) -> f32 {
+    #[expect(clippy::cast_precision_loss, reason = "a few hundred dots")]
+    let to_an_inch = metrics.pixels_per_inch.clamp(75, 600) as f32;
+    to_an_inch / TO_AN_INCH * f32::from(zoom.max(25)) / 100.0
 }
 
 pub(crate) fn target_action(node: u32) -> ActionId {
@@ -123,7 +127,7 @@ impl Glass {
         wide: f32,
     ) -> Option<Self> {
         let room = PageMode::viewport(metrics, "", zoom)?;
-        let scale = scale(zoom) / wide;
+        let scale = scale(metrics, zoom) / wide;
         let tops = cuts(&scene, room.1 as f32 / scale, 0.0);
         Some(Self {
             bands: Bands::of(&scene),

@@ -817,3 +817,42 @@ fn back_leaves_a_page_that_has_come_but_still_loads_for_the_one_before() {
     assert!(reader.runner.app().on_glass());
     assert!(reader.text().contains("Opened"), "{}", reader.text());
 }
+
+/// A page has as many CSS pixels to an inch on every reader, so that its text
+/// is as large on one with fewer dots, and a little larger on a large one.
+#[test]
+fn text_is_as_large_on_a_reader_with_fewer_dots() {
+    for profile in kobo_profile::SUPPORTED_PROFILES {
+        let side = |dots: u32| i32::try_from(dots).unwrap();
+        let ppi = i32::from(profile.pixels_per_inch);
+        let scale = kobo_ui::TextScale::Default;
+        let metrics = kobo_ui::DisplayMetrics::for_panel(
+            side(profile.width),
+            side(profile.height),
+            ppi,
+            scale,
+        );
+        let (width, height) = crate::glass::size(&metrics, 100).unwrap();
+        let expected = match (profile.width, ppi) {
+            (1072, 300) => 536,
+            (758, 212) => 536,
+            (1264, 300) => 596,
+            (1404, 227) => 742,
+            other => panic!("no page has been measured for {} {other:?}", profile.id),
+        };
+        assert_eq!(width, expected, "{}", profile.id);
+        assert!(height > width, "{}", profile.id);
+        let inches = f64::from(profile.width) / f64::from(ppi);
+        let to_an_inch = f64::from(width) / inches;
+        assert!((118.0..152.0).contains(&to_an_inch), "{}", profile.id);
+        let dots = crate::glass::dots(&metrics, 100) * f64::from(width);
+        assert!(
+            (dots - f64::from(profile.width)).abs() < 2.0,
+            "{}",
+            profile.id
+        );
+        // Twice as large, half as much of it.
+        let (half, _) = crate::glass::size(&metrics, 200).unwrap();
+        assert!(half.abs_diff(width / 2) < 2, "{}", profile.id);
+    }
+}
