@@ -232,6 +232,9 @@ fn many_films_are_each_looked_at_with_what_is_near_them() {
     };
     let all: String = (0..6000).map(film).collect();
     let (mut p, _) = page("https://a.test/", &all);
+    // The first 50 ms may only parse part of the page on a busy runner.
+    // Finish the input before timing the search for controls.
+    assert_eq!(p.run(Duration::from_secs(5)), crate::Status::Idle);
     p.scene();
     let begun = std::time::Instant::now();
     assert_eq!(buttons(&mut p).len(), 3000);

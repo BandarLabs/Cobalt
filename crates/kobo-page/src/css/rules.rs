@@ -333,7 +333,9 @@ struct Reader<'s> {
 }
 /// Rules within so many others are left out. Nobody writes them, and whoever
 /// goes through the rules calls itself for each level.
-const DEEPEST: usize = 200;
+/// At 200 levels, nested groups exhausted a default test thread's stack on
+/// Apple silicon before reaching the limit. Leave room for the caller too.
+const DEEPEST: usize = 64;
 
 pub fn new_rule(what: What) -> Rc<Rule> {
     Rc::new(Rule {
