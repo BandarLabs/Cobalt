@@ -243,7 +243,7 @@ told by the Public Suffix List of publicsuffix.org, unmodified in
 it, which is made from it. Both are under the Mozilla Public License 2.0.
 
 Files packed with Brotli are read with the word list that RFC 7932 defines in
-its Appendix A, in `crates/kobo-paint/data/brotli-words.bin`.
+its Appendix A, in `crates/kobo-faces/data/brotli-words.bin`.
 
 ## Flashcards host conversion
 

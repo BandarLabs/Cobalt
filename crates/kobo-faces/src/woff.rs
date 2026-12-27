@@ -1,7 +1,7 @@
 //! Turns the font files of the web into plain ones: WOFF and WOFF2, whose
 //! tables are packed, and in the second also written in another way.
 
-use super::brotli;
+use crate::brotli;
 
 /// Tables that nothing here looks at: programs for coarse screens, pictures
 /// in color and signatures. They would only take memory.
