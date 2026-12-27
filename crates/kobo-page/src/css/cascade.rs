@@ -755,7 +755,8 @@ pub fn is_authored(vm: &mut Vm, k: Key, all: &[u16]) -> bool {
 }
 
 /// What a declaration, or the lack of one, says a value is.
-enum Raw {
+#[derive(Clone)]
+pub enum Raw {
     Inherit,
     Initial,
     /// A value, and the address its own addresses start from.
@@ -763,6 +764,10 @@ enum Raw {
 }
 fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
     let group = done(vm, k).group.clone();
+    let said = group.said.borrow().iter().find(|s| s.0 == p).cloned();
+    if let Some((_, raw)) = said {
+        return raw;
+    }
     if !group.names().has(p) {
         return match props::long(p).inherited() {
             true => Raw::Inherit,
@@ -771,6 +776,18 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
     }
     let names = same_side(vm, k, p);
     let mut all = found(&group.hits, &names);
+    // Which side it is about, what stands in it and where an address starts
+    // from are matters of the element.
+    let is_far = |t: &str| t.contains("url(") || t.contains("image-set(");
+    let is_plain = |f: &Found| matches!(&f.val, Val::Text(t) if !is_far(t));
+    let is_same = names.len() == 1 && !group.is_open() && all.iter().all(is_plain);
+    let raw = raw_of(vm, k, p, &names, &mut all);
+    if is_same && props::group(p).is_none() {
+        group.said.borrow_mut().push((p, raw.clone()));
+    }
+    raw
+}
+fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> Raw {
     let missing = if props::long(p).inherited() {
         Raw::Inherit
     } else {
@@ -802,7 +819,7 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
             w @ ("revert" | "revert-layer" | "revert-rule") => {
                 let word = w.to_string();
                 all.push(f);
-                go_back(&mut all, &word);
+                go_back(all, &word);
             }
             _ => {
                 let base = match &f.source {

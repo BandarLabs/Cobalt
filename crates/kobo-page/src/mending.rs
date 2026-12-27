@@ -50,14 +50,19 @@ pub fn ads() -> String {
         "[data-concert]",
         "amp-ad",
     ];
-    let names = NAMES
-        .iter()
-        .map(|n| format!("[class^=\"{n}\"], [class*=\" {n}\"]"));
-    let all: Vec<String> = names.chain(OTHERS.map(String::from)).collect();
+    let names = NAMES.map(|n| format!("[class^=\"{n}\"], [class*=\" {n}\"]"));
+    let names = names.join(", ");
     let holds = "h1, h2, h3, main, article, form, video, iframe[allowfullscreen]";
     let not = "html, body, main, article, form, video, input, button, a, h1, h2, h3";
-    let all = all.join(", ");
-    format!(":is({all}):not({not}):not(:has({holds})) {{ display: none !important }}")
+    // Every element of every page is held against these. Each kind stands alone,
+    // so that one without such an attribute is passed over at once, and most
+    // classes are left at the first look, as all the names have these letters.
+    let classes = format!(":is([class*=ad], [class*=Ad]):is({names})");
+    let all = std::iter::once(classes).chain(OTHERS.map(String::from));
+    let all: Vec<String> = all
+        .map(|one| format!("{one}:not({not}):not(:has({holds}))"))
+        .collect();
+    format!("{} {{ display: none !important }}", all.join(", "))
 }
 
 /// A site and the styles that are added to its pages. They are as strong as

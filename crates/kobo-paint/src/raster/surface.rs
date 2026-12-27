@@ -92,9 +92,18 @@ pub struct Surface<const N: usize> {
 }
 impl<const N: usize> Surface<N> {
     pub fn filled(area: Area, color: [u8; N]) -> Self {
+        // Zeros come from the system as they are, and single bytes are written
+        // many at a time. A page is mostly paper, so this is worth it.
+        let mut all = vec![[0; N]; area.pixels()];
+        if color.iter().any(|c| *c != 0) {
+            match color.iter().all(|c| *c == color[0]) {
+                true => all.as_flattened_mut().fill(color[0]),
+                false => all.fill(color),
+            }
+        }
         Surface {
             area,
-            color: vec![color; area.pixels()],
+            color: all,
             alpha: None,
             laid: Area::default(),
             work: 0,
