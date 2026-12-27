@@ -95,10 +95,11 @@ fn group_of(dom: &Dom, option: NodeId) -> Option<NodeId> {
 pub fn options_of(dom: &Dom, select: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
     let mut at = dom.first(select);
-    // The `optgroup` everything up to its end is in.
-    let mut group: Option<NodeId> = None;
+    // Within an `optgroup`, and what comes after all that is in it. Whether
+    // each one is in there would take long to ask in a deep tree.
+    let mut group: Option<Option<NodeId>> = None;
     while let Some(n) = at {
-        if group.is_some_and(|g| !dom.contains(g, n)) {
+        if group == Some(Some(n)) {
             group = None;
         }
         let nested = dom.is_html(n, &local_name!("optgroup")) && group.is_some();
@@ -110,7 +111,7 @@ pub fn options_of(dom: &Dom, select: NodeId) -> Vec<NodeId> {
             continue;
         }
         if dom.is_html(n, &local_name!("optgroup")) {
-            group = Some(n);
+            group = Some(dom.after(n, select));
         }
         at = dom.following(n, select);
     }

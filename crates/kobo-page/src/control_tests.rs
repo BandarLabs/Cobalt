@@ -241,3 +241,19 @@ fn a_form_goes_off_with_the_bytes_of_its_files() {
     let head = String::from_utf8_lossy(&sent.body).into_owned();
     assert!(head.contains("name=\"pic\"; filename=\"a.bin\""), "{head}");
 }
+
+#[test]
+fn options_deep_within_a_group_are_found_without_looking_up_from_each() {
+    let mut p = page_of("<select id=s><optgroup id=g></optgroup><option>last</select>");
+    let made = "let at = g; for (let i = 0; i < 20000; i++) {
+            at.append(document.createElement('option'));
+            at = at.appendChild(document.createElement('i'));
+        }
+        g.firstChild.append('first'); 'ready'";
+    assert_eq!(p.eval(made).as_deref(), Ok("ready"));
+    let started = std::time::Instant::now();
+    let found = "[s.options.length, s.options[0].text, s.options[20000].text].join()";
+    assert_eq!(p.eval(found).as_deref(), Ok("20001,first,last"));
+    // It took several seconds when each asked whether it is in the group.
+    assert!(started.elapsed().as_millis() < 1000);
+}
