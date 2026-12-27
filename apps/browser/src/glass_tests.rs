@@ -856,29 +856,37 @@ fn text_is_as_large_on_a_reader_with_fewer_dots() {
     }
 }
 
+/// Nothing is left empty at the foot of a screen, and nothing is left out
+/// between two of them.
 #[test]
-fn a_notice_at_the_foot_of_the_window_is_not_cut_through() {
-    let of = |notice: &str| {
-        // A line that begins on this screen and has no room on it.
-        let page = format!(
-            "<!doctype html><meta name=viewport content='width=device-width'>
-             <style>* {{ margin: 0 }} div {{ height: 400px }}</style><h1>News</h1><div></div>
-             <p style='font-size: 50px; line-height: 100px'>One<br>Two</p>
-             <div></div><div></div><div></div>{notice}"
-        );
-        let mut reader = painted(&[
-            (HOME, &page),
-            ("https://example.com/yes", "<h1>Agreed</h1>"),
-        ]);
-        let shown = glass(&reader).bottom();
-        if !notice.is_empty() {
-            tap(&mut reader, TargetKind::Link);
-            assert!(reader.text().contains("Agreed"));
-        }
-        shown
-    };
-    let ends = of("");
-    assert!((500.0..560.0).contains(&ends), "{ends}");
-    let ends = of("<p style='position: fixed; bottom: 0; height: 60px'><a href=/yes>Agree</a></p>");
-    assert!(ends > 595.0, "{ends}");
+fn a_screen_is_filled_down_to_the_bar_and_the_next_begins_with_what_was_cut() {
+    let page = "<!doctype html><meta name=viewport content='width=device-width'>
+        <style>* { margin: 0 } div { height: 400px }</style><h1>News</h1><div></div>
+        <p style='font-size: 50px; line-height: 100px'>One<br>Two<br>Three<br>Four</p>
+        <div></div><div></div>
+        <p style='position: fixed; bottom: 0; height: 60px'><a href=/yes>Agree</a></p>";
+    let mut reader = painted(&[(HOME, page), ("https://example.com/yes", "<h1>Agreed</h1>")]);
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = reader.runner.app().screen(&metrics).build();
+    let layout = screen.layout_with(&metrics, &kobo_ui::Chrome::measuring(true));
+    let picture = { layout.nodes.iter() }
+        .find(|n| matches!(n.kind, kobo_ui::LayoutKind::Picture(_)))
+        .unwrap();
+    let foot = picture.rect.y + picture.rect.height;
+    let bar = metrics.height - metrics.top_bar_height();
+    assert!((0..2).contains(&(bar - foot)), "{foot} {bar}");
+
+    let ends = glass(&reader).bottom();
+    let (_, tall) = crate::glass::size(&metrics, 100).unwrap();
+    assert!(
+        (f64::from(ends) - f64::from(tall)).abs() < 1.0,
+        "{ends} {tall}"
+    );
+    let again = reader.runner.app_mut().glass.as_mut().unwrap();
+    assert!(again.turn(true));
+    assert!(again.top() < ends - 10.0, "{} {ends}", again.top());
+    assert!(again.turn(false));
+    // The button of a notice down there is whole and can be tapped.
+    tap(&mut reader, TargetKind::Link);
+    assert!(reader.text().contains("Agreed"));
 }

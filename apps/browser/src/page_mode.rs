@@ -255,14 +255,16 @@ impl PageMode {
         let width = u32::try_from(metrics.width).ok()?;
         let height = u32::try_from(metrics.height).ok()?;
         // Measure actual chrome, never subtract remembered toolbar dimensions.
+        // A painted page has a scroll bar beside it. Without one, room would be
+        // set aside for a page number that is never there.
         let placeholder = crate::browser_chrome::toolbar(
-            frame(title, width, height, 0, 2, "", false),
+            frame(title, width, height, 0, 2, "", false).browser_scrollbar(0),
             zoom,
             false,
         )
         .build();
         // Full bleed removes horizontal margins, but the last line and its
-        // links must remain above the page indicator and transport controls.
+        // links must remain above the transport controls.
         let layout = placeholder.layout_with(metrics, &kobo_ui::Chrome::measuring(true));
         let picture = layout
             .nodes

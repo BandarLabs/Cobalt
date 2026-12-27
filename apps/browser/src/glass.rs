@@ -202,23 +202,15 @@ impl Glass {
         }
         &mut self.scene
     }
+    /// The lower edge of it. A line or a picture that has no room on this
+    /// screen is seen as far as it goes, as in any window, and the next screen
+    /// begins with all of it.
     pub(crate) fn bottom(&self) -> f32 {
         let full = self.top() + self.room.1 as f32 / self.scale;
         if self.lifted.is_some() {
             return full.min(self.scene.size[1]);
         }
-        let end = self.tops.get(self.screen + 1).copied().unwrap_or(full);
-        if end < full && self.screen == 0 && self.has_fixed_below(end) {
-            return full;
-        }
-        end.min(full)
-    }
-    /// Whether something that can be tapped stays at the foot of the window,
-    /// such as the buttons of a notice. A screen that ends before the line that
-    /// has no room on it would cut through them.
-    fn has_fixed_below(&self, end: f32) -> bool {
-        let mut all = self.scene.targets.iter().filter(|t| t.fixed);
-        all.any(|t| t.rect.at[1] + t.rect.size[1] > end)
+        full
     }
 
     /// Turns to the screen that shows this height of the page.
@@ -482,7 +474,6 @@ impl Glass {
     /// The dots of the screen. `None` when they took too long.
     fn pixels(&self, height: u32, color: bool) -> Option<Dots> {
         let start = Instant::now();
-        // What belongs to the next screen is not begun on this one.
         let used = (((self.bottom() - self.top()) * self.scale).round() as u32).min(height);
         let mut painter = self.painter.borrow_mut();
         let mut last = self.last.borrow_mut();
