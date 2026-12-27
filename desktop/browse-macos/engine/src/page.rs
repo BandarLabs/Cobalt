@@ -349,6 +349,7 @@ fn live(from: Receiver<Msg>) {
         ahead: 1,
         // So that one can sign in with another site.
         popups: true,
+        closes_ads: headers.iter().any(|h| h.0 == crate::broker::WITHOUT_ADS),
         shows_windows: true,
         headers: headers.clone(),
         ..Options::default()

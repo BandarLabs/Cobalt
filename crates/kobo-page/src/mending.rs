@@ -11,6 +11,55 @@ pub const EVERYWHERE: &str = "
     [id^=div-gpt-ad] { min-height: 0 !important; height: auto !important }
 ";
 
+/// Boxes for advertisements by the names that pages give them, for a program
+/// that lets none through.
+///
+/// A name has to begin a word, as `ad-slot` also ends that of a thing to
+/// upload with. One that has a heading, a form or a film in it is no such box
+/// but something around the page that is called after one.
+pub fn ads() -> String {
+    const NAMES: [&str; 17] = [
+        "ad-slot",
+        "ad_slot",
+        "adslot",
+        "AdSlot",
+        "ad-container",
+        "ad-wrapper",
+        "ad-unit",
+        "ad-banner",
+        "ad-placeholder",
+        "ad-leaderboard",
+        "ads-container",
+        "ads-wrapper",
+        "top-banner-ad",
+        "advert-",
+        "advertisement",
+        "adsbygoogle",
+        "dfp-ad",
+    ];
+    const OTHERS: [&str; 11] = [
+        "[id^=google_ads_]",
+        "[id^=div-gpt-ad]",
+        "[id^=ad-slot]",
+        "[id^=taboola-]",
+        "[data-ad-slot]",
+        "[data-ad-unit]",
+        "[data-google-query-id]",
+        "[data-component=ad-slot]",
+        "[data-testid=ad-unit]",
+        "[data-concert]",
+        "amp-ad",
+    ];
+    let names = NAMES
+        .iter()
+        .map(|n| format!("[class^=\"{n}\"], [class*=\" {n}\"]"));
+    let all: Vec<String> = names.chain(OTHERS.map(String::from)).collect();
+    let holds = "h1, h2, h3, main, article, form, video, iframe[allowfullscreen]";
+    let not = "html, body, main, article, form, video, input, button, a, h1, h2, h3";
+    let all = all.join(", ");
+    format!(":is({all}):not({not}):not(:has({holds})) {{ display: none !important }}")
+}
+
 /// A site and the styles that are added to its pages. They are as strong as
 /// those of the browser itself, so only what is `!important` in them holds
 /// against the page.
@@ -99,6 +148,32 @@ mod tests {
                 .unwrap(),
             shown
         );
+    }
+
+    #[test]
+    fn boxes_for_advertisements_are_closed_where_none_come() {
+        let look = |closes_ads| {
+            let options = Options {
+                fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+                closes_ads,
+                ..Options::default()
+            };
+            let mut p = LivePage::new("https://a.test/", options, Box::new(Offline::new()));
+            p.read(
+                "<style>div { height: 9px }</style>
+                 <div class='ad-slot-header__wrapper'><p>Advertisement</p></div>
+                 <div class='x ad-container'></div><div data-ad-slot=1></div>
+                 <div class='AdSlot-styles__Box-sc-1'></div>
+                 <div class='upload-slot load-slot'></div><div class='head-container'></div>
+                 <div class='ad-wrapper'><h2>News</h2></div><div class='adsorption'></div>",
+            );
+            p.end();
+            let code =
+                "[...document.querySelectorAll('body > div')].map(e => e.offsetHeight).join()";
+            p.eval(code).unwrap()
+        };
+        assert_eq!(look(true), "0,0,0,0,9,9,9,9");
+        assert_eq!(look(false), "9,9,9,9,9,9,9,9");
     }
 
     #[test]

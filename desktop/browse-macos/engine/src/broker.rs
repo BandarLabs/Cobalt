@@ -42,6 +42,8 @@ pub const AV1: &str = "SMALT_AV1";
 /// No server can send a header of this name. It tells a page that films with
 /// sound have been played on its site before.
 pub const LOUD: &str = ":loud";
+/// Nor of this, which says that what shows advertisements is left out.
+pub const WITHOUT_ADS: &str = ":without-ads";
 const DOCUMENT: u64 = u64::MAX;
 /// A page that takes more memory than this is ended, in megabytes.
 const MOST_MEMORY: u64 = 1536;
@@ -947,6 +949,9 @@ impl Broker {
         }
         if Url::parse(url, None).is_some_and(|u| self.loud.contains(&u.hostname())) {
             m = m.with(LOUD).with("1");
+        }
+        if self.blocks {
+            m = m.with(WITHOUT_ADS).with("1");
         }
         tell(&Msg::new(b'D', tab).with(url).num(status));
         if let Some((_, p)) = self.pages.get(&page) {

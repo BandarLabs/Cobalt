@@ -415,8 +415,10 @@ fn usual(vm: &mut Vm) -> Rc<Index> {
         return i.clone();
     }
     let screen = super::watch::screen(vm);
+    let ads = page(vm).options.closes_ads.then(crate::mending::ads);
     let s = styles(vm);
-    let all = [include_str!("usual.css"), crate::mending::EVERYWHERE].concat();
+    let ads = ads.as_deref().unwrap_or("");
+    let all = [include_str!("usual.css"), crate::mending::EVERYWHERE, ads].concat();
     let i = index::fixed(&all, 0, &screen, &mut s.pseudos);
     s.usual = Some(i.clone());
     s.questions = None;

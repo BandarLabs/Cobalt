@@ -2644,6 +2644,18 @@ struct ResolveJob {
     reply: SyncSender<Result<Vec<SocketAddr>, ()>>,
 }
 
+/// Looks the names of hosts up: the addresses of one, the best first, or an
+/// error where there are none.
+pub type LookUp = fn(&str, u16) -> Result<Vec<SocketAddr>, ()>;
+static LOOKED_UP_BY: OnceLock<LookUp> = OnceLock::new();
+
+/// Has names looked up in another way than the standard library does, which
+/// waits for the addresses of both kinds before it says any. It holds for all
+/// that is asked for afterwards, and only the first time.
+pub fn look_names_up_with(way: LookUp) {
+    let _ = LOOKED_UP_BY.set(way);
+}
+
 struct ResolverService {
     sender: SyncSender<ResolveJob>,
     live_workers: Arc<AtomicUsize>,
@@ -2651,8 +2663,13 @@ struct ResolverService {
 
 impl ResolverService {
     fn system() -> Option<Self> {
-        let resolver: Arc<Resolver> =
-            Arc::new(|host, port| (host, port).to_socket_addrs().map_err(|_| ()).map(in_turn));
+        let resolver: Arc<Resolver> = match LOOKED_UP_BY.get() {
+            Some(own) => Arc::new(own),
+            None => Arc::new(|host, port| {
+                let found = (host, port).to_socket_addrs();
+                found.map_err(|_| ()).map(in_turn)
+            }),
+        };
         Self::with_resolver(&resolver, RESOLVER_WORKERS, RESOLVER_QUEUE)
     }
 

@@ -8,6 +8,8 @@ description = "The page engine of Smalt for a window on the Mac, each page in a 
 
 [dependencies]
 resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+# Asks the system for the addresses of a name, one kind at a time.
+dns-lookup = "4.0.2"
 kobo-dom = { path = "../../../crates/kobo-dom" }
 kobo-flow = { path = "../../../crates/kobo-flow" }
 kobo-js = { path = "../../../crates/kobo-js" }

@@ -90,6 +90,9 @@ pub struct Options {
     /// what the reader does opens one then, and one that has nothing to do with
     /// the page is still asked for as another page.
     pub shows_windows: bool,
+    /// Nothing that shows advertisements is let through, so the boxes that
+    /// pages keep for them are closed. See [`crate::mending`].
+    pub closes_ads: bool,
     /// The program asks [`LivePage::first_screen`] after each step, so nothing
     /// that can wait comes before the first screen: scripts that are `async`, or
     /// wait for the end of the document, run after it.
@@ -158,6 +161,7 @@ impl Default for Options {
             frames: Frames::default(),
             popups: false,
             shows_windows: false,
+            closes_ads: false,
             early: false,
             draws_often: false,
             ahead: 0,
