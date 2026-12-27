@@ -1496,6 +1496,89 @@ pub fn display_letter(character: char, cap_height: u32) -> Option<(u32, u32, Vec
     Some((width, height, grey))
 }
 
+/// A number set in the interface's serif with a word centred under it, as grey
+/// bytes on paper: the width, the height and the pixels.
+///
+/// For the one number a screen is about, read at arm's length with both hands
+/// busy. `height` is how tall the digits stand and `caption` how large the word
+/// is set, both in pixels. The digits stand on one line in a box of one height
+/// whichever they are, so a count that goes up does not move on the panel.
+/// `None` for a size of zero or one too large to draw.
+#[must_use]
+pub fn numeral(number: u32, height: u32, word: &str, caption: u32) -> Option<(u32, u32, Vec<u8>)> {
+    static DIGITS: OnceLock<Option<Font>> = OnceLock::new();
+    static WORDS: OnceLock<Option<Font>> = OnceLock::new();
+    const LARGEST: u32 = 2048;
+    let face = |cell: &'static OnceLock<Option<Font>>, bytes: &'static [u8]| {
+        cell.get_or_init(|| Font::from_bytes(bytes, FontSettings::default()).ok())
+            .as_ref()
+    };
+    let (digits, words) = (face(&DIGITS, SERIF_HEADING_FONT)?, face(&WORDS, TEXT_FONT)?);
+    if height == 0 || caption == 0 || height > LARGEST || caption > LARGEST {
+        return None;
+    }
+    let probe = 1000.0_f32;
+    let tall = u16::try_from(digits.metrics('0', probe).height.max(1)).ok()?;
+    let size = f32::from(u16::try_from(height).ok()?) * probe / f32::from(tall);
+    let word_size = f32::from(u16::try_from(caption).ok()?);
+
+    let number = number.to_string();
+    // The digits that reach furthest above and below the line decide the box
+    // for all of them.
+    let reach = ('0'..='9').map(|digit| digits.metrics(digit, size));
+    let (above, below) = reach.fold((0_i64, 0_i64), |(above, below), metrics| {
+        let foot = i64::from(metrics.ymin);
+        let top = foot + i64::try_from(metrics.height).unwrap_or(0);
+        (above.max(top), below.max(-foot))
+    });
+    let across = |font: &Font, text: &str, size: f32| -> i64 {
+        text.chars()
+            .map(|character| rounded(font.metrics(character, size).advance_width))
+            .sum()
+    };
+    let digits_wide = across(digits, &number, size);
+    let word_wide = across(words, word, word_size);
+    let gap = i64::from(caption);
+    // The word's own line: its tallest letters stand under a size of it, and
+    // the tails of a "p" or a "g" a third below the line.
+    let word_line = above + below + gap + i64::from(caption);
+    let width = digits_wide.max(word_wide).max(1);
+    let full = word_line + i64::from(caption) / 3 + 1;
+    let (columns, rows) = (usize::try_from(width).ok()?, usize::try_from(full).ok()?);
+    let mut grey = vec![255_u8; columns.checked_mul(rows)?];
+    let mut set = |font: &Font, text: &str, size: f32, line: i64, wide: i64, shade: u16| {
+        let mut pen = (width - wide) / 2;
+        for character in text.chars() {
+            let (metrics, coverage) = font.rasterize(character, size);
+            let top = line - i64::from(metrics.ymin) - i64::try_from(metrics.height).unwrap_or(0);
+            let left = pen + i64::from(metrics.xmin);
+            for (index, ink) in coverage.iter().enumerate() {
+                let across = metrics.width.max(1);
+                let x = left + i64::try_from(index % across).unwrap_or(0);
+                let y = top + i64::try_from(index / across).unwrap_or(0);
+                let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
+                    continue;
+                };
+                if x < columns && y < rows {
+                    let dark = u16::from(*ink) * (255 - shade) / 255;
+                    let pixel = &mut grey[y * columns + x];
+                    *pixel = (*pixel).min(255 - u8::try_from(dark).unwrap_or(255));
+                }
+            }
+            pen += rounded(metrics.advance_width);
+        }
+    };
+    set(digits, &number, size, above, digits_wide, 0);
+    set(words, word, word_size, word_line, word_wide, 0x55);
+    Some((u32::try_from(width).ok()?, u32::try_from(full).ok()?, grey))
+}
+
+/// A measured distance as whole pixels. A glyph's advance is far inside this.
+#[allow(clippy::cast_possible_truncation)]
+fn rounded(distance: f32) -> i64 {
+    distance.round() as i64
+}
+
 /// Installs the best available face into `kobo-ui`.
 ///
 /// Returns the path that was loaded, or an error explaining why the built-in
@@ -2767,6 +2850,47 @@ mod tests {
         });
         assert_eq!(measured, expected);
         assert!(!kobo_ui::legacy_typography(), "the v11 selection leaked");
+    }
+}
+
+#[cfg(test)]
+mod numeral_tests {
+    use super::numeral;
+
+    /// The first and last rows with ink among the first `rows`.
+    fn ink(width: u32, rows: usize, grey: &[u8]) -> (usize, usize) {
+        let dark: Vec<usize> = grey
+            .chunks_exact(width as usize)
+            .take(rows)
+            .enumerate()
+            .filter(|(_, row)| row.iter().any(|pixel| *pixel < 128))
+            .map(|(row, _)| row)
+            .collect();
+        (dark[0], dark[dark.len() - 1])
+    }
+
+    #[test]
+    fn a_count_that_goes_up_stands_in_a_box_of_the_same_height() {
+        let (width, height, grey) = numeral(0, 300, "rows", 40).expect("a zero");
+        let (top, foot) = ink(width, 330, &grey);
+        assert!((295..=305).contains(&(foot - top + 1)), "{top} to {foot}");
+        for number in [1, 9, 10, 547, 9999] {
+            let drawn = numeral(number, 300, "rows", 40).expect("a number");
+            assert_eq!(drawn.1, height, "{number}");
+            assert_eq!(drawn.2.len(), (drawn.0 * drawn.1) as usize);
+        }
+    }
+
+    #[test]
+    fn nothing_is_cut_at_the_edges_and_a_size_of_nothing_is_refused() {
+        let (width, height, grey) = numeral(1234, 200, "page", 60).expect("a number");
+        let width = width as usize;
+        let paper = |pixel: &u8| *pixel > 200;
+        assert!(grey.iter().step_by(width).all(paper));
+        assert!(grey.iter().skip(width - 1).step_by(width).all(paper));
+        assert!(grey.iter().skip((height as usize - 1) * width).all(paper));
+        assert!(numeral(1, 0, "rows", 40).is_none());
+        assert!(numeral(1, 40, "rows", 0).is_none());
     }
 }
 
