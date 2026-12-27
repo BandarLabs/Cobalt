@@ -57,6 +57,8 @@ struct Seen {
     /// Connections up to this number are taken and hear nothing back, as where
     /// the network loses what is sent over them.
     stuck_below: AtomicUsize,
+    /// Connections up to this number are cut before a word is said.
+    cut_below: AtomicUsize,
     /// The server agrees to HTTP/2 and then talks nonsense.
     is_mad: AtomicBool,
     /// How many requests the server takes at once.
@@ -86,6 +88,7 @@ fn server() -> (MutexGuard<'static, ()>, &'static Seen) {
     seen.hung_up_below.store(0, Ordering::SeqCst);
     seen.silent_below.store(0, Ordering::SeqCst);
     seen.stuck_below.store(0, Ordering::SeqCst);
+    seen.cut_below.store(0, Ordering::SeqCst);
     seen.is_mad.store(false, Ordering::SeqCst);
     seen.most_at_once.store(100, Ordering::SeqCst);
     (turn, seen)
@@ -126,6 +129,9 @@ fn start() -> Arc<Seen> {
 type Stream = StreamOwned<ServerConnection, TcpStream>;
 
 fn serve(socket: TcpStream, config: Arc<ServerConfig>, seen: &Arc<Seen>, number: usize) {
+    if number <= seen.cut_below.load(Ordering::SeqCst) {
+        return;
+    }
     while number <= seen.stuck_below.load(Ordering::SeqCst) {
         thread::sleep(DELAY);
     }
@@ -553,6 +559,14 @@ fn a_connection_that_does_not_come_about_is_overtaken_by_a_second_one() {
     seen.stuck_below.store(0, Ordering::SeqCst);
 }
 
+#[test]
+fn a_connection_that_is_cut_at_its_start_is_tried_once_more() {
+    let (_turn, seen) = server();
+    seen.cut_below.store(1, Ordering::SeqCst);
+    assert!(is_whole("/100") && is_whole("/200"));
+    assert_eq!(seen.connections(), 2);
+    assert!(seen.asked().iter().all(|a| a.is_shared));
+}
 #[test]
 fn a_request_that_is_cancelled_while_both_connections_are_stuck_ends_at_once() {
     let (_turn, seen) = server();

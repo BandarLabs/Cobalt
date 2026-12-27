@@ -2338,6 +2338,15 @@ fn connect_ready(
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
+    // There are networks that cut connections to a host in the middle of the
+    // handshake, and only those to one kind of its addresses, or only some.
+    // So the next address is tried before anything is thought of the server.
+    if matches!(first, Ok(None)) && spare.get().is_none() {
+        let next = shake_hands(Arc::clone(config), address, reach, 1, cancelled);
+        if matches!(next, Ok(Some(_))) || cancelled() {
+            return next;
+        }
+    }
     first
 }
 
