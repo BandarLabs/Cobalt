@@ -5522,7 +5522,7 @@ fn valid_app_name(name: &str) -> bool {
 /// A failure is not fatal: `kobo-ui` keeps its bitmap, so the worst case is a
 /// preview that looks like the old one.
 fn install_typeface() {
-    kobo_text::enable_han_fallback();
+    kobo_text::enable_every_script();
     // The profile's own metrics, not the Clara default: glyph widths scale
     // with the panel's density, so a face built for 300 ppi measures every
     // line a third too wide on a 227 ppi Elipsa and validation rejects

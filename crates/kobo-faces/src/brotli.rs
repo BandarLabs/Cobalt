@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 /// The words every reader of the format knows, from appendix A of the RFC.
-static WORDS: &[u8; 122_784] = include_bytes!("../../data/brotli-words.bin");
+static WORDS: &[u8; 122_784] = include_bytes!("../data/brotli-words.bin");
 /// How many bits count the words of each length.
 static WORD_BITS: [u8; 25] = [
     0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5,
