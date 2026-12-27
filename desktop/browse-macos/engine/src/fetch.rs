@@ -6,7 +6,10 @@
 //! Out: `H` id, shared, status, body, then names and values; or `X` id,
 //!      shared, why not. `shared` is 1 when the host takes any number of
 //!      requests over one connection.
+//!
+//! What stays open for a page is in [`crate::lines`].
 
+use crate::lines::Lines;
 use crate::wire::Msg;
 use kobo_net::{exchange_framed, Asking, Exchange, Exchanged, Verb};
 use std::collections::HashMap;
@@ -15,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The largest answer that is taken in.
-const LARGEST: u32 = 16 << 20;
+const LARGEST: u32 = 48 << 20;
 
 /// Files and connections that may be open at once. A program that is started
 /// from the dock gets 256, and each request may need a connection.
@@ -27,8 +30,12 @@ pub fn run() {
         let _ = setrlimit(RLIMIT_NOFILE, MOST_OPEN.min(most), most);
     }
     let under_way: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>> = Arc::default();
+    let lines = Lines::new(|m| _ = m.send(&mut stdout().lock()));
     let mut from = BufReader::new(stdin());
     while let Ok(m) = Msg::read(&mut from) {
+        if lines.hears(&m) {
+            continue;
+        }
         let id = m.get(0);
         let mut all = under_way.lock().unwrap_or_else(PoisonError::into_inner);
         if m.kind == b'K' {

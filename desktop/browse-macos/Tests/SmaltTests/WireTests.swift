@@ -1,5 +1,5 @@
 import XCTest
-@testable import Browse
+@testable import Smalt
 
 final class WireTests: XCTestCase {
     func testAMessageComesOutAsItWentIn() {
@@ -26,7 +26,7 @@ final class WireTests: XCTestCase {
     }
     private func plan(_ change: (inout [String]) -> Void = { _ in }) -> Plan? {
         var f = ["3", "1280", "800", "5000", "2", "255,0,0", "1", "to 40", "0",
-                 "0 page\n20000 stick:0,-,0,900 0,0,10,20\n", "p d 1 2 3 4\n", "0:3 0:4", "p 1 2 3 4\n"]
+                 "0 page\n20000 stick:0,-,0,900 0,0,10,20\n", "p d 1 2 3 4\n", "0:3 0:4", "p 1 2 3 4\n", "0 9 1 2 3 4 1 cover\n0 9 1 2\n"]
         change(&f)
         return Plan(Msg("f", 1, f))
     }
@@ -35,6 +35,8 @@ final class WireTests: XCTestCase {
         XCTAssertEqual(p?.sheets.map(\.id), [0, 20000])
         XCTAssertEqual(p?.go, .to(40))
         XCTAssertEqual([p?.zones.count, p?.gone.count, p?.marks.count], [1, 2, 1])
+        XCTAssertEqual(p?.holes.map(\.node), [9])
+        XCTAssertEqual(p?.holes.first?.fit, "cover")
         XCTAssertNil(plan { $0[1] = "nan" })
         XCTAssertNil(plan { $0[3] = "1e300" })
         XCTAssertNil(plan { $0[4] = "0" })
@@ -49,8 +51,11 @@ final class WireTests: XCTestCase {
     func testWhatIsTypedBecomesAnAddressOrASearch() {
         XCTAssertEqual(address(from: " example.com/a "), "https://example.com/a")
         XCTAssertEqual(address(from: "http://example.com"), "http://example.com")
-        XCTAssertEqual(address(from: "e ink & paper"), "https://duckduckgo.com/html/?q=e%20ink%20%26%20paper")
-        XCTAssertEqual(address(from: "file:///etc/passwd"), "https://duckduckgo.com/html/?q=file:///etc/passwd")
+        XCTAssertEqual(address(from: "e ink & paper"), "https://duckduckgo.com/?q=e%20ink%20%26%20paper")
+        XCTAssertEqual(address(from: "file:///etc/passwd"), "https://duckduckgo.com/?q=file:///etc/passwd")
         XCTAssertNil(address(from: "  "))
+        for words in ["3.14", "what is node.js", "me@example.com", "javascript:alert(1)", "e.g."] {
+            XCTAssertTrue(address(from: words)?.hasPrefix(Search.chosen.start) == true, words)
+        }
     }
 }

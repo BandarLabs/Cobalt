@@ -16,6 +16,16 @@ struct Tile {
     let isOpaque: Bool
     let surface: IOSurface?
     let color: CGColor?
+    /// Whether something is painted at a place of its sheet, given in dots.
+    func covers(_ p: CGPoint) -> Bool {
+        guard rect.contains(p) else { return false }
+        guard !isOpaque, let s = surface else { return isOpaque }
+        s.lock(options: .readOnly, seed: nil)
+        defer { s.unlock(options: .readOnly, seed: nil) }
+        let (x, y) = (Int(p.x - rect.minX), Int(p.y - rect.minY))
+        guard x < s.width, y < s.height else { return false }
+        return s.baseAddress.load(fromByteOffset: y * s.bytesPerRow + x * 4 + 3, as: UInt8.self) > 25
+    }
     var bytes: Int { surface.map { $0.bytesPerRow * $0.height } ?? 0 }
 
     /// Not on the main thread, as there are megabytes to go through.
@@ -86,6 +96,14 @@ struct Plan {
         let rect: CGRect
     }
     struct Mark { let isStill: Bool, rect: CGRect }
+    /// Where a film is seen through the page.
+    struct Hole {
+        let sheet: Int
+        let node: UInt32
+        let rect: CGRect
+        let hasBar: Bool
+        let fit: String
+    }
 
     let number: Int
     let size: CGSize
@@ -98,9 +116,10 @@ struct Plan {
     let zones: [Zone]
     let gone: [Tile.Place]
     let marks: [Mark]
+    let holes: [Hole]
 
     init?(_ m: Msg) {
-        guard m.fields.count == 13, let number = Int(m.text(0)), let moves = Int(m.text(6)) else { return nil }
+        guard m.fields.count == 14, let number = Int(m.text(0)), let moves = Int(m.text(6)) else { return nil }
         let n = (1...4).map(m.number)
         guard n.allSatisfy(\.isFinite), (1...20_000).contains(n[0]), (1...20_000).contains(n[1]),
               (0...20_000_000).contains(n[2]), (0.1...16).contains(n[3]) else { return nil }
@@ -148,6 +167,10 @@ struct Plan {
             let v = l.dropFirst().compactMap { Double($0) }
             guard l.count == 5, v.count == 4, v.allSatisfy({ $0.isFinite && abs($0) < 1e8 }) else { return nil }
             return Mark(isStill: l[0] == "s", rect: CGRect(x: v[0], y: v[1], width: max(v[2], 0), height: max(v[3], 0)))
+        }
+        holes = lines(13, 100).compactMap { l in
+            guard l.count == 8, let sheet = Int(l[0]), let node = UInt32(l[1]), let r = rect(l[2..<6]) else { return nil }
+            return Hole(sheet: sheet, node: node, rect: r, hasBar: l[6] == "1", fit: String(l[7]))
         }
     }
     static func places(_ text: String) -> [Tile.Place] {

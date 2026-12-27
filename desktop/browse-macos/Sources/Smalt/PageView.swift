@@ -5,8 +5,23 @@ import AppKit
 /// The page is there in tiles, some screens ahead of what is seen. The system
 /// scrolls them as it does everything else on the Mac, and the page is told
 /// afterwards where it stands. So it moves also while a script is busy.
-final class PageView: NSView {
+final class PageView: NSView, NSTextInputClient {
     var send: (Character, [String]) -> Void = { _, _ in }
+    /// The page is asked what is there when the right button goes down.
+    var menuAt: NSEvent?
+    /// Somebody has just done something with the page, so it may open windows.
+    private(set) var touchedAt = 0.0
+    private(set) lazy var films = Films(self)
+    var filmsChanged: () -> Void = {}
+    /// Files that are dropped on the page and that it does not want are opened.
+    var dropped: ([URL]) -> Void = { _ in }
+    var zoomed: () -> Void = {}
+    /// One step back or on: whether there is one, and taking it.
+    var canStep: (Int) -> Bool = { _ in false }
+    var step: (Int) -> Void = { _ in }
+    /// Where the page is to stand once it is high enough, as it did when it
+    /// was left. Whoever scrolls meanwhile has other plans.
+    private var back: (top: Double, until: Double)?
     private let scroll = PageScroll()
     private let sheet = Sheet()
     private(set) var plan: Plan?
@@ -39,6 +54,7 @@ final class PageView: NSView {
         }
         scroll.contentView.postsBoundsChangedNotifications = true
         scroll.contentView.postsFrameChangedNotifications = true
+        registerForDraggedTypes([.fileURL, .URL])
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -52,9 +68,12 @@ final class PageView: NSView {
     // ---- What the page sends ----
 
     /// Another page has come. What is there stays until that one is painted.
-    func isOther() {
+    func isOther(from top: Double? = nil) {
         isPast = true
+        back = top.flatMap { $0 > 0 ? ($0, CACurrentMediaTime() + 6) : nil }
         next = []
+        films.stop()
+        marked = ""
         tellSize()
     }
     func take(_ t: Tile) {
@@ -95,6 +114,12 @@ final class PageView: NSView {
         case .by(let y): to += y
         case nil: break
         }
+        if let b = back {
+            if p.go != nil || CACurrentMediaTime() > b.until { back = nil } else {
+                to = b.top
+                if (p.high * unit - layoutHigh) / unit >= b.top { back = nil }
+            }
+        }
         // What is enlarged by hand is seen from further down than its top.
         let more = p.go == nil && was == top ? clip.bounds.minY - layoutTop : 0
         let y = min(max(to * unit, 0), max(size.height - layoutHigh, 0))
@@ -106,6 +131,7 @@ final class PageView: NSView {
         isPlacing = false
         mark(p.marks)
         moved()
+        placeFilms()
         wheelIsFree()
     }
     func take(gone: [Tile.Place]) { gone.forEach(drop) }
@@ -204,6 +230,7 @@ final class PageView: NSView {
             s.place(y)
         }
         for (l, m) in zip(marks, plan.marks) where m.isStill { l.frame = frame(of: m) }
+        if !films.all.isEmpty { layFilms() }
         CATransaction.commit()
         if now != top {
             let t = CACurrentMediaTime()
@@ -274,6 +301,51 @@ final class PageView: NSView {
         return from > to ? 0 : (from...to).filter { tiles[.init(sheet: 0, row: $0)] == nil }.count
     }
 
+    /// For checks: the wheel is turned over the page.
+    func wheel(_ e: NSEvent) { scroll.scrollWheel(with: e) }
+
+    // ---- Films ----
+
+    /// Puts each film where the page has a hole for it, and takes away those
+    /// that are only heard.
+    func placeFilms() {
+        guard let plan else { return }
+        for (node, f) in films.all {
+            guard let h = plan.holes.first(where: { $0.node == node }), !isPast else {
+                f.view.removeFromSuperview()
+                continue
+            }
+            if f.view.superview == nil { sheet.addSubview(f.view) }
+            if f.view.hasBar != h.hasBar {
+                f.view.hasBar = h.hasBar
+                f.view.controlsStyle = h.hasBar ? .inline : .none
+            }
+            f.view.videoGravity = h.fit == "cover" ? .resizeAspectFill : h.fit == "fill" ? .resize : .resizeAspect
+        }
+        layFilms()
+    }
+    private func layFilms() {
+        guard let plan else { return }
+        for h in plan.holes {
+            guard let v = films.all[h.node]?.view, v.superview === sheet, let s = sheets[h.sheet] else { continue }
+            let r = CGRect(x: h.rect.minX * unit, y: h.rect.minY * unit + s.down, width: h.rect.width * unit, height: h.rect.height * unit)
+            if v.frame != r { v.frame = r }
+            // Beneath the sheet that has the hole, and above the ones below it.
+            v.layer?.zPosition = s.outer.zPosition - 0.5
+        }
+    }
+    /// Whether something of the page lies over a film at this place.
+    fileprivate func isCovered(_ p: NSPoint) -> Bool {
+        guard let plan else { return true }
+        for s in sheets.values {
+            let at = CGPoint(x: p.x / unit * plan.scale, y: (p.y - s.down) / unit * plan.scale)
+            let row = Int(at.y) / Tile.high
+            guard at.y >= 0, let place = sheets.first(where: { $0.value === s })?.key else { continue }
+            if tiles[.init(sheet: place, row: row)]?.covers(at) == true { return true }
+        }
+        return false
+    }
+
     // ---- Marked text ----
 
     private func frame(of m: Plan.Mark) -> CGRect {
@@ -307,9 +379,11 @@ final class PageView: NSView {
     /// True if the page is asked what to do with it.
     fileprivate func takes(_ e: NSEvent) -> Bool {
         guard let plan, !isPast else { return true }
+        back = nil
         let isPause = e.timestamp - wheeledAt > 0.25 && e.momentumPhase.isEmpty
         if e.phase.contains(.began) || e.phase.contains(.mayBegin) || (e.phase.isEmpty && isPause) {
             isForPage = isMeantForPage(e, plan)
+            if !isForPage, swipes(e) { return true }
         }
         wheeledAt = e.timestamp
         guard isForPage else { return plan.isLocked }
@@ -318,6 +392,25 @@ final class PageView: NSView {
         owed.height -= e.scrollingDeltaY * by / unit
         lastPlace = place(e)
         askPage()
+        return true
+    }
+    /// Two fingers across the page go back or on, as everywhere on the Mac.
+    private func swipes(_ e: NSEvent) -> Bool {
+        let isAcross = abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) * 1.5
+        guard e.phase.contains(.began), isAcross, NSEvent.isSwipeTrackingFromScrollEventsEnabled, scroll.magnification < 1.01 else { return false }
+        let by = e.scrollingDeltaX > 0 ? -1 : 1
+        guard canStep(by) else { return false }
+        let sign = NSImageView(image: NSImage(systemSymbolName: by < 0 ? "chevron.left.circle.fill" : "chevron.right.circle.fill", accessibilityDescription: nil)!)
+        sign.symbolConfiguration = .init(pointSize: 44, weight: .regular)
+        sign.contentTintColor = .controlAccentColor
+        sign.frame = NSRect(x: by < 0 ? 12 : bounds.maxX - 72, y: bounds.midY - 30, width: 60, height: 60)
+        sign.alphaValue = 0
+        addSubview(sign)
+        e.trackSwipeEvent(options: [.lockDirection, .clampGestureAmount], dampenAmountThresholdMin: by > 0 ? -1 : 0, max: by < 0 ? 1 : 0) { [weak self] amount, phase, isDone, _ in
+            sign.alphaValue = min(abs(amount) * 2, 1)
+            if phase == .ended, abs(amount) > 0.01 { self?.step(by) }
+            if isDone { sign.removeFromSuperview() }
+        }
         return true
     }
     private func isMeantForPage(_ e: NSEvent, _ plan: Plan) -> Bool {
@@ -346,7 +439,7 @@ final class PageView: NSView {
         let p = sheet.convert(e.locationInWindow, from: nil)
         return CGPoint(x: p.x / unit, y: p.y / unit)
     }
-    private func place(_ e: NSEvent) -> [String] {
+    func place(_ e: NSEvent) -> [String] {
         let p = convert(toPage: e)
         return ["\(p.x)", "\(p.y - top)"]
     }
@@ -380,11 +473,38 @@ final class PageView: NSView {
         // Goes on beyond what is seen.
         sheet.autoscroll(with: e)
     }
+    private func press(_ down: Bool, _ e: NSEvent, _ button: Int) {
+        touchedAt = CACurrentMediaTime()
+        mouse(down ? "d" : "u", e, ["\(e.clickCount)", "\(button)", held(e)])
+    }
     override func mouseDown(with e: NSEvent) {
         window?.makeFirstResponder(self)
-        mouse("d", e, ["\(e.clickCount)"])
+        // As everywhere on the Mac, this is the other button.
+        if e.modifierFlags.contains(.control) { return rightMouseDown(with: e) }
+        press(true, e, 0)
     }
-    override func mouseUp(with e: NSEvent) { mouse("u", e) }
+    override func mouseUp(with e: NSEvent) { if !e.modifierFlags.contains(.control) { press(false, e, 0) } }
+    override func otherMouseDown(with e: NSEvent) {
+        // The two at the side of the mouse.
+        if e.buttonNumber == 3 || e.buttonNumber == 4 { return step(e.buttonNumber == 3 ? -1 : 1) }
+        press(true, e, min(e.buttonNumber, 4) == 2 ? 1 : min(e.buttonNumber, 4))
+    }
+    override func otherMouseUp(with e: NSEvent) { if e.buttonNumber < 3 { press(false, e, min(e.buttonNumber, 4) == 2 ? 1 : min(e.buttonNumber, 4)) } }
+    override func rightMouseDown(with e: NSEvent) {
+        window?.makeFirstResponder(self)
+        touchedAt = CACurrentMediaTime()
+        menuAt = e
+        mouse("M", e)
+    }
+
+    // ---- Files that are dropped ----
+
+    override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { .copy }
+    override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
+        let all = s.draggingPasteboard.readObjects(forClasses: [NSURL.self]) as? [URL] ?? []
+        dropped(all)
+        return !all.isEmpty
+    }
 
     // ---- The keys ----
 
@@ -392,27 +512,84 @@ final class PageView: NSView {
         36: "Enter", 76: "Enter", 48: "Tab", 51: "Backspace", 53: "Escape", 117: "Delete",
         115: "Home", 119: "End", 116: "PageUp", 121: "PageDown",
         123: "ArrowLeft", 124: "ArrowRight", 125: "ArrowDown", 126: "ArrowUp",
+        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8",
     ]
+    private func key(_ name: String, _ held: String) {
+        touchedAt = CACurrentMediaTime()
+        send("k", [name, held])
+    }
     override func keyDown(with e: NSEvent) {
         if told != top { tell(now: true) }
-        if let name = Self.names[Int(e.keyCode)] { return send("k", [name, held(e)]) }
-        if e.charactersIgnoringModifiers == " " { return send("k", [" ", held(e)]) }
+        NSCursor.setHiddenUntilMouseMoves(true)
+        // While a word is being put together its keys are for the input method.
+        if marked.isEmpty {
+            if let name = Self.names[Int(e.keyCode)] { return key(name, held(e)) }
+            if e.charactersIgnoringModifiers == " " { return key(" ", held(e)) }
+            if e.modifierFlags.contains(.control), let c = e.charactersIgnoringModifiers { return key(c, held(e)) }
+        }
         // Other keys go by way of the system, for accents and input methods.
         interpretKeyEvents([e])
+    }
+    /// What no menu has taken may be a shortcut of the page.
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        guard window?.firstResponder === self, e.modifierFlags.contains(.command) else { return super.performKeyEquivalent(with: e) }
+        if NSApp.mainMenu?.performKeyEquivalent(with: e) == true { return true }
+        guard let name = Self.names[Int(e.keyCode)] ?? e.charactersIgnoringModifiers else { return false }
+        key(name, held(e))
+        return true
     }
     private func held(_ e: NSEvent) -> String {
         [(NSEvent.ModifierFlags.shift, "s"), (.control, "c"), (.option, "a"), (.command, "m")]
             .filter { e.modifierFlags.contains($0.0) }.map(\.1).joined()
     }
-    override func insertText(_ text: Any) {
+
+    // ---- Text from the keyboard or an input method ----
+
+    /// A word that is still being put together. The page hears of it when it
+    /// is done, and until then it stands in a small field over the page.
+    private var marked = "" { didSet { showMarked() } }
+    private lazy var draft: NSTextField = {
+        let f = NSTextField(labelWithString: "")
+        (f.drawsBackground, f.backgroundColor, f.font) = (true, .textBackgroundColor, .systemFont(ofSize: 15))
+        return f
+    }()
+    private func showMarked() {
+        draft.stringValue = marked
+        guard !marked.isEmpty else { return draft.removeFromSuperview() }
+        draft.sizeToFit()
+        let at = pointedAt.map { convert($0.locationInWindow, from: nil) } ?? NSPoint(x: 20, y: 20)
+        draft.setFrameOrigin(NSPoint(x: min(at.x, bounds.maxX - draft.frame.width), y: min(at.y + 8, bounds.maxY - draft.frame.height)))
+        if draft.superview == nil { addSubview(draft) }
+    }
+    func insertText(_ text: Any, replacementRange _: NSRange) {
+        marked = ""
+        touchedAt = CACurrentMediaTime()
         let text = (text as? NSAttributedString)?.string ?? text as? String ?? ""
         for c in text { send(c.unicodeScalars.count == 1 ? "k" : "t", [String(c)]) }
     }
+    func setMarkedText(_ text: Any, selectedRange _: NSRange, replacementRange _: NSRange) {
+        marked = (text as? NSAttributedString)?.string ?? text as? String ?? ""
+    }
+    func unmarkText() { marked = "" }
+    func selectedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func markedRange() -> NSRange { marked.isEmpty ? NSRange(location: NSNotFound, length: 0) : NSRange(location: 0, length: marked.utf16.count) }
+    func hasMarkedText() -> Bool { !marked.isEmpty }
+    func attributedSubstring(forProposedRange _: NSRange, actualRange _: NSRangePointer?) -> NSAttributedString? { nil }
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+    func firstRect(forCharacterRange _: NSRange, actualRange _: NSRangePointer?) -> NSRect {
+        let r = draft.superview == nil ? NSRect(x: 20, y: 20, width: 1, height: 20) : draft.frame
+        return window?.convertToScreen(convert(r, to: nil)) ?? .zero
+    }
+    func characterIndex(for _: NSPoint) -> Int { NSNotFound }
     override func doCommand(by: Selector) {}
-    @objc func copy(_: Any?) { send("k", ["c", "m"]) }
-    @objc func cut(_: Any?) { send("k", ["x", "m"]) }
-    override func selectAll(_: Any?) { send("k", ["a", "m"]) }
+
+    @objc func copy(_: Any?) { key("c", "m") }
+    @objc func cut(_: Any?) { key("x", "m") }
+    @objc func undo(_: Any?) { key("z", "m") }
+    @objc func redo(_: Any?) { key("z", "ms") }
+    override func selectAll(_: Any?) { key("a", "m") }
     @objc func paste(_: Any?) {
+        touchedAt = CACurrentMediaTime()
         if let text = NSPasteboard.general.string(forType: .string) { send("t", [text]) }
     }
 }
@@ -429,6 +606,9 @@ final class PageScroll: NSScrollView {
         borderType = .noBorder
         automaticallyAdjustsContentInsets = false
         horizontalScrollElasticity = .none
+        // Two fingers make all of it larger, about the place where they are.
+        allowsMagnification = true
+        (minMagnification, maxMagnification) = (1, 5)
         verticalScrollElasticity = .automatic
         // As far as three lines of text with each step of a wheel.
         verticalLineScroll = 40
@@ -450,6 +630,12 @@ private final class Sheet: NSView {
     override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {}
+    /// A film has the mouse where it is seen, and the page everywhere else.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        guard let hit, hit !== self, let page = enclosingScrollView as? PageScroll else { return hit }
+        return page.owner?.isCovered(superview?.convert(point, to: self) ?? point) == true ? self : hit
+    }
 }
 /// Tiles that move in one piece.
 private final class SheetLayer: CALayer {
@@ -486,5 +672,9 @@ private final class SheetLayer: CALayer {
         frameOfIt?.frame = to
         edge = to.origin
     }
-    func place(_ y: Double) { position = CGPoint(x: -edge.x, y: y - edge.y) }
+    private(set) var down = 0.0
+    func place(_ y: Double) {
+        down = y
+        position = CGPoint(x: -edge.x, y: y - edge.y)
+    }
 }

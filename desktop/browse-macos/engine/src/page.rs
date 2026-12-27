@@ -5,7 +5,6 @@ use crate::wire::Msg;
 use crate::AGENT;
 use kobo_js::date::Zone;
 use kobo_page::ask::Ask;
-use kobo_page::control::Kind;
 use kobo_page::cookies::Jar;
 use kobo_page::fill::Entry;
 use kobo_page::live::{Cut, Frames, LivePage, Options, Status};
@@ -25,6 +24,8 @@ use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+#[path = "desk.rs"]
+mod desk;
 #[path = "plates.rs"]
 mod plates;
 #[path = "tiles.rs"]
@@ -59,6 +60,12 @@ impl Desk {
         match m.kind {
             b'H' => {
                 let id = m.get(0);
+                if id == desk::ICON {
+                    if m.get::<u16>(1) < 400 {
+                        desk::show_icon(m.bytes(3));
+                    }
+                    return;
+                }
                 if !self.open.remove(&id) {
                     return;
                 }
@@ -84,7 +91,7 @@ impl Desk {
                 }
             }
             b'j' => self.jar = Jar::read(&m.text(0)),
-            b'l' => self.reply = Some(m),
+            b'l' | b'z' => self.reply = Some(m),
             _ => self.ui.push_back(m),
         }
     }
@@ -148,7 +155,25 @@ impl Net for Pipe {
 struct Outside(Rc<RefCell<Desk>>);
 impl Shell for Outside {
     fn alert(&mut self, message: &str) {
-        say(&Msg::new(b'A', 0).with(message));
+        say(&Msg::new(b'A', 0).with("alert").with(message));
+    }
+    fn confirm(&mut self, message: &str) -> bool {
+        let m = self.asks_reader(Msg::new(b'A', 0).with("confirm").with(message));
+        m.get::<u8>(0) == 1
+    }
+    fn prompt(&mut self, message: &str, preset: &str) -> Option<String> {
+        let m = Msg::new(b'A', 0).with("prompt").with(message);
+        let m = self.asks_reader(m.with(preset));
+        (m.get::<u8>(0) == 1).then(|| m.text(1))
+    }
+    fn sockets(&mut self) -> bool {
+        true
+    }
+    fn sound(&mut self) -> bool {
+        true
+    }
+    fn films(&mut self) -> bool {
+        true
     }
     fn cookies(&mut self, url: &str) -> String {
         let mut desk = self.0.borrow_mut();
@@ -177,6 +202,21 @@ impl Shell for Outside {
             m = m.with(t.units().flat_map(u16::to_be_bytes).collect::<Vec<u8>>());
         }
         say(&m);
+    }
+}
+impl Outside {
+    /// The page stands still until the reader has answered, however long that
+    /// takes. When the tab is closed, this process ends with it.
+    fn asks_reader(&mut self, m: Msg) -> Msg {
+        let mut desk = self.0.borrow_mut();
+        desk.reply = None;
+        say(&m);
+        loop {
+            match desk.reply.take() {
+                Some(m) if m.kind == b'z' => return m,
+                _ => desk.wait(Duration::from_secs(1)),
+            }
+        }
     }
 }
 fn units(bytes: &[u8]) -> Text {
@@ -210,12 +250,20 @@ struct View {
     shown: bool,
     title: String,
     address: String,
+    /// Its own steps: which of them it is at, and how many there are.
+    steps: (usize, usize),
     cursor: (u8, String),
     /// Where the button went down on text and is held since.
     drag: Option<(f64, f64)>,
     /// Marked text in the window.
     marks: Vec<Rect>,
     tiles: tiles::Tiles,
+    finding: desk::Finding,
+    /// Where the click that was made last wants the next page.
+    place: Option<(desk::Place, Instant)>,
+    /// Address and title of a window that the page has opened over itself.
+    over: Option<(String, String)>,
+    has_icon: bool,
     /// Pictures have come since the window was told of any.
     news: bool,
     numbers: Numbers,
@@ -294,6 +342,9 @@ fn live(from: Receiver<Msg>) {
         frames: Frames::Seen,
         early: true,
         ahead: 1,
+        // So that one can sign in with another site.
+        popups: true,
+        shows_windows: true,
         headers: headers.clone(),
         ..Options::default()
     };
@@ -324,10 +375,15 @@ fn live(from: Receiver<Msg>) {
         shown: false,
         title: String::new(),
         address: url,
+        steps: (0, 0),
         cursor: (0, String::new()),
         drag: None,
         marks: Vec::new(),
         tiles: tiles::Tiles::default(),
+        finding: desk::Finding::default(),
+        place: None,
+        over: None,
+        has_icon: false,
         news: false,
         numbers: Numbers {
             begun: Some(begun),
@@ -368,6 +424,7 @@ fn live(from: Receiver<Msg>) {
             loading = false;
             v.numbers.rest = begun.elapsed().as_secs_f64();
             v.tell_loading(false);
+            v.wants_icon();
         }
         let mut desk = v.desk.borrow_mut();
         if !desk.ui.is_empty()
@@ -460,27 +517,40 @@ impl View {
                 }
                 b'd' | b'u' => {
                     let down = m.kind == b'd';
-                    // What is marked in a field is the field's own affair.
-                    let is_text = self.cursor.0 == 0;
-                    self.drag = (down && is_text).then_some(at);
                     let times: u32 = m.get(2);
+                    let button = m.get::<i32>(3).clamp(0, 4);
+                    let held = m.text(4);
+                    let is_first = button == 0;
+                    // What is marked in a field is the field's own affair.
+                    let is_text = self.cursor.0 == 0 && is_first;
+                    let goes_on = held.contains('s');
+                    self.drag = (down && is_text).then_some(at);
+                    let keys = desk::held_keys(&held);
                     self.on_page(move |vm| {
+                        for k in &keys {
+                            ui::key_down(vm, k, false)?;
+                        }
                         let id = ui::new_pointer(vm, PointerKind::Mouse);
                         let n = under(vm, at);
                         ui::pointer_move(vm, id, n, at)?;
                         if down {
-                            ui::pointer_down(vm, id, 0)?;
+                            ui::pointer_down(vm, id, button)?;
                             if let Some(c) = caret_at::at(vm, at).filter(|_| is_text) {
-                                selection::mark(vm, c, c);
+                                let from = selection::sides(vm).filter(|_| goes_on);
+                                selection::mark(vm, from.map_or(c, |f| f.0), c);
                             }
                             if is_text && times > 1 {
                                 mark_around(vm, at, times > 2);
                             }
-                            Ok(())
                         } else {
-                            ui::pointer_up(vm, id, 0)
+                            ui::pointer_up(vm, id, button)?;
                         }
+                        for k in keys.iter().rev() {
+                            ui::key_up(vm, k)?;
+                        }
+                        Ok(())
                     });
+                    self.button(down, at, button, &held);
                     self.touched = true;
                 }
                 b'k' => {
@@ -491,16 +561,7 @@ impl View {
                         _ => Key::named(&name),
                     };
                     let held = m.text(1);
-                    let with: Vec<Key> = [
-                        ('s', "Shift"),
-                        ('c', "Control"),
-                        ('a', "Alt"),
-                        ('m', "Meta"),
-                    ]
-                    .iter()
-                    .filter(|w| held.contains(w.0))
-                    .map(|w| Key::named(w.1))
-                    .collect();
+                    let with = desk::held_keys(&held);
                     let is_left = Rc::new(Cell::new(false));
                     let told = is_left.clone();
                     let (page, all) = (f64::from(self.size[1]) * 0.875, 1e9);
@@ -550,7 +611,11 @@ impl View {
                 }
                 b'v' => self.picture_of(m.get(0), m.get(1)),
                 b'q' => self.tell_numbers(),
-                _ => self.hears_of_tiles(&m),
+                _ => {
+                    if !self.hears_of_desk(&m) {
+                        self.hears_of_tiles(&m);
+                    }
+                }
             }
         }
     }
@@ -599,24 +664,14 @@ impl View {
 
     /// What the page wants of the window.
     fn asks(&mut self) {
+        let mut address = None;
         for ask in self.p.asks() {
             match ask {
-                Ask::Go(to) => {
-                    let mut r = to.request();
-                    if let Some(from) = self.p.referrer(&to) {
-                        r.headers.push(("Referer".into(), from));
-                    }
-                    if let Some(kind) = to.content_type.clone() {
-                        r.headers
-                            .retain(|h| !h.0.eq_ignore_ascii_case("content-type"));
-                        r.headers.push(("Content-Type".into(), kind));
-                    }
-                    say(&write_request(Msg::new(b'G', 0), &r));
-                }
+                Ask::Go(to) => self.goes(to),
                 Ask::Reload => say(&Msg::new(b'V', 0).with("reload")),
                 Ask::Travel(by) => say(&Msg::new(b'V', 0).with("travel").num(by)),
                 Ask::Copy(text) => say(&Msg::new(b'B', 0).with(text)),
-                Ask::Address(url) => self.is_at(url),
+                Ask::Address(url) => address = Some(url),
                 Ask::Scroll(_, y) => {
                     // The page knows already, so it is not told again.
                     self.top = y as f32;
@@ -624,7 +679,7 @@ impl View {
                     self.tiles.goes_to(self.top);
                 }
                 Ask::Picker(node) => self.offers(node.raw()),
-                _ => {}
+                other => self.wants(other),
             }
         }
         if let Some(to) = self.p.moved_to() {
@@ -641,33 +696,27 @@ impl View {
             };
             self.numbers.cuts.push(said);
         }
+        self.is_at(address);
+        self.tells_window();
         let title = self.p.title().unwrap_or_default();
         if title != self.title {
             say(&Msg::new(b'T', 0).with(&*title));
             self.title = title;
         }
     }
-    fn is_at(&mut self, url: String) {
-        if url != self.address {
-            say(&Msg::new(b'U', 0).with(&*url));
-            self.address = url;
-        }
-    }
-    /// A list to choose from is shown by the window.
-    fn offers(&mut self, node: u32) {
-        let Some(c) = self.p.control(node) else {
-            return;
+    /// The page may have made steps of its own. The window goes back through
+    /// those as through pages.
+    fn is_at(&mut self, url: Option<String>) {
+        let (at, all) = match self.p.is_aside() {
+            true => self.steps,
+            false => { self.p.act(|vm| Ok(kobo_page::location::inside(vm))) }.unwrap_or(self.steps),
         };
-        if !matches!(c.kind, Kind::Choice { .. }) {
-            return;
+        let url = url.unwrap_or_else(|| self.address.clone());
+        if url != self.address || (at, all) != self.steps {
+            say(&Msg::new(b'U', 0).with(&*url).num(at).num(all));
+            (self.address, self.steps) = (url, (at, all));
         }
-        let mut m = Msg::new(b'O', 0);
-        for o in c.options.iter().filter(|o| !o.disabled).take(1000) {
-            m = m.num(o.node).num(u8::from(o.chosen)).with(&*o.label);
-        }
-        say(&m);
     }
-
     /// Paints when there is something new to see.
     fn shows(&mut self, status: Status) {
         let since = self.painted.elapsed();

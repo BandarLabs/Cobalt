@@ -12,7 +12,7 @@ use kobo_flow::style::{Overflow, Position};
 use kobo_page::boxes::scroll;
 use kobo_page::page::page;
 use kobo_paint::raster::Window;
-use kobo_paint::scene::{Color, Item, Scene};
+use kobo_paint::scene::{Brush, Color, Item, Scene};
 use kobo_paint::{FontBook, Painter};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write;
@@ -109,6 +109,9 @@ struct Made {
 }
 
 impl Tiles {
+    pub fn plates(&self) -> &[Plate] {
+        &self.plates
+    }
     pub fn goes_to(&mut self, y: f32) {
         self.go = Some(Go::To(y));
     }
@@ -319,7 +322,24 @@ fn paint(
         stuck: false,
         color: true,
     };
-    if !p.is_clear {
+    // Where there is a film the window shows it through a hole.
+    let films: Vec<usize> = {
+        p.bands
+            .between(top as f32 / scale, (top + high) as f32 / scale)
+    }
+    .iter()
+    .map(|i| *i as usize)
+    .filter(|i| {
+        matches!(
+            p.scene.items[*i],
+            Item::Fill {
+                brush: Brush::Film(..),
+                ..
+            }
+        )
+    })
+    .collect();
+    if !p.is_clear && films.is_empty() {
         let data = painter.paint(&p.scene, &p.bands, fonts, window).data;
         let first = [data[0], data[1], data[2]];
         if data.chunks_exact(3).all(|d| d == first) {
@@ -340,10 +360,21 @@ fn paint(
     // The painter knows no pixels that one can see through. But what is the
     // same on black and on white paper hides both, and what is as different as
     // they are hides nothing.
+    let was = p.scene.clone();
     let [black, white] = [0, 255].map(|v| {
-        Rc::make_mut(&mut p.scene).ground = Color([v, v, v, 255]);
+        let paper = Color([v, v, v, 255]);
+        let scene = Rc::make_mut(&mut p.scene);
+        if p.is_clear {
+            scene.ground = paper;
+        }
+        for i in &films {
+            if let Item::Fill { brush, .. } = &mut scene.items[*i] {
+                *brush = Brush::Solid(paper);
+            }
+        }
         painter.paint(&p.scene, &p.bands, fonts, window).data
     });
+    p.scene = was;
     let (w, x) = ((left + wide) as usize, left as usize);
     let rows = black.chunks_exact(w * 3).zip(white.chunks_exact(w * 3));
     let mut data = Vec::with_capacity(wide as usize * high as usize * 4);
@@ -572,6 +603,7 @@ impl View {
         }
     }
     fn tells_plan(&mut self, scene: &Scene, go: Option<Go>, gone: &[Place]) {
+        let holes = self.holes();
         let mut t = &mut self.tiles;
         let go = match go {
             None => String::new(),
@@ -623,7 +655,8 @@ impl View {
             .with(sheets)
             .with(&*t.zones)
             .with(places(gone))
-            .with(&*t.marks);
+            .with(&*t.marks)
+            .with(holes);
         say(&m);
     }
     /// The text that is marked, by its places in the page. True if that has

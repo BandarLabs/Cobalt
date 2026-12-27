@@ -6,12 +6,13 @@
 
 use crate::fresh::{Fresh, Key};
 use crate::jar::Answer;
+use crate::kept::{Folder, Store};
 use crate::wire::Msg;
 use crate::{left_out, AGENT};
 use kobo_page::cookies::{Jar, Owner, Step, Why};
 use kobo_page::net::{Rank, Request};
 use kobo_page::url::Url;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{stdin, stdout, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
@@ -41,6 +42,17 @@ const DOCUMENT: u64 = u64::MAX;
 const MOST_MEMORY: u64 = 1536;
 /// What the scripts of one site may have kept, in bytes.
 const MOST_KEPT: usize = 5 << 20;
+/// Bytes for cookies beyond what a reader has for them.
+const MORE_COOKIES: usize = 4 << 20;
+/// Connections that one page may keep open. Those of its frames are among them.
+const LINES: usize = 48;
+/// So many of them may come to nothing one after another within [`WHILE`]
+/// before the next is not tried. A page whose server has gone tries again at
+/// once if nobody stops it.
+const TRIES: usize = 20;
+const WHILE: Duration = Duration::from_secs(60);
+/// Pages that wait for a tab of their own to be opened.
+const OPENING: usize = 20;
 
 /// Files that pages may use again without asking for them, in bytes, and the
 /// largest picture among them.
@@ -112,7 +124,14 @@ struct Tab {
     fresh: u32,
     bytes: usize,
 }
-type Kept = HashMap<String, BTreeMap<Vec<u8>, Vec<u8>>>;
+type Kept = HashMap<String, Store>;
+
+/// A connection that a page keeps open.
+struct Line {
+    url: String,
+    why: Why,
+    is_open: bool,
+}
 
 /// What a page has asked for and nobody has sent for yet.
 struct Wanted {
@@ -150,6 +169,18 @@ struct Broker {
     kept: Kept,
     fresh: Fresh,
     blocks: bool,
+    /// Where all this outlives the window, if it does.
+    folder: Option<Folder>,
+    /// The origins whose store is not written yet as it is now.
+    unwritten: HashSet<String>,
+    /// By page and what the page calls it.
+    lines: HashMap<(u64, u32), Line>,
+    /// When some of a page's came to nothing.
+    lost: HashMap<u64, Vec<Instant>>,
+    /// Pages whose text is shown as it came.
+    as_text: HashSet<u64>,
+    /// What was asked for in a new tab, until the window has made that.
+    opening: VecDeque<(u64, Request)>,
 }
 
 pub fn run() {
@@ -175,6 +206,16 @@ pub fn run() {
             return;
         }
     });
+    // The only thing that it is told by whoever starts it.
+    let folder = std::env::args_os().nth(2).map(std::path::PathBuf::from);
+    let folder = folder.and_then(|path| match Folder::at(path) {
+        Ok(folder) => Some(folder),
+        Err(why) => {
+            eprintln!("nothing will be kept: {why}");
+            None
+        }
+    });
+    let cookies = folder.as_ref().map_or(String::new(), Folder::cookies);
     let mut b = Broker {
         news,
         net: to_net,
@@ -183,10 +224,16 @@ pub fn run() {
         flights: HashMap::new(),
         heard: HashMap::new(),
         counter: 0,
-        jar: Jar::new(),
+        jar: Jar::read_with(&cookies, MORE_COOKIES),
         kept: HashMap::new(),
         fresh: Fresh::with_room(MOST_FRESH, FRESH_PICTURE),
         blocks: true,
+        folder,
+        unwritten: HashSet::new(),
+        lines: HashMap::new(),
+        lost: HashMap::new(),
+        as_text: HashSet::new(),
+        opening: VecDeque::new(),
     };
     for n in heard {
         match n {
@@ -194,10 +241,14 @@ pub fn run() {
             News::Page(page, m) => b.page(page, m),
             News::PageGone(page) => b.gone(page),
             News::Net(m) => b.answer(m),
-            News::Look => b.look(),
+            News::Look => {
+                b.look();
+                b.keep();
+            }
             News::WindowGone | News::NetGone => break,
         }
     }
+    b.keep();
     for (_, (_, mut p)) in b.pages.drain() {
         let _ = p.child.kill();
         let _ = p.child.wait();
@@ -345,9 +396,16 @@ impl Broker {
         let tab = m.tab;
         match m.kind {
             b'o' => {
-                let mut r = Request::by_hand(&m.text(0));
-                r.headers = accepts();
-                self.go(tab, r);
+                let ticket: u64 = m.get(1);
+                let waits = self.opening.iter().position(|o| o.0 == ticket);
+                let r = match waits.and_then(|at| self.opening.remove(at)) {
+                    Some((_, r)) => r,
+                    None => Request {
+                        headers: accepts(),
+                        ..Request::by_hand(&m.text(0))
+                    },
+                };
+                self.go(tab, r, false);
             }
             b'r' => {
                 let size = [m.text(0), m.text(1), m.text(2)];
@@ -364,10 +422,34 @@ impl Broker {
                 self.call_off(|f| f.tab == tab && !f.request.report);
                 self.more();
             }
+            // Whoever waits has had enough of it.
+            b'X' => {
+                let t = self.tabs.entry(tab).or_default();
+                t.next = 0;
+                t.wanted.clear();
+                let page = t.page;
+                let asked = self.flights.values().filter(|f| f.tab == tab);
+                let asked: Vec<u64> = { asked.map(|f| f.id) }.filter(|i| *i != DOCUMENT).collect();
+                self.call_off(|f| f.tab == tab && !f.request.report);
+                if let Some((_, p)) = page.and_then(|p| self.pages.get(&p)) {
+                    for id in asked {
+                        let _ = p.to.send(Msg::new(b'X', tab).num(id).with("stopped"));
+                    }
+                }
+                tell(&Msg::new(b'L', tab).num(0));
+                self.more();
+            }
+            // Something in the page that is to be saved or copied.
+            b'S' => self.save(tab, &m.text(0), &m.text(1), &m.text(2)),
             b'b' => self.blocks = m.get::<u8>(0) == 1,
             b'c' => {
                 self.jar.clear();
                 self.kept.clear();
+                self.unwritten.clear();
+                self.jar.take_changed();
+                if let Some(Err(why)) = self.folder.as_ref().map(Folder::clear) {
+                    eprintln!("not all of what sites left could be removed: {why}");
+                }
                 // Files may have a mark in them that tells one reader from
                 // another.
                 self.fresh.clear();
@@ -386,16 +468,21 @@ impl Broker {
         }
     }
     /// Asks for another page. The one that is there stays until it has come.
-    fn go(&mut self, tab: u32, request: Request) {
+    fn go(&mut self, tab: u32, mut request: Request, replaces: bool) {
         self.counter += 1;
         let page = self.counter;
+        if let Some(url) = request.url.strip_prefix("view-source:") {
+            request.url = url.into();
+            self.as_text.insert(page);
+        }
         let t = self.tabs.entry(tab).or_default();
         t.next = page;
         (t.asked, t.fresh, t.left_out, t.bytes) = (0, 0, 0, 0);
-        tell(&Msg::new(b'N', tab).with(&*request.url));
+        let m = Msg::new(b'N', tab).with(&*request.url);
+        tell(&m.num(u8::from(replaces)));
         self.call_off(|f| f.tab == tab && f.id == DOCUMENT);
         let Some(url) = protected(&request.url) else {
-            let why = "Browse opens addresses that begin with https.";
+            let why = "Smalt opens addresses that begin with https.";
             return self.fail(tab, page, &request.url.clone(), why);
         };
         let why = request.why();
@@ -477,7 +564,160 @@ impl Broker {
         let _ = self.net.send(m);
     }
 
+    /// Writes down what is new of that which outlives the window.
+    fn keep(&mut self) {
+        let Some(folder) = &self.folder else {
+            self.unwritten.clear();
+            return;
+        };
+        if self.jar.take_changed() {
+            if let Err(why) = folder.keep_cookies(&self.jar) {
+                eprintln!("cookies could not be written: {why}");
+            }
+        }
+        for origin in self.unwritten.drain() {
+            let done = match self.kept.get(&origin) {
+                Some(all) => folder.keep_store(&origin, all),
+                None => Ok(()),
+            };
+            if let Err(why) = done {
+                eprintln!("what a site keeps could not be written: {why}");
+            }
+        }
+    }
+
+    // ---- Connections that stay open ----
+
+    /// A page wants one. Its own site decides which cookies go along.
+    fn connects(&mut self, tab: u32, page: u64, m: &Msg) {
+        let (id, url): (u32, String) = (m.get(0), m.text(1));
+        let Some((_, p)) = self.pages.get(&page) else {
+            return;
+        };
+        let to = url
+            .split_once("://")
+            .map(|(_, rest)| format!("https://{rest}"));
+        let to = to.and_then(|to| protected(&to)).filter(|to| {
+            let to = kobo_web_document::Url::parse(&to.href());
+            to.is_ok_and(|to| !(self.blocks && left_out::is_left_out(&p.url, &to)))
+        });
+        let count = self.lines.keys().filter(|k| k.0 == page).count();
+        let lost = self.lost.entry(page).or_default();
+        lost.retain(|since| since.elapsed() < WHILE);
+        let may = count < LINES && lost.len() < TRIES && !self.lines.contains_key(&(page, id));
+        let Some(to) = to.filter(|_| may) else {
+            let m = Msg::new(b'<', tab).num(id).with("c").num(0).num(1006);
+            let _ = p.to.send(m.with(""));
+            return;
+        };
+        let front = match m.text(4) {
+            f if p.owner.is_some() && Owner::at(&f) == p.owner => f,
+            _ => String::new(),
+        };
+        let origin = m.text(3);
+        let why = Why::asked(&front, &origin, Step::No, "GET");
+        let href = to.without_fragment();
+        let mut out = Msg::new(b'(', 0).num(page).num(id).with(&*href);
+        let cookies = self.jar.for_request(&href, &why);
+        for (name, value) in [
+            ("Origin", &*origin),
+            ("User-Agent", AGENT),
+            ("Cookie", &cookies),
+            ("Sec-WebSocket-Protocol", &m.text(2)),
+        ] {
+            if !value.is_empty() {
+                out = out.with(name).with(value);
+            }
+        }
+        let line = Line {
+            url: href,
+            why,
+            is_open: false,
+        };
+        self.lines.insert((page, id), line);
+        let _ = self.net.send(out);
+    }
+    /// The network process says something about one.
+    fn line_news(&mut self, m: Msg) {
+        let (page, id): (u64, u32) = (m.get(0), m.get(1));
+        let Some(line) = self.lines.get_mut(&(page, id)) else {
+            return;
+        };
+        let Some((tab, p)) = self.pages.get(&page) else {
+            return;
+        };
+        let out = Msg::new(b'<', *tab).num(id);
+        if m.kind == b'(' {
+            let headers = m.pairs(3);
+            self.jar.answered(&line.url, &headers, &line.why);
+            if m.get::<u16>(2) != 101 {
+                return;
+            }
+            line.is_open = true;
+            let of = |name: &str| {
+                let found = headers.iter().find(|h| h.0.eq_ignore_ascii_case(name));
+                found.map_or("", |h| h.1.trim()).to_string()
+            };
+            let out = out.with("o").with(of("sec-websocket-protocol"));
+            let _ = p.to.send(out.with(of("sec-websocket-extensions")));
+            return;
+        }
+        if m.bytes(2) == b"c" {
+            if !line.is_open {
+                self.lost.entry(page).or_default().push(Instant::now());
+            }
+            self.lines.remove(&(page, id));
+        }
+        let mut out = out;
+        out.fields.extend(m.fields.into_iter().skip(2));
+        let _ = p.to.send(out);
+    }
+
+    // ---- What the window does for a page ----
+
+    /// A page wants a film or a sound. The window fetches it, so all that a
+    /// request goes through here is done to it as well.
+    fn film(&mut self, tab: u32, page: u64, mut m: Msg) {
+        let Some((_, p)) = self.pages.get(&page) else {
+            return;
+        };
+        if matches!(m.bytes(1), b"load" | b"play") {
+            let to = protected(&m.text(2)).filter(|to| {
+                let there = kobo_web_document::Url::parse(&to.href());
+                !is_at_home(to)
+                    && there.is_ok_and(|t| !(self.blocks && left_out::is_left_out(&p.url, &t)))
+            });
+            let Some(to) = to else {
+                let lost = Msg::new(b'a', tab).with(m.bytes(0)).with("unplayable");
+                let _ = p.to.send(lost);
+                return;
+            };
+            let why = Why::asked(&p.origin, &p.origin, Step::No, "GET");
+            let cookies = self.jar.for_request(&to.without_fragment(), &why);
+            m.fields.truncate(5);
+            m.fields.resize(5, Vec::new());
+            m.fields[2] = to.without_fragment().into_bytes();
+            m = m.with(cookies).with(AGENT);
+        }
+        tell(&Msg { tab, ..m });
+    }
+    /// Has the window save something that is not here yet.
+    ///
+    /// `what` goes back to the window as it came: what it is to do with it.
+    fn save(&mut self, tab: u32, url: &str, name: &str, what: &str) {
+        let Some(to) = protected(url).filter(|to| !is_at_home(to)) else {
+            return;
+        };
+        let href = to.without_fragment();
+        let cookies = self.jar.for_request(&href, &Why::by_hand(&href));
+        let m = Msg::new(b'W', tab).with(&*href).with(name);
+        tell(&m.with(cookies).with(AGENT).with(what));
+    }
+
     fn answer(&mut self, m: Msg) {
+        if matches!(m.kind, b'(' | b'<') {
+            return self.line_news(m);
+        }
         let Some(mut f) = self.flights.remove(&m.get(0)) else {
             return self.more();
         };
@@ -489,15 +729,19 @@ impl Broker {
         }
         if m.kind != b'H' {
             let why = m.text(2);
-            if f.id == DOCUMENT {
+            if f.id == DOCUMENT && why == "TooLarge" && f.request.method == "GET" {
+                // Too much for a page, so it is something to keep.
+                self.stays(f.tab, f.page);
+                self.save(f.tab, &f.url.href(), "", "");
+            } else if f.id == DOCUMENT {
                 let said = match &*why {
                     "NotFound" => "There is no such site.".into(),
                     "TimedOut" => "The site took too long to answer.".into(),
                     "Unreachable" => "The site could not be reached.".into(),
                     "Denied" => {
-                        "Browse does not open addresses on this computer or its network.".into()
+                        "Smalt does not open addresses on this computer or its network.".into()
                     }
-                    "TooLarge" => "This file is larger than 16 MB.".into(),
+                    "TooLarge" => "This file is too large.".into(),
                     other => format!("The site could not be opened ({other})."),
                 };
                 self.fail(f.tab, f.page, &f.url.href(), &said);
@@ -579,6 +823,14 @@ impl Broker {
         self.more();
     }
 
+    /// What was asked for is no page, so the tab keeps the one it has.
+    fn stays(&mut self, tab: u32, page: u64) {
+        if let Some(t) = self.tabs.get_mut(&tab).filter(|t| t.next == page) {
+            t.next = t.page.unwrap_or(0);
+            tell(&Msg::new(b'L', tab).num(0));
+        }
+    }
+
     fn fail(&mut self, tab: u32, page: u64, url: &str, why: &str) {
         let body = format!(
             "<!doctype html><meta charset=utf-8><title>Not opened</title><style>body{{font:17px/1.5 \
@@ -609,7 +861,23 @@ impl Broker {
             .find(|h| h.0.eq_ignore_ascii_case("content-type"));
         let kind = kind.map_or(String::new(), |k| k.1.to_ascii_lowercase());
         let kind = kind.split(';').next().unwrap_or("").trim().to_string();
+        let is_text = self.as_text.remove(&page);
+        let kind = if is_text { "text/plain".into() } else { kind };
         let html = is_page(&kind, body);
+        let of = |name: &str| headers.iter().find(|h| h.0.eq_ignore_ascii_case(name));
+        let how = of("content-disposition").map_or("", |h| &*h.1).trim();
+        let is_kept = how.to_ascii_lowercase().starts_with("attachment");
+        if status < 400 && !is_text && (is_kept || !(html || is_shown(&kind))) {
+            let name = file_name(how);
+            tell(
+                &Msg::new(b'w', tab)
+                    .with(url)
+                    .with(name)
+                    .with(kind)
+                    .with(body),
+            );
+            return self.stays(tab, page);
+        }
         let made;
         let body = if html {
             body
@@ -691,6 +959,13 @@ impl Broker {
         let tab = *tab;
         let is_own = |url: &str| p.owner.is_some() && Owner::at(url) == p.owner;
         match m.kind {
+            b'(' => self.connects(tab, page, &m),
+            b'>' | b')' if self.lines.contains_key(&(page, m.get(0))) => {
+                let mut out = Msg::new(m.kind, 0).num(page);
+                out.fields.extend(m.fields);
+                let _ = self.net.send(out);
+            }
+            b'a' => self.film(tab, page, m),
             b'R' => {
                 let id: u64 = m.get(0);
                 let mut r = read_request(&m, 1);
@@ -761,7 +1036,8 @@ impl Broker {
                 self.more();
             }
             b'G' => {
-                let mut r = read_request(&m, 0);
+                let (how, name) = (m.text(0), m.text(1));
+                let mut r = read_request(&m, 2);
                 if !is_own(&r.from) {
                     r.from.clear();
                 }
@@ -773,7 +1049,29 @@ impl Broker {
                     ["referer", "origin", "content-type"].contains(&&*h.0.to_ascii_lowercase())
                 });
                 r.headers.extend(more);
-                self.go(tab, r);
+                // An address for another program, a letter to be written say. The
+                // window asks whether that one is to be opened.
+                let scheme = Url::parse(&r.url, None).map(|u| u.scheme);
+                if let Some(s) = scheme.filter(|s| !matches!(&**s, "http" | "https")) {
+                    if !["javascript", "data", "blob", "file", "about"].contains(&&*s) {
+                        tell(&Msg::new(b'^', tab).with(&*r.url));
+                    }
+                    return;
+                }
+                match &*how {
+                    "save" => self.save(tab, &r.url, &name, ""),
+                    // The window decides whether there may be one.
+                    "tab" | "behind" => {
+                        self.counter += 1;
+                        if self.opening.len() >= OPENING {
+                            self.opening.pop_front();
+                        }
+                        let m = Msg::new(b'P', tab).num(self.counter);
+                        tell(&m.with(&*r.url).with(how));
+                        self.opening.push_back((self.counter, r));
+                    }
+                    _ => self.go(tab, r, how == "replace"),
+                }
             }
             b'J' => {
                 let url = m.text(0);
@@ -788,7 +1086,13 @@ impl Broker {
                 let allowed = is_own(first) || origin.contains('^');
                 let kept = match session {
                     true => &mut self.tabs.entry(tab).or_default().session,
-                    false => &mut self.kept,
+                    false => {
+                        if let (true, Some(folder)) = (allowed, &self.folder) {
+                            let from = || folder.store(&origin);
+                            self.kept.entry(origin.clone()).or_insert_with(from);
+                        }
+                        &mut self.kept
+                    }
                 };
                 if m.kind == b'Q' {
                     let mut out = Msg::new(b'l', tab);
@@ -797,12 +1101,17 @@ impl Broker {
                     }
                     let _ = p.to.send(out);
                 } else if allowed {
+                    if !session {
+                        self.unwritten.insert(origin.clone());
+                    }
                     let of = kept.entry(origin).or_default();
                     match m.fields.len() {
                         2 => of.clear(),
                         3 => _ = of.remove(m.bytes(2)),
                         _ => {
+                            let old = of.get(m.bytes(2)).map_or(0, Vec::len);
                             let has: usize = of.iter().map(|(k, v)| k.len() + v.len()).sum();
+                            let has = has - old;
                             if has + m.bytes(2).len() + m.bytes(3).len() <= MOST_KEPT {
                                 of.insert(m.bytes(2).into(), m.bytes(3).into());
                             }
@@ -811,7 +1120,8 @@ impl Broker {
                 }
             }
             // What the window shows of it. The number of the tab is ours.
-            b'F' | b'f' | b'i' | b'g' | b'T' | b'L' | b'O' | b'A' | b'C' | b'V' | b'E' | b'B' => {
+            b'F' | b'f' | b'i' | b'g' | b'T' | b'L' | b'O' | b'A' | b'C' | b'V' | b'E' | b'B'
+            | b'M' | b'n' | b'I' | b'z' | b'=' | b'!' => {
                 let is_front = self.tabs.get(&tab).is_some_and(|t| t.page == Some(page));
                 if is_front {
                     tell(&Msg { tab, ..m });
@@ -921,6 +1231,12 @@ impl Broker {
     /// A page is over. What it sent to tell somebody something still goes out.
     fn left(&mut self, page: u64) {
         self.call_off(|f| f.page == page && !f.request.report);
+        let count = self.lines.len();
+        self.lines.retain(|k, _| k.0 != page);
+        if self.lines.len() < count {
+            let _ = self.net.send(Msg::new(b'-', 0).num(page));
+        }
+        self.lost.remove(&page);
     }
     /// A page ended by itself, which none does that is well.
     fn gone(&mut self, page: u64) {
@@ -1002,6 +1318,83 @@ fn is_page(kind: &str, body: &[u8]) -> bool {
         _ => false,
     }
 }
+/// Whether a file that is no page is shown in place of one.
+fn is_shown(kind: &str) -> bool {
+    kind.is_empty()
+        || ["text/", "image/", "video/", "audio/"]
+            .iter()
+            .any(|k| kind.starts_with(k))
+        || ["json", "xml", "javascript"]
+            .iter()
+            .any(|k| kind.ends_with(k))
+        || kind == "application/vnd.apple.mpegurl"
+}
+/// The name that a server gives to a file, as it stands. The window makes one
+/// of it that is safe to have.
+fn file_name(how: &str) -> String {
+    let parts = || how.split(';').skip(1).filter_map(|p| p.split_once('='));
+    let of = |name: &str| parts().find(|p| p.0.trim().eq_ignore_ascii_case(name));
+    if let Some((_, value)) = of("filename*") {
+        // The way of writing and the language stand before the name.
+        let name = value.trim().trim_matches('"').splitn(3, '\'').nth(2);
+        return unescaped(name.unwrap_or(value.trim()));
+    }
+    let name = of("filename").map_or("", |p| p.1.trim()).trim_matches('"');
+    // Each character stands for a byte.
+    let bytes: Option<Vec<u8>> = name.chars().map(|c| u8::try_from(c).ok()).collect();
+    let text = bytes.and_then(|b| String::from_utf8(b).ok());
+    text.unwrap_or_else(|| name.into())
+}
+fn unescaped(text: &str) -> String {
+    let (b, mut out, mut i) = (text.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        let two = text.get(i + 1..i + 3).filter(|_| b[i] == b'%');
+        match two.and_then(|t| u8::from_str_radix(t, 16).ok()) {
+            Some(v) => {
+                out.push(v);
+                i += 3;
+            }
+            None => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+/// Whether an address is one of a machine in the house by the look of it.
+/// Those trust whoever can reach them. The network process looks closer; this
+/// is for what the window fetches.
+fn is_at_home(url: &Url) -> bool {
+    use kobo_page::url::Host;
+    match &url.host {
+        Some(Host::V4(n)) => {
+            let ip = std::net::Ipv4Addr::from(*n);
+            let [a, b, ..] = ip.octets();
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_broadcast()
+                || ip.is_multicast()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+        }
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            let ends = [
+                ".local",
+                ".localhost",
+                ".lan",
+                ".home",
+                ".internal",
+                ".arpa",
+            ];
+            !name.contains('.') || ends.iter().any(|e| name.ends_with(e))
+        }
+        // No site that anybody reads has only a number of this kind.
+        _ => true,
+    }
+}
 /// What is shown of a file that is no page.
 fn stand_in(kind: &str, url: &str, body: &[u8]) -> String {
     let start = "<!doctype html><meta charset=utf-8>";
@@ -1015,24 +1408,23 @@ fn stand_in(kind: &str, url: &str, body: &[u8]) -> String {
             escaped(url)
         );
     }
-    if is_text {
+    let is_film = kind.starts_with("video/") || kind == "application/vnd.apple.mpegurl";
+    if is_film || kind.starts_with("audio/") {
+        let of = if is_film { "video" } else { "audio" };
+        return format!(
+            "{start}<body style=\"margin:0;background:#111;display:grid;place-items:center;height:100vh\">\
+             <{of} controls autoplay src=\"{}\" style=\"max-width:100%;max-height:100vh\"></{of}>",
+            escaped(url)
+        );
+    }
+    if is_text || kind.is_empty() {
         let text = String::from_utf8_lossy(body);
         return format!(
             "{start}<pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre>",
             escaped(&text)
         );
     }
-    let what = if kind == "application/pdf" {
-        "a PDF"
-    } else {
-        "a file"
-    };
-    format!(
-        "{start}<title>File</title><body style=\"font:17px/1.5 system-ui;max-width:34em;margin:18vh auto;padding:0 2em\">\
-         <h1>This is {what}</h1><p>{:.1} MB. Browse does not show it yet.</p><p style=\"color:#555;overflow-wrap:anywhere\">{}",
-        body.len() as f64 / 1e6,
-        escaped(url)
-    )
+    String::from(start)
 }
 
 #[cfg(test)]
@@ -1071,6 +1463,12 @@ mod tests {
             kept: HashMap::new(),
             fresh: Fresh::with_room(MOST_FRESH, FRESH_PICTURE),
             blocks: false,
+            folder: None,
+            unwritten: HashSet::new(),
+            lines: HashMap::new(),
+            lost: HashMap::new(),
+            as_text: HashSet::new(),
+            opening: VecDeque::new(),
         };
         for tab in [1, 2] {
             let page = u64::from(tab);

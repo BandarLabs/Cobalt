@@ -1,0 +1,116 @@
+#if CHECKS
+import AppKit
+import ScreenCaptureKit
+
+/// Takes orders from standard input, one to a line, and answers on standard
+/// output. Only in builds that are made to be checked, see check.sh. What it
+/// does goes the way of the hand: events are given to the window as the system
+/// gives them, and no other program notices.
+enum Checks {
+    static func begin() {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        Thread {
+            while let line = readLine() {
+                let done = DispatchSemaphore(value: 0)
+                DispatchQueue.main.async { run(line.split(separator: " ", maxSplits: 9).map(String.init)) { print($0); done.signal() } }
+                done.wait()
+            }
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }.start()
+    }
+    private static var window: BrowserWindow? {
+        let all = BrowserWindow.open
+        return all.first { $0.window?.isKeyWindow == true } ?? all.last { $0.window?.isVisible == true && $0.window?.tabGroup?.selectedWindow ?? $0.window === $0.window } ?? all.last
+    }
+    private static func run(_ w: [String], _ then: @escaping (String) -> Void) {
+        guard let verb = w.first, let b = window, let win = b.window else { return then("no window") }
+        func n(_ i: Int) -> Double { i < w.count ? Double(w[i]) ?? 0 : 0 }
+        func mods(_ t: String) -> NSEvent.ModifierFlags {
+            var m: NSEvent.ModifierFlags = []
+            if t.contains("s") { m.insert(.shift) }
+            if t.contains("c") { m.insert(.control) }
+            if t.contains("a") { m.insert(.option) }
+            if t.contains("m") { m.insert(.command) }
+            return m
+        }
+        let at = b.page.convert(NSPoint(x: n(1), y: n(2)), to: nil)
+        func mouse(_ kind: NSEvent.EventType, _ m: NSEvent.ModifierFlags, _ count: Int = 1) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: at, modifierFlags: m, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!
+        }
+        switch verb {
+        case "wait": DispatchQueue.main.asyncAfter(deadline: .now() + n(1) / 1000) { then("waited") }
+        case "go":
+            b.go(w[1])
+            then("ok")
+        case "move":
+            b.page.mouseMoved(with: mouse(.mouseMoved, []))
+            then("ok")
+        case "click":
+            let m = mods(w.count > 3 ? w[3] : "")
+            win.sendEvent(mouse(.leftMouseDown, m))
+            win.sendEvent(mouse(.leftMouseUp, m))
+            then("ok")
+        case "right":
+            b.page.rightMouseDown(with: mouse(.rightMouseDown, []))
+            then("ok")
+        case "key":
+            let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods(w.count > 3 ? w[3] : ""), timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, characters: w[1], charactersIgnoringModifiers: w[1], isARepeat: false, keyCode: UInt16(n(2)))!
+            if !(e.modifierFlags.contains(.command) && win.performKeyEquivalent(with: e)) { win.sendEvent(e) }
+            then("ok")
+        case "wheel":
+            // Many small turns, as a hand makes them, and how long the main
+            // thread needed for each.
+            var left = max(Int(n(4)), 1), worst = 0.0, all = 0.0, holes = 0
+            let count = Double(left)
+            func turn() {
+                guard left > 0 else { return then(String(format: "worst %.2f ms, mean %.2f ms, seen without a tile %d", worst, all / count, holes)) }
+                left -= 1
+                let t = CACurrentMediaTime()
+                if let c = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-n(3)), wheel2: 0, wheel3: 0), let e = NSEvent(cgEvent: c) { b.page.wheel(e) }
+                let took = (CACurrentMediaTime() - t) * 1000
+                (worst, all) = (max(worst, took), all + took)
+                holes += b.page.holes > 0 ? 1 : 0
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.008, execute: turn)
+            }
+            turn()
+        case "menu":
+            let name = w.dropFirst().joined(separator: " ")
+            func look(_ m: NSMenu) -> (NSMenu, Int)? {
+                m.update()
+                for (i, x) in m.items.enumerated() {
+                    if x.title == name { return (m, i) }
+                    if let s = x.submenu, let f = look(s) { return f }
+                }
+                return nil
+            }
+            guard let (m, i) = NSApp.mainMenu.flatMap(look) else { return then("no such item") }
+            // Smalt need not be the program in front for this.
+            guard let a = m.items[i].action else { return then("nothing") }
+            let to: AnyObject? = m.items[i].target ?? (b.responds(to: a) ? b : b.page.responds(to: a) ? b.page : win)
+            if to === b, !b.validateMenuItem(m.items[i]) { return then("disabled") }
+            then(NSApp.sendAction(a, to: to, from: m.items[i]) ? "ok" : "refused")
+        case "state": then(b.checked)
+        case "tabs": then(BrowserWindow.open.map { ($0.window?.title ?? "") + ($0 === b ? " *" : "") }.joined(separator: " | "))
+        case "shot":
+            let file = w[1]
+            Task {
+                var said = "saved"
+                do {
+                    let all = try await SCShareableContent.currentProcess
+                    let mine = all.windows.filter { one in one.isOnScreen && one.frame.width > 100 && NSApp.windows.contains { $0.windowNumber == Int(one.windowID) } }.sorted { $0.frame.width * $0.frame.height > $1.frame.width * $1.frame.height }
+                    for (k, x) in mine.prefix(4).enumerated() {
+                        let c = SCStreamConfiguration()
+                        (c.width, c.height) = (Int(x.frame.width * 2), Int(x.frame.height * 2))
+                        let i = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: x), configuration: c)
+                        try png(i)?.write(to: URL(fileURLWithPath: k == 0 ? file : file.replacingOccurrences(of: ".png", with: "-\(k).png")))
+                    }
+                    if mine.isEmpty { said = "no window on screen" }
+                } catch { said = "\(error)" }
+                let s = said
+                await MainActor.run { then(s) }
+            }
+        default: then("what?")
+        }
+    }
+}
+#endif

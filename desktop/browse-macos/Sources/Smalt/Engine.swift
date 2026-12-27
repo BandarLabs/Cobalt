@@ -6,17 +6,52 @@ enum News {
     case tile(Tile)
 }
 
-/// The broker process, which all tabs share.
+/// Where Smalt keeps what outlives its windows.
+enum Folder {
+    static let base: URL = {
+        if let named = ProcessInfo.processInfo.environment["SMALT_DATA"] { return URL(fileURLWithPath: named, isDirectory: true) }
+        let all = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return all.appendingPathComponent("Smalt", isDirectory: true)
+    }()
+    /// One of its folders, which is there and which nobody else may look into.
+    static func named(_ name: String) -> URL {
+        let url = base.appendingPathComponent(name, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return url
+    }
+}
+
+/// The broker process, which all tabs share. Private windows have another one,
+/// which is told of no folder and so forgets everything when it ends.
 final class Engine {
-    static let shared = Engine()
+    static let shared = Engine(isPrivate: false)
+    private static weak var hidden: Engine?
+    /// The one of all private windows that are open now.
+    static func ofPrivateWindows() -> Engine {
+        if let hidden { return hidden }
+        let new = Engine(isPrivate: true)
+        hidden = new
+        return new
+    }
+
+    let isPrivate: Bool
     private var process: Process?
     private var input: FileHandle?
     private var listeners: [UInt32: (News) -> Void] = [:]
     private var last: UInt32 = 0
-    private let writing = DispatchQueue(label: "browse.write")
+    private let writing = DispatchQueue(label: "smalt.write")
     private static let longest = 128 << 20
 
-    var leavesOutAds = true { didSet { send(Msg("b", 0, [leavesOutAds ? "1" : "0"])) } }
+    init(isPrivate: Bool) { self.isPrivate = isPrivate }
+    deinit { process?.terminate() }
+
+    static var leavesOutAds: Bool {
+        get { UserDefaults.standard.object(forKey: "leavesOutAds") as? Bool ?? true }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "leavesOutAds")
+            for e in [shared, hidden] { e?.send(Msg("b", 0, [newValue ? "1" : "0"])) }
+        }
+    }
 
     func newTab(_ hear: @escaping (News) -> Void) -> UInt32 {
         last += 1
@@ -28,6 +63,8 @@ final class Engine {
         send(Msg("x", tab))
     }
     func clearCookies() { send(Msg("c", 0)) }
+    static func forgetAll() { for e in [shared, hidden] where e?.process != nil || e === shared { e?.clearCookies() } }
+    static func endAll() { for e in [shared, hidden] { e?.end() } }
 
     func send(_ m: Msg) {
         if process == nil { start() }
@@ -36,19 +73,26 @@ final class Engine {
         // Not on the main thread, which would stand still with the broker.
         writing.async { try? input.write(contentsOf: bytes) }
     }
+    /// Lets the broker write down what is new, and waits until it has.
+    func end() {
+        guard let process, let input else { return }
+        writing.sync { try? input.close() }
+        let until = Date().addingTimeInterval(3)
+        while process.isRunning, Date() < until { usleep(10_000) }
+    }
 
     private func start() {
         let beside = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/browse-engine")
-        let named = ProcessInfo.processInfo.environment["BROWSE_ENGINE"].map(URL.init(fileURLWithPath:))
+        let named = ProcessInfo.processInfo.environment["SMALT_ENGINE"].map(URL.init(fileURLWithPath:))
         let p = Process(), i = Pipe(), o = Pipe()
         p.executableURL = named ?? beside
-        p.arguments = ["broker"]
+        p.arguments = ["broker"] + (isPrivate ? [] : [Folder.named("Sites").path])
         (p.standardInput, p.standardOutput) = (i, o)
         do { try p.run() } catch {
             return tellAll("The page engine could not be started: \(error.localizedDescription)")
         }
         (process, input) = (p, i.fileHandleForWriting)
-        if !leavesOutAds { send(Msg("b", 0, ["0"])) }
+        if !Self.leavesOutAds { send(Msg("b", 0, ["0"])) }
         let from = o.fileHandleForReading
         let reader = Thread { [weak self] in
             while let head = Self.read(4, from) {

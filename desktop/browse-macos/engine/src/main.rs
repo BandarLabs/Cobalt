@@ -1,4 +1,4 @@
-//! Shows web pages for the window of Browse on the Mac.
+//! Shows web pages for the window of Smalt on the Mac.
 //!
 //! ```text
 //! browse-engine broker     started by the window: keeps cookies, decides what
@@ -25,9 +25,12 @@ mod jar {
         pub(crate) body: Vec<u8>,
     }
 }
+mod ico;
+mod kept;
 #[path = "../../../../apps/browser/src/left_out.rs"]
 #[allow(dead_code)]
 mod left_out;
+mod lines;
 mod page;
 #[path = "../../../../tools/page-check/src/pictures.rs"]
 mod pictures;
@@ -36,11 +39,11 @@ mod wire;
 #[allow(dead_code)]
 mod words;
 
-/// The form that sites know, with Browse at its end. Forums send a browser they
+/// The form that sites know, with Smalt at its end. Forums send a browser they
 /// have never heard of a page for search engines, and others send it scripts for
 /// browsers of ten years ago.
 pub const AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
-     (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Browse/0.1";
+     (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Smalt/0.1";
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
@@ -48,7 +51,7 @@ fn main() {
         Some("net") => fetch::run(),
         Some("page") => page::run(),
         _ => {
-            eprintln!("browse-engine is started by Browse");
+            eprintln!("browse-engine is started by Smalt");
             std::process::exit(2);
         }
     }

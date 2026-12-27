@@ -1,0 +1,192 @@
+import AVKit
+
+/// Plays the films and sounds of a page.
+///
+/// The page never has them: it says what is to be played and leaves a hole
+/// where that is seen. The system fetches and decodes them, on the part of the
+/// chip that is made for it, and puts the pictures behind the page without
+/// anybody copying them.
+final class Films {
+    private weak var page: PageView?
+    private(set) var all: [UInt32: Film] = [:]
+    /// A page that asks for more has something else in mind than showing them.
+    private static let most = 24
+
+    init(_ page: PageView) { self.page = page }
+    deinit { stop() }
+
+    func stop() {
+        all.values.forEach { $0.end() }
+        all = [:]
+    }
+    var isLoud: Bool { all.values.contains { $0.isLoud } }
+    var isMuted = false { didSet { all.values.forEach { $0.tone() } } }
+
+    func hear(_ m: Msg) {
+        guard let node = UInt32(m.text(0)) else { return }
+        let verb = m.text(1)
+        if verb == "stop" {
+            all.removeValue(forKey: node)?.end()
+            page?.placeFilms()
+            return
+        }
+        if verb == "load" || verb == "play" {
+            guard let url = URL(string: m.text(2)), url.scheme == "https", m.fields.count == 7 else { return }
+            if all[node]?.url != url {
+                all.removeValue(forKey: node)?.end()
+                guard all.count < Self.most else { return tell(node, "unplayable") }
+                all[node] = Film(node, url, cookies: m.text(5), agent: m.text(6), of: self)
+            }
+        }
+        guard let film = all[node] else { return }
+        switch verb {
+        case "play": film.play(from: m.number(4))
+        case "pause": film.player.pause()
+        case "seek": film.seek(m.number(2))
+        case "tone":
+            (film.volume, film.rate) = (min(max(m.number(2), 0), 1), min(max(m.number(3), 0.1), 16))
+            film.tone()
+        default: break
+        }
+        page?.placeFilms()
+    }
+    fileprivate func tell(_ node: UInt32, _ now: String, _ more: [String] = []) {
+        page?.send("a", ["\(node)", now] + more)
+    }
+    fileprivate func changed() { page?.filmsChanged() }
+}
+
+/// Without its bar it is only seen, and the mouse is the page's.
+final class FilmView: AVPlayerView {
+    var hasBar = false
+    var playerLayerInside: AVPlayerLayer? {
+        func look(_ l: CALayer) -> AVPlayerLayer? { l as? AVPlayerLayer ?? l.sublayers?.lazy.compactMap(look).first }
+        return layer.flatMap(look)
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { hasBar ? super.hitTest(point) : nil }
+}
+
+final class Film: NSObject {
+    let node: UInt32, url: URL
+    let player: AVPlayer
+    let view = FilmView()
+    fileprivate var volume = 1.0, rate = 1.0
+    private weak var owner: Films?
+    private var watches: [NSKeyValueObservation] = []
+    private var clock: Any?
+    private var floats: AVPictureInPictureController?
+    private var isWanted = false
+    private var last = ""
+    private(set) var isLoud = false
+
+    fileprivate init(_ node: UInt32, _ url: URL, cookies: String, agent: String, of owner: Films) {
+        (self.node, self.url, self.owner) = (node, url, owner)
+        let own = cookies.components(separatedBy: "; ").compactMap { one -> HTTPCookie? in
+            guard let at = one.firstIndex(of: "=") else { return nil }
+            return HTTPCookie(properties: [
+                .name: String(one[..<at]), .value: String(one[one.index(after: at)...]),
+                .domain: url.host ?? "", .path: "/", .secure: "TRUE",
+            ])
+        }
+        let asset = AVURLAsset(url: url, options: [
+            AVURLAssetHTTPCookiesKey: own, AVURLAssetHTTPUserAgentKey: agent,
+            // Nothing that a film names may lead to a file on this computer.
+            AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidRemoteReferenceToLocal.rawValue,
+        ])
+        let item = AVPlayerItem(asset: asset)
+        player = AVPlayer(playerItem: item)
+        super.init()
+        view.player = player
+        view.controlsStyle = .none
+        view.allowsPictureInPicturePlayback = true
+        view.showsFullScreenToggleButton = true
+        view.updatesNowPlayingInfoCenter = false
+        view.wantsLayer = true
+        watches = [
+            item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { self?.status(i) } },
+            item.observe(\.presentationSize) { [weak self] i, _ in
+                DispatchQueue.main.async { if i.status == .readyToPlay { self?.say("ready") } }
+            },
+            player.observe(\.timeControlStatus) { [weak self] _, _ in DispatchQueue.main.async { self?.moves() } },
+            player.observe(\.isMuted) { [weak self] _, _ in DispatchQueue.main.async { self?.hears() } },
+        ]
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(ended), name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+        center.addObserver(self, selector: #selector(failed), name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+        clock = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] _ in
+            guard let self, self.player.timeControlStatus == .playing else { return }
+            self.say("playing")
+        }
+    }
+    fileprivate func end() {
+        watches = []
+        if let clock { player.removeTimeObserver(clock) }
+        clock = nil
+        NotificationCenter.default.removeObserver(self)
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        view.player = nil
+        view.removeFromSuperview()
+    }
+
+    /// Goes on in a small window of its own, over all others.
+    func float() {
+        guard AVPictureInPictureController.isPictureInPictureSupported(), let layer = view.playerLayerInside else { return NSSound.beep() }
+        let c = AVPictureInPictureController(playerLayer: layer)
+        floats = c
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { c?.startPictureInPicture() }
+    }
+    fileprivate func play(from: Double) {
+        isWanted = true
+        if from.isFinite, abs(from - player.currentTime().seconds) > 0.3 { seek(from) }
+        player.playImmediately(atRate: Float(rate))
+    }
+    fileprivate func seek(_ to: Double) {
+        guard to.isFinite, to >= 0 else { return }
+        player.seek(to: CMTime(seconds: to, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+    fileprivate func tone() {
+        player.volume = Float(volume)
+        player.isMuted = volume == 0 || owner?.isMuted == true
+        player.defaultRate = Float(rate)
+        if player.rate != 0 { player.rate = Float(rate) }
+        hears()
+    }
+    private func hears() {
+        let loud = player.timeControlStatus == .playing && !player.isMuted && player.volume > 0
+        if loud != isLoud {
+            isLoud = loud
+            owner?.changed()
+        }
+    }
+    private func status(_ item: AVPlayerItem) {
+        switch item.status {
+        case .readyToPlay: say("ready")
+        case .failed:
+            // The network, or something that cannot be played.
+            let e = item.error as NSError?
+            let isNetwork = e?.domain == NSURLErrorDomain || (e?.userInfo[NSUnderlyingErrorKey] as? NSError)?.domain == NSURLErrorDomain
+            say(isNetwork ? "lost" : "unplayable")
+        default: break
+        }
+    }
+    private func moves() {
+        hears()
+        switch player.timeControlStatus {
+        case .playing: say("playing")
+        case .waitingToPlayAtSpecifiedRate: say("waiting")
+        default: if last == "playing" || last == "waiting" { say("paused") }
+        }
+    }
+    @objc private func ended() { DispatchQueue.main.async { [weak self] in self?.say("ended") } }
+    @objc private func failed() { DispatchQueue.main.async { [weak self] in self?.say("lost") } }
+
+    private func say(_ now: String) {
+        last = now
+        guard let item = player.currentItem else { return }
+        let at = player.currentTime().seconds, long = item.duration
+        let length = long.isIndefinite && now != "waiting" ? "inf" : long.isNumeric ? "\(long.seconds)" : ""
+        let size = item.presentationSize
+        owner?.tell(node, now, ["\(at.isFinite ? at : 0)", length, "\(Int(size.width))", "\(Int(size.height))"])
+    }
+}
