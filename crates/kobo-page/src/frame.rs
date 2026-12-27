@@ -33,6 +33,9 @@ const LARGEST: usize = 2 << 20;
 /// More frames than this with scripts of their own would leave the page no
 /// memory for itself.
 const MOST_WINDOWS: usize = 40;
+/// So many frames of a page may show what is from other sites, where they are
+/// not all wanted. Those that lie furthest up have it.
+const MOST_APART: usize = 6;
 
 /// What the `sandbox` attributes around a page leave it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,6 +144,17 @@ struct Frames {
     goodbyes: u32,
     /// The addresses of blobs that a page of such an origin has made.
     addresses: HashMap<String, u32>,
+    /// Those whose page is from another site and has yet to be fetched.
+    apart: Vec<Apart>,
+    /// How many of these were.
+    had_apart: usize,
+}
+/// A frame that waits until something of it is to be seen.
+struct Apart {
+    frame: NodeId,
+    turn: u32,
+    to: Navigation,
+    from: Option<RealmId>,
 }
 impl Part for Frames {
     fn as_any(&self) -> &dyn Any {
@@ -1039,6 +1053,81 @@ fn go_as(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>, stand: O
         show_nothing(vm, n, &to.url, rules);
         return;
     }
+    if which == Which::Seen && !is_near(page(vm), n, &to.url) {
+        if is_tiny(&page(vm).dom, n) {
+            show_nothing(vm, n, &to.url, rules);
+            return;
+        }
+        // The page is not kept from having loaded by it.
+        release(vm, n);
+        frames(vm).apart.push(Apart {
+            frame: n,
+            turn,
+            to,
+            from: from_realm,
+        });
+        page(vm).tasks.draw();
+        return;
+    }
+    fetch(vm, n, turn, to, from_realm);
+}
+/// Whether its page says itself that nobody is to see anything of a frame.
+fn is_tiny(dom: &Dom, n: NodeId) -> bool {
+    let small = |name: &LocalName| {
+        let t = dom.attr(n, name).map(Text::to_str);
+        let t = t.as_deref().map(|t| t.trim().trim_end_matches("px"));
+        t.and_then(|t| t.parse::<f32>().ok())
+            .is_some_and(|t| t < 3.0)
+    };
+    dom.has_attr(n, &local_name!("hidden"))
+        || small(&local_name!("width"))
+        || small(&local_name!("height"))
+}
+/// Whether there are frames that wait to be seen.
+pub fn is_waiting(p: &Page) -> bool {
+    p.settled && p.part_ref::<Frames>().is_some_and(|f| !f.apart.is_empty())
+}
+/// Fetches what belongs into the frames that have come near. One within
+/// something hidden is fetched too: what asks for consent is not shown before
+/// its page has said that it is there.
+pub fn look_near(vm: &mut Vm) {
+    if !is_waiting(page(vm)) {
+        return;
+    }
+    let mut left = Vec::new();
+    let mut all = std::mem::take(&mut frames(vm).apart);
+    let top =
+        |p: &Page, a: &Apart| crate::layout::element(p, a.frame).map_or(f64::MIN, |b| b.border.y);
+    let p = page(vm);
+    all.sort_by(|a, b| top(p, a).total_cmp(&top(p, b)));
+    for a in all {
+        let p = page(vm);
+        if frame(p, a.frame).is_none_or(|f| f.turn != a.turn) {
+            continue;
+        }
+        let far = crate::intersection::ahead(p).max(2.0);
+        let place = crate::layout::element(p, a.frame);
+        let is_seen = place
+            .as_ref()
+            .is_none_or(|b| b.border.width >= 3.0 && b.border.height >= 3.0);
+        if is_seen && place.is_some() && !crate::image::is_near(p, a.frame, far) {
+            left.push(a);
+            continue;
+        }
+        if is_seen && frames(vm).had_apart < MOST_APART {
+            frames(vm).had_apart += 1;
+            fetch(vm, a.frame, a.turn, a.to, a.from);
+        } else {
+            let rules = rules_for(page(vm), a.frame);
+            show_nothing(vm, a.frame, &a.to.url, rules);
+        }
+    }
+    frames(vm).apart.append(&mut left);
+}
+fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<RealmId>) {
+    let Some(url) = Url::parse(&to.url, None) else {
+        return;
+    };
     let p = page(vm);
     let from = from_realm.unwrap_or(realm_around(p, n));
     let own = vm.in_realm(from, crate::windows::address);

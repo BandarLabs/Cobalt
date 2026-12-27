@@ -240,7 +240,7 @@ impl Glass {
     fn on_screen(&self) -> Vec<(&Target, [f32; 4])> {
         let (top, bottom) = (self.top(), self.bottom());
         let mut found = Vec::new();
-        for target in &self.scene.targets {
+        for (nth, target) in self.scene.targets.iter().enumerate() {
             let [x, mut y] = target.rect.at;
             let [w, h] = target.rect.size;
             if target.fixed {
@@ -256,10 +256,31 @@ impl Glass {
             if to - from < 1.0 || right - left < 1.0 {
                 continue;
             }
+            if self.is_covered(nth, [left, from, right, to]) {
+                continue;
+            }
             let dots = [left, from - top, right, to - top].map(|v| v * self.scale);
             found.push((target, dots));
         }
         found
+    }
+
+    /// Whether a window or a menu lies over all that is seen of a target, at
+    /// this place of the page. A tap is not for what is beneath it.
+    fn is_covered(&self, nth: usize, [left, from, right, to]: [f32; 4]) -> bool {
+        self.scene.covers.iter().any(|cover| {
+            let [x, mut y] = cover.rect.at;
+            let [w, h] = cover.rect.size;
+            if cover.fixed {
+                y += self.top();
+            }
+            nth < cover.over as usize
+                && !(cover.fixed && self.screen > 0)
+                && x <= left + 0.5
+                && y <= from + 0.5
+                && x + w >= right - 0.5
+                && y + h >= to - 0.5
+        })
     }
 
     fn links(&self, height: u32) -> Vec<PictureLink> {
@@ -501,7 +522,7 @@ fn cut(whole: &[[f32; 2]], tallest: f32, end: f32, least: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kobo_paint::scene::{Color, Rect, TargetKind};
+    use kobo_paint::scene::{Color, Cover, Rect, TargetKind};
 
     fn page(height: f32, lines: f32) -> Scene {
         let mut whole = Vec::new();
@@ -621,6 +642,37 @@ mod tests {
         // One that shrinks shows its end.
         glass.change(Rc::new(page(700.0, 20.0)), None);
         assert_eq!(glass.screen, glass.screens() - 1);
+    }
+
+    #[test]
+    fn a_tap_on_a_window_over_the_page_is_not_for_what_is_beneath_it() {
+        let mut scene = page(5000.0, 20.0);
+        let rect = |y, height| Rect {
+            at: [10.0, y],
+            size: [100.0, height],
+        };
+        let at = |node, y, fixed| Target {
+            rect: rect(y, 18.0),
+            node,
+            kind: TargetKind::Link,
+            fixed,
+            stick: None,
+        };
+        scene.targets = vec![at(1, 40.0, false), at(2, 300.0, false), at(3, 45.0, true)];
+        scene.covers = vec![Cover {
+            rect: rect(30.0, 200.0),
+            fixed: true,
+            over: 2,
+        }];
+        let mut glass = glass(scene);
+        let is_there = |glass: &Glass, node| glass.target(target_action(node)).is_some();
+        assert!(!is_there(&glass, 1));
+        // Beside it, and on it.
+        assert!(is_there(&glass, 2));
+        assert!(is_there(&glass, 3));
+        glass.turn(true);
+        glass.turn(false);
+        assert!(!is_there(&glass, 1));
     }
 
     #[test]

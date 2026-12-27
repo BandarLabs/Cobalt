@@ -30,7 +30,7 @@ pub(super) fn reader(store: tests::Store) -> Reader {
     heard(&reader);
     reader
 }
-fn heard(reader: &Reader) -> Vec<String> {
+pub(super) fn heard(reader: &Reader) -> Vec<String> {
     reader.sites.as_ref().expect("sites").take()
 }
 /// Opens a page and ends all its waits, as its scripts lead elsewhere from one.

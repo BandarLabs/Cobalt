@@ -96,6 +96,7 @@ pub(crate) fn is_watched(p: &Page) -> bool {
     crate::resize::is_watching(p)
         || crate::intersection::is_watching(p)
         || crate::image::is_waiting(p)
+        || crate::frame::is_waiting(p)
 }
 /// Whether somebody waits to hear of boxes that a change to the tree may have
 /// moved.
@@ -177,6 +178,7 @@ pub fn in_frame(vm: &mut Vm, now: f64) -> Res<()> {
     }
     crate::resize::look(vm)?;
     crate::intersection::look(vm, now);
+    crate::frame::look_near(vm);
     crate::image::look_near(vm)
 }
 

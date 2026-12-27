@@ -30,7 +30,7 @@ use kobo_js::date::Zone;
 use kobo_page::ask::Ask;
 use kobo_page::control::Control;
 use kobo_page::fill::Entry;
-use kobo_page::live::{LivePage, Options, Status};
+use kobo_page::live::{Frames, LivePage, Options, Status};
 use kobo_page::net::{Arrival, Head, Net, Rank, Request};
 use kobo_page::shell::{self, set_shell, Change, Shell};
 use kobo_page::sound::{Heard, Sound};
@@ -465,6 +465,9 @@ impl Scripted {
             headers: said,
             popups: true,
             shows_windows: true,
+            // Charts, posts and questions about cookies come from other sites.
+            // Advertisements are left out like all of theirs.
+            frames: Frames::Seen,
             ..Options::default()
         };
         let mut live = LivePage::new(

@@ -318,8 +318,10 @@ pub enum Rest {
     End,
     /// As little as needed.
     Nearest,
-    /// In the middle, unless all of it is seen as it is.
+    /// In the middle if nothing of it is seen, and else as little as needed.
     CenterIfHidden,
+    /// In the middle, unless all of it is seen as it is.
+    CenterIfCut,
 }
 impl Rest {
     fn read(t: &str) -> Option<Rest> {
@@ -336,8 +338,11 @@ impl Rest {
         match self {
             Rest::Start => a,
             Rest::End => b - view,
-            Rest::CenterIfHidden if a >= 0.0 && b <= view => 0.0,
-            Rest::Center | Rest::CenterIfHidden => (a + b - view) / 2.0,
+            // Going to the middle of what fills the screen already, such as the
+            // whole page, would take its reader far away.
+            Rest::CenterIfHidden if b > 0.0 && a < view => Rest::Nearest.by(a, b, view),
+            Rest::CenterIfCut if a >= 0.0 && b <= view => 0.0,
+            Rest::CenterIfCut | Rest::Center | Rest::CenterIfHidden => (a + b - view) / 2.0,
             Rest::Nearest => {
                 let (before, after) = (a < 0.0, b > view);
                 match (before, after) {

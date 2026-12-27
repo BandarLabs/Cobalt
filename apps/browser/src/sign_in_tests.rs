@@ -163,13 +163,22 @@ pub(super) fn site(asking: &Asking<'_>, url: &str) -> Option<(u16, Vec<String>, 
             </form><script>document.forms[0].submit()</script>",
         ),
         ("GET", "https://evil.example/reads") => page(
-            "<p id=p>Waiting</p><iframe src=https://shop.example/></iframe><script>
+            "<p id=p>Waiting</p><iframe id=f src=https://shop.example/></iframe><script>
             const say = t => p.textContent = t;
+            const look = () => {
+                try { return frames[0].document.documentElement.textContent } catch { return '' }
+            };
+            // An empty page of this site is there until the other one is.
+            const before = look();
+            f.onload = () => {
+                let there = false;
+                try { there = !!frames[0].document } catch {}
+                f.title = there || before || look() ? 'saw it' : 'saw nothing';
+            };
             fetch('https://shop.example/', { credentials: 'include' })
                 .then(r => r.text()).then(t => say('Read ' + t), () => {
-                    let inside = null;
-                    try { inside = frames[0].document } catch {}
-                    say(inside ? 'Saw it' : 'Nothing');
+                    const tell = () => f.title ? say('Read nothing, ' + f.title) : setTimeout(tell, 5);
+                    tell();
                 })</script>",
         ),
         ("GET", "https://shop.example/private") => {
@@ -362,9 +371,19 @@ fn another_site_can_neither_act_for_somebody_nor_read_their_page() {
     reader.wait();
     assert!(!reader.text().contains("Who are you?"), "{}", reader.text());
     assert!(is_known(&mut reader));
+    cookie_tests::heard(&reader);
     reader.open("https://evil.example/reads");
     reader.wait();
-    assert!(reader.text().contains("Nothing"), "{}", reader.text());
+    let text = reader.text();
+    assert!(text.contains("Read nothing, saw nothing"), "{text}");
+    // The frame was fetched for somebody who is not known there.
+    let to_shop = |line: &String| line.contains("https://shop.example/");
+    let sent: Vec<String> = cookie_tests::heard(&reader)
+        .into_iter()
+        .filter(to_shop)
+        .collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent.iter().all(|line| !line.contains("sid=")), "{sent:?}");
 }
 
 #[test]

@@ -40,6 +40,24 @@ fn a_page_that_scrolls_itself_tells_the_program_where_to() {
     assert_eq!(p.asks(), [Ask::Scroll(0, 700)]);
 }
 #[test]
+fn focus_goes_to_the_middle_only_of_what_is_out_of_sight() {
+    let mut p = page(
+        "<style>body { margin: 0 }</style><div id=all tabindex=-1 style='height:5000px'>
+         <button id=low style='position:absolute;top:3000px;height:20px'>Low</button></div>",
+    );
+    // It fills the screen already.
+    assert_eq!(says(&mut p, "all.focus(); scrollY + ''"), "0");
+    says(&mut p, "scrollTo(0, 900); all.focus()");
+    assert_eq!(says(&mut p, "scrollY + ''"), "900");
+    assert_eq!(
+        says(
+            &mut p,
+            "low.focus(); Math.round(low.getBoundingClientRect().y + 10 - innerHeight / 2) + ''"
+        ),
+        "0"
+    );
+}
+#[test]
 fn a_place_in_the_page_stops_below_the_bar_that_stays_at_the_top() {
     let mut p = page(
         "<style>html { scroll-padding-top: 60px } h2 { margin: 0; scroll-margin-top: 1em;

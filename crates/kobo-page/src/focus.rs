@@ -900,7 +900,12 @@ pub static METHODS: &[Method] = &[
                 || crate::ui::takes_text(p, to)
         });
         if focus(vm, n, visible)? && !still {
-            let rest = crate::boxes::scroll::Rest::CenterIfHidden;
+            // Where the next letter goes in a field may well be the part of
+            // it that is out of sight.
+            let rest = match crate::ui::takes_text(page(vm), n) {
+                true => crate::boxes::scroll::Rest::CenterIfCut,
+                false => crate::boxes::scroll::Rest::CenterIfHidden,
+            };
             crate::boxes::scroll::into_view(vm, n, [rest; 2], false);
             crate::ui::want_shown(vm, n);
         }

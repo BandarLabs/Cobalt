@@ -634,6 +634,16 @@ pub struct Target {
     /// such parts at the place they stick to.
     pub stick: Option<Stick>,
 }
+/// A place where something lies over the page and takes every tap, whether it
+/// does anything with it or not.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cover {
+    pub rect: Rect,
+    /// As in [`Target`].
+    pub fixed: bool,
+    /// How many of the targets lie beneath it, from the first one on.
+    pub over: u32,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetKind {
     Link,
@@ -667,6 +677,7 @@ pub struct Scene {
     /// everything.
     pub between: Vec<(u32, u32)>,
     pub targets: Vec<Target>,
+    pub covers: Vec<Cover>,
     /// Upper and lower edges of lines of text and pictures, which the end of
     /// a screen should not go through.
     pub whole: Vec<[f32; 2]>,

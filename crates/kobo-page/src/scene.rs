@@ -31,7 +31,7 @@ use kobo_flow::style::Position;
 use kobo_flow::{Id, PAGE};
 use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
-use kobo_paint::scene::{Color, Item, Layer, Rect, Scene, Shape, Source, Stick, Target};
+use kobo_paint::scene::{Color, Cover, Item, Layer, Rect, Scene, Shape, Source, Stick, Target};
 use kobo_paint::FontBook;
 use pictures::Of;
 use skin::Skin;
@@ -76,6 +76,7 @@ pub struct Painter<'a, 'v> {
     texts: text::Texts,
     taps: QuickMap<Id, Option<(NodeId, kobo_paint::scene::TargetKind)>>,
     targets: Vec<Target>,
+    covers: Vec<Cover>,
     /// How many places in a row are of the same one.
     lines_of_target: usize,
     whole: Vec<[f32; 2]>,
@@ -142,6 +143,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             texts: text::Texts::default(),
             taps: QuickMap::default(),
             targets: Vec::new(),
+            covers: Vec::new(),
             lines_of_target: 0,
             whole: Vec::new(),
             drawings: HashMap::new(),
@@ -182,6 +184,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             fixed: bars.items,
             between: self.between,
             targets: self.targets,
+            covers: self.covers,
             whole,
             pictures,
         }
@@ -536,6 +539,44 @@ mod tests {
                 all.iter().any(|t| t.0 == own),
                 "{control}: {own} of {all:?}"
             );
+        }
+    }
+    #[test]
+    fn what_lies_over_the_page_and_takes_taps_is_told_with_what_is_beneath_it() {
+        let link = "<a href=/x>A link</a>";
+        for (html, covers) in [
+            (format!("{link}<div class=over>{link}</div>"), 1),
+            // A finger goes through this one.
+            (
+                format!("{link}<div class=over style='pointer-events:none'></div>"),
+                0,
+            ),
+            (
+                format!("{link}<div class=over style='visibility:hidden'></div>"),
+                0,
+            ),
+            // Nothing is beneath it.
+            (format!("<div class=over>{link}</div>"), 0),
+            (format!("{link}<div>{link}</div>"), 0),
+            (
+                format!("{link}<div class=over style='position:absolute'>{link}</div>"),
+                1,
+            ),
+            (
+                format!("{link}<iframe class=over srcdoc='<a href=/y>Another</a>'></iframe>"),
+                1,
+            ),
+        ] {
+            let mut p = page_of(&format!(
+                "<!DOCTYPE html><style>.over{{position:fixed;inset:0;width:100%;height:100%;border:0}}</style>{html}"
+            ));
+            p.run(std::time::Duration::from_millis(200));
+            let s = p.scene().expect("a page");
+            let over: Vec<u32> = s.covers.iter().map(|c| c.over).collect();
+            assert_eq!(over, vec![1; covers], "{html}");
+            if let Some(c) = s.covers.first() {
+                assert!(super::boxes::holds(c.rect, s.targets[0].rect), "{html}");
+            }
         }
     }
     #[test]

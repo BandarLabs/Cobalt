@@ -6,15 +6,17 @@
 //! gives no sign but the hand it shows over what can be pressed.
 
 use super::boxes::{common, Frame};
+use super::skin::{get, P};
 use super::Painter;
 use crate::css;
 use crate::flow::Source;
 use crate::forms::{self, Type};
 use crate::page::page;
 use kobo_dom::{LocalName, NodeId};
+use kobo_flow::style::Position;
 use kobo_flow::{Id, PAGE};
 use kobo_js::Vm;
-use kobo_paint::scene::{Rect, Target, TargetKind};
+use kobo_paint::scene::{Cover, Rect, Target, TargetKind};
 
 /// What pressing an element would do, if anything.
 pub fn kind(vm: &mut Vm, n: NodeId) -> Option<TargetKind> {
@@ -128,6 +130,33 @@ impl Painter<'_, '_> {
     pub(super) fn text_target(&mut self, id: Id, r: Rect) {
         if let Some((n, kind)) = self.pressed(id) {
             self.add_target(n, kind, r);
+        }
+    }
+    /// What is taken out of the text and laid over the page keeps taps from
+    /// whatever is beneath it.
+    pub(super) fn cover(&mut self, id: Id, frames: &[Frame]) {
+        let position = self.d.look(id).position;
+        let lies_over = matches!(position, Position::Absolute | Position::Fixed);
+        if !lies_over || !self.skin(id).visible {
+            return;
+        }
+        let key = self.d.key(self.vm, id);
+        if key.is_some_and(|k| &*get(self.vm, k, P::PointerEvents) == "none") {
+            return;
+        }
+        for f in frames {
+            let rect = self.in_sight(f.border);
+            self.add_cover(rect, self.targets.len() as u32);
+        }
+    }
+    pub(super) fn add_cover(&mut self, rect: Rect, over: u32) {
+        // Nothing that could be pressed is as small as that.
+        if over > 0 && rect.size.iter().all(|x| *x > 8.0) {
+            self.covers.push(Cover {
+                rect,
+                fixed: self.on == 1,
+                over,
+            });
         }
     }
     /// What the clips in force leave of a place.

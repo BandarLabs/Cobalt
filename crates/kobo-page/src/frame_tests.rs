@@ -93,6 +93,40 @@ fn a_frame_from_elsewhere_is_empty_unless_all_are_wanted() {
     assert_eq!(asked, ["https://example.com/near", "https://ads.example/"]);
 }
 
+fn seen(body: &str) -> (LivePage, Vec<String>) {
+    let options = Options {
+        frames: Frames::Seen,
+        book: Some(Rc::new(kobo_paint::FontBook::new())),
+        ..Options::default()
+    };
+    shown_with(options, body, INNER)
+}
+
+#[test]
+fn a_frame_from_elsewhere_is_fetched_once_the_page_has_loaded_if_it_is_to_be_seen() {
+    let body = "<script>var when = []; onload = () => when.push('page');
+            onmessage = e => when.push(e.data)</script>
+        <iframe src=https://chart.example/ width=300 height=200></iframe>
+        <iframe src=https://count.example/ width=1 height=1></iframe>
+        <iframe src=https://count.example/ style='width:0;height:0;border:0'></iframe>
+        <iframe src=https://count.example/ hidden></iframe>
+        <div style='display:none'><iframe src=https://ask.example/></iframe></div>";
+    let (mut p, asked) = seen(body);
+    assert_eq!(asked, ["https://ask.example/", "https://chart.example/"]);
+    assert_eq!(
+        ask(&mut p, "when.join(' ')"),
+        "page https://ask.example https://chart.example"
+    );
+}
+
+#[test]
+fn a_frame_from_elsewhere_that_lies_far_down_waits_and_there_are_only_a_few() {
+    let far = "<div style='height:90000px'></div><iframe src=https://far.example/></iframe>";
+    assert!(seen(far).1.is_empty());
+    let many = "<iframe src=https://a.example/></iframe>".repeat(9);
+    assert_eq!(seen(&many).1.len(), 6);
+}
+
 #[test]
 fn without_frames_nothing_is_fetched_and_every_frame_tells_that_it_has_loaded() {
     let body = "<script>var told = 0</script>

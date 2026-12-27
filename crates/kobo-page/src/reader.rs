@@ -524,6 +524,9 @@ fn show_page(vm: &mut Vm, _: Value) -> Res<()> {
     let done = rest::then(vm, ours, &[], tell, |vm, done, _| {
         rest::takes(vm);
         page(vm).settled = true;
+        if vm.realm() == crate::windows::MAIN {
+            page(vm).tasks.draw();
+        }
         rest::nothing(done.map(|_| ()).and(crate::frame::loaded(vm)))
     });
     done.map(|_| ())

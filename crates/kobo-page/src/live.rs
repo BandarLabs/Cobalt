@@ -109,6 +109,9 @@ impl Options {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Frames {
     All,
+    /// All, but those from another site only once the page has loaded, and
+    /// only a few of them, where there is something of them to be seen.
+    Seen,
     /// Those of the page's own site, and what a script writes into one.
     #[default]
     SameOrigin,

@@ -202,6 +202,7 @@ impl Painter<'_, '_> {
                 ..Layer::default()
             }));
         }
+        self.add_cover(f.border, self.targets.len() as u32);
         self.glass(&skin, &f, false);
         let mut of = Of(self.vm);
         boxes::paint(&mut self.sinks[self.on], &skin, &f, None, &mut of);
@@ -504,6 +505,7 @@ impl Painter<'_, '_> {
             self.between_columns(id);
         }
         self.formula(id);
+        self.cover(id, &frames);
         self.target(id, &frames);
     }
     /// The lines and the large signs of a formula.
@@ -907,6 +909,14 @@ impl Painter<'_, '_> {
         self.out().items.extend(scene.items);
         self.push(Item::Pop);
         self.push(Item::Pop);
+        let beneath = self.targets.len() as u32;
+        for c in scene.covers {
+            let rect = Rect {
+                at: [c.rect.at[0] + x, c.rect.at[1] + y],
+                size: c.rect.size,
+            };
+            self.add_cover(boxes::common(rect, r), beneath + c.over);
+        }
         for t in scene.targets {
             let rect = Rect {
                 at: [t.rect.at[0] + x, t.rect.at[1] + y],
