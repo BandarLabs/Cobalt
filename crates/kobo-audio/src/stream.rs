@@ -649,9 +649,10 @@ impl Fetching<'_> {
                 }
                 return Next::Fetch(place);
             }
-            if held.at_end(held.runs_out(held.wanted)) {
+            if held.arriving.is_some_and(|at| held.at_end(at)) {
                 // Nothing more will be asked of a connection that has
-                // delivered the end.
+                // delivered the end. One that has not is kept, as a decoder
+                // that looks at the end of a file soon comes back.
                 held.arriving = None;
                 *body = None;
             }
