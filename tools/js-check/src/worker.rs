@@ -86,7 +86,7 @@ pub fn main(arguments: &[String]) -> Result<ExitCode, String> {
 
 /// A panic's place and message on one line, with the place first and short,
 /// because that is what tells one bug in the engine from another.
-fn panicked(panic: &std::panic::PanicHookInfo<'_>) -> String {
+pub fn panicked(panic: &std::panic::PanicHookInfo<'_>) -> String {
     let place = panic.location().map_or(String::new(), |place| {
         let file = place.file();
         let file = file.rfind("/src/").map_or(file, |at| &file[at + 1..]);
@@ -112,6 +112,13 @@ fn one_line(message: &str) -> String {
     line
 }
 
+/// With `COLLECT` in the environment garbage is collected so many times during
+/// each test, at random moments.
+fn collects() -> Option<u32> {
+    let often = std::env::var("COLLECT").ok()?.parse().ok();
+    often.filter(|&n| n > 0)
+}
+
 impl Worker {
     fn test(&mut self, path: &Path, mode: Mode) -> Result<(), Miss> {
         let bytes = std::fs::read(path)
@@ -129,7 +136,20 @@ impl Worker {
         // a worker except in the few tests about the other case.
         vm.agent_can_suspend = !front.has("CanBlockIsFalse");
         modules::install(&mut vm);
+        if let Some(often) = collects() {
+            vm.collect_at_random = Some((source.len() as u64 | 1 << 40, often));
+            // The first time is soon.
+            vm.heap.poll = 0;
+        }
+        // Most tests are alone, and starting nothing costs least.
+        let has_agents = front.includes.iter().any(|f| f == "atomicsHelper.js");
+        if has_agents {
+            crate::agents::install(&mut vm, self.heap, deadline);
+        }
         let outcome = self.judge(&mut vm, path, &source, &front, mode);
+        if has_agents {
+            crate::agents::finish();
+        }
         match outcome {
             Err(Miss::Wrong(_)) if Instant::now() >= deadline => Err(Miss::OutOfTime),
             outcome => outcome,
