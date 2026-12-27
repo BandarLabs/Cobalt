@@ -21,6 +21,10 @@ impl Levels {
     pub fn start(&self, item: usize) -> u32 {
         self.starts[item]
     }
+    /// Whether the paragraph as a whole goes to the left.
+    pub fn is_leftward(&self) -> bool {
+        self.base.is_rtl()
+    }
     fn at(&self, at: u32) -> Level {
         self.all.get(at as usize).copied().unwrap_or(self.base)
     }
@@ -47,8 +51,9 @@ fn marks(bidi: Bidi, leftward: bool) -> (&'static str, &'static str) {
 }
 
 impl Flow {
-    /// Nothing when all goes to the right, which is most of what there is.
-    pub(crate) fn levels(&mut self, items: &[Item], mode: Mode) -> Option<Levels> {
+    /// Nothing when all goes to the right, which is most of what there is. With
+    /// `by_text` the first letter that has a direction tells it for all.
+    pub(crate) fn levels(&mut self, items: &[Item], mode: Mode, by_text: bool) -> Option<Levels> {
         let mut is_plain = !mode.reversed;
         for i in items {
             is_plain &= match i {
@@ -107,6 +112,12 @@ impl Flow {
             true => Level::rtl(),
             false => Level::ltr(),
         };
+        if by_text {
+            let info = BidiInfo::new(&text, None);
+            let base = info.paragraphs.first().map_or(base, |p| p.level);
+            let all = info.levels;
+            return Some(Levels { starts, all, base });
+        }
         let all = BidiInfo::new(&text, Some(base)).levels;
         Some(Levels { starts, all, base })
     }

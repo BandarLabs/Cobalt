@@ -106,8 +106,41 @@ pub fn written(i: i32, kind: &str) -> String {
                 None => i.to_string(),
             }
         }
+        "cjk-ideographic" | "trad-chinese-informal" | "simp-chinese-informal" => spoken(i, true),
+        "japanese-informal" => spoken(i, false),
         _ => i.to_string(),
     }
+}
+/// A number below ten thousand as it is said in Chinese or in Japanese, where
+/// a one before a ten and a gap between digits are not spoken.
+fn spoken(i: i32, chinese: bool) -> String {
+    const DIGITS: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    if i == 0 {
+        return if chinese { "零" } else { "〇" }.into();
+    }
+    let mut out = String::new();
+    let mut gap = false;
+    for (tens, name) in [(1000, "千"), (100, "百"), (10, "十"), (1, "")] {
+        let digit = (i / tens % 10) as usize;
+        if digit == 0 {
+            gap = !out.is_empty();
+            continue;
+        }
+        if gap && chinese {
+            out.push_str(DIGITS[0]);
+        }
+        gap = false;
+        let is_silent = digit == 1
+            && match chinese {
+                true => tens == 10 && out.is_empty(),
+                false => tens > 1,
+            };
+        if !is_silent {
+            out.push_str(DIGITS[digit]);
+        }
+        out.push_str(name);
+    }
+    out
 }
 fn roman(i: i32) -> String {
     const ALL: [(i32, &str); 13] = [
@@ -201,5 +234,18 @@ mod tests {
         assert_eq!(written(1994, "upper-roman"), "MCMXCIV");
         assert_eq!(written(0, "lower-roman"), "0");
         assert_eq!(written(7, "decimal-leading-zero"), "07");
+        let all = [10, 11, 25, 101, 110, 2024].map(|i| written(i, "cjk-ideographic"));
+        assert_eq!(
+            all,
+            [
+                "十",
+                "十一",
+                "二十五",
+                "一百零一",
+                "一百一十",
+                "二千零二十四"
+            ]
+        );
+        assert_eq!(written(1111, "japanese-informal"), "千百十一");
     }
 }

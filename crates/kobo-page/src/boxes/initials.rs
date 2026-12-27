@@ -1,7 +1,7 @@
 //! The first letter of a block, which a style may set apart from the rest.
 
 use super::*;
-use kobo_flow::style::{Display, Look};
+use kobo_flow::style::{Display, Float, Font, Len, Look, Style};
 
 /// The box of a first letter, and the text it was taken from.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -92,6 +92,53 @@ impl Work<'_> {
             self.b.docs.insert(doc, d);
         }
     }
+    /// The looks of a letter that is as high as several lines and stands on the
+    /// last of them, as `initial-letter: 3` asks. The rest flows around it. One
+    /// that is to rise above the first line is left as it is.
+    fn sunk(
+        &mut self,
+        k: cascade::Key,
+        outer: &Dress,
+        own: &Dress,
+    ) -> Option<(Rc<Look>, Rc<Look>)> {
+        let asked = cascade::named(self.vm, k, "initial-letter");
+        let mut asked = asked.split_whitespace().map(|x| x.parse::<f32>().ok());
+        let high = asked.next()??.min(100.0);
+        let deep = asked.next().flatten().unwrap_or(high.floor());
+        if high < 1.0 || deep < high.floor() || own.look.is_out() {
+            return None;
+        }
+        let fonts = &*self.b.fonts.clone()?;
+        let around = &outer.look.style;
+        let m = fonts.metrics(&around.font);
+        let line = around.line_height.unwrap_or(m.line);
+        let capital = |f: &Font| fonts.letters(f).map_or(0.7, |l| l[2]);
+        // From the top of the capitals on the first line to where those on the
+        // last one stand.
+        let rise = (high - 1.0) * line + capital(&around.font) * around.font.size;
+        let mut font = (*own.look.font).clone();
+        font.size = rise / capital(&font).max(0.1);
+        let base = (line - m.ascent - m.descent) / 2.0 + m.ascent + (deep - 1.0) * line;
+        let large = fonts.metrics(&font);
+        let font = Rc::new(font);
+        let of = |s: &Style| Style {
+            font: font.clone(),
+            line_height: Some((2.0 * base - large.ascent + large.descent).max(0.0)),
+            ..s.clone()
+        };
+        let mut look = of(&own.look.style);
+        look.display = Display::Block;
+        if look.float == Float::None {
+            look.float = match around.mode.reversed {
+                true => Float::Right,
+                false => Float::Left,
+            };
+        }
+        if look.size[1] == Len::Auto {
+            look.size[1] = Len::Px((deep * line - 0.1).max(0.0));
+        }
+        Some((Look::new(look), Look::new(of(&own.text.style))))
+    }
     fn set_apart(
         &mut self,
         d: &mut Doc,
@@ -122,22 +169,24 @@ impl Work<'_> {
             Some(&outer),
             None,
         );
+        let sunk = self.sunk((n, which), &outer, &dress);
+        let (look, inner) = sunk.unwrap_or((dress.look.clone(), dress.text.clone()));
         let had = old.made.filter(|m| m[1] == text).map(|m| m[0]);
         let letter = match had {
             Some(i) => {
-                d.flow.set_look(i, dress.look.clone());
+                d.flow.set_look(i, look);
                 i
             }
-            None => d.add(Kind::Box, dress.look.clone(), (n, 4)),
+            None => d.add(Kind::Box, look, (n, 4)),
         };
         let letters = dress.case.of(&letters).into_owned();
         match d.flow.kids(letter).first().copied() {
             Some(k) => {
                 d.flow.set_kind(k, Kind::Text(letters.into()));
-                d.flow.set_look(k, dress.text.clone());
+                d.flow.set_look(k, inner);
             }
             None => {
-                let k = d.add(Kind::Text(letters.into()), dress.text.clone(), (n, 9));
+                let k = d.add(Kind::Text(letters.into()), inner, (n, 9));
                 d.flow.set_kids(letter, vec![k]);
             }
         }

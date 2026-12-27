@@ -8,7 +8,7 @@
 
 use crate::address_with_caret;
 use crate::inline_field::InlineField;
-use kobo_page::control::{wipe, Choice, Control, Keys, Kind};
+use kobo_page::control::{wipe, Choice, Control, Keys, Kind, Suggestion};
 use kobo_page::dates;
 use kobo_page::fill::Entry;
 use kobo_sdk::keyboard::{Keyboard, Typing};
@@ -127,6 +127,9 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 const DAY: f64 = 86_400_000.0;
+/// Of what a page suggests for a field, so many are shown. Each takes the
+/// height of two lines from the page.
+const SUGGESTED: usize = 3;
 /// Years on one screen.
 const YEARS: i32 = 24;
 const COLORS: [(&str, &str); 18] = [
@@ -236,6 +239,11 @@ impl Filling {
         if is("fill-clear") {
             return Did::Over(vec![(node, Entry::Text(String::new()))], Then::Stay);
         }
+        let picked = (0..SUGGESTED).find(|i| is(&format!("fill-suggested-{i}")));
+        if let Some(picked) = picked.and_then(|i| self.suggested().nth(i)) {
+            let entry = Entry::Suggested(picked.value.clone());
+            return Did::Over(vec![(node, entry)], Then::Stay);
+        }
         if let What::Typed(t) = &mut self.what {
             let did = t.press(action, held, &self.control);
             if did == Did::Changed {
@@ -321,6 +329,17 @@ impl Filling {
         }
     }
 
+    /// What the page suggests that goes with what has been typed so far.
+    fn suggested(&self) -> impl Iterator<Item = &Suggestion> {
+        let typed = match &self.what {
+            What::Typed(t) if !t.secret => Some(t.field.text()),
+            _ => None,
+        };
+        let all = self.control.suggestions.iter();
+        // Nobody needs to be told what they have typed in full.
+        all.filter(move |s| typed.is_some_and(|t| s.goes_with(t) && s.value != t))
+    }
+
     // ---- How it looks ----
 
     /// What the page calls the control, or what it is when it does not say.
@@ -370,10 +389,19 @@ impl Filling {
             let shown = address_with_caret(&t.shown());
             builder.field("fill-value", shown, self.control.hint.clone())
         };
-        match &self.complaint {
+        let builder = match &self.complaint {
             Some(why) => builder.secondary(why.clone()),
             None => builder,
+        };
+        let suggested: Vec<_> = self.suggested().take(SUGGESTED).collect();
+        if suggested.is_empty() {
+            return builder;
         }
+        builder.rows(suggested.into_iter().enumerate().map(|(i, s)| {
+            let label = s.label.clone().unwrap_or_default();
+            let name = format!("fill-suggested-{i}");
+            (name, s.value.clone(), label, Glyph::Circle)
+        }))
     }
     /// What stands below the page: keys to move with, and the keyboard.
     pub(crate) fn below(&self, builder: ScreenBuilder, can_paste: bool) -> ScreenBuilder {

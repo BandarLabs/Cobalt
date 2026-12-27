@@ -262,6 +262,19 @@ impl Layers {
 
 /// The number of a pseudo-element, given out as they are met.
 pub fn number(all: &mut Vec<Rc<PseudoElement>>, p: &Rc<PseudoElement>) -> u16 {
+    // Some go by an older name too, and styles for the one are for the other.
+    let newer = match &*p.name {
+        "-webkit-file-upload-button" => Some("file-selector-button"),
+        "-webkit-input-placeholder" => Some("placeholder"),
+        _ => None,
+    };
+    let p = &match newer {
+        Some(name) => Rc::new(PseudoElement {
+            name: name.into(),
+            arg: p.arg.clone(),
+        }),
+        None => p.clone(),
+    };
     let at = all.iter().position(|x| x == p).unwrap_or_else(|| {
         all.push(p.clone());
         all.len() - 1

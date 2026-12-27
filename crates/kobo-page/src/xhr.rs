@@ -557,6 +557,7 @@ fn send(vm: &mut Vm, c: &Call) -> Res<Value> {
             Credentials::SameOrigin
         },
         watched: x.watched,
+        initiator: "xmlhttprequest",
         ..Ask::get(url)
     };
     if x.sync {

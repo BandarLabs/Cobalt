@@ -2,7 +2,7 @@
 //! few of them, but one that ends in a panic would close the whole program.
 
 use super::*;
-use crate::scene::{Glyph, Run, Stick};
+use crate::scene::{Glyph, Lean, Run, Stick, Tint, TintStep};
 use crate::trials;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -156,7 +156,28 @@ impl Dice {
             clip: self.is(3).then(|| self.shape()),
             opacity: self.is(3).then(|| self.number() / 40.0),
             matrix: self.is(3).then(|| self.numbers()),
+            lean: self.is(4).then(|| Lean {
+                at: self.numbers(),
+                by: self.numbers(),
+            }),
             filter: self.is(4).then(|| self.numbers()),
+            tint: self.is(4).then(|| {
+                let mut mix = [0.0; 20];
+                mix.iter_mut().for_each(|m| *m = self.number());
+                let curves = [
+                    vec![self.number(), self.number()],
+                    vec![],
+                    vec![],
+                    vec![0.5],
+                ];
+                let one = |step| Tint {
+                    steps: vec![step],
+                    linear: self.is(2),
+                };
+                [TintStep::Mix(mix), TintStep::Curves(curves)]
+                    .map(one)
+                    .into()
+            }),
             blur: if self.is(4) { self.number() } else { 0.0 },
             shadow: self.is(4).then(|| DropShadow {
                 offset: self.numbers(),

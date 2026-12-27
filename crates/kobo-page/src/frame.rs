@@ -1044,6 +1044,7 @@ fn go_as(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>, stand: O
     let own = vm.in_realm(from, crate::windows::address);
     let mut request = Request::get(&url.without_fragment());
     request.rank = Rank::Later;
+    request.initiator = "iframe";
     request.method = to.method;
     request.body = to.body;
     if let Some(kind) = to.content_type {

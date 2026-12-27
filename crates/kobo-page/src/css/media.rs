@@ -838,7 +838,9 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names) -> Option<bool> {
                 "font-format" => yes(["opentype", "truetype", "woff", "woff2"].iter().any(
                     |w| matches!(inner.peek(), Some(Token::Ident(s)) if s.eq_ignore_ascii_case(w)),
                 )),
-                "font-tech" | "at-rule" => yes(false),
+                "font-tech" => yes(matches!(inner.peek(), Some(Token::Ident(s))
+                    if crate::fonts::read::is_tech(s))),
+                "at-rule" => yes(false),
                 _ => {
                     cur.at = from;
                     None
@@ -989,7 +991,7 @@ mod tests {
         for (name, value) in [
             ("offset-path", "none"),
             ("Offset", "path('M0 0h9')"),
-            ("-webkit-user-select", "none"),
+            ("image-orientation", "none"),
             ("background-image", "element(#a)"),
         ] {
             assert!(!declaration(name, value), "{name}: {value}");

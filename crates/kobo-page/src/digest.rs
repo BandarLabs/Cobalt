@@ -121,6 +121,23 @@ impl Sha {
             _ => None,
         }
     }
+    pub fn name(self) -> &'static str {
+        match self {
+            Sha::One => "SHA-1",
+            Sha::S256 => "SHA-256",
+            Sha::S384 => "SHA-384",
+            Sha::S512 => "SHA-512",
+        }
+    }
+    /// Bits of a digest, and of what is digested at once.
+    pub fn sizes(self) -> (usize, usize) {
+        match self {
+            Sha::One => (160, 512),
+            Sha::S256 => (256, 512),
+            Sha::S384 => (384, 1024),
+            Sha::S512 => (512, 1024),
+        }
+    }
 }
 
 /// The data in whole blocks: what is left over gets a one, zeros and the

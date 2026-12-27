@@ -1,0 +1,196 @@
+//! Which letter of the page is at a place in view, for pages that say what a
+//! word means when it is touched, or let a reader write beside it.
+
+use crate::conv;
+use crate::geometry::{ask, topmost};
+use crate::idl::{illegal_this, new_object, op, ro, Interface, Method, INTERFACE};
+use crate::layout;
+use crate::page::{page, wrap};
+use crate::rect::Rect;
+use kobo_dom::NodeId;
+use kobo_js::{Call, Res, Value, Vm};
+
+/// So many nodes below the element at the place are looked through.
+const LOOKED_AT: usize = 5000;
+
+struct Caret(NodeId, u32);
+crate::idl::plain_data!(Caret);
+
+pub static CARET_POSITION: Interface = Interface {
+    name: "CaretPosition",
+    attrs: &[ro("offsetNode", get).with(0), ro("offset", get).with(1)],
+    methods: &[op("getClientRect", 0, |vm, c| {
+        let Some(&Caret(n, at)) = vm.host_data::<Caret>(c.this) else {
+            return illegal_this(vm);
+        };
+        Ok(match bar(vm, n, at) {
+            Some(r) => crate::rect::object(vm, r),
+            None => Value::NULL,
+        })
+    })],
+    ..INTERFACE
+};
+fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let Some(&Caret(n, at)) = vm.host_data::<Caret>(c.this) else {
+        return illegal_this(vm);
+    };
+    Ok(match c.data {
+        0 => wrap(vm, n),
+        _ => Value::num(f64::from(at)),
+    })
+}
+/// The place before a letter, which is as wide as nothing.
+fn bar(vm: &mut Vm, n: NodeId, at: u32) -> Option<Rect> {
+    layout::refresh_for_script(vm);
+    if !page(vm).dom.is_text(n) {
+        let r = ask(vm, |b, p| b.border(p, n))??;
+        return Some(Rect::new(r.x, r.y, 0.0, r.height));
+    }
+    let before = ask(vm, |b, p| b.text_rects(p, n, 0, at))?;
+    if let Some(r) = before.last() {
+        return Some(Rect::new(r.x + r.width, r.y, 0.0, r.height));
+    }
+    let r = *ask(vm, |b, p| b.text_rects(p, n, at, at + 1))?.first()?;
+    Some(Rect::new(r.x, r.y, 0.0, r.height))
+}
+
+/// For documents.
+pub const METHODS: &[Method] = &[
+    op("caretPositionFromPoint", 2, |vm, c| {
+        crate::idl::need(vm, c, 2)?;
+        let Some((n, at)) = find(vm, c)? else {
+            return Ok(Value::NULL);
+        };
+        let o = new_object(vm, &CARET_POSITION, Caret(n, at));
+        page(vm).hold(o, move |v| v.push(n));
+        Ok(o.into())
+    }),
+    op("caretRangeFromPoint", 0, |vm, c| {
+        let found = find(vm, c)?;
+        Ok(found.map_or(Value::NULL, |p| crate::range::new_range(vm, p, p).into()))
+    })
+    .with(1),
+];
+
+fn find(vm: &mut Vm, c: &Call) -> Res<Option<(NodeId, u32)>> {
+    let mut place = [0.0; 2];
+    for (i, p) in place.iter_mut().enumerate() {
+        let v = c.arg(vm, i);
+        // Only one of the two methods may be asked without a place.
+        if !v.is_undefined() || c.data == 0 {
+            *p = conv::double(vm, v)?;
+        }
+    }
+    let [x, y] = place;
+    let Some(top) = topmost(vm, c, (x, y))? else {
+        return Ok(None);
+    };
+    let dom = &page(vm).dom;
+    // What is within these is not the page's to see.
+    let is_field = ["input", "textarea", "select"]
+        .iter()
+        .any(|&t| dom.is_html(top, &t.into()));
+    if is_field || dom.element(top).is_some_and(|e| e.shadow.is_some()) {
+        let parent = dom.node(top).parent;
+        return Ok(parent.map(|p| (p, dom.index_of(top))));
+    }
+    let texts: Vec<NodeId> = dom
+        .descendants(top)
+        .take(LOOKED_AT)
+        .filter(|&n| dom.is_text(n))
+        .collect();
+    let found = ask(vm, |b, p| {
+        // The nearest line, those at the same height first.
+        let off = |from: f64, to: f64, at: f64| (from - at).max(at - to).max(0.0);
+        let mut best: Option<((f64, f64), NodeId, Rect)> = None;
+        for n in texts {
+            for r in b.text_rects(p, n, 0, u32::MAX) {
+                let far = (off(r.y, r.y + r.height, y), off(r.x, r.x + r.width, x));
+                if best.as_ref().is_none_or(|b| far < b.0) {
+                    best = Some((far, n, r));
+                }
+            }
+        }
+        let (_, n, line) = best?;
+        // How much of that line the text takes when it ends before a letter.
+        let from_right = std::cell::Cell::new(false);
+        let reach = |to: u32| -> f64 {
+            let all = b.text_rects(p, n, 0, to);
+            let Some(r) = all.last().filter(|r| r.y + r.height > line.y + 0.5) else {
+                return -1.0;
+            };
+            if r.y > line.y + line.height - 0.5 {
+                return f64::INFINITY;
+            }
+            // The whole line says nothing about where it begins.
+            if r.width < line.width - 0.5 {
+                from_right.set((r.x - line.x).abs() > 0.5);
+            }
+            r.width
+        };
+        let goal = || match from_right.get() {
+            true => line.x + line.width - x,
+            false => x - line.x,
+        };
+        let (mut low, mut high) = (0, p.dom.length(n));
+        reach(high.min(1));
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let taken = reach(middle);
+            match taken < goal() {
+                true => low = middle + 1,
+                false => high = middle,
+            }
+        }
+        // Whichever side of the letter is nearer.
+        let (before, after) = (reach(low.saturating_sub(1)), reach(low));
+        let goal = goal();
+        let is_nearer = low > 0 && (goal - before.max(0.0)).abs() < (after - goal).abs();
+        Some((n, if is_nearer { low - 1 } else { low }))
+    });
+    Ok(Some(found.flatten().unwrap_or((top, 0))))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::live::{LivePage, Options};
+    use std::rc::Rc;
+
+    fn page_of(html: &str) -> LivePage {
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://example.org/", options, net);
+        p.read(html);
+        p
+    }
+
+    #[test]
+    fn a_page_is_told_which_letter_is_at_a_place() {
+        let mut p = page_of(
+            "<style>body{margin:0;font:16px/20px serif;width:120px}</style>\
+             <p id=a style='margin:0'>one two three <b>four five six</b> seven eight</p>\
+             <p id=r dir=rtl style='margin:0'>\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}</p><input id=i>",
+        );
+        _ = p.eval(
+            "const all = t => { const r = document.createRange(); let bad = 0; \
+             for (let i = 0; i < t.length; i++) { r.setStart(t, i); r.setEnd(t, i + 1); \
+             const b = r.getBoundingClientRect(); if (b.width < 2) continue; \
+             for (const [part, to] of [[0.2, i], [0.8, i + 1]]) { \
+               const at = r.startContainer.parentNode.dir == 'rtl' ? 1 - part : part; \
+               const c = document.caretPositionFromPoint(b.x + b.width * at, b.y + 9); \
+               if (c.offsetNode != t || c.offset != to) bad++; } } return bad }",
+        );
+        let bad =
+            "[a.firstChild, a.childNodes[1].firstChild, a.lastChild, r.firstChild].map(all).join()";
+        assert_eq!(p.eval(bad).as_deref(), Ok("0,0,0,0"));
+        let other =
+            "const c = document.caretPositionFromPoint(5, i.getBoundingClientRect().y + 5); \
+             const s = document.caretRangeFromPoint(1, 5); \
+             [c.offsetNode == document.body, c.offset, s.collapsed, s.startOffset, \
+              document.caretPositionFromPoint(-1, 5), c instanceof CaretPosition].join()";
+        assert_eq!(p.eval(other).as_deref(), Ok("true,2,true,0,,true"));
+    }
+}

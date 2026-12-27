@@ -448,7 +448,7 @@ fn cuts(scene: &Scene, height: f32, at: f32) -> Vec<f32> {
     lines.retain(|[from, to]| to - from < height * LINE);
     // Not in the middle of a line either. And pages scroll a dot or two for
     // reasons that have to do with phones.
-    let at = cut(&lines, at, 0.0).unwrap_or(at);
+    let at = cut(&lines, height * LINE, at, 0.0).unwrap_or(at);
     let mut at = Some(at).filter(|at| *at > height * LINE && *at < scene.size[1] - 0.5);
     let mut tops = vec![0.0];
     let mut top = 0.0;
@@ -464,8 +464,8 @@ fn cuts(scene: &Scene, height: f32, at: f32) -> Vec<f32> {
             break;
         }
         let least = end - height * EMPTY;
-        top = cut(&whole, end, least)
-            .or_else(|| cut(&lines, end, least))
+        top = cut(&whole, height * EMPTY, end, least)
+            .or_else(|| cut(&lines, height * LINE, end, least))
             .unwrap_or(end);
         tops.push(top);
     }
@@ -474,7 +474,9 @@ fn cuts(scene: &Scene, height: f32, at: f32) -> Vec<f32> {
 
 /// The last place up to `end` that goes through none of `whole`, unless that is
 /// above `least`.
-fn cut(whole: &[[f32; 2]], end: f32, least: f32) -> Option<f32> {
+///
+/// They are in the order of their tops, and none is as tall as `tallest`.
+fn cut(whole: &[[f32; 2]], tallest: f32, end: f32, least: f32) -> Option<f32> {
     let mut place = end;
     // From the last that begins above the cut backwards. What it goes through
     // moves it up, and then it may go through something else.
@@ -482,6 +484,10 @@ fn cut(whole: &[[f32; 2]], end: f32, least: f32) -> Option<f32> {
         .iter()
         .rev()
     {
+        // No other reaches down to it.
+        if *from + tallest < place {
+            break;
+        }
         if *to > place + 0.5 && *from < place {
             place = *from;
         }

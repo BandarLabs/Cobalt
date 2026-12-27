@@ -176,7 +176,7 @@ fn ask(r: &Request) -> Result<Answer, String> {
         }
         if status < 307 {
             method = "GET".into();
-            body.clear();
+            body = Default::default();
         }
         url = Url::parse(&to, None).ok_or("a redirect to nowhere")?;
     }

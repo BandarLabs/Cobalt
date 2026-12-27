@@ -6,6 +6,7 @@
 //! of calls goes, so what is still to be painted is kept in a list.
 
 use super::boxes::{self, Frame};
+use super::depth::Moved;
 use super::pictures::{Art, For, Gallery, Of};
 use super::read::{self, Size};
 use super::skin::{self, get, Area, Fit, Skin, P};
@@ -220,8 +221,12 @@ impl Painter<'_, '_> {
         let c = self.clip_of(id);
         self.go_to(c);
         let skin = self.skin(id);
+        let moved = self.moved(id, &skin);
+        if moved.is_away {
+            return;
+        }
         let stick = self.stick_of(id);
-        let mut layer = self.layer(id, &skin);
+        let mut layer = self.layer(id, &skin, moved);
         if stick.is_some() {
             layer.get_or_insert_with(Layer::default).stick = stick;
         }
@@ -263,7 +268,21 @@ impl Painter<'_, '_> {
         let (mut below, mut above) = (Vec::new(), Vec::new());
         if whole {
             let mut all = self.lifted(id);
-            all.sort_by_key(|x| x.0);
+            if self.has_space(id) {
+                // The nearest is over the others there, whatever their order.
+                let own = self.nearness(id);
+                let mut near: Vec<_> = all
+                    .into_iter()
+                    .map(|x| (self.nearness(x.1) - own, x))
+                    .collect();
+                near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1 .0.cmp(&b.1 .0)));
+                all = near
+                    .into_iter()
+                    .map(|(far, (_, i, whole))| (if far < -0.01 { -1 } else { 0 }, i, whole))
+                    .collect();
+            } else {
+                all.sort_by_key(|x| x.0);
+            }
             for (z, id, whole) in all {
                 let list = if z < 0 { &mut below } else { &mut above };
                 list.push(Work::Context(id, whole));
@@ -290,9 +309,9 @@ impl Painter<'_, '_> {
         Some(hold.on_page())
     }
     /// What is painted as one because of how it is changed as a whole.
-    fn layer(&mut self, id: Id, skin: &Skin) -> Option<Layer> {
+    fn layer(&mut self, id: Id, skin: &Skin, moved: Moved) -> Option<Layer> {
         let e = skin.effects.as_ref();
-        if e.is_none() && skin.mask.is_empty() && skin.stencil.is_none() {
+        if e.is_none() && moved.matrix.is_none() && skin.mask.is_empty() && skin.stencil.is_none() {
             return None;
         }
         let f = self.frames(id).first().copied().unwrap_or_default();
@@ -300,11 +319,10 @@ impl Painter<'_, '_> {
         let mut l = Layer::default();
         if let Some(e) = e {
             l.opacity = (e.opacity < 1.0).then_some(e.opacity);
-            // Moves are not for what runs along lines.
-            if !self.d.is_in_lines(id) {
-                l.matrix = e.transform.as_ref().and_then(|t| t.matrix(r.at, r.size));
-            }
+            l.matrix = moved.matrix;
+            l.lean = moved.lean;
             l.filter = e.filter;
+            l.tint.clone_from(&e.tint);
             l.blend = e.blend;
             // What is cut away casts none, and it is cut away itself.
             l.blur = e.blur;
@@ -862,7 +880,9 @@ impl Painter<'_, '_> {
         let r = f.area(Area::Content);
         let mut p = Painter::new(self.vm, self.tree, d, self.fonts, r.size, self.depth + 1);
         p.doc = doc;
-        p.run();
+        // If that is broken off, so is this one at its next step, and nobody
+        // is given what has come out, see `LivePage::unless`.
+        _ = p.run();
         let has_ground = p.canvas.is_some();
         let scene = p.done();
         let [x, y] = r.at;

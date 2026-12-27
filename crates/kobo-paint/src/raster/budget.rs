@@ -225,6 +225,7 @@ enum Kind {
 fn kind(layer: &Layer, space: &Space) -> Kind {
     let is_still = |m: &[f32; 6]| space.with(m).is_some();
     if !layer.matrix.as_ref().is_none_or(is_still)
+        || layer.lean.is_some()
         || layer.stick.is_some()
         || layer.corners.is_some()
     {
@@ -233,6 +234,7 @@ fn kind(layer: &Layer, space: &Space) -> Kind {
     let spreads = layer.shadow.is_some() || layer.blur > 0.0;
     let is_own = layer.opacity.is_some_and(|o| o < 1.0)
         || layer.filter.is_some()
+        || layer.tint.is_some()
         || layer.mask.is_some()
         || layer.blend != Blend::Normal;
     if spreads || is_own {
@@ -350,7 +352,8 @@ pub fn seen(items: &[&Item], space: &Space, screen: &Area) -> (Vec<Option<Area>>
                 let Item::Push(layer) = items[start] else {
                     return (out, any_deep);
                 };
-                let inner = layer.matrix.as_ref().and_then(|m| space.with(m));
+                let still = layer.matrix.as_ref().filter(|_| layer.lean.is_none());
+                let inner = still.and_then(|m| space.with(m));
                 let inner = inner.unwrap_or(space);
                 let (around, limit, whole) = match kind(layer, &inner) {
                     Kind::Plain(l, w) => (None, limit.and(&l), whole.and(&w)),

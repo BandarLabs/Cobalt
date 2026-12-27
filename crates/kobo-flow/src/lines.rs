@@ -4,7 +4,7 @@ use crate::block::{shows_all, Ended, Run, Strut};
 use crate::ends::Limit;
 use crate::held::MARK;
 use crate::order::Levels;
-use crate::style::{Breaks, Clear, Display, Stands, TextAlign, VerticalAlign};
+use crate::style::{Bidi, Breaks, Clear, Display, Justify, Stands, TextAlign, VerticalAlign};
 use crate::text::{self, Kind as Piece_, Piece};
 use crate::{Ask, Edges, End, Flow, Fragment, Got, Id, Kind, Len, Room};
 use std::rc::Rc;
@@ -365,7 +365,9 @@ impl Flow {
             l => self.len(l, Some(run.line)).unwrap_or(0.0),
         };
         let mut line = Line {
-            levels: self.levels(items, run.mode).map(Rc::new),
+            levels: self
+                .levels(items, run.mode, owner.bidi == Bidi::Plaintext)
+                .map(Rc::new),
             ..Line::default()
         };
         let mut chance: Option<Chance> = None;
@@ -1167,9 +1169,20 @@ impl Flow {
         }
         let align = match (is_last, owner.align_last, owner.align) {
             _ if owner.display == Display::RubyText => TextAlign::Around,
+            (false, _, TextAlign::Justify) if owner.justify == Justify::None => TextAlign::Start,
             (true, Some(a), _) => a,
             (true, None, TextAlign::Justify) => TextAlign::Start,
             (.., a) => a,
+        };
+        // A paragraph that goes by its own letters may begin at the other side.
+        let is_turned = line
+            .levels
+            .as_ref()
+            .is_some_and(|l| l.is_leftward() != run.mode.reversed);
+        let align = match align {
+            TextAlign::Start if is_turned => TextAlign::End,
+            TextAlign::End if is_turned => TextAlign::Start,
+            a => a,
         };
         let share = match align {
             TextAlign::Start | TextAlign::Justify | TextAlign::Around => 0.0,
@@ -1234,7 +1247,15 @@ impl Flow {
         let fonts = self.fonts.clone();
         let base = *text::metrics(&*fonts, &owner);
         let dot = self.dot;
-        let half = |look: &crate::Look| text::around(&*fonts, look, dot);
+        let half = |look: &crate::Look| {
+            let (up, down) = text::around(&*fonts, look, dot);
+            if look.marks == [0.0; 2] {
+                return (up, down);
+            }
+            let m = text::metrics(&*fonts, look);
+            let [over, under] = look.marks;
+            (up.max(m.ascent + over), down.max(m.descent + under))
+        };
         // In documents of old only boxes that have text of their own make a
         // line higher, and that goes for the block it is in too.
         let is_old = self.old;
@@ -1385,7 +1406,11 @@ impl Flow {
             if text.is_ascii() || look.line_height.is_some() || is_above {
                 continue;
             }
-            if let Some((up, down)) = fonts.borrowed(&look.font, text) {
+            if let Some((mut up, mut down)) = fonts.borrowed(&look.font, text) {
+                if look.mode.vertical {
+                    up = (up + down) / 2.0;
+                    down = up;
+                }
                 let s = p.inside.map_or(Stand::default(), |b| stands[b]);
                 let g = &mut groups[s.loose.map_or(0, |l| l.0)];
                 g.0 = g.0.max(up - s.shift);
@@ -1426,7 +1451,32 @@ impl Flow {
         // Room between letters of scripts without spaces, by where the second
         // one begins.
         let mut between: Vec<f32> = Vec::new();
-        if matches!(align, TextAlign::Justify | TextAlign::Around) {
+        let by_letter = align == TextAlign::Justify && owner.justify == Justify::Letters;
+        if by_letter {
+            // Room goes between all signs, whatever they are.
+            for p in &line.parts {
+                let (from, to) = match p.what {
+                    What::Text { from, to } => (from, to),
+                    What::Space { .. } if p.width > 0.0 => (0, 0),
+                    _ => continue,
+                };
+                between.push(p.x);
+                let Kind::Text(t) = &self.node(p.id).kind else {
+                    continue;
+                };
+                let t = &t[from as usize..to as usize];
+                let mut at = 0;
+                while at < t.len() {
+                    at += crate::clusters::end(&t[at..]).max(1);
+                    if at < t.len() {
+                        between.push(p.x + self.width_of(p.id, from, from + at as u32));
+                    }
+                }
+            }
+            between.sort_by(f32::total_cmp);
+            // There is none before the first.
+            between = between.split_off(1.min(between.len()));
+        } else if matches!(align, TextAlign::Justify | TextAlign::Around) {
             for (i, p) in line.parts.iter().enumerate() {
                 if let (Some(q), What::Text { from, .. }) = (i.checked_sub(1), p.what) {
                     let q = line.parts[q];
@@ -1436,7 +1486,8 @@ impl Flow {
                         _ => None,
                     };
                     if let (Some(a), Some(b)) = (last, first) {
-                        if text::is_wide(a) || text::is_wide(b) {
+                        let by_word = owner.justify == Justify::Words;
+                        if !by_word && (text::is_wide(a) || text::is_wide(b)) {
                             between.push(p.x);
                         }
                     }
@@ -1622,6 +1673,7 @@ impl Flow {
                 to,
                 base: y + m.ascent,
                 stretch,
+                by_letter,
                 leftward,
                 end,
             });

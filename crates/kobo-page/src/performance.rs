@@ -8,6 +8,7 @@ use crate::idl::{
     construct, illegal_this, members, need, new_object, op, ro, single, this_single, Interface,
     INTERFACE,
 };
+use crate::net::Trip;
 use crate::page::{page, Part};
 use kobo_dom::Text;
 use kobo_js::data::HostData;
@@ -20,6 +21,7 @@ struct Entry {
     start: f64,
     duration: f64,
     detail: Value,
+    trip: Option<Box<Trip>>,
 }
 impl HostData for Entry {
     fn as_any(&self) -> &dyn Any {
@@ -87,6 +89,11 @@ struct Timeline {
     moments: [f64; 6],
     entries: Vec<Obj>,
     observers: Vec<Obj>,
+    /// What was loaded, when it began and when it was there. Hardly a page asks,
+    /// so entries are only made of them when one does.
+    trips: Vec<(Trip, f64, f64)>,
+    /// How many entries for them there may be, unless the page says otherwise.
+    most: Option<usize>,
     /// Whether the observers are about to be told.
     telling: bool,
     /// `performance`, its `timing` and `navigation`, and the kinds of entries.
@@ -120,7 +127,200 @@ pub fn note(vm: &mut Vm, what: Moment) {
     }
 }
 
-const KINDS: &[&str] = &["mark", "measure", "navigation"];
+const KINDS: &[&str] = &["mark", "measure", "navigation", "resource"];
+/// So many things that were loaded are kept for a page that has not said how
+/// many it wants.
+const TRIPS: usize = 250;
+
+/// Something that the page asked for is there.
+pub fn went(vm: &mut Vm, t: Trip) {
+    vm.in_realm(t.realm, |vm| {
+        if page(vm).document.is_none() && !crate::workers::is_worker(vm) {
+            return;
+        }
+        let end = page(vm).time();
+        let took = kobo_js::clock::now().saturating_duration_since(t.start);
+        let start = (end - took.as_secs_f64() * 1e3).max(0.0);
+        let p = part(vm);
+        // Times are told in steps, so of two that were asked for within one,
+        // the later could seem to be the earlier.
+        let before = p.trips.last().filter(|b| b.0.start <= t.start);
+        let start = before.map_or(start, |b| start.max(b.1)).min(end);
+        let made = p.entries.len();
+        if made + p.trips.len() < p.most.unwrap_or(TRIPS) {
+            p.trips.push((t, start, end));
+        }
+        let mut all = p.observers.clone().into_iter();
+        let waits = |vm: &mut Vm, o: Obj| {
+            let o = vm.host_data::<Observer>(o.into());
+            o.is_some_and(|o| o.kinds.iter().any(|k| k == "resource"))
+        };
+        if all.any(|o| waits(vm, o)) {
+            make_trips(vm);
+        }
+    });
+}
+fn make_trips(vm: &mut Vm) {
+    for (t, start, end) in std::mem::take(&mut part(vm).trips) {
+        let e = Entry {
+            kind: "resource",
+            name: conv::from_utf8(t.url.as_bytes()),
+            start,
+            duration: end - start,
+            detail: Value::NULL,
+            trip: Some(Box::new(t)),
+        };
+        let o = new_object(vm, &PERFORMANCE_RESOURCE_TIMING, e);
+        _ = add(vm, o);
+    }
+}
+/// What there is to say of how something was loaded. All moments before the
+/// answer are the first one: the network is another program's work.
+fn trip(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let e = entry_of(vm, c.this)?;
+    let (start, end) = (e.start, e.start + e.duration);
+    let Some(t) = &e.trip else {
+        let line = match c.data {
+            15 => own_server_timing(vm),
+            _ => String::new(),
+        };
+        return Ok(match c.data {
+            10 => vm.new_str("navigation"),
+            11..=13 => vm.new_str(""),
+            14 => vm.new_str("non-blocking"),
+            15 => all_served(vm, &line)?,
+            _ => Value::ZERO,
+        });
+    };
+    let size = |more: usize| if t.open { (t.size + more) as f64 } else { 0.0 };
+    let text = match c.data {
+        0 => return Ok(Value::ZERO),
+        1 => return Ok(Value::num(start)),
+        2 => return Ok(Value::num(if t.open { start } else { 0.0 })),
+        3 => {
+            let waited = t.head.map(|h| h.saturating_duration_since(t.start));
+            let at = waited
+                .filter(|_| t.open)
+                .map(|w| start + w.as_secs_f64() * 1e3);
+            // Whole tenths, as all times here.
+            let at = at.map_or(0.0, |a| ((a * 10.0).floor() / 10.0).clamp(start, end));
+            return Ok(Value::num(at));
+        }
+        4 => return Ok(Value::num(end)),
+        // The size of the head is said to be this, as nobody is to learn it.
+        5 => return Ok(Value::num(if t.size > 0 { size(300) } else { 0.0 })),
+        6 => return Ok(Value::num(size(0))),
+        7 => return Ok(Value::from_u32(if t.open { t.status.into() } else { 0 })),
+        10 => t.initiator.to_string(),
+        13 => t.kind.clone().unwrap_or_default(),
+        14 => "non-blocking".into(),
+        15 => {
+            let line = t.server.clone().unwrap_or_default();
+            return all_served(vm, &line);
+        }
+        _ => String::new(),
+    };
+    Ok(vm.new_str(&text))
+}
+/// What the server of the page in front has said.
+fn own_server_timing(vm: &mut Vm) -> String {
+    if vm.realm() != crate::windows::MAIN {
+        return String::new();
+    }
+    let all = page(vm).options.headers.iter();
+    let all = all.filter(|h| h.0.eq_ignore_ascii_case("server-timing"));
+    let all: Vec<&str> = all.map(|h| &*h.1).collect();
+    all.join(",")
+}
+fn all_served(vm: &mut Vm, line: &str) -> Res<Value> {
+    let all = server_timing(line).into_iter().map(|s| {
+        let o = new_object(vm, &PERFORMANCE_SERVER_TIMING, s);
+        vm.root(o.into());
+        o.into()
+    });
+    let all = all.collect();
+    conv::frozen(vm, all)
+}
+
+/// What a server says of its own work: a name, how long it took and a word
+/// about it.
+struct Served(String, f64, String);
+crate::idl::plain_data!(Served);
+pub static PERFORMANCE_SERVER_TIMING: Interface = Interface {
+    name: "PerformanceServerTiming",
+    attrs: &[
+        ro("name", served).with(0),
+        ro("duration", served).with(1),
+        ro("description", served).with(2),
+    ],
+    methods: &[op("toJSON", 0, |vm, c| {
+        served(vm, c)?;
+        json(vm, c.this, &["name", "duration", "description"])
+    })],
+    ..INTERFACE
+};
+fn served(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let Some(s) = vm.host_data::<Served>(c.this) else {
+        return illegal_this(vm);
+    };
+    let text = match c.data {
+        0 => s.0.clone(),
+        1 => return Ok(Value::num(s.1)),
+        _ => s.2.clone(),
+    };
+    Ok(vm.new_str(&text))
+}
+/// Reads a `Server-Timing` header.
+fn server_timing(line: &str) -> Vec<Served> {
+    let mut all = Vec::new();
+    for one in parts(line, ',') {
+        let mut parts = parts(one, ';').into_iter();
+        let name = parts.next().unwrap_or("").trim();
+        if name.is_empty() {
+            continue;
+        }
+        let (mut took, mut about) = (None, None);
+        for p in parts {
+            let (key, value) = p.split_once('=').unwrap_or((p, ""));
+            let value = value.trim();
+            let value = match value.strip_prefix('"') {
+                Some(v) => {
+                    let mut out = String::new();
+                    let mut signs = v.chars();
+                    while let Some(c) = signs.next().filter(|&c| c != '"') {
+                        out.extend(if c == '\\' { signs.next() } else { Some(c) });
+                    }
+                    out
+                }
+                None => value.split_whitespace().next().unwrap_or("").into(),
+            };
+            match &*key.trim().to_ascii_lowercase() {
+                "dur" if took.is_none() => took = Some(value.parse().unwrap_or(0.0)),
+                "desc" if about.is_none() => about = Some(value),
+                _ => {}
+            }
+        }
+        let (took, about) = (took.unwrap_or(0.0), about.unwrap_or_default());
+        all.push(Served(name.into(), took, about));
+    }
+    all
+}
+/// What stands between signs of a kind that are not in quotes.
+fn parts(line: &str, at: char) -> Vec<&str> {
+    let (mut quoted, mut escaped) = (false, false);
+    line.split(move |c: char| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match c {
+            '"' => quoted = !quoted,
+            '\\' if quoted => escaped = true,
+            _ => {}
+        }
+        c == at && !quoted
+    })
+    .collect()
+}
 
 pub static PERFORMANCE: Interface = Interface {
     name: "Performance",
@@ -157,14 +357,23 @@ pub static PERFORMANCE: Interface = Interface {
         op("clearMarks", 0, clear).with(0),
         op("measure", 1, measure),
         op("clearMeasures", 0, clear).with(1),
-        // Nothing is kept about single requests, so there is nothing to do.
         op("clearResourceTimings", 0, |vm, c| {
             this_single(vm, c, &PERFORMANCE)?;
+            part(vm).trips.clear();
+            let mut list = std::mem::take(&mut part(vm).entries);
+            list.retain(|&o| {
+                let e = vm.host_data::<Entry>(o.into());
+                e.is_some_and(|e| e.kind != "resource")
+            });
+            part(vm).entries = list;
             Ok(Value::UNDEFINED)
         }),
         op("setResourceTimingBufferSize", 1, |vm, c| {
             this_single(vm, c, &PERFORMANCE)?;
             need(vm, c, 1)?;
+            let most = c.arg(vm, 0);
+            let most = conv::unsigned_long(vm, most)?;
+            part(vm).most = Some(most as usize);
             Ok(Value::UNDEFINED)
         }),
         op("toJSON", 0, |vm, c| {
@@ -203,29 +412,33 @@ pub static PERFORMANCE_MEASURE: Interface = Interface {
     methods: &[op("toJSON", 0, entry_json)],
     ..INTERFACE
 };
-/// How the page itself was loaded. The network is another program's work, so
-/// its times are not known here and stay zero.
+/// How something was loaded, or the page itself.
 pub static PERFORMANCE_RESOURCE_TIMING: Interface = Interface {
     name: "PerformanceResourceTiming",
     parent: Some(&PERFORMANCE_ENTRY),
     attrs: &[
-        ro("initiatorType", |vm, _| Ok(vm.new_str("navigation"))),
-        ro("nextHopProtocol", |vm, _| Ok(vm.new_str(""))),
-        ro("workerStart", zero),
-        ro("redirectStart", zero),
-        ro("redirectEnd", zero),
-        ro("fetchStart", zero),
-        ro("domainLookupStart", zero),
-        ro("domainLookupEnd", zero),
-        ro("connectStart", zero),
-        ro("connectEnd", zero),
-        ro("secureConnectionStart", zero),
-        ro("requestStart", zero),
-        ro("responseStart", zero),
-        ro("responseEnd", zero),
-        ro("transferSize", zero),
-        ro("encodedBodySize", zero),
-        ro("decodedBodySize", zero),
+        ro("initiatorType", trip).with(10),
+        ro("deliveryType", trip).with(11),
+        ro("nextHopProtocol", trip).with(12),
+        ro("renderBlockingStatus", trip).with(14),
+        ro("workerStart", trip).with(0),
+        ro("redirectStart", trip).with(0),
+        ro("redirectEnd", trip).with(0),
+        ro("fetchStart", trip).with(1),
+        ro("domainLookupStart", trip).with(2),
+        ro("domainLookupEnd", trip).with(2),
+        ro("connectStart", trip).with(2),
+        ro("connectEnd", trip).with(2),
+        ro("secureConnectionStart", trip).with(2),
+        ro("requestStart", trip).with(2),
+        ro("responseStart", trip).with(3),
+        ro("responseEnd", trip).with(4),
+        ro("transferSize", trip).with(5),
+        ro("encodedBodySize", trip).with(6),
+        ro("decodedBodySize", trip).with(6),
+        ro("responseStatus", trip).with(7),
+        ro("contentType", trip).with(13),
+        ro("serverTiming", trip).with(15),
     ],
     methods: &[op("toJSON", 0, entry_json)],
     ..INTERFACE
@@ -412,6 +625,8 @@ fn entry_json(vm: &mut Vm, c: &Call) -> Res<Value> {
     if kind == "navigation" {
         let more = [&PERFORMANCE_RESOURCE_TIMING, &PERFORMANCE_NAVIGATION_TIMING];
         names.extend(more.iter().flat_map(|i| i.attrs).map(|a| a.name));
+    } else if kind == "resource" {
+        names.extend(PERFORMANCE_RESOURCE_TIMING.attrs.iter().map(|a| a.name));
     } else {
         names.push("detail");
     }
@@ -422,6 +637,7 @@ fn entries(vm: &mut Vm, c: &Call) -> Res<Value> {
         Some(l) => l.0.clone(),
         None => {
             this_single(vm, c, &PERFORMANCE)?;
+            make_trips(vm);
             part(vm).entries.clone()
         }
     };
@@ -542,6 +758,7 @@ fn read_mark(vm: &mut Vm, c: &Call) -> Res<Entry> {
         start,
         duration: 0.0,
         detail,
+        trip: None,
     })
 }
 /// The start or end of a measure: a time, or the name of a mark or of one of
@@ -669,6 +886,7 @@ fn measure(vm: &mut Vm, c: &Call) -> Res<Value> {
         start: from,
         duration: to - from,
         detail,
+        trip: None,
     };
     let o = new_object(vm, &PERFORMANCE_MEASURE, e);
     add(vm, o)?;
@@ -723,6 +941,11 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
     if kinds.is_empty() {
         return Ok(Value::UNDEFINED);
     }
+    if kinds.iter().any(|k| k == "resource") {
+        // Those before are only for one that asks for them.
+        make_trips(vm);
+    }
+    let o = observer(vm, c.this)?;
     if single {
         if !o.kinds.contains(&kinds[0]) {
             o.kinds.push(kinds[0].clone());
@@ -787,6 +1010,7 @@ pub fn install(vm: &mut Vm) {
         &PERFORMANCE_MEASURE,
         &OBSERVER_ENTRY_LIST,
         &PERFORMANCE_OBSERVER,
+        &PERFORMANCE_SERVER_TIMING,
     ] {
         crate::idl::install(vm, i);
     }
@@ -819,6 +1043,7 @@ pub fn install(vm: &mut Vm) {
         start: 0.0,
         duration: 0.0,
         detail: Value::NULL,
+        trip: None,
     };
     let e = new_object(vm, &PERFORMANCE_NAVIGATION_TIMING, e);
     part(vm).entries.push(e);

@@ -8,8 +8,9 @@ use crate::css::cascade;
 use crate::css::value::{tokens, Cur};
 use crate::flow::Source;
 use kobo_dom::NodeId;
-use kobo_flow::style::{Font, Overflow};
+use kobo_flow::style::{Font, Overflow, Turned};
 use kobo_flow::{Fonts, Id, Kind, PAGE};
+use kobo_js::shape::QuickMap;
 use kobo_paint::fonts::FaceId;
 use kobo_paint::scene::{Brush, Color, Item, Layer, LineStyle, Rect, Run};
 use std::cell::RefCell;
@@ -38,6 +39,42 @@ struct Written {
     /// The place its letters take on the page.
     rect: Rect,
 }
+/// Where a piece of text is that runs downwards.
+struct Downward {
+    /// The line on which the middles of the letters are, or on which those
+    /// stand that all lie on one side.
+    middle: f32,
+    at: [f32; 2],
+    size: [f32; 2],
+    way: Option<bool>,
+}
+/// The marks that go with each letter of a text.
+struct Marks {
+    sign: Rc<str>,
+    /// `None` for the color of the text.
+    color: Option<Color>,
+    below: bool,
+}
+use crate::boxes::emphasis::{takes_mark, SIZE as MARK};
+/// Signs that are turned with a line that runs downwards, like brackets.
+fn is_turned(c: char) -> bool {
+    matches!(c, '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301f}' | '\u{30fc}'
+        | '\u{ff08}' | '\u{ff09}' | '\u{ff1a}'..='\u{ff1e}' | '\u{ff3b}' | '\u{ff3d}' | '\u{ff3f}'
+        | '\u{ff5b}'..='\u{ff60}' | '\u{ffe3}')
+}
+/// How far a sign goes to the upper right on a line that runs downwards, where
+/// the face has none that is made for it: the end of a sentence and small
+/// letters stand in that corner.
+fn moved_to_corner(c: char) -> f32 {
+    match c {
+        '\u{3001}' | '\u{3002}' | '\u{ff0c}' | '\u{ff0e}' => 0.5,
+        '\u{3041}' | '\u{3043}' | '\u{3045}' | '\u{3047}' | '\u{3049}' | '\u{3063}' => 0.1,
+        '\u{3083}' | '\u{3085}' | '\u{3087}' | '\u{308e}' => 0.1,
+        '\u{30a1}' | '\u{30a3}' | '\u{30a5}' | '\u{30a7}' | '\u{30a9}' | '\u{30c3}' => 0.1,
+        '\u{30e3}' | '\u{30e5}' | '\u{30e7}' | '\u{30ee}' | '\u{30f5}' | '\u{30f6}' => 0.1,
+        _ => 0.0,
+    }
+}
 /// How the letters of an element are drawn beside in its color.
 #[derive(Default)]
 struct Inks {
@@ -61,15 +98,15 @@ type Decor<'a> = (Color, &'a [Along], &'a [read::Shadow], Option<(f32, Color)>);
 /// What is worked out once for all text in a box.
 #[derive(Default)]
 pub struct Texts {
-    along: HashMap<Id, Rc<[Along]>>,
-    inks: HashMap<Id, Rc<Inks>>,
+    along: QuickMap<Id, Rc<[Along]>>,
+    inks: QuickMap<Id, Rc<Inks>>,
     /// What all others share.
     usual: Rc<Inks>,
     /// The elements that have none of them, nor any around them.
     bare: HashSet<cascade::Key>,
     /// The first line of each block, if it has a color of its own.
-    firsts: HashMap<Id, Option<First>>,
-    cuts: HashMap<Id, Option<Rc<Cut>>>,
+    firsts: QuickMap<Id, Option<First>>,
+    cuts: QuickMap<Id, Option<Rc<Cut>>>,
     /// Where the ink of a letter crosses a line below it.
     ink: HashMap<(FaceId, u16, u32, i32, i32), Option<[f32; 2]>>,
 }
@@ -151,7 +188,10 @@ impl Painter<'_, '_> {
         let holder = d.place(id).holder;
         let first = self.first_line(holder);
         let keeps = first.is_some() && self.skin(holder).color != line;
+        let marks = self.marks_of(owner);
         let mut lines = Vec::new();
+        // Letters that stand below each other are not turned with the others.
+        let mut standing = Vec::new();
         let decor = (color, &along[..], shadows, stroke);
         for f in &d.place(id).fragments {
             let text = d.text(id, f);
@@ -181,8 +221,10 @@ impl Painter<'_, '_> {
             let mut width = f.size[0];
             let mut font = font.clone();
             if f.stretch != 0.0 {
+                let letter = if f.by_letter { f.stretch } else { 0.0 };
                 font = Rc::new(Font {
-                    word: font.word + f.stretch,
+                    word: font.word + f.stretch - letter,
+                    letter: font.letter + letter,
                     ..(*font).clone()
                 });
             }
@@ -195,12 +237,18 @@ impl Painter<'_, '_> {
                     continue;
                 }
             }
-            // What is written downwards stands along a line from 0 first, and
-            // is turned with that.
-            let line = match vertical {
-                true => [at[1], -(corner[0] + f.base)],
-                false => [at[0], corner[1] + f.base],
-            };
+            if vertical {
+                let middle = corner[0] + f.base;
+                let line = Downward {
+                    middle,
+                    at,
+                    size: f.size,
+                    way,
+                };
+                self.downward(&font, &text, line, color, &marks, &mut lines, &mut standing);
+                continue;
+            }
+            let line = [at[0], corner[1] + f.base];
             let first = first.filter(|l| f.base <= l.base + 0.5 && seen_through.is_none());
             if let Some(c) = first.and_then(|l| l.behind) {
                 self.push(Item::Fill {
@@ -209,11 +257,14 @@ impl Painter<'_, '_> {
                 });
             }
             let color = match (&seen_through, first.and_then(|l| l.color)) {
-                (Some(_), _) if !vertical => Color([0, 0, 0, 255]),
+                (Some(_), _) => Color([0, 0, 0, 255]),
                 (None, Some(c)) if !keeps => c,
                 _ => color,
             };
-            let runs = self.fonts.runs_along(&font, &text, line, color, way);
+            let mut runs = self.fonts.runs_along(&font, &text, line, color, way);
+            if let Some(m) = marks.as_ref().filter(|_| !f.leftward) {
+                runs.extend(self.marks_along(&font, &text, line, color, m));
+            }
             lines.push(Written {
                 runs,
                 at: line,
@@ -223,13 +274,204 @@ impl Painter<'_, '_> {
             // What is drawn with the letters goes behind and over so many lines
             // at once, so that things that look the same come together.
             let is_plain = along.is_empty() && shadows.is_empty() && stroke.is_none();
-            if lines.len() < 64 && (vertical || seen_through.is_some() || !is_plain) {
+            if lines.len() < 64 && (seen_through.is_some() || !is_plain) {
                 continue;
             }
             let lines = std::mem::take(&mut lines);
             self.write_lines(lines, &look, seen_through.as_ref(), decor);
         }
         self.write_lines(lines, &look, seen_through.as_ref(), decor);
+        for runs in standing {
+            self.shadowed(&runs, decor.2);
+            self.inked(runs, color, stroke);
+        }
+    }
+    /// A piece of text on a line that runs downwards. What lies on its side is
+    /// written along a line from 0 first, and is turned with that.
+    fn downward(
+        &mut self,
+        font: &Rc<Font>,
+        text: &str,
+        to: Downward,
+        color: Color,
+        marks: &Option<Marks>,
+        lines: &mut Vec<Written>,
+        standing: &mut Vec<Vec<Run>>,
+    ) {
+        let turned = font.turned();
+        let m = self.fonts.metrics(font);
+        let mut lying = |text: &str, along: f32, base: f32, width: f32| {
+            let at = [along, base];
+            let mut runs = self.fonts.runs_along(font, text, at, color, to.way);
+            if let Some(m) = marks {
+                runs.extend(self.marks_along(font, text, at, color, m));
+            }
+            lines.push(Written {
+                runs,
+                at,
+                width,
+                rect: Rect::default(),
+            });
+        };
+        let [x, y] = to.at;
+        let base = to.middle - (m.ascent - m.descent) / 2.0;
+        match turned {
+            Turned::Sideways => return lying(text, y, -to.middle, to.size[1]),
+            // It begins at its lower end.
+            Turned::Upward => return lying(text, -(y + to.size[1]), to.middle, to.size[1]),
+            Turned::Mixed if text.is_ascii() || to.way == Some(true) => {
+                return lying(text, y, -base, to.size[1]);
+            }
+            _ => {}
+        }
+        if turned == Turned::Together {
+            let text = text.trim();
+            let width = self.fonts.width(font, text);
+            // More than have room in one place are drawn narrower.
+            let by = (font.size / width.max(1.0)).min(1.0);
+            let base = y + (font.size + m.ascent - m.descent) / 2.0;
+            let font = Rc::new(Font {
+                size: font.size * by,
+                ..(**font).clone()
+            });
+            let at = [x.max(to.middle - width * by / 2.0), base];
+            standing.push(self.fonts.runs_along(&font, text, at, color, None));
+            return;
+        }
+        // The signs of a face that are made for lines like this.
+        let mut details = font.details.as_deref().cloned().unwrap_or_default();
+        details.features.push((*b"vert", 1));
+        let upright = Font {
+            details: Some(Rc::new(details)),
+            ..(**font).clone()
+        };
+        let width = |t: &str| kobo_flow::text::width(self.fonts, font, t);
+        let stands = |t: &str| {
+            let c = t.chars().next().unwrap_or(' ');
+            kobo_flow::text::stands(c) || (turned == Turned::Upright && !c.is_whitespace())
+        };
+        let mut runs = Vec::new();
+        let (mut at, mut y) = (0, y);
+        while at < text.len() {
+            let mut end = at + kobo_flow::clusters::end(&text[at..]).max(1);
+            let sign = &text[at..end];
+            if !stands(sign) {
+                while end < text.len() && !stands(&text[end..]) {
+                    end += kobo_flow::clusters::end(&text[end..]).max(1);
+                }
+                let wide = width(&text[at..end]);
+                lying(&text[at..end], y, -base, wide);
+                (at, y) = (end, y + wide);
+                continue;
+            }
+            let c = sign.chars().next().unwrap_or(' ');
+            // Letters as high as they are wide have so much of it above.
+            let is_square = kobo_flow::text::stands(c);
+            let above = if is_square {
+                0.88 * font.size
+            } else {
+                m.ascent
+            };
+            let wide = self.fonts.width(font, sign);
+            let place = [to.middle - wide / 2.0, y + above];
+            let own = self.fonts.runs_along(&upright, sign, place, color, None);
+            let usual = || self.fonts.runs_along(font, sign, place, color, None);
+            let id = |r: &[Run]| r.first().and_then(|r| r.glyphs.first()).map(|g| g.id);
+            let is_usual = || id(&own) == id(&usual());
+            let by = moved_to_corner(c) * font.size;
+            if is_turned(c) && is_usual() {
+                // A bracket without a sign of its own for this lies on its side.
+                let base = to.middle - 0.38 * font.size;
+                lying(sign, y, -base, wide);
+            } else if by > 0.0 && is_usual() {
+                runs.extend(own.into_iter().map(|r| Run {
+                    at: [r.at[0] + by, r.at[1] - by],
+                    ..r
+                }));
+            } else {
+                runs.extend(own);
+            }
+            if let Some(m) = marks.as_ref().filter(|_| takes_mark(c)) {
+                let size = font.size * MARK;
+                let mark = Font {
+                    size,
+                    ..(**font).clone()
+                };
+                let wide = self.fonts.width(&mark, &m.sign);
+                let x = match m.below {
+                    true => to.middle - font.size / 2.0 - size / 2.0,
+                    false => to.middle + font.size / 2.0 + size / 2.0,
+                };
+                let of = self.fonts.metrics(&mark);
+                let down = (of.ascent - of.descent) / 2.0;
+                let place = [x - wide / 2.0, y + font.size / 2.0 + down];
+                let color = m.color.unwrap_or(color);
+                runs.extend(self.fonts.runs(&mark, &m.sign, place, color));
+            }
+            // Two marks may draw nearer to each other, as they do beside one
+            // another.
+            let next = &text[end..];
+            let next = &next[..kobo_flow::clusters::end(next)];
+            let both = &text[at..end + next.len()];
+            y += width(both) - width(next);
+            at = end;
+        }
+        standing.push(runs);
+    }
+    /// The marks over or under the letters of a line, for `text-emphasis`.
+    fn marks_along(
+        &self,
+        font: &Font,
+        text: &str,
+        at: [f32; 2],
+        color: Color,
+        m: &Marks,
+    ) -> Vec<Run> {
+        let of = self.fonts.metrics(font);
+        let small = Font {
+            size: font.size * MARK,
+            letter: 0.0,
+            word: 0.0,
+            ..font.clone()
+        };
+        let own = self.fonts.metrics(&small);
+        let y = match m.below {
+            true => at[1] + of.descent + own.ascent,
+            false => at[1] - of.ascent - own.descent,
+        };
+        let wide = self.fonts.width(&small, &m.sign);
+        let width = |t: &str| kobo_flow::text::width(self.fonts, font, t);
+        let (mut out, mut from, mut x) = (Vec::new(), 0, at[0]);
+        while from < text.len() {
+            let end = from + kobo_flow::clusters::end(&text[from..]).max(1);
+            let sign = &text[from..end];
+            let one = width(sign);
+            if sign.chars().next().is_some_and(takes_mark) {
+                let place = [x + (one - font.letter - wide) / 2.0, y];
+                out.extend(
+                    self.fonts
+                        .runs(&small, &m.sign, place, m.color.unwrap_or(color)),
+                );
+            }
+            x += one;
+            from = end;
+        }
+        out
+    }
+    /// What `text-emphasis` puts at each letter of an element.
+    fn marks_of(&mut self, id: Id) -> Option<Marks> {
+        if self.d.look(id).marks == [0.0; 2] {
+            return None;
+        }
+        let k = self.d.key(self.vm, id)?;
+        let style = get(self.vm, k, P::TextEmphasisStyle);
+        let vertical = self.d.look(id).mode.vertical;
+        let sign = crate::boxes::emphasis::sign(&style, vertical)?;
+        Some(Marks {
+            sign,
+            color: self.own_ink(k, P::TextEmphasisColor),
+            below: self.d.look(id).marks[1] > 0.0,
+        })
     }
     /// The box whose background shows through the letters, for text without a
     /// color of its own.
@@ -269,20 +511,32 @@ impl Painter<'_, '_> {
         if look.mode.vertical {
             // Turned a quarter, about the point where the first one begins.
             // The others are as far from it as before.
-            let [y, x] = [first.at[0], -first.at[1]];
+            let upward = look.font.turned() == Turned::Upward;
+            let way = if upward { -1.0 } else { 1.0 };
+            let [y, x] = [first.at[0] * way, -first.at[1] * way];
             self.push(Item::layer(Layer {
-                matrix: Some([0.0, 1.0, -1.0, 0.0, x, y]),
+                matrix: Some([0.0, way, -way, 0.0, x, y]),
                 ..Layer::default()
             }));
-            for l in lines {
+            let [u, v] = first.at;
+            let lines = lines.into_iter().map(|l| {
                 let from_there = |r: Run| Run {
-                    at: [r.at[0] - y, r.at[1] + x],
+                    at: [r.at[0] - u, r.at[1] - v],
                     ..r
                 };
-                let runs: Vec<Run> = l.runs.into_iter().map(from_there).collect();
-                self.shadowed(&runs, shadows);
-                self.inked(runs, color, stroke);
-            }
+                let [x, y] = [l.at[0] - u, l.at[1] - v];
+                Written {
+                    runs: l.runs.into_iter().map(from_there).collect(),
+                    at: [x, y],
+                    width: l.width,
+                    rect: Rect {
+                        at: [x, y - self.fonts.metrics(&look.font).ascent],
+                        size: [l.width, 0.0],
+                    },
+                }
+            });
+            let lines = lines.collect();
+            self.lines(lines, &look.font, (color, along, shadows, stroke));
             self.push(Item::Pop);
             return;
         }
@@ -383,6 +637,14 @@ impl Painter<'_, '_> {
     }
     /// Text that looks like the one before it goes into one item with it.
     pub(super) fn text_items(&mut self, runs: Vec<Run>) {
+        let has_colors = |r: &Run| r.stroke == 0.0 && self.fonts.has_colors(r.face);
+        let runs = match runs.iter().any(has_colors) {
+            true => self.colored(runs),
+            false => runs,
+        };
+        self.plain_items(runs);
+    }
+    fn plain_items(&mut self, runs: Vec<Run>) {
         let mut runs = runs.into_iter();
         if self.begins_anew() {
             self.out().items.extend(runs.next().map(Item::Text));
@@ -390,6 +652,34 @@ impl Painter<'_, '_> {
         for r in runs {
             Item::add_text(&mut self.out().items, r);
         }
+    }
+    /// Puts in the letters that are pictures with colors of their own, and
+    /// gives back the others.
+    fn colored(&mut self, runs: Vec<Run>) -> Vec<Run> {
+        let mut rest = Vec::with_capacity(runs.len());
+        for mut run in runs {
+            let mut plain = Vec::new();
+            for g in run.glyphs.iter() {
+                let Some((svg, to)) = self.fonts.colored(run.face, g.id, run.color) else {
+                    plain.push(*g);
+                    continue;
+                };
+                let at = |i: usize| run.at[i] + g.at[i] + to.at[i] * run.size;
+                let to = Rect {
+                    at: [at(0), at(1)],
+                    size: to.size.map(|s| s * run.size),
+                };
+                let shown = super::boxes::plain(to);
+                self.out().items.push(Item::Drawing { svg, to, shown });
+            }
+            if plain.len() < run.glyphs.len() {
+                run.glyphs = plain.into();
+            }
+            if !run.glyphs.is_empty() {
+                rest.push(run);
+            }
+        }
+        rest
     }
     /// Bars come between the things of the page by their numbers, so nothing
     /// may go into the last thing before one.
@@ -405,7 +695,7 @@ impl Painter<'_, '_> {
                 blur: s.blur,
                 ..r.clone()
             };
-            self.text_items(runs.iter().map(cast).collect());
+            self.plain_items(runs.iter().map(cast).collect());
         }
     }
     fn straight(&mut self, a: &Along, from: [f32; 2], length: f32) {
@@ -518,6 +808,14 @@ impl Painter<'_, '_> {
         let thickness = length(&get(self.vm, k, P::TextDecorationThickness));
         let offset = length(&get(self.vm, k, P::TextUnderlineOffset));
         let own = read::color(&get(self.vm, k, P::TextDecorationColor));
+        // Below all letters, and not only below the line they stand on.
+        let offset = match get(self.vm, k, P::TextUnderlinePosition).contains("under") {
+            true => {
+                let descent = self.fonts.metrics(&self.d.look(id).font).descent;
+                Some(descent + offset.unwrap_or(0.0))
+            }
+            false => offset,
+        };
         let skin = self.skin(id);
         Some(Along {
             under,

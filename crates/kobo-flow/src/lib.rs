@@ -96,6 +96,8 @@ pub struct Fragment {
     /// How much wider than usual each space in it is, so that the line fills
     /// its room.
     pub stretch: f32,
+    /// That is so for each letter in it, and not only for spaces.
+    pub by_letter: bool,
     /// The letters of a text go from right to left. All of them go one way.
     pub leftward: bool,
     /// What it shows after its text.
@@ -1369,14 +1371,17 @@ impl Flow {
         for &id in placed {
             let in_lines = self.is_in_lines(id);
             let n = self.node_mut(id);
+            // Letters that lie on their side have their upper end at the right.
+            let from_right = mode.vertical && n.look.font.turned() != style::Turned::Upward;
             let p = &mut n.place;
             p.holder = owner;
             if in_lines {
                 for f in &mut p.fragments {
-                    let up = f.base - f.at[b];
+                    // So far they are along the line and across it.
+                    let up = f.base - f.at[1];
                     flip(&mut f.at, f.size, p.moved);
                     f.base = f.at[b]
-                        + match mode.vertical && mode.from_right {
+                        + match from_right {
                             true => f.size[b] - up,
                             false => up,
                         };

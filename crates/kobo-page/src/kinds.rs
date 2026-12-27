@@ -242,6 +242,9 @@ events! {
     BEFORE_UNLOAD_EVENT "BeforeUnloadEvent": EVENT NEVER [] {
         attrs: &[rw("returnValue", unload_text, set_unload_text)],
     }
+    COOKIE_CHANGE_EVENT "CookieChangeEvent": EVENT NEW [
+        ("changed", Ty::Any), ("deleted", Ty::Any),
+    ]
     TRACK_EVENT "TrackEvent": EVENT NEW [("track", Ty::Any)]
     TASK_PRIORITY_CHANGE_EVENT "TaskPriorityChangeEvent": EVENT NEW_WITH [
         ("previousPriority", Ty::Text),

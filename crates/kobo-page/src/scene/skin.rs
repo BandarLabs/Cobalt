@@ -2,12 +2,13 @@
 
 use super::read::{self, color, is_clear, number, parts, px, size, Picture, Shadow, Size, CLEAR};
 use crate::css::cascade::{self, Key, Names};
+use crate::css::matrix::{self, M};
 use crate::css::value::{tokens, Cur};
-use crate::css::{matrix, props};
+use crate::css::{compute, props};
 use kobo_dom::token::Token;
 use kobo_js::Vm;
 use kobo_paint::raster::Blend;
-use kobo_paint::scene::{Color, DropShadow, LineStyle};
+use kobo_paint::scene::{Color, DropShadow, LineStyle, Tint};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -74,6 +75,7 @@ names! {
     EmptyCells "empty-cells"
     Filter "filter"
     BackdropFilter "backdrop-filter"
+    BackfaceVisibility "backface-visibility"
     Isolation "isolation"
     LineClamp "line-clamp"
     ListStyleImage "list-style-image"
@@ -97,6 +99,8 @@ names! {
     OutlineWidth "outline-width"
     OverflowX "overflow-x"
     OverflowY "overflow-y"
+    Perspective "perspective"
+    PerspectiveOrigin "perspective-origin"
     PointerEvents "pointer-events"
     Position "position"
     Quotes "quotes"
@@ -106,13 +110,18 @@ names! {
     TextDecorationLine "text-decoration-line"
     TextDecorationStyle "text-decoration-style"
     TextDecorationThickness "text-decoration-thickness"
+    TextEmphasisColor "text-emphasis-color"
+    TextEmphasisStyle "text-emphasis-style"
     TextOverflow "text-overflow"
+    TextSecurity "-webkit-text-security"
     TextShadow "text-shadow"
     TextTransform "text-transform"
     TextUnderlineOffset "text-underline-offset"
+    TextUnderlinePosition "text-underline-position"
     FontVariantCaps "font-variant-caps"
     Transform "transform"
     TransformOrigin "transform-origin"
+    TransformStyle "transform-style"
     Translate "translate"
     Visibility "visibility"
     Width "width"
@@ -223,6 +232,7 @@ pub struct Effects {
     /// The parts of the transform, to be read once the box has a size.
     pub transform: Option<Rc<Moves>>,
     pub filter: Option<[f32; 4]>,
+    pub tint: Option<Rc<[Tint]>>,
     /// How soft it is.
     pub blur: f32,
     /// How soft what is behind it is seen through it, and with which colors.
@@ -230,6 +240,17 @@ pub struct Effects {
     pub shadow: Option<DropShadow>,
     pub cut: Option<Cut>,
     pub blend: Blend,
+    pub turned: Option<Turned>,
+}
+/// How a box stands in space, or lets others stand there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Turned {
+    /// What is in it is in the same space as itself.
+    pub keeps: bool,
+    /// How far away the eye is for what is in it, and over which place.
+    pub seen_from: Option<(f32, [Size; 2])>,
+    /// It is not seen from behind.
+    pub no_back: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moves {
@@ -640,11 +661,13 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
         opacity: 1.0,
         transform: None,
         filter: None,
+        tint: None,
         blur: 0.0,
         glass: None,
         shadow: None,
         cut: None,
         blend: Blend::Normal,
+        turned: None,
     };
     if let Some(t) = own(vm, P::Opacity) {
         e.opacity = number(&t).unwrap_or(1.0).clamp(0.0, 1.0);
@@ -673,8 +696,9 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
         }));
     }
     if let Some(t) = own(vm, P::Filter) {
-        let f = filter(&t);
+        let f = super::filters::of(vm, k.0, &t).unwrap_or_else(|| filter(&t));
         e.shadow = f.shadow;
+        e.tint = f.tint;
         e.blur = f.blur;
         e.opacity *= f.opacity;
         e.filter = (f.amounts != PLAIN).then_some(f.amounts);
@@ -696,9 +720,33 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
     if let Some(t) = own(vm, P::MixBlendMode) {
         e.blend = Blend::named(&t).unwrap_or_default();
     }
+    let mut t = Turned {
+        no_back: own(vm, P::BackfaceVisibility).is_some_and(|t| &*t == "hidden")
+            && (e.transform.is_some() || super::depth::is_kept(vm, k.0)),
+        ..Turned::default()
+    };
+    if let Some(far) = own(vm, P::Perspective).and_then(|t| compute::pixels(&t)) {
+        let origin = get(vm, k, P::PerspectiveOrigin);
+        let toks = tokens(&origin);
+        let mut c = Cur::new(&toks);
+        let mut one = || read::read_size(&mut c).unwrap_or(Size::Sum(0.0, 0.5));
+        t.seen_from = Some((far as f32, [one(), one()]));
+    }
+    // What is painted as one is flat, whatever it says.
+    t.keeps = own(vm, P::TransformStyle).is_some_and(|t| &*t == "preserve-3d")
+        && e.opacity == 1.0
+        && e.filter.is_none()
+        && e.blur == 0.0
+        && e.shadow.is_none()
+        && e.cut.is_none()
+        && e.blend == Blend::Normal
+        && own(vm, P::OverflowX).is_none_or(|t| &*t == "visible");
+    e.turned = (t != Turned::default()).then_some(t);
     let plain = e.opacity == 1.0
+        && e.turned.is_none()
         && e.transform.is_none()
         && e.filter.is_none()
+        && e.tint.is_none()
         && e.blur == 0.0
         && e.glass.is_none()
         && e.shadow.is_none()
@@ -707,17 +755,18 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
     (!plain).then_some(e)
 }
 /// Grayscale, brightness, contrast and invert that change nothing.
-const PLAIN: [f32; 4] = [0.0, 1.0, 1.0, 0.0];
+pub(super) const PLAIN: [f32; 4] = [0.0, 1.0, 1.0, 0.0];
 /// What a list of filters comes to.
 #[derive(Debug, PartialEq)]
-struct Filters {
-    amounts: [f32; 4],
+pub(super) struct Filters {
+    pub amounts: [f32; 4],
     /// How much of the box is left to see.
-    opacity: f32,
-    shadow: Option<DropShadow>,
-    blur: f32,
+    pub opacity: f32,
+    pub shadow: Option<DropShadow>,
+    pub blur: f32,
+    pub tint: Option<Rc<[Tint]>>,
 }
-fn filter(t: &str) -> Filters {
+pub(super) fn filter(t: &str) -> Filters {
     let toks = tokens(t);
     let mut c = Cur::new(&toks);
     let (mut f, mut opacity, mut shadow) = (PLAIN, 1.0, None);
@@ -772,6 +821,7 @@ fn filter(t: &str) -> Filters {
         opacity,
         shadow,
         blur,
+        tint: None,
     }
 }
 /// What lines go around at the side of a float, from `shape-outside`.
@@ -922,32 +972,47 @@ fn around(n: &[Size]) -> Option<[Size; 4]> {
 impl Moves {
     /// The matrix about the corner of the page, for a border box there.
     pub fn matrix(&self, at: [f32; 2], size: [f32; 2]) -> Option<[f32; 6]> {
-        let [w, h] = size;
-        let one = |t: &str| -> Option<[f32; 6]> {
-            if t == "none" {
-                return None;
-            }
-            let t = in_pixels(t, size);
-            let (m, _) = matrix::read(&t)?;
-            Some([m[0], m[1], m[4], m[5], m[12], m[13]].map(|x| x as f32))
-        };
-        let o = [at[0] + self.origin[0].of(w), at[1] + self.origin[1].of(h)];
-        let mut m = [1.0, 0.0, 0.0, 1.0, o[0], o[1]];
-        if let Some([x, y]) = &self.translate {
-            m = times(m, [1.0, 0.0, 0.0, 1.0, x.of(w), y.of(h)]);
-        }
-        if &*self.rotate != "none" {
-            m = times(m, one(&turned(&self.rotate)).unwrap_or(STILL));
-        }
-        if &*self.scale != "none" {
-            let list = self.scale.replace(' ', ", ");
-            m = times(m, one(&format!("scale({list})")).unwrap_or(STILL));
-        }
-        m = times(m, one(&self.transform).unwrap_or(STILL));
-        m = times(m, [1.0, 0.0, 0.0, 1.0, -o[0], -o[1]]);
+        let m = self.whole(at, size);
+        let middle = [0, 1].map(|i| f64::from(at[i] + size[i] / 2.0));
+        let m = super::depth::flat(&m, middle);
         let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
         let still = m.iter().zip(STILL).all(|(a, b)| near(*a, b));
         (!still && m.iter().all(|x| x.is_finite())).then_some(m)
+    }
+    /// The same in space.
+    pub fn whole(&self, at: [f32; 2], size: [f32; 2]) -> M {
+        let [w, h] = size;
+        let one = |t: &str| -> Option<M> {
+            if t == "none" {
+                return None;
+            }
+            matrix::read(&in_pixels(t, size)).map(|m| m.0)
+        };
+        let mut m = matrix::ONE;
+        if let Some([x, y]) = &self.translate {
+            (m[12], m[13]) = (f64::from(x.of(w)), f64::from(y.of(h)));
+        }
+        if &*self.rotate != "none" {
+            if let Some(r) = one(&turned(&self.rotate)) {
+                m = matrix::times(&m, &r);
+            }
+        }
+        if &*self.scale != "none" {
+            let list = self.scale.replace(' ', ", ");
+            let name = if list.matches(',').count() == 2 {
+                "scale3d"
+            } else {
+                "scale"
+            };
+            if let Some(s) = one(&format!("{name}({list})")) {
+                m = matrix::times(&m, &s);
+            }
+        }
+        if let Some(t) = one(&self.transform) {
+            m = matrix::times(&m, &t);
+        }
+        let o = [at[0] + self.origin[0].of(w), at[1] + self.origin[1].of(h)];
+        super::depth::about(o.map(f64::from), &m)
     }
 }
 const STILL: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];

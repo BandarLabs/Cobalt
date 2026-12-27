@@ -1489,16 +1489,18 @@ pub fn step_by(p: &mut Page, n: NodeId, count: f64, down: bool) -> bool {
 }
 fn list(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_is(vm, c, &INPUT)?;
-    let dom = &page(vm).dom;
+    let found = list_of(&page(vm).dom, n);
+    Ok(wrap_or_null(vm, found))
+}
+/// The `datalist` with what a page suggests for an input.
+pub fn list_of(dom: &Dom, n: NodeId) -> Option<NodeId> {
     let ty = input_type(dom, n);
     let takes = !matches!(ty, Type::Hidden | Type::Password | Type::File)
         && matches!(ty.mode(), Mode::Value);
-    let found = dom
-        .attr(n, &local_name!("list"))
+    dom.attr(n, &local_name!("list"))
         .filter(|_| takes)
         .and_then(|id| dom.by_id(dom.root(n), id))
-        .filter(|&d| dom.is_html(d, &local_name!("datalist")));
-    Ok(wrap_or_null(vm, found))
+        .filter(|&d| dom.is_html(d, &local_name!("datalist")))
 }
 fn show_picker(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = conv::this_element(vm, c)?;
@@ -2299,6 +2301,10 @@ pub fn shown(vm: &mut Vm, n: NodeId) -> Shown {
 /// Types into an input or text area for the reader. Does nothing to a control
 /// that cannot be typed in.
 pub fn set_by_user(vm: &mut Vm, n: NodeId, value: &Text) -> Res<()> {
+    write_by_user(vm, n, value, "insertText")
+}
+/// The same, with what is said of how the text came there.
+pub fn write_by_user(vm: &mut Vm, n: NodeId, value: &Text, how: &str) -> Res<()> {
     let p = page(vm);
     let typed = is_text_area(&p.dom, n)
         || (is_input(&p.dom, n) && input_type(&p.dom, n).mode() == Mode::Value);
@@ -2310,7 +2316,7 @@ pub fn set_by_user(vm: &mut Vm, n: NodeId, value: &Text) -> Res<()> {
     control(p, n).by_user = true;
     let data = conv::value(vm, value);
     vm.root(data);
-    let kind = vm.new_str("insertText");
+    let kind = vm.new_str(how);
     vm.root(kind);
     let how = crate::event::How {
         bubbles: true,

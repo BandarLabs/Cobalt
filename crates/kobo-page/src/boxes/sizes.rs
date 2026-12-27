@@ -2,9 +2,11 @@
 //! frames and controls, and how large they are by themselves.
 
 use super::look::Dress;
+use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
 use crate::page::{page, Page};
 use kobo_dom::{local_name, ns, LocalName, NodeId};
+use kobo_flow::style::Font;
 use kobo_flow::text::{self, Fonts};
 use kobo_flow::{Kind, Natural};
 use kobo_js::Vm;
@@ -160,13 +162,103 @@ pub fn of(
             // the same.
             let narrow = fonts.width(&style.font, "i") == letter;
             let letter = if narrow { letter } else { em * 0.521_25 };
-            return input(vm, n, line, letter, d.bare);
+            return input(vm, fonts, n, &style.font, [line, letter], d.bare);
         }
         _ => return kids,
     };
     (kind, Inside::Nothing)
 }
-fn input(vm: &mut Vm, n: NodeId, line: f32, letter: f32, bare: bool) -> (Kind, Inside) {
+/// The button of a field for files, which pages often give their own looks.
+pub struct FileButton {
+    pub key: Option<cascade::Key>,
+    pub label: &'static str,
+    pub font: Font,
+    pub size: [f32; 2],
+    /// The room around it, from the top on.
+    pub around: [f32; 4],
+    /// Its borders.
+    pub widths: [f32; 4],
+    /// Its ground and edge are the page's.
+    pub is_styled: bool,
+}
+const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+pub fn file_button(
+    vm: &mut Vm,
+    fonts: &dyn Fonts,
+    n: NodeId,
+    font: &Font,
+    line: f32,
+) -> FileButton {
+    let p = page(vm);
+    let several = p.dom.has_attr(n, &local_name!("multiple"));
+    let mut b = FileButton {
+        key: cascade::styled_part(vm, n, "file-selector-button"),
+        label: if several {
+            "Choose Files"
+        } else {
+            "Choose File"
+        },
+        font: font.clone(),
+        size: [0.0, line],
+        around: [0.0, 4.0, 0.0, 0.0],
+        widths: [2.0; 4],
+        is_styled: false,
+    };
+    let mut padding = [1.0, 6.0, 1.0, 6.0];
+    if let Some(k) = b.key {
+        let has = cascade::names(vm, k);
+        let mut pixels = |name: String, into: &mut f32| {
+            if !has.has(props::id(&name)) {
+                return false;
+            }
+            let t = cascade::named(vm, k, &name);
+            if let Some(x) = compute::pixels(&t) {
+                *into = x as f32;
+            }
+            true
+        };
+        for (i, side) in SIDES.into_iter().enumerate() {
+            pixels(format!("margin-{side}"), &mut b.around[i]);
+            pixels(format!("padding-{side}"), &mut padding[i]);
+            let drawn = has.has(props::id(&format!("border-{side}-style")));
+            b.is_styled |= drawn;
+            if drawn {
+                pixels(format!("border-{side}-width"), &mut b.widths[i]);
+            }
+        }
+        let was = b.font.size;
+        pixels("font-size".into(), &mut b.font.size);
+        pixels("letter-spacing".into(), &mut b.font.letter);
+        let mut high = line * b.font.size / was.max(0.01);
+        pixels("line-height".into(), &mut high);
+        b.size[1] = high;
+        let ground = ["background-color", "background-image"];
+        b.is_styled |= ground.iter().any(|g| has.has(props::id(g)));
+        for name in ["font-weight", "font-family"] {
+            if has.has(props::id(name)) {
+                let t = cascade::named(vm, k, name);
+                match name {
+                    "font-weight" => b.font.weight = t.parse().unwrap_or(b.font.weight),
+                    _ => b.font.family = t.to_ascii_lowercase().into(),
+                }
+            }
+        }
+    }
+    let sides = |i: usize| padding[i] + padding[i + 2] + b.widths[i] + b.widths[i + 2];
+    b.size = [
+        fonts.width(&b.font, b.label) + sides(1),
+        b.size[1] + sides(0),
+    ];
+    b
+}
+fn input(
+    vm: &mut Vm,
+    fonts: &dyn Fonts,
+    n: NodeId,
+    font: &Font,
+    [line, letter]: [f32; 2],
+    bare: bool,
+) -> (Kind, Inside) {
     let p = page(vm);
     let ty = forms::input_type(&p.dom, n);
     let kind = match ty {
@@ -176,7 +268,10 @@ fn input(vm: &mut Vm, n: NodeId, line: f32, letter: f32, bare: bool) -> (Kind, I
         Type::Range => fixed(129.0, 16.0),
         Type::Color => fixed(42.0, 21.0),
         Type::Image => picture(vm, n),
-        Type::File => fixed(253.0, line + 6.0),
+        Type::File => {
+            let b = file_button(vm, fonts, n, font, line);
+            fixed(253.0, line.max(b.around[0] + b.size[1] + b.around[2]))
+        }
         Type::Date | Type::Month | Type::Week => fixed(14.6 * letter, line),
         Type::Time => fixed(11.9 * letter, line),
         Type::DateTime => fixed(25.0 * letter, line),

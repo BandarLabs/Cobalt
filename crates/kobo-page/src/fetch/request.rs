@@ -472,6 +472,7 @@ fn clone(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// The request as the network gets it.
 pub fn ask(vm: &mut Vm, r: &Request) -> Ask {
     Ask {
+        initiator: "fetch",
         method: r.method.clone(),
         url: r.url.clone(),
         headers: of::<Headers>(vm, r.headers).list.clone(),

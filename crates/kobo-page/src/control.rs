@@ -62,6 +62,22 @@ pub struct Choice {
     pub chosen: bool,
     pub disabled: bool,
 }
+/// Something that a page thinks may be meant for a field. It goes there with
+/// [`crate::fill::Entry::Suggested`], and anything else may be typed as well.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    pub value: String,
+    /// What is said of it, when that is something else.
+    pub label: Option<String>,
+}
+impl Suggestion {
+    /// Whether it is still meant once this much has been typed.
+    pub fn goes_with(&self, typed: &str) -> bool {
+        let typed = typed.trim().to_lowercase();
+        let has = |t: &str| t.to_lowercase().contains(&typed);
+        typed.is_empty() || has(&self.value) || self.label.as_deref().is_some_and(has)
+    }
+}
 #[derive(Clone, PartialEq)]
 pub struct Control {
     pub node: u32,
@@ -83,6 +99,8 @@ pub struct Control {
     pub several: bool,
     pub accepts: Vec<String>,
     pub options: Vec<Choice>,
+    /// What the page suggests for it, in the order of the page.
+    pub suggestions: Vec<Suggestion>,
     /// Shown, but not to be changed by hand.
     pub read_only: bool,
     /// The field of the same form that is filled in after it.
@@ -130,7 +148,15 @@ pub fn describe(vm: &mut Vm, n: NodeId) -> Option<Control> {
     if forms::is_disabled(&p.dom, n) {
         return None;
     }
-    let kind = kind(p, n)?;
+    let mut kind = kind(p, n)?;
+    if let Kind::Line(keys) = kind {
+        // Dots are shown in place of what is typed there.
+        let hides = crate::css::cascade::named(vm, (n, 0), "-webkit-text-security");
+        if !matches!(&*hides, "" | "none") {
+            kind = Kind::Secret(keys);
+        }
+    }
+    let p = page(vm);
     let dom = &p.dom;
     let attr = |name: &str| {
         let t = dom.attr(n, &LocalName::from(name))?;
@@ -158,6 +184,7 @@ pub fn describe(vm: &mut Vm, n: NodeId) -> Option<Control> {
     };
     let hint = attr("placeholder").unwrap_or_default();
     let (label, options) = (label(p, n), options(p, n));
+    let suggestions = suggestions(&p.dom, n);
     let value = match kind {
         Kind::File => file_names(vm, n).join(", "),
         _ => value,
@@ -175,6 +202,7 @@ pub fn describe(vm: &mut Vm, n: NodeId) -> Option<Control> {
         several,
         accepts,
         options,
+        suggestions,
         read_only,
         next: next(vm, n).map(NodeId::raw),
         enter,
@@ -313,6 +341,26 @@ fn words(p: &Page, label: NodeId) -> String {
         at = dom.following(n, label);
     }
     choice::collapse(&all).to_str()
+}
+fn suggestions(dom: &kobo_dom::Dom, n: NodeId) -> Vec<Suggestion> {
+    /// Nobody looks through more of them, and pages have lists of all towns.
+    const MOST: usize = 1000;
+    let Some(list) = forms::list_of(dom, n) else {
+        return Vec::new();
+    };
+    let all = dom.descendants(list);
+    let all = all.filter(|&o| dom.is_html(o, &local_name!("option")));
+    let all = all.filter(|&o| !dom.has_attr(o, &local_name!("disabled")));
+    let one = |o: NodeId| {
+        let label = choice::label_of(dom, o).to_str();
+        let value = match dom.attr(o, &local_name!("value")) {
+            Some(v) => v.to_str(),
+            None => label.clone(),
+        };
+        let label = Some(label).filter(|l| !l.is_empty() && *l != value);
+        (!value.is_empty()).then_some(Suggestion { value, label })
+    };
+    all.filter_map(one).take(MOST).collect()
 }
 fn options(p: &mut Page, n: NodeId) -> Vec<Choice> {
     if !choice::is_select(&p.dom, n) {

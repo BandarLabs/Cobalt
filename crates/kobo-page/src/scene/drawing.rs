@@ -13,7 +13,7 @@ use super::skin::{get, id as number_of, Moves, Stencil, P};
 use crate::css::{cascade, hints, props};
 use crate::page::page;
 use kobo_dom::tree::Data;
-use kobo_dom::{ns, NodeId};
+use kobo_dom::{ns, LocalName, NodeId};
 use kobo_js::Vm;
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -258,8 +258,21 @@ fn node(
     {
         return;
     }
+    let steady = size.is_none()
+        && set.has(props::id("vector-effect"))
+        && &*cascade::named(vm, k, "vector-effect") == "non-scaling-stroke";
+    let steady = steady.then(|| Steady::of(vm, n));
+    // Drawn as it is on the screen, and put back to where the rest is.
+    let redrawn = match &steady {
+        Some(Steady::Redrawn { path, back }) => Some((path, back)),
+        _ => None,
+    };
     out.push('<');
-    out.push_str(if is_foreign { "g" } else { &tag });
+    out.push_str(match () {
+        () if is_foreign => "g",
+        () if redrawn.is_some() => "path",
+        () => &tag,
+    });
     if let Some([w, h]) = size {
         out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
         out.push_str(" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
@@ -279,6 +292,7 @@ fn node(
             || is_styled(name)
             || is_ended(name)
             || is_foreign
+            || redrawn.is_some()
             || (size.is_some() && matches!(&**name, "width" | "height" | "x" | "y"));
         if left
             || !name
@@ -322,11 +336,17 @@ fn node(
     }
     for &(i, name) in drawn() {
         let top = size.is_some() && PASSED.contains(&name);
-        if !(top || set.has(i)) || is_ended(name) {
+        // One that has its width from those around it has to say it itself.
+        let line = matches!(
+            name,
+            "stroke-width" | "stroke-dasharray" | "stroke-dashoffset"
+        );
+        let thinner = line && matches!(steady, Some(Steady::Thinner(_)));
+        if !(top || set.has(i) || thinner) || is_ended(name) {
             continue;
         }
         let mut v = cascade::value(vm, k, i).to_string();
-        if size.is_none() {
+        if size.is_none() && !thinner {
             // An icon that is used somewhere takes from there what it does not
             // say itself, so here it may not have it from its own place yet.
             match cascade::plain(vm, k, i) {
@@ -364,8 +384,15 @@ fn node(
                 v = format!("rgba({r}, {g}, {b}, {})", f32::from(a) / 255.0);
             }
         }
-        if name == "stroke-dasharray" || name == "stroke-width" || name == "stroke-dashoffset" {
+        if line {
             v = v.replace("px", "");
+            if let Some(Steady::Thinner(by)) = steady {
+                let all = crate::svg::numbers(&v);
+                let all: Vec<String> = all.iter().map(|x| (x / by).to_string()).collect();
+                if !all.is_empty() {
+                    v = all.join(" ");
+                }
+            }
         }
         attribute(name, &v, out);
     }
@@ -388,6 +415,9 @@ fn node(
     let moves = [P::Transform, P::Rotate, P::Scale, P::Translate].map(number_of);
     if size.is_some() {
         // The same goes for where it is moved to.
+    } else if let Some((path, back)) = redrawn {
+        attribute("d", path, out);
+        attribute("transform", back, out);
     } else if let Some((_, t)) = ended.iter().find(|e| e.0 == "transform") {
         attribute("transform", t, out);
     } else if cascade::is_authored(vm, k, &moves) {
@@ -419,6 +449,58 @@ fn node(
     let kids = page(vm).dom.children(n);
     work.extend(kids.map(|c| Work::Node(c, false)));
     work[at..].reverse();
+}
+/// Lines that stay as wide as they are however large the drawing is.
+enum Steady {
+    /// All of it is so many times as large, so the line has to be thinner.
+    Thinner(f64),
+    /// It is not as much wider as it is higher, and a line would be of two
+    /// widths. The shape is written as it is on the screen instead, with what
+    /// puts it back.
+    Redrawn {
+        path: String,
+        back: String,
+    },
+    Usual,
+}
+impl Steady {
+    fn of(vm: &mut Vm, n: NodeId) -> Steady {
+        let m = crate::svg::to_screen(vm, n, true);
+        let (across, down) = (m[0].hypot(m[1]), m[4].hypot(m[5]));
+        let (across, down) = match (m[0] * m[5] - m[1] * m[4]).abs() {
+            x if x > 1e-9 && x.is_finite() => (across, down),
+            _ => return Steady::Usual,
+        };
+        if (across - down).abs() < 0.01 * across {
+            return Steady::Thinner(across);
+        }
+        let own = page(vm).dom.attr(n, &LocalName::from("transform"));
+        let own = own.map(|t| crate::svg::shape::transform(&t.to_str()));
+        let back = crate::matrix::invert(&m).map(|b| match own {
+            Some(own) => crate::css::matrix::times(&own, &b),
+            None => b,
+        });
+        let outline = crate::svg::shape::outline(vm, n);
+        let Some(b) = back.filter(|_| !outline.0.is_empty()) else {
+            return Steady::Usual;
+        };
+        let mut path = String::new();
+        for part in &outline.0 {
+            for (i, p) in part.iter().enumerate() {
+                let [x, y, ..] = crate::matrix::moved(&m, [p.0, p.1, 0.0, 1.0]);
+                path.push(if i == 0 { 'M' } else { 'L' });
+                path.push_str(&format!("{x:.2} {y:.2}"));
+            }
+            if part.len() > 2 && part.first() == part.last() {
+                path.push('Z');
+            }
+        }
+        let [a, c, e, f, g, h] = [b[0], b[1], b[4], b[5], b[12], b[13]];
+        Steady::Redrawn {
+            path,
+            back: format!("matrix({a},{c},{e},{f},{g},{h})"),
+        }
+    }
 }
 /// Turns go about a place in the drawing, which without `transform-box` is
 /// its corner.

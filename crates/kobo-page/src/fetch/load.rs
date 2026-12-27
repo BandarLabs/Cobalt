@@ -64,6 +64,8 @@ pub struct Ask {
     /// Somebody follows the upload, which another site has to agree to first.
     pub watched: bool,
     pub rank: Rank,
+    /// See [`Exchange::initiator`].
+    pub initiator: &'static str,
 }
 impl Ask {
     pub fn get(url: Url) -> Ask {
@@ -81,6 +83,7 @@ impl Ask {
             keepalive: false,
             watched: false,
             rank: Rank::Usual,
+            initiator: "fetch",
         }
     }
 }
@@ -421,6 +424,7 @@ impl Load {
             rank: self.ask.rank,
             sent_on: self.was_elsewhere(),
             report: self.ask.keepalive,
+            initiator: self.ask.initiator,
             ..Exchange::default()
         }
     }

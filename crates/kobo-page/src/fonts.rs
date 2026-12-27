@@ -455,6 +455,7 @@ fn fetch_one(vm: &mut Vm, book: &FontBook, url: Rc<str>) {
     crate::reader::hold_load(vm, true);
     let mut ask = Ask::get(address);
     ask.rank = Rank::Font;
+    ask.initiator = "css";
     load::start(vm, ask, hear, at);
 }
 fn hear(vm: &mut Vm, at: Value, news: News) -> Res<()> {

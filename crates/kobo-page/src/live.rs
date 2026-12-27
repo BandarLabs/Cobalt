@@ -297,6 +297,11 @@ pub fn install(vm: &mut Vm) {
     crate::geometry::install(vm);
     crate::shadow::install(vm);
     crate::observer::install(vm);
+    crate::permissions::install(vm);
+    crate::passing::install(vm);
+    crate::cookie_store::install(vm);
+    crate::trusted::install(vm);
+    crate::locks::install(vm);
     crate::window::note_open(vm);
     hide_shared_memory(vm);
 }
@@ -902,6 +907,10 @@ impl LivePage {
         }
         let Some((id, what)) = got else { return false };
         let whose = wire.borrow().whose(id);
+        let trip = wire.borrow_mut().went(id, &what);
+        if let Some(t) = trip {
+            crate::performance::went(&mut self.vm, t);
+        }
         if matches!(what, Arrival::Done | Arrival::Failed(_)) {
             wire.borrow_mut().over(id);
         }
@@ -1158,11 +1167,7 @@ impl LivePage {
         &mut self,
         over: std::rc::Rc<dyn Fn() -> bool>,
     ) -> Option<std::rc::Rc<kobo_paint::Scene>> {
-        self.unless(over, |p| {
-            crate::scene::pictures::seen(&mut p.vm);
-            crate::flow::lay_out(&mut p.vm);
-        })?;
-        self.scene()
+        self.unless(over, Self::scene).flatten()
     }
     /// Does something with the page for which it may have to be laid out:
     /// `over` is asked again and again meanwhile. `None` if it said yes, as

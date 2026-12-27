@@ -307,6 +307,15 @@ impl Pictures {
     /// A whole file has come.
     fn keep(&mut self, address: &Rc<str>, mut file: Vec<u8>) {
         self.news = true;
+        if let Some((_, part)) = address.split_once('#') {
+            // All other files begin with bytes that no text begins with.
+            if file.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<') {
+                let svg = crate::script::decode(&file, None);
+                if let Some(seen) = super::view::through(&svg, part) {
+                    file = seen.into_bytes();
+                }
+            }
+        }
         let Some(art) = read(&file) else {
             return self.put(address, File::Broken, None);
         };
@@ -412,7 +421,9 @@ fn ask(vm: &mut Vm, key: Rc<str>) {
     if !key.starts_with("http") && !key.starts_with("blob:") {
         return pictures(vm).put(&key, File::Broken, None);
     }
-    let mut request = page(vm).sign(Request::picture(&key));
+    let mut request = Request::picture(&key);
+    request.initiator = "css";
+    let mut request = page(vm).sign(request);
     if crate::asker::has_strangers(page(vm)) {
         // Which of the documents drawn here wants it is not known.
         request.give_nothing();

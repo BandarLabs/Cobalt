@@ -2,7 +2,7 @@
 //! those that are on it.
 
 use super::area::Space;
-use crate::scene::{DropShadow, Item, Letters, Rect, Scene, Stick};
+use crate::scene::{DropShadow, Item, Lean, Letters, Rect, Scene, Stick};
 
 /// The height of a band in CSS pixels, somewhat less than a screen.
 const HEIGHT: f32 = 512.0;
@@ -125,6 +125,7 @@ struct Open {
     at: usize,
     all: Sides,
     matrix: Option<[f32; 6]>,
+    lean: Option<Lean>,
     stick: Option<Stick>,
     shadow: Option<DropShadow>,
     blur: f32,
@@ -146,6 +147,16 @@ impl Bands {
                 let [x, y] = s.offset;
                 all = both(all, [far[0] + x, far[1] + y, far[2] + x, far[3] + y]);
             }
+            if let Some(l) = o.lean.filter(|_| all[0] <= all[2]) {
+                let corners = [[0, 1], [2, 1], [0, 3], [2, 3]].map(|c| c.map(|i| all[i]));
+                let mut seen = NOWHERE;
+                for p in corners {
+                    // Too near to say where it is.
+                    let [x, y] = l.seen(p).unwrap_or([l.at[0], l.at[1]]);
+                    seen = both(seen, [x, y, x, y]);
+                }
+                all = both(all, seen);
+            }
             if let Some(m) = o.matrix.filter(|_| all[0] <= all[2]) {
                 all = turned(all, &m);
                 // What is inside goes the same way. Where that is not only
@@ -155,7 +166,8 @@ impl Bands {
                     moved: [0.0; 2],
                 }
                 .with(&m)
-                .is_some();
+                .is_some()
+                    && o.lean.is_none();
                 for p in &mut places[o.at + 1..end] {
                     if p[0] <= p[2] {
                         *p = if still { turned(*p, &m) } else { all };
@@ -186,6 +198,7 @@ impl Bands {
                     at: i,
                     all: NOWHERE,
                     matrix: l.matrix,
+                    lean: l.lean,
                     stick: l.stick,
                     shadow: l.shadow,
                     blur: l.blur,

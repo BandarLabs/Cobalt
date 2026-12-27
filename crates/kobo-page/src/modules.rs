@@ -274,6 +274,7 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
         }
         None => {
             let mut request = Request::get(&key.0);
+            request.initiator = "script";
             request.rank = Rank::Later;
             request.headers.push(("Accept".into(), "*/*".into()));
             crate::script::ask_across(vm, &mut request);

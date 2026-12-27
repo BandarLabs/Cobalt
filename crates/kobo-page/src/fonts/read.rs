@@ -116,6 +116,16 @@ fn letters(t: &str) -> Vec<Span> {
     }
     out
 }
+/// What a font may ask of whoever reads it, by the names pages have for it.
+pub fn is_tech(name: &str) -> bool {
+    const KNOWN: [&str; 4] = [
+        "variations",
+        "features-opentype",
+        "color-colrv0",
+        "color-colrv1",
+    ];
+    KNOWN.iter().any(|k| k.eq_ignore_ascii_case(name))
+}
 /// The places to look in, without those in formats nothing here can read.
 fn sources(t: &str, base: &str) -> Vec<Source> {
     const KNOWN: [&str; 10] = [
@@ -164,7 +174,7 @@ fn sources(t: &str, base: &str) -> Vec<Source> {
                     let is_one = |w: &String| KNOWN.contains(&&*w.to_ascii_lowercase());
                     is_known &= words.iter().any(is_one);
                 }
-                Some("tech") => is_known &= !words.iter().any(|w| w.starts_with("color")),
+                Some("tech") => is_known &= words.iter().all(|w| is_tech(w)),
                 _ => {}
             }
         }

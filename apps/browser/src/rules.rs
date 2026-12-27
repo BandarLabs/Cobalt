@@ -7,7 +7,12 @@
 //! such a comment into a page of their own: rules only ever take away.
 
 /// Those that still count when a page is shown again.
-const KEPT: [&str; 3] = ["content-security-policy", "referrer-policy", TYPE];
+const KEPT: [&str; 4] = [
+    "content-security-policy",
+    "permissions-policy",
+    "referrer-policy",
+    TYPE,
+];
 /// Only for the encoding in it, as Browse sees for itself what a page is.
 const TYPE: &str = "content-type";
 const MARK: &str = "<!--cobalt-rules ";

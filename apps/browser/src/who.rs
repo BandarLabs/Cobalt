@@ -50,6 +50,7 @@ fn field(node: u32, url: &str, value: String) -> Control {
         longest: None,
         several: false,
         accepts: Vec::new(),
+        suggestions: Vec::new(),
         options: Vec::new(),
         read_only: false,
         next,

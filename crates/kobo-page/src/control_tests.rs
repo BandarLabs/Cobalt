@@ -161,6 +161,23 @@ fn a_password_is_in_no_copy_of_the_page_even_when_the_page_shows_it() {
     assert_eq!(p.eval("a.value").as_deref(), Ok("sesame"));
 }
 
+#[test]
+fn a_field_tells_what_the_page_suggests_and_takes_one_of_it() {
+    let mut p = page_of(
+        "<input id=t list=l oninput='said.push(event.inputType)' onchange='said.push(value)'>
+        <input id=other><datalist id=l><option value=Bern>Capital<option>Basel
+        <option disabled>Bonn<option value=''>none</datalist><script>said = []</script>",
+    );
+    let t = control(&mut p, "t");
+    let all: Vec<_> = t.suggestions.iter().map(|s| &*s.value).collect();
+    assert_eq!(all, ["Bern", "Basel"]);
+    assert_eq!(t.suggestions[0].label.as_deref(), Some("Capital"));
+    assert!(t.suggestions[0].goes_with("cap") && !t.suggestions[1].goes_with("cap"));
+    assert!(control(&mut p, "other").suggestions.is_empty());
+    assert!(p.fill(t.node, &Entry::Suggested("Bern".into())));
+    assert_eq!(say(&mut p, "said.join()"), "insertReplacementText,Bern");
+}
+
 fn picked(name: &str, kind: &str, data: &[u8]) -> Picked {
     Picked {
         name: name.into(),

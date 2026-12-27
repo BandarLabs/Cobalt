@@ -1037,6 +1037,7 @@ fn send_beacon(vm: &mut Vm, c: &Call) -> Res<Value> {
     ask.mode = load::Mode::NoCors;
     ask.credentials = load::Credentials::Include;
     ask.keepalive = true;
+    ask.initiator = "beacon";
     if !data.is_nullish() {
         let (data, kind) = body::extract_data(vm, data)?;
         if data.len() > MOST {
@@ -1145,6 +1146,10 @@ static DOCUMENT_ATTRS: &[Attr] = &[
 
 fn cookie_address(vm: &mut Vm, c: &Call) -> Res<Option<String>> {
     let doc = conv::this_document(vm, c)?;
+    cookies_at(vm, doc)
+}
+/// The address whose cookies a document sees. `None` if it has none.
+pub(crate) fn cookies_at(vm: &mut Vm, doc: NodeId) -> Res<Option<String>> {
     if page(vm).document != Some(doc) {
         return Ok(None);
     }
@@ -1186,7 +1191,7 @@ fn set_cookie(vm: &mut Vm, c: &Call) -> Res<Value> {
     let v = c.arg(vm, 0);
     let line = conv::usv(vm, v)?.to_str();
     if let Some(url) = url {
-        shell(vm).set_cookie(&url, &line);
+        crate::cookie_store::set(vm, &url, &line);
     }
     Ok(Value::UNDEFINED)
 }

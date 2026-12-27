@@ -6,7 +6,8 @@ use super::pictures::Of;
 use super::read::Shadow;
 use super::skin::{id as number_of, Area, Skin, P};
 use super::Painter;
-use crate::css::{cascade, compute};
+use crate::boxes::sizes::file_button;
+use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
 use crate::page::page;
 use kobo_dom::select::PseudoElement;
@@ -329,9 +330,21 @@ impl Painter<'_, '_> {
     /// One line in the middle of a room, cut off at its edges.
     fn written(&mut self, id: Id, text: &str, room: Rect, color: Color, align: f32) {
         let font = self.font(id);
+        self.written_in(id, &font, text, room, color, align);
+    }
+    fn written_in(
+        &mut self,
+        id: Id,
+        font: &Font,
+        text: &str,
+        room: Rect,
+        color: Color,
+        align: f32,
+    ) {
         let (line, base) = self.line_of(id);
+        let base = base + (font.size - self.d.look(id).font.size) * 0.35;
         let y = room.at[1] + (room.size[1] - line) / 2.0 + base;
-        let width = self.fonts.width(&font, text);
+        let width = self.fonts.width(font, text);
         let x = room.at[0] + ((room.size[0] - width) * align).max(0.0);
         let wide = width > room.size[0] + 0.5;
         if wide {
@@ -346,7 +359,7 @@ impl Painter<'_, '_> {
             }));
         }
         let way = Some(self.d.look(id).mode.reversed);
-        let runs = self.fonts.runs_along(&font, text, [x, y], color, way);
+        let runs = self.fonts.runs_along(font, text, [x, y], color, way);
         self.text_items(runs);
         if wide {
             self.push(Item::Pop);
@@ -376,8 +389,10 @@ impl Painter<'_, '_> {
         if ty.is_temporal() {
             return self.date(id, ty, &value, room, color);
         }
-        let shown = match ty {
-            Type::Password => "\u{2022}".repeat(value.chars().count()),
+        let hidden =
+            ty == Type::Password || &*super::skin::get(self.vm, (n, 0), P::TextSecurity) != "none";
+        let shown = match hidden {
+            true => "\u{2022}".repeat(value.chars().count()),
             _ => value.clone(),
         };
         let focused = self.is_focused(n);
@@ -385,12 +400,13 @@ impl Painter<'_, '_> {
             let (_, end, _) = forms::selection_of(page(self.vm), n);
             let all: Vec<u16> = value.encode_utf16().take(end as usize).collect();
             let before = String::from_utf16_lossy(&all);
-            match ty {
-                Type::Password => "\u{2022}".repeat(before.chars().count()),
+            match hidden {
+                true => "\u{2022}".repeat(before.chars().count()),
                 _ => before,
             }
         });
-        let (text, color) = match shown.is_empty() {
+        let is_empty = shown.is_empty();
+        let (text, color) = match is_empty {
             false => (shown, color),
             true => {
                 let name = LocalName::from("placeholder");
@@ -401,6 +417,9 @@ impl Painter<'_, '_> {
                 (t.unwrap_or_default(), self.hint_color(n))
             }
         };
+        if is_empty && !text.is_empty() {
+            self.hint_ground(id, n, room, area);
+        }
         if !area {
             let text = text.replace(['\n', '\r'], " ");
             // The place that is typed at is always to be seen.
@@ -414,7 +433,8 @@ impl Painter<'_, '_> {
                 let x = room.at[0] + ((slack - whole) * align).max(0.0) + far - shift;
                 let (line, _) = self.line_of(id);
                 let y = room.at[1] + (room.size[1] - line) / 2.0;
-                self.fill(plain(rect(x, y, 1.0, line)), skin.color);
+                let ink = self.caret_color(n, skin.color);
+                self.fill(plain(rect(x, y, 1.0, line)), ink);
                 if shift > 0.0 {
                     self.push(Item::layer(Layer {
                         clip: Some(plain(room)),
@@ -439,13 +459,50 @@ impl Painter<'_, '_> {
             color,
             skin.color,
         );
+        self.corner(n, f);
+    }
+    fn caret_color(&mut self, n: NodeId, usual: Color) -> Color {
+        let t = cascade::named(self.vm, (n, 0), "caret-color");
+        super::read::color(&t).unwrap_or(usual)
+    }
+    /// The mark in the corner of a field that says it can be made larger.
+    fn corner(&mut self, n: NodeId, f: &Frame) {
+        let k = (n, 0);
+        let set = cascade::names(self.vm, k).has(props::id("resize"));
+        if set && &*cascade::named(self.vm, k, "resize") == "none" {
+            return;
+        }
+        let r = f.area(Area::Padding);
+        if r.size.iter().any(|x| *x < 16.0) {
+            return;
+        }
+        let [x, y] = [0, 1].map(|i| r.at[i] + r.size[i] - 12.0);
+        let at = rect(x, y, 10.0, 10.0);
+        self.drawn(at, [10.0; 2], "M1 9 L9 1 M5.5 9 L9 5.5", EDGE, 1.0);
+    }
+    /// What the words that stand in an empty field are written on.
+    fn hint_ground(&mut self, id: Id, n: NodeId, room: Rect, area: bool) {
+        let grounds = [P::BackgroundColor, P::BackgroundImage].map(number_of);
+        if !cascade::was_named(&grounds) {
+            return;
+        }
+        let Some(k) = cascade::styled_part(self.vm, n, "placeholder") else {
+            return;
+        };
+        let has = cascade::names(self.vm, k);
+        if grounds.iter().any(|g| has.has(*g)) {
+            let (line, _) = self.line_of(id);
+            let mut r = middle(room, room.size[0], line);
+            if area {
+                r.at[1] = room.at[1];
+            }
+            self.piece(k, r);
+        }
     }
     fn hint_color(&mut self, n: NodeId) -> Color {
-        let which = PseudoElement {
-            name: "placeholder".into(),
-            arg: None,
+        let Some(k) = cascade::styled_part(self.vm, n, "placeholder") else {
+            return HINT;
         };
-        let k = (n, cascade::pseudo(self.vm, &Rc::new(which)));
         if !cascade::names(self.vm, k).has(number_of(P::Color)) {
             return HINT;
         }
@@ -495,6 +552,7 @@ impl Painter<'_, '_> {
             at = Some([room.at[0], room.at[1]]);
         }
         if let Some([x, y]) = at {
+            let ink = self.caret_color(n, ink);
             self.fill(plain(rect(x, y, 1.0, line)), ink);
         }
         self.push(Item::Pop);
@@ -825,21 +883,40 @@ impl Painter<'_, '_> {
         self.edge(round(bar, 4.0), 1.0, TRACK_EDGE);
     }
     fn file(&mut self, id: Id, n: NodeId, skin: &Skin, f: &Frame) {
-        let several = page(self.vm).dom.has_attr(n, &local_name!("multiple"));
         let font = self.font(id);
-        let label = if several {
-            "Choose Files"
-        } else {
-            "Choose File"
-        };
         let room = f.area(Area::Content);
         let (line, _) = self.line_of(id);
-        let button = middle(room, room.size[0], line + 6.0);
-        let width = self.fonts.width(&font, label) + 16.0;
-        let button = rect(button.at[0], button.at[1], width, button.size[1]);
-        self.fill(round(button, 2.5), TRACK);
-        self.edge(round(button, 2.5), 1.0, EDGE);
-        self.written(id, label, button, Color([0, 0, 0, 255]), 0.5);
+        let b = file_button(self.vm, self.fonts, n, &font, line);
+        let [_, right, _, left] = b.around;
+        let high = b.around[0] + b.size[1] + b.around[2];
+        let button = rect(
+            room.at[0] + left,
+            room.at[1] + (room.size[1] - high) / 2.0 + b.around[0],
+            b.size[0],
+            b.size[1],
+        );
+        let mut color = Color([0, 0, 0, 255]);
+        if let Some(k) = b.key {
+            let skin = super::skin::skin(self.vm, k);
+            if cascade::names(self.vm, k).has(number_of(P::Color)) {
+                color = skin.color;
+            }
+            if b.is_styled {
+                let f = Frame {
+                    border: button,
+                    widths: b.widths,
+                    ..Frame::default()
+                };
+                let sink = &mut self.sinks[self.on];
+                boxes::paint(sink, &skin, &f, None, &mut Of(self.vm));
+            }
+        }
+        if !b.is_styled {
+            self.fill(round(button, 2.5), TRACK);
+            self.edge(round(button, 2.5), 1.0, EDGE);
+        }
+        self.written_in(id, &b.font, b.label, button, color, 0.5);
+        let width = left + b.size[0] + right;
         let name = forms::shown(self.vm, n)
             .value
             .map(|t| t.to_str().to_string());
@@ -852,9 +929,9 @@ impl Painter<'_, '_> {
             name
         };
         let rest = rect(
-            room.at[0] + width + 4.0,
+            room.at[0] + width,
             room.at[1],
-            room.size[0] - width - 4.0,
+            room.size[0] - width,
             room.size[1],
         );
         self.written(id, &name, rest, skin.color, 0.0);

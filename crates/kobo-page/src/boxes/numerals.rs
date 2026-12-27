@@ -122,8 +122,8 @@ impl Numerals {
     /// One that is known without any sheet.
     fn known(name: &str) -> Option<Numerals> {
         let of = |all: &[(&str, &str)]| all.iter().find(|x| x.0 == name).map(|x| letters(x.1));
-        let suffix = match name.starts_with("cjk") || name.contains("gana") || name.contains("kana")
-        {
+        let is_eastern = name.starts_with("cjk") || name.contains("-informal");
+        let suffix = match is_eastern || name.contains("gana") || name.contains("kana") {
             true => "\u{3001}",
             false => ". ",
         };
@@ -131,7 +131,20 @@ impl Numerals {
             suffix: suffix.into(),
             ..Numerals::default()
         };
-        if let Some(signs) = of(DIGITS) {
+        if matches!(
+            name,
+            "cjk-ideographic"
+                | "trad-chinese-informal"
+                | "simp-chinese-informal"
+                | "japanese-informal"
+        ) {
+            n.by = Some(name.into());
+            n.range = Some(vec![[-9999, 9999]]);
+            n.fallback = "cjk-decimal".into();
+            if name != "japanese-informal" {
+                n.negative[0] = if name.starts_with('s') { "负" } else { "負" }.into();
+            }
+        } else if let Some(signs) = of(DIGITS) {
             (n.system, n.signs) = (System::Numeric, signs);
         } else if let Some(signs) = of(LETTERS) {
             (n.system, n.signs) = (System::Alphabetic, signs);

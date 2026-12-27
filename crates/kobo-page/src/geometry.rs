@@ -92,7 +92,7 @@ fn boxes(vm: &mut Vm) -> Option<&mut Boxes> {
     layout::own(page(vm))
 }
 /// Asks the boxes something that needs the page as well.
-fn ask<R>(vm: &mut Vm, f: impl FnOnce(&mut Boxes, &Page) -> R) -> Option<R> {
+pub fn ask<R>(vm: &mut Vm, f: impl FnOnce(&mut Boxes, &Page) -> R) -> Option<R> {
     let mut b = std::mem::take(boxes(vm)?);
     let out = f(&mut b, page(vm));
     *page(vm).part::<Boxes>() = b;
@@ -454,6 +454,14 @@ pub fn is_over(vm: &mut Vm, n: NodeId, (x, y): (f64, f64)) -> bool {
         (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y)
     })
 }
+/// The topmost of them.
+pub fn topmost(vm: &mut Vm, c: &Call, at: (f64, f64)) -> Res<Option<NodeId>> {
+    layout::wait_for(vm, What::Boxes)?;
+    let root = crate::conv::this_node(vm, c)?;
+    let doc = page(vm).dom.node(root).doc;
+    let all = under(vm, doc, at);
+    Ok(seen_from(vm, root, all).first().copied())
+}
 /// The elements at a place in view, the topmost first.
 fn at_point(vm: &mut Vm, c: &Call) -> Res<Vec<NodeId>> {
     layout::wait_for(vm, What::Boxes)?;
@@ -596,10 +604,11 @@ fn range_rects(vm: &mut Vm, (start, end): ((NodeId, u32), (NodeId, u32))) -> Vec
 }
 
 pub fn install(vm: &mut Vm) {
-    let on: [(&'static Interface, &[Attr], &[Method]); 4] = [
+    let on: [(&'static Interface, &[Attr], &[Method]); 5] = [
         (&crate::element::ELEMENT, ATTRS, METHODS),
         (&crate::html::HTML_ELEMENT, HTML_ATTRS, &[]),
         (&crate::document::DOCUMENT, DOCUMENT_ATTRS, AT_POINT),
+        (&crate::document::DOCUMENT, &[], crate::caret_at::METHODS),
         (&crate::range::RANGE, &[], RANGE_METHODS),
     ];
     for (i, attrs, methods) in on {
@@ -607,6 +616,7 @@ pub fn install(vm: &mut Vm) {
         crate::idl::members(vm, proto, attrs, methods);
     }
     crate::idl::install(vm, &RECT_LIST);
+    crate::idl::install(vm, &crate::caret_at::CARET_POSITION);
     let view = single(vm, &VISUAL_VIEWPORT);
     page(vm).part::<Around>().view = Some(view);
     let global = vm.global;

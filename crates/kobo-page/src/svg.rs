@@ -804,7 +804,7 @@ fn place(vm: &mut Vm, n: NodeId, screen: bool) -> Value {
     let m = to_screen(vm, n, screen);
     matrix::object(vm, m, Value::UNDEFINED)
 }
-fn to_screen(vm: &mut Vm, n: NodeId, screen: bool) -> M {
+pub fn to_screen(vm: &mut Vm, n: NodeId, screen: bool) -> M {
     let mut out = ONE;
     let mut at = Some(n);
     while let Some(e) = at {
@@ -856,10 +856,22 @@ fn fit(vm: &mut Vm, svg: NodeId) -> M {
     (m[12], m[13]) = corner;
     if let Some([x, y, w, h]) = frame.as_deref() {
         if *w > 0.0 && *h > 0.0 {
-            let by = (wide / w).min(high / h);
-            (m[0], m[5]) = (by, by);
-            m[12] += (wide - w * by) / 2.0 - x * by;
-            m[13] += (high - h * by) / 2.0 - y * by;
+            let how = written(&page(vm).dom, svg, "preserveAspectRatio").unwrap_or_default();
+            let (a, b) = (wide / w, high / h);
+            let by = match () {
+                () if how.trim() == "none" => (a, b),
+                () if how.contains("slice") => (a.max(b), a.max(b)),
+                () => (a.min(b), a.min(b)),
+            };
+            // How much of the room that is left comes before it.
+            let part = |least: &str, most: &str| match () {
+                () if how.contains(least) => 0.0,
+                () if how.contains(most) => 1.0,
+                () => 0.5,
+            };
+            (m[0], m[5]) = by;
+            m[12] += (wide - w * by.0) * part("xMin", "xMax") - x * by.0;
+            m[13] += (high - h * by.1) * part("YMin", "YMax") - y * by.1;
         }
     }
     m

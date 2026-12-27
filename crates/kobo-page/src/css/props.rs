@@ -448,7 +448,6 @@ const IDLE: &[&str] = &[
     "font-variant-emoji",
     "hanging-punctuation",
     "image-orientation",
-    "initial-letter",
     "interpolate-size",
     "mask-mode",
     "math-depth",
@@ -466,16 +465,7 @@ const IDLE: &[&str] = &[
     "ruby-align",
     "ruby-position",
     "shape-image-threshold",
-    "text-combine-upright",
-    "text-emphasis-color",
-    "text-emphasis-position",
-    "text-emphasis-style",
-    "text-justify",
-    "text-orientation",
     "text-spacing-trim",
-    "text-underline-position",
-    "user-select",
-    "-webkit-text-security",
 ];
 /// Values of others for which the same holds.
 const IDLE_VALUES: &[(&str, &str)] = &[
@@ -1068,6 +1058,9 @@ const LIST_STYLES: &[&str] = &[
     "katakana",
     "cjk-decimal",
     "cjk-ideographic",
+    "trad-chinese-informal",
+    "simp-chinese-informal",
+    "japanese-informal",
 ];
 pub fn is_list_style(low: &str) -> bool {
     !is_wide(low) && LIST_STYLES.contains(&low)

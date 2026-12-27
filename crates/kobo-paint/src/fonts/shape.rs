@@ -501,8 +501,8 @@ impl Shelf {
                 break;
             }
             let file = &self.files[x.file];
-            // The colors of others are not drawn here, and without them their
-            // pictures are empty.
+            // The pictures of some others are not drawn here, and without them
+            // their letters are empty.
             let is_of_page = matches!(file.bytes, Bytes::Web(_)) && !file.is_colored;
             if is_of_page && holds(&file.letters, c) {
                 return Some((n, hidden));

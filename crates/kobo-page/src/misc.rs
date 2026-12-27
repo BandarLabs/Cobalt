@@ -12,10 +12,14 @@ use std::hash::{BuildHasher, RandomState};
 
 // ---- Randomness ----
 
-/// Bytes nobody can guess. There is no other source here than the key that
-/// the standard library asks of the system for each of its hash tables; a
-/// keyed hash of a count is as good as the key.
+/// Bytes nobody can guess, as the system gives them. Where it gives none there
+/// is still the key that the standard library asked it for, for its hash
+/// tables; a keyed hash of a count is as good as the key.
 pub fn random_bytes(n: usize) -> Vec<u8> {
+    let mut out = vec![0; n];
+    if getrandom::getrandom(&mut out).is_ok() {
+        return out;
+    }
     let keys = [RandomState::new(), RandomState::new()];
     let mut out = Vec::with_capacity(n + 8);
     let mut count = 0u64;
@@ -50,17 +54,17 @@ pub static SUBTLE_CRYPTO: Interface = Interface {
     name: "SubtleCrypto",
     methods: &[
         op("digest", 2, hash),
-        op("encrypt", 3, no_keys),
-        op("decrypt", 3, no_keys),
-        op("sign", 3, no_keys),
-        op("verify", 4, no_keys),
-        op("generateKey", 3, no_keys),
-        op("deriveKey", 5, no_keys),
-        op("deriveBits", 2, no_keys),
-        op("importKey", 5, no_keys),
-        op("exportKey", 2, no_keys),
-        op("wrapKey", 4, no_keys),
-        op("unwrapKey", 7, no_keys),
+        op("encrypt", 3, crate::keys::run).with(0),
+        op("decrypt", 3, crate::keys::run).with(1),
+        op("sign", 3, crate::keys::run).with(2),
+        op("verify", 4, crate::keys::run).with(3),
+        op("generateKey", 3, crate::keys::run).with(4),
+        op("deriveKey", 5, crate::keys::run).with(5),
+        op("deriveBits", 2, crate::keys::run).with(6),
+        op("importKey", 5, crate::keys::run).with(7),
+        op("exportKey", 2, crate::keys::run).with(8),
+        op("wrapKey", 4, crate::keys::run).with(9),
+        op("unwrapKey", 7, crate::keys::run).with(10),
     ],
     ..INTERFACE
 };
@@ -131,19 +135,6 @@ fn hash_now(vm: &mut Vm, c: &Call) -> Res<Value> {
         )),
     }
 }
-/// Everything that needs keys. A page that has another way hears of it by the
-/// promise, as it would for an algorithm that is not known.
-fn no_keys(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let r = this_single(vm, c, &SUBTLE_CRYPTO).and_then(|()| {
-        Err(dom_error(
-            vm,
-            "NotSupportedError",
-            "Keys cannot be used here.",
-        ))
-    });
-    promise(vm, r)
-}
-
 // ---- Screen ----
 
 pub static SCREEN: Interface = Interface {
@@ -228,6 +219,7 @@ pub fn install_crypto(vm: &mut Vm) {
     let crypto = ro("crypto", |vm, _| Ok(page(vm).part::<Singles>().0[0].into()));
     crate::idl::members(vm, g, &[crypto], &[]);
     if crate::window::is_secure(vm) {
+        crate::idl::install(vm, &crate::keys::CRYPTO_KEY);
         let proto = crate::idl::install(vm, &CRYPTO);
         crate::idl::members(
             vm,

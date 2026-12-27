@@ -7,9 +7,11 @@
 
 pub mod boxes;
 pub mod controls;
+pub mod depth;
 pub mod drawing;
 #[cfg(test)]
 mod extreme;
+pub mod filters;
 pub mod order;
 pub mod pictures;
 pub mod read;
@@ -19,6 +21,7 @@ pub mod skin;
 pub mod tables;
 pub mod targets;
 pub mod text;
+mod view;
 
 use crate::flow::{self, Shown, Tree};
 use crate::page::page;
@@ -26,6 +29,7 @@ use boxes::{plain, Frame, Sink};
 use kobo_dom::NodeId;
 use kobo_flow::style::Position;
 use kobo_flow::{Id, PAGE};
+use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use kobo_paint::scene::{Color, Item, Layer, Rect, Scene, Shape, Source, Stick, Target};
 use kobo_paint::FontBook;
@@ -48,12 +52,12 @@ pub struct Painter<'a, 'v> {
     pub tree: &'a Tree,
     pub d: Shown<'a>,
     pub fonts: &'a FontBook,
-    skins: HashMap<Id, Rc<Skin>>,
+    skins: QuickMap<Id, Rc<Skin>>,
     latest: VecDeque<Rc<Skin>>,
-    places: HashMap<Id, [f32; 2]>,
+    places: QuickMap<Id, [f32; 2]>,
     clips: Vec<Clip>,
     /// What holds for the insides of a box.
-    inside: HashMap<Id, u32>,
+    inside: QuickMap<Id, u32>,
     /// What moves with the page, and what stays in place.
     sinks: [Sink; 2],
     on: usize,
@@ -70,7 +74,7 @@ pub struct Painter<'a, 'v> {
     /// The box whose background is that of the whole page.
     canvas: Option<Id>,
     texts: text::Texts,
-    taps: HashMap<Id, Option<(NodeId, kobo_paint::scene::TargetKind)>>,
+    taps: QuickMap<Id, Option<(NodeId, kobo_paint::scene::TargetKind)>>,
     targets: Vec<Target>,
     /// How many places in a row are of the same one.
     lines_of_target: usize,
@@ -86,7 +90,8 @@ pub struct Painter<'a, 'v> {
     doc: NodeId,
 }
 
-/// All that is painted of a page. `None` without a layout.
+/// All that is painted of a page. `None` without a layout, and once whoever
+/// may want something else in the meantime does.
 pub fn scene(vm: &mut Vm, fonts: &FontBook) -> Option<Scene> {
     pictures::seen(vm);
     let size = flow::lay_out(vm)?;
@@ -95,8 +100,7 @@ pub fn scene(vm: &mut Vm, fonts: &FontBook) -> Option<Scene> {
         let [w, h] = d.view();
         let size = [size[0].max(w), size[1].max(h)];
         let mut p = Painter::new(vm, tree, d, fonts, size, 0);
-        p.run();
-        Some(p.done())
+        p.run().then(|| p.done())
     })?
 }
 
@@ -121,11 +125,11 @@ impl<'a, 'v> Painter<'a, 'v> {
             tree,
             d,
             fonts,
-            skins: HashMap::new(),
+            skins: QuickMap::default(),
             latest: VecDeque::new(),
-            places: HashMap::new(),
+            places: QuickMap::default(),
             clips: Vec::new(),
-            inside: HashMap::new(),
+            inside: QuickMap::default(),
             sinks,
             on: 0,
             between: Vec::new(),
@@ -136,7 +140,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             size,
             canvas: None,
             texts: text::Texts::default(),
-            taps: HashMap::new(),
+            taps: QuickMap::default(),
             targets: Vec::new(),
             lines_of_target: 0,
             whole: Vec::new(),
@@ -425,8 +429,12 @@ impl<'a, 'v> Painter<'a, 'v> {
         let [r, g, b] = under.map(|x| x.round() as u8);
         Color([r, g, b, 255])
     }
-    fn run(&mut self) {
-        let Some(root) = self.d.root() else { return };
+    /// False if it was broken off.
+    fn run(&mut self) -> bool {
+        let Some(root) = self.d.root() else {
+            return true;
+        };
+        let over = page(self.vm).over.clone();
         self.find_canvas(root);
         // What was opened over the page comes after all that is in it.
         let tops = crate::popover::top_layer(page(self.vm));
@@ -439,10 +447,17 @@ impl<'a, 'v> Painter<'a, 'v> {
             }
         }
         self.work.push(order::Work::Context(root, true));
+        let mut steps = 0_u32;
         while let Some(w) = self.work.pop() {
             self.step(w);
+            steps += 1;
+            // A page of a hundred screens takes a reader seconds.
+            if steps % 256 == 0 && over.as_ref().is_some_and(|over| over()) {
+                return false;
+            }
         }
         self.go_to(0);
+        true
     }
     fn find_canvas(&mut self, root: Id) {
         let has = |s: &Skin| !read::is_clear(s.background) || !s.layers.is_empty();
@@ -537,6 +552,22 @@ mod tests {
             assert!(p.scene_unless(Rc::new(over)).is_none());
         }
         let s = p.scene_unless(Rc::new(|| false)).expect("it is done now");
+        assert_eq!((s.size, s.items.len()), (whole.size, whole.items.len()));
+    }
+    #[test]
+    fn a_page_that_is_laid_out_is_broken_off_too_while_it_is_made_ready_to_paint() {
+        let mut p = page_of(&("<!DOCTYPE html>".to_string() + &"<p>words".repeat(3000)));
+        let whole = p.scene().expect("a scene");
+        let asked = Rc::new(std::cell::Cell::new(0));
+        let counts = asked.clone();
+        let over = move || {
+            counts.set(counts.get() + 1);
+            counts.get() == 3
+        };
+        // It is given up there and then, and not asked to its end.
+        assert!(p.scene_unless(Rc::new(over)).is_none());
+        assert_eq!(asked.get(), 3);
+        let s = p.scene().expect("a scene");
         assert_eq!((s.size, s.items.len()), (whole.size, whole.items.len()));
     }
     #[test]

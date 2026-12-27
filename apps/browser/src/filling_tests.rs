@@ -13,6 +13,7 @@ fn control(kind: Kind) -> Control {
         longest: None,
         several: false,
         accepts: Vec::new(),
+        suggestions: Vec::new(),
         options: Vec::new(),
         read_only: false,
         next: None,
@@ -227,4 +228,39 @@ fn every_picker_fits_on_the_glass() {
             "{kind:?}"
         );
     }
+}
+
+#[test]
+fn what_a_page_suggests_is_shown_as_far_as_it_goes_with_what_is_typed() {
+    let suggestion = |value: &str, label: Option<&str>| Suggestion {
+        value: value.into(),
+        label: label.map(Into::into),
+    };
+    let mut line = control(Kind::Line(Keys::Text));
+    line.suggestions = vec![
+        suggestion("Oslo", None),
+        suggestion("Lima", Some("On the equator")),
+        suggestion("Quito", None),
+        suggestion("Rome", None),
+    ];
+    let mut f = open(line);
+    let shown = |f: &Filling| -> Vec<String> { f.suggested().map(|s| s.value.clone()).collect() };
+    assert_eq!(shown(&f), ["Oslo", "Lima", "Quito", "Rome"]);
+    // A "q" is the first letter of that row.
+    type_keys(&mut f, 1);
+    assert_eq!(shown(&f), ["Lima", "Quito"]);
+    let picked = Entry::Suggested("Quito".into());
+    let over = Did::Over(vec![(7, picked)], Then::Stay);
+    assert_eq!(press(&mut f, "fill-suggested-1"), over);
+}
+
+#[test]
+fn nothing_is_suggested_for_a_password() {
+    let mut field = control(Kind::Secret(Keys::Text));
+    field.suggestions = vec![Suggestion {
+        value: "secret".into(),
+        label: None,
+    }];
+    let f = open(field);
+    assert_eq!(f.suggested().count(), 0);
 }

@@ -158,6 +158,17 @@ impl Overflow {
     }
 }
 
+/// `text-justify`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Justify {
+    /// Between words, and between letters of scripts without spaces.
+    #[default]
+    Usual,
+    None,
+    Words,
+    Letters,
+}
+
 /// Which way lines follow each other and letters go.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Mode {
@@ -307,6 +318,24 @@ pub struct FontDetails {
     /// `font-size-adjust`: letters of every face are to be as high as this
     /// share of the size, or as those of the first one if it is not told.
     pub adjust: Option<(Letters, Option<f32>)>,
+    /// How letters stand on lines that run downwards.
+    pub turned: Turned,
+}
+/// `text-orientation` and `text-combine-upright`, for text that is written
+/// from top to bottom.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Turned {
+    /// Those of Chinese and Japanese stand, and the others lie on their side.
+    #[default]
+    Mixed,
+    /// All of them lie on their right side.
+    Sideways,
+    /// All of them lie on their left side, and lines run upwards.
+    Upward,
+    /// Each of them stands.
+    Upright,
+    /// They stand side by side in the room of one.
+    Together,
 }
 /// Which letters it is that are to be so high.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,7 +352,13 @@ impl Default for FontDetails {
             fake_bold: true,
             fake_italic: true,
             adjust: None,
+            turned: Turned::Mixed,
         }
+    }
+}
+impl Font {
+    pub fn turned(&self) -> Turned {
+        self.details.as_ref().map_or(Turned::Mixed, |d| d.turned)
     }
 }
 impl Default for Font {
@@ -587,6 +622,10 @@ pub struct Style {
     /// for `anywhere`, which counts for the narrowest width too.
     pub cut_words: (bool, bool),
     pub bidi: Bidi,
+    /// Where room goes on lines that are made as long as each other.
+    pub justify: Justify,
+    /// How much room the marks over and under each letter take.
+    pub marks: [f32; 2],
     pub vertical_align: VerticalAlign,
     pub collapse_borders: bool,
     /// Each piece of a box that goes over several lines has all its sides.
@@ -754,6 +793,8 @@ impl Default for Style {
             breaks: Breaks::Usual,
             cut_words: (false, false),
             bidi: Bidi::Normal,
+            justify: Justify::Usual,
+            marks: [0.0; 2],
             vertical_align: VerticalAlign::Baseline,
             collapse_borders: false,
             clones: false,
@@ -832,6 +873,8 @@ impl Style {
             parting: self.parting.clone(),
             breaks: self.breaks,
             cut_words: self.cut_words,
+            justify: self.justify,
+            marks: self.marks,
             collapse_borders: self.collapse_borders,
             clones: false,
             spacing: self.spacing,

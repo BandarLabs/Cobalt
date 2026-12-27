@@ -7,6 +7,7 @@
 
 mod anchors;
 pub mod counters;
+pub mod emphasis;
 mod formulas;
 pub mod grid;
 mod initials;

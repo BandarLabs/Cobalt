@@ -57,6 +57,28 @@ pub struct Request {
     /// Sent to tell somebody something, also when the page is left before there
     /// is an answer. Hardly a page needs that one to be read.
     pub report: bool,
+    /// What in the page it is for, in the words that `performance` has for it.
+    /// Empty when no page is told of it.
+    pub initiator: &'static str,
+}
+/// How a request went, for `performance`.
+#[derive(Clone, Debug)]
+pub struct Trip {
+    pub realm: u16,
+    pub url: String,
+    pub initiator: &'static str,
+    pub start: Instant,
+    pub head: Option<Instant>,
+    pub status: u16,
+    /// Bytes of the body as they came to the page.
+    pub size: usize,
+    pub kind: Option<String>,
+    pub server: Option<String>,
+    /// The page may know all of this: it asked its own site, or that other one
+    /// has nothing against it.
+    pub open: bool,
+    from: String,
+    follow: bool,
 }
 impl Request {
     /// Which cookies go with it, and whether those of the answer are kept.
@@ -93,6 +115,7 @@ impl Request {
         Request {
             picture: true,
             rank: Rank::Picture,
+            initiator: "img",
             ..Request::get(url)
         }
     }
@@ -267,6 +290,7 @@ pub struct Wire {
     /// what is on its way.
     pub realm: u16,
     whose: HashMap<u64, u16>,
+    trips: HashMap<u64, Trip>,
     /// Those whose answers may change what the page says: scripts, sheets and
     /// what scripts fetch.
     wanted: HashSet<u64>,
@@ -287,6 +311,7 @@ impl Wire {
             last: 0,
             realm: 0,
             whose: HashMap::new(),
+            trips: HashMap::new(),
             wanted: HashSet::new(),
             holding: None,
             held: Vec::new(),
@@ -337,6 +362,7 @@ impl Wire {
             let a = self.ahead.remove(at);
             self.whose.insert(a.id, self.realm);
             self.note(a.id, a.request.rank);
+            self.set_out(a.id, &request);
             for x in a.got.into_iter().rev() {
                 self.early.push_front((a.id, x));
             }
@@ -349,6 +375,61 @@ impl Wire {
     /// See [`Net::hurry`].
     pub fn hurry(&mut self, id: u64, rank: Rank) {
         self.net.hurry(id, rank);
+    }
+    fn set_out(&mut self, id: u64, request: &Request) {
+        if request.initiator.is_empty() || !request.url.starts_with("http") {
+            return;
+        }
+        let trip = Trip {
+            realm: self.realm,
+            url: request.url.clone(),
+            initiator: request.initiator,
+            start: kobo_js::clock::now(),
+            head: None,
+            status: 0,
+            size: 0,
+            kind: None,
+            server: None,
+            open: false,
+            from: request.from.clone(),
+            follow: request.follow,
+        };
+        self.trips.insert(id, trip);
+    }
+    /// Notes what has arrived. The trip of a request that is over, if a page
+    /// is told of it.
+    pub fn went(&mut self, id: u64, what: &Arrival) -> Option<Trip> {
+        match what {
+            Arrival::Head(h) => {
+                let t = self.trips.get_mut(&id)?;
+                let allows = h.header("timing-allow-origin").is_some_and(|a| {
+                    let mut all = a.split(',').map(str::trim);
+                    all.any(|o| o == "*" || o == t.from)
+                });
+                let there = if h.url.is_empty() { &t.url } else { &h.url };
+                t.open = allows || crate::url::origin(there) == t.from;
+                t.head = Some(kobo_js::clock::now());
+                t.status = h.status;
+                if t.open {
+                    t.kind = h.kind();
+                    t.server = h.header("server-timing").map(String::from);
+                }
+                None
+            }
+            Arrival::Data(d) => {
+                if let Some(t) = self.trips.get_mut(&id) {
+                    t.size += d.len();
+                }
+                None
+            }
+            Arrival::Done | Arrival::Failed(_) => {
+                let t = self.trips.remove(&id)?;
+                // Whoever goes on elsewhere by itself is not there yet.
+                let goes_on = !t.follow && matches!(t.status, 301..=303 | 307 | 308);
+                (!goes_on).then_some(t)
+            }
+            _ => None,
+        }
     }
     fn note(&mut self, id: u64, rank: Rank) {
         if !matches!(rank, Rank::Font | Rank::Seen | Rank::Picture) {
@@ -377,6 +458,7 @@ impl Wire {
         let id = self.last;
         self.note(id, request.rank);
         self.whose.insert(id, self.realm);
+        self.set_out(id, &request);
         if let Some(answer) = self.at_hand(&request) {
             match answer {
                 Ok((head, body)) => {
@@ -550,6 +632,7 @@ impl Wire {
     pub fn over(&mut self, id: u64) {
         self.wanted.remove(&id);
         self.whose.remove(&id);
+        self.trips.remove(&id);
     }
     pub fn busy(&self) -> bool {
         !self.early.is_empty() || self.net.busy()

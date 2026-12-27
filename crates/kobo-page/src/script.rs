@@ -481,6 +481,7 @@ pub fn close_stream(vm: &mut Vm, id: u32) {
 /// What is asked for a script. `across` means that another site has to agree.
 pub fn request(vm: &mut Vm, url: &str, across: bool) -> Request {
     let mut request = Request::get(url);
+    request.initiator = "script";
     if across {
         ask_across(vm, &mut request);
     }

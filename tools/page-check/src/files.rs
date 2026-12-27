@@ -24,6 +24,8 @@ pub const SAFE_ORIGIN: &str = "https://web-platform.test:8443";
 /// What the tests' driver asks for in any window to have all cookies forgotten.
 const FORGET: &str = "/resources/testdriver-vendor.js?forget";
 
+/// Names and values that go before a body.
+type Heads = Vec<(String, String)>;
 pub struct Files {
     pub suite: PathBuf,
     pub server: Option<String>,
@@ -134,7 +136,7 @@ impl Files {
         self.clock.next.set(self.late.first().map(|x| x.0));
     }
     /// The body of a file with its headers, or a page made for a script.
-    pub fn get(&self, path: &str, query: &str) -> Option<(Vec<u8>, Vec<(String, String)>)> {
+    pub fn get(&self, path: &str, query: &str) -> Option<(Vec<u8>, Heads)> {
         let kind = |t: &str| vec![("Content-Type".to_string(), t.to_string())];
         if path == "/resources/testharnessreport.js" {
             return Some((REPORT.into(), kind("text/javascript")));
@@ -297,7 +299,7 @@ impl Files {
         let mut mail = self.mail.borrow_mut();
         let all = mail.entry(to.into()).or_default();
         let body = if r.method == "POST" {
-            all.push_back(r.body.clone());
+            all.push_back(r.body.to_vec());
             b"done".to_vec()
         } else {
             all.pop_front().unwrap_or_else(|| b"not ready".to_vec())

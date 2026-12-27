@@ -304,3 +304,237 @@ fn letters_without_a_color_show_the_background_of_their_box() {
         assert_eq!(s.ink([200, 0, 100, 20]), 0, "{style}");
     }
 }
+#[test]
+fn lines_that_run_downwards_stand_beside_each_other_with_letters_upright() {
+    let of = |css: &str, words: &str| {
+        Seen::of(&format!(
+            "<div style='writing-mode:vertical-rl;height:60px;width:60px;{css}'>{words}</div>"
+        ))
+    };
+    // Three lines, each as wide as a line is high, from the right.
+    let s = of(
+        "",
+        "\u{65e5}\u{65e5}\u{65e5}<b>\u{65e5}\u{65e5}\u{65e5}</b>\u{65e5}",
+    );
+    for x in [40, 20, 0] {
+        assert!(s.ink([x, 0, 20, 20]) > 40, "at {x}");
+    }
+    assert!(s.ink([20, 40, 20, 20]) > 40);
+    assert_eq!(s.ink([0, 20, 20, 40]), 0);
+    // Two numbers stand in the room of one sign.
+    let two = "<span style='text-combine-upright:all'>12</span>\u{65e5}";
+    assert!(of("", two).ink([40, 20, 20, 20]) > 40);
+    assert_eq!(of("", two).ink([40, 42, 20, 18]), 0);
+    // A thin letter that stands is higher than it is wide, and one that lies
+    // is not.
+    let wide = |s: &Seen| (40..60).filter(|&x| s.ink([x, 0, 1, 30]) > 0).count();
+    assert!(wide(&of("", "l")) > 2 * wide(&of("text-orientation:upright", "l")));
+}
+#[test]
+fn marks_stand_over_letters_and_make_room_for_themselves() {
+    let of = |css: &str| {
+        let s = Seen::of(&format!(
+            "<style>p{{margin:0;line-height:24px;{css}}}</style><p>nnn.<p>x"
+        ));
+        let rows: Vec<usize> = (0..60).filter(|&y| s.ink([0, y, 60, 1]) > 0).collect();
+        (rows[0], s.ink([0, 0, 60, 60]))
+    };
+    let (first, ink) = of("");
+    let marked = of("text-emphasis:circle");
+    assert!(marked.0 < first && marked.1 > ink, "{marked:?}");
+    let below = of("text-emphasis:circle;text-emphasis-position:under right");
+    assert!(below.0 == first && below.1 > ink, "{below:?}");
+}
+#[test]
+fn room_on_a_line_goes_where_the_page_wants_it() {
+    let of = |css: &str| {
+        let s = Seen::of(&format!(
+            "<div style='width:100px;text-align:justify;{css}'>nnn nnn nnnnnnnnn</div>"
+        ));
+        // The widest gap between letters.
+        let dark: Vec<usize> = (0..100).filter(|&x| s.ink([x, 0, 1, 20]) > 0).collect();
+        let gap = dark.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+        (gap, dark[dark.len() - 1])
+    };
+    let (usual, none) = (of(""), of("text-justify:none"));
+    let letters = of("text-justify:inter-character");
+    assert!(
+        usual.1 > 95 && letters.1 > 95 && none.1 < 90,
+        "{usual:?} {letters:?} {none:?}"
+    );
+    assert!(letters.0 < usual.0 && letters.0 > none.0);
+}
+#[test]
+fn a_paragraph_that_goes_by_its_own_letters_begins_at_their_side() {
+    let of = |words: &str| {
+        let s = Seen::of(&format!(
+            "<div style='unicode-bidi:plaintext'>{words}</div>"
+        ));
+        (s.ink([0, 0, 100, 20]) > 0, s.ink([200, 0, 100, 20]) > 0)
+    };
+    assert_eq!(of("abc"), (true, false));
+    assert_eq!(of("\u{5e9}\u{5dc}\u{5d5}\u{5dd}"), (false, true));
+}
+
+#[test]
+fn the_button_of_a_field_for_files_looks_as_the_page_says() {
+    let s = Seen::of(
+        "<style>::file-selector-button{background:#000;color:#000;border:0;\
+         border-radius:0;padding:10px;margin:0 30px 0 5px}</style>\
+         <input type=file style='display:block;font:16px/20px serif'>",
+    );
+    assert!(s.grey(2, 20) > 250, "before it is its margin");
+    assert_eq!(s.grey(10, 5), 0);
+    assert_eq!(s.grey(10, 35), 0, "its padding makes the field higher");
+    let old = Seen::of(
+        "<style>::-webkit-file-upload-button{background:#000;border:0}</style>\
+         <input type=file style='display:block'>",
+    );
+    assert_eq!(old.grey(2, 12), 0, "the older name is for the same");
+}
+
+#[test]
+fn words_in_an_empty_field_have_the_ground_the_page_gives_them() {
+    let html = |v: &str| {
+        format!(
+            "<style>::placeholder{{background:#000;color:#000}}</style>\
+             <input value='{v}' placeholder=a style='display:block;border:0;width:100px;padding:5px'>"
+        )
+    };
+    assert_eq!(Seen::of(&html("")).grey(80, 12), 0);
+    assert!(Seen::of(&html("x")).grey(80, 12) > 250);
+}
+
+#[test]
+fn the_corner_of_a_large_field_is_marked_unless_it_keeps_its_size() {
+    let of = |how: &str| drawings(&format!("<textarea style='{how}'></textarea>")).len();
+    assert_eq!(of(""), 1);
+    assert_eq!(of("resize:none"), 0);
+}
+
+#[test]
+fn a_line_that_does_not_grow_with_its_drawing_is_as_wide_as_it_says() {
+    let all = drawings(
+        "<svg width=100 height=100 viewBox='0 0 10 10'><g stroke-width=4>\
+         <path d='M0 5h10' stroke='#000' vector-effect='non-scaling-stroke'/></g></svg>",
+    );
+    assert!(all[0].contains("stroke-width=\"0.4\""), "{}", all[0]);
+    // Pulled out of shape, as small charts are: the line is drawn as it is on
+    // the screen, 20 times as wide and 5 times as high, and put back.
+    let all = drawings(
+        "<svg width=200 height=50 viewBox='0 0 10 10' preserveAspectRatio=none>\
+         <g transform='translate(1 0)'><path d='M0 5H4V10' stroke-width=4 \
+         vector-effect='non-scaling-stroke'/></g></svg>",
+    );
+    let svg = &all[0];
+    assert!(
+        svg.contains("d=\"M20.00 25.00L100.00 25.00L100.00 50.00\""),
+        "{svg}"
+    );
+    assert!(svg.contains("matrix(0.05,0,0,0.2,-1,0)"), "{svg}");
+    assert!(svg.contains("stroke-width=\"4\""), "{svg}");
+}
+
+#[test]
+fn a_filter_of_the_page_changes_colors_and_edges() {
+    let of = |filter: &str| {
+        Seen::of(&format!(
+            "<svg width=0 height=0 style='position:absolute'>\
+             <filter id=f color-interpolation-filters=sRGB>{filter}</filter></svg>\
+             <div style='width:50px;height:50px;background:#000;filter:url(#f)'></div>"
+        ))
+    };
+    let turned = "<feColorMatrix values='-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0'/>";
+    assert_eq!(of(turned).grey(25, 25), 255);
+    let soft = of("<feGaussianBlur stdDeviation=5 />");
+    assert!((60..200).contains(&soft.grey(50, 25)));
+    let table = "<feComponentTransfer><feFuncR type=table tableValues='.5 1'/>\
+                 <feFuncG type=table tableValues='.5 1'/><feFuncB type=table tableValues='.5 1'/>\
+                 </feComponentTransfer>";
+    assert!(near(of(table).grey(25, 25), 128));
+    // One that needs what is not done here changes nothing.
+    assert_eq!(of("<feTurbulence/><feComposite/>").grey(25, 25), 0);
+}
+
+#[test]
+fn a_page_turned_dark_and_its_pictures_turned_back_keep_their_greys() {
+    let s = Seen::of(
+        "<div style='width:50px;height:50px;background:#444;\
+         filter:invert(1) hue-rotate(180deg)'></div>",
+    );
+    assert!(near(s.grey(25, 25), 0xbb));
+}
+
+const CARD: &str = "<style>.c{width:100px;height:60px;perspective:400px}\
+     .i{width:100px;height:60px;transform-style:preserve-3d;position:relative}\
+     .i>*{position:absolute;inset:0;backface-visibility:hidden}\
+     .f{background:#aaa}.b{background:#000;transform:rotateY(180deg)}</style>";
+
+#[test]
+fn a_card_shows_its_front_until_it_is_turned_over() {
+    let of = |how: &str| {
+        let html = format!(
+            "{CARD}<div class=c><div class=i style='{how}'><div class=f></div>\
+             <div class=b></div></div></div>"
+        );
+        Seen::of(&html).grey(50, 30)
+    };
+    assert_eq!(of(""), 0xaa);
+    assert_eq!(of("transform:rotateY(180deg)"), 0);
+    // A box that is flat for another reason shows what is over the rest.
+    assert_eq!(of("transform-style:flat"), 0xaa);
+}
+
+#[test]
+fn a_box_that_leans_away_is_smaller_where_it_is_further() {
+    let s = Seen::of(
+        "<div style='perspective:200px;width:200px'><div style='width:200px;height:100px;\
+         background:#000;transform:rotateX(45deg)'></div></div>",
+    );
+    let wide = |y: usize| (0..300).filter(|x| s.grey(*x, y) < 128).count();
+    assert!(wide(22) < 190, "{}", wide(22));
+    assert!(wide(80) > wide(22) + 20, "{} {}", wide(22), wide(80));
+    // Its middle is where it was.
+    assert_eq!(s.grey(100, 50), 0);
+}
+
+#[test]
+fn what_is_nearer_in_space_is_over_what_comes_later() {
+    let s = Seen::of(
+        "<div style='transform-style:preserve-3d;position:relative'>\
+         <div style='position:absolute;width:50px;height:50px;background:#000;\
+         transform:translateZ(20px)'></div>\
+         <div style='position:absolute;width:50px;height:50px;background:#aaa'></div></div>",
+    );
+    assert_eq!(s.grey(25, 25), 0);
+}
+
+#[test]
+fn a_letter_goes_down_as_many_lines_as_it_is_asked_to() {
+    let of = |how: &str| {
+        let html = format!(
+            "<style>p{{margin:0;width:200px;font:16px/20px serif}}\
+             p::first-letter{{initial-letter:{how}}}</style>\
+             <p id=p>One two three four five six seven eight nine ten eleven twelve</p>"
+        );
+        let mut p = page_of(&html);
+        // How far to the left each of the lines begins.
+        let script = "const r = document.createRange(), t = p.firstChild, m = []; \
+             for (let i = 3; i < t.length; i++) { r.setStart(t, i); r.setEnd(t, i + 1); \
+             const b = r.getBoundingClientRect(), l = b.top / 20 | 0; \
+             m[l] = Math.min(m[l] ?? 999, b.left) } m.map(x => x > 12)";
+        p.eval(script).unwrap_or_default()
+    };
+    // The first line stands beside it, and the last one below it.
+    assert_eq!(of("2"), "true,true,false");
+    assert_eq!(of("normal"), "true,false,false");
+}
+
+#[test]
+fn what_a_page_hides_from_others_is_not_drawn_as_it_is() {
+    let s = page_of("<p style='-webkit-text-security:disc'>word</p>").scene();
+    let all = format!("{:?}", s.expect("a page"));
+    let mut signs = all.split("Glyph { id: ").skip(1);
+    let first = signs.next().and_then(|s| s.split(',').next()).unwrap_or("");
+    assert_eq!(signs.filter(|s| s.starts_with(first)).count(), 3, "{all}");
+}

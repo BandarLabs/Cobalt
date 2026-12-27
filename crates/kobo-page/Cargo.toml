@@ -16,6 +16,22 @@ kobo-dom = { path = "../kobo-dom" }
 kobo-js = { path = "../kobo-js" }
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 unicode-normalization = "0.1"
+# What `crypto.subtle` needs, all pure Rust and with no more of each than is
+# used. `getrandom` asks the system, as keys are made with it. The generation is
+# the newest that this compiler builds.
+aes = { version = "0.8", default-features = false }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+aes-kw = { version = "0.2", default-features = false, features = ["alloc"] }
+cbc = { version = "0.1", default-features = false, features = ["alloc", "block-padding"] }
+getrandom = "0.2"
+hkdf = { version = "0.12", default-features = false }
+hmac = { version = "0.12", default-features = false }
+p256 = { version = "0.13", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "ecdh"] }
+p384 = { version = "0.13", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "ecdh"] }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+rand_core = { version = "0.6", default-features = false, features = ["getrandom"] }
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -59,7 +59,7 @@ impl Call {
                 r.url = Url::parse(to, Some(&url)).ok_or("bad redirect")?.href();
                 if head.status == 303 || (r.method == "POST" && head.status < 303) {
                     r.method = "GET".into();
-                    r.body.clear();
+                    r.body = Default::default();
                 }
                 why = why.through(&url.href(), &r.method);
                 continue;

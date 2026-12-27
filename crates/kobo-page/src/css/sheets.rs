@@ -474,6 +474,7 @@ fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
 /// What is asked for a sheet. `across` means that another site has to agree.
 pub fn request(vm: &mut Vm, url: &str, across: bool) -> Request {
     let mut request = Request::get(url);
+    request.initiator = "link";
     if across {
         crate::script::ask_across(vm, &mut request);
     }

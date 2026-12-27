@@ -487,7 +487,18 @@ fn new_animation(vm: &mut Vm, effect: Value) -> Animation {
 fn animate(vm: &mut Vm, c: &Call) -> Res<Value> {
     conv::this_element(vm, c)?;
     let (frames, options) = (c.arg(vm, 0), c.arg(vm, 1));
-    let data = new_effect(vm, c.this, frames, options)?;
+    // What is made for a while beside an element, as when one view of a page
+    // passes into another, is not there to be moved, and the element is not to
+    // move in its place.
+    let beside = match options.is_object() {
+        true => conv::member(vm, options, "pseudoElement")?,
+        false => None,
+    };
+    let on = match beside.filter(|b| !b.is_nullish()) {
+        Some(_) => Value::NULL,
+        None => c.this,
+    };
+    let data = new_effect(vm, on, frames, options)?;
     let e = new_object(vm, &KEYFRAME_EFFECT, data).into();
     vm.root(e);
     let mut data = new_animation(vm, e);

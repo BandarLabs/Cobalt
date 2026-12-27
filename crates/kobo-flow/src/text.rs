@@ -1,7 +1,7 @@
 //! Text: how wide it is, and where a line may end in it.
 
 use crate::clusters;
-use crate::style::{Breaks, Font, Look, Space, Style};
+use crate::style::{Breaks, Font, Look, Space, Style, Turned};
 use crate::words;
 use unicode_linebreak::{break_property, BreakClass as Class};
 
@@ -307,8 +307,38 @@ pub(crate) fn shown(part: &str, collapse: bool) -> std::borrow::Cow<'_, str> {
     }
     out.into()
 }
+/// How much of a line that runs downwards letters take that stand on it, each
+/// for itself or all of them together.
+fn standing(fonts: &dyn Fonts, font: &Font, text: &str) -> Option<f32> {
+    match font.turned() {
+        Turned::Together => Some(if text.is_empty() { 0.0 } else { font.size }),
+        Turned::Upright => {
+            let m = fonts.metrics(font);
+            let one = |c: char| match c {
+                _ if is_mark(c) => 0.0,
+                ' ' | '\u{a0}' => fonts.width(font, " ") + font.letter + font.word,
+                _ if stands(c) => font.size + font.letter,
+                _ => m.ascent + m.descent + font.letter,
+            };
+            Some(text.chars().map(one).sum())
+        }
+        _ => None,
+    }
+}
+/// Whether a letter stands on a line that runs downwards when nothing is said
+/// about it, and does not lie on its side.
+pub fn stands(c: char) -> bool {
+    is_wide(c)
+        || matches!(c, '\u{a9}' | '\u{ae}' | '\u{2160}'..='\u{2188}' | '\u{2460}'..='\u{24ff}'
+        | '\u{25a0}'..='\u{27bf}' | '\u{203b}' | '\u{2042}' | '\u{2051}')
+}
 /// How wide a text is, all in one line.
 pub fn width(fonts: &dyn Fonts, font: &Font, text: &str) -> f32 {
+    if font.details.is_some() {
+        if let Some(w) = standing(fonts, font, text) {
+            return w;
+        }
+    }
     // Places where a word may be parted are not seen until it is.
     if !text.is_ascii() && text.contains('\u{ad}') {
         return width(fonts, font, &text.replace('\u{ad}', ""));
@@ -327,7 +357,20 @@ pub fn width(fonts: &dyn Fonts, font: &Font, text: &str) -> f32 {
     w
 }
 pub fn metrics<'a>(fonts: &dyn Fonts, look: &'a Look) -> &'a Metrics {
-    look.metrics.get_or_init(|| fonts.metrics(&look.font))
+    look.metrics.get_or_init(|| {
+        let m = fonts.metrics(&look.font);
+        let lies = matches!(look.font.turned(), Turned::Sideways | Turned::Upward);
+        if !look.mode.vertical || lies {
+            return m;
+        }
+        // Letters that stand below each other have their middles on one line.
+        let half = (m.ascent + m.descent) / 2.0;
+        Metrics {
+            ascent: half,
+            descent: half,
+            ..m
+        }
+    })
 }
 /// How high a line of nothing but this text is.
 pub fn line_height(fonts: &dyn Fonts, look: &Look) -> f32 {

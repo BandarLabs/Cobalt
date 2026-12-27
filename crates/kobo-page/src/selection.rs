@@ -5,6 +5,7 @@
 //! script may get and change; the two agree unless a border is crossed.
 
 use crate::conv;
+use crate::css::{cascade, props};
 use crate::editing::Unit;
 use crate::error::{check, dom_error};
 use crate::event::{fire, Target, BUBBLES, QUIET};
@@ -437,28 +438,66 @@ fn to_string(vm: &mut Vm, c: &Call) -> Res<Value> {
     let t = selected_text(vm);
     Ok(conv::value(vm, &t))
 }
-/// The marked text, without what is not shown.
+/// Whether a page keeps the text of a node from being marked and copied, which
+/// it does for signs and buttons that stand among the words. Pressing them is
+/// another matter.
+pub fn is_kept_out(vm: &mut Vm, n: NodeId) -> bool {
+    let id = props::id("user-select");
+    let mut at = Some(n);
+    while let Some(e) = at {
+        let dom = &page(vm).dom;
+        if dom.element(e).is_some() && cascade::names(vm, (e, 0)).has(id) {
+            match &*cascade::named(vm, (e, 0), "user-select") {
+                "none" => return true,
+                "auto" => {}
+                _ => return false,
+            }
+        }
+        at = page(vm).dom.composed_parent(e);
+    }
+    false
+}
+/// The marked text, without what is not shown and what pages keep out of it.
 pub fn selected_text(vm: &mut Vm) -> Text {
     let Some((start, end)) = marked(vm).map(|s| s.ends.get()) else {
         return Text::new();
     };
+    // Asked once for all the texts next to each other in one element.
+    let mut asked = None;
+    let mut kept = |vm: &mut Vm, n: NodeId| {
+        let up = page(vm).dom.composed_parent(n);
+        match asked {
+            Some((of, yes)) if of == up => yes,
+            _ => {
+                let yes = is_kept_out(vm, n);
+                asked = Some((up, yes));
+                yes
+            }
+        }
+    };
+    let first = kept(vm, start.0);
     let dom = &page(vm).dom;
     let root = dom.root(start.0);
     if root != dom.root(end.0) {
         return Text::new();
     }
-    let hidden = |n: NodeId| dom.ancestors(n).any(|a| is_unseen(dom, a));
+    let hidden = |dom: &Dom, n: NodeId| dom.ancestors(n).any(|a| is_unseen(dom, a));
     if start.0 == end.0 && dom.is_text(start.0) {
+        if first {
+            return Text::new();
+        }
         return dom.text_between(start, end);
     }
     let mut out = Text::new();
-    if dom.is_text(start.0) && !hidden(start.0) {
+    if dom.is_text(start.0) && !hidden(dom, start.0) && !first {
         out.push(&dom.text_between(start, (start.0, dom.length(start.0))));
     }
     let mut at = dom.first_after(start, root);
     let stop = dom.first_after(end, root);
     let last = dom.is_text(end.0).then_some(end.0);
     while let Some(n) = at.filter(|_| at != stop) {
+        let left_out = page(vm).dom.is_text(n) && kept(vm, n);
+        let dom = &page(vm).dom;
         // An end may be inside what is left out.
         if is_unseen(dom, n) && !dom.contains(n, end.0) {
             at = dom.after(n, root);
@@ -466,12 +505,14 @@ pub fn selected_text(vm: &mut Vm) -> Text {
         }
         if let Data::Text(t) | Data::CData(t) = &dom.node(n).data {
             if Some(n) == last {
-                if !hidden(n) {
+                if !hidden(dom, n) && !left_out {
                     out.push(&t.slice(0, end.1 as usize));
                 }
                 break;
             }
-            out.push(t);
+            if !left_out {
+                out.push(t);
+            }
         }
         at = dom.following(n, root);
     }
@@ -730,4 +771,27 @@ fn modify(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     crate::editing::go_in(vm, host, back, unit, extend);
     Ok(Value::UNDEFINED)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::live::{LivePage, Options};
+    use crate::net::Offline;
+
+    #[test]
+    fn what_a_page_keeps_from_being_marked_is_not_in_the_marked_text() {
+        let net = Box::new(Offline::new());
+        let mut p = LivePage::new("https://example.org/", Options::default(), net);
+        p.read(
+            "<p id=p>one <span style='user-select:none'>copy \
+             <b style='user-select:text'>two</b> <i>sign</i></span> three</p>",
+        );
+        p.end();
+        let code = "let s = getSelection(); s.selectAllChildren(p); s.toString()";
+        assert_eq!(p.eval(code).as_deref(), Ok("one two three"));
+        assert_eq!(
+            p.eval("CSS.supports('user-select', 'none')").as_deref(),
+            Ok("true")
+        );
+    }
 }

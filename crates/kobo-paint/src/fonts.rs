@@ -10,6 +10,7 @@
 
 pub mod brotli;
 pub mod bundled;
+mod colors;
 mod formula;
 mod ink;
 pub mod matching;
@@ -60,8 +61,10 @@ struct File {
     letters: Box<[Span]>,
     axes: Box<[Axis]>,
     height: Height,
-    /// Its pictures are in color, which is not drawn here.
+    /// Its pictures are in color in a way that is not drawn here.
     is_colored: bool,
+    /// Its letters are made of shapes that have colors of their own.
+    has_layers: bool,
     /// Nothing of it was looked at yet, as it is packed: the number it has
     /// among those that come along.
     asleep: Option<usize>,
@@ -251,6 +254,7 @@ pub struct FontBook {
     /// pixels of the panel.
     density: Cell<f32>,
     shelf: RefCell<Shelf>,
+    colored: RefCell<colors::Kept>,
 }
 impl std::fmt::Debug for FontBook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -261,6 +265,7 @@ impl Default for FontBook {
     fn default() -> Self {
         FontBook {
             density: Cell::new(2.0),
+            colored: RefCell::default(),
             shelf: RefCell::default(),
         }
     }
@@ -1031,6 +1036,7 @@ impl File {
                 ..Height::default()
             },
             is_colored: false,
+            has_layers: false,
             asleep: Some(n),
         }
     }
@@ -1071,10 +1077,13 @@ impl File {
             most: a.max_value,
         });
         let has = |tag: &[u8; 4]| face.raw_face().table(Tag::from_bytes(tag)).is_some();
+        // One for older readers comes with it in some files, and is not needed.
+        let has_layers = face.tables().colr.is_some();
         Some(File {
+            has_layers,
             // Those of points are left out when a file is unpacked, and then it
             // has no shapes at all.
-            is_colored: [b"COLR", b"CBDT", b"sbix", b"SVG "].into_iter().any(has)
+            is_colored: !has_layers && [b"CBDT", b"sbix", b"SVG "].into_iter().any(has)
                 || ![b"glyf", b"CFF ", b"CFF2"].into_iter().any(has),
             asleep: None,
             letters: letters(&face),

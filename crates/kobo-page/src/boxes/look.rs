@@ -220,6 +220,8 @@ pub enum Case {
     Lower,
     /// The first letter of each word is a capital.
     Words,
+    /// Nobody is to read it over somebody's shoulder.
+    Hidden,
 }
 impl Case {
     /// The text as it is shown. Places in it have to stay those of the text of
@@ -227,6 +229,16 @@ impl Case {
     pub fn of(self, t: &str) -> std::borrow::Cow<'_, str> {
         if self == Case::AsIs {
             return t.into();
+        }
+        if self == Case::Hidden {
+            // The sign for each letter is as long as that is.
+            let sign = |c: char| match (c.is_whitespace(), c.len_utf8()) {
+                (true, _) => c.to_string(),
+                (_, 2) => "\u{b7}".into(),
+                (_, 3) => "\u{2022}".into(),
+                (_, n) => "*".repeat(n),
+            };
+            return t.chars().map(sign).collect::<String>().into();
         }
         let mut out = String::with_capacity(t.len());
         let mut inside = false;
@@ -543,6 +555,7 @@ fn make(
     font.size = base.env.em as f32;
     font.weight = base.weight as f32;
     let mut turns = false;
+    let mut emphasized = false;
     let mut more = false;
     let mut display = false;
     let mut contains = false;
@@ -696,6 +709,15 @@ fn make(
                     _ => Ends::Full,
                 }
             }
+            "text-justify" => {
+                s.justify = match &*c.text(name) {
+                    "none" => Justify::None,
+                    "inter-word" => Justify::Words,
+                    "inter-character" | "distribute" => Justify::Letters,
+                    _ => Justify::Usual,
+                }
+            }
+            "text-emphasis-style" | "text-emphasis-position" => emphasized = true,
             "tab-size" => {
                 let t = c.text(name);
                 s.tab = match t.parse::<f32>() {
@@ -838,7 +860,12 @@ fn make(
             "column-span" => s.column_span_all = &*c.text(name) == "all",
             "row-gap" => s.gap[0] = c.len(name),
             "column-gap" => s.gap[1] = c.len(name),
-            "text-transform" => {
+            "-webkit-text-security" => {
+                if &*c.text(name) != "none" {
+                    d.case = Case::Hidden;
+                }
+            }
+            "text-transform" if d.case != Case::Hidden => {
                 d.case = match &*c.text(name) {
                     "uppercase" => Case::Upper,
                     "lowercase" => Case::Lower,
@@ -974,6 +1001,19 @@ fn make(
             alternates(&mut c, &mut font, &asked);
         }
     }
+    if m.vertical || font.turned() != Turned::Mixed {
+        turned(&mut c, &mut font, m.vertical);
+    }
+    if emphasized {
+        let style = c.text("text-emphasis-style");
+        s.marks = [0.0; 2];
+        if super::emphasis::sign(&style, m.vertical).is_some() {
+            let below = c.text("text-emphasis-position");
+            let i = usize::from(below.contains(if m.vertical { "left" } else { "under" }));
+            // As high as a line of letters of that size.
+            s.marks[i] = (font.size * super::emphasis::SIZE * 1.15).round();
+        }
+    }
     if lines {
         let t = c.text("line-height");
         s.line_height = compute::pixels(&t).map(|x| x.max(0.0).min(FAR) as f32);
@@ -1099,6 +1139,26 @@ fn make(
     };
     d.look = Look::new(s);
     d
+}
+/// How the letters of a font stand on lines that run downwards.
+fn turned(c: &mut Maker, font: &mut Font, vertical: bool) {
+    let way = if !vertical {
+        Turned::Mixed
+    } else if &*c.text("text-combine-upright") == "all" {
+        Turned::Together
+    } else {
+        match (&*c.text("writing-mode"), &*c.text("text-orientation")) {
+            ("sideways-lr", _) => Turned::Upward,
+            ("sideways-rl", _) | (_, "sideways" | "sideways-right") => Turned::Sideways,
+            (_, "upright") => Turned::Upright,
+            _ => Turned::Mixed,
+        }
+    };
+    if font.turned() != way {
+        let mut details = font.details.as_deref().cloned().unwrap_or_default();
+        details.turned = way;
+        font.details = (details != FontDetails::default()).then(|| Rc::new(details));
+    }
 }
 fn side(name: &str, start: &str) -> Option<usize> {
     let rest = name.strip_prefix(start)?;

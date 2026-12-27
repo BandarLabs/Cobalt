@@ -521,3 +521,102 @@ fn a_word_without_an_end_is_shaped_in_parts_and_words_do_not_pile_up() {
 }
 
 mod world;
+
+/// A font with the letter `a` alone, made of two squares: a red one, and one
+/// beside it in the color of the text.
+fn colored_font() -> Vec<u8> {
+    let n =
+        |all: &[i32]| -> Vec<u8> { all.iter().flat_map(|n| (*n as u16).to_be_bytes()).collect() };
+    let square = |x: i32| {
+        let mut g = n(&[1, x, 0, x + 500, 500, 3, 0]);
+        g.extend([1u8; 4]);
+        g.extend(n(&[x, 500, 0, -500, 0, 0, 500, 0]));
+        g
+    };
+    let glyf = [square(0), square(500)].concat();
+    let one = glyf.len() as i32 / 4;
+    let mut head = n(&[1, 0, 1, 0, 0, 0, 0x5f0f, 0x3cf5, 0, 1000]);
+    head.extend([0; 16]);
+    head.extend(n(&[0, 0, 1000, 500, 0, 8, 2, 0, 0]));
+    let mut hhea = n(&[1, 0, 800, -200, 0, 1000]);
+    hhea.extend([0; 22]);
+    hhea.extend(n(&[1]));
+    let cmap = [
+        n(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 97, -1, 0, 97, -1]),
+        n(&[1 - 97, 1, 0, 0]),
+    ];
+    let tables: [(&[u8; 4], Vec<u8>); 9] = [
+        // One letter of two layers: the second has the color of the text.
+        (b"COLR", n(&[0, 1, 0, 14, 0, 20, 2, 1, 0, 2, 1, 0, 2, -1])),
+        (
+            b"CPAL",
+            [n(&[0, 1, 1, 1, 0, 14, 0]), vec![0, 0, 255, 255]].concat(),
+        ),
+        (b"cmap", cmap.concat()),
+        (b"glyf", glyf),
+        (b"head", head),
+        (b"hhea", hhea),
+        (b"hmtx", n(&[1000, 0, 0, 0])),
+        (b"loca", n(&[0, 0, one, 2 * one])),
+        (
+            b"maxp",
+            n(&[1, 0, 3, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        ),
+    ];
+    let mut out = n(&[1, 0, tables.len() as i32, 128, 3, 16]);
+    let mut at = 12 + 16 * tables.len();
+    for (tag, t) in &tables {
+        out.extend(*tag);
+        out.extend([0; 4]);
+        out.extend((at as u32).to_be_bytes());
+        out.extend((t.len() as u32).to_be_bytes());
+        at += t.len().next_multiple_of(4);
+    }
+    for (_, mut t) in tables {
+        t.resize(t.len().next_multiple_of(4), 0);
+        out.extend(t);
+    }
+    out
+}
+
+#[test]
+fn a_letter_with_colors_of_its_own_is_a_drawing_with_them() {
+    let b = FontBook::new();
+    b.set_rules(vec![rule("mine", url("a"))]);
+    let f = font("mine", 20.0);
+    b.width(&f, "a");
+    assert_eq!(b.take_wanted().len(), 1);
+    assert!(b.arrived("a", Some(&colored_font())));
+    let ink = Color([1, 2, 3, 255]);
+    let runs = b.runs(&f, "a", [0.0, 0.0], ink);
+    assert!(b.has_colors(runs[0].face));
+    let (svg, to) = b
+        .colored(runs[0].face, runs[0].glyphs[0].id, ink)
+        .expect("a drawing");
+    assert_eq!((to.at, to.size), ([0.0, -0.5], [1.0, 0.5]));
+    let (red, own) = (svg.find("rgb(255,0,0)"), svg.find("rgb(1,2,3)"));
+    assert!(red.is_some() && red < own, "{svg}");
+    // The letters of other faces have none.
+    let plain = b.runs(&font("arial", 20.0), "a", [0.0, 0.0], ink);
+    assert!(!b.has_colors(plain[0].face));
+    assert!(b
+        .colored(plain[0].face, plain[0].glyphs[0].id, ink)
+        .is_none());
+}
+
+#[test]
+fn a_broken_font_with_colors_never_stops_the_program() {
+    let whole = colored_font();
+    for i in 0..whole.len() {
+        let mut bytes = whole.clone();
+        bytes[i] ^= 0xff;
+        let b = FontBook::new();
+        b.set_rules(vec![rule("mine", url("a"))]);
+        let f = font("mine", 20.0);
+        b.width(&f, "a");
+        b.arrived("a", Some(&bytes));
+        for r in b.runs(&f, "a", [0.0, 0.0], Color::default()) {
+            b.colored(r.face, r.glyphs[0].id, r.color);
+        }
+    }
+}

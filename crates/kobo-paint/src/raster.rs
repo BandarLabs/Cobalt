@@ -26,7 +26,8 @@ pub use picture::Drawings;
 
 use crate::fonts::FontBook;
 use crate::scene::{
-    Brush, Color, DropShadow, Image, Item, Layer, Letters, LineStyle, Rect, Scene, Shape,
+    Brush, Color, DropShadow, Image, Item, Layer, Lean, Letters, LineStyle, Rect, Scene, Shape,
+    Tint,
 };
 use area::{whole, Space};
 use bands::{around, bounds};
@@ -52,7 +53,7 @@ pub fn pixels(to: &Rect, density: f32) -> [u32; 2] {
     let area = space.snap(to);
     [area.width(), area.height()].map(|n| n.max(1) as u32)
 }
-use surface::{light, Amount, Clip, Ink, Paint, Surface, ROOM};
+use surface::{light, tone, Amount, Clip, Ink, Paint, Surface, ROOM};
 
 /// Which part of a page is painted.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -317,10 +318,11 @@ struct Frame<'a> {
     /// What to do with the pixels of the layer when it ends.
     end: Option<End<'a>>,
 }
+type Turn = ([f32; 6], Option<Lean>);
 struct End<'a> {
     layer: &'a Layer,
     /// From its own pixels to those of the screen, if it is turned.
-    turn: Option<[f32; 6]>,
+    turn: Option<Turn>,
 }
 
 impl<const N: usize> Job<'_, N> {
@@ -436,6 +438,7 @@ impl<const N: usize> Job<'_, N> {
         let own = layer.opacity.is_some_and(|o| o < 1.0)
             || layer.filter.is_some_and(|f| changes::<N>(&f))
             || layer.shadow.is_some()
+            || layer.tint.as_ref().is_some_and(|t| tints::<N>(t))
             || layer.blur > 0.0
             || layer.mask.is_some()
             || layer.blend != Blend::Normal;
@@ -453,11 +456,12 @@ impl<const N: usize> Job<'_, N> {
         }
         let space = &{ next };
         if let Some(m) = &layer.matrix {
-            if let Some(s) = space.with(m) {
+            if let Some(s) = space.with(m).filter(|_| layer.lean.is_none()) {
                 next = s;
             } else {
-                let (s, t, area) = own_space(m, space, &clip.area)?;
-                (next, turn) = (s, Some(t));
+                let (s, t, area) = own_space(m, layer.lean.as_ref(), space, &clip.area)?;
+                let lean = layer.lean.map(|l| l.times(s.scale));
+                (next, turn) = (s, Some((t, lean)));
                 inner = Clip {
                     area,
                     shapes: Vec::new(),
@@ -544,6 +548,10 @@ impl<const N: usize> Job<'_, N> {
             self.looked_at(&top.area, SOFT);
             top = blurred(&top, top.area, layer.blur * space.even(), false);
         }
+        if let Some(t) = layer.tint.as_ref().filter(|t| tints::<N>(t)) {
+            self.looked_at(&top.area, SOFT);
+            tinted(&mut top, t);
+        }
         if let Some(s) = &layer.shadow {
             self.looked_at(&top.area, SOFT);
             fall(&mut top, &Fallen::new(s, space));
@@ -572,11 +580,14 @@ impl<const N: usize> Job<'_, N> {
         }
         let spreads = layer.blur > 0.0 || layer.shadow.is_some();
         let mut seen = if spreads { top.area } else { top.laid };
-        if let Some(m) = &end.turn {
+        if let Some((m, lean)) = &end.turn {
             // Each word of a text that runs down is turned by itself.
-            let within = clip.area.and(&reached(&seen, m));
+            let within = match reached(&seen, m, lean.as_ref()) {
+                Some(area) => clip.area.and(&area),
+                None => clip.area,
+            };
             self.looked_at(&within, TURNED);
-            top = turned(&top, m, &within);
+            top = turned(&top, m, lean.as_ref(), &within);
             seen = top.area;
         }
         if layer.blend.is_of_masks() {
@@ -1435,7 +1446,12 @@ impl<const N: usize> Surface<N> {
 
 /// For a layer that is turned: the space of its own pixels, the way from them
 /// to those behind it, and which of them are needed to fill `area`.
-fn own_space(m: &[f32; 6], space: &Space, area: &Area) -> Option<(Space, [f32; 6], Area)> {
+fn own_space(
+    m: &[f32; 6],
+    lean: Option<&Lean>,
+    space: &Space,
+    area: &Area,
+) -> Option<(Space, [f32; 6], Area)> {
     let grows = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
     if !(1e-3..1e4).contains(&grows) {
         return None;
@@ -1461,9 +1477,19 @@ fn own_space(m: &[f32; 6], space: &Space, area: &Area) -> Option<(Space, [f32; 6
     for x in [area.left, area.right] {
         for y in [area.top, area.bottom] {
             let p = through(&back, [x as f32, y as f32]);
-            for k in 0..2 {
-                low[k] = low[k].min(p[k]);
-                high[k] = high[k].max(p[k]);
+            // What is as far as one can see is anywhere, and only as much of it
+            // is painted as there is.
+            let far = [p, [-8000.0; 2], [8000.0; 2]];
+            let all = match lean.map(|l| l.times(scale).back(p)) {
+                None => &far[..1],
+                Some(Some(p)) => &[p],
+                Some(None) => &far[1..],
+            };
+            for p in all {
+                for k in 0..2 {
+                    low[k] = low[k].min(p[k].clamp(-3e4, 3e4));
+                    high[k] = high[k].max(p[k].clamp(-3e4, 3e4));
+                }
             }
         }
     }
@@ -1474,7 +1500,7 @@ fn own_space(m: &[f32; 6], space: &Space, area: &Area) -> Option<(Space, [f32; 6
         whole(high[1].ceil()) + 1,
     );
     // A layer that is stretched a lot one way would take more than there is.
-    (needed.pixels() <= 1 << 24).then_some((own, turn, needed))
+    (lean.is_some() || needed.pixels() <= 1 << 24).then_some((own, turn, needed))
 }
 fn through(m: &[f32; 6], p: [f32; 2]) -> [f32; 2] {
     [
@@ -1491,11 +1517,13 @@ fn opposite(m: &[f32; 6]) -> Option<[f32; 6]> {
     Some([a, b, c, e, -(a * m[4] + c * m[5]), -(b * m[4] + e * m[5])])
 }
 /// All pixels that something in an area may touch once it is turned.
-fn reached(a: &Area, m: &[f32; 6]) -> Area {
+/// `None` for some place that nobody can tell.
+fn reached(a: &Area, m: &[f32; 6], lean: Option<&Lean>) -> Option<Area> {
     let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
     for x in [a.left, a.right] {
         for y in [a.top, a.bottom] {
-            let p = through(m, [x as f32, y as f32]);
+            let p = [x as f32, y as f32];
+            let p = through(m, lean.map_or(Some(p), |l| l.seen(p))?);
             for k in 0..2 {
                 low[k] = low[k].min(p[k]);
                 high[k] = high[k].max(p[k]);
@@ -1504,10 +1532,15 @@ fn reached(a: &Area, m: &[f32; 6]) -> Area {
     }
     let [left, top] = low.map(|v| whole(v.floor()));
     let [right, bottom] = high.map(|v| whole(v.ceil()));
-    Area::new(left, top, right, bottom).grown(1)
+    Some(Area::new(left, top, right, bottom).grown(1))
 }
 /// The pixels of a layer after it was turned, as far as they are in `within`.
-fn turned<const N: usize>(from: &Surface<N>, m: &[f32; 6], within: &Area) -> Surface<N> {
+fn turned<const N: usize>(
+    from: &Surface<N>,
+    m: &[f32; 6],
+    lean: Option<&Lean>,
+    within: &Area,
+) -> Surface<N> {
     let mut out = Surface::clear(*within);
     let Some(back) = opposite(m) else { return out };
     let alpha = from.alpha.as_deref().unwrap_or_default();
@@ -1515,6 +1548,13 @@ fn turned<const N: usize>(from: &Surface<N>, m: &[f32; 6], within: &Area) -> Sur
     for y in within.top..within.bottom {
         for x in within.left..within.right {
             let p = through(&back, [x as f32 + 0.5, y as f32 + 0.5]);
+            let p = match lean {
+                Some(l) => match l.back(p) {
+                    Some(p) => p,
+                    None => continue,
+                },
+                None => p,
+            };
             let (px, py) = (p[0] - 0.5, p[1] - 0.5);
             let (left, top) = (px.floor(), py.floor());
             // A quarter turn meets the pixels as they are.
@@ -1670,6 +1710,56 @@ fn filter<const N: usize>(s: &mut Surface<N>, [grayscale, bright, contrast, inve
             let v = f32::from(v);
             of(table[(v + (l - v) * toward + 0.5) as usize], a)
         });
+    }
+}
+
+/// Whether such changes do anything here. Many only turn colors or make them
+/// stronger, of which greys have none.
+fn tints<const N: usize>(all: &[Tint]) -> bool {
+    let of = |v: f32, a: f32| all.iter().fold([v, v, v, a], |c, t| t.of(c));
+    let near = |a: f32, b: f32| (a - b).abs() < 0.004;
+    N > 1
+        || [(0.0, 1.0), (0.5, 1.0), (1.0, 1.0), (0.5, 0.5)]
+            .iter()
+            .any(|&(v, a)| {
+                let [r, g, b, alpha] = of(v, a);
+                !near(0.299 * r + 0.587 * g + 0.114 * b, v) || !near(alpha, a)
+            })
+}
+/// Runs the pixels of a layer through changes that may be of any kind. Where
+/// nothing is, nothing comes to be.
+fn tinted<const N: usize>(s: &mut Surface<N>, all: &[Tint]) {
+    let work = |(c, a): ([u8; N], u8)| {
+        let whole = f32::from(a);
+        let part = |i: usize| (f32::from(c[i.min(N - 1)]) / whole).min(1.0);
+        let c = [part(0), part(1), part(2), whole / 255.0];
+        let [r, g, b, a] = all.iter().fold(c, |c, t| t.of(c));
+        let color = tone::<N>([r, g, b].map(|x| (x * a * 255.0 + 0.5) as u8));
+        (color, (a * 255.0 + 0.5) as u8)
+    };
+    // There are only so many greys, and most pixels are like the one before.
+    let greys: Vec<_> = match N {
+        1 => (0..=255).map(|v| work(([v; N], 255))).collect(),
+        _ => Vec::new(),
+    };
+    let mut last = ([255; N], 255);
+    let mut made = work(last);
+    for (i, c) in s.color.iter_mut().enumerate() {
+        let a = s.alpha.as_ref().map_or(255, |a| a[i]);
+        if a == 0 {
+            continue;
+        }
+        if a == 255 && N == 1 {
+            made = greys[usize::from(c[0])];
+            last = (*c, a);
+        } else if (*c, a) != last {
+            last = (*c, a);
+            made = work(last);
+        }
+        *c = made.0;
+        if let Some(all) = &mut s.alpha {
+            all[i] = made.1;
+        }
     }
 }
 

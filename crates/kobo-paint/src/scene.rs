@@ -474,8 +474,12 @@ pub struct Layer {
     pub opacity: Option<f32>,
     /// `a, b, c, d, e, f` of a CSS matrix, about the corner of the page.
     pub matrix: Option<[f32; 6]>,
+    /// How it leans away from who looks at it, before it is moved.
+    pub lean: Option<Lean>,
     /// The amounts of `filter`: grayscale, brightness, contrast, invert.
     pub filter: Option<[f32; 4]>,
+    /// What else is done to its colors, after it was made soft.
+    pub tint: Option<Rc<[Tint]>>,
     /// The width of the bell curve that makes all of it soft.
     pub blur: f32,
     /// Whatever is in it casts this shadow.
@@ -489,6 +493,99 @@ pub struct Layer {
     pub blend: Blend,
     /// Moves along when the page is scrolled past it.
     pub stick: Option<Stick>,
+}
+
+/// What stands in space gets smaller the further away it is. A flat move is
+/// right at one point of it, and this is what is missing at all others.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lean {
+    pub at: [f32; 2],
+    /// How much farther it is for each step to the right and down.
+    pub by: [f32; 2],
+}
+impl Lean {
+    /// Where a point is seen. `None` if it is behind the eye, or so near that
+    /// it is anywhere.
+    pub fn seen(&self, p: [f32; 2]) -> Option<[f32; 2]> {
+        self.parted(p, 1.0)
+    }
+    /// The point that is seen there.
+    pub fn back(&self, p: [f32; 2]) -> Option<[f32; 2]> {
+        self.parted(p, -1.0)
+    }
+    fn parted(&self, p: [f32; 2], way: f32) -> Option<[f32; 2]> {
+        let d = [p[0] - self.at[0], p[1] - self.at[1]];
+        let far = 1.0 + way * (self.by[0] * d[0] + self.by[1] * d[1]);
+        (far > 0.02).then(|| [self.at[0] + d[0] / far, self.at[1] + d[1] / far])
+    }
+    /// The same in pixels, so many to one of CSS.
+    pub fn times(&self, scale: [f32; 2]) -> Lean {
+        Lean {
+            at: std::array::from_fn(|i| self.at[i] * scale[i]),
+            by: std::array::from_fn(|i| self.by[i] / scale[i]),
+        }
+    }
+}
+
+/// Changes of colors that go beyond the simple amounts of a filter, one after
+/// another.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tint {
+    pub steps: Vec<TintStep>,
+    /// Worked out in amounts of light, as filters of drawings are unless they
+    /// say otherwise, and not in the numbers that colors are written with.
+    pub linear: bool,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum TintStep {
+    /// Four rows of five: how much of red, green, blue, alpha and one goes
+    /// into each of the first four.
+    Mix([f32; 20]),
+    /// What each of the four becomes at even steps from none to all, with
+    /// straight lines between. One without steps stays as it is.
+    Curves([Vec<f32>; 4]),
+}
+impl Tint {
+    /// A color from 0 to 1, not multiplied with its alpha.
+    pub fn of(&self, mut c: [f32; 4]) -> [f32; 4] {
+        if self.linear {
+            for x in &mut c[..3] {
+                *x = match *x {
+                    x if x <= 0.04045 => x / 12.92,
+                    x => ((x + 0.055) / 1.055).powf(2.4),
+                };
+            }
+        }
+        for step in &self.steps {
+            c = match step {
+                TintStep::Mix(m) => std::array::from_fn(|i| {
+                    let row = &m[i * 5..i * 5 + 5];
+                    let sum: f32 = row.iter().zip(c).map(|(m, c)| m * c).sum();
+                    (sum + row[4]).clamp(0.0, 1.0)
+                }),
+                TintStep::Curves(all) => std::array::from_fn(|i| {
+                    let steps = &all[i];
+                    let Some(last) = steps.len().checked_sub(1) else {
+                        return c[i];
+                    };
+                    let at = c[i] * last as f32;
+                    let from = (at as usize).min(last);
+                    let to = (from + 1).min(last);
+                    let x = steps[from] + (steps[to] - steps[from]) * (at - from as f32);
+                    x.clamp(0.0, 1.0)
+                }),
+            };
+        }
+        if self.linear {
+            for x in &mut c[..3] {
+                *x = match *x {
+                    x if x <= 0.003_130_8 => x * 12.92,
+                    x => 1.055 * x.powf(1.0 / 2.4) - 0.055,
+                };
+            }
+        }
+        c
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

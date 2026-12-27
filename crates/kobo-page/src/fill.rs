@@ -18,6 +18,8 @@ pub enum Entry {
     Text(String),
     /// Whether it is ticked, or an option chosen.
     Checked(bool),
+    /// The value of one of [`crate::control::Control::suggestions`].
+    Suggested(String),
     /// The value of the option or of the radio button in the group.
     Chosen(String),
     /// The files that were picked for an `<input type=file>`.
@@ -42,6 +44,7 @@ impl std::fmt::Debug for Entry {
         match self {
             Entry::Text(t) => write!(f, "Text({} bytes)", t.len()),
             Entry::Checked(on) => write!(f, "Checked({on})"),
+            Entry::Suggested(_) => f.write_str("Suggested"),
             Entry::Chosen(_) => f.write_str("Chosen"),
             Entry::Files(all) => write!(f, "Files({})", all.len()),
         }
@@ -92,6 +95,10 @@ pub fn fill(vm: &mut Vm, n: NodeId, entry: &Entry) -> Res<()> {
             crate::typing::strike(vm, n, &key, |vm| {
                 forms::set_by_user(vm, n, &Text::from(text.as_str()))
             })
+        }
+        Entry::Suggested(value) => {
+            crate::focus::focus(vm, n, true)?;
+            forms::write_by_user(vm, n, &Text::from(value.as_str()), "insertReplacementText")
         }
         Entry::Checked(on) if page(vm).dom.is_html(n, &local_name!("option")) => {
             if crate::choice::is_selected(page(vm), n) != *on {
