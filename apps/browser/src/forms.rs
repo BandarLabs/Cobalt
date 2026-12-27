@@ -457,7 +457,7 @@ pub(super) enum Target {
     Review(usize, Option<usize>),
     Post(kobo_web_document::Url, String),
     /// One that is written in another way than most forms, which it names.
-    Written(kobo_web_document::Url, String, String),
+    Written(kobo_web_document::Url, String, std::sync::Arc<Vec<u8>>),
 }
 
 pub(super) fn post_target(form: &Form, selected: Option<usize>) -> Option<Target> {

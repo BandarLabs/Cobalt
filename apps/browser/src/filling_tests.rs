@@ -11,6 +11,8 @@ fn control(kind: Kind) -> Control {
         max: None,
         step: None,
         longest: None,
+        several: false,
+        accepts: Vec::new(),
         options: Vec::new(),
         read_only: false,
         next: None,
@@ -217,7 +219,9 @@ fn every_picker_fits_on_the_glass() {
             Kind::Time => "10:35".into(),
             _ => String::new(),
         };
-        let f = open(c);
+        let mut f = open(c);
+        let files = (0..40).map(|n| (format!("key-{n}"), format!("book-{n}.epub"), n << 17));
+        f.offer(files, 2 << 20, &metrics);
         assert!(
             kobo_web_layout::fits(&f.picker().build(), &metrics),
             "{kind:?}"

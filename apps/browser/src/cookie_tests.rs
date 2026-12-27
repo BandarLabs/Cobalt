@@ -266,7 +266,7 @@ fn a_form_of_somebody_without_a_name_says_so() {
                 ..Browser::default()
             };
             let errand = browser
-                .with_cookies(&url, Some((FORM, "a=9")))
+                .with_cookies(&url, Some((FORM, &Arc::new(b"a=9".to_vec()))))
                 .expect("an errand");
             let task = errand.task(&mut browser.kept.cookies(), 9);
             let Some(Task::Post { body, .. }) = task else {

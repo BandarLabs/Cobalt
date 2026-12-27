@@ -15,11 +15,12 @@
 use crate::decoder::Files;
 use crate::fresh::{Fresh, Key};
 use crate::glass::{self, Glass};
-use crate::jar::{is_at_home, Answer, Cookies, Errand, Led};
+use crate::jar::{is_at_home, Answer, Cookies, Errand, Led, Sent};
 use crate::left::Left;
 use crate::left_out;
 use crate::room::{Room, Watch};
 use crate::sites::Sites;
+use crate::sockets::{self, Lines};
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -35,8 +36,12 @@ use kobo_page::shell::{self, set_shell, Change, Shell};
 use kobo_page::sound::{Heard, Sound};
 use kobo_page::Text;
 use kobo_paint::{FontBook, Scene};
-use kobo_sdk::{Context, DisplayMetrics, Header, LogLevel, Task, TaskError, TaskId, TaskOutcome};
+use kobo_sdk::{
+    Context, DisplayMetrics, Header, LogLevel, SocketId, SocketNews, Task, TaskError, TaskId,
+    TaskOutcome,
+};
 use kobo_web_document::Url;
+use std::sync::Arc;
 
 /// How long scripts may keep Browse from its events. One that is not done by
 /// then is put aside at the next place where that can be, and goes on when
@@ -159,6 +164,9 @@ impl Kept {
 }
 
 impl Shell for Kept {
+    fn sockets(&mut self) -> bool {
+        true
+    }
     fn sound(&mut self) -> bool {
         true
     }
@@ -286,9 +294,7 @@ pub(crate) enum News {
     /// The page wants to leave for another address.
     Go(Url),
     /// The same, sending a form of this type with it.
-    Post(Url, String, String),
-    /// The same with a form that is no text, as files are not.
-    Files,
+    Post(Url, String, Arc<Vec<u8>>),
     Reload,
     /// Steps through the history, back when less than zero.
     Travel(i32),
@@ -303,7 +309,6 @@ impl std::fmt::Debug for News {
             Self::Look => f.write_str("Look"),
             Self::Go(url) => write!(f, "Go({url})"),
             Self::Post(url, _, body) => write!(f, "Post({url}, {} bytes)", body.len()),
-            Self::Files => f.write_str("Files"),
             Self::Reload => f.write_str("Reload"),
             Self::Travel(steps) => write!(f, "Travel({steps})"),
         }
@@ -382,6 +387,9 @@ pub(crate) struct Scripted {
     shown: u64,
     /// What it wants of its sound.
     sounds: Vec<Sound>,
+    lines: Lines,
+    /// What it wants of the connections it keeps open, and has yet to be done.
+    says: Vec<kobo_page::ask::Socket>,
 }
 
 /// Whether the owner has done something that Browse has yet to hear of.
@@ -505,6 +513,8 @@ impl Scripted {
             laid_out_in: Duration::ZERO,
             shown: 0,
             sounds: Vec::new(),
+            lines: Lines::default(),
+            says: Vec::new(),
         }
     }
 
@@ -632,15 +642,18 @@ impl Scripted {
         // What Browse refuses it answers itself, so no answer from outside
         // will wake the page for it. A page at rest that asks for such things
         // over and over is not let run at full speed.
-        if !self.desk.borrow().came.is_empty() && !matches!(status, Status::Stopped) {
+        let mut answers = !self.desk.borrow().came.is_empty();
+        self.log(context);
+        let leaves = self.wants_to_leave();
+        answers |= self.speak(context);
+        if answers && !matches!(status, Status::Stopped) {
             status = if self.settling {
                 Status::Busy
             } else {
                 Status::Until(Instant::now())
             };
         }
-        self.log(context);
-        if let Some(news) = self.wants_to_leave() {
+        if let Some(news) = leaves {
             return news;
         }
         // Text can be read while its pictures are still on their way.
@@ -723,10 +736,7 @@ impl Scripted {
                     self.referrer = self.live.referrer(&to);
                     if to.method == "POST" {
                         let kind = to.content_type.unwrap_or_default();
-                        leaves = Some(match String::from_utf8(to.body) {
-                            Ok(body) => News::Post(url, kind, body),
-                            Err(_) => News::Files,
-                        });
+                        leaves = Some(News::Post(url, kind, to.body));
                     } else {
                         leaves = Some(News::Go(url));
                     }
@@ -744,12 +754,55 @@ impl Scripted {
                 Ask::Correct(node) => self.wishes.wrong = Some(node.raw()),
                 Ask::Copy(text) => self.wishes.copied = Some(text),
                 Ask::Sound(sound) => self.sounds.push(sound),
+                Ask::Socket(what) => self.says.push(what),
                 _ => {}
             }
         }
         // To a place in this page, which Browse has to turn to.
         let turns = place && self.url.fragment().is_some();
         leaves.or_else(|| turns.then(|| News::Go(self.url.clone())))
+    }
+
+    /// Does what the page wants of the connections it keeps open. True when it
+    /// has been told of one that Browse has refused.
+    fn speak(&mut self, context: &mut Context) -> bool {
+        let mut answers = false;
+        for what in std::mem::take(&mut self.says) {
+            let is_allowed = |url: &str| {
+                let to = Url::parse(url);
+                to.is_ok_and(|to| !(self.blocks.get() && left_out::is_left_out(&self.url, &to)))
+            };
+            let mut cookies = self.kept.cookies();
+            let news = self.lines.want(context, &mut cookies, what, is_allowed);
+            drop(cookies);
+            if let Some((id, news)) = news {
+                self.tell_of_line(id, news);
+                answers = true;
+            }
+        }
+        answers
+    }
+    fn tell_of_line(&mut self, id: u32, news: kobo_page::sockets::News) {
+        // Not into the middle of a script that is half done.
+        self.live.later(move |page| {
+            page.act(|vm| {
+                kobo_page::sockets::tell(vm, id, news);
+                Ok(())
+            });
+        });
+    }
+    /// Hands the page the news about one of those connections. `None` when it
+    /// is another page's.
+    pub(crate) fn on_socket(
+        &mut self,
+        context: &mut Context,
+        socket: SocketId,
+        news: SocketNews,
+    ) -> Option<News> {
+        let told = self.lines.heard(&mut self.kept.cookies(), socket, news);
+        let (id, news) = told?;
+        self.tell_of_line(id, news);
+        Some(self.work(context))
     }
 
     /// The site behind the last [`News::Go`] or [`News::Post`].
@@ -989,6 +1042,10 @@ impl Scripted {
     }
 
     /// Sends what the page has asked for, as far as there is room.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one kind of request after the other, all with the same room"
+    )]
     fn send(&mut self, context: &mut Context) {
         let dropped = std::mem::take(&mut self.desk.borrow_mut().dropped);
         for id in dropped {
@@ -1064,12 +1121,19 @@ impl Scripted {
             };
             // One with an address that this runtime does not take ends here,
             // or it would wait for a place for ever.
-            let task = task.map(|task| wanted_whole(task, most));
-            let Some(task) = task.filter(|task| context.can_send(task)) else {
+            let sent = match (task.map(|task| wanted_whole(task, most)), &way) {
+                (None, _) => Sent::Never,
+                (Some(task), Way::With(errand)) => errand.send(context, task),
+                (Some(task), Way::Without(_)) if !context.can_send(&task) => Sent::Never,
+                (Some(task), Way::Without(_)) => {
+                    context.spawn(task).map_or(Sent::Crowded, Sent::As)
+                }
+            };
+            if matches!(sent, Sent::Never) {
                 self.refuse(id);
                 continue;
-            };
-            let Some(task) = context.spawn(task) else {
+            }
+            let Sent::As(task) = sent else {
                 // Every place is taken. The next answer makes room.
                 match way {
                     Way::With(errand) => {
@@ -1115,9 +1179,8 @@ impl Scripted {
         self.desk.borrow_mut().came.extend(all);
     }
 
-    /// Tells the page that what it wants cannot be had. That is also so for a
-    /// request whose body is not text, as when a script sends a picture: the
-    /// page then says what it says when a request fails.
+    /// Tells the page that what it wants cannot be had. It then says what it
+    /// says when a request fails.
     fn refuse(&self, id: u64) {
         let failed = Arrival::Failed("not something Browse can send".into());
         self.desk.borrow_mut().came.push_back((id, failed));
@@ -1225,7 +1288,9 @@ impl Scripted {
                 let failed = Arrival::Failed("the request failed".into());
                 self.desk.borrow_mut().came.push_back((id, failed));
             }
-            Led::Done(answer) => {
+            // No page in front is asked for here, so nobody is asked who
+            // they are.
+            Led::Done(answer) | Led::Who(_, answer) => {
                 if let Some((key, is_picture)) = key {
                     self.kept.fresh().keep(key, &answer, is_picture);
                 }
@@ -1400,7 +1465,6 @@ impl Scripted {
         self.sleep(context, Status::Busy);
     }
 
-    /// Ends everything the page has under way.
     /// Stops all it does, for as long as another page is in front. What it was
     /// waiting for it asks for once more after that. False when it is in the
     /// middle of something.
@@ -1411,6 +1475,9 @@ impl Scripted {
         }
         for task in self.asked.keys().copied().chain(self.nap.take()) {
             context.cancel(task);
+        }
+        for id in self.lines.end(context) {
+            self.tell_of_line(id, sockets::lost());
         }
         let asked = std::mem::take(&mut self.asked).into_values();
         let asked = asked.map(|asked| (asked.id, asked.way.again()));
@@ -1439,12 +1506,14 @@ impl Scripted {
         self.sleep(context, Status::Busy);
     }
 
+    /// Ends everything the page has under way.
     pub(crate) fn end(&mut self, context: &mut Context) {
         for task in self.asked.keys().copied().chain(self.nap.take()) {
             context.cancel(task);
         }
         self.asked.clear();
         self.sent_on.clear();
+        self.lines.end(context);
     }
 }
 
@@ -1553,7 +1622,7 @@ fn task(request: &Request, max_bytes: u32) -> Option<Task> {
         }),
         "POST" => Some(Task::Post {
             url,
-            body: String::from_utf8(request.body.clone()).ok()?,
+            body: std::str::from_utf8(&request.body).ok()?.to_owned(),
             content_type: content_type.unwrap_or_else(|| "text/plain;charset=UTF-8".into()),
             credential: None,
             headers: headers.collect(),

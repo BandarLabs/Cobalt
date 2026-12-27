@@ -149,6 +149,14 @@ impl Reader {
                 self.sent.push(work.clone());
             }
             let outcome = match work {
+                // A test says itself what becomes of a connection.
+                Task::Post { ref headers, .. }
+                    if headers
+                        .iter()
+                        .any(|h| h.name == kobo_protocol::sockets::SOCKET_HEADER) =>
+                {
+                    continue;
+                }
                 Task::Sleep { seconds: 0 } if !self.interrupts => {
                     self.pauses += 1;
                     TaskOutcome::Completed(Vec::new())

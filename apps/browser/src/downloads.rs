@@ -176,7 +176,7 @@ fn filename_seed(url: &Url, salt: u64) -> String {
         ext
     )
 }
-fn download_label(key: &str) -> String {
+pub(crate) fn download_label(key: &str) -> String {
     let name = key.strip_prefix("download-").unwrap_or(key);
     let Some((stem, ext)) = name.rsplit_once('.') else {
         return name.chars().take(30).collect();

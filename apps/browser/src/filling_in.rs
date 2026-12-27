@@ -1,25 +1,123 @@
 //! Brings a control of the painted page and Browse's own ways to fill it in
 //! together: see [`crate::filling`] for how those look and what they do.
 
-use crate::filling::{Did, Filling, Then};
+use crate::downloads::download_label;
+use crate::filling::{type_of, Did, Filling, Then};
 use crate::scripted::{News, Scripted, Wishes};
 use crate::{saved, Browser, View};
 use kobo_page::control::Kind;
-use kobo_page::fill::Entry;
-use kobo_sdk::{action_id, ActionId, Context, ScreenBuilder, Task, TaskId};
+use kobo_page::fill::{Entry, Picked};
+use kobo_sdk::{
+    action_id, ActionId, Context, ScreenBuilder, ShelfDownload, ShelfProgress, StoreResult, Task,
+    TaskId,
+};
+use std::collections::VecDeque;
+use std::sync::Arc;
 
 /// Milliseconds since 1970 on the reader's own clock, as a page counts days.
+fn today() -> Option<f64> {
+    let zone = saved::reader_clock().now().ok()?.utc_offset_minutes;
+    Some(now()? + f64::from(zone) * 60_000.0)
+}
+/// The same as the rest of the world counts them.
 #[expect(
     clippy::cast_precision_loss,
     reason = "it is exact for longer than there will be readers"
 )]
-fn today() -> Option<f64> {
-    let now = saved::reader_clock().now().ok()?;
-    let zone = f64::from(now.utc_offset_minutes) * 60_000.0;
-    (now.unix_millis > 0).then_some(now.unix_millis as f64 + zone)
+fn now() -> Option<f64> {
+    let now = saved::reader_clock().now().ok()?.unix_millis;
+    (now > 0).then_some(now as f64)
+}
+
+/// Files that were picked for a page and are being read from the shelf.
+pub(crate) struct Picking {
+    node: u32,
+    left: VecDeque<String>,
+    /// The one that is read now.
+    comes: Option<ShelfDownload>,
+    done: Vec<Picked>,
 }
 
 impl Browser {
+    /// Shows what can be sent, if a page has just asked for a file.
+    pub(super) fn offer_files(&mut self, context: &mut Context) {
+        let Some(filling) = self.filling.as_mut().filter(|f| f.wants_files()) else {
+            return;
+        };
+        let files = self.downloads.files.iter();
+        let files = files.map(|(key, size)| (key.clone(), download_label(key), *size));
+        filling.offer(files, context.longest_body(), &context.metrics());
+        self.show(context);
+    }
+    fn pick(&mut self, context: &mut Context, keys: Vec<String>) {
+        let Some(filling) = &self.filling else {
+            return;
+        };
+        self.picking = Some(Picking {
+            node: filling.control.node,
+            left: keys.into(),
+            comes: None,
+            done: Vec::new(),
+        });
+        self.pick_next(context);
+    }
+    /// Reads the next file, or hands all of them to the page.
+    fn pick_next(&mut self, context: &mut Context) {
+        let Some(picking) = &mut self.picking else {
+            return;
+        };
+        if let Some(key) = picking.left.pop_front() {
+            let longest = context.longest_body() as usize;
+            let mut comes = ShelfDownload::new(key).at_most(longest);
+            comes.start(context);
+            picking.comes = Some(comes);
+            self.show(context);
+            return;
+        }
+        let (node, files) = (picking.node, std::mem::take(&mut picking.done));
+        self.picking = None;
+        self.filled_in(context, vec![(node, Entry::Files(files))], Then::Stay);
+    }
+    /// Takes a piece of a file. False when it is for somebody else.
+    pub(super) fn picked_a_piece(
+        &mut self,
+        context: &mut Context,
+        name: &str,
+        result: &StoreResult,
+    ) -> bool {
+        let Some(picking) = &mut self.picking else {
+            return false;
+        };
+        let Some(comes) = &mut picking.comes else {
+            return false;
+        };
+        if comes.name() != name {
+            return false;
+        }
+        match comes.advance(context, result) {
+            ShelfProgress::Elsewhere => return false,
+            ShelfProgress::Moving { .. } => {}
+            ShelfProgress::Done => {
+                let data = picking.comes.take().map(ShelfDownload::take);
+                let called = download_label(name);
+                picking.done.push(Picked {
+                    kind: type_of(&called).into(),
+                    name: called,
+                    modified: now().unwrap_or_default(),
+                    data: Arc::new(data.unwrap_or_default()),
+                });
+                self.pick_next(context);
+            }
+            ShelfProgress::Failed(_) => {
+                self.picking = None;
+                self.filling = None;
+                self.page_says = Some("The file could not be read.".into());
+                self.show(context);
+            }
+        }
+        true
+    }
+
     /// Somebody tapped an element of the painted page. The page hears of it
     /// first, as it may have something of its own to show there.
     pub(super) fn tap_on_glass(&mut self, context: &mut Context, node: u32) {
@@ -70,6 +168,9 @@ impl Browser {
         self.filling = control.filter(|c| !c.read_only).map(|control| {
             Filling::new(control, today(), &context.metrics()).with_complaint(complaint)
         });
+        if self.filling.as_ref().is_some_and(Filling::wants_files) {
+            context.shelf().list();
+        }
     }
 
     /// Does what the page wants of Browse besides showing another page.
@@ -129,6 +230,7 @@ impl Browser {
                 self.show(context);
             }
             Did::Over(entries, then) => self.filled_in(context, entries, then),
+            Did::Files(keys) => self.pick(context, keys),
             Did::Nothing => {
                 let own = filling.control.node;
                 let typing = filling.keyboard().is_some();
@@ -170,7 +272,11 @@ impl Browser {
             glass.turn_to(node);
         }
     }
-    fn filled_in(&mut self, context: &mut Context, entries: Vec<(u32, Entry)>, then: Then) {
+    fn filled_in(&mut self, context: &mut Context, mut entries: Vec<(u32, Entry)>, then: Then) {
+        self.picking = None;
+        if self.who_said(context, &mut entries, then) {
+            return;
+        }
         let Some(filling) = self.filling.take() else {
             return;
         };

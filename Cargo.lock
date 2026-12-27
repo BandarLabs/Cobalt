@@ -1341,6 +1341,7 @@ dependencies = [
  "kobo-page",
  "kobo-paint",
  "kobo-profile",
+ "kobo-protocol",
  "kobo-read",
  "kobo-sdk",
  "kobo-svg",

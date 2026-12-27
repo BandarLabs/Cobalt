@@ -24,6 +24,8 @@ pub(crate) enum Did {
     Changed,
     /// The control is done with.
     Over(Vec<(u32, Entry)>, Then),
+    /// These files are to go to the page, by their names on the shelf.
+    Files(Vec<String>),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Then {
@@ -50,7 +52,19 @@ enum What {
     Slider(f64),
     Colors,
     Options(Options),
-    NoFiles,
+    Files(Files),
+}
+/// What of Browse's own can go into a file field.
+#[derive(Default)]
+struct Files {
+    /// This Cobalt sends files.
+    are_sent: bool,
+    /// The names on the shelf, in the order of the rows.
+    keys: Vec<String>,
+    /// `None` until the shelf has said what is on it.
+    rows: Option<Options>,
+    /// They are being read.
+    are_on_their_way: bool,
 }
 struct Options {
     all: Vec<Choice>,
@@ -292,7 +306,18 @@ impl Filling {
                 found.map_or(Did::Nothing, |i| text(COLORS[i].1.into()))
             }
             What::Options(o) => o.press(action),
-            What::NoFiles | What::Typed(_) => Did::Nothing,
+            What::Files(f) => match f.rows.as_mut().map(|rows| rows.press(action)) {
+                Some(Did::Over(rows, _)) => {
+                    let is_picked = |r: &(u32, Entry)| r.1 == Entry::Checked(true);
+                    let picked = rows.into_iter().filter(is_picked);
+                    let keys = picked.filter_map(|(at, _)| f.keys.get(at as usize).cloned());
+                    f.are_on_their_way = true;
+                    Did::Files(keys.collect())
+                }
+                Some(did) => did,
+                None => Did::Nothing,
+            },
+            What::Typed(_) => Did::Nothing,
         }
     }
 
@@ -318,7 +343,7 @@ impl Filling {
             Kind::Range => "Choose a value",
             Kind::Color => "Choose a colour",
             Kind::Choice { .. } => "Choose",
-            Kind::File => "File",
+            Kind::File => "Choose a file",
         }
         .into()
     }
@@ -456,13 +481,7 @@ impl Filling {
                 )
                 .button("fill-code", "Enter a colour code"),
             What::Options(o) => o.screen(builder("browser-choices")),
-            What::NoFiles => builder("browser-no-files")
-                .heading("Files cannot be sent yet")
-                .text(
-                    "Browse can send what you type, but not a picture or a document. \
-                     To send a file, open this page on a phone or a computer.",
-                )
-                .button("fill-close", "Back to the page"),
+            What::Files(f) => f.screen(builder("browser-files"), &self.control),
             What::Typed(_) => builder("browser-typing"),
         }
     }
@@ -603,7 +622,7 @@ impl What {
                     page,
                 })
             }
-            Kind::File => What::NoFiles,
+            Kind::File => What::Files(Files::default()),
         }
     }
 }
@@ -946,6 +965,109 @@ fn time_of(ms: f64) -> (u32, u32) {
 }
 
 // ---- Options ----
+
+impl Filling {
+    pub(crate) fn wants_files(&self) -> bool {
+        matches!(&self.what, What::Files(f) if !f.are_on_their_way)
+    }
+    /// Puts the files on the shelf up to choose from: the name there, how it is
+    /// called, and its size. `longest` is the most that can be sent, and nothing
+    /// is where this Cobalt sends no files.
+    pub(crate) fn offer(
+        &mut self,
+        files: impl Iterator<Item = (String, String, u32)>,
+        longest: u32,
+        metrics: &DisplayMetrics,
+    ) {
+        let What::Files(f) = &mut self.what else {
+            return;
+        };
+        let accepts = &self.control.accepts;
+        let files = files.filter(|(_, name, _)| is_accepted(accepts, name));
+        let (keys, all) = files
+            .enumerate()
+            .map(|(at, (key, name, size))| {
+                let choice = Choice {
+                    node: u32::try_from(at).unwrap_or(u32::MAX),
+                    label: name,
+                    group: Some(weight(size)),
+                    chosen: false,
+                    disabled: size > longest,
+                };
+                (key, choice)
+            })
+            .unzip();
+        let size = kobo_ui::options_per_page(metrics, true).clamp(1, kobo_ui::MAX_ROWS);
+        *f = Files {
+            are_sent: longest > 0,
+            keys,
+            rows: Some(Options {
+                all,
+                several: self.control.several,
+                size,
+                page: 0,
+            }),
+            are_on_their_way: false,
+        };
+    }
+}
+impl Files {
+    fn screen(&self, builder: ScreenBuilder, control: &Control) -> ScreenBuilder {
+        let Some(rows) = &self.rows else {
+            return builder.text("Looking for files on this reader.");
+        };
+        if !self.are_sent {
+            return builder
+                .heading("Update Cobalt to send files")
+                .text("The version on this reader can send only what you type.")
+                .button("fill-close", "Back to the page");
+        }
+        if self.are_on_their_way {
+            return builder.text("Opening the file.");
+        }
+        if !rows.all.is_empty() {
+            return rows.screen(builder);
+        }
+        let asks = if control.accepts.is_empty() {
+            String::new()
+        } else {
+            format!(" This page asks for {}.", control.accepts.join(", "))
+        };
+        builder
+            .heading("No files to send")
+            .text(format!(
+                "You can send files that you downloaded and articles that you saved in Browse.{asks}"
+            ))
+            .button("fill-close", "Back to the page")
+    }
+}
+/// The type of a file by its name. Only these are ever put on the shelf.
+pub(crate) fn type_of(name: &str) -> &'static str {
+    match name.rsplit_once('.').map(|(_, end)| end) {
+        Some("epub") => "application/epub+zip",
+        Some("pdf") => "application/pdf",
+        Some("txt") => "text/plain",
+        _ => "",
+    }
+}
+/// Whether a field takes a file of this name. One that names no kinds takes any.
+fn is_accepted(accepts: &[String], name: &str) -> bool {
+    let kind = type_of(name);
+    accepts.is_empty()
+        || accepts.iter().any(|a| match a.strip_suffix("/*") {
+            Some("*") => true,
+            Some(group) => kind.split('/').next() == Some(group),
+            None if a.starts_with('.') => name.to_ascii_lowercase().ends_with(a.as_str()),
+            None => a == kind,
+        })
+}
+fn weight(bytes: u32) -> String {
+    if bytes < 1024 * 1024 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        format!("{:.1} MB", f64::from(bytes) / 1_048_576.0)
+    }
+}
 
 impl Options {
     fn pages(&self) -> usize {

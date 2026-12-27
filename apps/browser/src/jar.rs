@@ -11,11 +11,12 @@
 //! page or to the owner in any message. Whoever has it is signed in.
 
 use kobo_net::exchanged::{MAX_REQUEST_VALUE, REQUEST_TYPE};
-use kobo_net::{Asking, Exchanged, Verb};
+use kobo_net::{Asking, Exchanged, SignIn, Verb};
 use kobo_page::cookies::{Jar, Step, Why};
 use kobo_page::net::{Arrival, Head, Request};
 use kobo_page::url::{Host, Url};
-use kobo_sdk::{Context, Header, Task, TaskError, TaskOutcome, MAX_URL_LEN};
+use kobo_sdk::{Context, Header, Task, TaskError, TaskId, TaskOutcome, MAX_URL_LEN};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The name the jar is kept under.
@@ -62,6 +63,12 @@ pub(crate) struct Cookies {
     /// into can read it, and it closes a program that hands it an address of
     /// more than [`MAX_URL_LEN`] characters.
     exchanges: Option<bool>,
+    /// Names and passwords for the sites that ask for them before they send
+    /// anything, each with its origin and the name. They last until Browse is
+    /// closed.
+    signed_in: Vec<(String, String, SignIn)>,
+    /// This Cobalt sends those, and what a page writes into `Authorization`.
+    pub(crate) signs_in: bool,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Place {
@@ -198,6 +205,7 @@ impl Cookies {
     pub(crate) fn clear(&mut self, context: &mut Context) {
         self.jar.clear();
         self.jar.take_changed();
+        self.signed_in.clear();
         self.era += 1;
         self.place = Place::Open;
         self.found_nothing = false;
@@ -231,6 +239,69 @@ impl Cookies {
     /// Whether what Browse asks for next goes out with cookies.
     pub(crate) fn are_sent(&self) -> bool {
         are_on() && self.can_send()
+    }
+    /// Keeps what the owner has typed for the site of this address. False when
+    /// it cannot be sent, as with a colon in the name.
+    pub(crate) fn sign_in(&mut self, url: &str, name: &str, password: &str) -> bool {
+        let Some(sign_in) = SignIn::basic(url, name, password) else {
+            return false;
+        };
+        self.sign_out(url);
+        let origin = kobo_page::url::origin(url);
+        self.signed_in.push((origin, name.to_owned(), sign_in));
+        true
+    }
+    /// The name that goes along to this address.
+    pub(crate) fn name_for(&self, url: &str) -> Option<String> {
+        let origin = kobo_page::url::origin(url);
+        let mut all = self.signed_in.iter();
+        all.find(|s| s.0 == origin).map(|s| s.1.clone())
+    }
+    pub(crate) fn sign_out(&mut self, url: &str) {
+        let origin = kobo_page::url::origin(url);
+        self.signed_in.retain(|s| s.0 != origin);
+    }
+    /// What signs a request in that goes to this address: the word of the page
+    /// that sends it, or else what the owner has typed for the site, which only
+    /// its own pages send along.
+    fn signature(&self, url: &str, request: &Request) -> Option<SignIn> {
+        if !self.signs_in {
+            return None;
+        }
+        let mut headers = request.headers.iter();
+        if let Some(own) = headers.find(|h| h.0.eq_ignore_ascii_case("authorization")) {
+            return SignIn::of_page(url, &as_text(&own.1)?);
+        }
+        let origin = kobo_page::url::origin(url);
+        let is_page = request.step != Step::No;
+        if !request.credentials || !(is_page || request.from == origin) {
+            return None;
+        }
+        let mut all = self.signed_in.iter();
+        all.find(|s| s.0 == origin).map(|s| s.2.clone())
+    }
+
+    /// The same for a connection that a script keeps open.
+    pub(crate) fn signs_a_socket_in(&self, page: &str, origin: &str) -> Option<SignIn> {
+        let mut request = Request::get(page);
+        origin.clone_into(&mut request.from);
+        self.signature(page, &request)
+    }
+    /// The headers to greet the server of a connection with, besides those
+    /// that a page has no say in.
+    pub(crate) fn greeting(&mut self, url: &str, why: &Why, origin: &str) -> Vec<(String, String)> {
+        let mut headers = vec![("Origin".to_owned(), origin.to_owned())];
+        let line = fitting(&self.jar.for_request(url, why));
+        if !line.is_empty() {
+            headers.push(("Cookie".into(), line));
+        }
+        headers
+    }
+    /// Takes the cookies of such a server.
+    pub(crate) fn greeted(&mut self, url: &str, why: &Why, answer: &[u8]) {
+        if let Some(got) = Exchanged::parse(answer) {
+            self.jar.answered(url, &headers_of(&got), why);
+        }
     }
     /// What to begin with for this address.
     fn ask(&self, url: &Url) -> Ask {
@@ -271,11 +342,28 @@ enum Ask {
     Why,
 }
 const NOBODY: &str = "https://127.0.0.1:1/";
+/// The longest body that goes along in the text of a request. A longer one is
+/// handed over beside it, or it would be in memory several times.
+const SHORT: usize = 64 * 1024;
+
+/// What has become of a request that was to be sent.
+pub(crate) enum Sent {
+    As(TaskId),
+    /// Every place is taken. The next answer makes room.
+    Crowded,
+    /// This Cobalt does not send it at all.
+    Never,
+}
+
 /// What an answer led to.
 pub(crate) enum Led {
     /// The server has sent it elsewhere: ask for [`Errand::task`] again.
     On(Box<Errand>),
     Done(Answer),
+    /// The server wants to know who is there before it sends the page. The
+    /// request can be sent once more when it has been told: see
+    /// [`Cookies::sign_in`]. Until then this is all it says.
+    Who(Box<Errand>, Answer),
     /// It came to nothing.
     Failed(TaskError),
     /// This Cobalt cannot send requests as they are written, and nothing has
@@ -310,9 +398,17 @@ impl std::fmt::Debug for Answer {
 const REFUSED: TaskError = TaskError::Unreachable;
 
 /// Has Cobalt send a request as it is written. `None` when it would not.
-fn exchange(url: String, asking: &Asking<'_>, max_bytes: u32) -> Option<Task> {
+fn exchange(
+    url: String,
+    asking: &Asking<'_>,
+    sign_in: Option<&SignIn>,
+    max_bytes: u32,
+) -> Option<Task> {
     let task = Task::Post {
-        body: asking.framed()?,
+        body: match sign_in {
+            Some(sign_in) => asking.framed_as(sign_in)?,
+            None => asking.framed()?,
+        },
         url,
         content_type: REQUEST_TYPE.into(),
         credential: None,
@@ -381,7 +477,7 @@ impl Errand {
                 Ask::First => format!("{}/", self.url.origin()),
                 _ => NOBODY.into(),
             };
-            return exchange(to, &nothing, 1024);
+            return exchange(to, &nothing, None, 1024);
         }
         let r = &self.request;
         let url = self.url.without_fragment();
@@ -410,9 +506,42 @@ impl Errand {
         let asking = Asking {
             verb,
             headers: headers.iter().map(|h| (h.0, &*h.1)).collect(),
-            body: std::str::from_utf8(&r.body).ok()?,
+            body: self.text().unwrap_or_default(),
         };
-        exchange(url, &asking, max_bytes)
+        let sign_in = cookies.signature(&url, r);
+        exchange(url, &asking, sign_in.as_ref(), max_bytes)
+    }
+    /// The body, if it goes along as text.
+    fn text(&self) -> Option<&str> {
+        let body = &self.request.body;
+        std::str::from_utf8(body).ok().filter(|b| b.len() <= SHORT)
+    }
+    /// Sends it with this task, which is the one of [`Errand::task`].
+    pub(crate) fn send(&self, context: &mut Context, task: Task) -> Sent {
+        let body = &self.request.body;
+        let beside = self.ask == Ask::It && self.text().is_none();
+        let longest = context.longest_body() as usize;
+        let may = match (beside, longest) {
+            (false, _) => true,
+            // An older one takes text only, all of it with the request.
+            (true, 0) => std::str::from_utf8(body).is_ok_and(|text| {
+                let mut task = task.clone();
+                if let Task::Post { body, .. } = &mut task {
+                    body.push_str(text);
+                }
+                task.is_sendable() && context.can_send(&task)
+            }),
+            (true, _) => body.len() <= longest,
+        };
+        if !may || !context.can_send(&task) {
+            return Sent::Never;
+        }
+        let sent = if beside {
+            context.spawn_with_body(task, Arc::clone(body))
+        } else {
+            context.spawn(task)
+        };
+        sent.map_or(Sent::Crowded, Sent::As)
     }
 
     /// Takes the answer to the task.
@@ -424,7 +553,9 @@ impl Errand {
     pub(crate) fn taken(self, cookies: &mut Cookies, outcome: TaskOutcome) -> Led {
         let mut body = 0;
         let mut led = self.read(cookies, &outcome, &mut body);
-        if let (Led::Done(answer), TaskOutcome::Completed(mut bytes)) = (&mut led, outcome) {
+        if let (Led::Done(answer) | Led::Who(_, answer), TaskOutcome::Completed(mut bytes)) =
+            (&mut led, outcome)
+        {
             // It comes last.
             bytes.drain(..bytes.len() - body);
             answer.body = bytes;
@@ -465,9 +596,7 @@ impl Errand {
             self.ask = Ask::It;
             return Led::On(Box::new(self));
         }
-        let text = |v: &[u8]| v.iter().map(|&b| char::from(b)).collect::<String>();
-        let headers = got.headers.iter();
-        let headers: Vec<_> = headers.map(|h| (h.0.to_string(), text(h.1))).collect();
+        let headers = headers_of(&got);
         if self.era == cookies.era {
             // Of every step, as a sign-in leaves its cookies on the way.
             cookies.jar.answered(&self.url.href(), &headers, &self.why);
@@ -482,12 +611,17 @@ impl Errand {
             };
         }
         *body = got.body.len();
-        Led::Done(Answer {
+        let answer = Answer {
             status: got.status,
             url: self.url.href(),
             headers,
             body: Vec::new(),
-        })
+        };
+        let is_page = self.request.step == Step::Page;
+        if is_page && cookies.signs_in && answer.asks_who_is_there() {
+            return Led::Who(Box::new(self), answer);
+        }
+        Led::Done(answer)
     }
 
     /// Hands the request back, unless the old way cannot carry it either.
@@ -524,12 +658,17 @@ impl Errand {
             || (status == 303 && r.method != "HEAD")
         {
             r.method = "GET".into();
-            r.body.clear();
+            r.body = Arc::default();
             let is_page = r.step != Step::No;
             r.headers.retain(|h| {
                 let name = h.0.to_ascii_lowercase();
                 !(name.starts_with("content-") || is_page && name == "origin")
             });
+        }
+        if next.origin() != self.url.origin() {
+            // It was meant for the site before.
+            r.headers
+                .retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
         }
         let last = self.url.href();
         self.why = self.why.through(&last, &r.method);
@@ -592,6 +731,18 @@ impl Answer {
             && kind.trim().to_ascii_lowercase().starts_with("text/html")
             && !self.body.trim_ascii().is_empty()
     }
+    /// Whether the server wants a name and a password before it sends this.
+    fn asks_who_is_there(&self) -> bool {
+        let mut all = self.headers.iter();
+        self.status == 401
+            && all.any(|h| {
+                h.0.eq_ignore_ascii_case("www-authenticate") && {
+                    let ways = h.1.to_ascii_lowercase();
+                    ways.split(',')
+                        .any(|way| way.split_whitespace().next() == Some("basic"))
+                }
+            })
+    }
     /// Whether the server wants no copy to stay behind.
     pub(crate) fn may_be_kept(&self) -> bool {
         let mut all = self.headers.iter();
@@ -611,6 +762,13 @@ impl Answer {
         };
         vec![Arrival::Head(head), Arrival::Data(self.body), Arrival::Done]
     }
+}
+
+/// Each byte of a value as a character of its own.
+fn headers_of(got: &Exchanged<'_>) -> Vec<(String, String)> {
+    let text = |v: &[u8]| v.iter().map(|&b| char::from(b)).collect::<String>();
+    let headers = got.headers.iter();
+    headers.map(|h| (h.0.to_string(), text(h.1))).collect()
 }
 
 /// Whether the runtime lets an application send this.
@@ -880,10 +1038,26 @@ pub(crate) mod tests {
     }
     /// Answers a task as Cobalt does.
     pub(crate) fn cobalt(task: &Task, log: &Log) -> TaskOutcome {
-        let Task::Post { url, body, .. } = task else {
+        let Task::Post {
+            url, body, headers, ..
+        } = task
+        else {
             panic!("only framed requests go out, not {task:?}");
         };
-        let asking = Asking::parse(body).expect("a frame that Cobalt takes");
+        // What signs somebody in is as good as a header once it has arrived.
+        let host = url.split('/').nth(2).unwrap_or_default();
+        let line = format!("x-cobalt-sign-in: {host}:443 ");
+        let body = &body.replacen(&line, "x-signed-in: ", 1);
+        let is_packed = headers.iter().any(|h| h.name == kobo_protocol::BODY_HEADER);
+        let bytes = is_packed.then(|| {
+            let (_, packed) = body.split_once("\n\n").expect("a head");
+            kobo_protocol::packed::unpack(packed).expect("a body")
+        });
+        let bytes = String::from_utf8_lossy(bytes.as_deref().unwrap_or_default());
+        let mut asking = Asking::parse(body).expect("a frame that Cobalt takes");
+        if is_packed {
+            asking.body = &bytes;
+        }
         let of = |name: &str| {
             let mut all = asking.headers.iter();
             all.find(|h| h.0.eq_ignore_ascii_case(name))
@@ -893,6 +1067,7 @@ pub(crate) mod tests {
         log.borrow_mut()
             .push(format!("{verb} {url} [{}]", of("cookie")));
         let (status, headers, text) = crate::sign_in_tests::site(&asking, url)
+            .or_else(|| crate::exchange_tests::site(&asking, url))
             .unwrap_or_else(|| site(verb, url, of("cookie"), asking.body));
         let mut out = format!("\0Cobalt-Exchange {status} {url}\n");
         for h in headers {
@@ -914,7 +1089,7 @@ pub(crate) mod tests {
             let task = errand.task(cookies, 1 << 20).expect("a task");
             errand = match errand.answered(cookies, &cobalt(&task, log)) {
                 Led::On(next) => *next,
-                Led::Done(answer) => return Ok(answer),
+                Led::Done(answer) | Led::Who(_, answer) => return Ok(answer),
                 Led::Failed(why) => return Err(why),
                 Led::Older(_) => panic!("an older one"),
             };
@@ -931,7 +1106,7 @@ pub(crate) mod tests {
                 ("Content-Type".into(), kind),
                 ("Origin".into(), kobo_page::url::origin(from)),
             ],
-            body: body.into(),
+            body: Arc::new(body.into()),
             from: kobo_page::url::origin(from),
             step: Step::Page,
             ..Request::get(to)

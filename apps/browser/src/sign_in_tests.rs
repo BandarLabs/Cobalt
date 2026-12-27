@@ -489,7 +489,11 @@ fn a_finger_on_any_kind_of_field_opens_what_it_is_filled_in_with() {
 #[test]
 fn a_form_on_its_way_does_not_show_what_is_in_it_to_whoever_writes_down_errors() {
     let url = Url::parse("https://shop.example/sign-in").unwrap();
-    let news = scripted::News::Post(url, FORM.into(), format!("word={SECRET}"));
+    let news = scripted::News::Post(
+        url,
+        FORM.into(),
+        format!("word={SECRET}").into_bytes().into(),
+    );
     let shown = format!("{news:?}");
     assert!(shown.contains("shop.example") && !shown.contains("Sesame"));
 }

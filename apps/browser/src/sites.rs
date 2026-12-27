@@ -141,6 +141,10 @@ impl Sites {
     }
 
     /// Takes the answer to that. `None` when it could not be read.
+    #[expect(
+        clippy::option_option,
+        reason = "one that holds nothing is not one that could not be read"
+    )]
     pub(crate) fn came(&mut self, under: &str, kept: Option<Option<&[u8]>>) {
         let site = self
             .by_site
@@ -233,9 +237,10 @@ impl Sites {
 
     /// What was put into `localStorage` or `sessionStorage` under this name.
     pub(crate) fn stored(&mut self, session: bool, name: &str) -> Entries {
-        let entries = match session {
-            false if front(name).is_some() => self.site(name).and_then(|s| s.entries.get(name)),
-            _ => self.session.get(&place_of(session, name)),
+        let entries = if !session && front(name).is_some() {
+            self.site(name).and_then(|s| s.entries.get(name))
+        } else {
+            self.session.get(&place_of(session, name))
         };
         entries.cloned().unwrap_or_default()
     }
@@ -376,9 +381,9 @@ impl Sites {
                 }
             }
         }
-        let now = kept.size();
+        let after = kept.size();
         site.owes = true;
-        self.bytes = self.bytes + now - before;
+        self.bytes = self.bytes + after - before;
         Kept::Yes
     }
 }
@@ -393,7 +398,9 @@ fn place_of(session: bool, name: &str) -> String {
 struct Out(Vec<u8>);
 impl Out {
     fn number(&mut self, n: usize) {
-        self.0.extend((n as u32).to_le_bytes());
+        // Nothing here is near four gigabytes long.
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        self.0.extend(n.to_le_bytes());
     }
     fn bytes(&mut self, bytes: &[u8]) {
         self.number(bytes.len());
@@ -406,9 +413,10 @@ impl Out {
         self.0.push(u8::from(narrow));
         self.number(text.len());
         for unit in text.units() {
-            match narrow {
-                true => self.0.push(unit.to_le_bytes()[0]),
-                false => self.0.extend(unit.to_le_bytes()),
+            if narrow {
+                self.0.push(unit.to_le_bytes()[0]);
+            } else {
+                self.0.extend(unit.to_le_bytes());
             }
         }
     }

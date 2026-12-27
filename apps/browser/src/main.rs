@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use kobo_browser_core::address::{self, DEFAULT_SEARCH};
 use kobo_browser_core::fetch::{self, Failure, Kind};
@@ -34,6 +35,8 @@ mod bundled_pair_adapter;
 mod css_stage;
 mod decoder;
 mod downloads;
+#[cfg(test)]
+mod exchange_tests;
 mod filling;
 mod filling_in;
 mod forms;
@@ -66,7 +69,9 @@ mod scripted;
 mod search;
 mod sheet_supply;
 mod sites;
+mod sockets;
 mod svg_image;
+mod who;
 mod wikipedia;
 use css_stage::CssStage;
 use inline_field::InlineField;
@@ -259,7 +264,7 @@ enum Next {
     /// With where history was before a step whose page this is.
     Get(Url, Option<usize>, Option<LedBy>),
     /// With what a form sends.
-    Post(Url, String, String, Option<LedBy>),
+    Post(Url, String, Arc<Vec<u8>>, Option<LedBy>),
     /// One that its server has sent on.
     On(Box<Pending>),
 }
@@ -419,6 +424,10 @@ struct Browser {
     asks_to_clear: bool,
     /// What the page says of something that will not do.
     page_says: Option<String>,
+    /// A page that waits for its owner to say who they are.
+    who: Option<who::Who>,
+    /// Files on their way from the shelf into a page.
+    picking: Option<filling_in::Picking>,
     /// What the server has said about the page that is about to be shown.
     rules: rules::Rules,
     /// The address and title of a window that the page has opened over itself,
@@ -527,6 +536,8 @@ impl Default for Browser {
             guards_page: false,
             asks_to_clear: false,
             page_says: None,
+            who: None,
+            picking: None,
             rules: rules::Rules::new(),
             window: None,
             under_window: 0.0,
@@ -772,6 +783,11 @@ impl Browser {
             },
             None => outcome,
         };
+        self.page_ended(context, pending, outcome);
+    }
+
+    /// Shows what has become of a page that is no longer on its way.
+    fn page_ended(&mut self, context: &mut Context, mut pending: Pending, outcome: TaskOutcome) {
         self.clock.stop(context);
         match outcome {
             TaskOutcome::Completed(body) => {
@@ -867,9 +883,8 @@ impl Browser {
                 if pending.post {
                     let mut all = request.headers.into_iter();
                     let kind = all.find(|h| h.0 == "Content-Type").map(|h| h.1);
-                    let body = String::from_utf8(request.body).unwrap_or_default();
                     let kind = kind.unwrap_or_else(|| FORM.into());
-                    self.post(context, pending.url, kind, body);
+                    self.post(context, pending.url, kind, request.body);
                 } else {
                     self.fetch(context, &pending.url, pending.stepped_from);
                     if let Some(next) = &mut self.pending {
@@ -879,19 +894,24 @@ impl Browser {
                 None
             }
             jar::Led::Failed(why) => Some((pending, TaskOutcome::Failed(why))),
-            jar::Led::Done(answer) => {
-                pending.report_address = false;
-                // What a server shows instead of the page is nothing to keep.
-                pending.leaves_no_copy = !answer.may_be_kept() || answer.is_refusal();
-                pending.rules = rules::among(&answer.headers);
-                if let Ok(url) = Url::parse(&answer.url) {
-                    if !pending.url.same_document(&url) {
-                        pending.url = url;
-                    }
-                }
-                Some((pending, answer.outcome()))
+            jar::Led::Who(errand, answer) => {
+                self.ask_who(context, pending, errand, answer);
+                None
+            }
+            jar::Led::Done(answer) => Some(Self::page_answered(pending, answer)),
+        }
+    }
+    fn page_answered(mut pending: Pending, answer: jar::Answer) -> (Pending, TaskOutcome) {
+        pending.report_address = false;
+        // What a server shows instead of the page is nothing to keep.
+        pending.leaves_no_copy = !answer.may_be_kept() || answer.is_refusal();
+        pending.rules = rules::among(&answer.headers);
+        if let Ok(url) = Url::parse(&answer.url) {
+            if !pending.url.same_document(&url) {
+                pending.url = url;
             }
         }
+        (pending, answer.outcome())
     }
 
     /// Asks for the next address of a page that is on its way.
@@ -900,9 +920,12 @@ impl Browser {
         if let Some(errand) = errand {
             self.kept.sites().ready(context, &errand.goes_to());
         }
-        let task = errand.and_then(|e| e.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES));
+        let sent = errand.and_then(|e| {
+            let task = e.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES)?;
+            Some(e.send(context, task))
+        });
         // One that this runtime does not take would wait for a place for ever.
-        let Some(task) = task.filter(|task| context.can_send(task)) else {
+        let Some(sent @ (jar::Sent::As(_) | jar::Sent::Crowded)) = sent else {
             self.clock.stop(context);
             if pending.post {
                 self.view = View::PostFailed(Failure::Unreachable);
@@ -913,12 +936,11 @@ impl Browser {
             self.show(context);
             return;
         };
-        match context.spawn(task) {
-            Some(task) => {
-                pending.task = task;
-                self.pending = Some(pending);
-            }
-            None => self.next = Some(Next::On(Box::new(pending))),
+        if let jar::Sent::As(task) = sent {
+            pending.task = task;
+            self.pending = Some(pending);
+        } else {
+            self.next = Some(Next::On(Box::new(pending)));
         }
     }
 
@@ -927,7 +949,7 @@ impl Browser {
         &self,
         context: &mut Context,
         url: &Url,
-        form: Option<(&str, &str)>,
+        form: Option<(&str, &Arc<Vec<u8>>)>,
     ) -> Result<(TaskId, Option<jar::Errand>), Held> {
         if jar::are_on() && !self.kept.cookies().is_open() {
             return Err(Held::ForNow);
@@ -935,9 +957,10 @@ impl Browser {
         self.kept.sites().ready(context, &url.to_string());
         if let Some(errand) = self.with_cookies(url, form) {
             let task = errand.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES);
-            if let Some(task) = task.filter(|task| context.can_send(task)) {
-                let task = context.spawn(task).ok_or(Held::ForNow)?;
-                return Ok((task, Some(errand)));
+            match task.map(|task| errand.send(context, task)) {
+                Some(jar::Sent::As(task)) => return Ok((task, Some(errand))),
+                Some(jar::Sent::Crowded) => return Err(Held::ForNow),
+                Some(jar::Sent::Never) | None => {}
             }
         }
         let is_kept = archive::Page::for_url(url).is_some();
@@ -948,6 +971,9 @@ impl Browser {
             // The older way was only ever used for the usual kind.
             Some((kind, _)) if kind != FORM => return Err(Held::ForGood),
             Some((_, body)) => {
+                let Ok(body) = std::str::from_utf8(body) else {
+                    return Err(Held::ForGood);
+                };
                 let post = Task::Post {
                     url: url.to_string(),
                     body: body.into(),
@@ -969,7 +995,7 @@ impl Browser {
     /// The request for a page with the cookies of its site. `None` when that is
     /// not done, and it goes out as it always has. An address at home is one of
     /// those, as whoever types it means that machine.
-    fn with_cookies(&self, url: &Url, form: Option<(&str, &str)>) -> Option<jar::Errand> {
+    fn with_cookies(&self, url: &Url, form: Option<(&str, &Arc<Vec<u8>>)>) -> Option<jar::Errand> {
         let cookies = self.kept.cookies();
         if !cookies.are_sent() || archive::Page::for_url(url).is_some() {
             return None;
@@ -984,7 +1010,7 @@ impl Browser {
             None => request.from = "null".into(),
         }
         request.method = if form.is_some() { "POST" } else { "GET" }.into();
-        request.body = form.map_or("", |f| f.1).into();
+        request.body = form.map(|f| Arc::clone(f.1)).unwrap_or_default();
         request.headers = vec![("Accept".into(), fetch::ACCEPT.into())];
         if let Some(LedBy::Page(_, page)) = &self.led {
             request.headers.push(("Referer".into(), page.clone()));
@@ -1133,6 +1159,8 @@ impl Browser {
 
     fn end_scripts(&mut self, context: &mut Context) {
         self.filling = None;
+        self.who = None;
+        self.picking = None;
         self.window = None;
         self.changed_page = None;
         self.to_paint = false;
@@ -1237,16 +1265,10 @@ impl Browser {
                 let site = self.who_leaves();
                 self.led(site, |browser| browser.open(context, &url));
             }
-            News::Post(url, kind, body) if kind == FORM || self.kept.cookies().are_sent() => {
+            News::Post(url, kind, body) => {
                 let site = self.who_leaves();
                 let to = forms::Target::Written(url, kind, body);
                 self.led(site, |browser| browser.submit_target(context, to));
-            }
-            News::Post(..) | News::Files => {
-                self.view = View::FormUnavailable(
-                    "This form sends files or another kind of data that Browse cannot send.".into(),
-                );
-                self.show(context);
             }
             News::Reload => {
                 if let Some(url) = self.loaded.as_ref().map(|page| page.url.clone()) {
@@ -1604,13 +1626,15 @@ impl Browser {
                 self.view = View::PostConfirm(index, submit);
                 self.show(context);
             }
-            forms::Target::Post(url, body) => self.post(context, url, FORM.into(), body),
+            forms::Target::Post(url, body) => {
+                self.post(context, url, FORM.into(), Arc::new(body.into_bytes()));
+            }
             forms::Target::Written(url, kind, body) => self.post(context, url, kind, body),
         }
     }
 
     /// Sends a form that is written in this way, and shows what comes back.
-    fn post(&mut self, context: &mut Context, url: Url, kind: String, body: String) {
+    fn post(&mut self, context: &mut Context, url: Url, kind: String, body: Arc<Vec<u8>>) {
         self.put_aside(context, None);
         self.begin_navigation(context);
         match self.ask_for(context, &url, Some((&kind, &body))) {
@@ -3752,7 +3776,7 @@ impl Browser {
             live.show(context, self.loading_step());
             return;
         }
-        if self.show_filling(context) {
+        if self.show_who(context) || self.show_filling(context) {
             return;
         }
         if self.on_glass() {
@@ -5224,6 +5248,7 @@ impl KoboApp for Browser {
             // The home page waits for them.
             jar::Cookies::open(context);
         }
+        self.kept.cookies().signs_in = context.may_sign_in();
         context.device().read_identity();
         self.view = View::Start;
         let mut font = kobo_sdk::ShelfDownload::new("cjk.ttf").at_most(2 * 1024 * 1024);
@@ -5915,6 +5940,9 @@ impl KoboApp for Browser {
             }
             return;
         }
+        if self.picked_a_piece(context, name, &result) {
+            return;
+        }
         if self.downloads.shelf(context, name, &result) {
             self.show(context);
             return;
@@ -5924,9 +5952,24 @@ impl KoboApp for Browser {
 
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {
         self.downloads.hear_list(&result);
+        if matches!(result, StoreResult::Shelf(_)) {
+            self.offer_files(context);
+        }
         self.stored(context, None, &result);
         if self.downloads.visible {
             self.show(context);
+        }
+    }
+
+    fn on_socket(
+        &mut self,
+        context: &mut Context,
+        socket: kobo_sdk::SocketId,
+        news: kobo_sdk::SocketNews,
+    ) {
+        let page = self.scripted.as_mut();
+        if let Some(news) = page.and_then(|page| page.on_socket(context, socket, news)) {
+            self.page_news(context, news);
         }
     }
 
