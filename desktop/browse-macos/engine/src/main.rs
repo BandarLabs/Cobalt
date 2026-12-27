@@ -34,6 +34,8 @@ mod lines;
 mod page;
 #[path = "../../../../tools/page-check/src/pictures.rs"]
 mod pictures;
+#[cfg(test)]
+mod walls;
 mod wire;
 #[path = "../../../../tools/page-check/src/words.rs"]
 #[allow(dead_code)]

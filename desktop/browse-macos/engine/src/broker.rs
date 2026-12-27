@@ -65,7 +65,7 @@ const MOST_FRESH: usize = 256 << 20;
 const FRESH_PICTURE: usize = 8 << 20;
 
 /// What the system lets a page do: compute, and use the pipes it was given.
-const PAGE_RULES: &str = r#"(version 1)
+pub const PAGE_RULES: &str = r#"(version 1)
 (deny default)
 (allow process-exec* (literal (param "EXE")))
 (allow file-read* (literal (param "EXE")) (literal "/") (literal "/dev/urandom")
@@ -78,7 +78,7 @@ const PAGE_RULES: &str = r#"(version 1)
 "#;
 /// The same for the one that talks to servers, with connections to the port
 /// for protected ones and nothing on this computer but its name service.
-const NET_RULES: &str = r#"(version 1)
+pub const NET_RULES: &str = r#"(version 1)
 (deny default)
 (allow process-exec* (literal (param "EXE")))
 (allow file-read* (literal (param "EXE")) (literal "/") (literal "/dev/urandom")
