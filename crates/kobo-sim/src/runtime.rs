@@ -54,6 +54,9 @@ impl AppSession {
             state.screen.overlay.is_some(),
         ) {
             BackRoute::Deliver => Ok(true),
+            BackRoute::Offer if state.back_offer.repeats(1, state.screen.overlay.is_some()) => {
+                Ok(false)
+            }
             BackRoute::Offer => {
                 let millis = state.time.now()?.monotonic_millis;
                 state.back_offer.offer(1, millis);
@@ -578,8 +581,10 @@ mod tests {
             .time
             .change("advance 1999")
             .unwrap();
+        // The overlay is still up, so this is the same Back said twice. An
+        // application that got both would leave the page the overlay is on.
         session.send_action(kobo_ui::ActionId::BACK).unwrap();
-        kobo_protocol::read_from(&mut peer).unwrap();
+        assert!(kobo_protocol::read_from(&mut peer).is_err());
         assert_eq!(session.next_launch().unwrap(), None);
         session
             .state

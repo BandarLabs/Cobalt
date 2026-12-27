@@ -1830,6 +1830,7 @@ dependencies = [
 name = "kobo-html"
 version = "0.3.89"
 dependencies = [
+ "ratex-font",
  "ratex-layout",
  "ratex-parser",
  "ratex-render",

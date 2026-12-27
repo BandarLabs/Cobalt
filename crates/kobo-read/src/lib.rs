@@ -877,6 +877,28 @@ impl Reader {
         reader
     }
 
+    /// Lays a document out from its start as far as the saved place, and
+    /// leaves the rest to [`Self::advance_layout`].
+    ///
+    /// [`Self::open_incremental`] starts at the place instead, which is what a
+    /// long novel left near its end needs: laying out everything before it is
+    /// most of the book. The page it cuts there is cut again once the pages
+    /// before it are known, and in a book that happens once. A paper takes in
+    /// its formulas a batch at a time as they are typeset, and starting at the
+    /// place for each would move the words under the reader after every one.
+    #[must_use]
+    pub fn open_to_place(
+        document: Document,
+        memory: Memory,
+        panel: &DisplayMetrics,
+        pictures: BTreeMap<String, kobo_ui::TilePicture>,
+    ) -> Self {
+        let mut reader = Self::unmeasured(document, memory, panel, pictures);
+        reader.in_steps = true;
+        reader.lay_out_again(panel);
+        reader
+    }
+
     fn unmeasured(
         document: Document,
         memory: Memory,
@@ -3618,6 +3640,27 @@ impl Reader {
         self.start_layout();
     }
 
+    /// Reflow late formula and diagram sizes as far as the page being read.
+    ///
+    /// The pages up to this one are certain when it returns, so what is drawn
+    /// next stays where it is while the rest is counted.
+    ///
+    /// Somebody on the go-to screen is typing a page number against the count
+    /// in front of them. That count is kept true for them, at the price of
+    /// laying the whole document out at once.
+    pub fn set_pictures_to_place(
+        &mut self,
+        pictures: BTreeMap<String, kobo_ui::TilePicture>,
+        panel: &DisplayMetrics,
+    ) {
+        self.pictures = pictures;
+        if self.chrome == Chrome::GoTo {
+            self.repaginate(panel);
+        } else {
+            self.lay_out_again(panel);
+        }
+    }
+
     /// Every picture the book refers to, in the order it refers to them.
     ///
     /// What an application asks in order to know what to decode.
@@ -4176,6 +4219,10 @@ struct Placing<'a> {
     /// The room the opening of the picture's caption takes under it, which
     /// has to be on the page the picture is on.
     caption: i32,
+    /// Whether the picture may be drawn smaller to stay on this page. Not
+    /// when it is mathematics, which is set to the size of the words and
+    /// would be the one line on the page in smaller, greyer type.
+    shrinks: bool,
 }
 
 /// A picture put off until the page has turned, with the captions under it.
@@ -4280,7 +4327,8 @@ fn place_picture(
         && *placing.used + placing.gap + placing.seam + height + placing.caption > area.height
     {
         let room = area.height - *placing.used - placing.gap - placing.seam - placing.caption;
-        if let Some((plate_mm, shrunk)) = shrunk_plate(height, room, metrics) {
+        let smaller = shrunk_plate(height, room, metrics).filter(|_| placing.shrinks);
+        if let Some((plate_mm, shrunk)) = smaller {
             piece.plate_mm = Some(plate_mm);
             height = shrunk;
         } else {
@@ -4441,8 +4489,18 @@ fn picture_height(
     } else {
         height
     };
-    let ceiling = metrics.tenth_mm(i32::from(MAX_PICTURE_MM) * 10);
-    fitted.min(ceiling).min(area.height).max(1)
+    fitted.min(tallest_picture(metrics, area)).max(1)
+}
+
+/// The tallest a picture is ever drawn on a page of this shape.
+///
+/// For whoever makes the pictures: mathematics typeset taller than this is
+/// scaled down to it, and comes out grey for the trouble.
+#[must_use]
+pub fn tallest_picture(metrics: &kobo_ui::DisplayMetrics, area: ProseArea) -> i32 {
+    metrics
+        .tenth_mm(i32::from(MAX_PICTURE_MM) * 10)
+        .min(area.height)
 }
 
 /// Where the book itself says a chapter begins.
@@ -4798,8 +4856,15 @@ fn names_figures(blocks: &[Block], first: usize, cells: &[String]) -> bool {
             .any(|cells| !kobo_ui::row_names_the_columns(cells))
 }
 
-fn table_columns(blocks: &[Block], from: usize, area: ProseArea) -> Vec<u16> {
+fn table_columns(
+    blocks: &[Block],
+    from: usize,
+    metrics: &DisplayMetrics,
+    area: ProseArea,
+) -> Vec<u16> {
     let mut wants: Vec<u16> = Vec::new();
+    // The widest thing in each column that a line cannot be broken inside.
+    let mut words: Vec<i32> = Vec::new();
     for block in &blocks[from.min(blocks.len())..] {
         let Block::Row { cells, .. } = block else {
             break;
@@ -4813,9 +4878,136 @@ fn table_columns(blocks: &[Block], from: usize, area: ProseArea) -> Vec<u16> {
                 Some(want) => *want = (*want).max(width),
                 None => wants.push(width),
             }
+            let word = widest_word(&loosened(cell), area);
+            match words.get_mut(column) {
+                Some(widest) => *widest = (*widest).max(word),
+                None => words.push(word),
+            }
         }
     }
-    wants
+    share_columns(&wants, &words, metrics, area).unwrap_or(wants)
+}
+
+/// How wide the longest unbroken run of a cell is.
+fn widest_word(cell: &str, area: ProseArea) -> i32 {
+    cell.split_whitespace()
+        .map(|word| kobo_ui::measure_text_in(word, FontSize::Body, area.face).0)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Shares a page's width between columns that want more of it than there is.
+///
+/// The layout shares it in proportion to what each column asked for beyond a
+/// bare minimum. That takes a little from every column, and a little is
+/// enough to break `40001+3500` or `IAUGKS` across two lines in a column a
+/// letter too narrow, beside a column of sentences with room to spare. So the
+/// short columns are given what they asked for here and the long ones divide
+/// what is left, and no column is made narrower than its longest word.
+///
+/// Where even the longest words do not all fit, the shorter ones do and the
+/// longest are broken: one ragged column instead of a table of them.
+///
+/// `None` leaves it to the layout: everything fits, or nothing sensible does.
+/// The widths handed back fit the page as they are, so the layout uses them
+/// unchanged and every runtime draws the table that was measured.
+fn share_columns(
+    wants: &[u16],
+    words: &[i32],
+    metrics: &DisplayMetrics,
+    area: ProseArea,
+) -> Option<Vec<u16>> {
+    let count = i32::try_from(wants.len()).ok().filter(|count| *count > 0)?;
+    let between = metrics
+        .space(kobo_ui::Space::Small)
+        .saturating_mul(count - 1);
+    let usable = area.width - between;
+    let minimum = metrics.tenth_mm(kobo_ui::MIN_TABLE_COLUMN_TENTH_MM);
+    let columns: Vec<(i32, i32)> = wants
+        .iter()
+        .zip(words)
+        .map(|(want, word)| {
+            let want = i32::from(*want);
+            ((*word).max(minimum).min(want), want)
+        })
+        .collect();
+    let sum = |width: &dyn Fn(i32, i32) -> i32| -> i32 {
+        columns
+            .iter()
+            .map(|(least, want)| width(*least, *want))
+            .fold(0, i32::saturating_add)
+    };
+    if sum(&|_, want| want) <= usable || sum(&|least, _| least.min(minimum)) > usable {
+        return None;
+    }
+    let words_fit = sum(&|least, _| least) <= usable;
+    let width = |level: i32, least: i32, want: i32| {
+        if words_fit {
+            level.clamp(least, want)
+        } else {
+            level.max(minimum).min(least)
+        }
+    };
+    // The widest any column may be for all of them to fit.
+    let (mut low, mut high) = (0, usable);
+    while low < high {
+        let middle = low + (high - low + 1) / 2;
+        if sum(&|least, want| width(middle, least, want)) <= usable {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    columns
+        .iter()
+        .map(|(least, want)| u16::try_from(width(low, *least, *want)).ok())
+        .collect()
+}
+
+/// A measurement written so that a line can end inside it.
+///
+/// `(3.71±5.12)×10⁹` is one unbroken word, and in a column too narrow for it
+/// the line ended wherever it ran out: `×1` on one line and `0⁹` under it,
+/// which reads as another number. With room round its signs it ends at one.
+fn loosened(cell: &str) -> std::borrow::Cow<'_, str> {
+    if !cell.contains(['±', '×']) {
+        return std::borrow::Cow::Borrowed(cell);
+    }
+    let mut out = String::with_capacity(cell.len() + 8);
+    for (at, character) in cell.char_indices() {
+        if matches!(character, '±' | '×') {
+            // Nothing to its left means it belongs to what follows.
+            if at > 0 && !out.ends_with([' ', '(']) {
+                out.push(' ');
+            }
+            out.push(character);
+            if at > 0 && !cell[at + character.len_utf8()..].starts_with([' ', ')']) {
+                out.push(' ');
+            }
+        } else {
+            out.push(character);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// The cells of a row as they are set, given the columns they go in.
+fn set_cells(cells: &[String], widths: &[i32], stacked: bool, area: ProseArea) -> Vec<String> {
+    cells
+        .iter()
+        .enumerate()
+        .map(|(column, cell)| {
+            let fits = stacked
+                || widths
+                    .get(column)
+                    .is_none_or(|width| widest_word(cell, area) <= *width);
+            if fits {
+                cell.clone()
+            } else {
+                loosened(cell).into_owned()
+            }
+        })
+        .collect()
 }
 
 /// The width the layout will give each column of a table, and whether it
@@ -5226,7 +5418,7 @@ fn paginate(
         // on its own: half a row is the top half of several columns at once.
         if let Block::Row { cells, header } = block {
             if columns.is_empty() {
-                columns = table_columns(&document.blocks, index_of(index), area);
+                columns = table_columns(&document.blocks, index_of(index), metrics, area);
                 // A row the book marked as the heading is one, whatever is
                 // under it; only an unmarked row is judged by what follows.
                 head = (*header || names_figures(&document.blocks, index_of(index), cells))
@@ -5234,7 +5426,8 @@ fn paginate(
                 row_index = 0;
             }
             let labels = head.as_ref().map_or(&[][..], |(_, cells)| cells.as_slice());
-            let stacked = column_widths(&columns, metrics, area).1;
+            let (widths, stacked) = column_widths(&columns, metrics, area);
+            let cells = &set_cells(cells, &widths, stacked, area);
             // Marked as the heading it is, whatever the markup called it:
             // LaTeXML writes every cell as data, and the layout has to know
             // which row names the others before it can say so beside them.
@@ -5245,7 +5438,7 @@ fn paginate(
             };
             let header = matches!(kind, Kind::Row { header: true });
             let next_row = match document.blocks.get(index_of(index) + 1) {
-                Some(Block::Row { cells, .. }) => Some(cells),
+                Some(Block::Row { cells, .. }) => Some(set_cells(cells, &widths, stacked, area)),
                 _ => None,
             };
             // Stacked, the heading row is not drawn at all: its headings are
@@ -5254,7 +5447,7 @@ fn paginate(
             // beside and it is read as the one row it is.
             let under = next_row.map(|next| {
                 row_drawn(
-                    row_height(next, &columns, labels, 1, metrics, area),
+                    row_height(&next, &columns, labels, 1, metrics, area),
                     false,
                     stacked,
                     metrics,
@@ -5317,6 +5510,7 @@ fn paginate(
                             page: &mut page,
                             used: &mut used,
                             gap,
+                            shrinks: true,
                         },
                         area,
                     );
@@ -5521,6 +5715,7 @@ fn paginate(
                         page: &mut page,
                         used: &mut used,
                         gap,
+                        shrinks: !name.starts_with(kobo_doc::FORMULA_PICTURE_PREFIX),
                     },
                     metrics,
                     area,
@@ -6335,6 +6530,75 @@ mod tests {
             );
             assert_eq!(r.top(), 600, "{name} moved the page under it");
         }
+    }
+
+    #[test]
+    fn a_paper_opened_as_far_as_its_place_shows_the_page_it_will_still_be_on_once_counted() {
+        let memory = Memory {
+            at: 600,
+            ..Memory::default()
+        };
+        let whole = Reader::open(book(1000), memory.clone(), &panel());
+        let mut r = Reader::open_to_place(book(1000), memory, &panel(), BTreeMap::new());
+        assert!(r.layout_pending(), "the whole paper was laid out");
+        assert_eq!(r.page(), whole.page());
+        assert_eq!(r.page_number(), whole.page_number());
+
+        // The page before is known too, so a turn back does not wait.
+        assert_eq!(r.act(action::BACK, &panel()), Outcome::Save);
+        assert_eq!(r.page_number(), whole.page_number() - 1);
+        assert_eq!(r.act(action::FORWARD, &panel()), Outcome::Save);
+
+        while r.layout_pending() {
+            r.advance_layout();
+            assert_eq!(r.page(), whole.page(), "the page moved while counting");
+        }
+        assert_eq!(r.pages, whole.pages);
+    }
+
+    #[test]
+    fn pictures_that_arrive_late_move_no_page_that_is_already_being_read() {
+        let mut document = book(1000);
+        for at in [300, 900] {
+            document.blocks[at] = Block::Picture {
+                name: format!("formula:{at}"),
+                alt: "x".into(),
+                illustration: false,
+            };
+        }
+        let memory = Memory {
+            at: 600,
+            ..Memory::default()
+        };
+        let mut r =
+            Reader::open_to_place(document.clone(), memory.clone(), &panel(), BTreeMap::new());
+        let pictures: BTreeMap<_, _> = [300_u32, 900]
+            .into_iter()
+            .map(|at| {
+                let picture = kobo_ui::TilePicture::new(kobo_ui::PictureHandle(at), 400, 300);
+                (format!("formula:{at}"), picture)
+            })
+            .collect();
+        let whole = Reader::open_with_pictures(document, memory, &panel(), pictures.clone());
+
+        r.set_pictures_to_place(pictures.clone(), &panel());
+        assert!(r.layout_pending());
+        assert_eq!(r.page(), whole.page());
+        assert_eq!(r.page_number(), whole.page_number());
+        while r.layout_pending() {
+            r.advance_layout();
+        }
+        assert_eq!(r.pages, whole.pages);
+
+        // A page number is being typed against the count on the screen, so
+        // the count is not taken away in the middle of it.
+        r.act(action::CONTROLS, &panel());
+        r.act(action::GO_TO, &panel());
+        assert_eq!(r.chrome(), Chrome::GoTo);
+        r.set_pictures_to_place(pictures, &panel());
+        assert_eq!(r.chrome(), Chrome::GoTo);
+        assert_eq!(r.page_count(), whole.page_count());
+        assert!(!r.layout_pending());
     }
 
     #[test]
@@ -9624,6 +9888,85 @@ mod tests {
         assert_eq!(weights.len(), 3, "one measured width per column");
     }
 
+    /// The area of a book's page and the widths these cells would be given.
+    fn widths_of(rows: &[&[&str]]) -> (super::ProseArea, Vec<i32>) {
+        let panel = panel();
+        let area = panel.book_page_area(true);
+        let blocks: Vec<Block> = rows
+            .iter()
+            .map(|cells| Block::Row {
+                header: false,
+                cells: cells.iter().map(|cell| (*cell).to_owned()).collect(),
+            })
+            .collect();
+        let columns = super::table_columns(&blocks, 0, &panel, area);
+        (area, super::column_widths(&columns, &panel, area).0)
+    }
+
+    #[test]
+    fn a_short_column_is_not_broken_to_make_room_beside_a_long_one() {
+        let long = "secure over the air updates with signed firmware and rollback support";
+        let rows: [&[&str]; 2] = [
+            &["Steps", "Method", "Notes"],
+            &["40001+3500", "IAUGKS", long],
+        ];
+        let (area, widths) = widths_of(&rows);
+        for (column, cell) in rows[1][..2].iter().enumerate() {
+            let wanted = super::widest_word(cell, area);
+            assert!(
+                widths[column] >= wanted,
+                "{cell} is {wanted} wide in a column of {}",
+                widths[column]
+            );
+        }
+    }
+
+    #[test]
+    fn a_measurement_too_wide_for_its_column_breaks_at_a_sign() {
+        assert_eq!(super::loosened("(3.71±5.12)×10⁹"), "(3.71 ± 5.12) × 10⁹");
+        assert_eq!(super::loosened("±0.2"), "±0.2");
+        assert_eq!(super::loosened("plain"), "plain");
+        let panel = panel();
+        let area = panel.book_page_area(true);
+        let cells = ["70.31±9.03".to_owned()];
+        let wide = super::set_cells(&cells, &[area.width], false, area);
+        assert_eq!(wide, cells, "a cell with room for it is left as written");
+        let narrow = super::set_cells(&cells, &[1], false, area);
+        assert_eq!(narrow, ["70.31 ± 9.03"]);
+    }
+
+    #[test]
+    fn a_crowded_table_is_drawn_the_way_it_was_measured() {
+        let cells = |row: usize| -> Vec<String> {
+            [
+                "restart-rand",
+                "(3.71±5.12)×10⁹",
+                "5.92±0.40",
+                "0.94±0.01",
+                "characteristics",
+            ]
+            .iter()
+            .map(|cell| format!("{cell}{row}"))
+            .collect()
+        };
+        let mut reader = Reader::open(
+            Document {
+                blocks: (0..60)
+                    .map(|row| Block::Row {
+                        header: row == 0,
+                        cells: cells(row),
+                    })
+                    .collect(),
+                ..Document::default()
+            },
+            Memory::default(),
+            &panel(),
+        );
+        no_cell_falls_off_a_page(&reader);
+        reader.act("reader-next", &panel());
+        no_cell_falls_off_a_page(&reader);
+    }
+
     #[test]
     fn a_table_split_over_two_pages_keeps_the_same_columns_on_both() {
         let mut rows: Vec<(bool, Vec<String>)> = vec![(true, vec!["Model".into(), "Score".into()])];
@@ -11078,6 +11421,35 @@ mod article_tests {
             first.iter().any(|piece| piece.kind == Kind::Caption),
             "and its caption with it"
         );
+    }
+
+    #[test]
+    fn an_equation_that_misses_the_foot_of_a_page_goes_over_at_its_own_size() {
+        // The same page as above, where a photograph would have been set
+        // smaller. An equation is already the size of the words.
+        let name = format!("{}0", kobo_doc::FORMULA_PICTURE_PREFIX);
+        let mut blocks = paragraphs(12);
+        blocks.push(Block::Picture {
+            name: name.clone(),
+            alt: "a = b".into(),
+            illustration: false,
+        });
+        blocks.push(Block::Paragraph("After.".into()));
+        let mut reader = with_pictures(
+            Document {
+                blocks,
+                ..Document::default()
+            },
+            &[(&name, 600, 4000)],
+        );
+        let pages = pages_drawn(&mut reader);
+        let equation = |page: &[Piece]| {
+            page.iter()
+                .find(|piece| piece.kind == Kind::Picture)
+                .map(|piece| piece.plate_mm)
+        };
+        assert_eq!(equation(&pages[0]), None, "not on the first page");
+        assert_eq!(equation(&pages[1]), Some(None), "and whole on the next");
     }
 
     #[test]

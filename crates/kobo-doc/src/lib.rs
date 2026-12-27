@@ -278,6 +278,15 @@ pub fn item_mark_len(text: &str) -> usize {
     if text.starts_with("[x] ") || text.starts_with("[ ] ") {
         return 4;
     }
+    // A label a paper gives its hypotheses: "(ii) ", "(H2) ".
+    if let Some((label, _)) = text
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(") "))
+    {
+        if (1..=5).contains(&label.len()) && label.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return label.len() + 3;
+        }
+    }
     let mut characters = text.char_indices();
     let Some((_, first)) = characters.next() else {
         return 0;
@@ -346,6 +355,21 @@ const FORMULA_PICTURE_EM_F32: f32 = 48.0;
 #[must_use]
 pub fn draw_formula(latex: &str) -> Option<Vec<u8>> {
     kobo_html::math::raster(latex, FORMULA_PICTURE_EM_F32)
+}
+
+#[cfg(feature = "raster")]
+pub use kobo_html::math::{Line as FormulaLine, Room as FormulaRoom};
+
+/// Typesets one formula at exactly the size and place `room` describes.
+///
+/// [`draw_formula`] is for somebody who does not know yet how large the page
+/// will want it. A reader with the page in front of it does know, and a
+/// formula drawn at its own size keeps strokes as black as the letters it
+/// stands between.
+#[cfg(feature = "raster")]
+#[must_use]
+pub fn draw_formula_in(latex: &str, room: &FormulaRoom) -> Option<Vec<u8>> {
+    kobo_html::math::raster_in(latex, room)
 }
 
 /// How big a formula's picture should be drawn, for a given reading em.
