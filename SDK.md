@@ -1314,9 +1314,11 @@ name: the request is not replayed across a redirect.
 
 There is one exception, and it is only for the web browser. A site that answers
 with 401 and `WWW-Authenticate: Basic` wants the name and the password of
-whoever opened it, which nobody could have installed beforehand. Where
+whoever opened it, which nobody could have installed beforehand. The scripts of
+other sites keep a token of their own and send it as `Authorization`. Where
 `context.may_sign_in()` is true, `SignIn::basic(url, name, password)` holds what
-the owner typed for that one site, and `Asking::framed_as(&sign_in)` or
+the owner typed for that one site, `SignIn::of_page(url, value)` holds what a
+page wrote for it, and `Asking::framed_as(&sign_in)` or
 `open_socket(.., Some(&sign_in))` sends it. The runtime sends it to that host and
 port and to no other, only over HTTPS, and keeps and logs none of it. A redirect
 is not followed, so where it leads the browser asks again, without it. Every other

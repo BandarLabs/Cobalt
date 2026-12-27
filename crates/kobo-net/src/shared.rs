@@ -969,7 +969,7 @@ fn written(address: &Address, method: &Method<'_>, max_bytes: u32) -> Option<htt
         Method::Get { credential, .. } | Method::Body { credential, .. } => *credential,
         Method::Framed(exchange) => exchange
             .sign_in
-            .map(|sign_in| ("authorization", sign_in.pair)),
+            .map(|sign_in| ("authorization", sign_in.value)),
     };
     let mut accepted: &[u8] = &[];
     let mut has_priority = false;

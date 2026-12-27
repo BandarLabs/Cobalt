@@ -185,7 +185,7 @@ fn greeting(address: &Address, exchange: &Exchange<'_>, key: &str) -> String {
         write!(head, "{name}: {value}\r\n").expect("writing to a String cannot fail");
     }
     if let Some(sign_in) = exchange.sign_in {
-        write!(head, "Authorization: Basic {}\r\n", sign_in.pair)
+        write!(head, "Authorization: {}\r\n", sign_in.value)
             .expect("writing to a String cannot fail");
     }
     head.push_str("\r\n");

@@ -318,8 +318,9 @@ impl Context {
     /// Whether a framed request of this application may say who its owner is,
     /// with [`Asking::framed_as`].
     ///
-    /// Only the web browser may, and only for a site that has answered with
-    /// 401 and `WWW-Authenticate: Basic`. A name and a password that somebody
+    /// Only the web browser may: for a site that has answered with 401 and
+    /// `WWW-Authenticate: Basic`, and for a page that sends a token of its
+    /// own to the site that gave it out. A name and a password that somebody
     /// has typed into another application belong into a credential that the
     /// runtime keeps: see [`crate::Credential`].
     #[must_use]
