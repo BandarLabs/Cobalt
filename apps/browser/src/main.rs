@@ -775,9 +775,6 @@ impl Browser {
             _ => 0,
         };
         matches!(self.view, View::Loading(_))
-            // A touch beside the menu says "back" as well, and only closes it.
-            && !self.menu_open
-            && !self.zoom_panel
             && self.pending.is_none()
             && self.reading.is_none()
             && self.next.is_none()
