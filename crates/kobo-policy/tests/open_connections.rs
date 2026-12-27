@@ -46,7 +46,10 @@ fn serve<T: Send + 'static>(
             )
             .unwrap();
     let config = Arc::new(config);
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    // Use the same address family as the client. Trying ::1 first against
+    // an IPv4-only listener on Windows can outlast a different socket's read.
+    let listener = TcpListener::bind(("localhost", 0)).unwrap();
+    assert!(listener.local_addr().unwrap().ip().is_loopback());
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
         (0..visits)
@@ -471,8 +474,10 @@ fn a_body_travels_packed_or_in_pieces_and_arrives_whole() {
 
 #[test]
 fn a_request_that_ends_early_takes_its_pieces_with_it() {
-    let (url, server) = serve(1, |mut stream| {
+    let (ready, arrived) = std::sync::mpsc::channel();
+    let (url, server) = serve(1, move |mut stream| {
         head(&mut stream);
+        ready.send(()).unwrap();
         stream.read(&mut [0]).unwrap_or(0)
     });
     let mut runner = runner("rss");
@@ -482,7 +487,10 @@ fn a_request_that_ends_early_takes_its_pieces_with_it() {
         &[(EXCHANGE_HEADER, "framed"), (BODY_HEADER, "9000000")],
     );
     runner.submit(TaskId(1), work).unwrap();
-    thread::sleep(Duration::from_millis(300));
+    // Cancelling before connect leaves the server in accept forever.
+    arrived
+        .recv_timeout(PATIENCE)
+        .expect("the request reached the server");
     runner.cancel(TaskId(1));
     assert_eq!(
         runner.wait(PATIENCE).unwrap().outcome,

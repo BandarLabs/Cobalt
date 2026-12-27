@@ -47,7 +47,10 @@ fn serve<T: Send + 'static>(
     script: impl Fn(Tls) -> T + Send + Sync + 'static,
 ) -> (String, thread::JoinHandle<Vec<T>>) {
     let config = config();
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    // Use the same address family as the client. Trying ::1 first against
+    // an IPv4-only listener on Windows can outlast a different socket's read.
+    let listener = TcpListener::bind(("localhost", 0)).unwrap();
+    assert!(listener.local_addr().unwrap().ip().is_loopback());
     let port = listener.local_addr().unwrap().port();
     let script = Arc::new(script);
     let server = thread::spawn(move || {
