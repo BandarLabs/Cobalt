@@ -5,7 +5,7 @@
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
   "version": "0.1.23",
-  "release_notes": "Pages look the way their sites made them, and their scripts run on the reader. You can sign in to sites and stay signed in. Reader opens an article like a book, and Save article keeps it in your library. Sound on a page plays while it downloads.",
+  "release_notes": "Pages look the way their sites made them, and their scripts run on the reader. Sign in to sites and stay signed in. Read articles like a book and save them to your library. Sound on a page plays while it downloads.",
   "glyph": "reader",
   "capabilities": [
     "network",

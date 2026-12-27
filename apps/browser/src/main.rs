@@ -1246,7 +1246,7 @@ impl Browser {
             // Whoever opens the menu does not wait for it then.
             let waits = |page: &Loaded| page.newer_text.is_some() && !page.text_was_made;
             if self.loaded.as_ref().is_some_and(waits)
-                && self.scripted.as_mut().is_some_and(|page| page.is_quiet())
+                && self.scripted.as_mut().is_some_and(scripted::Scripted::is_quiet)
             {
                 self.bring_text_up(context);
             }
