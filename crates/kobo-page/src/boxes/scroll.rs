@@ -392,7 +392,7 @@ fn length(vm: &mut Vm, n: NodeId, name: &str, all: f64) -> f64 {
     }
 }
 /// How much of what is in a pane is seen at once.
-fn room_of(p: &Page, pane: Pane) -> [f64; 2] {
+pub fn room_of(p: &Page, pane: Pane) -> [f64; 2] {
     let b = p.part_ref::<Boxes>();
     let size = b.and_then(|b| match pane {
         Pane::Window(doc) => Some(b.docs.get(&doc)?.flow.view().map(f64::from)),

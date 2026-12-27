@@ -1094,6 +1094,12 @@ impl LivePage {
             });
         });
     }
+    /// How far down the page is scrolled now, if that is somewhere else than
+    /// before so that what was read stays in its place: something above it has
+    /// grown or has gone. To be asked after each [`LivePage::scene`].
+    pub fn moved_to(&mut self) -> Option<f64> {
+        crate::keeping::moved(page(&mut self.vm))
+    }
     /// Where a tap on the element with this number leads if no script minds,
     /// so that the program can go there while a turn is put aside. The second
     /// is whether there is a script that would hear of the tap.

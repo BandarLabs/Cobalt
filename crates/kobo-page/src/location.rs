@@ -486,6 +486,7 @@ fn show_fragment(vm: &mut Vm, url: &str) -> Res<()> {
     crate::boxes::scroll::into_view(vm, n, rest, false);
     // The reader stays where they are for the sake of a frame.
     if vm.realm() == MAIN {
+        crate::keeping::aim(page(vm), n);
         crate::ui::want_shown(vm, n);
     }
     let to = Some(n).filter(|&n| crate::focus::is_focusable(page(vm), n));

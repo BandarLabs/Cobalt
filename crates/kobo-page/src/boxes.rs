@@ -555,6 +555,7 @@ pub fn fonts_changed(p: &mut Page) {
         if crate::css::value::has_shares_of_letters() {
             cascade::forget_values(p);
         }
+        crate::keeping::before(p);
         let b = p.part::<Boxes>();
         // The looks keep what they have been told of their fonts.
         b.docs.clear();
@@ -644,7 +645,8 @@ pub fn refresh(vm: &mut Vm) {
         }
         return;
     }
-    let b = std::mem::take(b);
+    crate::keeping::before(p);
+    let b = std::mem::take(p.part::<Boxes>());
     let beside = vm.heap.beside.saturating_sub(b.weigh());
     b.held.set_budget(crate::budget::for_text(beside));
     vm.heap.worked_long();
@@ -687,6 +689,7 @@ pub fn refresh(vm: &mut Vm) {
     b.hold(page(vm));
     *page(vm).part::<Boxes>() = b;
     crate::fonts::fetch(vm);
+    crate::keeping::after(vm);
 }
 
 /// Whom to ask whether the script that waits for some work is over, if one

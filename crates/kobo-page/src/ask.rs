@@ -166,7 +166,7 @@ impl Frame {
 }
 
 #[derive(Default)]
-struct Asked(Vec<Ask>);
+pub(crate) struct Asked(pub(crate) Vec<Ask>);
 /// More than so many are not kept: a script can ask without end, and what it
 /// asked last counts.
 const MOST: usize = 256;

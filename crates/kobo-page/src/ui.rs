@@ -1006,8 +1006,9 @@ pub fn synthetic_click(vm: &mut Vm, n: NodeId, by_person: bool) -> Res<bool> {
 
 /// The program has scrolled the page.
 pub fn scrolled_to(vm: &mut Vm, x: f64, y: f64) {
-    let ui = ui(vm);
-    if ui.scroll != (x, y) {
+    if ui(vm).scroll != (x, y) {
+        crate::keeping::let_go(page(vm));
+        let ui = ui(vm);
         ui.scroll = (x, y);
         ui.scroll_told = false;
         page(vm).tasks.draw();

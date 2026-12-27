@@ -64,6 +64,7 @@ pub mod idna;
 pub mod import_map;
 pub mod internals;
 pub mod intersection;
+pub mod keeping;
 pub mod kinds;
 pub mod layout;
 pub mod lists;
