@@ -1370,16 +1370,19 @@ impl Browser {
         match &mut self.glass {
             Some(glass) if glass.is_for(&metrics, self.zoom, wide) => {
                 if let Some(scene) = page.scene() {
-                    glass.change(scene);
+                    glass.change(scene, page.moved_to());
                 }
             }
             old => {
                 // The same part of the page stays in front of the reader as
-                // it is enlarged, as near as its height tells.
+                // it is enlarged, as near as its height tells if the engine
+                // does not know.
                 let part = old.as_ref().map(glass::Glass::part);
                 *old = page.glass(&metrics, self.zoom);
-                if let (Some(glass), Some(part)) = (old, part) {
-                    glass.go_to_part(part);
+                match (old, part, page.moved_to()) {
+                    (Some(glass), _, Some(top)) => glass.begin_at(top),
+                    (Some(glass), Some(part), _) => glass.go_to_part(part),
+                    _ => {}
                 }
             }
         }
@@ -1392,7 +1395,7 @@ impl Browser {
         // Last, as a script may scroll to what it has only just put there.
         let goes_to = self.scripted.as_mut().and_then(scripted::Scripted::goes_to);
         if let (Some(glass), Some(top)) = (&mut self.glass, goes_to) {
-            glass.go_to(top);
+            glass.begin_at(top);
         }
     }
 

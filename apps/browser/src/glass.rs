@@ -104,7 +104,7 @@ impl Glass {
     ) -> Option<Self> {
         let room = PageMode::viewport(metrics, "", zoom)?;
         let scale = scale(zoom) / wide;
-        let tops = cuts(&scene, room.1 as f32 / scale);
+        let tops = cuts(&scene, room.1 as f32 / scale, 0.0);
         Some(Self {
             bands: Bands::of(&scene),
             painter: RefCell::new(Painter::with_drawings(Box::new(Drawn::default()))),
@@ -124,14 +124,22 @@ impl Glass {
         })
     }
 
-    /// Takes over what the page looks like now and stays at the same place.
-    pub(crate) fn change(&mut self, scene: Rc<Scene>) {
-        let top = self.top();
-        self.tops = cuts(&scene, self.room.1 as f32 / self.scale);
-        self.bands = Bands::of(&scene);
+    /// Takes over what the page looks like now and stays at the same place, or
+    /// goes to this one.
+    pub(crate) fn change(&mut self, scene: Rc<Scene>, to: Option<f32>) {
         self.scene = scene;
+        self.bands = Bands::of(&self.scene);
         self.sent.set(None);
-        self.go_to(top);
+        let top = self.tops[self.screen];
+        self.begin_at(to.unwrap_or(top));
+    }
+    /// Has a screen begin at this height of the page, and turns to it. A
+    /// heading that a link leads to is at the top then, and not wherever the
+    /// screen that it falls on happens to have it.
+    pub(crate) fn begin_at(&mut self, y: f32) {
+        self.tops = cuts(&self.scene, self.room.1 as f32 / self.scale, y);
+        // It may begin a little above that.
+        self.go_to(y);
     }
 
     pub(crate) fn is_for(&self, metrics: &DisplayMetrics, zoom: u16, wide: f32) -> bool {
@@ -431,18 +439,27 @@ impl Glass {
 }
 
 /// Where the screens of a page begin, so that no line of text and no picture
-/// that fits on a screen is cut in two.
-fn cuts(scene: &Scene, height: f32) -> Vec<f32> {
+/// that fits on a screen is cut in two. One of them begins at `at`.
+fn cuts(scene: &Scene, height: f32, at: f32) -> Vec<f32> {
     let mut whole = scene.whole.clone();
     whole.retain(|[from, to]| to - from < height * EMPTY);
     whole.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let mut lines = whole.clone();
     lines.retain(|[from, to]| to - from < height * LINE);
+    // Not in the middle of a line either. And pages scroll a dot or two for
+    // reasons that have to do with phones.
+    let at = cut(&lines, at, 0.0).unwrap_or(at);
+    let mut at = Some(at).filter(|at| *at > height * LINE && *at < scene.size[1] - 0.5);
     let mut tops = vec![0.0];
     let mut top = 0.0;
     // A page that never ends is not shown to its end either.
     while tops.len() < 10_000 {
         let end = top + height;
+        if let Some(at) = at.take_if(|at| *at <= end + 0.5) {
+            top = at;
+            tops.push(top);
+            continue;
+        }
         if end >= scene.size[1] - 0.5 {
             break;
         }
@@ -508,7 +525,7 @@ mod tests {
     #[test]
     fn a_page_is_cut_between_its_lines_and_nothing_is_left_out() {
         let scene = page(5000.0, 23.0);
-        let tops = cuts(&scene, 600.0);
+        let tops = cuts(&scene, 600.0, 0.0);
         assert!(tops[0].abs() < f32::EPSILON);
         for pair in tops.windows(2) {
             assert!(pair[1] > pair[0] && pair[1] - pair[0] <= 600.0);
@@ -522,7 +539,10 @@ mod tests {
     fn something_taller_than_the_glass_does_not_stop_the_page() {
         let mut scene = page(3000.0, 3000.0);
         scene.whole = vec![[10.0, 2900.0]];
-        assert_eq!(cuts(&scene, 600.0), [0.0, 600.0, 1200.0, 1800.0, 2400.0]);
+        assert_eq!(
+            cuts(&scene, 600.0, 0.0),
+            [0.0, 600.0, 1200.0, 1800.0, 2400.0]
+        );
     }
 
     #[test]
@@ -532,7 +552,7 @@ mod tests {
         scene
             .whole
             .extend([[330.0, 450.0], [440.0, 560.0], [550.0, 670.0]]);
-        let tops = cuts(&scene, 600.0);
+        let tops = cuts(&scene, 600.0, 0.0);
         assert!(tops[1] > 450.0, "{tops:?}");
         for top in &tops {
             assert!((top % 20.0).abs() < 0.01, "{tops:?}");
@@ -540,8 +560,25 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_begins_where_a_link_leads_and_the_ones_around_it_leave_nothing_out() {
+        let scene = page(3000.0, 20.0);
+        assert_eq!(
+            cuts(&scene, 600.0, 1300.0),
+            [0.0, 600.0, 1200.0, 1300.0, 1900.0, 2500.0]
+        );
+        // One that begins there anyway is no screen more.
+        assert_eq!(cuts(&scene, 600.0, 600.0), cuts(&scene, 600.0, 0.0));
+        // A line that would be cut is shown whole.
+        assert_eq!(cuts(&scene, 600.0, 1310.0), cuts(&scene, 600.0, 1300.0));
+        // Near the end, just below the top, and beyond all of it.
+        assert_eq!(cuts(&scene, 600.0, 2900.0).last(), Some(&2900.0));
+        assert_eq!(cuts(&scene, 600.0, 1.0), cuts(&scene, 600.0, 0.0));
+        assert_eq!(cuts(&scene, 600.0, 9000.0), cuts(&scene, 600.0, 0.0));
+    }
+
+    #[test]
     fn a_short_page_is_one_screen() {
-        assert_eq!(cuts(&page(100.0, 20.0), 600.0), [0.0]);
+        assert_eq!(cuts(&page(100.0, 20.0), 600.0, 0.0), [0.0]);
     }
 
     #[test]
@@ -572,11 +609,11 @@ mod tests {
         glass.turn(true);
         glass.turn(true);
         let top = glass.top();
-        glass.change(Rc::new(page(9000.0, 20.0)));
+        glass.change(Rc::new(page(9000.0, 20.0)), None);
         assert!((glass.top() - top).abs() < f32::EPSILON);
         assert!(glass.screens() > 9);
         // One that shrinks shows its end.
-        glass.change(Rc::new(page(700.0, 20.0)));
+        glass.change(Rc::new(page(700.0, 20.0)), None);
         assert_eq!(glass.screen, glass.screens() - 1);
     }
 

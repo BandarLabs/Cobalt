@@ -1443,6 +1443,12 @@ impl Scripted {
         self.goes_to.take().map(|down| down as f32)
     }
 
+    /// Where its reader is now that something above has another height.
+    #[expect(clippy::cast_possible_truncation, reason = "no page is that long")]
+    pub(crate) fn moved_to(&mut self) -> Option<f32> {
+        self.live.moved_to().map(|down| down as f32)
+    }
+
     /// Lays the page out for another width.
     pub(crate) fn resize(&mut self, context: &mut Context, zoom: u16) {
         if let Some((width, height)) = glass::size(&context.metrics(), zoom) {
