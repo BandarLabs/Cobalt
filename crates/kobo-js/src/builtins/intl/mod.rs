@@ -892,6 +892,12 @@ mod tests {
                 "50",
                 "50 km/h",
             ),
+            // Libraries look at this one to see whether all of it is there.
+            (
+                "('en', {style: 'unit', unit: 'bit', unitDisplay: 'long', notation: 'scientific'})",
+                "10000",
+                "1E4 bits",
+            ),
             ("('en', {maximumSignificantDigits: 3})", "123456", "123,000"),
             ("('en', {signDisplay: 'exceptZero'})", "-0.0001", "0"),
             (

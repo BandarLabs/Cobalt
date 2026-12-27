@@ -248,10 +248,11 @@ impl NumberFormat {
         }
         let count = Operands::of(
             &shown,
-            if self.notation == Notation::Compact {
-                power.max(0) as u32
-            } else {
+            // Whatever is in front of its power, 1E4 is not one of anything.
+            if self.notation == Notation::Standard {
                 0
+            } else {
+                power.max(0) as u32
             },
         );
         let portugal = self.data.regions.starts_with("PT");
