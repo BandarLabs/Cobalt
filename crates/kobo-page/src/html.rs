@@ -407,11 +407,15 @@ pub fn attribute_changed(
         }
         "popover" => crate::popover::attribute_changed(vm, n)?,
         "open" => crate::dialog::open_changed(vm, n),
-        "href" | "rel" | "disabled" | "crossorigin" | "media" | "type" => {
+        "href" | "rel" | "disabled" | "media" | "type" | "title" | "as" => {
             if &**name == "disabled" && new.is_none() {
                 crate::choice::enabled(p, n);
             }
-            crate::css::sheets::attribute_changed(vm, n, name)?;
+            // Many pages say what a link is each time it has loaded, and would
+            // load it for ever.
+            if old != new {
+                crate::css::sheets::attribute_changed(vm, n, name)?;
+            }
         }
         _ => {}
     }
