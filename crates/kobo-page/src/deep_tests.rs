@@ -181,3 +181,40 @@ fn a_line_under_text_is_drawn_once_however_many_elements_ask_for_it() {
     let faint = "<u style='text-decoration-color:#0008'>";
     assert_eq!(lines(&format!("{faint}{faint}nnn</u></u>")), 2 * one);
 }
+
+#[test]
+fn elements_without_boxes_in_each_other_do_not_each_keep_all_that_is_in_them() {
+    let inside = "<b style='display:contents'><i>y</i>";
+    is_even("made", inside, true, &mut |p| {
+        p.eval("d.remove(); document.body.append(d); d.offsetHeight")
+            .expect("it is laid out");
+    });
+    is_even("changed in each", inside, true, &mut |p| {
+        p.eval("a.forEach(e => e.append('z')); d.offsetHeight")
+            .expect("it is laid out");
+    });
+}
+#[test]
+fn what_is_in_an_element_without_a_box_may_come_and_go_and_change_places() {
+    let mut p = page();
+    let made = "document.body.innerHTML = `<div id=o style='width:400px'><b id=c
+            style='display:contents'><b id=k style='display:contents'><p id=x>x</p><p id=y>y</p>
+            </b></b><p id=z>z</p></div>`;
+        window.at = () => [...document.querySelectorAll('p')]
+            .sort((a, b) => a.offsetTop - b.offsetTop).map(e => e.id).join('');
+        at()";
+    let mut says = |code: &str, wanted: &str| {
+        assert_eq!(p.eval(code).as_deref(), Ok(wanted), "{code}");
+    };
+    says(made, "xyz");
+    says("k.append(x); at()", "yxz");
+    says("k.append(y); k.dir = 'rtl'; c.lang = 'ar'; at()", "xyz");
+    says("c.append(x); k.style.display = 'block'; at()", "yxz");
+    says("o.append(c); at()", "zyx");
+    says("k.style.display = 'contents'; o.prepend(y); at()", "yzx");
+    says(
+        "c.style.display = 'none'; [at(), x.offsetHeight].join()",
+        "xyz,0",
+    );
+    says("c.style.display = 'contents'; k.append(z); at()", "yzx");
+}

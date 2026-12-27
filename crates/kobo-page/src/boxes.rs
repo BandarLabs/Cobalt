@@ -65,8 +65,6 @@ struct Rec {
 struct More {
     /// `::before` and `::after`, and the mark of an item of a list.
     made: [Option<Id>; 3],
-    /// Boxes of what is in an element that has none itself.
-    list: Vec<Id>,
 }
 impl Rec {
     fn made(&self) -> [Option<Id>; 3] {
@@ -76,9 +74,6 @@ impl Rec {
         if id.is_some() || self.more.is_some() {
             self.more.get_or_insert_default().made[i] = id;
         }
-    }
-    fn list(&self) -> &[Id] {
-        self.more.as_ref().map_or(&[], |m| &m.list)
     }
 }
 
@@ -147,7 +142,6 @@ pub struct Boxes {
 /// on with it finds the tree as it was.
 struct Walk {
     left: Vec<Step>,
-    listed: HashSet<NodeId>,
     /// What the boxes were to be brought up to.
     of: Now,
     /// What is to be done for the outermost element afterwards.
@@ -179,7 +173,6 @@ impl Part for Boxes {
                 Step::Enter(n, _) | Step::Leave(n) => gone(*n),
             };
             w.left.retain(|s| !is_gone(s));
-            w.listed.retain(|n| !gone(*n));
             w.then = w.then.take().filter(|t| !gone(t.0));
         }
         self.pictured.retain(|n| !gone(*n));
@@ -596,8 +589,11 @@ struct Work<'a> {
     /// It is. What is left to do is only noted from then on, for the next
     /// time.
     cut: bool,
-    /// Those without a box of their own whose list is as they are now.
-    listed: HashSet<NodeId>,
+    /// Boxes that are to be asked once more what is in them, after all that has
+    /// changed: a page may change a thousand things in one of them.
+    gathers: HashSet<NodeId>,
+    /// Those without a box of their own from which one of these was found.
+    climbed: HashSet<NodeId>,
     /// Controls that may have another size because of what is in them. Each is
     /// looked at once, after all that has changed in it: a field may have as
     /// many options as there is room for.
@@ -668,7 +664,8 @@ pub fn refresh(vm: &mut Vm) {
         over,
         asked: 0,
         cut: false,
-        listed: HashSet::new(),
+        gathers: HashSet::default(),
+        climbed: HashSet::default(),
         refits: HashSet::default(),
         closed: HashSet::default(),
     };
@@ -749,7 +746,8 @@ fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) {
         over: None,
         asked: 0,
         cut: false,
-        listed: HashSet::new(),
+        gathers: HashSet::default(),
+        climbed: HashSet::default(),
         refits: HashSet::default(),
         closed: HashSet::default(),
     };
@@ -912,7 +910,6 @@ impl Work<'_> {
         }
         if let Some(r) = root {
             if deep || self.b.rec(r).is_none() {
-                self.listed.clear();
                 self.b.counts.remove(&doc);
                 self.build_most(vec![Step::Enter(r, deep)], None);
             }
@@ -936,7 +933,6 @@ impl Work<'_> {
         cascade::above(self.vm, (n, 0)).map(|k| k.0)
     }
     fn look_at(&mut self, n: NodeId, mut bits: u8) {
-        self.listed.clear();
         let p = page(self.vm);
         if !p.dom.node(n).connected {
             return;
@@ -996,7 +992,7 @@ impl Work<'_> {
         // Those that were taken away and put back are not where they were.
         if self.boxes_of(n) != before || !self.is_in_place(n) {
             if let Some(up) = self.around(n) {
-                self.relist(up);
+                self.gather_later(up);
             }
         }
         self.finish(n, bits);
@@ -1004,7 +1000,13 @@ impl Work<'_> {
     fn finish(&mut self, n: NodeId, bits: u8) {
         // Its own look may be as it was though it was looked at, and then
         // nobody has seen that other children are in it.
-        if bits & mark::KIDS != 0 && bits & mark::DEEP == 0 {
+        let is_deep = bits & mark::DEEP != 0;
+        if is_deep && self.b.rec(n).is_some_and(|r| r.id.is_none()) {
+            // The boxes in it may be the same ones in another order.
+            if let Some(up) = self.around(n) {
+                self.gather_later(up);
+            }
+        } else if bits & mark::KIDS != 0 && !is_deep {
             self.relist(n);
         }
         // A control may be as wide as what was in it.
@@ -1013,12 +1015,10 @@ impl Work<'_> {
             self.refit(n);
         }
     }
-    fn boxes_of(&self, n: NodeId) -> Vec<Id> {
+    fn boxes_of(&mut self, n: NodeId) -> Vec<Id> {
         match self.b.rec(n) {
-            Some(r) => match r.id {
-                Some(i) => vec![i],
-                None => r.list().to_vec(),
-            },
+            Some(Rec { id: Some(i), .. }) => vec![*i],
+            Some(_) => self.boxes_in(n),
             None => Vec::new(),
         }
     }
@@ -1114,7 +1114,6 @@ impl Work<'_> {
                     left.push(s);
                     let walk = Walk {
                         left,
-                        listed: std::mem::take(&mut self.listed),
                         of: self.now,
                         then,
                     };
@@ -1130,7 +1129,6 @@ impl Work<'_> {
         }
     }
     fn go_on(&mut self, w: Walk) {
-        self.listed = w.listed;
         self.build_most(w.left, w.then);
     }
     /// Something has changed since: what is left is looked at like that.
@@ -1505,9 +1503,8 @@ impl Work<'_> {
         Some((dress, Some(text), Kind::Box))
     }
     /// The boxes that go right into that of an element, with those of what is
-    /// in it but has none itself. What such a one had the last time does not
-    /// count, as some of that may be gone and nobody has looked at it yet, but
-    /// what was listed since the last mark does: many may be in each other.
+    /// in it but has none itself. Such a one keeps no list: many may be in each
+    /// other, and each would have all that is in those further in.
     fn boxes_in(&mut self, top: NodeId) -> Vec<Id> {
         enum One {
             Made(Option<Id>),
@@ -1527,7 +1524,6 @@ impl Work<'_> {
             let Some(r) = self.b.rec(n) else { continue };
             match r.id {
                 Some(id) if n != top => out.push(id),
-                _ if n != top && self.listed.contains(&n) => out.extend(r.list()),
                 _ if r.open => {
                     let made = r.made();
                     work.push(One::Made(made[1]));
@@ -1542,38 +1538,66 @@ impl Work<'_> {
     }
     /// Puts the boxes of what is in an element into its own.
     fn gather(&mut self, n: NodeId) {
+        let Some(id) = self.b.rec(n).and_then(|r| r.id) else {
+            return;
+        };
         let out = self.boxes_in(n);
-        let Some(r) = self.b.rec(n) else { return };
-        if r.dress.as_ref().is_some_and(|d| d.shows == Shows::Contents) {
-            self.b.rec_mut(n).more.get_or_insert_default().list = out;
-            self.listed.insert(n);
-        } else if let Some(id) = r.id {
-            if let Some(d) = self.doc_of(n) {
-                d.flow.set_kids(id, out);
+        if let Some(d) = self.doc_of(n) {
+            d.flow.set_kids(id, out);
+        }
+    }
+    fn gather_all(&mut self) {
+        self.climbed.clear();
+        for n in std::mem::take(&mut self.gathers) {
+            if self.b.rec(n).is_some_and(|r| r.open) {
+                self.gather(n);
             }
         }
     }
-    /// The same when some of them came or went.
+    /// The same when some of them came or went, once all has been looked at.
     fn relist(&mut self, n: NodeId) {
+        self.make_new(n);
+        if self.b.rec(n).is_some_and(|r| r.id.is_some()) {
+            self.gathers.insert(n);
+        } else if self.climbed.insert(n) {
+            if let Some(up) = self.around(n) {
+                self.gather_later(up);
+            }
+        }
+    }
+    /// Makes the boxes of what has come into an element.
+    fn make_new(&mut self, n: NodeId) {
+        if !self.b.rec(n).is_some_and(|r| r.open) {
+            return;
+        }
+        let new: Vec<NodeId> = flat_kids(&page(self.vm).dom, n)
+            .into_iter()
+            .filter(|k| self.b.rec(*k).is_none())
+            .collect();
+        for k in new {
+            // All in it is made now, whatever was still to be done there.
+            self.b.marks.remove(&k);
+            self.build(k, false);
+        }
+    }
+    /// Notes the box that the boxes in an element go into. Many may have
+    /// changed in the same one, so the way there is gone only once.
+    fn gather_later(&mut self, n: NodeId) {
         let mut at = Some(n);
         while let Some(n) = at {
             let Some(r) = self.b.rec(n).filter(|r| r.open) else {
                 return;
             };
-            let has_box = r.id.is_some();
-            let new: Vec<NodeId> = flat_kids(&page(self.vm).dom, n)
-                .into_iter()
-                .filter(|k| self.b.rec(*k).is_none())
-                .collect();
-            for k in new {
-                // All in it is made now, whatever was still to be done there.
-                self.b.marks.remove(&k);
-                self.build(k, false);
-            }
-            self.gather(n);
-            if has_box {
+            if r.id.is_some() {
+                if self.gathers.insert(n) {
+                    self.make_new(n);
+                }
                 return;
             }
+            if !self.climbed.insert(n) {
+                return;
+            }
+            self.make_new(n);
             at = self.around(n);
         }
     }
@@ -1647,7 +1671,6 @@ impl Work<'_> {
         let made = rec.made();
         if let Some(m) = &mut rec.more {
             m.made = [None; 3];
-            m.list.clear();
         }
         let id = self.b.rec(n).and_then(|r| r.id);
         if let Some(d) = self.doc_of(n) {
@@ -1675,6 +1698,7 @@ impl Work<'_> {
     /// Lays out all documents that are shown, each frame after the page it is
     /// in, since that says how large the frame is.
     fn lay_out(&mut self) {
+        self.gather_all();
         if self.all {
             self.b.anew = Some(HashSet::new());
         }
