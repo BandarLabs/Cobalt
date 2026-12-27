@@ -4,7 +4,7 @@ use crate::lines::Item;
 use crate::style::{AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap};
 use crate::text::{self, Kind as Piece_};
 use crate::tracks::is_share;
-use crate::{Ask, Flow, Id, Kind, Len, Room, PAGE};
+use crate::{Ask, Done, Flow, Id, Kind, Len, Room, PAGE};
 
 impl Flow {
     /// The narrowest and the widest border box along an axis that the contents
@@ -19,10 +19,23 @@ impl Flow {
             true => 3,
             false => 1,
         };
+        let before = match self.node(id).done() {
+            Some(Done::ByItself(ask, _)) => Some(ask),
+            _ => None,
+        };
         let w = self.deeper(by, |flow| flow.wide_now(id, axis));
         if !self.cut {
             self.node_mut(id).wide[axis] = Some(w);
             self.gain();
+        }
+        // It was laid out to be shown, and to be measured it may have been laid
+        // out once more in another way. Whoever asks does not know of that.
+        if let Some(ask) = before {
+            let is_as_it_was =
+                matches!(self.node(id).done(), Some(Done::ByItself(a, _)) if a == ask);
+            if !is_as_it_was && !self.cut {
+                self.by_itself(id, ask);
+            }
         }
         w
     }

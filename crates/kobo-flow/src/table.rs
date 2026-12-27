@@ -639,8 +639,10 @@ impl Flow {
             let h = self.named(id, look.size[1], 1, view_height, &e)?;
             Some(h + captions[0] + captions[1]).filter(|_| ask.own)
         });
-        let (low, _) = self.bounds(id, 1, view_height, &e);
-        let named = named.unwrap_or(0.0).max(if ask.own { low } else { 0.0 });
+        // It is as high as its contents at least, whatever words say so.
+        let low = self.named(id, look.min[1], 1, view_height, &e);
+        let low = low.filter(|_| ask.own).unwrap_or(0.0);
+        let named = named.unwrap_or(0.0).max(low);
         if named > height {
             stretch(&mut heights, named - height);
             height = named;

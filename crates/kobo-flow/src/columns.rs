@@ -57,6 +57,11 @@ impl Flow {
         self.flow(run, kids);
         let bottom = run.next_y();
         run.line = whole;
+        if self.cut {
+            // The next time goes on with the lines there are, from where they
+            // were before they went to their columns.
+            return;
+        }
         let block = run.mode.block();
         let fills = self.node(run.owner).look.fills;
         let (parts, rows) = self.parts(run, before);
@@ -286,7 +291,10 @@ impl Flow {
         let mut out = Vec::new();
         let mut work: Vec<Id> = self.flow_boxes(id).iter().rev().copied().collect();
         while let Some(k) = work.pop() {
-            if self.node(k).place.holder == id || self.node(k).look.is_out() {
+            let n = self.node(k);
+            // A text that has lost its last word still says who held it.
+            let is_there = !self.is_in_lines(k) || !n.place.fragments.is_empty();
+            if n.look.is_out() || (n.place.holder == id && is_there) {
                 out.push(k);
             }
             if self.is_in_lines(k) {

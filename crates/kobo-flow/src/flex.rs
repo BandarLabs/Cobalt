@@ -197,9 +197,12 @@ impl Flow {
     fn columns_wide(&mut self, id: Id, look: &Look, mut bar: Bar, items: &[Id]) -> Option<f32> {
         let e = self.edges(id, None);
         let axis = bar.ways[0];
-        let high = self.named(id, look.size[axis], axis, None, &e);
-        let (least, most) = self.bounds(id, axis, None, &e);
-        let high = high.map_or(most, |h| h.min(most).max(least));
+        // Limits that hang on the contents hang on how wide those are, which is
+        // what is asked for here.
+        let [high, least, most] =
+            [look.size, look.min, look.max].map(|l| self.named(id, l[axis], axis, None, &e));
+        let most = most.unwrap_or(f32::INFINITY);
+        let high = high.map_or(most, |h| h.min(most)).max(least.unwrap_or(0.0));
         if !high.is_finite() {
             return None;
         }
