@@ -15,6 +15,47 @@ fn grid(count: u32) -> Screen {
 }
 
 #[test]
+fn a_square_icons_badge_stays_inside_its_tap_target_without_moving_the_label() {
+    for (name, metrics) in PANELS {
+        let plain = grid(1).layout_for(&metrics);
+        for count in ["5", "12", "999+"] {
+            let mut screen = grid(1);
+            let Node::TileGrid { tiles, .. } = &mut screen.nodes[0] else {
+                unreachable!()
+            };
+            tiles[0].badge = count.to_owned();
+            let layout = screen.layout_for(&metrics);
+            let badge = layout
+                .nodes
+                .iter()
+                .find(|n| n.kind == LayoutKind::TileBadge)
+                .unwrap();
+            let tile = layout.rect_of_action(ActionId(1)).unwrap();
+            assert_eq!(
+                tile.intersection(badge.rect),
+                Some(badge.rect),
+                "{name} {count}"
+            );
+            assert_eq!(plain.rect_of_action(ActionId(1)), Some(tile));
+            for node in plain
+                .nodes
+                .iter()
+                .filter(|n| matches!(n.kind, LayoutKind::TileGlyph(_) | LayoutKind::TileLabel))
+            {
+                assert!(layout
+                    .nodes
+                    .iter()
+                    .any(|n| n.kind == node.kind && n.rect == node.rect));
+                assert!(
+                    node.rect.intersection(badge.rect).is_none(),
+                    "{name} {count}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn tiles_never_exceed_the_panels_column_budget() {
     for (name, metrics) in PANELS {
         let layout = grid(9).layout_for(&metrics);

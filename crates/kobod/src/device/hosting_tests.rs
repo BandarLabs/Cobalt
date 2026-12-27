@@ -108,8 +108,14 @@ fn platform_and_app_updates_have_separate_builtin_authorities() {
         "launcher",
         &DeviceRequest::ListInstalledApps
     ));
-    // The welcome installs a new owner's first apps, and nothing else in the
-    // launcher's authority changes: it removes nothing and links nothing.
+    assert!(super::system_request_allowed(
+        "launcher",
+        &DeviceRequest::ReadAppCatalog
+    ));
+    assert!(!super::system_request_allowed(
+        "todo",
+        &DeviceRequest::ReadAppCatalog
+    ));
     assert!(super::system_request_allowed("launcher", &install));
     assert!(super::system_request_allowed(
         "launcher",
@@ -119,7 +125,6 @@ fn platform_and_app_updates_have_separate_builtin_authorities() {
         DeviceRequest::UninstallApp {
             id: "word-count".to_owned(),
         },
-        DeviceRequest::ReadAppCatalog,
         DeviceRequest::BeginAppLink,
         platform.clone(),
     ] {

@@ -5931,7 +5931,7 @@ pub struct Tile {
     /// What has happened to the thing the tile stands for.
     pub state: TileState,
     /// A count, or a word of at most [`TILE_BADGE_LIMIT`] characters, set in
-    /// the tile's leading corner. Empty means no badge.
+    /// the tile's leading corner or beside its icon. Empty means no badge.
     pub badge: String,
     /// A second line under the name: an author, an owner, a size. Empty means
     /// no second line, and a grid in which no tile has one is set at the same
@@ -12462,11 +12462,27 @@ fn layout_node(
                     let badge: String = tile.badge.chars().take(TILE_BADGE_LIMIT).collect();
                     let width =
                         max_i32(chip, measure_text(&badge, FontSize::Caption).0 + inset * 2);
+                    // A small icon can be a long way from the corner of
+                    // its tile. Keep the count beside it when it fits.
+                    let beside = (cell - mark_width) / 2 + mark_width + inset / 2;
+                    let (x, y) = if *shape == TileShape::Square
+                        && tile.picture.is_none()
+                        && tile.state == TileState::Normal
+                        && beside + width + chip_inset <= cell
+                        && chip <= mark_height
+                    {
+                        (
+                            cell_x + beside,
+                            (group_y - chip / 3).max(cell_y + chip_inset),
+                        )
+                    } else {
+                        (cell_x + chip_inset, cell_y + chip_inset)
+                    };
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
-                            x: cell_x + chip_inset,
-                            y: cell_y + chip_inset,
+                            x,
+                            y,
                             width,
                             height: chip,
                         },
