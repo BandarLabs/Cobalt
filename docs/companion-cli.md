@@ -280,6 +280,10 @@ run the selected command. Control-C cancels the prompt.
 | Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
 | See which apps a reader has over Wi-Fi, for the app panels (Mac app) | `kobo apps installed --reader NAME --json` |
 | Check Sidekick, pair a reader and connect a coding tool | `kobo sidekick status --json`, `init`, `setup claude`, `setup codex`, `run`, `stop`, `test` |
+| Show what is open on this computer in Mirror | `kobo mirror on`, `off`, `status` |
+| Keep the page that is on the reader, and follow again | `kobo mirror hold`, `follow` |
+| Leave an app out of Mirror | `kobo mirror never APP`, `allow APP` |
+| Download, stop or remove the OCR model Mirror reads PDFs with | `kobo mirror ocr get`, `remove`, `ocr` to see whether it is here |
 | Edit a Deck page and send its layout | `kobo deck add-page --preset home`, `icons`, `set`, `show --editor`, `push` |
 | Create or send a Fieldbook pack and save checklists | `kobo fieldbook new`, `photos`, `inspect`, `push`, `ls`, `export` |
 | Make a photo puzzle | `kobo nonograms preview IMAGE --out DIRECTORY --json`, `push IMAGE --name NAME --size N` |
