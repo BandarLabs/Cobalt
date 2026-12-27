@@ -1,6 +1,7 @@
 //! A second, structural spelling of an equation. An author's macro may be
 //! unknown to the local TeX parser even when its expansion is in the `MathML`.
-use super::{drawn, plain, Node};
+use super::alphabets::unstyled;
+use super::{drawn, Node};
 
 pub(super) fn formula(nodes: &[Node]) -> Option<String> {
     let mut out = String::new();
@@ -130,17 +131,23 @@ fn symbols(text: &str, out: &mut String) {
             '⩽' => out.push_str(r"\leqslant "),
             '⩾' => out.push_str(r"\geqslant "),
             '‖' | '∥' => out.push_str(r"\Vert "),
-            'ℝ' | 'ℕ' | 'ℤ' | 'ℙ' | 'ℂ' | 'ℚ' | 'ℍ' | '𝔻' | '𝔹' | '𝕊' => {
-                out.push_str(r"\mathbb{");
-                out.push(plain(ch).unwrap_or(ch));
-                out.push('}');
-            }
+            '\u{2113}' => out.push_str(r"\ell "),
+            '\u{210F}' => out.push_str(r"\hbar "),
             '′' => out.push_str(r"\prime "),
             '″' => out.push_str(r"\prime\prime "),
             '∎' => out.push_str(r"\blacksquare "),
             '☉' => out.push_str(r"\odot "),
             '°' => out.push_str(r"\circ "),
-            _ => out.push(ch),
+            _ => match unstyled(ch) {
+                Some((letter, "")) => out.push(letter),
+                Some((letter, style)) => {
+                    out.push_str(style);
+                    out.push('{');
+                    out.push(letter);
+                    out.push('}');
+                }
+                None => out.push(ch),
+            },
         }
     }
 }
@@ -164,6 +171,19 @@ mod tests {
         );
         #[cfg(feature = "raster")]
         assert!(crate::math::raster(&source, 48.0).is_some());
+    }
+
+    #[test]
+    fn a_styled_letter_is_rebuilt_as_the_letter_and_its_style() {
+        let (words, source) = with_presentation(
+            "<math><mrow><mo>|</mo><mi>\u{1d74e}</mi><mo>|</mo><msub><mi>\u{2112}</mi>\
+             <mi>\u{1d409}</mi></msub></mrow></math>",
+        );
+        assert_eq!(words, "|\u{3c9}|L_J");
+        assert_eq!(
+            source.as_deref(),
+            Some("|\\boldsymbol{\u{3c9}}|{\\mathcal{L}}_{\\mathbf{J}}")
+        );
     }
 
     #[test]
