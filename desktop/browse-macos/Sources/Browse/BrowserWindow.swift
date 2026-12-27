@@ -43,8 +43,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: w)
-        tab = Engine.shared.newTab { [weak self] in self?.hear($0) }
+        tab = Engine.shared.newTab { [weak self] in
+            switch $0 {
+            case .says(let m): self?.hear(m)
+            case .tile(let t): self?.page.take(t)
+            }
+        }
         page.send = { [tab] kind, fields in Engine.shared.send(Msg(kind, tab, fields)) }
+        page.send("h", ["1"])
         w.title = "New Tab"
         w.tabbingMode = .preferred
         w.tabbingIdentifier = "browse"
@@ -128,7 +134,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
 
     private func hear(_ m: Msg) {
         switch m.kind {
-        case "F": if let f = Frame(m) { page.show(f) }
+        case "f": return Plan(m).map(page.take) ?? ()
+        case "g": return page.take(gone: Plan.places(m.text(0)))
         case "N":
             loading = true
             say("Opening \(m.text(0))")
@@ -165,7 +172,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         }
         stepping = false
         window?.title = URL(string: url)?.host ?? url
-        page.tellSize()
+        page.isOther()
         showAddress()
     }
     private func showAddress() {
@@ -206,6 +213,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     }
 
     // ---- The window ----
+
+    func windowDidChangeOcclusionState(_: Notification) {
+        page.isInFront = window?.occlusionState.contains(.visible) ?? true
+    }
 
     func windowWillClose(_: Notification) {
         Engine.shared.close(tab)

@@ -1,0 +1,808 @@
+//! The page in tiles that lie ready some screens ahead, so that the window can
+//! scroll it by itself whatever the page is doing.
+//!
+//! The window is told of a new picture of the page in one piece: first the new
+//! tiles that it sees come, and then the plan that they belong to. Until that
+//! one is there it goes on with the old one.
+
+use super::plates::{split, Plate, Way};
+use super::{say, used, View};
+use crate::wire::Msg;
+use kobo_flow::style::{Overflow, Position};
+use kobo_page::boxes::scroll;
+use kobo_page::page::page;
+use kobo_paint::raster::Window;
+use kobo_paint::scene::{Color, Item, Scene};
+use kobo_paint::{FontBook, Painter};
+use std::collections::{HashMap, VecDeque};
+use std::fmt::Write;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// How high a tile is in dots.
+const HIGH: i32 = 512;
+/// Bytes that the tiles of a page may take in the window before it says more
+/// of it.
+const ROOM: usize = 160 << 20;
+/// What moves by itself takes a moment to be looked for.
+const ZONES: Duration = Duration::from_millis(250);
+
+/// The sheet and which of its rows.
+type Place = (u32, i32);
+struct Have {
+    /// Left, top, width and height in dots of its sheet.
+    at: [i32; 4],
+    mark: u64,
+    /// A picture in it has not come yet.
+    lacks: bool,
+    /// The page looks otherwise there now.
+    old: bool,
+}
+/// Where the page wants to be scrolled to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Go {
+    To(f32),
+    /// Something above has grown, and what is read stays where it is.
+    By(f32),
+}
+pub struct Tiles {
+    /// The window can put tiles together.
+    pub on: bool,
+    plates: Vec<Plate>,
+    made_of: Option<Rc<Scene>>,
+    have: HashMap<Place, Have>,
+    /// Counts the plans.
+    plan: u64,
+    /// Width and height of the window in CSS pixels, and the density.
+    size: [u32; 2],
+    scale: f32,
+    room: usize,
+    /// How fast it is scrolled, in CSS pixels a second.
+    speed: f32,
+    heard: Option<Instant>,
+    /// Counts how often the page has moved itself.
+    moves: u64,
+    go: Option<Go>,
+    /// Where it was when the reader left it.
+    wish: Option<f32>,
+    /// The window waits for a plan, whether there is something new or not.
+    owes: bool,
+    zones: String,
+    looked: Option<Instant>,
+    is_locked: bool,
+    marks: String,
+    /// All that was wanted is there.
+    rests: bool,
+}
+impl Default for Tiles {
+    fn default() -> Self {
+        Tiles {
+            on: false,
+            plates: Vec::new(),
+            made_of: None,
+            have: HashMap::new(),
+            plan: 0,
+            size: [0; 2],
+            scale: 0.0,
+            room: ROOM,
+            speed: 0.0,
+            heard: None,
+            moves: 0,
+            go: None,
+            wish: None,
+            owes: false,
+            zones: String::new(),
+            looked: None,
+            is_locked: false,
+            marks: String::new(),
+            rests: true,
+        }
+    }
+}
+
+/// A painted tile.
+struct Made {
+    place: Place,
+    at: [i32; 4],
+    form: &'static str,
+    data: Vec<u8>,
+}
+
+impl Tiles {
+    pub fn goes_to(&mut self, y: f32) {
+        self.go = Some(Go::To(y));
+    }
+    pub fn goes_by(&mut self, y: f32) {
+        self.go = match self.go {
+            Some(Go::To(to)) => Some(Go::To(to + y)),
+            Some(Go::By(by)) => Some(Go::By(by + y)),
+            None => Some(Go::By(y)),
+        };
+    }
+    /// The window waits for a plan before it says more.
+    pub fn is_asked(&mut self) {
+        self.owes = true;
+    }
+    pub fn has_more(&self) -> bool {
+        self.on && !self.rests
+    }
+    fn dots(&self, css: f32) -> i32 {
+        (css * self.scale).round() as i32
+    }
+    /// The rows of a sheet that are seen on a screen, and so many CSS pixels
+    /// above and below.
+    fn rows(&self, p: &Plate, top: f32, above: f32, below: f32) -> std::ops::Range<i32> {
+        let bottom = top + self.size[1] as f32;
+        let down = p.way.moved(top, bottom);
+        let from = (top - down - above).max(p.sides[1]);
+        let to = (bottom - down + below).min(p.sides[3]);
+        if from >= to {
+            return 0..0;
+        }
+        let row = |y: f32| (y * self.scale / HIGH as f32).max(0.0);
+        let first = row(from).floor() as i32;
+        first..(row(to).ceil() as i32).max(first)
+    }
+    /// The part of a row that there is something in.
+    fn part(&self, p: &Plate, row: i32) -> Option<[i32; 4]> {
+        let wide = self.dots(self.size[0] as f32);
+        if !p.is_clear {
+            return Some([0, row * HIGH, wide, HIGH]);
+        }
+        let [l, t, r, b] = p.sides.map(|v| v * self.scale);
+        let (l, r) = (
+            (l.floor() as i32 - 1).max(0),
+            (r.ceil() as i32 + 1).min(wide),
+        );
+        let t = (t.floor() as i32 - 1).max(row * HIGH);
+        let b = (b.ceil() as i32 + 1).min((row + 1) * HIGH);
+        (l < r && t < b).then_some([l, t, r - l, b - t])
+    }
+    fn plate(&self, id: u32) -> Option<&Plate> {
+        self.plates.iter().find(|p| p.id == id)
+    }
+    /// How far tiles are made ready against the way and along it.
+    fn ahead(&self) -> [f32; 2] {
+        let high = self.size[1] as f32;
+        let screen = self.dots(self.size[0] as f32) as f32 * self.dots(high) as f32 * 4.0;
+        let more = (self.room as f32 / screen.max(1.0) - 2.0).clamp(0.5, 9.0) * high;
+        match self.speed {
+            s if s < 0.0 => [more * 0.7, more * 0.3],
+            _ => [more * 0.3, more * 0.7],
+        }
+    }
+    /// The next tile to be painted, the nearest first.
+    fn next(&self, top: f32, above: f32, below: f32) -> Option<Place> {
+        let mut best: Option<(f32, Place)> = None;
+        for p in &self.plates {
+            let (above, below) = match p.way {
+                Way::Page => (above, below),
+                _ => (above.min(200.0), below.min(200.0)),
+            };
+            let down = p.way.moved(top, top + self.size[1] as f32);
+            let middle = top - down + self.size[1] as f32 / 2.0;
+            for row in self.rows(p, top, above, below) {
+                let place = (p.id, row);
+                if self.have.get(&place).is_some_and(|h| !h.old) {
+                    continue;
+                }
+                let at = (row as f32 + 0.5) * HIGH as f32 / self.scale;
+                let mut far = (at - middle).abs();
+                // Whoever scrolls sees those on the way first.
+                if self.speed != 0.0 && (at > middle) != (self.speed > 0.0) {
+                    far *= 2.0;
+                }
+                if best.is_none_or(|b| far < b.0) {
+                    best = Some((far, place));
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+    /// Takes out what is too far away to be of use, and says what that was.
+    fn far_away(&mut self, top: f32) -> Vec<Place> {
+        let high = self.size[1] as f32;
+        let [above, below] = self.ahead().map(|a| a + high);
+        let near: HashMap<u32, std::ops::Range<i32>> = self
+            .plates
+            .iter()
+            .map(|p| (p.id, self.rows(p, top, above, below)))
+            .collect();
+        let is_near = |p: &Place| near.get(&p.0).is_some_and(|r| r.contains(&p.1));
+        let gone: Vec<Place> = self.have.keys().filter(|p| !is_near(p)).copied().collect();
+        for g in &gone {
+            self.have.remove(g);
+        }
+        gone
+    }
+    /// A new scene: tiles of the last one that it changes nothing of stay.
+    fn takes(&mut self, scene: &Rc<Scene>, size: [u32; 2], scale: f32, news: bool) {
+        if (size, scale) != (self.size, self.scale) {
+            for h in self.have.values_mut() {
+                h.old = true;
+                // They would never be taken for the same.
+                h.mark = 0;
+            }
+            (self.size, self.scale) = (size, scale);
+        }
+        let new = split(scene, size.map(|s| s as f32));
+        let old = std::mem::replace(&mut self.plates, new);
+        let high = HIGH as f32 / scale;
+        let mut kept = std::mem::take(&mut self.have);
+        kept.retain(|place, h| {
+            let was = old.iter().find(|p| p.id == place.0);
+            let Some((was, is)) = was.zip(self.plate(place.0)) else {
+                return false;
+            };
+            let Some(at) = self.part(is, place.1) else {
+                return false;
+            };
+            let (top, bottom) = (place.1 as f32 * high, (place.1 + 1) as f32 * high);
+            h.old |= at != h.at && is.is_clear && !fits(at, h.at);
+            h.old |= (news && h.lacks) || !looks_the_same(was, is, top, bottom);
+            true
+        });
+        self.have = kept;
+        self.made_of = Some(scene.clone());
+        self.rests = false;
+    }
+}
+/// Of places where the window or the mouse was one after another, only the last
+/// is of use to a page that had no time for them.
+pub fn only_the_last(all: &mut VecDeque<Msg>) {
+    let is_place = |m: Option<&Msg>| m.map(|m| m.kind).filter(|k| b"ym".contains(k));
+    while is_place(all.front()).is_some_and(|k| all.get(1).is_some_and(|m| m.kind == k)) {
+        all.pop_front();
+    }
+}
+/// A tile without its empty edges is still within what there may be.
+fn fits(may: [i32; 4], is: [i32; 4]) -> bool {
+    is[0] >= may[0]
+        && is[1] >= may[1]
+        && is[0] + is[2] <= may[0] + may[2]
+        && is[1] + is[3] <= may[1] + may[3]
+}
+/// Whether the same is painted between two heights of a sheet.
+fn looks_the_same(a: &Plate, b: &Plate, top: f32, bottom: f32) -> bool {
+    if a.is_clear != b.is_clear || (!b.is_clear && a.scene.ground != b.scene.ground) {
+        return false;
+    }
+    let (x, y) = (a.bands.between(top, bottom), b.bands.between(top, bottom));
+    x.len() == y.len()
+        && x.iter().zip(&y).all(|(i, j)| {
+            let (i, j) = (*i as usize, *j as usize);
+            a.scene.items[i] == b.scene.items[j] && named(&a.scene, i) == named(&b.scene, j)
+        })
+}
+/// The address of a picture whose pixels are elsewhere.
+fn named(s: &Scene, item: usize) -> Option<&str> {
+    if !matches!(s.items[item], Item::Image { .. }) {
+        return None;
+    }
+    // They are in the order of the items.
+    let at = s.pictures.binary_search_by_key(&item, |p| p.item).ok()?;
+    Some(&s.pictures[at].address)
+}
+
+/// A number that is another one for almost any other bytes.
+fn mark(form: &str, b: &[u8]) -> u64 {
+    let mut h = b.len() as u64 ^ (form.len() as u64) << 40;
+    let mut add = |v: u64| {
+        h = (h ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        h ^= h >> 29;
+    };
+    let eights = b.chunks_exact(8);
+    let rest = eights.remainder();
+    for e in eights {
+        add(u64::from_le_bytes(std::array::from_fn(|i| e[i])));
+    }
+    rest.iter().for_each(|v| add(u64::from(*v)));
+    h | 1
+}
+
+/// Paints one row of a sheet. Pixels of its pictures have to be there.
+fn paint(
+    painter: &mut Painter,
+    fonts: &FontBook,
+    p: &mut Plate,
+    place: Place,
+    at: [i32; 4],
+    scale: f32,
+) -> Made {
+    let [left, top, wide, high] = at;
+    let window = Window {
+        top: top as f32 / scale,
+        width: (left + wide) as u32,
+        height: high as u32,
+        scale,
+        fixed: false,
+        stuck: false,
+        color: true,
+    };
+    if !p.is_clear {
+        let data = painter.paint(&p.scene, &p.bands, fonts, window).data;
+        let first = [data[0], data[1], data[2]];
+        if data.chunks_exact(3).all(|d| d == first) {
+            return Made {
+                place,
+                at,
+                form: "flat",
+                data: first.to_vec(),
+            };
+        }
+        return Made {
+            place,
+            at,
+            form: "rgb",
+            data,
+        };
+    }
+    // The painter knows no pixels that one can see through. But what is the
+    // same on black and on white paper hides both, and what is as different as
+    // they are hides nothing.
+    let [black, white] = [0, 255].map(|v| {
+        Rc::make_mut(&mut p.scene).ground = Color([v, v, v, 255]);
+        painter.paint(&p.scene, &p.bands, fonts, window).data
+    });
+    let (w, x) = ((left + wide) as usize, left as usize);
+    let rows = black.chunks_exact(w * 3).zip(white.chunks_exact(w * 3));
+    let mut data = Vec::with_capacity(wide as usize * high as usize * 4);
+    // The part that has something in it.
+    let (mut l, mut r, mut t, mut b) = (usize::MAX, 0, usize::MAX, 0);
+    for (y, (dark, light)) in rows.enumerate() {
+        let dots = dark[x * 3..].chunks_exact(3);
+        for (n, (d, e)) in dots.zip(light[x * 3..].chunks_exact(3)).enumerate() {
+            let through = (0..3).map(|i| e[i].saturating_sub(d[i])).max();
+            let alpha = 255 - through.unwrap_or(0);
+            // Never lighter than it covers.
+            data.extend(d.iter().map(|v| (*v).min(alpha)));
+            data.push(alpha);
+            if alpha > 0 {
+                (l, r) = (l.min(n), r.max(n + 1));
+                (t, b) = (t.min(y), y + 1);
+            }
+        }
+    }
+    if r <= l {
+        return Made {
+            place,
+            at: [left, top, 1, 1],
+            form: "none",
+            data: Vec::new(),
+        };
+    }
+    let row = wide as usize * 4;
+    let cut = data.chunks_exact(row).take(b).skip(t);
+    let data: Vec<u8> = cut.flat_map(|d| &d[l * 4..r * 4]).copied().collect();
+    Made {
+        place,
+        at: [
+            left + l as i32,
+            top + t as i32,
+            (r - l) as i32,
+            (b - t) as i32,
+        ],
+        form: "rgba",
+        data,
+    }
+}
+
+impl View {
+    /// What only a window that puts tiles together says.
+    pub(super) fn hears_of_tiles(&mut self, m: &Msg) {
+        match m.kind {
+            b'h' => {
+                self.tiles.on = m.get::<u8>(0) == 1;
+                self.moved |= self.shown;
+            }
+            // Where the window is by now.
+            b'y' => {
+                let y: f32 = m.get(0);
+                self.tiles.speed = m.get(2);
+                self.tiles.heard = Some(Instant::now());
+                let room: usize = m.get(3);
+                if room > 0 {
+                    self.tiles.room = room.min(400 << 20);
+                }
+                self.tiles.rests = false;
+                // It may not have heard yet that the page has moved itself.
+                if m.get::<u64>(1) < self.tiles.moves || !y.is_finite() {
+                    return;
+                }
+                let high = self.scene.as_ref().map_or(0.0, |s| s.size[1]);
+                let to = y.min(high - self.size[1] as f32).max(0.0);
+                if (to - self.top).abs() > 0.01 {
+                    self.tiles.wish = None;
+                    self.top = to;
+                    self.p.scrolled_to(0.0, to.into());
+                }
+            }
+            b'W' => {
+                self.tiles.wish = Some(m.get::<f32>(0)).filter(|y| y.is_finite() && *y > 0.0);
+                self.moved |= self.shown;
+            }
+            _ => {}
+        }
+    }
+    /// Shows what is new of the page in the window.
+    pub(super) fn lays(&mut self, news: bool) {
+        let before = used();
+        let Some(scene) = self.scene.clone() else {
+            return;
+        };
+        let is_new = !self
+            .tiles
+            .made_of
+            .as_ref()
+            .is_some_and(|m| Rc::ptr_eq(m, &scene))
+            || (self.tiles.size, self.tiles.scale) != (self.size, self.scale)
+            || news;
+        let high = self.size[1] as f32;
+        let most = (scene.size[1] - high).max(0.0);
+        if let Some(wish) = self.tiles.wish {
+            if most >= wish || self.p.loading().loaded {
+                self.tiles.wish = None;
+                self.top = wish.min(most);
+                self.p.scrolled_to(0.0, self.top.into());
+                self.tiles.goes_to(self.top);
+            }
+        }
+        if self.top > most {
+            self.top = most;
+            self.tiles.goes_to(most);
+        }
+        if is_new {
+            self.tiles.takes(&scene, self.size, self.scale, news);
+        }
+        let has_marks = self.marks_text();
+        let go = self.tiles.go.take();
+        if !is_new && go.is_none() && !has_marks && !self.tiles.owes && self.shown {
+            self.moved = false;
+            return;
+        }
+        self.tiles.owes = false;
+        self.tiles.plan += 1;
+        // What is seen is there with the plan. A little more, as the window
+        // may have gone on.
+        let near = match self.tiles.speed == 0.0 {
+            true => 0.0,
+            false => high * 0.5,
+        };
+        while let Some(place) = self.tiles.next(self.top, near, near) {
+            self.paints(place);
+        }
+        let mut gone = self.tiles.far_away(self.top);
+        self.tiles.have.retain(|place, h| {
+            if h.old {
+                gone.push(*place);
+            }
+            !h.old
+        });
+        self.finds_zones(is_new);
+        self.tells_plan(&scene, go, &gone);
+        self.numbers.paint += used() - before;
+        self.numbers.frames += 1;
+        if !self.shown {
+            let begun = self.numbers.begun;
+            self.numbers.first = begun.map_or(0.0, |b| b.elapsed().as_secs_f64());
+        }
+        (self.moved, self.shown) = (false, true);
+        self.painted = Instant::now();
+    }
+    /// Paints some of what will be seen soon. Not for long, as the page has
+    /// other things to do.
+    pub(super) fn paints_ahead(&mut self) {
+        if !self.tiles.has_more() || !self.shown || self.moved || self.touched {
+            return;
+        }
+        let (start, before) = (Instant::now(), used());
+        let is_scrolled =
+            { self.tiles.heard }.is_some_and(|h| h.elapsed() < Duration::from_millis(300));
+        if !is_scrolled {
+            self.tiles.speed = 0.0;
+        }
+        let gone = self.tiles.far_away(self.top);
+        if !gone.is_empty() {
+            say(&Msg::new(b'g', 0).with(places(&gone)));
+        }
+        let most = Duration::from_millis(if is_scrolled { 25 } else { 10 });
+        while start.elapsed() < most {
+            // What is on the screen first, whatever its sheet.
+            let [above, below] = self.tiles.ahead();
+            let next = { self.tiles.next(self.top, 0.0, 0.0) }
+                .or_else(|| self.tiles.next(self.top, above, below));
+            let Some(place) = next else {
+                self.tiles.rests = true;
+                break;
+            };
+            self.paints(place);
+        }
+        self.numbers.paint += used() - before;
+    }
+    /// Paints one tile and sends it, unless the window has the very same.
+    fn paints(&mut self, place: Place) {
+        let scale = self.tiles.scale;
+        let fonts = self.p.fonts();
+        let Some(n) = self.tiles.plates.iter().position(|p| p.id == place.0) else {
+            return;
+        };
+        let at = self.tiles.part(&self.tiles.plates[n], place.1);
+        let at = at.unwrap_or([0, place.1 * HIGH, 1, 1]);
+        let (top, bottom) = (at[1] as f32 / scale, (at[1] + at[3]) as f32 / scale);
+        let plate = &mut self.tiles.plates[n];
+        let has_pictures = !plate.scene.pictures.is_empty();
+        if has_pictures {
+            self.p.develop(&mut plate.scene, top, bottom);
+        }
+        let lacks = has_pictures && {
+            let all = plate.bands.between(top, bottom);
+            all.iter().any(|i| {
+                let i = *i as usize;
+                matches!(&plate.scene.items[i], Item::Image { image, .. } if image.rgba.is_empty())
+                    && named(&plate.scene, i).is_some()
+            })
+        };
+        let made = paint(&mut self.painter, &fonts, plate, place, at, scale);
+        if has_pictures {
+            // Only the addresses stay, or no two scenes would be the same.
+            self.p.develop(&mut plate.scene, -2e9, -1e9);
+        }
+        let mark = mark(made.form, &made.data);
+        let was = self.tiles.have.get(&place);
+        let is_there = was.is_some_and(|h| h.mark == mark && h.at == made.at);
+        self.tiles.have.insert(
+            place,
+            Have {
+                at: made.at,
+                mark,
+                lacks,
+                old: false,
+            },
+        );
+        if !is_there {
+            let plan = self.tiles.plan;
+            let mut m = Msg::new(b'i', 0)
+                .num(plan)
+                .num(made.place.0)
+                .num(made.place.1);
+            for v in made.at {
+                m = m.num(v);
+            }
+            say(&m.with(made.form).with(made.data));
+        }
+    }
+    fn tells_plan(&mut self, scene: &Scene, go: Option<Go>, gone: &[Place]) {
+        let mut t = &mut self.tiles;
+        let go = match go {
+            None => String::new(),
+            Some(go) => {
+                t.moves += 1;
+                match go {
+                    Go::To(y) => format!("to {y}"),
+                    Go::By(y) => format!("by {y}"),
+                }
+            }
+        };
+        let mut sheets = String::new();
+        for p in &t.plates {
+            let _ = write!(sheets, "{} ", p.id);
+            match &p.way {
+                Way::Page => sheets.push_str("page"),
+                Way::Screen => sheets.push_str("screen"),
+                Way::Stick(all) => {
+                    let or = |v: Option<f32>| v.map_or("-".into(), |v| v.to_string());
+                    let one = |s: &kobo_paint::scene::Stick| {
+                        format!("{},{},{},{}", or(s.top), or(s.bottom), s.least, s.most)
+                    };
+                    let all: Vec<String> = all.iter().map(one).collect();
+                    let _ = write!(sheets, "stick:{}", all.join(";"));
+                }
+            }
+            if let Some([l, t, r, b]) = p.clip {
+                let _ = write!(sheets, " {l},{t},{r},{b}");
+            }
+            sheets.push('\n');
+        }
+        let Color([r, g, b, a]) = scene.ground;
+        // As the painter does it: below it there is white paper.
+        let on_white = |c: u8| {
+            let (c, a) = (u32::from(c), u32::from(a));
+            (c * a + 255 * (255 - a)) / 255
+        };
+        t = &mut self.tiles;
+        let m = Msg::new(b'f', 0)
+            .num(t.plan)
+            .num(t.size[0])
+            .num(t.size[1])
+            .num(scene.size[1])
+            .num(t.scale)
+            .with([r, g, b].map(|c| on_white(c).to_string()).join(","))
+            .num(t.moves)
+            .with(go)
+            .num(u8::from(t.is_locked))
+            .with(sheets)
+            .with(&*t.zones)
+            .with(places(gone))
+            .with(&*t.marks);
+        say(&m);
+    }
+    /// The text that is marked, by its places in the page. True if that has
+    /// changed.
+    fn marks_text(&mut self) -> bool {
+        if self.p.is_aside() {
+            return false;
+        }
+        let marked = self.p.act(|vm| Ok(kobo_page::geometry::marked(vm)));
+        let mut all = String::new();
+        let screens: Vec<_> = { self.tiles.plates.iter() }
+            .filter(|p| p.way == Way::Screen)
+            .map(|p| p.sides)
+            .collect();
+        for r in marked.unwrap_or_default().iter().take(3000) {
+            let (x, y) = (r.x as f32, r.y as f32);
+            let (w, h) = (r.width as f32, r.height as f32);
+            let (mx, my) = (x + w / 2.0, y + h / 2.0);
+            let stays = |s: &[f32; 4]| mx > s[0] && mx < s[2] && my > s[1] && my < s[3];
+            let _ = match screens.len() == 1 && screens.iter().any(stays) {
+                true => writeln!(all, "s {x} {y} {w} {h}"),
+                false => writeln!(all, "p {x} {} {w} {h}", y + self.top),
+            };
+        }
+        let is_new = all != self.tiles.marks;
+        self.tiles.marks = all;
+        is_new
+    }
+    /// Where the wheel is not for the page as a whole: boxes with more in them
+    /// than they show, and those whose scripts want to be asked first.
+    fn finds_zones(&mut self, is_new: bool) {
+        let is_time = self.tiles.looked.is_none_or(|l| l.elapsed() > ZONES);
+        if self.p.is_aside() || !is_new || !is_time {
+            return;
+        }
+        self.tiles.looked = Some(Instant::now());
+        let view = self.size.map(f64::from);
+        let found = self.p.act(move |vm| {
+            let kind = vm.intern("wheel");
+            let down = kobo_page::ui::scrolled(page(vm)).1;
+            let found = kobo_page::geometry::ask(vm, |b, p| {
+                let mut all: Vec<(kobo_dom::NodeId, bool)> = Vec::new();
+                let asks = |n| {
+                    let heard = p.wrapper(n).and_then(|o| p.listeners.get(&o));
+                    heard.is_some_and(|l| {
+                        l.iter().any(|l| l.kind == kind && l.passive != Some(true))
+                    })
+                };
+                let doc = p.main_doc();
+                let window = p.window_showing(doc).and_then(|o| p.listeners.get(&o));
+                let everywhere = asks(doc)
+                    || window.is_some_and(|l| {
+                        l.iter().any(|l| l.kind == kind && l.passive != Some(true))
+                    });
+                for n in p.dom.descendants(doc) {
+                    if !p.dom.is_element(n) || !b.has_box(n) {
+                        continue;
+                    }
+                    let look = b.dress(n).map(|d| d.look.overflow);
+                    let is_root = p.dom.document_element(doc) == Some(n);
+                    let scrolls = !is_root && look.is_some_and(|o| o.contains(&Overflow::Scroll));
+                    let has_frame = kobo_page::frame::shown_in(p, n).is_some();
+                    let asks = asks(n);
+                    if scrolls || has_frame || asks {
+                        all.push((n, asks));
+                    }
+                }
+                let mut out = String::new();
+                if everywhere {
+                    out.push_str("p a -1e7 -1e7 1e7 1e7\n");
+                }
+                let mut count = 0;
+                for (n, asks) in all {
+                    let Some(r) = b.border(p, n).filter(|r| r.width > 0.0 && r.height > 0.0) else {
+                        continue;
+                    };
+                    // Which ways there is something left to see.
+                    let mut ways = String::new();
+                    if asks {
+                        ways.push('a');
+                    } else {
+                        let (pane, reach, [w, h]) = match kobo_page::frame::shown_in(p, n) {
+                            Some(doc) => {
+                                let Some(root) = p.dom.document_element(doc) else {
+                                    continue;
+                                };
+                                let pane = scroll::Pane::Window(doc);
+                                (pane, b.reach(p, root), scroll_view(b, doc))
+                            }
+                            None => {
+                                let [_, _, w, h] = b.client(p, n);
+                                (scroll::Pane::Element(n), b.reach(p, n), [w, h])
+                            }
+                        };
+                        let own = b.dress(n).map(|d| d.look.overflow);
+                        let is_frame = matches!(pane, scroll::Pane::Window(_));
+                        let may =
+                            |i: usize| is_frame || own.is_some_and(|o| o[i] == Overflow::Scroll);
+                        let at = match pane {
+                            scroll::Pane::Element(n) => b.scrolled_by(n).map(f64::from),
+                            scroll::Pane::Window(d) => {
+                                let root = p.dom.document_element(d);
+                                root.map_or([0.0; 2], |r| b.scrolled_by(r).map(f64::from))
+                            }
+                        };
+                        for (c, is) in [
+                            ('u', may(1) && at[1] > reach[1].min(0.0) + 0.5),
+                            ('d', may(1) && at[1] < reach[3] - h - 0.5),
+                            ('l', may(0) && at[0] > reach[0].min(0.0) + 0.5),
+                            ('r', may(0) && at[0] < reach[2] - w - 0.5),
+                        ] {
+                            if is {
+                                ways.push(c);
+                            }
+                        }
+                        if ways.is_empty() {
+                            continue;
+                        }
+                    }
+                    let stays = std::iter::once(n).chain(p.dom.ancestors(n)).any(|a| {
+                        b.dress(a)
+                            .is_some_and(|d| d.look.position == Position::Fixed)
+                    });
+                    let [w, h] = view;
+                    if stays
+                        && (r.x >= w || r.y >= h || r.x + r.width <= 0.0 || r.y + r.height <= 0.0)
+                    {
+                        continue;
+                    }
+                    let down = if stays { 0.0 } else { down };
+                    let _ = writeln!(
+                        out,
+                        "{} {ways} {} {} {} {}",
+                        if stays { 's' } else { 'p' },
+                        r.x,
+                        r.y + down,
+                        r.x + r.width,
+                        r.y + down + r.height,
+                    );
+                    count += 1;
+                    if count >= 300 {
+                        break;
+                    }
+                }
+                // A page that is held where it is while something lies over it.
+                let root = p.dom.document_element(doc);
+                let own = |n: Option<kobo_dom::NodeId>| {
+                    let d = n.and_then(|n| b.dress(n));
+                    d.map_or(Overflow::Visible, |d| d.look.overflow[1])
+                };
+                let held = match own(root) {
+                    Overflow::Visible => own(p.dom.body(doc)),
+                    o => o,
+                };
+                (out, matches!(held, Overflow::Hidden | Overflow::Clip))
+            });
+            Ok(found)
+        });
+        let Some((zones, is_held)) = found.flatten() else {
+            return;
+        };
+        self.tiles.zones = zones;
+        let [w, h] = self.size.map(|v| v as f32);
+        let covers = |p: &Plate| {
+            let [l, t, r, b] = p.sides;
+            p.way == Way::Screen && (r - l) * (b - t) > w * h / 4.0
+        };
+        let high = self.scene.as_ref().map_or(0.0, |s| s.size[1]);
+        self.tiles.is_locked = is_held && (self.tiles.plates.iter().any(covers) || high < h * 1.3);
+    }
+}
+fn scroll_view(b: &kobo_page::boxes::Boxes, doc: kobo_dom::NodeId) -> [f64; 2] {
+    b.shown(doc)
+        .map_or([0.0; 2], |d| d.flow.view().map(f64::from))
+}
+fn places(all: &[Place]) -> String {
+    let mut out = String::new();
+    for (id, row) in all {
+        let _ = write!(out, "{id}:{row} ");
+    }
+    out
+}

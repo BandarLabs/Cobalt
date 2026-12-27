@@ -98,6 +98,8 @@ struct Page {
 #[derive(Default)]
 struct Tab {
     size: [String; 3],
+    /// Its window puts tiles together and scrolls them by itself.
+    has_tiles: bool,
     /// Which page is in it, and which will be once it has come.
     page: Option<u64>,
     next: u64,
@@ -350,6 +352,10 @@ impl Broker {
             b'r' => {
                 let size = [m.text(0), m.text(1), m.text(2)];
                 self.tabs.entry(tab).or_default().size = size;
+                self.pass(m);
+            }
+            b'h' => {
+                self.tabs.entry(tab).or_default().has_tiles = m.get::<u8>(0) == 1;
                 self.pass(m);
             }
             b'x' => {
@@ -642,6 +648,7 @@ impl Broker {
         let t = self.tabs.entry(tab).or_default();
         t.page = Some(page);
         let [w, h, scale] = t.size.clone();
+        let has_tiles = t.has_tiles;
         let mut m = Msg::new(b'I', tab)
             .with(w)
             .with(h)
@@ -655,6 +662,9 @@ impl Broker {
         tell(&Msg::new(b'D', tab).with(url).num(status));
         if let Some((_, p)) = self.pages.get(&page) {
             let _ = p.to.send(m);
+            if has_tiles {
+                let _ = p.to.send(Msg::new(b'h', tab).num(1));
+            }
         }
     }
 
@@ -801,7 +811,7 @@ impl Broker {
                 }
             }
             // What the window shows of it. The number of the tab is ours.
-            b'F' | b'T' | b'L' | b'O' | b'A' | b'C' | b'V' | b'E' | b'B' => {
+            b'F' | b'f' | b'i' | b'g' | b'T' | b'L' | b'O' | b'A' | b'C' | b'V' | b'E' | b'B' => {
                 let is_front = self.tabs.get(&tab).is_some_and(|t| t.page == Some(page));
                 if is_front {
                     tell(&Msg { tab, ..m });

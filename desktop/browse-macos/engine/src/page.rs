@@ -25,6 +25,11 @@ use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+#[path = "plates.rs"]
+mod plates;
+#[path = "tiles.rs"]
+mod tiles;
+
 /// Bytes for the scripts of a page, and for all else they make.
 const HEAP: usize = 512 << 20;
 const BESIDE: usize = 512 << 20;
@@ -210,6 +215,9 @@ struct View {
     drag: Option<(f64, f64)>,
     /// Marked text in the window.
     marks: Vec<Rect>,
+    tiles: tiles::Tiles,
+    /// Pictures have come since the window was told of any.
+    news: bool,
     numbers: Numbers,
 }
 /// Where the time goes, in seconds of the processor and of the clock.
@@ -319,6 +327,8 @@ fn live(from: Receiver<Msg>) {
         cursor: (0, String::new()),
         drag: None,
         marks: Vec::new(),
+        tiles: tiles::Tiles::default(),
+        news: false,
         numbers: Numbers {
             begun: Some(begun),
             ..Numbers::default()
@@ -347,6 +357,7 @@ fn live(from: Receiver<Msg>) {
         v.numbers.heap = v.numbers.heap.max(v.p.vm.heap_bytes());
         v.asks();
         v.shows(status);
+        v.paints_ahead();
         let all = v.p.loading();
         let rests = all.loaded && !v.desk.borrow().open.iter().any(|_| true);
         if all.loaded && v.numbers.loaded == 0.0 {
@@ -359,7 +370,12 @@ fn live(from: Receiver<Msg>) {
             v.tell_loading(false);
         }
         let mut desk = v.desk.borrow_mut();
-        if !desk.ui.is_empty() || !desk.came.is_empty() || v.touched || v.moved {
+        if !desk.ui.is_empty()
+            || !desk.came.is_empty()
+            || v.touched
+            || v.moved
+            || v.tiles.has_more()
+        {
             continue;
         }
         match status {
@@ -381,6 +397,7 @@ impl View {
     fn hears(&mut self) {
         loop {
             self.desk.borrow_mut().look();
+            tiles::only_the_last(&mut self.desk.borrow_mut().ui);
             let Some(m) = self.desk.borrow_mut().ui.pop_front() else {
                 return;
             };
@@ -418,6 +435,9 @@ impl View {
                         Ok(())
                     });
                     self.moved = true;
+                    self.tiles.is_asked();
+                    // Something in the page may have moved instead of it.
+                    self.touched |= self.tiles.on;
                 }
                 b'm' => {
                     let from = self.drag;
@@ -530,7 +550,7 @@ impl View {
                 }
                 b'v' => self.picture_of(m.get(0), m.get(1)),
                 b'q' => self.tell_numbers(),
-                _ => {}
+                _ => self.hears_of_tiles(&m),
             }
         }
     }
@@ -545,6 +565,7 @@ impl View {
         if to != self.top {
             self.top = to;
             self.moved = true;
+            self.tiles.goes_to(to);
             self.p.scrolled_to(0.0, to.into());
         }
     }
@@ -556,7 +577,10 @@ impl View {
         };
         let (x, y) = (at.0 as f32, at.1 as f32);
         let hit = scene.targets.iter().rev().find(|t| {
-            let top = if t.fixed { y } else { y + self.top };
+            let stuck = t
+                .stick
+                .map_or(0.0, |s| s.moved(self.top, self.top + self.size[1] as f32));
+            let top = if t.fixed { y } else { y + self.top - stuck };
             let [l, u] = t.rect.at;
             x >= l && x < l + t.rect.size[0] && top >= u && top < u + t.rect.size[1]
         });
@@ -597,12 +621,14 @@ impl View {
                     // The page knows already, so it is not told again.
                     self.top = y as f32;
                     self.moved = true;
+                    self.tiles.goes_to(self.top);
                 }
                 Ask::Picker(node) => self.offers(node.raw()),
                 _ => {}
             }
         }
         if let Some(to) = self.p.moved_to() {
+            self.tiles.goes_by(to as f32 - self.top);
             self.top = to as f32;
             self.moved = true;
         }
@@ -670,12 +696,14 @@ impl View {
             let (start, before) = (Instant::now(), used());
             self.looked = start;
             self.version = version;
+            let news = self.p.pictures().0;
             let scene = self.p.scene();
             self.numbers.layout += used() - before;
             self.took = start.elapsed();
             if let Some(scene) = scene {
                 let same = self.scene.as_ref().is_some_and(|s| *s == scene) && !self.p.pictures().0;
-                if !same {
+                self.news |= news;
+                if !same || (news && self.tiles.on) {
                     self.bands = Bands::of(&scene);
                     self.scene = Some(scene);
                     self.moved = true;
@@ -685,7 +713,10 @@ impl View {
             }
             self.touched = false;
         }
-        if self.moved || !self.shown {
+        if (self.moved || !self.shown) && self.tiles.on {
+            let news = std::mem::take(&mut self.news);
+            self.lays(news);
+        } else if self.moved || !self.shown {
             self.paint();
         }
     }
