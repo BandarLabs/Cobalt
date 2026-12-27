@@ -270,6 +270,12 @@ fn set_url(vm: &mut Vm, url: &str) {
 pub fn set_outside(vm: &mut Vm, before: u32, after: u32) {
     steps(vm, None).outside = (before, after);
 }
+/// How many steps the page has made within itself that lie behind where it is
+/// now, and how many there are in all.
+pub fn inside(vm: &mut Vm) -> (usize, usize) {
+    let s = steps(vm, None);
+    (s.at, s.list.len())
+}
 /// Goes back or forward within the page. What is left over of `by` leads out
 /// of it; zero when it does not.
 pub fn travel(vm: &mut Vm, by: i32) -> Res<i32> {

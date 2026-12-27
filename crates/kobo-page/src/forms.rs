@@ -2240,6 +2240,26 @@ fn open_picker(vm: &mut Vm, n: NodeId) -> Res<()> {
     crate::ask::ask(vm, crate::ask::Ask::Picker(n));
     Ok(())
 }
+/// Brings up the list of a `select` that has been pressed, on a computer with a
+/// mouse and keys. A reader is told where a finger went and shows the list by
+/// itself. True if `n` is in such an element.
+pub fn open_list(vm: &mut Vm, n: NodeId) -> bool {
+    let p = page(vm);
+    if !p.options.desk {
+        return false;
+    }
+    let list = std::iter::once(n)
+        .chain(p.dom.ancestors(n))
+        .find(|&n| choice::is_select(&p.dom, n));
+    let Some(list) = list else {
+        return false;
+    };
+    if !is_disabled(&p.dom, list) {
+        crate::ui::consume_activation(p);
+        crate::ask::ask(vm, crate::ask::Ask::Picker(list));
+    }
+    true
+}
 /// `input` and `change`, one after the other.
 pub fn changed(vm: &mut Vm, n: NodeId) -> Res<()> {
     control(page(vm), n).touched = true;

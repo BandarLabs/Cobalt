@@ -257,3 +257,36 @@ fn options_deep_within_a_group_are_found_without_looking_up_from_each() {
     // It took several seconds when each asked whether it is in the group.
     assert!(started.elapsed().as_millis() < 1000);
 }
+
+#[test]
+fn a_list_opens_for_a_mouse_and_for_keys_but_a_reader_shows_it_by_itself() {
+    use crate::ui::{new_pointer, pointer_down, pointer_move, pointer_up, Key, PointerKind};
+    let lists = "<select id=a><option>One<option>Two</select>
+         <select id=b disabled><option>One</select>";
+    for desk in [true, false] {
+        let options = Options {
+            desk,
+            ..Options::default()
+        };
+        let mut p = shown_with(options, lists, "").0;
+        let [a, b] = ["a", "b"].map(|id| node(&mut p, id));
+        let is_asked = |p: &mut LivePage, n: u32| {
+            let all = p.asks();
+            all.iter()
+                .any(|a| matches!(a, Ask::Picker(x) if x.raw() == n))
+        };
+        for (n, opens) in [(a, desk), (b, false)] {
+            let at = kobo_dom::NodeId::from_raw(n);
+            p.act(|vm| {
+                let id = new_pointer(vm, PointerKind::Mouse);
+                pointer_move(vm, id, at, (5.0, 5.0))?;
+                pointer_down(vm, id, 0)?;
+                pointer_up(vm, id, 0)
+            });
+            assert_eq!(is_asked(&mut p, n), opens, "{desk}");
+        }
+        say(&mut p, "a.focus()");
+        p.act(|vm| crate::ui::key_down(vm, &Key::named("ArrowDown"), false));
+        assert_eq!(is_asked(&mut p, a), desk);
+    }
+}

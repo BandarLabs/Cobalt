@@ -108,7 +108,7 @@ pub struct Ui {
     settled: HashSet<NodeId>,
     /// The page showed a menu of its own when the right button was last used,
     /// so the program shows none.
-    pub has_own_menu: bool,
+    has_own_menu: bool,
 }
 impl Default for Ui {
     fn default() -> Ui {
@@ -675,8 +675,12 @@ fn mouse_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     };
     if send(vm, &MOUSE_EVENT, "mousedown", n, s)? && connected(vm, Some(n)).is_some() {
         crate::windows::in_realm_of(vm, n, |vm| press(vm, n))?;
+        if button == 0 {
+            crate::forms::open_list(vm, n);
+        }
     }
     if button == 2 {
+        ui(vm).has_own_menu = false;
         if let Some(n) = connected(vm, Some(n)) {
             let s = Shot { detail: 0, ..s };
             let go = send(vm, &POINTER_EVENT, "contextmenu", n, s)?;
@@ -1033,6 +1037,11 @@ pub fn resized(vm: &mut Vm, width: u32, height: u32) {
         ui(vm).size_told = false;
         page(vm).tasks.draw();
     }
+}
+/// Whether the page has shown a menu of its own for the last press of the
+/// right button.
+pub fn has_own_menu(vm: &mut Vm) -> bool {
+    ui(vm).has_own_menu
 }
 /// The page is covered by something else, or comes to the front again.
 pub fn set_hidden(vm: &mut Vm, hidden: bool) -> Res<()> {

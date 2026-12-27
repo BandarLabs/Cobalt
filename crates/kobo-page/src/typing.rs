@@ -247,6 +247,12 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
         }
     }
     let is_taken = takes(vm, key);
+    if matches!(&*key.key, " " | "ArrowDown" | "ArrowUp") && !m.ctrl && !m.meta {
+        let on = focus::focused(page(vm));
+        if on.is_some_and(|n| crate::forms::open_list(vm, n)) {
+            return Ok(false);
+        }
+    }
     default(vm, key, first)?;
     Ok(!is_taken)
 }
