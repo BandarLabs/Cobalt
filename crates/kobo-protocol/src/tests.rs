@@ -1985,8 +1985,10 @@ fn listed_at(version: u8, glyph: Glyph) -> Glyph {
 
 #[test]
 fn the_glyphs_added_with_protocol_eighteen_are_the_thirty_four_application_marks_and_the_bell() {
-    assert_eq!(app_marks().count(), 35);
-    assert!(app_marks().any(|glyph| glyph == Glyph::Bell));
+    let later = [Glyph::Screens];
+    let marks: Vec<Glyph> = app_marks().filter(|mark| !later.contains(mark)).collect();
+    assert_eq!(marks.len(), 35);
+    assert!(marks.contains(&Glyph::Bell));
 }
 
 #[test]

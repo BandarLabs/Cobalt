@@ -6765,6 +6765,9 @@ pub enum Glyph {
     Sunrise,
     /// A bell: the runtime's notices, and the list that keeps them.
     Bell,
+    /// A wide screen with a small upright one before it: what is on the
+    /// computer, on the reader too.
+    Screens,
 }
 
 impl Glyph {
@@ -6775,7 +6778,7 @@ impl Glyph {
     /// the set was twenty-one: `Light` and `Close` were authored, shipped, and
     /// covered by none of the tests that walk every glyph. A glyph nobody
     /// rasterises in a test is a blank space beside a label on the panel.
-    pub const ALL: [Self; 104] = [
+    pub const ALL: [Self; 105] = [
         Self::App,
         Self::Book,
         Self::Note,
@@ -6880,6 +6883,7 @@ impl Glyph {
         Self::Keyboard,
         Self::Sunrise,
         Self::Bell,
+        Self::Screens,
     ];
 }
 
