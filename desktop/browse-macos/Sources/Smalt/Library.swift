@@ -90,23 +90,62 @@ enum Library {
         NotificationCenter.default.post(name: changed, object: nil)
     }
 
+    /// The rest of the name of a site that begins like this, or of an address
+    /// on it once a slash has been typed.
+    static func rest(of typed: String, _ found: [Entry]) -> String? {
+        guard !typed.isEmpty, !typed.contains(where: \.isWhitespace) else { return nil }
+        let low = typed.lowercased()
+        for e in found {
+            guard let u = URL(string: e.url), var name = u.host?.lowercased() else { continue }
+            if name.hasPrefix("www."), !low.hasPrefix("www.") { name.removeFirst(4) }
+            // Only the way to it: what comes after a question is seldom wanted.
+            if low.contains("/") { name += u.path }
+            if name.lowercased().hasPrefix(low), name.count > low.count { return String(name.dropFirst(low.count)) }
+        }
+        return nil
+    }
+    /// Whether a text has a word in it that is in small letters already. Every
+    /// letter that is typed asks this of all that was ever read, so it makes no
+    /// new texts.
+    private static func has(_ text: String, _ word: [UInt8]) -> Bool {
+        var text = text
+        return text.withUTF8 { all in
+            guard let first = word.first, all.count >= word.count else { return false }
+            func low(_ c: UInt8) -> UInt8 { c &- 65 < 26 ? c | 32 : c }
+            for i in 0...(all.count - word.count) where low(all[i]) == first {
+                var k = 1
+                while k < word.count, low(all[i + k]) == word[k] { k += 1 }
+                if k == word.count { return true }
+            }
+            return false
+        }
+    }
     /// What somebody who types this may mean, the likeliest first.
     static func meant(by typed: String, _ most: Int = 7) -> [Entry] {
-        let words = typed.lowercased().split(separator: " ").map(String.init)
-        guard !words.isEmpty else { return [] }
+        let words = typed.lowercased().split(separator: " ").map { Array($0.utf8) }
+        guard let first = words.first.map({ String(decoding: $0, as: UTF8.self) }) else { return [] }
+        let marked = Set(bookmarks.all.map(\.url)), now = Date()
         func worth(_ e: Entry, _ isMarked: Bool) -> Double? {
-            let url = e.url.lowercased(), title = e.title.lowercased()
-            guard words.allSatisfy({ url.contains($0) || title.contains($0) }) else { return nil }
-            let host = Library.host(url), bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-            let days = max(-e.at.timeIntervalSinceNow / 86400, 0)
+            guard words.allSatisfy({ has(e.url, $0) || has(e.title, $0) }) else { return nil }
+            // The name and the way behind it, without taking all of it apart.
+            var rest = e.url[...]
+            if let at = rest.range(of: "://") { rest = rest[at.upperBound...] }
+            if rest.hasPrefix("www.") { rest = rest.dropFirst(4) }
+            let days = max(now.timeIntervalSince(e.at) / 86400, 0)
             var w = log2(Double(e.count) + 1) * 4 - log2(days + 1) * 2 + (isMarked ? 6 : 0)
-            if bare.hasPrefix(words[0]) { w += 12 }
-            if (URL(string: url)?.path ?? "").count <= 1 { w += 3 }
+            if rest.hasPrefix(first) { w += 12 }
+            let way = rest.firstIndex(of: "/").map { rest[$0...].utf8.count } ?? 0
+            if way <= 1 { w += 3 }
             return w
         }
-        var found: [(Double, Entry)] = []
-        for e in history.all { if let w = worth(e, isMarked(e.url)) { found.append((w, e)) } }
-        for e in bookmarks.all where !found.contains(where: { $0.1.url == e.url }) { if let w = worth(e, true) { found.append((w, e)) } }
+        var found: [(Double, Entry)] = [], seen: Set<String> = []
+        for e in history.all {
+            if let w = worth(e, marked.contains(e.url)) {
+                found.append((w, e))
+                if marked.contains(e.url) { seen.insert(e.url) }
+            }
+        }
+        for e in bookmarks.all where !seen.contains(e.url) { if let w = worth(e, true) { found.append((w, e)) } }
         return found.sorted { $0.0 > $1.0 }.prefix(most).map(\.1)
     }
 }

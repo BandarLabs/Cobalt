@@ -3,8 +3,8 @@ import AppKit
 /// Something about a page that did not go as it should, kept on this computer
 /// for whoever improves the engine. Nothing is sent anywhere.
 ///
-/// Cookies are not in it, nor what was typed into the page. The picture shows
-/// whatever the page showed.
+/// Cookies are not in it. The picture shows whatever the page showed, which may
+/// be something that was typed there.
 struct Report: Codable {
     var version = 1
     var url: String
@@ -67,7 +67,7 @@ final class ReportView: NSViewController {
         (scroll.documentView, scroll.borderType, scroll.hasVerticalScroller) = (note, .bezelBorder, true)
         (note.font, note.isRichText, note.allowsUndo) = (.systemFont(ofSize: 13), false, true)
         note.autoresizingMask = [.width]
-        let more = NSTextField(wrappingLabelWithString: "Saves the address, a picture of the page and engine details on this Mac. Cookies and what you typed are left out.")
+        let more = NSTextField(wrappingLabelWithString: "Saves the address, a picture of the page as you see it and engine details on this Mac. Nothing is sent. Cookies are left out.")
         (more.font, more.textColor) = (.systemFont(ofSize: 11), .secondaryLabelColor)
         let ok = NSButton(title: "Save Report", target: self, action: #selector(done))
         ok.keyEquivalent = "\r"

@@ -52,11 +52,30 @@ enum Checks {
             to(mouse(.leftMouseDown, m))
             to(mouse(.leftMouseUp, m))
             then("ok")
+        case "type":
+            // Into whatever has the keys, a letter at a time.
+            for c in w.dropFirst().joined(separator: " ") { (win.firstResponder as? NSTextView)?.insertText(String(c), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+            then("ok")
+        case "field":
+            let e = win.firstResponder as? NSTextView
+            then("\(e?.string ?? "none") chosen \(e.map { NSStringFromRange($0.selectedRange()) } ?? "") windows \(NSApp.windows.filter(\.isVisible).count)")
+        case "press":
+            let name = w.dropFirst().joined(separator: " ")
+            func look(_ v: NSView) -> NSButton? {
+                if let b = v as? NSButton, b.title == name || b.toolTip == name { return b }
+                return v.subviews.lazy.compactMap(look).first
+            }
+            let all = NSApp.windows.filter(\.isVisible).compactMap { $0.contentView?.superview ?? $0.contentView }
+            guard let found = all.lazy.compactMap(look).first else { return then("no button") }
+            found.performClick(nil)
+            then("pressed")
         case "right":
             b.page.rightMouseDown(with: mouse(.rightMouseDown, []))
             then("ok")
         case "key":
-            let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods(w.count > 3 ? w[3] : ""), timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, characters: w[1], charactersIgnoringModifiers: w[1], isARepeat: false, keyCode: UInt16(n(2)))!
+            // What a keyboard sends with the keys that write nothing.
+            let says = ["Escape": "\u{1b}", "Return": "\r", "Down": "\u{F701}", "Up": "\u{F700}", "Backspace": "\u{7f}", "Tab": "\t"][w[1]] ?? w[1]
+            let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods(w.count > 3 ? w[3] : ""), timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, characters: says, charactersIgnoringModifiers: says, isARepeat: false, keyCode: UInt16(n(2)))!
             if !(e.modifierFlags.contains(.command) && win.performKeyEquivalent(with: e)) { win.sendEvent(e) }
             then("ok")
         case "wheel":

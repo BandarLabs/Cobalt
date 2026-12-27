@@ -44,7 +44,8 @@ func address(from typed: String) -> String? {
 final class AddressField: NSTextField, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     var go: (String, Bool) -> Void = { _, _ in }
     var leave: () -> Void = {}
-    private var found: [Entry] = []
+    /// The list never shows other rows than there are, seen or not.
+    private var found: [Entry] = [] { didSet { table.reloadData() } }
     private let table = NSTableView()
     private var panel: NSPanel?
     private var typed = ""
@@ -72,16 +73,24 @@ final class AddressField: NSTextField, NSTableViewDataSource, NSTableViewDelegat
     override func becomeFirstResponder() -> Bool {
         let done = super.becomeFirstResponder()
         (superview as? AddressBox)?.isFocused = done
+        typed = ""
         // All of it is chosen, so that typing begins anew.
         DispatchQueue.main.async { [weak self] in self?.currentEditor()?.selectAll(nil) }
         return done
     }
     func controlTextDidChange(_: Notification) {
+        let isLonger = stringValue.hasPrefix(typed) && stringValue.count > typed.count
         typed = stringValue
         found = Library.meant(by: typed)
-        table.reloadData()
-        table.deselectAll(nil)
+        // The rest of a known name is put after what was typed, chosen, so that
+        // the next letter replaces it. Whoever takes letters away wants none.
+        if isLonger, let e = currentEditor() as? NSTextView, !e.hasMarkedText(), e.selectedRange().location == typed.utf16.count,
+           let rest = Library.rest(of: typed, found) {
+            e.string = typed + rest
+            e.selectedRange = NSRange(location: typed.utf16.count, length: rest.utf16.count)
+        }
         show()
+        table.deselectAll(nil)
     }
     func controlTextDidEndEditing(_: Notification) {
         hide()
@@ -126,8 +135,7 @@ final class AddressField: NSTextField, NSTableViewDataSource, NSTableViewDelegat
             back.layer?.cornerRadius = 8
             back.layer?.masksToBounds = true
             p.contentView = back
-            table.frame = back.bounds.insetBy(dx: 4, dy: 4)
-            table.autoresizingMask = [.width, .height]
+            table.autoresizingMask = []
             back.addSubview(table)
             self.panel = p
             return p
@@ -135,6 +143,10 @@ final class AddressField: NSTextField, NSTableViewDataSource, NSTableViewDelegat
         let at = window.convertToScreen(convert(bounds, to: nil))
         let high = CGFloat(found.count) * (table.rowHeight + table.intercellSpacing.height) + 8
         panel.setFrame(NSRect(x: at.minX, y: at.minY - high - 4, width: at.width, height: high), display: true)
+        // For the size it has now: it begins with none, and what is stretched
+        // from that has any width at all.
+        table.frame = NSRect(x: 4, y: 4, width: at.width - 8, height: high - 8)
+        table.tableColumns[0].width = at.width - 8 - table.intercellSpacing.width
         if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
         panel.orderFront(nil)
     }
@@ -145,6 +157,7 @@ final class AddressField: NSTextField, NSTableViewDataSource, NSTableViewDelegat
     }
     func numberOfRows(in _: NSTableView) -> Int { found.count }
     func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
+        guard found.indices.contains(row) else { return nil }
         let e = found[row]
         let text = NSMutableAttributedString(string: e.title.isEmpty ? e.url : e.title, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
         if !e.title.isEmpty {
