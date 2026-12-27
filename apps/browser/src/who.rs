@@ -122,8 +122,8 @@ impl Browser {
                 wipe(&mut typed);
                 if !fits {
                     let name = who.name.clone();
-                    let why = "This name and password cannot be sent.";
-                    self.ask_for_one(context, NAME, name, Some(why));
+                    let complaint = "This name and password cannot be sent.";
+                    self.ask_for_one(context, NAME, name, Some(complaint));
                 } else if let Some(Who {
                     mut pending,
                     errand,

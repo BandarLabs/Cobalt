@@ -177,15 +177,23 @@ fn filename_seed(url: &Url, salt: u64) -> String {
     )
 }
 pub(crate) fn download_label(key: &str) -> String {
+    let name = download_name(key);
+    match name.rsplit_once('.') {
+        Some((title, ext)) => format!("{}.{ext}", title.chars().take(24).collect::<String>()),
+        None => name.chars().take(30).collect(),
+    }
+}
+/// The same in full, as somebody else is given the file.
+pub(crate) fn download_name(key: &str) -> String {
     let name = key.strip_prefix("download-").unwrap_or(key);
     let Some((stem, ext)) = name.rsplit_once('.') else {
-        return name.chars().take(30).collect();
+        return name.to_owned();
     };
     let title = stem
         .rsplit_once('-')
         .filter(|(_, id)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
         .map_or(stem, |(title, _)| title);
-    format!("{}.{ext}", title.chars().take(24).collect::<String>())
+    format!("{title}.{ext}")
 }
 
 impl Transfer {

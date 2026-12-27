@@ -1,7 +1,7 @@
 //! Brings a control of the painted page and Browse's own ways to fill it in
 //! together: see [`crate::filling`] for how those look and what they do.
 
-use crate::downloads::download_label;
+use crate::downloads::{download_label, download_name};
 use crate::filling::{type_of, Did, Filling, Then};
 use crate::scripted::{News, Scripted, Wishes};
 use crate::{saved, Browser, View};
@@ -99,7 +99,7 @@ impl Browser {
             ShelfProgress::Moving { .. } => {}
             ShelfProgress::Done => {
                 let data = picking.comes.take().map(ShelfDownload::take);
-                let called = download_label(name);
+                let called = download_name(name);
                 picking.done.push(Picked {
                     kind: type_of(&called).into(),
                     name: called,
