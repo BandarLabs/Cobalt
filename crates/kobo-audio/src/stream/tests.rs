@@ -361,9 +361,7 @@ fn a_file_with_its_index_at_the_end_is_opened_through_its_end() {
     let starts = server.starts();
     assert_eq!(starts[0], 0);
     assert!(starts[1] > 8_900_000, "{starts:?}");
-    // The beginning, the index, and the sound. A busy machine may have to
-    // let go of a connection once more, but never of one after the other.
-    assert!(starts.len() <= 4, "{starts:?}");
+    assert!(starts.len() <= 3, "{starts:?}");
     assert!(stream.most_held() <= HELD_BYTES + BLOCK_BYTES);
 }
 
@@ -381,9 +379,8 @@ fn a_file_with_its_index_at_the_end_plays_from_a_server_without_ranges() {
     let stream = server.stream();
     let mut book = open(&stream);
     assert_eq!(hear_all(&mut book), hear_all(&mut local));
-    // Once through to the index, and once more for the sound. A busy machine
-    // may need it one time more.
-    assert!(server.starts().len() <= 3, "{:?}", server.starts());
+    // Once through to the index, and once more for the sound.
+    assert!(server.starts().len() <= 2, "{:?}", server.starts());
     assert!(stream.most_held() <= HELD_BYTES + BLOCK_BYTES);
 }
 
