@@ -151,6 +151,18 @@ opt-level = 2
 [profile.test.package.kobo-dom]
 opt-level = 1
 
+# Unoptimised MSVC frames overflow the test threads before the layout and
+# script depth guards can run. Match host CI without enlarging the stacks
+# or disabling debug assertions and overflow checks.
+[profile.test.package.kobo-flow]
+opt-level = 1
+
+[profile.test.package.kobo-js]
+opt-level = 1
+
+[profile.test.package.kobo-page]
+opt-level = 1
+
 [profile.dev.package.fontdue]
 opt-level = 1
 
