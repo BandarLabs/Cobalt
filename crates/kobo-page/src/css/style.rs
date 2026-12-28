@@ -413,6 +413,7 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
         })
     };
     let size = matches!(name, "width" | "height" | "inline-size" | "block-size");
+    let size = size || matches!(name, "grid-template-columns" | "grid-template-rows");
     match size || edge && is_share(vm, name) || cascade::hangs_on_boxes(vm, n) {
         true => wait_for(vm, What::Boxes),
         false => Ok(()),
@@ -469,17 +470,39 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     let across = matches!(name, "width" | "inline-size");
     let size = across || matches!(name, "height" | "block-size");
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
-    let open = edge && (v.contains('%') || v.contains("calc("));
-    if k.1 != 0 || !(size || open) || !crate::layout::is_there(page(vm)) {
+    let is_auto = v == "auto" && name.starts_with("margin-");
+    let open = edge && (is_auto || v.contains('%') || v.contains("calc("));
+    let tracks = matches!(name, "grid-template-columns" | "grid-template-rows");
+    if k.1 != 0 || !(size || open || tracks) || !crate::layout::is_there(page(vm)) {
         return None;
     }
     let display = cascade::named(vm, k, "display");
     if matches!(&*display, "none" | "contents") {
         return None;
     }
+    if tracks {
+        if !display.contains("grid") {
+            return None;
+        }
+        crate::layout::refresh_for_script(vm);
+        let i = usize::from(name.ends_with("rows"));
+        let p = page(vm);
+        return p.part_ref::<crate::boxes::Boxes>()?.tracks_of(p, k.0, i);
+    }
     crate::layout::refresh_for_script(vm);
     let b = crate::layout::element(page(vm), k.0)?;
     if open {
+        let m = cascade::base(vm, k).mode;
+        let far = m.right_to_left != m.upward;
+        let side = props::physical(props::id(name), m.vertical, m.block_from_far, far);
+        let p = page(vm);
+        let boxes = p.part_ref::<crate::boxes::Boxes>();
+        if let Some(n) = boxes.and_then(|b| b.edge(p, k.0, props::long(side).name)) {
+            return Some(number(n) + "px");
+        }
+        if is_auto {
+            return None;
+        }
         // Shares of the width of what is around it.
         let whole = match b.container {
             Some(c) => crate::layout::element(page(vm), c)?.content.width,

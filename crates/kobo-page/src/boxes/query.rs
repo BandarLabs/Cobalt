@@ -289,6 +289,52 @@ impl Boxes {
         out.clip = self.clip(p, n);
         Some(out)
     }
+    /// How wide a margin or a padding has come to be, by the name of its style.
+    pub fn edge(&self, p: &Page, n: NodeId, name: &str) -> Option<f64> {
+        let (d, id) = self.find(p, n)?;
+        if d.flow.is_in_lines(id) {
+            return None;
+        }
+        let place = d.flow.place(id);
+        let all = match name.starts_with("margin") {
+            true => place.margin,
+            false => place.padding,
+        };
+        let is_side = |s: &&str| name.ends_with(*s);
+        let i = ["-top", "-right", "-bottom", "-left"]
+            .iter()
+            .position(is_side)?;
+        Some((f64::from(all[i]) * 64.0).round() / 64.0)
+    }
+    /// The columns of a grid, or its rows, as they were laid out: each by
+    /// itself and in pixels, with the names the page gave to the lines.
+    pub fn tracks_of(&self, p: &Page, n: NodeId, i: usize) -> Option<String> {
+        let (d, id) = self.find(p, n)?;
+        if !d.flow.look(id).display.is_grid() {
+            return None;
+        }
+        let lines = d.flow.grid_lines(id)?;
+        let names = d.flow.line_names(id, i);
+        let name = |l: usize| -> Option<String> {
+            let all = names.get(l.checked_sub(lines.lead[i])?)?;
+            Some(format!("[{}]", all.join(" "))).filter(|_| lines.follows[i] || !all.is_empty())
+        };
+        let mut out: Vec<String> = Vec::new();
+        if lines.follows[i] {
+            out.push("subgrid".into());
+        }
+        for l in 0..=lines.sizes[i].len() {
+            out.extend(name(l));
+            if let Some(size) = lines.sizes[i].get(l).filter(|_| !lines.follows[i]) {
+                let size = (f64::from(*size) * 64.0).round() / 64.0;
+                out.push(crate::css::value::number(size) + "px");
+            }
+        }
+        match lines.sizes[i].is_empty() {
+            true => Some("none".into()),
+            false => Some(out.join(" ")),
+        }
+    }
     /// What an element cuts off, and the element whose box it is laid out in.
     pub fn around(&self, p: &Page, n: NodeId) -> Option<(Option<Clip>, Option<NodeId>)> {
         let (d, id) = self.find(p, n)?;

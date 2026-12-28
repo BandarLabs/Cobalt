@@ -75,6 +75,8 @@ mod kept;
 mod keys;
 pub mod kinds;
 pub mod layout;
+#[cfg(test)]
+mod layout_tests;
 pub mod lists;
 pub mod live;
 pub mod location;
