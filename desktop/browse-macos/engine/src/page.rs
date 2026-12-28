@@ -380,7 +380,9 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         zone: Rc::new(Zone::system()),
         zone_data: |name| std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok(),
         hyphens: Some(Rc::new(crate::words::of_language)),
-        book: Some(Rc::new(FontBook::new())),
+        book: Some(Rc::new(
+            FontBook::new().with_pictures(Rc::new(crate::emoji::Emoji::default())),
+        )),
         frames: Frames::Seen,
         early: true,
         draws_often: true,

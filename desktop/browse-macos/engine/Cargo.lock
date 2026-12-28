@@ -173,6 +173,7 @@ dependencies = [
  "kobo-web-document",
  "nix",
  "resvg",
+ "rustybuzz",
 ]
 
 [[package]]

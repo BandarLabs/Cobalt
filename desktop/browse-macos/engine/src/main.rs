@@ -12,6 +12,7 @@
 //! them to that even if a page takes one of them over.
 
 mod broker;
+mod emoji;
 mod fetch;
 #[path = "../../../../apps/browser/src/fresh.rs"]
 mod fresh;
