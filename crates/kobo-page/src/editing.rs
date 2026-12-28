@@ -7,11 +7,12 @@
 use crate::changes::settle;
 use crate::event::{dispatch, trusted, How, Target, INPUT_EVENT, TEXT_EVENT};
 use crate::focus::{self, editing_host};
-use crate::page::{page, wrap, Page};
-use kobo_dom::range::{Point, Take};
-use kobo_dom::tree::html_name;
+use crate::page::{page, wrap, Page, Part};
+use kobo_dom::range::Point;
 use kobo_dom::{is_space, local_name, ns, Dom, NodeId, Text};
-use kobo_js::{Obj, Res, Value, Vm};
+use kobo_js::{Call, Obj, Res, Value, Vm};
+use std::any::Any;
+use std::collections::HashSet;
 
 /// How much a key takes away.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,6 +37,8 @@ pub enum Edit {
     /// Puts something from the clipboard in: its text, and the HTML of it when
     /// it was copied from this page.
     Paste(Text, Option<Text>),
+    /// Something that was carried here was let fall.
+    Fallen(Text),
 }
 impl Edit {
     /// What `inputType` calls it.
@@ -47,6 +50,7 @@ impl Edit {
             Edit::Line => "insertLineBreak",
             Edit::Cut => "deleteByCut",
             Edit::Paste(..) => "insertFromPaste",
+            Edit::Fallen(_) => "insertFromDrop",
             Edit::Delete { back, unit } => match (back, if marked { Char } else { *unit }) {
                 (true, Char) => "deleteContentBackward",
                 (false, Char) => "deleteContentForward",
@@ -152,6 +156,23 @@ pub fn word_after(t: &Text, i: usize) -> usize {
         at += 1;
     }
     at
+}
+/// The word that a place is in or next to, or the space there.
+pub fn word_at(t: &Text, i: usize) -> (usize, usize) {
+    let len = t.len();
+    let here = (i < len && !blank(t.at(i))).then_some(i);
+    let before = i.checked_sub(1).filter(|&b| b < len && !blank(t.at(b)));
+    let Some(at) = here.or(before) else {
+        let i = i.min(len);
+        let from = (0..i).rev().take_while(|&k| blank(t.at(k))).count();
+        let to = (i..len).take_while(|&k| blank(t.at(k))).count();
+        return (i - from, i + to);
+    };
+    let kind = kind_of(t.at(at));
+    let is_in = |k: &usize| !blank(t.at(*k)) && kind_of(t.at(*k)) == kind;
+    let from = (0..at).rev().take_while(is_in).count();
+    let to = (at..len).take_while(is_in).count();
+    (at - from, at + to)
 }
 pub fn word_before(t: &Text, i: usize) -> usize {
     let mut at = i;
@@ -333,7 +354,9 @@ pub fn beside(
                 };
                 let far = if back { to == 0 } else { to == len };
                 if far && unit == Unit::Word {
-                    return Some(ends((n, off), word_goes_on(dom, host, n, back)));
+                    let (a, b) = if back { (to, i) } else { (i, to) };
+                    let begun = (a..b).any(|k| !blank(t.at(k)));
+                    return Some(ends((n, off), word_goes_on(dom, host, n, back, begun)));
                 }
                 return Some(ends((n, off), (n, to as u32)));
             }
@@ -371,8 +394,9 @@ pub fn beside(
 }
 
 /// The end of a word that reaches the edge of a text and may go on in the next
-/// one, as in `wo<b>rld</b>`.
-fn word_goes_on(dom: &Dom, host: NodeId, mut n: NodeId, back: bool) -> Point {
+/// one, as in `wo<b>rld</b>`. When it has not `begun`, there were only spaces.
+fn word_goes_on(dom: &Dom, host: NodeId, n: NodeId, back: bool, begun: bool) -> Point {
+    let (mut n, mut begun) = (n, begun);
     loop {
         let edge = if back { 0 } else { dom.length(n) };
         let last = |n: NodeId, back: bool| {
@@ -389,7 +413,7 @@ fn word_goes_on(dom: &Dom, host: NodeId, mut n: NodeId, back: bool) -> Point {
         let Some(there) = last(m, !back) else {
             return (n, edge);
         };
-        if blank(here) || blank(there) || kind_of(here) != kind_of(there) {
+        if begun && (blank(here) || blank(there) || kind_of(here) != kind_of(there)) {
             return (n, edge);
         }
         let Some(t) = dom.char_data(m) else {
@@ -403,152 +427,11 @@ fn word_goes_on(dom: &Dom, host: NodeId, mut n: NodeId, back: bool) -> Point {
         if to != if back { 0 } else { t.len() } {
             return (m, to as u32);
         }
+        begun |= t.units().any(|u| !blank(u));
         n = m;
     }
 }
 
-// ---- Changing the tree ----
-
-/// Leaves no line that has nothing in it, as it would vanish.
-fn pad(dom: &mut Dom, block: NodeId, host: NodeId) {
-    if block == host || !dom.is_element(block) {
-        return;
-    }
-    let empty = dom
-        .descendants(block)
-        .all(|n| dom.is_element(n) && !is_solid(dom, n) || dom.is_text(n) && dom.length(n) == 0);
-    if empty {
-        let doc = dom.node(block).doc;
-        let br = dom.make_element(doc, html_name("br"));
-        // Inside the innermost element, so that the next letter looks the same.
-        let mut inner = block;
-        while let Some(c) = dom.child_elements(inner).next() {
-            inner = c;
-        }
-        dom.append(br, inner);
-    }
-}
-/// Takes a range away, and joins the lines at its ends into one. Gives the
-/// place that is left.
-pub fn erase(dom: &mut Dom, host: NodeId, start: Point, end: Point) -> Point {
-    let (left, right) = (block_of(dom, start.0, host), block_of(dom, end.0, host));
-    let marker = dom.new_range(start, end);
-    let _ = dom.take_contents(start, end, Take::Away);
-    let (mut at, tail) = marker.get();
-    if start.0 != at.0 && dom.is_text(start.0) && dom.contains(host, start.0) {
-        at = (start.0, start.1.min(dom.length(start.0)));
-    }
-    // `<b></b>` is of no use where the end of the range was, unless the caret
-    // is in it: then the next letter is bold.
-    let mut e = Some(tail.0)
-        .filter(|&n| dom.is_element(n))
-        .or(dom.parent(tail.0));
-    while let Some(n) = e.filter(|&n| {
-        n != host
-            && !is_block(dom, n)
-            && !is_solid(dom, n)
-            && !dom.contains(n, at.0)
-            && dom.contains(host, n)
-            && dom
-                .children(n)
-                .all(|c| dom.is_text(c) && dom.length(c) == 0)
-    }) {
-        e = dom.parent(n);
-        dom.remove(n);
-    }
-    if left != right && dom.contains(host, left) && dom.contains(host, right) {
-        join(dom, host, at, left, tail, right);
-    }
-    if !dom.contains(host, at.0) {
-        at = (host, 0);
-    }
-    pad(dom, left, host);
-    at
-}
-/// Moves the rest of the line at `tail`, in the block `right`, to the end of
-/// the line at `at`, in the block `left`.
-fn join(dom: &mut Dom, host: NodeId, at: Point, left: NodeId, tail: Point, right: NodeId) {
-    let up_to = |dom: &Dom, n: NodeId, top: NodeId| {
-        std::iter::once(n)
-            .chain(dom.ancestors(n))
-            .find(|&a| dom.parent(a) == Some(top))
-    };
-    // Where the line on the left ends.
-    let before = if at.0 == left {
-        dom.child_at(left, at.1)
-    } else {
-        up_to(dom, at.0, left).and_then(|n| dom.next(n))
-    };
-    let first = if tail.0 == right {
-        dom.child_at(right, tail.1)
-    } else {
-        up_to(dom, tail.0, right)
-    };
-    let mut line = Vec::new();
-    let mut next = first;
-    while let Some(n) = next {
-        if is_block(dom, n) || Some(n) == before {
-            break;
-        }
-        next = dom.next(n);
-        if is_br(dom, n) {
-            dom.remove(n);
-            break;
-        }
-        line.push(n);
-    }
-    // A `<br>` that held the left line open is no longer needed.
-    if let Some(b) = before.filter(|&b| is_br(dom, b) && !line.is_empty()) {
-        let after = dom.next(b);
-        dom.remove(b);
-        for n in line {
-            dom.insert(n, left, after);
-        }
-    } else {
-        for n in line {
-            dom.insert(n, left, before);
-        }
-    }
-    drop_empty(dom, right, host, left);
-}
-/// Takes away a block that has nothing left in it, and what only held it.
-fn drop_empty(dom: &mut Dom, block: NodeId, host: NodeId, keep: NodeId) {
-    let mut n = block;
-    while n != host && !dom.contains(n, keep) {
-        let holds = dom.children(n).any(|c| {
-            !(dom.is_text(c) && dom.char_data(c).is_some_and(|t| t.units().all(is_space)))
-        });
-        let Some(p) = dom.parent(n).filter(|_| !holds) else {
-            return;
-        };
-        dom.remove(n);
-        n = p;
-    }
-}
-
-/// A space at the end of a line is not shown, so one before the caret there
-/// has to be one that does not break. Once a letter follows it is a common one
-/// again, or lines could not be broken anywhere.
-fn keep_space(dom: &mut Dom, host: NodeId, at: Point) {
-    if is_plain(dom, host) {
-        return;
-    }
-    let Some(t) = dom.char_data(at.0) else { return };
-    let i = at.1 as usize;
-    let last = i.checked_sub(1).map(|i| t.at(i));
-    let change = if last == Some(0x20) && i == t.len() {
-        let next = beside(dom, host, at, false, Unit::Char);
-        let ends = next.is_none_or(|(a, b)| block_of(dom, a.0, host) != block_of(dom, b.0, host));
-        ends.then_some((i - 1, "\u{A0}"))
-    } else if i > 2 && t.at(i - 2) == 0xA0 && !blank(t.at(i - 1)) && !blank(t.at(i - 3)) {
-        Some((i - 2, " "))
-    } else {
-        None
-    };
-    if let Some((i, with)) = change {
-        let _ = dom.replace_data(at.0, i as u32, 1, &with.into());
-    }
-}
 /// Whether the white space in a host is kept as it is.
 fn is_plain(dom: &Dom, n: NodeId) -> bool {
     std::iter::once(n).chain(dom.ancestors(n)).any(|a| {
@@ -558,206 +441,12 @@ fn is_plain(dom: &Dom, n: NodeId) -> bool {
                 .is_some_and(|v| v.eq_ignore_case("plaintext-only"))
     })
 }
-/// Puts text at a place. Gives the place behind it.
-pub fn insert_text(dom: &mut Dom, at: Point, text: &Text) -> Point {
-    let doc = dom.node(at.0).doc;
-    let (n, off) = if dom.char_data(at.0).is_some() {
-        at
-    } else {
-        let before = at.1.checked_sub(1).and_then(|i| dom.child_at(at.0, i));
-        let after = dom.child_at(at.0, at.1);
-        match (before, after) {
-            (Some(t), _) if dom.is_text(t) => (t, dom.length(t)),
-            (_, Some(t)) if dom.is_text(t) => (t, 0),
-            _ => {
-                let t = dom.make_text(doc, Text::new());
-                dom.insert(t, at.0, after);
-                (t, 0)
-            }
-        }
-    };
-    let mut units: Vec<u16> = text.units().collect();
-    let old = dom.char_data(n).cloned().unwrap_or_default();
-    if old.is_empty() && !text.is_empty() {
-        if let Some(br) = dom.next(n).filter(|&b| is_padding(dom, b)) {
-            dom.remove(br);
-        }
-    }
-    let i = off as usize;
-    if !is_plain(dom, n) {
-        const HARD: u16 = 0xA0;
-        // A space at the edge of a line, or next to another, would not show.
-        let mut last = if i == 0 { 32 } else { old.at(i - 1) };
-        let next = if i < old.len() { old.at(i) } else { 32 };
-        let count = units.len();
-        for (k, u) in units.iter_mut().enumerate() {
-            let at_end = k + 1 == count && next == 32;
-            if *u == 32 && (last == 32 || at_end) {
-                *u = HARD;
-            }
-            last = *u;
-        }
-        // One that was made hard only because it was the last is soft again.
-        let soft = units.first().is_some_and(|&u| !blank(u))
-            && i > 1
-            && old.at(i - 1) == HARD
-            && !blank(old.at(i - 2));
-        if soft {
-            let _ = dom.replace_data(n, off - 1, 1, &Text::from(" "));
-        }
-    }
-    let added = Text::from_units(units);
-    let _ = dom.replace_data(n, off, 0, &added);
-    (n, off + added.len() as u32)
+fn takes_text_only(dom: &Dom, n: NodeId) -> bool {
+    let v = dom.attr(n, &local_name!("contenteditable"));
+    v.is_some_and(|v| v.eq_ignore_case("plaintext-only"))
 }
-/// A place between children, splitting a text if need be.
-pub fn open_up(dom: &mut Dom, at: Point) -> Point {
-    if dom.char_data(at.0).is_none() {
-        return at;
-    }
-    let (Some(p), i) = (dom.parent(at.0), dom.index_of(at.0)) else {
-        return at;
-    };
-    if at.1 == 0 {
-        return (p, i);
-    }
-    if at.1 < dom.length(at.0) {
-        let _ = dom.split_text(at.0, at.1);
-    }
-    (p, i + 1)
-}
-pub fn insert_break(dom: &mut Dom, host: NodeId, at: Point) -> Point {
-    if is_plain(dom, at.0) {
-        let block = block_of(dom, at.0, host);
-        let last = beside(dom, block, at, false, Unit::Char).is_none();
-        let to = insert_text(dom, at, &Text::from(if last { "\n\n" } else { "\n" }));
-        return (to.0, to.1 - u32::from(last));
-    }
-    let (p, i) = open_up(dom, at);
-    let doc = dom.node(p).doc;
-    let next = dom.child_at(p, i);
-    let br = dom.make_element(doc, html_name("br"));
-    dom.insert(br, p, next);
-    if is_padding(dom, br) {
-        // The last one of a line does not show.
-        let more = dom.make_element(doc, html_name("br"));
-        dom.insert(more, p, next);
-    }
-    (p, i + 1)
-}
-/// Puts a run of a line that lies loose in `parent` into a block of its own.
-pub fn wrap_line(dom: &mut Dom, parent: NodeId, at: Point, name: &str) -> NodeId {
-    let doc = dom.node(parent).doc;
-    let mut first = if at.0 == parent {
-        let i = at.1;
-        dom.child_at(parent, i)
-            .filter(|&c| !is_block(dom, c))
-            .or_else(|| i.checked_sub(1).and_then(|i| dom.child_at(parent, i)))
-            .filter(|&c| !is_block(dom, c))
-    } else {
-        std::iter::once(at.0)
-            .chain(dom.ancestors(at.0))
-            .find(|&a| dom.parent(a) == Some(parent))
-    };
-    let loose = |dom: &Dom, n: NodeId| !is_block(dom, n) && !is_br(dom, n);
-    while let Some(p) = first.and_then(|f| dom.prev(f)).filter(|&p| loose(dom, p)) {
-        first = Some(p);
-    }
-    let block = dom.make_element(doc, html_name(name));
-    let before = first.or_else(|| dom.child_at(parent, if at.0 == parent { at.1 } else { 0 }));
-    dom.insert(block, parent, before);
-    let mut next = first;
-    while let Some(n) = next.filter(|&n| !is_block(dom, n)) {
-        next = dom.next(n);
-        dom.append(n, block);
-        if is_br(dom, n) {
-            break;
-        }
-    }
-    block
-}
-/// What Enter does: ends a paragraph and begins the next.
-fn insert_paragraph(dom: &mut Dom, host: NodeId, at: Point) -> Point {
-    let divides = dom.local(host).is_some_and(|l| {
-        matches!(
-            &**l,
-            "article"
-                | "aside"
-                | "blockquote"
-                | "body"
-                | "center"
-                | "dd"
-                | "details"
-                | "div"
-                | "fieldset"
-                | "figcaption"
-                | "figure"
-                | "footer"
-                | "form"
-                | "header"
-                | "li"
-                | "main"
-                | "nav"
-                | "section"
-                | "td"
-                | "th"
-        )
-    });
-    let mut block = block_of(dom, at.0, host);
-    if is_plain(dom, at.0) || (block == host && !divides) {
-        return insert_break(dom, host, at);
-    }
-    let holds_others = dom
-        .local(block)
-        .is_some_and(|l| matches!(&**l, "td" | "th" | "caption" | "blockquote" | "dd" | "dl"));
-    let mut at = at;
-    if block == host || holds_others {
-        let in_text = dom.char_data(at.0).is_some();
-        let child = (!in_text && at.0 == block)
-            .then(|| dom.child_at(block, at.1))
-            .flatten();
-        let made = wrap_line(dom, block, at, "div");
-        if at.0 == block {
-            at = match child.filter(|&c| dom.parent(c) == Some(made)) {
-                Some(c) => (made, dom.index_of(c)),
-                None => (made, dom.child_count(made)),
-            };
-        }
-        block = made;
-    }
-    let bare = beside(dom, block, at, true, Unit::Char).is_none()
-        && beside(dom, block, at, false, Unit::Char).is_none();
-    let is_item = dom.is_html(block, &local_name!("li"));
-    if is_item && bare {
-        return leave_list(dom, host, block);
-    }
-    let end = (block, dom.child_count(block));
-    let last = beside(dom, block, at, false, Unit::Char).is_none();
-    let rest = dom.take_contents(at, end, Take::Out);
-    let heading = dom
-        .local(block)
-        .is_some_and(|l| matches!(&**l, "h1" | "h2" | "h3" | "h4" | "h5" | "h6"));
-    let doc = dom.node(block).doc;
-    let next = if heading && last {
-        dom.make_element(doc, html_name("div"))
-    } else {
-        let copy = dom.clone_node(block, None, false);
-        dom.remove_attr(copy, &local_name!("id"));
-        copy
-    };
-    if let Ok(t) = rest {
-        dom.append(t.fragment, next);
-    }
-    if let Some(p) = dom.parent(block) {
-        let after = dom.next(block);
-        dom.insert(next, p, after);
-    }
-    pad(dom, block, host);
-    pad(dom, next, host);
-    start_of(dom, next)
-}
-/// The first place in a block where a letter can go.
-fn start_of(dom: &Dom, block: NodeId) -> Point {
+/// The innermost place at the start of something.
+pub fn start_of(dom: &Dom, block: NodeId) -> Point {
     let mut n = block;
     while let Some(c) = dom.first(n) {
         if is_solid(dom, c) || dom.char_data(c).is_some() && !dom.is_text(c) {
@@ -767,46 +456,64 @@ fn start_of(dom: &Dom, block: NodeId) -> Point {
     }
     (n, 0)
 }
-/// Enter in an empty item ends the list.
-fn leave_list(dom: &mut Dom, host: NodeId, item: NodeId) -> Point {
-    let doc = dom.node(item).doc;
-    let Some(list) = dom.parent(item).filter(|&l| l != host) else {
-        return (item, 0);
-    };
-    let Some(out) = dom.parent(list) else {
-        return (item, 0);
-    };
-    let nested = dom.is_html(out, &local_name!("li"));
-    let new = dom.make_element(doc, html_name(if nested { "li" } else { "div" }));
-    let rest: Vec<NodeId> = std::iter::successors(dom.next(item), |&n| dom.next(n)).collect();
-    let (parent, at) = if nested {
-        (dom.parent(out).unwrap_or(out), dom.next(out))
-    } else {
-        (out, dom.next(list))
-    };
-    if rest.iter().any(|&n| dom.is_element(n)) {
-        let tail = dom.clone_node(list, None, false);
-        for n in rest {
-            dom.append(n, tail);
-        }
-        if nested {
-            dom.append(tail, new);
-            dom.insert(new, parent, at);
-        } else {
-            dom.insert(tail, parent, at);
-            dom.insert(new, parent, Some(tail));
-        }
-    } else {
-        dom.insert(new, parent, at);
+// ---- Whole documents ----
+
+/// The documents that are open for writing as a whole.
+#[derive(Default)]
+struct Designed(HashSet<NodeId>);
+impl Part for Designed {
+    fn as_any(&self) -> &dyn Any {
+        self
     }
-    dom.remove(item);
-    drop_empty(dom, list, host, new);
-    let first = dom.first(new);
-    if first.is_none_or(|f| is_block(dom, f)) {
-        let br = dom.make_element(doc, html_name("br"));
-        dom.insert(br, new, first);
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
     }
-    (new, 0)
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.0.retain(|&n| !gone(n));
+    }
+}
+/// The root of a document whose `designMode` is on, for a node in it.
+pub fn designed_root(p: &Page, n: NodeId) -> Option<NodeId> {
+    let doc = p.dom.root(n);
+    let all = p.part_ref::<Designed>()?;
+    if !all.0.contains(&doc) {
+        return None;
+    }
+    p.dom.document_element(doc)
+}
+/// Where the text of a host is: a document has its text in the body.
+fn room(dom: &Dom, host: NodeId) -> NodeId {
+    if dom.is_html(host, &local_name!("html")) {
+        dom.child_elements(host)
+            .find(|&c| dom.is_html(c, &local_name!("body")))
+            .unwrap_or(host)
+    } else {
+        host
+    }
+}
+/// `document.designMode`
+pub fn design_mode(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let doc = crate::conv::this_document(vm, c)?;
+    let on = page(vm).part::<Designed>().0.contains(&doc);
+    Ok(vm.new_str(if on { "on" } else { "off" }))
+}
+pub fn set_design_mode(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let doc = crate::conv::this_document(vm, c)?;
+    let v = c.arg(vm, 0);
+    let v = crate::conv::text(vm, v)?;
+    let all = &mut page(vm).part::<Designed>().0;
+    if v.eq_ignore_case("on") {
+        if all.insert(doc) && page(vm).doc() == doc {
+            let dom = &page(vm).dom;
+            if let Some(root) = dom.document_element(doc) {
+                let at = start_of(dom, room(dom, root));
+                crate::selection::mark(vm, at, at);
+            }
+        }
+    } else if v.eq_ignore_case("off") {
+        all.remove(&doc);
+    }
+    Ok(Value::UNDEFINED)
 }
 
 // ---- With the selection ----
@@ -821,11 +528,12 @@ pub fn place(vm: &mut Vm) -> Option<(NodeId, Point, Point)> {
 /// The caret goes into a host that has just got the focus, unless it is there.
 pub fn enter(vm: &mut Vm, host: NodeId) {
     if let Some((h, ..)) = place(vm) {
-        if h == host {
+        if page(vm).dom.contains(host, h) {
             return;
         }
     }
-    let at = start_of(&page(vm).dom, host);
+    let dom = &page(vm).dom;
+    let at = start_of(dom, room(dom, host));
     crate::selection::mark(vm, at, at);
 }
 /// The place behind the last letter in an element.
@@ -917,8 +625,13 @@ pub fn edit(vm: &mut Vm, edit: &Edit, by_script: bool) -> Res<bool> {
         return Ok(false);
     };
     let marked = start != end;
-    let input = edit.name(marked);
     let rich = !is_plain(&page(vm).dom, host);
+    let edit = match edit {
+        // Where nothing but text goes, Enter ends a line and no more.
+        Edit::Paragraph if !by_script && takes_text_only(&page(vm).dom, host) => &Edit::Line,
+        edit => edit,
+    };
+    let input = edit.name(marked);
     let (data, transfer) = match edit {
         Edit::Text(t) => (crate::conv::value(vm, t), Value::NULL),
         Edit::Paste(t, html) if rich => {
@@ -926,6 +639,11 @@ pub fn edit(vm: &mut Vm, edit: &Edit, by_script: bool) -> Res<bool> {
             (Value::NULL, transfer.into())
         }
         Edit::Paste(t, _) => (crate::conv::value(vm, t), Value::NULL),
+        Edit::Fallen(t) if rich => {
+            let transfer = crate::transfer::with_text(vm, t, None);
+            (Value::NULL, transfer.into())
+        }
+        Edit::Fallen(t) => (crate::conv::value(vm, t), Value::NULL),
         _ => (Value::NULL, Value::NULL),
     };
     vm.root(data);
@@ -960,21 +678,24 @@ pub fn edit(vm: &mut Vm, edit: &Edit, by_script: bool) -> Res<bool> {
     let Some((host, ..)) = place(vm) else {
         return Ok(false);
     };
-    let Some((start, end)) = reach(vm) else {
+    let Some(range) = (match (edit, place(vm)) {
+        // A key that takes a letter away finds out itself what is to go.
+        (
+            Edit::Delete {
+                unit: Unit::Char, ..
+            },
+            Some((_, a, b)),
+        ) => Some((a, b)),
+        _ => reach(vm),
+    }) else {
         // Nothing to take away; the page hears of the key all the same.
         if !by_script {
             told(vm, host, input, data, transfer)?;
         }
-        return Ok(false);
+        return Ok(true);
     };
     let typing = matches!(edit, Edit::Text(_));
     crate::undo::before_edit(vm, host, typing);
-    // A key that takes a letter away finds out itself what is to go.
-    let one = matches!(edit, Edit::Delete { unit: Unit::Char, .. });
-    let range = match place(vm) {
-        Some((_, a, b)) if one => (a, b),
-        _ => (start, end),
-    };
     crate::commands::write(vm, host, range, edit);
     settle(vm)?;
     crate::undo::after_edit(vm, host, typing);
@@ -982,19 +703,6 @@ pub fn edit(vm: &mut Vm, edit: &Edit, by_script: bool) -> Res<bool> {
     Ok(true)
 }
 /// A text line by line, however the lines end.
-/// HTML as nodes to put at a place. Blocks do not go into a paragraph, so then
-/// it is only the text.
-fn fragment_for(dom: &mut Dom, host: NodeId, at: Point, html: &Text) -> Option<NodeId> {
-    let how = kobo_dom::parse::Reading {
-        scripting: true,
-        inert: true,
-        ..Default::default()
-    };
-    let f = kobo_dom::parse::parse_fragment(dom, host, html, how);
-    let blocks = dom.descendants(f).any(|n| is_block(dom, n));
-    (!blocks || block_of(dom, at.0, host) == host).then_some(f)
-}
-
 pub fn lines(t: &Text) -> Vec<Text> {
     let mut out = Vec::new();
     let mut from = 0;
@@ -1084,7 +792,10 @@ pub fn select_all(vm: &mut Vm) {
         return;
     };
     let (from, to) = match host {
-        Some(_) => (start_of(&p.dom, n), last_place(&p.dom, n)),
+        Some(_) => {
+            let n = room(&p.dom, n);
+            (start_of(&p.dom, n), last_place(&p.dom, n))
+        }
         None => ((n, 0), (n, p.dom.child_count(n))),
     };
     crate::selection::mark(vm, from, to);
@@ -1095,8 +806,15 @@ pub fn is_active(vm: &mut Vm) -> bool {
     let Some((host, ..)) = place(vm) else {
         return false;
     };
-    let at = focus::focused(page(vm));
-    at.is_some_and(|a| page(vm).dom.contains(host, a) || a == host)
+    let p = page(vm);
+    match focus::focused(p) {
+        // One of these may be in another, with something that cannot be written
+        // in between. What is typed goes where the caret is.
+        Some(a) => {
+            p.dom.contains(host, a) || p.dom.contains(a, host) && editing_host(p, a) == Some(a)
+        }
+        None => p.dom.document_element(p.doc()) == Some(host),
+    }
 }
 
 /// For tests and programs that want to see where the caret is.

@@ -6,6 +6,7 @@
 //! editable element is what the command of that name does.
 
 mod blocks;
+mod lines;
 mod look;
 #[cfg(test)]
 mod tests;
@@ -24,7 +25,7 @@ use kobo_dom::range::Point;
 use kobo_dom::{NodeId, Text};
 use kobo_js::{Call, Res, Value, Vm};
 pub use look::Look;
-use work::{Want, Work};
+use work::Work;
 pub use write::Erase;
 
 pub static METHODS: &[Method] = &[
@@ -94,9 +95,17 @@ static COMMANDS: &[Command] = &[
     ("insertorderedlist", "insertOrderedList", Kind::List("ol")),
     ("insertparagraph", "", Kind::Insert),
     ("inserttext", "", Kind::Insert),
-    ("insertunorderedlist", "insertUnorderedList", Kind::List("ul")),
+    (
+        "insertunorderedlist",
+        "insertUnorderedList",
+        Kind::List("ul"),
+    ),
     ("italic", "formatItalic", Kind::Toggle(Look::Italic)),
-    ("justifycenter", "formatJustifyCenter", Kind::Justify("center")),
+    (
+        "justifycenter",
+        "formatJustifyCenter",
+        Kind::Justify("center"),
+    ),
     ("justifyfull", "formatJustifyFull", Kind::Justify("justify")),
     ("justifyleft", "formatJustifyLeft", Kind::Justify("left")),
     ("justifyright", "formatJustifyRight", Kind::Justify("right")),
@@ -105,11 +114,19 @@ static COMMANDS: &[Command] = &[
     ("redo", "historyRedo", Kind::History(true)),
     ("removeformat", "formatRemove", Kind::Other),
     ("selectall", "", Kind::Always),
-    ("strikethrough", "formatStrikeThrough", Kind::Toggle(Look::Strike)),
+    (
+        "strikethrough",
+        "formatStrikeThrough",
+        Kind::Toggle(Look::Strike),
+    ),
     ("stylewithcss", "", Kind::Always),
     ("subscript", "formatSubscript", Kind::Toggle(Look::Sub)),
     ("superscript", "formatSuperscript", Kind::Toggle(Look::Sup)),
-    ("underline", "formatUnderline", Kind::Toggle(Look::Underline)),
+    (
+        "underline",
+        "formatUnderline",
+        Kind::Toggle(Look::Underline),
+    ),
     ("undo", "historyUndo", Kind::History(false)),
     ("unlink", "", Kind::Other),
     ("unselect", "", Kind::Always),
@@ -402,7 +419,7 @@ pub fn write(vm: &mut Vm, host: NodeId, range: (Point, Point), e: &Edit) {
         };
         match e {
             Edit::Text(t) => w.text(t, false),
-            Edit::Paste(t, None) => w.text(t, true),
+            Edit::Paste(t, None) | Edit::Fallen(t) => w.text(t, true),
             Edit::Paste(_, Some(html)) => w.html(html),
             Edit::Paragraph => w.paragraph(),
             Edit::Line => w.line_break(),

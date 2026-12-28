@@ -221,7 +221,8 @@ impl Work<'_> {
         let dom = self.dom();
         let top = dom.is_element(n).then_some(n).or(dom.parent(n));
         let foreign = |e: NodeId| dom.element(e).is_some_and(|e| e.name.ns != ns!(html));
-        let inside = top.is_some_and(|t| foreign(t) && (t != n || dom.parent(n).is_some_and(foreign)));
+        let inside =
+            top.is_some_and(|t| foreign(t) && (t != n || dom.parent(n).is_some_and(foreign)));
         (!inside).then_some(host)
     }
     pub fn editable(&mut self, n: NodeId) -> bool {
@@ -306,9 +307,9 @@ impl Work<'_> {
             return false;
         };
         if e.name.ns != ns!(html) {
-            return dom.parent_element(n).is_some_and(|p| {
-                dom.element(p).is_some_and(|p| p.name.ns == ns!(html))
-            });
+            return dom
+                .parent_element(n)
+                .is_some_and(|p| dom.element(p).is_some_and(|p| p.name.ns == ns!(html)));
         }
         matches!(
             &*e.name.local,
@@ -425,7 +426,11 @@ impl Work<'_> {
                 }
                 if !is_text && self.dom().char_data(x).is_none() {
                     let br = self.is_br(x);
-                    let seen = if br { !self.is_idle_break(x) } else { self.is_block(x) || self.is_thing(x) };
+                    let seen = if br {
+                        !self.is_idle_break(x)
+                    } else {
+                        self.is_block(x) || self.is_thing(x)
+                    };
                     if seen {
                         return true;
                     }
@@ -578,7 +583,11 @@ impl Work<'_> {
     fn meets_border(&mut self, n: NodeId, back: bool) -> bool {
         let mut at = (n, if back { 0 } else { self.dom().length(n) });
         while !self.is_border(at) {
-            let i = if back { at.1.checked_sub(1) } else { Some(at.1) };
+            let i = if back {
+                at.1.checked_sub(1)
+            } else {
+                Some(at.1)
+            };
             let near = i.and_then(|i| self.dom().child_at(at.0, i));
             match near {
                 Some(c) => {
@@ -980,7 +989,8 @@ impl Work<'_> {
             }
         }
         if let Some(br) = self.dom().first(parent) {
-            if !self.is_br(last) && self.is_inline(last) && self.is_br(br) && self.is_block(parent) {
+            if !self.is_br(last) && self.is_inline(last) && self.is_br(br) && self.is_block(parent)
+            {
                 self.remove(br);
             }
         }

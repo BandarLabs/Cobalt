@@ -49,7 +49,9 @@ pub fn size_word(v: &str) -> Option<&'static str> {
     digits.parse::<f64>().ok().filter(|n| n.is_finite())?;
     let whole: String = digits.chars().take_while(char::is_ascii_digit).collect();
     // So many digits are more than seven in any case.
-    let n: i64 = whole.parse().unwrap_or(if whole.is_empty() { 0 } else { 99 });
+    let n: i64 = whole
+        .parse()
+        .unwrap_or(if whole.is_empty() { 0 } else { 99 });
     let n = match mode {
         1 => n + 3,
         -1 => 3 - n,
@@ -102,15 +104,15 @@ fn hex(v: &str) -> Option<String> {
         .split(',')
         .filter_map(|p| p.trim().parse().ok())
         .collect();
-    let &[r, g, b] = n.as_slice() else { return None };
+    let &[r, g, b] = n.as_slice() else {
+        return None;
+    };
     Some(format!("#{r:02x}{g:02x}{b:02x}"))
 }
 
 impl Look {
     /// In the order in which the standard goes through them.
-    pub const RECORDED: [Look; 9] = [
-        Sub, Bold, Font, Size, Ink, Back, Italic, Strike, Underline,
-    ];
+    pub const RECORDED: [Look; 9] = [Sub, Bold, Font, Size, Ink, Back, Italic, Strike, Underline];
     pub const STATES: [Look; 6] = [Bold, Italic, Strike, Sub, Sup, Underline];
 
     fn property(self) -> Option<&'static str> {
@@ -202,7 +204,9 @@ impl Work<'_> {
         Some(b)
     }
     fn styled(&mut self, n: NodeId, name: &str) -> Option<String> {
-        self.style(n).map(|b| b.value(name)).filter(|v| !v.is_empty())
+        self.style(n)
+            .map(|b| b.value(name))
+            .filter(|v| !v.is_empty())
     }
     /// Sets a property on an element, or takes it away. An attribute that says
     /// nothing any more goes too.
@@ -804,10 +808,9 @@ impl Work<'_> {
         }
         let in_line = self.goes_into(n, "span");
         if in_line {
-            for near in [self.dom().prev(n), self.dom().next(n)] {
-                if let Some(x) = near {
-                    self.turn_out(x, look, v);
-                }
+            let near = [self.dom().prev(n), self.dom().next(n)];
+            for x in near.into_iter().flatten() {
+                self.turn_out(x, look, v);
             }
             self.wrap(
                 &[n],
@@ -860,7 +863,8 @@ impl Work<'_> {
     fn make_look(&mut self, n: NodeId, look: Look, v: &str) -> NodeId {
         let set = |w: &mut Self, name: &str, value: &str| {
             let e = w.make(if look == Link { "a" } else { "font" });
-            w.dom().set_attr(e, LocalName::from(name), Text::from(value));
+            w.dom()
+                .set_attr(e, LocalName::from(name), Text::from(value));
             e
         };
         if !self.writing().by_css {
@@ -912,7 +916,11 @@ impl Work<'_> {
         let len = |w: &mut Self, n: NodeId| w.dom().length(n);
         if self.dom().is_text(a.0) && self.editable(a.0) && a.1 != 0 && a.1 != len(self, a.0) {
             if let Ok(rest) = self.dom().split_text(a.0, a.1) {
-                let b = if b.0 == a.0 { (rest, b.1 - a.1) } else { self.end() };
+                let b = if b.0 == a.0 {
+                    (rest, b.1 - a.1)
+                } else {
+                    self.end()
+                };
                 self.range.set(((rest, 0), b));
             }
         }

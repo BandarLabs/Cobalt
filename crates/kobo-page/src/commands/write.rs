@@ -1,6 +1,6 @@
 //! Commands that put something into a text or take something out of it.
 
-use super::work::{Kid, Work, DEEP};
+use super::work::{Kid, Work};
 use kobo_dom::range::{Point, Take};
 use kobo_dom::{local_name, LocalName, NodeId, Text};
 
@@ -84,7 +84,10 @@ impl Work<'_> {
         }
         let mut start = p;
         loop {
-            let before = start.1.checked_sub(1).and_then(|i| self.dom().child_at(start.0, i));
+            let before = start
+                .1
+                .checked_sub(1)
+                .and_then(|i| self.dom().child_at(start.0, i));
             if let Some(c) = before.filter(|&c| self.same_host(c, start.0)) {
                 start = (c, self.dom().length(c));
             } else if start.1 == 0 {
@@ -111,7 +114,8 @@ impl Work<'_> {
             } else if end.1 >= len {
                 let up = self.place_of(end.0, true);
                 match up.filter(|u| self.same_host(u.0, end.0)) {
-                    Some(u) if !self.ends_line(end.0) => end = u,
+                    // White space may be all that the line still has.
+                    Some(u) if !self.is_border(u) => end = u,
                     _ => break,
                 }
             } else if let Some(u) = self.gap_at(end, false) {
@@ -128,7 +132,10 @@ impl Work<'_> {
         }
         if fix {
             while self.before(start, end) {
-                let before = end.1.checked_sub(1).and_then(|i| self.dom().child_at(end.0, i));
+                let before = end
+                    .1
+                    .checked_sub(1)
+                    .and_then(|i| self.dom().child_at(end.0, i));
                 if let Some(c) = before.filter(|&c| self.same_host(c, end.0)) {
                     end = (c, self.dom().length(c));
                 } else if end.1 == 0 {
@@ -152,7 +159,10 @@ impl Work<'_> {
         if count == 0 {
             return;
         }
-        let at_end = end.1 == self.dom().length(end.0) && self.ends_line(end.0);
+        // What is not text may go, and the space would be the last thing then.
+        let next = self.dom().child_at(end.0, end.1);
+        let at_end = next.is_some_and(|c| self.is_island(c) || self.is_br(c) || self.is_block(c))
+            || end.1 == self.dom().length(end.0) && self.ends_line(end.0);
         let mut new = spaces(count, at_start, at_end).into_iter();
         while self.before(start, end) {
             if let Some(c) = self.dom().child_at(start.0, start.1) {
@@ -177,7 +187,9 @@ impl Work<'_> {
                 // space stays where it is.
                 let t = Text::from_units(vec![want]);
                 let _ = self.dom().replace_data(start.0, start.1, 0, &t);
-                let _ = self.dom().replace_data(start.0, start.1 + 1, 1, &Text::new());
+                let _ = self
+                    .dom()
+                    .replace_data(start.0, start.1 + 1, 1, &Text::new());
             }
             start.1 += 1;
         }
@@ -247,13 +259,18 @@ impl Work<'_> {
             };
             self.remove(n);
             let block = self.block_of(up);
-            if !self.has_seen_child(block) && self.open(up) {
+            // An element within a line needs nothing to hold it open.
+            let host = self.host;
+            let holds = self.is_block(block) && self.dom().contains(host, block);
+            if holds && !self.has_seen_child(block) && self.open(up) {
                 self.add_break(up, None);
             }
             let start = self.start().0;
             if how.strip || !self.dom().contains(up, start) {
                 while self.dom().length(up) == 0 && self.editable(up) && self.is_inline(up) {
-                    let Some(p) = self.dom().parent(up) else { break };
+                    let Some(p) = self.dom().parent(up) else {
+                        break;
+                    };
                     self.remove(up);
                     up = p;
                 }
@@ -267,101 +284,16 @@ impl Work<'_> {
         self.even_spaces(start, false);
         let end = self.end();
         self.even_spaces(end, false);
-        let ends = first.zip(last).filter(|&(a, b)| {
-            how.join && a != b && self.same_host(a, b)
-        });
+        let ends = first
+            .zip(last)
+            .filter(|&(a, b)| how.join && a != b && self.same_host(a, b));
         match ends {
             Some((first, last)) => self.join_blocks(first, last),
             None => self.to_end(how.forward),
         }
         self.give(&looks);
     }
-    /// Makes the line at the beginning of `last` go on in the line at the end
-    /// of `first`.
-    fn join_blocks(&mut self, first: NodeId, last: NodeId) {
-        let children = self.children(first);
-        if let [only] = children.as_slice() {
-            if self.is_prop(*only) {
-                self.remove(*only);
-            }
-        }
-        let values;
-        if self.dom().contains(first, last) {
-            let mut at = last;
-            while let Some(p) = self.dom().parent(at).filter(|&p| p != first) {
-                at = p;
-            }
-            let i = self.dom().index_of(at);
-            self.caret((first, i));
-            if self.dom().first(last).is_none() {
-                self.drop_joined(first, last);
-                return;
-            }
-            let mut line = Vec::new();
-            let mut next = self.dom().first(last);
-            while let Some(n) = next.filter(|&n| self.is_inline(n)) {
-                line.push(n);
-                next = self.dom().next(n).filter(|_| !self.is_br(n));
-            }
-            if line.is_empty() {
-                return;
-            }
-            values = self.record(&line);
-            for _ in 0..DEEP {
-                let up = self.dom().parent(line[0]);
-                if up.is_none() || up == Some(first) || !up.is_some_and(|p| self.editable(p)) {
-                    break;
-                }
-                self.split_parent(&line);
-            }
-            if let Some(br) = self.dom().prev(line[0]) {
-                if self.is_br(br) && self.editable(br) {
-                    self.remove(br);
-                }
-            }
-        } else if self.dom().contains(last, first) {
-            let len = self.dom().length(first);
-            self.caret((first, len));
-            let mut at = first;
-            while let Some(p) = self.dom().parent(at).filter(|&p| p != last) {
-                at = p;
-            }
-            let mut next = self.dom().next(at);
-            self.drop_last_break(first, next);
-            let mut line = Vec::new();
-            while let Some(n) = next.filter(|&n| self.is_inline(n)) {
-                line.push(n);
-                next = self.dom().next(n).filter(|_| !self.is_br(n));
-            }
-            values = self.record(&line);
-            for n in line {
-                self.put_last(n, first);
-            }
-        } else {
-            let len = self.dom().length(first);
-            self.caret((first, len));
-            let begin = self.dom().first(last);
-            self.drop_last_break(first, begin);
-            let all = self.children(last);
-            values = self.record(&all);
-            for n in all {
-                self.put_last(n, first);
-            }
-            let mut at = last;
-            while self.dom().first(at).is_none() && self.editable(at) {
-                let Some(p) = self.dom().parent(at) else { break };
-                self.remove(at);
-                at = p;
-            }
-        }
-        self.join_lists(first);
-        self.restore(&values);
-        if self.dom().first(first).is_none() {
-            self.add_break(first, None);
-        }
-        self.drop_idle_breaks_at_end(first);
-    }
-    fn drop_last_break(&mut self, block: NodeId, next: Option<NodeId>) {
+    pub fn drop_last_break(&mut self, block: NodeId, next: Option<NodeId>) {
         let goes_on = next.is_some_and(|n| self.is_inline(n));
         if let Some(br) = self.dom().node(block).last.filter(|_| goes_on) {
             if self.is_br(br) {
@@ -370,7 +302,7 @@ impl Work<'_> {
         }
     }
     /// An empty block goes, with whatever held only it.
-    fn drop_joined(&mut self, first: NodeId, last: NodeId) {
+    pub fn drop_joined(&mut self, first: NodeId, last: NodeId) {
         let mut last = last;
         while let Some(p) = self.dom().parent(last).filter(|&p| p != first) {
             let alone = self.dom().child_count(p) == 1;
@@ -384,9 +316,7 @@ impl Work<'_> {
             return;
         }
         let near = [self.dom().prev(last), self.dom().next(last)];
-        let within = near
-            .iter()
-            .all(|n| n.is_some_and(|n| self.is_inline(n)));
+        let within = near.iter().all(|n| n.is_some_and(|n| self.is_inline(n)));
         if within && self.is_block(last) {
             if let Some(up) = self.dom().parent(last) {
                 self.add_break(up, near[1]);
@@ -395,7 +325,7 @@ impl Work<'_> {
         self.remove(last);
     }
     /// Two lists that came to stand side by side are one.
-    fn join_lists(&mut self, n: NodeId) {
+    pub fn join_lists(&mut self, n: NodeId) {
         let mut at = Some(n);
         while let Some(a) = at.filter(|&a| self.same_host(a, n)) {
             let next = self.dom().next(a);
@@ -580,10 +510,13 @@ impl Work<'_> {
             || self.is(
                 c,
                 &[
-                    "audio", "button", "canvas", "embed", "iframe", "input", "meter", "object",
-                    "progress", "select", "textarea", "video",
+                    "audio", "button", "canvas", "embed", "iframe", "input", "meter", "progress",
+                    "select", "textarea", "video",
                 ],
             )
+            // What stands in for an object that cannot be shown is text like
+            // any other.
+            || self.is(c, &["object"]) && self.dom().first(c).is_none()
     }
     /// The first line of a list comes out of it.
     fn leave_list(&mut self, item: NodeId) {
@@ -754,6 +687,10 @@ impl Work<'_> {
         if !self.open(at.0) {
             return;
         }
+        if self.brings_looks(html) {
+            self.out_of_looks();
+        }
+        let at = self.start();
         let around = if self.dom().is_element(at.0) {
             at.0
         } else {
@@ -766,6 +703,63 @@ impl Work<'_> {
         };
         let f = kobo_dom::parse::parse_fragment(self.dom(), around, html, how);
         self.fragment(f);
+    }
+    /// Whether there is more to some HTML than text.
+    fn brings_looks(&mut self, html: &Text) -> bool {
+        html.units().any(|u| u == u16::from(b'<'))
+    }
+    /// The caret goes out of what only makes text look different, as something
+    /// with a look of its own is about to come. An element with text on both
+    /// sides is cut in two.
+    fn out_of_looks(&mut self) {
+        loop {
+            let (n, i) = self.start();
+            let len = self.dom().length(n);
+            let is_text = self.dom().is_text(n);
+            let up = if is_text {
+                self.dom().parent(n)
+            } else {
+                Some(n)
+            };
+            let Some(e) = up.filter(|&e| {
+                let looks = [
+                    "b", "big", "code", "del", "em", "font", "i", "ins", "mark", "s", "small",
+                    "span", "strike", "strong", "sub", "sup", "tt", "u",
+                ];
+                e != self.host && self.is(e, &looks) && self.editable(e) && self.open(e)
+            }) else {
+                return;
+            };
+            if i > 0 && i < len {
+                if is_text {
+                    let _ = self.dom().split_text(n, i);
+                    self.caret_behind(n);
+                } else {
+                    let head: Vec<NodeId> = self.children(n).into_iter().take(i as usize).collect();
+                    let name = self.dom().local(e).map(ToString::to_string);
+                    let first = self.make(&name.unwrap_or_default());
+                    self.copy_attributes(e, first);
+                    self.dom().remove_attr(first, &local_name!("id"));
+                    let Some(p) = self.dom().parent(e) else {
+                        return;
+                    };
+                    self.put(first, p, Some(e));
+                    for c in head {
+                        self.put_last(c, first);
+                    }
+                    self.caret_behind(first);
+                }
+                continue;
+            }
+            let from = if is_text { n } else { e };
+            match self.place_of(from, i != 0) {
+                Some(p) => self.caret(p),
+                None => return,
+            }
+            if !is_text && self.dom().first(e).is_none() {
+                self.remove(e);
+            }
+        }
     }
     /// The text of HTML, for what takes nothing else.
     pub fn plain_html(&mut self, html: &Text) {
@@ -800,7 +794,20 @@ impl Work<'_> {
         if self.is_block(at.0) && !self.has_seen_child(at.0) {
             self.add_break(at.0, None);
         }
-        self.caret_behind(last);
+        // What is written next goes on in the last of what came.
+        let mut end = last;
+        while let Some(c) = self.dom().node(end).last {
+            if !self.is_inline(end) || self.is_whole(end) || self.is(end, &["a"]) {
+                break;
+            }
+            end = c;
+        }
+        if self.dom().is_text(end) && end != last {
+            let len = self.dom().length(end);
+            self.caret((end, len));
+        } else {
+            self.caret_behind(last);
+        }
         for n in all {
             if self.dom().node(n).connected {
                 self.fix_place(n);
@@ -881,8 +888,15 @@ impl Work<'_> {
             let dom = self.dom();
             crate::editing::beside(dom, host, at, false, crate::editing::Unit::Char).is_none()
         };
-        let to = self.put_units(if last { vec![10, 10] } else { vec![10] });
-        self.caret((to.0, to.1 - u32::from(last)));
+        let to = self.put_units(vec![10]);
+        self.caret(to);
+        if last {
+            // The last sign of a text shows no line behind it.
+            if let Some((p, i)) = self.place_of(to.0, true) {
+                let next = self.dom().child_at(p, i);
+                self.add_break(p, next);
+            }
+        }
     }
     /// Puts units into the text at the caret, or into a new one, as they are.
     fn put_units(&mut self, units: Vec<u16>) -> Point {
@@ -910,7 +924,7 @@ impl Work<'_> {
         let host = self.host;
         let name = self.separator();
         let holds = self.may_hold(host, &Kid::Tag(LocalName::from(name)));
-        if !holds || self.is_plain_host(host) {
+        if !holds {
             return self.line_break();
         }
         self.erase(Erase::default());
@@ -991,7 +1005,9 @@ impl Work<'_> {
     fn new_line_holder(&mut self, name: &str) -> Option<NodeId> {
         let range = self.range.get();
         let range = self.whole_lines(range);
-        let all = self.contained(range, true, &mut |w, n| w.editable(n) && w.goes_into(n, "p"));
+        let all = self.contained(range, true, &mut |w, n| {
+            w.editable(n) && w.goes_into(n, "p")
+        });
         let Some(&first) = all.first() else {
             let at = self.start().0;
             if !self.may_hold(at, &Kid::Tag(LocalName::from(name))) {
@@ -1016,16 +1032,28 @@ impl Work<'_> {
     fn part_holder(&mut self, c: NodeId, name: &str) {
         let end = (c, self.dom().length(c));
         let mut from = self.start();
-        while from.1 == 0 && !self.is_big(from.0) {
-            match self.place_of(from.0, false) {
-                Some(p) => from = p,
+        // An element that has nothing before or behind the caret is not cut.
+        // When the line has nothing there either it is: what is written next
+        // looks the same then.
+        let mut at = from;
+        while at.1 == 0 && !self.is_big(at.0) {
+            match self.place_of(at.0, false) {
+                Some(p) => at = p,
                 None => break,
             }
         }
-        while from.1 == self.dom().length(from.0) && !self.is_big(from.0) {
-            match self.place_of(from.0, true) {
-                Some(p) => from = p,
+        if at.1 > 0 {
+            from = at;
+        }
+        at = from;
+        while at.1 == self.dom().length(at.0) && !self.is_big(at.0) {
+            let is_link = self.is(at.0, &["a"]);
+            match self.place_of(at.0, true) {
+                Some(p) => at = p,
                 None => break,
+            }
+            if is_link || at.1 < self.dom().length(at.0) {
+                from = at;
             }
         }
         let inside = self.contained((from, end), false, &mut |_, _| true);
@@ -1066,10 +1094,38 @@ impl Work<'_> {
                 h = l;
             }
             if !self.has_seen_child(h) {
+                h = self.innermost(h);
                 self.add_break(h, None);
             }
         }
-        self.caret((new, 0));
+        let at = self.innermost(new);
+        let first = self.dom().first(at).filter(|&c| self.dom().is_text(c));
+        self.caret((first.unwrap_or(at), 0));
+    }
+    /// The deepest of the elements that a line begins in.
+    pub fn innermost(&mut self, n: NodeId) -> NodeId {
+        let mut at = n;
+        loop {
+            while let Some(c) = self.dom().first(at) {
+                if !self.dom().is_text(c) || self.dom().length(c) > 0 {
+                    break;
+                }
+                self.remove(c);
+            }
+            let first = self.dom().child_elements(at).next();
+            let first = first.filter(|&c| self.dom().prev(c).is_none());
+            match first {
+                Some(c)
+                    if !self.is_br(c)
+                        && !self.is_island(c)
+                        && !self.is_whole(c)
+                        && !self.is(c, &["img", "hr", "wbr", "table", "object"]) =>
+                {
+                    at = c;
+                }
+                _ => return at,
+            }
+        }
     }
     /// Writes text at the caret, or in place of what is marked. `by_line` makes
     /// a new line of each line break and not a paragraph.
@@ -1126,6 +1182,18 @@ impl Work<'_> {
         }
         let wants = self.all_wanted();
         self.caret((n, i));
+        // What only held the line open goes first, so that a page which
+        // watches its text sees the letter come last.
+        let next = if i == self.dom().length(n) && self.dom().is_text(n) {
+            self.dom().next(n)
+        } else {
+            self.dom().child_at(n, i)
+        };
+        if let Some(br) = next.filter(|&b| self.is_br(b) && self.editable(b)) {
+            if self.is_bare_break(br) || self.is_idle_break(br) {
+                self.remove(br);
+            }
+        }
         self.even_spaces((n, i), true);
         let units = if self.keeps_space(self.start().0) {
             line.units().collect()

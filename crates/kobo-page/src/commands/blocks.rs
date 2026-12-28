@@ -19,7 +19,27 @@ pub enum Lists {
 }
 
 const KINDS: &[&str] = &[
-    "address", "dd", "div", "dt", "h1", "h2", "h3", "h4", "h5", "h6", "p", "pre",
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "dd",
+    "div",
+    "dt",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hgroup",
+    "main",
+    "nav",
+    "p",
+    "pre",
+    "section",
 ];
 
 /// The style a block is moved in by.
@@ -47,8 +67,7 @@ impl Work<'_> {
     /// Moves what is in it in.
     fn is_indent(&mut self, n: NodeId) -> bool {
         self.is(n, &["blockquote"])
-            || (self.is(n, &["div"])
-                && self.styles_set(n).iter().any(|s| s.starts_with("margin")))
+            || (self.is(n, &["div"]) && self.styles_set(n).iter().any(|s| s.starts_with("margin")))
     }
     /// Does nothing else than that.
     fn is_only_indent(&mut self, n: NodeId) -> bool {
@@ -255,7 +274,11 @@ impl Work<'_> {
             let mut between = Vec::new();
             let mut at = w.dom().parent_element(n);
             while let Some(a) = at {
-                let is_it = if only { w.is_only_indent(a) } else { w.is_indent(a) };
+                let is_it = if only {
+                    w.is_only_indent(a)
+                } else {
+                    w.is_indent(a)
+                };
                 if !w.editable(a) || is_it || w.is_list(a) {
                     break;
                 }
@@ -366,7 +389,8 @@ impl Work<'_> {
         let range = self.whole_lines(range);
         let ends = self.dom().new_range(range.0, range.1);
         if !off {
-            let lists = self.contained(range, false, &mut |w, n| w.is(n, &[other]) && w.editable(n));
+            let lists =
+                self.contained(range, false, &mut |w, n| w.is(n, &[other]) && w.editable(n));
             for l in lists {
                 let near = [self.dom().prev(l), self.dom().next(l)];
                 let joins = near
@@ -447,7 +471,9 @@ impl Work<'_> {
         if up.is_some_and(|p| self.is(p, &[other])) {
             let values = self.record(&run);
             self.split_parent(&run);
-            self.wrap(&run, &mut |w, s| w.is(s, &[tag]), &mut |w| Some(w.make(tag)));
+            self.wrap(&run, &mut |w, s| w.is(s, &[tag]), &mut |w| {
+                Some(w.make(tag))
+            });
             self.restore(&values);
             return;
         }
@@ -486,8 +512,8 @@ impl Work<'_> {
     pub fn alignment(&mut self, n: NodeId) -> &'static str {
         let mut at = Some(n);
         while let Some(a) = at {
-            let is_it = self.dom().is_element(a)
-                && !matches!(&*self.css(a, "display"), "inline" | "none");
+            let is_it =
+                self.dom().is_element(a) && !matches!(&*self.css(a, "display"), "inline" | "none");
             if is_it {
                 let v = self.css(a, "text-align");
                 let rtl = self.runs_left(a);
@@ -551,15 +577,11 @@ impl Work<'_> {
         });
         while !nodes.is_empty() {
             let run = self.take_run(&mut nodes, &mut |_, _| true);
-            self.wrap(
-                &run,
-                &mut |w, s| w.is_only_aligned(s, how),
-                &mut |w| {
-                    let new = w.make("div");
-                    w.set_style(new, "text-align", Some(how));
-                    Some(new)
-                },
-            );
+            self.wrap(&run, &mut |w, s| w.is_only_aligned(s, how), &mut |w| {
+                let new = w.make("div");
+                w.set_style(new, "text-align", Some(how));
+                Some(new)
+            });
         }
     }
     /// A `div` that is there only to set lines in a way.
