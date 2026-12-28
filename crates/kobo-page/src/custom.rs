@@ -1170,7 +1170,8 @@ pub fn from_parser(vm: &mut Vm, read: NodeId, n: NodeId) -> Res<()> {
         Some(e) => std::mem::take(&mut e.attrs),
         None => return Ok(()),
     };
-    let mut done = crate::changes::settle(vm);
+    // All that was read before it: scripts wait for a sheet among that.
+    let mut done = crate::css::sheets::from_parser(vm);
     let keep = page(vm).held.len();
     page(vm).held.push(n);
     page(vm).held.extend(place.map(|p| p.0));
