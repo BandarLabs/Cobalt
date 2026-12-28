@@ -295,7 +295,10 @@ impl Tiles {
                 return false;
             };
             let Some(at) = self.part(is, place.1) else {
-                return false;
+                // The window still has it, and hears with the next plan that
+                // there is nothing there any more.
+                (h.old, h.news) = (true, None);
+                return true;
             };
             let (top, bottom) = (place.1 as f32 * high, (place.1 + 1) as f32 * high);
             let before = std::mem::replace(&mut h.old, true).then(|| h.news.take());
@@ -1146,6 +1149,43 @@ mod tests {
         assert_eq!((all.len(), all[0].form), (1, "rgba"));
         assert_eq!(all[0].data[..4], [255, 0, 0, 255]);
         assert_eq!(all[0].data[12..16], [0; 4]);
+    }
+    #[test]
+    fn a_sheet_that_gets_shorter_says_which_of_its_tiles_are_gone() {
+        let high = HIGH as f32;
+        let scene = |panel: f32| {
+            Rc::new(Scene {
+                size: [8.0, high * 4.0],
+                items: vec![
+                    fill([0.0, 0.0], [8.0, high * 4.0], RED),
+                    film(0),
+                    fill([0.0, 0.0], [8.0, panel], RED),
+                ],
+                ..Scene::default()
+            })
+        };
+        let size = [8, HIGH as u32 * 4];
+        let mut t = Tiles::default();
+        t.takes(&scene(high * 3.0), size, 1.0, false);
+        let over = t.plates[1].id;
+        for row in 0..3 {
+            let have = Have {
+                at: [0, row * HIGH, 8, HIGH],
+                mark: 1,
+                lacks: 0,
+                old: false,
+                news: None,
+                is_whole: false,
+            };
+            t.have.insert((over, row), have);
+        }
+        t.takes(&scene(high - 2.0), size, 1.0, false);
+        let mut gone = t.far_away(0.0);
+        gone.extend(t.have.iter().filter(|h| h.1.old).map(|h| *h.0));
+        gone.sort_unstable();
+        assert!(gone.ends_with(&[(over, 1), (over, 2)]), "{gone:?}");
+        // The painter does not look for something there either.
+        assert_eq!(t.rows(&t.plates[1], 0.0, 0.0, 0.0), 0..1);
     }
     #[test]
     fn what_is_seen_through_has_a_sheet_above_all_that_is_behind_it() {

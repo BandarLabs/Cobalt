@@ -15,7 +15,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         if let told { BrowserWindow.show(told) } else if !had, given.isEmpty { BrowserWindow.show(nil) }
         open(given)
         given = []
+        // One that is only checked leaves the keyboard to whoever works beside it.
+        #if !CHECKS
         NSApp.activate(ignoringOtherApps: true)
+        #endif
         isUp = true
         #if CHECKS
         Checks.begin()
@@ -161,5 +164,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
 let app = NSApplication.shared
 let delegate = App()
 app.delegate = delegate
+#if CHECKS
+app.setActivationPolicy(.accessory)
+#else
 app.setActivationPolicy(.regular)
+#endif
 app.run()

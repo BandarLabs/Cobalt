@@ -1,6 +1,7 @@
 //! One page in a process that can do nothing but compute and use its pipes.
 
 use crate::broker::write_request;
+use crate::fetch::{END, MORE};
 use crate::wire::Msg;
 use crate::AGENT;
 use kobo_js::date::Zone;
@@ -118,12 +119,12 @@ impl Desk {
                     self.came.push_back((id, Arrival::Failed(m.text(1))));
                 }
             }
-            b'p' if !self.is_whole => {
+            MORE if !self.is_whole => {
                 let mut m = m;
                 self.text.extend(m.fields.drain(..).next());
             }
-            b'p' => {}
-            b'e' => self.is_whole = true,
+            MORE => {}
+            END => self.is_whole = true,
             OVER => std::process::exit(0),
             // It has done what it is for: nobody waits any more.
             READY => {}

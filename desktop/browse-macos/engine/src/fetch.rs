@@ -6,7 +6,7 @@
 //! Out: `H` id, shared, status, body, then names and values; or `X` id,
 //!      shared, why not. `shared` is 1 when the host takes any number of
 //!      requests over one connection. A page comes piece by piece: `h` like
-//!      `H` with an empty body, `p` id, bytes, and `e` id, why it ended early
+//!      `H` with an empty body, `[` id, bytes, and `]` id, why it ended early
 //!      if it did.
 //!
 //! What stays open for a page is in [`crate::lines`].
@@ -22,6 +22,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// The largest answer that is taken in.
 const LARGEST: u32 = 48 << 20;
 
+/// More of a page, and that there is no more. The page gets these letters too,
+/// so they are none that the window sends it.
+pub const MORE: u8 = b'[';
+pub const END: u8 = b']';
 /// The number of the tab in a request for what somebody opens in one.
 pub const OPENED: u32 = 1;
 /// The same where the page is of use only as a whole, as for its source.
@@ -103,8 +107,8 @@ pub fn run() {
                     out.fields.extend(answer);
                     out
                 }
-                Ok(None) => Msg::new(b'e', 0).num(id),
-                Err((true, why)) => Msg::new(b'e', 0).num(id).with(why),
+                Ok(None) => Msg::new(END, 0).num(id),
+                Err((true, why)) => Msg::new(END, 0).num(id).with(why),
                 Err((false, why)) => Msg::new(b'X', 0).num(id).num(shared).with(why),
             };
             under_way
@@ -194,7 +198,7 @@ fn exchange_with(
                 out
             }
             Piece::Head(_) => return false,
-            Piece::Body(bytes) => Msg::new(b'p', 0).num(id).with(bytes),
+            Piece::Body(bytes) => Msg::new(MORE, 0).num(id).with(bytes),
         };
         let _ = out.send(&mut stdout().lock());
         true

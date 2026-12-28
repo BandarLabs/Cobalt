@@ -4,6 +4,7 @@
 //! processes. A page may be somebody else's by the time it writes to us, so
 //! what it says of itself is checked against what was put into it.
 
+use crate::fetch::{END, MORE};
 use crate::fresh::{Fresh, Key};
 use crate::jar::Answer;
 use crate::kept::{Folder, Store};
@@ -53,7 +54,7 @@ pub const STILL: &str = ":still";
 /// And that nobody sees it yet.
 pub const HIDDEN: &str = ":hidden";
 /// Nor of this: what stands here of the page is its beginning. The rest comes in
-/// letters `p`, and `e` says that there is no more.
+/// letters [`MORE`], and [`END`] says that there is no more.
 pub const GOES_ON: &str = ":goes-on";
 /// Pairs of what a site keeps in one message, of which each is two fields.
 const PAIRS: usize = 1000;
@@ -685,7 +686,7 @@ impl Broker {
                 // What has come of a page is all that there will be of it.
                 for f in self.flights.values().filter(|f| f.tab == tab && f.is_shown) {
                     if let Some((_, p)) = self.pages.get(&f.page) {
-                        let _ = p.to.send(Msg::new(b'e', tab).with("stopped"));
+                        let _ = p.to.send(Msg::new(END, tab).with("stopped"));
                     }
                 }
                 self.call_off(|f| f.tab == tab && !f.request.report);
@@ -1026,7 +1027,7 @@ impl Broker {
         if matches!(m.kind, b'(' | b'<') {
             return self.line_news(m);
         }
-        if matches!(m.kind, b'p' | b'e') {
+        if matches!(m.kind, MORE | END) {
             return self.page_goes_on(&m);
         }
         let Some(mut f) = self.flights.remove(&m.get(0)) else {
@@ -1178,7 +1179,7 @@ impl Broker {
         if let Some((_, p)) = self.pages.get(&page) {
             let _ = p.to.send(Msg::new(m.kind, tab).with(m.bytes(1)));
         }
-        if m.kind == b'e' {
+        if m.kind == END {
             self.flights.remove(&number);
             self.more();
         }
@@ -2462,13 +2463,13 @@ mod tests {
     fn a_page_gets_the_rest_of_itself_as_it_comes_and_hears_of_its_end() {
         let (mut b, _net) = broker();
         let hears = comes(&mut b);
-        b.answer(Msg::new(b'p', 0).num(7).with("<p>one"));
-        b.answer(Msg::new(b'p', 0).num(7).with("<p>two"));
-        b.answer(Msg::new(b'e', 0).num(7));
+        b.answer(Msg::new(MORE, 0).num(7).with("<p>one"));
+        b.answer(Msg::new(MORE, 0).num(7).with("<p>two"));
+        b.answer(Msg::new(END, 0).num(7));
         // Nobody is waiting for this one any more.
-        b.answer(Msg::new(b'p', 0).num(7).with("<p>late"));
+        b.answer(Msg::new(MORE, 0).num(7).with("<p>late"));
         let all: Vec<_> = hears.try_iter().map(|m| (m.kind, m.text(0))).collect();
-        let is = [(b'p', "<p>one"), (b'p', "<p>two"), (b'e', "")];
+        let is = [(MORE, "<p>one"), (MORE, "<p>two"), (END, "")];
         assert_eq!(all, is.map(|m| (m.0, m.1.to_string())));
         assert!(b.flights.is_empty());
         assert_eq!(b.tabs[&1].bytes, 12);
@@ -2478,7 +2479,7 @@ mod tests {
         let (mut b, said) = broker();
         let hears = comes(&mut b);
         b.window(Msg::new(b'X', 1));
-        assert_eq!(hears.try_iter().map(|m| m.kind).collect::<Vec<_>>(), [b'e']);
+        assert_eq!(hears.try_iter().map(|m| m.kind).collect::<Vec<_>>(), [END]);
         assert_eq!(sent(&said).1, [7]);
         let _hears = comes(&mut b);
         b.window(Msg::new(b'x', 1));
