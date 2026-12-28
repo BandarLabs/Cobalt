@@ -118,7 +118,11 @@ impl<'a> Shown<'a> {
     }
     /// What a sticky box holds on to.
     pub fn hold(self, id: Id) -> Option<crate::boxes::stick::Hold> {
-        crate::boxes::stick::Hold::of(&self.d.flow, id)
+        self.boxes.held(self.d, id)
+    }
+    /// How far it is moved to stay there, where things are scrolled so far.
+    pub fn stuck(self, id: Id, scrolled: impl Fn(Id) -> (f64, f64)) -> [f64; 2] {
+        self.boxes.stuck(self.d, id, scrolled)
     }
     pub fn box_of(self, n: NodeId) -> Option<Id> {
         self.boxes.id(n)

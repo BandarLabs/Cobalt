@@ -573,7 +573,7 @@ pub fn page_size(p: &mut Page) -> (f64, f64) {
     if !super::is_on(p) {
         return told;
     }
-    let mut b = std::mem::take(p.part::<Boxes>());
+    let b = std::mem::take(p.part::<Boxes>());
     let r = root.map_or([0.0; 4], |r| b.reach(p, r));
     *p.part::<Boxes>() = b;
     (told.0.max(r[2]), told.1.max(r[3]))

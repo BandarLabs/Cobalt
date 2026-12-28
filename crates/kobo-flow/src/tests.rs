@@ -812,8 +812,8 @@ fn how_far_the_contents_reach_leaves_out_what_is_cut_off() {
     let list = p.add(p.root, s);
     p.add(list, sized(30.0, 500.0));
     p.at(list);
-    assert_eq!(p.flow.reach(list), [0.0, 0.0, 30.0, 500.0]);
-    assert_eq!(p.flow.page_reach(), [100.0, 20.0]);
+    assert_eq!(p.flow.reach(list, &|_| None), [0.0, 0.0, 30.0, 500.0]);
+    assert_eq!(p.flow.page_reach(&|_| None), [100.0, 20.0]);
 }
 
 #[test]
@@ -835,7 +835,7 @@ fn tables_that_stand_by_themselves_in_each_other_reach_as_far_as_the_last() {
     }
     p.add(at, sized(10.0, 10.0));
     p.at(at);
-    assert_eq!(p.flow.page_reach(), [130.0, 70.0]);
+    assert_eq!(p.flow.page_reach(&|_| None), [130.0, 70.0]);
 }
 
 #[test]

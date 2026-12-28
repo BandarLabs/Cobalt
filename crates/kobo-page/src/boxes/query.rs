@@ -2,7 +2,6 @@
 //! window counted in, be it scrolled, moved, turned or stuck to an edge.
 
 use super::along::Around;
-use super::stick::Hold;
 use super::{Boxes, Doc};
 use crate::css::matrix::M;
 use crate::layout::{Clip, ElementBox};
@@ -115,6 +114,15 @@ impl Boxes {
         let turn = self.worn(d, id)?.turn.as_ref()?;
         turn.along(wide(d.flow.place(id).size), || around(d, id))
     }
+    /// The part of how a box is turned that stays on the page, about its corner.
+    fn flat(&self, d: &Doc, id: Id) -> Option<[f64; 6]> {
+        let turn = self.worn(d, id)?.turn.as_ref()?;
+        let t = turn.matrix(wide(d.flow.place(id).size), || around(d, id));
+        Some([t[0], t[1], t[4], t[5], t[12], t[13]])
+    }
+    pub(super) fn turned(&self, d: &Doc, id: Id) -> Option<[f32; 6]> {
+        self.flat(d, id).map(|m| m.map(|v| v as f32))
+    }
     fn scroll_of(&self, d: &Doc, id: Id) -> (f64, f64) {
         // That of the root is the window's.
         if self.scrolls.is_empty() || d.flow.root() == Some(id) {
@@ -150,10 +158,8 @@ impl Boxes {
             within = true;
             let place = d.flow.place(at);
             if d.flow.look(at).holds {
-                let turn = self.worn(d, at).and_then(|x| x.turn.clone());
-                if let Some(t) = turn {
-                    let t = t.matrix(wide(place.size), || around(d, at));
-                    m = m.then([t[0], t[1], t[4], t[5], t[12], t[13]]);
+                if let Some(t) = self.flat(d, at) {
+                    m = m.then(t);
                 }
             }
             let [x, y] = wide(place.at);
@@ -189,12 +195,10 @@ impl Boxes {
     }
     /// How far a sticky box is from its place in the flow.
     fn stick(&self, p: &Page, d: &Doc, doc: NodeId, id: Id) -> [f64; 2] {
-        let hold = Hold::of(&d.flow, id);
-        let Some(hold) = hold else { return [0.0; 2] };
-        if hold.around == PAGE {
-            return hold.moved(self.window_scroll(p, doc));
-        }
-        hold.moved(self.scroll_of(d, hold.around))
+        self.stuck(d, id, |around| match around {
+            PAGE => self.window_scroll(p, doc),
+            at => self.scroll_of(d, at),
+        })
     }
     /// The rectangles of a box, before they are taken to the window: one for
     /// each line it is on.
@@ -414,22 +418,22 @@ impl Boxes {
     }
     /// What an element scrolls over: how far to the left, up, right and down
     /// from the corner of its padding box. Of the root, it is that of the page.
-    pub fn reach(&mut self, p: &Page, n: NodeId) -> [f64; 4] {
+    pub fn reach(&self, p: &Page, n: NodeId) -> [f64; 4] {
         let doc = p.dom.node(n).doc;
         let Some(id) = self.rec(n).and_then(|r| r.id) else {
             return [0.0; 4];
         };
         let is_root = p.dom.document_element(doc) == Some(n);
-        let Some(d) = self.docs.get_mut(&doc) else {
+        let Some(d) = self.docs.get(&doc) else {
             return [0.0; 4];
         };
         if is_root {
-            let [w, h] = wide(d.flow.page_reach());
+            let [w, h] = wide(d.flow.page_reach(&|i| self.turned(d, i)));
             let [vw, vh] = wide(d.flow.view());
             return [0.0, 0.0, w.max(vw), h.max(vh)];
         }
         let back = d.flow.goes_back(id);
-        let r = d.flow.reach(id).map(f64::from);
+        let r = d.flow.reach(id, &|i| self.turned(d, i)).map(f64::from);
         let ([mut x, mut y, mut w, mut h], whole) = Boxes::inner(d, id);
         if d.flow.look(id).display.is_table() {
             // Never scrolled, and all of it counts, its captions as well.

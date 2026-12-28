@@ -268,9 +268,10 @@ impl Boxes {
         [x as f32, y as f32]
     }
     /// How large a document is, its window included.
-    pub fn whole(&mut self, doc: NodeId) -> Option<[f32; 2]> {
-        let f = &mut self.docs.get_mut(&doc)?.flow;
-        let ([w, h], [vw, vh]) = (f.page_reach(), f.view());
+    pub fn whole(&self, doc: NodeId) -> Option<[f32; 2]> {
+        let d = self.docs.get(&doc)?;
+        let reach = d.flow.page_reach(&|i| self.turned(d, i));
+        let ([w, h], [vw, vh]) = (reach, d.flow.view());
         Some([w.max(vw), h.max(vh)])
     }
     fn rec(&self, n: NodeId) -> Option<&Rec> {
