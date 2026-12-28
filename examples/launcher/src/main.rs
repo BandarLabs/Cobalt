@@ -196,6 +196,11 @@ struct Launcher {
     recent: Vec<String>,
     /// Store-installed applications discovered from verified manifests.
     installed: Vec<AppInfo>,
+    /// Compatible updates in the last signed catalog for this channel.
+    updates: usize,
+    /// Wait for the first grid before reading the cache, including on a
+    /// new reader, where the welcome can install apps before we get there.
+    check_updates: bool,
     /// Runtime-owned model and version facts, absent until the daemon replies.
     identity: Option<DeviceIdentity>,
     /// The runtime's notices, absent until it sends them. Absent also means
@@ -255,6 +260,10 @@ impl Launcher {
         };
         self.sheet_up = matches!(self.view, View::Home) && screen.overlay.is_some();
         context.set_screen(screen);
+        if self.check_updates && matches!(self.view, View::Home) {
+            self.check_updates = false;
+            context.applications().cached_catalog();
+        }
     }
 
     /// The entries on each page, for the panel this is actually running on.
@@ -348,10 +357,11 @@ impl Launcher {
             .then_some(ENTRIES.len() + position)
     }
 
-    fn app_grid(screen: ScreenBuilder, entries: Vec<(DisplayEntry, bool)>) -> ScreenBuilder {
+    fn app_grid(&self, screen: ScreenBuilder, entries: Vec<(DisplayEntry, bool)>) -> ScreenBuilder {
         screen.tile_grid(
             TileShape::Square,
             entries.into_iter().map(|(entry, busy)| {
+                let badge = entry.name == "store" && self.updates > 0;
                 (
                     opening(&entry.name),
                     entry.label,
@@ -360,7 +370,14 @@ impl Launcher {
                     // one left running. A grid reserves the line for all its
                     // tiles once any has one, so a caption that came and went
                     // moved the whole grid each time an app was left open.
-                    move |tile: Tile| tile.with_caption(if busy { "Resume" } else { " " }),
+                    move |tile: Tile| {
+                        let tile = tile.with_caption(if busy { "Resume" } else { " " });
+                        if badge {
+                            tile.with_badge(self.updates.to_string())
+                        } else {
+                            tile
+                        }
+                    },
                 )
             }),
         )
@@ -420,7 +437,8 @@ impl Launcher {
         if self.browser_tab(context).is_some() {
             tabs.insert(2, ("open-browser", "Browse", Glyph::Globe));
         }
-        let screen = Self::app_grid(screen, entries)
+        let screen = self
+            .app_grid(screen, entries)
             .page_turns("previous", "next")
             .page_position(page_number, page_count)
             .nav_bar_marked(0, tabs);
@@ -541,6 +559,7 @@ impl KoboApp for Launcher {
     }
 
     fn on_start(&mut self, context: &mut Context) {
+        self.check_updates = true;
         context.applications().installed();
         context.device().read_identity();
         // Asked only when there are notes for this version to show. Every
@@ -674,6 +693,7 @@ impl KoboApp for Launcher {
     /// The catalogue can have changed while the panel was elsewhere: the Store
     /// is one of the applications the owner can leave for, and it installs.
     fn on_foreground(&mut self, context: &mut Context) {
+        self.check_updates = true;
         if !matches!(self.view, View::Home | View::Notices { .. } | View::Welcome) {
             self.view = View::Home;
         }
@@ -698,6 +718,7 @@ impl KoboApp for Launcher {
             return;
         }
         if action == action_id("home") {
+            self.check_updates = true;
             // Apps tapped while already on Apps goes to its first page, as
             // the tab a reader is on does everywhere else.
             if matches!(self.view, View::Home) {
@@ -783,6 +804,25 @@ impl KoboApp for Launcher {
         request: DeviceRequest,
         result: DeviceResult,
     ) {
+        if request == DeviceRequest::ReadAppCatalog {
+            // Count the same entries as the Store's Updates tab, even if
+            // an added permission keeps one out of Update all.
+            self.updates = match result {
+                DeviceResult::Apps { entries } => entries
+                    .iter()
+                    .filter(|app| {
+                        !matches!(app.id.as_str(), "settings" | "terminal")
+                            && app.has_update()
+                            && app.is_compatible_with(env!("CARGO_PKG_VERSION"))
+                    })
+                    .count(),
+                _ => 0,
+            };
+            if matches!(self.view, View::Home) {
+                self.show(context);
+            }
+            return;
+        }
         if let (DeviceRequest::OpenNotice { .. }, DeviceResult::Failed(_)) = (&request, &result) {
             self.notice_trouble = Some("That article is no longer on this reader.");
             self.show(context);
@@ -1786,6 +1826,92 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    fn store_badge(screen: &kobo_sdk::Screen) -> &str {
+        let tiles = screen
+            .nodes
+            .iter()
+            .find_map(|node| match node {
+                Node::TileGrid { tiles, .. } => Some(tiles),
+                _ => None,
+            })
+            .expect("app grid");
+        let store = action_id(&opening("store"));
+        assert!(tiles
+            .iter()
+            .all(|tile| tile.action == store || tile.badge.is_empty()));
+        &tiles
+            .iter()
+            .find(|tile| tile.action == store)
+            .expect("App Store")
+            .badge
+    }
+
+    #[test]
+    fn store_badge_counts_compatible_updates_and_clears_on_return() {
+        let mut runner = AppRunner::new(Launcher::default());
+        let start = runner.start();
+        assert!(start
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Device(DeviceRequest::ReadAppCatalog))));
+        assert!(!start
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Device(DeviceRequest::RefreshAppCatalog))));
+        assert_eq!(store_badge(&painted(start)), "");
+        let names = ["Browse", "Frame", "Current", "Too new", "Ahead"];
+        runner.device_result(installed(&names));
+        runner.device_result(DeviceResult::Failed(kobo_sdk::DeviceError::Backend));
+        let DeviceResult::Apps { mut entries } = installed(&[
+            "Browse",
+            "Frame",
+            "Current",
+            "Too new",
+            "Ahead",
+            "Available",
+            "Terminal",
+        ]) else {
+            unreachable!()
+        };
+        for entry in &mut entries {
+            entry.version = "1.0.1".to_owned();
+        }
+        entries[0].capabilities.push("audio".to_owned());
+        entries[2].version = "1.0.0".to_owned();
+        entries[3].minimum_cobalt_version = "99.0.0".to_owned();
+        entries[4].version = "0.9.0".to_owned();
+        entries[5].installed_version = None;
+        let grid = painted(runner.device_result(DeviceResult::Apps { entries }));
+        assert_eq!(store_badge(&grid), "2");
+        assert_eq!(runner.app().installed.len(), names.len());
+        let open = runner.action(action_id(&opening("store")));
+        assert!(open
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Launch(id) if id == "store")));
+        runner.lifecycle(Lifecycle::Background);
+        let back = runner.lifecycle(Lifecycle::Foreground);
+        assert!(back
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Device(DeviceRequest::ReadAppCatalog))));
+        runner.device_result(installed(&names));
+        runner.device_result(DeviceResult::Failed(kobo_sdk::DeviceError::Backend));
+        let cleared = painted(runner.device_result(installed(&names)));
+        assert_eq!(store_badge(&cleared), "");
+    }
+
+    #[test]
+    fn an_unreadable_catalog_removes_a_stale_badge_and_leaves_the_grid() {
+        let mut runner = AppRunner::new(Launcher {
+            updates: 5,
+            ..Launcher::default()
+        });
+        assert_eq!(store_badge(&painted(runner.start())), "5");
+        runner.device_result(installed(&["Chess"]));
+        runner.device_result(DeviceResult::Failed(kobo_sdk::DeviceError::Backend));
+        let grid =
+            painted(runner.device_result(DeviceResult::Failed(kobo_sdk::DeviceError::Integrity)));
+        assert_eq!(store_badge(&grid), "");
+        assert!(first_page(&grid).iter().any(|label| label == "Chess"));
     }
 
     #[test]
