@@ -1022,6 +1022,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_page_is_no_longer_for_what_a_contained_box_cuts_off() {
+        let high = |css: &str| {
+            let mut p = page_of(&format!(
+                "<!DOCTYPE html><body style='margin:0'><div style='height:900px;{css}'>
+                 <p style='position:absolute;top:0;bottom:-99999px;width:1px'></p></div>"
+            ));
+            p.eval("document.documentElement.scrollHeight").unwrap()
+        };
+        for css in [
+            "contain:paint",
+            "contain:content",
+            "content-visibility:auto",
+        ] {
+            assert_eq!(high(css), "900", "{css}");
+        }
+        assert_ne!(high("position:relative;contain:layout"), "900");
+        assert_ne!(high("position:relative"), "900");
+    }
+
+    #[test]
     fn a_table_is_no_narrower_than_its_caption_and_turns_within_its_borders() {
         let mut p = page_of(
             "<!DOCTYPE html><style>body { margin: 0 } td { padding: 0 } div { height: 10px }

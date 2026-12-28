@@ -176,6 +176,17 @@ fn nothing_mixes_with_what_is_behind_the_box_that_keeps_it() {
     }
 }
 #[test]
+fn what_lies_beyond_a_contained_box_is_not_seen() {
+    for (css, is_cut) in [("contain:paint", true), ("contain:layout", false)] {
+        let s = Seen::of(&format!(
+            "<div style='width:40px;height:20px;{css}'>
+             <div style='width:40px;height:60px;background:#000'></div></div>"
+        ));
+        assert_eq!(s.grey(20, 10), 0, "{css}");
+        assert_eq!(s.grey(20, 40) == 255, is_cut, "{css}");
+    }
+}
+#[test]
 fn a_box_is_on_top_with_a_number_of_any_length() {
     for z in ["999999999999", "calc(999999999999)", "2147483647", "5"] {
         let s = Seen::of(&format!(

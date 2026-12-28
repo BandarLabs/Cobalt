@@ -581,6 +581,8 @@ fn make(
     let mut display = false;
     let mut contains = false;
     let mut skips = false;
+    // Nothing in it is seen beyond its edge.
+    let mut cuts = false;
     let mut clamp = None;
     let mut lines = grew;
     let mut tracks: Option<Tracks> = None;
@@ -651,6 +653,7 @@ fn make(
                 if has("strict") || has("content") || has("layout") || has("paint") {
                     (s.holds, s.holds_fixed) = (true, true);
                     s.apart = !has("paint") || has("layout");
+                    cuts |= has("strict") || has("content") || has("paint");
                     display = true;
                 }
             }
@@ -673,7 +676,7 @@ fn make(
                 skips = s.skips_contents;
                 if &*t != "visible" {
                     (s.holds, s.holds_fixed, s.apart) = (true, true, true);
-                    display = true;
+                    (display, cuts) = (true, true);
                 }
             }
             "contain-intrinsic-width" | "contain-intrinsic-height" => {
@@ -1113,6 +1116,13 @@ fn make(
         });
     }
     d.overflow = s.overflow;
+    let is_part = s.display.is_table_part() && s.display != Display::Cell;
+    if cuts && s.display != Display::Inline && !is_part {
+        s.overflow = s.overflow.map(|o| match o {
+            Overflow::Visible => Overflow::Clip,
+            o => o,
+        });
+    }
     match trade {
         // The window shows what would be cut off here.
         Trade::Root => s.overflow = [Overflow::Visible; 2],
