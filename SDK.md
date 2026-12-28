@@ -1593,6 +1593,21 @@ retry and save-barrier handling.
 
 Not every app offers export yet.
 
+### Reading a PDF
+
+Open a library document or a published shelf file with `kobo_bookview::pdf::Pdf`.
+Pass actions to `act`, task replies to `woke` and call `close` when leaving. A
+`Some(false)` reply means the reader measured a page or prepared a turn in the
+background. Leave the screen alone. On a visible change, including a turn
+served from memory, save both values of `displayed_place()` for this document.
+Pass them back unchanged to `resume`. The first value counts pages from zero.
+The second keeps the reading mode, margin choice and position on that page.
+
+Protocol 22 adds `Task::PdfRegion`. Its four edges run from 0 to 10,000 across
+and down the visible page, starting at the top left. The output dimensions
+limit the rendered picture. The same library permission, shelf rules and
+4 MiB reply limit apply as for `Task::PdfPage`.
+
 ### Shared comic reading
 
 `kobo_comic` inspects bounded CBZ archives and decodes PNG/JPEG pages.

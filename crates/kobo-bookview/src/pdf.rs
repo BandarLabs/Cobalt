@@ -1,10 +1,60 @@
-//! The same fixed-layout page and page-turn behaviour in Books and Browse.
+//! Shared fixed-layout reader for library and shelf PDFs.
+mod layout;
+
 use kobo_sdk::{
     action_id, ActionId, Context, PictureHandle, Screen, ScreenBuilder, Task, TaskError, TaskId,
     TaskOutcome, TilePicture,
 };
+use layout::{Part, Place, Sheet, View, PROOF};
+use std::fmt::Write as _;
+
 const PAGE: PictureHandle = PictureHandle(4094);
-type Place = (u32, u8);
+
+#[derive(Clone, Copy)]
+struct Request {
+    target: Place,
+    // None requests a small grey page to measure before rendering a region.
+    part: Option<Part>,
+}
+
+struct Raster<'a> {
+    pages: u32,
+    width: u16,
+    height: u16,
+    channels: u32,
+    pixels: &'a [u8],
+}
+
+impl<'a> Raster<'a> {
+    fn read(data: &'a [u8], page: u32) -> Option<Self> {
+        let mut words = data
+            .get(..16)?
+            .chunks_exact(4)
+            .map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]));
+        let pages = words.next()?;
+        let width = u16::try_from(words.next()?).ok()?;
+        let height = u16::try_from(words.next()?).ok()?;
+        let channels = words.next()?;
+        let pixels = &data[16..];
+        if page >= pages
+            || pages > 1_000_000
+            || !(1..=4096).contains(&width)
+            || !(1..=4096).contains(&height)
+            || !matches!(channels, 1 | 3)
+            || pixels.len()
+                != usize::from(width) * usize::from(height) * usize::try_from(channels).ok()?
+        {
+            return None;
+        }
+        Some(Self {
+            pages,
+            width,
+            height,
+            channels,
+            pixels,
+        })
+    }
+}
 
 pub struct Pdf {
     id: String,
@@ -16,8 +66,10 @@ pub struct Pdf {
     displayed: Option<Place>,
     controls: bool,
     error: Option<&'static str>,
-    pending: Option<(TaskId, Place)>,
-    ahead: Option<(Place, Vec<u8>)>,
+    steps: u16,
+    pending: Option<(TaskId, Request)>,
+    ahead: Option<(Place, Part, Vec<u8>)>,
+    sheets: std::collections::VecDeque<(u32, Sheet)>,
 }
 
 impl Pdf {
@@ -25,19 +77,21 @@ impl Pdf {
         Self::resume(c, id, title, shelf, (page, 0))
     }
 
-    /// Resume at the last displayed page and column, both in worker coordinates.
+    /// Restore the displayed page and its saved view, including old column positions.
     pub fn resume(
         c: &mut Context,
         id: String,
         title: String,
         shelf: bool,
-        place: (u32, u8),
+        place: (u32, u32),
     ) -> Self {
         let mut pdf = Self {
             id,
             title,
             shelf,
-            place,
+            place: Place::restore(place),
+            steps: 1,
+            sheets: std::collections::VecDeque::new(),
             pages: 0,
             picture: None,
             displayed: None,
@@ -51,120 +105,152 @@ impl Pdf {
     }
     #[must_use]
     pub fn position(&self) -> Option<(u32, u32)> {
-        self.displayed.map(|(page, _)| (page + 1, self.pages))
+        self.displayed.map(|place| (place.page + 1, self.pages))
     }
 
     #[must_use]
-    pub fn displayed_place(&self) -> Option<(u32, u8)> {
-        self.displayed
+    pub fn displayed_place(&self) -> Option<(u32, u32)> {
+        self.displayed.map(Place::saved)
     }
 
-    fn request(&mut self, c: &mut Context, place: Place) {
+    fn request(&mut self, c: &mut Context, target: Place) {
         let m = c.metrics();
-        let colour = c.panel_shows_colour();
+        let mut colour = c.panel_shows_colour();
         let mut width = m.width.clamp(1, 4096);
         let mut height = m.height.clamp(1, 4096);
-        // One answer fits in a task frame even on a large colour panel.
+        // Leave space for the four-word raster header, also on colour panels.
         while width * height * if colour { 3 } else { 1 } > 4_194_288 {
-            width = width * 99 / 100;
-            height = height * 99 / 100;
+            width = (width * 99 / 100).max(1);
+            height = (height * 99 / 100).max(1);
         }
-        let work = Task::PdfPage {
-            id: self.id.clone(),
-            shelf: self.shelf,
-            page: place.0,
-            pane: place.1,
-            width: u16::try_from(width).unwrap_or(1),
-            height: u16::try_from(height).unwrap_or(1),
-            colour,
+        let mut width = u16::try_from(width).unwrap_or(1);
+        let mut height = u16::try_from(height).unwrap_or(1);
+        let page = target.page;
+        let part = if target.plain() {
+            Some(Part::PAGE)
+        } else {
+            self.sheets
+                .iter()
+                .find(|(p, _)| *p == page)
+                .map(|(_, sheet)| sheet.part(target, (width, height)))
         };
-        self.pending = c.spawn(work).map(|id| (id, place));
-        if self.pending.is_none() && self.place == place {
+        let work = if let Some(region) = part.filter(|_| !target.plain()) {
+            Task::PdfRegion {
+                id: self.id.clone(),
+                shelf: self.shelf,
+                page,
+                width,
+                height,
+                edges: region.edges,
+                colour,
+            }
+        } else {
+            if part.is_none() {
+                width = PROOF;
+                height = PROOF;
+                colour = false;
+            }
+            Task::PdfPage {
+                id: self.id.clone(),
+                shelf: self.shelf,
+                page,
+                width,
+                height,
+                pane: 0,
+                colour,
+            }
+        };
+        self.pending = c.spawn(work).map(|id| (id, Request { target, part }));
+        if self.pending.is_none() && self.place == target {
             self.error = Some("Could not start the PDF reader.");
         }
     }
 
-    fn neighbour(&self, forward: bool) -> Option<Place> {
-        let (page, section) = self.place;
-        match (forward, section) {
-            (true, 1..=3) => Some((page, section + 1)),
-            (false, 2..=4) => Some((page, section - 1)),
-            (true, _) if page + 1 < self.pages => Some((page + 1, u8::from(section > 0))),
-            (false, _) if page > 0 => Some((page - 1, if section > 0 { 4 } else { 0 })),
-            _ => None,
-        }
-    }
-    fn present(&mut self, c: &mut Context, data: &[u8]) {
-        let Some(header) = data.get(..16) else {
-            self.error = Some("This page could not be read.");
-            return;
+    fn present(&mut self, c: &mut Context, part: Part, image: &Raster<'_>) {
+        let w = u32::from(image.width);
+        let h = u32::from(image.height);
+        let picture = if image.channels == 1 {
+            c.put_picture(PAGE, w, h, image.pixels.to_vec())
+        } else {
+            c.put_colour_picture(PAGE, w, h, image.pixels.to_vec())
         };
-        let mut values = header
-            .chunks_exact(4)
-            .map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]));
-        let (count, w, h, channels) = (
-            values.next().unwrap_or(0),
-            values.next().unwrap_or(0),
-            values.next().unwrap_or(0),
-            values.next().unwrap_or(0),
-        );
-        if count <= self.place.0 || count > 1_000_000 {
-            self.error = Some("This page could not be read.");
-            return;
-        }
-        self.pages = count;
-        self.picture = match channels {
-            1 => c.put_picture(PAGE, w, h, data[16..].to_vec()),
-            3 => c.put_colour_picture(PAGE, w, h, data[16..].to_vec()),
-            _ => None,
-        };
-        if self.picture.is_none() {
+        if picture.is_none() {
             self.error = Some("This page could not be displayed.");
             return;
         }
+        // The wire budget can shrink a colour raster. Reserve its full
+        // on-screen size without allocating another copy of the pixels.
+        let panel = c.metrics();
+        let width = panel.width.clamp(1, 4096).unsigned_abs();
+        let height = panel.height.clamp(1, 4096).unsigned_abs();
+        let drawn = (
+            width.min(height * w / h).max(1),
+            height.min(width * h / w).max(1),
+        );
+        self.picture = Some(TilePicture::new(PAGE, drawn.0, drawn.1));
+        self.pages = image.pages;
+        self.steps = part.count;
+        self.place.step = part.index;
         self.displayed = Some(self.place);
-        if let Some(next) = self.neighbour(true) {
+        if let Some(next) = self.place.neighbour(true, self.steps, self.pages) {
             self.request(c, next);
         }
     }
-    /// A speculative result never triggers a panel update.
+
+    /// Measurements and speculative frames never trigger a panel update.
     pub fn woke(&mut self, c: &mut Context, id: TaskId, outcome: &TaskOutcome) -> Option<bool> {
-        let (_, place) = self.pending.filter(|(task, _)| *task == id)?;
+        let (_, request) = self.pending.filter(|(task, _)| *task == id)?;
         self.pending = None;
-        if place != self.place {
-            if let TaskOutcome::Completed(bytes) = outcome {
-                self.ahead = Some((place, bytes.clone()));
+        let wanted = request.target == self.place;
+        if let TaskOutcome::Completed(data) = outcome {
+            if let Some(image) = Raster::read(data, request.target.page) {
+                if let Some(part) = request.part {
+                    if wanted {
+                        self.present(c, part, &image);
+                    } else {
+                        self.ahead = Some((request.target, part, data.clone()));
+                    }
+                    return Some(wanted);
+                }
+                if let Some(sheet) = Sheet::measure(image.width, image.height, image.pixels) {
+                    self.sheets.push_front((request.target.page, sheet));
+                    self.sheets.truncate(3);
+                    self.request(c, request.target);
+                    return Some(wanted && self.error.is_some());
+                }
             }
-            return Some(false);
         }
-        match outcome {
-            TaskOutcome::Completed(data) => self.present(c, data),
-            TaskOutcome::Failed(TaskError::Unauthorized) => {
-                self.error = Some("This PDF needs a password. Open an unlocked copy.");
-            }
-            TaskOutcome::Failed(TaskError::NotFound) => {
-                self.error = Some("The file or PDF reader is unavailable.");
-            }
-            _ => self.error = Some("This page could not be read."),
+        if wanted {
+            self.error = Some(match outcome {
+                TaskOutcome::Failed(TaskError::Unauthorized) => {
+                    "This PDF needs a password. Open an unlocked copy."
+                }
+                TaskOutcome::Failed(TaskError::NotFound) => {
+                    "The file or PDF reader is unavailable."
+                }
+                _ => "This page could not be read.",
+            });
         }
-        Some(true)
+        Some(wanted)
     }
 
     fn go(&mut self, c: &mut Context, place: Place) {
         self.controls = false;
         self.error = None;
         self.place = place;
-        if self.pending.is_some_and(|(_, p)| p == place) {
+        if self.pending.is_some_and(|(_, r)| r.target == place) {
             return;
         }
         if let Some((id, _)) = self.pending.take() {
             c.cancel(id);
         }
-        if let Some((_, data)) = self.ahead.take().filter(|(p, _)| *p == place) {
-            self.present(c, &data);
-        } else {
-            self.request(c, place);
+        if let Some((_, part, data)) = self.ahead.take().filter(|(target, _, _)| *target == place) {
+            if let Some(image) = Raster::read(&data, place.page) {
+                self.present(c, part, &image);
+                return;
+            }
         }
+        self.request(c, place);
     }
     pub fn close(self, c: &mut Context) {
         if let Some((id, _)) = self.pending {
@@ -183,30 +269,46 @@ impl Pdf {
             return true;
         } else if a == action_id("pdf-menu") {
             self.controls = !self.controls;
-        } else if a == action_id("pdf-zoom") || a == action_id("pdf-fit") {
-            let pane = u8::from(a == action_id("pdf-zoom"));
-            if pane != self.place.1 {
-                self.go(c, (self.place.0, pane));
-            }
-        } else if a == action_id("pdf-next") || a == action_id("pdf-previous") {
-            let page = if a == action_id("pdf-next") {
-                self.place.0.saturating_add(1)
-            } else {
-                self.place.0.saturating_sub(1)
-            };
-            if page < self.pages {
-                self.go(c, (page, 0));
-            }
         } else if a == action_id("pdf-start") {
-            self.go(c, (0, 0));
+            self.go(c, Place::restore((0, 0)));
         } else if a == action_id("pdf-retry") {
             self.go(c, self.place);
-        } else {
-            let next = a == action_id(kobo_read::action::FORWARD);
-            if next || a == action_id(kobo_read::action::BACK) {
-                if let Some(place) = self.neighbour(next) {
-                    self.go(c, place);
+        } else if let Some(shown) = self.displayed {
+            let mut target = shown;
+            if a == action_id("pdf-fit")
+                || a == action_id("pdf-width")
+                || a == action_id("pdf-zoom")
+            {
+                target.view = if a == action_id("pdf-fit") {
+                    View::Page
+                } else if a == action_id("pdf-width") {
+                    View::Width
+                } else {
+                    View::Columns
+                };
+                if target.view != shown.view {
+                    target.step = 0;
                 }
+            } else if a == action_id("pdf-trim") {
+                target.trim = !shown.trim;
+                target.step = 0;
+            } else if a == action_id("pdf-next") || a == action_id("pdf-previous") {
+                target.page = if a == action_id("pdf-next") {
+                    (shown.page + 1).min(self.pages - 1)
+                } else {
+                    shown.page.saturating_sub(1)
+                };
+                target.step = 0;
+            } else {
+                let next = a == action_id(kobo_read::action::FORWARD);
+                if next || a == action_id(kobo_read::action::BACK) {
+                    if let Some(place) = shown.neighbour(next, self.steps, self.pages) {
+                        target = place;
+                    }
+                }
+            }
+            if target != shown {
+                self.go(c, target);
             }
         }
         false
@@ -221,39 +323,49 @@ impl Pdf {
                 .heading("PDF")
                 .text(problem)
                 .inline_action("pdf-retry", "Try again");
-            return if self.place == (0, 0) {
+            return if self.place.page == 0 && self.place.plain() {
                 b.build()
             } else {
                 b.inline_action("pdf-start", "Open first page").build()
             };
         }
-        let Some(pic) = self.picture else {
+        let (Some(pic), Some(shown)) = (self.picture, self.displayed) else {
             return b.activity("Opening PDF", None).build();
         };
         if self.controls {
-            let zoom = self.place.1 > 0;
+            let mut position = format!("{} / {}", shown.page + 1, self.pages);
+            if self.steps > 1 {
+                let _ = write!(position, "  ·  Part {} of {}", shown.step + 1, self.steps);
+            }
             return b
-                .unframed_picture(pic, 72)
+                .unframed_picture(pic, 52)
                 .stepper(
-                    format!("{} / {}", self.place.0 + 1, self.pages),
+                    position,
                     "pdf-previous",
                     kobo_sdk::Glyph::Previous,
                     "pdf-next",
                     kobo_sdk::Glyph::Next,
                 )
-                .stepper_ends(self.place.0 > 0, self.place.0 + 1 < self.pages)
+                .stepper_ends(shown.page > 0, shown.page + 1 < self.pages)
                 .stepper_track(
-                    u8::try_from((self.place.0 + 1).saturating_mul(100) / self.pages.max(1))
+                    u8::try_from((shown.page + 1).saturating_mul(100) / self.pages.max(1))
                         .unwrap_or(100),
                 )
-                .action_bar([
-                    ("pdf-menu", "Resume"),
-                    (
-                        if zoom { "pdf-fit" } else { "pdf-zoom" },
-                        if zoom { "Fit page" } else { "Read columns" },
-                    ),
-                    ("pdf-close", "Close"),
-                ])
+                .tabs(
+                    shown.view as usize,
+                    [
+                        ("pdf-fit", "Page"),
+                        ("pdf-width", "Width"),
+                        ("pdf-zoom", "Columns"),
+                    ],
+                )
+                .toggle(
+                    "pdf-trim",
+                    "Trim margins",
+                    "Use the printed area of each page",
+                    shown.trim,
+                )
+                .action_bar([("pdf-menu", "Resume"), ("pdf-close", "Close")])
                 .build();
         }
         b.reading(true)
@@ -288,7 +400,7 @@ mod tests {
         assert!(pdf.error.is_some());
         assert_eq!(pdf.position(), None);
         pdf.act(&mut c, action_id("pdf-retry"));
-        assert_eq!(pdf.pending.unwrap().1, (17, 0));
+        assert_eq!(pdf.pending.unwrap().1.target.saved(), (17, 0));
     }
 
     #[test]
@@ -309,6 +421,26 @@ mod tests {
         assert_eq!(pdf.woke(&mut c, last, &page()), Some(true));
         assert_eq!(pdf.position(), Some((3, 3)));
         assert!(pdf.pending.is_none());
+    }
+
+    #[test]
+    fn changing_views_cancels_the_old_render_and_does_not_save_a_measurement() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "map.pdf".into(), "Map".into(), false, 0);
+        let first = pdf.pending.unwrap().0;
+        pdf.woke(&mut c, first, &page());
+        let stale = pdf.pending.unwrap().0;
+        pdf.act(&mut c, action_id("pdf-trim"));
+        assert_eq!(pdf.woke(&mut c, stale, &page()), None);
+        let proof = pdf.pending.unwrap().0;
+        assert_eq!(pdf.woke(&mut c, proof, &page()), Some(false));
+        assert_eq!(pdf.displayed_place(), Some((0, 0)));
+        let crop = pdf.pending.unwrap().0;
+        assert_eq!(pdf.woke(&mut c, crop, &page()), Some(true));
+        let restored = Place::restore(pdf.displayed_place().unwrap());
+        assert_eq!(restored.view, View::Page);
+        assert!(restored.trim);
+        assert_eq!(restored.step, 0);
     }
 
     #[test]

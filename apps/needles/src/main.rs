@@ -1121,7 +1121,7 @@ impl Needles {
         let memory = match &self.pdf {
             Some(pdf) => pdf.displayed_place().map(|(page, part)| kobo_read::Memory {
                 at: page,
-                within: u32::from(part),
+                within: part,
                 scale: self.positions.text_scale(),
                 ..kobo_read::Memory::default()
             }),
@@ -1516,10 +1516,6 @@ impl Needles {
     fn open_pdf(&mut self, context: &mut Context, file: String) {
         let title = self.title_of(&file).unwrap_or("Pattern").to_owned();
         let memory = self.positions.memory(&position_id(&file));
-        let part = u8::try_from(memory.within)
-            .ok()
-            .filter(|part| *part <= 4)
-            .unwrap_or(0);
         self.current = self.project_for(&title);
         self.save(context);
         self.pdf = Some(Pdf::resume(
@@ -1527,7 +1523,7 @@ impl Needles {
             file.clone(),
             title,
             true,
-            (memory.at, part),
+            (memory.at, memory.within),
         ));
         self.reading = Some(file);
         self.route = Route::Reading;

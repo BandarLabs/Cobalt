@@ -4,8 +4,8 @@
   "short_label": "Needles",
   "summary": "Count rows, read knitting patterns offline, and browse your Ravelry collections.",
   "page_description": "Count rows for each section of a project and read the pattern offline. Three patterns are included, and you can add your own or browse your Ravelry library.",
-  "version": "0.1.23",
-  "release_notes": "The row count fills the screen. Three patterns are included: a scarf, a hat and socks. PDF patterns keep their charts and photos, and sending one needs nothing else installed. Repeat length turns on repeats.",
+  "version": "0.1.24",
+  "release_notes": "Trim the margins of a PDF pattern or read it by width or column. Reopen it at the part you last saw.",
   "glyph": "yarn",
   "capabilities": [
     "network",

@@ -416,7 +416,9 @@ pub const PDF_VERSION: u8 = 20;
 /// on the next page. A reading flag of two selects the narrower EPUB margins.
 /// Earlier versions keep their original alignment byte and reading flag.
 pub const SWEEP_VERSION: u8 = 21;
-pub const VERSION: u8 = 21;
+/// A rectangle in PDF page coordinates, independent of output resolution.
+pub const PDF_REGION_VERSION: u8 = 22;
+pub const VERSION: u8 = 22;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -471,7 +473,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 12] = [
+pub const ACCEPTED_VERSIONS: [u8; 13] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -486,6 +488,7 @@ pub const ACCEPTED_VERSIONS: [u8; 12] = [
     TERMINAL_STYLE_VERSION,
     PINCH_VERSION,
     PDF_VERSION,
+    SWEEP_VERSION,
     VERSION,
 ];
 
@@ -980,6 +983,17 @@ pub enum Task {
         pane: u8,
         colour: bool,
     },
+    /// Render a rectangle directly from the source. Edges are left, top,
+    /// right, bottom in ten-thousandths of the visible page, from top left.
+    PdfRegion {
+        id: String,
+        shelf: bool,
+        page: u32,
+        width: u16,
+        height: u16,
+        edges: [u16; 4],
+        colour: bool,
+    },
     /// Reads a file from the application's own directory.
     ReadFile { path: String },
     /// Waits, without holding a wake lock.
@@ -995,6 +1009,7 @@ impl std::fmt::Debug for Task {
             Self::Fetch { .. } => "Fetch",
             Self::Post { .. } => "Post",
             Self::Update { .. } => "Update",
+            Self::PdfRegion { .. } => "PdfRegion",
             Self::PdfPage { id, page, pane, .. } => {
                 return formatter
                     .debug_struct("PdfPage")
@@ -1050,7 +1065,10 @@ impl Task {
             Self::Fetch { url, .. } | Self::Post { url, .. } | Self::Update { url, .. } => {
                 Some(url)
             }
-            Self::PdfPage { .. } | Self::ReadFile { .. } | Self::Sleep { .. } => None,
+            Self::PdfPage { .. }
+            | Self::PdfRegion { .. }
+            | Self::ReadFile { .. }
+            | Self::Sleep { .. } => None,
         }
     }
 
@@ -1108,16 +1126,33 @@ impl Task {
                 page,
                 width,
                 height,
-                pane,
                 colour,
+                ..
+            }
+            | Self::PdfRegion {
+                id,
+                shelf,
+                page,
+                width,
+                height,
+                colour,
+                ..
             } => {
+                let valid_area = match self {
+                    Self::PdfPage { pane, .. } => *pane <= 4,
+                    Self::PdfRegion {
+                        edges: [x, y, right, bottom],
+                        ..
+                    } => x < right && y < bottom && *right <= 10_000 && *bottom <= 10_000,
+                    _ => false,
+                };
                 (if *shelf {
                     is_valid_key(id)
                 } else {
                     valid_library_id(id)
                 }) && id.to_ascii_lowercase().ends_with(".pdf")
                     && *page < 1_000_000
-                    && *pane <= 4
+                    && valid_area
                     && (1..=4096).contains(width)
                     && (1..=4096).contains(height)
                     && u32::from(*width) * u32::from(*height) * if *colour { 3 } else { 1 }
@@ -3277,6 +3312,17 @@ fn take_credential(reader: &mut Reader<'_>) -> Result<Option<Credential>, Protoc
     Ok(credential)
 }
 
+fn push_headers(payload: &mut Vec<u8>, headers: &[Header]) -> Result<(), ProtocolError> {
+    payload.push(
+        u8::try_from(headers.len()).map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
+    );
+    for header in headers {
+        push_string(payload, &header.name)?;
+        push_string(payload, &header.value)?;
+    }
+    Ok(())
+}
+
 fn encode_work(payload: &mut Vec<u8>, work: &Task) -> Result<(), ProtocolError> {
     match work {
         Task::Fetch {
@@ -3291,14 +3337,7 @@ fn encode_work(payload: &mut Vec<u8>, work: &Task) -> Result<(), ProtocolError> 
             push_u32(payload, *offset);
             push_u32(payload, *max_bytes);
             push_credential(payload, credential.as_ref())?;
-            payload.push(
-                u8::try_from(headers.len())
-                    .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
-            );
-            for header in headers {
-                push_string(payload, &header.name)?;
-                push_string(payload, &header.value)?;
-            }
+            push_headers(payload, headers)?;
         }
         Task::PdfPage {
             id,
@@ -3306,16 +3345,37 @@ fn encode_work(payload: &mut Vec<u8>, work: &Task) -> Result<(), ProtocolError> 
             page,
             width,
             height,
-            pane,
             colour,
+            ..
+        }
+        | Task::PdfRegion {
+            id,
+            shelf,
+            page,
+            width,
+            height,
+            colour,
+            ..
         } => {
-            payload.push(5);
+            payload.push(if matches!(work, Task::PdfPage { .. }) {
+                5
+            } else {
+                6
+            });
             push_string(payload, id)?;
             payload.push(u8::from(*shelf));
             push_u32(payload, *page);
             push_u16(payload, *width);
             push_u16(payload, *height);
-            payload.push(*pane);
+            match work {
+                Task::PdfPage { pane, .. } => payload.push(*pane),
+                Task::PdfRegion { edges, .. } => {
+                    for edge in edges {
+                        push_u16(payload, *edge);
+                    }
+                }
+                _ => unreachable!(),
+            }
             payload.push(u8::from(*colour));
         }
         Task::ReadFile { path } => {
@@ -3356,14 +3416,7 @@ fn encode_work(payload: &mut Vec<u8>, work: &Task) -> Result<(), ProtocolError> 
             push_long_string(payload, body)?;
             push_string(payload, content_type)?;
             push_credential(payload, credential.as_ref())?;
-            payload.push(
-                u8::try_from(headers.len())
-                    .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
-            );
-            for header in headers {
-                push_string(payload, &header.name)?;
-                push_string(payload, &header.value)?;
-            }
+            push_headers(payload, headers)?;
             push_u32(payload, *max_bytes);
         }
     }
@@ -3677,11 +3730,16 @@ fn encoded_task_len(work: &Task) -> Result<usize, ProtocolError> {
         Task::ReadFile { path } => {
             add_encoded_len(&mut length, encoded_string_len(path)?)?;
         }
-        Task::PdfPage { id, .. } => {
+        Task::PdfPage { id, .. } | Task::PdfRegion { id, .. } => {
             if !work.is_sendable() {
                 return Err(ProtocolError::InvalidValue("PDF page"));
             }
-            add_encoded_len(&mut length, encoded_string_len(id)? + 11)?;
+            let fields = if matches!(work, Task::PdfPage { .. }) {
+                11
+            } else {
+                18
+            };
+            add_encoded_len(&mut length, encoded_string_len(id)? + fields)?;
         }
         Task::Sleep { .. } => add_encoded_len(&mut length, 4)?,
         Task::Post {
@@ -3764,6 +3822,9 @@ fn begin_picture_layout(
 }
 
 fn task_layout(work: &Task, version: u8) -> Result<(u8, usize), ProtocolError> {
+    if matches!(work, Task::PdfRegion { .. }) && version < PDF_REGION_VERSION {
+        return Err(ProtocolError::UnsupportedVersion(version));
+    }
     if matches!(work, Task::PdfPage { .. }) && version < PDF_VERSION {
         return Err(ProtocolError::UnsupportedVersion(version));
     }
@@ -6647,15 +6708,34 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                         headers,
                     }
                 }
-                5 if version >= PDF_VERSION => {
-                    let work = Task::PdfPage {
-                        id: reader.string()?,
-                        shelf: read_boolean(&mut reader, "PDF shelf")?,
-                        page: reader.u32()?,
-                        width: reader.u16()?,
-                        height: reader.u16()?,
-                        pane: reader.u8()?,
-                        colour: read_boolean(&mut reader, "PDF colour")?,
+                kind @ (5 | 6)
+                    if version >= PDF_VERSION && (kind == 5 || version >= PDF_REGION_VERSION) =>
+                {
+                    let id = reader.string()?;
+                    let shelf = read_boolean(&mut reader, "PDF shelf")?;
+                    let page = reader.u32()?;
+                    let width = reader.u16()?;
+                    let height = reader.u16()?;
+                    let work = if kind == 5 {
+                        Task::PdfPage {
+                            id,
+                            shelf,
+                            page,
+                            width,
+                            height,
+                            pane: reader.u8()?,
+                            colour: read_boolean(&mut reader, "PDF colour")?,
+                        }
+                    } else {
+                        Task::PdfRegion {
+                            id,
+                            shelf,
+                            page,
+                            width,
+                            height,
+                            edges: [reader.u16()?, reader.u16()?, reader.u16()?, reader.u16()?],
+                            colour: read_boolean(&mut reader, "PDF colour")?,
+                        }
                     };
                     if !work.is_sendable() {
                         return Err(ProtocolError::InvalidValue("PDF page"));
