@@ -1003,9 +1003,8 @@ mod tests {
     #[test]
     fn what_is_read_and_then_does_nothing_is_not_supported() {
         for (name, value) in [
-            ("offset-path", "none"),
-            ("Offset", "path('M0 0h9')"),
-            ("image-orientation", "none"),
+            ("hanging-punctuation", "first"),
+            ("Image-Orientation", "none"),
             ("background-image", "element(#a)"),
         ] {
             assert!(!declaration(name, value), "{name}: {value}");
