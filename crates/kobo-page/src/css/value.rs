@@ -210,7 +210,7 @@ pub fn unit(name: &str) -> Option<(&'static str, Kind)> {
         .copied()
 }
 /// The unit that all of its kind can be turned into, and how many of it one is.
-fn canonical(unit: &'static str) -> (&'static str, f64) {
+pub fn canonical(unit: &'static str) -> (&'static str, f64) {
     match unit {
         "cm" => ("px", 96.0 / 2.54),
         "mm" => ("px", 96.0 / 25.4),
@@ -268,6 +268,8 @@ pub struct Env {
     /// The container that `cqw` and `cqh` are shares of: the window, where
     /// there is none.
     pub around: [f64; 2],
+    /// Whether lines run from top to bottom.
+    pub vertical: bool,
 }
 thread_local! {
     /// Whether a length was ever told in shares of a container.
@@ -299,6 +301,7 @@ impl Env {
             SHARES.with(|s| s.set(true));
             [w, h] = self.around.map(|x| x / 100.0);
         }
+        let (i, b) = if self.vertical { (h, w) } else { (w, h) };
         Some(match unit {
             "px" => 1.0,
             "em" => self.em,
@@ -313,8 +316,10 @@ impl Env {
             "ric" => self.rem,
             "lh" => self.lh,
             "rlh" => self.rlh,
-            "vw" | "vi" | "svw" | "svi" | "lvw" | "lvi" | "dvw" | "dvi" | "cqw" | "cqi" => w,
-            "vh" | "vb" | "svh" | "svb" | "lvh" | "lvb" | "dvh" | "dvb" | "cqh" | "cqb" => h,
+            "vw" | "svw" | "lvw" | "dvw" | "cqw" => w,
+            "vh" | "svh" | "lvh" | "dvh" | "cqh" => h,
+            "vi" | "svi" | "lvi" | "dvi" | "cqi" => i,
+            "vb" | "svb" | "lvb" | "dvb" | "cqb" => b,
             "vmin" | "svmin" | "lvmin" | "dvmin" | "cqmin" => w.min(h),
             "vmax" | "svmax" | "lvmax" | "dvmax" | "cqmax" => w.max(h),
             _ => return None,
@@ -334,6 +339,8 @@ pub enum Calc {
     Func(&'static str, Vec<Calc>),
     /// A word in the place of an argument, as in `clamp(none, 1px, 2px)`.
     Word(&'static str),
+    /// The place of an element among its siblings, one of [`COUNTS`].
+    Count(&'static str),
     /// A length that hangs on another box, `anchor()` or `anchor-size()`. It is
     /// known when everything is laid out.
     Far(Rc<str>),
@@ -355,8 +362,10 @@ fn slot(kind: Kind) -> Option<usize> {
 }
 /// The functions of arithmetic, by the name in lower case.
 pub fn is_math(name: &str) -> bool {
-    MATH.contains(&name) || matches!(name, "calc" | "-webkit-calc")
+    MATH.contains(&name) || matches!(name, "calc" | "-webkit-calc") || COUNTS.contains(&name)
 }
+/// Numbers that hang on where an element stands among others.
+pub const COUNTS: [&str; 2] = ["sibling-index", "sibling-count"];
 const MATH: &[&str] = &[
     "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan",
     "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "progress",
@@ -386,11 +395,11 @@ impl Calc {
             ][i],
             _ => return None,
         };
-        Some((c.simplify(), kind))
+        Some((c.reduce(percent.is_none()), kind))
     }
     fn kind(&self, percent: Option<Kind>) -> Option<Type> {
         match self {
-            Calc::Num(_, "") | Calc::Word(_) => Some([0; 7]),
+            Calc::Num(_, "") | Calc::Word(_) | Calc::Count(_) => Some([0; 7]),
             Calc::Far(_) => Some([0, 1, 0, 0, 0, 0, 0]),
             Calc::Num(_, u) => {
                 let k = if *u == "%" {
@@ -438,20 +447,36 @@ impl Calc {
         }
     }
 
+    fn has_shares(&self) -> bool {
+        match self {
+            Calc::Num(_, u) => *u == "%",
+            Calc::Sum(all) | Calc::Product(all) | Calc::Func(_, all) => {
+                all.iter().any(Calc::has_shares)
+            }
+            Calc::Invert(c) => c.has_shares(),
+            Calc::Word(_) | Calc::Count(_) | Calc::Far(_) => false,
+        }
+    }
     /// The same with everything worked out that can be without knowing more.
     #[must_use]
     pub fn simplify(self) -> Calc {
+        self.reduce(false)
+    }
+    /// `shares` says that percentages are as good as numbers. Otherwise what
+    /// they are shares of may be below zero, which turns the least of them
+    /// into the largest.
+    fn reduce(self, shares: bool) -> Calc {
         match self {
             Calc::Num(n, u) => {
                 let (u, by) = canonical(u);
                 Calc::Num(n * by, u)
             }
-            Calc::Word(_) | Calc::Far(_) => self,
+            Calc::Word(_) | Calc::Far(_) | Calc::Count(_) => self,
             Calc::Sum(all) => {
                 let mut out: Vec<Calc> = Vec::new();
                 let mut work: Vec<Calc> = all.into_iter().rev().collect();
                 while let Some(c) = work.pop() {
-                    match c.simplify() {
+                    match c.reduce(shares) {
                         Calc::Sum(inner) => work.extend(inner.into_iter().rev()),
                         Calc::Num(n, u) => {
                             let same = out.iter_mut().find_map(|x| match x {
@@ -461,6 +486,19 @@ impl Calc {
                             match same {
                                 Some(m) => *m += n,
                                 None => out.push(Calc::Num(n, u)),
+                            }
+                        }
+                        // The same units many times over add up as one does.
+                        Calc::Product(p) if is_of_units(&p) => {
+                            let same = out.iter_mut().find_map(|x| match x {
+                                Calc::Product(o) if is_of_units(o) && o[1..] == p[1..] => {
+                                    Some(&mut o[0])
+                                }
+                                _ => None,
+                            });
+                            match (same, &p[0]) {
+                                (Some(Calc::Num(m, _)), Calc::Num(n, _)) => *m += n,
+                                _ => out.push(Calc::Product(p)),
                             }
                         }
                         c => out.push(c),
@@ -476,7 +514,7 @@ impl Calc {
                 let mut out = Vec::new();
                 let mut work: Vec<Calc> = all.into_iter().rev().collect();
                 while let Some(c) = work.pop() {
-                    match c.simplify() {
+                    match c.reduce(shares) {
                         Calc::Product(inner) => work.extend(inner.into_iter().rev()),
                         Calc::Num(m, "") => n *= m,
                         c => out.push(c),
@@ -521,19 +559,33 @@ impl Calc {
                         _ => {}
                     }
                 }
-                if n != 1.0 {
-                    out.insert(0, Calc::Num(n, ""));
+                if let Some(out) = of_units(n, &out) {
+                    return Calc::Product(out);
+                }
+                let is_num = |c: &Calc| matches!(c, Calc::Num(..));
+                match out.iter().position(is_num) {
+                    // One unit takes all the numbers there are.
+                    Some(i) if out.iter().filter(|c| is_num(c)).count() == 1 => {
+                        if let Calc::Num(m, u) = out.remove(i) {
+                            out.insert(0, Calc::Num(m * n, u));
+                        }
+                    }
+                    _ if n != 1.0 => out.insert(0, Calc::Num(n, "")),
+                    _ => {}
                 }
                 Calc::Product(out)
             }
-            Calc::Invert(c) => match c.simplify() {
+            Calc::Invert(c) => match c.reduce(shares) {
                 Calc::Num(n, "") => Calc::Num(1.0 / n, ""),
                 Calc::Invert(c) => *c,
                 c => Calc::Invert(Box::new(c)),
             },
             Calc::Func(name, all) => {
-                let all: Vec<Calc> = all.into_iter().map(Calc::simplify).collect();
-                work_out(name, &all).unwrap_or(Calc::Func(name, all))
+                let all: Vec<Calc> = all.into_iter().map(|c| c.reduce(shares)).collect();
+                match &all[..] {
+                    [one] if matches!(name, "min" | "max") => one.clone(),
+                    _ => work_out(name, &all, shares).unwrap_or(Calc::Func(name, all)),
+                }
             }
         }
     }
@@ -551,7 +603,7 @@ impl Calc {
                 Calc::Product(v) => Calc::Product(all(v)),
                 Calc::Invert(c) => Calc::Invert(Box::new(go(*c, env))),
                 Calc::Func(n, v) => Calc::Func(n, all(v)),
-                Calc::Word(_) | Calc::Far(_) => c,
+                Calc::Word(_) | Calc::Far(_) | Calc::Count(_) => c,
             }
         }
         go(self, env).simplify()
@@ -560,7 +612,7 @@ impl Calc {
     /// As it stands in a value: within `calc()` unless it is a function.
     pub fn write(&self) -> String {
         match self {
-            Calc::Func(..) => self.inner(false),
+            Calc::Func(..) | Calc::Count(_) => self.inner(false),
             Calc::Num(n, u) if !n.is_finite() && !u.is_empty() => {
                 format!("calc({} * 1{u})", number(*n))
             }
@@ -575,6 +627,7 @@ impl Calc {
             Calc::Num(n, "") if !n.is_finite() => number(*n),
             Calc::Num(n, u) => dimension(*n, u),
             Calc::Word(w) => (*w).into(),
+            Calc::Count(f) => format!("{f}()"),
             Calc::Far(t) => t.to_string(),
             Calc::Func(name, all) => {
                 let mut args: Vec<String> = all.iter().map(|c| c.inner(true)).collect();
@@ -671,7 +724,47 @@ fn same_kind(all: &[Calc], percent: Option<Kind>) -> Option<Type> {
     }
     out
 }
-fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
+/// Whether these are a number and at least two units.
+fn is_of_units(all: &[Calc]) -> bool {
+    all.len() > 2
+        && matches!(all[0], Calc::Num(_, ""))
+        && all[1..].iter().all(|c| match c {
+            Calc::Num(n, u) => *n == 1.0 && !u.is_empty(),
+            Calc::Invert(c) => matches!(**c, Calc::Num(n, _) if n == 1.0),
+            _ => false,
+        })
+}
+/// One number and one of each unit there is, `None` where there is something
+/// else among them or only one unit.
+fn of_units(mut n: f64, all: &[Calc]) -> Option<Vec<Calc>> {
+    let mut out = vec![Calc::Num(n, "")];
+    for c in all {
+        match c {
+            Calc::Num(m, u) => {
+                n *= m;
+                out.push(Calc::Num(1.0, u));
+            }
+            Calc::Invert(c) => {
+                let Calc::Num(m, u) = **c else { return None };
+                n /= m;
+                out.push(Calc::Invert(Box::new(Calc::Num(1.0, u))));
+            }
+            _ => return None,
+        }
+    }
+    let unit = |c: &Calc| match c {
+        Calc::Num(_, u) => (0, *u),
+        Calc::Invert(c) => match **c {
+            Calc::Num(_, u) => (1, u),
+            _ => (1, ""),
+        },
+        _ => (0, ""),
+    };
+    out[0] = Calc::Num(n, "");
+    out[1..].sort_by_key(unit);
+    (out.len() > 2).then_some(out)
+}
+fn work_out(name: &'static str, all: &[Calc], shares: bool) -> Option<Calc> {
     let nums: Vec<(f64, &'static str)> = all
         .iter()
         .filter_map(|c| match c {
@@ -686,7 +779,7 @@ fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
     let u = nums[0].1;
     let same = nums.iter().all(|n| n.1 == u);
     // What a percentage is of may be below zero, which turns these around.
-    let known = same && u != "%";
+    let known = same && (shares || u != "%");
     let n = |i: usize| nums[i].0;
     let radians = |i: usize| {
         if nums[i].1 == "deg" {
@@ -700,7 +793,7 @@ fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
     let degrees = |x: f64| Some(Calc::Num(x.to_degrees(), "deg"));
     let nan = nums.iter().any(|n| n.0.is_nan());
     match name {
-        "min" | "max" | "clamp" | "hypot" | "abs" | "round" | "mod" | "rem" if !same => None,
+        "min" | "max" | "clamp" | "hypot" | "abs" | "round" | "mod" | "rem" if !known => None,
         "min" if nan => like(f64::NAN),
         "max" if nan => like(f64::NAN),
         "min" => like(nums.iter().fold(f64::INFINITY, |a, b| a.min(b.0))),
@@ -733,7 +826,7 @@ fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
                 return like(match how {
                     "up" if a > 0.0 => f64::INFINITY,
                     "down" if a < 0.0 => f64::NEG_INFINITY,
-                    _ => 0.0,
+                    _ => 0.0_f64.copysign(a),
                 });
             }
             let b = b.abs();
@@ -789,8 +882,12 @@ fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
         "pow" => plain(n(0).powf(n(1))),
         "sqrt" => plain(n(0).sqrt()),
         "exp" => plain(n(0).exp()),
+        // Nothing is a power of one, and nothing below zero is less than that.
         "log" => plain(if nums.len() > 1 {
-            n(0).ln() / n(1).ln()
+            match n(1) == 1.0 {
+                true => f64::NAN,
+                false => n(0).ln() / n(1).ln() + 0.0,
+            }
         } else {
             n(0).ln()
         }),
@@ -822,6 +919,9 @@ fn function(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> 
     if matches!(&*name, "anchor" | "anchor-size") && percent == Some(Kind::Length) {
         let what = super::grammar::plain(inner.toks);
         return Some(Calc::Far(format!("{name}({what})").into()));
+    }
+    if let Some(c) = COUNTS.iter().find(|c| **c == name) {
+        return inner.done().then_some(Calc::Count(c));
     }
     let name = *MATH.iter().find(|m| **m == name)?;
     let mut args = Vec::new();
@@ -968,17 +1068,19 @@ pub fn numeric(cur: &mut Cur, kinds: &[Kind], low: Option<f64>, int: bool) -> Op
                 .find(|&k| has(k))
                 .filter(|_| has(Kind::Percent));
             let from = cur.at;
+            let is_alone = cur.function().is_some_and(|f| COUNTS.contains(&&*f));
             let read = Calc::read(cur, mixed);
-            let Some((c, _)) = read.filter(|r| has(r.1)) else {
+            // Where no percentage may stand there is none in arithmetic either.
+            let is_sound = |c: &Calc| mixed.is_some() || has(Kind::Percent) || !c.has_shares();
+            let Some((c, _)) = read.filter(|r| has(r.1) && is_sound(&r.0)) else {
                 cur.at = from;
                 return None;
             };
-            return Some(match c {
-                Calc::Num(n, "") if int && n.is_finite() => {
-                    let n = (n + 0.5).floor();
-                    Calc::Num(n.clamp(f64::from(i32::MIN), f64::from(i32::MAX)), "").write()
-                }
-                c => c.write(),
+            // What is out of range, or no whole number, is put right when the
+            // value is worked out.
+            return Some(match is_alone {
+                true => c.inner(true),
+                false => c.write(),
             });
         }
         _ => return None,

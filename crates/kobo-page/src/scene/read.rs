@@ -45,6 +45,7 @@ fn plain() -> Env {
         letters: Default::default(),
         root_letters: Default::default(),
         around: [0.0; 2],
+        vertical: false,
     }
 }
 

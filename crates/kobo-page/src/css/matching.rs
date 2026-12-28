@@ -81,6 +81,7 @@ impl Hit {
             more(lays::is_moving(b), LAYS);
             more(motion::names_one(b), MOVES);
             more(motion::takes_time(b), SLOW);
+            more(cascade::is_personal(b), OWN);
             all
         };
         match &self.source {
@@ -140,6 +141,9 @@ pub const LAYS: u8 = 8;
 const MOVES: u8 = 16;
 /// It lets changes take time.
 pub const SLOW: u8 = 32;
+/// What it comes to hangs on more than what is further out: on attributes of
+/// the element, or on its place among others.
+pub const OWN: u8 = 64;
 
 /// The rules for an element or one of its pseudo-elements.
 #[derive(Default)]
@@ -1539,6 +1543,9 @@ impl<'a> Catch<'a> {
             let wanted = |a| a == About::Place || (beside && a == About::Has);
             self.questions_of(k, wanted);
         }
+        if styles(self.vm).personal {
+            kids.iter().for_each(|&k| self.personal(k));
+        }
         let mut names = Vec::new();
         if runs.iter().any(|r| !r.speaks.next.is_empty()) {
             for &n in nexts.iter().flatten() {
@@ -1578,6 +1585,19 @@ impl<'a> Catch<'a> {
             }
         }
     }
+    /// Forgets the values of an element that may hang on its attributes or its
+    /// place.
+    fn personal(&mut self, n: NodeId) {
+        let s = styles(self.vm);
+        if !s.personal {
+            return;
+        }
+        let has = |k: &Kept| k.groups.iter().any(|g| g.1.marks() & OWN != 0);
+        if s.kept.get(&n).is_some_and(has) {
+            s.turn(n);
+            self.undo(n);
+        }
+    }
     /// The insides of an element have changed, so every `:has()` further out
     /// may.
     fn climb(&mut self, runs: &[Rc<Index>], from: NodeId) {
@@ -1611,6 +1631,10 @@ impl<'a> Catch<'a> {
         (old, new): (Option<&Text>, Option<&Text>),
         wanted: &mut Wanted,
     ) {
+        if super::containers::ask_attributes(self.page()) {
+            self.undo(n);
+        }
+        self.personal(n);
         let mut quiet = false;
         match &**name {
             "class" => quiet = true,

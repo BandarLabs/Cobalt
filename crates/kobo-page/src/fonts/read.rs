@@ -421,6 +421,7 @@ pub fn shorthand(text: &str, em: f64) -> Option<Font> {
         letters: Default::default(),
         root_letters: Default::default(),
         around: [0.0; 2],
+        vertical: false,
     };
     let mut font = Font {
         family: b.value("font-family").to_ascii_lowercase().into(),

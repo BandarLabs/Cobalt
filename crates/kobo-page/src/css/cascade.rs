@@ -10,17 +10,17 @@ use super::compute;
 use super::containers;
 use super::customs::{Customs, Known};
 use super::decl::{self, Decl, Name, Val};
-use super::fill::{fill, Look, Stop};
+use super::fill::{self, fill, Filled, Look, Stop};
 use super::grammar::WIDE;
 use super::index::{self, Bloom, Index, Tree};
 use super::lays;
 use super::matching::{
     customs_in, fresh, groups, rules_of, Asks, Group, Hit, Kept, Owed, Question, Shared,
 };
-use super::matching::{Moves, Source, LAYS, SLOW};
+use super::matching::{Moves, Source, LAYS, OWN, SLOW};
 use super::objects::SharedBlock;
 use super::props::{self, Prop};
-use super::registry::Registered;
+use super::registry::{Is, Registered};
 use super::rules::{Rule, Sheet};
 use super::value::{Env, Letters};
 use crate::global::Way;
@@ -101,6 +101,9 @@ pub struct Done {
     group: Rc<Group>,
     customs: RefCell<Option<Rc<Customs>>>,
     base: OnceCell<Rc<Base>>,
+    /// Whether the size of its font, or how high its lines are, was said to
+    /// hang on itself. Then it is as if nothing were said of that.
+    circles: Cell<[bool; 2]>,
     /// By the number of the longhand.
     values: RefCell<Vec<(u16, Rc<str>)>>,
     /// Those of what is right within, by the rules and the pseudo-element.
@@ -196,6 +199,12 @@ pub struct Styles {
     read: HashMap<(Prop, String), Option<Rc<decl::Set>>>,
     /// See [`put_in`]. By the property and the place of the text.
     put_in: QuickMap<(Prop, *const u8), PutIn>,
+    /// Some element has values that hang on more than what is further out, see
+    /// [`OWN`].
+    pub(super) personal: bool,
+    /// The children of one element, each with its place among the others, as
+    /// the tree was then.
+    places: Option<(NodeId, u64, QuickMap<NodeId, u32>)>,
     /// Work that a script was ended in.
     pub(super) owed: Option<Owed>,
     /// Set while somebody looks at the page as it was a moment ago.
@@ -373,7 +382,7 @@ pub fn held_already(vm: &mut Vm, k: Key) -> Option<Rc<dyn Any>> {
 pub fn ruled_by(vm: &mut Vm, k: Key) -> Option<(Rc<dyn Any>, [u128; 2])> {
     let group = done(vm, k).group.clone();
     let is_open = |h: &Hit| matches!(h.source, Source::Inline(_));
-    if group.hits.iter().any(is_open) {
+    if group.marks() & OWN != 0 || group.hits.iter().any(is_open) {
         return None;
     }
     let marks = customs(vm, k).marks();
@@ -393,7 +402,7 @@ pub fn looks_of(vm: &mut Vm, k: Key) -> Option<(Looks, Rc<dyn Any>)> {
         return None;
     }
     let rules = done(vm, k).group.clone();
-    if rules.moves_freely() {
+    if rules.moves_freely() || rules.marks() & OWN != 0 {
         return None;
     }
     // Pages turn properties on the outermost element all the time that no
@@ -439,6 +448,10 @@ fn done(vm: &mut Vm, k: Key) -> Rc<Done> {
 /// not what lies over the page, nor what closed `details` leave out, nor what
 /// may be a container, whose size is its own.
 fn may_share(vm: &mut Vm, k: Key, group: &Group) -> bool {
+    if group.marks() & OWN != 0 {
+        styles(vm).personal = true;
+        return false;
+    }
     if k.1 != 0 {
         return true;
     }
@@ -509,6 +522,11 @@ pub struct Moving {
     pub made: u8,
 }
 impl Moving {
+    /// Whether another element with the same rules, or this one tomorrow, may
+    /// look different.
+    pub fn is_personal(&self) -> bool {
+        self.group.marks() & OWN != 0
+    }
     /// See [`Group::key`].
     pub fn key(&self, more: u64) -> u64 {
         let mut h = DefaultHasher::new();
@@ -592,6 +610,7 @@ pub fn forget_in(p: &mut Page, doc: NodeId) -> Vec<NodeId> {
     for r in &trees {
         s.trees.remove(r);
     }
+    s.known.remove(&doc);
     for n in &all {
         s.kept.remove(n);
         s.loose.remove(n);
@@ -781,7 +800,8 @@ pub enum Raw {
     Given(Rc<str>, Rc<str>),
 }
 fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
-    let group = done(vm, k).group.clone();
+    let d = done(vm, k);
+    let group = d.group.clone();
     let said = group.said.borrow().iter().find(|s| s.0 == p).cloned();
     if let Some((_, raw)) = said {
         return raw;
@@ -800,6 +820,16 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
     let is_plain = |f: &Found| matches!(&f.val, Val::Text(t) if !is_far(t));
     let is_same = names.len() == 1 && !group.is_open() && all.iter().all(is_plain);
     let raw = raw_of(vm, k, p, &names, &mut all);
+    // That may only have been found out just now.
+    let circles = d.circles.get();
+    if circles != [false; 2]
+        && ROUND
+            .iter()
+            .zip(circles)
+            .any(|(n, c)| c && props::id(n) == p)
+    {
+        return Raw::Inherit;
+    }
     if is_same && props::group(p).is_none() {
         group.said.borrow_mut().push((p, raw.clone()));
     }
@@ -814,13 +844,9 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
     while let Some(f) = all.pop() {
         let own: Option<Rc<str>> = match &f.val {
             Val::Text(t) => Some(t.clone()),
-            Val::Var(t) => {
-                let map = customs(vm, k);
-                put_in(vm, Prop::Long(p), t, &map).and_then(|s| first_text(s.iter(), p))
-            }
+            Val::Var(t) => put_in(vm, k, p, Prop::Long(p), t).and_then(|s| first_text(s.iter(), p)),
             Val::Pending(short, t) => {
-                let map = customs(vm, k);
-                put_in(vm, Prop::Short(*short), t, &map).and_then(|s| {
+                put_in(vm, k, p, Prop::Short(*short), t).and_then(|s| {
                     // The shorthand may speak of the same side by its other
                     // name.
                     let is_it = |i: u16| names.iter().any(|n| *n == Name::Long(i));
@@ -959,7 +985,11 @@ struct PutIn {
 /// What a declaration says with these custom properties. One shorthand is asked
 /// for each of its longhands, and again at every element that has it, so what
 /// it came to is kept with all it hangs on.
-fn put_in(vm: &mut Vm, p: Prop, text: &Rc<str>, map: &Rc<Customs>) -> Option<Rc<decl::Set>> {
+fn put_in(vm: &mut Vm, k: Key, of: u16, p: Prop, text: &Rc<str>) -> Option<Rc<decl::Set>> {
+    let map = &customs(vm, k);
+    if done(vm, k).group.marks() & OWN != 0 || map.has_told() {
+        return put_in_here(vm, k, of, p, text, map);
+    }
     let key = (p, Rc::as_ptr(text).cast::<u8>());
     if let Some(known) = styles(vm).put_in.get(&key) {
         let fits =
@@ -977,6 +1007,9 @@ fn put_in(vm: &mut Vm, p: Prop, text: &Rc<str>, map: &Rc<Customs>) -> Option<Rc<
         v.map_or(Look::Missing, Look::Is)
     };
     let whole = fill(text, &mut look).ok();
+    if whole.as_ref().is_some_and(|t| t.contains("sibling-")) {
+        return put_in_here(vm, k, of, p, text, map);
+    }
     // Large ones are rare, and are not worth the room.
     let is_small = whole.as_ref().is_none_or(|t| t.len() <= READ.1);
     let set = whole.and_then(|t| read_filled(vm, p, t));
@@ -995,6 +1028,189 @@ fn put_in(vm: &mut Vm, p: Prop, text: &Rc<str>, map: &Rc<Customs>) -> Option<Rc<
         known.answers.push((asked, set.clone()));
     }
     set
+}
+/// The same for what may come to another value at each element.
+fn put_in_here(
+    vm: &mut Vm,
+    k: Key,
+    of: u16,
+    p: Prop,
+    text: &Rc<str>,
+    map: &Rc<Customs>,
+) -> Option<Rc<decl::Set>> {
+    let mut look = |n: &str| map.look(n);
+    let by = Here {
+        vm,
+        k,
+        by: By::Property(of),
+        look: &mut look,
+    };
+    let filled = by.fill(text).ok()?;
+    if filled.leads_out {
+        return None;
+    }
+    let text = with_places(vm, k, filled.text);
+    read_filled(vm, p, text)
+}
+/// With the numbers of siblings put in.
+fn with_places(vm: &mut Vm, k: Key, text: String) -> String {
+    match text.contains("sibling-") {
+        true => fill::counted(&text, place(vm, k.0)),
+        false => text,
+    }
+}
+/// Which of the elements next to it an element is, from 1, and how many there
+/// are.
+fn place(vm: &mut Vm, n: NodeId) -> [u32; 2] {
+    let dom = &page(vm).dom;
+    let version = dom.version;
+    let Some(parent) = dom.parent(n) else {
+        return [1, 1];
+    };
+    let known = styles(vm).places.take();
+    let known = known.filter(|p| p.0 == parent && p.1 == version);
+    let (.., all) = known.unwrap_or_else(|| {
+        let kids = page(vm).dom.child_elements(parent);
+        (parent, version, kids.zip(1..).collect())
+    });
+    let out = [
+        all.get(&n).copied().unwrap_or(1),
+        u32::try_from(all.len()).unwrap_or(u32::MAX),
+    ];
+    styles(vm).places = Some((parent, version, all));
+    out
+}
+/// Whether something in a block hangs on more than custom properties.
+pub(super) fn is_personal(b: &decl::Block) -> bool {
+    let is = |t: &str| {
+        t.contains('(') && {
+            let toks = super::value::tokens(t);
+            let is = |t: &kobo_dom::token::Tok| match &t.t {
+                kobo_dom::token::Token::Function(f) => fill::is_personal(f),
+                _ => false,
+            };
+            toks.iter().any(is)
+        }
+    };
+    b.list.iter().any(|d| match (&d.name, &d.val) {
+        (_, Val::Var(t) | Val::Pending(_, t)) => is(t),
+        // One with a type is a number, and so is worked out here.
+        (Name::Custom(_), Val::Text(t)) => t.contains("sibling-"),
+        _ => false,
+    })
+}
+/// Whom the lengths in a value go by.
+enum By<'a> {
+    /// The font a property of the element goes by.
+    Property(u16),
+    Env(&'a Env),
+}
+/// All that is known at one element, for [`fill::fill_by`].
+struct Here<'a> {
+    vm: &'a mut Vm,
+    k: Key,
+    by: By<'a>,
+    /// The custom properties.
+    look: &'a mut dyn FnMut(&str) -> Look,
+}
+impl Here<'_> {
+    fn fill(mut self, text: &str) -> Result<Filled, Stop> {
+        fill::fill_by(text, &mut self)
+    }
+    fn env(&mut self) -> Env {
+        match self.by {
+            By::Env(e) => *e,
+            By::Property(p) => {
+                let name = props::long(p).name;
+                // Those that say what the font is go by the one further out.
+                let early = name.starts_with("font")
+                    || matches!(
+                        name,
+                        "line-height"
+                            | "color"
+                            | "color-scheme"
+                            | "zoom"
+                            | "direction"
+                            | "writing-mode"
+                    );
+                match early {
+                    true => outer_env(self.vm, self.k).1,
+                    false => base(self.vm, self.k).env,
+                }
+            }
+        }
+    }
+}
+impl fill::Source for Here<'_> {
+    fn property(&mut self, name: &str) -> Look {
+        (self.look)(name)
+    }
+    fn further(&mut self, name: &str) -> Look {
+        match above(self.vm, self.k) {
+            Some(up) => customs(self.vm, up).look(name),
+            None => registered(self.vm, self.k)
+                .start(name)
+                .map_or(Look::Missing, Look::Is),
+        }
+    }
+    fn start(&mut self, name: &str) -> (Option<Rc<str>>, bool) {
+        let known = registered(self.vm, self.k);
+        (known.start(name), known.inherits(name))
+    }
+    fn attribute(&mut self, name: &str) -> Option<String> {
+        let dom = &page(self.vm).dom;
+        let e = dom.element(self.k.0)?;
+        let lower;
+        let name = match e.name.ns == kobo_dom::ns!(html) && dom.is_html_doc(self.k.0) {
+            true => {
+                lower = name.to_ascii_lowercase();
+                &*lower
+            }
+            false => name,
+        };
+        let v = dom.attr(self.k.0, &kobo_dom::LocalName::from(name))?;
+        Some(v.to_str().to_string())
+    }
+    fn read(&mut self, name: &str, text: &str) -> Option<String> {
+        let known = registered(self.vm, self.k);
+        Some(match known.find(name).filter(|r| !r.is_open()) {
+            Some(r) => {
+                let env = self.env();
+                let (t, is) = r.read(text)?;
+                let t = with_places(self.vm, self.k, t);
+                super::grammar::plain(&super::value::tokens(&typed(&t, is, &env)))
+            }
+            // Without a type it is as it was written.
+            None => text.trim().to_string(),
+        })
+    }
+    fn typed(&mut self, syntax: &str, text: &str) -> Option<String> {
+        let (read, is) = super::registry::read(syntax, text)?;
+        if syntax.trim() == "*" {
+            return Some(read);
+        }
+        let env = self.env();
+        let read = with_places(self.vm, self.k, read);
+        Some(typed(&read, is, &env))
+    }
+    fn worked_out(&mut self, text: &str) -> String {
+        let env = self.env();
+        let text = with_places(self.vm, self.k, text.to_string());
+        super::grammar::resolve_math(&text, &env)
+    }
+    fn asks(&mut self, what: &str, text: &str) -> bool {
+        use super::media;
+        let bare = format!("({text})");
+        if what == "supports" {
+            let names = kobo_dom::select::Names::default();
+            let yes = media::supports(text, &names).or_else(|| media::supports(&bare, &names));
+            return yes == Some(true);
+        }
+        let doc = page(self.vm).dom.node(self.k.0).doc;
+        let screen = super::watch::screen_of(self.vm, doc);
+        let list = media::condition_of(text).or_else(|| media::condition_of(&bare));
+        list.is_some_and(|q| media::matches(&[q], &screen, &|_| None))
+    }
 }
 /// Many elements come to the same text once all is put in.
 fn read_filled(vm: &mut Vm, p: Prop, text: String) -> Option<Rc<decl::Set>> {
@@ -1049,17 +1265,18 @@ pub fn filled(text: &str, map: &Rc<Customs>) -> Option<String> {
     fill(text, &mut look).ok()
 }
 
-/// Whether a custom property, as a container has it, is what is asked for.
-pub fn says(have: Option<&str>, want: Option<&str>, map: &Rc<Customs>) -> Option<bool> {
-    let bare = |t: &str| super::grammar::plain(&super::value::tokens(t));
-    let Some(want) = want else {
-        return Some(have.is_some());
+/// Whether what a condition asks about the custom properties of an element is
+/// so. What cannot be compared is not.
+pub fn says(vm: &mut Vm, k: Key, cond: &super::media::Cond, env: &Env) -> bool {
+    let map = all_customs(vm, k);
+    let mut look = |n: &str| map.look(n);
+    let mut here = Here {
+        vm,
+        k,
+        by: By::Env(env),
+        look: &mut look,
     };
-    let want = filled(want, map)?;
-    Some(match have {
-        Some(h) => bare(h) == bare(&want),
-        None => want == "initial",
-    })
+    fill::is_so(cond, &mut here)
 }
 /// Has the rules of the tree of a node read, and tells whether some of them
 /// hang on the layout.
@@ -1090,7 +1307,8 @@ fn known_in(vm: &mut Vm, doc: NodeId) -> Known {
             }
         }
     }
-    Known::new(all)
+    let env = plain_env(vm, doc);
+    Known::new(all, |t, is| typed(t, is, &env))
 }
 /// Finds out whether other custom properties have a type now.
 pub(super) fn renew_known(vm: &mut Vm) -> bool {
@@ -1119,20 +1337,37 @@ pub(super) fn customs(vm: &mut Vm, k: Key) -> Rc<Customs> {
             let (outer, env) = outer_env(vm, k);
             let said = customs_in(vm, &d.group);
             let known = registered(vm, k);
-            if says_none_of(&said.hits, &known) {
-                let own = by_rules(vm, &said, up.as_ref(), &known, &env);
+            let is_free = said.marks() & OWN == 0 && !up.as_ref().is_some_and(|u| u.has_told());
+            if is_free && says_none_of(&said.hits, &known) {
+                let own = by_rules(vm, k, &said, up.as_ref(), &known, &env);
                 d.customs.replace(Some(own.clone()));
                 return own;
             }
-            let (own, by_font) = own_customs(&said.hits, &known, up.clone(), &env, None);
+            let (own, by_font) = own_customs(
+                vm,
+                k,
+                &said.hits,
+                &known,
+                up.clone(),
+                &env,
+                None,
+                &HashSet::new(),
+            );
             d.customs.replace(Some(own.clone()));
-            if !by_font {
+            if by_font.is_empty() {
                 return own;
+            }
+            // But one that says how large it is cannot go by that.
+            let (circles, round) = circles(vm, k, &said.hits, &by_font);
+            if circles != [false; 2] {
+                d.circles.set(circles);
+                let own = own_customs(vm, k, &said.hits, &known, up.clone(), &env, None, &round).0;
+                d.customs.replace(Some(own));
             }
             // Lengths that hang on the font are those of the font of the
             // element itself, which may have been said by one of these.
             let (env, ..) = own_font(vm, k, outer.as_deref(), &env);
-            let own = own_customs(&said.hits, &known, up, &env, None).0;
+            let own = own_customs(vm, k, &said.hits, &known, up, &env, None, &round).0;
             d.customs.replace(Some(own.clone()));
             own
         });
@@ -1171,6 +1406,7 @@ fn says_none_of(hits: &[Hit], known: &Known) -> bool {
 /// is worked out once for all that agree in what it hangs on.
 fn by_rules(
     vm: &mut Vm,
+    k: Key,
     said: &Rc<Group>,
     up: Option<&Rc<Customs>>,
     known: &Rc<Known>,
@@ -1179,7 +1415,7 @@ fn by_rules(
     // What a script writes into a `style` attribute changes in place.
     let is_steady = |h: &&Hit| !matches!(h.source, Source::Inline(_));
     if said.hits.iter().all(|h| is_steady(&h)) {
-        return by_steady(vm, said, up, known, env);
+        return by_steady(vm, k, said, up, known, env);
     }
     let steady: Vec<Hit> = said.hits.iter().filter(is_steady).cloned().collect();
     let own: Vec<Hit> = said
@@ -1190,7 +1426,7 @@ fn by_rules(
         .collect();
     if !steady.is_empty() {
         let steady = super::matching::one_group(vm, steady);
-        let below = by_steady(vm, &steady, up, known, env);
+        let below = by_steady(vm, k, &steady, up, known, env);
         let names = styles(vm).made.get(&Rc::as_ptr(&steady));
         let names = names.and_then(|m| m.names.as_ref());
         let is_apart = |h: &Hit| {
@@ -1203,13 +1439,24 @@ fn by_rules(
         };
         // Neither has a word in what the other says.
         if own.iter().all(is_apart) {
-            return own_customs(&own, known, Some(below), env, None).0;
+            return own_customs(vm, k, &own, known, Some(below), env, None, &HashSet::new()).0;
         }
     }
-    own_customs(&said.hits, known, up.cloned(), env, None).0
+    own_customs(
+        vm,
+        k,
+        &said.hits,
+        known,
+        up.cloned(),
+        env,
+        None,
+        &HashSet::new(),
+    )
+    .0
 }
 fn by_steady(
     vm: &mut Vm,
+    k: Key,
     said: &Rc<Group>,
     up: Option<&Rc<Customs>>,
     known: &Rc<Known>,
@@ -1236,7 +1483,19 @@ fn by_steady(
         }
         None => {
             let mut asked = HashSet::new();
-            let own = own_customs(&said.hits, known, up.cloned(), env, Some(&mut asked)).0;
+            let up = up.cloned();
+            let own = own_customs(
+                vm,
+                k,
+                &said.hits,
+                known,
+                up,
+                env,
+                Some(&mut asked),
+                &HashSet::new(),
+            )
+            .0;
+            let s = styles(vm);
             let value = |n: Rc<str>| (n.clone(), own.get(&n));
             let recipe = Recipe {
                 asked: asked
@@ -1260,6 +1519,7 @@ fn by_steady(
             own
         }
     };
+    let s = styles(vm);
     if s.alike.len() >= ALIKE {
         s.alike.clear();
     }
@@ -1301,15 +1561,106 @@ fn names_in(hits: &[Hit]) -> Option<HashSet<String>> {
     }
     is_plain.then_some(all)
 }
-/// Tells also whether some of them are lengths by the font in `env`. What they
+/// The properties that lengths hang on: units of letters on both, those of
+/// lines on the second.
+const ROUND: [&str; 2] = ["font-size", "line-height"];
+/// Finds out whether one of these is said by a custom property that is a
+/// length in shares of it, and gives all that lead back there.
+fn circles(
+    vm: &mut Vm,
+    k: Key,
+    hits: &[Hit],
+    by_font: &[(Rc<str>, String)],
+) -> ([bool; 2], HashSet<Rc<str>>) {
+    let is_root = above(vm, k).is_none();
+    let hangs = |t: &str, on_lines: bool| {
+        super::value::tokens(t).iter().any(|t| match &t.t {
+            kobo_dom::token::Token::Dimension(_, u) => {
+                let u = u.to_ascii_lowercase();
+                let of_root = u.starts_with('r');
+                let is_line = u.ends_with("lh");
+                (is_root || !of_root) && (is_line || !on_lines) && hangs_on_font(&format!("1{u}"))
+            }
+            _ => false,
+        })
+    };
+    // What each says, by the declaration that counts.
+    let mut said: HashMap<Rc<str>, Found> = HashMap::new();
+    for h in hits {
+        h.source.with(|b| {
+            for (at, d) in b.list.iter().enumerate() {
+                if let Name::Custom(n) = &d.name {
+                    let f = found_in(h, d, at);
+                    if said.get(n).is_none_or(|o| o.weight <= f.weight) {
+                        said.insert(n.clone(), f);
+                    }
+                }
+            }
+        });
+    }
+    let named = |t: &str| -> Vec<Rc<str>> {
+        let toks = super::value::tokens(t);
+        let all = toks.iter().filter_map(|t| match &t.t {
+            kobo_dom::token::Token::Ident(n) if n.starts_with("--") => Some(Rc::from(&**n)),
+            _ => None,
+        });
+        all.collect()
+    };
+    let mut out = [false; 2];
+    let mut all = HashSet::new();
+    for (i, p) in ROUND.iter().enumerate() {
+        let group = done(vm, k).group.clone();
+        let p = props::id(p);
+        let last = found(&group.hits, &[Name::Long(p)]).pop();
+        let Some(Val::Var(t) | Val::Pending(_, t)) = last.map(|f| f.val) else {
+            continue;
+        };
+        // Each with the one that leads to it.
+        let mut way: Vec<(Rc<str>, usize)> = Vec::new();
+        way.extend(named(&t).into_iter().map(|n| (n, usize::MAX)));
+        let mut met: HashSet<Rc<str>> = way.iter().map(|w| w.0.clone()).collect();
+        let mut at = 0;
+        while let Some((n, _)) = way.get(at).cloned() {
+            if let Some(f) = said.get(&n) {
+                for x in named(f.val.shown()) {
+                    if met.insert(x.clone()) {
+                        way.push((x, at));
+                    }
+                }
+            }
+            at += 1;
+        }
+        for j in 0..way.len() {
+            let mut back = |b: &(Rc<str>, String)| b.0 == way[j].0 && hangs(&b.1, i == 1);
+            if !by_font.iter().any(&mut back) {
+                continue;
+            }
+            out[i] = true;
+            let mut j = j;
+            while let Some((n, from)) = way.get(j) {
+                if said.contains_key(n) {
+                    all.insert(n.clone());
+                }
+                j = *from;
+            }
+        }
+    }
+    (out, all)
+}
+/// Tells also which of them are lengths by the font in `env`, with what they
+/// said. What they
 /// hang on of what is further out goes into `asked`.
+#[allow(clippy::too_many_arguments)]
 fn own_customs(
+    vm: &mut Vm,
+    k: Key,
     hits: &[Hit],
     known: &Rc<Known>,
     up: Option<Rc<Customs>>,
     env: &Env,
     mut asked: Option<&mut HashSet<Rc<str>>>,
-) -> (Rc<Customs>, bool) {
+    round: &HashSet<Rc<str>>,
+) -> (Rc<Customs>, Vec<(Rc<str>, String)>) {
     // There may be hundreds of them, so all are looked for at once.
     let mut open: HashMap<Rc<str>, Vec<Found>> = HashMap::new();
     for h in hits {
@@ -1323,13 +1674,13 @@ fn own_customs(
         });
     }
     if let (Some(u), true) = (&up, open.is_empty()) {
-        return (u.taken_over(), false);
+        return (u.taken_over(), Vec::new());
     }
     for all in open.values_mut() {
         all.sort_by_key(|f| f.weight);
     }
     let mut map = Customs::within(up.as_ref(), known);
-    let mut by_font = false;
+    let mut by_font = Vec::new();
     let up = up.unwrap_or_default();
     // Those that others need come first. What goes round in a circle is
     // nothing: `low` is the outermost one on the way that one leads back to,
@@ -1367,15 +1718,32 @@ fn own_customs(
                     if let Some(asked) = asked.as_mut().filter(|_| !is_own.contains(x)) {
                         asked.insert(x.into());
                     }
-                    map.get(x).map_or(Look::Missing, Look::Is)
+                    map.look(x)
                 }
             };
+            let mut told = false;
             let done = match all.last().map(|f| &f.val) {
+                _ if round.contains(&n) => Custom::Initial,
                 // Nothing is left once all that counted was reverted.
                 None => Custom::Unset,
+                // White space that was written is something, while a function
+                // may come to nothing at all.
+                Some(Val::Text(t)) if t.is_empty() => Custom::Is(" ".into()),
                 Some(Val::Text(t)) => read_custom(t, || t.clone()),
-                Some(v) => match fill(v.shown(), &mut look) {
-                    Ok(t) => read_custom(t.trim(), || t.trim().into()),
+                Some(v) => match (Here {
+                    vm: &mut *vm,
+                    k,
+                    by: By::Env(env),
+                    look: &mut look,
+                })
+                .fill(v.shown())
+                {
+                    Ok(f) => {
+                        told = f.told;
+                        // What a function gives may end with white space.
+                        let t = f.text.trim_start();
+                        read_custom(t, || t.into())
+                    }
                     Err(Stop::Nothing) => Custom::Nothing,
                     Err(Stop::Needs(x)) => {
                         stack[here].1 = low;
@@ -1423,14 +1791,20 @@ fn own_customs(
                 Custom::Nothing => fall_back(&mut map, &up, known, &n),
                 Custom::Is(t) => {
                     let t = match reg.filter(|r| !r.is_open()) {
-                        Some(r) => r.read(&t).map(|t| {
-                            by_font |= hangs_on_font(&t);
-                            typed(&t, env).into()
+                        Some(r) => r.read(&t).map(|(read, is)| {
+                            if hangs_on_font(&t) {
+                                by_font.push((n.clone(), t.to_string()));
+                            }
+                            let t = with_places(vm, k, read);
+                            typed(&t, is, env).into()
                         }),
                         None => Some(t),
                     };
                     match t {
-                        Some(t) => map.set(n.clone(), Some(t)),
+                        Some(t) => {
+                            map.tell(&n, told);
+                            map.set(n.clone(), Some(t));
+                        }
                         None => fall_back(&mut map, &up, known, &n),
                     }
                 }
@@ -1479,14 +1853,17 @@ fn go_back(all: &mut Vec<Found>, word: &str) {
 }
 /// The value of a property whose own cannot be used.
 fn fall_back(map: &mut Customs, up: &Customs, known: &Known, n: &Rc<str>) {
+    // Without a type there is nothing it could be instead.
+    if known.find(n).is_some_and(Registered::is_open) {
+        return map.set(n.clone(), None);
+    }
     match (known.find(n).filter(|r| r.inherits), up.get(n)) {
         (Some(_), Some(v)) => map.set(n.clone(), Some(v)),
         _ => initial_custom(map, known, n),
     }
 }
 fn initial_custom(map: &mut Customs, known: &Known, n: &Rc<str>) {
-    let start = known.find(n).and_then(|r| r.initial.clone());
-    map.set(n.clone(), start.map(Rc::from));
+    map.set(n.clone(), known.start(n));
 }
 /// Whether there is a length in it that the font of an element decides.
 fn hangs_on_font(t: &str) -> bool {
@@ -1513,8 +1890,25 @@ fn hangs_on_outer(t: &str) -> bool {
     })
 }
 /// What a value with a type comes to.
-fn typed(text: &str, env: &Env) -> String {
+fn typed(text: &str, is: Is, env: &Env) -> String {
+    if matches!(is, Is::Word | Is::Text) {
+        return text.into();
+    }
     let t = super::grammar::resolve_math(text, env);
+    if is == Is::Whole {
+        let whole = |w: &str| match w.trim_end_matches(',').parse::<f64>() {
+            Ok(n) => {
+                let end = if w.ends_with(',') { "," } else { "" };
+                super::value::number((n + 0.5).floor()) + end
+            }
+            Err(_) => w.into(),
+        };
+        return t.split(' ').map(whole).collect::<Vec<_>>().join(" ");
+    }
+    // These are other ones where another color is around.
+    if t.contains("currentcolor") || t.contains("light-dark(") {
+        return t;
+    }
     let around = Around {
         current: BLACK,
         dark: false,
@@ -1526,6 +1920,29 @@ pub fn custom(vm: &mut Vm, k: Key, name: &str) -> Option<Rc<str>> {
     fresh(vm);
     base(vm, k);
     customs(vm, k).get(name)
+}
+/// The parts of the value of a custom property with a type, `None` for one
+/// without.
+pub fn custom_items(vm: &mut Vm, k: Key, name: &str, text: &str) -> Option<(Vec<String>, Is)> {
+    registered(vm, k).find(name)?.items(text)
+}
+/// The same as a script gets to see it, with all colors as they are here.
+pub fn custom_shown(vm: &mut Vm, k: Key, name: &str) -> String {
+    let v = custom(vm, k, name).unwrap_or_default();
+    let has = |w: &str| v.contains(w);
+    if !(has("currentcolor") || has("light-dark(")) {
+        return v.to_string();
+    }
+    let known = registered(vm, k);
+    if known.find(name).is_none_or(Registered::is_open) {
+        return v.to_string();
+    }
+    let b = base(vm, k);
+    let around = Around {
+        current: b.color,
+        dark: b.dark,
+    };
+    compute::colors(&v, &around)
 }
 pub fn custom_names(vm: &mut Vm, k: Key) -> Vec<Rc<str>> {
     fresh(vm);
@@ -1578,6 +1995,7 @@ fn plain_env(vm: &mut Vm, n: NodeId) -> Env {
         letters: Default::default(),
         root_letters: Default::default(),
         around: [o.width, o.height],
+        vertical: false,
     }
 }
 pub fn base(vm: &mut Vm, k: Key) -> Rc<Base> {
@@ -1700,7 +2118,10 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
         env.rlh = env.lh / zoom;
     }
     let weight = match given("font-weight") {
-        Some(Some(t)) => compute::font_weight(&t, up.map_or(400.0, |b| b.weight)),
+        Some(Some(t)) => {
+            let t = super::grammar::resolve_math(&t, outer);
+            compute::font_weight(&t, up.map_or(400.0, |b| b.weight))
+        }
         Some(None) => 400.0,
         None => up.map_or(400.0, |b| b.weight),
     };
@@ -1734,13 +2155,24 @@ fn outer_env(vm: &mut Vm, k: Key) -> (Option<Rc<Base>>, Env) {
     (up, outer)
 }
 fn own_base(vm: &mut Vm, k: Key) -> Base {
-    let (up, outer) = outer_env(vm, k);
+    let (up, mut outer) = outer_env(vm, k);
     // These are about no side of the box, so nothing asks for this base.
     let given = |vm: &mut Vm, name: &str| match raw(vm, k, props::id(name)) {
         Raw::Given(t, _) => Some(Some(t)),
         Raw::Initial => Some(None),
         Raw::Inherit => None,
     };
+    let word = |vm: &mut Vm, name: &str| given(vm, name).map(|t| t.unwrap_or_default());
+    let mut mode = up.as_ref().map_or(Mode::default(), |b| b.mode);
+    if let Some(w) = word(vm, "writing-mode") {
+        mode.vertical = !matches!(&*w, "" | "horizontal-tb");
+        mode.block_from_far = matches!(&*w, "vertical-rl" | "sideways-rl");
+        mode.upward = &*w == "sideways-lr";
+    }
+    if let Some(d) = word(vm, "direction") {
+        mode.right_to_left = &*d == "rtl";
+    }
+    outer.vertical = mode.vertical;
     let (env, lines, font) = own_font(vm, k, up.as_deref(), &outer);
     let prefers = super::watch::screen(vm).dark;
     let dark = match given(vm, "color-scheme") {
@@ -1761,16 +2193,6 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         Some(None) => BLACK,
         None => around.current,
     };
-    let word = |vm: &mut Vm, name: &str| given(vm, name).map(|t| t.unwrap_or_default());
-    let mut mode = up.as_ref().map_or(Mode::default(), |b| b.mode);
-    if let Some(w) = word(vm, "writing-mode") {
-        mode.vertical = !matches!(&*w, "" | "horizontal-tb");
-        mode.block_from_far = matches!(&*w, "vertical-rl" | "sideways-rl");
-        mode.upward = &*w == "sideways-lr";
-    }
-    if let Some(d) = word(vm, "direction") {
-        mode.right_to_left = &*d == "rtl";
-    }
     Base {
         env,
         color,
@@ -1880,7 +2302,7 @@ fn own_value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
         };
         let b = base(vm, at);
         let (t, from): (Rc<str>, Rc<str>) = match own {
-            Some((t, from)) => (t, from),
+            Some((t, from)) => (by_outer_font(vm, at, p, t, &b.env), from),
             None => (props::long(p).initial.into(), "".into()),
         };
         let v: Rc<str> = compute::value(vm, at, p, &t, &from, &b).into();
@@ -1893,6 +2315,25 @@ fn own_value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
         done(vm, t).keep(p, last.clone());
     }
     last
+}
+/// What says something of the font itself goes by the one further out, and how
+/// high lines are by that of those.
+fn by_outer_font(vm: &mut Vm, k: Key, p: u16, t: Rc<str>, own: &Env) -> Rc<str> {
+    let name = props::long(p).name;
+    let env = match name {
+        "line-height" if t.contains("lh") => {
+            let outer = outer_env(vm, k).1;
+            let is_root = above(vm, k).is_none();
+            Env {
+                lh: outer.lh,
+                rlh: if is_root { outer.rlh } else { own.rlh },
+                ..*own
+            }
+        }
+        _ if name.starts_with("font-") && t.contains('(') => outer_env(vm, k).1,
+        _ => return t,
+    };
+    super::grammar::resolve_math(&t, &env).into()
 }
 /// A value as it was declared, where it takes nothing over any more.
 pub fn given(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
