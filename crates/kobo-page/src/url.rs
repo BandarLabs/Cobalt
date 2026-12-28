@@ -15,6 +15,39 @@ pub enum Host {
     Opaque(String),
     Empty,
 }
+impl Host {
+    /// Whether this is a machine on the reader's own network. Those often trust
+    /// whoever can reach them, which a page from elsewhere now could.
+    pub fn is_nearby(&self) -> bool {
+        match self {
+            Host::V4(n) => {
+                let ip = std::net::Ipv4Addr::from(*n);
+                let [a, b, ..] = ip.octets();
+                ip.is_private()
+                    || ip.is_loopback()
+                    || ip.is_link_local()
+                    || ip.is_broadcast()
+                    || ip.is_multicast()
+                    || a == 0
+                    || (a == 100 && (64..128).contains(&b))
+            }
+            Host::Domain(name) => {
+                let name = name.trim_end_matches('.').to_ascii_lowercase();
+                let ends = [
+                    ".local",
+                    ".lan",
+                    ".home",
+                    ".internal",
+                    ".localhost",
+                    ".home.arpa",
+                ];
+                !name.contains('.') || ends.iter().any(|end| name.ends_with(end))
+            }
+            // No site has only such an address for a name, and homes have them.
+            _ => true,
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Path {
