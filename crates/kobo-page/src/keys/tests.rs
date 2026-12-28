@@ -192,8 +192,8 @@ fn keys_travel_in_other_keys() {
     assert_eq!(
         told(script),
         "1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5 00112233445566778899aabbccddeeff \
-         {\"kty\":\"oct\",\"k\":\"ABEiM0RVZneImaq7zN3u_w\",\"alg\":\"A128CBC\",\
-         \"key_ops\":[\"decrypt\"],\"ext\":true}"
+         {\"alg\":\"A128CBC\",\"ext\":true,\"k\":\"ABEiM0RVZneImaq7zN3u_w\",\
+         \"key_ops\":[\"decrypt\"],\"kty\":\"oct\"}"
     );
 }
 
@@ -208,11 +208,40 @@ fn a_key_does_only_what_it_was_made_for() {
          await bad(s.generateKey({ name: 'AES-GCM', length: 100 }, true, ['encrypt'])); \
          await bad(s.importKey('raw', iv, 'AES-GCM', true, ['encrypt'])); \
          await bad(s.importKey('raw', iv, 'PBKDF2', false, ['fly'])); \
+         await bad(s.importKey('raw', iv, 'PBKDF2', false, ['encapsulateKey'])); \
          const c = structuredClone(k); say(c instanceof CryptoKey && c.extractable); \
          say((await s.encrypt({ name: 'AES-GCM', iv }, c, iv)).byteLength);";
     assert_eq!(
         told(script),
         "InvalidAccessError InvalidAccessError InvalidAccessError NotSupportedError SyntaxError \
-         OperationError DataError TypeError false 28"
+         OperationError DataError TypeError SyntaxError false 28"
     );
+}
+
+#[test]
+fn data_is_taken_as_it_is_once_the_algorithm_has_been_read() {
+    let script = "const k = await s.importKey('raw', new Uint8Array(16), 'AES-GCM', true, ['encrypt']); \
+         const iv = new Uint8Array(12), d = new Uint8Array(4), e = new Uint8Array(4).fill(7); \
+         const plain = async d => hex(await s.encrypt({ name: 'AES-GCM', iv }, k, d)); \
+         const p = s.encrypt({ name: 'AES-GCM', get iv() { d.fill(7); return iv } }, k, d); \
+         d.fill(9); say(hex(await p) == await plain(e)); \
+         const gone = new Uint8Array(4); \
+         const q = s.encrypt({ get name() { structuredClone(gone, { transfer: [gone.buffer] }); \
+         return 'AES-GCM' }, iv }, k, gone); say((await q).byteLength); \
+         Object.prototype.toJSON = () => say('seen'); \
+         say((await s.wrapKey('jwk', k, await s.importKey('raw', d.buffer.transfer(16), 'AES-GCM', false, \
+         ['wrapKey']), { name: 'AES-GCM', iv })).byteLength)";
+    assert_eq!(told(script), "true 16 107");
+}
+
+#[test]
+fn a_key_for_hmac_may_end_within_a_byte() {
+    let script = "const a = { name: 'HMAC', hash: 'SHA-256', length: 12 }; \
+         const k = await s.importKey('raw', un('ffff'), a, true, ['sign']); \
+         say(k.algorithm.length + hex(await s.exportKey('raw', k))); \
+         await s.importKey('raw', un('ff'), a, true, ['sign']).catch(e => say(e.name)); \
+         say(hex(await s.exportKey('raw', await s.generateKey(a, true, ['sign']))).at(-1)); \
+         await s.importKey('jwk', { kty: 'oct', k: 'AAAA', key_ops: ['sign', 'sign'] }, \
+         { name: 'HMAC', hash: 'SHA-1' }, true, ['sign']).catch(e => say(e.name))";
+    assert_eq!(told(script), "12fff0 DataError 0 DataError");
 }

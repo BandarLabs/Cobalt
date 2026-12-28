@@ -42,6 +42,13 @@ impl Curve {
             Curve::P384 => "P-384",
         }
     }
+    /// What a signature with it is called in a JSON Web Key.
+    pub fn signs_as(self) -> &'static str {
+        match self {
+            Curve::P256 => "ES256",
+            Curve::P384 => "ES384",
+        }
+    }
     /// Bytes in a number.
     pub fn size(self) -> usize {
         match self {
