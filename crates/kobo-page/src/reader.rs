@@ -453,6 +453,9 @@ pub fn finish_loading(vm: &mut Vm) -> Res<bool> {
             if page(vm).scripts.has_deferred() {
                 return crate::script::run_deferred(vm);
             }
+            if crate::css::sheets::holds_end(vm) {
+                return Ok(false);
+            }
             readers(vm).stage = Stage::Telling;
             crate::task::queue(vm, tell_content, Value::UNDEFINED);
             Ok(true)
