@@ -906,17 +906,24 @@ impl Painter<'_, '_> {
         // If that is broken off, so is this one at its next step, and nobody
         // is given what has come out, see `LivePage::unless`.
         _ = p.run();
-        let has_ground = p.canvas.is_some();
+        let own = p.canvas.map(|id| p.skin(id).background);
         let scene = p.done();
+        // The page around it is seen through a frame, as far as the document
+        // in it leaves room for that. One that is light in a dark page, or the
+        // other way round, would not be legible then, so it has its paper.
+        let root = page(self.vm).dom.document_element(doc);
+        let is_dark = |vm: &mut kobo_js::Vm, n| cascade::base(vm, (n, 0)).dark;
+        let is_alike = root.is_none_or(|root| is_dark(self.vm, root) == is_dark(self.vm, n));
+        let ground = if is_alike { own } else { Some(scene.ground) };
         let [x, y] = r.at;
         self.push(Item::layer(Layer {
             clip: Some(f.shape(&Skin::plain(), Area::Content)),
             ..Layer::default()
         }));
-        if has_ground {
+        if let Some(ground) = ground.filter(|g| !super::read::is_clear(*g)) {
             self.push(Item::Fill {
                 shape: boxes::plain(r),
-                brush: Brush::Solid(scene.ground),
+                brush: Brush::Solid(ground),
             });
         }
         self.push(Item::layer(Layer {
