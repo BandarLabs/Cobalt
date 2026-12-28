@@ -165,15 +165,43 @@ static KEYFRAME_EFFECT: Interface = Interface {
     name: "KeyframeEffect",
     make: Some((2, |vm, c| {
         let (target, frames, options) = (c.arg(vm, 0), c.arg(vm, 1), c.arg(vm, 2));
-        let data = new_effect(vm, target, frames, options)?;
+        let beside = part_asked_for(vm, options)?;
+        let mut data = new_effect(vm, target, frames, options)?;
+        data.beside = beside;
         construct(vm, c, &KEYFRAME_EFFECT, data)
     })),
     attrs: &[
-        ro("target", |vm, c| Ok(effect(vm, c.this)?.target)),
-        ro("pseudoElement", |vm, c| {
-            let beside = effect(vm, c.this)?.beside.clone();
-            Ok(beside.map_or(Value::NULL, |t| vm.new_str(&t)))
-        }),
+        rw(
+            "target",
+            |vm, c| Ok(effect(vm, c.this)?.target),
+            |vm, c| {
+                effect(vm, c.this)?;
+                let mut v = c.arg(vm, 0);
+                if v.is_nullish() {
+                    v = Value::NULL;
+                } else {
+                    conv::element(vm, v)?;
+                }
+                effect(vm, c.this)?.target = v;
+                show(vm);
+                Ok(Value::UNDEFINED)
+            },
+        ),
+        rw(
+            "pseudoElement",
+            |vm, c| {
+                let beside = effect(vm, c.this)?.beside.clone();
+                Ok(beside.map_or(Value::NULL, |t| vm.new_str(&t)))
+            },
+            |vm, c| {
+                effect(vm, c.this)?;
+                let v = c.arg(vm, 0);
+                let beside = part_named(vm, v)?;
+                effect(vm, c.this)?.beside = beside;
+                show(vm);
+                Ok(Value::UNDEFINED)
+            },
+        ),
     ],
     methods: &[
         op("getKeyframes", 0, |vm, c| {
@@ -574,9 +602,15 @@ fn part_asked_for(vm: &mut Vm, options: Value) -> Res<Option<Rc<str>>> {
     if !options.is_object() {
         return Ok(None);
     }
-    let Some(v) = conv::member(vm, options, "pseudoElement")?.filter(|v| !v.is_nullish()) else {
+    match conv::member(vm, options, "pseudoElement")? {
+        Some(v) => part_named(vm, v),
+        None => Ok(None),
+    }
+}
+fn part_named(vm: &mut Vm, v: Value) -> Res<Option<Rc<str>>> {
+    if v.is_nullish() {
         return Ok(None);
-    };
+    }
     let t = conv::text(vm, v)?.to_str().to_string();
     match crate::css::style::part_named(&t).filter(|_| t.starts_with(':')) {
         Some(e) => Ok(Some(e.to_string().into())),
@@ -1151,5 +1185,20 @@ mod tests {
         assert_eq!(p.eval(code).as_deref(), Ok("0.5,0,1"));
         p.run(Duration::from_secs(2));
         assert_eq!(p.eval("seen.join()").as_deref(), Ok("0.5,0,1,0"));
+    }
+
+    #[test]
+    fn an_effect_moves_what_a_script_gives_it_later() {
+        let mut p = page();
+        let code = "x.style.opacity = 0; const o = () => getComputedStyle(x).opacity;
+             const e = new KeyframeEffect(null, {opacity: [0, 0.5]}, {duration: 1, fill: 'both'});
+             const a = new Animation(e); a.play(); a.finish(); const seen = [o()];
+             e.target = x; seen.push(o()); e.pseudoElement = '::BEFORE';
+             seen.push(o(), e.pseudoElement); e.pseudoElement = null; seen.push(o());
+             for (const wrong of [() => e.target = 1, () => e.pseudoElement = 'before'])
+                 try { wrong(); } catch (x) { seen.push(x.name); }
+             seen.join()";
+        let seen = "0,0.5,0,::before,0.5,TypeError,SyntaxError";
+        assert_eq!(p.eval(code).as_deref(), Ok(seen));
     }
 }
