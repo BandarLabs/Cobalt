@@ -440,7 +440,9 @@ const EXTRA: &[(&str, &str)] = &[
 /// pointers and bars for scrolling are not among them: there is nothing here
 /// that they would change, and what a page does in their place only costs time.
 /// Nor is `margin-trim`: a common toolkit tells by it which browsers do not know
-/// `@property`, and gives those dozens of variables for each element.
+/// `@property`, and gives those dozens of variables for each element. Nor is
+/// `resize`, though no box has a corner to pull at: the sign for one in a field
+/// goes by it.
 const IDLE: &[&str] = &[
     "baseline-source",
     "font-palette",
@@ -460,7 +462,6 @@ const IDLE: &[&str] = &[
     "overflow-anchor",
     "overflow-clip-margin",
     "position-visibility",
-    "resize",
     "ruby-align",
     "ruby-position",
     "shape-image-threshold",
