@@ -325,6 +325,11 @@ const url = "http://127.0.0.1:7800/";
     assert(!calls.some(([p, v]) => v.what === "updates.now"));
     await go("apps");
     await page.locator(".shelf").first().waitFor();
+    // Dragging a catalog entry inside the window is not an article transfer.
+    const tiles = page.locator(".tile a");
+    await tiles.first().dragTo(tiles.nth(1));
+    assert.equal(new URL(page.url()).hash, "#apps");
+    assert(!calls.some(([path]) => path === "/api/send/address"));
     await click("Updates");
     assert.equal(await page.locator(".tile").count(), 2);
     await page.fill("#find-app", "birds");
@@ -381,6 +386,17 @@ const url = "http://127.0.0.1:7800/";
     assert(calls.some(([p, v]) => p === "/api/send/start" && v.resend && v.reader === other.name && !v.later));
     assert.equal(await send.getByRole("button", { name: "Check and resend…" }).count(), 0);
     await click("Send another file");
+    // A web link dropped outside the Send screen still goes to the reader.
+    await go("apps");
+    const dropped = page.waitForResponse("**/api/send/address");
+    await page.locator("#place-apps").evaluate((target) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.setData("text/uri-list", "https://example.org/drop");
+      target.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+    });
+    assert.equal((await dropped).request().postDataJSON().url, "https://example.org/drop");
+    assert.equal(new URL(page.url()).hash, "#send");
+    await page.locator("#place-send .drop button:enabled").waitFor();
     for (const width of [390, 760, 820, 1140]) {
       await page.setViewportSize({ width, height: 820 });
       for (const hash of [

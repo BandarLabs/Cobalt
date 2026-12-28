@@ -2292,8 +2292,13 @@ addEventListener("drop", event => {
   if (!acceptsDrop(event)) return;
   event.preventDefault();
   if (view.lost) return;
-  location.hash = "send";
   const { files } = event.dataTransfer;
+  const links = event.dataTransfer.getData("text/uri-list").split(/\r?\n/).filter(line => line && !line.startsWith("#"));
+  const wanted = webAddress(links[0] || event.dataTransfer.getData("text/plain"));
+  // Browsers also offer our own navigation links as draggable URLs.
+  // Ignore those before switching screens or starting an article transfer.
+  if (!files.length && wanted.address.startsWith(location.origin + "/")) return;
+  location.hash = "send";
   const { file, job, starting } = view.send;
   const warn = text => dropProblem.replaceChildren(note(text, true));
   if (!selected()) return warn("Set up a reader first, then drop the file or article again.");
@@ -2301,9 +2306,7 @@ addEventListener("drop", event => {
   if (files.length > 1) return warn("Drop one file at a time.");
   dropProblem.replaceChildren();
   if (files.length) return receive(files[0]);
-  const links = event.dataTransfer.getData("text/uri-list").split(/\r?\n/).filter(line => line && !line.startsWith("#"));
   if (links.length > 1) return warn("Drop one link at a time.");
-  const wanted = webAddress(links[0] || event.dataTransfer.getData("text/plain"));
   if (!wanted.address) return warn(wanted.problem || "Drop a file or an article link.");
   if (address.value && address.value !== wanted.address) return warn("Clear the current article link before dropping another one.");
   address.value = wanted.address;
