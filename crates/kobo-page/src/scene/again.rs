@@ -78,6 +78,8 @@ pub fn again(vm: &mut Vm, fonts: &FontBook, last: &Scene) -> Option<Scene> {
                 return None;
             };
             (l.stick, l.apart) = (old.stick, old.apart);
+            // What stays in its place is on the sheet of all that does.
+            l.mover = if at.sink == 0 { l.mover } else { 0 };
             **old = l;
         }
         Some(scene)
