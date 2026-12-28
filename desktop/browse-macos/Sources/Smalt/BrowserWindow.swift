@@ -865,7 +865,7 @@ extension BrowserWindow {
     }
     func counted(_ then: @escaping (String) -> Void) {
         numbers.append { all in
-            then(["loaded", "rest", "scripts", "longest", "peak", "asked", "left out", "failed", "waits", "console"].compactMap { k in all[k].map { "\(k): \($0.prefix(1500))" } }.joined(separator: "\n"))
+            then(["first", "loaded", "rest", "scripts", "layout", "paint", "stood", "frames", "longest", "processor", "peak", "asked", "left out", "failed", "waits", "console"].compactMap { k in all[k].map { "\(k): \($0.prefix(1500))" } }.joined(separator: "\n"))
         }
         page.send("q", [])
     }

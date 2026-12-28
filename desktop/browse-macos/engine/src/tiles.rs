@@ -5,6 +5,7 @@
 //! tiles that it sees come, and then the plan that they belong to. Until that
 //! one is there it goes on with the old one.
 
+use super::photos::{named, swap, Photos};
 use super::plates::{split, Plate, Way};
 use super::{say, used, View};
 use crate::wire::Msg;
@@ -21,7 +22,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// How high a tile is in dots.
-const HIGH: i32 = 512;
+pub(super) const HIGH: i32 = 512;
 /// Bytes that the tiles of a page may take in the window before it says more
 /// of it.
 const ROOM: usize = 160 << 20;
@@ -34,8 +35,8 @@ struct Have {
     /// Left, top, width and height in dots of its sheet.
     at: [i32; 4],
     mark: u64,
-    /// A picture in it has not come yet.
-    lacks: bool,
+    /// So many pictures in it have not come yet.
+    lacks: usize,
     /// The page looks otherwise there now.
     old: bool,
     /// Only in these rows of it, if that is known.
@@ -76,7 +77,7 @@ pub struct Tiles {
     looked: Option<Instant>,
     is_locked: bool,
     marks: String,
-    /// All that was wanted is there.
+    /// All that was wanted is there, or has to wait for its pictures.
     rests: bool,
 }
 impl Default for Tiles {
@@ -116,6 +117,33 @@ struct Made {
 impl Tiles {
     pub fn plates(&self) -> &[Plate] {
         &self.plates
+    }
+    pub fn has_work(&mut self) {
+        self.rests = false;
+    }
+    /// Whether a tile on the screen was painted without all of its pictures.
+    pub fn lacks_some(&self, top: f32) -> bool {
+        if self.have.values().all(|h| h.lacks == 0) {
+            return false;
+        }
+        self.plates.iter().any(|p| {
+            let mut rows = self.rows(p, top, 0.0, 0.0);
+            rows.any(|r| self.have.get(&(p.id, r)).is_some_and(|h| h.lacks > 0))
+        })
+    }
+    /// Has those painted again that would get more of their pictures now.
+    pub fn finds_filled(&mut self, photos: &Photos) {
+        let scale = self.scale;
+        for (place, h) in self.have.iter_mut().filter(|h| h.1.lacks > 0) {
+            let Some(p) = self.plates.iter().find(|p| p.id == place.0) else {
+                continue;
+            };
+            let row = [place.1, place.1 + 1].map(|r| (r * HIGH) as f32 / scale);
+            if photos.lacks(p, row) < h.lacks {
+                h.old = true;
+                self.rests = false;
+            }
+        }
     }
     pub fn goes_to(&mut self, y: f32) {
         self.go = Some(Go::To(y));
@@ -247,7 +275,7 @@ impl Tiles {
             };
             let (top, bottom) = (place.1 as f32 * high, (place.1 + 1) as f32 * high);
             let before = std::mem::replace(&mut h.old, true).then(|| h.news.take());
-            if h.is_whole && !h.lacks && before != Some(None) && at == h.at {
+            if h.is_whole && h.lacks == 0 && before != Some(None) && at == h.at {
                 if !looks_the_same(was, is, top, bottom) {
                     let window = window(at, scale);
                     let [old, new] = [was, is].map(|p| (&p.scene, &p.bands));
@@ -263,7 +291,7 @@ impl Tiles {
             }
             h.old = before.is_some()
                 || (at != h.at && is.is_clear && !fits(at, h.at))
-                || (news && h.lacks)
+                || (news && h.lacks > 0)
                 || !looks_the_same(was, is, top, bottom);
             true
         });
@@ -322,24 +350,6 @@ fn has_same_pictures(a: &Plate, b: &Plate, top: f32, bottom: f32) -> bool {
     };
     all(a) == all(b)
 }
-/// Whether pictures are to be seen between two heights that have not come yet.
-fn lacks_pictures(p: &Plate, top: f32, bottom: f32) -> bool {
-    p.bands.between(top, bottom).into_iter().any(|i| {
-        let i = i as usize;
-        matches!(&p.scene.items[i], Item::Image { image, .. } if image.rgba.is_empty())
-            && named(&p.scene, i).is_some()
-    })
-}
-/// The address of a picture whose pixels are elsewhere.
-fn named(s: &Scene, item: usize) -> Option<&str> {
-    if !matches!(s.items[item], Item::Image { .. }) {
-        return None;
-    }
-    // They are in the order of the items.
-    let at = s.pictures.binary_search_by_key(&item, |p| p.item).ok()?;
-    Some(&s.pictures[at].address)
-}
-
 /// A number that is another one for almost any other bytes.
 fn mark(form: &str, b: &[u8]) -> u64 {
     let add = |h: &mut u64, v: u64| {
@@ -441,21 +451,25 @@ fn paint(
     p.scene = was;
     let (w, x) = ((left + wide) as usize, left as usize);
     let rows = black.chunks_exact(w * 3).zip(white.chunks_exact(w * 3));
-    let mut data = Vec::with_capacity(wide as usize * high as usize * 4);
+    let row = wide as usize * 4;
+    let mut data = vec![0; row * high as usize];
     // The part that has something in it.
     let (mut l, mut r, mut t, mut b) = (usize::MAX, 0, usize::MAX, 0);
-    for (y, (dark, light)) in rows.enumerate() {
-        let dots = dark[x * 3..].chunks_exact(3);
-        for (n, (d, e)) in dots.zip(light[x * 3..].chunks_exact(3)).enumerate() {
-            let through = (0..3).map(|i| e[i].saturating_sub(d[i])).max();
-            let alpha = 255 - through.unwrap_or(0);
+    for (y, ((dark, light), out)) in rows.zip(data.chunks_exact_mut(row)).enumerate() {
+        let dots = dark[x * 3..]
+            .chunks_exact(3)
+            .zip(light[x * 3..].chunks_exact(3));
+        for ((d, e), o) in dots.zip(out.chunks_exact_mut(4)) {
+            let through = [0, 1, 2].map(|i| e[i].saturating_sub(d[i]));
+            let alpha = 255 - through[0].max(through[1]).max(through[2]);
             // Never lighter than it covers.
-            data.extend(d.iter().map(|v| (*v).min(alpha)));
-            data.push(alpha);
-            if alpha > 0 {
-                (l, r) = (l.min(n), r.max(n + 1));
-                (t, b) = (t.min(y), y + 1);
-            }
+            o.copy_from_slice(&[d[0].min(alpha), d[1].min(alpha), d[2].min(alpha), alpha]);
+        }
+        let is_there = |o: &[u8]| o[3] > 0;
+        if let Some(first) = out.chunks_exact(4).position(is_there) {
+            let last = out.chunks_exact(4).rposition(is_there).unwrap_or(first);
+            (l, r) = (l.min(first), r.max(last + 1));
+            (t, b) = (t.min(y), y + 1);
         }
     }
     if r <= l {
@@ -466,9 +480,14 @@ fn paint(
             data: Vec::new(),
         };
     }
-    let row = wide as usize * 4;
-    let cut = data.chunks_exact(row).take(b).skip(t);
-    let data: Vec<u8> = cut.flat_map(|d| &d[l * 4..r * 4]).copied().collect();
+    let is_all = (l, r, t, b) == (0, wide as usize, 0, high as usize);
+    let data = match is_all {
+        true => data,
+        false => {
+            let cut = data.chunks_exact(row).take(b).skip(t);
+            cut.map(|d| &d[l * 4..r * 4]).collect::<Vec<_>>().concat()
+        }
+    };
     Made {
         place,
         at: [
@@ -564,7 +583,7 @@ impl View {
             false => high * 0.5,
         };
         while let Some(place) = self.tiles.next(self.top, near, near) {
-            self.paints(place);
+            self.paints(place, true);
         }
         let mut gone = self.tiles.far_away(self.top);
         self.tiles.have.retain(|place, h| {
@@ -587,7 +606,11 @@ impl View {
     /// Paints some of what will be seen soon. Not for long, as the page has
     /// other things to do.
     pub(super) fn paints_ahead(&mut self) {
-        if !self.tiles.has_more() || !self.shown || self.moved || self.touched {
+        if !self.tiles.on || !self.shown || self.moved || self.touched {
+            return;
+        }
+        self.hears_of_pictures();
+        if !self.tiles.has_more() {
             return;
         }
         let (start, before) = (Instant::now(), used());
@@ -604,13 +627,15 @@ impl View {
         while start.elapsed() < most {
             // What is on the screen first, whatever its sheet.
             let [above, below] = self.tiles.ahead();
-            let next = { self.tiles.next(self.top, 0.0, 0.0) }
-                .or_else(|| self.tiles.next(self.top, above, below));
-            let Some(place) = next else {
+            let seen = self.tiles.next(self.top, 0.0, 0.0);
+            let next = match seen.is_none() && self.awaits_the_screen() {
+                true => None,
+                false => seen.or_else(|| self.tiles.next(self.top, above, below)),
+            };
+            if next.is_none_or(|place| !self.paints(place, seen.is_some())) {
                 self.tiles.rests = true;
                 break;
-            };
-            self.paints(place);
+            }
         }
         self.numbers.paint += used() - before;
     }
@@ -627,15 +652,11 @@ impl View {
         let (scale, at) = (self.tiles.scale, have.at);
         let fonts = self.p.fonts();
         let plate = &mut self.tiles.plates[sheet];
-        let has_pictures = !plate.scene.pictures.is_empty();
-        let mut lacks = false;
+        let all = [at[1], at[1] + at[3]].map(|y| y as f32 / scale);
+        let lacks = self.photos.lacks(plate, all);
+        let was = self.photos.put_in(plate, all);
         for r in rows {
             let (top, high) = (at[1] + r.start, r.end - r.start);
-            if has_pictures {
-                let (from, to) = (top as f32 / scale, (top + high) as f32 / scale);
-                self.p.develop(&mut plate.scene, from, to);
-                lacks |= lacks_pictures(plate, from, to);
-            }
             let window = window(at, scale);
             let data = self
                 .painter
@@ -651,35 +672,35 @@ impl View {
             }
             say(&m.with("part").with(data));
         }
-        if has_pictures {
-            self.p.develop(&mut plate.scene, -2e9, -1e9);
-        }
+        swap(plate, was);
         (have.old, have.lacks) = (false, lacks);
         true
     }
-    fn paints(&mut self, place: Place) {
+    /// False if that has to wait: nobody sees it yet, and it lacks pictures that
+    /// are being decoded.
+    fn paints(&mut self, place: Place, is_seen: bool) -> bool {
         let scale = self.tiles.scale;
         let fonts = self.p.fonts();
         let Some(n) = self.tiles.plates.iter().position(|p| p.id == place.0) else {
-            return;
+            return true;
         };
         let at = self.tiles.part(&self.tiles.plates[n], place.1);
         let at = at.unwrap_or([0, place.1 * HIGH, 1, 1]);
+        let all = [at[1], at[1] + at[3]].map(|y| y as f32 / scale);
+        if !self.tiles.plates[n].scene.pictures.is_empty() {
+            self.develops(n, all);
+        }
+        let lacks = self.photos.lacks(&self.tiles.plates[n], all);
+        if lacks > 0 && !is_seen && self.awaits_pictures() {
+            return false;
+        }
         if self.paints_news(place, n) {
-            return;
+            return true;
         }
-        let (top, bottom) = (at[1] as f32 / scale, (at[1] + at[3]) as f32 / scale);
         let plate = &mut self.tiles.plates[n];
-        let has_pictures = !plate.scene.pictures.is_empty();
-        if has_pictures {
-            self.p.develop(&mut plate.scene, top, bottom);
-        }
-        let lacks = has_pictures && lacks_pictures(plate, top, bottom);
+        let was = self.photos.put_in(plate, all);
         let made = paint(&mut self.painter, &fonts, plate, place, at, scale);
-        if has_pictures {
-            // Only the addresses stay, or no two scenes would be the same.
-            self.p.develop(&mut plate.scene, -2e9, -1e9);
-        }
+        swap(plate, was);
         let mark = mark(made.form, &made.data);
         let was = self.tiles.have.get(&place);
         let is_there = was.is_some_and(|h| h.mark == mark && h.at == made.at);
@@ -705,6 +726,7 @@ impl View {
             }
             say(&m.with(made.form).with(made.data));
         }
+        true
     }
     fn tells_plan(&mut self, scene: &Scene, go: Option<Go>, gone: &[Place]) {
         let holes = self.holes();

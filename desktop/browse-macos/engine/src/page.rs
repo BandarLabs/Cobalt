@@ -22,12 +22,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
 use std::io::{stdin, stdout, BufReader};
 use std::rc::Rc;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[path = "desk.rs"]
 mod desk;
+#[path = "photos.rs"]
+mod photos;
 #[path = "plates.rs"]
 mod plates;
 #[path = "tiles.rs"]
@@ -42,6 +44,8 @@ const FILES: usize = 64 << 20;
 const KEPT: usize = 64 << 20;
 const DECODED: usize = 128 << 20;
 const SCALED: usize = 32 << 20;
+/// Threads that decode pictures, if there are as many processors to spare.
+const HELPERS: usize = 4;
 const BESIDE: usize = 512 << 20;
 /// A script that runs for so long is ended.
 const LONGEST: Duration = Duration::from_secs(10);
@@ -54,6 +58,10 @@ const HOLDS: Duration = Duration::from_millis(4);
 const MOVING: Duration = Duration::from_micros(16_667);
 /// Memory in which nothing is seen of a page that is said nothing about.
 const LOOKS: Duration = Duration::from_millis(500);
+
+/// Nobody will send anything any more, and a helper has something ready.
+const OVER: u8 = 0;
+const READY: u8 = 1;
 
 struct Desk {
     from: Receiver<Msg>,
@@ -101,6 +109,9 @@ impl Desk {
                     self.came.push_back((id, Arrival::Failed(m.text(1))));
                 }
             }
+            OVER => std::process::exit(0),
+            // It has done what it is for: nobody waits any more.
+            READY => {}
             b'j' => self.jar = Jar::read(&m.text(0)),
             b'l' | b'z' => self.reply = Some(m),
             _ => self.ui.push_back(m),
@@ -238,8 +249,12 @@ fn units(bytes: &[u8]) -> Text {
     Text::from_units(pairs.map(|b| u16::from_be_bytes([b[0], b[1]])).collect())
 }
 
+/// What the thread of the page has used of a processor. Helpers work at the
+/// same time, and theirs would count as whatever the page does meanwhile.
 fn used() -> f64 {
-    let id = nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID;
+    clock(nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID)
+}
+fn clock(id: nix::time::ClockId) -> f64 {
     nix::time::clock_gettime(id).map_or(0.0, |t| Duration::from(t).as_secs_f64())
 }
 
@@ -276,6 +291,7 @@ struct View {
     /// Marked text in the window.
     marks: Vec<Rect>,
     tiles: tiles::Tiles,
+    photos: photos::Photos,
     finding: desk::Finding,
     /// Where the click that was made last wants the next page.
     place: Option<(desk::Place, Instant)>,
@@ -296,6 +312,8 @@ struct Numbers {
     scripts: f64,
     layout: f64,
     paint: f64,
+    /// The longest that scripts had to wait for the painter, by the clock.
+    stood: f64,
     frames: u32,
     longest: f64,
     heap: usize,
@@ -309,6 +327,7 @@ pub fn run() {
     let has_av1 = std::env::var(crate::broker::AV1).is_ok_and(|v| v == "1");
     kobo_page::sound::has_av1(has_av1);
     let (to, from) = channel();
+    let ready = to.clone();
     std::thread::spawn(move || {
         let mut pipe = BufReader::with_capacity(1 << 20, stdin());
         while let Ok(m) = Msg::read(&mut pipe) {
@@ -316,15 +335,17 @@ pub fn run() {
                 return;
             }
         }
+        // The helpers can still send, so it has to be said.
+        let _ = to.send(Msg::new(OVER, 0));
     });
     // Deep pages need a deep stack, and that of a thread can be chosen.
     let page = std::thread::Builder::new().stack_size(64 << 20);
-    let page = page.spawn(move || live(from));
+    let page = page.spawn(move || live(from, ready));
     let done = page.map(std::thread::JoinHandle::join);
     std::process::exit(i32::from(!matches!(done, Ok(Ok(())))));
 }
 
-fn live(from: Receiver<Msg>) {
+fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
     let Ok(first) = from.recv() else { return };
     let begun = Instant::now();
     crate::haste::is_looked_at(true);
@@ -375,10 +396,15 @@ fn live(from: Receiver<Msg>) {
     let mut p = LivePage::new(&url, options, Box::new(Pipe(desk.clone())));
     set_shell(&mut p.vm, Box::new(Outside(desk.clone())));
     p.set_decoder(Box::new(crate::pictures::Files));
+    // One processor is for the page.
+    let more = std::thread::available_parallelism().map_or(0, |n| n.get() - 1);
     p.set_picture_means(Means {
-        helpers: 0,
-        decode: kobo_paint::files::decode_loose,
-        wake: Arc::new(|| {}),
+        helpers: more.min(HELPERS),
+        decode: |file, need, greys| {
+            crate::haste::is_as_the_page();
+            kobo_paint::files::decode_loose(file, need, greys)
+        },
+        wake: Arc::new(move || _ = ready.send(Msg::new(READY, 0))),
         files: FILES,
         kept: KEPT,
         most: DECODED,
@@ -419,6 +445,7 @@ fn live(from: Receiver<Msg>) {
         drag: None,
         marks: Vec::new(),
         tiles: tiles::Tiles::default(),
+        photos: photos::Photos::default(),
         finding: desk::Finding::default(),
         place: None,
         over: None,
@@ -456,11 +483,14 @@ fn live(from: Receiver<Msg>) {
         let now = Instant::now();
         let first = v.shown && !v.touched && !v.moved && v.p.has_due();
         let held = first.then(|| *v.held.get_or_insert(now));
+        let laid = v.numbers.layout;
         if held.is_none_or(|h| now - h > HOLDS) {
             v.shows(status);
             v.held = None;
         }
         v.paints_ahead();
+        let stood = now.elapsed().as_secs_f64() - (v.numbers.layout - laid);
+        v.numbers.stood = v.numbers.stood.max(stood);
         let all = v.p.loading();
         let rests = all.loaded && !v.desk.borrow().open.iter().any(|_| true);
         if all.loaded && v.numbers.loaded == 0.0 {
@@ -477,7 +507,7 @@ fn live(from: Receiver<Msg>) {
         if !desk.ui.is_empty()
             || !desk.came.is_empty()
             || v.touched
-            || v.moved
+            || (v.moved && !v.photos.holds())
             || v.tiles.has_more()
         {
             continue;
@@ -817,8 +847,10 @@ impl View {
             self.touched = false;
         }
         if (self.moved || !self.shown) && self.tiles.on {
-            let news = std::mem::take(&mut self.news);
-            self.lays(news);
+            if !self.waits_for_pictures() {
+                let news = std::mem::take(&mut self.news);
+                self.lays(news);
+            }
         } else if self.moved || !self.shown {
             self.paint();
         }
@@ -830,7 +862,7 @@ impl View {
         };
         let high = self.size[1] as f32;
         self.top = self.top.min(scene.size[1] - high).max(0.0);
-        self.p.develop(&mut scene, self.top, self.top + high);
+        self.p.develop_all(&mut scene, self.top, self.top + high);
         self.scene = Some(scene.clone());
         self.marks = match self.p.is_aside() {
             true => Vec::new(),
@@ -902,7 +934,8 @@ impl View {
             return say(&Msg::new(b'E', 0).with("nothing"));
         };
         let high = high.clamp(1, 6000);
-        self.p.develop(&mut scene, top, top + high as f32);
+        self.p.develop_all(&mut scene, top, top + high as f32);
+        self.photos.forget();
         self.marks.clear();
         let (w, h, data) = self.pixels(&scene, top, high, true);
         say(&Msg::new(b'E', 0).num(w).num(h).with(data));
@@ -920,11 +953,15 @@ impl View {
             ("scripts", n.scripts),
             ("layout", n.layout),
             ("paint", n.paint),
+            ("stood", n.stood),
             ("frames", n.frames.into()),
             ("longest", n.longest),
             ("heap", n.heap as f64),
             ("peak", peak as f64),
-            ("processor", used()),
+            (
+                "processor",
+                clock(nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID),
+            ),
             ("high", high.into()),
         ] {
             m = m.with(name).num(value);
