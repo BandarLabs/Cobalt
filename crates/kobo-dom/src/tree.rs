@@ -1898,16 +1898,16 @@ impl Dom {
             }
         }
     }
-    /// Whether anybody has to hear which children came and went.
     /// Whether anybody follows what becomes of the children of `parent`.
     /// Players and pictures do, in a page or not, since tracks and sources are
-    /// read there.
+    /// read there, and so does a field that begins with the text in it.
     fn telling(&self, parent: NodeId) -> bool {
         self.watched
             || self.shadows
             || self.counts_children
             || self.element(parent).is_some_and(|e| {
-                matches!(&*e.name.local, "video" | "audio" | "picture") && e.name.ns == ns!(html)
+                matches!(&*e.name.local, "video" | "audio" | "picture" | "textarea")
+                    && e.name.ns == ns!(html)
             })
     }
     pub fn append(&mut self, node: NodeId, parent: NodeId) {

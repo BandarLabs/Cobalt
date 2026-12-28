@@ -41,6 +41,11 @@ pub static DOCUMENT: Interface = Interface {
         rw("body", parts, set_body).with(2),
         ro("rootElement", parts).with(3),
         rw("title", title, set_title),
+        rw(
+            "designMode",
+            crate::editing::design_mode,
+            crate::editing::set_design_mode,
+        ),
         ro("defaultView", default_view),
         ro("currentScript", current_script),
         ro("children", children),
