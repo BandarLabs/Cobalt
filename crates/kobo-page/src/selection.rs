@@ -14,7 +14,7 @@ use crate::page::{page, wrap, Page, Part};
 use crate::range::{check_point, ends_of, new_range, touches};
 use kobo_dom::range::{Point, Take};
 use kobo_dom::tree::RangeEnds;
-use kobo_dom::{Data, Dom, NodeId, Text};
+use kobo_dom::{Dom, NodeId, Text};
 use kobo_js::data::Kind;
 use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
 use std::any::Any;
@@ -457,66 +457,15 @@ pub fn is_kept_out(vm: &mut Vm, n: NodeId) -> bool {
     }
     false
 }
-/// The marked text, without what is not shown and what pages keep out of it.
+/// The marked text as it is read, with the ends of its lines, and without what
+/// is not shown and what pages keep out of it.
 pub fn selected_text(vm: &mut Vm) -> Text {
-    let Some((start, end)) = marked(vm).map(|s| s.ends.get()) else {
-        return Text::new();
-    };
-    // Asked once for all the texts next to each other in one element.
-    let mut asked = None;
-    let mut kept = |vm: &mut Vm, n: NodeId| {
-        let up = page(vm).dom.composed_parent(n);
-        match asked {
-            Some((of, yes)) if of == up => yes,
-            _ => {
-                let yes = is_kept_out(vm, n);
-                asked = Some((up, yes));
-                yes
-            }
-        }
-    };
-    let first = kept(vm, start.0);
-    let dom = &page(vm).dom;
-    let root = dom.root(start.0);
-    if root != dom.root(end.0) {
-        return Text::new();
+    // Without the styles of the page the text is still better than none.
+    let _ = crate::layout::wait_for(vm, crate::layout::What::Styles);
+    match marked(vm).map(|s| s.ends.get()) {
+        Some(ends) => crate::rendered::text_between(vm, ends),
+        None => Text::new(),
     }
-    let hidden = |dom: &Dom, n: NodeId| dom.ancestors(n).any(|a| is_unseen(dom, a));
-    if start.0 == end.0 && dom.is_text(start.0) {
-        if first {
-            return Text::new();
-        }
-        return dom.text_between(start, end);
-    }
-    let mut out = Text::new();
-    if dom.is_text(start.0) && !hidden(dom, start.0) && !first {
-        out.push(&dom.text_between(start, (start.0, dom.length(start.0))));
-    }
-    let mut at = dom.first_after(start, root);
-    let stop = dom.first_after(end, root);
-    let last = dom.is_text(end.0).then_some(end.0);
-    while let Some(n) = at.filter(|_| at != stop) {
-        let left_out = page(vm).dom.is_text(n) && kept(vm, n);
-        let dom = &page(vm).dom;
-        // An end may be inside what is left out.
-        if is_unseen(dom, n) && !dom.contains(n, end.0) {
-            at = dom.after(n, root);
-            continue;
-        }
-        if let Data::Text(t) | Data::CData(t) = &dom.node(n).data {
-            if Some(n) == last {
-                if !hidden(dom, n) && !left_out {
-                    out.push(&t.slice(0, end.1 as usize));
-                }
-                break;
-            }
-            if !left_out {
-                out.push(t);
-            }
-        }
-        at = dom.following(n, root);
-    }
-    out
 }
 fn contains(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c)?;
@@ -793,5 +742,40 @@ mod tests {
             p.eval("CSS.supports('user-select', 'none')").as_deref(),
             Ok("true")
         );
+    }
+    #[test]
+    fn marked_text_ends_its_lines_where_the_page_does() {
+        let net = Box::new(Offline::new());
+        let mut p = LivePage::new("https://example.org/", Options::default(), net);
+        p.read(
+            "<h2>A title</h2><p id=a>One  two\n three</p><p>Four<br>five <b>six</b></p>\
+             <style>.gone{display:none}</style><div class=gone>not <i id=g>this</i></div>\
+             <table><tr><td>k<td>v<tr><td>m<td id=z>n</table><div id=q>last words</div>",
+        );
+        p.end();
+        let code = "(a, i, b, k) => { let s = getSelection();
+            s.setBaseAndExtent(a, i, b, k); return JSON.stringify(s.toString()); }";
+        for (ends, want) in [
+            (
+                "document.body, 0, document.body, 3",
+                "A title\\n\\nOne two three\\n\\nFour\\nfive six",
+            ),
+            (
+                "a.firstChild, 5, q.firstChild, 4",
+                "two three\\n\\nFour\\nfive six\\n\\nk\\tv\\nm\\tn\\nlast",
+            ),
+            ("a.firstChild, 0, a.firstChild, 3", "One"),
+            ("q, 1, q, 1", ""),
+            ("q, 1, document.body, document.body.childNodes.length", ""),
+            ("g.firstChild, 1, q.firstChild, 4", "k\\tv\\nm\\tn\\nlast"),
+            (
+                "a, 0, g.firstChild, 2",
+                "One two three\\n\\nFour\\nfive six",
+            ),
+            ("document, 0, a, 1", "A title\\n\\nOne two three"),
+        ] {
+            let said = p.eval(&format!("({code})({ends})"));
+            assert_eq!(said.as_deref(), Ok(&*format!("\"{want}\"")), "{ends}");
+        }
     }
 }

@@ -86,17 +86,55 @@ fn a_form_with_a_mistake_in_it_goes_nowhere_and_shows_the_field() {
 #[test]
 fn going_back_closes_what_opened_last_and_nothing_when_all_is_closed() {
     let mut p = page_with(
-        "<dialog id=d>one<div id=o popover>two</div></dialog>
-        <script>d.showModal(); o.showPopover();</script>",
+        "<p id=t>text</p><dialog id=d>one<div id=o popover>two</div></dialog>
+        <script>t.onclick = () => { d.showModal(); o.showPopover() }</script>",
     );
+    tap(&mut p, "t");
     let open = "[d.open, o.matches(':popover-open')].join()";
     assert_eq!(says(&mut p, open), "true,true");
-    let back = |p: &mut LivePage| p.act(crate::dialog::close_last);
+    let back = |p: &mut LivePage| p.act(crate::closing::close_last);
     assert_eq!(back(&mut p), Some(true));
     assert_eq!(says(&mut p, open), "true,false");
     assert_eq!(back(&mut p), Some(true));
     assert_eq!(says(&mut p, open), "false,false");
     assert_eq!(back(&mut p), Some(false));
+}
+
+#[test]
+fn what_a_script_draws_itself_can_be_closed_by_going_back() {
+    let mut p = page_with(
+        "<script>var said = []; var make = name => {
+            const w = new CloseWatcher();
+            w.oncancel = e => { said.push(name + (e.cancelable ? ' asked' : ' told')); e.preventDefault() };
+            w.onclose = () => said.push(name + ' closed');
+        }; make('menu')</script><p id=t>text</p>",
+    );
+    let back = |p: &mut LivePage| p.act(crate::closing::close_last);
+    // Nobody has touched the page, so it is not asked whether it wants to.
+    assert_eq!(back(&mut p), Some(true));
+    assert_eq!(says(&mut p, "said.join()"), "menu told,menu closed");
+    assert_eq!(back(&mut p), Some(false));
+    // It may refuse once after a touch, and not again.
+    tap(&mut p, "t");
+    says(&mut p, "said = []; make('page'); 0");
+    assert_eq!(back(&mut p), Some(true));
+    assert_eq!(says(&mut p, "said.join()"), "page asked");
+    assert_eq!(back(&mut p), Some(true));
+    assert_eq!(
+        says(&mut p, "said.join()"),
+        "page asked,page told,page closed"
+    );
+}
+
+#[test]
+fn a_page_cannot_open_so_many_things_that_nobody_gets_out() {
+    let mut p = page_with(
+        "<script>var gone = 0; for (let i = 0; i < 50; i++)
+            new CloseWatcher().onclose = () => gone++;</script>",
+    );
+    let back = |p: &mut LivePage| p.act(crate::closing::close_last);
+    assert_eq!(back(&mut p), Some(true));
+    assert_eq!(says(&mut p, "gone"), "50");
 }
 
 #[test]
@@ -270,4 +308,33 @@ fn very_many_tracks_come_in_the_order_of_the_page_and_go_again_soon() {
         seen.join()";
         assert_eq!(says(&mut p, script), "10004,1,y,z,10004,0");
     });
+}
+
+#[test]
+fn a_pattern_of_addresses_finds_those_that_have_its_shape_and_what_is_in_its_place() {
+    let mut p = page_with("<script>
+        var p = new URLPattern('/books/:id{/:part}?', 'https://example.com');
+        var find = u => { const r = p.exec(u); return r && JSON.stringify(r.pathname.groups) };</script>");
+    for (address, found) in [
+        ("https://example.com/books/12", r#"{"id":"12"}"#),
+        (
+            "https://example.com/books/12/b",
+            r#"{"id":"12","part":"b"}"#,
+        ),
+        ("https://example.com/books/", "null"),
+        ("https://example.org/books/12", "null"),
+        ("no address", "null"),
+    ] {
+        assert_eq!(
+            says(&mut p, &format!("find('{address}')")),
+            found,
+            "{address}"
+        );
+    }
+    let wrong = "try { new URLPattern({ pathname: '/(' }) } catch (e) { e.name }";
+    assert_eq!(says(&mut p, wrong), "TypeError");
+    // An expression that tries everything ends with the time of the script.
+    let long =
+        "new URLPattern({ pathname: '/((?:a+)+)b' }).test({ pathname: '/' + 'a'.repeat(50) + 'cb' })";
+    assert!(p.eval(long).is_err());
 }

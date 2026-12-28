@@ -2487,8 +2487,12 @@ pub fn has_word(text: &Text, word: &Text, any_case: bool) -> bool {
     // This is asked for every element and every rule, and class names are
     // nearly always written in small letters of one byte.
     if let (Text::Latin1(t), Text::Latin1(w), false) = (text, word, any_case) {
-        let mut words = t.split(|&b| is_space(b.into()));
-        return words.any(|x| x.len() == n && *x == w[..]);
+        // The first letter is there far less often than the end of a word, and
+        // what is around it is looked at only then.
+        let ends = |at: usize| t.get(at).is_none_or(|&b| is_space(b.into()));
+        return (0..=len - n).any(|i| {
+            t[i] == w[0] && t[i..i + n] == w[..] && ends(i + n) && (i == 0 || ends(i - 1))
+        });
     }
     let mut i = 0;
     while i + n <= len {

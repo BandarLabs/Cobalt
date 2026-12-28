@@ -527,7 +527,8 @@ fn fetch(vm: &mut Vm, job: Value) -> Res<()> {
     let src = page(vm).dom.attr(n, &local_name!("src")).cloned();
     let address = src
         .filter(|s| !s.is_empty())
-        .and_then(|s| crate::html::address(vm, n, &s));
+        .and_then(|s| crate::html::address(vm, n, &s))
+        .filter(|u| crate::csp::may_show(vm, n, crate::csp::What::Media, u));
     let Some(url) = address else {
         finish(vm, n, turn, None);
         return Ok(());

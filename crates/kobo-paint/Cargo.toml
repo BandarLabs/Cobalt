@@ -31,15 +31,18 @@ png = { version = "0.18", optional = true }
 gif = { version = "0.13.3", optional = true }
 image-webp = { version = "0.2.4", optional = true }
 kobo-avif = { path = "../kobo-avif", optional = true }
-# Icons of sites, and what the oldest pages have.
+# Icons of sites, what the oldest pages have, and photos that a page makes.
 image = { version = "0.25", default-features = false, features = ["bmp", "ico"], optional = true }
 
 [features]
 # Canvases as large as pages on a computer have them. A reader has neither the
 # memory for those nor a screen that shows them.
 large = []
+# Paints canvases on a thread of their own while scripts go on. An app on a
+# reader may start none, and has one processor for both.
+aside = []
 # Makes pixels of the files of pictures.
-files = ["dep:png", "dep:gif", "dep:image-webp", "dep:kobo-avif", "dep:image"]
+files = ["dep:png", "dep:gif", "dep:image-webp", "dep:kobo-avif", "dep:image", "image/jpeg"]
 # For the tests of that, which compare it with what a library makes of the same
 # files. Only what checks this crate wants it.
 compare = ["files", "image/png", "image/jpeg", "image/gif", "image/webp"]

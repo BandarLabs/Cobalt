@@ -3237,11 +3237,9 @@ fn painted_links_open_by_touch_at_every_zoom() {
             runner.action(action_id("page-view"));
             runner.action(action_id("edit-address"));
             let metrics = runner.context().metrics();
-            let keyboard = runner
-                .app()
-                .screen(&metrics)
-                .build()
-                .layout_with(&metrics, &Chrome::measuring(true));
+            let screen = runner.app().screen(&metrics).build();
+            let around = crate::page_mode::drawn_around(&screen);
+            let keyboard = screen.layout_with(&metrics, &around);
             let go = keyboard
                 .rect_of_action(action_id("kb.enter"))
                 .expect("keyboard has Go");

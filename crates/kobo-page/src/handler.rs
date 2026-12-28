@@ -72,6 +72,7 @@ pub static GLOBAL: &[&str] = &[
     "onresize",
     "onscroll",
     "onscrollend",
+    "onsearch",
     "onsecuritypolicyviolation",
     "onseeked",
     "onseeking",

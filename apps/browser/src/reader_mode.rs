@@ -308,7 +308,7 @@ impl ReaderMode {
             }
             Stage::Fitting(mut draft, mut files) if rested => {
                 if let Some((address, bytes)) = files.pop() {
-                    if kobo_image::size(&bytes).is_ok() {
+                    if crate::decoder::size(&bytes).is_some() {
                         draft.give(&address, &bytes, &self.options);
                     }
                     self.stage = Stage::Fitting(draft, files);

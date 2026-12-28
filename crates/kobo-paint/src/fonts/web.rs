@@ -150,6 +150,7 @@ impl Shelf {
         self.asked.retain(|(asked, n)| {
             let waited = styles[*n].waits_for(url);
             if waited {
+                self.old_words[*n] = super::Words::default();
                 let words = std::mem::take(&mut words[*n]);
                 self.kept -= words.len().min(self.kept);
                 old.push((asked.clone(), words));

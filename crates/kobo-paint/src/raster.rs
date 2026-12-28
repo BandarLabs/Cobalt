@@ -20,7 +20,7 @@ mod picture;
 mod shadow;
 mod surface;
 
-pub use again::{rows_that_differ, Last};
+pub use again::{parts_that_differ, Last};
 pub use area::Area;
 pub use bands::Bands;
 pub use blend::Blend;
@@ -42,7 +42,6 @@ use kept::Kept;
 use outline::Round;
 use picture::Patch;
 use shadow::{Mask, Soft};
-use std::ops::Range;
 use std::rc::Rc;
 pub(crate) use surface::grey;
 
@@ -146,8 +145,8 @@ impl Painter {
         is_over: &dyn Fn() -> bool,
     ) -> Option<Pixels> {
         blur::begin();
-        let rows = 0..window.height as i32;
-        let data = self.rows(scene, bands, fonts, window, rows, is_over);
+        let area = Area::new(0, 0, window.width as i32, window.height as i32);
+        let data = self.bytes(scene, bands, fonts, window, area, is_over);
         self.kept.next();
         Some(Pixels {
             width: window.width,
@@ -155,21 +154,21 @@ impl Painter {
             data: data?,
         })
     }
-    /// The bytes of some of the rows of a window.
-    fn rows(
+    /// The bytes of a part of a window.
+    fn bytes(
         &mut self,
         scene: &Scene,
         bands: &Bands,
         fonts: &FontBook,
         window: Window,
-        rows: Range<i32>,
+        area: Area,
         is_over: &dyn Fn() -> bool,
     ) -> Option<Vec<u8>> {
         if window.color {
-            self.pixels::<3>(scene, bands, fonts, window, rows, is_over)
+            self.pixels::<3>(scene, bands, fonts, window, area, is_over)
                 .map(Vec::into_flattened)
         } else {
-            self.pixels::<1>(scene, bands, fonts, window, rows, is_over)
+            self.pixels::<1>(scene, bands, fonts, window, area, is_over)
                 .map(Vec::into_flattened)
         }
     }
@@ -179,12 +178,11 @@ impl Painter {
         bands: &Bands,
         fonts: &FontBook,
         window: Window,
-        rows: Range<i32>,
+        area: Area,
         is_over: &dyn Fn() -> bool,
     ) -> Option<Vec<[u8; N]>> {
         // How much may be painted goes by the whole window.
         let all = window.width as u64 * u64::from(window.height);
-        let area = Area::new(0, rows.start, window.width as i32, rows.end);
         // Below what is not covered at all there is white paper.
         let ground: Ink<N> = scene.ground.into();
         let paper = ground

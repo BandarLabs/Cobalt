@@ -1,5 +1,6 @@
 //! Small static SVG images. Plain paths use the fast decoder. Bounded
 //! shape groups use resvg without fonts or external resources.
+use kobo_paint::careful::or_none;
 use svgtypes::{PathParser, PathSegment};
 pub const MAX_BYTES: usize = 64 * 1024;
 const MAX_SEGMENTS: usize = 512;
@@ -60,7 +61,7 @@ pub fn sniff(bytes: &[u8]) -> bool {
 /// Keep the fast path for plain icons. More complex shapes use the same
 /// static painter as Reader with both image resolvers disabled.
 pub fn picture(bytes: &[u8], target: Option<(u32, u32)>) -> Option<Raster> {
-    render(bytes, target).or_else(|| grouped_picture(bytes, target))
+    or_none(|| render(bytes, target).or_else(|| grouped_picture(bytes, target)))
 }
 
 fn grouped_picture(bytes: &[u8], target: Option<(u32, u32)>) -> Option<Raster> {

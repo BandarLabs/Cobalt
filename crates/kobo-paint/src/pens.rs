@@ -4,6 +4,7 @@
 //! is as large as it likes, layers inside of layers, a picture of a million
 //! rows. So all of that is counted before anything is painted.
 
+use crate::careful::or_none;
 use crate::raster::Area;
 use resvg::tiny_skia::{FilterQuality, IntRect, Pixmap, PixmapPaint, Transform};
 use resvg::usvg::filter::{CompositeOperator, Filter, Kind};
@@ -388,6 +389,9 @@ fn regions_agree(tree: &Tree, to: Transform, [w, h]: [u32; 2]) -> bool {
 }
 /// A drawing's file as it is painted from, if it can be read.
 pub fn read(svg: &str) -> Option<Tree> {
+    or_none(|| tree_of(svg))
+}
+fn tree_of(svg: &str) -> Option<Tree> {
     thread_local! {
         static BARE: Options<'static> = bare();
         static LETTERS: Options<'static> = with_letters();
@@ -453,6 +457,9 @@ fn with_letters() -> Options<'static> {
 }
 /// The pixels of `part` of a drawing that is `size` large.
 pub fn paint(tree: &Tree, size: [u32; 2], part: Area) -> Option<Vec<u8>> {
+    or_none(|| painted(tree, size, part))
+}
+fn painted(tree: &Tree, size: [u32; 2], part: Area) -> Option<Vec<u8>> {
     let own = tree.size();
     let [w, h] = size.map(|x| x as f32);
     let scale = Transform::from_scale(w / own.width(), h / own.height());

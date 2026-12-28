@@ -517,8 +517,31 @@ fn a_word_without_an_end_is_shaped_in_parts_and_words_do_not_pile_up() {
         words += &format!("w{i:x} ");
     }
     assert!(b.width(&f, &words) > 60_000.0);
-    let kept: usize = b.shelf.borrow().words.iter().map(|w| w.len()).sum();
-    assert!(kept < 3 * WORDS, "{kept}");
+    let shelf = b.shelf.borrow();
+    let all = shelf.words.iter().chain(&shelf.old_words);
+    let kept: usize = all.map(|w| w.len()).sum();
+    assert!(kept < 4 * WORDS, "{kept}");
+}
+
+#[test]
+fn a_word_that_is_in_use_stays_when_others_are_let_go() {
+    let b = FontBook::new();
+    let f = Font {
+        size: 16.0,
+        ..Font::default()
+    };
+    let n = b.shelf.borrow_mut().style(&f);
+    let first = b.shelf.borrow_mut().word(n, "evergreen");
+    for i in 0..5 * WORDS {
+        b.width(&f, &format!("w{i:x}"));
+        if i % (WORDS / 2) == 0 {
+            let now = b.shelf.borrow_mut().word(n, "evergreen");
+            assert!(Rc::ptr_eq(&first, &now), "it was shaped again after {i}");
+        }
+    }
+    let shelf = b.shelf.borrow();
+    let is_gone = |all: &[Words]| !all[n].contains_key("w0");
+    assert!(is_gone(&shelf.words) && is_gone(&shelf.old_words));
 }
 
 mod world;

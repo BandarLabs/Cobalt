@@ -239,6 +239,32 @@ fn is_editable(dom: &Dom, n: NodeId) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether an element can ever be in a state, by what it is. A sheet that says
+/// something about `:checked` or `:disabled` asks nearly every element of a
+/// page, and whatever happens to the page, most of them can only say no.
+pub fn can_be(dom: &Dom, n: NodeId, s: State) -> bool {
+    let Some(e) = dom.element(n).filter(|e| e.name.ns == ns!(html)) else {
+        return true;
+    };
+    let name = &e.name.local;
+    let input = *name == local_name!("input");
+    match s {
+        State::Checked => input || *name == local_name!("option"),
+        State::Default => input || matches!(*name, local_name!("option") | local_name!("button")),
+        State::Indeterminate => input || *name == local_name!("progress"),
+        State::PlaceholderShown => input || *name == local_name!("textarea"),
+        State::InRange | State::OutOfRange => input,
+        State::Required | State::Optional => {
+            input || matches!(*name, local_name!("select") | local_name!("textarea"))
+        }
+        State::Disabled | State::Enabled => can_disable(dom, n),
+        State::Valid | State::Invalid | State::UserValid | State::UserInvalid => {
+            *name == local_name!("form") || crate::forms::is_listed(dom, n)
+        }
+        _ => true,
+    }
+}
+
 /// What the attributes and the tree say about a state.
 fn by_attributes(dom: &Dom, n: NodeId, s: State) -> bool {
     let html = |local: &LocalName| dom.is_html(n, local);

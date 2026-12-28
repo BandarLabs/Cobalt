@@ -275,6 +275,9 @@ fn range(l: &Limits, ty: Type, x: f64) -> u32 {
 /// What selectors ask about controls and what lies over the page.
 pub fn knows(p: &Page, n: NodeId, s: State) -> Option<bool> {
     let dom = &p.dom;
+    if !crate::select::can_be(dom, n, s) {
+        return Some(false);
+    }
     let input = is_input(dom, n);
     let ty = input_type(dom, n);
     let mine = || is_candidate(p, n);

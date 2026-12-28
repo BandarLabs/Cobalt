@@ -14,7 +14,7 @@ use kobo_net::exchanged::{MAX_REQUEST_VALUE, REQUEST_TYPE};
 use kobo_net::{Asking, Exchanged, SignIn, Verb};
 use kobo_page::cookies::{Jar, Step, Why};
 use kobo_page::net::{Arrival, Head, Request};
-use kobo_page::url::{Host, Url};
+use kobo_page::url::Url;
 use kobo_sdk::{Context, Header, Task, TaskError, TaskId, TaskOutcome, MAX_URL_LEN};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -677,42 +677,9 @@ impl Errand {
             }
             self.turned_away = true;
         }
-        let r = &mut self.request;
-        // A form that was taken is followed by a page to look at.
-        if (matches!(status, 301 | 302) && r.method == "POST")
-            || (status == 303 && r.method != "HEAD")
-        {
-            r.method = "GET".into();
-            r.body = Arc::default();
-            let is_page = r.step != Step::No;
-            r.headers.retain(|h| {
-                let name = h.0.to_ascii_lowercase();
-                !(name.starts_with("content-") || is_page && name == "origin")
-            });
-        }
-        if next.origin() != self.url.origin() {
-            // It was meant for the site before.
-            r.headers
-                .retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
-        }
+        self.request.is_sent_on(status, &self.url, &next);
         let last = self.url.href();
-        self.why = self.why.through(&last, &r.method);
-        for (name, value) in &mut r.headers {
-            // Whoever is asked now hears no more of the page before than that
-            // it is from there, and one that another site has sent on does not
-            // count as asked for by the first.
-            if name.eq_ignore_ascii_case("referer") {
-                let from = kobo_page::url::origin(value);
-                if from != next.origin() {
-                    *value = format!("{from}/");
-                }
-            } else if name.eq_ignore_ascii_case("origin")
-                && next.origin() != self.url.origin()
-                && *value != self.url.origin()
-            {
-                *value = "null".into();
-            }
-        }
+        self.why = self.why.through(&last, &self.request.method);
         self.url = next;
         Some(())
     }
@@ -842,7 +809,7 @@ fn may_go(mut url: Url) -> Option<Url> {
         return None;
     }
     match &url.host {
-        Some(host) if !is_nearby(host) => Some(url),
+        Some(host) if !host.is_nearby() => Some(url),
         _ => None,
     }
 }
@@ -853,40 +820,8 @@ fn is_long(url: &Url) -> bool {
 /// Whether an address leads to a place that no page may ask, or to none.
 pub(crate) fn is_at_home(url: &str) -> bool {
     let host = Url::parse(url, None).and_then(|url| url.host);
-    host.is_none_or(|host| is_nearby(&host))
+    host.is_none_or(|host| host.is_nearby())
 }
-/// Whether this is a machine on the reader's own network. Those often trust
-/// whoever can reach them, which a page from elsewhere now could.
-fn is_nearby(host: &Host) -> bool {
-    match host {
-        Host::V4(n) => {
-            let ip = std::net::Ipv4Addr::from(*n);
-            let [a, b, ..] = ip.octets();
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_broadcast()
-                || ip.is_multicast()
-                || a == 0
-                || (a == 100 && (64..128).contains(&b))
-        }
-        Host::Domain(name) => {
-            let name = name.trim_end_matches('.').to_ascii_lowercase();
-            let ends = [
-                ".local",
-                ".lan",
-                ".home",
-                ".internal",
-                ".localhost",
-                ".home.arpa",
-            ];
-            !name.contains('.') || ends.iter().any(|end| name.ends_with(end))
-        }
-        // No site has only such an address for a name, and homes have them.
-        _ => true,
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

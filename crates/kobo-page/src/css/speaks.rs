@@ -165,6 +165,17 @@ pub struct Speaks {
     /// may be felt by anybody.
     pub scoped: bool,
 }
+impl Speaks {
+    /// About how many bytes it takes.
+    pub fn weigh(&self) -> usize {
+        fn map<K, V>(room: usize) -> usize {
+            room * 8 / 7 * (size_of::<(K, V)>() + 1)
+        }
+        map::<u64, Felt>(self.classes.capacity() + self.ids.capacity())
+            + map::<usize, (Part, Felt)>(self.asked.capacity())
+            + map::<Name, Felt>(self.next.capacity() + self.later.capacity())
+    }
+}
 /// Whether a question in it asks for `:scope`, which is another element each
 /// time, so that no answer can be kept.
 pub fn asks_for_scope(l: &SelectorList) -> bool {

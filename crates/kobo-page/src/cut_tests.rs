@@ -639,6 +639,34 @@ fn a_sheet_that_arrives_later_is_listed_where_its_element_stands() {
     assert_eq!(lines, ["style", "link,style"]);
 }
 #[test]
+fn a_script_that_reads_a_long_list_is_looked_at_on_its_way() {
+    let html = "<!doctype html><style></style><p style='color:red;--a:1'>a</p><script>
+        const sheet = document.styleSheets[0];
+        for (let i = 0; i < 1000; i++) sheet.insertRule('.c' + i + '{top:0}', i);
+        const every = l => { const all = []; for (let i = 0; i < l.length; i++) all.push(l[i]);
+            return all };
+    </script>";
+    let mut p = page(with_boxes(), html);
+    let asked = Rc::new(std::cell::Cell::new(0));
+    let count = asked.clone();
+    p.vm.set_pulse(Some(Rc::new(move || {
+        count.set(count.get() + 1);
+        false
+    })));
+    p.vm.set_pulse_always(true);
+    let rules = "var r = every(sheet.cssRules); r.length + r[0].selectorText + r[999].selectorText";
+    assert_eq!(p.eval(rules).as_deref(), Ok("1000.c0.c999"));
+    assert!(asked.get() > 5, "asked {} times", asked.get());
+    p.vm.set_pulse_always(false);
+    p.vm.set_pulse(None);
+    // And the names in a style, which are put together when somebody asks.
+    let names = "const e = document.querySelector('p'), c = getComputedStyle(e);
+        [every(e.style) + '', e.style[2], every(c).length == c.length, every(c).at(-1),
+         [...c] + '' == every(c), c[c.length], c.item(0) == c[0]].join()";
+    let said = "color,--a,,true,--a,true,,true";
+    assert_eq!(p.eval(names).as_deref(), Ok(said));
+}
+#[test]
 fn a_change_that_is_broken_off_does_not_come_back_by_the_size_of_a_frame() {
     let html = "<!doctype html><style>.y b{color:red}</style><body><script>
         const f = document.createElement('iframe');

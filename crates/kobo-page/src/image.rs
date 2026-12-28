@@ -78,6 +78,8 @@ struct Image {
     holds: Option<RealmId>,
     /// Promises of `decode()`.
     decoding: Vec<Obj>,
+    /// Its size is known and `load` waits for the rest of its file.
+    is_filing: bool,
     /// What it shows until the next one is there.
     before: Option<(String, f64, Size)>,
 }
@@ -356,7 +358,9 @@ fn is_complete(p: &Page, n: NodeId) -> bool {
         return true;
     }
     let image = p.part_ref::<Images>().and_then(|i| i.all.get(&n));
-    image.is_some_and(|i| matches!(i.phase, Phase::Done | Phase::Broken | Phase::Empty))
+    image.is_some_and(|i| {
+        !i.is_filing && matches!(i.phase, Phase::Done | Phase::Broken | Phase::Empty)
+    })
 }
 
 /// Something that decides about the picture has changed.
@@ -497,6 +501,7 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
                 if let Some(size) = known {
                     let i = images(vm).all.entry(n).or_default();
                     i.turn += 1;
+                    i.is_filing = false;
                     (i.phase, i.url, i.size, i.density) = (Phase::Done, url, size, density);
                     i.before = None;
                     release(vm, n);
@@ -508,6 +513,7 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
     }
     let i = images(vm).all.entry(n).or_default();
     i.turn += 1;
+    i.is_filing = false;
     let turn = i.turn;
     i.before = i.shown().map(|(url, d, size)| (url.to_string(), d, size));
     i.phase = Phase::Looking;
@@ -702,9 +708,8 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
         }
         return Ok(());
     };
-    let doc = page(vm).dom.node(n).doc;
-    let full = full(vm, n, &url)
-        .filter(|f| crate::csp::may_use(vm, doc, crate::csp::What::Picture, f, false));
+    let full =
+        full(vm, n, &url).filter(|f| crate::csp::may_show(vm, n, crate::csp::What::Picture, f));
     let Some(full) = full else {
         let i = images(vm).all.entry(n).or_default();
         i.url = url;
@@ -783,8 +788,33 @@ pub fn forget(vm: &mut Vm, doc: NodeId) {
     }
 }
 
+/// Whether the elements that show a picture may have it from where a server has
+/// sent the page on to.
+fn may_go_on(vm: &mut Vm, asked: &str, url: &str) -> bool {
+    let shows = |i: &(&NodeId, &Image)| i.1.url == asked;
+    let mut all: Vec<NodeId> = images(vm).all.iter().filter(shows).map(|i| *i.0).collect();
+    all.sort_unstable();
+    let what = crate::csp::What::Picture;
+    // Every one of them is told.
+    let refused = |n: &NodeId| !crate::csp::may_go_on(vm, Some(*n), what, (url, asked));
+    all.into_iter().filter(refused).count() == 0
+}
+
 /// Something came from the network. False when it was not for an image.
 pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
+    let i = images(vm);
+    let Some(Coming { url, .. }) = i.coming.get(&id) else {
+        return false;
+    };
+    if let Arrival::Head(h) = what {
+        let asked = url.clone();
+        if crate::csp::went_on(&asked, &h.url) && !may_go_on(vm, &asked, &h.url) {
+            images(vm).coming.remove(&id);
+            page(vm).wire.borrow_mut().cancel(id);
+            arrived_at(vm, &asked, None);
+            return true;
+        }
+    }
     let i = images(vm);
     let Some(Coming { url, body, .. }) = i.coming.get_mut(&id) else {
         return false;
@@ -862,10 +892,48 @@ fn tell_later(vm: &mut Vm, n: NodeId, good: bool) {
     // `load` of the page comes after that of its images.
     images(vm).all.entry(n).or_default();
     hold(vm, n);
+    if good && awaits_file(vm, n) {
+        return;
+    }
+    tell(vm, n, good);
+}
+fn tell(vm: &mut Vm, n: NodeId, good: bool) {
     let turn = i_turn(vm, n);
     let node = wrap(vm, n);
     let job = vm.new_array(vec![node, Value::from_u32(turn), Value::bool(good)]);
     crate::task::queue(vm, told, job.into());
+}
+/// Whether nobody hears of a picture before all of its file is there. A script
+/// that has made one without a place in the document is about to draw it, and
+/// it would draw nothing. One in the document is seen as soon as it can be, and
+/// a page of a reader does not wait for the rest of all of them.
+fn awaits_file(vm: &mut Vm, n: NodeId) -> bool {
+    let is_apart = !page(vm).dom.node(n).connected;
+    if !is_apart && !cfg!(feature = "large") {
+        return false;
+    }
+    let Some(url) = images(vm).all.get(&n).map(|i| i.url.clone()) else {
+        return false;
+    };
+    let waits = crate::scene::pictures::is_coming(vm, &url, is_apart);
+    if let Some(i) = images(vm).all.get_mut(&n) {
+        i.is_filing = waits;
+    }
+    waits
+}
+/// The file of a picture is there, or it is known that it will not be.
+pub fn has_file(vm: &mut Vm, address: &str, good: bool) {
+    let mut all = Vec::new();
+    for (n, i) in &mut images(vm).all {
+        if i.is_filing && i.url == address {
+            i.is_filing = false;
+            all.push(*n);
+        }
+    }
+    page(vm).dom.sort(&mut all, |&n| n);
+    for n in all {
+        crate::windows::in_realm_of(vm, n, |vm| tell(vm, n, good));
+    }
 }
 fn i_turn(vm: &mut Vm, n: NodeId) -> u32 {
     images(vm).all.get(&n).map_or(0, |i| i.turn)
@@ -927,6 +995,7 @@ fn refuse(vm: &mut Vm, p: Obj) {
 fn settle_decoding(vm: &mut Vm, n: NodeId) {
     let i = images(vm).all.entry(n).or_default();
     let good = match i.phase {
+        _ if i.is_filing => return,
         Phase::Looking | Phase::Waiting | Phase::Loading => return,
         Phase::Done => true,
         Phase::Broken | Phase::Empty => false,

@@ -168,6 +168,8 @@ struct Job {
     /// The encoding of its file, unless that or the server names another.
     charset: String,
     integrity: String,
+    /// The address of its file, before a server sends it on.
+    asked: String,
     made: Option<Made>,
     /// Another script has put it there.
     is_added: bool,
@@ -546,12 +548,17 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         line: parsed.unwrap_or(0),
         charset,
         integrity: integrity.clone(),
+        asked: String::new(),
         made: None,
     };
     let base = crate::document::base_url(vm, doc);
     let Some(src) = src else {
         let text = source.to_str();
-        if !crate::csp::may_run(vm, Some(n), What::Script, &text) {
+        let allowed = match parsed {
+            Some(_) => crate::csp::may_run(vm, Some(n), What::Script, &text),
+            None => crate::csp::may_run_added(vm, n, &text),
+        };
+        if !allowed {
             return Ok(());
         }
         if sort == Sort::Module {
@@ -588,7 +595,8 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         crate::task::queue(vm, |vm, v| fire_at(vm, v, "error"), v);
         return Ok(());
     };
-    if !crate::csp::may_bring(vm, n, &url, parsed.is_some(), false) {
+    job.asked.clone_from(&url);
+    if !crate::csp::may_bring(vm, n, (&url, None), parsed.is_some()) {
         let v = crate::page::wrap(vm, n);
         crate::task::queue(vm, |vm, v| fire_at(vm, v, "error"), v);
         return Ok(());
@@ -751,11 +759,18 @@ fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
         return Made::Nothing;
     }
     let job = page(vm).scripts.job(id);
-    let of_job = |j: &mut Job| (j.node, j.charset.clone(), j.integrity.clone());
-    let Some((n, charset, integrity)) = job.map(of_job) else {
+    let of_job = |j: &mut Job| {
+        let from = (j.asked.clone(), !j.is_added);
+        (j.node, j.charset.clone(), j.integrity.clone(), from)
+    };
+    let Some((n, charset, integrity, (asked, parsed))) = job.map(of_job) else {
         return Made::Nothing;
     };
     let url = head.url.clone();
+    let went_on = crate::csp::went_on(&asked, &url);
+    if went_on && !crate::csp::may_bring(vm, n, (&url, Some(&asked)), parsed) {
+        return Made::Nothing;
+    }
     let own = crate::handler::page_origin(vm);
     if crate::url::origin(&url) != own && !url.starts_with("data:") {
         if page(vm).dom.has_attr(n, &local_name!("crossorigin")) {

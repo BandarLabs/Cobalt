@@ -111,6 +111,8 @@ pub struct Frame {
 struct Coming {
     frame: NodeId,
     turn: u32,
+    /// What was asked for, before a server sent the page on.
+    asked: String,
     url: String,
     kind: String,
     bytes: Bytes,
@@ -188,6 +190,13 @@ pub fn is_frame(dom: &Dom, n: NodeId) -> bool {
 /// `object` and `embed` show a page only when they are told to load one.
 fn is_object(dom: &Dom, n: NodeId) -> bool {
     dom.is_html(n, &local_name!("object")) || dom.is_html(n, &local_name!("embed"))
+}
+/// What the rules of a page call the thing that shows another.
+fn policy_word(p: &Page, n: NodeId) -> crate::csp::What {
+    match is_object(&p.dom, n) {
+        true => crate::csp::What::Object,
+        false => crate::csp::What::Frame,
+    }
 }
 /// How many frames a document is in. A page that shows itself has no end.
 fn depth(p: &Page, mut doc: NodeId) -> usize {
@@ -1044,7 +1053,12 @@ fn go_as(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>, stand: O
     let holder = page(vm).dom.node(n).doc;
     // A window of its own is nobody's frame.
     let framed = !own && popup::of(page(vm), n).is_none();
-    if framed && !crate::csp::may_use(vm, holder, crate::csp::What::Frame, &to.url, false) {
+    let what = policy_word(page(vm), n);
+    if framed && !crate::csp::may_use(vm, holder, what, &to.url) {
+        let rules = Rules {
+            own_origin: false,
+            ..rules
+        };
         show_nothing(vm, n, &to.url, rules);
         return;
     }
@@ -1157,6 +1171,7 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
     let c = Coming {
         frame: n,
         turn,
+        asked: url.href(),
         url: url.href(),
         kind: String::new(),
         bytes: Bytes::default(),
@@ -1369,6 +1384,7 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         return;
     };
     let (n, url, missing) = (c.frame, c.url.clone(), c.missing);
+    let asked = c.asked.clone();
     let kind = c.kind.split(';').next().unwrap_or("").trim();
     let kind = kind.to_ascii_lowercase();
     if page(vm).dom.is_html(n, &local_name!("embed")) {
@@ -1383,13 +1399,25 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         }
     }
     let rules = rules_for(page(vm), n);
+    let sent_on = popup::of(page(vm), n).is_none() && crate::csp::went_on(&asked, &url);
+    let holder = page(vm).dom.node(n).doc;
+    let against = sent_on && {
+        let what = policy_word(page(vm), n);
+        !crate::csp::may_go_on(vm, Some(holder), what, (&url, &asked))
+    };
     let p = page(vm);
-    let refused = popup::of(p, n).is_none()
-        && (p.options.frames == Which::SameOrigin && !is_near(p, n, &url)
-            || !may_be_framed(p, n, &url, head));
+    let refused = against
+        || popup::of(p, n).is_none()
+            && (p.options.frames == Which::SameOrigin && !is_near(p, n, &url)
+                || !may_be_framed(p, n, &url, head));
     if refused {
         frames(vm).coming.remove(&id);
         page(vm).wire.borrow_mut().cancel(id);
+        // Not even whether it was held back is for those around it to see.
+        let rules = Rules {
+            own_origin: false,
+            ..rules
+        };
         show_nothing(vm, n, &url, rules);
         return;
     }

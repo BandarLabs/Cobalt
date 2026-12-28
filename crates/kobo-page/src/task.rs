@@ -396,9 +396,6 @@ fn run_one(vm: &mut Vm, timer: Timer) -> Res<()> {
                     return rest::script(vm, ours, run);
                 }
                 let text = vm.to_text(code)?;
-                if !crate::csp::may_make(vm) {
-                    return Ok(Value::UNDEFINED);
-                }
                 let url = crate::handler::page_url(vm);
                 let script = kobo_js::Script {
                     base: Some(base.as_deref().unwrap_or("")),
@@ -596,6 +593,9 @@ fn set_timeout(vm: &mut Vm, c: &Call) -> Res<Value> {
     let base = (!vm.is_callable(code))
         .then(|| vm.running_script())
         .flatten();
+    if !vm.is_callable(code) && !crate::csp::may_make(vm) {
+        return Ok(Value::from_u32(0));
+    }
     let id = set_timer(
         vm,
         ms,
