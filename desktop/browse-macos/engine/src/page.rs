@@ -329,6 +329,8 @@ struct View {
     drag: Option<(f64, f64)>,
     /// Marked text in the window.
     marks: Vec<Rect>,
+    /// What was marked when it was looked at last. Scripts mark text as well.
+    chosen: Option<[(u32, u32); 2]>,
     tiles: tiles::Tiles,
     photos: photos::Photos,
     finding: desk::Finding,
@@ -500,6 +502,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         cursor: (0, String::new()),
         drag: None,
         marks: Vec::new(),
+        chosen: None,
         tiles: tiles::Tiles::default(),
         photos: photos::Photos::default(),
         finding: desk::Finding::default(),
@@ -741,11 +744,11 @@ impl View {
                     self.touched = true;
                 }
                 b'e' => {
-                    let (Ok(said) | Err(said)) = self.p.eval(&m.text(0));
-                    say(&Msg::new(b'E', 0).with(said));
+                    let (Ok(said) | Err(said)) = self.p.eval(&m.text(1));
+                    say(&Msg::new(b'E', 0).with(m.bytes(0)).with(said));
                 }
-                b'v' => self.picture_of(m.get(0), m.get(1)),
-                b'q' => self.tell_numbers(),
+                b'v' => self.picture_of(m.bytes(0), m.get(1), m.get(2)),
+                b'q' => self.tell_numbers(m.bytes(0)),
                 _ => {
                     if !self.hears_of_desk(&m) {
                         self.hears_of_tiles(&m);
@@ -920,6 +923,15 @@ impl View {
             }
             self.touched = false;
         }
+        if let Some(at) = self.zones_due() {
+            self.moved |= at <= Instant::now();
+            self.due = Some(self.due.map_or(at, |d| d.min(at)));
+        }
+        let chosen = self
+            .p
+            .act(|vm| Ok(selection::ordered(vm).map(|(a, b)| [a, b].map(|p| (p.0.raw(), p.1)))));
+        let chosen = chosen.flatten().filter(|c| c[0] != c[1]);
+        self.moved |= std::mem::replace(&mut self.chosen, chosen) != chosen;
         if (self.moved || !self.shown) && self.tiles.on {
             if !self.waits_for_pictures() {
                 let news = std::mem::take(&mut self.news);
@@ -1004,24 +1016,26 @@ impl View {
         }
         (p.width, p.height, p.data)
     }
-    /// A picture of any part of the page, for whoever compares.
-    fn picture_of(&mut self, top: f32, high: u32) {
+    /// A picture of any part of the page, for whoever compares. What the window
+    /// asks for has a number, which goes back with the answer: it may have gone
+    /// on to another page.
+    fn picture_of(&mut self, number: &[u8], top: f32, high: u32) {
         let Some(mut scene) = self.scene.clone() else {
-            return say(&Msg::new(b'E', 0).with("nothing"));
+            return say(&Msg::new(b'E', 0).with(number));
         };
         let high = high.clamp(1, 6000);
         self.p.develop_all(&mut scene, top, top + high as f32);
         self.photos.forget();
         self.marks.clear();
         let (w, h, data) = self.pixels(&scene, top, high, true);
-        say(&Msg::new(b'E', 0).num(w).num(h).with(data));
+        say(&Msg::new(b'E', 0).with(number).num(w).num(h).with(data));
     }
-    fn tell_numbers(&mut self) {
+    fn tell_numbers(&mut self, number: &[u8]) {
         let usage = nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_SELF);
         let peak = usage.map_or(0, |u| u.max_rss());
         let n = &self.numbers;
         let high = self.scene.as_ref().map_or(0.0, |s| s.size[1]);
-        let mut m = Msg::new(b'S', 0);
+        let mut m = Msg::new(b'S', 0).with(number);
         for (name, value) in [
             ("first", n.first),
             ("loaded", n.loaded),

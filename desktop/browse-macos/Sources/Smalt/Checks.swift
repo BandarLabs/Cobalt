@@ -94,6 +94,16 @@ enum Checks {
             to(mouse(.leftMouseDown, m))
             to(mouse(.leftMouseUp, m))
             then("ok")
+        case "drag":
+            // From one place to another with the button down.
+            func at(_ x: Double, _ y: Double, _ kind: NSEvent.EventType) -> NSEvent {
+                let p = b.page.convert(NSPoint(x: x, y: y), to: nil)
+                return NSEvent.mouseEvent(with: kind, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            b.page.mouseDown(with: at(n(1), n(2), .leftMouseDown))
+            for i in 1...8 { b.page.mouseDragged(with: at(n(1) + (n(3) - n(1)) * Double(i) / 8, n(2) + (n(4) - n(2)) * Double(i) / 8, .leftMouseDragged)) }
+            b.page.mouseUp(with: at(n(3), n(4), .leftMouseUp))
+            then("ok")
         case "type":
             // Into whatever has the keys, a letter at a time.
             for c in w.dropFirst().joined(separator: " ") { (win.firstResponder as? NSTextView)?.insertText(String(c), replacementRange: NSRange(location: NSNotFound, length: 0)) }

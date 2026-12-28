@@ -80,6 +80,8 @@ pub struct Tiles {
     owes: bool,
     zones: String,
     looked: Option<Instant>,
+    /// Something has changed since, too soon after to be looked at again.
+    is_late: bool,
     is_locked: bool,
     marks: String,
     /// All that was wanted is there, or has to wait for its pictures.
@@ -107,6 +109,7 @@ impl Default for Tiles {
             owes: false,
             zones: String::new(),
             looked: None,
+            is_late: false,
             is_locked: false,
             marks: String::new(),
             rests: true,
@@ -685,7 +688,8 @@ impl View {
         }
         let has_marks = self.marks_text();
         let go = self.tiles.go.take();
-        if !is_new && go.is_none() && !has_marks && !self.tiles.owes && self.shown {
+        let is_late = self.zones_due().is_some_and(|d| d <= Instant::now());
+        if !is_new && go.is_none() && !has_marks && !self.tiles.owes && !is_late && self.shown {
             self.moved = false;
             return;
         }
@@ -708,7 +712,7 @@ impl View {
             }
             !h.old
         });
-        self.finds_zones(is_new);
+        self.finds_zones(is_new || is_late);
         self.tells_plan(&scene, go, &gone);
         self.numbers.paint += used() - before;
         self.numbers.frames += 1;
@@ -936,13 +940,22 @@ impl View {
         self.tiles.marks = all;
         is_new
     }
+    /// When the wheel is to be looked at again, for a change that came too soon
+    /// after the last. It may have been the last one of all: a box that was
+    /// closed would keep the wheel from the page for ever.
+    pub(super) fn zones_due(&mut self) -> Option<Instant> {
+        let looked = self.tiles.looked.filter(|_| self.tiles.is_late);
+        looked.filter(|_| !self.p.is_aside()).map(|l| l + ZONES)
+    }
     /// Where the wheel is not for the page as a whole: boxes with more in them
     /// than they show, and those whose scripts want to be asked first.
     fn finds_zones(&mut self, is_new: bool) {
         let is_time = self.tiles.looked.is_none_or(|l| l.elapsed() > ZONES);
         if self.p.is_aside() || !is_new || !is_time {
+            self.tiles.is_late |= is_new;
             return;
         }
+        self.tiles.is_late = false;
         self.tiles.looked = Some(Instant::now());
         let view = self.size.map(f64::from);
         let found = self.p.act(move |vm| {

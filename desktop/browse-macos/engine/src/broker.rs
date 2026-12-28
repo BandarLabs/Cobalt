@@ -105,6 +105,22 @@ pub const GPU_RULES: &str = r#"(version 1)
 (allow file-read-metadata (path-ancestors (param "EXE")))
 (allow mach-lookup (global-name "com.apple.MTLCompilerService"))
 "#;
+/// The same for the one that reads a PDF. The system's own reader has to find
+/// the program it is part of, so it sees the names in that one folder.
+pub const PAPER_RULES: &str = r#"(version 1)
+(deny default)
+(allow process-exec* (literal (param "EXE")))
+(allow file-read* (literal (param "EXE")) (literal (param "DIR")) (literal "/") (literal "/dev/urandom")
+  (subpath "/usr/lib") (subpath "/System/Library") (subpath "/System/Volumes/Preboot/Cryptexes"))
+(allow file-read-metadata (literal "/usr") (literal "/private") (literal "/private/var"))
+(allow file-read-metadata (path-ancestors (param "EXE")))
+(allow sysctl-read)
+"#;
+/// Where the page that shows a PDF asks for what is in it. No page can get
+/// there over the network, and only that one is answered.
+const PAPER: &str = "https://paper.invalid/";
+/// The number of a picture for the window, which is none that a page has.
+const ON_PAPER: u64 = u64::MAX;
 /// The same for the one that talks to servers, with connections to the port
 /// for protected ones and nothing on this computer but its name service.
 pub const NET_RULES: &str = r#"(version 1)
@@ -129,12 +145,24 @@ enum News {
     /// From the page that is the so-manieth of all.
     Page(u64, Msg),
     PageGone(u64),
+    /// From the one that reads the PDF of a page.
+    Paper(u64, Msg),
+    PaperGone(u64),
     Net(Msg),
     NetGone,
     Look,
 }
 
-/// Draws for a page and ends with it.
+/// The PDF that a page shows, and who reads it.
+struct Paper {
+    reader: Drawer,
+    to: Sender<Msg>,
+    body: Vec<u8>,
+    name: String,
+    /// What the page still waits for.
+    asked: HashSet<u64>,
+}
+/// Works for a page and ends with it.
 struct Drawer(Child);
 impl Drop for Drawer {
     fn drop(&mut self) {
@@ -148,6 +176,7 @@ struct Page {
     /// until there is somebody who hears it.
     ear: Option<UnixStream>,
     drawer: Option<Drawer>,
+    paper: Option<Paper>,
     to: Sender<Msg>,
     origin: String,
     owner: Option<Owner>,
@@ -307,6 +336,8 @@ pub fn run() {
             News::Window(m) => b.window(m),
             News::Page(page, m) => b.page(page, m),
             News::PageGone(page) => b.gone(page),
+            News::Paper(page, m) => b.paper_says(page, m),
+            News::PaperGone(page) => b.paper_gone(page),
             News::Net(m) => b.answer(m),
             News::Look => {
                 b.look();
@@ -350,6 +381,28 @@ fn start_drawer(ear: UnixStream) -> std::io::Result<Drawer> {
     let mut c = program("gpu", GPU_RULES)?;
     let c = c.stdin(OwnedFd::from(ear)).stdout(other);
     Ok(Drawer(c.spawn()?))
+}
+/// Whoever reads PDFs for pages is a program of its own beside this one, as the
+/// system's reader comes with all that windows need.
+fn start_reader() -> std::io::Result<Started> {
+    let own = std::env::current_exe()?.canonicalize()?;
+    let reader = own.with_file_name("smalt-paper");
+    let folder = reader.parent().unwrap_or(&reader);
+    let mut child = Command::new("/usr/bin/sandbox-exec")
+        .arg("-D")
+        .arg(format!("EXE={}", reader.display()))
+        .arg("-D")
+        .arg(format!("DIR={}", folder.display()))
+        .args(["-p", PAPER_RULES])
+        .arg(&reader)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let pipes = child.stdin.take().zip(child.stdout.take());
+    let (i, o) = pipes.ok_or(std::io::ErrorKind::BrokenPipe)?;
+    Ok((child, i, o))
 }
 fn program(what: &str, rules: &str) -> std::io::Result<Command> {
     let own = std::env::current_exe()?.canonicalize()?;
@@ -625,6 +678,7 @@ impl Broker {
                 tell(&Msg::new(b'L', tab).num(0));
                 self.more();
             }
+            b'j' if m.fields.len() == 3 => self.paper_wanted(tab, &m),
             // Something in the page that is to be saved or copied.
             b'S' => self.save(tab, &m.text(0), &m.text(1), &m.text(2)),
             b'l' => {
@@ -764,7 +818,9 @@ impl Broker {
             add("Cookie", &cookies);
         }
         self.counter += 1;
-        let mut m = Msg::new(b'R', 0)
+        let is_opened = f.id == DOCUMENT && f.request.method == "GET";
+        let whose = if is_opened { crate::fetch::OPENED } else { 0 };
+        let mut m = Msg::new(b'R', whose)
             .num(self.counter)
             .with(&*f.request.method)
             .with(&*to)
@@ -1106,8 +1162,10 @@ impl Broker {
         let of = |name: &str| headers.iter().find(|h| h.0.eq_ignore_ascii_case(name));
         let how = of("content-disposition").map_or("", |h| &*h.1).trim();
         let is_kept = how.to_ascii_lowercase().starts_with("attachment");
-        if status < 400 && !is_text && (is_kept || !(html || is_shown(&kind))) {
-            let name = file_name(how);
+        let name = file_name(how);
+        let is_paper = status < 400 && !is_text && !is_kept && is_pdf(&kind, body);
+        let reader = is_paper.then(start_reader).and_then(Result::ok);
+        if status < 400 && !is_text && reader.is_none() && (is_kept || !(html || is_shown(&kind))) {
             tell(
                 &Msg::new(b'w', tab)
                     .with(url)
@@ -1118,7 +1176,12 @@ impl Broker {
             return self.stays(tab, page);
         }
         let made;
-        let body = if html {
+        let file = body;
+        let body = if reader.is_some() {
+            // It is ours, so nothing that the site says about its pages holds.
+            headers = vec![("content-type".into(), "text/html; charset=utf-8".into())];
+            include_bytes!("paper.html")
+        } else if html {
             body
         } else {
             headers.retain(|h| !h.0.eq_ignore_ascii_case("content-type"));
@@ -1152,10 +1215,29 @@ impl Broker {
             move |m| News::Page(page, m),
             News::PageGone(page),
         );
+        let paper = reader.map(|(child, i, o)| {
+            let to = writes(i);
+            let _ = to.send(Msg::new(b'o', 0).with(file));
+            reads(
+                o,
+                self.news.clone(),
+                move |m| News::Paper(page, m),
+                News::PaperGone(page),
+            );
+            Paper {
+                reader: Drawer(child),
+                to,
+                body: file.to_vec(),
+                name: name_of_paper(&name, url),
+                asked: HashSet::new(),
+            }
+        });
+        let name = paper.as_ref().map(|p| p.name.clone());
         let p = Page {
             child,
             ear: Some(ear),
             drawer: None,
+            paper,
             to,
             origin: Url::parse(url, None).map_or(String::new(), |u| u.origin()),
             owner: Owner::at(url),
@@ -1195,6 +1277,10 @@ impl Broker {
                 .num(status)
                 .num(u8::from(is_article)),
         );
+        if let Some(name) = name {
+            tell(&Msg::new(b'j', tab).with(&*name));
+            tell(&Msg::new(b'T', tab).with(name));
+        }
         if let Some((_, p)) = self.pages.get(&page) {
             let _ = p.to.send(m);
             if has_tiles {
@@ -1219,6 +1305,89 @@ impl Broker {
         all.split_inclusive('\n').filter(is_its).collect()
     }
 
+    // ---- PDFs ----
+
+    /// The page asks its reader. That one answers what it can in its turn.
+    fn paper_asked(&mut self, page: u64, id: u64, what: &str, body: &[u8]) {
+        let Some((tab, p)) = self.pages.get_mut(&page) else {
+            return;
+        };
+        let paper = p.paper.as_mut();
+        let sent = paper.is_some_and(|paper| {
+            paper.asked.insert(id);
+            let m = Msg::new(b'R', 0).num(id).with(what).with(body);
+            paper.to.send(m).is_ok()
+        });
+        if !sent {
+            let _ =
+                p.to.send(Msg::new(b'X', *tab).num(id).with("nobody reads it"));
+        }
+    }
+    fn paper_says(&mut self, page: u64, m: Msg) {
+        let Some((tab, p)) = self.pages.get_mut(&page) else {
+            return;
+        };
+        let (id, tab) = (m.get::<u64>(0), *tab);
+        if id == ON_PAPER {
+            return tell(&Msg::new(b'j', tab).with(m.bytes(2)).with(m.bytes(3)));
+        }
+        let paper = p.paper.as_mut();
+        if m.kind != b'H' || !paper.is_some_and(|paper| paper.asked.remove(&id)) {
+            return;
+        }
+        let m = Msg::new(b'H', tab)
+            .num(id)
+            .num(m.get::<u16>(1))
+            .with(PAPER)
+            .with(m.bytes(3))
+            .with("content-type")
+            .with(m.bytes(2))
+            .with("access-control-allow-origin")
+            .with("*");
+        let _ = p.to.send(m);
+    }
+    /// It ended, over a file that is not what it says it is perhaps.
+    fn paper_gone(&mut self, page: u64) {
+        let Some((tab, p)) = self.pages.get_mut(&page) else {
+            return;
+        };
+        let Some(paper) = p.paper.as_mut() else {
+            return;
+        };
+        // Whoever asks from now on hears at once that nobody listens.
+        paper.to = channel().0;
+        for id in paper.asked.drain() {
+            let _ =
+                p.to.send(Msg::new(b'X', *tab).num(id).with("nobody reads it"));
+        }
+        tell(&Msg::new(b'j', *tab).with("").with(""));
+    }
+    /// The window wants to save the file, or a picture of one of its pages to
+    /// print.
+    fn paper_wanted(&mut self, tab: u32, m: &Msg) {
+        let page = self.tabs.get(&tab).and_then(|t| t.page);
+        let page = page.and_then(|p| self.pages.get(&p));
+        let Some(paper) = page.and_then(|p| p.1.paper.as_ref()) else {
+            return;
+        };
+        if m.bytes(0) == b"dots" {
+            let (n, wide) = (m.get::<u32>(1), m.get::<u32>(2));
+            let what = format!("dots/{n}/{wide}");
+            let _ = paper
+                .to
+                .send(Msg::new(b'R', 0).num(ON_PAPER).with(what).with(""));
+            return;
+        }
+        tell(
+            &Msg::new(b'w', tab)
+                .with(page.map_or(String::new(), |p| p.1.url.to_string()))
+                .with(&*paper.name)
+                .with("application/pdf")
+                .with(&*paper.body)
+                .with(m.bytes(0)),
+        );
+    }
+
     fn page(&mut self, page: u64, m: Msg) {
         let Some((tab, p)) = self.pages.get(&page) else {
             return;
@@ -1241,6 +1410,10 @@ impl Broker {
             b'R' => {
                 let id: u64 = m.get(0);
                 let mut r = read_request(&m, 1);
+                if let (Some(what), Some(_)) = (r.url.strip_prefix(PAPER), &p.paper) {
+                    let (what, body) = (what.to_string(), r.body.clone());
+                    return self.paper_asked(page, id, &what, &body);
+                }
                 if !is_own(&r.front) {
                     r.front.clear();
                 }
@@ -1648,7 +1821,11 @@ impl Broker {
         let ids: Vec<String> = self
             .pages
             .values()
-            .flat_map(|p| [Some(p.1.child.id()), p.1.drawer.as_ref().map(|d| d.0.id())])
+            .flat_map(|(_, p)| {
+                let reader = p.paper.as_ref().map(|r| r.reader.0.id());
+                let drawer = p.drawer.as_ref().map(|d| d.0.id());
+                [Some(p.child.id()), drawer, reader]
+            })
             .flatten()
             .map(|id| id.to_string())
             .collect();
@@ -1669,6 +1846,11 @@ impl Broker {
                 let draws = |d: &mut Drawer| u64::from(d.0.id()) == id;
                 if p.drawer.as_mut().is_some_and(draws) {
                     p.drawer = None;
+                }
+                if let Some(reader) = p.paper.as_mut().map(|r| &mut r.reader.0) {
+                    if u64::from(reader.id()) == id {
+                        let _ = reader.kill();
+                    }
                 }
                 if u64::from(p.child.id()) != id {
                     continue;
@@ -1710,6 +1892,36 @@ fn is_page(kind: &str, body: &[u8]) -> bool {
         }
         _ => false,
     }
+}
+/// Whether it is a PDF. Some servers know of one only that it is a file.
+fn is_pdf(kind: &str, body: &[u8]) -> bool {
+    let start = &body[..body.len().min(1024)];
+    matches!(
+        kind,
+        "application/pdf"
+            | "application/x-pdf"
+            | "application/octet-stream"
+            | "binary/octet-stream"
+    ) && start.windows(5).any(|w| w == b"%PDF-")
+}
+/// What a PDF is called by its server, or else by the end of its address.
+fn name_of_paper(name: &str, url: &str) -> String {
+    let path = Url::parse(url, None).map_or(String::new(), |u| {
+        let path = u.href();
+        let path = path.split(['?', '#']).next().unwrap_or("");
+        unescaped(path.rsplit('/').next().unwrap_or(""))
+    });
+    let name = if name.is_empty() { &*path } else { name };
+    match name {
+        "" => "Document.pdf".into(),
+        n if n.to_ascii_lowercase().ends_with(".pdf") => n.into(),
+        n => format!("{n}.pdf"),
+    }
+}
+/// Whether something of this kind may be shown in a tab, before anything of it
+/// is here.
+pub fn may_be_shown(kind: &str) -> bool {
+    is_page(kind, b"") || is_shown(kind) || matches!(kind, "application/pdf" | "application/x-pdf")
 }
 /// Whether a file that is no page is shown in place of one.
 fn is_shown(kind: &str) -> bool {
@@ -1847,6 +2059,7 @@ mod tests {
             let p = Page {
                 drawer: None,
                 ear: None,
+                paper: None,
                 // Any program will do that ends with its input.
                 child: Command::new("/bin/cat")
                     .stdin(Stdio::piped())
@@ -2175,6 +2388,67 @@ mod tests {
         assert_eq!(sent(&net).0.len(), 0);
     }
 
+    #[test]
+    fn a_pdf_is_known_by_its_kind_and_its_first_bytes_and_has_a_name() {
+        let pdf = b"\n%PDF-1.7 and so on";
+        assert!(is_pdf("application/pdf", pdf) && is_pdf("application/octet-stream", pdf));
+        assert!(!is_pdf("text/plain", pdf) && !is_pdf("application/pdf", b"<html>"));
+        for (name, url, want) in [
+            ("a report.PDF", "https://x.example/get?id=4", "a report.PDF"),
+            (
+                "",
+                "https://x.example/papers/The%20one.pdf?v=2#page=3",
+                "The one.pdf",
+            ),
+            ("", "https://x.example/pdf/1706.03762", "1706.03762.pdf"),
+            ("", "https://x.example/", "Document.pdf"),
+        ] {
+            assert_eq!(name_of_paper(name, url), want);
+        }
+    }
+    #[test]
+    fn only_the_page_of_a_pdf_is_answered_by_whoever_reads_it() {
+        let (mut b, net) = broker();
+        let hears = told(&mut b);
+        let (to, asked) = channel();
+        let reader = Command::new("/bin/cat").stdin(Stdio::piped()).spawn();
+        b.pages.get_mut(&1).unwrap().1.paper = Some(Paper {
+            reader: Drawer(reader.unwrap()),
+            to,
+            body: b"%PDF-".to_vec(),
+            name: "a.pdf".into(),
+            asked: HashSet::new(),
+        });
+        let url = format!("{PAPER}words/3");
+        ask(&mut b, 1, 7, &url, Rank::Usual);
+        let m = asked.try_recv().expect("it is asked");
+        assert_eq!((m.get::<u64>(0), m.text(1)), (7, "words/3".into()));
+        // Nobody else gets there, and none of it goes to a server.
+        ask(&mut b, 2, 8, &url, Rank::Usual);
+        assert!(asked.try_recv().is_err());
+        assert!(sent(&net).0.iter().all(|s| s.0 != 7));
+        let says = |id: u64| {
+            Msg::new(b'H', 0)
+                .num(id)
+                .num(200)
+                .with("text/plain")
+                .with("x")
+        };
+        // What was not asked for is not passed on.
+        b.paper_says(1, says(9));
+        b.paper_says(1, says(7));
+        let all: Vec<Msg> = hears.try_iter().filter(|m| m.kind == b'H').collect();
+        assert_eq!((all.len(), all[0].get::<u64>(0)), (1, 7));
+        // One that ends owes no answers, and gives none later.
+        ask(&mut b, 1, 10, &url, Rank::Usual);
+        b.paper_gone(1);
+        ask(&mut b, 1, 11, &url, Rank::Usual);
+        let lost = hears
+            .try_iter()
+            .filter(|m| m.kind == b'X')
+            .map(|m| m.get::<u64>(0));
+        assert_eq!(lost.collect::<Vec<_>>(), [10, 11]);
+    }
     #[test]
     fn a_picture_is_no_answer_to_a_script_where_a_server_has_both() {
         let (mut b, net) = broker();

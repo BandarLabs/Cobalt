@@ -20,6 +20,29 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// The largest answer that is taken in.
 const LARGEST: u32 = 48 << 20;
 
+/// The number of the tab in a request for what somebody opens in one.
+pub const OPENED: u32 = 1;
+/// A file that is shorter is here before anybody looks for it.
+const SHORT: u64 = 4 << 20;
+/// Whether an answer with this head is shown in a tab, or is here at once. It
+/// is not for one that is to be kept as a file.
+fn is_for_a_page(head: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(head);
+    let mut lines = head.split("\r\n");
+    let status = lines.next().and_then(|l| l.split(' ').nth(1));
+    let of = |name: &str| {
+        let mut all = head.split("\r\n").skip(1).filter_map(|l| l.split_once(':'));
+        let found = all.find(|h| h.0.eq_ignore_ascii_case(name));
+        found.map_or(String::new(), |h| h.1.trim().to_ascii_lowercase())
+    };
+    let kind = of("content-type");
+    let kind = kind.split(';').next().unwrap_or("").trim();
+    let is_kept = of("content-disposition").starts_with("attachment");
+    let is_shown = crate::broker::may_be_shown(kind) && !is_kept;
+    let is_short = of("content-length").parse().is_ok_and(|n: u64| n < SHORT);
+    !status.is_some_and(|s| s.starts_with('2')) || is_shown || is_short
+}
+
 /// Files and connections that may be open at once. A program that is started
 /// from the dock gets 256, and each request may need a connection.
 const MOST_OPEN: u64 = 1024;
@@ -115,6 +138,11 @@ fn exchange(m: &Msg, stop: &AtomicBool) -> Result<Vec<Vec<u8>>, String> {
         let body = m.bytes(3).to_vec();
         exchange = exchange.with_bytes(body).ok_or("no body goes with this")?;
     }
+    // Of what somebody opens only the head is read where it is a file that takes
+    // a while. The window fetches that one, and shows how far it is.
+    if m.tab == OPENED {
+        exchange = exchange.if_wanted(is_for_a_page);
+    }
     let framed =
         exchange_framed(&url, &exchange, LARGEST, true, stop).map_err(|e| format!("{e:?}"))?;
     let answer = Exchanged::parse(&framed).ok_or("an answer nobody can read")?;
@@ -131,6 +159,28 @@ fn exchange(m: &Msg, stop: &AtomicBool) -> Result<Vec<Vec<u8>>, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_long_file_is_left_to_the_window() {
+        let is =
+            |rest: &str| is_for_a_page(format!("HTTP/1.1 200 OK\r\n{rest}\r\n\r\n").as_bytes());
+        assert!(is("Content-Type: text/html; charset=utf-8"));
+        assert!(is(
+            "content-type: application/pdf\r\ncontent-length: 40000000"
+        ));
+        assert!(is("content-type: application/zip\r\ncontent-length: 5000"));
+        assert!(!is(
+            "content-type: application/zip\r\ncontent-length: 40000000"
+        ));
+        assert!(!is(
+            "content-type: application/zip\r\ntransfer-encoding: chunked"
+        ));
+        assert!(!is(
+            "content-type: text/plain\r\nContent-Disposition: Attachment; filename=a"
+        ));
+        assert!(is_for_a_page(
+            b"HTTP/1.1 302 Found\r\ncontent-type: application/zip\r\n\r\n"
+        ));
+    }
     #[test]
     fn what_signs_somebody_in_is_sent_and_only_to_its_server() {
         let headers = [("accept", "*/*"), ("Authorization", "Bearer abc")];

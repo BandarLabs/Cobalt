@@ -27,7 +27,8 @@ struct Report: Codable {
 
     static func numbers(_ m: Msg) -> [String: String] {
         var all: [String: String] = [:]
-        for i in stride(from: 0, to: m.fields.count - 1, by: 2) { all[m.text(i)] = m.text(i + 1) }
+        // The first is the number of the question.
+        for i in stride(from: 1, to: m.fields.count - 1, by: 2) { all[m.text(i)] = m.text(i + 1) }
         return all
     }
     static func about() -> (String, String, String) {

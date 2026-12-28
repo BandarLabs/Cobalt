@@ -98,6 +98,12 @@ final class Downloads: NSObject, URLSessionDownloadDelegate {
         } catch { d.state = .failed(error.localizedDescription) }
         add(d)
     }
+    /// Shows the PDF that was saved last in Preview, whatever else is on this
+    /// Mac for such files, as that is what the button says.
+    func previewLast() {
+        guard let d = all.first, d.state == .done, let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else { return NSSound.beep() }
+        NSWorkspace.shared.open([d.file], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+    }
     /// Fetches something. With `into` it goes there instead of into a file.
     func fetch(_ url: String, _ name: String, cookies: String, agent: String, private hidden: Bool, into: ((Data, String) -> Void)? = nil) {
         guard let u = URL(string: url), u.scheme == "https" else { return }
@@ -124,10 +130,11 @@ final class Downloads: NSObject, URLSessionDownloadDelegate {
     }
     private func tell() { NotificationCenter.default.post(name: Self.changed, object: nil) }
 
-    func urlSession(_: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse, newRequest r: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+    func urlSession(_: URLSession, task t: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse, newRequest r: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         var r = r
         // What the first site gave is not for the next one.
-        r.setValue(nil, forHTTPHeaderField: "Cookie")
+        let from = t.currentRequest
+        r.setValue(from?.url?.host == r.url?.host ? from?.value(forHTTPHeaderField: "Cookie") : nil, forHTTPHeaderField: "Cookie")
         completionHandler(r.url?.scheme == "https" ? r : nil)
     }
     func urlSession(_: URLSession, downloadTask t: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten have: Int64, totalBytesExpectedToWrite all: Int64) {

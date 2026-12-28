@@ -9,6 +9,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(name: "Smalt"),
+        .executableTarget(name: "smalt-paper", path: "Sources/Paper"),
         .testTarget(name: "SmaltTests", dependencies: ["Smalt"]),
     ]
 )

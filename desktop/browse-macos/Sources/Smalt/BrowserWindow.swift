@@ -21,6 +21,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     private let bars = NSStackView()
     private let findBar = NSStackView(), findField = NSSearchField(), findCount = NSTextField(labelWithString: "")
     private let overBar = NSStackView(), overName = NSTextField(labelWithString: "")
+    private let paperBar = NSStackView(), paperName = NSTextField(labelWithString: "")
+    /// The page shows a PDF, and nobody can read that one if this is false.
+    private var isPaper = false, isReadable = false
     private var trail = Trail()
     private var icon: NSImage?
     private var isLoading = false
@@ -38,9 +41,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     /// A tab of an earlier window, which is loaded when it is looked at.
     private var isAsleep = false
     /// Who waits for the next picture of the page, or its next answer.
-    private var pictures: [(CGImage?) -> Void] = []
-    private var answers: [(String) -> Void] = []
-    private var numbers: [([String: String]) -> Void] = []
+    /// What was asked of the page and has no answer yet. With another page
+    /// there none comes any more, and an answer that is late is not taken for
+    /// one to something else.
+    private var asked: [Int: (Msg?) -> Void] = [:], questions = 0
+    private var isPrinting = false
     /// What is asked of a file that the engine has found the cookies for.
     private var pieces: [String: (Data, String) -> Void] = [:]
 
@@ -207,10 +212,17 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         overName.lineBreakMode = .byTruncatingMiddle
         // Addresses may be thousands of letters long, and one that would not be
         // cut off makes the window as wide as itself.
-        for text in [status, overName, findCount] { text.setContentCompressionResistancePriority(.init(1), for: .horizontal) }
+        paperName.lineBreakMode = .byTruncatingMiddle
+        for text in [status, overName, findCount, paperName] { text.setContentCompressionResistancePriority(.init(1), for: .horizontal) }
         let close = NSButton(title: "Close", target: self, action: #selector(closeOver))
         close.bezelStyle = .accessoryBarAction
         lay(overBar, [NSImageView(image: NSImage(systemSymbolName: "macwindow.on.rectangle", accessibilityDescription: "Window of this page")!), overName, NSView(), close])
+        func plain(_ title: String, _ action: Selector) -> NSButton {
+            let b = NSButton(title: title, target: self, action: action)
+            b.bezelStyle = .accessoryBarAction
+            return b
+        }
+        lay(paperBar, [NSImageView(image: NSImage(systemSymbolName: "doc.richtext", accessibilityDescription: "PDF")!), paperName, NSView(), plain("Save to Downloads", #selector(savePaper)), plain("Open in Preview", #selector(previewPaper))])
         field.go = { [weak self] url, isApart in
             guard let self else { return }
             if isApart { BrowserWindow.show(url, beside: self.window, private: self.engine.isPrivate) } else {
@@ -367,24 +379,25 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             guard isMeant else { return say("A window that this page wanted to open was held back") }
             BrowserWindow.show(m.text(1), beside: window, behind: m.text(2) == "behind", private: engine.isPrivate, ticket: m.text(0))
         case "W": fetch(m)
+        case "j": paper(m)
         case "w":
             Downloads.shared.keep(m.fields.count > 3 ? m.fields[3] : Data(), Downloads.named(m.text(1), m.text(2)), m.text(0), private: engine.isPrivate)
-            isLoading = false
-            say("")
+            // A file that the page was made of leaves the page as it is.
+            if m.text(4) == "open" { return Downloads.shared.previewLast() }
+            if m.text(4).isEmpty {
+                isLoading = false
+                say("")
+            }
             showDownloads(nil)
         case "^": openElsewhere(m.text(0))
         case "B": if isMeant { copy(m.text(0)) }
         case "V":
             if m.text(0) == "reload" { reloadPage(nil) } else { take(trail.leave(Int(m.number(1)))) }
         case "S":
-            let all = numbers
-            numbers = []
-            all.forEach { $0(Report.numbers(m)) }
+            asked.removeValue(forKey: Int(m.number(0)))?(m)
             return
         case "E":
-            if m.fields.count == 3 {
-                if !pictures.isEmpty { pictures.removeFirst()(image(rgb: m.fields[2], Int(m.number(0)), Int(m.number(1)))) }
-            } else if m.text(0) == "nothing", !pictures.isEmpty { pictures.removeFirst()(nil) } else if !answers.isEmpty { answers.removeFirst()(m.text(0)) }
+            asked.removeValue(forKey: Int(m.number(0)))?(m)
             return
         case "Z":
             isLoading = false
@@ -451,7 +464,16 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         isLoading = article && isLoading
         if !isLoading { say("") }
     }
+    /// Asks the page for something. There is no answer from one that is left.
+    private func ask(_ kind: Character, _ what: [String], _ then: @escaping (Msg?) -> Void) {
+        questions += 1
+        asked[questions] = then
+        page.send(kind, ["\(questions)"] + what)
+    }
     private func arrived(_ url: String, _ status: Double) {
+        let left = asked
+        asked = [:]
+        left.values.forEach { $0(nil) }
         fill(false, byPage: true)
         let top = trail.arrived(url, leaving: isArticle ? pageTop : page.top)
         isArticle = false
@@ -463,6 +485,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         if let z = Library.zooms.all[Library.host(url)], !engine.isPrivate { page.zoom = z } else if page.zoom != 1 { page.zoom = 1 }
         page.isOther(from: top)
         overBar.isHidden = true
+        (paperBar.isHidden, isPaper, isReadable) = (true, false, false)
         if !findBar.isHidden { endFind(nil) }
         showAddress()
         if !engine.isPrivate, status < 400 { Library.visited(url) }
@@ -784,26 +807,74 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     }
     @objc private func closeOver() { page.send("=", []) }
 
+    // ---- PDFs ----
+
+    /// The page is one that shows a PDF, or here is a sheet of it to print.
+    private func paper(_ m: Msg) {
+        if m.fields.count == 1 {
+            (isPaper, isReadable, paperBar.isHidden) = (true, true, false)
+            paperName.stringValue = m.text(0)
+        } else if m.text(0).isEmpty {
+            isReadable = false
+            sheet?(nil)
+        } else {
+            let size = m.text(0).split(separator: " ").compactMap { Int($0) }
+            sheet?(size.count == 2 && m.fields.count > 1 ? image(rgb: m.fields[1], size[0], size[1]) : nil)
+        }
+    }
+    private var sheet: ((CGImage?) -> Void)?
+    @objc private func savePaper() { page.send("j", ["save", "", ""]) }
+    @objc private func previewPaper() { page.send("j", ["open", "", ""]) }
+    /// Each sheet of the file on one of paper, as sharp as that can be.
+    private func printPaper() {
+        guard isReadable, sheet == nil, let window else { return NSSound.beep() }
+        let info = NSPrintInfo.shared.copy() as! NSPrintInfo
+        (info.leftMargin, info.rightMargin, info.topMargin, info.bottomMargin) = (18, 18, 18, 18)
+        let asked = arrivals
+        var all: [CGImage] = []
+        sheet = { [weak self] i in
+            guard let self else { return }
+            guard asked == arrivals else { return sheet = nil }
+            if let i { all.append(i) }
+            if i != nil, all.count < 500 {
+                say("Preparing page \(all.count)")
+                return page.send("j", ["dots", "\(all.count + 1)", "1700"])
+            }
+            sheet = nil
+            say("")
+            guard !all.isEmpty else { return }
+            let v = Sheets(all, width: info.paperSize.width - 36, height: info.paperSize.height - 36, isWhole: true)
+            let job = NSPrintOperation(view: v, printInfo: info)
+            job.jobTitle = window.title
+            job.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+        }
+        page.send("j", ["dots", "1", "1700"])
+    }
+
     // ---- On paper ----
 
     /// A picture of a part of the page, in its own pixels.
     private func picture(_ top: Double, _ high: Double, _ then: @escaping (CGImage?) -> Void) {
-        pictures.append(then)
-        page.send("v", ["\(top)", "\(Int(high))"])
+        ask("v", ["\(top)", "\(Int(high))"]) { m in
+            then(m.flatMap { $0.fields.count == 4 ? image(rgb: $0.fields[3], Int($0.number(1)), Int($0.number(2))) : nil })
+        }
     }
     @objc func printPage(_: Any?) {
-        guard let plan = page.plan, let window else { return NSSound.beep() }
+        if isPaper { return printPaper() }
+        guard let plan = page.plan, let window, !isPrinting else { return NSSound.beep() }
         let info = NSPrintInfo.shared.copy() as! NSPrintInfo
         (info.leftMargin, info.rightMargin, info.topMargin, info.bottomMargin) = (28, 28, 36, 36)
         let paper = info.imageablePageBounds.size
         let each = floor(plan.size.width * (info.paperSize.height - 72) / max(info.paperSize.width - 56, 1))
         _ = paper
-        let count = min(Int(ceil(plan.high / each)), 200)
+        let needed = Int(ceil(plan.high / each)), count = min(needed, 200)
         var all: [CGImage] = []
+        isPrinting = true
         say("Preparing \(count) \(count == 1 ? "page" : "pages")")
         func next() {
             guard all.count < count else {
-                say("")
+                isPrinting = false
+                say(count < needed ? "Only the first \(count) of \(needed) pages are printed" : "")
                 let v = Sheets(all, width: info.paperSize.width - 56, height: info.paperSize.height - 72)
                 let job = NSPrintOperation(view: v, printInfo: info)
                 job.jobTitle = window.title
@@ -811,7 +882,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             }
             let top = Double(all.count) * each
             picture(top, min(each, plan.high - top)) { i in
-                guard let i else { return self.say("") }
+                guard let i else {
+                    self.isPrinting = false
+                    return self.say("Not printed, as the page has changed")
+                }
                 all.append(i)
                 next()
             }
@@ -827,8 +901,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         var picture: CGImage?, found: [String: String] = [:]
         // Now, as it is, and not when the words have been found.
         self.picture(page.top, plan.size.height) { picture = $0 }
-        numbers.append { found = $0 }
-        page.send("q", [])
+        ask("q", []) { found = $0.map(Report.numbers) ?? [:] }
         let window = [plan.size.width, plan.size.height, plan.scale, page.zoom, page.top]
         v.save = { [weak self] kind, note, withHTML in
             guard let self else { return }
@@ -845,8 +918,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             }
             self.telling.close()
             if withHTML {
-                self.answers.append { write($0) }
-                self.page.send("e", ["document.documentElement.outerHTML"])
+                // Not of another page that is there by now.
+                guard self.trail.here?.url == here.url else { return write(nil) }
+                self.ask("e", ["document.documentElement.outerHTML"]) { write($0?.text(1)) }
             } else { write(nil) }
         }
         telling.show(relativeTo: report.bounds, of: report, preferredEdge: .maxY)
@@ -879,7 +953,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             return trail.here != nil
         case #selector(readerMode):
             i.state = isArticle ? .on : .off
-            return trail.here != nil
+            return trail.here != nil && !isPaper
         case #selector(reloadPage), #selector(viewSource), #selector(printPage), #selector(reportProblem), #selector(copyAddress), #selector(find), #selector(duplicateTab):
             return trail.here != nil
         default: return true
@@ -945,16 +1019,15 @@ extension BrowserWindow {
     func asks(_ script: String, _ then: @escaping (String) -> Void) {
         var isDone = false
         let once = { (said: String) in if !isDone { isDone = true; then(said) } }
-        answers.append(once)
-        page.send("e", [script])
+        ask("e", [script]) { once($0?.text(1) ?? "no answer") }
         // A page that is left meanwhile says nothing any more.
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { once("no answer") }
     }
     func counted(_ then: @escaping (String) -> Void) {
-        numbers.append { all in
+        ask("q", []) { m in
+            let all = m.map(Report.numbers) ?? [:]
             then(["first", "loaded", "rest", "scripts", "layout", "paint", "stood", "frames", "longest", "processor", "peak", "asked", "left out", "failed", "waits", "console"].compactMap { k in all[k].map { "\(k): \($0.prefix(1500))" } }.joined(separator: "\n"))
         }
-        page.send("q", [])
     }
     var checked: String {
         let films = page.films.all.values.map { "\($0.state) \($0.box.superview == nil ? "unseen" : "\($0.box.frame)")" }
@@ -974,9 +1047,10 @@ extension NSAlert {
 
 /// The pictures of a page, one on each sheet of paper.
 private final class Sheets: NSView {
-    private let all: [CGImage], each: NSSize
-    init(_ all: [CGImage], width: Double, height: Double) {
-        (self.all, each) = (all, NSSize(width: width, height: height))
+    private let all: [CGImage], each: NSSize, isWhole: Bool
+    /// With `isWhole` all of a picture is on its sheet, however long it is.
+    init(_ all: [CGImage], width: Double, height: Double, isWhole: Bool = false) {
+        (self.all, each, self.isWhole) = (all, NSSize(width: width, height: height), isWhole)
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: height * Double(max(all.count, 1))))
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -990,8 +1064,10 @@ private final class Sheets: NSView {
         for (n, i) in all.enumerated() {
             let r = rectForPage(n + 1)
             guard r.intersects(dirty) else { continue }
-            let size = NSSize(width: each.width, height: each.width * Double(i.height) / Double(i.width))
-            NSImage(cgImage: i, size: size).draw(in: NSRect(origin: r.origin, size: size), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            var size = NSSize(width: each.width, height: each.width * Double(i.height) / Double(i.width))
+            if isWhole, size.height > each.height { size = NSSize(width: size.width * each.height / size.height, height: each.height) }
+            let at = NSPoint(x: r.minX + (each.width - size.width) / 2, y: r.minY)
+            NSImage(cgImage: i, size: size).draw(in: NSRect(origin: at, size: size), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
     }
 }

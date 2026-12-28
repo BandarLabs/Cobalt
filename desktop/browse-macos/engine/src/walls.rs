@@ -1,6 +1,6 @@
 //! What the rules around a page, its drawings and the network keep out, tried with
 //! programs of the system in place of our own.
-use crate::broker::{GPU_RULES, NET_RULES, PAGE_RULES};
+use crate::broker::{GPU_RULES, NET_RULES, PAGE_RULES, PAPER_RULES};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -11,7 +11,8 @@ fn does(rules: Option<&str>, program: &str, with: &[&str]) -> bool {
     let mut c = match rules {
         Some(rules) => {
             let mut c = Command::new("/usr/bin/sandbox-exec");
-            c.args(["-D", &format!("EXE={program}"), "-p", rules, program]);
+            c.args(["-D", &format!("EXE={program}"), "-D", "DIR=/usr/bin"]);
+            c.args(["-p", rules, program]);
             c
         }
         None => Command::new(program),
@@ -24,7 +25,7 @@ fn does(rules: Option<&str>, program: &str, with: &[&str]) -> bool {
 #[track_caller]
 fn is_kept_out(program: &str, with: &[&str]) {
     assert!(does(None, program, with), "{program} works by itself");
-    for rules in [PAGE_RULES, GPU_RULES, NET_RULES] {
+    for rules in [PAGE_RULES, GPU_RULES, PAPER_RULES, NET_RULES] {
         assert!(!does(Some(rules), program, with), "{program} {with:?}");
     }
 }
@@ -38,7 +39,7 @@ fn own_file(name: &str) -> String {
 
 #[test]
 fn a_program_that_needs_nothing_runs() {
-    for rules in [PAGE_RULES, GPU_RULES, NET_RULES] {
+    for rules in [PAGE_RULES, GPU_RULES, PAPER_RULES, NET_RULES] {
         assert!(does(Some(rules), "/usr/bin/true", &[]));
     }
 }
@@ -71,6 +72,8 @@ fn nobody_can_be_let_in() {
         c.args([
             "-D",
             "EXE=/usr/bin/nc",
+            "-D",
+            "DIR=/usr/bin",
             "-p",
             rules,
             "/usr/bin/nc",
@@ -92,6 +95,7 @@ fn nobody_can_be_let_in() {
     assert!(listens("(version 1)(allow default)"));
     assert!(!listens(PAGE_RULES));
     assert!(!listens(GPU_RULES));
+    assert!(!listens(PAPER_RULES));
     assert!(!listens(NET_RULES));
 }
 #[test]

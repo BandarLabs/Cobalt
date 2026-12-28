@@ -34,6 +34,9 @@ engine=$!
 # line tools are installed.
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
     -o "$app/Contents/MacOS/Smalt" "$here"/Sources/Smalt/*.swift
+# Reads PDFs, in a process that can reach nothing else.
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
+    -o "$app/Contents/MacOS/smalt-paper" "$here"/Sources/Paper/*.swift
 if [ ! -f "$work/Smalt.icns" ] || [ "$here/Icon.swift" -nt "$work/Smalt.icns" ]; then
     swiftc -swift-version 5 -o "$work/icon" "$here/Icon.swift"
     rm -rf "$work/Smalt.iconset"
@@ -46,7 +49,7 @@ cp "$here/engine/target/$profile/browse-engine" "$app/Contents/MacOS/"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 revision=$(git -C "$here" describe --always --dirty 2>/dev/null || echo unknown)
 plutil -replace SmaltRevision -string "$revision" "$app/Contents/Info.plist"
-for one in "$app/Contents/MacOS/browse-engine" "$app"; do
+for one in "$app/Contents/MacOS/browse-engine" "$app/Contents/MacOS/smalt-paper" "$app"; do
     codesign --force --options runtime --sign - "$one"
 done
 echo "$app"
