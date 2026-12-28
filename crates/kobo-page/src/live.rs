@@ -617,9 +617,7 @@ impl LivePage {
     /// have dropped.
     pub fn give_back(&mut self) {
         crate::scene::pictures::give_back(&mut self.vm);
-        if !self.is_aside() {
-            self.vm.collect_garbage();
-        }
+        self.vm.collect_garbage();
     }
     /// That was not enough. Ends the scripts as if they had filled their heap.
     /// What is there stays and can be read.

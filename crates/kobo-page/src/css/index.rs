@@ -189,6 +189,8 @@ pub struct Index {
     pub ranks: RefCell<Rc<[u32]>>,
     /// It brought new layers or names for media, which others build on.
     leads: bool,
+    /// About how many bytes it takes.
+    bytes: usize,
 }
 impl Default for Index {
     fn default() -> Index {
@@ -212,15 +214,35 @@ impl Default for Index {
             place: Cell::new(0),
             ranks: RefCell::new(Rc::new([])),
             leads: false,
+            bytes: 0,
         }
     }
 }
 impl Index {
+    pub fn weigh(&self) -> usize {
+        self.bytes
+    }
+    fn count(&self) -> usize {
+        // What a map has room for, with a byte for each place.
+        fn map<K, V>(room: usize) -> usize {
+            room * 8 / 7 * (size_of::<(K, V)>() + 1)
+        }
+        let lists = self.ids.values().chain(self.classes.values());
+        let lists = lists.chain(self.kinds.values());
+        let few = [&self.rest, &self.host, &self.slotted, &self.parts];
+        let candidates: usize = lists.chain(few).map(Vec::capacity).sum();
+        self.entries.capacity() * size_of::<Entry>()
+            + candidates * size_of::<Candidate>()
+            + map::<u64, Vec<Candidate>>(self.ids.capacity() + self.classes.capacity())
+            + map::<Name, Vec<Candidate>>(self.kinds.capacity())
+            + self.speaks.weigh()
+    }
     pub fn rank(&self, layer: u32) -> u32 {
         self.ranks.borrow()[layer as usize]
     }
 }
 
+#[derive(Clone)]
 struct Layers {
     /// Name and, in the order they were met, those within.
     all: Vec<(String, Vec<usize>)>,
@@ -546,6 +568,11 @@ pub struct Tree {
     named: HashMap<String, Named>,
     /// The size of the window it is shown in.
     pub size: (f64, f64),
+    /// All sheets were read in one go, and nothing was changed since. Then it
+    /// is what any tree of nodes with these sheets would get.
+    is_plain: bool,
+    /// Held by each tree that has the same runs as this one.
+    alike: Rc<()>,
 }
 impl Default for Tree {
     fn default() -> Tree {
@@ -556,6 +583,8 @@ impl Default for Tree {
             layers: Layers::default(),
             named: HashMap::new(),
             size: (0.0, 0.0),
+            is_plain: false,
+            alike: Rc::default(),
         }
     }
 }
@@ -578,6 +607,7 @@ impl Tree {
     ) -> Tree {
         let mut t = Tree {
             size: (screen.width, screen.height),
+            is_plain: true,
             ..Tree::default()
         };
         let all: Vec<Seen> = sheets.iter().map(Seen::now).collect();
@@ -593,6 +623,31 @@ impl Tree {
     pub fn is_of(&self, sheets: &[Rc<Sheet>]) -> bool {
         let mut old = self.seen.iter().flatten();
         sheets.iter().all(|s| old.next() == Some(&Seen::now(s))) && old.next().is_none()
+    }
+    /// The same for another tree of nodes that is under the same sheets. Pages
+    /// made of components have hundreds of them, and an index may take half a
+    /// megabyte.
+    pub fn for_another(&self, sheets: &[Rc<Sheet>], size: (f64, f64)) -> Option<Tree> {
+        let fits = self.is_plain && !self.runs.is_empty() && self.size == size;
+        (fits && self.is_of(sheets)).then(|| Tree {
+            runs: self.runs.clone(),
+            shared: self.shared.clone(),
+            seen: self.seen.clone(),
+            layers: self.layers.clone(),
+            named: self.named.clone(),
+            size,
+            is_plain: true,
+            alike: self.alike.clone(),
+        })
+    }
+    /// Puts another one in place of this one, which has other sheets.
+    pub fn turn_to(&mut self, new: Tree) -> Turn {
+        let old = std::mem::replace(self, new);
+        Turn {
+            anew: old.layers.all != self.layers.all,
+            gone: old.runs,
+            come: self.runs.clone(),
+        }
     }
     fn run(
         &mut self,
@@ -617,6 +672,7 @@ impl Tree {
         let (ids, classes) = (index.ids.values_mut(), index.classes.values_mut());
         let kinds = index.kinds.values_mut();
         ids.chain(classes).chain(kinds).for_each(Vec::shrink_to_fit);
+        index.bytes = index.count();
         Rc::new(index)
     }
     fn settle(&mut self) {
@@ -650,6 +706,12 @@ impl Tree {
         if head == tail && from == to {
             return Turn::default();
         }
+        if Rc::strong_count(&self.alike) > 1 {
+            // Where its runs stand and how much their layers count is written
+            // into them, and is to stay so for the others.
+            return self.turn_to(Tree::new(sheets, screen, pseudos));
+        }
+        self.is_plain = false;
         let mut turn = Turn::default();
         let leads = self.runs[head..tail].iter().any(|r| r.leads);
         if !leads && self.runs.len() < RUNS {
@@ -680,12 +742,7 @@ impl Tree {
                 return turn;
             }
         }
-        let old = std::mem::replace(self, Tree::new(sheets, screen, pseudos));
-        Turn {
-            anew: old.layers.all != self.layers.all,
-            gone: old.runs,
-            come: self.runs.clone(),
-        }
+        self.turn_to(Tree::new(sheets, screen, pseudos))
     }
 }
 /// Rules that are the same on every page.

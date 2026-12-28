@@ -1,7 +1,7 @@
 //! `element.style` and the other objects that hold declarations.
 
 use super::cascade;
-use super::decl::{block_of, put_together, Block, Holds, Name, Val};
+use super::decl::{block_of, put_together, Block, Decl, Holds, Name, Val};
 use super::objects::{css, make, thing, this, SharedBlock, Thing};
 use super::props::{self, Prop as Property};
 use super::value::number;
@@ -548,6 +548,33 @@ fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool) -> Res<()>
     crate::changes::settle(vm)
 }
 /// The names in a block, as its numbered properties give them.
+pub fn count_names(vm: &mut Vm, t: &Thing) -> usize {
+    if let Thing::Computed(n, which) = t {
+        let Some(which) = which.filter(|_| cascade::is_styled(vm, *n)) else {
+            return 0;
+        };
+        return props::sorted().len() + cascade::custom_names(vm, (*n, which)).len();
+    }
+    read(vm, t, |b| b.list.len())
+}
+/// One of [`names`], for scripts that ask for one after the other.
+pub fn nth_name(vm: &mut Vm, t: &Thing, i: usize) -> Option<Rc<str>> {
+    if let Thing::Computed(n, which) = t {
+        let which = which.filter(|_| cascade::is_styled(vm, *n))?;
+        let known = props::sorted();
+        return match known.get(i) {
+            Some(p) => Some(props::long(*p).name.into()),
+            None => { cascade::custom_names(vm, (*n, which)).into_iter() }.nth(i - known.len()),
+        };
+    }
+    read(vm, t, |b| b.list.get(i).map(name_of))
+}
+fn name_of(d: &Decl) -> Rc<str> {
+    match &d.name {
+        Name::Long(i) => props::long(*i).name.into(),
+        Name::Custom(n) => n.clone(),
+    }
+}
 pub fn names(vm: &mut Vm, t: &Thing) -> Vec<Rc<str>> {
     if let Thing::Computed(n, which) = t {
         let Some(which) = which.filter(|_| cascade::is_styled(vm, *n)) else {
@@ -558,15 +585,7 @@ pub fn names(vm: &mut Vm, t: &Thing) -> Vec<Rc<str>> {
         all.extend(cascade::custom_names(vm, (*n, which)));
         return all;
     }
-    read(vm, t, |b| {
-        b.list
-            .iter()
-            .map(|d| match &d.name {
-                Name::Long(i) => props::long(*i).name.into(),
-                Name::Custom(n) => n.clone(),
-            })
-            .collect()
-    })
+    read(vm, t, |b| b.list.iter().map(name_of).collect())
 }
 
 fn inline(vm: &mut Vm, c: &Call) -> Res<Value> {

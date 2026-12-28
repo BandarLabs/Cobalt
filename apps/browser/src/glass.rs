@@ -5,7 +5,7 @@
 //! one screen at a time to be painted, and finds the element under a tap.
 
 use crate::decoder::Drawn;
-use crate::page_mode::{frame, height_on, pad_link_targets, PageMode, HANDLE};
+use crate::page_mode::{frame, height_on, height_over, pad_link_targets, PageMode, HANDLE};
 use kobo_paint::raster::{Bands, Last, Painter};
 use kobo_paint::scene::Target;
 use kobo_paint::{FontBook, Scene, Window};
@@ -365,18 +365,12 @@ impl Glass {
 
     /// How much of the page is seen above a keyboard.
     fn seen(&self, keyboard: Option<&Keyboard>) -> u32 {
-        let (width, height) = self.room;
+        let height = self.room.1;
         let Some(keyboard) = keyboard else {
             return height;
         };
-        let preview = crate::browser_chrome::address_keys(crate::browser_chrome::toolbar(
-            frame("", width, height, 0, 1, "", true),
-            100,
-            true,
-        ))
-        .keyboard(keyboard, "Go")
-        .build();
-        height_on(&preview, &self.metrics).map_or(1, |room| room.min(height).max(1))
+        let room = height_over(keyboard, self.room, &self.metrics);
+        room.map_or(1, |room| room.min(height).max(1))
     }
 
     pub(crate) fn screen(
@@ -412,7 +406,7 @@ impl Glass {
     /// The page at that height, with all on it that can be tapped.
     pub(crate) fn between(&self, builder: ScreenBuilder, height: u32) -> ScreenBuilder {
         builder
-            .unframed_picture(TilePicture::new(HANDLE, self.room.0, height), 500)
+            .full_bleed_picture(TilePicture::new(HANDLE, self.room.0, height), 500)
             .picture_links(self.links(height))
     }
     /// The same as [`Glass::publish`], but only when it is not there already:

@@ -1524,6 +1524,7 @@ dependencies = [
  "kobo-protocol",
  "kobo-read",
  "kobo-sdk",
+ "kobo-spare",
  "kobo-svg",
  "kobo-text",
  "kobo-ui",
@@ -2448,6 +2449,13 @@ name = "kobo-smoke"
 version = "0.3.92"
 dependencies = [
  "kobo-hal",
+]
+
+[[package]]
+name = "kobo-spare"
+version = "0.3.92"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

@@ -4,7 +4,8 @@
 
 #[cfg(target_env = "musl")]
 #[global_allocator]
-static MEMORY: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
+static MEMORY: kobo_spare::Spare<dlmalloc::GlobalDlmalloc> =
+    kobo_spare::Spare::new(dlmalloc::GlobalDlmalloc, room::SPARE);
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -3976,6 +3977,12 @@ impl Browser {
     }
 
     fn show(&mut self, context: &mut Context) {
+        let filling = self.filling.as_ref();
+        if !self.address.is_open() && filling.is_none_or(|f| f.keyboard().is_none()) {
+            if let Some(page) = &mut self.scripted {
+                page.no_more_keys(context);
+            }
+        }
         if let Some(screen) = self.listening.screen(context) {
             self.forget_glass();
             context.set_screen(screen);
@@ -4503,6 +4510,9 @@ impl Browser {
                 self.displayed_address()
             };
             self.address.open_with(value);
+            if let Some(page) = &mut self.scripted {
+                page.hears_a_key();
+            }
             self.show(context);
             return true;
         }
@@ -4515,6 +4525,9 @@ impl Browser {
             }
         }
         if self.address.is_open() {
+            if let Some(page) = &mut self.scripted {
+                page.hears_a_key();
+            }
             // The keys that stand for a character or two rather than a whole
             // address. They type where the caret is, like every other key, so
             // a reader who has typed `example` and taps `.com` gets
@@ -6511,6 +6524,7 @@ fn sections_pages(
 }
 
 fn main() -> ExitCode {
+    room::hold();
     kobo_text::enable_every_script();
     match kobo_sdk::run("browser", Browser::default()) {
         Ok(()) => ExitCode::SUCCESS,

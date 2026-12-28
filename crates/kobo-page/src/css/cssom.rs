@@ -1,7 +1,7 @@
 //! `document.styleSheets` and all that is in it, as objects.
 
 use super::media;
-use super::objects::{item, make, rules_of, thing, this, Thing};
+use super::objects::{in_rules, item, make, thing, this, Thing};
 use super::rules::{self, Place, Refused, Rule, Sheet, What};
 use super::sheets::{self, changed, sheets};
 use super::style;
@@ -321,8 +321,8 @@ fn count(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = match this(vm, c)? {
         Thing::SheetList(n) => sheets::listed(vm, n).len(),
         Thing::Media(m, _) => m.borrow().len(),
-        t => match rules_of(&t) {
-            Some(r) => r.len(),
+        t => match in_rules(&t, Vec::len) {
+            Some(n) => n,
             None => return illegal_this(vm),
         },
     };

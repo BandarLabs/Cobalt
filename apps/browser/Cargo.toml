@@ -38,6 +38,7 @@ kobo-web-layout = { path = "../../crates/kobo-web-layout" }
 # all the time, which takes a tenth of the time of a page with many scripts.
 [target.'cfg(target_env = "musl")'.dependencies]
 dlmalloc = { version = "=0.2.14", features = ["global"] }
+kobo-spare = { path = "../../crates/kobo-spare" }
 
 [dev-dependencies]
 kobo-protocol = { path = "../../crates/kobo-protocol" }
