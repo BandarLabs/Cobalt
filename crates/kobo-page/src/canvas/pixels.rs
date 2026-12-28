@@ -16,6 +16,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Bytes for all that scripts draw on in a page, and for the pictures that they
 /// hold ready to be drawn. What is shown of it in greys
@@ -43,7 +44,7 @@ struct Sheet {
 struct Canvases {
     all: HashMap<NodeId, Sheet>,
     /// The last one drawn is at the end.
-    stamps: Vec<(String, [u32; 2], Rc<Stamp>)>,
+    stamps: Vec<(String, [u32; 2], Arc<Stamp>)>,
     /// The bytes of the pictures that scripts hold.
     held: Rc<Cell<usize>>,
     /// Elements whose drawing is on its way to another script. Nobody else may
@@ -52,11 +53,11 @@ struct Canvases {
 }
 /// A picture that a script holds. Its room is free again when it goes.
 pub struct Held {
-    stamp: Rc<Stamp>,
+    stamp: Arc<Stamp>,
     all: Rc<Cell<usize>>,
 }
 impl Held {
-    pub fn stamp(&self) -> &Rc<Stamp> {
+    pub fn stamp(&self) -> &Arc<Stamp> {
         &self.stamp
     }
 }
@@ -147,7 +148,7 @@ pub fn clear(vm: &mut Vm, n: NodeId) {
 pub fn left(vm: &mut Vm) -> usize {
     ROOM.saturating_sub(page(vm).part::<Canvases>().drawn())
 }
-pub fn hold(vm: &mut Vm, stamp: Rc<Stamp>) -> Rc<Held> {
+pub fn hold(vm: &mut Vm, stamp: Arc<Stamp>) -> Rc<Held> {
     let all = page(vm).part::<Canvases>().held.clone();
     all.set(all.get() + stamp.bytes());
     Rc::new(Held { stamp, all })
@@ -159,12 +160,12 @@ pub fn take(vm: &mut Vm, n: NodeId) -> Option<Rc<Held>> {
     if crate::webgl::is_here(vm, n) {
         let image = crate::webgl::shown(vm, n)?;
         let stamp = Stamp::new(&image, image.size.map(|n| n as f32))?;
-        return Some(hold(vm, Rc::new(stamp)));
+        return Some(hold(vm, Arc::new(stamp)));
     }
     of(vm, n)?;
     let s = page(vm).part::<Canvases>().all.remove(&n);
     pictures::renewed(vm);
-    let stamp = Rc::new(s?.canvas?.into_stamp());
+    let stamp = Arc::new(s?.canvas?.into_stamp());
     Some(hold(vm, stamp))
 }
 /// Keeps an element alive while no script has it, or lets it go again.
@@ -193,17 +194,17 @@ pub fn shown(vm: &mut Vm, n: NodeId) -> Option<kobo_paint::scene::Image> {
 /// What an element is to draw with, and whether it is of another site. As much
 /// is decoded of a file as is seen when it is drawn that much smaller. `None`
 /// for one that has nothing to show, or not yet.
-pub fn stamp(vm: &mut Vm, n: NodeId, scale: [f32; 2]) -> Option<(Rc<Stamp>, bool)> {
+pub fn stamp(vm: &mut Vm, n: NodeId, scale: [f32; 2]) -> Option<(Arc<Stamp>, bool)> {
     let p = page(vm);
     if p.dom.is_html(n, &LocalName::from("canvas")) {
         #[cfg(feature = "gl")]
         if crate::webgl::is_here(vm, n) {
             let image = crate::webgl::read(vm, n)?;
             let stamp = Stamp::new(&image, image.size.map(|n| n as f32))?;
-            return Some((Rc::new(stamp), false));
+            return Some((Arc::new(stamp), false));
         }
         let foreign = is_foreign(vm, n);
-        return Some((Rc::new(of(vm, n)?.stamp()), foreign));
+        return Some((Arc::new(of(vm, n)?.stamp()), foreign));
     }
     let address = image::address(p, n)?.to_string();
     let ([w, h], _) = image::natural_size(p, n)?;
@@ -227,7 +228,7 @@ pub fn stamp(vm: &mut Vm, n: NodeId, scale: [f32; 2]) -> Option<(Rc<Stamp>, bool
         return Some((stamp, foreign));
     }
     let image = pictures::drawn(vm, &address, need)?;
-    let made = Rc::new(Stamp::new(&image, [w as f32, h as f32])?);
+    let made = Arc::new(Stamp::new(&image, [w as f32, h as f32])?);
     let c = page(vm).part::<Canvases>();
     c.stamps.push((address, need, made.clone()));
     let mut all: usize = c.stamps.iter().map(|s| s.2.bytes()).sum();

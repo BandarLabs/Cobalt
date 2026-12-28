@@ -17,7 +17,7 @@ kobo-flow = { path = "../../../crates/kobo-flow" }
 kobo-js = { path = "../../../crates/kobo-js" }
 kobo-net = { path = "../../../crates/kobo-net" }
 kobo-page = { path = "../../../crates/kobo-page", features = ["streams", "helpers", "movement", "wasm", "large", "gl"] }
-kobo-paint = { path = "../../../crates/kobo-paint", features = ["drawings", "files", "large"] }
+kobo-paint = { path = "../../../crates/kobo-paint", features = ["drawings", "files", "large", "aside"] }
 kobo-protocol = { path = "../../../crates/kobo-protocol" }
 kobo-web-document = { path = "../../../crates/kobo-web-document" }
 # The version that the painter has. It finds the pictures in the Mac's own font.

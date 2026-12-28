@@ -334,7 +334,8 @@ impl Cut {
             to_first: first.into_iter().flat_map(way).collect(),
             to_last: { way(ends.1 .0).chain(behind.into_iter().flat_map(|n| dom.ancestors(n))) }
                 .collect(),
-            begun: first.is_none(),
+            // No node follows a start at the end of the document.
+            begun: false,
             kept: None,
         }
     }

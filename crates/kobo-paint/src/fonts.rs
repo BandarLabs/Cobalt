@@ -179,9 +179,14 @@ struct Asked {
     by_size: bool,
 }
 
-/// So many words are kept before all are let go. A long page has a few
-/// thousand different ones.
-const WORDS: usize = 6000;
+/// So many words are new before those that nobody has asked for since the last
+/// time there were so many are let go. A long page has a few thousand
+/// different ones, and a book open in a page more than that.
+const WORDS: usize = if cfg!(feature = "large") {
+    20_000
+} else {
+    3000
+};
 
 type Words = HashMap<Box<str>, Rc<Word>, BuildHasherDefault<WordHasher>>;
 
@@ -224,6 +229,8 @@ struct Shelf {
     asked: Vec<(Asked, usize)>,
     styles: Vec<Rc<Style>>,
     words: Vec<Words>,
+    /// Those from before the last time there were too many.
+    old_words: Vec<Words>,
     kept: usize,
     /// Words of styles that are made anew since a face has come.
     before: Vec<(Asked, Words)>,
@@ -315,7 +322,9 @@ impl FontBook {
         }
         shelf.rules = rules;
         shelf.asked.clear();
-        shelf.words.iter_mut().for_each(|w| *w = Words::default());
+        let shelf = &mut *shelf;
+        let all = shelf.words.iter_mut().chain(&mut shelf.old_words);
+        all.for_each(|w| *w = Words::default());
         shelf.kept = 0;
         true
     }
@@ -721,6 +730,7 @@ impl Shelf {
         let n = self.styles.len();
         self.styles.push(Rc::new(style));
         self.words.push(Words::default());
+        self.old_words.push(Words::default());
         self.measure_space(n);
         if let Some(at) = self.before.iter().position(|b| is_same(&b.0)) {
             // A face has come, and everything written in this style is
@@ -1046,6 +1056,7 @@ impl Shelf {
         self.trying = false;
         // Text with the same letters asks for their files.
         self.words[n].clear();
+        self.old_words[n].clear();
         let s = Rc::get_mut(&mut self.styles[n]).expect("nobody else knows it yet");
         s.space = alone;
         // Beside capitals that are all small a space keeps its width.

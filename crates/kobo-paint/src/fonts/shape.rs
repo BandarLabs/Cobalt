@@ -10,6 +10,7 @@ use rustybuzz::ttf_parser::{GlyphId, Tag};
 use rustybuzz::{Direction, Script, ShapePlan, UnicodeBuffer};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 use std::rc::Rc;
 use unicode_bidi::{BidiInfo, Level};
 use unicode_normalization::UnicodeNormalization;
@@ -258,14 +259,14 @@ impl Shelf {
     /// Of a long text only the first words are, and how far that goes is
     /// given back: all its words at once may be more than there is memory for.
     pub fn prepare(&mut self, n: usize, text: &str) -> usize {
-        let known = &self.words[n];
+        let (known, old) = (&self.words[n], &self.old_words[n]);
         let mut new: Vec<&str> = Vec::new();
         let mut at = 0;
         while at < text.len() && at < AHEAD {
             let rest = &text[at..];
             let end = end_of_word(rest);
             let word = &rest[..end];
-            if end > 0 && !known.contains_key(word) {
+            if end > 0 && !known.contains_key(word) && !old.contains_key(word) {
                 new.push(word);
             }
             at += end
@@ -384,6 +385,12 @@ impl Shelf {
     pub fn word(&mut self, n: usize, text: &str) -> Rc<Word> {
         if let Some(w) = self.words[n].get(text) {
             return w.clone();
+        }
+        // One of those that were kept before stays, as it is in use.
+        if let Some((text, w)) = self.old_words[n].remove_entry(text) {
+            self.kept += 1 + text.len() / 16;
+            self.words[n].insert(text, w.clone());
+            return w;
         }
         self.shape_all(n, &[text]);
         self.words[n][text].clone()
@@ -592,8 +599,8 @@ impl Shelf {
         let most = if words.len() > 1 { WORDS } else { 2 * WORDS };
         if self.kept >= most {
             self.kept = 0;
-            for w in &mut self.words {
-                *w = super::Words::default();
+            for (new, old) in self.words.iter_mut().zip(&mut self.old_words) {
+                *old = std::mem::take(new);
             }
         }
         let style = self.styles[n].clone();
@@ -613,6 +620,7 @@ impl Shelf {
             // Numbers go to the right in every script.
             let is_letter =
                 |c: char| c.is_alphabetic() && script_of(c).is_some_and(is_leftward_script);
+            let is_letter = |c: char| !c.is_ascii() && is_letter(c);
             let leftward = text.starts_with(['\u{200f}', FORCED]) || text.chars().any(is_letter);
             let is_forced = text.starts_with(FORCED);
             if leftward {
@@ -766,7 +774,7 @@ fn open<'a>(bytes: &'a [u8], axes: &[([u8; 4], f32)]) -> rustybuzz::Face<'a> {
 }
 
 type Key = (usize, usize, Script, bool, bool);
-type Plans = HashMap<Key, ShapePlan>;
+type Plans = HashMap<Key, ShapePlan, BuildHasherDefault<super::WordHasher>>;
 /// Shapes letters of one face and one script, and says where they end.
 #[allow(clippy::too_many_arguments)]
 fn shape(

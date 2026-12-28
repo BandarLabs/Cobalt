@@ -19,6 +19,7 @@ use kobo_paint::canvas::{
 use kobo_paint::scene::{Color, DropShadow};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const BLACK: Color = Color([0, 0, 0, 255]);
 
@@ -39,9 +40,12 @@ impl State {
         Some(vm.to_text(v).ok()?.to_string())
     }
     fn color(&self, vm: &mut Vm, name: &str, usual: Color) -> Color {
-        let text = self.text(vm, name);
-        let color = text.and_then(|t| crate::scene::read::color(&t));
-        color.unwrap_or(usual)
+        let v = self.value(name);
+        if v.is_undefined() {
+            return usual;
+        }
+        let text = vm.to_text(v).ok();
+        text.and_then(|t| super::known(&t).1).unwrap_or(usual)
     }
     fn line(&self, vm: &mut Vm) -> Line {
         let cap = self.text(vm, "lineCap").unwrap_or_default();
@@ -102,13 +106,13 @@ fn blend(name: &str) -> BlendMode {
 enum Fill {
     Color(Color),
     Shades(Rc<RefCell<Gradient>>),
-    Tiles(Rc<Stamp>, [bool; 2], Transform),
+    Tiles(Arc<Stamp>, [bool; 2], Transform),
 }
 /// Something to paint. Paths are where they are on the canvas of the page.
-enum Drawn<'a> {
+enum Drawn {
     Fill(Path, FillRule),
     Stroke(Path, Line),
-    Stamp(&'a Stamp, [f32; 4], [f32; 4]),
+    Stamp(Arc<Stamp>, [f32; 4], [f32; 4]),
 }
 /// Paints something the way the state of the context says, with the color it
 /// has under this name.
@@ -142,21 +146,17 @@ fn put(
         return Ok(());
     };
     let base = canvas.base();
-    let shades;
-    let ink = match &fill {
-        Fill::Color(c) => Ink::Color(*c),
-        Fill::Shades(g) => {
-            shades = g.borrow();
-            Ink::Gradient(&shades)
-        }
-        Fill::Tiles(s, r, t) => Ink::Pattern(s, *r, *t),
+    let ink = match fill {
+        Fill::Color(c) => Ink::Color(c),
+        Fill::Shades(g) => Ink::Gradient(g.borrow().clone()),
+        Fill::Tiles(s, r, t) => Ink::Pattern(s, r, t),
     };
     let look = Look {
         ink,
         alpha: now.number("globalAlpha", 1.0),
         place: place.post_concat(base),
         blend,
-        cut: now.cut.as_deref(),
+        cut: now.cut.clone(),
         shadow,
         smooth,
     };
@@ -169,15 +169,15 @@ fn put(
     match drawn {
         Drawn::Fill(p, rule) => {
             if let Some(p) = own(p) {
-                canvas.draw(&What::Fill(&p, rule), &look);
+                canvas.draw(What::Fill(p, rule), look);
             }
         }
         Drawn::Stroke(p, line) => {
             if let Some(p) = own(p) {
-                canvas.draw(&What::Stroke(&p, &line), &look);
+                canvas.draw(What::Stroke(p, line), look);
             }
         }
-        Drawn::Stamp(s, from, to) => canvas.draw(&What::Stamp(s, from, to), &look),
+        Drawn::Stamp(s, from, to) => canvas.draw(What::Stamp(s, from, to), look),
     }
     // One call may take as long as thousands of others, so that the time that a
     // script has is looked at more often.
@@ -200,7 +200,7 @@ pub fn rect(vm: &mut Vm, c: &Call) -> Res<Value> {
         (0, _) => {
             if let Some(canvas) = pixels::change(vm, node, false) {
                 let place = place.post_concat(canvas.base());
-                canvas.wipe(&place, n.map(|x| x as f32), now.cut.as_deref());
+                canvas.wipe(&place, n.map(|x| x as f32), now.cut.clone());
             }
         }
         (1, Some(p)) => {
@@ -263,7 +263,7 @@ pub fn path(vm: &mut Vm, c: &Call) -> Res<Value> {
             // Without a path nothing is seen of what comes.
             let cut = pixels::of(vm, node).map(|canvas| {
                 let path = path.and_then(|p| p.transform(canvas.base()));
-                Rc::new(canvas.cut(now.cut.as_deref(), path.as_ref(), rule))
+                Arc::new(canvas.cut(now.cut.as_deref(), path.as_ref(), rule))
             });
             let x = this(vm, c)?;
             x.now.cut = cut.or(x.now.cut.take());
@@ -380,7 +380,7 @@ pub fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
         let size = image.size.map(|n| n as f32);
         if let Some(stamp) = Stamp::new(image, size) {
             let to = [to.at[0], to.at[1], to.size[0], to.size[1]];
-            let drawn = Drawn::Stamp(&stamp, [0.0, 0.0, size[0], size[1]], to);
+            let drawn = Drawn::Stamp(Arc::new(stamp), [0.0, 0.0, size[0], size[1]], to);
             put(vm, node, &now, "fillStyle", letters, false, drawn)?;
         }
     }
@@ -425,7 +425,7 @@ pub fn size_of(vm: &mut Vm, n: NodeId) -> Option<[u32; 2]> {
     }
 }
 /// The pixels of it, and whether they are of another site.
-fn stamp(vm: &mut Vm, from: &Source, scale: [f32; 2]) -> Option<(Rc<Stamp>, bool)> {
+fn stamp(vm: &mut Vm, from: &Source, scale: [f32; 2]) -> Option<(Arc<Stamp>, bool)> {
     match from {
         Source::Node(n) => pixels::stamp(vm, *n, scale),
         Source::Bits(b) => Some((b.held.as_ref()?.stamp().clone(), b.foreign)),
@@ -474,7 +474,7 @@ pub fn picture(vm: &mut Vm, c: &Call) -> Res<Value> {
         to[3] / part[3] * place.kx.hypot(place.sy),
     ];
     if let Some((stamp, foreign)) = stamp(vm, &from, scale) {
-        let drawn = Drawn::Stamp(&stamp, part, to);
+        let drawn = Drawn::Stamp(stamp, part, to);
         put(vm, node, &now, "fillStyle", place, foreign, drawn)?;
     }
     Ok(Value::UNDEFINED)

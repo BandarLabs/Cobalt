@@ -28,7 +28,7 @@ over Wi-Fi, and your Kobo's own reader stays as it was.
 </p>
 
 <p align="center">
-  <img src="docs/media/site/apps/launcher.png" width="31%" alt="The launcher with twelve apps">
+  <img src="docs/media/site/apps/launcher.png" width="31%" alt="The launcher with three updates beside App Store">
   <img src="docs/media/site/apps/launcher/books.png" width="31%" alt="Resume Pride and Prejudice from Books">
   <img src="docs/media/site/apps/settings/storage.png" width="31%" alt="Storage use by app, largest first"><br>
   <sub>Apps, Books and Storage in the Clara BW simulator. <a href="docs/cobalt-tour.mp4">Watch the tour recorded on a Clara BW with Cobalt 0.3.35.</a></sub>
@@ -103,7 +103,7 @@ Screenshots are from a Kobo Clara BW or its simulator.
 <td width="33%" valign="top"><a href="apps/birds/README.md"><img width="230" src="docs/media/site/apps/birds.png" alt="A labelled collage of public-domain bird plates filling a Kobo screen."></a><br><b><a href="apps/birds/README.md">Birds</a></b><br>Show the birds heard by BirdNET-Go on your Mac or Linux computer. Needs your computer.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><a href="apps/browser/README.md"><img width="230" src="docs/media/site/apps/store.png" alt="Browse available from the signed Cobalt Apps Catalog"></a><br><b><a href="apps/browser/README.md">Browse</a></b><br>Read web pages as pages you turn.</td>
+<td width="33%" valign="top"><a href="apps/browser/README.md"><img width="230" src="docs/media/site/apps/browser.png" alt="Browse showing the sample article Notes on reading from paper screens with navigation controls below."></a><br><b><a href="apps/browser/README.md">Browse</a></b><br>Read web pages as pages you turn.</td>
 <td width="33%" valign="top"><a href="examples/chat/README.md"><img width="230" src="docs/media/site/apps/chat.png" alt="An answer displayed for touch-friendly reading on a Kobo"></a><br><b><a href="examples/chat/README.md">Chat</a></b><br>Ask a question, then read and navigate the answer with touch controls. Needs an account.</td>
 <td width="33%" valign="top"><a href="examples/gallery/README.md"><img width="230" src="docs/media/site/apps/components.png" alt="Cobalt typography and interface components on a Kobo"></a><br><b><a href="examples/gallery/README.md">Components</a></b><br>See every Cobalt UI component on the device in one reference app.</td>
 </tr>
@@ -160,7 +160,7 @@ Screenshots are from a Kobo Clara BW or its simulator.
 <tr>
 <td width="33%" valign="top"><a href="apps/parser/README.md"><img width="230" src="docs/media/site/apps/parser.png" alt="Parser opening Lamplight, with every word of the story tappable, a run of verbs such as Look and Take, and a row of compass directions."></a><br><b><a href="apps/parser/README.md">Parser</a></b><br>Play an original interactive story without Wi-Fi.</td>
 <td width="33%" valign="top"><a href="apps/post/README.md"><img width="230" src="docs/media/site/apps/post.png" alt="Post inbox listing Hermes letters newest first, with Newer and Older paging."></a><br><b><a href="apps/post/README.md">Post</a></b><br>Read and reply to letters from Hermes. Needs an account.</td>
-<td width="33%" valign="top"><a href="apps/arxiv/README.md"><img width="230" src="docs/media/site/apps/arxiv.png" alt="Recent Artificial Intelligence papers in Preprints"></a><br><b><a href="apps/arxiv/README.md">Preprints</a></b><br>Browse every arXiv category, keep preprints with their figures, and read them offline on your Kobo.</td>
+<td width="33%" valign="top"><a href="apps/arxiv/README.md"><img width="230" src="docs/media/site/apps/arxiv.png" alt="Fields in Preprints with subject counts and a button to search arXiv"></a><br><b><a href="apps/arxiv/README.md">Preprints</a></b><br>Browse every arXiv category, keep preprints with their figures, and read them offline on your Kobo.</td>
 </tr>
 <tr>
 <td width="33%" valign="top"><a href="apps/pubquiz/README.md"><img width="230" src="docs/media/site/apps/pubquiz.png" alt="Pub Quiz pass-around question on Ada's turn, with four numbered answer choices."></a><br><b><a href="apps/pubquiz/README.md">Pub Quiz</a></b><br>Play offline solo or pass-around trivia rounds.</td>

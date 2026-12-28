@@ -18,6 +18,7 @@ use kobo_page::Text;
 use kobo_sdk::{Context, SITE_PREFIX};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 /// What all sites together may keep in memory while Browse is open.
@@ -70,9 +71,11 @@ struct Site {
     /// The entries take no more than this when they are written, as far as is
     /// known without packing them.
     packed: usize,
-    /// The last entry that did not fit, by its name, key and size. A page may
-    /// try again and again, and each time all would be packed to find out.
-    refused: Option<(String, Text, usize)>,
+    /// The same upper bound before packing. Both limits apply on each visit.
+    unpacked: usize,
+    /// Remember repeated attempts without keeping a second copy of the data.
+    /// Different values of the same length may pack very differently.
+    refused: Option<u64>,
     place: Place,
     /// Something has not been written.
     owes: bool,
@@ -172,13 +175,17 @@ impl Sites {
             return;
         };
         site.packed += packed;
+        site.refused = None;
         let before = site.size();
         for (name, older) in kept.entries {
-            let entries = site.entries.entry(name).or_default();
+            let entries = site.entries.entry(name.clone()).or_default();
             let mut older: Entries = older
                 .into_iter()
                 .filter(|(key, _)| entries.iter().all(|newer| newer.0 != *key))
                 .collect();
+            for (key, value) in &older {
+                site.unpacked += written_size(&name, key, value);
+            }
             older.append(entries);
             *entries = older;
         }
@@ -298,7 +305,9 @@ impl Sites {
             site.owes = true;
             site.refused = None;
             if let (Some(key), Some(value)) = (key, value) {
-                site.packed += written_size(name, key, value);
+                let added = written_size(name, key, value);
+                site.packed += added;
+                site.unpacked += added;
             }
             site.entries.entry(name.to_owned()).or_default()
         };
@@ -582,36 +591,48 @@ impl Site {
         let most = VALUE - SPARE;
         let most = if name.contains('^') { most / 2 } else { most };
         let new = written_size(name, key, value);
-        if self.packed + new <= most {
+        if self.packed + new <= most && self.unpacked + new <= WRITTEN {
             return true;
         }
-        let was = &self.refused;
-        if was
-            .as_ref()
-            .is_some_and(|(of, k, size)| of == name && k == key && new >= *size)
-        {
+        let mut hasher = DefaultHasher::new();
+        (name, key, value).hash(&mut hasher);
+        let attempt = hasher.finish();
+        if self.refused == Some(attempt) {
             return false;
         }
+        // Try the same order that write() uses, including an edit in place.
         let entry = (key.clone(), value.clone());
-        let mut all: Vec<_> = { self.entries.iter() }
+        let mut all: Vec<_> = self
+            .entries
+            .iter()
             .flat_map(|(of, entries)| entries.iter().map(move |entry| (of.as_str(), entry)))
-            .filter(|(of, entry)| *of != name || entry.0 != *key)
             .collect();
-        all.push((name, &entry));
+        let at = all
+            .iter()
+            .position(|(of, old)| *of > name || (*of == name && old.0 == *key))
+            .unwrap_or(all.len());
+        if all.get(at).is_some_and(|(of, _)| *of == name) {
+            all[at] = (name, &entry);
+        } else {
+            all.insert(at, (name, &entry));
+        }
         let whole: usize = { all.iter() }
             .map(|(of, entry)| written_size(of, &entry.0, &entry.1))
             .sum();
         if whole <= WRITTEN {
             let mut out = Out::default();
+            out.number(all.len());
             all.iter().for_each(|(of, entry)| out.entry(of, entry));
+            out.number(0);
             let packed = pack(&out).len();
             if packed <= most {
                 // It is counted once more when it is stored.
+                self.unpacked = whole - new;
                 self.packed = packed.saturating_sub(new);
                 return true;
             }
         }
-        self.refused = Some((name.to_owned(), key.clone(), new));
+        self.refused = Some(attempt);
         false
     }
 
@@ -867,6 +888,27 @@ mod tests {
         let mut next = again(&sites, SHOP);
         assert_eq!(next.stored(false, SHOP), sites.stored(false, SHOP));
         assert_eq!(names(&mut next, SHOP).len(), kept + 1);
+    }
+
+    #[test]
+    fn a_different_value_of_the_same_length_may_fit_after_a_refusal() {
+        let mut sites = opened(SHOP);
+        let hard = noise(400_000);
+        let easy = "a".repeat(hard.len());
+        assert!(!puts(&mut sites, SHOP, "state", &hard));
+        assert!(puts(&mut sites, SHOP, "state", &easy));
+        let mut next = again(&sites, SHOP);
+        assert_eq!(next.stored(false, SHOP), sites.stored(false, SHOP));
+    }
+
+    #[test]
+    fn a_well_packed_site_still_has_a_limit_before_packing() {
+        let mut sites = opened(SHOP);
+        assert!(puts(&mut sites, SHOP, "large", &"x".repeat(WRITTEN - 100)));
+        let mut sites = again(&sites, SHOP);
+        assert!(!puts(&mut sites, SHOP, "other", &"y".repeat(100)));
+        let mut next = again(&sites, SHOP);
+        assert_eq!(next.stored(false, SHOP), sites.stored(false, SHOP));
     }
 
     #[test]

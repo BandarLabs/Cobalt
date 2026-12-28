@@ -217,6 +217,10 @@ jobs:
       # the same way the standalone importer is.
       - name: Test the vendored rasteriser's bounded cache
         run: cargo test --locked --manifest-path vendor/fontdue/Cargo.toml --features std
+      # Patched in the same way. Every piece of memory Browse has on a reader
+      # comes from it.
+      - name: Test the vendored allocator
+        run: cargo test --locked --manifest-path vendor/dlmalloc/Cargo.toml --features global
 
   host:
     needs: [plan, host-checks, host-tests]

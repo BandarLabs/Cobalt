@@ -860,6 +860,14 @@ impl LivePage {
         if (self.in_a_row == MANY || self.is_late()) && self.arrive(Duration::ZERO) {
             return Status::Busy;
         }
+        // Nor does what has not been read of it wait, or a timer.
+        if self.in_a_row == MANY + MANY / 2
+            && (self.advance()
+                || self.in_a_window(reader::finish_loading)
+                || self.did(crate::task::run_timer))
+        {
+            return Status::Busy;
+        }
         if self.in_a_row >= MANY * 2 {
             self.in_a_row = 0;
             if self.draws(true) {

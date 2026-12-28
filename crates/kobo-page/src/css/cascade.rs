@@ -1015,18 +1015,13 @@ fn read_filled(vm: &mut Vm, p: Prop, text: String) -> Option<Rc<decl::Set>> {
 }
 /// The names that lead to the same side of a box as this one does.
 fn same_side(vm: &mut Vm, k: Key, p: u16) -> Vec<Name> {
-    let Some(g) = props::group(p) else {
+    if props::group(p).is_none() {
         return vec![Name::Long(p)];
-    };
+    }
     let m = base(vm, k).mode;
     let from_far = m.right_to_left != m.upward;
-    let map = |i| props::physical(i, m.vertical, m.block_from_far, from_far);
-    let to = map(p);
-    group_members(g.name)
-        .iter()
-        .filter(|i| map(**i) == to)
-        .map(|i| Name::Long(*i))
-        .collect()
+    let all = props::same_side(p, m.vertical, m.block_from_far, from_far);
+    all.iter().map(|i| Name::Long(*i)).collect()
 }
 fn group_members(name: &'static str) -> Rc<[u16]> {
     thread_local! {

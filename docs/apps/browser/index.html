@@ -13,16 +13,16 @@
 <meta property="og:description" content="Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page. Install it on a supported Kobo e-reader with Cobalt.">
 <meta property="og:url" content="https://bandarlabs.github.io/Cobalt/apps/browser/">
 <meta property="og:site_name" content="Cobalt">
-<meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/store.png">
+<meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/browser.png">
 <meta property="og:image:width" content="1072">
 <meta property="og:image:height" content="1448">
-<meta property="og:image:alt" content="Browse available from the signed Cobalt Apps Catalog">
+<meta property="og:image:alt" content="Browse showing the sample article Notes on reading from paper screens with navigation controls below.">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Browse for Kobo e-readers | Cobalt">
 <meta name="twitter:description" content="Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page. Install it on a supported Kobo e-reader with Cobalt.">
-<meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/store.png">
-<meta name="twitter:image:alt" content="Browse available from the signed Cobalt Apps Catalog">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-sQqMKwFuIEEt9JLGW46S7GoAoXhr8wrD+V7i76hvUU8='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/browser.png">
+<meta name="twitter:image:alt" content="Browse showing the sample article Notes on reading from paper screens with navigation controls below.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-JK142DLZvSeNLFngw43/bpeXuJZlmtG+W9ZW7d2iW9g='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
@@ -33,15 +33,15 @@
       "url": "https://bandarlabs.github.io/Cobalt/apps/browser/",
       "image": {
         "@type": "ImageObject",
-        "url": "https://bandarlabs.github.io/Cobalt/media/site/apps/store.png",
+        "url": "https://bandarlabs.github.io/Cobalt/media/site/apps/browser.png",
         "width": 1072,
         "height": 1448,
-        "caption": "Browse available from the signed Cobalt Apps Catalog"
+        "caption": "Browse showing the sample article Notes on reading from paper screens with navigation controls below."
       },
       "applicationSuite": "Cobalt",
       "applicationCategory": "ReferenceApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "0.1.27",
+      "softwareVersion": "0.1.28",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -103,7 +103,7 @@
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/apps/browser">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>0.1.27</dd></div>
+        <div><dt>Version</dt><dd>0.1.28</dd></div>
         <div><dt>Needs</dt><dd>Cobalt 0.3.78 or newer</dd></div>
         <div><dt>May use</dt><dd>The network, the front light, sound, Bluetooth headphones, Bluetooth control</dd></div>
       </dl>
@@ -111,11 +111,18 @@
     <figure class="reader">
       <div class="reader-body">
         <div class="reader-screen">
-          <img src="../../media/site/apps/store.png" width="1072" height="1448" alt="Browse available from the signed Cobalt Apps Catalog">
+          <img src="../../media/site/apps/browser.png" width="1072" height="1448" alt="Browse showing the sample article Notes on reading from paper screens with navigation controls below.">
         </div>
       </div>
     </figure>
   </div>
+  <section class="gallery wrap" aria-label="Browse screenshots">
+    <div class="strip">
+      <figure><span class="panel-shot"><img src="../../media/site/apps/browser/index.png" width="1072" height="1448" loading="lazy" alt="Browse: Try the built-in sample pages offline"></span><figcaption>Try the built-in sample pages offline</figcaption></figure>
+      <figure><span class="panel-shot"><img src="../../media/site/apps/browser/links.png" width="1072" height="1448" loading="lazy" alt="Browse: Pick a link from the current page"></span><figcaption>Pick a link from the current page</figcaption></figure>
+      <figure><span class="panel-shot"><img src="../../media/site/apps/browser/fragment.png" width="1072" height="1448" loading="lazy" alt="Browse: Jump to a section of the article"></span><figcaption>Jump to a section of the article</figcaption></figure>
+    </div>
+  </section>
   <div class="wrap">
   <section class="section" id="setup-panel">
     <h2>New to Cobalt? Install it from your browser.</h2>
@@ -149,8 +156,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 0.1.27</h2>
-    <p>Heavy pages open with much less work, and pages that stayed blank behind a loading screen now show. Pages fill the screen down to the bar and are sized for each Kobo. Files of a site are kept between visits.</p>
+    <h2>New in 0.1.28</h2>
+    <p>A picture that cannot be read no longer closes Browse. Sites are told when their storage is full, instead of losing data later. Copied text keeps its lines, and Back returns to your place on the page.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>
