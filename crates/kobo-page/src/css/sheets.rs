@@ -485,7 +485,8 @@ fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
     if let Some(s) = supports {
         let names = sheet.names.borrow().clone();
         let holds = super::decl::Holds::of_page(sheet.is_old);
-let yes = media::supports(s, &names, holds).or_else(|| media::supports(&format!("({s})"), &names, holds));
+        let yes = media::supports(s, &names, holds)
+            .or_else(|| media::supports(&format!("({s})"), &names, holds));
         if yes != Some(true) {
             return;
         }

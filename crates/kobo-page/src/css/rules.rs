@@ -627,7 +627,10 @@ impl Reader<'_> {
                 let text = decl::usual(&p.prelude);
                 What::Supports {
                     holds: media::supports(
- decl::verbatim(src, &p.prelude), &self.names.borrow(), self.holds)?,
+                        decl::verbatim(src, &p.prelude),
+                        &self.names.borrow(),
+                        self.holds,
+                    )?,
                     text,
                     rules: RefCell::new(self.group(body, inner)),
                 }

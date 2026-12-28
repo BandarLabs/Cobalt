@@ -1642,7 +1642,11 @@ fn mended<'a>(name: &str, toks: &[Tok<'a>]) -> Option<Vec<Tok<'a>>> {
             return None;
         }
         // What was read as a number has lost its zeros.
-        let all = if short { format!("{digits:0>6}") } else { digits };
+        let all = if short {
+            format!("{digits:0>6}")
+        } else {
+            digits
+        };
         Some(Token::Hash(all.into(), false))
     };
     let colours = BARE_COLOURS.contains(&name);

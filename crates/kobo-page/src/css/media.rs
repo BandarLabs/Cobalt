@@ -1,7 +1,7 @@
 //! Media queries, and the conditions of `@supports`.
 
-use super::grammar::{escaped, plain, resolve_one, sound};
 use super::decl::Holds;
+use super::grammar::{escaped, plain, resolve_one, sound};
 use super::props;
 use super::value::{self, Cur, Env, Kind};
 use kobo_dom::token::{preprocess, Tok, Token};
