@@ -1274,7 +1274,7 @@ impl Broker {
             tell(
                 &Msg::new(b'w', tab)
                     .with(url)
-                    .with(name)
+                    .with(name_of(name, url))
                     .with(kind)
                     .with(body),
             );
@@ -1338,7 +1338,7 @@ impl Broker {
                 reader: Drawer(child),
                 to,
                 body: file.to_vec(),
-                name: name_of_paper(&name, url),
+                name: name_of_paper(name, url),
                 asked: HashSet::new(),
             }
         });
@@ -2041,17 +2041,22 @@ fn is_pdf(kind: &str, body: &[u8]) -> bool {
             | "binary/octet-stream"
     ) && start.windows(5).any(|w| w == b"%PDF-")
 }
-/// What a PDF is called by its server, or else by the end of its address.
-fn name_of_paper(name: &str, url: &str) -> String {
-    let path = Url::parse(url, None).map_or(String::new(), |u| {
+/// What a file is called by its server, or else by the end of its address.
+fn name_of(name: String, url: &str) -> String {
+    if !name.is_empty() {
+        return name;
+    }
+    Url::parse(url, None).map_or(name, |u| {
         let path = u.href();
         let path = path.split(['?', '#']).next().unwrap_or("");
         unescaped(path.rsplit('/').next().unwrap_or(""))
-    });
-    let name = if name.is_empty() { &*path } else { name };
-    match name {
-        "" => "Document.pdf".into(),
-        n if n.to_ascii_lowercase().ends_with(".pdf") => n.into(),
+    })
+}
+/// The same for a PDF, whose name always says that it is one.
+fn name_of_paper(name: String, url: &str) -> String {
+    match name_of(name, url) {
+        n if n.is_empty() => "Document.pdf".into(),
+        n if n.to_ascii_lowercase().ends_with(".pdf") => n,
         n => format!("{n}.pdf"),
     }
 }
@@ -2621,8 +2626,10 @@ mod tests {
             ("", "https://x.example/pdf/1706.03762", "1706.03762.pdf"),
             ("", "https://x.example/", "Document.pdf"),
         ] {
-            assert_eq!(name_of_paper(name, url), want);
+            assert_eq!(name_of_paper(name.to_string(), url), want);
         }
+        let by_its_address = name_of(String::new(), "https://x.example/files/1Mb.dat?a=b/c");
+        assert_eq!(by_its_address, "1Mb.dat");
     }
     #[test]
     fn only_the_page_of_a_pdf_is_answered_by_whoever_reads_it() {
