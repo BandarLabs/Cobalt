@@ -119,6 +119,23 @@ fn tidy(text: &str) -> String {
     out
 }
 
+/// Join hard-wrapped lines within a paragraph, but keep blank lines between
+/// paragraphs. Do this before interpreting TeX so a command cannot swallow
+/// the break that follows it.
+fn summary(text: &str) -> String {
+    let mut paragraphs = Vec::new();
+    let mut lines = Vec::new();
+    for line in text.lines().chain(std::iter::once("")) {
+        if !line.trim().is_empty() {
+            lines.push(line);
+        } else if !lines.is_empty() {
+            paragraphs.push(dashes(&untex(&tidy(&lines.join(" ")))));
+            lines.clear();
+        }
+    }
+    paragraphs.join("\n\n")
+}
+
 /// Turns the dashes authors type for TeX into the dashes they meant.
 ///
 /// arXiv passes titles and abstracts through as the author typed them, so a
@@ -226,8 +243,13 @@ pub fn parse(input: &str) -> Results {
                 }
             }
             Event::Close { name } => {
-                let text = tidy(&buffer);
-                match field(name) {
+                let closing = field(name);
+                let text = if closing == Field::Summary && in_entry {
+                    summary(&buffer)
+                } else {
+                    tidy(&buffer)
+                };
+                match closing {
                     Field::Entry => {
                         in_entry = false;
                         if !paper.title.is_empty() || !paper.id.is_empty() {
@@ -240,7 +262,7 @@ pub fn parse(input: &str) -> Results {
                     // paper, so only what is inside an entry is taken.
                     Field::Id if in_entry => paper.id = identifier(&text),
                     Field::Title if in_entry => paper.title = dashes(&untex(&text)),
-                    Field::Summary if in_entry => paper.summary = dashes(&untex(&text)),
+                    Field::Summary if in_entry => paper.summary = text,
                     Field::Name if in_entry && in_author && !text.is_empty() => {
                         paper.authors.push(untex(&text));
                     }
@@ -328,6 +350,15 @@ mod tests {
         assert_eq!(
             first.summary,
             "We revisit the transformer and find it still works."
+        );
+    }
+
+    #[test]
+    fn blank_lines_survive_but_feed_wrapping_does_not() {
+        let result = parse("<feed><entry><title>Test</title><summary>  First\r\n  line.\r\n  \r\n\r\nSecond---part.\n\nThird.\n </summary></entry></feed>");
+        assert_eq!(
+            result.papers[0].summary,
+            "First line.\n\nSecond – part.\n\nThird."
         );
     }
 
