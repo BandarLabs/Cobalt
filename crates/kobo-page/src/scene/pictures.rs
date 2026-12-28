@@ -4,9 +4,13 @@
 //! no larger than they are drawn there. Whoever runs the page knows how to
 //! decode them, see [`Decoder`].
 
-use super::helpers::Helpers;
+// A build without helpers has nothing that would make those pictures.
+#[cfg_attr(not(any(test, feature = "helpers")), allow(dead_code))]
+pub mod reels;
+
 #[cfg(any(test, feature = "helpers"))]
-use super::helpers::{Decode, Wake};
+use super::helpers::{Decode, Moves, Wake};
+use super::helpers::{Did, Helpers};
 use crate::net::{Arrival, Rank, Request};
 use crate::page::{page, Page, Part};
 use crate::picture_size::{look, Look};
@@ -42,6 +46,8 @@ pub struct Means {
     pub helpers: usize,
     /// Does what the [`Decoder`] does, on a thread of its own.
     pub decode: Decode,
+    /// Gives such a thread the pictures of a file that has one after another.
+    pub moves: Moves,
     /// Called on such a thread when a picture is done.
     pub wake: Wake,
     /// Bytes of files, of decoded pictures that are not on the screen, and of
@@ -180,6 +186,8 @@ pub struct Pictures {
     /// that will come out.
     under_way: HashMap<u64, (Key, usize)>,
     jobs: u64,
+    /// Those that move, for as long as they are seen.
+    reels: HashMap<Key, reels::Reel>,
     /// Pixels have come from a helper since the last screen was put together.
     is_ready: bool,
     /// See `Means`.
@@ -218,6 +226,7 @@ impl Default for Pictures {
             helpers: None,
             under_way: HashMap::new(),
             jobs: 0,
+            reels: HashMap::new(),
             is_ready: false,
             room_files: FILES,
             room_kept: PIXELS,
@@ -261,7 +270,7 @@ pub fn set_decoder(vm: &mut Vm, d: Box<dyn Decoder>) {
 #[cfg(any(test, feature = "helpers"))]
 pub fn set_means(vm: &mut Vm, m: Means) {
     let p = pictures(vm);
-    p.helpers = (m.helpers > 0).then(|| Helpers::new(m.helpers, m.decode, m.wake));
+    p.helpers = (m.helpers > 0).then(|| Helpers::new(m.helpers, m.decode, m.moves, m.wake));
     (p.room_files, p.room_kept) = (m.files.max(LARGEST), m.kept);
     p.room_most = m.most.max(MOST);
 }
@@ -660,6 +669,7 @@ impl Pictures {
                 i.lean(w * h / 4, greys)
             });
         }
+        self.opens(&key);
         self.made.insert(key, (self.clock, image.clone()));
         image
     }
@@ -707,8 +717,15 @@ impl Pictures {
     fn take_done(&mut self, waits: bool) -> Option<()> {
         let mut waits = waits && !self.under_way.is_empty();
         let mut any = None;
-        while let Some((job, made)) = self.helpers.as_ref()?.done(waits) {
+        while let Some((job, did)) = self.helpers.as_ref()?.done(waits) {
             (waits, any) = (false, Some(()));
+            let made = match did {
+                Did::Made(made) => made,
+                Did::Next(next) => {
+                    self.has_next(job, next);
+                    continue;
+                }
+            };
             if let Some((key, _)) = self.under_way.remove(&job) {
                 self.made_of(key, made.map(|m: Loose| m.into()));
                 self.is_ready = true;
@@ -1085,6 +1102,8 @@ mod tests {
         asked: Rc<std::cell::Cell<usize>>,
     }
     const FILE: usize = 400_000;
+    /// This one says that it has others after it.
+    const MOVES: u8 = 200;
     impl crate::net::Net for Shelf {
         fn start(&mut self, id: u64, request: Request) {
             self.asked.set(self.asked.get() + 1);
@@ -1117,6 +1136,9 @@ mod tests {
                 file.extend(1072u32.to_be_bytes());
                 file.extend(1600u32.to_be_bytes());
                 file.extend([8, 2, 0, 0, 0, number]);
+                if number == MOVES {
+                    file.extend(b"\0\0\0\0\0\0\x08acTL");
+                }
             }
             file.resize(FILE / 4, 0);
             Some((id, Arrival::Data(file)))
@@ -1283,6 +1305,19 @@ mod tests {
     /// A page of pictures with helpers that decode so, and what tells when one
     /// of them is done.
     fn helped(html: &str, decode: Decode) -> (crate::LivePage, std::sync::mpsc::Receiver<()>) {
+        let (tell, told) = std::sync::mpsc::channel();
+        let means = Means {
+            helpers: 2,
+            decode,
+            moves: |_, _, _| None,
+            wake: Arc::new(move || _ = tell.send(())),
+            files: FILES,
+            kept: PIXELS,
+            most: MOST,
+        };
+        (helped_by(html, means), told)
+    }
+    fn helped_by(html: &str, means: Means) -> crate::LivePage {
         let options = crate::Options {
             width: 536,
             height: 635,
@@ -1291,19 +1326,11 @@ mod tests {
         };
         let mut p = crate::LivePage::new("https://a.test/", options, Box::<Shelf>::default());
         p.set_decoder(Box::new(Numbers));
-        let (tell, told) = std::sync::mpsc::channel();
-        p.set_picture_means(Means {
-            helpers: 2,
-            decode,
-            wake: Arc::new(move || _ = tell.send(())),
-            files: FILES,
-            kept: PIXELS,
-            most: MOST,
-        });
+        p.set_picture_means(means);
         p.read(&format!("<!DOCTYPE html><body style='margin:0'>{html}"));
         p.end();
         p.run(std::time::Duration::from_millis(500));
-        (p, told)
+        p
     }
     fn number(file: &[u8], need: [u32; 2], greys: bool) -> Option<Loose> {
         let i = Numbers.decode("", Some(file), need, greys)?;
@@ -1319,6 +1346,53 @@ mod tests {
             _ => None,
         });
         all.collect()
+    }
+    #[test]
+    fn a_picture_that_moves_shows_its_others_when_it_is_time_for_them() {
+        use std::time::{Duration, Instant};
+        /// Counts up to three.
+        struct Counts(u8);
+        impl kobo_paint::scene::Frames for Counts {
+            fn next(&mut self) -> Option<(Loose, Duration)> {
+                self.0 += 1;
+                let picture = Loose {
+                    size: [1, 1],
+                    rgba: vec![self.0; 4],
+                };
+                (self.0 < 4).then_some((picture, Duration::from_secs(5)))
+            }
+            fn bytes(&self) -> usize {
+                1
+            }
+        }
+        let means = Means {
+            helpers: 1,
+            decode: number,
+            moves: |_, _, _| Some(Box::new(Counts(0))),
+            wake: Arc::new(|| ()),
+            files: FILES,
+            kept: PIXELS,
+            most: MOST,
+        };
+        let mut p = helped_by("<img src=/200>", means);
+        let start = Instant::now();
+        let mut scene = p.scene().unwrap();
+        p.develop_all(&mut scene, 0.0, 600.0);
+        // What it shows once `count` of them are due, and whether that is all.
+        let mut at = |count: u32| {
+            let mut is_over = false;
+            for _ in 0..200 {
+                let now = start + Duration::from_secs(5) * count + Duration::from_millis(900);
+                is_over |= !p.play_pictures(now).over.is_empty();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            p.develop(&mut scene, 0.0, 600.0);
+            (numbers(&scene), is_over)
+        };
+        assert_eq!(at(0), (vec![1], false));
+        assert_eq!(at(1), (vec![2], false));
+        assert_eq!(at(3), (vec![3], true));
+        assert_eq!(at(9), (vec![3], false));
     }
     const THREE: &str = "<style>img { display: block; width: 100px }</style>
         <img src=/1><img src=/2><img src=/3><p id=p>Words";

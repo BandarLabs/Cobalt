@@ -1270,6 +1270,12 @@ impl LivePage {
     pub fn set_picture_means(&mut self, m: crate::scene::pictures::Means) {
         crate::scene::pictures::set_means(&mut self.vm, m);
     }
+    /// Goes on with the pictures that move and are seen, where it is time for
+    /// it. What shows them has to be developed and painted again.
+    #[cfg(any(test, feature = "helpers"))]
+    pub fn play_pictures(&mut self, now: Instant) -> crate::scene::pictures::reels::Played {
+        crate::scene::pictures::reels::play(&mut self.vm, now)
+    }
     /// As [`LivePage::develop`], but waits for all pictures that are seen.
     pub fn develop_all(
         &mut self,
