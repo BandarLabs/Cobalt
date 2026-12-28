@@ -34,6 +34,11 @@ kobo-text = { path = "../../crates/kobo-text", features = ["native-font-session"
 kobo-web-document = { path = "../../crates/kobo-web-document" }
 kobo-web-layout = { path = "../../crates/kobo-web-layout" }
 
+# The system's own allocator on a reader asks it for memory and gives it back
+# all the time, which takes a tenth of the time of a page with many scripts.
+[target.'cfg(target_env = "musl")'.dependencies]
+dlmalloc = { version = "=0.2.14", features = ["global"] }
+
 [dev-dependencies]
 kobo-protocol = { path = "../../crates/kobo-protocol" }
 kobo-profile = { path = "../../crates/kobo-profile" }

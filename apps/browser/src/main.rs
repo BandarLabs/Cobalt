@@ -2,6 +2,10 @@
 //!
 //! Read locally, load a snapshot or interact with a tab on a paired computer.
 
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static MEMORY: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
+
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::sync::Arc;

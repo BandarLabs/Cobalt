@@ -15,6 +15,10 @@
 //! page-check pace [TIMES] --saved DIR
 //!                                         a page as on a device so many times slower:
 //!                                         its long steps and when it comes to rest
+//!                                         With LINE=SECONDS also what its first
+//!                                         screens lack after each so much work, and
+//!                                         when Browse would let it rest; LEFT_OUT is
+//!                                         a list of what Browse leaves out
 //! page-check use --saved DIR OUT STEPS PAGE.js
 //!                                         a page after each of a list of steps
 //! page-check pieces MILLISECONDS [--saved DIR | FILE...]
@@ -34,6 +38,10 @@
 //! page-check speed [--data DIR] [CASE...] processor time and memory of pages
 //! page-check speed-repeat [--data DIR] CASE STEP    one step for ever, to profile
 //! ```
+
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static MEMORY: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 
 mod deep;
 mod driver;

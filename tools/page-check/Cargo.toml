@@ -21,6 +21,10 @@ kobo-page = { path = "../../crates/kobo-page" }
 [lints.rust]
 unsafe_code = "forbid"
 
+# As in Browse, so that a reader takes as long here as there.
+[target.'cfg(target_env = "musl")'.dependencies]
+dlmalloc = { version = "=0.2.14", features = ["global"] }
+
 # The repository's own release settings, because the speed of a differently
 # tuned engine would be that of something nobody ships.
 [profile.release]
@@ -48,6 +52,8 @@ strip = "none"
 debug-assertions = false
 
 [patch.crates-io]
+# The allocator of Browse on the reader. See vendor/dlmalloc/COBALT-CHANGES.md.
+dlmalloc = { path = "../../vendor/dlmalloc" }
 # The shapes under every drawing (SVG), with the unwraps a number in a file can
 # reach made safe: release builds end at a panic. See
 # vendor/tiny-skia-path/COBALT-CHANGES.md.

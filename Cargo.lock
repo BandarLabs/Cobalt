@@ -601,6 +601,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dlmalloc"
+version = "0.2.14"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dom_query"
 version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1491,6 +1500,7 @@ dependencies = [
 name = "kobo-browser"
 version = "0.3.91"
 dependencies = [
+ "dlmalloc",
  "gif",
  "image",
  "kobo-article",
