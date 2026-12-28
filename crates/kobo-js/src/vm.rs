@@ -29,6 +29,7 @@ use crate::data::{ErrorData, HostData, Kind, PromiseStatus, WeakKey};
 use crate::heap::{flag, Heap, Object};
 use crate::module::Module;
 use crate::number;
+use crate::program::Making;
 use crate::realm::{Realm, RealmId};
 use crate::room::Room;
 use crate::shape::{attr, QuickMap, ShapeId};
@@ -538,7 +539,12 @@ pub struct Vm {
     pub on_import: Option<fn(&mut Vm, Import) -> Res<()>>,
     /// Asked before `eval`, `Function` and the like make a script of a text.
     /// Without one they always may.
-    pub on_text: Option<fn(&mut Vm) -> bool>,
+    pub on_text: Option<fn(&mut Vm, &Making) -> Res<bool>>,
+    /// The text of an object that vouches for it, which such a function takes
+    /// as it would take the text.
+    pub vouched: Option<fn(&mut Vm, Value) -> Option<Value>>,
+    /// What an object gives for a property that can only be written.
+    pub unread: Option<fn(&mut Vm, Value) -> Res<Value>>,
     /// Given a module's `import.meta` when it is first asked for, with what
     /// the module's imports are resolved against.
     pub on_meta: Option<fn(&mut Vm, Obj, &str) -> Res<()>>,
@@ -675,6 +681,8 @@ impl Vm {
             late_exports: false,
             on_import: None,
             on_text: None,
+            vouched: None,
+            unread: None,
             on_meta: None,
             thrown: None,
             registry: std::collections::HashMap::new(),
