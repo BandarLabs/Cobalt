@@ -216,6 +216,21 @@ fn without_windows_of_its_own_the_program_is_asked_to_go_there() {
 }
 
 #[test]
+fn an_empty_window_that_a_form_opens_hears_of_the_page_what_the_page_lets_it() {
+    let mut p = opening(
+        "document.body.insertAdjacentHTML('beforeend',
+            '<form id=f action=about:blank target=more></form>'); f.submit()",
+    );
+    let said = "open('', f.target).document.referrer";
+    assert_eq!(ask(&mut p, said), "https://example.com/");
+    let quiet = "document.head.insertAdjacentHTML('beforeend',
+        '<meta name=referrer content=no-referrer>'); f.target = 'quiet'; f.submit()";
+    ask(&mut p, quiet);
+    settle(&mut p);
+    assert_eq!(ask(&mut p, said), "");
+}
+
+#[test]
 fn an_opened_window_reaches_its_opener_until_it_is_closed() {
     let mut p = opening("w = open('/other', 'more', 'width=300,height=200')");
     let script = "[w.opener === window, w.top === w, w.name, w.document.body.innerText.trim(),

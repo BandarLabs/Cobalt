@@ -130,8 +130,9 @@ pub struct Frame {
     begins: bool,
     /// Its page is being told to go, and may not send it elsewhere now.
     leaving: bool,
-    /// `document.referrer`
-    referrer: String,
+    /// `document.referrer`, once it is settled by more than who has made the
+    /// frame.
+    referrer: Option<String>,
     /// What the server said about going elsewhere after a while.
     refresh: Option<String>,
     /// Its scripts are being told that it may go somewhere else.
@@ -311,8 +312,8 @@ pub fn referrer_of(p: &Page, doc: NodeId) -> String {
     let f = frame_of(p, doc).and_then(|n| frame(p, n));
     match f {
         // The empty page that a frame begins with comes from the page around it.
-        Some(f) if f.first && f.referrer.is_empty() => crate::windows::address_of(p, doc),
-        Some(f) => f.referrer.clone(),
+        Some(f) if f.first && f.referrer.is_none() => crate::windows::address_of(p, doc),
+        Some(f) => f.referrer.clone().unwrap_or_default(),
         None => String::new(),
     }
 }
@@ -414,7 +415,7 @@ fn begin_empty(vm: &mut Vm, n: NodeId, hollow: bool, popup: Option<Box<popup::Po
         again: false,
         begins: true,
         leaving: false,
-        referrer: String::new(),
+        referrer: None,
         refresh: None,
         asks: false,
         popup,
@@ -773,7 +774,7 @@ fn text_due(vm: &mut Vm, job: Value) -> Res<()> {
     let around = in_realm_of(vm, n, crate::windows::address);
     show_text(vm, n, doc, origin, rules, &text);
     if let Some(f) = frames(vm).of.get_mut(&n) {
-        f.referrer = around;
+        f.referrer = Some(around);
     }
     Ok(())
 }
@@ -1602,7 +1603,7 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         .unwrap_or_default()
     });
     if let Some(f) = frames(vm).of.get_mut(&n) {
-        f.referrer = from.unwrap_or_default();
+        f.referrer = from;
         f.refresh = head.header("refresh").map(str::to_string);
     }
     if let Some(r) = realm {
@@ -1835,7 +1836,19 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
     if matches!(goal, Goal::Other) && to.download.is_none() && page(vm).options.popups && !apart {
         let r = own.map_or(MAIN, |n| ensure(vm, n).unwrap_or(MAIN));
         let (name, alone) = (to.target.clone(), to.alone);
-        popup::open(vm, r, Some(to), &name, &popup::Features::read(""), alone);
+        let p = page(vm);
+        let policy = match to.policy {
+            "" => crate::fetch::policy::of_doc(p, p.dom.node(from).doc),
+            own => own,
+        };
+        let is_silent = !to.referrer || policy == "no-referrer";
+        let n = popup::open(vm, r, Some(to), &name, &popup::Features::read(""), alone);
+        // An empty window has no request that would say it, and the page that
+        // did not want to be named may be gone by the time somebody asks.
+        let f = n.and_then(|n| frames(vm).of.get_mut(&n));
+        if let Some(f) = f.filter(|_| is_silent) {
+            f.referrer = Some(String::new());
+        }
         return Ok(());
     }
     let Some(own) = own else {
