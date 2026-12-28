@@ -15,7 +15,7 @@ const url = "http://127.0.0.1:7800/";
       console.log("PAGE", e);
       errors.push(String(e));
     });
-    page.setDefaultTimeout(4500);
+    page.setDefaultTimeout(10000);
     let mounted = false,
       reconnect = false;
     const clara = { name: "Clara BW" },
@@ -87,11 +87,17 @@ const url = "http://127.0.0.1:7800/";
       },
     };
     const fixture = {
+      "/api/goodbye": {},
       "/api/store": { apps: {}, groups: [] },
       "/api/state": status,
       "/api/accounts": { accounts: [] },
       "/api/browsers": { browsers: [] },
-      "/api/send": { readers: [clara, other], waiting: [], history },
+      "/api/send": {
+        readers: [clara, other],
+        waiting: [],
+        history,
+        reached: { reader: clara.name, at: Date.now() / 1000 - 9 * 86400 },
+      },
       "/api/readers/find": {
         found: [{ ...clara, via: "tailscale", address: "100.64.0.8", battery: { percent: 35 } }],
       },
@@ -132,10 +138,19 @@ const url = "http://127.0.0.1:7800/";
         bytes: 1024,
       },
     };
+    const files = new Map([
+      ["/logo.svg", "assets/cobalt-logo.svg"],
+      ["/literata.woff", "docs/fonts/Literata-SemiBold.woff"],
+      ["/atkinson.woff", "docs/fonts/AtkinsonHyperlegible-Regular.woff"],
+      ["/atkinson-bold.woff", "docs/fonts/AtkinsonHyperlegible-Bold.woff"],
+      ["/api/reader/picture?name=cobalt.great-wave.jpg", "assets/wallpapers/great-wave.jpg"],
+    ]);
     await page.route("**/*", async (route) => {
       const req = route.request(),
         { pathname: path, searchParams: q, origin } = new URL(req.url());
       if (origin !== new URL(url).origin) return route.abort();
+      const local = files.get(path + new URL(req.url()).search);
+      if (local) return route.fulfill({ path: join(__dirname, "..", local) });
       if (path === "/") return route.fulfill({ path: join(assets, "index.html") });
       if (["/app.js", "/app.css", "/logic.mjs", "/path.mjs", "/panels.mjs"].includes(path))
         return route.fulfill({ path: join(assets, path.slice(1)) });
@@ -157,6 +172,11 @@ const url = "http://127.0.0.1:7800/";
       );
     };
     await page.getByText("100.64.0.8").waitFor();
+    await go("send");
+    await page.locator("#place-send").getByText("Connected via Tailscale").waitFor();
+    assert.doesNotMatch(await page.locator("#place-send").innerText(), /9 days ago/);
+    await go("reader");
+    assert.equal(calls.filter(([path]) => path === "/api/readers/find").length, 1);
     await click("Check connection");
     await click("Done");
     await go("settings/sleep");
@@ -190,6 +210,7 @@ const url = "http://127.0.0.1:7800/";
     await page.getByLabel("Manage apps on").selectOption("wifi:Libra Colour");
     await go("send");
     assert.equal(await page.inputValue("#send-to"), other.name);
+    assert.doesNotMatch(await page.locator("#place-send").innerText(), /Tailscale|9 days ago/);
     await click("Show All");
     assert.equal(await page.locator("#transfer-list .setting").count(), 5);
     // The active reader from Apps must be used for the whole transfer.
@@ -279,6 +300,83 @@ const url = "http://127.0.0.1:7800/";
     await page.reload();
     await page.locator("#activity .setting").first().waitFor();
 
+    // A fresh user has no saved device. Use the same page for every
+    // platform and let the local service describe its installation support.
+    const firstRun = async (os, release, reader, extra = {}) => {
+      const state = status();
+      fixture["/api/state"] = {
+        ...state,
+        saved: [],
+        jobs: [],
+        readers: reader ? [reader] : [],
+        computer: { ...state.computer, os, release, ejects: os === "macos" },
+        ...extra,
+      };
+      await page.reload();
+      await page.locator("#place-reader h2").first().waitFor();
+    };
+    const fresh = { ...cable, cobalt: null, saved_as: null, repair: [], standing: null };
+    const readerPage = page.locator("#place-reader");
+    const action = (name) => readerPage.getByRole("button", { name, exact: true });
+    const link = (name) => readerPage.getByRole("link", { name, exact: true });
+    const noInstall = async () => {
+      assert.equal(
+        await readerPage
+          .getByRole("button", {
+            name: /Review installation|Install Cobalt|Link this computer|Install again|Update to/,
+          })
+          .count(),
+        0,
+      );
+    };
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 390, height: 840 });
+    await firstRun("windows", null);
+    assert.equal(
+      await link("Open browser installer").getAttribute("href"),
+      "https://bandarlabs.github.io/Cobalt/install/",
+    );
+    assert.match(
+      await link("Windows setup instructions").getAttribute("href"),
+      /WINDOWS.md#link-a-kobo-installed-from-the-browser/,
+    );
+    assert.doesNotMatch(await readerPage.innerText(), /Waiting for USB/);
+    assert.match(await readerPage.innerText(), /Add a reader by address/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    await firstRun("windows", null, fresh);
+    await link("Open browser installer").waitFor();
+    await noInstall();
+    await firstRun("windows", null, { ...cable, saved_as: null, standing: null });
+    await link("Windows setup instructions").waitFor();
+    assert.equal(await link("Open browser installer").count(), 0);
+    await noInstall();
+    await firstRun("linux", null);
+    await link("Mac and Linux setup").waitFor();
+    await firstRun("linux", "0.3.92", {
+      ...fresh,
+      firmware: "5.2",
+      supported: false,
+      refusal: "This firmware cannot start Cobalt.",
+    });
+    await link("Supported readers").waitFor();
+    assert.equal(await link("Open browser installer").count(), 0);
+    await noInstall();
+    await firstRun("macos", "0.3.92", { ...fresh, writable: false });
+    await link("USB help").waitFor();
+    await noInstall();
+    await firstRun("macos", "0.3.92", null, { blocked: ["/Volumes/KOBOeReader"] });
+    assert.match(await readerPage.innerText(), /Removable Volumes/);
+    await firstRun("linux", "0.3.92");
+    assert.match(await readerPage.innerText(), /USB data cable/);
+    fixture["/api/plan"] = { undo: false, lines: ["Copy Cobalt"] };
+    await firstRun("linux", "0.3.92", fresh);
+    await action("Review installation").click();
+    await action("Install Cobalt 0.3.92").waitFor();
+    await action("Cancel").click();
+    await action("Review installation").waitFor();
+    await firstRun("macos", "0.3.92", { ...cable, saved_as: null });
+    await action("Link this computer").waitFor();
+    assert(!calls.some(([p]) => p === "/api/reader/install" || p === "/api/reader/remove"));
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

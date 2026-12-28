@@ -328,6 +328,12 @@ test("a reader with Cobalt is offered an update only when this computer's releas
   assert.match(ahead.reason, /newer than the 0\.3\.37 on this computer/);
   assert.match(ahead.reason, /kobo update/);
 
+  for (const standing of ["behind", "current", "ahead"]) {
+    const missing = readerStanding(withCobalt("0.3.30", standing), without);
+    assert.equal(missing.primary, null);
+    assert.equal(missing.repair, false);
+    assert.equal(missing.reason, without.release_problem);
+  }
   const unknown = readerStanding(withCobalt("0.3.30", "unknown"), without);
   assert.equal(unknown.primary, null);
   assert.equal(unknown.reason, without.release_problem);
@@ -686,8 +692,8 @@ test("under a waiting thing are the facts that tell it from the next one, and on
 
 test("when the reader was last reached names the reader only when there is more than one", () => {
   const now = 1_000_000_000;
-  assert.equal(lastReached({ reader: "libra", at: 982000 }, 1, now), "Last reached 5 hours ago");
-  assert.equal(lastReached({ reader: "libra", at: 982000 }, 2, now), "“libra” last reached 5 hours ago");
+  assert.equal(lastReached({ reader: "libra", at: 982000 }, 1, now), "Last queued delivery 5 hours ago");
+  assert.equal(lastReached({ reader: "libra", at: 982000 }, 2, now), "Last queued delivery to “libra” 5 hours ago");
 });
 
 test("a send that ended with the thing kept says what waits and why, without the terminal's advice", () => {

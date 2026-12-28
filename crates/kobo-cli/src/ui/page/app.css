@@ -1463,7 +1463,7 @@ h3 { margin-bottom: 12px; font-size: 17px; color: var(--ink); }
 .preference:hover { background: var(--wash); color: var(--ink); }
 .preference > div { flex: 1; }
 .preference .symbol { color: var(--soft); }
-.group + .group, .group + .whole, .pictures + .group, .group + .workbench { margin-top: 18px; }
+.hero + .group, .group + .group, .group + .whole, .pictures + .group, .group + .workbench { margin-top: 18px; }
 .feedback .note p, .release-notes .reference { white-space: pre-line; overflow-wrap: anywhere; }
 .release-notes .button, .release-notes .whole { display: block; margin-block: 14px; }
 #activity:not(:empty) { margin-bottom: 18px; }

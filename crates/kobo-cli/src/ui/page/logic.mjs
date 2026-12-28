@@ -278,9 +278,12 @@ export function readerStanding(reader, computer) {
       ? { reason: "", primary: "install", repair: false, removable: false }
       : { reason: noRelease, primary: null, repair: false, removable: false };
   }
+  if (refused || !release) {
+    return { reason: refused || noRelease, primary: null, repair: false, removable: true };
+  }
   switch (reader.standing) {
     case "behind":
-      return { reason: refused, primary: refused ? null : "update", repair: false, removable: true };
+      return { reason: "", primary: "update", repair: false, removable: true };
     case "ahead":
       return {
         reason: `The Cobalt on this reader is newer than the ${release} on this computer. Run kobo update in a terminal before changing it from here.`,
@@ -289,7 +292,7 @@ export function readerStanding(reader, computer) {
         removable: true,
       };
     case "current":
-      return { reason: "", primary: null, repair: !refused, removable: true };
+      return { reason: "", primary: null, repair: true, removable: true };
     default:
       return { reason: noRelease, primary: null, repair: false, removable: true };
   }
@@ -590,7 +593,7 @@ export function waitingFacts(item, readers, now) {
 // reader only when there is more than one saved.
 export function lastReached(reached, readers, now) {
   const when = age(reached.at, now);
-  return readers > 1 && reached.reader ? `“${reached.reader}” last reached ${when}` : `Last reached ${when}`;
+  return readers > 1 && reached.reader ? `Last queued delivery to “${reached.reader}” ${when}` : `Last queued delivery ${when}`;
 }
 
 // What a finished send says when it ended with the thing kept and not gone,

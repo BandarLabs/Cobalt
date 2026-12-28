@@ -334,7 +334,24 @@ const readerPicker = name => view.state.saved.length > 1
   : h("span", { class: "quiet" }, name);
 
 const routeName = reader => ({ wifi: "Wi-Fi", tailscale: "Tailscale", cable: "USB", usb: "USB" })[reader?.via];
+// The queue timestamp describes a past delivery, not the live connection.
+// Update just the status while a transfer form is open.
+const sendConnection = h("p", { class: "quiet", role: "status" });
+function updateSendConnection() {
+  const name = selected();
+  const found = desk.found?.find(r => r.name === name);
+  const route = routeName(found);
+  const reached = view.send.info?.reached;
+  const summary = route && found.address ? "Connected via " + route
+    : desk.looking ? "Looking for readers…"
+    : name && reached?.reader === name ? lastReached(reached, 1, Date.now())
+    : "";
+  sendConnection.hidden = !name || !summary;
+  if (sendConnection.textContent !== summary) sendConnection.textContent = summary;
+}
+
 function updateReaderLabel() {
+  updateSendConnection();
   const found = desk.found?.find(r => r.name === selected());
   const usb = view.state && chosenReader(view.state.readers, view.volume);
   document.getElementById("device-label").textContent = usb?.kind === "one" && view.place === "reader"
@@ -345,6 +362,9 @@ function updateReaderLabel() {
 async function locate() {
   if (desk.looking) return;
   desk.looking = true;
+  desk.discoveryKey = JSON.stringify(view.state.saved);
+  desk.discoveryStarted = Date.now();
+  updateSendConnection();
   drawReader();
   try {
     const reply = await change("/api/readers/find", {}, 90_000);
@@ -453,8 +473,8 @@ function dashboard() {
       h("div", { class: "device-info" },
         h("h2", null, view.state.saved.length > 1 ? readerPicker(name) : name),
         h("div", { class: "connection" },
-          h("span", { role: "status" }, desk.looking ? "Looking for readers…" :
-            connected ? "Connected via " + route : "Waiting for reader"),
+          h("span", { role: "status" }, connected ? "Connected via " + route :
+            desk.looking ? "Looking for readers…" : "Waiting for reader"),
           Number.isFinite(battery) && h("span", { class: "charge" },
             h("meter", { min: 0, max: 100, value: battery, "aria-label": "Battery" }),
             battery + (reader.battery.charging ? "% · Charging" : "%"))),
@@ -1182,6 +1202,33 @@ function networkPairing() {
   return h("details", { class: "whole" }, h("summary", null, "Already set up? Add a reader by address"), form);
 }
 
+const guide = (text, page) => h("a", {
+  class: "button", href: "https://github.com/BandarLabs/Cobalt/blob/main/docs/" + page,
+  target: "_blank", rel: "noopener noreferrer",
+}, text);
+
+function setupOptions(reader) {
+  const computer = view.state.computer;
+  if (reader && !reader.supported) {
+    return group(row("Check compatibility", "Check the model and firmware before trying another installation method. The browser installer has the same device requirements.",
+      guide("Supported readers", "DEVICES.md#device-support-matrix")));
+  }
+  if (reader?.writable === false) {
+    return group(row("Troubleshoot USB", "Check that you can write to the Kobo drive before trying setup again.",
+      guide("USB help", "INSTALL.md#if-something-goes-wrong")));
+  }
+  if (computer.release || reader?.saved_as) return null;
+  const windows = computer.os === "windows";
+  return group(
+    !reader?.cobalt && row("Install on the Kobo", "This copy of the companion has no device installer. Open the browser installer in Chrome, Edge or Opera on a computer with USB access.",
+      h("a", { class: "button primary", href: "https://bandarlabs.github.io/Cobalt/install/", target: "_blank", rel: "noopener noreferrer" }, "Open browser installer")),
+    row("Link this computer", windows
+      ? "After browser installation, use the Windows setup helper with the stable Windows CLI to link this computer."
+      : "Use the full Mac or Linux installation to link this computer over USB. Installing in the browser alone does not set up wireless access.",
+      windows ? guide("Windows setup instructions", "WINDOWS.md#link-a-kobo-installed-from-the-browser")
+        : guide("Mac and Linux setup", "INSTALL.md#option-2-install-from-a-terminal")));
+}
+
 function noReader() {
   const missing = absence(view.state);
   const mac = view.state.computer.os === "macos";
@@ -1189,6 +1236,7 @@ function noReader() {
     return [
       h("h2", null, "This computer is not letting Cobalt read the reader."),
       !mac && h("p", { class: "reading" }, "Check that your account may open the Kobo’s drive, then unplug it and plug it in again."),
+      !mac && guide("USB help", "INSTALL.md#if-something-goes-wrong"),
       mac && h("ol", { class: "steps reading" },
         h("li", null, "Open System Settings, then Privacy & Security, then Files and Folders."),
         h("li", null, "Find the terminal app you ran kobo ui from and turn on Removable Volumes."),
@@ -1212,16 +1260,15 @@ function noReader() {
   return [
     note(view.reader.notice),
     h("div", { class: "hero" }, cover(), h("div", null,
-      h("div", { class: "signal", role: "status" }, "Waiting for USB"),
+      h("div", { class: "signal", role: "status" }, view.state.computer.release ? "Waiting for USB" : "Setup options"),
       h("h2", null, "Set up your Kobo"),
-      h("p", null, "Plug in your Kobo with a USB data cable and tap Connect on its screen."))),
-    view.state.computer.os === "windows" && !view.state.computer.release &&
-      h("p", { class: "service-note" }, "This Windows package does not include the verified device release needed to link this computer. Follow the ",
-        h("a", { href: "https://github.com/BandarLabs/Cobalt/blob/main/docs/WINDOWS.md#link-a-kobo-installed-from-the-browser", target: "_blank", rel: "noopener noreferrer" }, "Windows setup instructions"),
-        " to prepare it and reopen the companion."),
+      h("p", null, view.state.computer.release
+        ? "Plug in your Kobo with a USB data cable and tap Connect on its screen."
+        : "Choose how to install Cobalt or connect a Kobo already set up for this computer."))),
+    setupOptions(),
     networkPairing(),
-    h("h3", null, "Next steps"),
-    group(row("Review the installation", "Check your model and firmware before you install."),
+    view.state.computer.release && h("h3", null, "Next steps"),
+    view.state.computer.release && group(row("Review the installation", "Check your model and firmware before you install."),
       row("Pair over Wi-Fi", "Follow the instructions here after your Kobo restarts.")),
   ].filter(Boolean);
 }
@@ -1259,12 +1306,15 @@ function oneReader({ reader, among }) {
       Number.isFinite(reader.free_bytes) && [h("dt", null, "Free space"), h("dd", null, fileSize(reader.free_bytes))],
       reader.saved_as && [h("dt", null, "Saved as"), h("dd", null, reader.saved_as)]),
     note(standing.reason, !reader.supported || Boolean(reader.cobalt_problem)),
+    setupOptions(reader),
     linking && note("This computer has not been set up to send to this Kobo."),
     standing.primary && !locked && note(sentence(reader.untested)),
     locked && note("This reader's storage is mounted read-only, so nothing can be written to it. Eject it, unplug it, restart the reader and connect it again.", true),
+    !locked && standing.primary === "install" && h("p", { class: "reading" },
+      "Keep the Kobo connected. You’ll see what will change before you confirm installation."),
     note(local.error, true),
     h("div", { class: "actions" },
-      !locked && standing.primary === "install" && primary("Install Cobalt", () => plan(false)),
+      !locked && standing.primary === "install" && primary("Review installation", () => plan(false)),
       !locked && standing.primary === "update" && primary(`Update to ${computer.release}`, () => plan(false)),
       linking && primary("Link this computer", () => plan(false)),
       !locked && standing.repair && !linking && button("Install again", () => plan(false)),
@@ -2249,6 +2299,7 @@ function drawSend() {
   const saved = view.state?.saved ?? [];
   const reader = selected();
   const held = local.file.reader;
+  updateSendConnection();
   const heading = reader ? `Send to ${reader}` : "Send to Kobo";
   sendTo.replaceChildren(...[
     h("div", { class: "send-heading" }, h("h2", null, heading),
@@ -2258,7 +2309,7 @@ function drawSend() {
     !view.state && h("p", { class: "quiet" }, "Looking for saved readers."),
     view.state && !reader && h("p", null, link("Set up a reader", "reader")),
     held && held !== reader && note(`This file was chosen for ${held}. Cancel and choose it again to send to another reader.`, true),
-    reader && local.info?.reached && h("p", { class: "quiet" }, lastReached(local.info.reached, saved.length, Date.now())),
+    sendConnection,
   ].filter(Boolean));
 
   updateArticleButtons();
@@ -2534,7 +2585,7 @@ function show({ place, app }) {
   if (place === "browser") loadBrowsers();
   if (view.state) openPanel();
   if (place !== "apps") scrollTo(0, 0);
-  if (place === "reader") refreshVisibleReader();
+  if (place === "reader" || place === "send") refreshVisibleReader();
   if (place === "send") loadSend();
   drawActivity();
 }
@@ -2570,6 +2621,11 @@ async function refresh() {
   if (first) resume(state.jobs);
   const mountedKey = JSON.stringify(state.readers.map(item => [item.volume, item.model, item.saved_as]));
   if (first || view.savedKey !== JSON.stringify(state.saved) || view.mountedKey !== mountedKey) {
+    if (view.mountedKey !== mountedKey) {
+      // A new Kobo can reuse the last drive letter or mount path.
+      view.reader.plan = null;
+      view.reader.repair = null;
+    }
     view.mountedKey = mountedKey;
     view.savedKey = JSON.stringify(state.saved);
     if (!state.saved.some(saved => saved.name === desk.name)) desk.name = null;
@@ -2629,9 +2685,12 @@ loadStore();
 refresh();
 setInterval(refresh, 2000);
 function refreshVisibleReader() {
-  if (document.hidden || view.lost || view.place !== "reader" || view.reader.renaming ||
+  if (document.hidden || view.lost || !["reader", "send"].includes(view.place) || view.reader.renaming ||
       view.reader.forgetting || view.reader.adding || view.reader.job || !selected() ||
       view.state.readers.length || view.state.awaiting) return;
+  // Opening a session and switching views can both ask for discovery.
+  // The explicit Find Readers button always bypasses this short cooldown.
+  if (desk.discoveryKey === JSON.stringify(view.state.saved) && Date.now() - desk.discoveryStarted < 15_000) return;
   locate();
 }
 addEventListener("visibilitychange", refreshVisibleReader);
