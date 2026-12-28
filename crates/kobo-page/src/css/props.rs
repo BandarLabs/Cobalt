@@ -11,7 +11,7 @@ pub struct Long {
     /// `i` when children take it over, `c` when it may hold colors.
     flags: &'static str,
     pub initial: &'static str,
-    grammar: &'static str,
+    pub grammar: &'static str,
 }
 impl Long {
     pub fn inherited(&self) -> bool {
@@ -124,9 +124,15 @@ const LONG: &[Long] = longs! {
     "column-count" "" "auto" "auto | <integer1>";
     "column-fill" "" "balance" "auto | balance | balance-all";
     "column-gap" "" "normal" "normal | <lp+>";
-    "column-rule-color" "c" "currentcolor" "<color>";
-    "column-rule-style" "" "none" "<line-style>";
-    "column-rule-width" "" "medium" "<line-width>";
+    "column-rule-break" "" "normal" "none | normal | intersection";
+    "column-rule-color" "c" "currentcolor" "<rule-colors>";
+    "column-rule-inset-cap-end" "" "0px" "<lp> | overlap-join";
+    "column-rule-inset-cap-start" "" "0px" "<lp> | overlap-join";
+    "column-rule-inset-junction-end" "" "0px" "<lp> | overlap-join";
+    "column-rule-inset-junction-start" "" "0px" "<lp> | overlap-join";
+    "column-rule-style" "" "none" "<rule-styles>";
+    "column-rule-visibility-items" "" "normal" "all | around | between | normal";
+    "column-rule-width" "" "medium" "<rule-widths>";
     "column-span" "" "none" "none | all";
     "column-width" "" "auto" "auto | <length+>";
     "contain" "" "none" "none | strict | content | [ [ size | inline-size ] || layout || style || paint ]";
@@ -134,7 +140,7 @@ const LONG: &[Long] = longs! {
     "contain-intrinsic-height" "" "none" "auto? [ none | <length+> ]";
     "contain-intrinsic-inline-size" "" "none" "auto? [ none | <length+> ]";
     "contain-intrinsic-width" "" "none" "auto? [ none | <length+> ]";
-    "container-name" "" "none" "none | <name>+";
+    "container-name" "" "none" "none | <container-name>+";
     "container-type" "" "normal" "normal | [ [ size | inline-size ] || scroll-state ]";
     "content" "c" "normal" "normal | none | [ <content-item>+ [ / [ <string> | <counter> | attr( <any> ) ]+ ]? ]";
     "content-visibility" "" "visible" "visible | auto | hidden";
@@ -306,6 +312,16 @@ const LONG: &[Long] = longs! {
     "right" "" "auto" "<inset>";
     "rotate" "" "none" "none | [ [ x | y | z | <number>{3} ]? && <angle0> ]";
     "row-gap" "" "normal" "normal | <lp+>";
+    "row-rule-break" "" "normal" "none | normal | intersection";
+    "row-rule-color" "c" "currentcolor" "<rule-colors>";
+    "row-rule-inset-cap-end" "" "0px" "<lp> | overlap-join";
+    "row-rule-inset-cap-start" "" "0px" "<lp> | overlap-join";
+    "row-rule-inset-junction-end" "" "0px" "<lp> | overlap-join";
+    "row-rule-inset-junction-start" "" "0px" "<lp> | overlap-join";
+    "row-rule-style" "" "none" "<rule-styles>";
+    "row-rule-visibility-items" "" "normal" "all | around | between | normal";
+    "row-rule-width" "" "medium" "<rule-widths>";
+    "rule-overlap" "" "row-over-column" "row-over-column | column-over-row";
     "ruby-align" "i" "space-around" "start | center | space-between | space-around";
     "ruby-position" "i" "alternate" "[ alternate || [ over | under ] ] | inter-character";
     "rx" "" "auto" "auto | <lp+>";
@@ -345,7 +361,7 @@ const LONG: &[Long] = longs! {
     "stop-opacity" "" "1" "<opacity>";
     "stroke" "ic" "none" "<paint>";
     "stroke-dasharray" "i" "none" "none | <any>";
-    "stroke-dashoffset" "i" "0px" "<lp> | <number>";
+    "stroke-dashoffset" "i" "0px" "<number> | <lp>";
     "stroke-linecap" "i" "butt" "butt | round | square";
     "stroke-linejoin" "i" "miter" "miter | miter-clip | round | bevel | arcs";
     "stroke-miterlimit" "i" "4" "<number+>";
@@ -499,6 +515,14 @@ pub enum How {
     Border,
     /// Width, style and color of one side.
     Line,
+    /// The same of each line in a list of them, which may have parts that are
+    /// said again and again.
+    Rules,
+    /// How far lines in gaps keep from their ends, and from where they meet.
+    Insets,
+    /// What another property says, once for the lines between columns and once
+    /// for those between rows.
+    Both(&'static str),
     /// `border-inline` and `border-block`: both sides the same.
     BorderPair,
     Radius,
@@ -560,7 +584,29 @@ const SHORT: &[Short] = shorts! {
     "border-style" Sides, "border-top-style" "border-right-style" "border-bottom-style" "border-left-style";
     "border-top" Line, "border-top-width" "border-top-style" "border-top-color";
     "border-width" Sides, "border-top-width" "border-right-width" "border-bottom-width" "border-left-width";
-    "column-rule" Line, "column-rule-width" "column-rule-style" "column-rule-color";
+    "column-rule" Rules, "column-rule-width" "column-rule-style" "column-rule-color";
+    "row-rule" Rules, "row-rule-width" "row-rule-style" "row-rule-color";
+    "column-rule-inset" Insets, "column-rule-inset-cap-start" "column-rule-inset-cap-end" "column-rule-inset-junction-start" "column-rule-inset-junction-end";
+    "column-rule-inset-cap" Pair, "column-rule-inset-cap-start" "column-rule-inset-cap-end";
+    "column-rule-inset-junction" Pair, "column-rule-inset-junction-start" "column-rule-inset-junction-end";
+    "column-rule-inset-start" Both("column-rule-inset-cap-start"), "column-rule-inset-cap-start" "column-rule-inset-junction-start";
+    "column-rule-inset-end" Both("column-rule-inset-cap-end"), "column-rule-inset-cap-end" "column-rule-inset-junction-end";
+    "row-rule-inset" Insets, "row-rule-inset-cap-start" "row-rule-inset-cap-end" "row-rule-inset-junction-start" "row-rule-inset-junction-end";
+    "row-rule-inset-cap" Pair, "row-rule-inset-cap-start" "row-rule-inset-cap-end";
+    "row-rule-inset-junction" Pair, "row-rule-inset-junction-start" "row-rule-inset-junction-end";
+    "row-rule-inset-start" Both("column-rule-inset-cap-start"), "row-rule-inset-cap-start" "row-rule-inset-junction-start";
+    "row-rule-inset-end" Both("column-rule-inset-cap-end"), "row-rule-inset-cap-end" "row-rule-inset-junction-end";
+    "rule" Both("column-rule"), "column-rule-width" "column-rule-style" "column-rule-color" "row-rule-width" "row-rule-style" "row-rule-color";
+    "rule-color" Both("column-rule-color"), "column-rule-color" "row-rule-color";
+    "rule-style" Both("column-rule-style"), "column-rule-style" "row-rule-style";
+    "rule-width" Both("column-rule-width"), "column-rule-width" "row-rule-width";
+    "rule-break" Both("column-rule-break"), "column-rule-break" "row-rule-break";
+    "rule-visibility-items" Both("column-rule-visibility-items"), "column-rule-visibility-items" "row-rule-visibility-items";
+    "rule-inset" Both("column-rule-inset"), "column-rule-inset-cap-start" "column-rule-inset-cap-end" "column-rule-inset-junction-start" "column-rule-inset-junction-end" "row-rule-inset-cap-start" "row-rule-inset-cap-end" "row-rule-inset-junction-start" "row-rule-inset-junction-end";
+    "rule-inset-cap" Both("column-rule-inset-cap"), "column-rule-inset-cap-start" "column-rule-inset-cap-end" "row-rule-inset-cap-start" "row-rule-inset-cap-end";
+    "rule-inset-junction" Both("column-rule-inset-junction"), "column-rule-inset-junction-start" "column-rule-inset-junction-end" "row-rule-inset-junction-start" "row-rule-inset-junction-end";
+    "rule-inset-start" Both("column-rule-inset-start"), "column-rule-inset-cap-start" "column-rule-inset-junction-start" "row-rule-inset-cap-start" "row-rule-inset-junction-start";
+    "rule-inset-end" Both("column-rule-inset-end"), "column-rule-inset-cap-end" "column-rule-inset-junction-end" "row-rule-inset-cap-end" "row-rule-inset-junction-end";
     "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";
     "container" By("<'container-name'> [ / <'container-type'> ]?"), "container-name" "container-type";

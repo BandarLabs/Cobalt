@@ -136,6 +136,7 @@ pub fn font_weight(t: &str, outer: f64) -> f64 {
                 letters: Default::default(),
                 root_letters: Default::default(),
                 around: [0.0; 2],
+                vertical: false,
             },
         ))
         .map_or(400.0, |n| n.0.clamp(1.0, 1000.0)),
@@ -182,6 +183,71 @@ fn addresses(t: &str, base: &str) -> String {
 
 fn sibling(vm: &mut Vm, k: Key, name: &str) -> Rc<str> {
     cascade::value(vm, k, props::id(name))
+}
+
+/// Whether a property says how thick a line is that has a style as well.
+pub fn is_line_width(name: &str) -> bool {
+    name.ends_with("-width")
+        && name != "border-image-width"
+        && (name.starts_with("border-") || name.starts_with("outline-"))
+}
+/// How thick the lines in gaps are, one after the other. They are as thick as
+/// they are said to be without a style too.
+fn rule_widths(p: u16, t: &str, env: &Env) -> String {
+    let t = rewrite(t, |c| match c.next()? {
+        Token::Ident(w) if &**w != "auto" => Some(line_width(&w.to_ascii_lowercase(), env)),
+        _ => None,
+    });
+    in_range(p, resolve_math(&t, env))
+}
+/// How thick a line is, whether or not it is drawn.
+pub fn line_width(t: &str, env: &Env) -> String {
+    let t = match t {
+        "thin" => "1px",
+        "medium" => "3px",
+        "thick" => "5px",
+        t => t,
+    };
+    resolve_math(t, env)
+}
+/// Arithmetic may come to a number that the property does not take. It is
+/// brought to the nearest that it does.
+fn in_range(p: u16, t: String) -> String {
+    let fits = |t: &str| super::decl::parse(props::Prop::Long(p), t).is_some();
+    if fits(&t) {
+        return t;
+    }
+    let near = |low: f64, whole: bool| {
+        super::grammar::rewrite(&t, |cur| {
+            let (n, u) = match cur.peek()? {
+                Token::Number(n) => (n.value, ""),
+                Token::Percent(n) => (n.value, "%"),
+                Token::Dimension(n, u) => (n.value, v::unit(u)?.0),
+                // What is still to be worked out is left alone.
+                Token::Function(f) if v::is_math(f) => {
+                    let from = cur.at;
+                    let all = cur.toks;
+                    cur.at = v::close_of(all, from) + 1;
+                    let to = all.get(cur.at - 1).map_or(t.len(), |t| t.to);
+                    cur.at = cur.at.min(all.len());
+                    return Some(t[all[from].from..to].into());
+                }
+                _ => return None,
+            };
+            cur.at += 1;
+            let n = if whole { (n + 0.5).floor() } else { n };
+            Some(v::dimension(n.max(low), u))
+        })
+    };
+    let tries = [
+        (f64::NEG_INFINITY, true),
+        (0.0, false),
+        (1.0, false),
+        (0.0, true),
+        (1.0, true),
+    ];
+    let mut tries = tries.into_iter().map(|(low, whole)| near(low, whole));
+    tries.find(|t| fits(t)).unwrap_or(t)
 }
 
 /// What a given value comes to on an element.
@@ -290,27 +356,23 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         }
         _ => {}
     }
-    if name.ends_with("-width")
-        && name != "border-image-width"
-        && (name.starts_with("border-")
-            || name.starts_with("outline-")
-            || name.starts_with("column-rule"))
-    {
+    if name.ends_with("-rule-width") {
+        return rule_widths(p, t, &b.env);
+    }
+    if is_line_width(name) {
         let style = format!("{}style", &name[..name.len() - "width".len()]);
         let style = sibling(vm, k, &style);
         if matches!(&*style, "none" | "hidden") && !name.starts_with("outline") {
             return "0px".into();
         }
-        let t = match t {
-            "thin" => "1px",
-            "medium" => "3px",
-            "thick" => "5px",
-            t => t,
-        };
-        return resolve_math(t, &b.env);
+        return in_range(p, line_width(t, &b.env));
     }
     let t = if t.bytes().any(|c| c.is_ascii_digit()) || t.contains("calc(") {
-        resolve_math(t, &b.env)
+        let worked_out = resolve_math(t, &b.env);
+        match t.contains('(') && t != worked_out {
+            true => in_range(p, worked_out),
+            false => worked_out,
+        }
     } else {
         t.to_string()
     };
@@ -338,6 +400,10 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         _ => t,
     };
     match name {
+        "letter-spacing" if t == "0px" => "normal".into(),
+        "stroke-width" | "stroke-dashoffset" if v::single(&t).is_some_and(|n| n.1.is_empty()) => {
+            t + "px"
+        }
         "offset-anchor" | "offset-position" if t == "auto" || t == "normal" => t,
         "offset-anchor" | "offset-position" => places(&t, name),
         "offset-rotate" => match t.strip_prefix("reverse") {

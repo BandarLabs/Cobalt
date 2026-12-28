@@ -76,6 +76,23 @@ const NAMED: &[(&str, &str)] = &[
         "none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset",
     ),
     ("line-width", "<length+> | thin | medium | thick"),
+    // The lines in gaps, one after the other. Only one part of the list may be
+    // said again until there is one for each gap.
+    ("rule-color", "<color> | repeat( <integer1> , <color># )"),
+    ("rule-style", "<line-style> | repeat( <integer1> , <line-style># )"),
+    ("rule-width", "<line-width> | repeat( <integer1> , <line-width># )"),
+    (
+        "rule-colors",
+        "[ <rule-color># , ]? repeat( auto , <color># ) [ , <rule-color># ]? | <rule-color>#",
+    ),
+    (
+        "rule-styles",
+        "[ <rule-style># , ]? repeat( auto , <line-style># ) [ , <rule-style># ]? | <rule-style>#",
+    ),
+    (
+        "rule-widths",
+        "[ <rule-width># , ]? repeat( auto , <line-width># ) [ , <rule-width># ]? | <rule-width>#",
+    ),
     ("shape", "<basic-shape> | path( [ [ nonzero | evenodd ] , ]? <string> )"),
     (
         "basic-shape",
@@ -639,10 +656,14 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             _ => None,
         },
         "url" => url(cur),
-        "ident" | "grid-name" | "name" => match cur.next()? {
+        "ident" | "grid-name" | "name" | "container-name" => match cur.next()? {
             Token::Ident(s) if !is_wide(s) && !s.eq_ignore_ascii_case("default") => {
                 if k == "grid-name" && ["auto", "span"].iter().any(|w| s.eq_ignore_ascii_case(w))
-                    || k == "name" && s.eq_ignore_ascii_case("none")
+                    || k.ends_with("name") && k != "grid-name" && s.eq_ignore_ascii_case("none")
+                    || k == "container-name"
+                        && ["and", "or", "not"]
+                            .iter()
+                            .any(|w| s.eq_ignore_ascii_case(w))
                 {
                     return None;
                 }
@@ -1230,6 +1251,7 @@ mod tests {
             letters: Default::default(),
             root_letters: Default::default(),
             around: [600.0, 800.0],
+            vertical: false,
         };
         assert_eq!(
             resolve_math("a(2em)  /  calc(1vw + 1px) 50%", &env),
