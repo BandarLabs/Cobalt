@@ -19702,19 +19702,27 @@ fn draw_picture(surface: &mut Surface, rect: Rect, pixels: PicturePixels<'_>, cl
         }
         return;
     }
+    // Which columns of the picture go into each one on the panel. Most readers'
+    // processors are not asked to divide in hardware, and to work this out for
+    // every pixel took longer than everything else on a screen.
+    let columns: Vec<(usize, usize)> = (visible.x..visible.x + visible.width)
+        .map(|x| {
+            let column = (x - rect.x) as usize;
+            let from = column * source_width / target_width;
+            let to = max(from + 1, (column + 1) * source_width / target_width);
+            (from, to.min(source_width))
+        })
+        .collect();
     for y in visible.y..visible.y + visible.height {
         let row = (y - rect.y) as usize;
         let from_y = row * source_height / target_height;
         let to_y = max(from_y + 1, (row + 1) * source_height / target_height);
-        for x in visible.x..visible.x + visible.width {
-            let column = (x - rect.x) as usize;
-            let from_x = column * source_width / target_width;
-            let to_x = max(from_x + 1, (column + 1) * source_width / target_width);
+        for (x, &(from_x, to_x)) in (visible.x..).zip(&columns) {
             let mut total = [0u32; 3];
             let mut counted = 0u32;
             for sample_y in from_y..to_y.min(source_height) {
                 let base = sample_y * source_width;
-                for sample_x in from_x..to_x.min(source_width) {
+                for sample_x in from_x..to_x {
                     let index = base + sample_x;
                     match colour {
                         Some(colour) => {
@@ -19731,7 +19739,15 @@ fn draw_picture(surface: &mut Surface, rect: Rect, pixels: PicturePixels<'_>, cl
             if counted == 0 {
                 continue;
             }
-            let mean = |sum: u32| u8::try_from(sum / counted).unwrap_or(u8::MAX);
+            let mean = |sum: u32| {
+                let mean = match counted {
+                    1 => sum,
+                    2 => sum >> 1,
+                    4 => sum >> 2,
+                    n => sum / n,
+                };
+                u8::try_from(mean).unwrap_or(u8::MAX)
+            };
             if colour.is_some() {
                 surface.blend_colour(x, y, [mean(total[0]), mean(total[1]), mean(total[2])], 255);
             } else {
