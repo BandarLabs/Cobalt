@@ -160,6 +160,16 @@ pub struct PseudoElement {
     pub name: Rc<str>,
     pub arg: Option<Rc<str>>,
 }
+impl std::fmt::Display for PseudoElement {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "::{}", crate::token::ident(&self.name))?;
+        match &self.arg {
+            Some(a) => write!(f, "({a})"),
+            None if &*self.name == "highlight" => f.write_str("(*)"),
+            None => Ok(()),
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Part {
@@ -1629,13 +1639,7 @@ fn write_part(out: &mut String, p: &Part, default: Option<&Namespace>) {
             out.push(')');
         }
         Part::Element(e) => {
-            out.push_str("::");
-            write_ident(out, &e.name);
-            match &e.arg {
-                Some(a) => _ = write!(out, "({a})"),
-                None if &*e.name == "highlight" => out.push_str("(*)"),
-                None => {}
-            }
+            let _ = write!(out, "{e}");
         }
         _ => {}
     }
