@@ -54,6 +54,15 @@ final class Engine {
         }
     }
 
+    /// The Mac's own setting, for the pages that come from now on.
+    private func tellMovement() {
+        let less = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        send(Msg("B", 0, [less ? "1" : "0"]))
+    }
+    static func movementChanged() {
+        for e in [shared, hidden] { e?.tellMovement() }
+    }
+
     func newTab(_ hear: @escaping (News) -> Void) -> UInt32 {
         last += 1
         listeners[last] = hear
@@ -99,6 +108,7 @@ final class Engine {
         (process, input) = (p, i.fileHandleForWriting)
         if !isPrivate, !Library.loud.all.isEmpty { send(Msg("l", 0, Library.loud.all)) }
         if !Self.leavesOutAds { send(Msg("b", 0, ["0"])) }
+        tellMovement()
         let from = o.fileHandleForReading
         let reader = Thread { [weak self] in
             while let head = Self.read(4, from) {

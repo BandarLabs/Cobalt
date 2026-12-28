@@ -7,6 +7,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
 
     func applicationWillFinishLaunching(_: Notification) { menus() }
     func applicationDidFinishLaunching(_: Notification) {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { _ in Engine.movementChanged() }
         let told = CommandLine.arguments.dropFirst().first { !$0.hasPrefix("-") }.flatMap(address)
         let had = SettingsWindow.restoresTabs && told == nil && BrowserWindow.restore()
         if let told { BrowserWindow.show(told) } else if !had, given.isEmpty { BrowserWindow.show(nil) }

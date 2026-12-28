@@ -44,6 +44,8 @@ pub const AV1: &str = "SMALT_AV1";
 pub const LOUD: &str = ":loud";
 /// Nor of this, which says that what shows advertisements is left out.
 pub const WITHOUT_ADS: &str = ":without-ads";
+/// Whoever sits here has asked for less movement.
+pub const STILL: &str = ":still";
 const DOCUMENT: u64 = u64::MAX;
 /// A page that takes more memory than this is ended, in megabytes.
 const MOST_MEMORY: u64 = 1536;
@@ -180,6 +182,8 @@ struct Broker {
     kept: Kept,
     fresh: Fresh,
     blocks: bool,
+    /// Pages are to move as little as they can.
+    still: bool,
     /// Sites whose pages may start a film by themselves.
     loud: HashSet<String>,
     /// Where all this outlives the window, if it does.
@@ -241,6 +245,7 @@ pub fn run() {
         kept: HashMap::new(),
         fresh: Fresh::with_room(MOST_FRESH, FRESH_PICTURE),
         blocks: true,
+        still: false,
         loud: HashSet::new(),
         folder,
         unwritten: HashSet::new(),
@@ -534,6 +539,7 @@ impl Broker {
                     .collect()
             }
             b'b' => self.blocks = m.get::<u8>(0) == 1,
+            b'B' => self.still = m.get::<u8>(0) == 1,
             b'c' => {
                 self.jar.clear();
                 self.kept.clear();
@@ -1075,6 +1081,9 @@ impl Broker {
         }
         if self.blocks {
             m = m.with(WITHOUT_ADS).with("1");
+        }
+        if self.still {
+            m = m.with(STILL).with("1");
         }
         tell(&Msg::new(b'D', tab).with(url).num(status));
         if let Some((_, p)) = self.pages.get(&page) {
@@ -1627,6 +1636,7 @@ mod tests {
             kept: HashMap::new(),
             fresh: Fresh::with_room(MOST_FRESH, FRESH_PICTURE),
             blocks: false,
+            still: false,
             loud: HashSet::new(),
             folder: None,
             unwritten: HashSet::new(),

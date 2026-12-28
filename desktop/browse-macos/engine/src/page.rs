@@ -391,6 +391,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         popups: true,
         closes_ads: headers.iter().any(|h| h.0 == crate::broker::WITHOUT_ADS),
         shows_windows: true,
+        moves: headers.iter().all(|h| h.0 != crate::broker::STILL),
         keeps_scripts: true,
         headers: headers.clone(),
         ..Options::default()
@@ -811,12 +812,18 @@ impl View {
         }
         let asked = self.touched || !self.shown;
         // One that takes long to lay out is not laid out all the time.
-        let pause = if self.p.loading().loaded {
+        let moves = self.p.is_moving();
+        let pause = if moves {
+            // The frames of the page keep the time. A second clock as fast as
+            // theirs would miss some of them.
+            MOVING / 3
+        } else if self.p.loading().loaded {
             MOVING
         } else {
             LOADING
         };
-        let pause = pause.max(self.took * 3);
+        // What moves is worth more of the time, as each frame left out is seen.
+        let pause = pause.max(self.took * if moves { 1 } else { 3 });
         // From when it was last looked at: one that then looks as it did is not
         // painted, and is not laid out again at once for that either.
         let last = self.painted.max(self.looked);
