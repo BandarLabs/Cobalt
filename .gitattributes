@@ -14,3 +14,6 @@ crates/kobo-app-store/tests/releases/* -text
 # Compare snapshots byte for byte with Rust's LF output on every platform.
 apps/browser/tests/corpus/expected/* text eol=lf
 crates/kobo-web-document/tests/fixtures/*.ir text eol=lf
+
+# Needles embeds the paragraphs and headings from these files verbatim.
+apps/needles/patterns/*.md text eol=lf

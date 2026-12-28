@@ -43,6 +43,7 @@ mod filling_in;
 mod forms;
 mod fresh;
 mod glass;
+mod handoff;
 #[cfg(test)]
 mod hn_tests;
 mod image_supply;
@@ -69,6 +70,7 @@ mod saved;
 mod scripted;
 mod search;
 mod sheet_supply;
+mod shelved;
 mod sites;
 mod sockets;
 mod svg_image;
@@ -394,6 +396,29 @@ enum WebEntry {
     At(usize),
 }
 
+impl WebEntry {
+    /// Where this entry stands once a page has been added to the history,
+    /// which was at `before` and is now at `after`.
+    fn moved(self, go: &Go, before: usize, after: usize) -> Self {
+        match self {
+            Self::Opening => Self::At(after),
+            // At capacity the oldest entry slides out of history.
+            Self::At(start) if !matches!(go, Go::Stay) && before == after => {
+                Self::At(start.saturating_sub(1))
+            }
+            at @ Self::At(_) => at,
+        }
+    }
+
+    /// Whether `position` is this entry or one after it.
+    fn reached(self, position: usize) -> bool {
+        match self {
+            Self::Opening => true,
+            Self::At(start) => position >= start,
+        }
+    }
+}
+
 #[derive(PartialEq, Eq)]
 enum LibraryState {
     Loading,
@@ -409,6 +434,8 @@ struct Browser {
     history: History,
     /// History depth at which Back returns to the app that opened this link.
     web_entry: Option<WebEntry>,
+    /// Links another application may open instead.
+    handoff: handoff::Handoff,
     /// One small painted index, so Back returns to the links in their original order.
     previous_index: Option<IndexSnapshot>,
     downloads: downloads::Downloads,
@@ -532,6 +559,7 @@ impl Default for Browser {
         Self {
             history: History::new(),
             web_entry: None,
+            handoff: handoff::Handoff::default(),
             previous_index: None,
             downloads: downloads::Downloads::default(),
             companion: renderer::Companion::default(),
@@ -647,16 +675,11 @@ impl Browser {
     fn navigate(&mut self, url: Url) -> Go {
         let before = self.history.position();
         let go = self.history.navigate(url);
-        self.web_entry = match self.web_entry {
-            Some(WebEntry::Opening) => Some(WebEntry::At(self.history.position())),
-            // At capacity the oldest entry slides out of history.
-            Some(WebEntry::At(start))
-                if !matches!(go, Go::Stay) && before == self.history.position() =>
-            {
-                Some(WebEntry::At(start.saturating_sub(1)))
-            }
-            other => other,
-        };
+        let after = self.history.position();
+        self.web_entry = self.web_entry.map(|entry| entry.moved(&go, before, after));
+        if let Some(kept) = self.handoff.kept_entry() {
+            *kept = kept.moved(&go, before, after);
+        }
         go
     }
 
@@ -677,6 +700,29 @@ impl Browser {
     fn open_from_page(&mut self, context: &mut Context, url: &Url) {
         let page = self.page_leads();
         self.led(page, |browser| browser.open(context, url));
+    }
+
+    /// Asks who opens a link somebody tapped on the page. True when the
+    /// answer is awaited; it comes to [`KoboApp::on_open_url`], or not at all
+    /// when another application has taken the panel.
+    fn offer_link(&mut self, context: &mut Context, target: &Url, by: LedBy) -> bool {
+        if self.downloads.busy() {
+            return false;
+        }
+        let page = self.loaded.as_ref().map(|loaded| &loaded.url);
+        let position = self.history.position();
+        self.handoff
+            .ask(context, page, position, &target.upgraded(), by)
+    }
+
+    /// Pictures of the page on screen that found every task taken.
+    fn fetch_waiting_pictures(&mut self, context: &mut Context) {
+        if self.pictures.waiting_for_slot()
+            && self.pending.is_none()
+            && matches!(self.view, View::Page)
+        {
+            self.fetch_pictures(context);
+        }
     }
 
     fn open(&mut self, context: &mut Context, url: &Url) {
@@ -724,7 +770,7 @@ impl Browser {
                     loaded.style_anchor = None;
                     self.scroll_places.remove(&loaded.url.to_string());
                 }
-                context.drop_picture(page_mode::HANDLE);
+                glass::let_go(context, self.glass.as_ref());
                 let page = fragment
                     .and_then(|fragment| self.fragment_page(context, &fragment))
                     .unwrap_or(0);
@@ -739,6 +785,7 @@ impl Browser {
 
     /// Stops a page on its way and goes back to the one on screen.
     fn stop(&mut self, context: &mut Context) {
+        self.handoff.moved_on(context);
         self.clock.stop(context);
         if let Some((url, _, stepped_from)) = self.reading.take() {
             self.saved.stop_reading(&cache_key(&url));
@@ -962,6 +1009,7 @@ impl Browser {
         let errand = pending.errand.as_ref();
         if let Some(errand) = errand {
             self.kept.sites().ready(context, &errand.goes_to());
+            self.kept.files().ready(context, &errand.goes_to());
         }
         let sent = errand.and_then(|e| {
             let task = e.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES)?;
@@ -998,6 +1046,7 @@ impl Browser {
             return Err(Held::ForNow);
         }
         self.kept.sites().ready(context, &url.to_string());
+        self.kept.files().ready(context, &url.to_string());
         if let Some(errand) = self.with_cookies(url, form) {
             let task = errand.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES);
             match task.map(|task| errand.send(context, task)) {
@@ -1317,6 +1366,18 @@ impl Browser {
                     self.show(context);
                 }
                 self.see_to_wishes(context);
+            }
+            News::Link { url, scripted } => {
+                // Only Ask::Go leaves a script referrer. A direct tap is led
+                // by the page on screen even when its scripts are asleep.
+                let by = if scripted {
+                    self.who_leaves()
+                } else {
+                    self.page_leads()
+                };
+                if !self.offer_link(context, &url, by.clone()) {
+                    self.led(by, |browser| browser.open(context, &url));
+                }
             }
             News::Go(url) => {
                 let site = self.who_leaves();
@@ -1697,6 +1758,7 @@ impl Browser {
             let _ = self.kept.cookies().keep(context);
             self.kept.sites().keep(context, false);
         }
+        self.kept.keep_files(context, false);
     }
 
     /// Asks for the page that had to wait for a place.
@@ -1720,6 +1782,7 @@ impl Browser {
     fn begin_navigation(&mut self, context: &mut Context) {
         self.end_scripts(context);
         self.next = None;
+        self.handoff.moved_on(context);
         self.render_after_pairing = None;
         self.forget_reading();
         if let Some(pending) = self.pending.take() {
@@ -2118,7 +2181,7 @@ impl Browser {
         if let Some(task) = self.pager.take() {
             context.cancel(task);
         }
-        context.drop_picture(page_mode::HANDLE);
+        glass::let_go(context, self.glass.as_ref());
         // A new document replaces any staged frame before it is parsed.
         self.css.clear();
         self.sheets.clear(context);
@@ -2334,8 +2397,10 @@ impl Browser {
             // Reader is cheaper for prose. Preserve the layout of link-heavy
             // indexes on monochrome readers and authored RGB on colour panels.
             // Keep native forms, fragment/history positions and saved-copy notices
-            // until those semantics have a matching painted presentation.
+            // until those semantics have a matching painted presentation. A page
+            // that paints itself needs none of it.
             if !article
+                && !self.paints_itself()
                 && page == 0
                 && bytes.len() <= AUTO_PAGE_BYTES
                 && (self.pictures.colour()
@@ -2433,7 +2498,8 @@ impl Browser {
 
     /// Begin only after the first readable frame is ready. Identity includes the painter's CSS width.
     fn refresh_painted_sheets(&mut self, context: &mut Context) {
-        if self.pending.is_some()
+        if self.paints_itself()
+            || self.pending.is_some()
             || self.reading.is_some()
             || matches!(
                 self.view,
@@ -2670,7 +2736,7 @@ impl Browser {
             loaded.painted = None;
             loaded.linked_images.clear();
             self.images.clear(context);
-            context.drop_picture(page_mode::HANDLE);
+            glass::let_go(context, self.glass.as_ref());
             self.fetch_pictures(context);
             return;
         }
@@ -2851,7 +2917,7 @@ impl Browser {
             return;
         };
         loaded.painted = None;
-        context.drop_picture(page_mode::HANDLE);
+        glass::let_go(context, self.glass.as_ref());
         let (document, full, page) = if let Some(full) = loaded.full.take() {
             let page = self.history.current().map_or(0, |entry| entry.page);
             (full, None, page)
@@ -3102,11 +3168,15 @@ impl Browser {
         true
     }
 
+    /// Whether the page in front is painted from its own styles and scripts,
+    /// and fetches the files for that by itself.
+    fn paints_itself(&self) -> bool {
+        let is_whole = |page: &Loaded| page.full.is_none();
+        self.to_paint && !self.plain && self.loaded.as_ref().is_some_and(is_whole)
+    }
+
     fn fetch_pictures(&mut self, context: &mut Context) {
-        // A painted page fetches its own.
-        let painted = self.to_paint && !self.plain;
-        let whole = self.loaded.as_ref().is_some_and(|page| page.full.is_none());
-        if self.panel.is_some() || (painted && whole) {
+        if self.panel.is_some() || self.paints_itself() {
             return;
         }
         let Some(loaded) = self.loaded.as_ref() else {
@@ -3495,7 +3565,7 @@ impl Browser {
                 loaded.style_anchor = None;
                 self.scroll_places.remove(&loaded.url.to_string());
             }
-            context.drop_picture(page_mode::HANDLE);
+            glass::let_go(context, self.glass.as_ref());
             if let Some(page) = self.place_page(context, place) {
                 self.view = View::Page;
                 self.turn_to(context, page);
@@ -3512,7 +3582,7 @@ impl Browser {
             self.plain = action == action_id("native-reader");
             self.view = View::Page;
             if self.plain {
-                context.drop_picture(page_mode::HANDLE);
+                glass::let_go(context, self.glass.as_ref());
                 self.fetch_pictures(context);
             }
             return true;
@@ -3586,7 +3656,7 @@ impl Browser {
                 loaded.painted = None;
                 self.restore_article(context);
             }
-            context.drop_picture(page_mode::HANDLE);
+            glass::let_go(context, self.glass.as_ref());
             self.fetch_pictures(context);
         } else {
             return false;
@@ -3893,18 +3963,29 @@ impl Browser {
         self.restore_article(context);
     }
 
+    /// Something else is shown, and its pictures may take the room of the one
+    /// that the page was on.
+    fn forget_glass(&self) {
+        if let Some(glass) = &self.glass {
+            glass.forget();
+        }
+    }
+
     fn show(&mut self, context: &mut Context) {
         if let Some(screen) = self.listening.screen(context) {
+            self.forget_glass();
             context.set_screen(screen);
             return;
         }
         if !self.downloads.previewing_pdf {
             if let Some(screen) = self.downloads.screen(self.pdf_source().is_some()) {
+                self.forget_glass();
                 context.set_screen(screen);
                 return;
             }
         }
         if let Some(live) = &self.live {
+            self.forget_glass();
             live.show(context, self.loading_step());
             return;
         }
@@ -3913,6 +3994,7 @@ impl Browser {
         }
         let shows_text = matches!(self.view, View::Page) && !self.on_glass();
         if shows_text || self.menu_open || self.view.is_of_text() {
+            self.forget_glass();
             self.bring_text_up(context);
         }
         if self.on_glass() {
@@ -3965,7 +4047,7 @@ impl Browser {
                             page.paint_requested = false;
                             page.paint_refused = true;
                         }
-                        context.drop_picture(page_mode::HANDLE);
+                        glass::let_go(context, self.glass.as_ref());
                         self.restore_declined_article(context);
                         self.fetch_pictures(context);
                         context.set_screen(self.screen(&context.metrics()).build());
@@ -5391,10 +5473,16 @@ impl KoboApp for Browser {
         let mut font = kobo_sdk::ShelfDownload::new("cjk.ttf").at_most(2 * 1024 * 1024);
         font.start(context);
         self.optional_font = Some(font);
+        shelved::Shelved::start(context);
         self.show(context);
     }
 
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
+        if let Some((url, by)) = self.handoff.returned(context, target) {
+            // fetch queues this visit, including its referrer, if every task is taken.
+            self.led(by, |browser| browser.open(context, &url));
+            return;
+        }
         self.opening_home = false;
         self.render_after_pairing = None;
         self.listening.close();
@@ -5471,6 +5559,7 @@ impl KoboApp for Browser {
                 self.library.recent.clear();
                 self.save_library(context);
                 self.saved.clear(context);
+                self.kept.clear_files(context);
                 self.history = History::new();
                 self.previous_index = None;
                 drop(self.kept.left().take());
@@ -5863,7 +5952,12 @@ impl KoboApp for Browser {
                 .map(|link| link.target.clone())
             {
                 match self.tap_link(context, target) {
-                    Some(target) => self.open_from_page(context, &target),
+                    Some(target) => {
+                        let by = self.page_leads();
+                        if !self.offer_link(context, &target, by.clone()) {
+                            self.led(by, |browser| browser.open(context, &target));
+                        }
+                    }
                     None => self.show(context),
                 }
                 return;
@@ -5875,17 +5969,16 @@ impl KoboApp for Browser {
     #[expect(clippy::too_many_lines, reason = "one question for each that asked")]
     fn on_task(&mut self, context: &mut Context, task: TaskId, mut outcome: TaskOutcome) {
         self.keep_cookies(context);
+        if let Some((url, by)) = self.handoff.unanswered(task, &outcome) {
+            self.led(by, |browser| browser.open(context, &url));
+            return;
+        }
+        self.handoff.time(context);
         if self.listening_task(context, task, &outcome) {
             return;
         }
-        // Whatever has ended made room for one more.
         self.ask_for_next(context);
-        if self.pictures.waiting_for_slot()
-            && self.pending.is_none()
-            && matches!(self.view, View::Page)
-        {
-            self.fetch_pictures(context);
-        }
+        self.fetch_waiting_pictures(context);
         if self.pdf_result(context, task, &outcome)
             || self.page_task(context, task, &mut outcome)
             || self.letter_goes(context, task)
@@ -6037,6 +6130,14 @@ impl KoboApp for Browser {
             self.kept.sites().came(key, kept);
             return;
         }
+        if key == shelved::KEY {
+            let kept = match &result {
+                StoreResult::Loaded { value, .. } => value.as_deref(),
+                _ => None,
+            };
+            self.kept.files().opened(context, kept);
+            return;
+        }
         if key == jar::KEY {
             match result {
                 StoreResult::Loaded { value, .. } => self.kept.cookies().opened(value.as_deref()),
@@ -6060,6 +6161,9 @@ impl KoboApp for Browser {
             }
             return;
         }
+        if key == shelved::KEY {
+            return;
+        }
         if key == jar::KEY {
             if matches!(result, StoreResult::Denied(_)) {
                 self.kept.cookies().not_kept();
@@ -6070,6 +6174,10 @@ impl KoboApp for Browser {
     }
 
     fn on_shelf(&mut self, context: &mut Context, name: &str, result: StoreResult) {
+        if shelved::Shelved::is_theirs(name) {
+            self.kept.file_came(context, name, &result);
+            return;
+        }
         if name == "cjk.ttf" {
             if let Some(font) = &mut self.optional_font {
                 match font.advance(context, &result) {
@@ -6125,8 +6233,13 @@ impl KoboApp for Browser {
             self.kept.cookies().leave(context);
             self.kept.sites().keep(context, true);
         }
+        self.kept.keep_files(context, true);
         self.render_after_pairing = None;
-        self.web_entry = None;
+        // A link that opened in another application is part of this visit, so
+        // Back still leads to whatever opened Browse once the owner returns.
+        if !self.handoff.left(context) {
+            self.web_entry = None;
+        }
         if self.live.is_some() {
             self.end_live(context);
             self.show(context);
@@ -6394,7 +6507,7 @@ fn sections_pages(
 }
 
 fn main() -> ExitCode {
-    kobo_text::enable_han_fallback();
+    kobo_text::enable_every_script();
     match kobo_sdk::run("browser", Browser::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

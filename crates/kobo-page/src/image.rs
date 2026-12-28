@@ -757,7 +757,7 @@ fn release(vm: &mut Vm, n: NodeId) {
     let i = images(vm).all.get_mut(&n);
     if let Some(r) = i.and_then(|i| i.holds.take()) {
         if vm.has_realm(r) {
-            vm.in_realm(r, |vm| crate::reader::hold_load(vm, false));
+            vm.in_realm(r, |vm| crate::reader::hold_for_picture(vm, false));
         }
     }
 }
@@ -766,7 +766,7 @@ fn hold(vm: &mut Vm, n: NodeId) {
     if let Some(i) = images(vm).all.get_mut(&n) {
         if i.holds.is_none() {
             i.holds = Some(r);
-            crate::reader::hold_load(vm, true);
+            crate::reader::hold_for_picture(vm, true);
         }
     }
 }

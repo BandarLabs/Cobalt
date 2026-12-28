@@ -77,6 +77,36 @@ publisher refuses the catalog otherwise. A new mark needs a stand-in in
 `MARKS`, a name in `crates/kobod/src/app_store.rs`, and a wire fallback below
 the protocol that added it.
 
+Optional `opens_links` names the web pages the app opens when somebody taps a
+link to one in Browse or in any other app:
+
+```json
+"opens_links": {
+  "since": "1.2.0",
+  "links": [
+    { "hosts": ["stories.example"], "paths": ["/works/{number}"] }
+  ]
+}
+```
+
+`since` is the first version of the app that implements `on_open_url`. Hosts
+are whole names, so a subdomain is listed on its own. In a path, `{number}`
+stands for digits and `{name}` for one piece made of letters, digits, `-`, `_`
+and `.`; everything else is matched exactly. Declare only pages the app shows
+better than a browser would, and no more of a site than that. Two apps cannot
+declare the same page.
+
+A link opens the app when it is `https`, somebody tapped it, and `since` or a
+later version is installed. Everything else opens in Browse as before:
+redirects, forms, links to a place within a page, and links tapped in the app
+that declares them. Treat the address as untrusted input, check it again in
+`on_open_url`, and do nothing lasting until the owner asks. Leave Back to the
+runtime on the first screen, which returns to where the link was tapped, and
+offer the page itself with `open_url`.
+
+The runtime carries these declarations in its own build. A new or changed one
+takes effect with the next Cobalt release, not with the app's update.
+
 Optional `setup.steps` may describe account or self-hosting prerequisites.
 Use one to six short steps. Links must be absolute HTTPS URLs without embedded
 credentials. Setup text is website-only and never enters the signed package.

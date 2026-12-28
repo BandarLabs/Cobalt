@@ -46,6 +46,7 @@ mod harden;
 mod host_release;
 mod kept_apps;
 mod menu;
+mod mirror;
 mod musicstand;
 mod needles;
 mod nonograms;
@@ -1554,15 +1555,11 @@ fn send_preview(
         detect::Companion::Parser => parser_command(&["inspect".to_owned(), file.to_owned()]),
         detect::Companion::Vault => vault::command(&["preview".to_owned(), file.to_owned()]),
         detect::Companion::Needles => {
-            let out = out.ok_or_else(|| {
-                console::usage(format!("a {app_name} preview needs --out DIRECTORY"))
-            })?;
-            needles::command(&[
-                "preview".to_owned(),
-                file.to_owned(),
-                "--out".to_owned(),
-                out.to_owned(),
-            ])
+            let mut forwarded = vec!["preview".to_owned(), file.to_owned()];
+            if let Some(out) = out {
+                forwarded.extend(["--out".to_owned(), out.to_owned()]);
+            }
+            needles::command(&forwarded)
         }
         detect::Companion::MusicStand => {
             println!(
@@ -1643,6 +1640,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "deck" => deck::command(&arguments[1..]),
         "flashcards" => flashcards::command(&arguments[1..]),
         "frame" => frame::command(&arguments[1..]),
+        "mirror" => mirror::command(&arguments[1..]),
         "musicstand" => musicstand::command(&arguments[1..]),
         "wallpaper" => wallpaper::command(&arguments[1..]),
         "appearance" => wallpaper::appearance_command(&arguments[1..]),
@@ -10331,6 +10329,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
   readlater login --server URL ...  Sign Read Later in to Wallabag
   sync setup DIR --folder NAME | run | status | pause | resume | stop  Keep a folder in sync
   export --app APP --out DIR  Receive a copy an app prepared for you
+  mirror on | off | show FILE|URL  Show what is open on this computer on the reader
   sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
   stream init | status | stop | stream -- COMMAND  Pair Paperterm, then serve it a terminal
 
@@ -10426,6 +10425,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "flashcards",
     "frame",
     "help",
+    "mirror",
     "musicstand",
     "needles",
     "nonograms",

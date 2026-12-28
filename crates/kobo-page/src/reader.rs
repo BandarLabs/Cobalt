@@ -15,6 +15,7 @@ use kobo_dom::{NodeId, Quirks};
 use kobo_js::{Res, Value, Vm};
 use std::any::Any;
 use std::collections::VecDeque;
+use std::time::Instant;
 
 /// So much HTML is read in one go, so that a long page does not hold up
 /// everything else.
@@ -67,6 +68,10 @@ pub struct Readers {
     pub stage: Stage,
     /// What `load` waits for apart from scripts and style sheets.
     pub holds: u32,
+    /// Those of them that are pictures.
+    pictures: u32,
+    /// When all but what `load` waits for was done.
+    since: Option<Instant>,
     /// Constructors of custom elements that run on behalf of the parser,
     /// which must not write.
     pub no_writing: Vec<NodeId>,
@@ -129,6 +134,24 @@ pub fn hold_load(vm: &mut Vm, more: bool) {
     } else {
         r.holds.saturating_sub(1)
     };
+}
+/// The same for a picture, for which it does not wait for ever.
+pub fn hold_for_picture(vm: &mut Vm, more: bool) {
+    hold_load(vm, more);
+    let r = readers(vm);
+    r.pictures = if more {
+        r.pictures + 1
+    } else {
+        r.pictures.saturating_sub(1)
+    };
+}
+/// When `load` comes although something is missing, if that is only what the
+/// page can do without for now: see [`crate::live::Options::load_waits`].
+pub fn until(p: &crate::page::Page) -> Option<Instant> {
+    let r = p.part_ref::<Readers>()?;
+    let is_waiting = r.stage == Stage::Waiting && r.holds == r.pictures;
+    let is_extra = is_waiting && p.scripts.sheets == 0 && p.scripts.are_extra();
+    Some(r.since.filter(|_| is_extra)? + p.options.load_waits?)
 }
 /// Whether the script that is being read stands in text another script wrote.
 pub fn is_nested(vm: &mut Vm, doc: NodeId) -> bool {
@@ -439,7 +462,9 @@ pub fn finish_loading(vm: &mut Vm) -> Res<bool> {
         }
         Stage::Waiting => {
             let p = page(vm);
-            if p.scripts.waiting() || p.scripts.sheets > 0 || readers(vm).holds > 0 {
+            let is_late = until(p).is_some_and(|t| p.tasks.now() >= t);
+            let waits = p.scripts.waiting() || p.scripts.sheets > 0 || readers(vm).holds > 0;
+            if waits && !is_late {
                 return Ok(false);
             }
             readers(vm).stage = Stage::Loaded;
@@ -453,7 +478,9 @@ fn tell_content(vm: &mut Vm, _: Value) -> Res<()> {
         return Ok(());
     }
     let ours = rest::takes_turn(vm);
+    let now = page(vm).tasks.now();
     readers(vm).stage = Stage::Waiting;
+    readers(vm).since = Some(now);
     page(vm).content_told = true;
     let doc = page(vm).doc();
     note(vm, Moment::ContentStart);

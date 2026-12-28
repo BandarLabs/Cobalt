@@ -178,7 +178,8 @@ impl State {
             }
             Event::FootnoteReference(name) => {
                 let mark = format!("[{name}]");
-                self.builder.record_link(&mark, &format!("#fn-{name}"));
+                self.builder
+                    .record_link(&self.text, &mark, &format!("#fn-{name}"));
                 self.write(&mark);
             }
             Event::TaskListMarker(done) => {
@@ -361,8 +362,8 @@ impl State {
             }
             TagEnd::Link => {
                 if let Some((start, target)) = self.link.take() {
-                    if let Some(words) = self.text.get(start..) {
-                        self.builder.record_link(words, &target);
+                    if let Some((before, words)) = self.text.split_at_checked(start) {
+                        self.builder.record_link(before, words, &target);
                     }
                 }
             }

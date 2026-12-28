@@ -142,8 +142,10 @@ extension Questions {
         guard let pin = store.dictionaryPin else { return }
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         panel.beginSheetModal(for: window) { response in
-            guard response == .OK, let url = panel.url else { return }
-            Task { await store.addDictionary(file: url, on: pin) }
+            Task { @MainActor in
+                guard response == .OK, let url = panel.url else { return }
+                await store.addDictionary(file: url, on: pin)
+            }
         }
     }
 }

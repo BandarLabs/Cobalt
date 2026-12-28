@@ -1273,6 +1273,11 @@ struct AppState {
     restarts_pending: u8,
     navigation: std::collections::VecDeque<String>,
     back_offer: kobod::navigation::BackOffer,
+    /// Whether the way out just queued was Back, which leads along the links
+    /// that led here, and not the Home shortcut, which always goes Home.
+    leaving: bool,
+    /// The tap the application was last given. See [`kobod::navigation::Tap`].
+    tap: kobod::navigation::Tap,
     hosted: Vec<String>,
     process_id: Option<u32>,
     protocol: u8,
@@ -1417,6 +1422,8 @@ impl AppState {
             runtime_navigation: false,
             navigation: std::collections::VecDeque::new(),
             back_offer: kobod::navigation::BackOffer::default(),
+            leaving: false,
+            tap: kobod::navigation::Tap::default(),
             hosted: Vec::new(),
             process_id: None,
             protocol: kobo_protocol::VERSION,
@@ -2501,6 +2508,7 @@ impl AppState {
                             self.back_offer.clear();
                             self.navigation.clear();
                             self.navigation.push_back("launcher".into());
+                            self.leaving = false;
                             if self.app_name != "launcher" {
                                 self.input.drop_gesture();
                             }
@@ -2546,6 +2554,7 @@ impl AppState {
             (Outcome::Switch(_), Some(name)) => {
                 self.back_offer.clear();
                 self.navigation.clear();
+                self.leaving = false;
                 self.record(format!("switcher: {name}"));
                 self.navigation.push_back(name);
             }
@@ -5008,11 +5017,10 @@ fn simulated_app_request(
         return Ok(Some(DeviceResult::Denied(DenyReason::NotDeclared)));
     }
     let authorized = match request {
-        DeviceRequest::ListInstalledApps => matches!(caller, "launcher" | "store"),
-        DeviceRequest::ReadAppCatalog
+        DeviceRequest::ListInstalledApps
         | DeviceRequest::RefreshAppCatalog
-        | DeviceRequest::InstallApp { .. }
-        | DeviceRequest::UninstallApp { .. } => caller == "store",
+        | DeviceRequest::InstallApp { .. } => matches!(caller, "launcher" | "store"),
+        DeviceRequest::ReadAppCatalog | DeviceRequest::UninstallApp { .. } => caller == "store",
         _ => return Ok(None),
     };
     if !authorized || scenario == Scenario::PermissionDenied {
@@ -5522,7 +5530,7 @@ fn valid_app_name(name: &str) -> bool {
 /// A failure is not fatal: `kobo-ui` keeps its bitmap, so the worst case is a
 /// preview that looks like the old one.
 fn install_typeface() {
-    kobo_text::enable_han_fallback();
+    kobo_text::enable_every_script();
     // The profile's own metrics, not the Clara default: glyph widths scale
     // with the panel's density, so a face built for 300 ppi measures every
     // line a third too wide on a 227 ppi Elipsa and validation rejects

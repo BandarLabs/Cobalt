@@ -2617,6 +2617,54 @@ fn panel_actions_check_reader_file_type_and_single_use_before_starting() {
 
 #[cfg(unix)]
 #[test]
+fn mirror_is_shown_web_addresses_and_never_a_path_typed_as_one() {
+    let (running, desk) = running("panel-mirror");
+    let page = running.open();
+    let show = |address: &str| {
+        page.post(
+            "/api/panels/run",
+            &json!({"action":"mirror-page","address":address}).to_string(),
+        )
+    };
+    for refused in [
+        "",
+        "/etc/hosts",
+        "--help",
+        "file:///etc/hosts",
+        "example.org",
+    ] {
+        assert_eq!(show(refused).status, 400, "{refused}");
+    }
+    assert!(desk.commands().is_empty());
+    let response = show("https://example.org/a?b=c d");
+    page.finished(response.json()["job"].as_u64().unwrap());
+    assert_eq!(desk.commands(), ["mirror show https://example.org/a?b=c d"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn mirror_is_turned_on_and_off_from_the_page_as_it_is_from_a_terminal() {
+    let (running, desk) = running("panel-mirror-switch");
+    let page = running.open();
+    for word in ["on", "hold", "follow", "status", "off"] {
+        let body = json!({"action": format!("mirror-{word}")}).to_string();
+        let response = page.post("/api/panels/run", &body);
+        page.finished(response.json()["job"].as_u64().unwrap());
+    }
+    assert_eq!(
+        desk.commands(),
+        [
+            "mirror on",
+            "mirror hold",
+            "mirror follow",
+            "mirror status",
+            "mirror off"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn anki_downloads_are_opt_in_and_replacing_the_collection_requires_consent() {
     use std::fs;
     let (running, desk) = running("anki-web");

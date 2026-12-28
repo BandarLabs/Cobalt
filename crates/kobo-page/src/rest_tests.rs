@@ -565,3 +565,56 @@ fn a_script_that_measures_in_the_page_of_a_frame_goes_on_as_itself() {
     let all = logs[0].split(' ').count();
     assert_eq!(all, 45, "{}", logs[0]);
 }
+
+/// Nothing that is asked for ever comes.
+#[derive(Default)]
+struct Mute(usize);
+impl crate::net::Net for Mute {
+    fn start(&mut self, _: u64, _: crate::net::Request) {
+        self.0 += 1;
+    }
+    fn cancel(&mut self, _: u64) {}
+    fn poll(&mut self, _: Duration) -> Option<(u64, crate::net::Arrival)> {
+        None
+    }
+    fn busy(&self) -> bool {
+        self.0 > 0
+    }
+}
+/// What `load` has seen after some steps, with and without an end to its wait.
+fn told_of_load(waits: Option<Duration>, html: &str) -> String {
+    let options = Options {
+        load_waits: waits,
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://a.test/", options, Box::<Mute>::default());
+    let hears =
+        "<script>addEventListener('load', () => log.push('load', document.readyState))</script>";
+    p.read(&format!("{START}{hears}{html}"));
+    p.end();
+    let began = std::time::Instant::now();
+    while began.elapsed() < Duration::from_millis(120) {
+        if p.step(Duration::ZERO) != Status::Busy {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    log_of(&mut p)
+}
+#[test]
+fn load_waits_only_so_long_for_pictures_and_for_what_scripts_have_added() {
+    let added = "<img src=/far.png><script>
+        const s = document.createElement('script'); s.src = '/counts.js'; document.head.append(s);
+        </script>";
+    let soon = Some(Duration::from_millis(20));
+    assert_eq!(told_of_load(soon, added), "load complete");
+    assert_eq!(told_of_load(Some(Duration::from_secs(60)), added), "");
+    assert_eq!(told_of_load(None, added), "");
+    // What the page itself is made of is waited for as the standard has it.
+    for own in [
+        "<script async src=/app.js></script>",
+        "<link rel=stylesheet href=/s.css>",
+        "<iframe src=/inner></iframe>",
+    ] {
+        assert_eq!(told_of_load(soon, &format!("{added}{own}")), "", "{own}");
+    }
+}

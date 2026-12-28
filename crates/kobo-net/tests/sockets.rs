@@ -47,7 +47,10 @@ fn serve<T: Send + 'static>(
     script: impl Fn(Tls) -> T + Send + Sync + 'static,
 ) -> (String, thread::JoinHandle<Vec<T>>) {
     let config = config();
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    // Use the same address family as the client. Trying ::1 first against
+    // an IPv4-only listener on Windows can outlast a different socket's read.
+    let listener = TcpListener::bind(("localhost", 0)).unwrap();
+    assert!(listener.local_addr().unwrap().ip().is_loopback());
     let port = listener.local_addr().unwrap().port();
     let script = Arc::new(script);
     let server = thread::spawn(move || {
@@ -455,11 +458,18 @@ fn an_application_that_does_not_ask_makes_the_server_wait() {
     });
     let sockets = Sockets::default();
     open(&sockets, 1, &url);
-    thread::sleep(Duration::from_secs(2));
-    let before = sent.load(Ordering::SeqCst);
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(sent.load(Ordering::SeqCst), before, "it goes on");
-    assert!(before < MESSAGES, "all of it was taken");
+    // TCP can still accept a write after the application queue fills.
+    // Wait for a full second without progress, within the server's timeout.
+    let began = Instant::now();
+    loop {
+        let before = sent.load(Ordering::SeqCst);
+        assert!(before < MESSAGES, "all of it was taken");
+        assert!(began.elapsed() < PATIENCE / 2, "still sending at {before}");
+        thread::sleep(Duration::from_secs(1));
+        if before >= ROOM / LENGTH && sent.load(Ordering::SeqCst) == before {
+            break;
+        }
+    }
 
     let mut number = 0;
     loop {

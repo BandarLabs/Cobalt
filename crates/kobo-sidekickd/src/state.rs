@@ -3,7 +3,7 @@
 //! Everything lives in `~/.config/kobo/sidekick`: a small certificate
 //! authority made once, a leaf certificate the daemon mints for itself from
 //! whatever addresses the machine has right now, and a short pairing code.
-//! All of it comes from the `openssl` binary every Mac and Linux box carries.
+//! All of it comes from the host OpenSSL binary, found by kobo-abi.
 //!
 //! The split matters. rustls verifies exactly the address that was dialled,
 //! so a certificate that names the machine's LAN address goes stale every
@@ -21,7 +21,6 @@
 //! addresses than the one we can see gets them added with `--host`.
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::Duration;
 
 /// Loopback port where hooks ask their questions.
@@ -190,7 +189,7 @@ fn ensure_authority(directory: &std::path::Path) -> Result<(), String> {
     if directory.join(CA_CERT).exists() && directory.join(CA_KEY).exists() {
         return Ok(());
     }
-    let output = Command::new("openssl")
+    let output = kobo_abi::programs::openssl_command()?
         .args([
             "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", "3650", "-nodes",
         ])
@@ -265,7 +264,7 @@ fn mint_leaf(directory: &std::path::Path, hosts: &[String]) -> Result<(), String
         ),
     )
     .map_err(|error| format!("write the leaf extensions: {error}"))?;
-    let output = Command::new("openssl")
+    let output = kobo_abi::programs::openssl_command()?
         .args(["req", "-newkey", "rsa:2048", "-nodes"])
         .arg("-keyout")
         .arg(directory.join(LEAF_KEY))
@@ -280,7 +279,7 @@ fn mint_leaf(directory: &std::path::Path, hosts: &[String]) -> Result<(), String
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    let output = Command::new("openssl")
+    let output = kobo_abi::programs::openssl_command()?
         .args([
             "x509",
             "-req",

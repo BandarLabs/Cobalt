@@ -615,7 +615,7 @@ fn release_here(named: Option<&Path>) -> Result<String, String> {
         .or_else(crate::managed_release_directory)
     else {
         return Err(if cfg!(windows) {
-            "Use the browser installer to set up your Kobo on Windows. https://bandarlabs.github.io/Cobalt/install/".to_owned()
+            "This Windows companion has no verified device release. Follow the Windows setup instructions to prepare the release and link this computer: https://github.com/BandarLabs/Cobalt/blob/main/docs/WINDOWS.md#link-a-kobo-installed-from-the-browser".to_owned()
         } else {
             "The Kobo installer is missing. Reinstall Cobalt from https://bandarlabs.github.io/Cobalt/ and reopen the app.".to_owned()
         });

@@ -74,6 +74,49 @@ fn text_density_cmp(
     (children_length as f32 / text_length).partial_cmp(&threshold) == Some(ordering)
 }
 
+/// The commas of the scripts that have one of their own beside the Latin one.
+/// `Readability.js` counts the same ones when it scores a paragraph.
+const COMMAS: [char; 9] = [
+    ',', '\u{060C}', '\u{3001}', '\u{FF0C}', '\u{FE50}', '\u{FE10}', '\u{FE11}', '\u{2E41}', '\u{2E32}',
+];
+
+/// Whether a paragraph is prose: a couple of lines at least and most of it not
+/// links, or written as a sentence, which may be shorter or hold more of them.
+fn is_prose(paragraph: &NodeRef) -> bool {
+    let count = paragraph.normalized_char_count();
+    if count < 60 {
+        return false;
+    }
+    // A sentence comes to an end, which the names in a menu do not.
+    let text = paragraph.text();
+    let ends = text
+        .trim_end()
+        .ends_with(['.', '?', '!', ':', '\u{3002}', '\u{061F}']);
+    let most = match (count >= 120, ends) {
+        (true, true) => 0.8,
+        (false, true) => 0.6,
+        (true, false) => 0.5,
+        (false, false) => return false,
+    };
+    link_density(paragraph, Some(count)) < most
+}
+
+/// Whether the box holds prose: a paragraph of it standing directly in the
+/// box, or enough of it further in to be most of what the box says.
+fn holds_prose(node: &NodeRef) -> bool {
+    let paragraphs: Vec<NodeRef> = node
+        .find_descendants("p")
+        .into_iter()
+        .filter(is_prose)
+        .collect();
+    if paragraphs.is_empty() {
+        return false;
+    }
+    let is_direct = |paragraph: &NodeRef| paragraph.parent().is_some_and(|box_| box_.id == node.id);
+    let prose: usize = paragraphs.iter().map(NodeRef::normalized_char_count).sum();
+    paragraphs.iter().any(is_direct) || prose * 2 >= node.normalized_char_count()
+}
+
 fn should_clean_conditionally(node: &NodeRef, flags: &FlagSet<GrabFlags>) -> bool {
     let sel = Selection::from(*node);
     // keep element if it has a data tables
@@ -98,9 +141,13 @@ fn should_clean_conditionally(node: &NodeRef, flags: &FlagSet<GrabFlags>) -> boo
         return !node.descendants_it().any(|n| n.has_name("pre"));
     }
 
+    if holds_prose(node) {
+        return false;
+    }
+
     let node_text = node.text();
 
-    if node_text.matches(',').count() < 10 {
+    if node_text.matches(COMMAS).count() < 10 {
         // If there are not very many commas, and the number of
         // non-paragraph elements is more than paragraphs or other
         // ominous signs, remove the element.

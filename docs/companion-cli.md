@@ -280,6 +280,10 @@ run the selected command. Control-C cancels the prompt.
 | Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
 | See which apps a reader has over Wi-Fi, for the app panels (Mac app) | `kobo apps installed --reader NAME --json` |
 | Check Sidekick, pair a reader and connect a coding tool | `kobo sidekick status --json`, `init`, `setup claude`, `setup codex`, `run`, `stop`, `test` |
+| Show what is open on this computer in Mirror | `kobo mirror on`, `off`, `status` |
+| Keep the page that is on the reader, and follow again | `kobo mirror hold`, `follow` |
+| Leave an app out of Mirror | `kobo mirror never APP`, `allow APP` |
+| Download, stop or remove the OCR model Mirror reads PDFs with | `kobo mirror ocr get`, `remove`, `ocr` to see whether it is here |
 | Edit a Deck page and send its layout | `kobo deck add-page --preset home`, `icons`, `set`, `show --editor`, `push` |
 | Create or send a Fieldbook pack and save checklists | `kobo fieldbook new`, `photos`, `inspect`, `push`, `ls`, `export` |
 | Make a photo puzzle | `kobo nonograms preview IMAGE --out DIRECTORY --json`, `push IMAGE --name NAME --size N` |
@@ -726,7 +730,7 @@ unless you name another target.
 | [Flashcards](../apps/flashcards/README.md) | `kobo flashcards add`, `import`, `verify`, `preview`, `push`, `stage`, `status`, `export-review-log` | Adds an Anki deck to the reader's collection over Wi-Fi, or converts Anki packages and sends them over Wi-Fi or USB |
 | [Frame](../apps/frame/README.md) | `kobo frame preview`, `init`, `plan`, `push`, `restore`, `ls`, `rm` | Prepares and sends photo albums |
 | [Music Stand](../apps/musicstand/README.md) | `kobo musicstand init`, `plan`, `push`, `ls`, `rm`, `score`, `models` | Sends scores from PDF or images, and writes scores from recordings |
-| [Needles](../apps/needles/README.md) | `kobo needles setup`, `converter`, `preview`, `prepare`, `push` | Converts and sends knitting patterns |
+| [Needles](../apps/needles/README.md) | `kobo needles preview`, `push`, `prepare`, `converter`, `setup` | Sends knitting patterns, PDFs as their own pages, or converts them to Markdown |
 | [Nonograms](../apps/nonograms/README.md) | `kobo nonograms preview`, `push` | Turns photos into puzzles |
 | [Panels](../apps/panels/README.md) | `kobo panels inspect`, `preview`, `push` | Checks and sends CBZ comics |
 | [Paperterm](../apps/paperterm/README.md) | `kobo stream init`, `demo`, `pairing`, `terminal`, `monitor` | Shares a terminal session with the reader |

@@ -573,10 +573,12 @@ if [ -n "$APP_ASSET" ]; then
         [ -f "$APP_STAGE/Cobalt.app/$required" ] || fail "$APP_ASSET is missing $required"
     done
     chmod 755 "$APP_STAGE/Cobalt.app/Contents/MacOS/Cobalt"
-    # Older releases have no PDF converter.
-    if [ -f "$APP_STAGE/Cobalt.app/Contents/MacOS/cobalt-extract" ]; then
-        chmod 755 "$APP_STAGE/Cobalt.app/Contents/MacOS/cobalt-extract"
-    fi
+    # Older releases may have neither helper.
+    for helper in cobalt-extract cobalt-mirror; do
+        if [ -f "$APP_STAGE/Cobalt.app/Contents/MacOS/$helper" ]; then
+            chmod 755 "$APP_STAGE/Cobalt.app/Contents/MacOS/$helper"
+        fi
+    done
     # The app is signed by nobody, only sealed: the seal says the files are
     # the ones the app was built with, and Apple silicon will not start an
     # app whose seal is broken. The signed manifest has already said these

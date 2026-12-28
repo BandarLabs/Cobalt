@@ -17,6 +17,7 @@ const APP_FIELDS = new Set([
   "minimum_cobalt_version",
   "glyph",
   "capabilities",
+  "opens_links",
   "setup"
 ]);
 
@@ -95,6 +96,42 @@ export function deriveMinimumCobalt(
   return minimum;
 }
 
+// The web addresses an app opens when somebody taps a link to one. The runtime
+// carries these in its own build, and crates/kobo-catalog reads and tests the
+// patterns themselves, so this only catches a declaration that is the wrong
+// shape before anything is built. It is left out of the registry on purpose:
+// readers already out there refuse a whole catalog over a field they do not
+// know.
+function validatedLinks(app) {
+  if (app.opens_links === undefined) return;
+  const { since, links, ...rest } = object(app.opens_links, `${app.id} opens_links`);
+  if (Object.keys(rest).length > 0) {
+    throw new Error(`${app.id} opens_links has an unknown field '${Object.keys(rest)[0]}'`);
+  }
+  versionParts(since, `${app.id} opens_links since`);
+  if (laterVersion(since, app.version) !== app.version) {
+    throw new Error(`${app.id} opens_links since ${since} is later than version ${app.version}`);
+  }
+  if (!app.capabilities.includes("network")) {
+    throw new Error(`${app.id} opens_links needs the network capability`);
+  }
+  const words = value =>
+    Array.isArray(value) && value.length > 0 && value.every(entry => typeof entry === "string");
+  if (
+    !Array.isArray(links) ||
+    links.length === 0 ||
+    !links.every(
+      link =>
+        link &&
+        words(link.hosts) &&
+        words(link.paths) &&
+        Object.keys(link).every(field => field === "hosts" || field === "paths")
+    )
+  ) {
+    throw new Error(`${app.id} opens_links needs links, each with hosts and paths`);
+  }
+}
+
 export function normalizeContribution(value, directoryName) {
   const app = object(value, `app manifest ${directoryName}`);
   for (const field of Object.keys(app)) {
@@ -136,6 +173,7 @@ export function normalizeContribution(value, directoryName) {
     throw new Error(`${app.id} release_notes must be 12 to 240 meaningful characters`);
   }
   validatedSetup(app);
+  validatedLinks(app);
   const derivedMinimum = deriveMinimumCobalt(app.capabilities);
   const minimum_cobalt_version =
     app.minimum_cobalt_version === undefined

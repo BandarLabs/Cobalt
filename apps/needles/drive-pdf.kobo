@@ -1,0 +1,22 @@
+# A PDF goes to the reader as it is and opens as its own pages. The page
+# drawer is built separately from the simulator, so without one the viewer
+# says it could not open the file; the list, the project and the way back are
+# the same either way.
+companion needles push apps/needles/fixtures/cabled-mitts.pdf --title Cabled-mitts --sim
+lifecycle background
+lifecycle foreground
+wait-for 2 patterns from your computer
+tap Choose a pattern
+wait-for Cabled-mitts
+expect Winter socks
+clean
+shot pdf-listed
+tap Cabled-mitts
+wait 3000
+shot pdf-opened
+tap-id 4294967295
+wait-for Cabled-mitts
+expect-missing Body
+expect +1 row
+clean
+shot pdf-counting

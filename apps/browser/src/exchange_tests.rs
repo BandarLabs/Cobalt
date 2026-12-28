@@ -43,6 +43,28 @@ pub(super) fn site(asking: &Asking<'_>, url: &str) -> Option<(u16, Vec<String>, 
             fetch('/bytes', { method: 'PUT', body: new Uint8Array([0, 200, 65]) })
                 .then(r => r.text()).then(t => p.textContent = t)</script>",
         ),
+        // A script that is to be asked for each time, and is always the same.
+        ("GET", "https://asks.example/asked.js") if of("if-none-match") == "\"a1\"" => {
+            Some((304, vec!["ETag: \"a1\"".into()], String::new()))
+        }
+        ("GET", "https://asks.example/asked.js") => {
+            let all = [
+                "ETag: \"a1\"",
+                "Cache-Control: no-cache",
+                "Content-Type: text/javascript",
+            ];
+            let all = all.map(String::from).to_vec();
+            let is_known = of("cookie").contains("been=1");
+            let text = if is_known { "sent twice" } else { "asked" };
+            Some((200, all, format!("a.append(' {text}')")))
+        }
+        ("GET", url) if url.starts_with("https://asks.example/") => {
+            let text = "<title>Asks</title><p id=a>Page</p><script src=/asked.js></script>";
+            let been = "Set-Cookie: been=1; Max-Age=9999; Secure".to_owned();
+            let mut all = vec!["Content-Type: text/html".to_owned()];
+            all.extend((!url.ends_with("/one")).then_some(been));
+            Some((200, all, text.to_owned()))
+        }
         ("PUT", "https://desk.example/bytes") => page(if asking.body == "\0\u{fffd}A" {
             "All three"
         } else {
