@@ -7,6 +7,10 @@ Turn a Kobo into a low-power photo frame.
 <td width="50%" valign="top"><img width="300" src="screenshots/frame.png" alt="A photo filling the screen"><br>A photo filling the screen</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/companion-preview.png" alt="Comparing crop and pad on the computer"><br>Comparing crop and pad on the computer</td>
 </tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/settings.png" alt="Choose a slideshow mode and interval"><br>Choose a slideshow mode and interval</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/details.png" alt="Check the album and transfer status"><br>Check the album and transfer status</td>
+</tr>
 </table>
 
 ## Features
