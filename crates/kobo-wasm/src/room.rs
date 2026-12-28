@@ -67,6 +67,32 @@ impl Room {
         // SAFETY: `len` is never more than there is.
         unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len()) }
     }
+    /// Gives back what the system has given for it, once nobody wants to know
+    /// what is in it. The room itself stays, as the store keeps it and cannot
+    /// be told that this memory is gone. So somebody who did look here all the
+    /// same would find numbers that make no sense, and nothing of anybody else.
+    pub fn release(&self) {
+        // Only whole pages that nothing else has a part of.
+        let page = PAGE;
+        let begin = self.at.as_ptr() as usize;
+        let from = begin.next_multiple_of(page);
+        let to = (begin + self.layout.size()) / page * page;
+        self.len.set(0);
+        if from >= to {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let how = libc::MADV_FREE_REUSABLE;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let how = libc::MADV_DONTNEED;
+        #[cfg(unix)]
+        // SAFETY: these pages are all within the room, which stays there. What
+        // was in them is lost, and no slice of it is held now: see above.
+        unsafe {
+            let at = self.at.as_ptr().add(from - begin);
+            libc::madvise(at.cast(), to - from, how);
+        }
+    }
     /// To be asked only by the one buffer that scripts have of it at a time.
     #[allow(clippy::mut_from_ref)]
     pub fn bytes_mut(&self) -> &mut [u8] {
@@ -79,5 +105,58 @@ impl Drop for Room {
     fn drop(&mut self) {
         // SAFETY: made with this layout, and nobody points here any more.
         unsafe { dealloc(self.at.as_ptr(), self.layout) }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use wasmi::Engine;
+
+    #[derive(Default)]
+    struct Kept(Vec<Rc<Room>>);
+    impl AsMut<Vec<Rc<Room>>> for Kept {
+        fn as_mut(&mut self) -> &mut Vec<Rc<Room>> {
+            &mut self.0
+        }
+    }
+    /// The memory that this process has, in megabytes. Here `ps` would still
+    /// say what was given back, until another program needs it.
+    #[cfg(target_os = "macos")]
+    fn real() -> usize {
+        // SAFETY: a list of numbers, which the system fills in.
+        let taken = unsafe {
+            let mut all: libc::rusage_info_v2 = std::mem::zeroed();
+            let to = std::ptr::from_mut(&mut all).cast();
+            let id = std::process::id() as i32;
+            assert_eq!(libc::proc_pid_rusage(id, libc::RUSAGE_INFO_V2, to), 0);
+            all.ri_phys_footprint
+        };
+        taken as usize >> 20
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn real() -> usize {
+        let id = std::process::id().to_string();
+        let ps = std::process::Command::new("ps");
+        let out = { ps }.args(["-o", "rss=", "-p", &id]).output();
+        let text = String::from_utf8(out.expect("ps runs").stdout).expect("a number");
+        text.trim().parse::<usize>().expect("a number") >> 10
+    }
+
+    #[test]
+    fn a_room_that_is_released_gives_its_memory_back_and_can_still_be_read() {
+        let mut store = Store::new(&Engine::default(), Kept::default());
+        let before = real();
+        let ty = MemoryType::new(3200, None);
+        let (memory, room) = Room::memory(&mut store, ty, 1 << 30).expect("there is room");
+        room.bytes_mut().fill(7);
+        assert!(real() > before + 180, "{before} {}", real());
+        room.release();
+        assert!(real() < before + 50, "{before} {}", real());
+        assert!(room.is_empty());
+        // The store does not know of it.
+        let bytes = memory.data(&store);
+        assert_eq!(bytes.len(), 3200 * PAGE);
+        assert!(bytes.iter().step_by(4096).all(|b| [0, 7].contains(b)));
     }
 }

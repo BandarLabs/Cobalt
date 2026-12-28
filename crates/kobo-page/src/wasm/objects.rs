@@ -1,7 +1,8 @@
 //! `WebAssembly.Table` and `WebAssembly.Global`.
 
+use super::groups::Group;
 use super::memory::sizes;
-use super::{from_wasm, to_wasm, wasm};
+use super::{busy, from_wasm, known, to_wasm, wasm};
 use crate::conv;
 use crate::idl::{
     construct, illegal_this, new_object, op, plain_data, ro, rw, Interface, INTERFACE,
@@ -10,38 +11,38 @@ use kobo_js::{Call, Obj, Res, Value, Vm};
 use kobo_wasm::wasmi::core::ValType;
 use kobo_wasm::wasmi::{self, Mutability, TableType, Val};
 
-struct Table(wasmi::Table);
-struct Global(wasmi::Global);
+struct Table(wasmi::Table, Group);
+struct Global(wasmi::Global, Group);
 plain_data!(Table, Global);
 
-pub fn table_of(vm: &mut Vm, v: Value) -> Option<wasmi::Table> {
-    vm.host_data::<Table>(v).map(|t| t.0)
+pub fn table_of(vm: &mut Vm, v: Value) -> Option<(wasmi::Table, Group)> {
+    vm.host_data::<Table>(v).map(|t| (t.0, t.1))
 }
-pub fn global_of(vm: &mut Vm, v: Value) -> Option<wasmi::Global> {
-    vm.host_data::<Global>(v).map(|g| g.0)
+pub fn global_of(vm: &mut Vm, v: Value) -> Option<(wasmi::Global, Group)> {
+    vm.host_data::<Global>(v).map(|g| (g.0, g.1))
 }
 /// The object for a table, the same each time.
-pub fn table(vm: &mut Vm, t: wasmi::Table) -> Obj {
+pub fn table(vm: &mut Vm, t: wasmi::Table, group: Group) -> Obj {
     let key = format!("{t:?}");
-    if let Some(&o) = wasm(vm).objects.get(&key) {
+    if let Some(o) = known(vm, &key, group) {
         return o;
     }
-    let o = new_object(vm, &TABLE, Table(t));
-    wasm(vm).objects.insert(key, o);
+    let o = new_object(vm, &TABLE, Table(t, group));
+    wasm(vm).objects.insert(key, (o, group));
     o
 }
-pub fn global(vm: &mut Vm, g: wasmi::Global) -> Obj {
+pub fn global(vm: &mut Vm, g: wasmi::Global, group: Group) -> Obj {
     let key = format!("{g:?}");
-    if let Some(&o) = wasm(vm).objects.get(&key) {
+    if let Some(o) = known(vm, &key, group) {
         return o;
     }
-    let o = new_object(vm, &GLOBAL, Global(g));
-    wasm(vm).objects.insert(key, o);
+    let o = new_object(vm, &GLOBAL, Global(g, group));
+    wasm(vm).objects.insert(key, (o, group));
     o
 }
-fn keep(vm: &mut Vm, key: String, o: Value) -> Value {
+fn keep(vm: &mut Vm, key: String, o: Value, group: Group) -> Value {
     if let Some(o) = o.as_object() {
-        wasm(vm).objects.insert(key, o);
+        wasm(vm).objects.insert(key, (o, group));
     }
     o
 }
@@ -60,15 +61,15 @@ fn type_of(vm: &mut Vm, name: Option<Value>) -> Res<ValType> {
 }
 /// What is there when a script says nothing of it: `undefined` where a module
 /// holds values of scripts, and otherwise nothing.
-fn or_none(vm: &mut Vm, v: Option<Value>, ty: ValType) -> Res<Val> {
+fn or_none(vm: &mut Vm, v: Option<Value>, ty: ValType, group: Group) -> Res<Val> {
     match v {
-        Some(v) => to_wasm(vm, v, ty),
-        None if ty == ValType::ExternRef => to_wasm(vm, Value::UNDEFINED, ty),
+        Some(v) => to_wasm(vm, v, ty, group),
+        None if ty == ValType::ExternRef => to_wasm(vm, Value::UNDEFINED, ty, group),
         None => Ok(Val::default(ty)),
     }
 }
 
-fn this_table(vm: &mut Vm, c: &Call) -> Res<wasmi::Table> {
+fn this_table(vm: &mut Vm, c: &Call) -> Res<(wasmi::Table, Group)> {
     match table_of(vm, c.this) {
         Some(t) => Ok(t),
         None => illegal_this(vm),
@@ -93,52 +94,55 @@ pub static TABLE: Interface = Interface {
         }
         let first_value = (c.argc > 1).then(|| c.arg(vm, 1));
         let first_value = first_value.filter(|v| !v.is_undefined());
-        let init = or_none(vm, first_value, ty)?;
         if f64::from(first) > PLACES {
             return Err(vm.range_error("The table is too large"));
         }
-        let made = wasmi::Table::new(wasm(vm).store(), TableType::new(ty, first, most), init);
-        match made {
-            Ok(t) => {
-                let o = construct(vm, c, &TABLE, Table(t))?;
-                Ok(keep(vm, format!("{t:?}"), o))
+        busy(vm, |vm| {
+            let group = wasm(vm).groups.another();
+            let init = or_none(vm, first_value, ty, group)?;
+            let made = wasmi::Table::new(wasm(vm).store(), TableType::new(ty, first, most), init);
+            match made {
+                Ok(t) => {
+                    let o = construct(vm, c, &TABLE, Table(t, group))?;
+                    Ok(keep(vm, format!("{t:?}"), o, group))
+                }
+                Err(e) => Err(vm.range_error(&e.to_string())),
             }
-            Err(e) => Err(vm.range_error(&e.to_string())),
-        }
+        })
     })),
     attrs: &[ro("length", |vm, c| {
-        let t = this_table(vm, c)?;
+        let (t, _) = this_table(vm, c)?;
         Ok(Value::num(t.size(&*wasm(vm).store()) as f64))
     })],
     methods: &[
         op("get", 1, |vm, c| {
-            let t = this_table(vm, c)?;
+            let (t, group) = this_table(vm, c)?;
             let at = c.arg(vm, 0);
             let at = conv::enforce(vm, at, 0.0, MOST)?;
             match t.get(&*wasm(vm).store(), at as u64) {
-                Some(v) => from_wasm(vm, &v),
+                Some(v) => from_wasm(vm, &v, group),
                 None => Err(vm.range_error("There is no such place in the table")),
             }
         }),
         op("set", 1, |vm, c| {
-            let t = this_table(vm, c)?;
+            let (t, group) = this_table(vm, c)?;
             let at = c.arg(vm, 0);
             let at = conv::enforce(vm, at, 0.0, MOST)?;
             let ty = t.ty(&*wasm(vm).store()).element();
             let v = (c.argc > 1).then(|| c.arg(vm, 1));
-            let v = or_none(vm, v, ty)?;
+            let v = or_none(vm, v, ty, group)?;
             match t.set(wasm(vm).store(), at as u64, v) {
                 Ok(()) => Ok(Value::UNDEFINED),
                 Err(_) => Err(vm.range_error("There is no such place in the table")),
             }
         }),
         op("grow", 1, |vm, c| {
-            let t = this_table(vm, c)?;
+            let (t, group) = this_table(vm, c)?;
             let by = c.arg(vm, 0);
             let by = conv::enforce(vm, by, 0.0, MOST)?;
             let ty = t.ty(&*wasm(vm).store()).element();
             let v = (c.argc > 1).then(|| c.arg(vm, 1));
-            let v = or_none(vm, v, ty)?;
+            let v = or_none(vm, v, ty, group)?;
             let store = wasm(vm).store();
             let _ = store.set_fuel(u64::MAX / 2);
             let is_much = t.size(&*store) as f64 + by > PLACES;
@@ -154,11 +158,11 @@ pub static TABLE: Interface = Interface {
 };
 
 fn value(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let Some(g) = global_of(vm, c.this) else {
+    let Some((g, group)) = global_of(vm, c.this) else {
         return illegal_this(vm);
     };
     let v = g.get(&*wasm(vm).store());
-    from_wasm(vm, &v)
+    from_wasm(vm, &v, group)
 }
 pub static GLOBAL: Interface = Interface {
     name: "WebAssembly.Global",
@@ -178,17 +182,20 @@ pub static GLOBAL: Interface = Interface {
         }
         let v = c.arg(vm, 1);
         let is_given = !v.is_undefined() || (c.argc > 1 && ty == ValType::ExternRef);
-        let v = or_none(vm, is_given.then_some(v), ty)?;
         let how = match may_change {
             true => Mutability::Var,
             false => Mutability::Const,
         };
-        let g = wasmi::Global::new(wasm(vm).store(), v, how);
-        let o = construct(vm, c, &GLOBAL, Global(g))?;
-        Ok(keep(vm, format!("{g:?}"), o))
+        busy(vm, |vm| {
+            let group = wasm(vm).groups.another();
+            let v = or_none(vm, is_given.then_some(v), ty, group)?;
+            let g = wasmi::Global::new(wasm(vm).store(), v, how);
+            let o = construct(vm, c, &GLOBAL, Global(g, group))?;
+            Ok(keep(vm, format!("{g:?}"), o, group))
+        })
     })),
     attrs: &[rw("value", value, |vm, c| {
-        let Some(g) = global_of(vm, c.this) else {
+        let Some((g, group)) = global_of(vm, c.this) else {
             return illegal_this(vm);
         };
         let ty = g.ty(&*wasm(vm).store());
@@ -196,7 +203,7 @@ pub static GLOBAL: Interface = Interface {
             return Err(vm.type_error("The global cannot be changed"));
         }
         let v = c.arg(vm, 0);
-        let v = to_wasm(vm, v, ty.content())?;
+        let v = to_wasm(vm, v, ty.content(), group)?;
         let _ = g.set(wasm(vm).store(), v);
         Ok(Value::UNDEFINED)
     })],

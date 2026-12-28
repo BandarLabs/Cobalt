@@ -10,3 +10,7 @@ description = "Memory that WebAssembly and the scripts of a page both work on."
 [dependencies]
 # The newest that this compiler builds.
 wasmi = { version = "=0.46.0", default-features = false, features = ["std", "simd"] }
+
+# To give memory back while the interpreter still counts on its address.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"

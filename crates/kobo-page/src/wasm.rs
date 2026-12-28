@@ -6,6 +6,7 @@
 //! script runs, which may well call the module again. It also stops when it has
 //! done so much, for the page to see whether its time is up.
 
+mod groups;
 mod memory;
 mod objects;
 #[cfg(test)]
@@ -15,6 +16,7 @@ use crate::conv;
 use crate::idl::{construct, illegal_this, new_object, op, ro, Interface, INTERFACE};
 use crate::page::{page, Part};
 use crate::streams::{as_promise, react_then};
+use groups::{Group, Groups};
 use kobo_js::atom::Atom;
 use kobo_js::bigint::BigInt;
 use kobo_js::data::{HostData, Kind};
@@ -48,24 +50,32 @@ impl AsMut<Vec<Rc<Room>>> for Kept {
         &mut self.0
     }
 }
-/// What all modules of a page have in common. It is made for the first of them,
-/// and what they make stays as long as the page does.
+/// What all modules of a page have in common. It is made for the first of them.
+///
+/// The interpreter gives nothing back that was made in a store before all of it
+/// goes. What takes room is the memory of modules, and that is given back here
+/// once no script can come to it any more; see [`groups`].
 #[derive(Default)]
 struct Wasm {
     world: Option<(Engine, Store<Kept>)>,
+    groups: Groups,
     /// Functions of modules that scripts have seen, and what they are there.
-    funcs: Vec<(Func, Obj)>,
+    /// The numbers of these are in the functions, so that a place stays empty
+    /// when its function is gone. It is the same with the lists below.
+    funcs: Vec<Option<(Func, Obj, Group)>>,
     func_of: HashMap<Obj, usize>,
     /// The objects for what is in the store, by what that calls itself.
-    objects: HashMap<String, Obj>,
+    objects: HashMap<String, (Obj, Group)>,
     /// The native code behind functions that take so many arguments.
     natives: HashMap<u8, u32>,
     /// Functions of scripts that modules call.
-    asked: Vec<(Value, FuncType)>,
+    asked: Vec<Option<(Value, FuncType, Group)>>,
     /// Values of scripts that modules hold.
-    refs: Vec<Value>,
-    ref_of: HashMap<Value, u32>,
-    memories: Vec<Lent>,
+    refs: Vec<Option<(Value, Group)>>,
+    ref_of: HashMap<(Value, Group), u32>,
+    memories: Vec<Option<Lent>>,
+    /// See [`memory::charge`].
+    most_counted: usize,
 }
 impl Part for Wasm {
     fn as_any(&self) -> &dyn Any {
@@ -75,11 +85,60 @@ impl Part for Wasm {
         self
     }
     fn trace(&self, m: &mut Marker) {
-        self.funcs.iter().for_each(|f| m.object(f.1));
-        self.objects.values().for_each(|o| m.object(*o));
-        self.asked.iter().for_each(|a| m.value(a.0));
-        self.refs.iter().for_each(|v| m.value(*v));
-        self.memories.iter().for_each(|l| l.trace(m));
+        self.groups.begin();
+        if self.groups.is_busy() {
+            self.trace_more(m);
+        }
+    }
+    fn trace_more(&self, m: &mut Marker) -> bool {
+        // What scripts can come to it by. All of a group has these in common.
+        let seen = { self.objects.values().copied() }
+            .chain(self.memories.iter().flatten().filter_map(Lent::seen));
+        for (o, group) in seen {
+            if m.has_object(o) {
+                self.groups.lives(group);
+            }
+        }
+        if !self.groups.has_more() {
+            return false;
+        }
+        let lives = |group: Group| self.groups.is_live(group);
+        let objects = self.objects.values().filter(|o| lives(o.1));
+        objects.for_each(|o| m.object(o.0));
+        let memories = self.memories.iter().flatten().filter_map(Lent::seen);
+        { memories.filter(|b| lives(b.1)) }.for_each(|b| m.object(b.0));
+        let asked = self.asked.iter().flatten().filter(|a| lives(a.2));
+        asked.for_each(|a| m.value(a.0));
+        let refs = self.refs.iter().flatten().filter(|r| lives(r.1));
+        refs.for_each(|r| m.value(r.0));
+        true
+    }
+    fn weigh(&self) -> usize {
+        let memories = self.memories.iter().flatten().map(Lent::len).sum::<usize>();
+        memories.min(self.most_counted)
+            + (self.objects.len() + self.refs.len() + self.asked.len()) * 100
+    }
+    fn swept(&mut self, _m: &Marker) {
+        let groups = &self.groups;
+        let stays = |group: Group| groups.is_live(group);
+        self.objects.retain(|_, o| stays(o.1));
+        for f in &mut self.funcs {
+            if let Some((_, o, _)) = f.take_if(|f| !stays(f.2)) {
+                self.func_of.remove(&o);
+            }
+        }
+        for a in &mut self.asked {
+            a.take_if(|a| !stays(a.2));
+        }
+        for r in &mut self.refs {
+            r.take_if(|r| !stays(r.1));
+        }
+        self.ref_of.retain(|of, _| stays(of.1));
+        for l in &mut self.memories {
+            if let Some(l) = l.take_if(|l| !stays(l.group)) {
+                l.release();
+            }
+        }
     }
 }
 fn wasm(vm: &mut Vm) -> &mut Wasm {
@@ -184,7 +243,9 @@ fn wrong(vm: &mut Vm, e: &Error) -> Throw {
 struct Held(u32);
 
 /// `ToWebAssemblyValue`.
-fn to_wasm(vm: &mut Vm, v: Value, ty: ValType) -> Res<Val> {
+///
+/// `group` is that of who gets it.
+fn to_wasm(vm: &mut Vm, v: Value, ty: ValType, group: Group) -> Res<Val> {
     Ok(match ty {
         ValType::I32 => Val::I32(vm.to_int32(v)?),
         ValType::I64 => {
@@ -196,22 +257,25 @@ fn to_wasm(vm: &mut Vm, v: Value, ty: ValType) -> Res<Val> {
         ValType::V128 => return Err(vm.type_error("A script has no value of the type v128")),
         ValType::FuncRef if v.is_null() => Val::FuncRef(FuncRef::null()),
         ValType::FuncRef => match func_of(vm, v) {
-            Some(f) => Val::FuncRef(FuncRef::new(f)),
+            Some((f, own)) => {
+                wasm(vm).groups.join(own, group);
+                Val::FuncRef(FuncRef::new(f))
+            }
             None => return Err(vm.type_error("Only a function of a module can be held there")),
         },
         ValType::ExternRef if v.is_null() => Val::ExternRef(ExternRef::null()),
         ValType::ExternRef => {
             let w = wasm(vm);
-            let n = *w.ref_of.entry(v).or_insert_with(|| {
-                w.refs.push(v);
+            let n = *w.ref_of.entry((v, group)).or_insert_with(|| {
+                w.refs.push(Some((v, group)));
                 w.refs.len() as u32 - 1
             });
             Val::ExternRef(ExternRef::new::<Held>(w.store(), Held(n)))
         }
     })
 }
-/// `ToJSValue`.
-fn from_wasm(vm: &mut Vm, v: &Val) -> Res<Value> {
+/// `ToJSValue`. `group` is that of who had it.
+fn from_wasm(vm: &mut Vm, v: &Val, group: Group) -> Res<Value> {
     Ok(match v {
         Val::I32(n) => Value::int(*n),
         Val::I64(n) => vm.new_big(BigInt::from_i64(*n)),
@@ -219,15 +283,15 @@ fn from_wasm(vm: &mut Vm, v: &Val) -> Res<Value> {
         Val::F64(n) => Value::num(f64::from(*n)),
         Val::V128(_) => return Err(vm.type_error("A script has no value of the type v128")),
         Val::FuncRef(f) => match f.func().copied() {
-            Some(f) => function(vm, f).into(),
+            Some(f) => function(vm, f, group).into(),
             None => Value::NULL,
         },
         Val::ExternRef(r) => {
             let w = wasm(vm);
             let held = r.data(&*w.store()).and_then(|d| d.downcast_ref::<Held>());
             let n = held.map(|h| h.0 as usize);
-            let v = n.and_then(|n| w.refs.get(n)).copied();
-            v.unwrap_or(Value::NULL)
+            let v = n.and_then(|n| *w.refs.get(n)?);
+            v.map_or(Value::NULL, |v| v.0)
         }
     })
 }
@@ -235,18 +299,25 @@ fn from_wasm(vm: &mut Vm, v: &Val) -> Res<Value> {
 // ---- Functions ----
 
 /// The function of a module behind one of a script.
-fn func_of(vm: &mut Vm, v: Value) -> Option<Func> {
+fn func_of(vm: &mut Vm, v: Value) -> Option<(Func, Group)> {
     let w = wasm(vm);
     let n = *w.func_of.get(&v.as_object()?)?;
-    Some(w.funcs[n].0)
+    w.funcs[n].map(|f| (f.0, f.2))
+}
+/// The object that there is already for something in the store, by its name.
+fn known(vm: &mut Vm, key: &str, group: Group) -> Option<Obj> {
+    let w = wasm(vm);
+    let &(o, own) = w.objects.get(key)?;
+    w.groups.join(own, group);
+    Some(o)
 }
 /// What scripts see of a function of a module, the same each time.
-fn function(vm: &mut Vm, f: Func) -> Obj {
+fn function(vm: &mut Vm, f: Func, group: Group) -> Obj {
     let key = format!("{f:?}");
-    let w = wasm(vm);
-    if let Some(&o) = w.objects.get(&key) {
+    if let Some(o) = known(vm, &key, group) {
         return o;
     }
+    let w = wasm(vm);
     let n = w.funcs.len();
     let long = f.ty(&*w.store()).params().len().min(255) as u8;
     let native = match w.natives.get(&long) {
@@ -261,31 +332,31 @@ fn function(vm: &mut Vm, f: Func) -> Obj {
     let o = vm.new_closure(native, vec![Value::from_usize(n)]);
     vm.root(o.into());
     let w = wasm(vm);
-    w.funcs.push((f, o));
+    w.funcs.push(Some((f, o, group)));
     w.func_of.insert(o, n);
-    w.objects.insert(key, o);
+    w.objects.insert(key, (o, group));
     o
 }
 fn call(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = vm.captured(c, 0).as_index().unwrap_or(0) as usize;
     let w = wasm(vm);
-    let Some(&(f, _)) = w.funcs.get(n) else {
+    let Some(&Some((f, _, group))) = w.funcs.get(n) else {
         return Ok(Value::UNDEFINED);
     };
     let ty = f.ty(&*w.store());
     let mut args = Vec::with_capacity(ty.params().len());
     for (n, ty) in ty.params().iter().enumerate() {
         let v = c.arg(vm, n);
-        args.push(to_wasm(vm, v, *ty)?);
+        args.push(to_wasm(vm, v, *ty, group)?);
     }
     let got = run(vm, f, &ty, &args)?;
     match &got[..] {
         [] => Ok(Value::UNDEFINED),
-        [one] => from_wasm(vm, one),
+        [one] => from_wasm(vm, one, group),
         all => {
             let mut out = Vec::with_capacity(all.len());
             for v in all {
-                let v = from_wasm(vm, v)?;
+                let v = from_wasm(vm, v, group)?;
                 out.push(vm.root(v));
             }
             Ok(vm.new_array(out).into())
@@ -304,29 +375,29 @@ impl fmt::Display for Asks {
 impl wasmi::core::HostError for Asks {}
 
 /// A function of a script as modules see it.
-fn asked_for(vm: &mut Vm, run: Value, ty: FuncType) -> Func {
+fn asked_for(vm: &mut Vm, run: Value, ty: FuncType, group: Group) -> Func {
     let w = wasm(vm);
     let n = w.asked.len();
-    w.asked.push((run, ty.clone()));
+    w.asked.push(Some((run, ty.clone(), group)));
     Func::new(w.store(), ty, move |_, args, _| {
         Err(Error::host(Asks(n, args.to_vec())))
     })
 }
 /// Has a script do what a module asks for.
 fn ask(vm: &mut Vm, asks: &Asks) -> Res<Vec<Val>> {
-    let Some((run, ty)) = wasm(vm).asked.get(asks.0).cloned() else {
+    let Some(Some((run, ty, group))) = wasm(vm).asked.get(asks.0).cloned() else {
         return Ok(Vec::new());
     };
     let mark = vm.mark();
     let mut args = Vec::with_capacity(asks.1.len());
     for v in &asks.1 {
-        let v = from_wasm(vm, v)?;
+        let v = from_wasm(vm, v, group)?;
         args.push(vm.root(v));
     }
     let v = vm.call(run, Value::UNDEFINED, &args)?;
     let out = match ty.results() {
         [] => Vec::new(),
-        [one] => vec![to_wasm(vm, v, *one)?],
+        [one] => vec![to_wasm(vm, v, *one, group)?],
         all => {
             vm.root(v);
             let got = conv::sequence(vm, v)?;
@@ -335,7 +406,7 @@ fn ask(vm: &mut Vm, asks: &Asks) -> Res<Vec<Val>> {
             }
             let mut out = Vec::with_capacity(got.len());
             for (v, ty) in got.into_iter().zip(all) {
-                out.push(to_wasm(vm, v, *ty)?);
+                out.push(to_wasm(vm, v, *ty, group)?);
             }
             out
         }
@@ -343,8 +414,19 @@ fn ask(vm: &mut Vm, asks: &Asks) -> Res<Vec<Val>> {
     vm.release(mark);
     Ok(out)
 }
+/// Does something with parts of the store that no script has seen yet, or that
+/// a module works on. Nothing of it all is given back until that is done.
+fn busy<T>(vm: &mut Vm, act: impl FnOnce(&mut Vm) -> T) -> T {
+    wasm(vm).groups.busy += 1;
+    let done = act(vm);
+    wasm(vm).groups.busy -= 1;
+    done
+}
 /// Runs a function of a module to its end, with all that it calls.
 fn run(vm: &mut Vm, f: Func, ty: &FuncType, args: &[Val]) -> Res<Vec<Val>> {
+    busy(vm, |vm| run_on(vm, f, ty, args))
+}
+fn run_on(vm: &mut Vm, f: Func, ty: &FuncType, args: &[Val]) -> Res<Vec<Val>> {
     let mut out: Vec<Val> = ty.results().iter().map(|t| Val::default(*t)).collect();
     let store = wasm(vm).store();
     // There is always some, as the store was made for it.
@@ -528,27 +610,45 @@ static INSTANCE: Interface = Interface {
     ..INTERFACE
 };
 /// What a script gives a module for one of the things that it asks for.
-fn import(vm: &mut Vm, v: Value, ty: &ExternType) -> Res<Result<Extern, &'static str>> {
+fn import(
+    vm: &mut Vm,
+    v: Value,
+    ty: &ExternType,
+    group: Group,
+) -> Res<Result<Extern, &'static str>> {
+    let joined = |vm: &mut Vm, own| wasm(vm).groups.join(own, group);
     Ok(Ok(match ty {
         ExternType::Func(ty) => {
             if !vm.is_callable(v) {
                 return Ok(Err("function import requires a callable"));
             }
             Extern::Func(match func_of(vm, v) {
-                Some(f) => f,
-                None => asked_for(vm, v, ty.clone()),
+                Some((f, own)) => {
+                    joined(vm, own);
+                    f
+                }
+                None => asked_for(vm, v, ty.clone(), group),
             })
         }
         ExternType::Memory(_) => match memory::of(vm, v) {
-            Some(m) => Extern::Memory(m),
+            Some((m, own)) => {
+                joined(vm, own);
+                Extern::Memory(m)
+            }
             None => return Ok(Err("memory import must be a WebAssembly.Memory object")),
         },
         ExternType::Table(_) => match objects::table_of(vm, v) {
-            Some(t) => Extern::Table(t),
+            Some((t, own)) => {
+                joined(vm, own);
+                Extern::Table(t)
+            }
             None => return Ok(Err("table import requires a WebAssembly.Table")),
         },
         ExternType::Global(ty) => match objects::global_of(vm, v) {
-            Some(g) => Extern::Global(g),
+            Some((g, own)) => {
+                joined(vm, own);
+                Extern::Global(g)
+            }
             None => {
                 let fits = match ty.content() {
                     ValType::I64 => v.is_bigint(),
@@ -561,7 +661,7 @@ fn import(vm: &mut Vm, v: Value, ty: &ExternType) -> Res<Result<Extern, &'static
                         "global import must be a number, valid Wasm reference, or WebAssembly.Global object",
                     ));
                 }
-                let v = to_wasm(vm, v, ty.content())?;
+                let v = to_wasm(vm, v, ty.content(), group)?;
                 let store = wasm(vm).store();
                 Extern::Global(wasmi::Global::new(store, v, wasmi::Mutability::Const))
             }
@@ -570,16 +670,20 @@ fn import(vm: &mut Vm, v: Value, ty: &ExternType) -> Res<Result<Extern, &'static
 }
 /// Makes an instance, runs what it begins with, and gives its exports.
 fn put_together(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
+    busy(vm, |vm| instance(vm, module, imports))
+}
+fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
     let (module, names, starts) = module_of(vm, module)?;
     let is_asking = module.imports().any(|i| i.module() != OWN);
     if (is_asking || !imports.is_undefined()) && !imports.is_object() {
         return Err(vm.type_error("The imports of a module are to be in an object"));
     }
+    let group = wasm(vm).groups.another();
     let mut all = Vec::new();
     for (n, i) in module.imports().enumerate() {
         if i.module() == OWN {
             let ty = i.ty().memory().copied();
-            let Some(m) = ty.and_then(|ty| memory::make(vm, ty)) else {
+            let Some(m) = ty.and_then(|ty| memory::make(vm, ty, group)) else {
                 return Err(vm.range_error("There is not enough memory for the module"));
             };
             all.push(Extern::Memory(m));
@@ -597,7 +701,7 @@ fn put_together(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
         vm.root(from);
         let v = vm.get_v(from, name)?;
         vm.root(v);
-        match import(vm, v, i.ty())? {
+        match import(vm, v, i.ty(), group)? {
             Ok(x) => all.push(x),
             Err(why) => {
                 let m = format!("Import #{n} \"{}\" \"{}\": {why}", i.module(), i.name());
@@ -621,10 +725,10 @@ fn put_together(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
             continue;
         };
         let o = match x {
-            Extern::Func(f) => function(vm, f),
-            Extern::Memory(m) => memory::object(vm, m),
-            Extern::Table(t) => objects::table(vm, t),
-            Extern::Global(g) => objects::global(vm, g),
+            Extern::Func(f) => function(vm, f, group),
+            Extern::Memory(m) => memory::object(vm, m, group),
+            Extern::Table(t) => objects::table(vm, t, group),
+            Extern::Global(g) => objects::global(vm, g, group),
         };
         vm.def_value(exports, name, o.into(), attr::E);
     }

@@ -179,6 +179,97 @@ fn memory_with_nobody_left_to_see_it_is_cleaned_up_without_harm() {
         [y.peek(50), x.peek(50), x.add1(1)].join()";
     assert_eq!(said(&mut p, r), "39,0,2");
 }
+/// How many memories there are, and how large they are together.
+fn memories(p: &mut LivePage) -> (usize, usize) {
+    p.vm.collect_garbage();
+    let all = &super::wasm(&mut p.vm).memories;
+    let all = all.iter().flatten().map(super::Lent::len);
+    (all.clone().count(), all.sum())
+}
+#[test]
+fn memory_that_no_script_can_come_to_is_given_back_while_the_page_is_open() {
+    let mut p = page();
+    assert_eq!(memories(&mut p), (1, 65_536));
+    let r = "for (var i = 0; i < 50; i++) {
+            let y = new WebAssembly.Instance(module, { env: { ...env, twice: () => y } }).exports;
+            y.keep({ y }); y.table.set(0, y.add1); y.grow(1);
+            let m = new WebAssembly.Memory({ initial: 1 });
+            new Uint8Array(m.buffer)[9] = 7;
+        } 0";
+    said(&mut p, r);
+    assert_eq!(memories(&mut p), (1, 65_536));
+    // Not only when somebody asks: what comes of it is seen, and looked for.
+    let r = "for (var i = 0; i < 40; i++) new WebAssembly.Memory({ initial: 64 }); 0";
+    said(&mut p, r);
+    let all = &super::wasm(&mut p.vm).memories;
+    let left = all.iter().flatten().count();
+    assert!(left < 20, "{left} of 40 are still there");
+    assert_eq!(said(&mut p, "[x.add1(1), x.peek(16)].join()"), "2,104");
+}
+#[test]
+fn whatever_a_script_has_left_of_a_module_keeps_all_that_goes_with_it() {
+    let another = "var y = new WebAssembly.Instance(module, { env }).exports;
+        new Uint8Array(y.memory.buffer)[100] = 7;";
+    for (keeps, then, is) in [
+        ("y.peek", "kept(100)", "7"),
+        ("y.memory", "new Uint8Array(kept.buffer)[100]", "7"),
+        ("y.memory.buffer", "new Uint8Array(kept)[100]", "7"),
+        ("new Uint8Array(y.memory.buffer, 100, 1)", "kept[0]", "7"),
+        ("(y.table.set(1, y.peek), y.table)", "kept.get(1)(100)", "7"),
+        // Another module has it, or a table that is no module's own.
+        (
+            "(x.table.set(2, y.peek), 0)",
+            "x.table.get(2)(100) + x.through(2, 99)",
+            "7",
+        ),
+        (
+            "(() => { var t = new WebAssembly.Table({ element: 'anyfunc', initial: 1 });
+                t.set(0, y.peek); return t })()",
+            "kept.get(0)(100)",
+            "7",
+        ),
+        (
+            "(y.keep({ deep: y.peek }), y.refs)",
+            "kept.get(0).deep(100)",
+            "7",
+        ),
+    ] {
+        let mut p = page();
+        said(
+            &mut p,
+            &format!("{another} var kept = {keeps}; y = null; 0"),
+        );
+        assert_eq!(memories(&mut p).0, 2, "{keeps}");
+        assert_eq!(said(&mut p, then), is, "{keeps}");
+        said(&mut p, "kept = null; x.table.set(2, null); 0");
+        // What was handed to a module that is still there stays with it.
+        let left = if keeps.starts_with("(x.") { 2 } else { 1 };
+        assert_eq!(memories(&mut p).0, left, "{keeps}");
+    }
+}
+#[test]
+fn a_collection_at_any_moment_takes_nothing_that_is_at_work() {
+    let mut is = String::new();
+    for seed in 0..40 {
+        let mut p = page();
+        p.vm.collect_at_random = (seed > 0).then_some((seed * 0x9e37_79b9, 400));
+        let r = "var all = [];
+            twice = n => n > 0 ? new WebAssembly.Instance(module, { env }).exports.both(n - 1) : 3;
+            for (let i = 0; i < 6; i++) {
+                let y = new WebAssembly.Instance(module, { env }).exports;
+                new Uint8Array(y.memory.buffer)[60] = i + 1; y.grow(1);
+                let t = [y.both(2), y.peek(60)];
+                let m = new WebAssembly.Memory({ initial: 1 }), u = new Uint8Array(m.buffer); u[5] = i;
+                y.keep({ t }); all.push(t.join() + u[5] + y.same(t).length);
+            } all.join(' ')";
+        let r = said(&mut p, r);
+        if seed == 0 {
+            is.clone_from(&r);
+        }
+        assert_eq!(r, is, "seed {seed}");
+        assert!(r.starts_with("6,102 6,212 "), "{r}");
+    }
+}
 #[test]
 fn a_worker_has_it_too() {
     let mut p = page();
