@@ -527,7 +527,8 @@ impl Flow {
                 self.replaced(id, ask).size[axis]
             }
             None => {
-                let [least, most] = self.wide(id, axis);
+                let more = self.by_shares(id, axis, e);
+                let [least, most] = self.wide(id, axis).map(|w| w + more);
                 match look.size[axis] {
                     Len::MinContent => least,
                     Len::MaxContent => most,
@@ -1153,7 +1154,8 @@ impl Flow {
                 if let (Room::Is(r), true) = (room, stretches) {
                     r
                 } else {
-                    let [least, most] = self.wide(id, axis);
+                    let more = self.by_shares(id, axis, e);
+                    let [least, most] = self.wide(id, axis).map(|w| w + more);
                     match (look.size[axis], room) {
                         (Len::MinContent, _) if ask.own => least,
                         (Len::MaxContent, _) if ask.own => most,

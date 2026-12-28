@@ -514,16 +514,21 @@ impl Flow {
         let empty = &f.plan.empty[i][span.range()];
         (f.gap[i] + f.more[i]) * empty.iter().filter(|e| !**e).count().saturating_sub(1) as f32
     }
-    /// How high the rows will be that something stands in, where their styles
-    /// alone tell that.
+    /// How high the rows will be at most that something stands in, as far as
+    /// their styles and the room for all of them tell.
     fn guess(&self, f: &Frame, span: Span) -> Option<f32> {
-        let mut sum = self.between(f, 1, span);
-        for t in f.plan.tracks[1].get(span.range())? {
-            let of = |l: Len| self.len(l, f.high).filter(|_| is_named(l));
-            let Most::Is(most) = t.most else { return None };
-            sum += of(most)?.max(of(t.least).unwrap_or(0.0));
+        let of = |l: Len| self.len(l, f.high).filter(|_| is_named(l));
+        let one = |t: &Track| match t.most {
+            Most::Is(l) | Most::Fit(l) => Some(of(l)?.max(of(t.least).unwrap_or(0.0))),
+            Most::Part(_) => None,
+        };
+        let rows = f.plan.tracks[1].get(span.range())?;
+        let sum: Option<f32> = rows.iter().map(one).sum();
+        let sum = sum.map(|s| s + self.between(f, 1, span));
+        match (sum, f.high) {
+            (Some(s), Some(h)) => Some(s.min(h)),
+            (s, h) => s.or(h),
         }
-        Some(sum)
     }
     /// The least and the most an item takes with its margins.
     fn both(&mut self, l: &mut Load, axis: usize, is_rows: bool) -> [f32; 2] {
@@ -929,9 +934,13 @@ impl Flow {
         gap: f32,
     ) {
         let crosses = |slots: &[Slot], l: &Load| slots[l.span.range()].iter().any(Slot::is_part);
+        // Tracks that take parts of the room are looked at last and together, if
+        // something stands in more than one of them.
+        let mixes = |l: &Load| l.span.len > 1 && crosses(slots, l);
+        let mixes = loads.iter().any(mixes);
         for l in loads.iter_mut().filter(|l| l.span.len == 1) {
             let s = slots[l.span.at];
-            if s.empty || !(s.by_contents() || s.up_to_contents()) {
+            if s.empty || !(s.by_contents() || s.up_to_contents()) || mixes && s.is_part() {
                 continue;
             }
             let [least, most] = self.both(l, axis, is_rows);
@@ -959,7 +968,7 @@ impl Flow {
         let mut order: Vec<(bool, usize, usize)> = Vec::new();
         for (n, l) in loads.iter().enumerate() {
             let parts = crosses(slots, l);
-            if l.span.len > 1 {
+            if l.span.len > 1 || mixes && parts {
                 order.push((parts, if parts { 0 } else { l.span.len }, n));
             }
         }
@@ -1004,7 +1013,28 @@ impl Flow {
     pub(crate) fn grid_wide(&mut self, id: Id) -> [f32; 2] {
         let e = self.edges(id, None);
         let given = self.given(id);
-        let mut f = self.frame(id, [(None, 0.0); 2], &given);
+        let look = self.node(id).look.clone();
+        let rooms = [0, 1].map(|i| {
+            let axis = Self::ways(&look)[i];
+            let whole = self.known_height(id, axis);
+            let edge = e.inner_along(axis);
+            let of = |l: Len| {
+                self.named(id, l, axis, whole, &e)
+                    .map(|x| (x - edge).max(0.0))
+            };
+            let (least, most) = (of(look.min[axis]).unwrap_or(0.0), of(look.max[axis]));
+            // Its own width is not known, or nobody would ask for this.
+            let size = if i == 1 { of(look.size[axis]) } else { None };
+            let room = match (size, most) {
+                (Some(s), Some(m)) => Some(s.min(m)),
+                (s, m) => s.or(m),
+            };
+            (room.map(|r| r.max(least)), least)
+        });
+        let mut f = self.frame(id, rooms, &given);
+        if is_share(look.gap[1]) {
+            f.gap[0] = 0.0;
+        }
         let edge = e.inner_along(Self::ways(&f.look)[0]);
         let [least, most] = [Goal::Least, Goal::Most].map(|goal| {
             if given[0].as_ref().is_none_or(|g| g.sizes.is_empty()) {

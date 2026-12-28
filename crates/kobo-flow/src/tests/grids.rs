@@ -470,3 +470,40 @@ fn shares_of_margins_and_padding_are_of_how_long_the_lines_around_are() {
     p.at(k);
     assert_eq!(p.flow.place(k).padding[3], 20.0);
 }
+
+#[test]
+fn an_item_with_lines_that_run_down_makes_its_column_as_wide_as_they_are_deep_in_the_rows() {
+    let mut look = columns(&[AUTO]);
+    look.justify_content = Some(AlignContent::Start);
+    let mut look = grid(look);
+    look.size[1] = Len::Px(40.0);
+    let mut p = Page::new(block());
+    let g = p.add(p.root, look);
+    let mut s = block();
+    s.mode = down(false);
+    let k = p.add(g, s.clone());
+    p.text(k, "aaa bbb ccc");
+    assert_eq!(p.at(k), [0.0, 0.0, 30.0, 40.0]);
+}
+
+#[test]
+fn items_over_several_tracks_stand_on_the_room_that_was_put_between_those() {
+    let mut look = columns(&[px(20.0), px(20.0), px(20.0)]);
+    look.justify_content = Some(AlignContent::SpaceBetween);
+    let mut p = Page::new(block());
+    let g = p.add(p.root, grid(look));
+    let k = p.add(g, item([Spot::Line(1), Spot::Line(3)], [Spot::Auto; 2]));
+    p.text(k, "aaaaa b");
+    assert_eq!(p.at(k), [0.0, 0.0, 60.0, 20.0]);
+}
+
+#[test]
+fn a_box_as_wide_as_its_contents_has_room_for_shares_in_its_padding() {
+    let mut p = Page::new(block());
+    let mut s = block();
+    s.float = Float::Left;
+    s.padding[3] = Len::Part(0.2);
+    let k = p.add(p.root, s);
+    p.text(k, "aa bb");
+    assert_eq!(p.at(k), [0.0, 0.0, 70.0, 10.0]);
+}

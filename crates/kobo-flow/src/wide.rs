@@ -4,7 +4,7 @@ use crate::lines::Item;
 use crate::style::{AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap};
 use crate::text::{self, Kind as Piece_};
 use crate::tracks::is_share;
-use crate::{Ask, Done, Flow, Id, Kind, Len, Room, PAGE};
+use crate::{Ask, Done, Edges, Flow, Id, Kind, Len, Room, PAGE};
 
 impl Flow {
     /// The narrowest and the widest border box along an axis that the contents
@@ -119,9 +119,19 @@ impl Flow {
         }
         [least + inner, most + inner]
     }
+    /// How much a box that is as wide as its contents grows by what its edges
+    /// take of a room that is known. Without that, shares of it are nothing.
+    pub(crate) fn by_shares(&self, id: Id, axis: usize, e: &Edges) -> f32 {
+        let look = &self.node(id).look;
+        let (a, b) = [(3, 1), (0, 2)][axis];
+        match is_share(look.padding[a]) || is_share(look.padding[b]) {
+            true => e.inner_along(axis) - self.edges(id, None).inner_along(axis),
+            false => 0.0,
+        }
+    }
     /// How high the box around one is, where the styles alone tell that: shares
     /// of it are known before anything is laid out.
-    fn known_height(&self, id: Id, axis: usize) -> Option<f32> {
+    pub(crate) fn known_height(&self, id: Id, axis: usize) -> Option<f32> {
         if axis != 1 || self.node(id).look.is_out() {
             return None;
         }
