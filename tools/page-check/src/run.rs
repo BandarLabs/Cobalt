@@ -108,7 +108,12 @@ fn report(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     let files = Files::new(s.suite.clone(), s.server.clone());
     let (file, query) = path.split_at(path.find('?').unwrap_or(path.len()));
-    let Some((body, headers)) = files.get(file, query) else {
+    let origin = if file.contains(".https.") {
+        SAFE_ORIGIN
+    } else {
+        ORIGIN
+    };
+    let Some((body, headers)) = files.get(origin, file, query) else {
         return (Outcome::broken(9, "no such file"), Vec::new());
     };
     let kind = headers
@@ -122,6 +127,9 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         slice: s.slice,
         headers,
         fonts: Some(std::rc::Rc::new(crate::fonts::Squares { scale: 1.0 })),
+        // What is drawn on a canvas has the letters of real fonts, and those
+        // that a page brings along are fetched.
+        book: Some(std::rc::Rc::new(kobo_paint::FontBook::new())),
         zone_data: crate::zones::data,
         frames: kobo_page::live::Frames::All,
         popups: true,
@@ -129,16 +137,12 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     };
     let clock = files.clock.clone();
     let jar = files.jar.clone();
-    let origin = if file.contains(".https.") {
-        SAFE_ORIGIN
-    } else {
-        ORIGIN
-    };
     let url = format!("{origin}{path}");
     jar.lock()
         .expect("no thread panics")
         .answered(&url, &options.headers, &Why::by_hand(&url));
     let mut p = LivePage::new(&url, options, Box::new(files));
+    p.set_decoder(Box::new(crate::pictures::Files));
     crate::driver::share_cookies(&mut p.vm, jar.clone());
     let mut lines = Lines::new(port(), jar);
     let global = p.vm.global;

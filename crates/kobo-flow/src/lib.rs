@@ -860,9 +860,13 @@ impl Flow {
             }
             l => flow.named(id, l, axis, whole, e),
         };
-        let least = one(self, look.min[axis])
+        let mut least = one(self, look.min[axis])
             .unwrap_or(0.0)
             .max(e.inner_along(axis));
+        if look.keeps_line && axis == look.mode.block() && look.size[axis].is_auto() {
+            let line = text::line_height(&*self.fonts, &look);
+            least = least.max(line + e.inner_along(axis));
+        }
         let most = one(self, look.max[axis]).unwrap_or(f32::INFINITY);
         (least, most.max(least))
     }

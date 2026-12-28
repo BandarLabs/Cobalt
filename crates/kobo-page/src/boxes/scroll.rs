@@ -548,7 +548,7 @@ fn bring_in(vm: &mut Vm, r: Rect, pane: Pane, [x, y]: [Rest; 2], around: [f64; 4
 /// any further.
 pub fn by_wheel(vm: &mut Vm, n: NodeId, by: (f64, f64)) {
     layout::refresh_for_script(vm);
-    let mut at = Some(n);
+    let mut at = crate::ui::turning(vm, None).or(Some(n));
     while let Some(e) = at {
         let p = page(vm);
         let doc = p.dom.node(e).doc;

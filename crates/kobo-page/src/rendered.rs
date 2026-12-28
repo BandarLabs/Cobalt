@@ -572,7 +572,7 @@ pub fn inner_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(conv::value(vm, &t))
 }
 /// A fragment with text for the lines and `br` between them.
-fn lines(vm: &mut Vm, near: NodeId, t: &Text) -> NodeId {
+pub fn lines(vm: &mut Vm, near: NodeId, t: &Text) -> NodeId {
     let dom = &mut page(vm).dom;
     let doc = dom.node(near).doc;
     let f = dom.make_fragment(doc);

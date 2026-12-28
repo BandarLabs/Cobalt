@@ -580,8 +580,10 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         t => t,
     };
     if matches!(t, "none" | "contents") {
-        let is_root = k.1 == 0 && above(vm, k).is_none();
-        return if is_root && t == "contents" {
+        // Those that have a layer of their own have a box for it as well.
+        let is_apart =
+            |vm: &mut Vm| above(vm, k).is_none() || crate::popover::in_top_layer(page(vm), k.0);
+        return if t == "contents" && k.1 == 0 && is_apart(vm) {
             "block"
         } else {
             t

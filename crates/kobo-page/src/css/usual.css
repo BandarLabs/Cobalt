@@ -89,6 +89,10 @@ dialog { position: absolute; inset-inline: 0; width: fit-content; height: fit-co
 dialog:modal { position: fixed; inset-block: 0; overflow: auto; visibility: visible; user-select: text; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); }
 ::backdrop { position: fixed; inset: 0; }
 dialog:modal::backdrop { background-color: rgb(0 0 0 / 10%); }
+:popover-open::backdrop { pointer-events: none !important; }
+:not(:root):fullscreen { position: fixed !important; inset: 0 !important; margin: 0 !important; box-sizing: border-box !important; min-width: 0 !important; max-width: none !important; min-height: 0 !important; max-height: none !important; width: 100% !important; height: 100% !important; transform: none !important; object-fit: contain; }
+iframe:fullscreen { border: none !important; padding: 0 !important; }
+:fullscreen::backdrop { background-color: black; }
 [popover] { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 0.25em; overflow: auto; color: canvastext; background-color: canvas; }
 center { text-align: center; }
 [dir=rtl i], bdo[dir=rtl i] { direction: rtl; }

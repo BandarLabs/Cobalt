@@ -751,6 +751,9 @@ pub struct Style {
     pub skips_contents: bool,
     /// What is in it is laid out, but nobody sees it.
     pub unseen: bool,
+    /// Something may be written in it, so there is room for a line even while
+    /// nothing is.
+    pub keeps_line: bool,
     /// Where something with a size of its own stands in a line.
     pub stands: Stands,
     /// Which of the lines in it stands on the one it is in.
@@ -976,6 +979,7 @@ impl Default for Style {
             instead: [0.0; 2],
             skips_contents: false,
             unseen: false,
+            keeps_line: false,
             stands: Stands::Edge,
             baseline: Baseline::Usual,
             framed: false,

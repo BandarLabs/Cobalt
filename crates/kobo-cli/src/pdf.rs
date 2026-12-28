@@ -226,6 +226,17 @@ fn publication(
     Ok((book, summary))
 }
 
+/// The browser offers PDF conversion only if this command's helper is installed.
+pub(crate) fn extraction_helper(bin: &Path) -> Option<PathBuf> {
+    let dir = bin.parent()?;
+    [
+        dir.join("cobalt-extract"),
+        dir.join("Cobalt.app/Contents/MacOS/cobalt-extract"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
 pub fn convert(input: &Path, output: &Path) -> Result<String, String> {
     if !input
         .extension()
@@ -240,14 +251,8 @@ pub fn convert(input: &Path, output: &Path) -> Result<String, String> {
         return Err("An EPUB with this name already exists. Choose another name.".into());
     }
     let bin = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = bin.parent().ok_or("No command folder")?;
-    let helper = [
-        dir.join("cobalt-extract"),
-        dir.join("Cobalt.app/Contents/MacOS/cobalt-extract"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
-    .ok_or("Local PDF conversion needs Cobalt for Mac. You can still send the original PDF.")?;
+    let helper = extraction_helper(&bin)
+        .ok_or("Local PDF conversion needs Cobalt for Mac. You can still send the original PDF.")?;
     let scratch = Scratch::create()?;
     let folder = &scratch.0;
     let result = Command::new(helper)

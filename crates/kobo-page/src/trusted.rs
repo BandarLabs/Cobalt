@@ -4,11 +4,15 @@
 //! these alike, so a page that uses them works.
 //!
 //! A page can also ask, by its `Content-Security-Policy`, that nothing else is
-//! taken. Then what becomes markup goes through [`comply`]: a text goes to the
+//! taken. Then what becomes markup goes through [`comply`], and what becomes a
+//! script or the address of one through [`comply_as`]: a text goes to the
 //! policy named `default` first, and is refused if there is none. That policy
 //! can also give the parser its options, and so leave out what a sanitizer
-//! leaves out. Texts that become scripts, their addresses, and `srcdoc` are not
-//! held to it.
+//! leaves out.
+//!
+//! The text of a script element can be changed in many ways that go past all of
+//! that. So the text that somebody has vouched for is kept beside the element,
+//! and one that has become another by the time it would run is looked at then.
 
 use crate::conv;
 use crate::idl::{
@@ -17,10 +21,19 @@ use crate::idl::{
 use crate::kept::the_one;
 use crate::page::{page, Part};
 use crate::sanitizer::Options;
-use kobo_dom::Text;
+use kobo_dom::{local_name, ns, Namespace, NodeId, Text};
 use kobo_js::data::HostData;
-use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
+use kobo_js::{Call, Making, Marker, Obj, Res, Value, Vm};
 use std::any::Any;
+use std::collections::{HashMap, HashSet};
+
+/// What a text becomes, by its place in [`KINDS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Html,
+    Script,
+    Address,
+}
 
 /// What has been looked at.
 struct Seen(u32, Text);
@@ -46,8 +59,10 @@ impl HostData for Policy {
         self.1.iter().flatten().for_each(|v| m.value(*v));
     }
 }
+/// The policy that is asked about texts which no other has looked at, and the
+/// names of all that there are.
 #[derive(Default)]
-struct Usual(Option<Obj>);
+struct Usual(Option<Obj>, HashSet<Text>);
 impl Part for Usual {
     fn per_window() -> bool {
         true
@@ -62,6 +77,22 @@ impl Part for Usual {
         if let Some(o) = self.0 {
             m.object(o);
         }
+    }
+}
+
+/// The texts of script elements that somebody has vouched for, on pages that
+/// want to know.
+#[derive(Default)]
+struct Vouched(HashMap<NodeId, Text>);
+impl Part for Vouched {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.0.retain(|&n, _| !gone(n));
     }
 }
 
@@ -146,7 +177,7 @@ fn ask_for_options(
     let copy = conv::dict(vm, &members).into();
     let mut args = vec![vm.root(copy)];
     args.extend(more);
-    let made = vm.call(make, Value::NULL, &args)?;
+    let made = vm.call(make, Value::UNDEFINED, &args)?;
     if made.is_nullish() {
         return Ok(None);
     }
@@ -163,9 +194,13 @@ pub struct Markup {
 }
 impl Markup {
     pub fn read(vm: &mut Vm, v: Value) -> Res<Markup> {
-        if let Some(s) = vm.host_data::<Seen>(v).filter(|s| s.0 == 0) {
-            let text = s.1.clone();
-            return Ok(Markup { text, seen: true });
+        Markup::read_as(vm, v, Kind::Html)
+    }
+    /// The same for what becomes something else than markup.
+    pub fn read_as(vm: &mut Vm, v: Value, kind: Kind) -> Res<Markup> {
+        if let Some(s) = vm.host_data::<Seen>(v) {
+            let (text, seen) = (s.1.clone(), s.0 == kind as u32);
+            return Ok(Markup { text, seen });
         }
         conv::text(vm, v).map(Markup::plain)
     }
@@ -243,6 +278,13 @@ fn refuse(vm: &mut Vm, sink: &str, text: &Text) -> Res<()> {
 }
 /// Runs in the window that an object belongs to, whose policies hold for it.
 fn as_window_of<T>(vm: &mut Vm, of: Value, run: impl FnOnce(&mut Vm) -> T) -> T {
+    // An element may have moved to another page than the one it was made in.
+    if let Some(n) = conv::as_node(vm, of) {
+        let r = page(vm).realm_of_node(n);
+        if r != crate::frame::NO_WINDOW {
+            return vm.in_realm(r, run);
+        }
+    }
     let r = of.as_object().map_or(vm.realm(), |o| vm.realm_of(o));
     vm.in_realm(r, run)
 }
@@ -261,7 +303,7 @@ pub fn comply(
             Ok(seen) => return Ok((html.text, seen)),
             Err(options) => options,
         };
-        Ok((text_for(vm, html, sink)?, options))
+        Ok((text_for(vm, html, Kind::Html, sink)?, options))
     })
 }
 /// The same for markup that comes later, through a stream.
@@ -272,7 +314,7 @@ pub fn comply_streamed(vm: &mut Vm, of: Value, asked: Asked, sink: &str) -> Res<
 }
 /// The same for markup that no options are for, such as XML.
 pub fn comply_text(vm: &mut Vm, of: Value, html: Markup, sink: &str) -> Res<Text> {
-    as_window_of(vm, of, |vm| text_for(vm, html, sink))
+    as_window_of(vm, of, |vm| text_for(vm, html, Kind::Html, sink))
 }
 /// Options that a policy has looked at, or else those that were given.
 /// `always` says that somebody has to look even at those that ask for nothing.
@@ -301,15 +343,22 @@ fn options_for(
         None => refuse(vm, sink, &Text::new()).map(|()| Err(options)),
     }
 }
-fn text_for(vm: &mut Vm, html: Markup, sink: &str) -> Res<Text> {
+/// What a text that `of` was given becomes a script or its address by, by the
+/// rules of its page.
+pub fn comply_as(vm: &mut Vm, of: Value, v: Value, kind: Kind, sink: &str) -> Res<Text> {
+    let given = Markup::read_as(vm, v, kind)?;
+    as_window_of(vm, of, |vm| text_for(vm, given, kind, sink))
+}
+fn text_for(vm: &mut Vm, html: Markup, kind: Kind, sink: &str) -> Res<Text> {
     if html.seen || !crate::csp::wants_looked(vm) {
         return Ok(html.text);
     }
-    if let Some(make) = usual_policy(vm, 0) {
+    if let Some(make) = usual_policy(vm, kind as usize) {
         let text = conv::value(vm, &html.text);
-        let args = [text, vm.new_str(TRUSTED_HTML.name), vm.new_str(sink)];
+        let name = KINDS[kind as usize].name;
+        let args = [text, vm.new_str(name), vm.new_str(sink)];
         args.iter().for_each(|v| _ = vm.root(*v));
-        let made = vm.call(make, Value::NULL, &args)?;
+        let made = vm.call(make, Value::UNDEFINED, &args)?;
         if !made.is_nullish() {
             vm.root(made);
             return conv::text(vm, made);
@@ -318,6 +367,144 @@ fn text_for(vm: &mut Vm, html: Markup, sink: &str) -> Res<Text> {
     refuse(vm, sink, &html.text)?;
     Ok(html.text)
 }
+
+// ---- What becomes a script ----
+
+/// What an attribute is, if a script or a page is made of what it says: the
+/// kind of it, and how policies are told where it goes.
+fn attribute_kind(
+    (ns, tag): (&Namespace, &str),
+    (attr_ns, name): (&Namespace, &str),
+) -> Option<(Kind, String)> {
+    let is_plain = attr_ns.is_empty();
+    let has_handlers = matches!(*ns, ns!(html) | ns!(svg) | ns!(mathml));
+    let sink = match (ns, tag, name) {
+        _ if is_plain && has_handlers && crate::handler::is_one(name) => {
+            return Some((Kind::Script, format!("Element {name}")));
+        }
+        (&ns!(html), "iframe", "srcdoc") if is_plain => {
+            return Some((Kind::Html, "HTMLIFrameElement srcdoc".into()));
+        }
+        (&ns!(html), "script", "src") if is_plain => "HTMLScriptElement src",
+        (&ns!(svg), "script", "href") if is_plain || *attr_ns == ns!(xlink) => {
+            "SVGScriptElement href"
+        }
+        _ => return None,
+    };
+    Some((Kind::Address, sink.into()))
+}
+/// What an attribute of an element is to say, by the rules of its page.
+pub fn comply_attribute(
+    vm: &mut Vm,
+    n: NodeId,
+    (ns, name): (&Namespace, &str),
+    value: Value,
+) -> Res<Text> {
+    let known = |vm: &mut Vm| {
+        let p = page(vm);
+        let own = &p.dom.element(n)?.name;
+        attribute_kind((&own.ns, &own.local), (ns, name))
+    };
+    // Most pages do not want to know, and set very many attributes.
+    if !crate::csp::is_ruled(vm, n) {
+        return conv::text(vm, value);
+    }
+    let Some((kind, sink)) = known(vm) else {
+        return conv::text(vm, value);
+    };
+    let of = crate::page::wrap(vm, n);
+    vm.root(of);
+    comply_as(vm, of, value, kind, &sink)
+}
+/// The interface that policies know a script element by.
+fn script_name(vm: &mut Vm, n: NodeId) -> &'static str {
+    match page(vm).dom.is_html(n, &local_name!("script")) {
+        true => "HTMLScriptElement",
+        false => "SVGScriptElement",
+    }
+}
+/// The text that a script element is given by its property `by`. Whoever sets
+/// it has to say so afterwards, with [`vouch`].
+pub fn comply_script(vm: &mut Vm, n: NodeId, v: Value, by: &str) -> Res<Text> {
+    if !crate::csp::is_ruled(vm, n) {
+        return conv::text(vm, v);
+    }
+    let of = crate::page::wrap(vm, n);
+    vm.root(of);
+    let sink = format!("{} {by}", script_name(vm, n));
+    comply_as(vm, of, v, Kind::Script, &sink)
+}
+/// The text that a script element has now is one that its page has looked at,
+/// or that came with the page.
+pub fn vouch(vm: &mut Vm, n: NodeId) {
+    if crate::csp::is_ruled(vm, n) {
+        let p = page(vm);
+        let text = p.dom.child_text(n);
+        p.part::<Vouched>().0.insert(n, text);
+    }
+}
+/// The text of a script element that is about to run, by the rules of the page.
+/// `None` when it may not.
+pub fn comply_running(vm: &mut Vm, n: NodeId, text: Text) -> Res<Option<Text>> {
+    if !crate::csp::is_ruled(vm, n) || !crate::csp::wants_looked(vm) {
+        return Ok(Some(text));
+    }
+    let known = page(vm).part::<Vouched>().0.get(&n);
+    if known.map_or(text.is_empty(), |t| *t == text) {
+        return Ok(Some(text));
+    }
+    let sink = format!("{} text", script_name(vm, n));
+    match text_for(vm, Markup::plain(text), Kind::Script, &sink) {
+        Ok(text) => Ok(Some(text)),
+        Err(t) if t.is_stopped() => Err(t),
+        Err(_) => Ok(None),
+    }
+}
+/// Whether a script may make another of a text, with `eval` and the like. This
+/// is what the engine asks. A policy may look at the text, but not change it:
+/// it has been put together already.
+pub fn may_make(vm: &mut Vm, what: &Making) -> Res<bool> {
+    if crate::csp::is_asked(vm) || !crate::csp::has_rules_here(vm) {
+        return Ok(true);
+    }
+    let text = Text::from(what.whole(vm));
+    if !what.is_vouched && crate::csp::wants_looked(vm) {
+        let sink = match what.params {
+            Some(_) => "Function",
+            None => "eval",
+        };
+        match text_for(vm, Markup::plain(text.clone()), Kind::Script, sink) {
+            Ok(same) if same == text => {}
+            Err(t) if t.is_stopped() => return Err(t),
+            _ => return Ok(false),
+        }
+    }
+    Ok(crate::csp::may_make(vm, &text.to_str()))
+}
+/// The text of a `TrustedScript`, which `eval` takes like a text.
+pub fn script_of(vm: &mut Vm, v: Value) -> Option<Value> {
+    let s = vm.host_data::<Seen>(v)?;
+    let text = (s.0 == Kind::Script as u32).then(|| s.1.clone())?;
+    Some(conv::value(vm, &text))
+}
+/// A `javascript:` address that the running window wants to send somebody to,
+/// by the rules of its page. `None` when it may not.
+pub fn comply_address(vm: &mut Vm, address: &str) -> Res<Option<String>> {
+    let code = address.split_once(':').map_or("", |x| x.1);
+    if !crate::csp::wants_looked(vm) {
+        return Ok(Some(address.into()));
+    }
+    let code = Markup::plain(code.into());
+    match text_for(vm, code, Kind::Script, "Location href") {
+        Ok(code) => {
+            let made = format!("javascript:{}", code.to_str());
+            Ok(crate::url::Url::parse(&made, None).map(|u| u.href()))
+        }
+        Err(t) if t.is_stopped() => Err(t),
+        Err(_) => Ok(None),
+    }
+}
+
 fn create(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(p) = vm.host_data::<Policy>(c.this) else {
         return illegal_this(vm);
@@ -332,7 +519,7 @@ fn create(vm: &mut Vm, c: &Call) -> Res<Value> {
     let first = conv::text(vm, args[0])?;
     args[0] = conv::value(vm, &first);
     vm.root(args[0]);
-    let made = vm.call(make, Value::NULL, &args)?;
+    let made = vm.call(make, Value::UNDEFINED, &args)?;
     vm.root(made);
     let t = match made.is_nullish() {
         true => Text::new(),
@@ -373,8 +560,15 @@ static FACTORY: Interface = Interface {
                 }
             }
             let is_usual = name.to_str() == "default";
+            let is_new = !page(vm).part::<Usual>().1.contains(&name);
+            if !crate::csp::may_have_policy(vm, &name.to_str(), is_new) {
+                return Err(vm.type_error("The page does not allow a policy of this name."));
+            }
             if is_usual && page(vm).part::<Usual>().0.is_some() {
                 return Err(vm.type_error("There is a default policy already."));
+            }
+            if is_new {
+                page(vm).part::<Usual>().1.insert(name.clone());
             }
             let p = new_object(vm, &POLICY, Policy(name, all));
             if is_usual {
@@ -387,11 +581,19 @@ static FACTORY: Interface = Interface {
         op("isScriptURL", 1, is_seen).with(2),
         op("getAttributeType", 2, |vm, c| {
             let (tag, name) = names(vm, c)?;
-            Ok(match (&*tag, &*name) {
-                ("iframe", "srcdoc") => vm.new_str("TrustedHTML"),
-                ("script", "src") => vm.new_str("TrustedScriptURL"),
-                (_, n) if n.starts_with("on") && n.len() > 2 => vm.new_str("TrustedScript"),
-                _ => Value::NULL,
+            let mut space = |i: usize| -> Res<Namespace> {
+                let v = c.arg(vm, i);
+                let ns = match v.is_undefined() {
+                    true => None,
+                    false => conv::text_or_null(vm, v)?,
+                };
+                Ok(Namespace::from(ns.unwrap_or_default().to_str()))
+            };
+            let (own, attr) = (space(2)?, space(3)?);
+            let own = if own.is_empty() { ns!(html) } else { own };
+            Ok(match attribute_kind((&own, &tag), (&attr, &name)) {
+                Some((kind, _)) => vm.new_str(KINDS[kind as usize].name),
+                None => Value::NULL,
             })
         }),
         op("getPropertyType", 2, |vm, c| {
@@ -416,6 +618,7 @@ fn names(vm: &mut Vm, c: &Call) -> Res<(String, String)> {
 }
 fn is_seen(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_single(vm, c, &FACTORY)?;
+    need(vm, c, 1)?;
     let v = c.arg(vm, 0);
     let is = vm.host_data::<Seen>(v).is_some_and(|s| s.0 == c.data);
     Ok(Value::bool(is))

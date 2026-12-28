@@ -64,17 +64,77 @@ update, stop and reopen the service to use the new build. Stopping the web
 service leaves separately configured queue, Sidekick, Sync and Birds
 processes alone.
 
-- **Reader** shows your connection and battery. Pick a saved reader here.
-- **Apps** uses the mounted reader or the selected reader over Wi-Fi.
-- **Send to Kobo** accepts files and article links and shows recent transfers.
-- **Settings** has display, sleep, wallpaper, Wi-Fi, time zone, dictionary,
-  update and backup controls for a saved reader.
+- **Reader** shows your connection, address and battery. Pick a saved reader
+  or add one by its Wi-Fi or Tailscale address if you already set it up.
+  Check the name and address on the Kobo before saving. Use **Check connection**
+  to run reader diagnostics.
+- **Apps** lets you search the catalog, see what's installed and filter for
+  updates. Check the destination before changing apps, especially if you
+  have another Kobo connected by USB.
+- **Send to Kobo** accepts dropped files and article links. You can queue a
+  book for later, review recent transfers and set up browser shortcuts.
+  When the Mac PDF helper is available, you can send a PDF as an EPUB.
+  Sending the original PDF keeps the page layout. If a book says
+  **Previously sent** after you removed it from the Kobo, use **Check and
+  resend** or run `kobo send FILE --to books --resend`. An identical copy is
+  left alone. A different file with the same name can be replaced.
+- **Reader Settings** has display, sleep, wallpaper, Wi-Fi, time zone,
+  dictionary, update and backup controls. Check release notes before
+  requesting an update. With a Kobo mounted over USB you can also manage
+  dictionaries, back up data and review repairs without Wi-Fi.
 - **Reader tools** has the Deck editor, app accounts, keys, certificates,
   imports, file exports and controls for Sidekick, Sync, Paperterm and Birds.
-  Select a tool and then an action. For folders and generated files, enter a
-  full path under your home folder. Give new output files a fresh name.
-- **Service** has the command reference, local diagnostics and login controls.
-- **Browsers** sets up the Send to Kobo extension.
+  Select a tool and then an action. Use **File Tools** to check a dictionary
+  or save an article or HTML file as an EPUB. For folders and generated files,
+  enter a full path under your home folder. Give new output files a fresh name.
+- **Service** has the command reference, version details, local diagnostics
+  and login controls.
+
+#### Reader preferences
+
+In **General**, pick a city and UTC offset or apply this computer’s time zone
+if your Kobo supports it. Dictionaries are available while Wi-Fi status loads.
+
+In **Display & Sleep**, choose a static picture or a dynamic scene. Use
+**Add wallpapers** for one or more JPEG or PNG files. Pictures with the
+same name are replaced. Open **Weather, Reading Life and agenda** to set or
+clear a weather location, favourite line or schedule. Weather sends the
+coordinates to Open-Meteo. An agenda is a tab-separated text file of up to
+64 KiB with a local date, time and event title on each line.
+
+#### Restore a backup
+
+Open **Backups** for the saved reader or **Restore** on the mounted Kobo.
+Close Cobalt on the reader. Leave the folder blank for the latest backup
+or enter the full path to a specific backup folder under your home folder.
+Choose **Preview Restore** and check the target and planned changes. The
+preview leaves reader data alone. Confirm **Restore** to back up the current
+data and replace it with the saved app data, accounts and settings.
+
+#### Working with files and connections
+
+Select multiple photos for Frame or page images for one Music Stand score.
+Name the pages in order (for example, `01.png`, `02.png`, `10.png`). Review
+the preview before sending. In Vault, review excluded folders and any notes
+that would be removed before replacing a collection.
+
+In **Fieldbook**, use **Inspect pack folder** or **Send pack with photos**
+for a folder containing `packs.v1`, `attribution.json` and pictures. For a
+single JSON file, use **Inspect pack** or **Send to reader**. Switching
+between related actions keeps the selected source while you stay on the
+same tool and reader.
+
+You can prepare files before saving a reader. In **Music Stand**, choose a
+recording or MIDI file, or use **Record microphone** and give the browser
+permission. Keep the tab visible and stop within five minutes. Leaving the
+panel or hiding the tab during capture discards the take. Choose **Make
+score** to pass it to the local CLI. To use audio from another application,
+choose a saved file. Direct capture from individual apps is available in
+the native Mac companion.
+
+The browser uses the CLI on this computer. Availability depends on the
+installed helpers and operating system. For interactive Paperterm sessions,
+run the command shown in the panel in a terminal on this computer.
 
 #### Deck, Flashcards and app accounts
 
@@ -91,6 +151,11 @@ Open **Reader tools → Flashcards** to import an Anki deck. A regular
 `.apkg` adds cards. A `.colpkg` or `collection.apkg` replaces every deck
 after confirmation and keeps your review log. After sending, open Flashcards
 on the Kobo, select your decks and tap **Start review**.
+
+Use **Collection tools** to preview a card by number or merge a deck into
+a copy of an existing collection. Choose a new output file under your
+home folder. With a Kobo mounted over USB, you can stage a collection or
+save the review log without pairing over Wi-Fi.
 
 **Search AnkiWeb** opens the shared deck catalog in a new tab.
 **Suggest decks from Downloads** offers new Anki files in the Downloads
@@ -114,6 +179,11 @@ output. Standard account forms come from `account::ACCOUNTS`.
 
 Run `node --test tools/kobo-ui*.mjs` and `cargo test -p kobo-cli --locked`.
 The panel tests compare the browser destinations with Swift’s panel ids.
+For actions that work before pairing, include the id in `offlineActions`
+and test it with no saved reader.
+With Playwright and its Chromium browser installed, run
+`node tools/kobo-ui-browser.cjs` for responsive navigation, reader selection,
+transfers and recovery with simulated devices. All requests are intercepted.
 Add a fixture that checks the actual arguments and rejected inputs for a new
 kind of operation.
 

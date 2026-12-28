@@ -176,11 +176,11 @@ pub fn editing_host(p: &Page, n: NodeId) -> Option<NodeId> {
     for a in std::iter::once(n).chain(p.dom.ancestors(n)) {
         match editable(p, a) {
             Some(true) => host = Some(a),
-            Some(false) => break,
+            Some(false) => return host,
             None => {}
         }
     }
-    host
+    crate::editing::designed_root(p, n).or(host)
 }
 fn editable(p: &Page, n: NodeId) -> Option<bool> {
     let e = p.dom.element(n)?;
@@ -268,16 +268,23 @@ fn hidden_by_style(p: &Page, n: NodeId, itself: bool) -> bool {
 }
 /// Whether something around a node keeps it from being touched at all.
 pub fn is_inert(p: &Page, n: NodeId) -> bool {
-    // An open modal dialog keeps the page behind it out of reach.
-    if let Some(d) = crate::dialog::top_modal(p) {
-        if !flat_ancestors(p, n).any(|a| a == d) {
+    // An open modal dialog keeps the page behind it out of reach, and is in
+    // reach itself whatever is around it.
+    let modal = crate::dialog::top_modal(p, p.dom.node(n).doc);
+    for a in flat_ancestors(p, n) {
+        if is_inert_itself(p, a) {
             return true;
         }
+        if Some(a) == modal {
+            return false;
+        }
     }
-    flat_ancestors(p, n).any(|a| {
-        p.dom.element(a).is_some_and(|e| e.name.ns == ns!(html))
-            && p.dom.has_attr(a, &local_name!("inert"))
-    })
+    modal.is_some()
+}
+/// Whether an element says so of itself.
+pub fn is_inert_itself(p: &Page, n: NodeId) -> bool {
+    p.dom.element(n).is_some_and(|e| e.name.ns == ns!(html))
+        && p.dom.has_attr(n, &local_name!("inert"))
 }
 
 /// Whether an element is of a kind that takes the focus without being told.
@@ -303,7 +310,7 @@ fn takes_focus(p: &Page, n: NodeId) -> bool {
         "audio" | "video" => has(local_name!("controls")),
         "summary" => is_details_summary(p, n),
         // By a script or when it opens, never by the Tab key.
-        "dialog" => has(local_name!("open")),
+        "dialog" => has(local_name!("open")) || crate::popover::is_open(p, n),
         _ => false,
     }
 }
@@ -417,6 +424,11 @@ pub fn follow_press(vm: &mut Vm, n: NodeId) -> Res<()> {
     let types = to.is_some_and(|t| crate::ui::takes_text(page(vm), t));
     set(vm, to, types)?;
     if to.is_none() {
+        // What had the focus is not where the person is any more.
+        let f = page(vm).part::<Focus>();
+        if f.at.is_none() {
+            f.from = Some(n);
+        }
         // The window itself has been pressed, if nothing in it.
         let p = page(vm);
         let own = crate::frame::frame_at(p, p.realm);
@@ -694,7 +706,8 @@ fn is_group_stop(p: &mut Page, n: NodeId) -> bool {
         .collect();
     let mut group = group
         .into_iter()
-        .filter(|&x| crate::html::form_owner(p, x) == form);
+        .filter(|&x| crate::html::form_owner(p, x) == form)
+        .filter(|&x| is_focusable(p, x));
     let group: Vec<NodeId> = group.by_ref().collect();
     if group.iter().any(|&x| crate::ui::is_checked(p, x)) {
         return false;
@@ -716,6 +729,20 @@ pub fn tab_order(p: &mut Page, from: Option<NodeId>) -> Vec<NodeId> {
         Stop(NodeId),
         Scope(NodeId),
     }
+    // A popover comes after the button that it was opened with, wherever it is.
+    let mut opened: HashMap<NodeId, NodeId> = HashMap::new();
+    for n in crate::popover::top_layer(p) {
+        let by = crate::popover::source(p, n);
+        let is_there = |&b: &NodeId| {
+            is_focusable(p, b)
+                && tab_index(p, b).is_none_or(|i| i >= 0)
+                && !flat_ancestors(p, b).any(|a| a == n)
+        };
+        if let Some(by) = by.filter(is_there) {
+            opened.insert(by, n);
+        }
+    }
+    let elsewhere: HashSet<NodeId> = opened.values().copied().collect();
     let mut out = Vec::new();
     let mut work = vec![Work::Scope(p.doc())];
     while let Some(w) = work.pop() {
@@ -732,6 +759,9 @@ pub fn tab_order(p: &mut Page, from: Option<NodeId>) -> Vec<NodeId> {
         open.reverse();
         while let Some(n) = open.pop() {
             let Some(e) = p.dom.element(n) else { continue };
+            if elsewhere.contains(&n) {
+                continue;
+            }
             let own = tab_index(p, n);
             let is_slot = e.name.ns == ns!(html) && e.name.local == local_name!("slot");
             if e.shadow.is_some() || is_slot {
@@ -761,6 +791,12 @@ pub fn tab_order(p: &mut Page, from: Option<NodeId>) -> Vec<NodeId> {
         }
         found.sort_by_key(|f| turns[&f.1]);
         for (i, n, scope) in found.into_iter().rev() {
+            if let Some(&over) = opened.get(&n) {
+                work.push(Work::Scope(over));
+                if tab_index(p, over).is_some_and(|i| i >= 0) && is_focusable(p, over) {
+                    work.push(Work::Stop(over));
+                }
+            }
             if scope {
                 work.push(Work::Scope(n));
                 let stops = i >= 0 || from == Some(n);
@@ -819,7 +855,13 @@ pub fn tab(vm: &mut Vm, back: bool) -> Res<bool> {
                     continue;
                 }
             }
-            vm.in_realm(r, |vm| set(vm, next, true))?;
+            vm.in_realm(r, |vm| {
+                set(vm, next, true)?;
+                if now(page(vm)) == next {
+                    come_into_sight(vm, n);
+                }
+                Ok(())
+            })?;
             return Ok(true);
         }
         let Some(n) = crate::frame::frame_at(p, r).filter(|&n| crate::frame::is_inside(p, n))
@@ -846,8 +888,7 @@ fn tab_stop(p: &mut Page, from: Option<NodeId>, back: bool) -> Option<NodeId> {
         (Some(i), _) => order.get(i + 1).copied(),
         (None, Some(f)) => {
             // The nearest one after the place the person was at, or before it.
-            let dom = &p.dom;
-            let place = |n: NodeId| dom.order(n, f);
+            let place = |n: NodeId| order_across(&p.dom, n, f);
             if back {
                 order
                     .iter()
@@ -866,8 +907,40 @@ fn tab_stop(p: &mut Page, from: Option<NodeId>, back: bool) -> Option<NodeId> {
     }
 }
 
+/// Which of two nodes comes first, also when one is in a shadow tree that the
+/// other is not in. What is in there comes right after its host.
+fn order_across(dom: &kobo_dom::Dom, a: NodeId, b: NodeId) -> std::cmp::Ordering {
+    let out = |mut n: NodeId| {
+        let mut all = vec![(dom.root(n), n)];
+        while let Some(s) = all.last().and_then(|x| dom.shadow(x.0)) {
+            n = s.host;
+            all.push((dom.root(n), n));
+        }
+        all
+    };
+    let (up_a, up_b) = (out(a), out(b));
+    for (i, x) in up_a.iter().enumerate() {
+        if let Some(j) = up_b.iter().position(|y| y.0 == x.0) {
+            // Both are in the same one when neither is further in.
+            return dom.order(x.1, up_b[j].1).then(i.cmp(&j));
+        }
+    }
+    dom.order(a, b)
+}
+
 // ---- What scripts see ----
 
+/// Something that is reached by the keyboard comes into sight.
+pub fn come_into_sight(vm: &mut Vm, n: NodeId) {
+    // Where the next letter goes in a field may well be the part of it that is
+    // out of sight.
+    let rest = match crate::ui::takes_text(page(vm), n) {
+        true => crate::boxes::scroll::Rest::CenterIfCut,
+        false => crate::boxes::scroll::Rest::CenterIfHidden,
+    };
+    crate::boxes::scroll::into_view(vm, n, [rest; 2], false);
+    crate::ui::want_shown(vm, n);
+}
 /// `focus()`, `blur()`, `tabIndex` and `autofocus`, which HTML, SVG and MathML
 /// elements share.
 pub static ATTRS: &[Attr] = &[
@@ -906,7 +979,12 @@ pub static ATTRS: &[Attr] = &[
 ];
 pub static METHODS: &[Method] = &[
     op("focus", 0, |vm, c| {
-        let n = this_element(vm, c)?;
+        let mut n = this_element(vm, c)?;
+        // A label passes it on to what it is for.
+        let p = page(vm);
+        if p.dom.is_html(n, &local_name!("label")) && tab_index(p, n).is_none() {
+            n = crate::forms::controlled(&p.dom, n).unwrap_or(n);
+        }
         let options = c.arg(vm, 0);
         let still = conv::member_bool(vm, options, "preventScroll", false)?;
         let visible = conv::member(vm, options, "focusVisible")?.map(|v| vm.truthy(v));
@@ -927,14 +1005,7 @@ pub static METHODS: &[Method] = &[
                 || crate::ui::takes_text(p, to)
         });
         if focus(vm, n, visible)? && !still {
-            // Where the next letter goes in a field may well be the part of
-            // it that is out of sight.
-            let rest = match crate::ui::takes_text(page(vm), n) {
-                true => crate::boxes::scroll::Rest::CenterIfCut,
-                false => crate::boxes::scroll::Rest::CenterIfHidden,
-            };
-            crate::boxes::scroll::into_view(vm, n, [rest; 2], false);
-            crate::ui::want_shown(vm, n);
+            come_into_sight(vm, n);
         }
         Ok(Value::UNDEFINED)
     }),
@@ -983,7 +1054,7 @@ pub const ACTIVE: Attr = ro("activeElement", |vm, c| {
         found = dom.shadow(top).map(|s| s.host);
     }
     if found.is_none() && dom.document(root).is_some() {
-        found = dom.body(root).or_else(|| dom.document_element(root));
+        found = dom.body(root);
     }
     Ok(wrap_or_null(vm, found))
 });

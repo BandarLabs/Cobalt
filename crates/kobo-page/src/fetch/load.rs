@@ -10,7 +10,8 @@
 use super::headers::{self, List};
 use super::{data, policy};
 use crate::cookies::Owner;
-use crate::net::{Arrival, Head, Rank, Request as Exchange};
+pub use crate::net::Mode;
+use crate::net::{Arrival, Head, Rank, Request as Exchange, Site};
 use crate::page::{page, Part};
 use crate::url::Url;
 use kobo_js::{Marker, Res, Value, Vm};
@@ -20,13 +21,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Mode {
-    Navigate,
-    SameOrigin,
-    NoCors,
-    Cors,
-}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Credentials {
     Omit,
@@ -159,6 +153,8 @@ struct Load {
     ask: Ask,
     /// The page's origin.
     origin: String,
+    /// The site in front where the page stands in a frame of another one.
+    around: String,
     page: String,
     secure: bool,
     urls: Vec<Url>,
@@ -225,14 +221,17 @@ pub fn base64(s: &[u8]) -> String {
 
 impl Load {
     fn new(vm: &mut Vm, mut ask: Ask) -> Load {
-        let page = crate::windows::address(vm);
+        let secure = crate::windows::address(vm).starts_with("https:");
+        let p = page(vm);
+        let page = p.document.map(|doc| crate::windows::spoken_of(p, doc));
+        let around = crate::asker::kept_for(p, p.realm, String::new());
         if ask.policy.is_empty() {
             ask.policy = policy::of_page(vm);
         }
-        let secure = page.starts_with("https:");
         Load {
             origin: crate::handler::page_origin(vm),
-            page,
+            around,
+            page: page.unwrap_or_default(),
             secure,
             urls: vec![ask.url.clone()],
             ask,
@@ -247,6 +246,11 @@ impl Load {
     }
     fn is_own(&self) -> bool {
         self.here().origin() == self.origin
+    }
+    /// Whom a site gives leave. What it has said to one page is not for the same
+    /// one in a frame elsewhere, which could tell from it who was where.
+    fn asker(&self) -> String {
+        self.origin_text() + &self.around
     }
     /// The origin as other sites are told it. It is lost when a site other
     /// than the page's own sent the request on to a third.
@@ -265,6 +269,11 @@ impl Load {
     fn was_elsewhere(&self) -> bool {
         let owner = Owner::of(self.here());
         self.urls.iter().any(|u| Owner::of(u) != owner)
+    }
+    /// How far the farthest of the addresses on the way is.
+    fn farthest(&self) -> Site {
+        let all = self.urls.iter().map(|u| Site::between(&self.origin, u));
+        all.max().unwrap_or_default()
     }
     fn sends_credentials(&self) -> bool {
         match self.ask.credentials {
@@ -301,6 +310,12 @@ impl Load {
         if url.port.is_some_and(|p| BAD_PORTS.contains(&p)) {
             return Err("the port is not allowed".into());
         }
+        let r = vm.realm();
+        if let Some(safe) = crate::safe::instead(page(vm), r, &url, false) {
+            self.urls.pop();
+            self.urls.push(safe);
+            return self.next(vm);
+        }
         let sent_on = self.urls.len() > 1;
         let what = match self.ask.initiator {
             "css" => crate::csp::What::Font,
@@ -316,7 +331,7 @@ impl Load {
         if !allowed {
             return Err("the page's own rules do not allow the address".into());
         }
-        if self.secure && !is_trustworthy(&url) {
+        if crate::safe::refuses(page(vm), r, &url) {
             return Err("a secure page cannot load from an address that is not".into());
         }
         if self.ask.keepalive && self.ask.body.is_some() {
@@ -436,6 +451,14 @@ impl Load {
             sent_on: self.was_elsewhere(),
             report: self.ask.keepalive,
             initiator: self.ask.initiator,
+            mode: self.ask.mode,
+            dest: if self.ask.initiator == "css" {
+                "font"
+            } else {
+                ""
+            },
+            site: self.farthest(),
+            is_own_affair: true,
             ..Exchange::default()
         }
     }
@@ -471,23 +494,17 @@ impl Load {
             list.push(("Origin".into(), self.origin_text()));
         } else if !matches!(method, "GET" | "HEAD") {
             let hide = self.ask.mode != Mode::Cors
-                && match self.ask.policy {
-                    "no-referrer" => true,
-                    "same-origin" => !self.is_own(),
-                    ""
-                    | "no-referrer-when-downgrade"
-                    | "strict-origin"
-                    | "strict-origin-when-cross-origin" => {
-                        self.secure && !is_trustworthy(self.here())
-                    }
-                    _ => false,
-                };
+                && policy::hides_origin(self.ask.policy, (&self.origin, self.secure), self.here());
             let origin = if hide {
                 "null".into()
             } else {
                 self.origin_text()
             };
             list.push(("Origin".into(), origin));
+        }
+        // A part of something packed could not be unpacked.
+        if headers::get(&self.ask.headers, "range").is_some() {
+            list.push(("Accept-Encoding".into(), "identity".into()));
         }
     }
 
@@ -507,7 +524,7 @@ impl Load {
         let has = |what: What| {
             leaves.iter().any(|l| {
                 l.what == what
-                    && l.origin == self.origin_text()
+                    && l.origin == self.asker()
                     && l.url == bare(self.here())
                     && l.credentials == (self.ask.credentials == Credentials::Include)
             })
@@ -533,6 +550,9 @@ impl Load {
             url: bare(self.here()),
             headers: list,
             rank: self.ask.rank,
+            mode: Mode::Cors,
+            site: self.farthest(),
+            is_own_affair: true,
             ..Exchange::default()
         }
     }
@@ -568,10 +588,11 @@ impl Load {
             }
         }
         let age = headers::get(&head.headers, "access-control-max-age");
-        let age = age.and_then(|a| a.trim().parse().ok()).unwrap_or(5);
-        let until = page(vm).tasks.now() + Duration::from_secs(std::cmp::min(age, 7200));
+        let age = age.and_then(|a| a.trim().parse::<i64>().ok()).unwrap_or(5);
+        let age = u64::try_from(age.min(7200)).unwrap_or(0);
+        let until = page(vm).tasks.now() + Duration::from_secs(age);
         let new = |what| Leave {
-            origin: self.origin_text(),
+            origin: self.asker(),
             url: bare(self.here()),
             credentials: include,
             until,
@@ -706,10 +727,8 @@ impl Load {
         if next.origin() != here.origin() {
             headers::remove(&mut self.ask.headers, "authorization");
         }
-        if let Some(p) = headers::get(&head.headers, "referrer-policy") {
-            if let Some(p) = policy::of_header(&p) {
-                self.ask.policy = p;
-            }
+        if let Some(p) = policy::of_answer(&head.headers) {
+            self.ask.policy = p;
         }
         self.urls.push(next);
         self.allowed = false;

@@ -86,6 +86,9 @@ mod mending;
 pub mod messaging;
 pub mod misc;
 pub mod modules;
+mod mouse;
+#[cfg(test)]
+mod mouse_tests;
 mod navigation;
 pub mod net;
 pub mod node;
@@ -104,6 +107,7 @@ pub mod reflect;
 pub mod resize;
 #[cfg(test)]
 mod rest_tests;
+pub mod safe;
 pub mod sanitizer;
 pub mod scene;
 pub mod scheduler;
@@ -133,6 +137,9 @@ mod url_pattern;
 #[cfg(test)]
 mod use_tests;
 pub mod viewport;
+pub mod whole;
+#[cfg(test)]
+mod whole_tests;
 pub mod window;
 pub mod windows;
 pub mod workers;

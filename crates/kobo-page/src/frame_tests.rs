@@ -216,6 +216,21 @@ fn without_windows_of_its_own_the_program_is_asked_to_go_there() {
 }
 
 #[test]
+fn an_empty_window_that_a_form_opens_hears_of_the_page_what_the_page_lets_it() {
+    let mut p = opening(
+        "document.body.insertAdjacentHTML('beforeend',
+            '<form id=f action=about:blank target=more></form>'); f.submit()",
+    );
+    let said = "open('', f.target).document.referrer";
+    assert_eq!(ask(&mut p, said), "https://example.com/");
+    let quiet = "document.head.insertAdjacentHTML('beforeend',
+        '<meta name=referrer content=no-referrer>'); f.target = 'quiet'; f.submit()";
+    ask(&mut p, quiet);
+    settle(&mut p);
+    assert_eq!(ask(&mut p, said), "");
+}
+
+#[test]
 fn an_opened_window_reaches_its_opener_until_it_is_closed() {
     let mut p = opening("w = open('/other', 'more', 'width=300,height=200')");
     let script = "[w.opener === window, w.top === w, w.name, w.document.body.innerText.trim(),
@@ -394,4 +409,27 @@ fn a_borrowed_function_tells_nothing_of_a_page_of_another_site() {
         return said(other).join() + ' | ' + said(own).length;
     })()";
     assert_eq!(ask(&mut p, script), " | 8");
+}
+
+#[test]
+fn a_frame_in_a_sandboxed_page_is_in_its_sandbox_too() {
+    let body = "<script>var heard = []; onmessage = e => heard.push(e.data)</script>
+        <iframe sandbox=allow-scripts srcdoc=\"<iframe src=/near></iframe>\"></iframe>";
+    let inner = "<script>top.postMessage(origin, '*')</script>";
+    let (mut p, _) = shown(Frames::All, body, inner);
+    assert_eq!(ask(&mut p, "heard.join()"), "null");
+}
+
+#[test]
+fn an_empty_frame_knows_the_page_around_it_and_does_not_speak_for_it() {
+    let (mut p, _) = shown(Frames::All, "<iframe id=a></iframe>", "");
+    let script = "a.contentDocument.referrer";
+    assert_eq!(ask(&mut p, script), "https://example.com/");
+    let page = p.page();
+    let doc = crate::frame::documents(page).next().expect("one frame");
+    assert_eq!(crate::windows::spoken_of(page, doc), "");
+    assert_eq!(
+        crate::windows::address_of(page, doc),
+        "https://example.com/"
+    );
 }

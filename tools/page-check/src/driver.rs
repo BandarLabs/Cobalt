@@ -1,6 +1,7 @@
 //! Acting on a page the way the tests' own driver asks for it, through the
 //! functions a program uses.
 
+use kobo_dom::NodeId;
 use kobo_js::{Call, Res, Value, Vm};
 use kobo_page::conv;
 use kobo_page::cookies::Jar;
@@ -25,6 +26,9 @@ impl Shell for Cookies {
             .set(url, line, true);
     }
     fn sockets(&mut self) -> bool {
+        true
+    }
+    fn may_fill(&mut self) -> bool {
         true
     }
 }
@@ -59,6 +63,29 @@ pub fn act(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(promise.into())
 }
 
+/// What a script says of a place in a frame, as a place in the whole window.
+fn place(vm: &mut Vm, named: Option<NodeId>, mut at: (f64, f64)) -> (f64, f64) {
+    let p = page(vm);
+    let mut doc = named.map(|n| p.dom.node(n).doc);
+    while let Some(f) = doc.and_then(|d| kobo_page::frame::around(p, d)) {
+        let shows = kobo_page::intersection::root_rect(p, Some(f));
+        at = (at.0 + shows.x, at.1 + shows.y);
+        doc = Some(p.dom.node(f).doc);
+    }
+    at
+}
+/// What is at a place. Something without a box or a size is never found by its
+/// place, and stays what the test named.
+fn hit(vm: &mut Vm, named: Option<NodeId>, at: (f64, f64)) -> Option<NodeId> {
+    let own = kobo_page::layout::element(page(vm), named?);
+    let p = page(vm);
+    let is_all = named.is_some_and(|n| p.dom.document_element(p.dom.node(n).doc) == named);
+    if !is_all && own.is_none_or(|b| b.border.width * b.border.height == 0.0) {
+        return named;
+    }
+    kobo_page::geometry::hit(vm, named, at).or(named)
+}
+
 fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
     let arg = |i: usize| job.get(i).copied().unwrap_or(Value::UNDEFINED);
     let what = vm.to_text(arg(0))?;
@@ -74,8 +101,13 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
         }
         "move" => {
             let id = vm.to_int32(arg(1))?;
-            let under = conv::as_node(vm, arg(2));
             let at = (number(vm, 3)?, number(vm, 4)?);
+            // What a test names may be covered by something, or stand for
+            // something in its own tree. Without a layout there is only the
+            // name.
+            let named = conv::as_node(vm, arg(2));
+            let at = place(vm, named, at);
+            let under = hit(vm, named, at);
             ui::pointer_move(vm, id, under, at)?;
         }
         "down" | "up" => {
@@ -97,6 +129,8 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
         "click" => {
             let n = conv::element(vm, arg(1))?;
             let at = (number(vm, 2)?, number(vm, 3)?);
+            let at = place(vm, Some(n), at);
+            let n = hit(vm, Some(n), at).unwrap_or(n);
             ui::click(vm, n, at)?;
         }
         "focus" => {
@@ -129,7 +163,11 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             let n = conv::element(vm, arg(1))?;
             let at = (number(vm, 2)?, number(vm, 3)?);
             let by = (number(vm, 4)?, number(vm, 5)?);
-            ui::wheel(vm, n, at, by)?;
+            let at = place(vm, Some(n), at);
+            let n = hit(vm, Some(n), at).unwrap_or(n);
+            if ui::wheel(vm, n, at, by)? {
+                kobo_page::boxes::scroll::by_wheel(vm, n, by);
+            }
         }
         _ => {}
     }

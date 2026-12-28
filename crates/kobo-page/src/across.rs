@@ -146,6 +146,9 @@ fn view(vm: &mut Vm, of: RealmId, place: bool) -> Res<Obj> {
     vm.root(o.into());
     if place {
         let set = function(vm, "set href", 1, go, of, 0);
+        // That there is nothing to read it with is for all to see, and trying
+        // to all the same is refused.
+        vm.unread = Some(unread);
         accessor(vm, o, "href", Value::UNDEFINED, set);
         let f = function(vm, "replace", 1, go, of, 1);
         vm.def_value(o, "replace", f, attr::C);
@@ -185,6 +188,13 @@ fn number(vm: &Vm, c: &Call, i: usize) -> u32 {
     vm.captured(c, i).as_num().unwrap_or(0.0) as u32
 }
 
+/// What reading a property gives that can only be written.
+fn unread(vm: &mut Vm, of: Value) -> Res<Value> {
+    match place_of(vm, of) {
+        Some(_) => Err(refused(vm)),
+        None => Ok(Value::UNDEFINED),
+    }
+}
 fn is_place(vm: &mut Vm, o: Obj) -> bool {
     let place = page(vm).claim_class(PLACE);
     matches!(vm.heap.obj(o).kind, Kind::Page { class, .. } if class == place)

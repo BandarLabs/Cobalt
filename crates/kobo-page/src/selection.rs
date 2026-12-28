@@ -435,13 +435,22 @@ pub fn is_unseen(dom: &Dom, n: NodeId) -> bool {
 }
 fn to_string(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c)?;
-    let t = selected_text(vm);
+    // What is marked in a field is what the person sees as marked.
+    let p = page(vm);
+    let field = crate::field::focused(p);
+    let mut t = field.map_or_else(Text::new, |n| crate::field::marked(p, n));
+    if t.is_empty() {
+        t = selected_text(vm);
+    }
     Ok(conv::value(vm, &t))
 }
 /// Whether a page keeps the text of a node from being marked and copied, which
 /// it does for signs and buttons that stand among the words. Pressing them is
 /// another matter.
 pub fn is_kept_out(vm: &mut Vm, n: NodeId) -> bool {
+    if crate::focus::is_inert(page(vm), n) {
+        return true;
+    }
     let id = props::id("user-select");
     let mut at = Some(n);
     while let Some(e) = at {

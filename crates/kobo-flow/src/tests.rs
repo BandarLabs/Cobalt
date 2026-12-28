@@ -1256,6 +1256,26 @@ fn a_flexible_box_in_a_line_stands_on_the_lower_edge_of_an_item_without_text() {
 }
 
 #[test]
+fn an_empty_block_that_keeps_a_line_is_as_tall_as_one() {
+    let mut p = Page::new(block());
+    let kept = |line_height| Style {
+        keeps_line: true,
+        line_height,
+        ..block()
+    };
+    let set = p.add(p.root, kept(Some(30.0)));
+    let free = p.add(p.root, kept(None));
+    let small = Style {
+        size: [Len::Auto, Len::Px(5.0)],
+        ..kept(None)
+    };
+    let small = p.add(p.root, small);
+    assert_eq!(p.at(set)[3], 30.0);
+    assert!(p.at(free)[3] > 5.0);
+    assert_eq!(p.at(small)[3], 5.0);
+}
+
+#[test]
 fn an_empty_block_stands_below_its_upper_margin_only() {
     let mut p = Page::new(block());
     let a = p.add(p.root, sized(10.0, 10.0));
