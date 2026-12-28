@@ -8,13 +8,13 @@ use crate::sound::{Heard, Now, Sound, Stream};
 use std::rc::Rc;
 use std::time::Duration;
 
-struct Screen;
+pub(crate) struct Screen;
 impl Shell for Screen {
     fn films(&mut self) -> bool {
         true
     }
 }
-fn bytes(b: &[u8]) -> String {
+pub(crate) fn bytes(b: &[u8]) -> String {
     format!("new Uint8Array({b:?})")
 }
 /// A page whose script has begun a film, and has these pieces at hand.
@@ -55,7 +55,7 @@ fn film() -> LivePage {
     p.run(Duration::from_secs(1));
     p
 }
-fn does(p: &mut LivePage, js: &str) -> String {
+pub(crate) fn does(p: &mut LivePage, js: &str) -> String {
     let v = p.eval(js).unwrap_or_else(|e| panic!("{js}: {e:?}"));
     p.run(Duration::from_secs(1));
     v

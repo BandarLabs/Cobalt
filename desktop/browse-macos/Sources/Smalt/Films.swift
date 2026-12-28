@@ -37,6 +37,30 @@ final class Films {
         aside = [:]
         all.values.forEach { $0.end() }
         all = [:]
+        (rings, ringOf) = ([:], [:])
+    }
+
+    /// The keys that a page has, by the number of their set, and the set that
+    /// each film is opened with.
+    private var rings: [UInt32: KeyRing] = [:], ringOf: [UInt32: UInt32] = [:]
+    private func hearOfKeys(_ of: UInt32, _ verb: String, _ m: Msg) {
+        func ring(_ set: UInt32) -> KeyRing {
+            if let r = rings[set] { return r }
+            let r = KeyRing { [weak self] session, what, more in self?.page?.hand("a", [Data("\(session)".utf8), Data(what.utf8), more]) }
+            rings[set] = r
+            return r
+        }
+        let set = UInt32(m.text(2)) ?? 0
+        switch verb {
+        case "k-seller" where m.fields.count == 3: ring(of).seller = m.fields[2]
+        case "k-ask" where m.fields.count == 5: ring(set).ask(of, name: m.fields[3], data: m.fields[4])
+        case "k-answer" where m.fields.count == 3: rings.values.forEach { $0.answer(of, m.fields[2]) }
+        case "k-close": rings.values.forEach { $0.close(of) }
+        case "k-for":
+            ringOf[of] = set
+            (all[of] as? LockedFilm)?.keys = set == 0 ? nil : ring(set)
+        default: break
+        }
     }
     var isLoud: Bool { all.values.contains { $0.isLoud } }
     #if CHECKS
@@ -73,13 +97,22 @@ final class Films {
             if all[node]?.box.superview == nil { page?.placeFilms() }
             return
         }
+        if verb.hasPrefix("k-") { return hearOfKeys(node, verb, m) }
+        if verb == "track", let film = all[node] as? StreamFilm, m.fields.last?.count == 16 {
+            // What is locked only the player of the system can open.
+            let locked = LockedFilm(film, of: self)
+            film.end()
+            locked.keys = rings[ringOf[node] ?? 0]
+            all[node] = locked
+            page?.placeFilms()
+        }
         if verb == "stream" {
             all.removeValue(forKey: node)?.end()
             guard all.count < Self.most else { return tell(node, "unplayable") }
             all[node] = StreamFilm(node, of: self)
         }
         guard let film = all[node] else { return }
-        if let stream = film as? StreamFilm, stream.hear(verb, m) { return }
+        if let pieces = film as? InPieces, pieces.hear(verb, m) { return }
         switch verb {
         case "play": film.play(from: m.number(4))
         // Without a place it goes on from where it is.
@@ -125,7 +158,7 @@ final class FilmView: AVPlayerView {
 class Film: NSObject {
     let node: UInt32
     let box: FilmBox
-    fileprivate(set) var volume = 1.0, rate = 1.0
+    var volume = 1.0, rate = 1.0
     private(set) weak var owner: Films?
     private(set) var isLoud = false
     /// Whether it is the page that asks for our own bar on it.
@@ -180,33 +213,21 @@ final class Drawing: Film {
     }
 }
 
-/// One whose file the system fetches by itself.
-final class FileFilm: Film {
-    let url: URL
+/// One that the system plays with everything that belongs to it.
+class PlayerFilm: Film {
     let player: AVPlayer
     private let view = FilmView()
-    private var watches: [NSKeyValueObservation] = []
+    private var watches: [NSKeyValueObservation] = [], of: [NSKeyValueObservation] = []
     private var clock: Any?
     private var floats: AVPictureInPictureController?
-    private var isWanted = false
-    private var last = ""
+    var isWanted = false
+    private(set) var last = ""
+    /// The second of the film that the player counts from.
+    var begins: Double { 0 }
+    var seconds: Double { let at = player.currentTime().seconds; return at.isFinite ? at + begins : begins }
 
-    fileprivate init(_ node: UInt32, _ url: URL, cookies: String, agent: String, of owner: Films) {
-        self.url = url
-        let own = cookies.components(separatedBy: "; ").compactMap { one -> HTTPCookie? in
-            guard let at = one.firstIndex(of: "=") else { return nil }
-            return HTTPCookie(properties: [
-                .name: String(one[..<at]), .value: String(one[one.index(after: at)...]),
-                .domain: url.host ?? "", .path: "/", .secure: "TRUE",
-            ])
-        }
-        let asset = AVURLAsset(url: url, options: [
-            AVURLAssetHTTPCookiesKey: own, AVURLAssetHTTPUserAgentKey: agent,
-            // Nothing that a film names may lead to a file on this computer.
-            AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidRemoteReferenceToLocal.rawValue,
-        ])
-        let item = AVPlayerItem(asset: asset)
-        player = AVPlayer(playerItem: item)
+    init(_ node: UInt32, _ player: AVPlayer = AVPlayer(), of owner: Films) {
+        self.player = player
         super.init(node, view, of: owner)
         view.player = player
         view.controlsStyle = .none
@@ -215,26 +236,40 @@ final class FileFilm: Film {
         view.updatesNowPlayingInfoCenter = false
         view.wantsLayer = true
         watches = [
-            item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { self?.status(i) } },
-            item.observe(\.presentationSize) { [weak self] i, _ in
-                DispatchQueue.main.async { if i.status == .readyToPlay { self?.say("ready") } }
-            },
             player.observe(\.timeControlStatus) { [weak self] _, _ in DispatchQueue.main.async { self?.moves() } },
             player.observe(\.isMuted) { [weak self] _, _ in DispatchQueue.main.async { self?.hears() } },
         ]
-        let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(ended), name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
-        center.addObserver(self, selector: #selector(failed), name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
         clock = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] _ in
             guard let self, self.player.timeControlStatus == .playing else { return }
             self.say("playing")
         }
     }
+    func show(_ item: AVPlayerItem) {
+        watch(item)
+        player.replaceCurrentItem(with: item)
+    }
+    /// Hears from now on how this one is doing.
+    func watch(_ item: AVPlayerItem) {
+        unwatch()
+        let center = NotificationCenter.default
+        of = [
+            item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { self?.status(i) } },
+            item.observe(\.presentationSize) { [weak self] i, _ in
+                DispatchQueue.main.async { if i.status == .readyToPlay { self?.say("ready") } }
+            },
+        ]
+        center.addObserver(self, selector: #selector(ended), name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+        center.addObserver(self, selector: #selector(failed), name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+    }
+    func unwatch() {
+        of = []
+        NotificationCenter.default.removeObserver(self)
+    }
     override func end() {
+        unwatch()
         watches = []
         if let clock { player.removeTimeObserver(clock) }
         clock = nil
-        NotificationCenter.default.removeObserver(self)
         player.pause()
         player.replaceCurrentItem(with: nil)
         view.player = nil
@@ -243,8 +278,11 @@ final class FileFilm: Film {
 
     override var hasBar: Bool { didSet { if hasBar != oldValue { (view.hasBar, view.controlsStyle) = (hasBar, hasBar ? .inline : .none) } } }
     override func fit(_ how: AVLayerVideoGravity) { view.videoGravity = how }
-    override func pause() { player.pause() }
-    override var state: String { "\(player.timeControlStatus.rawValue)@\(String(format: "%.1f", player.currentTime().seconds))" }
+    override func pause() {
+        isWanted = false
+        player.pause()
+    }
+    override var state: String { "\(player.timeControlStatus.rawValue)@\(String(format: "%.1f", seconds))" }
 
     override func float() {
         guard AVPictureInPictureController.isPictureInPictureSupported(), let layer = view.playerLayerInside else { return NSSound.beep() }
@@ -254,12 +292,12 @@ final class FileFilm: Film {
     }
     override func play(from: Double) {
         isWanted = true
-        if from.isFinite, abs(from - player.currentTime().seconds) > 0.3 { seek(from) }
+        if from.isFinite, abs(from - seconds) > 0.3 { seek(from) }
         player.playImmediately(atRate: Float(rate))
     }
     override func seek(_ to: Double) {
-        guard to.isFinite, to >= 0 else { return }
-        player.seek(to: CMTime(seconds: to, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        guard to.isFinite, to >= begins else { return }
+        player.seek(to: CMTime(seconds: to - begins, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
     override func tone() {
         player.volume = Float(volume)
@@ -271,7 +309,7 @@ final class FileFilm: Film {
     private func hears() {
         sounds(player.timeControlStatus == .playing && !player.isMuted && player.volume > 0)
     }
-    private func status(_ item: AVPlayerItem) {
+    func status(_ item: AVPlayerItem) {
         switch item.status {
         case .readyToPlay: say("ready")
         case .failed:
@@ -282,7 +320,7 @@ final class FileFilm: Film {
         default: break
         }
     }
-    private func moves() {
+    func moves() {
         hears()
         switch player.timeControlStatus {
         case .playing: say("playing")
@@ -290,15 +328,41 @@ final class FileFilm: Film {
         default: if last == "playing" || last == "waiting" { say("paused") }
         }
     }
-    @objc private func ended() { DispatchQueue.main.async { [weak self] in self?.say("ended") } }
-    @objc private func failed() { DispatchQueue.main.async { [weak self] in self?.say("lost") } }
+    @objc private func ended() { DispatchQueue.main.async { [weak self] in self?.isOver() } }
+    func isOver() { say("ended") }
+    @objc private func failed() { DispatchQueue.main.async { [weak self] in self?.isLost() } }
+    func isLost() { say("lost") }
 
-    private func say(_ now: String) {
+    func say(_ now: String) {
         last = now
-        guard let item = player.currentItem else { return }
-        let at = player.currentTime().seconds, long = item.duration
+        owner?.tell(node, now, ["\(seconds)"] + about(now))
+    }
+    /// How long it is, and how large.
+    func about(_ now: String) -> [String] {
+        guard let item = player.currentItem else { return ["", "0", "0"] }
+        let long = item.duration, size = item.presentationSize
         let length = long.isIndefinite && now != "waiting" ? "inf" : long.isNumeric ? "\(long.seconds)" : ""
-        let size = item.presentationSize
-        owner?.tell(node, now, ["\(at.isFinite ? at : 0)", length, "\(Int(size.width))", "\(Int(size.height))"])
+        return [length, "\(Int(size.width))", "\(Int(size.height))"]
+    }
+}
+
+/// One whose file the system fetches by itself.
+final class FileFilm: PlayerFilm {
+    let url: URL
+    fileprivate init(_ node: UInt32, _ url: URL, cookies: String, agent: String, of owner: Films) {
+        self.url = url
+        super.init(node, of: owner)
+        let own = cookies.components(separatedBy: "; ").compactMap { one -> HTTPCookie? in
+            guard let at = one.firstIndex(of: "=") else { return nil }
+            return HTTPCookie(properties: [
+                .name: String(one[..<at]), .value: String(one[one.index(after: at)...]),
+                .domain: url.host ?? "", .path: "/", .secure: "TRUE",
+            ])
+        }
+        show(AVPlayerItem(asset: AVURLAsset(url: url, options: [
+            AVURLAssetHTTPCookiesKey: own, AVURLAssetHTTPUserAgentKey: agent,
+            // Nothing that a film names may lead to a file on this computer.
+            AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidRemoteReferenceToLocal.rawValue,
+        ])))
     }
 }

@@ -1,5 +1,97 @@
 import AVKit
 
+/// A film that is told what there is of it piece by piece.
+protocol InPieces: Film {
+    /// What only such a film is told. False for anything else.
+    func hear(_ verb: String, _ m: Msg) -> Bool
+}
+/// The pictures or the sounds of such a film, as far as the page has them.
+final class Track {
+    /// As a page that is let to have this much is told, and somewhat more.
+    static let most = 512 << 20
+    /// How what follows is to be decoded, and how it is locked.
+    final class Kind {
+        let isPicture: Bool
+        let entry: Data
+        let scale: Int32
+        /// The name of the key.
+        let key: Data?
+        init?(_ m: Msg) {
+            guard m.fields.count == 8, !m.fields[5].isEmpty, m.fields[5].count < 1 << 18, let units = Int32(m.text(6)), units > 0 else { return nil }
+            (isPicture, entry, scale) = (m.number(3) == 1, m.fields[5], units)
+            key = m.fields[7].count == 16 ? m.fields[7] : nil
+        }
+        /// Whether nothing changes for a decoder from the one to the other.
+        func isLike(_ k: Kind) -> Bool { self === k || entry == k.entry && scale == k.scale }
+        private(set) lazy var format: CMFormatDescription? = entry.withUnsafeBytes { b in
+            let p = b.bindMemory(to: UInt8.self).baseAddress!
+            var format: CMFormatDescription?
+            _ = isPicture
+                ? CMVideoFormatDescriptionCreateFromBigEndianImageDescriptionData(allocator: nil, bigEndianImageDescriptionData: p, size: b.count, stringEncoding: CFStringGetSystemEncoding(), flavor: .isoFamily, formatDescriptionOut: &format)
+                : CMAudioFormatDescriptionCreateFromBigEndianSoundDescriptionData(allocator: nil, bigEndianSoundDescriptionData: p, size: b.count, flavor: .isoFamily, formatDescriptionOut: &format)
+            return format
+        }
+    }
+    struct Sample {
+        let decoded, shown, lasts: Int64
+        let isKey: Bool
+        let bytes: Data
+        /// Which parts of it are locked, as MP4 writes it. Empty for none.
+        let lock: Data
+        let kind: Kind
+        var end: Int64 { shown + lasts }
+    }
+    /// That of what comes next.
+    var kind: Kind
+    /// In the order in which they are decoded.
+    private(set) var all: [Sample] = []
+    private(set) var size = 0
+    init(_ k: Kind) { kind = k }
+
+    /// The first that is decoded at this time or later.
+    func place(_ time: Int64) -> Int {
+        var (low, high) = (0, all.count)
+        while low < high {
+            let half = (low + high) / 2
+            if all[half].decoded < time { low = half + 1 } else { high = half }
+        }
+        return low
+    }
+    /// Takes in what a message has, and says where it is now.
+    func put(_ m: Msg) -> Range<Int>? {
+        guard m.fields.count == 6, m.fields[3].count % 32 == 0, size + m.fields[4].count < Self.most else { return nil }
+        let (table, data, locks) = (m.fields[3], m.fields[4], m.fields[5])
+        var new: [Sample] = []
+        new.reserveCapacity(table.count / 32)
+        var at = data.startIndex, lock = locks.startIndex
+        table.withUnsafeBytes { t in
+            for row in stride(from: 0, to: table.count, by: 32) {
+                let time = { Int64(bigEndian: t.loadUnaligned(fromByteOffset: row + $0, as: Int64.self)) }
+                let four = { Int(UInt32(bigEndian: t.loadUnaligned(fromByteOffset: row + $0, as: UInt32.self))) }
+                let size = four(24), about = four(28)
+                guard size > 0, at + size <= data.endIndex, lock + about >> 1 <= locks.endIndex else { return }
+                new.append(Sample(decoded: time(0), shown: time(8), lasts: max(time(16), 0), isKey: about & 1 == 1, bytes: data[at..<at + size], lock: locks[lock..<lock + about >> 1], kind: kind))
+                at += size
+                lock += about >> 1
+            }
+        }
+        guard let first = new.first else { return nil }
+        size += at - data.startIndex
+        let place = place(first.decoded)
+        all.insert(contentsOf: new, at: place)
+        return place..<place + new.count
+    }
+    /// Takes out what is decoded between these times, and says where it was.
+    func cut(_ m: Msg) -> Range<Int>? {
+        let from = Int64(m.text(3)) ?? 0, to = Int64(m.text(4)) ?? 0
+        let (a, b) = (place(from), place(to == .max ? to : to + 1))
+        guard a < b else { return nil }
+        size -= all[a..<b].reduce(0) { $0 + $1.bytes.count }
+        all.removeSubrange(a..<b)
+        return a..<b
+    }
+}
+
 /// A film that comes picture by picture, as a script of the page puts it
 /// together.
 ///
@@ -7,45 +99,26 @@ import AVKit
 /// as they were compressed, each with its time, and they go to the system as
 /// they are: the chip decodes them, and nobody copies what comes out of it. A
 /// clock that all tracks share keeps what is seen and what is heard together.
-final class StreamFilm: Film {
-    /// As a page that is let to have this much is told, and somewhat more.
-    private static let most = 512 << 20
-    private struct Sample {
-        let decoded, shown, lasts: Int64
-        let isKey: Bool
-        let bytes: Data
-        let format: CMFormatDescription
-        var end: Int64 { shown + lasts }
-    }
+final class StreamFilm: Film, InPieces {
     private final class Lane {
         let renderer: AVQueuedSampleBufferRendering
-        var format: CMFormatDescription
-        /// In the order in which they are decoded.
-        var all: [Sample] = []
+        let track: Track
         /// The first that the renderer has not been given.
         var next = 0
         var isFed = false
         /// Up to where there is something without a hole, if that is known.
         var end: Int64?
-        init(_ r: AVQueuedSampleBufferRendering, _ f: CMFormatDescription) { (renderer, format) = (r, f) }
-        /// The first that is decoded at this time or later.
-        func place(_ time: Int64) -> Int {
-            var (low, high) = (0, all.count)
-            while low < high {
-                let half = (low + high) / 2
-                if all[half].decoded < time { low = half + 1 } else { high = half }
-            }
-            return low
-        }
+        init(_ r: AVQueuedSampleBufferRendering, _ t: Track) { (renderer, track) = (r, t) }
+        var all: [Track.Sample] { track.all }
     }
     private let clock = AVSampleBufferRenderSynchronizer()
     private let screen: StreamView
     private var lanes: [UInt32: Lane] = [:]
-    private var bytes = 0
     /// The page wants it to go on.
-    private var isWanted = false
-    private var isWhole = false, hasEnded = false
-    private var length = Double.nan
+    private(set) var isWanted = false
+    private(set) var isWhole = false
+    private var hasEnded = false
+    private(set) var length = Double.nan
     /// Before this nothing is seen of what has to be decoded.
     private var from: Int64 = 0
     private var ticks: Timer?
@@ -77,18 +150,19 @@ final class StreamFilm: Film {
     var lasts: Double { length }
     var isPlaying: Bool { isWanted }
 
-    /// What only such a film is told. False for anything else.
+    /// What another player has to know that takes it over.
+    var tracks: [UInt32: Track] { lanes.mapValues(\.track) }
+
     func hear(_ verb: String, _ m: Msg) -> Bool {
         let lane = UInt32(m.text(2)) ?? 0
         switch verb {
         case "stream": break
-        case "track": track(lane, isPicture: m.number(3) == 1, code: m.fields.count > 5 ? m.fields[4] : Data(), entry: m.fields.last ?? Data())
-        case "samples" where m.fields.count == 5: take(lane, m.fields[3], m.fields[4])
-        case "cut": cut(lane, Int64(m.text(3)) ?? 0, Int64(m.text(4)) ?? 0)
+        case "track": track(lane, m)
+        case "samples": take(lane, m)
+        case "cut": cut(lane, m)
         case "gone":
             guard let l = lanes.removeValue(forKey: lane) else { break }
             l.renderer.stopRequestingMediaData()
-            bytes -= l.all.reduce(0) { $0 + $1.bytes.count }
             clock.removeRenderer(l.renderer, at: .invalid)
         case "whole": isWhole = m.number(2) == 1
         case "length":
@@ -102,19 +176,11 @@ final class StreamFilm: Film {
 
     // MARK: What is there
 
-    private func track(_ id: UInt32, isPicture: Bool, code: Data, entry: Data) {
-        var format: CMFormatDescription?
-        guard entry.count < 1 << 18, !entry.isEmpty else { return fail() }
-        let went = entry.withUnsafeBytes { (b: UnsafeRawBufferPointer) -> OSStatus in
-            let p = b.bindMemory(to: UInt8.self).baseAddress!
-            return isPicture
-                ? CMVideoFormatDescriptionCreateFromBigEndianImageDescriptionData(allocator: nil, bigEndianImageDescriptionData: p, size: b.count, stringEncoding: CFStringGetSystemEncoding(), flavor: .isoFamily, formatDescriptionOut: &format)
-                : CMAudioFormatDescriptionCreateFromBigEndianSoundDescriptionData(allocator: nil, bigEndianSoundDescriptionData: p, size: b.count, flavor: .isoFamily, formatDescriptionOut: &format)
-        }
-        guard went == noErr, let format else { return fail() }
-        if let l = lanes[id] { return l.format = format }
+    private func track(_ id: UInt32, _ m: Msg) {
+        guard let kind = Track.Kind(m), kind.format != nil else { return fail() }
+        if let l = lanes[id] { return l.track.kind = kind }
         let renderer: AVQueuedSampleBufferRendering
-        if isPicture {
+        if kind.isPicture {
             renderer = screen.screen.sampleBufferRenderer
             guard !lanes.values.contains(where: { $0.renderer === renderer }) else { return }
         } else {
@@ -123,45 +189,23 @@ final class StreamFilm: Film {
             sound.audioTimePitchAlgorithm = .timeDomain
             renderer = sound
         }
-        lanes[id] = Lane(renderer, format)
+        lanes[id] = Lane(renderer, Track(kind))
         clock.addRenderer(renderer)
         tone()
     }
-    private func take(_ id: UInt32, _ table: Data, _ data: Data) {
-        guard let l = lanes[id], table.count % 32 == 0, bytes + data.count < Self.most else { return }
-        var new: [Sample] = []
-        new.reserveCapacity(table.count / 32)
-        var at = 0
-        table.withUnsafeBytes { t in
-            for row in stride(from: 0, to: table.count, by: 32) {
-                let time = { Int64(bigEndian: t.loadUnaligned(fromByteOffset: row + $0, as: Int64.self)) }
-                let four = { Int(UInt32(bigEndian: t.loadUnaligned(fromByteOffset: row + $0, as: UInt32.self))) }
-                let size = four(24)
-                guard size > 0, at + size <= data.count else { return }
-                let place = data.startIndex + at..<data.startIndex + at + size
-                new.append(Sample(decoded: time(0), shown: time(8), lasts: max(time(16), 0), isKey: four(28) == 1, bytes: data[place], format: l.format))
-                at += size
-            }
-        }
-        guard let first = new.first else { return }
-        bytes += at
-        let place = l.place(first.decoded)
-        l.all.insert(contentsOf: new, at: place)
+    private func take(_ id: UInt32, _ m: Msg) {
+        guard let l = lanes[id], let place = l.track.put(m) else { return }
         l.end = nil
-        if place < l.next {
+        if place.lowerBound < l.next {
             // Something else was there for a time that is still to come.
-            l.next += new.count
-            if new.contains(where: { $0.end > now }) { again(l) }
+            l.next += place.count
+            if l.all[place].contains(where: { $0.end > now }) { again(l) }
         }
         feed(l)
     }
-    private func cut(_ id: UInt32, _ from: Int64, _ to: Int64) {
-        guard let l = lanes[id] else { return }
-        let (a, b) = (l.place(from), l.place(to == .max ? to : to + 1))
-        guard a < b else { return }
-        bytes -= l.all[a..<b].reduce(0) { $0 + $1.bytes.count }
-        l.all.removeSubrange(a..<b)
-        if l.next > a { l.next = max(a, l.next - (b - a)) }
+    private func cut(_ id: UInt32, _ m: Msg) {
+        guard let l = lanes[id], let place = l.track.cut(m) else { return }
+        if l.next > place.lowerBound { l.next = max(place.lowerBound, l.next - place.count) }
         l.end = nil
     }
     private func fail() { owner?.tell(node, "unplayable") }
@@ -205,7 +249,7 @@ final class StreamFilm: Film {
             }
         }
     }
-    private static func buffer(_ s: Sample, hidden: Bool) -> CMSampleBuffer? {
+    private static func buffer(_ s: Track.Sample, hidden: Bool) -> CMSampleBuffer? {
         var block: CMBlockBuffer?
         let size = s.bytes.count
         guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: size, blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: size, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr, let block,
@@ -213,7 +257,7 @@ final class StreamFilm: Film {
         let time = { CMTime(value: $0, timescale: 1_000_000_000) }
         var timing = CMSampleTimingInfo(duration: time(s.lasts), presentationTimeStamp: time(s.shown), decodeTimeStamp: time(s.decoded))
         var length = size, out: CMSampleBuffer?
-        guard CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: s.format, sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &length, sampleBufferOut: &out) == noErr, let out else { return nil }
+        guard CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: s.kind.format, sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &length, sampleBufferOut: &out) == noErr, let out else { return nil }
         if let all = CMSampleBufferGetSampleAttachmentsArray(out, createIfNecessary: true) as? [NSMutableDictionary], let a = all.first {
             if !s.isKey { a[kCMSampleAttachmentKey_NotSync] = true }
             if hidden { a[kCMSampleAttachmentKey_DoNotDisplay] = true }

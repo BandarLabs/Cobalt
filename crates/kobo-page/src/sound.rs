@@ -65,12 +65,19 @@ pub enum Stream {
         codec: [u8; 4],
         entry: Vec<u8>,
         size: [u32; 2],
+        /// Units to the second that all its times are whole numbers of.
+        scale: u32,
+        /// The name of the key, when it is locked.
+        key: Option<[u8; 16]>,
     },
     /// In the order in which they are decoded, with their bytes one after
     /// another.
     Samples {
         lane: u32,
         samples: Vec<Moment>,
+        /// What says which parts of each sample are locked, as it is written in
+        /// MP4. Of a track that is not locked there is none.
+        locks: Vec<Vec<u8>>,
         bytes: Vec<u8>,
     },
     /// Those that are decoded between these times, both included, are gone.

@@ -103,6 +103,9 @@ struct Lane {
     size: usize,
     there: Vec<(i64, i64)>,
 }
+/// Samples that follow each other, with where their bytes are and what of them
+/// is locked.
+type Run = Vec<(Kept, std::ops::Range<usize>, Option<Vec<u8>>)>;
 #[derive(Clone, Copy)]
 struct Kept {
     decoded: i64,
@@ -722,10 +725,11 @@ fn take(vm: &mut Vm, o: Obj) -> Result<(), mp4::Broken> {
             Part::Samples {
                 track,
                 samples,
+                locks,
                 bytes,
             } => {
                 let b = of::<Buffer>(vm, o);
-                let news = b.samples(track, &samples, &bytes);
+                let news = b.samples(track, &samples, &locks, &bytes);
                 news.into_iter().for_each(|n| says(vm, source, n));
             }
         }
@@ -733,6 +737,18 @@ fn take(vm: &mut Vm, o: Obj) -> Result<(), mp4::Broken> {
     Ok(())
 }
 fn tracks(vm: &mut Vm, o: Obj, all: Vec<Track>) -> Result<(), mp4::Broken> {
+    let locks: Vec<mp4::Lock> = all.iter().filter_map(|t| t.lock.clone()).collect();
+    if !locks.is_empty() {
+        if !cfg!(feature = "locked") {
+            return Err(mp4::Broken("it is locked"));
+        }
+        #[cfg(feature = "locked")]
+        if let Some(source) = of::<Buffer>(vm, o).source {
+            if let Some(n) = of::<Source>(vm, source).node {
+                locks.iter().for_each(|l| crate::locked::found(vm, n, l));
+            }
+        }
+    }
     let b = of::<Buffer>(vm, o);
     if b.lanes.is_empty() {
         for track in all {
@@ -750,6 +766,14 @@ fn tracks(vm: &mut Vm, o: Obj, all: Vec<Track>) -> Result<(), mp4::Broken> {
                 size: 0,
                 there: Vec::new(),
             });
+        }
+        // The player for locked films has to know all there is of it before it
+        // begins.
+        let lanes = &mut of::<Buffer>(vm, o).lanes;
+        let locked = lanes.iter_mut().filter(|l| l.track.lock.is_some());
+        let news: Vec<Stream> = locked.filter_map(Lane::news).collect();
+        if let Some(source) = of::<Buffer>(vm, o).source {
+            news.into_iter().for_each(|n| says(vm, source, n));
         }
         return Ok(());
     }
@@ -771,7 +795,13 @@ fn tracks(vm: &mut Vm, o: Obj, all: Vec<Track>) -> Result<(), mp4::Broken> {
 
 impl Buffer {
     /// Puts samples in their place, and says what the program has to know.
-    fn samples(&mut self, track: u32, samples: &[Sample], bytes: &[u8]) -> Vec<Stream> {
+    fn samples(
+        &mut self,
+        track: u32,
+        samples: &[Sample],
+        locks: &[Vec<u8>],
+        bytes: &[u8],
+    ) -> Vec<Stream> {
         let mut news = Vec::new();
         let Some(at) = self.lanes.iter().position(|l| l.track.id == track) else {
             return news;
@@ -783,9 +813,9 @@ impl Buffer {
             self.window.1 * SECOND, // may have no end
         );
         // Those that follow each other without a break, with their bytes.
-        let mut run: Vec<(Kept, std::ops::Range<usize>)> = Vec::new();
+        let mut run: Run = Vec::new();
         let mut from = 0;
-        for s in samples {
+        for (i, s) in samples.iter().enumerate() {
             let place = from..from + s.size as usize;
             from = place.end;
             let lasts = ns(s.decoded + i64::from(s.lasts)) - ns(s.decoded);
@@ -831,13 +861,25 @@ impl Buffer {
                 continue;
             }
             l.needs_key = false;
-            run.push((k, place));
+            run.push((k, place, locks.get(i).cloned()));
         }
         self.lanes[at].put(&mut run, bytes, &mut news);
         news
     }
 }
 impl Lane {
+    /// How its pieces are to be decoded, if the program does not know it yet.
+    fn news(&mut self) -> Option<Stream> {
+        std::mem::take(&mut self.is_new).then(|| Stream::Track {
+            lane: self.id,
+            is_picture: self.track.sort == Sort::Picture,
+            codec: self.track.codec,
+            entry: self.track.entry.clone(),
+            size: self.track.size,
+            scale: self.track.scale,
+            key: self.track.lock.as_ref().map(|l| l.key),
+        })
+    }
     /// What comes next has nothing to do with what was before.
     fn starts_anew(&mut self) {
         self.needs_key = true;
@@ -845,12 +887,7 @@ impl Lane {
         self.end = None;
     }
     /// Takes a run in, in place of what was there for the same time.
-    fn put(
-        &mut self,
-        run: &mut Vec<(Kept, std::ops::Range<usize>)>,
-        bytes: &[u8],
-        news: &mut Vec<Stream>,
-    ) {
+    fn put(&mut self, run: &mut Run, bytes: &[u8], news: &mut Vec<Stream>) {
         let run = std::mem::take(run);
         let (Some(first), Some(to)) = (run.first(), run.iter().map(|r| r.0.to).max()) else {
             return;
@@ -862,18 +899,11 @@ impl Lane {
         // where it ends stays.
         news.extend(self.cut(from - 1000, to - 1000));
         self.end = self.end.max(Some(to));
-        if std::mem::take(&mut self.is_new) {
-            news.push(Stream::Track {
-                lane: self.id,
-                is_picture: self.track.sort == Sort::Picture,
-                codec: self.track.codec,
-                entry: self.track.entry.clone(),
-                size: self.track.size,
-            });
-        }
+        news.extend(self.news());
         let mut out = Vec::with_capacity(run.iter().map(|r| r.1.len()).sum());
         let mut samples = Vec::with_capacity(run.len());
-        for (k, place) in &run {
+        let locks = run.iter().filter_map(|r| r.2.clone()).collect();
+        for (k, place, _) in &run {
             out.extend_from_slice(&bytes[place.clone()]);
             samples.push(Moment {
                 decoded: k.decoded,
@@ -889,6 +919,7 @@ impl Lane {
         news.push(Stream::Samples {
             lane: self.id,
             samples,
+            locks,
             bytes: out,
         });
         self.look();
@@ -1080,4 +1111,4 @@ pub fn detach(vm: &mut Vm, o: Obj) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

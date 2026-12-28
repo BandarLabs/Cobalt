@@ -77,6 +77,8 @@ pub mod layout;
 pub mod lists;
 pub mod live;
 pub mod location;
+#[cfg(feature = "locked")]
+pub mod locked;
 mod locks;
 pub mod memo;
 mod mending;

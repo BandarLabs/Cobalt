@@ -30,6 +30,21 @@ pub struct Track {
     /// What the decoder has to know, as MP4 writes it.
     pub entry: Vec<u8>,
     pub size: [u32; 2],
+    /// It is locked, and only the system can open it.
+    pub lock: Option<Lock>,
+}
+/// How a track is locked. All of it is written into its description too.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lock {
+    /// The name of the key.
+    pub key: [u8; 16],
+    /// The box that says all this, as a page is given it.
+    pub said: Vec<u8>,
+    /// So many bytes come with each sample to begin with.
+    each: usize,
+    /// Some of its samples may be open, and this is the number of what
+    /// describes those.
+    open: Option<u32>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
@@ -48,6 +63,9 @@ pub enum Part {
     Samples {
         track: u32,
         samples: Vec<Sample>,
+        /// For one that is locked, what says which parts of each sample are.
+        /// Nothing for a sample that is open.
+        locks: Vec<Vec<u8>>,
         bytes: Vec<u8>,
     },
 }
@@ -106,6 +124,7 @@ impl Reader {
                         parts.push(Part::Samples {
                             track: r.track,
                             samples: r.samples,
+                            locks: r.locks,
                             bytes,
                         });
                     }
@@ -252,11 +271,25 @@ fn track(trak: &[u8]) -> Read<Option<Track>> {
     if scale == 0 {
         return Err(Broken("a track has no time"));
     }
-    // Only one description for a track is known of films in pieces.
-    let Some((codec, entry)) = stsd.get(8..).and_then(|b| boxes(b).next()) else {
+    // Only one description for a track is known of films in pieces, but for
+    // those that are locked and begin with a part that is not.
+    let mut all = boxes(stsd.get(8..).unwrap_or_default());
+    let Some((mut codec, own)) = all.next() else {
         return Err(none);
     };
-    let (entry, size) = described(sort, codec, entry)?;
+    let (mut entry, size, mut lock) = described(sort, codec, own)?;
+    if let Some(l) = &mut lock {
+        codec = l.0;
+        if let Some((_, (more, ..))) = all
+            .find(|a| a.0 == codec)
+            .map(|a| described(sort, a.0, a.1).map(|d| (a.0, d)))
+            .transpose()?
+        {
+            entry.extend(more);
+            l.1.open = Some(2);
+        }
+    }
+    let lock = lock.map(|l| l.1);
     Ok(Some(Track {
         id,
         sort,
@@ -264,11 +297,20 @@ fn track(trak: &[u8]) -> Read<Option<Track>> {
         codec,
         entry,
         size,
+        lock,
     }))
 }
 /// Writes the description of a track anew, with what a decoder has to know and
-/// nothing else, and says how large its pictures are.
-fn described(sort: Sort, codec: [u8; 4], b: &[u8]) -> Read<(Vec<u8>, [u32; 2])> {
+/// nothing else, and says how large its pictures are. One that is locked says
+/// what it would be otherwise.
+type Described = (Vec<u8>, [u32; 2], Option<([u8; 4], Lock)>);
+fn described(sort: Sort, name: [u8; 4], b: &[u8]) -> Read<Described> {
+    let lock = match (sort, &name) {
+        (Sort::Picture, b"encv") => Some(locked(b, 78)?),
+        (Sort::Sound, b"enca") => Some(locked(b, 28)?),
+        _ => None,
+    };
+    let codec = lock.as_ref().map_or(name, |l| l.0);
     // What stays the same about each, and then the boxes that may follow.
     let (fixed, known, needed): (usize, &[&[u8; 4]], &[&[u8; 4]]) = match (sort, &codec) {
         (Sort::Picture, b"avc1" | b"avc3") => (78, &[b"avcC", b"colr", b"pasp"], &[b"avcC"]),
@@ -279,13 +321,12 @@ fn described(sort: Sort, codec: [u8; 4], b: &[u8]) -> Read<(Vec<u8>, [u32; 2])> 
         (Sort::Sound, b"Opus") => (28, &[b"dOps"], &[b"dOps"]),
         (Sort::Sound, b"ac-3") => (28, &[b"dac3"], &[b"dac3"]),
         (Sort::Sound, b"ec-3") => (28, &[b"dec3"], &[b"dec3"]),
-        (_, b"encv" | b"enca") => return Err(Broken("it is locked")),
         _ => return Err(Broken("nobody here knows this kind")),
     };
     let short = Broken("a description ends too soon");
     let (front, rest) = b.split_at_checked(fixed).ok_or(short)?;
     let mut out = vec![0; 4];
-    out.extend(codec);
+    out.extend(name);
     // Which of the descriptions it was is of no matter any more.
     out.extend([0, 0, 0, 0, 0, 0, 0, 1]);
     let mut size = [0; 2];
@@ -322,9 +363,63 @@ fn described(sort: Sort, codec: [u8; 4], b: &[u8]) -> Read<(Vec<u8>, [u32; 2])> 
     if needed.iter().any(|n| !found.contains(n)) {
         return Err(Broken("nothing says how to decode it"));
     }
+    if let Some((_, l)) = &lock {
+        out.extend_from_slice(&l.said);
+    }
     let len = out.len() as u32;
     out[..4].copy_from_slice(&len.to_be_bytes());
-    Ok((out, size))
+    Ok((out, size, lock))
+}
+/// What a description says about its lock, and what it describes. It is written
+/// anew as well.
+fn locked(b: &[u8], fixed: usize) -> Read<([u8; 4], Lock)> {
+    let none = || Broken("nothing says how it is locked");
+    let said = boxes(b.get(fixed..).ok_or_else(none)?).find(|b| &b.0 == b"sinf");
+    let said = said.ok_or_else(none)?.1;
+    let four =
+        |b: Option<&[u8]>, at: usize| -> Option<[u8; 4]> { b?.get(at..at + 4)?.try_into().ok() };
+    let codec = four(inside(said, &[b"frma"]), 0).ok_or_else(none)?;
+    // Every tenth part of pictures, and all of sound. No system here opens
+    // those that are locked in another way.
+    if four(inside(said, &[b"schm"]), 4).as_ref() != Some(b"cbcs") {
+        return Err(Broken("it is locked in a way that nothing here can open"));
+    }
+    let tenc = inside(said, &[b"schi", b"tenc"]).ok_or_else(none)?;
+    let head: [u8; 24] = tenc
+        .get(..24)
+        .and_then(|t| t.try_into().ok())
+        .ok_or_else(none)?;
+    let (pattern, is_on, each) = (head[5], head[6], usize::from(head[7]));
+    let mut own = head.to_vec();
+    if each == 0 && is_on == 1 {
+        // The same beginning for all of them.
+        let long = usize::from(*tenc.get(24).ok_or_else(none)?);
+        let iv = tenc.get(24..25 + long).filter(|_| matches!(long, 8 | 16));
+        own.extend_from_slice(iv.ok_or_else(none)?);
+    }
+    if is_on != 1 || !matches!(each, 0 | 8 | 16) || head[0] > 1 {
+        return Err(none());
+    }
+    own[1..5].fill(0);
+    own[5] = if head[0] == 0 { 0 } else { pattern };
+    let named = |name: &[u8; 4], b: &[u8]| {
+        let mut out = (b.len() as u32 + 8).to_be_bytes().to_vec();
+        out.extend(name);
+        out.extend_from_slice(b);
+        out
+    };
+    let inner = [
+        named(b"frma", &codec),
+        named(b"schm", b"\0\0\0\0cbcs\0\x01\0\0"),
+        named(b"schi", &named(b"tenc", &own)),
+    ];
+    let lock = Lock {
+        key: std::array::from_fn(|i| head[8 + i]),
+        said: named(b"sinf", &inner.concat()),
+        each,
+        open: None,
+    };
+    Ok((codec, lock))
 }
 
 // ---- Samples ----
@@ -335,6 +430,7 @@ struct Run {
     /// Counted from the beginning of the box that names them.
     at: usize,
     samples: Vec<Sample>,
+    locks: Vec<Vec<u8>>,
 }
 impl Run {
     fn len(&self) -> usize {
@@ -360,8 +456,10 @@ fn runs(moof: &[u8], tracks: &[(Track, Usual)]) -> Read<Vec<Run>> {
             // It counts from the beginning of a file that nobody here has.
             return Err(Broken("a part says where it is in a file"));
         }
+        let mut lock = track.lock.as_ref();
         if flags & 2 != 0 {
-            n.four()?;
+            let which = n.four()?;
+            lock = lock.filter(|l| l.open != Some(which));
         }
         if flags & 8 != 0 {
             usual.lasts = n.four()?;
@@ -379,11 +477,61 @@ fn runs(moof: &[u8], tracks: &[(Track, Usual)]) -> Read<Vec<Run>> {
             _ => n.four()?.into(),
         };
         let mut end = None;
+        let first = all.len();
         for (_, b) in boxes(traf).filter(|b| &b.0 == b"trun") {
             let r = run(b, track.id, &usual, &mut time, end, &mut count)?;
             end = Some(r.at + r.len());
             all.push(r);
         }
+        if track.lock.is_some() {
+            let locks = match lock {
+                Some(l) => Some(parts(traf, l.each)?),
+                None => None,
+            };
+            let mut locks = locks.into_iter().flatten();
+            for r in &mut all[first..] {
+                let own = r.samples.iter().map(|_| match lock {
+                    Some(_) => locks
+                        .next()
+                        .ok_or(Broken("a sample does not say what of it is locked")),
+                    None => Ok(Vec::new()),
+                });
+                r.locks = own.collect::<Read<_>>()?;
+            }
+        }
+    }
+    Ok(all)
+}
+/// Which parts of each sample are locked, as it stands there: what it begins
+/// with, how many parts, and for each how much is open and how much is not.
+fn parts(traf: &[u8], each: usize) -> Read<Vec<Vec<u8>>> {
+    let none = Broken("the parts that are locked are not all there");
+    let Some(b) = inside(traf, &[b"senc"]) else {
+        return Err(none);
+    };
+    let mut n = Numbers(b);
+    let has_parts = n.kind()?.1 & 2 != 0;
+    let many = n.four()? as usize;
+    let mut all = Vec::new();
+    let mut rest = b.get(8..).unwrap_or_default();
+    for _ in 0..many.min(SAMPLES) {
+        let mut long = each;
+        if has_parts {
+            let count = rest
+                .get(each..each + 2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]));
+            long += 2 + 6 * usize::from(count.ok_or(Broken("a list of parts is cut off"))?);
+        }
+        let (own, after) = rest
+            .split_at_checked(long)
+            .ok_or(Broken("a list of parts is cut off"))?;
+        // One that says nothing is all locked.
+        let own = match (has_parts, own) {
+            (false, own) => [own, &[0, 0]].concat(),
+            (true, own) => own.to_vec(),
+        };
+        all.push(own);
+        rest = after;
     }
     Ok(all)
 }
@@ -437,7 +585,12 @@ fn run(
             .checked_add(lasts.into())
             .ok_or(Broken("a time is too late"))?;
     }
-    let r = Run { track, at, samples };
+    let r = Run {
+        track,
+        at,
+        samples,
+        locks: Vec::new(),
+    };
     match r.at.checked_add(r.len()).is_some_and(|end| end <= HELD) {
         true => Ok(r),
         false => Err(Broken("a part is too large")),
@@ -480,7 +633,10 @@ pub(crate) mod tests {
             Sort::Picture => b"vide",
             Sort::Sound => b"soun",
         };
-        let stsd = named(b"stsd", &[&n(&[0, 1]), &entry]);
+        front_of(id, kind, &entry)
+    }
+    fn front_of(id: u32, kind: &[u8; 4], entry: &[u8]) -> Vec<u8> {
+        let stsd = named(b"stsd", &[&n(&[0, 1]), entry]);
         let mdia = named(
             b"mdia",
             &[
@@ -494,9 +650,37 @@ pub(crate) mod tests {
         let moov = named(b"moov", &[&trak, &named(b"mvex", &[&trex])]);
         [named(b"ftyp", &[b"iso5", &[0; 4]]), moov].concat()
     }
+    /// The same locked in this way, with a key whose name is all sixes.
+    pub fn locked_front(how: &[u8; 4]) -> Vec<u8> {
+        let mut fixed = vec![7; 78];
+        fixed[24..28].copy_from_slice(&[2, 128, 1, 104]);
+        let tenc = [&[1, 0, 0, 0, 0, 0x19, 1, 0][..], &[6; 16], &[16], &[8; 16]].concat();
+        let sinf = named(
+            b"sinf",
+            &[
+                &named(b"frma", &[b"avc1"]),
+                &named(b"schm", &[&[0; 4], how, &[0, 1, 0, 0]]),
+                &named(b"schi", &[&named(b"tenc", &[&tenc])]),
+            ],
+        );
+        let own = named(b"avcC", &[&[1, 2, 3]]);
+        let other = named(b"evil", &[&[9; 40]]);
+        let entry = named(b"encv", &[&fixed, &other, &own, &sinf]);
+        front_of(1, b"vide", &entry)
+    }
+    /// A part of [`part`]'s kind, whose samples are each open for three bytes
+    /// and locked for two.
+    pub fn locked_part(from: u32, many: u32) -> Vec<u8> {
+        let parts = [0, 1, 0, 3, 0, 0, 0, 2].repeat(many as usize);
+        let senc = named(b"senc", &[&n(&[2, many]), &parts]);
+        part_with(1, from, many, &senc)
+    }
     /// A part of 25 pictures to the second, with five bytes each, of which only
     /// the first stands for itself.
     pub fn part(id: u32, from: u32, many: u32) -> Vec<u8> {
+        part_with(id, from, many, &[])
+    }
+    fn part_with(id: u32, from: u32, many: u32, more: &[u8]) -> Vec<u8> {
         let make = |at: u32| {
             named(
                 b"moof",
@@ -506,6 +690,7 @@ pub(crate) mod tests {
                         &named(b"tfhd", &[&n(&[0x2_0000, id])]),
                         &named(b"tfdt", &[&n(&[0, from])]),
                         &named(b"trun", &[&n(&[5, many, at, 0])]),
+                        more,
                     ],
                 )],
             )
@@ -557,13 +742,48 @@ pub(crate) mod tests {
         for end in 0..good.len() {
             let _ = Reader::default().feed(&good[..end]);
         }
-        let locked: Vec<u8> = {
-            let at = good.windows(4).position(|w| w == b"avc1").unwrap();
-            let mut b = good.clone();
-            b[at..at + 4].copy_from_slice(b"encv");
-            b
+        // It says that it is locked, and not how.
+        let at = good.windows(4).position(|w| w == b"avc1").unwrap();
+        let mut b = good.clone();
+        b[at..at + 4].copy_from_slice(b"encv");
+        let said = Reader::default().feed(&b);
+        assert_eq!(said, Err(Broken("nothing says how it is locked")));
+
+        let good = [locked_front(b"cbcs"), locked_part(0, 3)].concat();
+        for at in 0..good.len() {
+            for v in [0, 1, 127, 255] {
+                let mut b = good.clone();
+                b[at] = v;
+                let _ = Reader::default().feed(&b);
+            }
+        }
+        for end in 0..good.len() {
+            let _ = Reader::default().feed(&good[..end]);
+        }
+    }
+
+    #[test]
+    fn a_locked_film_keeps_what_the_system_has_to_know_to_open_it() {
+        let all = [locked_front(b"cbcs"), locked_part(80, 2)].concat();
+        let parts = Reader::default().feed(&all).unwrap();
+        let [Part::Tracks(t), Part::Samples { locks, bytes, .. }] = &parts[..] else {
+            panic!("{parts:?}");
         };
-        let said = Reader::default().feed(&locked);
-        assert_eq!(said, Err(Broken("it is locked")));
+        let lock = t[0].lock.as_ref().unwrap();
+        assert_eq!((t[0].codec, lock.key), (*b"avc1", [6; 16]));
+        // What describes it names the lock, and the kind that it is without.
+        assert_eq!(&t[0].entry[4..8], b"encv");
+        assert!(t[0].entry.ends_with(&lock.said));
+        assert!(!t[0].entry.windows(4).any(|w| w == b"evil"));
+        // One part of each, of which three bytes are open and two are not.
+        let one = [&[0, 1][..], &[0, 3, 0, 0, 0, 2]].concat();
+        assert_eq!((locks, bytes.len()), (&vec![one.clone(), one], 10));
+
+        let other = Reader::default().feed(&locked_front(b"cenc"));
+        let why = "it is locked in a way that nothing here can open";
+        assert_eq!(other, Err(Broken(why)));
+        // It has to say of every sample what of it is locked.
+        let missing = [locked_front(b"cbcs"), part(1, 0, 2)].concat();
+        assert!(Reader::default().feed(&missing).is_err());
     }
 }

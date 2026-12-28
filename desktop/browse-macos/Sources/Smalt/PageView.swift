@@ -7,6 +7,8 @@ import AppKit
 /// afterwards where it stands. So it moves also while a script is busy.
 final class PageView: NSView, NSTextInputClient {
     var send: (Character, [String]) -> Void = { _, _ in }
+    /// The same for what is not text.
+    var hand: (Character, [Data]) -> Void = { _, _ in }
     /// The page is asked what is there when the right button goes down.
     var menuAt: NSEvent?
     /// Somebody has just done something with the page, so it may open windows.

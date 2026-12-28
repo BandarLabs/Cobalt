@@ -137,6 +137,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             if (kind == "u" || kind == "k"), logins?.site != nil, LoginBar.enabled { m.fields.append(Data("1".utf8)) }
             engine.send(m)
         }
+        page.hand = { [tab, engine] kind, fields in
+            var m = Msg(kind, tab)
+            m.fields = fields
+            engine.send(m)
+        }
         tellsEngine()
         page.canStep = { [weak self] by in by < 0 ? self?.trail.canGoBack == true : self?.trail.canGoForward == true }
         page.step = { [weak self] in self?.step($0) }

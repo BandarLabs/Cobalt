@@ -240,6 +240,12 @@ events! {
     TRANSITION_EVENT "TransitionEvent": EVENT NEW [
         ("propertyName", Ty::Text), ("elapsedTime", Ty::Double), ("pseudoElement", Ty::Text),
     ]
+    MEDIA_ENCRYPTED_EVENT "MediaEncryptedEvent": EVENT NEW [
+        ("initDataType", Ty::Text), ("initData", Ty::Any),
+    ]
+    MEDIA_KEY_MESSAGE_EVENT "MediaKeyMessageEvent": EVENT NEW_WITH [
+        ("messageType", Ty::Text), ("message", Ty::Any),
+    ]
     MEDIA_QUERY_LIST_EVENT "MediaQueryListEvent": EVENT NEW [
         ("media", Ty::Text), ("matches", Ty::Bool),
     ]

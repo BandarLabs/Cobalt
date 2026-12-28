@@ -811,7 +811,6 @@ impl Broker {
                 "host",
                 "connection",
                 "content-length",
-                "range",
                 "accept-encoding",
                 "transfer-encoding",
                 "te",
@@ -821,7 +820,9 @@ impl Broker {
                 "sec-fetch-site",
                 "upgrade",
             ];
-            if own.iter().any(|o| name.eq_ignore_ascii_case(o)) {
+            // A part is asked for where all of a file would be read.
+            let is_part = name.eq_ignore_ascii_case("range") && f.request.method != "GET";
+            if is_part || own.iter().any(|o| name.eq_ignore_ascii_case(o)) {
                 continue;
             }
             match headers.iter_mut().find(|h| h.0.eq_ignore_ascii_case(name)) {

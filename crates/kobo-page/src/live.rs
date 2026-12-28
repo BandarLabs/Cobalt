@@ -345,6 +345,8 @@ pub fn install(vm: &mut Vm) {
     crate::cookie_store::install(vm);
     crate::trusted::install(vm);
     crate::locks::install(vm);
+    #[cfg(feature = "locked")]
+    crate::locked::install(vm);
     #[cfg(feature = "wasm")]
     crate::wasm::install(vm);
     #[cfg(feature = "gl")]

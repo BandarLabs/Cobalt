@@ -118,6 +118,9 @@ pub enum Ask {
     /// Something about what is to be heard. Only a program is asked that has
     /// said it can; see [`crate::shell::Shell::sound`].
     Sound(crate::sound::Sound),
+    /// Something about the keys to films that are locked.
+    #[cfg(feature = "locked")]
+    Keys(crate::locked::Keys),
 }
 /// What a script wants of a `WebSocket`. The answers go to
 /// [`crate::sockets::tell`].

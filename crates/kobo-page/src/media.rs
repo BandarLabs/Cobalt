@@ -177,7 +177,7 @@ fn state(vm: &mut Vm, n: NodeId) -> &mut Media {
 fn is_media(p: &Page, n: NodeId) -> bool {
     p.dom.is_html(n, &local_name!("audio")) || p.dom.is_html(n, &local_name!("video"))
 }
-fn this(vm: &mut Vm, c: &Call) -> Res<NodeId> {
+pub(crate) fn this(vm: &mut Vm, c: &Call) -> Res<NodeId> {
     this_is(vm, c, &MEDIA)
 }
 

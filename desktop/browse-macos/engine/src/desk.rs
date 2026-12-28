@@ -10,6 +10,7 @@ use kobo_js::Vm;
 use kobo_page::ask::{Ask, Frame, Navigation, Socket};
 use kobo_page::control::Kind;
 use kobo_page::fill::{Entry, Picked};
+use kobo_page::locked::{Keys, Told};
 use kobo_page::page::page;
 use kobo_page::scene::pictures::Decoder;
 use kobo_page::sockets::News;
@@ -178,6 +179,7 @@ impl View {
     pub(super) fn wants(&mut self, ask: Ask) {
         match ask {
             Ask::Sound(s) => self.plays(s),
+            Ask::Keys(k) => say(&keys(k)),
             Ask::Socket(s) => speaks(s),
             Ask::Fill(yes) => say(&Msg::new(b'F', 0).num(u8::from(yes))),
             Ask::Print => say(&Msg::new(b'!', 0).with("print")),
@@ -358,6 +360,19 @@ impl View {
     }
     fn film_news(&mut self, m: &Msg) {
         let node: u32 = m.get(0);
+        let told = match m.bytes(1) {
+            b"k-request" => Some(Told::Request(m.bytes(2).to_vec())),
+            b"k-usable" => Some(Told::Status("usable")),
+            b"k-restricted" => Some(Told::Status("output-restricted")),
+            b"k-failed" => Some(Told::Failed(m.text(2))),
+            _ => None,
+        };
+        if let Some(told) = told {
+            return self.on_page(move |vm| {
+                kobo_page::locked::told(vm, node, told);
+                Ok(())
+            });
+        }
         let now = match m.bytes(1) {
             b"ready" => Now::Ready,
             b"waiting" => Now::Waiting,
@@ -533,6 +548,22 @@ impl View {
 
 /// What is to be said of a film that a script puts together. The samples are a
 /// table with 32 bytes for each, and then what is in them.
+/// What a page wants of the player for locked films.
+fn keys(what: Keys) -> Msg {
+    let m = |of: u32, what: &str| Msg::new(b'a', 0).num(of).with(what);
+    match what {
+        Keys::Seller { set, certificate } => m(set, "k-seller").with(certificate),
+        Keys::Ask {
+            set,
+            session,
+            name,
+            data,
+        } => m(session, "k-ask").num(set).with(name).with(data),
+        Keys::Answer { session, bytes } => m(session, "k-answer").with(bytes),
+        Keys::Close { session } => m(session, "k-close"),
+        Keys::For { node, set } => m(node.raw(), "k-for").num(set),
+    }
+}
 fn stream(m: Msg, what: Stream) -> Msg {
     match what {
         Stream::Begin => m.with("stream"),
@@ -542,25 +573,32 @@ fn stream(m: Msg, what: Stream) -> Msg {
             is_picture,
             codec,
             entry,
+            scale,
+            key,
             ..
         } => {
             let m = m.with("track").num(lane).num(u8::from(is_picture));
-            m.with(&codec[..]).with(entry)
+            let m = m.with(&codec[..]).with(entry).num(scale);
+            m.with(key.map_or(Vec::new(), |k| k.to_vec()))
         }
         Stream::Samples {
             lane,
             samples,
+            locks,
             bytes,
         } => {
             let mut table = Vec::with_capacity(samples.len() * 32);
-            for s in &samples {
+            for (i, s) in samples.iter().enumerate() {
                 for time in [s.decoded, s.shown, s.lasts] {
                     table.extend(time.to_be_bytes());
                 }
                 table.extend(s.size.to_be_bytes());
-                table.extend(u32::from(s.key).to_be_bytes());
+                // How long is what says which parts of it are locked.
+                let lock = locks.get(i).map_or(0, Vec::len) as u32;
+                table.extend((lock << 1 | u32::from(s.key)).to_be_bytes());
             }
-            m.with("samples").num(lane).with(table).with(bytes)
+            let m = m.with("samples").num(lane).with(table).with(bytes);
+            m.with(locks.concat())
         }
         Stream::Cut { lane, from, to } => m.with("cut").num(lane).num(from).num(to),
         Stream::Gone(lane) => m.with("gone").num(lane),
