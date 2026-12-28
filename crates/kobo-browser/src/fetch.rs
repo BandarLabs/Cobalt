@@ -24,6 +24,32 @@ pub enum Kind {
     Unsupported(&'static str),
 }
 
+/// The elements a page may begin with. Pages leave out everything above the
+/// first one they need, so any of them can be the start of a file.
+const TAGS: &str = " a abbr address article aside audio b base big blockquote body br button \
+    canvas center code dd del details dialog div dl dt em fieldset figure font footer form \
+    frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins label li link \
+    main marquee math menu meta nav noscript object ol p picture pre s script search section \
+    select small span strong style sub sup svg table template textarea time title tt u ul var \
+    video ";
+
+/// Whether lower case text begins with the tag of an element there is. What
+/// follows the name matters: a text may well begin with `<mathematical ...>`.
+fn opens_a_tag(text: &[u8]) -> bool {
+    let Some(text) = text.strip_prefix(b"<") else {
+        return false;
+    };
+    let name: &[u8] = text
+        .split(|byte| !byte.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    let ends = text
+        .get(name.len())
+        .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'));
+    let known = std::str::from_utf8(name).is_ok_and(|name| TAGS.split(' ').any(|tag| tag == name));
+    ends && !name.is_empty() && known
+}
+
 /// Reads the kind of a response from its first bytes.
 #[must_use]
 pub fn sniff(body: &[u8]) -> Kind {
@@ -54,32 +80,8 @@ pub fn sniff(body: &[u8]) -> Kind {
         .position(|byte| !byte.is_ascii_whitespace())
         .map_or(&[][..], |at| &head[at..]);
     let lower: Vec<u8> = start.iter().take(512).map(u8::to_ascii_lowercase).collect();
-    let markup = [
-        &b"<!doctype html"[..],
-        b"<html",
-        b"<head",
-        b"<body",
-        b"<form",
-        b"<title",
-        b"<meta",
-        b"<p",
-        b"<div",
-        b"<h1",
-        b"<!--",
-        b"<?xml",
-        b"<table",
-        b"<a ",
-        b"<br",
-        b"<script",
-        b"<style",
-    ];
-    let math_or_quote = [&b"<math"[..], b"<blockquote"].iter().any(|tag| {
-        lower
-            .strip_prefix(*tag)
-            .and_then(|s| s.first())
-            .is_some_and(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'))
-    });
-    if math_or_quote || markup.iter().any(|tag| lower.starts_with(tag)) {
+    let markup = ["<!doctype html", "<!--", "<?xml"];
+    if markup.iter().any(|tag| lower.starts_with(tag.as_bytes())) || opens_a_tag(&lower) {
         return Kind::Html;
     }
     if lower
@@ -180,6 +182,11 @@ mod tests {
             b"<math display='block'><mi>x</mi></math>",
             b"<BLOCKQUOTE>Given a number</BLOCKQUOTE>",
             b"Server banner\n<html><body>late start",
+            b"<button onclick='go()'>Go</button>",
+            b"<link rel=stylesheet href=a.css><main>",
+            b"<svg viewBox='0 0 9 9'></svg>",
+            b"<h2>Second</h2>",
+            b"<hr/>",
         ] {
             assert_eq!(
                 sniff(body),
@@ -193,6 +200,8 @@ mod tests {
     #[test]
     fn text_without_markup_is_plain() {
         assert_eq!(sniff(b"<mathematical expression>"), Kind::Plain);
+        assert_eq!(sniff(b"<p.name@example.com> wrote:"), Kind::Plain);
+        assert_eq!(sniff(b"<> is not equal to ="), Kind::Plain);
         assert_eq!(sniff(b"RFC 9110\n\nHTTP Semantics"), Kind::Plain);
         assert_eq!(sniff(b"{\"ok\": true}"), Kind::Plain);
         assert_eq!(sniff(b""), Kind::Plain);

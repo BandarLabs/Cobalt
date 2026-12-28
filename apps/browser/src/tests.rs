@@ -39,6 +39,25 @@ fn link_to(runner: &AppRunner<Browser>, words: &str) -> ActionId {
     action_id(&link_action(index))
 }
 
+/// Taps a link and answers for a runtime where no other application opens it,
+/// which is what most taps on most readers come to. Gives what Browse asked
+/// for after that answer.
+fn follow(runner: &mut AppRunner<Browser>, link: ActionId) -> Vec<kobo_sdk::Command> {
+    let commands = runner.action(link);
+    match asked_about(&commands) {
+        Some(url) => runner.open_url(&url),
+        None => commands,
+    }
+}
+
+/// The address Browse asked the runtime about, if it did.
+fn asked_about(commands: &[kobo_sdk::Command]) -> Option<String> {
+    commands.iter().find_map(|command| match command {
+        kobo_sdk::Command::Launch(url) => Some(url.clone()),
+        _ => None,
+    })
+}
+
 fn form_runner(scale: TextScale) -> AppRunner<Browser> {
     let mut runner = runner(scale);
     runner.app_mut().retry = Some(Url::parse("https://example.com/").unwrap());
@@ -195,7 +214,7 @@ fn samples_action_opens_the_sample_index() {
 fn follow_a_link_turn_pages_and_come_back() {
     let mut runner = runner(TextScale::Default);
     let article = link_to(&runner, "Notes on reading");
-    runner.action(article);
+    follow(&mut runner, article);
     assert_eq!(title(&runner), "Notes on reading from paper screens");
     let pages = runner
         .app()
@@ -239,7 +258,7 @@ fn a_fragment_link_opens_on_the_page_holding_its_section() {
     {
         runner.page_turn(true);
     }
-    runner.action(jump);
+    follow(&mut runner, jump);
     let loaded = runner.app().loaded.as_ref().unwrap();
     let page = &loaded.paginator.pages()[loaded.page];
     assert!(loaded.page > 0);
@@ -254,7 +273,7 @@ fn the_links_list_follows_links_too() {
     runner.action(action_id("links"));
     assert_eq!(runner.app().view, View::Links(0));
     let many = link_to(&runner, "many links");
-    runner.action(many);
+    follow(&mut runner, many);
     assert_eq!(runner.app().view, View::Page);
     assert_eq!(title(&runner), "A page of many links");
 }
@@ -264,7 +283,7 @@ fn sections_jump_to_headings_and_return_to_page() {
     for scale in [TextScale::Default, TextScale::ExtraLarge] {
         let mut runner = runner(scale);
         let article = link_to(&runner, "Notes on reading");
-        runner.action(article);
+        follow(&mut runner, article);
         let headings = headings(runner.app().loaded.as_ref().unwrap());
         assert!(headings.len() >= 2);
         runner.action(action_id("sections"));
@@ -370,7 +389,7 @@ fn page_title(runner: &AppRunner<Browser>) -> String {
 fn a_web_link_is_fetched_and_recorded_once_it_arrives() {
     let mut runner = runner(TextScale::Default);
     let web = link_to(&runner, "example.com");
-    runner.action(web);
+    follow(&mut runner, web);
     assert!(matches!(runner.app().view, View::Loading(_)));
     assert_eq!(runner.app().history.entries().len(), 1);
     let task = pending_task(&runner);
@@ -392,7 +411,7 @@ fn a_web_link_is_fetched_and_recorded_once_it_arrives() {
 fn a_failed_fetch_explains_offers_retry_and_leaves_history_alone() {
     let mut runner = runner(TextScale::Default);
     let web = link_to(&runner, "example.com");
-    runner.action(web);
+    follow(&mut runner, web);
     let task = pending_task(&runner);
     runner.task_outcome(task, TaskOutcome::Failed(TaskError::TimedOut));
     assert!(matches!(
@@ -417,11 +436,11 @@ fn a_failed_fetch_explains_offers_retry_and_leaves_history_alone() {
 fn a_page_that_fails_on_back_puts_history_where_it_was() {
     let mut runner = runner(TextScale::Default);
     let web = link_to(&runner, "example.com");
-    runner.action(web);
+    follow(&mut runner, web);
     let task = pending_task(&runner);
     runner.task_outcome(task, TaskOutcome::Completed(b"<title>Web</title><p><a href=\"https://samples.browse.invalid/article.html\">article</a>".to_vec()));
     let article = link_to(&runner, "article");
-    runner.action(article);
+    follow(&mut runner, article);
     assert_eq!(title(&runner), "Notes on reading from paper screens");
     runner.action(action_id("back"));
     assert!(matches!(runner.app().view, View::Loading(_)));
@@ -448,7 +467,7 @@ fn a_page_that_fails_on_back_puts_history_where_it_was() {
 fn cancelling_a_load_stays_on_the_page_and_ignores_a_late_answer() {
     let mut runner = runner(TextScale::Default);
     let web = link_to(&runner, "example.com");
-    runner.action(web);
+    follow(&mut runner, web);
     let task = pending_task(&runner);
     runner.action(action_id("cancel-load"));
     assert_eq!(runner.app().view, View::Page);
@@ -464,7 +483,7 @@ fn cancelling_a_load_stays_on_the_page_and_ignores_a_late_answer() {
 fn a_file_that_is_not_a_page_is_named_and_text_is_shown_as_lines() {
     let mut runner = runner(TextScale::Default);
     let web = link_to(&runner, "example.com");
-    runner.action(web);
+    follow(&mut runner, web);
     let task = pending_task(&runner);
     runner.task_outcome(task, TaskOutcome::Completed(b"%PDF-1.7 ...".to_vec()));
     assert!(runner.app().downloads.visible);
@@ -475,7 +494,7 @@ fn a_file_that_is_not_a_page_is_named_and_text_is_shown_as_lines() {
     assert_eq!(runner.app().history.entries().len(), 1);
     runner.action(action_id("download-cancel"));
     let web = link_to(&runner, "example.com");
-    runner.action(web);
+    follow(&mut runner, web);
     let task = pending_task(&runner);
     runner.task_outcome(
         task,
@@ -514,7 +533,7 @@ fn every_screen_fits_the_clara_at_every_text_size() {
         check(&runner, "links");
         runner.action(action_id("return"));
         let article = link_to(&runner, "Notes on reading");
-        runner.action(article);
+        follow(&mut runner, article);
         let pages = runner
             .app()
             .loaded
@@ -564,7 +583,7 @@ fn the_links_list_for_a_page_of_many_links_fits_and_offers_this_page() {
         {
             runner.page_turn(true);
         }
-        runner.action(many);
+        follow(&mut runner, many);
         runner.action(action_id("links"));
         let loaded = runner.app().loaded.as_ref().unwrap();
         let pages = links_pages(loaded, &runner.app().page_links(), &metrics);
@@ -723,7 +742,10 @@ fn naps(commands: &[kobo_sdk::Command]) -> Vec<TaskId> {
 #[test]
 fn loading_bar_advances_without_a_counter_and_stops_when_the_page_arrives() {
     let mut runner = runner(TextScale::Default);
-    let commands = runner.action(link_to(&runner, "example.com"));
+    let commands = {
+        let link = link_to(&runner, "example.com");
+        follow(&mut runner, link)
+    };
     let tick = *naps(&commands).first().expect("the wait is being timed");
     let before = runner.app().loading_step();
     let commands = runner.task_outcome(tick, TaskOutcome::Completed(Vec::new()));
@@ -796,7 +818,15 @@ fn a_png(width: u32, height: u32) -> Vec<u8> {
 
 /// Opens a web page with `body` and returns the commands its arrival made.
 fn open_web_page(runner: &mut AppRunner<Browser>, body: &str) -> Vec<kobo_sdk::Command> {
-    runner.app_mut().retry = Some(Url::parse("https://example.com/").unwrap());
+    open_web_page_at(runner, "https://example.com/", body)
+}
+
+fn open_web_page_at(
+    runner: &mut AppRunner<Browser>,
+    address: &str,
+    body: &str,
+) -> Vec<kobo_sdk::Command> {
+    runner.app_mut().retry = Some(Url::parse(address).unwrap());
     runner.action(action_id("retry"));
     runner.task_outcome(
         pending_task(runner),
@@ -841,6 +871,24 @@ fn a_sized_picture_on_the_screen_is_fetched_fitted_and_shown() {
             .any(|c| matches!(c, kobo_sdk::Command::SetScreen(_))),
         "repainted with the picture"
     );
+}
+
+#[test]
+fn a_picture_that_a_page_has_only_as_avif_is_shown_though_none_is_asked_for() {
+    let mut runner = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut runner,
+        "<title>Plate</title><p>Above.</p><img src=/plate.avif width=600 height=400 alt=\"A plate\"><p>Below.</p>",
+    );
+    let asked = fetches(&commands);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let (task, url, headers) = &asked[0];
+    assert_eq!(url, "https://example.com/plate.avif");
+    assert!(!headers.iter().any(|h| h.value.contains("avif")));
+
+    let file = include_bytes!("../../../crates/kobo-avif/samples/tiles.avif");
+    let commands = runner.task_outcome(*task, TaskOutcome::Completed(file.to_vec()));
+    assert_eq!(put_pictures(&commands).len(), 1, "one picture sent");
 }
 
 #[test]
@@ -907,15 +955,15 @@ fn len32(blob: &[u8]) -> u32 {
 
 /// The reader's store and shelf, kept in memory and answered in order.
 #[derive(Default)]
-struct Store {
-    keys: std::collections::BTreeMap<String, Vec<u8>>,
-    shelf: std::collections::BTreeMap<String, Vec<u8>>,
+pub(super) struct Store {
+    pub(super) keys: std::collections::BTreeMap<String, Vec<u8>>,
+    pub(super) shelf: std::collections::BTreeMap<String, Vec<u8>>,
     /// Refuse shelf writes, as a full reader does.
     full: bool,
 }
 
 impl Store {
-    fn answer(&mut self, request: kobo_sdk::StoreRequest) -> StoreResult {
+    pub(super) fn answer(&mut self, request: kobo_sdk::StoreRequest) -> StoreResult {
         use kobo_sdk::{StoreError, StoreRequest as R};
         match request {
             R::Save { key, value } => {
@@ -928,6 +976,10 @@ impl Store {
             },
             R::Forget { key } => {
                 self.keys.remove(&key);
+                // They lie in one place, which goes as a whole.
+                if key == jar::KEY {
+                    self.keys.retain(|key, _| !Sites::is_theirs(key));
+                }
                 StoreResult::Forgotten { key }
             }
             R::List => StoreResult::Keys(self.keys.keys().cloned().collect()),
@@ -1098,7 +1150,10 @@ fn a_kept_copy_that_cannot_be_read_is_forgotten_and_the_error_shown() {
     store.shelf.clear();
     let back = runner.action(action_id("back"));
     store.pump(&mut runner, back);
-    let link = runner.action(link_to(&runner, "example.com"));
+    let link = {
+        let link = link_to(&runner, "example.com");
+        follow(&mut runner, link)
+    };
     store.pump(&mut runner, link);
     let failed = runner.task_outcome(
         pending_task(&runner),
@@ -1387,7 +1442,7 @@ fn bookmarks_and_recent_pages_survive_restart_and_open() {
     let mut store = Store::default();
     let mut runner = runner_with(&mut store);
     let article = link_to(&runner, "Notes on reading");
-    let commands = runner.action(article);
+    let commands = follow(&mut runner, article);
     store.pump(&mut runner, commands);
     assert!(title(&runner).contains("Notes on reading"));
     runner.action(action_id("navigate"));
@@ -1637,7 +1692,7 @@ fn painted_page_journey_keeps_native_reader_and_scoped_links() {
         );
         runner.action(action_id("previous-page"));
         runner.action(action_id("links"));
-        runner.action(action_id(&link_action(first)));
+        follow(&mut runner, action_id(&link_action(first)));
         assert_eq!(
             runner.app().pending.as_ref().unwrap().url.to_string(),
             "https://journey.invalid/next"
@@ -1750,6 +1805,43 @@ fn painted_forms_offer_native_controls_without_discarding_authored_page() {
 }
 
 #[test]
+fn a_page_nested_too_deeply_to_paint_stays_open_in_reader() {
+    // Either page used to end the app as soon as Page view was asked for: the
+    // first in the XML reader, the second in the painter.
+    let nested = |open: &str, close: &str| {
+        format!(
+            "{}<p>Visible reader content.</p>{}",
+            open.repeat(2_000),
+            close.repeat(2_000)
+        )
+    };
+    for page in [
+        format!(
+            "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body>{}</body></html>",
+            nested("<i>", "</i>")
+        ),
+        format!("<!doctype html><body>{}", nested("<div>", "</div>")),
+    ] {
+        let mut runner = runner(TextScale::Default);
+        let mut context = runner.context();
+        runner.app_mut().show_document(
+            &mut context,
+            &Url::parse("https://journey.invalid/deep").unwrap(),
+            page.as_bytes(),
+        );
+        runner.app_mut().view = View::Page;
+        runner.action(action_id("page-view"));
+        let loaded = runner.app().loaded.as_ref().unwrap();
+        assert!(loaded.paint_refused);
+        assert!(loaded.painted.is_none());
+        assert!(loaded
+            .document
+            .visible_text()
+            .contains("Visible reader content."));
+    }
+}
+
+#[test]
 fn painted_fragment_link_uses_native_anchor_offsets() {
     let mut runner = runner(TextScale::Default);
     runner.action(action_id("page-view"));
@@ -1764,7 +1856,7 @@ fn painted_fragment_link_uses_native_anchor_offsets() {
         })
         .unwrap();
     // First navigate to the article, then enter its painted mode.
-    runner.action(action_id(&link_action(index)));
+    follow(&mut runner, action_id(&link_action(index)));
     runner.action(action_id("page-view"));
     assert!(runner.app().loaded.as_ref().unwrap().painted.is_some());
     let target = runner
@@ -3216,7 +3308,10 @@ fn painted_links_open_by_touch_at_every_zoom() {
 fn painted_scroll_is_a_real_offset_clamped_to_content_and_keeps_links() {
     let mut runner = runner(TextScale::Default);
     runner.app_mut().pictures.set_colour(true);
-    runner.action(link_to(&runner, "Notes on reading"));
+    {
+        let link = link_to(&runner, "Notes on reading");
+        follow(&mut runner, link)
+    };
     runner.action(action_id("page-view"));
     let commands = runner.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
     let painted = runner
@@ -3305,11 +3400,8 @@ fn only_visible_scrolled_links_open() {
         .unwrap();
     assert!(p.scroll_position() > 0);
     let metrics = runner.context().metrics();
-    let layout = runner
-        .app()
-        .screen(&metrics)
-        .build()
-        .layout_with(&metrics, &Chrome::measuring(true));
+    let screen = runner.app().screen(&metrics).build();
+    let layout = screen.layout_with(&metrics, &page_mode::drawn_around(&screen));
     let r = layout
         .nodes
         .iter()
@@ -3333,7 +3425,7 @@ fn scroll_place_returns_on_back() {
     let mut runner = self::runner(TextScale::Default);
     runner.app_mut().pictures.set_colour(true);
     let target = link_to(&runner, "Notes on reading");
-    runner.action(target);
+    follow(&mut runner, target);
     runner.action(action_id("page-view"));
     runner.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
     let top = runner
@@ -3367,7 +3459,10 @@ fn native_reader_retires_stored_scroll_offsets() {
         let action = "native-reader";
         let mut r = runner(TextScale::Default);
         r.app_mut().pictures.set_colour(true);
-        r.action(link_to(&r, "Notes on reading"));
+        {
+            let link = link_to(&r, "Notes on reading");
+            follow(&mut r, link)
+        };
         r.action(action_id("page-view"));
         r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
         let key = r.app().loaded.as_ref().unwrap().url.to_string();
@@ -3499,7 +3594,10 @@ fn runtime_back_closes_inline_keyboard_before_leaving_the_document() {
 #[test]
 fn pending_navigation_keeps_the_browser_header_and_exposes_stop_in_the_row() {
     let mut r = runner(TextScale::Default);
-    r.action(link_to(&r, "example.com"));
+    {
+        let link = link_to(&r, "example.com");
+        follow(&mut r, link)
+    };
     let task = pending_task(&r);
     let m = r.context().metrics();
     let screen = r.app().screen(&m).build();
@@ -3543,7 +3641,10 @@ fn pending_navigation_keeps_the_browser_header_and_exposes_stop_in_the_row() {
 #[test]
 fn failure_recovery_edits_and_reloads_the_failed_url_not_the_retained_document() {
     let mut r = runner(TextScale::Default);
-    r.action(link_to(&r, "example.com"));
+    {
+        let link = link_to(&r, "example.com");
+        follow(&mut r, link)
+    };
     let task = pending_task(&r);
     r.task_outcome(task, TaskOutcome::Failed(TaskError::TimedOut));
     let m = r.context().metrics();
@@ -3588,7 +3689,10 @@ fn failure_recovery_edits_and_reloads_the_failed_url_not_the_retained_document()
 #[test]
 fn local_navigation_retires_an_older_network_request() {
     let mut r = runner(TextScale::Default);
-    r.action(link_to(&r, "example.com"));
+    {
+        let link = link_to(&r, "example.com");
+        follow(&mut r, link)
+    };
     let task = pending_task(&r);
     let commands = r.action(action_id("samples"));
     assert!(commands
@@ -3606,7 +3710,10 @@ fn local_navigation_retires_an_older_network_request() {
 #[test]
 fn home_without_a_saved_home_retires_pending_navigation() {
     let mut r = runner(TextScale::Default);
-    r.action(link_to(&r, "example.com"));
+    {
+        let link = link_to(&r, "example.com");
+        follow(&mut r, link)
+    };
     let task = pending_task(&r);
     r.action(action_id("go-home"));
     assert_eq!(r.app().view, View::Start);
@@ -3648,7 +3755,10 @@ fn physical_page_keys_do_not_move_the_document_behind_an_open_panel() {
     for panel in ["browser-zoom", "browser-more"] {
         let mut r = runner(TextScale::Default);
         r.app_mut().pictures.set_colour(true);
-        r.action(link_to(&r, "Notes on reading"));
+        {
+            let link = link_to(&r, "Notes on reading");
+            follow(&mut r, link)
+        };
         r.action(action_id("page-view"));
         let page = r
             .app()
@@ -3697,7 +3807,10 @@ fn cancelling_the_first_navigation_returns_to_start_not_an_empty_document() {
 fn pending_page_panels_do_not_survive_into_a_failure_screen() {
     for panel in ["browser-zoom", "browser-more"] {
         let mut r = runner(TextScale::Default);
-        r.action(link_to(&r, "example.com"));
+        {
+            let link = link_to(&r, "example.com");
+            follow(&mut r, link)
+        };
         let task = pending_task(&r);
         r.action(action_id(panel));
         r.task_outcome(task, TaskOutcome::Failed(TaskError::TimedOut));
@@ -3718,7 +3831,10 @@ fn pending_page_panels_do_not_survive_into_a_failure_screen() {
 fn zoom_reflows_around_the_source_glyph_instead_of_jumping_to_top() {
     let mut r = runner(TextScale::Default);
     r.app_mut().pictures.set_colour(true);
-    r.action(link_to(&r, "Notes on reading"));
+    {
+        let link = link_to(&r, "Notes on reading");
+        follow(&mut r, link)
+    };
     r.action(action_id("page-view"));
     r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
     let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
@@ -3744,7 +3860,10 @@ fn zoom_reflows_around_the_source_glyph_instead_of_jumping_to_top() {
 fn zoom_at_document_start_keeps_the_top_margin() {
     let mut r = runner(TextScale::Default);
     r.app_mut().pictures.set_colour(true);
-    r.action(link_to(&r, "Notes on reading"));
+    {
+        let link = link_to(&r, "Notes on reading");
+        follow(&mut r, link)
+    };
     r.action(action_id("page-view"));
     for action in ["zoom-more", "zoom-more", "zoom-less", "zoom-reset"] {
         r.action(action_id(action));
@@ -3766,7 +3885,10 @@ fn zoom_at_document_start_keeps_the_top_margin() {
 fn display_reflow_keeps_selected_zoom_and_source_reading_place() {
     let mut r = runner(TextScale::Default);
     r.app_mut().pictures.set_colour(true);
-    r.action(link_to(&r, "Notes on reading"));
+    {
+        let link = link_to(&r, "Notes on reading");
+        follow(&mut r, link)
+    };
     r.action(action_id("page-view"));
     r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
     r.action(action_id("zoom-more"));
@@ -3819,7 +3941,10 @@ fn painted_page_buttons_keep_the_reading_place_across_back_and_forward() {
     for physical in [false, true] {
         let mut r = runner(TextScale::Default);
         r.app_mut().pictures.set_colour(true);
-        r.action(link_to(&r, "Notes on reading"));
+        {
+            let link = link_to(&r, "Notes on reading");
+            follow(&mut r, link)
+        };
         r.action(action_id("page-view"));
         r.action(action_id("zoom-more"));
         if physical {
@@ -4790,6 +4915,9 @@ fn download_stream_saves_before_explicit_open_and_preserves_the_page() {
     let commands = r.action(action_id("download-open"));
     store.pump(&mut r, commands);
     assert!(r.app().downloads.book.is_open());
+    // The page shows the level the light is at, not a number of its own.
+    r.device_result(kobo_sdk::DeviceResult::Frontlight { percent: 40 });
+    assert_eq!(r.app().downloads.book.memory().unwrap().light, Some(40));
     r.action(ActionId::BACK);
     assert!(!r.app().downloads.book.is_open());
     r.action(action_id("download-done"));
@@ -4944,7 +5072,10 @@ fn archive_navigation_fetches_official_api_and_keeps_original_address() {
         .links
         .iter()
         .any(|l| l.text.contains("Download EPUB")));
-    r.action(link_to(&r, "Download EPUB"));
+    {
+        let link = link_to(&r, "Download EPUB");
+        follow(&mut r, link)
+    };
     assert!(r.app().downloads.visible);
     assert_eq!(
         r.app().downloads.transfer.as_ref().unwrap().phase,
@@ -5180,7 +5311,10 @@ fn page_reader_page_restores_same_document_place_not_new_navigation() {
 #[test]
 fn cancelling_sections_keeps_painted_page_and_scroll() {
     let mut r = runner(TextScale::Default);
-    r.action(link_to(&r, "Notes on reading"));
+    {
+        let link = link_to(&r, "Notes on reading");
+        follow(&mut r, link)
+    };
     r.action(action_id("page-view"));
     r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
     let top = r
@@ -5245,7 +5379,10 @@ fn native_fragment_jump_survives_delayed_stylesheet() {
 #[test]
 fn explicit_section_jump_discards_old_reader_return_place() {
     let mut r = runner(TextScale::Default);
-    r.action(link_to(&r, "Notes on reading"));
+    {
+        let link = link_to(&r, "Notes on reading");
+        follow(&mut r, link)
+    };
     r.action(action_id("page-view"));
     r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
     r.action(action_id("native-reader"));
@@ -5457,7 +5594,10 @@ fn native_docs_colour_chapter_pages_fit_panel() {
 #[test]
 fn choosing_current_page_view_keeps_existing_layout_without_reparse() {
     let mut r = runner(TextScale::Default);
-    r.action(link_to(&r, "Notes on reading"));
+    {
+        let link = link_to(&r, "Notes on reading");
+        follow(&mut r, link)
+    };
     r.action(action_id("page-view"));
     r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
     let top = r
@@ -5800,7 +5940,10 @@ fn back_restores_the_small_painted_index_but_reload_fetches_it() {
     };
     assert!(page(&r) > 0);
     let before = page(&r);
-    r.action(link_to(&r, "Story 23"));
+    {
+        let link = link_to(&r, "Story 23");
+        follow(&mut r, link)
+    };
     let complete = r.task_outcome(
         pending_task(&r),
         TaskOutcome::Completed(b"<title>Article</title><p>Body</p>".to_vec()),
@@ -5842,30 +5985,13 @@ fn back_preserves_a_short_last_screen_below_the_scroll_limit() {
 }
 
 #[test]
-fn javascript_menu_sends_an_address_with_a_query_to_the_paired_computer() {
+fn the_paired_computer_is_sent_an_address_with_its_query() {
     let mut r = runner(TextScale::Default);
-    let m = r.context().metrics();
-    let button = |r: &AppRunner<Browser>, name: &str| {
-        let l = r
-            .app()
-            .screen(&m)
-            .build()
-            .layout_with(&m, &Chrome::measuring(true));
-        let id = action_id(name);
-        let rect = l
-            .rect_of_action(id)
-            .unwrap_or_else(|| panic!("missing {name}"));
-        assert_eq!(
-            l.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
-            Some(id)
-        );
-    };
     local_page(&mut r, "https://example.org/watch?v=private");
     r.app_mut().companion.configure(Some(
         format!("{}\n192.168.1.9:9331", "x".repeat(44)).as_bytes(),
     ));
     r.action(action_id("browser-more"));
-    button(&r, "render-js");
     let loading = r.action(action_id("render-js"));
     assert!(live_post(&loading).is_none());
     let commands = pairing_reply(&mut r, MAC);
@@ -5884,7 +6010,7 @@ fn javascript_menu_sends_an_address_with_a_query_to_the_paired_computer() {
 }
 
 #[test]
-fn javascript_menu_retries_a_page_that_failed_to_load() {
+fn the_paired_computer_can_be_asked_for_a_page_that_failed_to_load() {
     let mut r = runner(TextScale::Default);
     let m = r.context().metrics();
     let button = |r: &AppRunner<Browser>, name: &str| {
@@ -5910,7 +6036,6 @@ fn javascript_menu_retries_a_page_that_failed_to_load() {
     r.app_mut().view = View::Failed(url.clone(), Failure::Refused);
     button(&r, "browser-more");
     r.action(action_id("browser-more"));
-    button(&r, "render-js");
     r.action(action_id("render-js"));
     pairing_reply(&mut r, MAC);
     assert_eq!(r.app().pending.as_ref().unwrap().url, url);
@@ -6219,7 +6344,7 @@ fn javascript_actions_fit_on_small_and_large_screens() {
             let mut r = AppRunner::with_metrics(Browser::default(), m);
             r.start();
             local_page(&mut r, "https://example.org/");
-            for (press, target) in [("browser-more", "render-js"), ("render-js", "dismiss-js")] {
+            for (press, target) in [("browser-more", "scripts"), ("render-js", "dismiss-js")] {
                 r.action(action_id(press));
                 if press == "render-js" {
                     pairing_reply(&mut r, "");
@@ -6781,7 +6906,10 @@ fn seek_on_screen(r: &mut AppRunner<Browser>, percent: i32) {
 #[test]
 fn scrollbar_tracks_a_painted_window_and_returns_to_the_top() {
     let mut r = runner(TextScale::Default);
-    r.action(link_to(&r, "Notes on reading"));
+    {
+        let link = link_to(&r, "Notes on reading");
+        follow(&mut r, link)
+    };
     r.action(action_id("page-view"));
     let position = |r: &AppRunner<Browser>| {
         let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
@@ -6830,7 +6958,7 @@ fn back_leaves_a_web_visit_only_at_its_entry() {
     let html = b"<html><body><a href='#two'>jump</a><h2 id='two'>Two</h2></body></html>";
     r.task_outcome(pending_task(&r), TaskOutcome::Completed(html.to_vec()));
     let jump = link_to(&r, "jump");
-    r.action(jump);
+    follow(&mut r, jump);
     assert_eq!(
         r.app().history.current().unwrap().url.fragment(),
         Some("two")
@@ -6936,7 +7064,7 @@ fn reader_picture_taps_follow_the_link_instead_of_turning_the_page() {
         .expect("touch target");
     assert_eq!(runner.app().link_named(action), Some(0));
     assert_eq!(runner.app().page_links(), [0]);
-    let requests = runner.action(action);
+    let requests = follow(&mut runner, action);
     assert_eq!(fetches(&requests)[0].1, "https://example.com/more");
 }
 
@@ -7365,6 +7493,174 @@ fn export_reader_reuses_the_open_page_and_saves_an_offline_article() {
     assert!(fetches(&r.action(action_id("download-retry"))).is_empty());
 }
 
+/// Lets everything that Browse has asked for be answered, pictures with
+/// `picture`, until nothing is left but the wait for them.
+fn read_on(
+    r: &mut AppRunner<Browser>,
+    mut commands: Vec<kobo_sdk::Command>,
+    picture: Option<&[u8]>,
+) -> usize {
+    let mut fetched = 0;
+    for _ in 0..200 {
+        if r.app().downloads.book.is_open() {
+            break;
+        }
+        let mut next = Vec::new();
+        for command in commands {
+            let kobo_sdk::Command::Spawn { task, work } = command else {
+                continue;
+            };
+            let outcome = match (&work, picture) {
+                (Task::Sleep { seconds: 0 }, _) => TaskOutcome::Completed(Vec::new()),
+                (Task::Fetch { .. }, Some(bytes)) => {
+                    fetched += 1;
+                    TaskOutcome::Completed(bytes.to_vec())
+                }
+                (Task::Fetch { .. }, None) => TaskOutcome::Failed(kobo_sdk::TaskError::Unreachable),
+                _ => continue,
+            };
+            next.extend(r.task_outcome(task, outcome));
+        }
+        commands = next;
+        if commands.is_empty() {
+            break;
+        }
+    }
+    fetched
+}
+
+#[test]
+fn reader_mode_opens_the_article_as_a_book_and_back_returns_to_the_page() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let html = article_for_export().replacen(
+        "</p>",
+        "</p><figure><img src=\"/crab.png\" width=640 height=480></figure>",
+        1,
+    );
+    let commands = open_web_page(&mut r, &html);
+    store.pump(&mut r, commands);
+    let before = title(&r);
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("reader-mode"));
+    assert!(!r.app().downloads.book.is_open());
+    let photo = {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_luma8(640, 480)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    };
+    assert_eq!(read_on(&mut r, commands, Some(&photo)), 1);
+    let downloads = &r.app().downloads;
+    assert!(downloads.book.is_open());
+    // Nothing was saved, and so there is nothing to say about a file.
+    assert!(downloads.transfer.is_none());
+    assert!(store.shelf.keys().all(|key| !key.starts_with("download-")));
+    r.action(ActionId::BACK);
+    assert!(!r.app().downloads.visible);
+    assert_eq!(title(&r), before);
+}
+
+#[test]
+fn an_article_in_reader_mode_is_saved_when_its_reader_asks_and_not_said_to_be_when_it_is_not() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let commands = open_web_page(&mut r, &article_for_export());
+    store.pump(&mut r, commands);
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("reader-mode"));
+    read_on(&mut r, commands, None);
+    r.action(action_id(kobo_read::action::CONTROLS));
+    let offers = |r: &AppRunner<Browser>, words: &str| {
+        let shown = r.app().downloads.screen(false);
+        format!("{shown:?}").contains(words)
+    };
+    let keep = action_id(kobo_read::action::KEEP);
+    let saved = |store: &Store| {
+        let mut names = store.shelf.keys();
+        names.any(|name| name.starts_with("download-a-season-at-the-shore-"))
+    };
+    assert!(offers(&r, "Save article"));
+    store.full = true;
+    let commands = r.action(keep);
+    store.pump(&mut r, commands);
+    assert!(!saved(&store));
+    assert!(offers(&r, "Could not save this article."));
+    store.full = false;
+    let commands = r.action(keep);
+    store.pump(&mut r, commands);
+    assert!(saved(&store));
+    assert!(offers(&r, "In library"));
+    assert!(r.app().downloads.book.is_open());
+}
+
+#[test]
+fn an_article_in_reader_mode_opens_again_where_it_was_left() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let commands = open_web_page(&mut r, &article_for_export());
+    store.pump(&mut r, commands);
+    let mut places = Vec::new();
+    for _ in 0..2 {
+        r.action(action_id("browser-more"));
+        let commands = r.action(action_id("reader-mode"));
+        read_on(&mut r, commands, None);
+        let book = &r.app().downloads.book;
+        places.push(book.memory().map(|m| (m.at, m.within)));
+        r.page_turn(true);
+        let book = &r.app().downloads.book;
+        places.push(book.memory().map(|m| (m.at, m.within)));
+        r.action(ActionId::BACK);
+    }
+    assert_ne!(places[0], places[1]);
+    assert_eq!(places[1], places[2]);
+}
+
+#[test]
+fn reader_mode_is_only_offered_where_there_is_something_to_read() {
+    let listing = "<p><a href='/story'>A story</a> and one line about it.</p>".repeat(60);
+    for (html, offered) in [
+        (article_for_export(), true),
+        (format!("<title>News</title><h1>News</h1>{listing}"), false),
+    ] {
+        let mut r = runner(TextScale::Default);
+        open_web_page_at(&mut r, "https://example.com/a-story", &html);
+        r.action(action_id("browser-more"));
+        let metrics = kobo_ui::CLARA_BW_METRICS;
+        let layout = r
+            .app()
+            .screen(&metrics)
+            .build()
+            .layout_with(&metrics, &Chrome::measuring(true));
+        let shown = layout.rect_of_action(action_id("reader-mode")).is_some();
+        assert_eq!(shown, offered);
+    }
+    let html = article_for_export();
+    let page = |address: &str| {
+        let url = Url::parse(address).unwrap();
+        let limits = kobo_web_document::Limits::default();
+        let document = kobo_web_document::parse_document(html.as_bytes(), &url, &limits);
+        reader_mode::is_worth_offering(&document, &url)
+    };
+    assert!(page("https://example.com/a-story"));
+    assert!(page("https://example.com/?p=12"));
+    assert!(!page("https://example.com/"));
+}
+
+#[test]
+fn a_page_without_an_article_says_so_in_reader_mode_and_leads_back() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(&mut r, "<title>Welcome</title><nav>Sign in</nav>");
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("reader-mode"));
+    read_on(&mut r, commands, None);
+    assert!(!r.app().downloads.book.is_open());
+    assert!(r.app().downloads.visible);
+    r.action(action_id("leave-reader-mode"));
+    assert!(!r.app().downloads.visible);
+}
+
 #[test]
 fn export_reader_never_refetches_missing_or_empty_content() {
     for missing in [false, true] {
@@ -7674,4 +7970,205 @@ fn link_destinations_keep_origin_changes_and_local_queries_visible() {
             display
         );
     }
+}
+
+const STORIES: &str = r#"<!doctype html><title>Stories</title><main><h1>Stories</h1>
+<p><a href="https://stories.example/works/42">The Clockwork Garden</a></p>
+<p><a href="https://stories.example/works/42#comments">Comments</a></p>
+<p><a href="http://stories.example/works/7">Small Hours</a></p>
+<form action="https://stories.example/works/42" method="get"><input type=submit name=go value=Open></form>
+</main>"#;
+
+/// Reports back for every task Browse gave up, as the runtime does.
+fn settle(runner: &mut AppRunner<Browser>, commands: Vec<kobo_sdk::Command>) {
+    for command in commands {
+        if let kobo_sdk::Command::Cancel(task) = command {
+            runner.task_outcome(task, TaskOutcome::Cancelled);
+        }
+    }
+}
+
+fn stories(url: &str) -> AppRunner<Browser> {
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().retry = Some(Url::parse(url).unwrap());
+    runner.action(action_id("retry"));
+    runner.task_outcome(
+        pending_task(&runner),
+        TaskOutcome::Completed(STORIES.as_bytes().to_vec()),
+    );
+    runner
+}
+
+const LISTING: &str = "https://stories.example/tags/fairy";
+const WORK: &str = "https://stories.example/works/42";
+
+#[test]
+fn a_tapped_link_is_offered_to_other_apps_before_anything_is_fetched() {
+    let mut runner = stories(LISTING);
+    let link = link_to(&runner, "Clockwork");
+    let commands = runner.action(link);
+    assert_eq!(asked_about(&commands).as_deref(), Some(WORK));
+    assert!(fetches(&commands).is_empty());
+    assert_eq!(page_title(&runner), LISTING);
+    // Nobody opens it, so the runtime hands it back and it is a step in this
+    // visit like any other.
+    let commands = runner.open_url(WORK);
+    assert_eq!(fetches(&commands)[0].1, WORK);
+    runner.task_outcome(
+        pending_task(&runner),
+        TaskOutcome::Completed(STORIES.as_bytes().to_vec()),
+    );
+    assert_eq!(page_title(&runner), WORK);
+    assert_eq!(asked_about(&runner.action(action_id("back"))), None);
+    assert_eq!(runner.app().history.position(), 1);
+}
+
+#[test]
+fn an_older_runtime_that_says_nothing_costs_one_wait_and_is_not_asked_again() {
+    let mut runner = stories(LISTING);
+    let link = link_to(&runner, "Clockwork");
+    let commands = runner.action(link);
+    let wait = *naps(&commands).first().expect("the answer is timed");
+    let commands = runner.task_outcome(wait, TaskOutcome::Completed(Vec::new()));
+    assert_eq!(fetches(&commands)[0].1, WORK);
+    runner.task_outcome(
+        pending_task(&runner),
+        TaskOutcome::Completed(STORIES.as_bytes().to_vec()),
+    );
+    let link = link_to(&runner, "Small Hours");
+    let commands = runner.action(link);
+    assert_eq!(asked_about(&commands), None);
+    assert_eq!(fetches(&commands)[0].1, "https://stories.example/works/7");
+}
+
+#[test]
+fn a_page_still_collecting_its_pictures_neither_loses_the_question_nor_the_page() {
+    use std::fmt::Write as _;
+    let mut busy = STORIES.to_owned();
+    for picture in 0..9 {
+        write!(
+            busy,
+            "<p><img src=\"https://stories.example/{picture}.jpg\" width=600 height=120></p>"
+        )
+        .unwrap();
+    }
+    let open = || {
+        let mut runner = runner(TextScale::Default);
+        runner.app_mut().retry = Some(Url::parse(LISTING).unwrap());
+        runner.action(action_id("retry"));
+        let started = runner.task_outcome(
+            pending_task(&runner),
+            TaskOutcome::Completed(busy.as_bytes().to_vec()),
+        );
+        // The loading clock's task comes back too, and a picture takes it.
+        settle(&mut runner, started.clone());
+        assert_eq!(runner.tasks_in_flight(), kobo_sdk::MAX_TASKS_IN_FLIGHT);
+        let link = link_to(&runner, "Clockwork");
+        let commands = runner.action(link);
+        assert_eq!(asked_about(&commands).as_deref(), Some(WORK));
+        let picture = fetches(&started)[0].0;
+        (runner, picture)
+    };
+
+    // The page is Browse's: it opens with the first task to come back.
+    let (mut runner, picture) = open();
+    let commands = runner.open_url(WORK);
+    assert!(fetches(&commands).is_empty());
+    assert!(matches!(runner.app().view, View::Loading(_)));
+    let commands = runner.task_outcome(picture, TaskOutcome::Failed(TaskError::TimedOut));
+    assert_eq!(fetches(&commands)[0].1, WORK);
+
+    // Cancelled while it waits, it does not open later.
+    let (mut runner, picture) = open();
+    runner.open_url(WORK);
+    runner.action(action_id("cancel-load"));
+    assert_eq!(runner.app().view, View::Page);
+    let commands = runner.task_outcome(picture, TaskOutcome::Failed(TaskError::TimedOut));
+    assert!(fetches(&commands).iter().all(|(_, url, _)| url != WORK));
+
+    // Nobody answers: the wait starts with the first task to finish.
+    let (mut runner, picture) = open();
+    let commands = runner.task_outcome(picture, TaskOutcome::Failed(TaskError::TimedOut));
+    let wait = *naps(&commands).first().expect("the answer is timed");
+    let commands = runner.task_outcome(wait, TaskOutcome::Completed(Vec::new()));
+    assert_eq!(fetches(&commands)[0].1, WORK);
+}
+
+#[test]
+fn a_redirect_a_form_and_a_place_in_a_page_never_ask_for_another_app() {
+    let mut runner = stories(LISTING);
+    let comments = link_to(&runner, "Comments");
+    let commands = runner.action(comments);
+    assert_eq!(asked_about(&commands), None);
+    assert_eq!(fetches(&commands).len(), 1);
+
+    let mut runner = stories(LISTING);
+    runner.action(action_id("form-0"));
+    let commands = runner.action(action_id("submit-form"));
+    assert_eq!(asked_about(&commands), None);
+
+    let mut runner = self::runner(TextScale::Default);
+    runner.app_mut().retry = Some(Url::parse("https://other.example/go").unwrap());
+    runner.action(action_id("retry"));
+    let commands = runner.task_outcome(
+        pending_task(&runner),
+        TaskOutcome::Completed(
+            format!("<meta http-equiv=refresh content='0;url={WORK}'><title>Go</title>")
+                .into_bytes(),
+        ),
+    );
+    assert_eq!(asked_about(&commands), None);
+    assert_eq!(fetches(&commands)[0].1, WORK);
+}
+
+#[test]
+fn back_from_the_other_app_finds_the_page_and_the_visit_as_they_were() {
+    let mut runner = self::runner(TextScale::Default);
+    // Another application opened Browse on the listing.
+    runner.open_url(LISTING);
+    runner.task_outcome(
+        pending_task(&runner),
+        TaskOutcome::Completed(STORIES.as_bytes().to_vec()),
+    );
+    let entries = runner.app().history.entries().len();
+    let link = link_to(&runner, "Clockwork");
+    runner.action(link);
+    runner.lifecycle(kobo_sdk::Lifecycle::Background);
+    let commands = runner.lifecycle(kobo_sdk::Lifecycle::Foreground);
+    assert!(fetches(&commands).is_empty());
+    assert_eq!(page_title(&runner), LISTING);
+    assert_eq!(runner.app().history.entries().len(), entries);
+    // Back still leads to the application the listing was opened from.
+    let commands = runner.action(action_id("back"));
+    assert!(commands.contains(&kobo_sdk::Command::Exit));
+}
+
+#[test]
+fn a_page_sent_back_to_browse_opens_there_and_its_links_stay() {
+    let mut runner = stories(LISTING);
+    let link = link_to(&runner, "Clockwork");
+    runner.action(link);
+    runner.lifecycle(kobo_sdk::Lifecycle::Background);
+    runner.lifecycle(kobo_sdk::Lifecycle::Foreground);
+    let commands = runner.open_url(WORK);
+    assert_eq!(fetches(&commands)[0].1, WORK);
+    runner.task_outcome(
+        pending_task(&runner),
+        TaskOutcome::Completed(STORIES.as_bytes().to_vec()),
+    );
+    let link = link_to(&runner, "Small Hours");
+    let commands = runner.action(link);
+    assert_eq!(asked_about(&commands), None, "the owner chose to read here");
+    let commands = runner.action(action_id("cancel-load"));
+    // Back on the listing, a link is offered again.
+    settle(&mut runner, commands);
+    let commands = runner.action(action_id("back"));
+    settle(&mut runner, commands);
+    runner.task_outcome(
+        pending_task(&runner),
+        TaskOutcome::Completed(STORIES.as_bytes().to_vec()),
+    );
+    assert_eq!(page_title(&runner), LISTING);
+    let link = link_to(&runner, "Clockwork");
+    assert_eq!(asked_about(&runner.action(link)).as_deref(), Some(WORK));
 }

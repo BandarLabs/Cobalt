@@ -869,7 +869,8 @@ fn run_output(mut command: Command, timeout: Duration) -> Result<Output, DeviceE
         let mut bytes = Vec::new();
         stderr.read_to_end(&mut bytes).map(|_| bytes)
     });
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let deadline = started + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -887,7 +888,13 @@ fn run_output(mut command: Command, timeout: Duration) -> Result<Output, DeviceE
                     stderr,
                 });
             }
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            // Most of these answer in a few milliseconds, and one screen asks
+            // several in a row. Looked at in proportion to how long the
+            // command has been going, none is waited on for much longer than
+            // it takes, and a slow one is not looked at hundreds of times.
+            Ok(None) if Instant::now() < deadline => thread::sleep(
+                (started.elapsed() / 8).clamp(Duration::from_millis(2), Duration::from_millis(50)),
+            ),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();

@@ -1,0 +1,1 @@
+__stopped = __now();

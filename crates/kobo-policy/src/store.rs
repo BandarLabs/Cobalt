@@ -43,6 +43,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::private::PrivatePlace;
 use kobo_protocol::{
     is_cache_key, is_valid_key, StoreError, StoreRequest, StoreResult, MAX_CACHE_KEYS,
     MAX_LISTED_KEYS, MAX_STORE_KEYS, MAX_STORE_VALUE,
@@ -52,6 +53,17 @@ use kobo_protocol::{
 #[derive(Clone, Debug)]
 pub struct Store {
     root: Option<PathBuf>,
+    private: Option<Private>,
+}
+
+/// What is kept somewhere else than on the card.
+#[derive(Clone, Debug)]
+struct Private {
+    key: String,
+    /// How the keys begin that are kept there besides that one.
+    many: Option<String>,
+    /// `None` when the key is set apart and there is nowhere to keep it.
+    place: Option<PrivatePlace>,
 }
 
 impl Store {
@@ -63,7 +75,39 @@ impl Store {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: Some(root.into()),
+            private: None,
         }
+    }
+
+    /// Sets `key` apart, to be kept in `place` and never beside the others.
+    ///
+    /// The runtime says so for the application it has just identified. There
+    /// is nothing in a request that could ask for it, so in every other
+    /// application the same key is an ordinary one, in that application's own
+    /// folder. With no `place` a save is refused and nothing is found: the
+    /// card is not an answer, see [`crate::private`].
+    #[must_use]
+    pub fn with_private(mut self, key: &str, place: Option<PrivatePlace>) -> Self {
+        self.private = Some(Private {
+            key: key.to_owned(),
+            many: None,
+            place,
+        });
+        self
+    }
+
+    /// Keeps every key that begins with `prefix` in the same private place.
+    ///
+    /// These are many and each can be done without, so there is an allowance
+    /// for all of them together, and what was written longest ago makes room
+    /// for what is new. They do not count as the application's other keys do,
+    /// and a list of those does not name them.
+    #[must_use]
+    pub fn with_private_prefix(mut self, prefix: &str) -> Self {
+        if let Some(private) = &mut self.private {
+            private.many = Some(prefix.to_owned());
+        }
+        self
     }
 
     /// A store that refuses everything, for a session with nowhere to write.
@@ -72,7 +116,10 @@ impl Store {
     /// leave an application believing it had saved.
     #[must_use]
     pub const fn unavailable() -> Self {
-        Self { root: None }
+        Self {
+            root: None,
+            private: None,
+        }
     }
 
     /// Answers exactly one request.
@@ -91,6 +138,28 @@ impl Store {
         let Some(root) = self.root.as_deref() else {
             return StoreResult::Denied(StoreError::Unwritable);
         };
+        if let Some(private) = &self.private {
+            match request {
+                StoreRequest::Save { key, value } if *key == private.key => {
+                    return private.save(value, fault);
+                }
+                StoreRequest::Load { key } if *key == private.key => return private.load(),
+                StoreRequest::Forget { key } if *key == private.key => {
+                    return private.forget(root);
+                }
+                StoreRequest::Save { key, value } if private.is_one_of_many(key) => {
+                    return private.save_one(key, value, fault);
+                }
+                StoreRequest::Load { key } if private.is_one_of_many(key) => {
+                    return private.load_one(key);
+                }
+                StoreRequest::Forget { key } if private.is_one_of_many(key) => {
+                    return private.forget_one(key);
+                }
+                StoreRequest::List => return private.list(root),
+                _ => {}
+            }
+        }
         match request {
             StoreRequest::Save { key, value } => Self::save(root, key, value, fault),
             StoreRequest::Load { key } => Self::load(root, key),
@@ -186,8 +255,18 @@ impl Store {
     }
 
     fn list(root: &Path) -> StoreResult {
-        let mut keys = Self::names(root);
+        Self::listed(Self::names(root))
+    }
+
+    fn listed(names: Vec<String>) -> StoreResult {
+        // A cache key is one an application already knows how to do without,
+        // so where there is not room for every name it is those that go.
+        let (cached, mut keys): (Vec<_>, Vec<_>) =
+            names.into_iter().partition(|key| is_cache_key(key));
+        let left = MAX_LISTED_KEYS.saturating_sub(keys.len());
+        keys.extend(cached.into_iter().take(left));
         keys.truncate(MAX_LISTED_KEYS);
+        keys.sort();
         StoreResult::Keys(keys)
     }
 
@@ -225,10 +304,20 @@ impl Store {
     ///
     /// A file whose age cannot be read sorts oldest, so a directory the clock
     /// went backwards on still shrinks rather than growing without limit.
+    ///
+    /// Several go at once. Finding the oldest asks the card for the age of
+    /// every file, and at the cap that would come with every cover kept.
     fn evict(root: &Path, keep: usize) -> std::io::Result<()> {
-        let mut cached: Vec<(SystemTime, String)> = Self::names(root)
+        let cached: Vec<String> = Self::names(root)
             .into_iter()
             .filter(|key| is_cache_key(key))
+            .collect();
+        if cached.len() <= keep {
+            return Ok(());
+        }
+        let keep = keep.saturating_sub(EVICTED_TOGETHER - 1);
+        let mut cached: Vec<(SystemTime, String)> = cached
+            .into_iter()
             .map(|key| {
                 let written = fs::metadata(root.join(&key))
                     .and_then(|data| data.modified())
@@ -236,9 +325,6 @@ impl Store {
                 (written, key)
             })
             .collect();
-        if cached.len() <= keep {
-            return Ok(());
-        }
         cached.sort();
         for (_, key) in &cached[..cached.len() - keep] {
             match fs::remove_file(root.join(key)) {
@@ -250,6 +336,135 @@ impl Store {
         Ok(())
     }
 }
+
+impl Private {
+    /// The checks an ordinary save makes, in the same order. The number of
+    /// keys is not among them: there is one, and it takes no room on the card.
+    fn save(&self, value: &[u8], fault: Option<crate::WriteFault>) -> StoreResult {
+        if !is_valid_key(&self.key) {
+            return StoreResult::Denied(StoreError::BadKey);
+        }
+        if value.len() > MAX_STORE_VALUE {
+            return StoreResult::Denied(StoreError::TooFull);
+        }
+        if let Some(fault) = fault {
+            return StoreResult::Denied(fault.error());
+        }
+        let Some(place) = &self.place else {
+            return StoreResult::Denied(StoreError::Unwritable);
+        };
+        match place.save(&self.key, value) {
+            Ok(()) => StoreResult::Saved {
+                key: self.key.clone(),
+            },
+            Err(error) => StoreResult::Denied(crate::persistence::store_error(&error)),
+        }
+    }
+
+    fn load(&self) -> StoreResult {
+        match self
+            .place
+            .as_ref()
+            .map_or(Ok(None), |place| place.load(&self.key))
+        {
+            Ok(value) => StoreResult::Loaded {
+                key: self.key.clone(),
+                value,
+            },
+            Err(_) => StoreResult::Denied(StoreError::Unwritable),
+        }
+    }
+
+    /// Clears the private place, and a file of the same name on the card too.
+    /// The runtime never puts one there, but somebody asking for this to be
+    /// gone means all of it, whoever copied it where.
+    fn forget(&self, root: &Path) -> StoreResult {
+        let cleared = self.place.as_ref().map_or(
+            // Nothing can be said about a place that cannot be reached.
+            Err(StoreError::Unwritable),
+            |place| place.clear().map_err(|_| StoreError::Unwritable),
+        );
+        match (cleared, Store::forget(root, &self.key)) {
+            (Ok(()), on_the_card) => on_the_card,
+            (Err(error), _) => StoreResult::Denied(error),
+        }
+    }
+
+    fn is_one_of_many(&self, key: &str) -> bool {
+        self.many.as_ref().is_some_and(|many| key.starts_with(many))
+    }
+
+    /// Saves one of the many, and lets the oldest go when there is no more
+    /// room for it. This one is written first: if that fails, nothing is lost.
+    fn save_one(&self, key: &str, value: &[u8], fault: Option<crate::WriteFault>) -> StoreResult {
+        if !is_valid_key(key) {
+            return StoreResult::Denied(StoreError::BadKey);
+        }
+        if value.len() > MAX_STORE_VALUE {
+            return StoreResult::Denied(StoreError::TooFull);
+        }
+        if let Some(fault) = fault {
+            return StoreResult::Denied(fault.error());
+        }
+        let (Some(place), Some(many)) = (&self.place, &self.many) else {
+            return StoreResult::Denied(StoreError::Unwritable);
+        };
+        let saved = place
+            .save(key, value)
+            .and_then(|()| place.make_room(many, key, PRIVATE_COUNT, PRIVATE_ROOM));
+        match saved {
+            Ok(()) => StoreResult::Saved { key: key.into() },
+            Err(error) => StoreResult::Denied(crate::persistence::store_error(&error)),
+        }
+    }
+
+    fn load_one(&self, key: &str) -> StoreResult {
+        if !is_valid_key(key) {
+            return StoreResult::Denied(StoreError::BadKey);
+        }
+        match self.place.as_ref().map_or(Ok(None), |p| p.load_one(key)) {
+            Ok(value) => StoreResult::Loaded {
+                key: key.into(),
+                value,
+            },
+            Err(_) => StoreResult::Denied(StoreError::Unwritable),
+        }
+    }
+
+    fn forget_one(&self, key: &str) -> StoreResult {
+        if !is_valid_key(key) {
+            return StoreResult::Denied(StoreError::BadKey);
+        }
+        match self.place.as_ref().map(|place| place.forget_one(key)) {
+            Some(Ok(())) => StoreResult::Forgotten { key: key.into() },
+            _ => StoreResult::Denied(StoreError::Unwritable),
+        }
+    }
+
+    /// Every key, this one from where it is kept and not from the card.
+    fn list(&self, root: &Path) -> StoreResult {
+        let mut names = Store::names(root);
+        names.retain(|name| *name != self.key && !self.is_one_of_many(name));
+        if self
+            .place
+            .as_ref()
+            .is_some_and(|place| place.has(&self.key))
+        {
+            names.push(self.key.clone());
+            names.sort();
+        }
+        Store::listed(names)
+    }
+}
+
+/// How many of the many private values there may be, and how much room all of
+/// them may take. The partition they are on also holds the reader's own
+/// software, and on some models little of it is free.
+const PRIVATE_COUNT: usize = 64;
+const PRIVATE_ROOM: u64 = 8 * 1024 * 1024;
+
+/// How many cache entries make room for the ones that follow.
+const EVICTED_TOGETHER: usize = 16;
 
 fn write_then_rename(temporary: &Path, final_path: &Path, value: &[u8]) -> std::io::Result<()> {
     {
@@ -592,10 +807,34 @@ mod tests {
             StoreResult::Saved { .. }
         ));
         let after = keys(&store);
-        assert_eq!(after.len(), MAX_CACHE_KEYS);
+        assert_eq!(after.len(), MAX_CACHE_KEYS + 1 - EVICTED_TOGETHER);
         assert!(after.contains(&"cache.newest".to_owned()));
         assert!(!after.contains(&"cache.cover000".to_owned()));
-        assert!(after.contains(&"cache.cover001".to_owned()));
+        let first = format!("cache.cover{EVICTED_TOGETHER:03}");
+        assert!(after.contains(&first), "and no more than that");
+        assert!(!after.contains(&format!("cache.cover{:03}", EVICTED_TOGETHER - 1)));
+    }
+
+    /// An application built against an older runtime refuses a longer listing
+    /// than it knew, and what it lists its keys for is the durable ones.
+    #[test]
+    fn a_listing_names_every_durable_key_however_much_artwork_is_kept() {
+        let root = temporary_root();
+        let store = Store::new(&root);
+        fs::create_dir_all(&root).unwrap();
+        for index in 0..MAX_CACHE_KEYS {
+            fs::write(root.join(format!("cache.c{index:03}")), b"art").unwrap();
+        }
+        for index in 0..MAX_STORE_KEYS {
+            fs::write(root.join(format!("place{index:03}")), b"page").unwrap();
+        }
+        let StoreResult::Keys(listed) = store.handle(&StoreRequest::List) else {
+            panic!("a listing");
+        };
+        assert_eq!(listed.len(), MAX_LISTED_KEYS);
+        let durable = listed.iter().filter(|key| !is_cache_key(key)).count();
+        assert_eq!(durable, MAX_STORE_KEYS);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -108,6 +108,17 @@ export const panels = [
     ],
   },
   {
+    id: "stash",
+    title: "Stash",
+    tasks: [
+      actions("stash-preview", "Preview sync", { folder }),
+      actions("stash-sync", "Sync clippings", { folder },
+        "Save read status and new tags to unchanged notes on this computer and replace the Stash list on the reader. Reopen Stash after syncing."),
+      actions("stash-push", "Send only", { folder },
+        "Replace the Stash list on the reader with this folder. Notes on this computer stay unchanged."),
+    ],
+  },
+  {
     id: "flashcards",
     title: "Flashcards",
     tasks: [
@@ -152,6 +163,24 @@ export const panels = [
     ],
   },
   { id: "paperterm", title: "Paperterm", read: true },
+  {
+    id: "mirror",
+    title: "Mirror",
+    tasks: [
+      actions("mirror-on", "Turn on Mirror", {}, "This shows what is open on this computer on your paired Kobo while Mirror is open there."),
+      actions("mirror-off", "Turn off Mirror"),
+      actions("mirror-hold", "Keep this page"),
+      actions("mirror-follow", "Follow the screen again"),
+      actions("mirror-status", "Check Mirror"),
+      actions("mirror-page", "Show a web page", {
+        address: { label: "Web address", placeholder: "https://" },
+      }),
+      actions("mirror-file", "Show a file", {
+        file: file("Document, book or picture", ".epub,.pdf,.docx,.odt,.html,.htm,.md,.txt,.png,.jpg,.jpeg"),
+      }),
+      actions("mirror-clear", "Take the page away"),
+    ],
+  },
   {
     id: "sync",
     app: "syncthing",

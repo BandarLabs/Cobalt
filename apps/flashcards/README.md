@@ -9,6 +9,10 @@ computer and send them to the reader over Wi-Fi.
 <td width="50%" valign="top"><img width="300" src="screenshots/complete.png" alt="A finished review and the cards due tomorrow"><br>A finished review and the cards due tomorrow</td>
 </tr>
 <tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/states/question-japanese-svg.png" alt="Read the prompt"><br>Read the prompt</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/states/answer-reveal.png" alt="Reveal the answer and rate the card"><br>Reveal the answer and rate the card</td>
+</tr>
+<tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/japanese.png" alt="A Japanese card"><br>A Japanese card</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/long-answer.png" alt="A long answer under its question"><br>A long answer under its question</td>
 </tr>

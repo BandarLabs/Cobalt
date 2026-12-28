@@ -1198,7 +1198,7 @@ impl Feeds {
         if !waiting {
             return;
         }
-        let memory = self.progress.memory(&page.id);
+        let memory = self.kept_place(&page.id);
         if self.reader.open_html(context, cut, &page.link, memory) {
             self.reader.set_web_source(&page.link);
             self.keep_position(context);
@@ -1217,7 +1217,7 @@ impl Feeds {
                     && self.reading_id.as_deref() == Some(id.as_str())
                     && !self.reader.is_open()
                 {
-                    let memory = self.progress.memory(&id);
+                    let memory = self.kept_place(&id);
                     if !self.reader.open_kept(context, kept, memory) {
                         self.open_unkept(context);
                     }
@@ -1233,6 +1233,19 @@ impl Feeds {
         // page was waiting for exactly that.
         self.next_page(context);
         self.show(context);
+    }
+
+    /// Reads a kept place back without the light level kept beside it.
+    ///
+    /// Until this app could change the front light, its light button moved a
+    /// number and nothing else, and that number was saved. Obeying it now would
+    /// dim the lamp, or put it out, on opening an article. The page takes the
+    /// level the lamp is already at instead.
+    fn kept_place(&self, id: &str) -> kobo_read::Memory {
+        kobo_read::Memory {
+            light: None,
+            ..self.progress.memory(id)
+        }
     }
 
     fn keep_position(&mut self, context: &mut Context) {
@@ -1977,7 +1990,7 @@ impl Feeds {
             item.link.clone()
         };
         let id = article_id(&item, &origin);
-        let memory = self.progress.memory(&id);
+        let memory = self.kept_place(&id);
         self.reading_id = Some(id);
         if item.html.is_empty() {
             if self
@@ -2504,6 +2517,19 @@ impl KoboApp for Feeds {
     /// 2004.
     fn accent(&self) -> Option<kobo_sdk::Accent> {
         Some(kobo_sdk::Accent::Cobalt)
+    }
+
+    fn on_device_result(
+        &mut self,
+        context: &mut Context,
+        _request: kobo_sdk::DeviceRequest,
+        result: kobo_sdk::DeviceResult,
+    ) {
+        if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
+            if self.reader.took_light(percent) {
+                self.show(context);
+            }
+        }
     }
 
     fn on_start(&mut self, context: &mut Context) {
@@ -5137,6 +5163,48 @@ mod tests {
         for chrome in ["Archive", "Submissions", "Science", "Pictures"] {
             assert!(reader.search(chrome, 4).is_empty(), "{chrome} was kept");
         }
+    }
+
+    /// The light button moved a number and not the lamp before this app could
+    /// change the light, so an article may carry a level nobody ever saw.
+    #[test]
+    fn a_light_level_kept_before_the_button_worked_leaves_the_lamp_alone() {
+        let mut runner = AppRunner::new(Feeds {
+            loaded: true,
+            view: View::Items,
+            open: Some(0),
+            subscriptions: following(),
+            task: Some((TaskId(1), Awaiting::Feed)),
+            ..Feeds::default()
+        });
+        runner
+            .app_mut()
+            .progress
+            .load(kobo_sdk::StoreResult::Loaded {
+                key: super::progress::KEY.into(),
+                value: None,
+            });
+        let long = "Some prose about the state of the world, at length. ".repeat(80);
+        let source = format!(
+            "<rss><channel><title>A Journal</title><item><title>Long</title><description>{long}</description></item></channel></rss>"
+        );
+        runner.task_outcome(TaskId(1), TaskOutcome::Completed(source.into_bytes()));
+        runner.action(action_id("item-0"));
+        for _ in 0..5 {
+            runner.action(action_id(kobo_read::action::DIMMER));
+        }
+        assert_eq!(runner.app().reader.memory().unwrap().light, Some(0));
+        runner.action(kobo_sdk::ActionId::BACK);
+        let commands = runner.action(action_id("item-0"));
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                Command::Device(kobo_sdk::DeviceRequest::SetFrontlight { .. })
+            )),
+            "opening an article moved the lamp"
+        );
+        runner.device_result(kobo_sdk::DeviceResult::Frontlight { percent: 40 });
+        assert_eq!(runner.app().reader.memory().unwrap().light, Some(40));
     }
 
     #[test]

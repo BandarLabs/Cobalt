@@ -363,6 +363,9 @@ struct Hn {
     /// score is a request of its own. The first screenful is fetched before
     /// anything is drawn and the rest follows behind it.
     story_lanes: Vec<(TaskId, i64)>,
+    /// A list or a discussion was asked for while the requests given up for it
+    /// still held every place there is. It is asked for again as they report.
+    no_room: bool,
     /// What the screen has to admit about what it is showing.
     note: Option<String>,
     /// The device clock at the last answer, for relative ages.
@@ -461,7 +464,8 @@ impl Hn {
             return self.nothing_saved(screen);
         }
         if matches!(self.task, Some((_, Awaiting::Ranking(_))))
-            || self.stories.is_empty() && !self.story_lanes.is_empty()
+            || self.no_room
+            || self.pages.is_empty() && self.stories_coming()
         {
             // A skeleton rather than a spinner, because there are no spinners
             // here: every frame is a full panel refresh. A list-shaped
@@ -686,7 +690,8 @@ impl Hn {
     }
 
     fn list_title(&self) -> String {
-        if self.pages.len() > 1 {
+        // How many pages there are is known once every story is in.
+        if self.pages.len() > 1 && !self.stories_coming() {
             format!(
                 "{} \u{b7} {} of {}",
                 self.tab.label(),
@@ -757,7 +762,7 @@ impl Hn {
         if story.link.is_some() {
             screen = screen.top_bar_glyph("read-article", "Read the article", Glyph::Book);
         }
-        if !self.lanes.is_empty()
+        if (!self.lanes.is_empty() || self.no_room)
             && self.comments.is_empty()
             && self.thread_trouble.is_none()
             && self.note.is_none()
@@ -1002,7 +1007,7 @@ impl Hn {
             headers: Vec::new(),
         }) {
             Some(task) => self.task = Some((task, Awaiting::Ranking(self.tab))),
-            None => self.problem = Some("Too much is already in flight.".to_owned()),
+            None => self.no_room = true,
         }
     }
 
@@ -1037,6 +1042,14 @@ impl Hn {
         self.repaginate_list(&*context);
     }
 
+    /// Takes the list up where it was left for a discussion, with whatever
+    /// had not come yet. A discussion still waiting for room is let go.
+    fn resume_list(&mut self, context: &mut Context) {
+        self.no_room = false;
+        self.pump_stories(context);
+        self.repaginate_list(&*context);
+    }
+
     /// Starts as many story fetches as there are free lanes.
     ///
     /// One request per story, because that is the only way to see what the site
@@ -1061,7 +1074,13 @@ impl Hn {
     }
 
     /// The next story number with neither an answer nor a lane on it.
+    ///
+    /// The saved list has none: it is whole on the device, and the numbers
+    /// are those of the tab it was opened from.
     fn next_story(&self) -> Option<i64> {
+        if self.tab == Tab::Saved {
+            return None;
+        }
         self.ranking
             .iter()
             .copied()
@@ -1092,7 +1111,7 @@ impl Hn {
             headers: Vec::new(),
         }) {
             Some(task) => self.lanes.push((task, id)),
-            None => self.problem = Some("Too much is already in flight.".to_owned()),
+            None => self.no_room = true,
         }
     }
 
@@ -1134,8 +1153,25 @@ impl Hn {
 
     /// Drops every item fetch on the floor.
     fn drop_lanes(&mut self, context: &mut Context) {
+        self.no_room = false;
         for (task, _) in self.lanes.drain(..).chain(self.story_lanes.drain(..)) {
             context.cancel(task);
+        }
+    }
+
+    /// Asks again for what found no room, now that a request has reported.
+    ///
+    /// A request that is given up keeps its place until the runtime says it is
+    /// over, so three quick taps can find every place taken by what they gave
+    /// up. That is a moment's wait and not something gone wrong.
+    fn ask_again(&mut self, context: &mut Context) {
+        if !self.no_room {
+            return;
+        }
+        if self.view == View::List {
+            self.ask_list(context);
+        } else {
+            self.ask_thread(context);
         }
     }
 
@@ -1342,8 +1378,21 @@ impl Hn {
     fn memory(&self) -> kobo_read::Memory {
         self.reading
             .as_deref()
-            .map(|id| self.progress.memory(id))
+            .map(|id| self.kept_place(id))
             .unwrap_or_default()
+    }
+
+    /// Reads a kept place back without the light level kept beside it.
+    ///
+    /// Until this app could change the front light, its light button moved a
+    /// number and nothing else, and that number was saved. Obeying it now would
+    /// dim the lamp, or put it out, on opening an article. The page takes the
+    /// level the lamp is already at instead.
+    fn kept_place(&self, id: &str) -> kobo_read::Memory {
+        kobo_read::Memory {
+            light: None,
+            ..self.progress.memory(id)
+        }
     }
 
     /// Writes down where the open article has got to.
@@ -1751,7 +1800,30 @@ impl Hn {
         let highest = u16::try_from(rows.len()).unwrap_or(u16::MAX);
         self.pages =
             context.paginate_ranked_rows_with_trailing(&rows, true, highest, Position::Elsewhere);
+        if self.stories_coming() {
+            // Stories still on their way go between these. A page is whole
+            // when nothing is missing on it or before it, nor right after it,
+            // where a shorter headline might yet fit at its foot.
+            let settled = self.settled_stories();
+            self.pages
+                .retain(|page| page.last().is_some_and(|last| last + 1 < settled));
+        }
         self.page = self.page.min(self.pages.len().saturating_sub(1));
+    }
+
+    /// Whether the showing tab has stories that are not in yet.
+    fn stories_coming(&self) -> bool {
+        !self.story_lanes.is_empty() || self.next_story().is_some()
+    }
+
+    /// How many stories from the top of the tab are in, with none missing
+    /// between them.
+    fn settled_stories(&self) -> usize {
+        self.ranking
+            .iter()
+            .zip(&self.stories)
+            .take_while(|(ranked, story)| story.id == ranked.to_string())
+            .count()
     }
 
     /// The same, for the saved list, whose rows carry a mark instead of a
@@ -1805,6 +1877,32 @@ impl Hn {
         self.repaginate_thread(context);
     }
 
+    /// Puts the first page of a discussion up as soon as every comment on it
+    /// is in, with the rest of the run still on its way.
+    ///
+    /// Once, and only a page that will not change: nothing is missing on it
+    /// or before what follows it.
+    fn show_first_comments(&mut self, context: &mut Context) {
+        if !self.comments.is_empty() || self.view != View::Thread {
+            return;
+        }
+        self.comments = self
+            .slots
+            .iter()
+            .map_while(|slot| slot.comment.clone())
+            .collect();
+        if self.comments.is_empty() {
+            return;
+        }
+        self.repaginate_thread(context);
+        if self.thread_pages.len() > 1 {
+            self.show(context);
+        } else {
+            self.comments.clear();
+            self.repaginate_thread(context);
+        }
+    }
+
     /// Hides or shows the replies under the comment at `index`.
     ///
     /// The reader is kept where they tapped. Folding a long subtree away
@@ -1854,7 +1952,11 @@ impl Hn {
             && self.slots.iter().any(|slot| slot.comment.is_none())
     }
 
-    fn turn_list(&mut self, forwards: bool) {
+    fn turn_list(&mut self, context: &Context, forwards: bool) {
+        if self.stories_coming() {
+            // Pages that have become whole since the last one was drawn.
+            self.repaginate_list(context);
+        }
         let last = self.pages.len().saturating_sub(1);
         self.page = if forwards {
             // Wrapping, because the only visible forward control is in the top
@@ -1878,6 +1980,7 @@ impl Hn {
         }
         self.view = View::List;
         self.menu = None;
+        self.no_room = false;
         if tab == Tab::Saved {
             // Nothing to ask anybody for, and nothing to keep from the tab
             // being left: the saved list is on the device and is rebuilt
@@ -1920,6 +2023,19 @@ impl KoboApp for Hn {
     /// bar this is before reading the title.
     fn accent(&self) -> Option<kobo_sdk::Accent> {
         Some(kobo_sdk::Accent::Orange)
+    }
+
+    fn on_device_result(
+        &mut self,
+        context: &mut Context,
+        _request: kobo_sdk::DeviceRequest,
+        result: kobo_sdk::DeviceResult,
+    ) {
+        if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
+            if self.book.took_light(percent) {
+                self.show(context);
+            }
+        }
     }
 
     fn on_start(&mut self, context: &mut Context) {
@@ -2025,7 +2141,7 @@ impl KoboApp for Hn {
             self.trouble = None;
             self.menu = None;
             self.abandon_article(context);
-            self.repaginate_list(&*context);
+            self.resume_list(context);
             self.show(context);
             return;
         }
@@ -2070,7 +2186,7 @@ impl KoboApp for Hn {
             self.view = View::List;
             self.problem = None;
             self.trouble = None;
-            self.repaginate_list(&*context);
+            self.resume_list(context);
             self.show(context);
             return;
         }
@@ -2080,7 +2196,7 @@ impl KoboApp for Hn {
             return;
         }
         if action == action_id("list-next") || action == action_id("list-back") {
-            self.turn_list(action == action_id("list-next"));
+            self.turn_list(&*context, action == action_id("list-next"));
             self.show(context);
             return;
         }
@@ -2116,6 +2232,7 @@ impl KoboApp for Hn {
         if self.offline && !offline && self.view == View::Thread {
             self.show(context);
         }
+        self.ask_again(context);
         // A lane the keeper could not have a moment ago may be free now.
         self.keeper.pump(context);
     }
@@ -2176,6 +2293,12 @@ impl Hn {
                     self.problem = Some("This thread came back empty.".to_owned());
                 }
                 self.show(context);
+                // A tab left for this thread before all of it had come.
+                if self.view == View::List {
+                    self.pump_stories(context);
+                }
+            } else {
+                self.show_first_comments(context);
             }
             return;
         }
@@ -2199,10 +2322,21 @@ impl Hn {
                     self.problem = Some("That tab came back empty.".to_owned());
                 }
                 self.show(context);
+            } else if self.pages.is_empty() && self.view == View::List {
+                // The first page as soon as it is whole. The rest are a page
+                // turn away, and come while it is read.
+                self.repaginate_list(context);
+                if !self.pages.is_empty() {
+                    self.show(context);
+                }
             }
             return;
         }
         let Some((outstanding, awaiting)) = self.task else {
+            // Something given up, whose place a story can now have.
+            if self.view == View::List {
+                self.pump_stories(context);
+            }
             return;
         };
         if outstanding != task {
@@ -2814,6 +2948,211 @@ mod tests {
         );
     }
 
+    /// A tab of thirty stories, asked for and none answered, and the body
+    /// each number answers with.
+    fn thirty_stories() -> (AppRunner<Hn>, BTreeMap<i64, String>) {
+        let ids: Vec<i64> = (1..=30).map(|n| 1000 - n).collect();
+        let bodies = ids
+            .iter()
+            .map(|id| {
+                let body = format!(
+                    r#"{{"by":"someone","descendants":{id},"id":{id},"score":{id},"time":1700000000,"title":"The headline of story number {id}, which runs on for a while","type":"story","url":"https://example.com/{id}"}}"#
+                );
+                (*id, body)
+            })
+            .collect();
+        let mut runner = AppRunner::new(Hn::default());
+        runner.start();
+        let task = spawned(&runner);
+        runner.task_outcome(
+            task,
+            TaskOutcome::Completed(format!("{ids:?}").into_bytes()),
+        );
+        (runner, bodies)
+    }
+
+    /// One of the requests in the air, each of the three in turn.
+    fn out_of_turn(lanes: &[(TaskId, i64)], answered: usize) -> Option<(TaskId, i64)> {
+        lanes.get(answered % lanes.len().max(1)).copied()
+    }
+
+    fn rows_drawn(runner: &AppRunner<Hn>) -> Vec<String> {
+        let app = runner.app();
+        app.pages.get(app.page).map_or_else(Vec::new, |page| {
+            page.iter()
+                .map(|index| app.stories[*index].id.clone())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn the_first_page_of_a_tab_is_up_while_the_rest_is_on_its_way_and_does_not_change() {
+        let (mut runner, bodies) = thirty_stories();
+        let mut repaints = 0;
+        let mut first = Vec::new();
+        let mut waited_for = 0;
+        // Answered out of turn, the way three requests at a time are.
+        let mut answered = 0;
+        while let Some((task, id)) = out_of_turn(&runner.app().story_lanes, answered) {
+            answered += 1;
+            let commands =
+                runner.task_outcome(task, TaskOutcome::Completed(bodies[&id].clone().into()));
+            let drawn = commands
+                .iter()
+                .filter(|command| matches!(command, Command::SetScreen(_)))
+                .count();
+            repaints += drawn;
+            if drawn > 0 && first.is_empty() {
+                first = rows_drawn(&runner);
+                waited_for = runner.app().stories.len();
+                assert_eq!(runner.app().list_title(), "Top", "a count nobody knows yet");
+            }
+        }
+        assert_eq!(
+            repaints, 2,
+            "once for the first page and once for the count"
+        );
+        assert!(first.len() > 2);
+        assert!(waited_for < 20, "waited for {waited_for} of 30 stories");
+        assert_eq!(rows_drawn(&runner), first, "a row moved under the reader");
+        let ranked: Vec<String> = (1..=30).map(|n| (1000 - n).to_string()).collect();
+        assert_eq!(first, ranked[..first.len()]);
+        assert!(runner.app().list_title().contains("1 of "));
+    }
+
+    #[test]
+    fn a_tab_left_for_a_thread_before_all_of_it_came_fetches_the_rest_on_the_way_back() {
+        let (mut runner, bodies) = thirty_stories();
+        while runner.app().pages.is_empty() {
+            let (task, id) = runner.app().story_lanes[0];
+            runner.task_outcome(task, TaskOutcome::Completed(bodies[&id].clone().into()));
+        }
+        let first = rows_drawn(&runner);
+        runner.action(action_id("story-0"));
+        assert_eq!(runner.app().view, View::Thread);
+        assert!(runner.app().story_lanes.is_empty());
+        runner.action(ActionId::BACK);
+        assert_eq!(rows_drawn(&runner), first);
+        assert_eq!(runner.app().list_title(), "Top");
+        answer_lanes(&mut runner, &bodies);
+        assert_eq!(runner.app().stories.len(), 30);
+        assert_eq!(rows_drawn(&runner), first);
+        assert!(runner.app().list_title().contains("1 of "));
+    }
+
+    /// The requests a tap gave up, which hold their places until they report.
+    fn given_up(commands: &[Command]) -> Vec<TaskId> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Cancel(task) => Some(*task),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_saved_list_does_not_go_on_fetching_the_tab_it_was_opened_from() {
+        let (mut runner, bodies) = thirty_stories();
+        while runner.app().pages.is_empty() {
+            let (task, id) = runner.app().story_lanes[0];
+            runner.task_outcome(task, TaskOutcome::Completed(bodies[&id].clone().into()));
+        }
+        let left = given_up(&runner.action(action_id(Tab::Saved.action())));
+        assert!(!left.is_empty(), "the tab was still coming");
+        for task in left {
+            runner.task_outcome(task, TaskOutcome::Cancelled);
+            assert!(runner.app().story_lanes.is_empty());
+        }
+        assert!(!runner.app().stories_coming());
+        assert!(runner.app().stories.is_empty(), "nothing was saved");
+    }
+
+    #[test]
+    fn a_tab_tapped_while_every_request_is_taken_waits_its_turn_and_says_nothing_is_wrong() {
+        let (mut runner, bodies) = thirty_stories();
+        let mut left = given_up(&runner.action(action_id(Tab::New.action())));
+        left.extend(given_up(&runner.action(action_id(Tab::Ask.action()))));
+        assert!(runner.app().no_room, "the test needs every place taken");
+        assert_eq!(runner.app().problem, None);
+        runner.task_outcome(left[0], TaskOutcome::Cancelled);
+        let Some((task, Awaiting::Ranking(tab))) = runner.app().task else {
+            panic!("the tab is asked for as soon as there is room");
+        };
+        assert_eq!(tab, Tab::Ask);
+        for task in left.drain(1..) {
+            runner.task_outcome(task, TaskOutcome::Cancelled);
+        }
+        let ids: Vec<i64> = bodies.keys().rev().copied().collect();
+        runner.task_outcome(
+            task,
+            TaskOutcome::Completed(format!("{ids:?}").into_bytes()),
+        );
+        answer_lanes(&mut runner, &bodies);
+        assert_eq!(runner.app().stories.len(), 30);
+        assert!(runner.app().list_title().starts_with("Ask"));
+    }
+
+    #[test]
+    fn a_discussion_opened_while_every_request_is_taken_waits_its_turn() {
+        let (mut runner, bodies) = thirty_stories();
+        while runner.app().pages.is_empty() {
+            let (task, id) = runner.app().story_lanes[0];
+            runner.task_outcome(task, TaskOutcome::Completed(bodies[&id].clone().into()));
+        }
+        let mut left = given_up(&runner.action(action_id("story-0")));
+        left.extend(given_up(&runner.action(ActionId::BACK)));
+        assert!(!runner.app().pages.is_empty() && !runner.app().no_room);
+        left.extend(given_up(&runner.action(action_id("story-1"))));
+        assert_eq!(runner.app().problem, None);
+        for task in left {
+            runner.task_outcome(task, TaskOutcome::Cancelled);
+        }
+        assert!(!runner.app().no_room);
+        assert_eq!(runner.app().lanes.len(), 1, "the second story's discussion");
+        assert_eq!(runner.app().lanes[0].1, 998);
+    }
+
+    #[test]
+    fn a_discussion_shows_its_first_page_before_the_whole_run_has_come() {
+        let (mut runner, mut bodies) = thirty_stories();
+        answer_lanes(&mut runner, &bodies);
+        let story = 999;
+        let kids: Vec<i64> = (2000..2020).collect();
+        bodies.insert(
+            story,
+            format!(
+                r#"{{"by":"someone","descendants":20,"id":{story},"kids":{kids:?},"score":5,"time":1700000000,"title":"The headline","type":"story","url":"https://example.com/a"}}"#
+            ),
+        );
+        for id in &kids {
+            let words = "Some words of a comment that takes a few lines of the page. ".repeat(6);
+            bodies.insert(
+                *id,
+                format!(
+                    r#"{{"by":"reader{id}","id":{id},"parent":{story},"text":"{words}","time":1700000000,"type":"comment"}}"#
+                ),
+            );
+        }
+        runner.action(action_id("story-0"));
+        let mut first = None;
+        let mut answered = 0;
+        while let Some((task, id)) = out_of_turn(&runner.app().lanes, answered) {
+            answered += 1;
+            let commands =
+                runner.task_outcome(task, TaskOutcome::Completed(bodies[&id].clone().into()));
+            let drawn = commands
+                .iter()
+                .any(|command| matches!(command, Command::SetScreen(_)));
+            if drawn && first.is_none() && !runner.app().comments.is_empty() {
+                assert!(!runner.app().lanes.is_empty(), "waited for all of them");
+                first = Some(runner.app().thread_pages[0].clone());
+            }
+        }
+        assert_eq!(runner.app().comments.len(), kids.len());
+        assert_eq!(first.as_ref(), runner.app().thread_pages.first());
+    }
+
     #[test]
     fn a_story_the_site_no_longer_answers_for_does_not_wedge_the_list() {
         // Items are deleted, and a number in the ranking that answers `null`
@@ -3346,7 +3685,8 @@ mod tests {
         // Every repaint is a full panel refresh, so one per comment would be a
         // thread that flashes for a minute before it can be read. The lanes
         // are refilled before the panel is asked to redraw, so they only ever
-        // empty at the end of a run.
+        // empty at the end of a run. The first page is the one that does not
+        // wait for that.
         let mut runner = loaded();
         let index = runner
             .app()
@@ -3359,7 +3699,7 @@ mod tests {
         let comments = runner.app().comments.len();
         assert!(comments > 4, "too few comments to prove anything");
         assert!(
-            repaints <= 1 + comments / CHUNK,
+            repaints <= 2 + comments / CHUNK,
             "the thread repainted {repaints} times for {comments} comments"
         );
     }
@@ -4373,6 +4713,47 @@ mod tests {
         assert!(fetch_for(&commands, link).is_none(), "the PDF was fetched");
         assert!(runner.app().marks.was_saved(&id));
         assert_eq!(runner.app().note.as_deref(), Some(super::SAVED_WITHOUT_PDF));
+    }
+
+    /// The light button moved a number and not the lamp before this app could
+    /// change the light, so an article may carry a level nobody ever saw.
+    #[test]
+    fn a_light_level_kept_before_the_button_worked_leaves_the_lamp_alone() {
+        let mut device = Device::default();
+        let mut runner = loaded_on(&mut device);
+        let (_, link) = open_linked(&mut runner, &mut device);
+        for _ in 0..2 {
+            let commands = runner.action(action_id("read-article"));
+            let commands = device.settle(&mut runner, commands);
+            let page = fetch_for(&commands, &link).expect("the article was asked for");
+            let commands = runner.task_outcome(page, TaskOutcome::Completed(ARTICLE.into()));
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    Command::Device(kobo_sdk::DeviceRequest::SetFrontlight { .. })
+                )),
+                "opening an article moved the lamp"
+            );
+            for _ in 0..5 {
+                runner.action(action_id(kobo_read::action::DIMMER));
+            }
+            assert_eq!(runner.app().book.memory().unwrap().light, Some(0));
+            let commands = runner.action(ActionId::BACK);
+            device.settle(&mut runner, commands);
+        }
+    }
+
+    #[test]
+    fn an_open_article_shows_the_level_the_light_is_at() {
+        let mut device = Device::default();
+        let mut runner = loaded_on(&mut device);
+        let (_, link) = open_linked(&mut runner, &mut device);
+        let commands = runner.action(action_id("read-article"));
+        let commands = device.settle(&mut runner, commands);
+        let page = fetch_for(&commands, &link).unwrap();
+        runner.task_outcome(page, TaskOutcome::Completed(ARTICLE.into()));
+        runner.device_result(kobo_sdk::DeviceResult::Frontlight { percent: 40 });
+        assert_eq!(runner.app().book.memory().unwrap().light, Some(40));
     }
 
     #[test]

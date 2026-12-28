@@ -164,6 +164,7 @@ fn companion_help_exits_successfully() {
     super::needles::command(&["--help".into()]).expect("needles help");
     super::nonograms::command(&["--help".into()]).expect("nonograms help");
     super::vault::command(&["--help".into()]).expect("vault help");
+    super::stash::command(&["--help".into()]).expect("stash help");
 }
 
 #[test]

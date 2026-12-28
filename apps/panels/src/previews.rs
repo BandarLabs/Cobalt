@@ -89,6 +89,9 @@ impl Previews {
             |(_, picture)| RowLead::Picture(*picture, Glyph::Book),
         )
     }
+    pub fn has(&self, key: &str) -> bool {
+        self.pictures.contains_key(key)
+    }
     pub fn summary(&self, comic: &Kept) -> String {
         let summary = match self.positions.get(&comic.key) {
             None => format!("Checking position · {} pages", comic.pages),

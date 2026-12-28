@@ -90,7 +90,7 @@ fn the_way_back_the_shell_draws_can_actually_be_reached_by_a_finger() {
 }
 
 #[test]
-fn the_band_that_brings_the_bar_back_is_where_the_bar_would_be() {
+fn only_a_hidden_bar_extends_its_reach_below_the_visible_controls() {
     let metrics = &CLARA_BW_METRICS;
     let asking = Screen::new(1, Vec::new()).with_auto_hidden_top_bar(true);
     let bar = metrics.top_bar_height();
@@ -101,11 +101,20 @@ fn the_band_that_brings_the_bar_back_is_where_the_bar_would_be() {
         Some(TopBarState::Shown),
         "touching where the bar would be asks for it back"
     );
-    assert_eq!(
-        top_bar_touch(&asking, metrics, &bare, TopBarState::Hidden, bar + 1),
-        None,
-        "below the band the touch is the screen's own"
-    );
+    let limit = metrics.tenth_mm(135);
+    for y in [92, 95, 99, 125, limit - 1] {
+        assert_eq!(
+            top_bar_touch(&asking, metrics, &bare, TopBarState::Hidden, y),
+            Some(TopBarState::Shown),
+            "missed a tap at y={y}"
+        );
+    }
+    for y in [-1, limit, 808, 981] {
+        assert_eq!(
+            top_bar_touch(&asking, metrics, &bare, TopBarState::Hidden, y),
+            None
+        );
+    }
     assert_eq!(
         top_bar_touch(&asking, metrics, &bare, TopBarState::Shown, bar + 1),
         Some(TopBarState::Hidden),

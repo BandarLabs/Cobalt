@@ -332,7 +332,7 @@ the actual E Ink renderer and is the quickest visual reference.
 | `popover(anchor, build)` | An anchored overlay that dismisses when the reader taps outside it. |
 | `modal(title, build)` | A centred overlay that remains until one of its controls answers it. |
 | `dialog(title, dismiss, build)` | Protocol 18. A modal whose own button named `dismiss` (a Close, a Done, a Cancel) is its way out, so its frame carries no second cross. `confirm` is one. |
-| `page_turns(previous, next)` | Tap the left of the page to go back, the rest to go on. |
+| `page_turns(previous, next)` | Tap the left of the page to go back, the rest to go on. A finger drawn left or up goes on too, and right or down back. |
 | `page_position(page, total)` | A footer line saying where in the list this is. |
 | `page_rail(page, total)` | A passive page rail in the right margin, with a zero-based `page`. Needs `page_turns`. |
 | `reading_menu(name)` | Adds a middle page-turn zone for a reader's controls. |
@@ -1136,23 +1136,133 @@ The application says what it wants. Everything below is the runtime's, and
 none of it can be set from a manifest or a header, because getting any of it
 wrong is a way to be slow or to be unsafe.
 
-- **Replies arrive compressed.** The runtime asks for gzip and expands what
-  comes back, so a feed search that is 153 KB of JSON crosses the radio as
-  15 KB. `max_bytes` is measured against the **expanded** size, which is the
-  size the application has to hold, and is also what stops a small reply
-  expanding into a large one.
+- **Replies arrive compressed.** The runtime asks for Brotli or gzip and
+  expands what comes back, so a feed search that is 153 KB of JSON crosses the
+  radio as 15 KB. `max_bytes` is measured against the **expanded** size, which
+  is the size the application has to hold, and is also what stops a small
+  reply expanding into a large one.
 - **A ranged read is the exception.** `offset` names bytes as the server
   stores them, and a window into a compressed stream cannot be expanded on its
   own, so a piece of a document is asked for uncompressed. The bytes counted
   are the bytes asked for.
 - **The connection is kept.** A screen of Hacker News comments is two dozen
   requests to one host, and each used to pay for its own TCP connection and
-  TLS handshake. The runtime holds the last connection open and asks the next
-  question on it, which on a slow link roughly halves the time to fill that
-  screen. Only a `Fetch` does this: a `Post` may have been acted on by the far
-  end, so it is never the request that gets repeated.
+  TLS handshake. The runtime holds up to twelve connections open for a minute
+  and asks the next question on one of them, which on a slow link roughly halves
+  the time to fill that screen. Only a `Fetch` does this: a `Post` may have been
+  acted on by the far end, so it is never the request that gets repeated.
+- **One connection carries many requests.** Where a server speaks HTTP/2, every
+  `Fetch` and every framed request to it goes over one connection, all at once,
+  and what the `Accept` header asks for decides what the server should send
+  first: pages and style sheets before pictures. A server that does not is asked
+  over HTTP/1.1 as before.
+- **Any other host is asked six things at a time.** A seventh waits in the
+  runtime until one of them is answered. It has its place and its `TaskId`
+  meanwhile, and can be cancelled like any other.
 
 None of this changes what `on_task` receives. It is the same bytes, sooner.
+
+### Many files at once
+
+An application may have four tasks in flight, timers included, and an answer
+may be 4 MB long. That suits nearly every application. One that loads what
+others have made, as a web page with its seventy files, can ask for more:
+
+```rust
+fn fetches_many_files(&self) -> bool {
+    true
+}
+```
+
+`context.tasks_at_once()` then says how many tasks it may have (twelve today,
+with four timers beside them), and `context.longest_answer()` how long an answer
+to a `Fetch` may be (16 MB). On a reader whose Cobalt is older they say four and
+4 MB, so read them where you decide and never write the numbers down.
+
+A dozen answers can arrive together, so keep only what you need of them: they
+count towards the memory of the application.
+
+An address may be 16 KB long, for every application and without asking. An older
+Cobalt takes 2 KB and would end the session at a longer one, so `spawn` does not
+send it there and returns `None`, as it does when every place is taken. An
+application that tries again later asks `context.can_send(&task)` first, or
+compares with `context.longest_address()`. The addresses of audio streams stay
+at 2 KB (`MAX_URL_LEN`).
+
+### Connections that stay open
+
+A chat, a board that several people move pieces on or a page that reports a
+match speaks over a `WebSocket`: one connection over which both sides say
+something whenever they like. The application never has the connection. It names
+it, and hears what becomes of it in `on_socket`:
+
+```rust
+fn on_action(&mut self, context: &mut Context, _action: ActionId) {
+    let headers = [("Origin", "https://example.org"), ("Sec-WebSocket-Protocol", "chat")];
+    self.chat = context.open_socket("wss://example.org/chat", &headers, None);
+}
+
+fn on_socket(&mut self, context: &mut Context, socket: SocketId, news: SocketNews) {
+    match news {
+        // The server's answer to the greeting, for its status and cookies.
+        SocketNews::Answered(answer) => self.keep_cookies(&answer),
+        SocketNews::Opened { .. } => {
+            context.say(socket, SocketMessage::Text("hello".into()));
+        }
+        SocketNews::Text(text) => self.lines.push(text),
+        SocketNews::Bytes(_) | SocketNews::Sent(_) => {}
+        SocketNews::Closed { .. } => self.chat = None,
+    }
+}
+```
+
+`open_socket` returns `None` on an older Cobalt, where
+`context.sockets_at_once()` says none, and when there are six already. A message
+may be 1 MB long on its way in and 256 KB on its way out. `say` returns `false`
+when it did not take a message: close the connection then, because a server that
+misses one may misunderstand the next.
+
+- **A slow application makes the server wait.** What has arrived is given over
+  when the application has dealt with what came before. Half a megabyte waits in
+  the runtime, and then nothing more is read.
+- **Everything closes when nobody looks.** Putting the application away, sleep,
+  and Wi-Fi going each end every connection, and `Closed` arrives with 1006. An
+  application in the background opens none. Open it again in `on_foreground` or
+  `on_resume` if it is still wanted.
+- **Wait before trying again,** longer each time. Nothing here does that for
+  you, and a server that has just gone is not back at once.
+- **Nothing is sent to keep a connection alive.** The runtime answers when the
+  server asks whether anybody is there. A connection that was lost without a
+  word is noticed when something is said over it, at most half a minute later.
+
+A connection costs no task and does not keep the reader awake. A message does
+wake it for a moment, so prefer a server that sends a summary every minute to one
+that sends each change.
+
+### Sending files and other bytes
+
+The body of a `Task` is text. A request that is written out in full, with
+`Asking`, can carry any bytes, up to `context.longest_body()` (16 MB, and none on
+an older Cobalt, which takes only text):
+
+```rust
+let asking = Asking { verb: Verb::Post, headers: vec![("Content-Type", "image/png")], body: "" };
+let work = Task::Post {
+    url: "https://example.org/upload".into(),
+    body: asking.framed()?,
+    content_type: REQUEST_TYPE.into(),
+    credential: None,
+    headers: vec![Header::new(EXCHANGE_HEADER, "framed")],
+    max_bytes: 64 * 1024,
+};
+let task = context.spawn_with_body(work, picture)?;   // picture: Arc<Vec<u8>>
+```
+
+The answer arrives in `on_task` like any other, as `Exchanged::parse` reads it. A
+long body leaves the application in pieces while it is being sent, so there is
+no second copy of it anywhere. It is sent once. If the connection breaks in the
+middle, whether the server has it is not known, and asking the owner is better
+than sending it again.
 
 ### Work that takes minutes
 
@@ -1201,6 +1311,18 @@ proxy.
 A value already stored by the runtime is never in the application's memory,
 logs, or crash dump, and it cannot be sent anywhere the application did not
 name: the request is not replayed across a redirect.
+
+There is one exception, and it is only for the web browser. A site that answers
+with 401 and `WWW-Authenticate: Basic` wants the name and the password of
+whoever opened it, which nobody could have installed beforehand. The scripts of
+other sites keep a token of their own and send it as `Authorization`. Where
+`context.may_sign_in()` is true, `SignIn::basic(url, name, password)` holds what
+the owner typed for that one site, `SignIn::of_page(url, value)` holds what a
+page wrote for it, and `Asking::framed_as(&sign_in)` or
+`open_socket(.., Some(&sign_in))` sends it. The runtime sends it to that host and
+port and to no other, only over HTTPS, and keeps and logs none of it. A redirect
+is not followed, so where it leads the browser asks again, without it. Every other
+application is refused.
 
 `Failure::of(error)` turns a task failure into a state, a sentence and a
 clear answer about whether a Retry control would help. `Failure::naming(secret)`
@@ -1816,9 +1938,13 @@ scans Bluetooth if needed, pairs and connects the selected output, and
 resumes the pending Play action. A Play before the first Bluetooth reading
 waits for it rather than opening the picker over headphones that are already
 connected. Keyboard and remote connections do not count as audio outputs.
-Shelf paths are resolved within the calling application's shelf, and stream
-sources are unauthenticated HTTPS objects cached under a 64 MiB ceiling
-before playback. Losing the sink mid-book pauses the book where it is and
+Shelf paths are resolved within the calling application's shelf. A stream is an
+HTTPS address asked for without any sign-in. It plays as it arrives: the sound
+starts after the first part of the file, a few megabytes of it are held at most,
+and any place can be gone to where the server answers ranges. A lost connection
+is picked up again by itself; meanwhile the player says that it is loading, and
+`is_running` stays true. A radio station has no `duration` and cannot be moved
+about in. Losing the sink mid-book pauses the book where it is and
 reports it; Play carries on from there.
 
 `AudioPlayer::owns_back(true)` is for a player reached from a list rather than
@@ -2167,6 +2293,7 @@ single rule: **nothing that cannot be undone by a reboot.**
 | `kobo-xml` | A bounded XML pull scanner for feeds and Atom documents. |
 | `kobo-opds` | OPDS 1.2 and 2.0 catalogue parsing. |
 | `kobo-image` | Bounded JPEG/PNG decoding, fitting and E Ink dithering. |
+| `kobo-svg` | Refuses SVG drawings that would send the painter round in a ring. |
 | `kobo-doc` | EPUB, HTML, Markdown and plain-text bytes into a structured document. |
 | `kobo-read` | Pagination, reading positions, contents, search and annotations. |
 | `kobo-bookview` | End-to-end SDK reading surface, including deferred pictures. |

@@ -11,6 +11,8 @@ use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use kobo_sim::process::AppProcess;
+
 mod account;
 mod app_sends;
 mod apps;
@@ -44,6 +46,7 @@ mod harden;
 mod host_release;
 mod kept_apps;
 mod menu;
+mod mirror;
 mod musicstand;
 mod needles;
 mod nonograms;
@@ -66,6 +69,7 @@ mod runtime_dev;
 mod sent_history;
 mod server_secret;
 mod shared;
+mod stash;
 mod stream_demo;
 mod stream_status;
 mod vault;
@@ -1551,15 +1555,11 @@ fn send_preview(
         detect::Companion::Parser => parser_command(&["inspect".to_owned(), file.to_owned()]),
         detect::Companion::Vault => vault::command(&["preview".to_owned(), file.to_owned()]),
         detect::Companion::Needles => {
-            let out = out.ok_or_else(|| {
-                console::usage(format!("a {app_name} preview needs --out DIRECTORY"))
-            })?;
-            needles::command(&[
-                "preview".to_owned(),
-                file.to_owned(),
-                "--out".to_owned(),
-                out.to_owned(),
-            ])
+            let mut forwarded = vec!["preview".to_owned(), file.to_owned()];
+            if let Some(out) = out {
+                forwarded.extend(["--out".to_owned(), out.to_owned()]);
+            }
+            needles::command(&forwarded)
         }
         detect::Companion::MusicStand => {
             println!(
@@ -1640,6 +1640,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "deck" => deck::command(&arguments[1..]),
         "flashcards" => flashcards::command(&arguments[1..]),
         "frame" => frame::command(&arguments[1..]),
+        "mirror" => mirror::command(&arguments[1..]),
         "musicstand" => musicstand::command(&arguments[1..]),
         "wallpaper" => wallpaper::command(&arguments[1..]),
         "appearance" => wallpaper::appearance_command(&arguments[1..]),
@@ -1655,6 +1656,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "readers" => readers::command(&arguments[1..]),
         "dict" => dict::command(&arguments[1..]),
         "vault" => vault::command(&arguments[1..]),
+        "stash" => stash::command(&arguments[1..]),
         "sync" => sync::command(&arguments[1..]),
         "sidekick" => sidekick::command(&arguments[1..]),
         "export" => exports::command(&arguments[1..]),
@@ -3924,7 +3926,7 @@ fn dev_sdk_app(address: &str) -> Result<(), String> {
     let server = server
         .with_capture_source(dev_capture_source(&executable)?)
         .map_err(|error| error.to_string())?;
-    let mut app = AppChild::spawn(&executable, &dev_session.socket)?;
+    let mut app = start_dev_app(&executable, &dev_session.socket)?;
     let session = wait_for_app(&server, &mut app)?;
     println!(
         "Kobo app simulator: http://{}",
@@ -3941,7 +3943,7 @@ fn dev_sdk_app(address: &str) -> Result<(), String> {
         "Library apps read documents from {}.",
         kobo_sim::simulated_library_root().display()
     );
-    serve_app(&server, session, &mut app, &executable, &dev_session.socket)
+    serve_app(&server, session, app, &executable, &dev_session.socket)
 }
 
 fn dev_capture_source(executable: &Path) -> Result<kobo_sim::CaptureSource, String> {
@@ -4103,52 +4105,14 @@ fn json_string_field(line: &str, field: &str) -> Option<String> {
     None
 }
 
-struct AppChild {
-    child: Option<Child>,
-}
-
-impl AppChild {
-    fn spawn(executable: &Path, socket: &Path) -> Result<Self, String> {
-        let mut command = Command::new(executable);
-        command
-            .env("KOBO_SOCKET", socket)
-            .env("KOBO_SIM_CALLBACKS", "1");
-        if let Some(minutes) = kobo_sim::reader_offset_for_app() {
-            command.env(
-                kobo_policy::clock::READER_OFFSET_VARIABLE,
-                minutes.to_string(),
-            );
-        }
-        let child = command
-            .spawn()
-            .map_err(|error| format!("launch {}: {error}", executable.display()))?;
-        Ok(Self { child: Some(child) })
-    }
-
-    fn try_wait(&mut self) -> Result<Option<ExitStatus>, String> {
-        self.child.as_mut().map_or(Ok(None), |child| {
-            child
-                .try_wait()
-                .map_err(|error| format!("inspect application: {error}"))
-        })
-    }
-}
-
-impl Drop for AppChild {
-    fn drop(&mut self) {
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        if child.try_wait().ok().flatten().is_none() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
+fn start_dev_app(executable: &Path, socket: &Path) -> Result<AppProcess, String> {
+    AppProcess::start(executable, socket)
+        .map_err(|error| format!("launch {}: {error}", executable.display()))
 }
 
 fn wait_for_app(
     server: &kobo_sim::AppServer,
-    app: &mut AppChild,
+    app: &mut AppProcess,
 ) -> Result<kobo_sim::AppSession, String> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -4158,8 +4122,8 @@ fn wait_for_app(
         {
             return Ok(session);
         }
-        if let Some(status) = app.try_wait()? {
-            return Err(format!("application exited before connecting: {status}"));
+        if let Some(ended) = ended(app)? {
+            return Err(format!("before connecting, {ended}"));
         }
         if Instant::now() >= deadline {
             return Err(
@@ -4170,14 +4134,20 @@ fn wait_for_app(
     }
 }
 
+fn ended(app: &mut AppProcess) -> Result<Option<kobo_sim::process::Ended>, String> {
+    app.ended()
+        .map_err(|error| format!("inspect application: {error}"))
+}
+
 fn serve_app(
     server: &kobo_sim::AppServer,
     session: kobo_sim::AppSession,
-    app: &mut AppChild,
+    app: AppProcess,
     executable: &Path,
     socket: &Path,
 ) -> Result<(), String> {
     let mut session = session;
+    let mut app = app;
     loop {
         server
             .try_serve_one(&session)
@@ -4185,17 +4155,17 @@ fn serve_app(
         if session.take_restart_request() {
             // The old process is stopped before the new one starts, so the
             // app reads back only what it saved, as after a reader restarts.
-            drop(std::mem::replace(app, AppChild { child: None }));
-            *app = AppChild::spawn(executable, socket)?;
-            session = wait_for_app(server, app)?;
+            drop(app);
+            app = start_dev_app(executable, socket)?;
+            session = wait_for_app(server, &mut app)?;
             println!("Application restarted.");
             continue;
         }
-        if let Some(status) = app.try_wait()? {
-            return if status.success() {
+        if let Some(ended) = ended(&mut app)? {
+            return if ended.broken.is_none() && ended.status.success() {
                 Ok(())
             } else {
-                Err(format!("application exited with {status}"))
+                Err(ended.to_string())
             };
         }
         thread::sleep(Duration::from_millis(10));
@@ -10344,6 +10314,8 @@ Send things to your apps. These go to the reader kobo setup saved; add
                          Check and install a reader update or change automatic updates
   timezone status | set ZONE | clear | list  The reader's time zone
   vault find | init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
+  stash sync DIR     Merge read state and tags, then send your Web Clipper folder
+  stash push DIR     Send the folder without editing notes on this computer
   flashcards --help      Import Anki decks and stage them for Flashcards
   fieldbook --help       Field packs in, eBird checklists out
   panels push COMIC.cbz  A comic for Panels
@@ -10357,6 +10329,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
   readlater login --server URL ...  Sign Read Later in to Wallabag
   sync setup DIR --folder NAME | run | status | pause | resume | stop  Keep a folder in sync
   export --app APP --out DIR  Receive a copy an app prepared for you
+  mirror on | off | show FILE|URL  Show what is open on this computer on the reader
   sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
   stream init | status | stop | stream -- COMMAND  Pair Paperterm, then serve it a terminal
 
@@ -10452,6 +10425,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "flashcards",
     "frame",
     "help",
+    "mirror",
     "musicstand",
     "needles",
     "nonograms",
@@ -10469,6 +10443,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "sidekick",
     "appearance",
     "sleep",
+    "stash",
     "stream",
     "sync",
     "trust",

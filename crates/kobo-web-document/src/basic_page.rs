@@ -3937,12 +3937,25 @@ pub fn prefilter_data_sheets_for_basic(
 /// Filter one stylesheet: drop provably unmatchable plain rules, recurse
 /// into @media/@supports/@layer, copy everything else verbatim
 /// (comments, @keyframes, @font-face, strings all preserved).
-#[expect(clippy::too_many_lines)]
 fn prefilter_css(
     css: &[u8],
     census: &Census,
     viewport_width_px: u32,
 ) -> (Vec<u8>, usize, usize, usize, usize, usize) {
+    prefilter_css_at(css, census, viewport_width_px, 0)
+}
+
+/// `depth` counts the grouping rules around `css`. A sheet decides how many
+/// there are, and this calls itself for each, so it stops where the engine's
+/// own parser does: filtering a block the engine never opens gains nothing.
+#[expect(clippy::too_many_lines)]
+fn prefilter_css_at(
+    css: &[u8],
+    census: &Census,
+    viewport_width_px: u32,
+    depth: usize,
+) -> (Vec<u8>, usize, usize, usize, usize, usize) {
+    let group_is_read = depth < crate::style_syntax::MAX_DEPTH;
     let mut out = Vec::with_capacity(css.len());
     let (mut kept, mut dropped, mut offcanvas, mut vishidden, mut media_dropped) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
@@ -4018,9 +4031,9 @@ fn prefilter_css(
         }
         let prelude = &css[i..j];
         // find the block end (matching '}')
-        let mut depth = 1i32;
+        let mut open = 1i32;
         let mut e = j + 1;
-        while e < css.len() && depth > 0 {
+        while e < css.len() && open > 0 {
             if css[e..].starts_with(b"/*") {
                 let mut m = e + 2;
                 while m + 1 < css.len() && !css[m..].starts_with(b"*/") {
@@ -4040,8 +4053,8 @@ fn prefilter_css(
                         e += 1;
                     }
                 }
-                b'{' => depth += 1,
-                b'}' => depth -= 1,
+                b'{' => open += 1,
+                b'}' => open -= 1,
                 _ => {}
             }
             e += 1;
@@ -4074,8 +4087,11 @@ fn prefilter_css(
                 // unconditionally. Any other answer keeps it, so the decision about an undecidable
                 // query stays in one place - the engine that will also see the block.
                 media_dropped += 1;
+            } else if !group_is_read {
+                out.extend_from_slice(&css[i..e]);
             } else {
-                let (inner, k2, d2, o2, v2, m2) = prefilter_css(block, census, viewport_width_px);
+                let (inner, k2, d2, o2, v2, m2) =
+                    prefilter_css_at(block, census, viewport_width_px, depth + 1);
                 kept += k2;
                 dropped += d2;
                 offcanvas += o2;
@@ -4086,8 +4102,9 @@ fn prefilter_css(
                 out.extend_from_slice(&inner);
                 out.push(b'}');
             }
-        } else if head_trim.starts_with(b"@") && recurse {
-            let (inner, k2, d2, o2, v2, m2) = prefilter_css(block, census, viewport_width_px);
+        } else if head_trim.starts_with(b"@") && recurse && group_is_read {
+            let (inner, k2, d2, o2, v2, m2) =
+                prefilter_css_at(block, census, viewport_width_px, depth + 1);
             kept += k2;
             dropped += d2;
             offcanvas += o2;

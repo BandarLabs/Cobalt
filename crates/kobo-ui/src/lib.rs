@@ -1052,7 +1052,10 @@ pub const MAX_ACTION_BAR_ACTIONS: usize = 3;
 mod balance;
 mod colour;
 mod environment;
+mod from_right;
 mod hyphenate;
+mod kept;
+pub use from_right::{reads_from_right, FROM_RIGHT};
 pub use hyphenate::Hyphenation;
 mod deck_icons;
 mod scheme;
@@ -1627,10 +1630,9 @@ pub fn bar_holds_open_panel(screen: &Screen) -> bool {
 
 /// What a touch at `y` means for an auto-hiding top bar, if anything.
 ///
-/// The band is exactly where the bar is drawn, so "touch the top bar to get
-/// it back" is literally true, and a reader who has seen the bar once knows
-/// where to reach. A touch on a bar that is already shown is not handled
-/// here: it belongs to the bar, so Back keeps working.
+/// With no visible target, allow a finger to land just below the bar.
+/// Once shown, only the bar itself owns that space. Tapping below it
+/// dismisses it and tapping Back still reaches the control.
 #[must_use]
 pub fn top_bar_touch(
     screen: &Screen,
@@ -1648,7 +1650,12 @@ pub fn top_bar_touch(
     {
         return None;
     }
-    let within_band = y >= 0 && y < metrics.top_bar_height();
+    let height = match state {
+        // 13.5 mm is about 160 pixels on a 300 ppi reader.
+        TopBarState::Hidden => metrics.top_bar_height().max(metrics.tenth_mm(135)),
+        TopBarState::Shown => metrics.top_bar_height(),
+    };
+    let within_band = (0..height).contains(&y);
     match (state, within_band) {
         // Asking for it back.
         (TopBarState::Hidden, true) => Some(TopBarState::Shown),
@@ -3016,10 +3023,10 @@ impl Screen {
         if let Some(action) = &self.bottom_action {
             layout_bottom_action(action, metrics, &mut layout);
         }
-        // The page-turn zones are the content area, which starts below the top
-        // bar and stops above the nav bar. Never the bars themselves: Back and
-        // the navigation are the two things a reader must be able to hit
-        // without thinking, and a mistimed page turn there would be maddening.
+        // The page-turn zones start below the top bar and stop above the nav
+        // bar. Never the bars themselves: Back and the navigation are the two
+        // things a reader must be able to hit without thinking, and a mistimed
+        // page turn there would be maddening.
         layout.page_turns = match self.page_turns {
             Some(turns) => PagingState::Declared(turns),
             None => PagingState::None,
@@ -3092,6 +3099,19 @@ impl Screen {
             y: content_top,
             width: metrics.width,
             height: max(0, content_bottom - content_top),
+        };
+        // With no bar at the foot the zones go on to the end of the panel. The
+        // margin down there is five millimetres of blank paper, exactly where
+        // the thumb of the hand holding the reader rests, and it used to
+        // belong to nothing: a page that turned everywhere else sat still.
+        let barred = self.nav_bar.is_some() || self.bottom_action.is_some();
+        layout.turning = Rect {
+            height: if barred {
+                layout.content.height
+            } else {
+                max(0, metrics.height - content_top)
+            },
+            ..layout.content
         };
         let panel = Rect {
             x: 0,
@@ -5911,7 +5931,7 @@ pub struct Tile {
     /// What has happened to the thing the tile stands for.
     pub state: TileState,
     /// A count, or a word of at most [`TILE_BADGE_LIMIT`] characters, set in
-    /// the tile's leading corner. Empty means no badge.
+    /// the tile's leading corner or beside its icon. Empty means no badge.
     pub badge: String,
     /// A second line under the name: an author, an owner, a size. Empty means
     /// no second line, and a grid in which no tile has one is set at the same
@@ -6760,6 +6780,9 @@ pub enum Glyph {
     Sunrise,
     /// A bell: the runtime's notices, and the list that keeps them.
     Bell,
+    /// A wide screen with a small upright one before it: what is on the
+    /// computer, on the reader too.
+    Screens,
 }
 
 impl Glyph {
@@ -6770,7 +6793,7 @@ impl Glyph {
     /// the set was twenty-one: `Light` and `Close` were authored, shipped, and
     /// covered by none of the tests that walk every glyph. A glyph nobody
     /// rasterises in a test is a blank space beside a label on the panel.
-    pub const ALL: [Self; 104] = [
+    pub const ALL: [Self; 105] = [
         Self::App,
         Self::Book,
         Self::Note,
@@ -6875,6 +6898,7 @@ impl Glyph {
         Self::Keyboard,
         Self::Sunrise,
         Self::Bell,
+        Self::Screens,
     ];
 }
 
@@ -7310,6 +7334,8 @@ pub enum LayoutKind {
     TileState(TileState),
     /// A count or a word in the tile's leading corner, in the same chip.
     TileBadge,
+    /// A count on a square app icon, reversed out of a solid disc.
+    TileCount,
     TileGlyph(Glyph),
     /// A disabled card tile's icon.
     TileGlyphMuted(Glyph),
@@ -7488,8 +7514,11 @@ pub struct Layout {
     /// The screen's authored runs, by node id. Empty for a screen that
     /// carries none, which is every screen built before the map existed.
     pub runs: BTreeMap<NodeId, Vec<RichTextSpan>>,
-    /// The band between the bars, which is what the page-turn zones cover.
+    /// The band between the bars, where what the screen says is drawn.
     pub content: Rect,
+    /// Where a tap that means nothing else turns the page: the content, and
+    /// the margin under it down to the end of the panel when no bar is there.
+    pub turning: Rect,
     /// Height consumed by flow nodes, including their internal spacing but
     /// excluding the final gap before the next node.
     pub flow_height: i32,
@@ -7920,24 +7949,25 @@ impl Layout {
             .find_map(|(rect, hit)| rect.contains(x, y).then_some(*hit))
     }
 
-    /// The page turn a tap on empty content means, if any.
+    /// The page turn a tap on empty paper means, if any.
     #[must_use]
     pub fn hit_page_turn(&self, x: i32, y: i32) -> Option<ActionId> {
         let turns = self.page_turns.declared()?;
-        if !self.content.contains(x, y) {
+        let zone = self.turning;
+        if !zone.contains(x, y) {
             return None;
         }
         let Some(menu) = turns.menu else {
-            return if x < self.content.x + self.content.width / BACK_ZONE {
+            return if x < zone.x + zone.width / BACK_ZONE {
                 Some(turns.previous)
             } else {
                 Some(turns.next)
             };
         };
-        let column = self.content.width / MENU_COLUMNS;
-        if x < self.content.x + column {
+        let column = zone.width / MENU_COLUMNS;
+        if x < zone.x + column {
             Some(turns.previous)
-        } else if x < self.content.x + 2 * column {
+        } else if x < zone.x + 2 * column {
             Some(menu)
         } else {
             Some(turns.next)
@@ -8592,7 +8622,7 @@ struct PlacedRun {
 /// Stretch only ordinary inter-word spaces, within a modest limit. Short
 /// lines and deliberate line breaks keep their natural spacing.
 fn justification(line: &str, spare: i32, face: Face) -> i32 {
-    if spare <= 0 || line.contains("  ") || line.contains('\t') {
+    if spare <= 0 || line.contains("  ") || line.contains('\t') || from_right::has_any(line) {
         return 0;
     }
     let gaps = line.matches(' ').count() as i32;
@@ -8743,6 +8773,11 @@ fn initial_letter(
         (0, first)
     };
     if !letter.chars().next().is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    // From Hebrew to Khmer a first letter is joined to the next, stands at the
+    // other side of the page or goes beyond the height of capitals.
+    if letter.contains(|c| matches!(c, '\u{590}'..='\u{109f}' | '\u{1780}'..='\u{17ff}')) {
         return None;
     }
     let end = at + letter.len();
@@ -9468,6 +9503,7 @@ fn layout_node(
             // Keep one logical range for both halves of a hyphenated word.
             // The rectangles remain on their own lines.
             let mut words = text.unicode_word_indices().peekable();
+            let turned = from_right::reads_from_right(text);
             for (line_index, &(from, to)) in ranges.iter().take(visible_lines).enumerate() {
                 if layout.nodes.len() >= rich_text_limit {
                     break;
@@ -9640,7 +9676,11 @@ fn layout_node(
                             height: line_height,
                         },
                         kind: LayoutKind::RichText(styled),
-                        text_lines: vec![run.to_owned()],
+                        text_lines: vec![if turned {
+                            from_right::within(run)
+                        } else {
+                            run.to_owned()
+                        }],
                     });
                     placed.push(PlacedRun {
                         extra: 0,
@@ -9684,7 +9724,22 @@ fn layout_node(
                         }
                     }
                 }
-                let x_at = |offset: usize| placed_x(text, &placed, line_x, offset, prose);
+                // The room a line from right to left has on its own side, and
+                // the indent of its first line, are at the right.
+                let edge = turned.then(|| match presentation.alignment {
+                    ParagraphAlignment::Start | ParagraphAlignment::Justify => {
+                        x.saturating_add(width).saturating_sub(first_indent.max(0))
+                    }
+                    ParagraphAlignment::Center => line_x.saturating_add(line_width),
+                    ParagraphAlignment::End => x.saturating_add(line_width),
+                });
+                if let Some(edge) = edge {
+                    from_right::turn(line_x, edge, &mut placed, &mut layout.nodes[first_node..]);
+                }
+                let x_at = |offset: usize| match edge {
+                    Some(edge) => from_right::placed_x(text, &placed, edge, offset, prose),
+                    None => placed_x(text, &placed, line_x, offset, prose),
+                };
                 for link in links.iter().take(MAX_TEXT_LINKS) {
                     if layout.nodes.len() >= rich_text_limit {
                         break;
@@ -9696,8 +9751,8 @@ fn layout_node(
                         // written: a formula earlier on the line takes the width
                         // of its picture, and measuring the words it stands for
                         // instead puts every target after it in the wrong place.
-                        let left = x_at(start);
-                        let right = x_at(end);
+                        let (start, end) = (x_at(start), x_at(end));
+                        let (left, right) = (min(start, end), max(start, end));
                         layout.nodes.push(LayoutNode {
                             id: *id,
                             rect: Rect {
@@ -9755,11 +9810,16 @@ fn layout_node(
                             continue;
                         };
                         let left = joined.map_or_else(|| x_at(start.max(from)), |rect| rect.x);
+                        let right = x_at(end);
                         layout.text_hits.push((
                             Rect {
-                                x: left,
+                                x: min(left, right),
                                 y: line_y,
-                                width: x_at(end).saturating_sub(left).max(1),
+                                width: if edge.is_some() {
+                                    left.saturating_sub(right).max(1)
+                                } else {
+                                    right.saturating_sub(left).max(1)
+                                },
                                 height: line_height,
                             },
                             TextHit {
@@ -12402,17 +12462,46 @@ fn layout_node(
                 }
                 if !tile.badge.is_empty() {
                     let badge: String = tile.badge.chars().take(TILE_BADGE_LIMIT).collect();
-                    let width =
-                        max_i32(chip, measure_text(&badge, FontSize::Caption).0 + inset * 2);
+                    // Keep an app's count close to its icon. A cover or
+                    // a tile with a state keeps its paired corner chips.
+                    let digits = badge.strip_suffix('+').unwrap_or(&badge);
+                    let count = *shape == TileShape::Square
+                        && tile.picture.is_none()
+                        && tile.state == TileState::Normal
+                        && !digits.is_empty()
+                        && digits.bytes().all(|byte| byte.is_ascii_digit());
+                    let height = if count { caption + inset / 2 } else { chip };
+                    let width = if count && badge.len() == 1 {
+                        height
+                    } else {
+                        max_i32(
+                            height,
+                            measure_text(&badge, FontSize::Caption).0 + inset * 2,
+                        )
+                    };
+                    let beside = (cell - mark_width) / 2 + mark_width;
+                    let (x, y) =
+                        if count && beside + width + chip_inset <= cell && height <= mark_height {
+                            (
+                                cell_x + beside,
+                                (group_y - height / 4).max(cell_y + chip_inset),
+                            )
+                        } else {
+                            (cell_x + chip_inset, cell_y + chip_inset)
+                        };
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
-                            x: cell_x + chip_inset,
-                            y: cell_y + chip_inset,
+                            x,
+                            y,
                             width,
-                            height: chip,
+                            height,
                         },
-                        kind: LayoutKind::TileBadge,
+                        kind: if count {
+                            LayoutKind::TileCount
+                        } else {
+                            LayoutKind::TileBadge
+                        },
                         text_lines: vec![badge],
                     });
                 }
@@ -13989,6 +14078,16 @@ impl FontSize {
             .max(1)
     }
 
+    /// From the top of a line to the baseline its letters stand on, when the
+    /// typeface in use can say.
+    ///
+    /// For whatever is set beside words without being made of them: a formula
+    /// that hangs even a few pixels off this looks dropped into the sentence.
+    #[must_use]
+    pub fn ascent_in(self, face: Face) -> Option<i32> {
+        with_typesetter(face, |typesetter| typesetter.ascent(self, face)).flatten()
+    }
+
     /// The built-in bitmap's line height, at the current type size.
     ///
     /// Scaled like the real one. Without this a host test could not tell two
@@ -14084,6 +14183,22 @@ pub trait Typesetter: Send + Sync {
         face: Face,
         plot: &mut dyn FnMut(i32, i32, u8),
     );
+
+    /// [`Self::draw`], a row of coverage at a time: `row` is given where the
+    /// row starts and the coverage of each pixel from there on.
+    fn draw_rows(
+        &self,
+        text: &str,
+        x: i32,
+        y: i32,
+        size: FontSize,
+        face: Face,
+        row: &mut dyn FnMut(i32, i32, &[u8]),
+    ) {
+        self.draw(text, x, y, size, face, &mut |x, y, coverage| {
+            row(x, y, &[coverage]);
+        });
+    }
 
     /// Whether this face can actually draw `character`.
     ///
@@ -14451,6 +14566,7 @@ pub fn put_book_typesetter(handle: FontHandle, typesetter: Box<dyn Typesetter>) 
         .lock()
     {
         fonts.insert(handle, typesetter);
+        kept::faces_changed();
     }
 }
 
@@ -14459,6 +14575,7 @@ pub fn drop_book_typesetter(handle: FontHandle) {
     if let Some(fonts) = BOOK_TYPESETTERS.get() {
         if let Ok(mut fonts) = fonts.lock() {
             fonts.remove(&handle);
+            kept::faces_changed();
         }
     }
 }
@@ -14492,7 +14609,46 @@ fn with_typesetter<T>(face: Face, body: impl FnOnce(&dyn Typesetter) -> T) -> Op
             }
         }
     }
-    TYPESETTER.get().map(|typesetter| body(typesetter.as_ref()))
+    typesetter().map(body)
+}
+
+/// The installed typeface, for this thread to measure and draw with.
+fn typesetter() -> Option<&'static dyn Typesetter> {
+    let installed = TYPESETTER.get();
+    #[cfg(debug_assertions)]
+    if !steady_type::is_installed(installed.is_some()) {
+        return None;
+    }
+    installed.map(AsRef::as_ref)
+}
+
+/// Keeps a thread in the type it first measured with, in a build with debug
+/// checks.
+///
+/// Each test has a thread of its own and all of them share one typeface. One
+/// that starts an application puts it in, and a test beside it that was
+/// halfway through measuring a screen in the built-in bitmap went on in real
+/// type, and failed for it one run in some hundreds. A thread that puts the
+/// typeface in, or finds it in, measures with it from then on.
+#[cfg(debug_assertions)]
+mod steady_type {
+    use std::cell::Cell;
+
+    thread_local! {
+        static INSTALLED: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn is_installed(now: bool) -> bool {
+        INSTALLED.with(|first| {
+            let kept = first.get().unwrap_or(now);
+            first.set(Some(kept));
+            kept
+        })
+    }
+
+    pub(super) fn put_in() {
+        INSTALLED.with(|first| first.set(Some(true)));
+    }
 }
 
 // The type size everything is currently being measured and drawn at.
@@ -14614,13 +14770,25 @@ pub fn with_reading_scale<T>(scale: TextScale, body: impl FnOnce() -> T) -> T {
 /// Returns the argument back if a typeface was already installed. Swapping one
 /// mid-run would change the size of text that has already been laid out.
 pub fn install_typesetter(typesetter: Box<dyn Typesetter>) -> Result<(), Box<dyn Typesetter>> {
-    TYPESETTER.set(typesetter)
+    let installed = TYPESETTER.set(typesetter);
+    use_installed_typesetter();
+    installed
+}
+
+/// What installing a typeface comes to when one is in already: this thread
+/// measures with it from here on. Only a build with debug checks could have
+/// been doing anything else.
+pub fn use_installed_typesetter() {
+    #[cfg(debug_assertions)]
+    if TYPESETTER.get().is_some() {
+        steady_type::put_in();
+    }
 }
 
 /// Returns whether real type is in use rather than the built-in fallback.
 #[must_use]
 pub fn has_typesetter() -> bool {
-    TYPESETTER.get().is_some()
+    typesetter().is_some()
 }
 
 /// Returns integer pixel dimensions for the installed typeface.
@@ -14713,7 +14881,7 @@ pub fn drawable_in(text: &str, face: Face) -> std::borrow::Cow<'_, str> {
 /// be sized from two different answers.
 #[must_use]
 pub fn mono_cell(size: FontSize) -> (i32, i32) {
-    TYPESETTER.get().map_or_else(
+    typesetter().map_or_else(
         || (6 * size.scale(), size.fallback_line_height_in(Face::Mono)),
         |typesetter| {
             (
@@ -16934,6 +17102,19 @@ impl Surface {
         }))
     }
 
+    /// The grey rows of `region`, or `None` for one not inside the surface.
+    #[must_use]
+    pub fn grey_rows(&self, region: Rect) -> Option<impl Iterator<Item = &[u8]> + '_> {
+        let (left, top, width, height) = region_extent(region)?;
+        if left.checked_add(width)? > self.width || top.checked_add(height)? > self.height {
+            return None;
+        }
+        Some((top..top + height).map(move |y| {
+            let start = y * self.width + left;
+            &self.pixels[start..start + width]
+        }))
+    }
+
     /// The colour plane, brought into being from the grey one on first use.
     fn chroma_mut(&mut self) -> &mut Vec<u8> {
         if self.chroma.is_none() {
@@ -16944,18 +17125,6 @@ impl Surface {
             self.chroma = Some(plane);
         }
         self.chroma.as_mut().expect("just created")
-    }
-
-    /// Writes one grey value to a pixel of both planes.
-    fn set_grey(&mut self, index: usize, value: u8) {
-        if let Some(pixel) = self.pixels.get_mut(index) {
-            *pixel = value;
-        }
-        if let Some(chroma) = &mut self.chroma {
-            if let Some(colour) = chroma.get_mut(index * 3..index * 3 + 3) {
-                colour.fill(value);
-            }
-        }
     }
 
     /// Turns one pixel of both planes to its opposite.
@@ -17021,13 +17190,21 @@ impl Surface {
             width: i32::try_from(self.width).unwrap_or(i32::MAX),
             height: i32::try_from(self.height).unwrap_or(i32::MAX),
         };
-        if let Some(clipped) = rect.intersection(bounds) {
-            for y in clipped.y..clipped.y + clipped.height {
-                let row = usize::try_from(y).unwrap_or(0).saturating_mul(self.width);
-                for x in clipped.x..clipped.x + clipped.width {
-                    let index = row.saturating_add(usize::try_from(x).unwrap_or(0));
-                    self.set_grey(index, value);
-                }
+        let Some((left, top, width, height)) = rect.intersection(bounds).and_then(region_extent)
+        else {
+            return;
+        };
+        for y in top..top + height {
+            let start = y * self.width + left;
+            if let Some(row) = self.pixels.get_mut(start..start + width) {
+                row.fill(value);
+            }
+            if let Some(row) = self
+                .chroma
+                .as_mut()
+                .and_then(|chroma| chroma.get_mut(start * 3..(start + width) * 3))
+            {
+                row.fill(value);
             }
         }
     }
@@ -17046,13 +17223,28 @@ impl Surface {
             width: i32::try_from(self.width).unwrap_or(i32::MAX),
             height: i32::try_from(self.height).unwrap_or(i32::MAX),
         };
-        if let Some(clipped) = rect.intersection(bounds) {
-            for y in clipped.y..clipped.y + clipped.height {
-                let row = usize::try_from(y).unwrap_or(0).saturating_mul(self.width);
-                for x in clipped.x..clipped.x + clipped.width {
-                    let index = row.saturating_add(usize::try_from(x).unwrap_or(0));
-                    self.invert_at(index);
-                }
+        let Some((left, top, width, height)) = rect.intersection(bounds).and_then(region_extent)
+        else {
+            return;
+        };
+        for y in top..top + height {
+            let start = y * self.width + left;
+            for value in self
+                .pixels
+                .get_mut(start..start + width)
+                .into_iter()
+                .flatten()
+            {
+                *value = u8::MAX - *value;
+            }
+            for value in self
+                .chroma
+                .as_mut()
+                .and_then(|chroma| chroma.get_mut(start * 3..(start + width) * 3))
+                .into_iter()
+                .flatten()
+            {
+                *value = u8::MAX - *value;
             }
         }
     }
@@ -17154,6 +17346,64 @@ impl Surface {
         }
     }
 
+    /// [`Self::blend`] for a run of pixels on one row, clipped to `clip`.
+    ///
+    /// A glyph is rows of coverage, and clipping, indexing and choosing the
+    /// plane once a row rather than once a pixel is most of what drawing a
+    /// page of text costs.
+    fn blend_row(&mut self, x: i32, y: i32, value: u8, coverage: &[u8], clip: Rect) {
+        let width = i32::try_from(coverage.len()).unwrap_or(i32::MAX);
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            width: i32::try_from(self.width).unwrap_or(i32::MAX),
+            height: i32::try_from(self.height).unwrap_or(i32::MAX),
+        };
+        let row = Rect {
+            x,
+            y,
+            width,
+            height: 1,
+        };
+        let Some(seen) = row
+            .intersection(clip)
+            .and_then(|seen| seen.intersection(bounds))
+        else {
+            return;
+        };
+        let (Ok(skip), Ok(count), Ok(left), Ok(top)) = (
+            usize::try_from(seen.x - x),
+            usize::try_from(seen.width),
+            usize::try_from(seen.x),
+            usize::try_from(y),
+        ) else {
+            return;
+        };
+        let start = top * self.width + left;
+        let coverage = &coverage[skip..skip + count];
+        if let Some(pixels) = self.pixels.get_mut(start..start + count) {
+            // Every pixel is mixed, the untouched and the solid ones too: the
+            // sum is the same for all of them, so the compiler can do sixteen
+            // at once, which is cheaper than asking about each one.
+            for (pixel, &ink) in pixels.iter_mut().zip(coverage) {
+                *pixel = mix(*pixel, value, ink);
+            }
+        }
+        if let Some(colours) = self
+            .chroma
+            .as_mut()
+            .and_then(|chroma| chroma.get_mut(start * 3..(start + count) * 3))
+        {
+            for (colour, &ink) in colours.chunks_exact_mut(3).zip(coverage) {
+                if ink != 0 {
+                    for channel in colour {
+                        *channel = mix(*channel, value, ink);
+                    }
+                }
+            }
+        }
+    }
+
     /// [`Self::blend`] for a colour: mixes each channel by `coverage` and
     /// keeps the grey plane at the result's luminance.
     ///
@@ -17235,10 +17485,77 @@ impl Surface {
 
 /// Mixes `ink` into `destination` by `coverage`, where 0 leaves it untouched
 /// and 255 replaces it.
+///
+/// The step towards the ink is `distance * coverage / 255`, rounded towards
+/// where it started. It is worked out in sixteen bits and without a division,
+/// so a row of pixels fits the processor's vector registers; for every
+/// product two bytes can make, `(n + 1 + ((n + 1) >> 8)) >> 8` is `n / 255`.
+#[inline]
 fn mix(destination: u8, ink: u8, coverage: u8) -> u8 {
-    let destination = i32::from(destination);
-    let mixed = destination + (i32::from(ink) - destination) * i32::from(coverage) / 255;
-    u8::try_from(mixed.clamp(0, 255)).unwrap_or(u8::MAX)
+    let next = u16::from(destination.abs_diff(ink)) * u16::from(coverage) + 1;
+    let step = ((next + (next >> 8)) >> 8) as u8;
+    if ink > destination {
+        destination + step
+    } else {
+        destination - step
+    }
+}
+
+#[cfg(test)]
+mod pixel_tests {
+    use super::{mix, rotate_landscape, LandscapeTurn, Surface};
+
+    /// Every ink over every tone at every coverage there is.
+    #[test]
+    fn mixing_without_a_division_is_mixing() {
+        for coverage in 0..=255_u8 {
+            for destination in 0..=255_u8 {
+                for ink in 0..=255_u8 {
+                    let from = i32::from(destination);
+                    let divided = from + (i32::from(ink) - from) * i32::from(coverage) / 255;
+                    assert_eq!(
+                        i32::from(mix(destination, ink, coverage)),
+                        divided,
+                        "{ink} over {destination} at {coverage}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_turned_a_block_at_a_time_puts_every_pixel_in_its_place() {
+        for (width, height) in [(70, 45), (32, 64), (1, 33), (33, 1)] {
+            for colour in [false, true] {
+                let mut page = Surface::new(width, height);
+                for (at, pixel) in page.pixels.iter_mut().enumerate() {
+                    *pixel = at.wrapping_mul(131).to_le_bytes()[0];
+                }
+                page.chroma = colour.then(|| {
+                    (0..width * height * 3)
+                        .map(|at| at.wrapping_mul(29).to_le_bytes()[0])
+                        .collect()
+                });
+                for turn in [LandscapeTurn::Clockwise, LandscapeTurn::CounterClockwise] {
+                    let mut panel = Surface::new(height, width);
+                    rotate_landscape(&page, &mut panel, turn);
+                    for y in 0..height {
+                        for x in 0..width {
+                            let (across, down) = match turn {
+                                LandscapeTurn::Clockwise => (height - 1 - y, x),
+                                LandscapeTurn::CounterClockwise => (y, width - 1 - x),
+                            };
+                            let (from, to) = (y * width + x, down * height + across);
+                            assert_eq!(panel.pixels[to], page.pixels[from]);
+                            if let (Some(page), Some(panel)) = (&page.chroma, &panel.chroma) {
+                                assert_eq!(panel[to * 3..to * 3 + 3], page[from * 3..from * 3 + 3]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A rectangle as unsigned left, top, width and height, or `None` when any
@@ -18972,6 +19289,7 @@ fn layout_text_style(node: &LayoutNode) -> Option<(FontSize, Face)> {
         | LayoutKind::CoverTitle
         | LayoutKind::CoverByline
         | LayoutKind::TileBadge
+        | LayoutKind::TileCount
         | LayoutKind::Chip(_, _)
         | LayoutKind::Tab(_, _)
         | LayoutKind::PagePosition
@@ -19525,6 +19843,11 @@ pub fn render_oriented_with_turn(
 }
 
 fn rotate_landscape(logical: &Surface, physical: &mut Surface, turn: LandscapeTurn) {
+    // A column of the physical panel is a row of the page. Walked a block at a
+    // time, so that the rows written to stay in the processor's cache: one
+    // pixel down the panel is a thousand bytes away, and a whole column of
+    // those missed the cache at every step.
+    const BLOCK: usize = 32;
     if logical.width != physical.height || logical.height != physical.width {
         return;
     }
@@ -19532,18 +19855,24 @@ fn rotate_landscape(logical: &Surface, physical: &mut Surface, turn: LandscapeTu
         .chroma
         .as_ref()
         .map(|_| vec![255; physical.pixels.len() * 3]);
-    for logical_y in 0..logical.height {
-        for logical_x in 0..logical.width {
-            let (physical_x, physical_y) = match turn {
-                LandscapeTurn::Clockwise => (physical.width - 1 - logical_y, logical_x),
-                LandscapeTurn::CounterClockwise => (logical_y, physical.height - 1 - logical_x),
-            };
-            let destination = physical_y * physical.width + physical_x;
-            let source = logical_y * logical.width + logical_x;
-            physical.pixels[destination] = logical.pixels[source];
-            if let (Some(from), Some(to)) = (&logical.chroma, &mut physical.chroma) {
-                to[destination * 3..destination * 3 + 3]
-                    .copy_from_slice(&from[source * 3..source * 3 + 3]);
+    for block_y in (0..logical.height).step_by(BLOCK) {
+        for block_x in (0..logical.width).step_by(BLOCK) {
+            for logical_y in block_y..(block_y + BLOCK).min(logical.height) {
+                for logical_x in block_x..(block_x + BLOCK).min(logical.width) {
+                    let (physical_x, physical_y) = match turn {
+                        LandscapeTurn::Clockwise => (physical.width - 1 - logical_y, logical_x),
+                        LandscapeTurn::CounterClockwise => {
+                            (logical_y, physical.height - 1 - logical_x)
+                        }
+                    };
+                    let destination = physical_y * physical.width + physical_x;
+                    let source = logical_y * logical.width + logical_x;
+                    physical.pixels[destination] = logical.pixels[source];
+                    if let (Some(from), Some(to)) = (&logical.chroma, &mut physical.chroma) {
+                        to[destination * 3..destination * 3 + 3]
+                            .copy_from_slice(&from[source * 3..source * 3 + 3]);
+                    }
+                }
             }
         }
     }
@@ -19586,7 +19915,7 @@ fn render_all_with_selected_font(
         height: i32::try_from(surface.height).unwrap_or(i32::MAX),
     });
     surface.fill_rect(clip, tone::PAPER);
-    let layout = screen.layout_with(metrics, chrome);
+    let layout = std::rc::Rc::unwrap_or_clone(screen.layout_shown(metrics, chrome));
     scheme::painted(chrome.scheme, surface, clip, |surface| {
         in_room(layout.room_given_up, || {
             paint_layout(screen, layout, metrics, chrome, pictures, surface, clip);
@@ -20832,15 +21161,15 @@ fn paint_layout(
                     );
                 }
             }
-            LayoutKind::Heading(level) => draw_lines(
-                surface,
-                &node.text_lines,
-                node.rect.x,
-                node.rect.y,
-                FontSize::for_heading_level(level),
-                tone::INK,
-                clip,
-            ),
+            LayoutKind::Heading(level) => {
+                let size = FontSize::for_heading_level(level);
+                let mut y = node.rect.y;
+                for line in &node.text_lines {
+                    let x = from_right::heading_x(line, node.rect, size);
+                    draw_text(surface, line, x, y, size, tone::INK, clip);
+                    y = y.saturating_add(size.line_height());
+                }
+            }
             LayoutKind::ColouredQuoteText(role, presentation) => {
                 if let Some(wash) = presentation.background {
                     fill_colour_clipped(surface, node.rect, wash, clip);
@@ -22051,7 +22380,7 @@ fn paint_layout(
             // Reversed out of ink: the one small thing on a row that has to
             // be seen before the row is read, and small enough that inverting
             // it costs a refresh the size of a fingernail.
-            LayoutKind::RowBadge => {
+            LayoutKind::TileCount | LayoutKind::RowBadge => {
                 fill_rounded_clipped(surface, node.rect, node.rect.height / 2, tone::INK, clip);
                 draw_centered(
                     surface,
@@ -22876,9 +23205,16 @@ fn blit_vector(
     clip: Rect,
     paint: Paint,
 ) {
-    let coverage = vector::render(shapes, size);
+    let coverage = vector::rendered(shapes, size);
     let origin_x = rect.x + (rect.width - size) / 2;
     let origin_y = rect.y + (rect.height - size) / 2;
+    if let Paint::Grey(tone) = paint {
+        let across = usize::try_from(size).unwrap_or(1).max(1);
+        for (row, alpha) in (0..size).zip(coverage.alpha.chunks_exact(across)) {
+            surface.blend_row(origin_x, origin_y + row, tone, alpha, clip);
+        }
+        return;
+    }
     for row in 0..size {
         for column in 0..size {
             let alpha = coverage.at(column, row);
@@ -24501,10 +24837,8 @@ fn draw_text_in(
     clip: Rect,
 ) {
     if with_typesetter(face, |typesetter| {
-        typesetter.draw(text, x, y, size, face, &mut |pixel_x, pixel_y, coverage| {
-            if coverage > 0 && clip.contains(pixel_x, pixel_y) {
-                surface.blend(pixel_x, pixel_y, tone, coverage);
-            }
+        typesetter.draw_rows(text, x, y, size, face, &mut |x, y, coverage| {
+            surface.blend_row(x, y, tone, coverage, clip);
         });
     })
     .is_some()
@@ -24560,7 +24894,14 @@ fn draw_rich_text(
     // A real italic is already slanted; leaning it again would set it at
     // twice the angle its designer drew.
     let italic = presentation.emphasis && sets_true_italic(face);
+    let plain = !presentation.emphasis && !presentation.strong && presentation.foreground.is_none();
     if with_typesetter(face, |typesetter| {
+        if plain {
+            typesetter.draw_rows(text, rect.x, y, size, face, &mut |x, y, coverage| {
+                surface.blend_row(x, y, tone, coverage, clip);
+            });
+            return;
+        }
         let mut plot = |pixel_x: i32, pixel_y: i32, coverage: u8| {
             let skew = if presentation.emphasis && !italic {
                 emphasis_skew(line, pixel_y - y)

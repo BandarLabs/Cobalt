@@ -3,11 +3,12 @@
   "display_name": "Gutenbird",
   "short_label": "Gutenbird",
   "summary": "Download free books from Project Gutenberg and other libraries, and read them offline.",
-  "version": "1.0.43",
+  "version": "1.0.45",
+  "minimum_cobalt_version": "0.3.86",
   "glyph": "book-download",
   "capabilities": [
     "network",
     "frontlight-control"
   ],
-  "release_notes": "Open a book or author as soon as it appears, even while other catalogs are still searching."
+  "release_notes": "Stay open when a book has a faulty drawing. The drawing is left out."
 }

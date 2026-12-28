@@ -257,6 +257,7 @@ fn parse_spine(
     let package = read_package(&text_of(&archive.read(&package_at)?));
     let base = directory_of(&package_at);
     let publisher_styles = stylesheets_of(&archive, &package, &base);
+    let book_styles = crate::html::BookStyles::new(&publisher_styles.css);
 
     let mut builder = Builder::keeping_line_breaks();
     name_the_book(&mut builder, &package);
@@ -270,6 +271,7 @@ fn parse_spine(
     let mut starts: Vec<(String, usize)> = Vec::new();
     let mut anchors: BTreeMap<String, usize> = BTreeMap::new();
     let mut links: Vec<crate::Link> = Vec::new();
+    let mut outside: Vec<crate::Link> = Vec::new();
     // The formulae met while the chapters were read, which are pictures the
     // book refers to without the archive holding a member for any of them.
     let mut formulae: BTreeMap<String, String> = BTreeMap::new();
@@ -298,9 +300,9 @@ fn parse_spine(
         let Ok(bytes) = archive.read(&name) else {
             continue;
         };
-        let part = crate::html::parse_within(
+        let (part, _) = crate::html::parse_styled(
             &strip_toc(&text_of(&bytes)),
-            &publisher_styles.css,
+            &book_styles,
             crate::html::Allowance {
                 pictures: allowance.pictures.saturating_sub(formulae.len()),
             },
@@ -341,11 +343,18 @@ fn parse_spine(
         // fragment, as a note marker usually does, means this same file:
         // joined to the folder like a file name, it named the folder and
         // went nowhere.
-        links.extend(
-            part.links
-                .into_iter()
-                .filter_map(|link| chapter_link(link, &name, &inside, &positions)),
-        );
+        //
+        // An address on the web is a place in no file at all, and joined to
+        // the folder it became the name of one that does not exist.
+        for link in part.links {
+            if crate::address::is_web_address(&link.target) {
+                if let Some(&block) = positions.get(link.block) {
+                    outside.push(crate::Link { block, ..link });
+                }
+            } else {
+                links.extend(chapter_link(link, &name, &inside, &positions));
+            }
+        }
         if let Some(offer) = opening.as_mut().filter(|_| parts == 0) {
             offer_opening(
                 &builder.document,
@@ -366,6 +375,7 @@ fn parse_spine(
     name_the_files(&mut anchors, &mut links, &starts);
     builder.set_anchors(anchors);
     builder.set_links(links);
+    builder.set_outside(outside);
     builder.set_images(images_of(&archive, &builder));
     builder.set_fonts(fonts_of(
         &archive,
@@ -1705,6 +1715,18 @@ pub struct Page {
     pub body: String,
 }
 
+/// A part of a [`Page`] with a line of its own in the contents, under the
+/// page's.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Section {
+    /// The `id` in the page's body the line leads to.
+    pub id: String,
+    pub title: String,
+    /// How far under the page it is set: 1 for a section of it, 2 for a part
+    /// of that section. A step of more than one down is taken as one.
+    pub depth: u8,
+}
+
 /// A file the pages refer to, such as a picture.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Resource {
@@ -1730,6 +1752,19 @@ pub struct Resource {
 /// resource name would escape the package or collide with the book's own
 /// files.
 pub fn write_publication(book: &Publication) -> Result<Vec<u8>, zip::Fault> {
+    write_publication_with_sections(book, &[])
+}
+
+/// Writes a book with each page's headings under it in both contents lists.
+/// The lists follow the pages in order. A page without a list has no headings.
+///
+/// # Errors
+///
+/// Returns the same errors as [`write_publication`].
+pub fn write_publication_with_sections(
+    book: &Publication,
+    sections: &[&[Section]],
+) -> Result<Vec<u8>, zip::Fault> {
     let identifier = book
         .identifier
         .clone()
@@ -1744,6 +1779,7 @@ pub fn write_publication(book: &Publication) -> Result<Vec<u8>, zip::Fault> {
     let mut ncx = String::new();
     let mut nav = String::new();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut order = 0;
 
     if let Some(css) = &book.stylesheet {
         manifest.push_str("    <item id=\"css\" href=\"style.css\" media-type=\"text/css\"/>\n");
@@ -1762,18 +1798,14 @@ pub fn write_publication(book: &Publication) -> Result<Vec<u8>, zip::Fault> {
             "    <item id=\"{id}\" href=\"{href}\" media-type=\"application/xhtml+xml\"/>"
         );
         let _ = writeln!(spine, "    <itemref idref=\"{id}\"/>");
-        let _ = write!(
-            ncx,
-            "    <navPoint id=\"nav-{id}\" playOrder=\"{}\">\n      \
-             <navLabel><text>{}</text></navLabel>\n      \
-             <content src=\"{href}\"/>\n    </navPoint>\n",
-            index + 1,
-            escape(&page.title),
-        );
-        let _ = writeln!(
-            nav,
-            "      <li><a href=\"{href}\">{}</a></li>",
-            escape(&page.title)
+        contents_entries(
+            page,
+            sections.get(index).copied().unwrap_or_default(),
+            &id,
+            &href,
+            &mut order,
+            &mut nav,
+            &mut ncx,
         );
         let xhtml = page_xhtml(&page.title, language, link, &page.body);
         files.push((format!("OEBPS/{href}"), xhtml.into_bytes()));
@@ -1890,6 +1922,62 @@ fn page_xhtml(title: &str, language: &str, link: &str, body: &str) -> String {
 }
 
 /// The EPUB 3 navigation document, listing every page.
+/// Writes a page's line in both contents lists, with its sections under it.
+fn contents_entries(
+    page: &Page,
+    sections: &[Section],
+    id: &str,
+    href: &str,
+    order: &mut usize,
+    nav: &mut String,
+    ncx: &mut String,
+) {
+    let mut open = |place: &str, target: &str, title: &str, nav: &mut String, ncx: &mut String| {
+        *order += 1;
+        let title = escape(title);
+        let _ = write!(nav, "      <li><a href=\"{}\">{title}</a>", escape(target));
+        let _ = write!(
+            ncx,
+            "    <navPoint id=\"nav-{place}\" playOrder=\"{order}\">\n      \
+             <navLabel><text>{title}</text></navLabel>\n      \
+             <content src=\"{}\"/>\n",
+            escape(target)
+        );
+    };
+    open(id, href, &page.title, nav, ncx);
+    // How many lists are open under the page's line. The last line written is
+    // left open, for the next may belong inside it.
+    let mut depth = 0;
+    for (index, section) in sections.iter().enumerate() {
+        let wanted = section.depth.clamp(1, depth + 1);
+        if wanted > depth {
+            nav.push_str("\n      <ol>\n");
+        } else {
+            for _ in wanted..depth {
+                nav.push_str("</li></ol>");
+                ncx.push_str("    </navPoint>\n");
+            }
+            nav.push_str("</li>\n");
+            ncx.push_str("    </navPoint>\n");
+        }
+        depth = wanted;
+        let target = format!("{href}#{}", section.id);
+        open(
+            &format!("{id}-{}", index + 1),
+            &target,
+            &section.title,
+            nav,
+            ncx,
+        );
+    }
+    for _ in 0..depth {
+        nav.push_str("</li></ol>");
+        ncx.push_str("    </navPoint>\n");
+    }
+    nav.push_str("</li>\n");
+    ncx.push_str("    </navPoint>\n");
+}
+
 fn navigation_xhtml(title: &str, language: &str, entries: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -2502,7 +2590,17 @@ mod tests {
         assert_eq!(lands_on("A section since removed"), Some("Chapter One"));
         // What the book cannot reach is still not somewhere to go.
         assert_eq!(lands_on("A file the book does not hold"), None);
-        assert_eq!(lands_on("The publisher"), None);
+        // The publisher's own site is in no file of the book, and is kept
+        // apart with the address it was given.
+        let [publisher] = document.outside.as_slice() else {
+            panic!("one link leaves the book: {:?}", document.outside);
+        };
+        assert_eq!(publisher.text, "The publisher");
+        assert_eq!(publisher.target, "https://example.org/");
+        assert!(document
+            .links
+            .iter()
+            .all(|link| link.text != "The publisher"));
     }
 
     #[test]
@@ -3139,6 +3237,63 @@ mod tests {
         });
         let picture = picture.expect("the figure is a picture");
         assert!(document.images.contains_key(&picture), "{picture} is held");
+    }
+
+    /// A long article in one file has one line in the contents, and nothing
+    /// to find a part of it by, unless its headings are there too.
+    #[test]
+    fn the_sections_of_a_page_are_in_the_contents_where_they_start() {
+        let section = |id: &str, title: &str, depth| Section {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            depth,
+        };
+        let mut book = publication();
+        book.pages[1].body = "<h2 id=\"a\">Springs &amp; neaps</h2><p>One.</p>\
+             <h3 id=\"b\">Spring</h3><p>Two.</p><h3 id=\"c\">Neap</h3><p>Three.</p>\
+             <h2 id=\"d\">Tables</h2><p>Four.</p>"
+            .to_owned();
+        let sections = [
+            section("a", "Springs & neaps", 1),
+            section("b", "Spring", 2),
+            section("c", "Neap", 2),
+            section("d", "Tables", 1),
+        ];
+        let bytes = write_publication_with_sections(&book, &[&[], &sections])
+            .expect("a small book fits a zip");
+        let document = parse(&bytes).expect("what we wrote must parse");
+        let lines: Vec<(&str, u8)> = document
+            .contents
+            .iter()
+            .map(|line| (line.title.as_str(), line.depth))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("Tides & Moons", 0),
+                ("Article", 0),
+                ("Springs & neaps", 1),
+                ("Spring", 2),
+                ("Neap", 2),
+                ("Tables", 1),
+            ]
+        );
+        for line in &document.contents[2..] {
+            assert!(
+                matches!(&document.blocks[line.block], Block::Heading { text, .. } if *text == line.title),
+                "{} leads to its heading",
+                line.title
+            );
+        }
+        // The older list says the same, for the readers that look there.
+        let archive = Archive::open(&bytes).expect("an archive");
+        let ncx = text_of(&archive.read("OEBPS/toc.ncx").expect("the older list"));
+        let older = read_ncx(&ncx, "OEBPS/");
+        assert_eq!(older.len(), lines.len());
+        assert!(older
+            .iter()
+            .zip(&lines)
+            .all(|(old, new)| old.0 == new.0 && old.3 == new.1));
     }
 
     /// A shelf of saved articles names each one's site and when it was

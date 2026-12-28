@@ -813,7 +813,12 @@ impl Reader {
         let id = kobo_net::sha256::hex_digest(
             format!("miniflux:{}:{}", self.server, article.id).as_bytes(),
         );
-        let memory = self.progress.memory(&id);
+        // Until this app could change the front light, its light button moved a
+        // number and nothing else, and that number was saved. Obeying it now
+        // would dim the lamp, or put it out, on opening an article. The page
+        // takes the level the lamp is already at instead.
+        let mut memory = self.progress.memory(&id);
+        memory.light = None;
         self.reading_id = Some(id);
         let body = article.content.clone();
         let origin = article.url.clone();
@@ -920,6 +925,12 @@ impl KoboApp for Reader {
         request: DeviceRequest,
         result: DeviceResult,
     ) {
+        if let DeviceResult::Frontlight { percent } = result {
+            if self.book.took_light(percent) {
+                self.show(context);
+            }
+            return;
+        }
         let DeviceRequest::CheckSecrets { names } = request else {
             return;
         };
@@ -2064,6 +2075,33 @@ mod tests {
         });
         assert!(runner.app().configured());
         assert!(runner.app().snapshot.is_some());
+    }
+
+    /// The light button moved a number and not the lamp before this app could
+    /// change the light, so an article may carry a level nobody ever saw.
+    #[test]
+    fn a_light_level_kept_before_the_button_worked_leaves_the_lamp_alone() {
+        let mut runner = connected();
+        opened(&mut runner);
+        synced(&mut runner, SAVED_ARTICLE);
+        runner.action(action_id("article-0"));
+        for _ in 0..5 {
+            runner.action(action_id(kobo_read::action::DIMMER));
+        }
+        assert_eq!(runner.app().book.memory().expect("open").light, Some(0));
+        runner.action(ActionId::BACK);
+        runner.action(action_id("history"));
+        let commands = runner.action(action_id("article-0"));
+        assert_eq!(runner.app().view, Some(View::Reading));
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                Command::Device(DeviceRequest::SetFrontlight { .. })
+            )),
+            "opening an article moved the lamp"
+        );
+        runner.device_result(DeviceResult::Frontlight { percent: 40 });
+        assert_eq!(runner.app().book.memory().expect("open").light, Some(40));
     }
 
     #[test]

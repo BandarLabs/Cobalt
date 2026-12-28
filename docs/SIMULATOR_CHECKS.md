@@ -43,6 +43,31 @@ The runner requires Python 3.9 or newer, Node.js, and the repository's Rust
 toolchain. `CARGO_TARGET_DIR` is supported for sharing an existing build cache.
 
 
+## The reader's rules
+
+On a reader an application has one thread, 256 MB of memory, no files, no
+environment and no connection of its own, and it may not start another
+program. The simulator holds an application to the same rules as far as the
+computer allows, and is stricter in one way: where a reader refuses the call
+and lets the application go on, the simulator stops the application and says
+which rule it broke, so that a route fails instead of passing on work that
+never happens on a reader.
+
+| Rule | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| No second thread | the reader's own filter | seen from outside within a few milliseconds | no |
+| No other program, no connection of its own | the reader's own filter | the Mac's sandbox | no |
+| 256 MB of memory | measured while it runs | measured while it runs | no |
+| No files from the computer | no | the Mac's sandbox | no |
+| Empty environment | yes | yes | no |
+
+Variables that choose a fixture still reach the application: names that start
+with `KOBO_`, `COBALT_` or the application's own name, such as
+`ARXIV_API_BASE`.
+
+A thread that lives for less than a few milliseconds can be missed on a Mac.
+The sweep in CI runs on Linux, where none is.
+
 ## Running more than one simulator
 
 Companion commands with `--sim` deliver to `$TMPDIR/cobalt-sim-data/<app>`,
@@ -185,6 +210,14 @@ in one `input key` step is the quick press that never draws the list.
 both, run by `python3 scripts/quality/check-switcher-sim.py --output DIR`. In
 the browser, the page hears a modifier let go only while it has the keys, and
 most desktops keep Alt and Command with Tab for themselves.
+
+## Links that open in another app
+
+`python3 scripts/quality/check-links-sim.py --output DIR` taps a link to an AO3
+work in Browse and follows it into Fanshelf, back to the page it was tapped on
+and out to Browse again, then taps it with no Fanshelf there. It runs the real
+programs under `kobo dev --runtime`. Both sites are a fixture on this machine,
+and no request leaves it.
 
 ## Extra routes
 

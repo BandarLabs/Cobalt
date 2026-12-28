@@ -60,8 +60,8 @@ fn download(request: &Request<'_>, public_only: bool) -> Result<Answer, String> 
     let target = request_target(request.address);
     let accept = match request.kind {
         Kind::Page => "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
-        // No AVIF: a CDN that negotiates on this header would otherwise
-        // send a format nothing here decodes.
+        // No AVIF, though it is read: a server that chooses by this header
+        // would send it, and a reader takes three times as long over it.
         Kind::Picture => "image/webp,image/jpeg,image/png,image/gif;q=0.8",
     };
     let mut headers = vec![("Accept", accept)];

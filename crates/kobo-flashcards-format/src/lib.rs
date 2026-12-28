@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Read, Write};
+use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
 
 mod svg;
@@ -87,6 +88,22 @@ pub enum CardTextFont {
     Japanese,
 }
 
+/// A bundled face read once and kept.
+///
+/// Opening a collection asks about four texts for every card in it, and
+/// reading the tables of two faces for each took longer than the answer.
+type ParsedFace = OnceLock<Option<ttf_parser::Face<'static>>>;
+
+fn parsed_face(
+    kept: &'static ParsedFace,
+    bytes: &'static [u8],
+    name: &str,
+) -> Result<&'static ttf_parser::Face<'static>, FormatError> {
+    kept.get_or_init(|| ttf_parser::Face::parse(bytes, 0).ok())
+        .as_ref()
+        .ok_or_else(|| FormatError::InvalidManifest(format!("bundled {name} font is malformed")))
+}
+
 /// Chooses the deterministic font path for one rendered card side.
 ///
 /// # Errors
@@ -94,11 +111,11 @@ pub enum CardTextFont {
 /// Returns an error instead of allowing an unsupported character to turn into
 /// an empty box on the Kobo.
 pub fn card_text_font(text: &str) -> Result<CardTextFont, FormatError> {
-    let interface = ttf_parser::Face::parse(kobo_text::TEXT_FONT, 0)
-        .map_err(|_| FormatError::InvalidManifest("bundled text font is malformed".to_owned()))?;
-    let fallback = ttf_parser::Face::parse(kobo_text::MONO_FONT, 0).map_err(|_| {
-        FormatError::InvalidManifest("bundled fallback font is malformed".to_owned())
-    })?;
+    static INTERFACE: ParsedFace = OnceLock::new();
+    static FALLBACK: ParsedFace = OnceLock::new();
+    static JAPANESE: ParsedFace = OnceLock::new();
+    let interface = parsed_face(&INTERFACE, kobo_text::TEXT_FONT, "text")?;
+    let fallback = parsed_face(&FALLBACK, kobo_text::MONO_FONT, "fallback")?;
     if text.chars().all(|character| {
         character.is_whitespace()
             || interface.glyph_index(character).is_some()
@@ -106,9 +123,7 @@ pub fn card_text_font(text: &str) -> Result<CardTextFont, FormatError> {
     }) {
         return Ok(CardTextFont::Interface);
     }
-    let japanese = ttf_parser::Face::parse(JAPANESE_FONT, 0).map_err(|_| {
-        FormatError::InvalidManifest("bundled Japanese font is malformed".to_owned())
-    })?;
+    let japanese = parsed_face(&JAPANESE, JAPANESE_FONT, "Japanese")?;
     if text
         .chars()
         .all(|character| character.is_whitespace() || japanese.glyph_index(character).is_some())
@@ -467,6 +482,30 @@ impl ParsedBundle {
         let start = usize::try_from(media.offset).ok()?;
         let end = start.checked_add(usize::try_from(media.length).ok()?)?;
         self.payload.get(start..end)
+    }
+
+    /// Lets go of the records only a computer reads.
+    ///
+    /// A bundle carries the whole of what it was made from, so that a computer
+    /// can put reviews back into it without losing anything. A reader checks
+    /// those records when it opens the bundle and then has no use for them:
+    /// each card already holds its own text, and the notes under them say it
+    /// all a second time. What is left is every deck, card, queue and picture,
+    /// and where and when each source came from.
+    pub fn drop_host_records(&mut self) {
+        let manifest = &mut self.manifest;
+        manifest.notes = Vec::new();
+        manifest.notetypes = Vec::new();
+        manifest.deck_configurations = Vec::new();
+        manifest.revlog = Vec::new();
+        manifest.graves = Vec::new();
+        for source in &mut manifest.sources {
+            source.original_config_json = String::new();
+            source.original_models_json = String::new();
+            source.original_decks_json = String::new();
+            source.original_deck_configurations_json = String::new();
+            source.original_tags_json = String::new();
+        }
     }
 }
 

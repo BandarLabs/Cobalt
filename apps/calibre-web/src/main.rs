@@ -568,6 +568,12 @@ impl KoboApp for Calibre {
         request: kobo_sdk::DeviceRequest,
         result: kobo_sdk::DeviceResult,
     ) {
+        if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
+            if self.reading.took_light(percent) {
+                c.set_screen(self.screen(c));
+            }
+            return;
+        }
         if matches!(
             self.account.on_device_result(&request, &result),
             Some(

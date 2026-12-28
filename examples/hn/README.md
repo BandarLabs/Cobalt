@@ -32,6 +32,7 @@ Read Hacker News stories, discussions and articles on your Kobo.
 ## Permissions
 
 - `network`: reads stories, comments and articles.
+- `frontlight-control`: the light button on a reading page.
 
 ## Development
 

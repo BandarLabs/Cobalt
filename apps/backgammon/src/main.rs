@@ -322,6 +322,79 @@ impl Position {
     }
 }
 
+/// Every move that may be played next: the first moves of the turns the rules
+/// allow, in board order for the first die and then for the second.
+///
+/// A turn has to use as many of the dice as it can, so a move is legal only
+/// when some longest turn begins with it, and nothing can be said about one
+/// move without looking ahead at the rest. The look ahead stops as soon as it
+/// finds a way to play every die. Writing out each whole turn instead, to read
+/// only the first move of each, ran to thousands of turns for a double and
+/// held a tap up while it did.
+fn legal_next_moves(position: &Position, player: Player, dice: &[u8]) -> Vec<Move> {
+    let mut longest = 0;
+    let mut legal = Vec::new();
+    for (index, die) in dice.iter().enumerate() {
+        if dice[..index].contains(die) {
+            continue;
+        }
+        let rest = without(dice, index);
+        for play in position.single_moves(player, *die) {
+            let mut next = position.clone();
+            next.apply(player, play);
+            let length = 1 + longest_turn(&next, player, &rest);
+            if length > longest {
+                longest = length;
+                legal.clear();
+            }
+            if length == longest {
+                legal.push(play);
+            }
+        }
+    }
+    // When either die can be played but not both, the higher one must be.
+    if longest == 1 && dice.len() == 2 && dice[0] != dice[1] {
+        let higher = dice[0].max(dice[1]);
+        if legal.iter().any(|play| play.die == higher) {
+            legal.retain(|play| play.die == higher);
+        }
+    }
+    legal
+}
+
+/// How many of `dice` can be played from here, one after another.
+fn longest_turn(position: &Position, player: Player, dice: &[u8]) -> usize {
+    let mut longest = 0;
+    for (index, die) in dice.iter().enumerate() {
+        if dice[..index].contains(die) {
+            continue;
+        }
+        let rest = without(dice, index);
+        for play in position.single_moves(player, *die) {
+            let mut next = position.clone();
+            next.apply(player, play);
+            longest = longest.max(1 + longest_turn(&next, player, &rest));
+            if longest == dice.len() {
+                return longest;
+            }
+        }
+    }
+    longest
+}
+
+/// The dice left once the one at `index` has been played.
+fn without(dice: &[u8], index: usize) -> Vec<u8> {
+    let mut rest = dice.to_vec();
+    rest.remove(index);
+    rest
+}
+
+/// Every whole turn the rules allow, written out move by move.
+///
+/// The rules in their plainest form, kept as what [`legal_next_moves`] is
+/// checked against. It is far too slow for a reader: a double from an open
+/// board has thousands of turns, and each is compared with all the others.
+#[cfg(test)]
 fn legal_turns(position: &Position, player: Player, dice: &[u8]) -> Vec<Vec<Move>> {
     fn visit(position: &Position, player: Player, dice: &[u8]) -> Vec<Vec<Move>> {
         if dice.is_empty() {
@@ -650,14 +723,14 @@ impl Game {
         };
         let side = self.side(self.turn);
         let rolled = rolled_words(opening, &self.dice);
-        if legal_turns(&self.position, self.turn, &self.dice).is_empty() {
+        let moves = self.next_moves();
+        if moves.is_empty() {
             self.end_turn();
             self.message = format!("{side} {rolled} and cannot move.");
             if self.mode == Mode::PassAndPlay {
                 self.message = format!("{} {}", self.message, self.to_roll());
             }
         } else {
-            let moves = self.next_moves();
             // A checker on the bar is moved by tapping Bar, not a checker.
             let from_bar = moves.iter().all(|play| play.from.is_none());
             let next = match (moves.len() == 1, from_bar) {
@@ -671,13 +744,7 @@ impl Game {
     }
 
     fn next_moves(&self) -> Vec<Move> {
-        let mut moves = Vec::new();
-        for sequence in legal_turns(&self.position, self.turn, &self.dice) {
-            if !moves.contains(&sequence[0]) {
-                moves.push(sequence[0]);
-            }
-        }
-        moves
+        legal_next_moves(&self.position, self.turn, &self.dice)
     }
 
     fn displayed_moves(&self) -> Vec<Move> {
@@ -860,9 +927,7 @@ impl Game {
         if self.position.won(self.turn) {
             self.record_turn();
             self.finish_game(self.turn);
-        } else if self.dice.is_empty()
-            || legal_turns(&self.position, self.turn, &self.dice).is_empty()
-        {
+        } else if self.dice.is_empty() || self.next_moves().is_empty() {
             let mover = self.turn;
             self.end_turn();
             self.message = match self.mode {
@@ -1213,10 +1278,7 @@ impl Game {
     }
 
     fn normalize_saved_turn(&mut self) {
-        if self.phase == Phase::Playing
-            && !self.dice.is_empty()
-            && legal_turns(&self.position, self.turn, &self.dice).is_empty()
-        {
+        if self.phase == Phase::Playing && !self.dice.is_empty() && self.next_moves().is_empty() {
             self.end_turn();
             self.message = format!("No legal play. {}", self.to_roll());
         }
@@ -2672,6 +2734,106 @@ mod tests {
         let turns = legal_turns(&board, Player::White, &[3, 3, 3, 3]);
         assert!(!turns.is_empty());
         assert!(turns.iter().all(|turn| turn.len() == 4));
+    }
+
+    /// A position nobody has to have reached: each side's checkers dropped on
+    /// a few points of its own, on the bar and off the board. `home` keeps
+    /// them where they can be borne off.
+    fn scattered(random: &mut FixtureEntropy, home: bool) -> Position {
+        let mut below = |limit| usize::try_from(random.below(limit).unwrap()).unwrap();
+        let mut board = Position {
+            points: [0; POINTS],
+            bar: [0; 2],
+            off: [0; 2],
+        };
+        for player in [Player::White, Player::Black] {
+            let mut left = CHECKERS;
+            let bar = if home || below(3) > 0 {
+                0
+            } else {
+                1 + below(3)
+            };
+            board.bar[player.index()] = u8::try_from(bar).unwrap();
+            left -= board.bar[player.index()];
+            let off = if home { below(12) } else { below(4) };
+            board.off[player.index()] = u8::try_from(off).unwrap().min(left);
+            left -= board.off[player.index()];
+            // A handful of points each keeps the written-out turns countable.
+            let stacks: Vec<usize> = (0..2 + below(4))
+                .map(|_| match (home, player) {
+                    (true, Player::White) => below(6),
+                    (true, Player::Black) => 18 + below(6),
+                    (false, _) => below(24),
+                })
+                .filter(|point| board.points[*point] * player.sign() >= 0)
+                .collect();
+            for checker in 0..left {
+                let Some(point) = stacks.get(usize::from(checker) % stacks.len().max(1)) else {
+                    board.off[player.index()] += 1;
+                    continue;
+                };
+                board.points[*point] += player.sign();
+            }
+        }
+        board
+    }
+
+    #[test]
+    fn the_next_moves_are_the_first_moves_of_every_turn_the_rules_allow() {
+        let mut random = FixtureEntropy::new(20_261_223);
+        let (mut passes, mut entries, mut borne_off, mut forced) = (0, 0, 0, 0);
+        for round in 0..1_800 {
+            let board = scattered(&mut random, round % 3 == 0);
+            let mut die = || u8::try_from(random.below(6).unwrap() + 1).unwrap();
+            let (first, second) = (die(), die());
+            let mut rolls = vec![vec![first], vec![first, second], vec![first; 2]];
+            // Every die of a double takes a while to write out, so not every
+            // position is asked for one.
+            if round % 5 == 0 {
+                rolls.extend([vec![first; 3], vec![first; 4]]);
+            }
+            for dice in rolls {
+                for player in [Player::White, Player::Black] {
+                    let turns = legal_turns(&board, player, &dice);
+                    let mut expected: Vec<Move> = Vec::new();
+                    for turn in &turns {
+                        if !expected.contains(&turn[0]) {
+                            expected.push(turn[0]);
+                        }
+                    }
+                    let moves = legal_next_moves(&board, player, &dice);
+                    assert_eq!(moves, expected, "{player:?} with {dice:?} on {board:?}");
+                    passes += usize::from(moves.is_empty());
+                    entries += usize::from(moves.iter().any(|play| play.from.is_none()));
+                    borne_off += usize::from(moves.iter().any(|play| play.to.is_none()));
+                    forced += usize::from(turns.iter().any(|turn| turn.len() < dice.len()));
+                }
+            }
+        }
+        // The positions have to include the cases the rules turn on, or
+        // agreeing about them says nothing.
+        assert!(
+            passes > 20 && entries > 100 && borne_off > 100 && forced > 100,
+            "{passes} passes, {entries} entries, {borne_off} borne off, {forced} cut short"
+        );
+    }
+
+    #[test]
+    fn a_double_from_an_open_board_agrees_with_the_turns_written_out() {
+        // Black blocks nothing White wants, so all four dice are free.
+        let board = position(&[(23, 2), (12, 5), (7, 3), (5, 5), (0, -15)], 0, 0);
+        let turns = legal_turns(&board, Player::White, &[1, 1, 1, 1]);
+        assert!(turns.len() > 100, "{} turns", turns.len());
+        let mut expected: Vec<Move> = Vec::new();
+        for turn in &turns {
+            if !expected.contains(&turn[0]) {
+                expected.push(turn[0]);
+            }
+        }
+        assert_eq!(
+            legal_next_moves(&board, Player::White, &[1, 1, 1, 1]),
+            expected
+        );
     }
 
     #[test]

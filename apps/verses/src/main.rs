@@ -378,6 +378,29 @@ enum View {
 /// The middle of a poem's page.
 const POEM_MENU: &str = "poem-menu";
 
+fn poem_controls(
+    screen: ScreenBuilder,
+    page: usize,
+    count: usize,
+    previous: &str,
+    next: &str,
+) -> ScreenBuilder {
+    // A one-page poem has nowhere to turn. Let the edges open the same
+    // controls as the centre instead of silently discarding both taps.
+    if count == 1 {
+        return screen
+            .page_turns(POEM_MENU, POEM_MENU)
+            .reading_menu(POEM_MENU);
+    }
+    screen
+        .page_turns(previous, next)
+        .reading_menu(POEM_MENU)
+        .page_position(
+            u16::try_from(page + 1).unwrap_or(u16::MAX),
+            u16::try_from(count).unwrap_or(u16::MAX),
+        )
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Pending {
     Search,
@@ -626,25 +649,13 @@ impl Verses {
         if centred {
             screen = screen.fill();
         }
-        // A poem is read the way a book is: the sides of the page turn it,
-        // the middle opens what can be done with it, and the bar stays out
-        // of sight until a touch at the top calls it back over the page.
-        screen = screen
-            .page_turns("poem-previous", "poem-next")
-            .reading_menu(POEM_MENU);
-        // A poem that runs on says how far it runs, as a book's page does.
-        if count > 1 {
-            screen = screen.page_position(
-                u16::try_from(page + 1).unwrap_or(u16::MAX),
-                u16::try_from(count).unwrap_or(u16::MAX),
-            );
-        }
+        screen = poem_controls(screen, page, count, "poem-previous", "poem-next");
         self.with_poem_menu(screen, poem.title)
             .build()
             .with_auto_hidden_top_bar(true)
     }
 
-    /// The panel a tap in the middle of a poem opens.
+    /// The panel opened from a poem.
     ///
     /// Making a card used to be a button under every page of every poem,
     /// which cost a line of verse on each one to offer something done once
@@ -912,15 +923,7 @@ impl Verses {
         if count == 1 {
             screen = screen.fill();
         }
-        screen = screen
-            .page_turns("online-previous", "online-next")
-            .reading_menu(POEM_MENU);
-        if count > 1 {
-            screen = screen.page_position(
-                u16::try_from(page + 1).unwrap_or(u16::MAX),
-                u16::try_from(count).unwrap_or(u16::MAX),
-            );
-        }
+        screen = poem_controls(screen, page, count, "online-previous", "online-next");
         // A fetched poem makes a card as a bundled one does: today's poem
         // used to lose the card the day it began to come from PoetryDB.
         self.with_poem_menu(screen, &poem.title)
@@ -2009,7 +2012,7 @@ impl KoboApp for Verses {
         }
 
         // Whatever is tapped next puts the poem's panel away; Back does only
-        // that, and the middle of the page opens it.
+        // that. On a single page the sides open it too.
         if std::mem::take(&mut self.poem_menu) && action == ActionId::BACK {
             self.show(context);
             return;
@@ -2653,6 +2656,30 @@ mod tests {
             view: View::Reading,
             poem_layout: std::cell::RefCell::new(Some((index, metrics_at(scale), layout))),
             ..Verses::default()
+        }
+    }
+
+    #[test]
+    fn only_single_page_poems_open_the_menu_at_both_edges() {
+        for (left, right) in [
+            ("poem-previous", "poem-next"),
+            ("online-previous", "online-next"),
+        ] {
+            for count in [1, 2] {
+                let screen =
+                    poem_controls(ScreenBuilder::new("poem"), 0, count, left, right).build();
+                let turns = screen.page_turns.unwrap();
+                assert_eq!(turns.menu, Some(action_id(POEM_MENU)));
+                if count == 1 {
+                    assert_eq!(turns.previous, action_id(POEM_MENU));
+                    assert_eq!(turns.next, action_id(POEM_MENU));
+                    assert_eq!(turns.position, None);
+                } else {
+                    assert_eq!(turns.previous, action_id(left));
+                    assert_eq!(turns.next, action_id(right));
+                    assert_eq!(turns.position, Some((1, 2)));
+                }
+            }
         }
     }
 

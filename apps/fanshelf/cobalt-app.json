@@ -4,10 +4,25 @@
   "short_label": "Fanshelf",
   "summary": "Save public AO3 works to a shelf made for offline reading.",
   "page_description": "Add AO3 works to a shelf, download them as EPUB and read them offline on your Kobo. Check works in progress for new chapters and follow tags. Fanshelf is unofficial and not affiliated with the Organization for Transformative Works.",
-  "version": "0.3.21",
-  "release_notes": "Keep the reading place with the opened work and show longer crossover lists.",
+  "version": "0.3.25",
+  "release_notes": "Tap a link to an AO3 work and it opens here, ready to save or read. The page itself is one tap away in Browse. Needs Cobalt 0.3.90.",
   "glyph": "heart",
   "capabilities": [
-    "network"
-  ]
+    "network",
+    "frontlight-control"
+  ],
+  "opens_links": {
+    "since": "0.3.25",
+    "links": [
+      {
+        "hosts": ["archiveofourown.org", "www.archiveofourown.org"],
+        "paths": [
+          "/works/{number}",
+          "/works/{number}/chapters/{number}",
+          "/collections/{name}/works/{number}",
+          "/collections/{name}/works/{number}/chapters/{number}"
+        ]
+      }
+    ]
+  }
 }

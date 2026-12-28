@@ -278,17 +278,17 @@ impl Clock {
         display: &DisplaySession,
         screen: Rect,
         watchdog: &Watchdog,
-        mut wanted: impl FnMut() -> bool,
-    ) -> bool {
+        mut called_back: impl FnMut() -> Option<&'static str>,
+    ) -> Result<(), &'static str> {
         while self.poll(display, screen) {
-            if wanted() {
+            if let Some(why) = called_back() {
                 self.fetch = None;
-                return false;
+                return Err(why);
             }
             watchdog.beat();
             std::thread::sleep(Duration::from_millis(100));
         }
-        true
+        Ok(())
     }
 }
 

@@ -1631,9 +1631,7 @@ impl Gutenbird {
             };
         self.save_last_open(context);
         if bytes.len() <= MAX_STORE_VALUE {
-            context
-                .store()
-                .save(format!("catalog-{:08x}", stamp(&url)), bytes.to_vec());
+            context.store().save(page_key(&url), bytes.to_vec());
         }
         self.stop_federating();
         self.stack.clear();
@@ -1711,7 +1709,7 @@ impl Gutenbird {
         // slot this needs, but a page the reader has left is not worth
         // finishing, so its pictures are dropped rather than waited for.
         self.abandon_hydration(context);
-        let key = format!("catalog-{:08x}", stamp(&url));
+        let key = page_key(&url);
         context.store().load(key.clone());
         self.cached_feed = Some(CachedFeed {
             key,
@@ -4028,6 +4026,26 @@ fn cover_key(url: &str) -> String {
     kobo_sdk::cache_key(format!("cover.{:08x}", stamp(url)))
 }
 
+/// Where a catalog's page is kept to be shown when it cannot be reached.
+///
+/// With what can be fetched again, where the oldest makes room for the
+/// newest. Kept as a book's place is, every page ever looked at stayed, and
+/// once the reader held as many keys as one application may have, no new
+/// place in a book could be saved.
+fn page_key(url: &str) -> String {
+    kobo_sdk::cache_key(format!("catalog.{:08x}", stamp(url)))
+}
+
+/// Whether a key is a page an earlier version kept for good.
+fn is_old_page(key: &str) -> bool {
+    key.strip_prefix("catalog-").is_some_and(|stamp| {
+        stamp.len() == 8
+            && stamp
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
 fn stamp(url: &str) -> u32 {
     let mut hash = 0x811c_9dc5_u32;
     for byte in url.bytes() {
@@ -4505,11 +4523,19 @@ impl KoboApp for Gutenbird {
         // device says which book that was, it has also said what the book is.
         context.store().load(LIBRARY_KEY);
         context.store().load(READING_KEY);
+        // For the pages an earlier version kept, see `page_key`.
+        context.store().list();
         self.open_catalog(context);
     }
 
     #[allow(clippy::too_many_lines)]
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {
+        if let StoreResult::Keys(keys) = &result {
+            for key in keys.iter().filter(|key| is_old_page(key)) {
+                context.store().forget(key.clone());
+            }
+            return;
+        }
         if let StoreResult::Loaded { key, value } = &result {
             if let Some(cache) = self.cached_feed.as_mut().filter(|cache| cache.key == *key) {
                 cache.bytes = value.clone().filter(|bytes| {
@@ -5104,9 +5130,7 @@ impl KoboApp for Gutenbird {
                     self.cached_feed = None;
                     self.restored = false;
                     if bytes.len() <= MAX_STORE_VALUE && kobo_opds::parse(&bytes, &base).is_ok() {
-                        context
-                            .store()
-                            .save(format!("catalog-{:08x}", stamp(&base)), bytes.clone());
+                        context.store().save(page_key(&base), bytes.clone());
                     }
                     self.took_feed(context, &bytes, purpose, base);
                 }
@@ -7949,6 +7973,54 @@ Please read this before you distribute or use this work.\n";
         assert!(runner.app().open.is_none());
         assert_eq!(runner.app().stack[0].feed.publications.len(), 2);
         assert!(runner.app().place.is_none());
+    }
+
+    /// Every page looked at used to stay for good, in the room a book's place
+    /// is kept in, until there was none left for a new one.
+    #[test]
+    fn a_catalog_page_is_kept_where_the_oldest_makes_room_and_the_old_ones_go() {
+        let mut runner = AppRunner::new(Gutenbird::default());
+        let asked = runner.start();
+        assert!(asked
+            .iter()
+            .any(|command| matches!(command, Command::Store(StoreRequest::List))));
+        let keep = [
+            super::LAST_OPEN_KEY.to_owned(),
+            super::LIBRARY_KEY.to_owned(),
+            "place-0a1b2c3d".to_owned(),
+            super::page_key(BASE),
+            super::cover_key(BASE),
+        ];
+        let mut keys = keep.to_vec();
+        keys.push("catalog-0a1b2c3d".to_owned());
+        keys.push("catalog-ffffffff".to_owned());
+        let forgotten: Vec<String> = runner
+            .store_result(StoreResult::Keys(keys))
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Store(StoreRequest::Forget { key }) => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(forgotten, ["catalog-0a1b2c3d", "catalog-ffffffff"]);
+
+        let mut context = Context::default();
+        let mut app = Gutenbird::default();
+        app.spawn_feed(&mut context, BASE.into(), FeedPurpose::Root { catalog: 0 });
+        let task = app.task.as_ref().unwrap().0;
+        let saved: Vec<String> = AppRunner::new(app)
+            .task_outcome(
+                task,
+                TaskOutcome::Completed(two_publication_feed_json().into_bytes()),
+            )
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Store(StoreRequest::Save { key, .. }) => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert!(saved.contains(&super::page_key(BASE)), "{saved:?}");
+        assert!(saved.iter().all(|key| !super::is_old_page(key)));
     }
 
     #[test]

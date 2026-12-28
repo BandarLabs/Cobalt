@@ -176,7 +176,23 @@ fn action(id: &str) -> Option<Action> {
         "frame-preview" => ("frame preview", false, "", "folder out"),
         "frame-restore" => ("frame restore", true, "", ""),
         "vault-preview" => ("vault preview", false, "md,txt", ""),
+        "stash-preview" => ("stash sync --dry-run", true, "", "folder"),
+        "stash-sync" => ("stash sync", true, "", "folder"),
+        "stash-push" => ("stash push", true, "", "folder"),
         "vault-ingest" => ("vault ingest", true, "", "folder"),
+        "mirror-on" => ("mirror on", false, "", ""),
+        "mirror-off" => ("mirror off", false, "", ""),
+        "mirror-hold" => ("mirror hold", false, "", ""),
+        "mirror-follow" => ("mirror follow", false, "", ""),
+        "mirror-status" => ("mirror status", false, "", ""),
+        "mirror-page" => ("mirror show", false, "", "address"),
+        "mirror-file" => (
+            "mirror show",
+            false,
+            "epub,pdf,docx,odt,html,htm,md,txt,png,jpg,jpeg",
+            "",
+        ),
+        "mirror-clear" => ("mirror clear", false, "", ""),
         "sync-plan" => ("sync plan", false, "", ""),
         "publish-frame" => ("sync publish --folder frame", false, "", ""),
         "publish-vault" => ("sync publish --folder vault", false, "", ""),
@@ -252,6 +268,14 @@ fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Respo
                     .to_string(),
             ),
             "name" => line.push(name(body)?.into()),
+            // Anything else would be read as the name of a file here.
+            "address" => {
+                let address = word(body, "address")?.trim();
+                if !address.starts_with("https://") && !address.starts_with("http://") {
+                    return Err(bad("Enter a web address that begins with https://."));
+                }
+                line.push(address.into());
+            }
             "replace" | "band" => {
                 if body[option] == true {
                     line.push(format!("--{option}"));

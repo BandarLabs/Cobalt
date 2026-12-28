@@ -21,7 +21,7 @@ use kobo_ui::keyboard::{Keyboard, Pressed};
 use kobo_ui::FieldKind;
 
 /// A field drawn with its own keyboard, which sees every key.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct InlineField {
     open: bool,
     keys: Keyboard,
@@ -29,6 +29,16 @@ pub(crate) struct InlineField {
     /// Where the next character goes, counted in characters rather than bytes,
     /// so a caret never lands inside a character.
     caret: usize,
+}
+
+// It may hold a password.
+impl std::fmt::Debug for InlineField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InlineField")
+            .field("open", &self.open)
+            .field("length", &self.text.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl InlineField {
@@ -72,6 +82,16 @@ impl InlineField {
         self.caret = 0;
         self.keys = Keyboard::for_kind(self.keys.kind());
         self.open = false;
+    }
+
+    /// Writes over the text before it is let go of.
+    pub(crate) fn wipe(&mut self) {
+        kobo_page::control::wipe(&mut self.text);
+        self.close();
+    }
+
+    pub(crate) fn put_caret(&mut self, at: usize) {
+        self.caret = at.min(self.text.chars().count());
     }
 
     /// Types `text` where the caret is, for a key that stands for more than one

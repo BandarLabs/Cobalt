@@ -114,6 +114,9 @@ pub(super) fn diagram(xml: &str, room: (u32, u32), asset: Option<&[u8]>) -> Opti
     if xml.len() > 65536 || xml.contains("<!") {
         return None;
     }
+    // A page can carry clip paths that point at each other in a ring, which
+    // would end the browser rather than leave out one picture.
+    let document = kobo_svg::parse(xml, u32::MAX).ok()?;
     let options = usvg::Options {
         fontdb: fonts(),
         font_family: "Atkinson Hyperlegible".into(),
@@ -139,7 +142,7 @@ pub(super) fn diagram(xml: &str, room: (u32, u32), asset: Option<&[u8]>) -> Opti
         },
         ..Default::default()
     };
-    let tree = usvg::Tree::from_str(xml, &options).ok()?;
+    let tree = usvg::Tree::from_xmltree(&document, &options).ok()?;
     if tree.root().children().is_empty() {
         return None;
     }
@@ -369,6 +372,7 @@ pub(super) fn draw(image: &ImageRef, room: (u32, u32)) -> Option<Prepared> {
 mod tests {
     use super::*;
     use kobo_web_document::{parse_document, Limits, Url};
+    use std::fmt::Write as _;
 
     fn images(input: &str) -> Vec<ImageRef> {
         let base = Url::parse("https://example.org/posts/article").unwrap();
@@ -481,5 +485,111 @@ mod tests {
         ] {
             assert!(!supported_math(denied));
         }
+    }
+
+    /// A drawing that refers to itself once ended the whole app. A refused
+    /// one is left out of the page, like any other picture that cannot be read.
+    fn refused(svg: &str) {
+        assert!(diagram(svg, (120, 80), None).is_none());
+    }
+
+    #[test]
+    fn three_masks_that_use_each_other_are_not_drawn() {
+        refused(include_str!(
+            "../../../crates/kobo-svg/drawings/three-masks.svg"
+        ));
+    }
+
+    #[test]
+    fn three_clip_paths_that_use_each_other_are_not_drawn() {
+        refused(include_str!(
+            "../../../crates/kobo-svg/drawings/three-clip-paths.svg"
+        ));
+    }
+
+    #[test]
+    fn a_pattern_inside_the_shape_it_fills_is_not_drawn() {
+        refused(include_str!(
+            "../../../crates/kobo-svg/drawings/pattern-in-its-own-fill.svg"
+        ));
+    }
+
+    #[test]
+    fn a_clip_path_and_a_mask_that_use_each_other_are_not_drawn() {
+        refused(include_str!(
+            "../../../crates/kobo-svg/drawings/clip-path-and-mask.svg"
+        ));
+    }
+
+    #[test]
+    fn a_ring_through_a_clip_path_a_mask_and_a_pattern_is_not_drawn() {
+        refused(include_str!(
+            "../../../crates/kobo-svg/drawings/clip-path-mask-and-pattern.svg"
+        ));
+    }
+
+    #[test]
+    fn nine_thousand_nested_groups_are_not_drawn() {
+        refused(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">{}<rect width="9" height="9"/>{}</svg>"#,
+            "<g>".repeat(9000),
+            "</g>".repeat(9000)
+        ));
+    }
+
+    #[test]
+    fn a_long_chain_of_masks_that_never_closes_is_not_drawn() {
+        let mut chain = String::new();
+        for at in 0..500 {
+            let next = at + 1;
+            write!(
+                chain,
+                r#"<mask id="{at}"><path d="M0 0h9v9z" mask="url(#{next})"/></mask>"#
+            )
+            .unwrap();
+        }
+        refused(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">{chain}<mask id="500"><path d="M0 0h9v9z"/></mask><rect width="9" height="9" mask="url(#0)"/></svg>"#
+        ));
+    }
+
+    /// The page's own markup, taken all the way to the painter: a page keeps
+    /// its clip paths when a drawing is copied out of it.
+    fn page_draws(contents: &str) -> bool {
+        let art = images(&format!(
+            r#"<svg width="120" height="80" viewBox="0 0 9 9">{contents}</svg>"#
+        ));
+        assert_eq!(art.len(), 1, "the drawing never left the page");
+        draw(&art[0], (120, 80)).is_some()
+    }
+
+    #[test]
+    fn a_web_page_with_an_ordinary_clip_path_still_shows_its_drawing() {
+        assert!(page_draws(
+            r#"<style>.a{clip-path:url(#a)}.b{fill:black}</style>
+            <g class="a"><clipPath id="a"><rect class="b" width="5" height="5"/></clipPath>
+            <rect class="b" width="9" height="9"/></g>"#
+        ));
+    }
+
+    #[test]
+    fn a_web_page_with_clip_paths_in_a_ring_shows_no_drawing() {
+        assert!(!page_draws(
+            r#"<clipPath id="a" clip-path="url(#b)"><rect width="9" height="9"/></clipPath>
+            <clipPath id="b" clip-path="url(#c)"><rect width="9" height="9"/></clipPath>
+            <clipPath id="c" clip-path="url(#a)"><rect width="9" height="9"/></clipPath>
+            <rect width="9" height="9" clip-path="url(#a)"/>"#
+        ));
+    }
+
+    #[test]
+    fn a_web_page_with_a_ring_in_its_style_rules_shows_no_drawing() {
+        assert!(!page_draws(
+            r#"<style>.a{clip-path:url(#b)}.b{clip-path:url(#c)}.c{clip-path:url(#a)}</style>
+            <clipPath id="a" class="a"><rect width="9" height="9"/></clipPath>
+            <clipPath id="b" class="b"><rect width="9" height="9"/></clipPath>
+            <clipPath id="c" class="c"><rect width="9" height="9"/></clipPath>
+            <rect width="9" height="9" class="c"/>"#
+        ));
     }
 }

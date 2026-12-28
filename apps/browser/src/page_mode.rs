@@ -22,7 +22,7 @@ pub(crate) struct PageMode {
     reading_anchor: Option<(usize, usize, u32)>,
 }
 
-fn frame(
+pub(crate) fn frame(
     title: &str,
     width: u32,
     height: u32,
@@ -58,6 +58,24 @@ fn frame(
     } else {
         builder.unframed_picture(picture, 500)
     }
+}
+
+/// What the runtime draws around a screen. A page that is read has no strip
+/// with the clock above it, and measured with one it ended short of the bar.
+pub(crate) fn drawn_around(screen: &kobo_sdk::Screen) -> kobo_ui::Chrome {
+    if screen.reading {
+        kobo_ui::Chrome::for_screen(screen, false, None)
+    } else {
+        kobo_ui::Chrome::measuring(true)
+    }
+}
+
+/// How high the page is on a screen.
+pub(crate) fn height_on(screen: &kobo_sdk::Screen, metrics: &DisplayMetrics) -> Option<u32> {
+    let layout = screen.layout_with(metrics, &drawn_around(screen));
+    let mut all = layout.nodes.iter();
+    let page = all.find(|n| matches!(n.kind, kobo_ui::LayoutKind::Picture(HANDLE)))?;
+    u32::try_from(page.rect.height).ok()
 }
 
 // A page border or a solid banner can survive a bad CSS layout while
@@ -255,15 +273,17 @@ impl PageMode {
         let width = u32::try_from(metrics.width).ok()?;
         let height = u32::try_from(metrics.height).ok()?;
         // Measure actual chrome, never subtract remembered toolbar dimensions.
+        // A painted page has a scroll bar beside it. Without one, room would be
+        // set aside for a page number that is never there.
         let placeholder = crate::browser_chrome::toolbar(
-            frame(title, width, height, 0, 2, "", false),
+            frame(title, width, height, 0, 2, "", false).browser_scrollbar(0),
             zoom,
             false,
         )
         .build();
         // Full bleed removes horizontal margins, but the last line and its
-        // links must remain above the page indicator and transport controls.
-        let layout = placeholder.layout_with(metrics, &kobo_ui::Chrome::measuring(true));
+        // links must remain above the transport controls.
+        let layout = placeholder.layout_with(metrics, &drawn_around(&placeholder));
         let picture = layout
             .nodes
             .iter()
@@ -416,7 +436,7 @@ impl PageMode {
         ))
         .keyboard(keyboard, "Go")
         .build();
-        kobo_web_layout::picture_box(&preview, &self.metrics, HANDLE).map_or(1, |(_, room)| {
+        height_on(&preview, &self.metrics).map_or(1, |room| {
             if self.scroll_top.is_some() {
                 return room.min(height).max(1);
             }
@@ -541,7 +561,12 @@ impl PageMode {
 /// Give a finger a little space around each painted run. Stop halfway to
 /// another destination so padding never steals an exact hit. The page-turn
 /// zones still own the empty margins.
-fn pad_link_targets(links: &mut [kobo_sdk::PictureLink], width: u32, height: u32, ppi: i32) {
+pub(crate) fn pad_link_targets(
+    links: &mut [kobo_sdk::PictureLink],
+    width: u32,
+    height: u32,
+    ppi: i32,
+) {
     let pad = u32::try_from(ppi).unwrap_or(0).min(600) / 16;
     let original = links.to_vec();
     for link in links {

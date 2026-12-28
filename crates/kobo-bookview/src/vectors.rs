@@ -1,5 +1,5 @@
 //! Static plots exported from PDF. The viewport is enough for pagination.
-//! Parse paths and rasterize on the decode worker only when the page is near.
+//! Parse paths and rasterize only when the page is near.
 use kobo_image::Picture;
 use resvg::{tiny_skia, usvg};
 
@@ -53,17 +53,9 @@ pub(super) fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 
 #[allow(clippy::cast_precision_loss, reason = "the raster fits the panel")]
 pub(super) fn draw(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
-    use usvg::roxmltree::{Document, ParsingOptions};
     dimensions(bytes)?;
     let svg = std::str::from_utf8(bytes).ok()?;
-    let doc = Document::parse_with_options(
-        svg,
-        ParsingOptions {
-            nodes_limit: 100_000,
-            ..ParsingOptions::default()
-        },
-    )
-    .ok()?;
+    let doc = kobo_svg::parse(svg, 100_000).ok()?;
     if !doc.root_element().has_tag_name("svg") {
         return None;
     }
@@ -152,6 +144,7 @@ pub(super) fn draw(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     #[test]
     fn plot_uses_the_viewport_and_only_local_glyphs() {
@@ -176,5 +169,66 @@ mod tests {
             (200, 100)
         )
         .is_none());
+    }
+
+    /// A picture in a book that refers to itself once ended the whole app.
+    fn refused(svg: &str) {
+        assert!(draw(svg.as_bytes(), (90, 90)).is_none());
+    }
+
+    #[test]
+    fn three_masks_that_use_each_other_are_not_drawn() {
+        refused(include_str!("../../kobo-svg/drawings/three-masks.svg"));
+    }
+
+    #[test]
+    fn three_clip_paths_that_use_each_other_are_not_drawn() {
+        refused(include_str!("../../kobo-svg/drawings/three-clip-paths.svg"));
+    }
+
+    #[test]
+    fn a_pattern_inside_the_shape_it_fills_is_not_drawn() {
+        refused(include_str!(
+            "../../kobo-svg/drawings/pattern-in-its-own-fill.svg"
+        ));
+    }
+
+    #[test]
+    fn a_clip_path_and_a_mask_that_use_each_other_are_not_drawn() {
+        refused(include_str!(
+            "../../kobo-svg/drawings/clip-path-and-mask.svg"
+        ));
+    }
+
+    #[test]
+    fn a_ring_through_a_clip_path_a_mask_and_a_pattern_is_not_drawn() {
+        refused(include_str!(
+            "../../kobo-svg/drawings/clip-path-mask-and-pattern.svg"
+        ));
+    }
+
+    #[test]
+    fn nine_thousand_nested_groups_are_not_drawn() {
+        refused(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">{}<rect width="9" height="9"/>{}</svg>"#,
+            "<g>".repeat(9000),
+            "</g>".repeat(9000)
+        ));
+    }
+
+    #[test]
+    fn a_long_chain_of_masks_that_never_closes_is_not_drawn() {
+        let mut chain = String::new();
+        for at in 0..500 {
+            let next = at + 1;
+            write!(
+                chain,
+                r#"<mask id="{at}"><path d="M0 0h9v9z" mask="url(#{next})"/></mask>"#
+            )
+            .unwrap();
+        }
+        refused(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">{chain}<mask id="500"><path d="M0 0h9v9z"/></mask><rect width="9" height="9" mask="url(#0)"/></svg>"#
+        ));
     }
 }

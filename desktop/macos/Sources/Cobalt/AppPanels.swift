@@ -55,10 +55,14 @@ private struct ToolHeader: View {
 
     private var introduction: (title: String, detail: String) {
         switch app {
+        case .mirror:
+            return ("Screen mirroring", "Articles, documents and PDFs open on this Mac appear on your Kobo as pages.")
         case .frame:
             return ("Photo albums", "Create an album and choose how photos fit your Kobo’s screen.")
         case .musicstand:
             return ("Sheet music", "Add a PDF or images of sheet music, or turn a recording into a score.")
+        case .stash:
+            return ("Web Clipper articles", "Choose the folder where Obsidian Web Clipper saves articles on this Mac.")
         case .vault:
             return ("Markdown notes", "Preview and send Markdown files from a folder on this Mac.")
         case .flashcards:

@@ -3,11 +3,15 @@
   "display_name": "Browse",
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
-  "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can render JavaScript pages and optionally handle interactive maps and forms.",
-  "version": "0.1.18",
-  "release_notes": "Retry JavaScript rendering when your computer comes back online. Links on the same site show shorter addresses.",
+  "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
+  "version": "0.1.27",
+  "release_notes": "Heavy pages open with less work and rest when the screen stops changing. More pages finish loading. Pages fit the screen down to the bar, and Browse keeps site files between visits.",
   "glyph": "reader",
   "capabilities": [
-    "network"
+    "network",
+    "frontlight-control",
+    "audio",
+    "bluetooth-audio",
+    "bluetooth-control"
   ]
 }

@@ -1,0 +1,13 @@
+cobalt-host-release 1
+version 0.3.86
+channels stable,beta
+source adbf01ef118c09fe8533c686e3f5999029236c0a
+device cobalt-0.3.86-KoboRoot.tgz 44850888 af3b650a69a0bd2dae52680d63fd04f3a1872b000d30142894eadfdebb5a9f90
+bootstrap install.sh 35197 429f0ab80daf15782158b04fc6887a23855e00f810cd6060a1e0212928034e89
+host macos-x86_64 kobo-0.3.86-macos-x86_64.tar.gz 28014067 b9412f0e80a97f10144b585925967b9b2e54b55e60160ba5092303daf01feb07
+host macos-arm64 kobo-0.3.86-macos-arm64.tar.gz 27024679 a3e2361539a07c9189637b12daf3478139bc83439897f595086d279f1d55fff3
+host linux-x86_64 kobo-0.3.86-linux-x86_64.tar.gz 29032829 15b94add98287c38ad603d07fb8e93acb5164a29b0c36f04d0dc31b479f333f8
+host linux-arm64 kobo-0.3.86-linux-arm64.tar.gz 27733730 031745a0242b7ed7b44ec663144b8825ede259a38cef1df67ff2e39ff4597e67
+host windows-x86_64 kobo-0.3.86-windows-x86_64.tar.gz 26705518 dbaca56d76f21b9c964fcbb106156dc6dbfc5169176d09c97cd4c59f1337aa25
+host macos-x86_64-app cobalt-app-0.3.86-macos-x86_64.tar.gz 4008352 8e442bea238791613195228fa2aa4e62b5a83cd2f741eba6f3d2f4c0b1b0382f
+host macos-arm64-app cobalt-app-0.3.86-macos-arm64.tar.gz 4032835 c19afc9ccad516578c35f50aa08fdeffb7a65e33717642a4a677f5568efa0b5e

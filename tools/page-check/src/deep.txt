@@ -1,0 +1,1214 @@
+== svg g
+<svg width=900 height=900>{{*<g>*}}<path d="M0 0L9 9"/>x
+== svg a
+<svg width=900 height=900>{{*<a>*}}<path d="M0 0L9 9"/>x
+== svg svg
+<svg width=900 height=900>{{*<svg>*}}<path d="M0 0L9 9"/>x
+== svg use
+<svg width=900 height=900>{{*<use>*}}<path d="M0 0L9 9"/>x
+== svg symbol
+<svg width=900 height=900>{{*<symbol>*}}<path d="M0 0L9 9"/>x
+== svg switch
+<svg width=900 height=900>{{*<switch>*}}<path d="M0 0L9 9"/>x
+== svg clipPath
+<svg width=900 height=900>{{*<clipPath>*}}<path d="M0 0L9 9"/>x
+== svg mask
+<svg width=900 height=900>{{*<mask>*}}<path d="M0 0L9 9"/>x
+== svg pattern
+<svg width=900 height=900>{{*<pattern>*}}<path d="M0 0L9 9"/>x
+== svg marker
+<svg width=900 height=900>{{*<marker>*}}<path d="M0 0L9 9"/>x
+== svg text
+<svg width=900 height=900>{{*<text>*}}<path d="M0 0L9 9"/>x
+== svg tspan
+<svg width=900 height=900>{{*<tspan>*}}<path d="M0 0L9 9"/>x
+== svg textPath
+<svg width=900 height=900>{{*<textPath>*}}<path d="M0 0L9 9"/>x
+== svg defs
+<svg width=900 height=900>{{*<defs>*}}<path d="M0 0L9 9"/>x
+== svg filter
+<svg width=900 height=900>{{*<filter>*}}<path d="M0 0L9 9"/>x
+== svg foreignObject
+<svg width=900 height=900>{{*<foreignObject>*}}<path d="M0 0L9 9"/>x
+== svg linearGradient
+<svg width=900 height=900>{{*<linearGradient>*}}<path d="M0 0L9 9"/>x
+== svg use ids
+<svg width=900 height=900><{{#g id=g{{i}}><use href="#g{{i+1}}"/></g><#}}/svg>
+== svg use inside
+<svg width=900 height=900><{{#use id=u{{i}} href="#u{{i+1}}"/><#}}/svg>
+== svg pattern ids
+<svg width=900 height=900><{{#pattern id=p{{i}} width=9 height=9 patternUnits=userSpaceOnUse><rect width=9 height=9 fill="url(#p{{i+1}})"/></pattern><#}}rect width=99 height=99 fill="url(#p0)"/></svg>
+== svg gradient ids
+<svg width=900 height=900><{{#linearGradient id=p{{i}} href="#p{{i+1}}"/><#}}rect width=99 height=99 fill="url(#p0)"/></svg>
+== svg clip ids
+<svg width=900 height=900><{{#clipPath id=p{{i}} clip-path="url(#p{{i+1}})"><rect width=9 height=9 /></clipPath><#}}rect width=99 height=99 clip-path="url(#p0)"/></svg>
+== svg mask ids
+<svg width=900 height=900><{{#mask id=p{{i}} mask="url(#p{{i+1}})"><rect width=9 height=9 fill=white /></mask><#}}rect width=99 height=99 mask="url(#p0)"/></svg>
+== math
+<math>{{*<msup><mi>a</mi>*}}
+== math row
+<math>{{*<mrow>*}}a
+== math sqrt
+<math>{{*<msqrt>*}}a
+== html div
+{{*<div>*}}x
+== html span
+{{*<span>*}}x
+== html b
+{{*<b>*}}x
+== html table
+{{*<table>*}}x
+== html select
+{{*<select>*}}x
+== html details
+{{*<details>*}}x
+== html dialog
+{{*<dialog>*}}x
+== html fieldset
+{{*<fieldset>*}}x
+== html ruby
+{{*<ruby>*}}x
+== html button
+{{*<button>*}}x
+== html object
+{{*<object>*}}x
+== html video
+{{*<video>*}}x
+== html picture
+{{*<picture>*}}x
+== html slot
+{{*<slot>*}}x
+== html template
+{{*<template>*}}x
+== html frameset
+{{*<frameset>*}}x
+== html iframe
+{{*<iframe>*}}x
+== html ul
+{{*<ul>*}}x
+== html dl
+{{*<dl>*}}x
+== html map
+{{*<map>*}}x
+== html label
+{{*<label>*}}x
+== html form
+{{*<form>*}}x
+== html noscript
+{{*<noscript>*}}x
+== html marquee
+{{*<marquee>*}}x
+== css flex div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="display:flex";e.append("a");p.append(e);p=e}}</script>
+== css flex span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="display:flex";e.append("a");p.append(e);p=e}}</script>
+== css grid div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="display:grid";e.append("a");p.append(e);p=e}}</script>
+== css grid span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="display:grid";e.append("a");p.append(e);p=e}}</script>
+== css inline-block div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="display:inline-block";e.append("a");p.append(e);p=e}}</script>
+== css inline-block span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="display:inline-block";e.append("a");p.append(e);p=e}}</script>
+== css inline-flex div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="display:inline-flex";e.append("a");p.append(e);p=e}}</script>
+== css inline-flex span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="display:inline-flex";e.append("a");p.append(e);p=e}}</script>
+== css table div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="display:table";e.append("a");p.append(e);p=e}}</script>
+== css table span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="display:table";e.append("a");p.append(e);p=e}}</script>
+== css cell div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="display:table-cell";e.append("a");p.append(e);p=e}}</script>
+== css cell span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="display:table-cell";e.append("a");p.append(e);p=e}}</script>
+== css list div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="display:list-item";e.append("a");p.append(e);p=e}}</script>
+== css list span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="display:list-item";e.append("a");p.append(e);p=e}}</script>
+== css ruby div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="display:ruby";e.append("a");p.append(e);p=e}}</script>
+== css ruby span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="display:ruby";e.append("a");p.append(e);p=e}}</script>
+== css contents div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="display:contents";e.append("a");p.append(e);p=e}}</script>
+== css contents span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="display:contents";e.append("a");p.append(e);p=e}}</script>
+== css float div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="float:left";e.append("a");p.append(e);p=e}}</script>
+== css float span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="float:left";e.append("a");p.append(e);p=e}}</script>
+== css abs div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="position:absolute";e.append("a");p.append(e);p=e}}</script>
+== css abs span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="position:absolute";e.append("a");p.append(e);p=e}}</script>
+== css fixed div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="position:fixed";e.append("a");p.append(e);p=e}}</script>
+== css fixed span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="position:fixed";e.append("a");p.append(e);p=e}}</script>
+== css sticky div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="position:sticky;top:0";e.append("a");p.append(e);p=e}}</script>
+== css sticky span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="position:sticky;top:0";e.append("a");p.append(e);p=e}}</script>
+== css columns div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="columns:2";e.append("a");p.append(e);p=e}}</script>
+== css columns span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="columns:2";e.append("a");p.append(e);p=e}}</script>
+== css opacity div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="opacity:.9";e.append("a");p.append(e);p=e}}</script>
+== css opacity span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="opacity:.9";e.append("a");p.append(e);p=e}}</script>
+== css transform div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="transform:rotate(1deg)";e.append("a");p.append(e);p=e}}</script>
+== css transform span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="transform:rotate(1deg)";e.append("a");p.append(e);p=e}}</script>
+== css clip div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="overflow:hidden";e.append("a");p.append(e);p=e}}</script>
+== css clip span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="overflow:hidden";e.append("a");p.append(e);p=e}}</script>
+== css scroll div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="overflow:scroll;height:90%";e.append("a");p.append(e);p=e}}</script>
+== css scroll span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="overflow:scroll;height:90%";e.append("a");p.append(e);p=e}}</script>
+== css filter div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="filter:grayscale(1)";e.append("a");p.append(e);p=e}}</script>
+== css filter span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="filter:grayscale(1)";e.append("a");p.append(e);p=e}}</script>
+== css mask div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="mask-image:linear-gradient(red,blue)";e.append("a");p.append(e);p=e}}</script>
+== css mask span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="mask-image:linear-gradient(red,blue)";e.append("a");p.append(e);p=e}}</script>
+== css clip-path div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="clip-path:circle(50%)";e.append("a");p.append(e);p=e}}</script>
+== css clip-path span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="clip-path:circle(50%)";e.append("a");p.append(e);p=e}}</script>
+== css blend div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="mix-blend-mode:multiply";e.append("a");p.append(e);p=e}}</script>
+== css blend span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="mix-blend-mode:multiply";e.append("a");p.append(e);p=e}}</script>
+== css vertical div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="writing-mode:vertical-rl";e.append("a");p.append(e);p=e}}</script>
+== css vertical span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="writing-mode:vertical-rl";e.append("a");p.append(e);p=e}}</script>
+== css zindex div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="position:relative;z-index:1";e.append("a");p.append(e);p=e}}</script>
+== css zindex span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="position:relative;z-index:1";e.append("a");p.append(e);p=e}}</script>
+== css contain div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="contain:strict";e.append("a");p.append(e);p=e}}</script>
+== css contain span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="contain:strict";e.append("a");p.append(e);p=e}}</script>
+== css size div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="container-type:inline-size";e.append("a");p.append(e);p=e}}</script>
+== css size span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="container-type:inline-size";e.append("a");p.append(e);p=e}}</script>
+== css mincontent div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="width:min-content";e.append("a");p.append(e);p=e}}</script>
+== css mincontent span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="width:min-content";e.append("a");p.append(e);p=e}}</script>
+== css radius div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="border-radius:9px;overflow:hidden";e.append("a");p.append(e);p=e}}</script>
+== css radius span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="border-radius:9px;overflow:hidden";e.append("a");p.append(e);p=e}}</script>
+== css before div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="counter-reset:a";e.append("a");p.append(e);p=e}}</script>
+== css before span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="counter-reset:a";e.append("a");p.append(e);p=e}}</script>
+== css subgrid div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="display:grid;grid:subgrid/subgrid";e.append("a");p.append(e);p=e}}</script>
+== css subgrid span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="display:grid;grid:subgrid/subgrid";e.append("a");p.append(e);p=e}}</script>
+== css bidi div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="unicode-bidi:isolate;direction:rtl";e.append("a");p.append(e);p=e}}</script>
+== css bidi span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="unicode-bidi:isolate;direction:rtl";e.append("a");p.append(e);p=e}}</script>
+== css float fit div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="float:right;width:fit-content";e.append("a");p.append(e);p=e}}</script>
+== css float fit span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="float:right;width:fit-content";e.append("a");p.append(e);p=e}}</script>
+== css percent div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="height:100%";e.append("a");p.append(e);p=e}}</script>
+== css percent span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="height:100%";e.append("a");p.append(e);p=e}}</script>
+== css 3d div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="transform-style:preserve-3d;transform:rotateX(3deg)";e.append("a");p.append(e);p=e}}</script>
+== css 3d span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="transform-style:preserve-3d;transform:rotateX(3deg)";e.append("a");p.append(e);p=e}}</script>
+== css underline div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="text-decoration:underline";e.append("a");p.append(e);p=e}}</script>
+== css underline span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="text-decoration:underline";e.append("a");p.append(e);p=e}}</script>
+== css firstline div
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("div");e.style.cssText="display:flow-root";e.append("a");p.append(e);p=e}}</script>
+== css firstline span
+<script>{let p=document.body;for(let i=0;i<{{N}};i++){const e=document.createElement("span");e.style.cssText="display:flow-root";e.append("a");p.append(e);p=e}}</script>
+== sheet media
+<style>{{*@media all{*}}b{color:red}{{*}*}}{color:red}</style><b>x</b>
+== sheet supports
+<style>{{*@supports (color:red){*}}b{color:red}{{*}*}}{color:red}</style><b>x</b>
+== sheet supports paren
+<style>{{*@supports (*}}color:red{{*)*}}{color:red}</style><b>x</b>
+== sheet supports not
+<style>{{*@supports not (*}}color:red{{*)*}}{color:red}</style><b>x</b>
+== sheet media paren
+<style>{{*@media (*}}width>1px{{*)*}}{color:red}</style><b>x</b>
+== sheet media not
+<style>{{*@media (not *}}(width>1px){{*)*}}{color:red}</style><b>x</b>
+== sheet container
+<style>{{*@container (width>1px){*}}b{color:red}{{*}*}}{color:red}</style><b>x</b>
+== sheet container paren
+<style>{{*@container (*}}width>1px{{*)*}}{color:red}</style><b>x</b>
+== sheet layer
+<style>{{*@layer a{*}}b{color:red}{{*}*}}{color:red}</style><b>x</b>
+== sheet scope
+<style>{{*@scope (b){*}}b{color:red}{{*}*}}{color:red}</style><b>x</b>
+== sheet nest
+<style>{{*b{*}}color:red{{*}*}}{color:red}</style><b>x</b>
+== sheet nest &
+<style>{{*&{*}}color:red{{*}*}}{color:red}</style><b>x</b>
+== sheet starting
+<style>{{*@starting-style{*}}b{color:red}{{*}*}}{color:red}</style><b>x</b>
+== sheet is
+<style>{{*:is(*}}b{{*){color:red}*}}{color:red}</style><b>x</b>
+== sheet not
+<style>{{*:not(*}}b{{*)*}}{color:red}</style><b>x</b>
+== sheet has
+<style>{{*:has(*}}b{{*)*}}{color:red}</style><b>x</b>
+== sheet where
+<style>{{*:where(*}}b{{*)*}}{color:red}</style><b>x</b>
+== sheet nth
+<style>{{*:nth-child(1 of *}}b{{*)*}}{color:red}</style><b>x</b>
+== sheet host
+<style>{{*:host(*}}b{{*)*}}{color:red}</style><b>x</b>
+== sheet slotted
+<style>{{*::slotted(*}}b{{*)*}}{color:red}</style><b>x</b>
+== sheet chain
+<style>{{*b>*}}b{color:red}{{**}}{color:red}</style><b>x</b>
+== sheet braces
+<style>{{*{*}}{{**}}{color:red}</style><b>x</b>
+== sheet brackets
+<style>{{*[*}}{{**}}{color:red}</style><b>x</b>
+== sheet parens
+<style>{{*(*}}{{**}}{color:red}</style><b>x</b>
+== sheet curly value
+<style>{{*b{--a:{*}}{{*}*}}{color:red}</style><b>x</b>
+== value calc
+<div style="width:{{*calc(*}}1px{{*)*}}">x</div><div style="width:calc({{*(*}}1px{{*)*}})">x</div>
+== value sheet calc
+<style>i{width:{{*calc(*}}1px{{*)*}}}@supports (width:{{*calc(*}}1px{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="calc(".repeat({{N}})+"1px"+")".repeat({{N}});CSS.supports("width",t);p.style.setProperty("width",t);getComputedStyle(p).getPropertyValue("width");try{CSSStyleValue?.parse("width",t)}catch{}</script>
+== value paren
+<div style="width:{{*calc(*}}1px{{*)*}}">x</div><div style="width:calc({{*(*}}1px{{*)*}})">x</div>
+== value sheet paren
+<style>i{width:{{*calc(*}}1px{{*)*}}}@supports (width:{{*calc(*}}1px{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="calc(".repeat({{N}})+"1px"+")".repeat({{N}});CSS.supports("width",t);p.style.setProperty("width",t);getComputedStyle(p).getPropertyValue("width");try{CSSStyleValue?.parse("width",t)}catch{}</script>
+== value min
+<div style="width:{{*min(*}}1px{{*)*}}">x</div><div style="width:min({{*(*}}1px{{*)*}})">x</div>
+== value sheet min
+<style>i{width:{{*min(*}}1px{{*)*}}}@supports (width:{{*min(*}}1px{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="min(".repeat({{N}})+"1px"+")".repeat({{N}});CSS.supports("width",t);p.style.setProperty("width",t);getComputedStyle(p).getPropertyValue("width");try{CSSStyleValue?.parse("width",t)}catch{}</script>
+== value minus
+<div style="width:{{*calc(1px - (*}}1px{{*))*}}">x</div><div style="width:calc(1px - ({{*(*}}1px{{*)*}}))">x</div>
+== value sheet minus
+<style>i{width:{{*calc(1px - (*}}1px{{*))*}}}@supports (width:{{*calc(1px - (*}}1px{{*))*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="calc(1px - (".repeat({{N}})+"1px"+"))".repeat({{N}});CSS.supports("width",t);p.style.setProperty("width",t);getComputedStyle(p).getPropertyValue("width");try{CSSStyleValue?.parse("width",t)}catch{}</script>
+== value var
+<div style="width:{{*var(--a,*}}1px{{*)*}}">x</div><div style="width:var(--a,{{*(*}}1px{{*)*}})">x</div>
+== value sheet var
+<style>i{width:{{*var(--a,*}}1px{{*)*}}}@supports (width:{{*var(--a,*}}1px{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="var(--a,".repeat({{N}})+"1px"+")".repeat({{N}});CSS.supports("width",t);p.style.setProperty("width",t);getComputedStyle(p).getPropertyValue("width");try{CSSStyleValue?.parse("width",t)}catch{}</script>
+== value env
+<div style="width:{{*env(a,*}}1px{{*)*}}">x</div><div style="width:env(a,{{*(*}}1px{{*)*}})">x</div>
+== value sheet env
+<style>i{width:{{*env(a,*}}1px{{*)*}}}@supports (width:{{*env(a,*}}1px{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="env(a,".repeat({{N}})+"1px"+")".repeat({{N}});CSS.supports("width",t);p.style.setProperty("width",t);getComputedStyle(p).getPropertyValue("width");try{CSSStyleValue?.parse("width",t)}catch{}</script>
+== value mix
+<div style="color:{{*color-mix(in srgb,red,*}}red{{*)*}}">x</div><div style="color:color-mix(in srgb,red,{{*(*}}red{{*)*}})">x</div>
+== value sheet mix
+<style>i{color:{{*color-mix(in srgb,red,*}}red{{*)*}}}@supports (color:{{*color-mix(in srgb,red,*}}red{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="color-mix(in srgb,red,".repeat({{N}})+"red"+")".repeat({{N}});CSS.supports("color",t);p.style.setProperty("color",t);getComputedStyle(p).getPropertyValue("color");try{CSSStyleValue?.parse("color",t)}catch{}</script>
+== value rgbfrom
+<div style="color:{{*rgb(from *}}red{{* r g b)*}}">x</div><div style="color:rgb(from {{*(*}}red{{*)*}} r g b)">x</div>
+== value sheet rgbfrom
+<style>i{color:{{*rgb(from *}}red{{* r g b)*}}}@supports (color:{{*rgb(from *}}red{{* r g b)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="rgb(from ".repeat({{N}})+"red"+" r g b)".repeat({{N}});CSS.supports("color",t);p.style.setProperty("color",t);getComputedStyle(p).getPropertyValue("color");try{CSSStyleValue?.parse("color",t)}catch{}</script>
+== value lightdark
+<div style="color:{{*light-dark(red,*}}red{{*)*}}">x</div><div style="color:light-dark(red,{{*(*}}red{{*)*}})">x</div>
+== value sheet lightdark
+<style>i{color:{{*light-dark(red,*}}red{{*)*}}}@supports (color:{{*light-dark(red,*}}red{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="light-dark(red,".repeat({{N}})+"red"+")".repeat({{N}});CSS.supports("color",t);p.style.setProperty("color",t);getComputedStyle(p).getPropertyValue("color");try{CSSStyleValue?.parse("color",t)}catch{}</script>
+== value imageset
+<div style="background:{{*image-set(*}}url(a){{* 1x)*}}">x</div><div style="background:image-set({{*(*}}url(a){{*)*}} 1x)">x</div>
+== value sheet imageset
+<style>i{background:{{*image-set(*}}url(a){{* 1x)*}}}@supports (background:{{*image-set(*}}url(a){{* 1x)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="image-set(".repeat({{N}})+"url(a)"+" 1x)".repeat({{N}});CSS.supports("background",t);p.style.setProperty("background",t);getComputedStyle(p).getPropertyValue("background");try{CSSStyleValue?.parse("background",t)}catch{}</script>
+== value gradient
+<div style="background:{{*linear-gradient(*}}red{{*,blue)*}}">x</div><div style="background:linear-gradient({{*(*}}red{{*)*}},blue)">x</div>
+== value sheet gradient
+<style>i{background:{{*linear-gradient(*}}red{{*,blue)*}}}@supports (background:{{*linear-gradient(*}}red{{*,blue)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="linear-gradient(".repeat({{N}})+"red"+",blue)".repeat({{N}});CSS.supports("background",t);p.style.setProperty("background",t);getComputedStyle(p).getPropertyValue("background");try{CSSStyleValue?.parse("background",t)}catch{}</script>
+== value crossfade
+<div style="background:{{*cross-fade(*}}url(a){{*)*}}">x</div><div style="background:cross-fade({{*(*}}url(a){{*)*}})">x</div>
+== value sheet crossfade
+<style>i{background:{{*cross-fade(*}}url(a){{*)*}}}@supports (background:{{*cross-fade(*}}url(a){{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="cross-fade(".repeat({{N}})+"url(a)"+")".repeat({{N}});CSS.supports("background",t);p.style.setProperty("background",t);getComputedStyle(p).getPropertyValue("background");try{CSSStyleValue?.parse("background",t)}catch{}</script>
+== value if
+<div style="color:{{*if(else:*}}red{{*)*}}">x</div><div style="color:if(else:{{*(*}}red{{*)*}})">x</div>
+== value sheet if
+<style>i{color:{{*if(else:*}}red{{*)*}}}@supports (color:{{*if(else:*}}red{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="if(else:".repeat({{N}})+"red"+")".repeat({{N}});CSS.supports("color",t);p.style.setProperty("color",t);getComputedStyle(p).getPropertyValue("color");try{CSSStyleValue?.parse("color",t)}catch{}</script>
+== value attr
+<div style="width:{{*attr(a px,*}}1px{{*)*}}">x</div><div style="width:attr(a px,{{*(*}}1px{{*)*}})">x</div>
+== value sheet attr
+<style>i{width:{{*attr(a px,*}}1px{{*)*}}}@supports (width:{{*attr(a px,*}}1px{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="attr(a px,".repeat({{N}})+"1px"+")".repeat({{N}});CSS.supports("width",t);p.style.setProperty("width",t);getComputedStyle(p).getPropertyValue("width");try{CSSStyleValue?.parse("width",t)}catch{}</script>
+== value shape
+<div style="clip-path:{{*polygon(*}}1px{{*)*}}">x</div><div style="clip-path:polygon({{*(*}}1px{{*)*}})">x</div>
+== value sheet shape
+<style>i{clip-path:{{*polygon(*}}1px{{*)*}}}@supports (clip-path:{{*polygon(*}}1px{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="polygon(".repeat({{N}})+"1px"+")".repeat({{N}});CSS.supports("clip-path",t);p.style.setProperty("clip-path",t);getComputedStyle(p).getPropertyValue("clip-path");try{CSSStyleValue?.parse("clip-path",t)}catch{}</script>
+== value grid
+<div style="grid-template-columns:{{*repeat(2,*}}1px{{*)*}}">x</div><div style="grid-template-columns:repeat(2,{{*(*}}1px{{*)*}})">x</div>
+== value sheet grid
+<style>i{grid-template-columns:{{*repeat(2,*}}1px{{*)*}}}@supports (grid-template-columns:{{*repeat(2,*}}1px{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="repeat(2,".repeat({{N}})+"1px"+")".repeat({{N}});CSS.supports("grid-template-columns",t);p.style.setProperty("grid-template-columns",t);getComputedStyle(p).getPropertyValue("grid-template-columns");try{CSSStyleValue?.parse("grid-template-columns",t)}catch{}</script>
+== value minmax
+<div style="grid-template-columns:{{*minmax(*}}1px{{*,1fr)*}}">x</div><div style="grid-template-columns:minmax({{*(*}}1px{{*)*}},1fr)">x</div>
+== value sheet minmax
+<style>i{grid-template-columns:{{*minmax(*}}1px{{*,1fr)*}}}@supports (grid-template-columns:{{*minmax(*}}1px{{*,1fr)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="minmax(".repeat({{N}})+"1px"+",1fr)".repeat({{N}});CSS.supports("grid-template-columns",t);p.style.setProperty("grid-template-columns",t);getComputedStyle(p).getPropertyValue("grid-template-columns");try{CSSStyleValue?.parse("grid-template-columns",t)}catch{}</script>
+== value easing
+<div style="transition:{{*all linear(*}}1{{*)*}}">x</div><div style="transition:all linear({{*(*}}1{{*)*}})">x</div>
+== value sheet easing
+<style>i{transition:{{*all linear(*}}1{{*)*}}}@supports (transition:{{*all linear(*}}1{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="all linear(".repeat({{N}})+"1"+")".repeat({{N}});CSS.supports("transition",t);p.style.setProperty("transition",t);getComputedStyle(p).getPropertyValue("transition");try{CSSStyleValue?.parse("transition",t)}catch{}</script>
+== value filter
+<div style="filter:{{*drop-shadow(*}}1px 1px red{{*)*}}">x</div><div style="filter:drop-shadow({{*(*}}1px 1px red{{*)*}})">x</div>
+== value sheet filter
+<style>i{filter:{{*drop-shadow(*}}1px 1px red{{*)*}}}@supports (filter:{{*drop-shadow(*}}1px 1px red{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="drop-shadow(".repeat({{N}})+"1px 1px red"+")".repeat({{N}});CSS.supports("filter",t);p.style.setProperty("filter",t);getComputedStyle(p).getPropertyValue("filter");try{CSSStyleValue?.parse("filter",t)}catch{}</script>
+== value transform
+<div style="transform:{{*rotate(*}}1deg{{*)*}}">x</div><div style="transform:rotate({{*(*}}1deg{{*)*}})">x</div>
+== value sheet transform
+<style>i{transform:{{*rotate(*}}1deg{{*)*}}}@supports (transform:{{*rotate(*}}1deg{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="rotate(".repeat({{N}})+"1deg"+")".repeat({{N}});CSS.supports("transform",t);p.style.setProperty("transform",t);getComputedStyle(p).getPropertyValue("transform");try{CSSStyleValue?.parse("transform",t)}catch{}</script>
+== value custom
+<div style="--a:{{*(*}}x{{*)*}}">x</div><div style="--a:({{*(*}}x{{*)*}})">x</div>
+== value sheet custom
+<style>i{--a:{{*(*}}x{{*)*}}}@supports (--a:{{*(*}}x{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="(".repeat({{N}})+"x"+")".repeat({{N}});CSS.supports("--a",t);p.style.setProperty("--a",t);getComputedStyle(p).getPropertyValue("--a");try{CSSStyleValue?.parse("--a",t)}catch{}</script>
+== value content
+<div style="content:{{*counter(*}}a{{*)*}}">x</div><div style="content:counter({{*(*}}a{{*)*}})">x</div>
+== value sheet content
+<style>i{content:{{*counter(*}}a{{*)*}}}@supports (content:{{*counter(*}}a{{*)*}}){i{color:red}}</style><i>x</i><script>const p=document.querySelector("i"),t="counter(".repeat({{N}})+"a"+")".repeat({{N}});CSS.supports("content",t);p.style.setProperty("content",t);getComputedStyle(p).getPropertyValue("content");try{CSSStyleValue?.parse("content",t)}catch{}</script>
+== js json
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+JSON.parse(X('[','1',']'))</script>
+== js json obj
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+JSON.parse(X('{"a":','1','}'))</script>
+== js json out
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let o=[];for(let i=0;i<N;i++)o=[o];JSON.stringify(o)</script>
+== js clone
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let o=[];for(let i=0;i<N;i++)o=[o];structuredClone(o)</script>
+== js post
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let o=[];for(let i=0;i<N;i++)o=[o];postMessage(o,'*')</script>
+== js history
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let o=[];for(let i=0;i<N;i++)o=[o];history.pushState(o,'')</script>
+== js log
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let o=[];for(let i=0;i<N;i++)o=[o];console.log(o,String(o))</script>
+== js proto
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let o={};for(let i=0;i<N;i++)o=Object.create(o);o.x;o instanceof Array;for(const k in o);</script>
+== js proxy
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let o={};for(let i=0;i<N;i++)o=new Proxy(o,{});o.x;Object.keys(o)</script>
+== js bound
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let f=()=>1;for(let i=0;i<N;i++)f=f.bind();f()</script>
+== js regexp
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+new RegExp(X('(','a',')')).test('a')</script>
+== js regexp class
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+new RegExp(X('[','a',']'),'v').test('a')</script>
+== js regexp look
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+new RegExp(X('(?=','a',')')).test('a')</script>
+== js regexp alt
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+new RegExp('a|'.repeat(N)+'b').test('b')</script>
+== js regexp star
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+/(a|b)*c/.test('ab'.repeat(N))</script>
+== js regexp star2
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+/^(?:(a)|b)*$/.test('ab'.repeat(N));/(.*?a)*?c/.test('ab'.repeat(999))</script>
+== js eval paren
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval(X('(','1',')'))</script>
+== js eval array
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval(X('[','1',']'))</script>
+== js eval fn
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval(X('()=>','1'))</script>
+== js eval plus
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('1+'.repeat(N)+'1')</script>
+== js eval not
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('!'.repeat(N)+'1')</script>
+== js eval dots
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('Array'+'.a'.repeat(N))</script>
+== js eval call
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('(()=>0)'+'()'.repeat(N))</script>
+== js eval ternary
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('1?1:'.repeat(N)+'1')</script>
+== js eval assign
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('var a;'+'a='.repeat(N)+'1')</script>
+== js eval comma
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('1,'.repeat(N)+'1')</script>
+== js eval block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval(X('{','','}'))</script>
+== js eval if
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('if(1)'.repeat(N)+'1')</script>
+== js eval else
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('if(0);else '.repeat(N)+'1')</script>
+== js eval template
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval(X('`${','1','}`'))</script>
+== js eval class
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval(X('(class{a=','1','})'))</script>
+== js eval destr
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('var '+X('[','a',']')+'=1')</script>
+== js eval label
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('a:'.repeat(N)+'1')</script>
+== js eval pow
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('2**'.repeat(N)+'1')</script>
+== js eval nullish
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+eval('null??'.repeat(N)+'1')</script>
+== js rec
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+function f(){f()}f()</script>
+== js rec getter
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const o={get a(){return this.a}};o.a</script>
+== js rec toString
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const o={toString(){return ''+this}};''+o</script>
+== js rec sort
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const f=()=>[1,2].sort(f);f()</script>
+== js rec replace
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const f=()=>'a'.replace(/a/,f);f()</script>
+== js rec json
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const f=()=>JSON.stringify({toJSON:f});f()</script>
+== js rec proxy
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const p=new Proxy({},{get(t,k,r){return r[k]}});p.a</script>
+== js rec event
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const f=()=>d.dispatchEvent(new Event('a'));d.addEventListener('a',f);f()</script>
+== js rec click
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+d.body.onclick=()=>d.body.click();d.body.click()</script>
+== js rec attr
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+class A extends HTMLElement{static observedAttributes=['a'];attributeChangedCallback(){this.setAttribute('a',Math.random())}}customElements.define('a-a',A);new A().setAttribute('a',1)</script>
+== js rec connect
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+class A extends HTMLElement{connectedCallback(){this.append(new A)}}customElements.define('a-a',A);d.body.append(new A)</script>
+== js rec construct
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+class A extends HTMLElement{constructor(){super();new A}}customElements.define('a-a',A);new A</script>
+== js rec focus
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const i=d.createElement('input');d.body.append(i);i.onfocus=()=>{i.blur();i.focus()};i.focus()</script>
+== js rec eval
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const s='eval(s)';eval(s)</script>
+== js rec Function
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+globalThis.g=()=>new Function('g()')();g()</script>
+== js rec iframe
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const f=w=>{const i=w.document.createElement('iframe');w.document.body.append(i);f(i.contentWindow)};f(window)</script>
+== js rec srcdoc
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const i=d.createElement('iframe');i.srcdoc='<script>const i=document.createElement("iframe");i.srcdoc=parent.document.querySelector("iframe")?.srcdoc||"x";document.body.append(i)<\/script>';d.body.append(i)</script>
+== js rec write
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+globalThis.w=()=>d.write('<script>w()<\/script>');w()</script>
+== js rec xhr
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const f=()=>{const x=new XMLHttpRequest;x.onreadystatechange=f;x.open('GET','a')};f()</script>
+== js rec abort
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const a=[new AbortController];for(let i=0;i<N;i++){const c=new AbortController;a[i].signal.addEventListener('abort',()=>c.abort());a.push(c)}a[0].abort()</script>
+== js rec any
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let s=new AbortController,t=s.signal;for(let i=0;i<9999;i++)t=AbortSignal.any([t]);s.abort()</script>
+== js innerHTML
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const e=d.createElement('div');e.innerHTML='<div>'.repeat(N);e.innerHTML.length;e.cloneNode(true);e.textContent;e.normalize();d.importNode(e,true);d.body.append(e);e.querySelector('a b');e.remove()</script>
+== js tree
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let e=d.createElement('div'),t=e;for(let i=0;i<N;i++){const x=d.createElement('div');x.append(t);t=x}t.outerHTML.length;t.cloneNode(true).isEqualNode(t);new XMLSerializer().serializeToString(t);t.innerText;d.body.append(t);t.innerText;t.matches('a div');getSelection().selectAllChildren(t);getSelection().toString();const r=d.createRange();r.selectNode(t);r.cloneContents();r.extractContents()</script>
+== js xml
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+new DOMParser().parseFromString(X('<a>','x','</a>'),'text/xml')</script>
+== js xpath
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+try{d.evaluate(X('(','1',')'),d)}catch{};try{d.evaluate('//*['.repeat(N)+'1'+']'.repeat(N),d)}catch{};try{d.evaluate('-'.repeat(N)+'1',d)}catch{};try{d.evaluate('1+'.repeat(N)+'1',d)}catch{}</script>
+== js select
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+for(const [a,c] of [[':is(',')'],[':not(',')'],[':has(',')'],['a>',''],['a ',''],['[',''],['(','']])try{d.querySelector(X(a,'b',c))}catch{}</script>
+== js pattern
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+new URLPattern?.({pathname:X('{','a','}')})</script>
+== js shadow
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let e=d.body;for(let i=0;i<N;i++){const x=d.createElement('div');e.append(x);e=x.attachShadow({mode:'open'})}e.append('x');d.body.offsetHeight;d.elementFromPoint(5,5)</script>
+== js slots
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let e=d.body;for(let i=0;i<3000;i++){const x=d.createElement('div');e.append(x);const s=x.attachShadow({mode:'open'});const l=d.createElement('slot');s.append(l);x.append('t');e=x}d.body.offsetHeight</script>
+== js promise
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let p=Promise.resolve();for(let i=0;i<N;i++)p=Promise.resolve().then(()=>p);</script>
+== js gen
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let g=[1][Symbol.iterator]();for(let i=0;i<N;i++)g=g.map(x=>x);g.next()</script>
+== js yield*
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+function*g(n){if(n)yield*g(n-1);else yield 1}[...g(N)]</script>
+== js rope
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let s='a';for(let i=0;i<N;i++)s=s+'b';s.charCodeAt(5);let t='a';for(let i=0;i<N;i++)t='b'+t;t[7];/b/.test(t)</script>
+== js getset
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let o={};for(let i=0;i<N;i++){const q=o;o={get a(){return q.a}}}o.a</script>
+== js free
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let o={};for(let i=0;i<1e6;i++)o={o};o=null</script>
+== js cell
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let o=new Map;for(let i=0;i<3e5;i++){const m=new Map;m.set(o,new WeakRef(o));o=m}o=null</script>
+== js canvas save
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const c=d.createElement('canvas').getContext('2d');for(let i=0;i<N;i++)c.save();c.beginPath();for(let i=0;i<N;i++)c.lineTo(i%99,i%77);c.fill();c.stroke()</script>
+== js path
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+new Path2D('M0 0'+'L1 1'.repeat(N))</script>
+== js stream tee
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let s=new ReadableStream;for(let i=0;i<3000;i++)s=s.tee()[0];s.cancel()</script>
+== js pipe
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let s=new ReadableStream({start(c){c.enqueue(1);c.close()}});for(let i=0;i<3000;i++)s=s.pipeThrough(new TransformStream);s.getReader().read()</script>
+== js mutation
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+new MutationObserver(()=>d.body.append('x')).observe(d.body,{childList:true});d.body.append('x')</script>
+== js resize
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+new ResizeObserver(()=>d.body.style.width=Math.random()*99+'px').observe(d.body)</script>
+== js import
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+import('data:text/javascript,import("data:text/javascript,1")')</script>
+== js sheet import
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const s=d.createElement('style');s.textContent='@import url("data:text/css,b{}");'.repeat(999);d.head.append(s)</script>
+== more delegate
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let e=d.body;for(let i=0;i<30000;i++){const x=d.createElement('div');e.append(x);e=x.attachShadow({mode:'open',delegatesFocus:true})}const i=d.createElement('input');e.append(i);d.body.firstChild.focus()</script>
+== more delegate none
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let e=d.body;for(let i=0;i<30000;i++){const x=d.createElement('div');e.append(x);e=x.attachShadow({mode:'open',delegatesFocus:true})}d.body.firstChild.focus();d.body.firstChild.click()</script>
+== more laughs
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let s='<!DOCTYPE a [<!ENTITY a0 "xxxxxxxxxx">';for(let i=1;i<20;i++)s+=`<!ENTITY a${i} "${('&a'+(i-1)+';').repeat(10)}">`;new DOMParser().parseFromString(s+']><a b="&a19;">&a19;</a>','text/xml')</script>
+== more entities deep
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+let s='<!DOCTYPE a [<!ENTITY a0 "xxxxxxxxxx">';for(let i=1;i<30000;i++)s+=`<!ENTITY a${i} "&a${i-1};">`;new DOMParser().parseFromString(s+']><a b="&a29999;">&a29999;</a>','text/xml')</script>
+== more in clamp div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in clamp div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in clamp div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in clamp div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in clamp span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in clamp span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in clamp span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in clamp span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in initial div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="initial-letter:3;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in initial div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="initial-letter:3;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in initial div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="initial-letter:3;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in initial div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="initial-letter:3;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in initial span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="initial-letter:3;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in initial span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="initial-letter:3;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in initial span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="initial-letter:3;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in initial span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="initial-letter:3;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in columns div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="columns:3;column-fill:auto;height:200px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in columns div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="columns:3;column-fill:auto;height:200px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in columns div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="columns:3;column-fill:auto;height:200px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in columns div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="columns:3;column-fill:auto;height:200px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in columns span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="columns:3;column-fill:auto;height:200px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in columns span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="columns:3;column-fill:auto;height:200px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in columns span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="columns:3;column-fill:auto;height:200px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in columns span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="columns:3;column-fill:auto;height:200px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in grid div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="display:grid;grid-template-columns:auto auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in grid div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="display:grid;grid-template-columns:auto auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in grid div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="display:grid;grid-template-columns:auto auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in grid div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="display:grid;grid-template-columns:auto auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in grid span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="display:grid;grid-template-columns:auto auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in grid span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="display:grid;grid-template-columns:auto auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in grid span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="display:grid;grid-template-columns:auto auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in grid span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="display:grid;grid-template-columns:auto auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in overflow div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:50px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in overflow div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:50px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in overflow div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:50px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in overflow div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:50px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in overflow span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:50px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in overflow span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:50px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in overflow span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:50px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in overflow span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:50px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in justify div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="text-align:justify;hyphens:auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in justify div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="text-align:justify;hyphens:auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in justify div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="text-align:justify;hyphens:auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in justify div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="text-align:justify;hyphens:auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in justify span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="text-align:justify;hyphens:auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in justify span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="text-align:justify;hyphens:auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in justify span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="text-align:justify;hyphens:auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in justify span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="text-align:justify;hyphens:auto;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in balance div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="text-wrap:balance;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in balance div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="text-wrap:balance;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in balance div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="text-wrap:balance;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in balance div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="text-wrap:balance;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in balance span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="text-wrap:balance;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in balance span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="text-wrap:balance;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in balance span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="text-wrap:balance;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in balance span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="text-wrap:balance;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in vertical div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="writing-mode:vertical-rl;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in vertical div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="writing-mode:vertical-rl;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in vertical div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="writing-mode:vertical-rl;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in vertical div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="writing-mode:vertical-rl;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in vertical span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="writing-mode:vertical-rl;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in vertical span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="writing-mode:vertical-rl;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in vertical span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="writing-mode:vertical-rl;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in vertical span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="writing-mode:vertical-rl;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in flex div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="display:flex;flex-direction:column;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in flex div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="display:flex;flex-direction:column;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in flex div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="display:flex;flex-direction:column;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in flex div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="display:flex;flex-direction:column;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in flex span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="display:flex;flex-direction:column;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in flex span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="display:flex;flex-direction:column;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in flex span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="display:flex;flex-direction:column;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in flex span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="display:flex;flex-direction:column;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in table div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="display:table;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in table div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="display:table;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in table div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="display:table;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in table div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="display:table;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in table span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="display:table;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in table span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="display:table;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in table span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="display:table;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in table span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="display:table;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in ruby div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="display:ruby;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in ruby div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="display:ruby;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in ruby div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="display:ruby;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in ruby div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="display:ruby;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in ruby span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="display:ruby;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in ruby span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="display:ruby;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in ruby span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="display:ruby;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in ruby span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="display:ruby;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in print div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="break-inside:avoid;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in print div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="break-inside:avoid;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in print div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="break-inside:avoid;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in print div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="break-inside:avoid;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in print span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="break-inside:avoid;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in print span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="break-inside:avoid;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in print span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="break-inside:avoid;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in print span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="break-inside:avoid;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in opacity div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="opacity:.5;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in opacity div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="opacity:.5;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in opacity div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="opacity:.5;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in opacity div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="opacity:.5;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in opacity span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="opacity:.5;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in opacity span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="opacity:.5;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in opacity span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="opacity:.5;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in opacity span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="opacity:.5;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in mask div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="mask-image:linear-gradient(red,blue);"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in mask div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="mask-image:linear-gradient(red,blue);"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in mask div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="mask-image:linear-gradient(red,blue);"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in mask div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="mask-image:linear-gradient(red,blue);"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in mask span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="mask-image:linear-gradient(red,blue);"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in mask span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="mask-image:linear-gradient(red,blue);"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in mask span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="mask-image:linear-gradient(red,blue);"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in mask span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="mask-image:linear-gradient(red,blue);"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in anchor div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="anchor-name:--a;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in anchor div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="anchor-name:--a;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in anchor div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="anchor-name:--a;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in anchor div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="anchor-name:--a;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in anchor span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="anchor-name:--a;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in anchor span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="anchor-name:--a;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in anchor span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="anchor-name:--a;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in anchor span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="anchor-name:--a;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in container div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="container-type:size;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in container div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="container-type:size;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in container div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="container-type:size;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in container div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="container-type:size;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in container span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="container-type:size;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in container span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="container-type:size;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in container span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="container-type:size;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in container span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="container-type:size;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in scroll div 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","",20000);r.style.cssText="overflow:auto;height:99px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in scroll div float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","float:left",20000);r.style.cssText="overflow:auto;height:99px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in scroll div inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","display:inline-block",20000);r.style.cssText="overflow:auto;height:99px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in scroll div rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("div","position:relative;top:1px",20000);r.style.cssText="overflow:auto;height:99px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in scroll span 
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","",20000);r.style.cssText="overflow:auto;height:99px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in scroll span float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","float:left",20000);r.style.cssText="overflow:auto;height:99px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in scroll span inline-block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","display:inline-block",20000);r.style.cssText="overflow:auto;height:99px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== more in scroll span rel
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};const r=mk("span","position:relative;top:1px",20000);r.style.cssText="overflow:auto;height:99px;"+r.style.cssText;d.body.append(r);r.offsetHeight</script>
+== bottom layout block
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('div','',2000);d.body.append(r);last(()=>{r.style.width=Math.random()*500+'px';d.body.offsetHeight})</script>
+== bottom layout flex
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('div','display:flex',2000);d.body.append(r);last(()=>{r.style.width=Math.random()*500+'px';d.body.offsetHeight})</script>
+== bottom layout grid
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('div','display:grid',2000);d.body.append(r);last(()=>{r.style.width=Math.random()*500+'px';d.body.offsetHeight})</script>
+== bottom layout table
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('div','display:table',2000);d.body.append(r);last(()=>{r.style.width=Math.random()*500+'px';d.body.offsetHeight})</script>
+== bottom layout float
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('div','float:left',2000);d.body.append(r);last(()=>{r.style.width=Math.random()*500+'px';d.body.offsetHeight})</script>
+== bottom layout inline
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('div','display:inline-block',2000);d.body.append(r);last(()=>{r.style.width=Math.random()*500+'px';d.body.offsetHeight})</script>
+== bottom layout inflex
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('div','display:inline-flex',2000);d.body.append(r);last(()=>{r.style.width=Math.random()*500+'px';d.body.offsetHeight})</script>
+== bottom layout incell
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('div','display:table-cell',2000);d.body.append(r);last(()=>{r.style.width=Math.random()*500+'px';d.body.offsetHeight})</script>
+== bottom layout abs
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('div','position:absolute',2000);d.body.append(r);last(()=>{r.style.width=Math.random()*500+'px';d.body.offsetHeight})</script>
+== bottom layout columns
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('div','columns:2',2000);d.body.append(r);last(()=>{r.style.width=Math.random()*500+'px';d.body.offsetHeight})</script>
+== bottom layout rtl
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('div','writing-mode:vertical-rl;float:left',2000);d.body.append(r);last(()=>{r.style.width=Math.random()*500+'px';d.body.offsetHeight})</script>
+== bottom eval
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>eval(X('[','1',']')))</script>
+== bottom eval mid
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>eval('['.repeat(450)+'1'+']'.repeat(450)))</script>
+== bottom eval assign
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+var a;last(()=>eval('a+='.repeat(9000)+'1'))</script>
+== bottom json
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>JSON.parse(X('[','1',']')))</script>
+== bottom json out
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+let o=[];for(let i=0;i<N;i++)o=[o];last(()=>JSON.stringify(o))</script>
+== bottom regexp
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>new RegExp('(?=('.repeat(120)+'a'+'))'.repeat(120)).test('a'))</script>
+== bottom regexp v
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>new RegExp('['.repeat(120)+'a'+']'.repeat(120),'v').test('a'))</script>
+== bottom regexp run
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>/^(?:(a)|b)*$/.test('ab'.repeat(N)))</script>
+== bottom xpath
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>d.evaluate('//*['.repeat(60)+'1'+']'.repeat(60),d))</script>
+== bottom select
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>d.querySelector(':is('.repeat(39)+'b'+')'.repeat(39)))</script>
+== bottom html
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const e=d.createElement('div');last(()=>{e.innerHTML='<div><table><tr><td>'.repeat(500);e.innerHTML.length;d.body.append(e);d.body.offsetHeight;e.remove()})</script>
+== bottom css
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const s=d.createElement('style');d.head.append(s);last(()=>{s.textContent='@media all{b{'.repeat(300);s.sheet.cssRules.length;s.sheet.cssRules[0].cssText})</script>
+== bottom calc
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>{d.body.style.width=X('calc(','1px',')');d.body.style.width='calc('.repeat(60)+'1px'+')'.repeat(60);d.body.style.color='color-mix(in srgb,red,'.repeat(150)+'red'+')'.repeat(150);getComputedStyle(d.body).color})</script>
+== bottom write
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>d.write('<script>1<\/script>'))</script>
+== bottom clone
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+let o=[];for(let i=0;i<N;i++)o=[o];last(()=>structuredClone(o))</script>
+== bottom xml
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>new DOMParser().parseFromString(X('<a>','x','</a>'),'text/xml'))</script>
+== bottom date
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>new Intl.DateTimeFormat('de',{dateStyle:'full'}).format(1)+[3,1,2].sort().join()+(123456789n**99n))</script>
+== bottom canvas
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const c=d.createElement('canvas').getContext('2d');last(()=>{c.font='20px serif';c.fillText('a',1,20);c.getImageData(0,0,9,9)})</script>
+== bottom shadow
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+let e=d.body;for(let i=0;i<3000;i++){const x=d.createElement('div');e.append(x);e=x.attachShadow({mode:'open'})}last(()=>{e.append('x');d.body.offsetHeight})</script>
+== bottom event
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>d.dispatchEvent(new Event('a')))</script>
+== bottom text
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+const r=mk('span','',2000);d.body.append(r);last(()=>{r.innerText.length;getSelection().selectAllChildren(r);getSelection().toString()})</script>
+== bottom fetch
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>fetch('data:,a'))</script>
+== bottom import
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>import('data:text/javascript,1'))</script>
+== bottom module
+<body><script>const N={{N}};const d=document,X=(a,b,c)=>a.repeat(N)+b+(c||'').repeat(N);
+const mk=(t,css,n)=>{const r=d.createElement(t);let p=r;for(let i=0;i<n;i++){const e=d.createElement(t);e.style.cssText=css;e.append("a");p.append(e);p=e}return r};
+const last=f=>{let done=0;const go=()=>{try{[1].forEach(go)}catch(e){if(done++<3)try{f()}catch(x){}}};go();const o={get a(){try{return this.a}catch{if(done++<6)try{f()}catch(x){}}}};o.a;const p=new Proxy({},{get(t,k,r){try{return r[k]}catch{if(done++<9)try{f()}catch(x){}}}});p.a};
+last(()=>new Function('return async function*(){'.repeat(200)+'}'.repeat(200))())</script>

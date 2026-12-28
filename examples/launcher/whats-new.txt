@@ -8,6 +8,6 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.82
-Windows: import Anki decks from Reader tools in your browser.
-Flashcards: keep your review history when you add a deck.
+0.3.92
+Browse: heavy pages open with less work and rest when the screen stops changing.
+Preprints: open a saved paper from its abstract even when you are offline.

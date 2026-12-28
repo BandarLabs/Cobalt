@@ -2642,13 +2642,35 @@ fn parse_carried(metrics: &str) -> Option<(u64, u64)> {
     ))
 }
 
-fn sync_hosts(layout: &Layout) {
+/// [`report`], with the whole answer it was read from where there is one.
+///
+/// That answer lists the tailnet's other computers as well, which is what
+/// [`sync_hosts`] wants, so one question serves both. They used to be two,
+/// every minute, each starting the daemon's command from nothing.
+///
+/// A very large tailnet's list is longer than is ever read, and a daemon can
+/// be slow to make one, so where the whole answer does not come the short
+/// question is still asked. Not when there is a reason to leave, which
+/// should not wait on a second one.
+fn whole_report(supervisor: &Supervisor) -> Option<(Report, Option<String>)> {
+    let layout = supervisor.layout;
     let mut command = layout.ask();
     command.args(["status", "--json"]);
-    let Ok(json) = answer(command, layout.timing.answer) else {
-        return;
-    };
-    if let Err(error) = hosts::write(&layout.hosts, &hosts::block(&parse_nodes(&json))) {
+    if let Ok(json) = answer(command, layout.timing.answer) {
+        if let Some(report) = parse_report(&json) {
+            return Some((report, Some(json)));
+        }
+    }
+    if supervisor.interrupted().is_some() {
+        return None;
+    }
+    Some((report(layout)?, None))
+}
+
+/// Writes the names of the tailnet's computers, read from the daemon's whole
+/// answer, where the reader looks names up.
+fn sync_hosts(layout: &Layout, json: &str) {
+    if let Err(error) = hosts::write(&layout.hosts, &hosts::block(&parse_nodes(json))) {
         eprintln!("kobod: tailnet names not written: {error}");
     }
 }
@@ -2886,8 +2908,8 @@ fn keep_up(supervisor: &Supervisor, daemon: &mut Daemon) -> Result<(), End> {
             if let Some(refusal) = refusal(layout, exposure(layout, daemon.pid())) {
                 return Err(supervisor.fail(daemon, &refusal, End::Settled));
             }
-            match report(layout) {
-                Some(report) if !report.tunnel => {
+            match whole_report(supervisor) {
+                Some((report, _)) if !report.tunnel => {
                     // The mode this module refuses on purpose. Every port on
                     // loopback is on the tailnet for as long as it lasts.
                     return Err(supervisor.fail(
@@ -2901,7 +2923,7 @@ fn keep_up(supervisor: &Supervisor, daemon: &mut Daemon) -> Result<(), End> {
                         End::Settled,
                     ));
                 }
-                Some(report) if report.backend == Backend::Running => {
+                Some((report, whole)) if report.backend == Backend::Running => {
                     unanswered = 0;
                     if supervisor.routing_changed(&report) {
                         // Advertised again from the start, with what is now
@@ -2915,11 +2937,13 @@ fn keep_up(supervisor: &Supervisor, daemon: &mut Daemon) -> Result<(), End> {
                         name: report.name,
                         ..Status::quiet("running", "Connected.")
                     });
-                    sync_hosts(layout);
+                    if let Some(whole) = whole {
+                        sync_hosts(layout, &whole);
+                    }
                 }
                 // Between states, as it is for a moment after the radio
                 // comes back. Asked again at the next look.
-                Some(report) if report.backend == Backend::Other => unanswered = 0,
+                Some((report, _)) if report.backend == Backend::Other => unanswered = 0,
                 Some(_) => return Ok(()),
                 None => {
                     unanswered += 1;

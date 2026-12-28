@@ -494,6 +494,12 @@ mod tests {
         TilePicture::new(DIAGRAM, DIAGRAM_WIDTH, DIAGRAM_HEIGHT)
     }
 
+    /// A screen written out, with the answer's sentences run together. In
+    /// type each has a line to itself wherever the instruction takes two.
+    fn on_one_line(screen: &str) -> String {
+        screen.replace("\\n", " ")
+    }
+
     fn watching(magnet_present: bool) -> Magnet {
         let mut app = Magnet::default();
         app.observe(magnet_present);
@@ -642,7 +648,7 @@ mod tests {
         app.observe(true);
         let text = format!("{:?}", app.screen(Some(drawn())));
         assert!(
-            text.contains("Found on the top edge. 3 changes so far."),
+            on_one_line(&text).contains("Found on the top edge. 3 changes so far."),
             "{text}"
         );
         assert!(!text.contains("Hold a magnet"), "{text}");
@@ -665,7 +671,7 @@ mod tests {
         let text = format!("{:?}", app.screen(Some(drawn())));
         assert!(!text.contains("nothing yet"), "{text}");
         assert!(
-            text.contains("Found on the top edge. 0 changes so far."),
+            on_one_line(&text).contains("Found on the top edge. 0 changes so far."),
             "{text}"
         );
         // The store answering after the sensor does not take it back.

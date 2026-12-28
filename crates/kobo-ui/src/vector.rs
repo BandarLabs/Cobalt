@@ -61,10 +61,10 @@ pub const UNITS: i32 = 1000;
 const WEIGHT: i32 = 62;
 
 /// Sub-pixel precision for edge intersections.
-const FIXED: i64 = 256;
+const FIXED: i32 = 256;
 /// Sub-scanlines per pixel row. Four is the point where more stops being
 /// visible at icon sizes on a sixteen-level panel.
-const SUB: i64 = 4;
+const SUB: i32 = 4;
 /// Straight segments per quadratic curve. Twelve keeps the error below a
 /// quarter of a pixel at every size this draws at.
 const CURVE_STEPS: i32 = 12;
@@ -232,10 +232,39 @@ impl Coverage {
 /// An edge in fixed-point pixel space.
 #[derive(Clone, Copy)]
 struct Edge {
-    x0: i64,
-    y0: i64,
-    x1: i64,
-    y1: i64,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+}
+
+/// Where `value` of the icon's own units falls in an icon this size.
+///
+/// Worked out in 32 bits, which every icon on a reader fits in, because the
+/// readers' processors have no instruction for a 64-bit division and an icon
+/// asks for thousands.
+fn scaled(value: i32, size: i32) -> i32 {
+    let small = size
+        .checked_mul(FIXED)
+        .and_then(|pixels| pixels.checked_mul(value));
+    small.map_or_else(
+        || {
+            let wide = i64::from(value) * i64::from(size) * i64::from(FIXED) / i64::from(UNITS);
+            i32::try_from(wide).unwrap_or(if wide < 0 { i32::MIN / 4 } else { i32::MAX / 4 })
+        },
+        |scaled| scaled / UNITS,
+    )
+}
+
+/// `one * other / by` and what is left over, in 32 bits when they are enough.
+fn divided(one: u32, other: u32, by: u32) -> (i32, i32) {
+    let held = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
+    if let Some(product) = one.checked_mul(other) {
+        return (held(product / by), held(product % by));
+    }
+    let (product, by) = (u64::from(one) * u64::from(other), u64::from(by));
+    let held = |value: u64| i32::try_from(value).unwrap_or(i32::MAX);
+    (held(product / by), held(product % by))
 }
 
 /// Rasterises `shapes` into a `size` by `size` coverage map.
@@ -251,7 +280,12 @@ pub fn render(shapes: &[Shape], size: i32) -> Coverage {
             alpha: Vec::new(),
         };
     }
-    let scale = |value: i32| i64::from(value) * i64::from(size) * FIXED / i64::from(UNITS);
+    fill(&edges_of(shapes, size), size)
+}
+
+/// The outlines of `shapes` as edges, in the pixels of an icon this size.
+fn edges_of(shapes: &[Shape], size: i32) -> Vec<Edge> {
+    let scale = |value: i32| scaled(value, size);
     let mut edges = Vec::new();
     for shape in shapes {
         match shape {
@@ -269,7 +303,49 @@ pub fn render(shapes: &[Shape], size: i32) -> Coverage {
             }
         }
     }
-    fill(&edges, size)
+    edges
+}
+
+/// The most coverage the icons already drawn are kept in, in bytes.
+const KEPT_ICONS: usize = 256 * 1024;
+
+type Kept = std::collections::VecDeque<(Vec<Shape>, i32, std::rc::Rc<Coverage>)>;
+
+thread_local! {
+    static ICONS: std::cell::RefCell<(Kept, usize)> =
+        const { std::cell::RefCell::new((Kept::new(), 0)) };
+}
+
+/// [`render`], keeping what it drew. The same few icons are on nearly every
+/// screen at the same few sizes, and rasterising one takes 64-bit divisions
+/// that the reader's processor has no instruction for.
+#[must_use]
+pub fn rendered(shapes: &[Shape], size: i32) -> std::rc::Rc<Coverage> {
+    ICONS.with(|icons| {
+        let (kept, bytes) = &mut *icons.borrow_mut();
+        if let Some(found) = kept
+            .iter()
+            .position(|(drawn, at, _)| *at == size && drawn.as_slice() == shapes)
+        {
+            if let Some(entry) = kept.remove(found) {
+                let coverage = std::rc::Rc::clone(&entry.2);
+                kept.push_back(entry);
+                return coverage;
+            }
+        }
+        let coverage = std::rc::Rc::new(render(shapes, size));
+        if coverage.alpha.len() <= KEPT_ICONS / 4 {
+            *bytes += coverage.alpha.len();
+            kept.push_back((shapes.to_vec(), size, std::rc::Rc::clone(&coverage)));
+            while *bytes > KEPT_ICONS {
+                let Some((_, _, gone)) = kept.pop_front() else {
+                    break;
+                };
+                *bytes -= gone.alpha.len();
+            }
+        }
+        coverage
+    })
 }
 
 /// Splits a path into contours of straight points, in icon units.
@@ -377,23 +453,24 @@ fn outline(points: &[(i32, i32)], width: i32) -> Vec<Vec<(i32, i32)>> {
             (x0 - round(nx), y0 - round(ny)),
         ]);
     }
+    let disc = disc(radius);
     for &(x, y) in points {
-        polygons.push(disc(x, y, radius));
+        polygons.push(disc.iter().map(|&(dx, dy)| (x + dx, y + dy)).collect());
     }
     polygons
 }
 
-/// A twelve-sided approximation of a disc, used for caps and joins.
-fn disc(cx: i32, cy: i32, radius: i32) -> Vec<(i32, i32)> {
-    (0..12)
-        .map(|index| {
-            let angle = std::f64::consts::TAU * f64::from(index) / 12.0;
-            (
-                cx + round(f64::from(radius) * angle.cos()),
-                cy + round(f64::from(radius) * angle.sin()),
-            )
-        })
-        .collect()
+/// A twelve-sided approximation of a disc about the origin, used for caps and
+/// joins.
+fn disc(radius: i32) -> [(i32, i32); 12] {
+    std::array::from_fn(|index| {
+        #[allow(clippy::cast_precision_loss)]
+        let angle = std::f64::consts::TAU * index as f64 / 12.0;
+        (
+            round(f64::from(radius) * angle.cos()),
+            round(f64::from(radius) * angle.sin()),
+        )
+    })
 }
 
 /// Adds one closed contour's edges, in a consistent winding direction.
@@ -402,7 +479,7 @@ fn disc(cx: i32, cy: i32, radius: i32) -> Vec<(i32, i32)> {
 /// segment directions and discs independently: two overlapping polygons wound
 /// oppositely would cancel under the non-zero rule and punch a hole in the
 /// stroke exactly at a corner.
-fn push_contour(edges: &mut Vec<Edge>, points: &[(i32, i32)], scale: &impl Fn(i32) -> i64) {
+fn push_contour(edges: &mut Vec<Edge>, points: &[(i32, i32)], scale: &impl Fn(i32) -> i32) {
     if points.len() < 2 {
         return;
     }
@@ -436,31 +513,129 @@ fn push_contour(edges: &mut Vec<Edge>, points: &[(i32, i32)], scale: &impl Fn(i3
     }
 }
 
+/// The distance between two scanlines, in fixed point.
+const LINE: i32 = FIXED / SUB;
+
+/// How far into its pixel the first scanline is. The rest follow a [`LINE`]
+/// apart, which holds because that distance is a whole, even number.
+const FIRST_LINE: i32 = LINE / 2;
+
+const _: () = assert!(FIXED % SUB == 0 && LINE % 2 == 0);
+
+/// One edge being followed down the scanlines it crosses.
+///
+/// Where it crosses is `dx * (y - y0) / dy`, a division the readers' processors
+/// do in software. From one scanline to the next only the
+/// whole part and the remainder move, by the same amount each time, so the
+/// division is done where the edge begins and added up from there. The
+/// answers are the division's own, not close to them.
+#[derive(Clone, Copy)]
+struct Crossing {
+    /// The first scanline it crosses, and the first past its end.
+    from: i32,
+    to: i32,
+    x0: i32,
+    /// Which way x moves from `x0`, and the winding it adds.
+    side: i32,
+    direction: i32,
+    /// Whether the distance from `x0` shrinks on the way down.
+    closing: bool,
+    whole: i32,
+    rest: i32,
+    whole_step: i32,
+    rest_step: i32,
+    height: i32,
+}
+
+impl Crossing {
+    fn new(edge: &Edge, lines: i32) -> Option<Self> {
+        // The first scanline at or below a height.
+        let line_from = |y: i32| (y - FIRST_LINE + LINE - 1).div_euclid(LINE).max(0);
+        let from = line_from(edge.y0.min(edge.y1));
+        let to = line_from(edge.y0.max(edge.y1)).min(lines);
+        if from >= to {
+            return None;
+        }
+        let height = edge.y1.abs_diff(edge.y0);
+        let across = edge.x1.abs_diff(edge.x0);
+        let down = (from * LINE + FIRST_LINE).abs_diff(edge.y0);
+        let (whole, rest) = divided(across, down, height);
+        let (whole_step, rest_step) = divided(across, LINE.unsigned_abs(), height);
+        Some(Self {
+            from,
+            to,
+            x0: edge.x0,
+            side: (edge.x1 - edge.x0).signum(),
+            direction: if edge.y1 > edge.y0 { 1 } else { -1 },
+            closing: edge.y1 < edge.y0,
+            whole,
+            rest,
+            whole_step,
+            rest_step,
+            height: i32::try_from(height).unwrap_or(i32::MAX),
+        })
+    }
+
+    fn x(&self) -> i32 {
+        self.x0 + self.side * self.whole
+    }
+
+    fn next_line(&mut self) {
+        if self.closing {
+            self.whole -= self.whole_step;
+            self.rest -= self.rest_step;
+            if self.rest < 0 {
+                self.whole -= 1;
+                self.rest += self.height;
+            }
+        } else {
+            self.whole += self.whole_step;
+            self.rest += self.rest_step;
+            if self.rest >= self.height {
+                self.whole += 1;
+                self.rest -= self.height;
+            }
+        }
+    }
+}
+
 /// Scanline fill with non-zero winding and vertical supersampling.
+///
+/// The edges are taken up as the scanlines reach them and let go where they
+/// end, so a line is compared with the few that cross it and not with the
+/// thousands a stroked curve is made of.
 fn fill(edges: &[Edge], size: i32) -> Coverage {
     let width = usize::try_from(size).unwrap_or(0);
     let mut alpha = vec![0_u8; width.saturating_mul(width)];
     // A whole pixel's worth of coverage, so the accumulator can be divided
     // once at the end rather than rounded on every span.
     let full = FIXED * SUB;
-    let mut accumulator = vec![0_i64; width];
-    let mut crossings: Vec<(i64, i32)> = Vec::new();
-    for row in 0..size {
+    let lines = size.saturating_mul(SUB);
+    let mut waiting: Vec<Crossing> = edges
+        .iter()
+        .filter_map(|edge| Crossing::new(edge, lines))
+        .collect();
+    waiting.sort_unstable_by_key(|crossing| crossing.from);
+    let mut waiting = waiting.into_iter().peekable();
+    let mut active: Vec<Crossing> = Vec::new();
+    let mut accumulator = vec![0_i32; width];
+    let mut crossings: Vec<(i32, i32)> = Vec::new();
+    let mut line = 0;
+    for row in alpha.chunks_exact_mut(width.max(1)) {
         accumulator.fill(0);
-        for sub in 0..SUB {
-            let y = i64::from(row) * FIXED + (sub * FIXED * 2 + FIXED) / (SUB * 2);
+        for _ in 0..SUB {
+            active.retain(|crossing| crossing.to > line);
+            while let Some(crossing) = waiting.next_if(|crossing| crossing.from == line) {
+                active.push(crossing);
+            }
             crossings.clear();
-            for edge in edges {
-                let (top, bottom) = (edge.y0.min(edge.y1), edge.y0.max(edge.y1));
-                if y < top || y >= bottom {
-                    continue;
-                }
-                let x = edge.x0 + (edge.x1 - edge.x0) * (y - edge.y0) / (edge.y1 - edge.y0);
-                crossings.push((x, if edge.y1 > edge.y0 { 1 } else { -1 }));
+            for crossing in &mut active {
+                crossings.push((crossing.x(), crossing.direction));
+                crossing.next_line();
             }
             crossings.sort_unstable();
             let mut winding = 0;
-            let mut span_start = 0_i64;
+            let mut span_start = 0_i32;
             for &(x, direction) in &crossings {
                 if winding == 0 {
                     span_start = x;
@@ -470,40 +645,35 @@ fn fill(edges: &[Edge], size: i32) -> Coverage {
                     add_span(&mut accumulator, span_start, x);
                 }
             }
+            line += 1;
         }
-        for (column, value) in accumulator.iter().enumerate() {
+        for (pixel, value) in row.iter_mut().zip(&accumulator) {
             let coverage = (value * 255 / full).clamp(0, 255);
-            let index = usize::try_from(row).unwrap_or(0) * width + column;
-            if let Some(pixel) = alpha.get_mut(index) {
-                *pixel = u8::try_from(coverage).unwrap_or(255);
-            }
+            *pixel = u8::try_from(coverage).unwrap_or(255);
         }
     }
     Coverage { size, alpha }
 }
 
 /// Adds one inside span, in fixed-point x, to a row of accumulators.
-fn add_span(accumulator: &mut [i64], from: i64, to: i64) {
+fn add_span(accumulator: &mut [i32], from: i32, to: i32) {
+    let end =
+        i32::try_from(accumulator.len()).map_or(i32::MAX, |width| width.saturating_mul(FIXED));
+    let (from, to) = (from.max(0), to.min(end));
     if to <= from {
         return;
     }
-    let last = i64::try_from(accumulator.len()).unwrap_or(0);
-    let first_pixel = (from / FIXED).max(0);
-    let last_pixel = ((to - 1) / FIXED).min(last - 1);
-    let mut pixel = first_pixel;
-    while pixel <= last_pixel {
-        let left = (pixel * FIXED).max(from);
-        let right = ((pixel + 1) * FIXED).min(to);
-        if right > left {
-            if let Some(value) = usize::try_from(pixel)
-                .ok()
-                .and_then(|index| accumulator.get_mut(index))
-            {
-                *value += right - left;
-            }
-        }
-        pixel += 1;
+    let pixel = |x: i32| usize::try_from(x / FIXED).unwrap_or(0);
+    let (first, last) = (pixel(from), pixel(to - 1));
+    if first == last {
+        accumulator[first] += to - from;
+        return;
     }
+    accumulator[first] += FIXED - from % FIXED;
+    for value in &mut accumulator[first + 1..last] {
+        *value += FIXED;
+    }
+    accumulator[last] += (to - 1) % FIXED + 1;
 }
 
 /// The geometry of one glyph.
@@ -1399,5 +1569,179 @@ mod sheet {
         out.extend_from_slice(&pixels);
         std::fs::write(&path, out).unwrap();
         println!("{} glyphs written to {}", Glyph::ALL.len(), path.display());
+    }
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::{divided, fill, scaled, Coverage, Edge, UNITS};
+
+    const FIXED: i64 = super::FIXED as i64;
+    const SUB: i64 = super::SUB as i64;
+
+    /// The fill as it was first written: every edge against every scanline,
+    /// with the division done for each, and all of it in 64 bits.
+    fn fill_line_by_line(edges: &[Edge], size: i32) -> Coverage {
+        let width = usize::try_from(size).unwrap_or(0);
+        let mut alpha = vec![0_u8; width.saturating_mul(width)];
+        // A whole pixel's worth of coverage, so the accumulator can be divided
+        // once at the end rather than rounded on every span.
+        let full = FIXED * SUB;
+        let mut accumulator = vec![0_i64; width];
+        let mut crossings: Vec<(i64, i32)> = Vec::new();
+        for row in 0..size {
+            accumulator.fill(0);
+            for sub in 0..SUB {
+                let y = i64::from(row) * FIXED + (sub * FIXED * 2 + FIXED) / (SUB * 2);
+                crossings.clear();
+                for edge in edges {
+                    let edge = Wide::of(edge);
+                    let (top, bottom) = (edge.y0.min(edge.y1), edge.y0.max(edge.y1));
+                    if y < top || y >= bottom {
+                        continue;
+                    }
+                    let x = edge.x0 + (edge.x1 - edge.x0) * (y - edge.y0) / (edge.y1 - edge.y0);
+                    crossings.push((x, if edge.y1 > edge.y0 { 1 } else { -1 }));
+                }
+                crossings.sort_unstable();
+                let mut winding = 0;
+                let mut span_start = 0_i64;
+                for &(x, direction) in &crossings {
+                    if winding == 0 {
+                        span_start = x;
+                    }
+                    winding += direction;
+                    if winding == 0 {
+                        add_span(&mut accumulator, span_start, x);
+                    }
+                }
+            }
+            for (column, value) in accumulator.iter().enumerate() {
+                let coverage = (value * 255 / full).clamp(0, 255);
+                let index = usize::try_from(row).unwrap_or(0) * width + column;
+                if let Some(pixel) = alpha.get_mut(index) {
+                    *pixel = u8::try_from(coverage).unwrap_or(255);
+                }
+            }
+        }
+        Coverage { size, alpha }
+    }
+
+    struct Wide {
+        x0: i64,
+        y0: i64,
+        x1: i64,
+        y1: i64,
+    }
+
+    impl Wide {
+        fn of(edge: &Edge) -> Self {
+            Self {
+                x0: edge.x0.into(),
+                y0: edge.y0.into(),
+                x1: edge.x1.into(),
+                y1: edge.y1.into(),
+            }
+        }
+    }
+
+    fn add_span(accumulator: &mut [i64], from: i64, to: i64) {
+        let last = i64::try_from(accumulator.len()).unwrap();
+        for pixel in (from / FIXED).max(0)..last {
+            let left = (pixel * FIXED).max(from);
+            let right = ((pixel + 1) * FIXED).min(to);
+            if right > left {
+                accumulator[usize::try_from(pixel).unwrap()] += right - left;
+            }
+        }
+    }
+
+    fn edges(count: usize, size: i32, seed: &mut u64) -> Vec<Edge> {
+        // Closed shapes, reaching past every side of the icon.
+        let reach = i64::from(size) * FIXED * 2;
+        let mut next = || {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            let at = i64::try_from(*seed % u64::try_from(reach).unwrap()).unwrap() - reach / 4;
+            i32::try_from(at).unwrap()
+        };
+        let mut edges = Vec::new();
+        for _ in 0..count {
+            let mut points: Vec<(i32, i32)> = (0..4).map(|_| (next(), next())).collect();
+            if points[0].0 % 3 == 0 {
+                // Upright, short and grazing edges too.
+                points[1].0 = points[0].0;
+                points[2].1 = points[1].1 + 1;
+            }
+            for at in 0..points.len() {
+                let ((x0, y0), (x1, y1)) = (points[at], points[(at + 1) % points.len()]);
+                if y0 != y1 {
+                    edges.push(Edge { x0, y0, x1, y1 });
+                }
+            }
+        }
+        edges
+    }
+
+    #[test]
+    fn arithmetic_in_32_bits_gives_what_64_bits_would() {
+        for size in (1..400).chain([1_000, 5_000, 46_000, 4_000_000]) {
+            for value in (-600..1_700).step_by(7) {
+                let wide = i64::from(value) * i64::from(size) * FIXED / i64::from(UNITS);
+                assert_eq!(scaled(value, size), i32::try_from(wide).unwrap());
+            }
+        }
+        let mut seed = 0x51f1_5e3d_9e37_79b9_u64;
+        for round in 0..200_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            // Some of these fit in 32 bits once multiplied and some do not.
+            let bits = 10 + round % 13;
+            let one = u32::try_from(seed & ((1 << bits) - 1)).unwrap();
+            let by = 1 + u32::try_from((seed >> 24) & ((1 << bits) - 1)).unwrap();
+            let other = u32::try_from((seed >> 48) % u64::from(by)).unwrap();
+            let product = u64::from(one) * u64::from(other);
+            let expected = (
+                i32::try_from(product / u64::from(by)).unwrap(),
+                i32::try_from(product % u64::from(by)).unwrap(),
+            );
+            assert_eq!(divided(one, other, by), expected);
+        }
+    }
+
+    #[test]
+    fn edges_followed_down_cross_where_dividing_says_they_do() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15;
+        for size in [1, 2, 7, 24, 61, 96, 230] {
+            for count in [0, 1, 2, 9, 40] {
+                for _ in 0..12 {
+                    let edges = edges(count, size, &mut seed);
+                    assert_eq!(fill(&edges, size), fill_line_by_line(&edges, size));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_icon_is_drawn_as_it_was() {
+        use super::{shapes, Path, Shape};
+        use crate::Glyph;
+        let mut drawn = 0;
+        for glyph in Glyph::ALL {
+            for size in [18, 44, 96] {
+                let edges = super::edges_of(&shapes(glyph), size);
+                assert_eq!(
+                    fill(&edges, size),
+                    fill_line_by_line(&edges, size),
+                    "{glyph:?}"
+                );
+                drawn += edges.len();
+            }
+        }
+        assert!(drawn > 10_000);
+        let dot = [Shape::Fill(Path::new())];
+        assert!(super::render(&dot, 5).alpha.iter().all(|alpha| *alpha == 0));
     }
 }
