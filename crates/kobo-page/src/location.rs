@@ -276,6 +276,21 @@ pub fn inside(vm: &mut Vm) -> (usize, usize) {
     let s = steps(vm, None);
     (s.at, s.list.len())
 }
+/// The addresses that the page had after each of its steps from one on to
+/// another, for whoever hears of them only once they have all been made.
+pub fn passed(vm: &mut Vm, from: usize, to: usize) -> Vec<String> {
+    let s = steps(vm, None);
+    let own = s.list.iter().enumerate().filter(|x| x.1 .0.is_none());
+    let own: Vec<_> = own.map(|(k, x)| (k + 1, &x.1, &x.2)).collect();
+    let at = |k: usize| {
+        // A step of a frame leaves the address of the page as it is.
+        let last = own.iter().rev().find(|x| x.0 <= k).map(|x| x.2);
+        last.or(own.first().map(|x| x.1))
+    };
+    (from..to)
+        .filter_map(|k| at(k).map(|p| p.borrow().url.clone()))
+        .collect()
+}
 /// Goes back or forward within the page. What is left over of `by` leads out
 /// of it; zero when it does not.
 pub fn travel(vm: &mut Vm, by: i32) -> Res<i32> {
