@@ -969,39 +969,13 @@ pub fn edit(vm: &mut Vm, edit: &Edit, by_script: bool) -> Res<bool> {
     };
     let typing = matches!(edit, Edit::Text(_));
     crate::undo::before_edit(vm, host, typing);
-    let dom = &mut page(vm).dom;
-    let mut at = start;
-    if start != end {
-        at = erase(dom, host, start, end);
-    }
-    let copied = match edit {
-        Edit::Paste(_, Some(html)) if rich => fragment_for(dom, host, at, html),
-        _ => None,
+    // A key that takes a letter away finds out itself what is to go.
+    let one = matches!(edit, Edit::Delete { unit: Unit::Char, .. });
+    let range = match place(vm) {
+        Some((_, a, b)) if one => (a, b),
+        _ => (start, end),
     };
-    match edit {
-        Edit::Paste(..) if copied.is_some() => {
-            if let Some(f) = copied {
-                at = crate::commands::put(dom, at, f);
-            }
-        }
-        Edit::Text(t) | Edit::Paste(t, _) => {
-            for (i, line) in lines(t).iter().enumerate() {
-                if i > 0 {
-                    at = insert_break(dom, host, at);
-                }
-                if !line.is_empty() {
-                    at = insert_text(dom, at, line);
-                }
-            }
-        }
-        Edit::Paragraph => at = insert_paragraph(dom, host, at),
-        Edit::Line => at = insert_break(dom, host, at),
-        Edit::Delete { .. } | Edit::Cut => {}
-    }
-    if !matches!(edit, Edit::Paste(..)) {
-        keep_space(dom, host, at);
-    }
-    crate::selection::mark(vm, at, at);
+    crate::commands::write(vm, host, range, edit);
     settle(vm)?;
     crate::undo::after_edit(vm, host, typing);
     told(vm, host, input, data, transfer)?;
