@@ -258,6 +258,14 @@ pub fn lost(vm: &mut Vm, address: &str) -> bool {
     }
     !all.is_empty()
 }
+/// Whether it is known that a picture cannot be shown.
+pub fn has_failed(p: &Page, n: NodeId) -> bool {
+    image_of(p, n).is_some_and(|i| match i.phase {
+        Phase::Broken => true,
+        Phase::Done => crate::scene::pictures::is_broken(p, &i.url),
+        _ => false,
+    })
+}
 /// The words that stand for a picture that has failed or was never named.
 /// While one is on its way its place stays empty.
 pub fn words_for(p: &Page, n: NodeId) -> Option<String> {
@@ -494,28 +502,29 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
     settle_ready(vm, n);
     drop_decoding(vm, n);
     measure(vm, n, false);
-    if let Some((url, density)) = chosen(vm, n) {
-        if !url.is_empty() {
-            if let Some(url) = full(vm, n, &url) {
-                let known = images(vm).seen.get(&url).copied();
-                if let Some(size) = known {
-                    let i = images(vm).all.entry(n).or_default();
-                    i.turn += 1;
-                    i.is_filing = false;
-                    (i.phase, i.url, i.size, i.density) = (Phase::Done, url, size, density);
-                    i.before = None;
-                    release(vm, n);
-                    tell_later(vm, n, true);
-                    return Ok(());
-                }
-            }
+    let next = chosen(vm, n).filter(|c| !c.0.is_empty());
+    let has_next = next.is_some();
+    let next = next.and_then(|(url, density)| Some((full(vm, n, &url)?, density)));
+    if let Some((url, density)) = next {
+        let known = images(vm).seen.get(&url).copied();
+        if let Some(size) = known {
+            let i = images(vm).all.entry(n).or_default();
+            i.turn += 1;
+            i.is_filing = false;
+            (i.phase, i.url, i.size, i.density) = (Phase::Done, url, size, density);
+            i.before = None;
+            release(vm, n);
+            tell_later(vm, n, true);
+            return Ok(());
         }
     }
     let i = images(vm).all.entry(n).or_default();
     i.turn += 1;
     i.is_filing = false;
     let turn = i.turn;
-    i.before = i.shown().map(|(url, d, size)| (url.to_string(), d, size));
+    // Without an address there is nothing to wait for.
+    let before = i.shown().filter(|_| has_next);
+    i.before = before.map(|(url, d, size)| (url.to_string(), d, size));
     i.phase = Phase::Looking;
     hold(vm, n);
     let node = wrap(vm, n);
@@ -905,17 +914,19 @@ fn tell(vm: &mut Vm, n: NodeId, good: bool) {
 }
 /// Whether nobody hears of a picture before all of its file is there. A script
 /// that has made one without a place in the document is about to draw it, and
-/// it would draw nothing. One in the document is seen as soon as it can be, and
-/// a page of a reader does not wait for the rest of all of them.
+/// it would draw nothing, and so it is with one in the document that nobody
+/// sees. Any other is seen as soon as it can be, and a page of a reader does
+/// not wait for the rest of all of them.
 fn awaits_file(vm: &mut Vm, n: NodeId) -> bool {
     let is_apart = !page(vm).dom.node(n).connected;
-    if !is_apart && !cfg!(feature = "large") {
-        return false;
-    }
     let Some(url) = images(vm).all.get(&n).map(|i| i.url.clone()) else {
         return false;
     };
-    let waits = crate::scene::pictures::is_coming(vm, &url, is_apart);
+    let is_seen = |vm: &mut Vm| {
+        crate::css::is_shown(vm, n) && crate::css::value(vm, n, "visibility") == "visible"
+    };
+    let waits = crate::scene::pictures::is_coming(vm, &url, is_apart)
+        && (is_apart || cfg!(feature = "large") || !is_seen(vm));
     if let Some(i) = images(vm).all.get_mut(&n) {
         i.is_filing = waits;
     }
@@ -1136,6 +1147,54 @@ mod tests {
         p.eval("a.src = '/none'; a.removeAttribute('src')").unwrap();
         p.run(Duration::from_millis(100));
         assert_eq!(p.eval("a.naturalWidth + a.currentSrc").unwrap(), "0");
+    }
+    #[test]
+    fn a_picture_that_nobody_sees_is_told_of_once_all_of_it_is_there_to_be_drawn() {
+        struct Black;
+        impl crate::scene::pictures::Decoder for Black {
+            fn decode(
+                &mut self,
+                _: &str,
+                _: Option<&[u8]>,
+                size: [u32; 2],
+                _: bool,
+            ) -> Option<kobo_paint::scene::Image> {
+                let rgba = [0, 0, 0, 255].repeat((size[0] * size[1]) as usize).into();
+                Some(kobo_paint::scene::Image { size, rgba })
+            }
+        }
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let desk = Rc::new(RefCell::new(Desk::default()));
+        let mut p = LivePage::new("https://a.test/", options, Box::new(Slow(desk.clone())));
+        p.set_decoder(Box::new(Black));
+        p.read(
+            "<!DOCTYPE html><script>var told = [];</script>
+             <img src=/seen onload='told.push(\"seen\")'>
+             <img src=/apart onload='told.push(\"apart\")' style='display:none'>",
+        );
+        p.end();
+        p.run(Duration::from_millis(100));
+        // The start of a file, which says how large the picture is.
+        let mut head = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        head.extend([0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0]);
+        head.resize(1000, 0);
+        let asked: Vec<_> = desk.borrow().asked.iter().map(|a| a.0).collect();
+        for id in &asked {
+            let data = Arrival::Data(head.clone());
+            desk.borrow_mut().came.push_back((*id, data));
+        }
+        p.run(Duration::from_millis(100));
+        let soon = p.eval("told.join()").unwrap();
+        assert_eq!(soon, "seen");
+        for id in asked {
+            desk.borrow_mut().came.push_back((id, Arrival::Done));
+        }
+        p.run(Duration::from_millis(100));
+        assert_eq!(p.eval("told.sort().join()").unwrap(), "apart,seen");
     }
     #[test]
     fn a_lazy_picture_of_the_first_screen_is_asked_for_as_soon_as_that_is_there() {
