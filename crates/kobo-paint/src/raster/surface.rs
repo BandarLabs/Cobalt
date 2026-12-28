@@ -68,6 +68,10 @@ pub enum Paint<'a, const N: usize> {
 #[derive(Clone, Debug)]
 pub struct Clip {
     pub area: Area,
+    /// The same if all of the window is painted. What takes its pixels from
+    /// others around them is made for this, so that a part of a window looks as
+    /// it does in the whole.
+    pub all: Area,
     pub shapes: Vec<Rc<Spans>>,
 }
 

@@ -104,6 +104,22 @@ enum Checks {
             for i in 1...8 { b.page.mouseDragged(with: at(n(1) + (n(3) - n(1)) * Double(i) / 8, n(2) + (n(4) - n(2)) * Double(i) / 8, .leftMouseDragged)) }
             b.page.mouseUp(with: at(n(3), n(4), .leftMouseUp))
             then("ok")
+        case "pull":
+            // The same as a hand does it, in so many milliseconds.
+            let count = max(Int(n(5) / 8), 1), number = win.windowNumber
+            func put(_ i: Int, _ kind: NSEvent.EventType) {
+                let part = Double(i) / Double(count)
+                let p = b.page.convert(NSPoint(x: n(1) + (n(3) - n(1)) * part, y: n(2) + (n(4) - n(2)) * part), to: nil)
+                let e = NSEvent.mouseEvent(with: kind, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: number, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                switch kind {
+                case .leftMouseDown: b.page.mouseDown(with: e)
+                case .leftMouseUp: b.page.mouseUp(with: e)
+                default: b.page.mouseDragged(with: e)
+                }
+            }
+            put(0, .leftMouseDown)
+            for i in 1...count { DispatchQueue.main.asyncAfter(deadline: .now() + 0.008 * Double(i)) { put(i, .leftMouseDragged) } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.008 * Double(count + 2)) { put(count, .leftMouseUp); then("ok") }
         case "type":
             // Into whatever has the keys, a letter at a time.
             for c in w.dropFirst().joined(separator: " ") { (win.firstResponder as? NSTextView)?.insertText(String(c), replacementRange: NSRange(location: NSNotFound, length: 0)) }

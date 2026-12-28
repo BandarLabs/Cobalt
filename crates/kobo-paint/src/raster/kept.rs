@@ -7,6 +7,9 @@
 use super::area::Area;
 use super::picture::Patch;
 use crate::scene::Image;
+use std::any::Any;
+use std::ops::Range;
+use std::rc::{Rc, Weak};
 
 /// So many bytes may be kept, which is a screen full of photos, twice.
 const ROOM: usize = 3 << 20;
@@ -21,10 +24,11 @@ pub struct Key {
     planes: usize,
     pixelated: bool,
 }
-impl Key {
+impl Kept {
     /// `None` where it is not worth the while: to know a picture again all of
     /// it has to be looked at.
-    pub fn new<const N: usize>(
+    pub fn key<const N: usize>(
+        &mut self,
         image: &Image,
         to: Area,
         seen: Area,
@@ -40,11 +44,9 @@ impl Key {
             |y: i32, more: f64| ((f64::from(y - to.top) * ratio + more).max(0.0) as usize).min(h);
         let (first, last) = (row(seen.top, -4.0), row(seen.bottom, 5.0));
         let line = w.checked_mul(image.each()?)?;
-        let rows = image
-            .rgba
-            .get(first.checked_mul(line)?..last.checked_mul(line)?)?;
+        let rows = first.checked_mul(line)?..last.checked_mul(line)?;
         Some(Key {
-            content: digest(rows),
+            content: self.content(&image.rgba, rows)?,
             size: image.size,
             to: [to.width(), to.height()],
             part: [
@@ -57,6 +59,25 @@ impl Key {
             pixelated,
         })
     }
+    /// The number of some bytes of a picture. Of a large one it is known from
+    /// the last time, as reading all of them takes longer than painting a part.
+    fn content(&mut self, all: &Rc<[u8]>, rows: Range<usize>) -> Option<u64> {
+        let bytes = all.get(rows.clone())?;
+        if bytes.len() < 1 << 16 {
+            return Some(digest(bytes));
+        }
+        // Nothing else gets to be at its place as long as it is known here.
+        let is_it = |r: &&Read| std::ptr::addr_eq(r.of.as_ptr(), Rc::as_ptr(all)) && r.rows == rows;
+        if let Some(r) = self.read.iter().find(is_it) {
+            return Some(r.number);
+        }
+        let number = digest(bytes);
+        let of = Rc::downgrade(all);
+        self.read.push(Read { of, rows, number });
+        Some(number)
+    }
+}
+impl Key {
     /// The same for a drawing.
     pub fn of_drawing<const N: usize>(svg: &str, to: Area, seen: Area) -> Option<Key> {
         let part = seen.moved(-to.left, -to.top);
@@ -89,19 +110,31 @@ fn digest(b: &[u8]) -> u64 {
 
 struct One {
     key: Key,
-    color: Vec<u8>,
-    alpha: Option<Vec<u8>>,
-    is_used: bool,
+    /// A [`Patch`] of as many planes as the key says.
+    patch: Box<dyn Any>,
+    bytes: usize,
+    /// For how many screens there was no use for it.
+    unused: u32,
+}
+/// Bytes of a picture that were read.
+struct Read {
+    of: Weak<[u8]>,
+    rows: Range<usize>,
+    number: u64,
 }
 pub struct Kept {
     all: Vec<One>,
     room: usize,
+    stay: u32,
+    read: Vec<Read>,
 }
 impl Default for Kept {
     fn default() -> Self {
         Kept {
             all: Vec::new(),
             room: ROOM,
+            stay: 1,
+            read: Vec::new(),
         }
     }
 }
@@ -109,33 +142,43 @@ impl Kept {
     pub fn set_room(&mut self, bytes: usize) {
         self.room = bytes;
     }
+    pub fn set_stay(&mut self, screens: u32) {
+        self.stay = screens;
+    }
     pub fn find<const N: usize>(&mut self, key: &Key, area: Area) -> Option<Patch<N>> {
         let one = self.all.iter_mut().find(|o| o.key == *key)?;
-        one.is_used = true;
-        let pixels = one.color.chunks_exact(N);
-        Some(Patch {
-            area,
-            color: pixels.map(|p| std::array::from_fn(|i| p[i])).collect(),
-            alpha: one.alpha.clone(),
-        })
+        one.unused = 0;
+        let patch = one.patch.downcast_ref::<Patch<N>>()?.clone();
+        Some(Patch { area, ..patch })
     }
     pub fn add<const N: usize>(&mut self, key: Key, p: &Patch<N>) {
-        let bytes = |o: &One| o.color.len() + o.alpha.as_ref().map_or(0, Vec::len);
-        let more = p.color.len() * (N + usize::from(p.alpha.is_some()));
-        let have: usize = self.all.iter().map(bytes).sum();
-        if have + more <= self.room {
+        let bytes = p.color.len() * (N + usize::from(p.alpha.is_some()));
+        if bytes > self.room {
+            return;
+        }
+        let mut have: usize = self.all.iter().map(|o| o.bytes).sum();
+        // Those of the last screen may be wanted again for this one.
+        while have + bytes > self.room {
+            let old = self.all.iter().enumerate().filter(|(_, o)| o.unused > 1);
+            let Some((n, _)) = old.max_by_key(|(_, o)| o.unused) else {
+                break;
+            };
+            have -= self.all.swap_remove(n).bytes;
+        }
+        if have + bytes <= self.room {
             self.all.push(One {
                 key,
-                color: p.color.as_flattened().to_vec(),
-                alpha: p.alpha.clone(),
-                is_used: true,
+                patch: Box::new(p.clone()),
+                bytes,
+                unused: 0,
             });
         }
     }
     /// Lets go of what the screen that is done had no use for.
     pub fn next(&mut self) {
-        self.all.retain(|o| o.is_used);
-        self.all.iter_mut().for_each(|o| o.is_used = false);
+        self.all.retain(|o| o.unused < self.stay);
+        self.all.iter_mut().for_each(|o| o.unused += 1);
+        self.read.retain(|r| r.of.strong_count() > 0);
     }
 }
 
@@ -150,13 +193,18 @@ mod tests {
             size: [80, 80],
             rgba: vec![v; 80 * 80 * 4].into(),
         };
-        let key = |v: u8| Key::new::<1>(&image(v), area, area, false).expect("it is large enough");
+        let key = |v: u8| {
+            let key = Kept::default().key::<1>(&image(v), area, area, false);
+            key.expect("it is large enough")
+        };
         let made = |v: u8| Patch::<1>::scaled(&image(v), area, area, false).expect("a picture");
         let mut kept = Kept::default();
         kept.add(key(7), &made(7));
         assert!(kept.find::<1>(&key(8), area).is_none());
         let again = kept.find::<1>(&key(7), area).expect("it is kept");
         assert_eq!(again.color, made(7).color);
+        let twice = kept.find::<1>(&key(7), area).expect("it is kept");
+        assert!(std::rc::Rc::ptr_eq(&again.color, &twice.color));
         kept.next();
         assert!(kept.find::<1>(&key(7), area).is_some());
         kept.next();

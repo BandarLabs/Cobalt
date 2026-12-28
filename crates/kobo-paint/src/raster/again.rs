@@ -16,7 +16,7 @@ use super::area::{whole, Area, Space};
 use super::bands::places;
 use super::{blur, border, budget, order, shadow, Bands, Painter, Part, Pixels, Window, FINE};
 use crate::fonts::FontBook;
-use crate::scene::{Brush, Glyph, Image, Item, Layer, Letters, Scene};
+use crate::scene::{Brush, Glyph, Item, Layer, Letters, Scene};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -353,25 +353,14 @@ fn indivisible(item: &Item, space: &Space, rows: &Range<i32>, high: i32, out: &m
             }
         }
         Item::Border { .. } => {}
-        // One that is not soft is a box like any other.
-        Item::Shadow { blur, .. } if *blur <= 0.0 => {}
-        Item::Image {
-            image,
-            to,
-            repeats: [false, false],
-            ..
-        } if is_as_large(image, to, space) => {}
+        // These are made for the whole window, whatever part of it is painted.
+        Item::Shadow { .. } | Item::Image { .. } | Item::Drawing { .. } | Item::Tiles { .. } => {}
         Item::Glass { blur, .. } => {
             let far = shadow::reach(blur * space.even()) + 2;
             out.push((rows.start - far..rows.end + far, None));
         }
         _ => out.push((rows.clone(), None)),
     }
-}
-/// Whether each pixel of a picture is one of the screen.
-fn is_as_large(image: &Image, to: &crate::scene::Rect, space: &Space) -> bool {
-    let area = space.snap(to);
-    image.size == [area.width() as u32, area.height() as u32]
 }
 
 /// The rows that are not what they were.
@@ -603,7 +592,7 @@ fn known((old, last): (&[Shown], &Scene), (shown, scene): (&[Shown], &Scene)) ->
 mod tests {
     use super::*;
     use crate::raster::Blend;
-    use crate::scene::{Color, DropShadow, LineStyle, Rect, Run, Shape, Stick};
+    use crate::scene::{Color, DropShadow, Image, LineStyle, Rect, Run, Shape, Stick};
 
     /// Any row of numbers does, as long as it is the same one each time.
     struct Dice(u64);
@@ -1014,6 +1003,68 @@ mod tests {
         let part: f32 = (1..=most).map(|seed| try_from(seed * 7919, 30)).sum();
         let part = part / most as f32;
         assert!(part < 0.75, "{part}");
+    }
+    /// A bar that grows beside a board with a soft edge and pictures on it.
+    #[test]
+    fn what_changes_over_a_shadow_and_a_picture_brings_in_neither() {
+        let shape = |at: [f32; 2], size: [f32; 2]| Shape {
+            rect: Rect { at, size },
+            radii: [[6.0; 2]; 4],
+        };
+        let board = shape([20.0, 20.0], [300.0, 160.0]);
+        let scene = |long: f32| {
+            let items = vec![
+                Item::Shadow {
+                    shape: board.clone(),
+                    offset: [0.0, 2.0],
+                    blur: 12.0,
+                    spread: 0.0,
+                    color: Color([0, 0, 0, 90]),
+                    inset: false,
+                },
+                Item::Image {
+                    image: Image {
+                        size: [30, 40],
+                        rgba: (0..30 * 40 * 4).map(|i| (i / 5) as u8).collect(),
+                    },
+                    to: board.rect,
+                    shown: board.clone(),
+                    repeats: [false; 2],
+                    pixelated: false,
+                },
+                Item::Fill {
+                    shape: shape([200.0, 100.0], [long, 10.0]),
+                    brush: Brush::Solid(Color([0, 90, 200, 255])),
+                },
+            ];
+            Rc::new(Scene {
+                size: [400.0, 200.0],
+                ground: Color([255; 4]),
+                items,
+                ..Scene::default()
+            })
+        };
+        let [old, new] = [40.0, 41.0].map(scene);
+        let window = Window {
+            top: 0.0,
+            width: 400,
+            height: 200,
+            scale: 1.0,
+            fixed: true,
+            stuck: true,
+            color: true,
+        };
+        let [was, is] = [&old, &new].map(|s| Bands::of(s));
+        let parts = parts_that_differ((&old, &was), (&new, &is), window);
+        let parts = parts.expect("most of it is as it was");
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        let [l, t, r, b] = parts[0];
+        assert!(l >= 195 && r <= 250 && t >= 95 && b <= 115, "{parts:?}");
+        let (fonts, mut painter) = (FontBook::new(), Painter::new());
+        let whole = painter.paint(&new, &is, &fonts, window).data;
+        let part = painter.paint_part(&new, &is, &fonts, window, parts[0]);
+        let row = |y: i32| &whole[((y * 400 + l) * 3) as usize..((y * 400 + r) * 3) as usize];
+        assert_eq!(part, (t..b).flat_map(row).copied().collect::<Vec<_>>());
     }
     /// A line of text at the left would take in its whole height, and with that
     /// the rule under it, from one side to the other.
