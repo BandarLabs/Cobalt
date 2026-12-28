@@ -179,6 +179,7 @@ impl Dice {
                     .into()
             }),
             blur: if self.is(4) { self.number() } else { 0.0 },
+            apart: self.is(4),
             shadow: self.is(4).then(|| DropShadow {
                 offset: self.numbers(),
                 sigma: self.number(),

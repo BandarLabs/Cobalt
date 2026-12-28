@@ -15,7 +15,11 @@ const MANY: usize = 100;
 /// Pixels are looked through by squares of this size.
 const TILE: usize = 16;
 /// The most pixels that are painted on this way.
-const LARGEST: usize = 2_000_000;
+const LARGEST: usize = if cfg!(feature = "large") {
+    40_000_000
+} else {
+    2_000_000
+};
 /// How often one line may look at a pixel, all in all. That is a hundred times
 /// what a map needs and takes a slow device some seconds. The rest of such a
 /// line is left out, or a page could hold it up for as long as it likes.
@@ -287,7 +291,7 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 }
 /// How many straight pieces a bow is made of, for one that nobody can tell
 /// from it.
-fn steps(points: &[[f32; 2]], by: f32) -> u32 {
+pub(crate) fn steps(points: &[[f32; 2]], by: f32) -> u32 {
     let bent = points.windows(3).map(|p| {
         let d = [0, 1].map(|k| p[0][k] - 2.0 * p[1][k] + p[2][k]);
         d[0].hypot(d[1])

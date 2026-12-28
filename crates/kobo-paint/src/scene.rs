@@ -131,6 +131,22 @@ impl Image {
     }
 }
 
+/// A decoded picture that can go from one thread to another, which an [`Image`]
+/// cannot. Its bytes are those that an image has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loose {
+    pub size: [u32; 2],
+    pub rgba: Vec<u8>,
+}
+impl From<Loose> for Image {
+    fn from(l: Loose) -> Image {
+        Image {
+            size: l.size,
+            rgba: l.rgba.into(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineStyle {
     #[default]
@@ -491,6 +507,8 @@ pub struct Layer {
     pub mask: Option<Rc<[Item]>>,
     /// How it is mixed with what is behind it.
     pub blend: Blend,
+    /// What is in it mixes with nothing that is behind it.
+    pub apart: bool,
     /// Moves along when the page is scrolled past it.
     pub stick: Option<Stick>,
 }

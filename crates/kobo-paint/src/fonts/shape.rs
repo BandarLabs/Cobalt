@@ -2,11 +2,11 @@
 
 use super::matching::holds;
 use super::matching::Span;
-use super::{bundled, formula, signs, Bytes, Shelf, Style, WORDS};
+use super::{bundled, formula, letters, signs, Bytes, Shelf, Style, WORDS};
 use kobo_flow::clusters::{self, is_emoji, is_half_flag};
 use kobo_flow::text::draw_near;
 use rustybuzz::script::COMMON;
-use rustybuzz::ttf_parser::Tag;
+use rustybuzz::ttf_parser::{GlyphId, Tag};
 use rustybuzz::{Direction, Script, ShapePlan, UnicodeBuffer};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -755,30 +755,55 @@ fn shape(
         // Something that is not seen, and that the face does not have. It is
         // as if it were not there.
         let is_lost = info.glyph_id == 0 && first.is_some_and(follows);
-        // A number stands in the middle of its room.
-        let numbers = style.candidates[item.candidate].numbers * shrink;
-        if numbers > 0.0 && first.is_some_and(|c| c.is_ascii_digit()) {
-            let own = face.glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(info.glyph_id as u16));
-            let own = f32::from(own.unwrap_or(0)) * em;
-            out.push(Mark {
-                id: info.glyph_id as u16,
-                at: [x + (numbers - own) / 2.0, 0.0],
-                ends: 1,
-                blank: info.glyph_id == 0,
-            });
-            x += numbers;
-            continue;
-        }
+        let is_last = next != Some(info.cluster);
+        let last = k.checked_sub(1).map(|k| infos[k].cluster);
+        let from = &style.candidates[item.candidate];
+        // Letters that have grown together share their room. Those that come in
+        // several shapes, or go to the left, are none of the ones it is known for.
+        let is_alone = is_last && last != Some(info.cluster) && direction == Direction::LeftToRight;
+        let room = from.room.as_ref().filter(|_| is_alone);
+        let room = room.and_then(|r| {
+            let of = &text[info.cluster as usize..next.map_or(text.len(), |n| n as usize)];
+            let all = of.chars().filter(|&c| !follows(c)).map(|c| r.of(c));
+            let own = face.glyph_hor_advance(GlyphId(info.glyph_id as u16));
+            let own = i32::from(own?);
+            // Two small letters keep their distance in nearly every family.
+            let after = next.and_then(|n| text[n as usize..].chars().next());
+            let is_small = |c: Option<char>| c.is_none_or(char::is_lowercase);
+            let draws_near = r.kerned && !(is_small(first) && is_small(after));
+            let nearer = if draws_near { p.x_advance - own } else { 0 };
+            Some((
+                all.sum::<Option<f32>>()? * shrink,
+                own as f32 * em,
+                nearer as f32 * em,
+            ))
+        });
+        // A sign that the family does not have is as wide as where it comes from
+        // elsewhere, unless the page asks for a picture of it.
+        let sign = || {
+            let wide = letters::sign(first?, style.interface)? * shrink;
+            let own = f32::from(face.glyph_hor_advance(GlyphId(info.glyph_id as u16))?) * em;
+            Some((wide, own, 0.0))
+        };
+        let is_picture = item.candidate == style.pictures;
+        let is_sign = room.is_none() && from.stands_in && is_alone && !is_picture;
+        let room = room.or_else(|| sign().filter(|_| is_sign));
+        // A letter stands in the middle of its room.
+        let (before, advance) = room.map_or_else(
+            || {
+                let apart = if is_last { from.apart * shrink } else { 0.0 };
+                (0.0, p.x_advance as f32 * em + apart)
+            },
+            |(room, own, nearer)| ((room - own) / 2.0, room + nearer),
+        );
         out.push(Mark {
             id: info.glyph_id as u16,
-            at: [x + p.x_offset as f32 * em, -p.y_offset as f32 * em],
-            ends: u8::from(next != Some(info.cluster) && !first.is_some_and(follows)),
+            at: [x + before + p.x_offset as f32 * em, -p.y_offset as f32 * em],
+            ends: u8::from(is_last && !first.is_some_and(follows)),
             blank: first.is_some_and(|c| is_space(c) || is_unseen(c)) || info.glyph_id == 0,
         });
         if !is_lost {
-            let is_last = next != Some(info.cluster);
-            let apart = style.candidates[item.candidate].apart * shrink;
-            x += p.x_advance as f32 * em + if is_last { apart } else { 0.0 };
+            x += advance;
             let second = text[info.cluster as usize..].chars().nth(1);
             if let (Some(a), Some(b)) = (first, second.filter(|_| !leftward)) {
                 if draw_near(a, b) {

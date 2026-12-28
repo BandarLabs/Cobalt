@@ -32,7 +32,9 @@ pub fn of_header(value: &str) -> Option<&'static str> {
 /// The policy of the page itself: the server's, or that of the last
 /// `<meta name=referrer>`.
 pub fn of_page(vm: &mut Vm) -> &'static str {
-    let p = page(vm);
+    in_page(page(vm))
+}
+pub fn in_page(p: &crate::page::Page) -> &'static str {
     let mut policy = p
         .options
         .headers

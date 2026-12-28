@@ -72,7 +72,7 @@ pub static DOCUMENT: Interface = Interface {
         op("createProcessingInstruction", 2, create_instruction),
         op("createAttribute", 1, create_attribute),
         op("createAttributeNS", 2, create_attribute_ns),
-        op("createEvent", 1, create_event),
+        op("createEvent", 1, crate::as_owner!(create_event)),
         op("createTreeWalker", 1, crate::traversal::create).with(0),
         op("createNodeIterator", 1, crate::traversal::create).with(1),
         op("createRange", 0, crate::range::create_range),

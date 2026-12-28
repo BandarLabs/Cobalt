@@ -115,6 +115,21 @@ impl Names {
         (lookup, true)
     }
 
+    /// Puts the address that somebody has just been connected to in front of
+    /// the others, so that the next does not try those that lead nowhere again.
+    pub fn prefer(&self, key: &HostPort, address: SocketAddr) {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(lookup) = known.as_ref().and_then(|known| known.get(key)) else {
+            return;
+        };
+        let mut answer = lookup.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Ok(addresses)) = answer.as_mut() {
+            if let Some(at) = addresses.iter().position(|known| *known == address) {
+                addresses[..=at].rotate_right(1);
+            }
+        }
+    }
+
     pub fn forget(&self, key: &HostPort) {
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(known) = known.as_mut() {
@@ -199,6 +214,24 @@ mod tests {
         );
         drop(known);
         assert_eq!(find(3), (vec![address(3)], true));
+    }
+
+    #[test]
+    fn an_address_that_answered_is_tried_before_the_others_next_time() {
+        let names = Names::new();
+        let key = ("a.example".to_owned(), 443);
+        let address = |last| SocketAddr::from(([192, 0, 2, last], 443));
+        let find = || {
+            let found = names.find(&key, &|| false, || Ok((1..5).map(address).collect()));
+            found.expect("the host").0
+        };
+        assert_eq!(find(), [1, 2, 3, 4].map(address));
+        names.prefer(&key, address(3));
+        assert_eq!(find(), [3, 1, 2, 4].map(address));
+        // One that nobody has looked up is not added.
+        names.prefer(&key, address(9));
+        names.prefer(&("b.example".to_owned(), 443), address(1));
+        assert_eq!(find(), [3, 1, 2, 4].map(address));
     }
 
     #[test]

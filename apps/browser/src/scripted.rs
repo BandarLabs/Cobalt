@@ -19,6 +19,7 @@ use crate::jar::{is_at_home, Answer, Cookies, Errand, Led, Sent};
 use crate::left::Left;
 use crate::left_out;
 use crate::room::{Room, Watch};
+use crate::shelved::Shelved;
 use crate::sites::Sites;
 use crate::sockets::{self, Lines};
 use std::cell::{Cell, RefCell, RefMut};
@@ -76,6 +77,10 @@ const SOON: Duration = Duration::from_millis(1500);
 /// A page with fewer lines of text than this may still be putting itself
 /// together, and what it says so far is likely "Loading".
 const LINES: usize = 8;
+/// A page that keeps itself covered until all of it is there is uncovered so
+/// long after it has been read, though a picture further down or a script that
+/// watches its visitors is still to come.
+const LOAD_WAITS: Duration = Duration::from_secs(3);
 /// How far waits are skipped while a page loads. Without an end, a page that
 /// sets the next timer in each timer would never come to rest.
 const SKIPPED: Duration = Duration::from_secs(5);
@@ -126,6 +131,7 @@ struct Memory {
     left: Option<Box<Left>>,
     cookies: Cookies,
     fresh: Fresh,
+    shelved: Shelved,
     sites: Sites,
 }
 
@@ -154,6 +160,34 @@ impl Kept {
     fn fresh(&self) -> RefMut<'_, Fresh> {
         RefMut::map(self.0.borrow_mut(), |memory| &mut memory.fresh)
     }
+    /// The files that sites have sent and their pages may use again.
+    pub(crate) fn files(&self) -> RefMut<'_, Shelved> {
+        RefMut::map(self.0.borrow_mut(), |memory| &mut memory.shelved)
+    }
+    /// An answer of the reader about one of them.
+    pub(crate) fn file_came(
+        &self,
+        context: &mut Context,
+        name: &str,
+        result: &kobo_sdk::StoreResult,
+    ) {
+        let memory = &mut *self.0.borrow_mut();
+        memory
+            .shelved
+            .heard(context, &mut memory.fresh, name, result);
+    }
+    /// Writes them down once a page sends for no more, or at once when Browse
+    /// is left.
+    pub(crate) fn keep_files(&self, context: &mut Context, now: bool) {
+        let memory = &mut *self.0.borrow_mut();
+        memory.shelved.keep(context, &mut memory.fresh, now);
+    }
+    /// Forgets them.
+    pub(crate) fn clear_files(&self, context: &mut Context) {
+        let memory = &mut *self.0.borrow_mut();
+        memory.fresh.clear();
+        memory.shelved.clear(context);
+    }
     /// Forgets everything that a site could know its owner by.
     pub(crate) fn clear(&self, context: &mut Context) {
         drop(self.left().take());
@@ -166,6 +200,7 @@ impl Kept {
         memory.cookies.clear(context);
         // Files may have a mark in them that tells one reader from another.
         memory.fresh.clear();
+        memory.shelved.clear(context);
         memory.sites.clear();
     }
 }
@@ -450,10 +485,10 @@ impl Scripted {
         let began = Rc::new(Cell::new(Instant::now()));
         let since = Rc::clone(&began);
         let options = Options {
-            // Page view draws two dots of the panel for each CSS pixel.
+            // As much of a page to an inch on every panel.
             width: size.map_or(536, |s| s.0),
             height: size.map_or(724, |s| s.1),
-            scale: glass::dots(zoom),
+            scale: glass::dots(metrics, zoom),
             // The panel has sixteen greys. Pictures take a quarter of the room
             // when they are kept in greys only.
             grey: if color { 0 } else { 4 },
@@ -470,6 +505,7 @@ impl Scripted {
             zone_data: |name| std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok(),
             ahead: AHEAD,
             early: true,
+            load_waits: Some(LOAD_WAITS),
             // The patterns that Books breaks its lines with.
             hyphens: Some(Rc::new(|language, word| {
                 kobo_ui::Hyphenation::of_language(language)
@@ -478,6 +514,7 @@ impl Scripted {
             // One for each page, as pages bring faces along.
             book: Some(Rc::new(FontBook::new())),
             headers: said,
+            user_agent: crate::agent::of(&url.to_string()).into(),
             popups: true,
             shows_windows: true,
             // Charts, posts and questions about cookies come from other sites.
@@ -598,7 +635,7 @@ impl Scripted {
         if room == Room::Little {
             // In the order of what is missed least.
             drop(self.kept.left().take());
-            self.kept.fresh().clear();
+            self.kept.fresh().give_back();
             self.live.give_back();
             room = self.room.look();
         }
@@ -1147,7 +1184,7 @@ impl Scripted {
             };
             let sent_on = self.sent_on.iter().position(|s| has_room(&s.2.url()));
             let sent_on = sent_on.and_then(|at| self.sent_on.remove(at));
-            let (id, sheet, way) = if let Some((id, sheet, errand)) = sent_on {
+            let (id, sheet, mut way) = if let Some((id, sheet, errand)) = sent_on {
                 self.desk.borrow_mut().open -= 1;
                 (id, sheet, Way::With(Box::new(errand)))
             } else {
@@ -1184,6 +1221,13 @@ impl Scripted {
             if let Some(answer) = self.used_again(&way) {
                 self.takes(id, sheet, url, answer);
                 continue;
+            }
+            if let Way::With(errand) = &mut way {
+                let key = errand
+                    .request()
+                    .and_then(|r| Key::of(&self.url.origin(), r));
+                let questions = key.map(|key| self.kept.fresh().questions(&key));
+                errand.asks_whether(questions.unwrap_or_default());
             }
             let long = self.long.contains(&id);
             let length = if long { most } else { FILE };
@@ -1336,7 +1380,8 @@ impl Scripted {
         let url = errand.asked_for().to_owned();
         let origin = self.url.origin();
         let request = errand.request();
-        let key = request.and_then(|r| Some((Key::of(&origin, r)?, r.picture)));
+        let mut key = request.and_then(|r| Some((Key::of(&origin, r)?, r.picture, r.rank)));
+        let whether = errand.asked_whether().cloned();
         let led = errand.taken(&mut self.kept.cookies(), outcome);
         match led {
             Led::On(errand) => {
@@ -1362,9 +1407,23 @@ impl Scripted {
             }
             // No page in front is asked for here, so nobody is asked who
             // they are.
-            Led::Done(answer) | Led::Who(_, answer) => {
-                if let Some((key, is_picture)) = key {
-                    self.kept.fresh().keep(key, &answer, is_picture);
+            Led::Done(mut answer) | Led::Who(_, mut answer) => {
+                if let (Some(request), 304) = (whether, answer.status) {
+                    let key = key.take().map(|k| k.0);
+                    let same = key.and_then(|k| self.kept.fresh().is_the_same(&k, &answer));
+                    let Some(same) = same else {
+                        // It has been thrown out since, so it has to come
+                        // after all.
+                        let mut desk = self.desk.borrow_mut();
+                        desk.open -= 1;
+                        desk.wanted.push_front((id, request));
+                        drop(desk);
+                        return self.work(context);
+                    };
+                    answer = same;
+                }
+                if let Some((key, is_picture, rank)) = key {
+                    self.kept.fresh().keep(key, &answer, is_picture, rank);
                 }
                 self.takes(id, sheet, url, answer);
             }
@@ -1557,8 +1616,9 @@ impl Scripted {
 
     /// Lays the page out for another width.
     pub(crate) fn resize(&mut self, context: &mut Context, zoom: u16) {
-        if let Some((width, height)) = glass::size(&context.metrics(), zoom) {
-            let scale = glass::dots(zoom);
+        let metrics = context.metrics();
+        if let Some((width, height)) = glass::size(&metrics, zoom) {
+            let scale = glass::dots(&metrics, zoom);
             self.stir();
             self.live.resize(width, height, scale);
             self.sleep(context, Status::Busy);

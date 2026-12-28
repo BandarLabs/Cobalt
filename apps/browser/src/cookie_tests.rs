@@ -424,6 +424,25 @@ fn the_next_page_of_a_site_has_the_files_that_may_be_used_again_at_once() {
 }
 
 #[test]
+fn a_site_is_asked_whether_a_file_has_changed_and_does_not_send_it_again() {
+    with_cookies(true, || {
+        let asked = |heard: &[String]| heard.iter().filter(|h| h.contains("asked.js")).count();
+        let mut reader = reader(tests::Store::default());
+        for page in ["https://asks.example/one", "https://asks.example/two"] {
+            assert!(visit(&mut reader, page).contains("Page asked"));
+        }
+        // The second time it said only that it is the same.
+        assert_eq!(asked(&heard(&reader)), 2);
+        // So it does on the next visit, for which the file was written down.
+        let commands = reader.runner.suspend();
+        reader.serve(commands);
+        let mut reader = self::reader(reader.store.take().unwrap());
+        assert!(visit(&mut reader, "https://asks.example/again").contains("Page asked"));
+        assert_eq!(asked(&heard(&reader)), 1);
+    });
+}
+
+#[test]
 fn what_scripts_have_kept_is_there_the_next_time_browse_is_opened() {
     let start = |store: Option<tests::Store>, offers| {
         let mut reader = Reader::new(&[]);
@@ -464,5 +483,73 @@ fn what_scripts_have_kept_is_there_the_next_time_browse_is_opened() {
         count(&mut reader);
         let store = close(reader).expect("a store");
         assert!(store.keys.keys().all(|key| !Sites::is_theirs(key)));
+    });
+}
+
+#[test]
+fn a_site_does_not_send_its_files_again_the_next_time_browse_is_opened() {
+    let close = |mut reader: Reader| {
+        let commands = reader.runner.suspend();
+        reader.serve(commands);
+        reader.store.take().unwrap()
+    };
+    let files = |store: &tests::Store| {
+        let all = store.shelf.keys();
+        all.filter(|name| name.starts_with("shelved-")).count()
+    };
+    let one = [
+        "GET https://bank.example/one []",
+        "GET https://bank.example/now.js []",
+    ];
+    with_cookies(true, || {
+        let mut first = reader(tests::Store::default());
+        assert_eq!(
+            visit(&mut first, "https://bank.example/one").trim(),
+            "Page shared now"
+        );
+        assert!(heard(&first).iter().any(|h| h.contains("shared.js")));
+        let store = close(first);
+        assert_eq!(files(&store), 1);
+
+        let mut second = reader(store);
+        assert_eq!(
+            visit(&mut second, "https://bank.example/one").trim(),
+            "Page shared now"
+        );
+        assert_eq!(heard(&second), one);
+        // It goes with the cookies: the page is read again, and asks for it.
+        for step in [
+            "browser-more",
+            "settings",
+            "clear-cookies",
+            "confirm-clear-cookies",
+        ] {
+            second.act(step);
+        }
+        second.wait();
+        let asked = heard(&second);
+        assert!(asked.iter().any(|h| h.contains("shared.js")), "{asked:?}");
+    });
+}
+
+#[test]
+fn a_file_of_a_site_that_cannot_be_read_is_asked_of_the_site() {
+    with_cookies(true, || {
+        let mut first = reader(tests::Store::default());
+        visit(&mut first, "https://bank.example/one");
+        let commands = first.runner.suspend();
+        first.serve(commands);
+        let mut store = first.store.take().unwrap();
+        for (name, bytes) in &mut store.shelf {
+            if name.starts_with("shelved-") {
+                bytes.truncate(30);
+            }
+        }
+        let mut second = reader(store);
+        assert_eq!(
+            visit(&mut second, "https://bank.example/one").trim(),
+            "Page shared now"
+        );
+        assert!(heard(&second).iter().any(|h| h.contains("shared.js")));
     });
 }

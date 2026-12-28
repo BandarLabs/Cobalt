@@ -2,6 +2,7 @@
 
 mod passage;
 
+use crate::as_owner;
 use crate::ask::{ask, Ask, Navigation};
 use crate::boxes::scroll::Rest;
 use crate::cloning::Message;
@@ -13,7 +14,7 @@ use crate::idl::{self, need, op, ro, rw, Attr, Interface, Method, INTERFACE};
 use crate::page::{page, Part};
 use crate::shell::shell;
 use crate::url::Url;
-use crate::windows::{caller, for_owner, may_look, Origin, MAIN};
+use crate::windows::{caller, may_look, Origin, MAIN};
 use kobo_dom::{local_name, NodeId, Text};
 use kobo_js::atom::sym;
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
@@ -29,20 +30,20 @@ pub static LOCATION: Interface = Interface {
 pub static HISTORY: Interface = Interface {
     name: "History",
     attrs: &[
-        ro("length", length),
+        ro("length", as_owner!(length)),
         rw(
             "scrollRestoration",
-            scroll_restoration,
-            set_scroll_restoration,
+            as_owner!(scroll_restoration),
+            as_owner!(set_scroll_restoration),
         ),
-        ro("state", state),
+        ro("state", as_owner!(state)),
     ],
     methods: &[
-        op("go", 0, |vm, c| for_owner(vm, c, go)).with(0),
-        op("back", 0, |vm, c| for_owner(vm, c, go)).with(1),
-        op("forward", 0, |vm, c| for_owner(vm, c, go)).with(2),
-        op("pushState", 2, change_state).with(0),
-        op("replaceState", 2, change_state).with(1),
+        op("go", 0, as_owner!(go)).with(0),
+        op("back", 0, as_owner!(go)).with(1),
+        op("forward", 0, as_owner!(go)).with(2),
+        op("pushState", 2, as_owner!(change_state)).with(0),
+        op("replaceState", 2, as_owner!(change_state)).with(1),
     ],
     ..INTERFACE
 };
@@ -102,7 +103,7 @@ pub static NAVIGATOR: Interface = Interface {
         }),
         ro("maxTouchPoints", |vm, c| {
             idl::this_single(vm, c, &NAVIGATOR)?;
-            Ok(Value::int(1))
+            Ok(Value::int(i32::from(!page(vm).options.desk)))
         }),
     ],
     methods: &[
@@ -613,15 +614,15 @@ pub fn run_address(vm: &mut Vm, address: &str) -> Res<Option<String>> {
 // ---- location ----
 
 static LOCATION_ATTRS: &[Attr] = &[
-    rw("href", get, set).with(0),
-    ro("origin", get).with(1),
-    rw("protocol", get, set).with(2),
-    rw("host", get, set).with(5),
-    rw("hostname", get, set).with(6),
-    rw("port", get, set).with(7),
-    rw("pathname", get, set).with(8),
-    rw("search", get, set).with(9),
-    rw("hash", get, set).with(10),
+    rw("href", as_owner!(get), as_owner!(set)).with(0),
+    ro("origin", as_owner!(get)).with(1),
+    rw("protocol", as_owner!(get), as_owner!(set)).with(2),
+    rw("host", as_owner!(get), as_owner!(set)).with(5),
+    rw("hostname", as_owner!(get), as_owner!(set)).with(6),
+    rw("port", as_owner!(get), as_owner!(set)).with(7),
+    rw("pathname", as_owner!(get), as_owner!(set)).with(8),
+    rw("search", as_owner!(get), as_owner!(set)).with(9),
+    rw("hash", as_owner!(get), as_owner!(set)).with(10),
     ro("ancestorOrigins", |vm, c| {
         idl::this_single(vm, c, &LOCATION)?;
         let o = c.this.as_object().expect("just looked");
@@ -630,14 +631,18 @@ static LOCATION_ATTRS: &[Attr] = &[
     }),
 ];
 static LOCATION_METHODS: &[Method] = &[
-    op("assign", 1, assign).with(0),
-    op("replace", 1, assign).with(1),
-    op("reload", 0, |vm, c| {
-        idl::this_single(vm, c, &LOCATION)?;
-        reload(vm)?;
-        Ok(Value::UNDEFINED)
-    }),
-    op("toString", 0, get).with(0),
+    op("assign", 1, as_owner!(assign)).with(0),
+    op("replace", 1, as_owner!(assign)).with(1),
+    op(
+        "reload",
+        0,
+        as_owner!(|vm, c| {
+            idl::this_single(vm, c, &LOCATION)?;
+            reload(vm)?;
+            Ok(Value::UNDEFINED)
+        }),
+    ),
+    op("toString", 0, as_owner!(get)).with(0),
 ];
 
 /// Loads the page of the running window once more.
@@ -979,7 +984,7 @@ fn word(vm: &mut Vm, c: &Call) -> Res<Value> {
             .strip_prefix("Mozilla/")
             .unwrap_or(&o.user_agent)
             .into(),
-        3 => "Linux armv7l".into(),
+        3 => o.platform.clone(),
         6 => o.user_agent.clone(),
         9 => o.languages.first().cloned().unwrap_or_default(),
         _ => String::new(),
@@ -1139,7 +1144,7 @@ static LOCATION_HERE: &[Attr] = &[rw(
     },
 )];
 static DOCUMENT_ATTRS: &[Attr] = &[
-    rw("cookie", cookie, set_cookie),
+    rw("cookie", as_owner!(cookie), as_owner!(set_cookie)),
     // The page's document has one of its own. The others are not anywhere.
     ro("location", |_, _| Ok(Value::NULL)),
 ];

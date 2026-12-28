@@ -332,6 +332,10 @@ impl TreeSink for Sink {
                 } else {
                     script_flag::PARSED | script_flag::NOT_ASYNC
                 };
+            } else if e.name.local == local_name!("style") && e.name.ns == ns!(html) {
+                // Only of this kind the parser always says when it ends. One
+                // in a drawing may be left behind without a word.
+                e.script = script_flag::OPEN;
             }
         }
         if let Some(is) = is {
@@ -437,6 +441,7 @@ impl TreeSink for Sink {
         if is_option {
             self.tree().show_option(*node);
         }
+        self.dom.borrow_mut().closed(*node);
         self.closed.borrow_mut().push(*node);
     }
     fn get_template_contents(&self, target: &NodeId) -> NodeId {
@@ -1214,12 +1219,30 @@ pub fn parse_fragment_unless(
     let registry = how.registry.unwrap_or_else(|| dom.registry_at(context));
     let context = dom.shadow(context).map_or(context, |s| s.host);
     let owner = dom.node(context).doc;
+    let html = html.to_str();
+    if registry == dom.registry_at(owner) {
+        if let Some(fragment) = crate::plain::read(dom, context, &html) {
+            return fragment;
+        }
+    }
+    parse_anything(dom, context, &html, how, over)
+}
+/// The same without a look at how plain it is.
+pub(crate) fn parse_anything(
+    dom: &mut Dom,
+    context: NodeId,
+    html: &str,
+    how: Reading,
+    over: &dyn Fn() -> bool,
+) -> NodeId {
+    let registry = how.registry.unwrap_or_else(|| dom.registry_at(context));
+    let owner = dom.node(context).doc;
     let before = dom.changes.len();
     let doc = stand_in(dom, owner, registry, how.shadows);
     let sink = HtmlParser::sink(doc, how, Some(dom.registry_at(owner)));
     let tokenizer = inside(dom, context, sink);
     std::mem::swap(&mut *tokenizer.sink.sink.dom.borrow_mut(), dom);
-    let text = StrTendril::from(html.to_str().as_str());
+    let text = StrTendril::from(html);
     let (mut at, mut pace) = (0, Pace::NEW);
     while at < text.len() {
         let len = piece_of(&text[at..], pace.piece);

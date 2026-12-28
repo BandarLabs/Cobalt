@@ -78,6 +78,31 @@ pub fn goes_by_others(b: &Block) -> bool {
         })
     })
 }
+/// The custom properties that have a say in what the animations of an element
+/// with these declarations come to: see [`find_ends`] for what is looked at.
+/// `None` where that cannot be told from the declarations alone.
+pub fn goes_by(b: &Block, out: &mut Vec<Rc<str>>) -> Option<()> {
+    for d in &b.list {
+        let text = match (&d.name, &d.val) {
+            (Name::Long(p), Val::Var(t) | Val::Pending(_, t)) if counts(*p) => t,
+            _ => continue,
+        };
+        for n in super::fill::names(text)? {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    Some(())
+}
+/// Whether declarations say something of what [`find_ends`] looks at.
+pub fn has_a_say(b: &Block) -> bool {
+    let mut all = b.list.iter();
+    all.any(|d| matches!(d.name, Name::Long(p) if counts(p)))
+}
+fn counts(p: u16) -> bool {
+    ids(|i| p == i.name || i.animation.contains(&p) || p == i.opacity || p == i.visibility)
+}
 /// Whether declarations make changes take time.
 pub fn takes_time(b: &Block) -> bool {
     ids(|i| {
@@ -446,8 +471,34 @@ const WITHIN: usize = 400;
 const BESIDE: usize = 8;
 
 fn note(vm: &mut Vm, k: Key) {
+    if !can_have_box(vm, k) {
+        return;
+    }
     let now = page(vm).time();
     motions(vm).met.entry(k).or_insert(now);
+}
+/// Whether something of an element can be in the page at all. Styles can be
+/// asked for of any part, but those of a transition between two views, say,
+/// are parts of the page as a whole and only there while it goes on. A rule for
+/// them is about every element otherwise, and each would be heard to move.
+fn can_have_box(vm: &mut Vm, k: Key) -> bool {
+    cascade::pseudo_name(vm, k.1)
+        .is_none_or(|p| matches!(&*p.name, "before" | "after" | "marker" | "backdrop"))
+}
+/// Whether it is in the page now.
+fn has_box(vm: &mut Vm, k: Key) -> bool {
+    if !page(vm).dom.node(k.0).connected || !cascade::is_shown(vm, k.0) {
+        return false;
+    }
+    let Some(part) = cascade::pseudo_name(vm, k.1) else {
+        return true;
+    };
+    let is_there = match &*part.name {
+        "backdrop" => crate::popover::in_top_layer(page(vm), k.0),
+        "marker" => cascade::named(vm, (k.0, 0), "display").contains("list-item"),
+        _ => !matches!(&*cascade::named(vm, k, "content"), "none" | "normal"),
+    };
+    is_there && &*cascade::named(vm, k, "display") != "none"
 }
 /// Somebody listens for events of this kind.
 pub fn listened(vm: &mut Vm, kind: &str) {
@@ -928,7 +979,7 @@ fn follow(vm: &mut Vm, is_all: bool) {
     });
     all.sort_by_key(|(k, _)| *k);
     for (k, since) in all {
-        let is_there = page(vm).dom.node(k.0).connected && cascade::is_shown(vm, k.0);
+        let is_there = has_box(vm, k);
         let with = is_there.then(|| cascade::held(vm, k));
         let sheets = cascade::sheets_now(vm);
         let is = |(a, b): (&Rc<dyn Any>, &Rc<dyn Any>)| Rc::ptr_eq(a, b);
@@ -1139,6 +1190,66 @@ mod tests {
     }
 
     #[test]
+    fn an_animation_follows_the_properties_it_goes_by_and_no_others() {
+        let mut p = page(
+            "<style>
+             @keyframes one { to { height: 11px } }
+             @keyframes two { to { height: 22px } }
+             div { height: 5px; transition: width 1s }
+             p, i { height: 1px; animation: var(--which, one) 1s forwards }
+             i { display: block; --which: var(--from) }
+             b { display: block; height: 3px; opacity: var(--seen, 1); animation: one 1s infinite }
+             @keyframes show { from { opacity: 0 } to { opacity: 1 } }
+             u { display: block; opacity: var(--seen, 1); animation: show 1s infinite }
+             s { display: block; animation: one 1s forwards; --any: var(--other) }
+             a::before { content: ''; display: block; height: 1px; --mine: var(--from); animation: var(--mine) 1s forwards }
+             </style>
+             <div id=box><p id=a><p id=b style='color: red'><p id=c style='animation-name: two'>
+             <p id=d dir=auto>text</p><i id=e></i><u id=f></u><s id=g></s><a id=h>x</a></div>
+             <script>
+             var root = document.documentElement;
+             function all() {
+                 var out = ['a', 'b', 'c', 'd', 'e', 'g'].map(i => parseInt(getComputedStyle(document.getElementById(i)).height));
+                 out.push(getComputedStyle(f).opacity, parseInt(getComputedStyle(h, '::before').height));
+                 return out.join() }
+             </script>",
+        );
+        let first = "11,11,22,11,11,11,1,1";
+        assert_eq!(said(&mut p, "all()"), first);
+        let set = "root.style.setProperty('--other', 1), all()";
+        assert_eq!(said(&mut p, set), first, "nothing goes by this one");
+        let set = "root.style.setProperty('--which', 'two'), all()";
+        assert_eq!(said(&mut p, set), "22,22,22,22,11,11,1,1");
+        let set = "root.style.setProperty('--from', 'two'), all()";
+        assert_eq!(said(&mut p, set), "22,22,22,22,22,11,1,22");
+        // One that is heard of has the page looked at as it was.
+        let set = "root.addEventListener('transitionrun', () => 0), box.style.width = '5px', all(),
+            root.style.setProperty('--which', 'missing'), box.style.width = '9px', all()";
+        assert_eq!(said(&mut p, set), "1,1,22,1,22,11,1,22");
+        let set = "b.style.animationName = 'one', c.style.animationName = 'var(--which)', all()";
+        assert_eq!(said(&mut p, set), "1,11,1,1,22,11,1,22");
+        let set = "root.style.cssText = '', all()";
+        assert_eq!(said(&mut p, set), "11,11,1,11,11,11,1,1");
+    }
+
+    #[test]
+    fn text_that_runs_another_way_turns_the_element_around_it() {
+        let mut p = page(
+            "<p id=a dir=auto>text</p><p id=b dir=auto>text</p><bdi id=c>text</bdi>
+             <script>function all() { return [a, b, c].map(e => getComputedStyle(e).direction).join() }</script>",
+        );
+        assert_eq!(said(&mut p, "all()"), "ltr,ltr,ltr");
+        let turn = "a.firstChild.data = '\u{5d0}', all()";
+        assert_eq!(said(&mut p, turn), "rtl,ltr,ltr");
+        let turn = "b.append('more'), c.textContent = '\u{5d0}', all()";
+        assert_eq!(said(&mut p, turn), "rtl,ltr,rtl");
+        let turn = "a.dir = 'ltr', a.firstChild.data = '\u{5d1}', c.firstChild.data = 'x', all()";
+        assert_eq!(said(&mut p, turn), "ltr,ltr,ltr");
+        let turn = "a.dir = 'auto', b.prepend('\u{5d0}'), all()";
+        assert_eq!(said(&mut p, turn), "rtl,rtl,ltr");
+    }
+
+    #[test]
     fn what_an_animation_ends_with_goes_with_its_class() {
         let mut p = page(
             "<style>@keyframes in { to { height: 30px } }
@@ -1252,6 +1363,24 @@ mod tests {
         );
         p.run(Duration::from_millis(400));
         assert_eq!(said(&mut p, "log.join()"), log);
+    }
+
+    #[test]
+    fn only_what_is_in_the_page_is_heard_to_move() {
+        let mut p = page(
+            "<style>@keyframes a1 { to { opacity: 0 } }
+             ::view-transition-new(x), ::view-transition-old(*) { animation: a1 20ms }
+             p::before { animation: a1 20ms } .on::before { content: 'x' }
+             </style><p id=a>x</p><p id=b class=on>x</p>
+             <script>var log = [];
+             document.addEventListener('animationstart',
+               e => log.push(e.target.id + e.pseudoElement));</script>",
+        );
+        p.run(Duration::from_millis(200));
+        assert_eq!(said(&mut p, "log.join()"), "b::before");
+        said(&mut p, "a.className = 'on'");
+        p.run(Duration::from_millis(200));
+        assert_eq!(said(&mut p, "log.join()"), "b::before,a::before");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::Natural;
 
 fn flex(tracks: Tracks) -> Style {
     Style {
@@ -162,4 +163,57 @@ fn an_item_with_a_shape_is_not_made_narrower_than_its_height_asks_for() {
     look.min[0] = Len::Px(0.0);
     p.flow.set_look(a, Look::new(look));
     assert!(p.at(a)[2] < 35.0);
+}
+
+/// A picture of 200 by 100 that is held to these sizes.
+fn picture(most: [Len; 2]) -> (Kind, Style) {
+    let natural = Natural {
+        size: [Some(200.0), Some(100.0)],
+        ratio: Some(2.0),
+    };
+    (
+        Kind::Replaced(natural),
+        Style {
+            max: most,
+            ..block()
+        },
+    )
+}
+
+#[test]
+fn a_picture_held_to_the_width_of_a_column_keeps_its_shape() {
+    let mut p = Page::new(block());
+    let look = flex(Tracks {
+        direction: FlexDirection::Column,
+        align_items: Some(AlignItems::Center),
+        ..Tracks::default()
+    });
+    let f = p.add(p.root, look);
+    let (kind, held) = picture([Len::Part(1.0), Len::Auto]);
+    let a = p.put(f, kind, held);
+    assert_eq!(p.at(a), [0.0, 0.0, 100.0, 50.0]);
+    assert_eq!(p.at(f), [0.0, 0.0, 100.0, 50.0]);
+}
+
+#[test]
+fn a_box_around_a_picture_is_as_wide_as_the_limit_on_its_height_leaves_it() {
+    for display in [Display::Block, Display::Flex, Display::Grid] {
+        let mut p = Page::new(block());
+        let float = Style {
+            float: Float::Left,
+            display,
+            ..block()
+        };
+        let float = p.add(p.root, float);
+        let (kind, mut held) = picture([Len::Part(1.0), Len::Px(20.0)]);
+        // An item is stretched otherwise, and then its height is that of the row.
+        held.tracks = Some(Rc::new(Tracks {
+            align_self: Some(AlignItems::Start),
+            justify_self: Some(AlignItems::Start),
+            ..Tracks::default()
+        }));
+        let a = p.put(float, kind, held);
+        assert_eq!(p.at(float), [0.0, 0.0, 40.0, 20.0], "{display:?}");
+        assert_eq!(p.at(a), [0.0, 0.0, 40.0, 20.0], "{display:?}");
+    }
 }

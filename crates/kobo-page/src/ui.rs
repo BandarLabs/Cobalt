@@ -1851,6 +1851,37 @@ mod tests {
         p.run(Duration::from_millis(300));
         assert_eq!(p.eval("log.length + ' ' + scrollY").as_deref(), Ok("1 300"));
     }
+    #[test]
+    fn a_key_is_left_for_scrolling_when_nothing_on_the_page_has_a_use_for_it() {
+        let html = "<p>text</p><button id=b>B</button><input id=i>\
+                    <textarea id=t></textarea><input id=c type=checkbox>\
+                    <div id=e contenteditable>x</div>";
+        let mut p = page_with(html, &[]);
+        let mut left = |on: &str, key: &str| {
+            let n = (!on.is_empty()).then(|| node(&mut p, on));
+            p.eval("document.activeElement.blur(); 1").ok();
+            p.act(|vm| {
+                if let Some(n) = n {
+                    crate::focus::focus(vm, n, true)?;
+                }
+                crate::typing::press(vm, &Key::named(key), false)
+            })
+        };
+        for key in ["ArrowDown", "PageDown", "Home", " "] {
+            assert_eq!(left("", key), Some(true), "{key} with no focus");
+            assert_eq!(left("i", key), Some(false), "{key} in a field");
+            assert_eq!(left("t", key), Some(false), "{key} in a text area");
+            assert_eq!(left("e", key), Some(false), "{key} in editable text");
+        }
+        assert_eq!(left("b", " "), Some(false), "it clicks a button");
+        assert_eq!(left("b", "ArrowDown"), Some(true));
+        assert_eq!(left("c", "PageDown"), Some(true));
+        assert_eq!(left("", "Tab"), Some(false), "it moves the focus");
+        p.eval("addEventListener('keydown', e => e.preventDefault()); 1")
+            .ok();
+        let got = p.act(|vm| crate::typing::press(vm, &Key::named("PageDown"), false));
+        assert_eq!(got, Some(false), "a listener has forbidden it");
+    }
     fn written(before: &str, act: impl FnOnce(&mut Vm) -> Res<()>) -> String {
         let mut p = page_with(&format!("<div id=e contenteditable>{before}</div>"), &[]);
         let e = node(&mut p, "e");
@@ -1937,6 +1968,26 @@ mod tests {
             assert_eq!(got.as_deref(), Ok(value));
         }
     }
+    #[test]
+    fn a_wheel_says_how_far_it_turned_in_the_old_way_too() {
+        let mut p = page_with("<p id=a>x", &[]);
+        p.eval(
+            "var said = []; addEventListener('wheel', e => {
+               said.push([e.wheelDelta, e.wheelDeltaX, e.wheelDeltaY].join()); e.preventDefault();
+             }, { passive: false })",
+        )
+        .unwrap();
+        let n = p.page().doc();
+        for by in [(0.0, 100.0), (50.0, 0.0), (10.0, -5.0)] {
+            let goes = p.act(|vm| wheel(vm, n, (1.0, 1.0), by)).unwrap();
+            assert!(!goes);
+        }
+        let said = p.eval("said.join(' ')");
+        assert_eq!(said.as_deref(), Ok("-120,0,-120 -60,-60,0 6,-12,6"));
+        let still = p.eval("new WheelEvent('wheel').wheelDelta");
+        assert_eq!(still.as_deref(), Ok("0"));
+    }
+
     #[test]
     fn a_page_can_tell_how_far_it_is_scrolled_and_that_its_end_is_near() {
         let mut p = page_with("<p id=a>a<p id=b hidden>b", &["scroll"]);

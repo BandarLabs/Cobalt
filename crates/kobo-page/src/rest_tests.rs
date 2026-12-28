@@ -86,6 +86,31 @@ fn a_page_loads_in_the_same_order_when_its_scripts_are_put_aside() {
     assert!(aside > 20, "{aside}");
 }
 #[test]
+fn the_microtasks_of_a_script_still_find_it_as_the_one_that_runs() {
+    let html = "<script id=one>
+            const who = x => say(x + (document.currentScript?.id ?? 'none'));
+            who('own ');
+            Promise.resolve().then(() => who('job ')).then(() => who('next '));
+            setTimeout(() => who('timer '));
+        </script><script id=two>
+            queueMicrotask(() => who('job '));
+            onerror = () => { who('error '); return true };
+            throw 'thrown';
+        </script><script>who('last ')</script>";
+    let mut p = page(Options::default(), html);
+    finish(&mut p);
+    let log = log_of(&mut p);
+    for part in [
+        "own one job one next one",
+        "error two job two",
+        "last ",
+        "timer none",
+    ] {
+        assert!(log.contains(part), "{part}: {log}");
+    }
+    assert!(same(html) > 3);
+}
+#[test]
 fn everybody_on_the_way_hears_of_an_event_after_one_was_put_aside() {
     let html = "<div id=a><p id=b><a id=c href='#x'>there</a></p></div><script>
         const all = [window, document, a, b, c];
@@ -557,4 +582,57 @@ fn a_page_that_sends_itself_messages_without_end_still_loads_and_hears_its_timer
     let mut said: Vec<_> = log_of(&mut p).split(' ').map(String::from).collect();
     said.sort();
     assert_eq!(said, ["load", "timer"]);
+}
+
+/// Nothing that is asked for ever comes.
+#[derive(Default)]
+struct Mute(usize);
+impl crate::net::Net for Mute {
+    fn start(&mut self, _: u64, _: crate::net::Request) {
+        self.0 += 1;
+    }
+    fn cancel(&mut self, _: u64) {}
+    fn poll(&mut self, _: Duration) -> Option<(u64, crate::net::Arrival)> {
+        None
+    }
+    fn busy(&self) -> bool {
+        self.0 > 0
+    }
+}
+/// What `load` has seen after some steps, with and without an end to its wait.
+fn told_of_load(waits: Option<Duration>, html: &str) -> String {
+    let options = Options {
+        load_waits: waits,
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://a.test/", options, Box::<Mute>::default());
+    let hears =
+        "<script>addEventListener('load', () => log.push('load', document.readyState))</script>";
+    p.read(&format!("{START}{hears}{html}"));
+    p.end();
+    let began = std::time::Instant::now();
+    while began.elapsed() < Duration::from_millis(120) {
+        if p.step(Duration::ZERO) != Status::Busy {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    log_of(&mut p)
+}
+#[test]
+fn load_waits_only_so_long_for_pictures_and_for_what_scripts_have_added() {
+    let added = "<img src=/far.png><script>
+        const s = document.createElement('script'); s.src = '/counts.js'; document.head.append(s);
+        </script>";
+    let soon = Some(Duration::from_millis(20));
+    assert_eq!(told_of_load(soon, added), "load complete");
+    assert_eq!(told_of_load(Some(Duration::from_secs(60)), added), "");
+    assert_eq!(told_of_load(None, added), "");
+    // What the page itself is made of is waited for as the standard has it.
+    for own in [
+        "<script async src=/app.js></script>",
+        "<link rel=stylesheet href=/s.css>",
+        "<iframe src=/inner></iframe>",
+    ] {
+        assert_eq!(told_of_load(soon, &format!("{added}{own}")), "", "{own}");
+    }
 }

@@ -64,7 +64,17 @@ impl Flow {
             if a.known[other].is_none() && whole.is_some() && self.is_stretched(id, other) {
                 a.known[other] = whole.map(|w| w - e.margin_along(other));
             }
-            let w = self.replaced(id, a).size[axis];
+            let mut size = self.replaced(id, a).size;
+            // Limits on the height count as well: a logo of 600 pixels that may
+            // be 140 high does not ask for the width of the whole file.
+            let [low, high] = [look.min[other], look.max[other]]
+                .map(|l| self.named(id, l, other, whole, &e).unwrap_or(f32::NAN));
+            let held = size[other].min(high).max(low);
+            if held != size[other] {
+                a.known[other] = Some(held);
+                size = self.replaced(id, a).size;
+            }
+            let w = size[axis];
             // One that is a share of what is around it may get as small as that
             // does.
             let shrinks = [look.size[axis], look.max[axis]]

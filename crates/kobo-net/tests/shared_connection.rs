@@ -54,6 +54,11 @@ struct Seen {
     hung_up_below: AtomicUsize,
     /// Connections up to this number say nothing more, not even to a ping.
     silent_below: AtomicUsize,
+    /// Connections up to this number are taken and hear nothing back, as where
+    /// the network loses what is sent over them.
+    stuck_below: AtomicUsize,
+    /// Connections up to this number are cut before a word is said.
+    cut_below: AtomicUsize,
     /// The server agrees to HTTP/2 and then talks nonsense.
     is_mad: AtomicBool,
     /// How many requests the server takes at once.
@@ -82,6 +87,8 @@ fn server() -> (MutexGuard<'static, ()>, &'static Seen) {
     seen.called_off.store(0, Ordering::SeqCst);
     seen.hung_up_below.store(0, Ordering::SeqCst);
     seen.silent_below.store(0, Ordering::SeqCst);
+    seen.stuck_below.store(0, Ordering::SeqCst);
+    seen.cut_below.store(0, Ordering::SeqCst);
     seen.is_mad.store(false, Ordering::SeqCst);
     seen.most_at_once.store(100, Ordering::SeqCst);
     (turn, seen)
@@ -122,6 +129,12 @@ fn start() -> Arc<Seen> {
 type Stream = StreamOwned<ServerConnection, TcpStream>;
 
 fn serve(socket: TcpStream, config: Arc<ServerConfig>, seen: &Arc<Seen>, number: usize) {
+    if number <= seen.cut_below.load(Ordering::SeqCst) {
+        return;
+    }
+    while number <= seen.stuck_below.load(Ordering::SeqCst) {
+        thread::sleep(DELAY);
+    }
     let mut stream = StreamOwned::new(ServerConnection::new(config).unwrap(), socket);
     while stream.conn.is_handshaking() {
         if stream.conn.complete_io(&mut stream.sock).is_err() {
@@ -519,6 +532,56 @@ fn a_server_that_takes_two_requests_at_a_time_gets_the_rest_later() {
     let paths: Vec<_> = (0..24).map(|n| format!("/plain/{}", 10 + n)).collect();
     all_at_once(11, &paths);
     assert_eq!((seen.asked().len(), seen.connections()), (24, 1));
+}
+
+#[test]
+fn as_many_requests_as_a_server_allows_go_over_one_connection_at_once() {
+    let (_turn, seen) = server();
+    let mut paths: Vec<_> = (0..90).map(|n| format!("/plain/{}", 10 + n * 90)).collect();
+    paths.extend((0..6).map(|n| format!("/plain/{}", 200_000 + n)));
+    all_at_once(paths.len(), &paths);
+    assert_eq!((seen.asked().len(), seen.connections()), (96, 1));
+}
+
+/// Everything for the host waits for that connection, and the file that a page
+/// is made of was given up with it after ten seconds.
+#[test]
+fn a_connection_that_does_not_come_about_is_overtaken_by_a_second_one() {
+    let (_turn, seen) = server();
+    seen.stuck_below.store(1, Ordering::SeqCst);
+    let began = Instant::now();
+    let paths: Vec<_> = (0..12).map(|n| format!("/plain/{}", 10 + n)).collect();
+    all_at_once(6, &paths);
+    let took = began.elapsed();
+    assert!((2..5).contains(&took.as_secs()), "{took:?}");
+    assert_eq!((seen.asked().len(), seen.connections()), (12, 2));
+    assert!(seen.asked().iter().all(|asked| asked.connection == 2));
+    seen.stuck_below.store(0, Ordering::SeqCst);
+}
+
+#[test]
+fn a_connection_that_is_cut_at_its_start_is_tried_once_more() {
+    let (_turn, seen) = server();
+    seen.cut_below.store(1, Ordering::SeqCst);
+    assert!(is_whole("/100") && is_whole("/200"));
+    assert_eq!(seen.connections(), 2);
+    assert!(seen.asked().iter().all(|a| a.is_shared));
+}
+#[test]
+fn a_request_that_is_cancelled_while_both_connections_are_stuck_ends_at_once() {
+    let (_turn, seen) = server();
+    seen.stuck_below.store(2, Ordering::SeqCst);
+    let cancel = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let never = scope.spawn(|| page_until("/plain/1", 4096, &cancel));
+        thread::sleep(Duration::from_millis(2600));
+        assert_eq!(seen.connections(), 2);
+        let began = Instant::now();
+        cancel.store(true, Ordering::SeqCst);
+        assert_eq!(never.join().unwrap(), Err(TaskError::TimedOut));
+        assert!(began.elapsed() < Duration::from_millis(700));
+    });
+    seen.stuck_below.store(0, Ordering::SeqCst);
 }
 
 /// Several times what may be on its way at once, for one answer and for all.

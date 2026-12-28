@@ -212,13 +212,7 @@ pub struct Family {
     /// No computer has it by itself, or not every one. Another family that the
     /// page names is nearer to what its author saw.
     pub is_rare: bool,
-    /// How wide each number is, in units of the em, or 0 where that is up to
-    /// the files. Pages count on columns of numbers that line up.
-    pub numbers: f32,
 }
-/// The width of all numbers in the oldest family.
-const HALF: f32 = 0.5;
-
 /// A family for the text of a language, where the names that are no family of
 /// their own stand for another one there. `None` where nothing is different.
 /// An empty name is what text is in when nothing is said.
@@ -230,7 +224,6 @@ pub fn family_in(language: &str, name: &str) -> Option<Family> {
         height: Some(height),
         is_raised: false,
         is_rare: false,
-        numbers: 0.0,
     };
     Some(match (language, name) {
         ("ja", "sans-serif" | "") => is(SANS, 1.04, 0.0421, KANA),
@@ -255,7 +248,6 @@ pub fn family(name: &str) -> Option<Family> {
         height: Some([a, d, g]),
         is_raised: false,
         is_rare: false,
-        numbers: 0.0,
     };
     let wide = |scale, apart, height| Family {
         files: SANS,
@@ -264,7 +256,6 @@ pub fn family(name: &str) -> Option<Family> {
         height: Some(height),
         is_raised: false,
         is_rare: false,
-        numbers: 0.0,
     };
     let own = |files| Family {
         files,
@@ -273,7 +264,6 @@ pub fn family(name: &str) -> Option<Family> {
         height: None,
         is_raised: false,
         is_rare: false,
-        numbers: 0.0,
     };
     let rare = |files, scale| Family {
         files,
@@ -282,10 +272,9 @@ pub fn family(name: &str) -> Option<Family> {
         height: None,
         is_raised: false,
         is_rare: true,
-        numbers: 0.0,
     };
     Some(match name {
-        "arial" | "arimo" | "liberation sans" => own(SANS),
+        "arial" => own(SANS),
         "sans-serif" | "helvetica" => Family {
             is_raised: true,
             ..is(SANS, 1.0, 0.77, 0.23, 0.0)
@@ -297,25 +286,45 @@ pub fn family(name: &str) -> Option<Family> {
         "geneva" => wide(1.03, 0.0308, [1.0, 0.25, 0.0835]),
         "tahoma" => is(SANS, 1.007, 1.00049, 0.20654, 0.0),
         "trebuchet ms" => is(SANS, 1.026, 0.939, 0.22217, 0.0),
+        "avenir" | "avenir next" => is(SANS, 0.98, 1.0, 0.366, 0.0),
+        "optima" => is(SANS, 0.95, 0.919, 0.268, 0.025),
+        "futura" => is(SANS, 1.0, 1.039, 0.26, 0.0295),
+        "gill sans" => is(SANS, 0.92, 0.918, 0.23, 0.0),
+        "seravek" => is(SANS, 0.95, 0.925, 0.302, 0.0),
+        "comic sans ms" => is(SANS, 1.05, 1.102, 0.292, 0.0),
+        "pt sans" => is(SANS, 0.97, 0.9, 0.276, 0.119),
         "literata" => own(SERIF),
         "serif" | "ui-serif" | "times" => USUAL,
-        "times new roman" | "tinos" | "liberation serif" => Family {
-            numbers: HALF,
+        "times new roman" => is(SERIF, NARROW, 0.89111, 0.21631, 0.04248),
+        // The same letters under other names, which few computers have: where a
+        // list goes on, it is the next name that its author saw.
+        "tinos" | "liberation serif" => Family {
+            is_rare: true,
             ..is(SERIF, NARROW, 0.89111, 0.21631, 0.04248)
+        },
+        "arimo" | "liberation sans" => rare(SANS, 1.0),
+        "dejavu sans mono" => rare(MONO, 1.0),
+        "cousine" | "liberation mono" => Family {
+            is_rare: true,
+            ..is(MONO, 1.0, 0.83252, 0.30029, 0.0)
         },
         "georgia" => is(SERIF, 0.935, 0.917, 0.21924, 0.0),
         "palatino" => is(SERIF, 0.941, 0.82275, 0.27734, 0.0),
         "charter" => is(SERIF, 0.929, 0.98, 0.24023, 0.0),
         "baskerville" => is(SERIF, NARROW, 0.89795, 0.24609, 0.0),
         "iowan old style" => is(SERIF, 0.949, 1.03613, 0.3291, 0.0),
+        "hoefler text" => is(SERIF, 0.87, 0.721, 0.279, 0.0),
+        "didot" => is(SERIF, 0.9, 0.941, 0.299, 0.024),
+        "rockwell" => is(SERIF, 1.02, 0.679, 0.321, 0.2),
+        "pt serif" => is(SERIF, 0.95, 1.018, 0.276, 0.0),
         "cursive" => is(SERIF, NARROW, 1.11768, 0.46484, 0.0),
         "fantasy" => is(SERIF, NARROW, 0.93994, 0.603, 0.0),
-        "monospace" | "menlo" | "dejavu sans mono" => own(MONO),
+        "monospace" | "menlo" => own(MONO),
         "courier" => Family {
             is_raised: true,
             ..is(MONO, 1.0, 0.7539, 0.2461, 0.0)
         },
-        "courier new" | "cousine" | "liberation mono" => is(MONO, 1.0, 0.83252, 0.30029, 0.0),
+        "courier new" => is(MONO, 1.0, 0.83252, 0.30029, 0.0),
         "monaco" => is(MONO, 1.0, 1.0, 0.25, 0.0835),
         "andale mono" => is(MONO, 1.0, 0.90723, 0.21777, 0.0),
         "-apple-system" | "ui-sans-serif" | "ui-rounded" | "san francisco" | "sf pro text"
@@ -381,6 +390,44 @@ pub fn room_in_style(name: &str, is_bold: bool, is_slanted: bool) -> f32 {
         f32::from(is_bold) * bold + f32::from(is_slanted) * slanted
     })
 }
+/// Above the line, below it and between two of them in styles where that is not
+/// as in the upright one: when text is bold, slanted, and both.
+type InStyles = (&'static str, [[f32; 3]; 3]);
+const HEIGHTS: &[InStyles] = &[
+    (
+        "helvetica neue",
+        [
+            [0.975, 0.217, 0.029],
+            [0.957, 0.213, 0.028],
+            [0.975, 0.217, 0.029],
+        ],
+    ),
+    (
+        "baskerville",
+        [[0.896, 0.255, 0.0], [0.881, 0.246, 0.0], [0.88, 0.25, 0.0]],
+    ),
+    (
+        "gill sans",
+        [[0.923, 0.235, 0.0], [0.909, 0.23, 0.0], [0.921, 0.235, 0.0]],
+    ),
+    (
+        "didot",
+        [
+            [0.969, 0.294, 0.026],
+            [0.942, 0.29, 0.025],
+            [0.942, 0.29, 0.025],
+        ],
+    ),
+];
+pub fn height_in_style(name: &str, is_bold: bool, is_slanted: bool) -> Option<[f32; 3]> {
+    let all = &HEIGHTS.iter().find(|h| h.0 == name)?.1;
+    match (is_bold, is_slanted) {
+        (false, false) => None,
+        (true, false) => Some(all[0]),
+        (false, true) => Some(all[1]),
+        (true, true) => Some(all[2]),
+    }
+}
 /// The scale at which the letters for reading fill as much of a line as those
 /// that text is in elsewhere when nothing is said.
 const NARROW: f32 = 0.853;
@@ -392,7 +439,6 @@ pub const USUAL: Family = Family {
     height: Some([0.75, 0.25, 0.0]),
     is_raised: true,
     is_rare: false,
-    numbers: HALF,
 };
 
 /// The best of some files for a style.
@@ -451,6 +497,20 @@ pub fn height_of(c: char, language: &str) -> Option<[f32; 3]> {
         _ if is_emoji(c) => PICTURE,
         _ => return None,
     })
+}
+/// The same for signs, which come from the faces of East Asia where no family
+/// that the page names has them.
+pub fn height_of_sign(c: char, in_interface: bool) -> Option<[f32; 3]> {
+    const ALWAYS: &str = "⇐⇒⇔◯☞☜☎☀☁☂☃";
+    const MOSTLY: &str = "↗↙★☆△▽◀⚠";
+    match in_interface {
+        true => ALWAYS.contains(c).then_some(HAN),
+        false => {
+            let is_there = ALWAYS.contains(c) || MOSTLY.contains(c);
+            let is_number = matches!(c, '①'..='⑳');
+            (is_there || is_number).then_some(KANA)
+        }
+    }
 }
 const PICTURE: [f32; 3] = [1.0, 0.315, 0.0];
 const HANGUL: [f32; 3] = [0.9, 0.3, 0.0];

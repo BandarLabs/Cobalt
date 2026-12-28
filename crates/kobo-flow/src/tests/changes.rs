@@ -371,3 +371,33 @@ fn a_block_in_columns_that_lost_its_text_is_as_high_as_one_that_had_none() {
     let gone = Change::Set(3, Box::new(Err(String::new())));
     assert_eq!(fault(&(plan, vec![(gone, 0)])), None);
 }
+#[test]
+fn columns_are_as_high_as_the_floats_in_them_after_the_cut() {
+    use crate::style::{Clear, Float};
+    let mut around = block();
+    around.columns = Some((Some(2), None));
+    around.gap[1] = Len::Px(0.0);
+    let mut side = sized(20.0, 10.0);
+    side.float = Float::Left;
+    let mut below = block();
+    below.clear = Clear {
+        left: true,
+        right: true,
+    };
+    let mut p = Page::new(block());
+    let columns = p.add(p.root, around);
+    let mut all = Vec::new();
+    for _ in 0..4 {
+        let mut whole = block();
+        whole.unbroken = true;
+        let item = p.add(columns, whole);
+        all.push(p.add(item, side.clone()));
+        p.add(item, below.clone());
+    }
+    let after = p.add(p.root, sized(20.0, 10.0));
+    let tops: Vec<_> = all.iter().map(|&k| p.at(k)).collect();
+    assert_eq!(tops[1], [0.0, 10.0, 20.0, 10.0]);
+    assert_eq!(tops[2], [50.0, 0.0, 20.0, 10.0]);
+    assert_eq!(p.at(columns), [0.0, 0.0, 100.0, 20.0]);
+    assert_eq!(p.at(after), [0.0, 20.0, 20.0, 10.0]);
+}

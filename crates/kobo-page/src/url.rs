@@ -45,9 +45,23 @@ pub fn resolve(base: &str, address: &str) -> Option<String> {
 }
 /// The same for a page in another encoding, which its queries are sent in.
 pub fn resolve_in(base: &str, address: &str, encoding: &'static Encoding) -> Option<String> {
-    // Most addresses stand alone, and then the base does not matter.
-    let base = Url::parse(base, None);
+    // Most addresses stand alone, and then the base does not matter. Reading it
+    // takes as long as the address itself, and scripts ask for thousands.
+    let base = match stands_alone(address) {
+        true => None,
+        false => Url::parse(base, None),
+    };
     Url::parse_in(address, base.as_ref(), encoding).map(|u| u.href())
+}
+/// Whether an address says all there is to know, down to the host. One like
+/// `https:a` does not: with a base of the same scheme it goes on from there.
+fn stands_alone(address: &str) -> bool {
+    let a = address.trim_start_matches(|c: char| c <= ' ').as_bytes();
+    let begins = |with: &[u8]| {
+        let head = a.get(..with.len());
+        head.is_some_and(|h| h.eq_ignore_ascii_case(with))
+    };
+    begins(b"https://") || begins(b"http://")
 }
 /// Scheme, host and port, or `null` for an address without them.
 pub fn origin(url: &str) -> String {
@@ -1172,6 +1186,27 @@ mod tests {
 
     fn go(base: &str, a: &str) -> String {
         resolve(base, a).unwrap_or_else(|| "none".into())
+    }
+
+    #[test]
+    fn only_an_address_with_a_host_is_read_without_its_base() {
+        let whole = ["https://a.test", " \n HTTP://a.test/b", "https:///a.test"];
+        for a in whole {
+            assert!(stands_alone(a), "{a}");
+            let base = Url::parse("https://b.test/c/d?e", None);
+            let with = Url::parse_in(a, base.as_ref(), UTF_8).map(|u| u.href());
+            assert_eq!(resolve("https://b.test/c/d?e", a), with, "{a}");
+        }
+        for (a, full) in [
+            ("https:a", "https://b.test/c/a"),
+            ("https:/a", "https://b.test/a"),
+            ("//a.test/b", "https://a.test/b"),
+            ("ht\ntps://a.test/b", "https://a.test/b"),
+            ("http", "https://b.test/c/http"),
+        ] {
+            assert!(!stands_alone(a), "{a}");
+            assert_eq!(go("https://b.test/c/d?e", a), full, "{a}");
+        }
     }
 
     #[test]

@@ -40,6 +40,7 @@ pub fn screen(vm: &mut Vm) -> Screen {
         dark: false,
         scripts: o.scripting,
         grey: o.grey,
+        desk: o.desk,
     }
 }
 /// The same for a document, which may be in a frame.

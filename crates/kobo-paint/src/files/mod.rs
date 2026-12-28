@@ -11,7 +11,7 @@ mod shrink;
 #[cfg(all(test, feature = "compare"))]
 mod tests;
 
-use crate::scene::Image;
+use crate::scene::{Image, Loose};
 use shrink::Shrink;
 
 /// What reading one picture may take beside the picture itself.
@@ -49,6 +49,11 @@ impl Order {
 /// that has come of a file that was cut off is there, and the rest of it is
 /// clear.
 pub fn decode(file: &[u8], need: [u32; 2], greys: bool) -> Option<Image> {
+    decode_loose(file, need, greys).map(Image::from)
+}
+
+/// The same as [`decode`] for a thread that is not the one which paints.
+pub fn decode_loose(file: &[u8], need: [u32; 2], greys: bool) -> Option<Loose> {
     let way = way(file);
     let need = need.map(|n| n.max(1) as usize);
     let order = Order {
@@ -59,14 +64,13 @@ pub fn decode(file: &[u8], need: [u32; 2], greys: bool) -> Option<Image> {
         avif: kobo_avif::MOST_PIXELS,
     };
     let image = read(file, order)?.finish()?;
-    let Some(each) = image.each().filter(|_| way > 1) else {
+    let pixels = image.size[0] as usize * image.size[1] as usize;
+    if way < 2 || pixels == 0 {
         return Some(image);
-    };
+    }
+    let each = image.rgba.len() / pixels;
     let (size, rgba) = turned(image.size, &image.rgba, each, way);
-    Some(Image {
-        size,
-        rgba: rgba.into(),
-    })
+    Some(Loose { size, rgba })
 }
 
 /// What reading a picture for paper may take.

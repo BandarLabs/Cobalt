@@ -4,16 +4,20 @@
 //! no larger than they are drawn there. Whoever runs the page knows how to
 //! decode them, see [`Decoder`].
 
+use super::helpers::Helpers;
+#[cfg(any(test, feature = "helpers"))]
+use super::helpers::{Decode, Wake};
 use crate::net::{Arrival, Rank, Request};
 use crate::page::{page, Page, Part};
 use crate::picture_size::{look, Look};
 use crate::url::Url;
 use kobo_dom::NodeId;
 use kobo_js::Vm;
-use kobo_paint::scene::{Image, Item, Scene, Source};
+use kobo_paint::scene::{Image, Item, Loose, Scene, Source};
 use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Makes pixels of a file.
 pub trait Decoder {
@@ -30,6 +34,21 @@ pub trait Decoder {
         need: [u32; 2],
         greys: bool,
     ) -> Option<Image>;
+}
+/// What pictures may take, for a program that has more than a reader has.
+#[cfg(any(test, feature = "helpers"))]
+pub struct Means {
+    /// So many threads make pixels beside the one of the page.
+    pub helpers: usize,
+    /// Does what the [`Decoder`] does, on a thread of its own.
+    pub decode: Decode,
+    /// Called on such a thread when a picture is done.
+    pub wake: Wake,
+    /// Bytes of files, of decoded pictures that are not on the screen, and of
+    /// all decoded ones.
+    pub files: usize,
+    pub kept: usize,
+    pub most: usize,
 }
 
 /// What an address stands for.
@@ -97,7 +116,8 @@ pub trait Gallery {
 
 enum File {
     Coming,
-    Here(Vec<u8>),
+    /// Shared with whoever makes pixels of it.
+    Here(Arc<Vec<u8>>),
     /// The one who decodes has it.
     Outside,
     /// There was no room for it. It is sent for again when it is on a screen.
@@ -141,9 +161,31 @@ const HELD: usize = 3 << 20;
 
 /// A decoded one by its address, its size, and whether it has its colors.
 type Key = (Rc<str>, [u32; 2], bool);
+/// How a picture is to be made that is not there yet.
+struct Order {
+    key: Key,
+    /// Bytes of a pixel.
+    each: usize,
+    /// Pixels in its file, which is what it takes long by.
+    pixels: f32,
+}
+/// A picture with fewer pixels in its file is made at once, helpers or not: it
+/// takes less than another frame would.
+const SMALL: f32 = 128.0 * 128.0;
 
 pub struct Pictures {
     decoder: Option<Box<dyn Decoder>>,
+    helpers: Option<Helpers>,
+    /// What the helpers have to do, by the numbers of these jobs, and the bytes
+    /// that will come out.
+    under_way: HashMap<u64, (Key, usize)>,
+    jobs: u64,
+    /// Pixels have come from a helper since the last screen was put together.
+    is_ready: bool,
+    /// See `Means`.
+    room_files: usize,
+    room_kept: usize,
+    room_most: usize,
     files: HashMap<Rc<str>, Entry>,
     /// The bytes of all files, and of what has come of others.
     size: usize,
@@ -173,6 +215,13 @@ impl Default for Pictures {
     fn default() -> Self {
         Pictures {
             decoder: None,
+            helpers: None,
+            under_way: HashMap::new(),
+            jobs: 0,
+            is_ready: false,
+            room_files: FILES,
+            room_kept: PIXELS,
+            room_most: MOST,
             files: HashMap::new(),
             size: 0,
             coming: HashMap::new(),
@@ -206,6 +255,15 @@ fn pictures(vm: &mut Vm) -> &mut Pictures {
 }
 pub fn set_decoder(vm: &mut Vm, d: Box<dyn Decoder>) {
     pictures(vm).decoder = Some(d);
+}
+/// Has pixels made on other threads from now on, and says how much there may be
+/// of them.
+#[cfg(any(test, feature = "helpers"))]
+pub fn set_means(vm: &mut Vm, m: Means) {
+    let p = pictures(vm);
+    p.helpers = (m.helpers > 0).then(|| Helpers::new(m.helpers, m.decode, m.wake));
+    (p.room_files, p.room_kept) = (m.files.max(LARGEST), m.kept);
+    p.room_most = m.most.max(MOST);
 }
 /// Whether files are worth keeping.
 pub fn is_on(vm: &mut Vm) -> bool {
@@ -264,7 +322,11 @@ impl Pictures {
     /// Makes room for so many bytes of files. For one that is waited for on
     /// this screen all others may go, else only those that were seen before.
     fn has_room(&mut self, more: usize, wanted: bool) -> bool {
-        let most = if self.is_short { FILES / 4 } else { FILES };
+        let most = if self.is_short {
+            FILES / 4
+        } else {
+            self.room_files
+        };
         while self.size + more > most {
             let old = self.files.iter().filter(|(_, e)| {
                 let is_free = e.screen < self.screen && (wanted || e.screen > 0);
@@ -323,14 +385,14 @@ impl Pictures {
         if let Art::Drawing { svg, .. } = &art {
             // It is painted from its text, which is part of what it is.
             let (file, art) = match self.has_room(svg.len(), true) {
-                true => (File::Here(Vec::new()), Some(art)),
+                true => (File::Here(Arc::default()), Some(art)),
                 false => (File::Broken, None),
             };
             return self.put(address, file, art);
         }
         file.shrink_to_fit();
         let file = match self.has_room(file.len(), wanted) {
-            true => File::Here(file),
+            true => File::Here(Arc::new(file)),
             false => File::Left,
         };
         self.put(address, file, Some(art));
@@ -504,41 +566,73 @@ impl Pictures {
         let all = self.made.values().filter(|m| when(m.0));
         all.filter_map(|m| m.1.as_ref().map(|i| i.rgba.len())).sum()
     }
-    fn pixels(&mut self, address: &str, need: [u32; 2], colors: bool) -> Option<Image> {
+    /// A picture that is there already, or how it is to be made. `Err(None)`
+    /// for one that cannot be made now.
+    fn find(
+        &mut self,
+        address: &str,
+        need: [u32; 2],
+        colors: bool,
+    ) -> Result<Option<Image>, Option<Order>> {
         self.clock += 1;
-        let (name, e) = self.files.get_key_value(address)?;
-        let name = name.clone();
+        let (name, e) = self.files.get_key_value(address).ok_or(None)?;
         let Some(Art::Pixels(size)) = &e.art else {
-            return None;
+            return Err(None);
         };
         // One that is drawn larger than it is has no more to show.
         let need = std::array::from_fn(|i| need[i].min(size[i].ceil().max(1.0) as u32));
         let greys = self.greys && !colors;
         let each = if greys { 1 } else { 4 };
-        let need = within(need, ONE / each);
-        let key = (name.clone(), need, greys);
+        let key = (name.clone(), within(need, ONE / each), greys);
         if let Some((seen, image)) = self.made.get_mut(&key) {
             *seen = self.clock;
-            return image.clone();
+            return Ok(image.clone());
         }
-        if !matches!(e.file, File::Here(_) | File::Outside) {
-            return None;
+        let is_there = matches!(e.file, File::Here(_) | File::Outside);
+        Err(is_there.then_some(Order {
+            key,
+            each,
+            pixels: size[0] * size[1],
+        }))
+    }
+    fn pixels(&mut self, address: &str, need: [u32; 2], colors: bool) -> Option<Image> {
+        let order = match self.find(address, need, colors) {
+            Ok(image) => return image,
+            Err(order) => order?,
+        };
+        // A helper has it already, so it is there sooner than it could be made.
+        while self.under_way.values().any(|w| w.0 == order.key) {
+            self.take_done(true)?;
         }
+        match self.find(address, need, colors) {
+            Ok(image) => image,
+            Err(order) => self.make(order?),
+        }
+    }
+    fn make(&mut self, Order { key, each, .. }: Order) -> Option<Image> {
+        let (name, need, greys) = &key;
         // Known before it is made, or there would be too much for a moment.
-        self.lessen(MOST.checked_sub(need[0] as usize * need[1] as usize * each)?)?;
-        let file = match &self.files.get(address)?.file {
+        self.make_room(need[0] as usize * need[1] as usize * each)?;
+        let file = match &self.files.get(name)?.file {
             File::Here(b) => Some(&b[..]),
             _ => None,
         };
-        let image = self.decoder.as_mut()?.decode(address, file, need, greys);
+        let decoder = self.decoder.as_mut()?;
+        let image = decoder.decode(name, file, *need, *greys);
+        self.made_of(key, image)
+    }
+    /// Keeps what has come out of a file.
+    fn made_of(&mut self, key: Key, image: Option<Image>) -> Option<Image> {
+        let greys = key.2;
+        let each = if greys { 1 } else { 4 };
         if image.is_none() {
             // It is broken, or it takes more than there is.
-            self.put(&name, File::Broken, None);
+            self.put(&key.0, File::Broken, None);
             return None;
         }
         let mut image = image.and_then(|i| i.lean(ONE / each, greys));
         let bytes = image.as_ref().map_or(0, |i| i.rgba.len());
-        if bytes > ONE || self.lessen(MOST - bytes).is_none() {
+        if bytes > ONE || self.make_room(bytes).is_none() {
             // It has an alpha, or it is larger than what was asked for.
             image = image.and_then(|i| {
                 let [w, h] = i.size.map(|n| n as usize);
@@ -547,6 +641,90 @@ impl Pictures {
         }
         self.made.insert(key, (self.clock, image.clone()));
         image
+    }
+    /// The same as [`Pictures::pixels`], but what takes long is left to the
+    /// helpers. `None` until they have made it.
+    fn pixels_soon(&mut self, address: &str, need: [u32; 2]) -> Option<Image> {
+        let order = match self.find(address, need, false) {
+            Ok(image) => return image,
+            Err(order) => order?,
+        };
+        if self.helpers.is_none() || order.pixels < SMALL {
+            return self.make(order);
+        }
+        let bytes = self.is_to_begin(&order)?;
+        self.make_room(bytes)?;
+        match self.begin(&order, bytes, true) {
+            true => None,
+            false => self.make(order),
+        }
+    }
+    /// How many bytes a picture will have, unless a helper has it already.
+    fn is_to_begin(&self, order: &Order) -> Option<usize> {
+        let is_new = self.under_way.values().all(|w| w.0 != order.key);
+        let [w, h] = order.key.1.map(|n| n as usize);
+        is_new.then_some(w * h * order.each)
+    }
+    /// Gives a picture to the helpers. False if they cannot make it.
+    fn begin(&mut self, order: &Order, bytes: usize, is_seen: bool) -> bool {
+        let (name, need, greys) = &order.key;
+        let Some(File::Here(file)) = self.files.get(name).map(|e| &e.file) else {
+            return false;
+        };
+        let file = file.clone();
+        self.jobs += 1;
+        let helpers = self.helpers.as_mut();
+        let begun = helpers.is_some_and(|h| h.begin(self.jobs, file, (*need, *greys), is_seen));
+        if begun {
+            let job = (order.key.clone(), bytes);
+            self.under_way.insert(self.jobs, job);
+        }
+        begun
+    }
+    /// Takes in what the helpers have made, the next one if `waits`. `None`
+    /// when there was nothing.
+    fn take_done(&mut self, waits: bool) -> Option<()> {
+        let mut waits = waits && !self.under_way.is_empty();
+        let mut any = None;
+        while let Some((job, made)) = self.helpers.as_ref()?.done(waits) {
+            (waits, any) = (false, Some(()));
+            if let Some((key, _)) = self.under_way.remove(&job) {
+                self.made_of(key, made.map(|m: Loose| m.into()));
+                self.is_ready = true;
+            }
+        }
+        any
+    }
+    /// Lets go of others until so many bytes more may be there.
+    fn make_room(&mut self, more: usize) -> Option<()> {
+        let coming: usize = self.under_way.values().map(|w| w.1).sum();
+        self.lessen(self.room_most.checked_sub(more + coming)?)
+    }
+    /// Has a picture made that is not seen yet, if there is room for it beside
+    /// all that is there.
+    fn makes_ahead(&mut self, address: &str, need: [u32; 2]) {
+        let Err(Some(order)) = self.find(address, need, false) else {
+            return;
+        };
+        let Some(bytes) = self.is_to_begin(&order) else {
+            return;
+        };
+        let coming: usize = self.under_way.values().map(|w| w.1).sum();
+        let is_small = order.pixels < SMALL;
+        if !is_small && self.pixels_of(|_| true) + coming + bytes <= self.room_kept {
+            self.begin(&order, bytes, false);
+        }
+    }
+    /// Nobody waits for other pictures than these any more.
+    fn call_off(&mut self, wanted: &[&Rc<str>]) {
+        let Some(h) = &self.helpers else { return };
+        let is_unwanted = |job: u64| {
+            let key = self.under_way.get(&job).map(|w| &w.0 .0);
+            key.is_none_or(|k| !wanted.contains(&k))
+        };
+        for job in h.call_off(is_unwanted) {
+            self.under_way.remove(&job);
+        }
     }
     /// Lets go of those that were not seen for longest until there are no
     /// more than so many bytes. `None` if the screen of now has more.
@@ -640,17 +818,103 @@ pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f
         ask(vm, address);
     }
     let p = pictures(vm);
+    p.take_done(false);
+    p.is_ready = false;
+    let mut wanted = Vec::new();
     for s in sources.iter().filter(|s| is_seen(s)) {
         let list = if s.fixed { &mut *fixed } else { &mut *items };
         if let Some(Item::Image { image, to, .. }) = list.get_mut(s.item) {
             let need = kobo_paint::raster::pixels(to, density);
-            if let Some(i) = p.pixels(&s.address, need, false) {
+            wanted.push(&s.address);
+            if let Some(i) = p.pixels_soon(&s.address, need) {
                 *image = i;
             }
         }
     }
-    let _ = p.lessen(PIXELS);
+    if p.helpers.is_some() {
+        // Those that are a screen away are next, whichever way it goes.
+        let high = bottom - top;
+        let is_near = |s: &Source| {
+            let at = places.get(&s.item).filter(|_| !s.fixed);
+            at.is_some_and(|p| p[0] < bottom + high && p[1] > top - high)
+        };
+        for s in sources.iter().filter(|s| !is_seen(s) && is_near(s)) {
+            if let Some(Item::Image { to, .. }) = items.get(s.item) {
+                let need = kobo_paint::raster::pixels(to, density);
+                wanted.push(&s.address);
+                p.makes_ahead(&s.address, need);
+            }
+        }
+        p.call_off(&wanted);
+    }
+    let _ = p.lessen(p.room_kept);
     tell_lost(vm);
+}
+/// The same, but all that is seen is there afterwards, however long it takes.
+pub fn develop_all(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f32) {
+    loop {
+        develop(vm, scene, top, bottom, density);
+        if pictures(vm).take_done(true).is_none() {
+            return;
+        }
+    }
+}
+/// Whether helpers have made pictures since the last screen was put together,
+/// and how many they still have to make.
+pub fn made(vm: &mut Vm) -> (bool, usize) {
+    let p = pictures(vm);
+    p.take_done(false);
+    let all = (p.is_ready, p.under_way.len());
+    tell_lost(vm);
+    all
+}
+/// Whether a scene that was just made is the one that was developed before,
+/// whatever pixels that one has got since.
+pub fn is_same(new: &Scene, developed: &Scene) -> bool {
+    let is_alike = |a: &Item, b: &Item| match (a, b) {
+        (
+            Item::Image {
+                image,
+                to,
+                shown,
+                repeats,
+                pixelated,
+            },
+            Item::Image {
+                image: own,
+                to: own_to,
+                shown: own_shown,
+                repeats: own_repeats,
+                pixelated: own_pixelated,
+            },
+        ) => {
+            // One without pixels gets them by its address, which is compared
+            // with the others below.
+            (image.rgba.is_empty() || image == own)
+                && (to, shown, repeats, pixelated)
+                    == (own_to, own_shown, own_repeats, own_pixelated)
+        }
+        _ => a == b,
+    };
+    let are_alike =
+        |a: &[Item], b: &[Item]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| is_alike(a, b));
+    // No part of a scene is forgotten here when another is added.
+    let Scene {
+        size,
+        ground,
+        items,
+        fixed,
+        between,
+        targets,
+        covers,
+        whole,
+        pictures,
+    } = new;
+    let b = developed;
+    (size, ground, between, targets) == (&b.size, &b.ground, &b.between, &b.targets)
+        && (covers, whole, pictures) == (&b.covers, &b.whole, &b.pictures)
+        && are_alike(items, &b.items)
+        && are_alike(fixed, &b.fixed)
 }
 
 /// A picture as an address that has all of its file in it. It is sent for when
@@ -945,6 +1209,113 @@ mod tests {
         assert!(most < 30 << 20, "{most}");
         // Each when it is seen, and the first ones early.
         assert!(asked.get() < 500, "{}", asked.get());
+    }
+
+    /// A page of pictures with helpers that decode so, and what tells when one
+    /// of them is done.
+    fn helped(html: &str, decode: Decode) -> (crate::LivePage, std::sync::mpsc::Receiver<()>) {
+        let options = crate::Options {
+            width: 536,
+            height: 635,
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..crate::Options::default()
+        };
+        let mut p = crate::LivePage::new("https://a.test/", options, Box::<Shelf>::default());
+        p.set_decoder(Box::new(Numbers));
+        let (tell, told) = std::sync::mpsc::channel();
+        p.set_picture_means(Means {
+            helpers: 2,
+            decode,
+            wake: Arc::new(move || _ = tell.send(())),
+            files: FILES,
+            kept: PIXELS,
+            most: MOST,
+        });
+        p.read(&format!("<!DOCTYPE html><body style='margin:0'>{html}"));
+        p.end();
+        p.run(std::time::Duration::from_millis(500));
+        (p, told)
+    }
+    fn number(file: &[u8], need: [u32; 2], greys: bool) -> Option<Loose> {
+        let i = Numbers.decode("", Some(file), need, greys)?;
+        Some(Loose {
+            size: i.size,
+            rgba: i.rgba.to_vec(),
+        })
+    }
+    /// The first byte of each picture that has its pixels.
+    fn numbers(s: &Scene) -> Vec<u8> {
+        let all = s.items.iter().filter_map(|i| match i {
+            Item::Image { image, .. } => image.rgba.first().copied(),
+            _ => None,
+        });
+        all.collect()
+    }
+    const THREE: &str = "<style>img { display: block; width: 100px }</style>
+        <img src=/1><img src=/2><img src=/3><p id=p>Words";
+    const LONG: std::time::Duration = std::time::Duration::from_secs(20);
+
+    #[test]
+    fn a_picture_that_another_thread_decodes_is_there_on_a_later_screen() {
+        let (mut p, told) = helped(THREE, |file, need, greys| {
+            // The page is not kept from anything by one that takes long.
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            number(file, need, greys)
+        });
+        let mut s = p.scene().expect("a page");
+        p.develop(&mut s, 0.0, 635.0);
+        assert_eq!(numbers(&s), []);
+        assert_eq!(p.developed().1, 3);
+        (0..3).for_each(|_| told.recv_timeout(LONG).expect("it is told"));
+        assert_eq!(p.developed(), (true, 0));
+        p.develop(&mut s, 0.0, 635.0);
+        assert_eq!(numbers(&s), [1, 2, 3]);
+        assert_eq!(p.developed(), (false, 0));
+        // It is the scene that it was, though it has its pixels now.
+        let again = p.scene().expect("a page");
+        assert!(*again != *s && is_same(&again, &s));
+        p.eval("p.textContent = 'Others'").expect("a change");
+        assert!(!is_same(&p.scene().expect("a page"), &s));
+    }
+    #[test]
+    fn whoever_wants_all_of_a_screen_waits_for_the_other_threads() {
+        let (mut p, _told) = helped(THREE, number);
+        let mut s = p.scene().expect("a page");
+        p.develop_all(&mut s, 0.0, 635.0);
+        assert_eq!(numbers(&s), [1, 2, 3]);
+    }
+    #[test]
+    fn a_picture_that_a_decoder_stumbles_over_is_broken_and_the_page_goes_on() {
+        let (mut p, _told) = helped(THREE, |file, need, greys| {
+            assert!(file[29] != 2, "a file that no decoder was made for");
+            number(file, need, greys)
+        });
+        let mut s = p.scene().expect("a page");
+        p.develop_all(&mut s, 0.0, 635.0);
+        assert_eq!(numbers(&s), [1, 3]);
+        // Words may stand for it now, so the page has something new.
+        assert!(p.pictures().0);
+        assert_eq!(p.eval("1 + 1").as_deref(), Ok("2"));
+    }
+    #[test]
+    fn pictures_that_nobody_waits_for_any_more_are_not_decoded() {
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let img = |n: usize| format!("<img src=/{n} style='display:block;width:536px'>");
+        let all: String = (0..12).map(img).collect();
+        let (mut p, _told) = helped(&all, |file, need, greys| {
+            MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            number(file, need, greys)
+        });
+        let mut s = p.scene().expect("a page");
+        // Somebody goes down fast, and only sees where the way ends.
+        for top in 0..12 {
+            p.develop(&mut s, top as f32 * 800.0, top as f32 * 800.0 + 635.0);
+        }
+        p.develop_all(&mut s, 8800.0, 9435.0);
+        assert_eq!(numbers(&s), [11]);
+        let made = MADE.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(made < 9, "{made}");
     }
 
     /// Refuses every picture, as one that would take too much.

@@ -200,9 +200,19 @@ fn set_mod(vm: &mut Vm, key: &Key, on: bool) {
 
 /// A key goes down. `repeat` when it is only being held.
 pub fn key_down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<()> {
-    in_focus(vm, |vm| down(vm, key, repeat))
+    press(vm, key, repeat).map(|_| ())
 }
-fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<()> {
+/// The same, and tells whether the key is left for the program, which may
+/// scroll by it: nothing on the page took it and no listener forbade that.
+pub fn press(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
+    let mut is_left = false;
+    in_focus(vm, |vm| {
+        is_left = down(vm, key, repeat)?;
+        Ok(())
+    })?;
+    Ok(is_left)
+}
+fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
     set_mod(vm, key, true);
     if !matches!(&*key.key, "Shift" | "Control" | "Alt" | "Meta") {
         crate::focus::by_keys(page(vm));
@@ -214,17 +224,17 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<()> {
     let first = n;
     page(vm).part::<Ui>().space_on = None;
     if !send(vm, "keydown", n, key, key.number(), repeat)? {
-        return Ok(());
+        return Ok(false);
     }
     let m = *mods(vm);
     // A listener may have moved the focus, and what is typed goes along.
     let n = listener(page(vm));
     if let Some(c) = key.text() {
         if (m.alt && m.shift) || (m.alt && m.ctrl) {
-            return access(vm, c);
+            return access(vm, c).map(|()| false);
         }
         if m.ctrl || m.meta {
-            return command(vm, c);
+            return command(vm, c).map(|()| false);
         }
     }
     let types = match &*key.key {
@@ -233,10 +243,33 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<()> {
     };
     if let Some(code) = types {
         if !m.alt && !send(vm, "keypress", n, key, code, repeat)? {
-            return Ok(());
+            return Ok(false);
         }
     }
-    default(vm, key, first)
+    let is_taken = takes(vm, key);
+    default(vm, key, first)?;
+    Ok(!is_taken)
+}
+/// Whether something on the page has a use for a key.
+fn takes(vm: &mut Vm, key: &Key) -> bool {
+    if matches!(&*key.key, "Tab" | "Enter" | "Escape") || editing::is_active(vm) {
+        return true;
+    }
+    let p = page(vm);
+    let Some(n) = focus::focused(p) else {
+        return false;
+    };
+    let is_control = [
+        local_name!("input"),
+        local_name!("select"),
+        local_name!("textarea"),
+    ];
+    match &*key.key {
+        // Those that only have a state to switch have no use for these.
+        "PageUp" | "PageDown" | "Home" | "End" => field::is_field(p, n),
+        " " => clicks(p, n, true) || is_html_of(p, n, &is_control),
+        _ => is_html_of(p, n, &is_control),
+    }
 }
 pub fn key_up(vm: &mut Vm, key: &Key) -> Res<()> {
     in_focus(vm, |vm| up(vm, key))

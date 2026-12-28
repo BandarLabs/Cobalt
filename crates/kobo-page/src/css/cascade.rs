@@ -17,19 +17,20 @@ use super::lays;
 use super::matching::{
     customs_in, fresh, groups, rules_of, Asks, Group, Hit, Kept, Owed, Question, Shared,
 };
-use super::matching::{Source, LAYS, SLOW};
+use super::matching::{Moves, Source, LAYS, SLOW};
 use super::objects::SharedBlock;
 use super::props::{self, Prop};
 use super::registry::Registered;
 use super::rules::Rule;
 use super::value::{Env, Letters};
+use crate::global::Way;
 use crate::page::{page, Page, Part};
 use crate::ui::Touched;
 use kobo_dom::select::PseudoElement;
 use kobo_dom::{local_name, NodeId};
 use kobo_flow::style::Font;
 use kobo_flow::Fonts;
-use kobo_js::shape::QuickMap;
+use kobo_js::shape::{QuickMap, QuickSet};
 use kobo_js::Vm;
 use std::any::Any;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -156,7 +157,7 @@ pub struct Styles {
     /// See [`sheets::Sheets::whole`].
     pub(super) whole: u64,
     /// The rules of each document and shadow tree.
-    pub(super) trees: HashMap<NodeId, Tree>,
+    pub(super) trees: QuickMap<NodeId, Tree>,
     pub(super) usual: Option<Rc<Index>>,
     pub(super) in_quirks: Option<Rc<Index>>,
     /// Rules for single sites, by their numbers in [`crate::mending`].
@@ -168,13 +169,16 @@ pub struct Styles {
     pub(super) shared: Shared,
     /// Blocks made of attributes, by what is in them.
     pub(super) hints: QuickMap<u64, Vec<SharedBlock>>,
-    /// Elements whose direction hangs on the text in them.
-    pub(super) by_text: HashSet<NodeId>,
+    /// Elements whose direction hangs on the text in them, with what it was.
+    pub(super) by_text: QuickMap<NodeId, Way>,
     /// Elements for which there are rules that ask a container, whether the
     /// answer was the right one or not, and those whose animations go by custom
     /// properties. Their rules hang on values from further out. Where it is only
     /// the animations, with the marks of the properties they went by.
-    pub(super) asking: HashMap<NodeId, Option<[u128; 2]>>,
+    pub(super) asking: QuickMap<NodeId, Option<Moves>>,
+    /// Somebody asked for values while rules were still being given out, and
+    /// what is further out may not have had all of its own by then.
+    pub(super) asked_early: bool,
     /// The elements the person points at or that have the focus.
     pub(super) touched: Option<Rc<Touched>>,
     /// The same as it was when all answers that hang on it alone were given.
@@ -185,13 +189,13 @@ pub struct Styles {
     pub(super) asks: Asks,
     /// Custom properties by the rules they are from and what is further out.
     /// Both are held, so that no others get their places.
-    pub(super) alike: HashMap<Alike, (OfAlike, Rc<Customs>)>,
+    pub(super) alike: QuickMap<Alike, (OfAlike, Rc<Customs>)>,
     /// The same for elements that differ further out in what does not matter.
-    pub(super) made: HashMap<*const Group, Made>,
+    pub(super) made: QuickMap<*const Group, Made>,
     /// See [`read_filled`].
     read: HashMap<(Prop, String), Option<Rc<decl::Set>>>,
     /// See [`put_in`]. By the property and the place of the text.
-    put_in: HashMap<(Prop, *const u8), PutIn>,
+    put_in: QuickMap<(Prop, *const u8), PutIn>,
     /// Work that a script was ended in.
     pub(super) owed: Option<Owed>,
     /// Set while somebody looks at the page as it was a moment ago.
@@ -203,8 +207,8 @@ pub struct Styles {
     /// `None` is for all of them.
     pub(super) turned: Option<Vec<NodeId>>,
     /// The properties with a type that a document knows.
-    known: HashMap<NodeId, Rc<Known>>,
-    pub(super) shown: HashMap<NodeId, bool>,
+    known: QuickMap<NodeId, Rc<Known>>,
+    pub(super) shown: QuickMap<NodeId, bool>,
     pub(super) styled: Option<(NodeId, bool)>,
     pub(super) pseudos: Vec<Rc<PseudoElement>>,
     /// Properties that scripts have registered.
@@ -228,7 +232,7 @@ impl Part for Styles {
             o.freed(gone);
         }
         self.known.retain(|n, _| !gone(*n));
-        self.by_text.retain(|n| !gone(*n));
+        self.by_text.retain(|n, _| !gone(*n));
         self.asking.retain(|n, _| !gone(*n));
         self.top.retain(|n| !gone(*n));
         if let Some(t) = &mut self.turned {
@@ -361,8 +365,8 @@ pub fn ruled_by(vm: &mut Vm, k: Key) -> Option<(Rc<dyn Any>, [u128; 2])> {
     Some((group, marks))
 }
 /// All that the animations of an element in the tree of a document go by: its
-/// rules, by their place, the marks of its custom properties, the document and
-/// the sheets.
+/// rules, by their place, the marks of the custom properties they go by, the
+/// document and the sheets.
 pub type Looks = (usize, [u128; 2], NodeId, (u64, u32, u32));
 /// Those of an element, and its rules to be held as long as anybody remembers
 /// their place. `None` where there is more to it.
@@ -373,7 +377,16 @@ pub fn looks_of(vm: &mut Vm, k: Key) -> Option<(Looks, Rc<dyn Any>)> {
     if dom.shadow(root).is_some() || dom.element(k.0).is_some_and(|e| e.shadow.is_some()) {
         return None;
     }
-    let (rules, marks) = ruled_by(vm, k)?;
+    let rules = done(vm, k).group.clone();
+    if rules.moves_freely() {
+        return None;
+    }
+    // Pages turn properties on the outermost element all the time that no
+    // animation goes by.
+    let all = customs(vm, k);
+    let marks = rules
+        .goes_by()
+        .map_or_else(|| all.marks(), |names| all.marks_of(names));
     let place = Rc::as_ptr(&rules).cast::<u8>() as usize;
     let of = styles(vm).of;
     Some(((place, marks, root, (of.2, of.3, of.4)), rules))
@@ -571,7 +584,7 @@ pub fn forget_in(p: &mut Page, doc: NodeId) -> Vec<NodeId> {
         s.asking.remove(n);
         s.shown.remove(n);
     }
-    let gone: HashSet<NodeId> = all.iter().copied().collect();
+    let gone: QuickSet<NodeId> = all.iter().copied().collect();
     s.asks.retain(|n| !gone.contains(&n));
     s.questions = None;
     s.styled = None;
@@ -745,7 +758,8 @@ pub fn is_authored(vm: &mut Vm, k: Key, all: &[u16]) -> bool {
 }
 
 /// What a declaration, or the lack of one, says a value is.
-enum Raw {
+#[derive(Clone)]
+pub enum Raw {
     Inherit,
     Initial,
     /// A value, and the address its own addresses start from.
@@ -753,6 +767,10 @@ enum Raw {
 }
 fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
     let group = done(vm, k).group.clone();
+    let said = group.said.borrow().iter().find(|s| s.0 == p).cloned();
+    if let Some((_, raw)) = said {
+        return raw;
+    }
     if !group.names().has(p) {
         return match props::long(p).inherited() {
             true => Raw::Inherit,
@@ -761,6 +779,18 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
     }
     let names = same_side(vm, k, p);
     let mut all = found(&group.hits, &names);
+    // Which side it is about, what stands in it and where an address starts
+    // from are matters of the element.
+    let is_far = |t: &str| t.contains("url(") || t.contains("image-set(");
+    let is_plain = |f: &Found| matches!(&f.val, Val::Text(t) if !is_far(t));
+    let is_same = names.len() == 1 && !group.is_open() && all.iter().all(is_plain);
+    let raw = raw_of(vm, k, p, &names, &mut all);
+    if is_same && props::group(p).is_none() {
+        group.said.borrow_mut().push((p, raw.clone()));
+    }
+    raw
+}
+fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> Raw {
     let missing = if props::long(p).inherited() {
         Raw::Inherit
     } else {
@@ -792,7 +822,7 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
             w @ ("revert" | "revert-layer" | "revert-rule") => {
                 let word = w.to_string();
                 all.push(f);
-                go_back(&mut all, &word);
+                go_back(all, &word);
             }
             _ => {
                 let base = match &f.source {
@@ -826,12 +856,17 @@ pub fn plain(vm: &mut Vm, k: Key, p: u16) -> Option<Rc<str>> {
 /// though only a few are asked for. The rest keep theirs, as those are right
 /// again by the end.
 pub(super) struct Glance {
-    asked: HashSet<NodeId>,
+    asked: QuickSet<NodeId>,
     /// Elements that may have had other rules then, and nobody asked.
-    spared: HashSet<NodeId>,
+    spared: QuickSet<NodeId>,
     is_over: bool,
 }
 impl Glance {
+    /// Whether anybody will ask for the styles of an element before the page is
+    /// again as it is now, or it is already.
+    pub fn is_asked(&self, n: NodeId) -> bool {
+        self.is_over || self.asked.contains(&n)
+    }
     /// Leaves out those whose rules need not be looked for.
     pub fn sift(&mut self, suspects: &mut Vec<NodeId>) {
         if self.is_over {
@@ -851,7 +886,7 @@ impl Glance {
 /// The tree is about to be what it was, and only these elements will be asked
 /// for their styles until [`looked_back`]. All has to be up to date.
 pub(super) fn look_back(vm: &mut Vm, of: impl Iterator<Item = NodeId>) {
-    let mut asked = HashSet::new();
+    let mut asked = QuickSet::default();
     for n in of {
         // What they inherit comes from those around them.
         let mut at = Some((n, 0));
@@ -861,7 +896,7 @@ pub(super) fn look_back(vm: &mut Vm, of: impl Iterator<Item = NodeId>) {
     }
     styles(vm).glance = Some(Glance {
         asked,
-        spared: HashSet::new(),
+        spared: QuickSet::default(),
         is_over: false,
     });
 }

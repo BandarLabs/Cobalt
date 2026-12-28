@@ -337,3 +337,106 @@ fn a_sheet_fetched_ahead_is_told_of_and_then_used_without_asking_again() {
     settle(&mut p);
     assert_eq!(value(&mut p, "late + document.readyState"), "1complete");
 }
+
+#[test]
+fn the_end_of_a_page_is_told_when_the_sheets_in_its_body_are_there() {
+    let script = "<script>log = []; addEventListener('DOMContentLoaded',
+        () => log.push(getComputedStyle(document.body).fontSize))</script>";
+    // Nobody waits for one in the head, as long as no script comes after it.
+    let (mut p, _net) = open(&format!("{script}<link rel=stylesheet href=a.css><body>x"));
+    assert_eq!(value(&mut p, "log"), "16px");
+    for (status, size) in [(200, "30px"), (404, "16px")] {
+        let (mut p, net) = open(&format!("{script}<body><link rel=stylesheet href=a.css>x"));
+        assert_eq!(value(&mut p, "log"), "");
+        net.answer_as("a.css", status, "text/css", "body { font-size: 30px }");
+        settle(&mut p);
+        assert_eq!(
+            value(&mut p, "log + document.readyState"),
+            format!("{size}complete")
+        );
+    }
+    // An element of the page's own, for which the parser stops, changes nothing.
+    let own = "<script>customElements.define('x-a', class extends HTMLElement {})</script>";
+    let html = format!("{script}{own}<body><link rel=stylesheet href=a.css><x-a>x</x-a>");
+    let (mut p, net) = open(&html);
+    assert_eq!(value(&mut p, "log"), "");
+    net.answer_as("a.css", 200, "text/css", "body { font-size: 30px }");
+    settle(&mut p);
+    assert_eq!(value(&mut p, "log"), "30px");
+}
+
+#[test]
+fn a_style_element_that_comes_in_pieces_is_looked_at_once_when_it_is_closed() {
+    let net = Box::new(Line::default());
+    let mut p = LivePage::new("https://example.com/", Options::default(), net);
+    p.read("<!DOCTYPE html><p id=a>x</p><style>");
+    for i in 0..4 {
+        // Each piece could be a sheet of its own as far as it goes.
+        p.read(&format!("#a {{ order: {i} }} /* {} */", "x".repeat(40_000)));
+        settle(&mut p);
+        assert_eq!(value(&mut p, "document.styleSheets.length"), "0");
+    }
+    p.read("</style><script>was = getComputedStyle(a).order</script><style>#a { top: 1px");
+    settle(&mut p);
+    assert_eq!(value(&mut p, "was"), "3");
+    // The end of the document closes it as well.
+    p.end();
+    settle(&mut p);
+    let said = "document.styleSheets.length + getComputedStyle(a).top";
+    assert_eq!(value(&mut p, said), "21px");
+    // From then on it is told of whenever a script changes it.
+    let said = "(document.querySelector('style').textContent = '#a { order: 7 }',
+        getComputedStyle(a).order)";
+    assert_eq!(value(&mut p, said), "7");
+    let said = "(document.querySelector('style').firstChild.data = '#a { order: 8 }',
+        getComputedStyle(a).order)";
+    assert_eq!(value(&mut p, said), "8");
+}
+
+#[test]
+fn a_style_element_counts_wherever_the_parser_leaves_it() {
+    let (mut p, _) = open("<div id=a></div>");
+    for (i, html) in [
+        "<style>#a { order: N }</style>",
+        "<style>#a { order: N }",
+        "<svg><style>#a { order: N }</style></svg>",
+        "<svg><style>#a { order: N }",
+        "<svg><g><style>#a { order: N }</g></svg>",
+        "<table><style>#a { order: N }</style></table>",
+        "<svg><desc><style>#a { order: N }</style></svg>",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let html = html.replace('N', &(i + 1).to_string());
+        let put = format!("(a.innerHTML = '{html}', getComputedStyle(a).order)");
+        assert_eq!(value(&mut p, &put), (i + 1).to_string(), "{html}");
+        let change = "(a.querySelector('style').textContent = '#a { order: 90 }',
+            getComputedStyle(a).order)";
+        assert_eq!(value(&mut p, change), "90", "{html}");
+        let mut whole = LivePage::new(
+            "https://example.com/",
+            Options::default(),
+            Box::new(Line::default()),
+        );
+        whole.read(&format!("<!DOCTYPE html><div id=a></div>{html}"));
+        whole.end();
+        settle(&mut whole);
+        let order = value(&mut whole, "getComputedStyle(a).order");
+        assert_eq!(order, (i + 1).to_string(), "{html}");
+    }
+}
+
+#[test]
+fn a_style_element_the_document_was_cut_off_in_counts_and_can_be_changed() {
+    let net = Box::new(Line::default());
+    let mut p = LivePage::new("https://example.com/", Options::default(), net);
+    p.read("<!DOCTYPE html><p id=a>x</p><style>#a { order: 1 }");
+    settle(&mut p);
+    p.end();
+    settle(&mut p);
+    assert_eq!(value(&mut p, "getComputedStyle(a).order"), "1");
+    let said = "(document.querySelector('style').textContent = '#a { order: 2 }',
+        getComputedStyle(a).order)";
+    assert_eq!(value(&mut p, said), "2");
+}

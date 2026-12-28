@@ -123,6 +123,10 @@ events! {
         ("deltaMode", Ty::ULong), ("momentum", Ty::Bool),
     ] {
         consts: &[("DOM_DELTA_PIXEL", 0), ("DOM_DELTA_LINE", 1), ("DOM_DELTA_PAGE", 2)],
+        attrs: &[
+            ro("wheelDelta", turned).with(0), ro("wheelDeltaX", turned).with(1),
+            ro("wheelDeltaY", turned).with(2),
+        ],
     }
     DRAG_EVENT "DragEvent": MOUSE_EVENT NEW [("dataTransfer", Ty::Of("DataTransfer"))]
     POINTER_EVENT "PointerEvent": MOUSE_EVENT NEW [
@@ -664,6 +668,28 @@ fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let v = vm.to_number(v)?;
     Ok(Value::num(v + by))
+}
+/// How far a wheel was turned as browsers said it before there was a standard:
+/// the other way round, and 120 for one notch of 100 dots. Pages that move
+/// themselves still ask for it, and stand still without an answer.
+fn turned(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let o = c.this.as_object();
+    let o = o.filter(|_| vm.host_data::<Event>(c.this).is_some());
+    let Some(o) = o else {
+        return crate::idl::illegal_this(vm);
+    };
+    let mut by = |name| match field_of(vm, o, name) {
+        Some(v) => vm.to_number(v),
+        None => Ok(0.0),
+    };
+    let (x, y) = (by("deltaX")?, by("deltaY")?);
+    let by = match c.data {
+        1 => x,
+        0 if y == 0.0 => x,
+        _ => y,
+    };
+    // Without a sign when there is nothing, as `-0` is not what pages expect.
+    Ok(Value::num((by * -1.2).round() + 0.0))
 }
 fn hidden_list(vm: &mut Vm, c: &Call) -> Res<Value> {
     let name = ["coalescedEvents", "predictedEvents", "targetRanges"][c.data as usize];

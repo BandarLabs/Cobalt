@@ -1996,4 +1996,32 @@ mod tests {
             vm.collect_garbage();
         }
     }
+
+    /// A place in a program may go on to read what it takes no note of, such as
+    /// a letter of a text, while it still has a note of a prototype that is
+    /// gone, and the list of objects has become shorter than that.
+    #[test]
+    fn an_old_note_of_a_prototype_that_is_gone_is_not_followed() {
+        let mut vm = Vm::new(Limits::default());
+        let start = "
+            function read(o) { return o.word; }
+            function fill() {
+                const all = [];
+                for (let i = 0; i < 50000; i++) all.push({ i });
+                class A { word() {} }
+                class B { word() {} }
+                class C { word() {} }
+                const last = [new A, new B, new C];
+                for (let i = 0; i < 300; i++) read(last[i % 3]);
+                return all.length;
+            }
+            fill()";
+        vm.eval_script(start, "test").unwrap();
+        for _ in 0..4 {
+            vm.collect_garbage();
+        }
+        let after = "[new Proxy({}, {}), 'text', new Proxy({ word: 1 }, {})].map(read).join()";
+        let got = vm.eval_script(after, "test").unwrap();
+        assert_eq!(vm.to_text(got).unwrap(), ",,1");
+    }
 }
