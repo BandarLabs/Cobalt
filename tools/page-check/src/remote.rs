@@ -98,8 +98,8 @@ impl Call {
     }
     fn exchange(&mut self) -> Result<(), String> {
         let mut why = self.request.why();
+        let mut url = Url::parse(&self.request.url, None).ok_or("not an address")?;
         for _ in 0..20 {
-            let url = Url::parse(&self.request.url, None).ok_or("not an address")?;
             let mut c = BufReader::new(self.send(&url, &why)?);
             let mut head = read_head(&mut c)?;
             while head.status < 200 {
@@ -114,15 +114,21 @@ impl Call {
             let moved = matches!(head.status, 301 | 302 | 303 | 307 | 308);
             if let (true, true, Some(to)) = (self.request.follow, moved, to) {
                 let r = &mut self.request;
-                let next = Url::parse(to, Some(&url)).ok_or("bad redirect")?;
+                if let Some(why) = r.refuses(&head) {
+                    return Err(why.into());
+                }
+                let mut next = Url::parse(to, Some(&url)).ok_or("bad redirect")?;
+                if next.fragment.is_none() {
+                    next.fragment.clone_from(&url.fragment);
+                }
                 let next = r.led_to(next);
                 if let Some(head) = r.is_stopped_at(&next) {
                     self.tell(Arrival::Head(head));
                     return Ok(());
                 }
                 r.is_sent_on(head.status, &url, &next);
-                r.url = next.href();
                 why = why.through(&url.href(), &r.method);
+                url = next;
                 continue;
             }
             let none = self.request.method == "HEAD" || matches!(head.status, 204 | 304);
