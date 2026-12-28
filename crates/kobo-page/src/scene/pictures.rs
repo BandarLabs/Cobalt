@@ -410,6 +410,19 @@ pub fn take_over(vm: &mut Vm, id: u64, address: &str, body: Vec<u8>) {
     p.size += body.len();
     p.coming.insert(id, (address, body));
 }
+/// Whether the file of a picture is still on its way. With `asks` it is sent for
+/// when it is not here, as when it had to go for others.
+pub fn is_coming(vm: &mut Vm, address: &str, asks: bool) -> bool {
+    if !is_on(vm) {
+        return false;
+    }
+    let is_gone = |e: &Entry| matches!(e.file, File::Left);
+    if asks && pictures(vm).files.get(address).is_none_or(is_gone) {
+        ask(vm, address.into());
+    }
+    let file = pictures(vm).files.get(address).map(|e| &e.file);
+    matches!(file, Some(File::Coming))
+}
 /// The size of a picture is known and its file is elsewhere.
 pub fn is_outside(vm: &mut Vm, address: &str, size: [u32; 2]) {
     let art = Art::Pixels(size.map(|x| x as f32));
@@ -460,7 +473,9 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         _ => p.put(&address, File::Broken, None),
     }
     p.news = true;
+    let is_broken = matches!(p.files.get(&address).map(|e| &e.file), Some(File::Broken));
     tell_lost(vm);
+    crate::image::has_file(vm, &address, !is_broken);
     crate::boxes::picture_came(page(vm));
     if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
         page(vm).wire.borrow_mut().cancel(id);
@@ -973,7 +988,8 @@ pub fn drawn(vm: &mut Vm, address: &str, need: [u32; 2]) -> Option<Image> {
     // A script may ask for the colors.
     let image = p.pixels(address, need, true);
     p.since = p.clock + 1;
-    let _ = p.lessen(PIXELS);
+    let most = p.room_kept;
+    let _ = p.lessen(most);
     image
 }
 /// The pixels of a file that a script has. It has no address, and nothing of it
@@ -1088,7 +1104,9 @@ mod tests {
             self.asked.set(self.asked.get() + 1);
             let number: String = request.url.chars().filter(char::is_ascii_digit).collect();
             let number = number.parse().expect("a number");
-            self.ready.extend((0..=4).map(|part| (id, number, part)));
+            // The last one says where it comes from, before all others.
+            let parts = [5, 0, 1, 2, 3, 4];
+            self.ready.extend(parts.map(|part| (id, number, part)));
         }
         fn cancel(&mut self, id: u64) {
             self.ready.retain(|x| x.0 != id);
@@ -1098,6 +1116,15 @@ mod tests {
             let mut file = match part {
                 0 => b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec(),
                 4 => return Some((id, Arrival::Done)),
+                5 => {
+                    let head = crate::net::Head {
+                        status: 200,
+                        reason: String::new(),
+                        url: format!("https://a.test/{number}"),
+                        headers: Vec::new(),
+                    };
+                    return Some((id, Arrival::Head(head)));
+                }
                 _ => Vec::new(),
             };
             if part == 0 {
@@ -1174,6 +1201,42 @@ mod tests {
         assert_eq!(p.news(), [crate::Cut::OffForMemory]);
         assert!(p.eval("1").is_err());
         assert!(look(&mut p, 1600.0));
+    }
+
+    #[test]
+    fn a_script_that_waited_for_its_picture_can_draw_it() {
+        let options = crate::Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..crate::Options::default()
+        };
+        let mut p = crate::LivePage::new("https://a.test/", options, Box::new(Shelf::default()));
+        p.set_decoder(Box::new(Numbers));
+        p.read("<!DOCTYPE html><canvas id=c width=9 height=9></canvas>");
+        p.end();
+        p.eval(
+            "said = [];
+            const x = document.getElementById('c').getContext('2d');
+            const draws = (n, next) => {
+                const i = new Image(), early = [];
+                i.onload = () => {
+                    x.clearRect(0, 0, 9, 9);
+                    x.drawImage(i, 0, 0, 9, 9);
+                    said.push(x.getImageData(4, 4, 1, 1).data[0], i.complete);
+                    next?.();
+                };
+                i.src = '/' + n;
+                said.push(i.complete);
+                i.decode().then(() => said.push('decoded'));
+            };
+            // One of an address that is known already is there no sooner.
+            draws(7, () => draws(7, () => draws(8)));",
+        )
+        .unwrap();
+        for _ in 0..20 {
+            p.run(std::time::Duration::from_millis(100));
+        }
+        let said = "false,7,true,true,decoded,7,true,false,decoded,8,true,decoded";
+        assert_eq!(p.eval("said.join()").as_deref(), Ok(said));
     }
 
     #[test]
