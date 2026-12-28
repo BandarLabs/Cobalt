@@ -355,6 +355,17 @@ impl Boxes {
         }
         Boxes::inner(d, id).0
     }
+    /// Width and height of what `client` tells. A table never scrolls, and all
+    /// of it counts, its border and its captions as well.
+    pub fn client_size(&self, p: &Page, n: NodeId) -> [f64; 2] {
+        match self.find(p, n) {
+            Some((d, id)) if d.flow.look(id).display.is_table() => Boxes::inner(d, id).1,
+            _ => {
+                let [_, _, w, h] = self.client(p, n);
+                [w, h]
+            }
+        }
+    }
     /// What an element scrolls over: how far to the left, up, right and down
     /// from the corner of its padding box. Of the root, it is that of the page.
     pub fn reach(&mut self, p: &Page, n: NodeId) -> [f64; 4] {
@@ -515,7 +526,19 @@ impl Boxes {
                 (true, false) => (Rc::new(key.clone()), context),
                 (false, _) => (within, context),
             };
-            if dress.is_none_or(|x| x.visible && x.touched) && owner.is_some() {
+            // Rows and what holds them are painted within the cells, and it is
+            // those or the table that is touched.
+            let is_rows = matches!(
+                look.display,
+                Display::Row
+                    | Display::HeadGroup
+                    | Display::RowGroup
+                    | Display::FootGroup
+                    | Display::ColumnGroup
+                    | Display::Column
+            );
+            let is_seen = dress.is_none_or(|x| x.visible && x.touched);
+            if is_seen && owner.is_some() && !is_rows {
                 let (from, inside, parts) = Boxes::parts(d, id);
                 let way = self.way(p, d, doc, from, inside);
                 if let Some((x, y)) = way.back(point) {

@@ -284,7 +284,7 @@ fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(Value::num(if c.data % 2 == 0 { w } else { h }.round()));
     }
     let own = ask(vm, |b, p| {
-        let [_, _, mut w, mut h] = b.client(p, n);
+        let [mut w, mut h] = b.client_size(p, n);
         if is_page {
             if let Some([vw, vh]) = crate::boxes::view_of(p, doc) {
                 (w, h) = (vw, vh);
@@ -328,7 +328,8 @@ fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
     let p = page(vm);
     let doc = p.dom.node(n).doc;
     let body = p.dom.body(doc);
-    if !there || Some(n) == body || p.dom.document_element(doc) == Some(n) {
+    let is_body = p.dom.is_html(n, &local_name!("body"));
+    if !there || is_body || p.dom.document_element(doc) == Some(n) {
         return None;
     }
     let own = p.part_ref::<Boxes>();
@@ -431,6 +432,13 @@ const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
         true => dom.body(doc),
         false => dom.document_element(doc),
     };
+    if let Some(n) = n.filter(|_| is_old && layout::is_there(page(vm))) {
+        // A body that scrolls by itself does not stand for the page.
+        layout::refresh_for_script(vm);
+        let pane = scroll::pane_of(page(vm), n);
+        let n = matches!(pane, Some(Pane::Window(_))).then_some(n);
+        return Ok(wrap_or_null(vm, n));
+    }
     Ok(wrap_or_null(vm, n))
 })];
 /// What is at a place in view, which documents and shadow roots tell.

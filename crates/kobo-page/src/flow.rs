@@ -1330,4 +1330,44 @@ pub(crate) mod tests {
             assert_eq!(p.eval(script).unwrap(), want, "{scale}");
         }
     }
+    #[test]
+    fn questions_about_the_screen_in_a_frame_are_answered_anew_when_it_grows() {
+        let mut p = page_of(
+            "<!DOCTYPE html><iframe id=f srcdoc='<p>in it' width=200></iframe><script>
+             const seen = [];
+             f.onload = () => {
+                 const w = f.contentWindow, q = w.matchMedia('(max-width: 200px)');
+                 seen.push(q.matches);
+                 q.onchange = e => seen.push(e instanceof w.MediaQueryListEvent, e.matches);
+                 w.onresize = () => seen.push('resize');
+                 f.width = 300;
+                 seen.push(q.matches);
+             };
+             </script>",
+        );
+        p.run(std::time::Duration::from_secs(1));
+        assert_eq!(
+            p.eval("seen.join()").unwrap(),
+            "true,false,resize,true,false"
+        );
+    }
+    #[test]
+    fn rows_of_a_table_are_not_what_is_touched() {
+        let mut p = page_of(
+            "<!DOCTYPE html><table id=t style='margin: 0; border: 3px solid; width: 90px'>
+             <tr style='background: grey'><td id=c>cell</table>",
+        );
+        let script = "[document.elementsFromPoint(30, 20).map(e => e.id).join('/'),
+             t.clientWidth, t.offsetWidth].join()";
+        assert_eq!(p.eval(script).unwrap(), "c/t//,90,90");
+    }
+    #[test]
+    fn an_old_page_whose_body_scrolls_by_itself_has_nothing_that_scrolls_it() {
+        let mut p = page_of("<body>text");
+        let script = "const h = document.documentElement.style, b = document.body.style, seen = [];
+             const look = () => seen.push(document.scrollingElement?.localName);
+             look(); h.overflow = 'clip'; b.overflow = 'scroll'; look(); b.overflow = 'clip';
+             look(); seen.join()";
+        assert_eq!(p.eval(script).unwrap(), "body,,body");
+    }
 }
