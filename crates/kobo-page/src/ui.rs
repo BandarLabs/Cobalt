@@ -1977,6 +1977,20 @@ mod tests {
         assert_eq!(p.eval("i.value").as_deref(), Ok("abc"));
     }
     #[test]
+    fn enter_in_a_field_for_searching_says_that_it_is_time_to_search() {
+        let html = "<input id=i type=search><input id=j>";
+        let mut p = page_with(html, &["search", "change"]);
+        for id in ["i", "j"] {
+            let n = node(&mut p, id);
+            p.act(|vm| {
+                tap(vm, n, (0.0, 0.0))?;
+                type_text(vm, "b")?;
+                press(vm, "Enter")
+            });
+        }
+        assert_eq!(log(&mut p), "change:i search:i change:j");
+    }
+    #[test]
     fn undo_takes_back_a_run_of_letters_and_redo_brings_it_back() {
         let mut p = page_with("<textarea id=t>one</textarea>", &[]);
         let t = node(&mut p, "t");

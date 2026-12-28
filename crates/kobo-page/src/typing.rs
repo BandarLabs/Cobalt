@@ -410,6 +410,9 @@ fn default(vm: &mut Vm, key: &Key, first: NodeId) -> Res<()> {
                 return Ok(());
             }
             field::commit(vm, n)?;
+            if input_type(page(vm), n) == "search" {
+                crate::event::fire(vm, Target::Node(n), "search", crate::event::BUBBLES)?;
+            }
             crate::submit::submit_by_return(vm, n)
         }
         _ => typed(vm, key),

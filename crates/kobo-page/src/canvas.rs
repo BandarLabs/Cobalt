@@ -842,17 +842,32 @@ pub fn resized(vm: &mut Vm, n: NodeId) {
     }
 }
 /// `toDataURL`: the file with its picture, written out as an address.
-pub fn address(vm: &mut Vm, n: NodeId) -> Res<Value> {
-    let Some(file) = file(vm, n)? else {
+pub fn address(vm: &mut Vm, n: NodeId, kind: Value, quality: Value) -> Res<Value> {
+    let Some((file, kind)) = file(vm, n, kind, quality)? else {
         return Ok(vm.new_str("data:,"));
     };
     let text = crate::encoding::base64(&file);
-    Ok(vm.new_str(&format!("data:image/png;base64,{text}")))
+    Ok(vm.new_str(&format!("data:{kind};base64,{text}")))
 }
-/// `None` for one without pixels.
-pub fn file(vm: &mut Vm, n: NodeId) -> Res<Option<Vec<u8>>> {
+/// The file with its picture and what kind that is. `None` for one without
+/// pixels.
+pub fn file(
+    vm: &mut Vm,
+    n: NodeId,
+    kind: Value,
+    quality: Value,
+) -> Res<Option<(Vec<u8>, &'static str)>> {
+    let kind = match kind.is_undefined() {
+        true => "image/png".into(),
+        false => vm.to_text(kind)?.to_string(),
+    };
+    // What is no number counts as not given.
+    let quality = quality
+        .is_number()
+        .then(|| vm.to_number(quality))
+        .transpose()?;
     draw::may_be_read(vm, n)?;
-    Ok(pixels::of(vm, n).map(|c| c.png()))
+    Ok(pixels::of(vm, n).map(|c| c.file(&kind, quality)))
 }
 
 #[cfg(test)]
@@ -887,6 +902,16 @@ mod tests {
             "10px sans-serif 1",
         );
         is("x.getImageData(0, 0, 2, 3).data.length", "24");
+        // Without what writes photos a canvas is the kind that all can read.
+        is(
+            "c.toDataURL('image/jpeg', 0.5).slice(0, 14)",
+            "data:image/png",
+        );
+        is(
+            "[SVGRect === DOMRect, SVGFEColorMatrixElement.SVG_FECOLORMATRIX_TYPE_SATURATE,
+            document.createElementNS('http://www.w3.org/2000/svg', 'feBlend').SVG_FEBLEND_MODE_COLOR_BURN].join()",
+            "true,2,8",
+        );
         // As far away as numbers go there is nothing, and that is no fault.
         is(
             "var far = x.getImageData(1e30, -1e30, 2, 3); x.putImageData(far, 1e30, 1e30);
