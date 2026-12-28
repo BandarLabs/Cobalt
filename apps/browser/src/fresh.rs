@@ -55,12 +55,16 @@ impl Key {
         ];
         let is_once = |h: &(String, String)| once.iter().any(|o| h.0.eq_ignore_ascii_case(o));
         let fits = request.method == "GET" && !request.headers.iter().any(is_once);
+        // Which page of a site it is for makes no other file of it. Where that
+        // matters the server says so, and then it is not kept.
+        let is_page = |h: &&(String, String)| h.0.eq_ignore_ascii_case("referer");
+        let headers = request.headers.iter().filter(|h| !is_page(h));
         fits.then(|| Self {
             front: front.to_owned(),
             url: request.url.clone(),
             from: request.from.clone(),
             credentials: request.credentials,
-            headers: request.headers.clone(),
+            headers: headers.cloned().collect(),
         })
     }
 }
@@ -356,7 +360,10 @@ fn good_for(answer: &Answer) -> Option<Duration> {
             .map(|h| h.1.trim())
     };
     // All other headers are part of the key or the same for every request.
-    let varies = |v: &str| v.eq_ignore_ascii_case("cookie") || v == "*";
+    let varies = |v: &str| {
+        let by = ["cookie", "referer", "*"];
+        by.iter().any(|b| v.eq_ignore_ascii_case(b))
+    };
     if of("vary")
         .flat_map(|v| v.split(','))
         .any(|v| varies(v.trim()))
@@ -494,6 +501,7 @@ mod tests {
             ("Cache-Control", "No-Store"),
             ("Vary", "Accept-Encoding, Cookie"),
             ("Vary", "*"),
+            ("Vary", "referer"),
             ("Age", "600"),
         ] {
             assert_eq!(seconds(&[long, other]), None, "{other:?}");
@@ -503,6 +511,11 @@ mod tests {
             Some(600)
         );
         let mut request = Request::get("https://example.com/a.css");
+        let of = |request: &Request| Key::of("https://example.com", request);
+        let plain = of(&request);
+        let page = "https://example.com/page";
+        request.headers.push(("Referer".into(), page.into()));
+        assert!(plain.is_some() && of(&request) == plain);
         request.headers.push(("Range".into(), "bytes=1-".into()));
         assert!(Key::of("https://example.com", &request).is_none());
         request.headers.clear();
