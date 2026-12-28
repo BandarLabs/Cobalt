@@ -129,8 +129,15 @@ fn find_end(t: &str, end: &str) -> Option<usize> {
 }
 
 enum Wanted {
-    Sheet { url: String, across: bool },
-    Script { url: String, across: bool },
+    /// `across` is what `crossorigin` says.
+    Sheet {
+        url: String,
+        across: Option<String>,
+    },
+    Script {
+        url: String,
+        across: Option<String>,
+    },
 }
 impl Ahead {
     fn look(&mut self, text: &str) -> Vec<(Wanted, Option<String>, bool)> {
@@ -204,7 +211,7 @@ fn sheet(t: &Tag) -> Option<(Wanted, Option<String>)> {
     }
     let sheet = Wanted::Sheet {
         url: t.get("href").filter(|h| !h.is_empty())?,
-        across: t.get("crossorigin").is_some(),
+        across: t.get("crossorigin"),
     };
     Some((sheet, Some(t.get("media").unwrap_or_default())))
 }
@@ -219,7 +226,7 @@ fn script(t: &Tag) -> Option<(Wanted, Option<String>)> {
     }
     let script = Wanted::Script {
         url: t.get("src").filter(|h| !h.is_empty())?,
-        across: t.get("crossorigin").is_some(),
+        across: t.get("crossorigin"),
     };
     Some((script, None))
 }
@@ -257,9 +264,9 @@ pub fn look(vm: &mut Vm, text: &str) {
         if !crate::csp::is_worth_asking(vm, what, &url) {
             continue;
         }
-        let mut request = match wanted {
-            Wanted::Sheet { across, .. } => sheets::request(vm, &url, across),
-            Wanted::Script { across, .. } => crate::script::request(vm, &url, across),
+        let mut request = match &wanted {
+            Wanted::Sheet { across, .. } => sheets::request(&url, across.as_deref()),
+            Wanted::Script { across, .. } => crate::script::request(&url, across.as_deref()),
         };
         // Scripts further down stand mostly below what is seen first.
         let is_late = in_body && matches!(wanted, Wanted::Script { .. });

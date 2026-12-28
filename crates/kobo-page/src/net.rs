@@ -4,8 +4,9 @@
 //! request to be made and is told, bit by bit, what comes back.
 
 use crate::asker::Signed;
-use crate::cookies::{Step, Why};
+use crate::cookies::{Owner, Step, Why};
 use crate::fetch::data;
+use crate::fetch::load::is_trustworthy;
 use crate::url::Url;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -63,7 +64,93 @@ pub struct Request {
     /// What the element says of the address of its page being told, by its
     /// `referrerpolicy`. Empty when that goes by the page.
     pub policy: &'static str,
+    /// The address that is told as the one that asks, as far as the policy lets
+    /// it. A sheet names files too, and then it is that one's.
+    pub told: String,
+    /// What it is going to be, in the words that servers are told it in. Empty
+    /// for what a script fetches.
+    pub dest: &'static str,
+    pub mode: Mode,
+    /// Another site is asked with the cookies that it knows the reader by.
+    pub includes: bool,
+    /// Somebody has made the page go there, by a finger or a key.
+    pub by_reader: bool,
+    /// How near those who have a hand in it are to where it goes.
+    pub site: Site,
+    /// Whoever asks says by itself who that is, and looks at the answer itself:
+    /// `fetch` and all that is built on it.
+    pub is_own_affair: bool,
+    /// One of several files that an element may choose from.
+    pub is_choice: bool,
+    /// Which of several pages asks is not known.
+    pub is_for_somebody: bool,
+    /// Nothing that comes over an open line is of any use to the page.
+    pub is_safe: bool,
+    /// It goes to the safe address of the same name where one leads to an open
+    /// line.
+    pub is_made_safe: bool,
+    /// It has to fail, because it goes over an open line.
+    pub is_refused: bool,
+    /// Where servers may send it on to, by the page's own rules.
+    pub ways: crate::csp::Ways,
 }
+/// Whose rules something is fetched by.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mode {
+    /// Another page in a window.
+    Navigate,
+    /// Of the page's own site or not at all.
+    SameOrigin,
+    /// From anywhere, but the page is not told what is in it.
+    #[default]
+    NoCors,
+    /// From another site if that one allows it.
+    Cors,
+}
+impl Mode {
+    fn word(self) -> &'static str {
+        match self {
+            Mode::Navigate => "navigate",
+            Mode::SameOrigin => "same-origin",
+            Mode::NoCors => "no-cors",
+            Mode::Cors => "cors",
+        }
+    }
+}
+/// How near whoever asks is to whom it asks. On a way over several addresses the
+/// farthest counts.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub enum Site {
+    /// No page has asked for it.
+    Nobody,
+    #[default]
+    Own,
+    Near,
+    Foreign,
+}
+impl Site {
+    /// Between an origin, which is empty for one like no other, and an address.
+    pub fn between(from: &str, to: &Url) -> Site {
+        let owner = Owner::of(to);
+        if !from.is_empty() && from == to.origin() {
+            Site::Own
+        } else if owner.is_some() && Owner::at(from) == owner {
+            Site::Near
+        } else {
+            Site::Foreign
+        }
+    }
+    fn word(self) -> &'static str {
+        match self {
+            Site::Nobody => "none",
+            Site::Own => "same-origin",
+            Site::Near => "same-site",
+            Site::Foreign => "cross-site",
+        }
+    }
+}
+/// What begins the names of the headers that say for what a request is.
+const SAID: &str = "Sec-Fetch-";
 /// How a request went, for `performance`.
 #[derive(Clone, Debug)]
 pub struct Trip {
@@ -107,20 +194,50 @@ impl Request {
     /// bookmark, a step back, a page loaded again. Not for one that a page
     /// leads to: see [`crate::ask::Navigation::request`].
     pub fn by_hand(url: &str) -> Request {
-        Request {
+        let mut request = Request {
             from: crate::url::origin(url),
             step: Step::Page,
             rank: Rank::First,
+            dest: "document",
+            mode: Mode::Navigate,
+            by_reader: true,
+            site: Site::Nobody,
             ..Request::get(url)
-        }
+        };
+        request.introduce();
+        request
     }
     pub fn picture(url: &str) -> Request {
         Request {
             picture: true,
             rank: Rank::Picture,
             initiator: "img",
+            dest: "image",
             ..Request::get(url)
         }
+    }
+    /// Where a server's answer leads it, given the address that it names. What
+    /// is made safe on its first way is so on the next ones, and the place in a
+    /// page that was meant is still meant if the server names no other.
+    pub fn led_to(&self, mut next: Url) -> Url {
+        if let (None, Some((_, hash))) = (&next.fragment, self.url.split_once('#')) {
+            next.fragment = Some(hash.into());
+        }
+        match self.is_made_safe {
+            true => crate::safe::made_safe(next),
+            false => next,
+        }
+    }
+    /// What the page is given in place of an answer when a server leads it to
+    /// where the page's own rules do not let it go. Whoever is there is not
+    /// asked, for the asking alone could tell them something. `None` when it
+    /// may go on.
+    pub fn is_stopped_at(&self, next: &Url) -> Option<Head> {
+        (!self.ways.lead_to(next)).then(|| Head {
+            status: 200,
+            url: next.href(),
+            ..Head::default()
+        })
     }
     /// Makes it the one that goes to where a server has sent it on, with this
     /// status. The address itself is left as the page wrote it.
@@ -143,17 +260,170 @@ impl Request {
             { &mut self.headers }.retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
         }
         for (name, value) in &mut self.headers {
-            // Whoever is asked now hears no more of the page before than that
-            // it is from there, and one that another site has sent on does not
-            // count as asked for by the first.
-            if name.eq_ignore_ascii_case("referer") {
-                let from = crate::url::origin(value);
-                if from != next.origin() {
-                    *value = format!("{from}/");
-                }
-            } else if name.eq_ignore_ascii_case("origin") && is_other && *value != last.origin() {
+            // One that another site has sent on does not count as asked for by
+            // the first.
+            if name.eq_ignore_ascii_case("origin") && is_other && *value != last.origin() {
                 *value = "null".into();
             }
+        }
+        if let Some(from) = self.referrer().map(str::to_string) {
+            self.told = from;
+            self.say_from(next);
+        }
+        if is_other && self.mode == Mode::Cors {
+            // One that its own site sends elsewhere is still known to be from
+            // there. Whom another site has sent on, nobody can tell.
+            let is_known = last.origin() == self.from;
+            let from = if is_known { self.from_text() } else { "null" }.to_string();
+            self.say_origin(next, &from);
+        }
+        self.say_what_for(next);
+    }
+    /// Says which page it is for, as far as its policy lets it.
+    pub fn say_from(&mut self, to: &Url) {
+        self.headers
+            .retain(|h| !h.0.eq_ignore_ascii_case("referer"));
+        if let Some(from) = crate::fetch::policy::referrer(self.policy, &self.told, to) {
+            // Whoever comes later on the way hears no more than those before.
+            self.told.clone_from(&from);
+            self.headers.push(("Referer".into(), from));
+        } else if !self.told.is_empty() {
+            self.policy = "no-referrer";
+        }
+    }
+    pub fn referrer(&self) -> Option<&str> {
+        let said = self
+            .headers
+            .iter()
+            .find(|h| h.0.eq_ignore_ascii_case("referer"));
+        said.map(|h| &*h.1)
+    }
+    /// Says who asks and what for, before it goes out.
+    pub fn introduce(&mut self) {
+        let Some(url) = Url::parse(&self.url, None) else {
+            return;
+        };
+        if self.mode == Mode::Cors {
+            let from = self.from_text().to_string();
+            self.say_origin(&url, &from);
+        } else if !self.is_own_affair && !matches!(&*self.method, "GET" | "HEAD") {
+            // Servers know by it a form that another site has made up.
+            let own = (&*self.from, self.from.starts_with("https:"));
+            let hides = crate::fetch::policy::hides_origin(self.policy, own, &url);
+            let from = if hides { "null" } else { self.from_text() }.to_string();
+            self.name_origin(from);
+        }
+        self.say_what_for(&url);
+    }
+    /// Another site is told who wants to read what it has.
+    fn say_origin(&mut self, to: &Url, from: &str) {
+        if self.is_own_affair || to.origin() == self.from {
+            return;
+        }
+        self.credentials &= self.includes;
+        self.name_origin(from.into());
+    }
+    fn name_origin(&mut self, from: String) {
+        let is_said = |h: &(String, String)| h.0.eq_ignore_ascii_case("origin");
+        if !self.headers.iter().any(is_said) {
+            self.headers.push(("Origin".into(), from));
+        }
+    }
+    /// Tells a server for what in a page the request is, so that it can turn
+    /// down what no page of its own would want that way. Nobody on an open line
+    /// needs to know.
+    fn say_what_for(&mut self, to: &Url) {
+        self.headers.retain(|h| !h.0.starts_with(SAID));
+        if self.site != Site::Nobody {
+            self.site = self.site.max(Site::between(&self.from, to));
+        }
+        if !matches!(&*to.scheme, "http" | "https") || !is_trustworthy(to) {
+            return;
+        }
+        let mut say = |name: &str, what: &str| {
+            let name = format!("{SAID}{name}");
+            self.headers.push((name, what.into()));
+        };
+        say(
+            "Dest",
+            if self.dest.is_empty() {
+                "empty"
+            } else {
+                self.dest
+            },
+        );
+        say("Mode", self.mode.word());
+        say("Site", self.site.word());
+        if self.by_reader && self.mode == Mode::Navigate {
+            say("User", "?1");
+        }
+    }
+    /// Why the page must not have an answer, if there is a reason. A host that
+    /// keeps an answer to itself may ask this too.
+    pub fn refuses(&self, head: &Head) -> Option<&'static str> {
+        let came = if head.url.is_empty() {
+            &self.url
+        } else {
+            &head.url
+        };
+        let came = Url::parse(came, None).filter(|u| matches!(&*u.scheme, "http" | "https"))?;
+        if self.is_safe && !is_trustworthy(&came) {
+            return Some("a safe page takes nothing that comes over an open line");
+        }
+        match self.mode {
+            Mode::NoCors if !self.is_for_somebody && !head.lends_to(&self.from, &came) => {
+                Some("the other site does not lend it to other pages")
+            }
+            Mode::Cors if !self.is_own_affair && !self.may_read(head, &came) => {
+                Some("the other site does not let this page read it")
+            }
+            _ => None,
+        }
+    }
+    /// Whether another site lets this page read what it sent.
+    fn may_read(&self, head: &Head, came: &Url) -> bool {
+        let origin = came.origin();
+        if origin == self.from {
+            return true;
+        }
+        // A name that stands in an address is not one the reader has given.
+        if !came.username.is_empty() || !came.password.is_empty() {
+            return false;
+        }
+        let of = |name| head.header(name).map(str::trim);
+        let allowed = of("access-control-allow-origin");
+        if self.includes {
+            let agrees = of("access-control-allow-credentials") == Some("true");
+            return agrees && allowed == Some(self.from_text());
+        }
+        let first = crate::url::origin(&self.url);
+        // One that another site has sent on to a third is not known to be from
+        // here any more.
+        let is_lost = first != self.from && first != origin;
+        allowed == Some("*")
+            || allowed == Some(self.from_text())
+            || is_lost && allowed == Some("null")
+    }
+    /// The origin that asks as others are told it.
+    fn from_text(&self) -> &str {
+        match &*self.from {
+            "" => "null",
+            from => from,
+        }
+    }
+    /// Asks as `crossorigin` says, whose value this is: so that the page may
+    /// see what is in it, and so that another site hears no more of the reader
+    /// than it is to.
+    pub fn across(&mut self, how: &str) {
+        self.mode = Mode::Cors;
+        self.includes = how.trim().eq_ignore_ascii_case("use-credentials");
+    }
+    /// What is left of it to go by once it is on its way.
+    fn without_load(&self) -> Request {
+        Request {
+            headers: Vec::new(),
+            body: Arc::default(),
+            ..self.clone()
         }
     }
     fn asks_the_same(&self, other: &Request) -> bool {
@@ -217,13 +487,26 @@ impl Head {
             .find(|h| h.0.eq_ignore_ascii_case(name))
             .map(|h| h.1.as_str())
     }
+    /// Whether a site lets a page that must not look into it have it at all. It
+    /// can keep what it has to its own pages, or to those of its neighbours.
+    pub fn lends_to(&self, from: &str, came: &Url) -> bool {
+        let says = self.header("cross-origin-resource-policy");
+        match (says.map(str::trim), Site::between(from, came)) {
+            (Some("same-origin"), at) => at == Site::Own,
+            // A safe site does not count those as neighbours that are not.
+            (Some("same-site"), at) => at != Site::Foreign,
+            _ => true,
+        }
+    }
     /// What the body is said to be. A server that says so more than once means
     /// the last of it.
     pub fn kind(&self) -> Option<String> {
         let of = |h: &&(String, String)| h.0.eq_ignore_ascii_case("content-type");
         let all: Vec<&str> = self.headers.iter().filter(of).map(|h| &*h.1).collect();
         if let [one] = all[..] {
-            return Some(one.into());
+            if !one.contains(',') {
+                return Some(one.into());
+            }
         }
         let read = crate::fetch::mime::of_header(Some(&all.join(",")));
         read.map(|m| m.write())
@@ -334,6 +617,9 @@ pub struct Wire {
     pub realm: u16,
     whose: HashMap<u64, u16>,
     trips: HashMap<u64, Trip>,
+    /// What was asked, without its body and headers, for as long as nothing has
+    /// come of it.
+    asked: HashMap<u64, Request>,
     /// Those whose answers may change what the page says: scripts, sheets and
     /// what scripts fetch.
     wanted: HashSet<u64>,
@@ -355,6 +641,7 @@ impl Wire {
             realm: 0,
             whose: HashMap::new(),
             trips: HashMap::new(),
+            asked: HashMap::new(),
             wanted: HashSet::new(),
             holding: None,
             held: Vec::new(),
@@ -365,6 +652,9 @@ impl Wire {
     /// comes is kept until it does.
     pub fn start_ahead(&mut self, request: Signed) {
         let request = request.into_request();
+        if request.is_refused {
+            return;
+        }
         let mut all = self.ahead.iter().map(|a| &a.request).chain(&self.planned);
         if !all.any(|a| a.asks_the_same(&request)) {
             self.planned.push_back(request);
@@ -420,6 +710,10 @@ impl Wire {
         self.net.hurry(id, rank);
     }
     fn set_out(&mut self, id: u64, request: &Request) {
+        if request.url.starts_with("http") {
+            let bare = request.without_load();
+            self.asked.insert(id, bare);
+        }
         if request.initiator.is_empty() || !request.url.starts_with("http") {
             return;
         }
@@ -438,6 +732,31 @@ impl Wire {
             follow: request.follow,
         };
         self.trips.insert(id, trip);
+    }
+    /// What arrives, unless it is something the page must not have.
+    fn looked_at(&mut self, id: u64, what: Arrival) -> Arrival {
+        let Arrival::Head(head) = &what else {
+            return what;
+        };
+        // Of what comes from where the page may not go it sees the address and
+        // nothing else, for it is told of that.
+        let came = Url::parse(&head.url, None);
+        let stopped = came.and_then(|u| self.asked.get(&id)?.is_stopped_at(&u));
+        if let Some(head) = stopped {
+            self.net.cancel(id);
+            self.early.retain(|x| x.0 != id);
+            self.early.push_front((id, Arrival::Done));
+            return Arrival::Head(head);
+        }
+        let why = self.asked.get(&id).and_then(|r| r.refuses(head));
+        match why {
+            Some(why) => {
+                self.net.cancel(id);
+                self.early.retain(|x| x.0 != id);
+                Arrival::Failed(why.into())
+            }
+            None => what,
+        }
     }
     /// Notes what has arrived. The trip of a request that is over, if a page
     /// is told of it.
@@ -515,27 +834,6 @@ impl Wire {
             }
             return id;
         }
-        if request.url.starts_with("data:") {
-            let url = crate::url::Url::parse(&request.url, None);
-            match url.as_ref().and_then(crate::fetch::data::read) {
-                Some((kind, body)) => {
-                    let head = Head {
-                        status: 200,
-                        reason: "OK".into(),
-                        headers: vec![("Content-Type".into(), kind.write())],
-                        url: request.url,
-                    };
-                    self.early.push_back((id, Arrival::Head(head)));
-                    self.early.push_back((id, Arrival::Data(body)));
-                    self.early.push_back((id, Arrival::Done));
-                }
-                None => {
-                    let why = "the address does not hold what it says".into();
-                    self.early.push_back((id, Arrival::Failed(why)));
-                }
-            }
-            return id;
-        }
         if self.holding == Some(self.realm) {
             self.held.push((id, request));
         } else {
@@ -568,6 +866,10 @@ impl Wire {
     }
     /// The answer to what needs no network.
     fn at_hand(&self, request: &Request) -> Option<Result<(Head, Vec<u8>), String>> {
+        if request.is_refused {
+            let why = "a safe page asks nobody over an open line";
+            return Some(Err(why.into()));
+        }
         if crate::film::is_part(&request.url) {
             return Some(Err("films are not played".into()));
         }
@@ -594,6 +896,11 @@ impl Wire {
     fn blob(&self, request: &Request) -> Result<(Head, Vec<u8>), String> {
         let url = request.url.split('#').next().unwrap_or("");
         let (data, kind) = self.blobs.get(url).ok_or("nothing is at this address")?;
+        let owner = Url::parse(url, None).map(|u| u.origin());
+        // Another site may show the page that one has made, and no more.
+        if request.mode != Mode::Navigate && owner.as_deref() != Some(request.from_text()) {
+            return Err("it belongs to another site".into());
+        }
         if request.method != "GET" {
             return Err("only GET works here".into());
         }
@@ -656,7 +963,7 @@ impl Wire {
             let next = self.early.pop_front().or_else(|| self.net.poll(wait));
             let (id, what) = next?;
             let Some(a) = self.ahead.iter_mut().find(|a| a.id == id) else {
-                return Some((id, what));
+                return Some((id, self.looked_at(id, what)));
             };
             match &what {
                 Arrival::Data(d) => a.bytes += d.len(),
@@ -676,6 +983,7 @@ impl Wire {
         self.wanted.remove(&id);
         self.whose.remove(&id);
         self.trips.remove(&id);
+        self.asked.remove(&id);
     }
     pub fn busy(&self) -> bool {
         !self.early.is_empty() || self.net.busy()
@@ -696,6 +1004,7 @@ impl Wire {
             return answer;
         }
         let end = Instant::now() + limit;
+        let bare = request.without_load();
         let id = self.start_new(request);
         // Nobody else hears when this one is over.
         self.over(id);
@@ -710,7 +1019,13 @@ impl Wire {
             match self.net.poll(end - now) {
                 Some((n, a)) if n == id => match a {
                     Arrival::Sent(_) | Arrival::Picture(..) => {}
-                    Arrival::Head(h) => head = h,
+                    Arrival::Head(h) => match bare.refuses(&h) {
+                        Some(why) => {
+                            self.cancel(id);
+                            return Err(why.into());
+                        }
+                        None => head = h,
+                    },
                     Arrival::Data(d) => body.extend_from_slice(&d),
                     Arrival::Done => return Ok((head, body)),
                     Arrival::Failed(why) => return Err(why),
@@ -771,13 +1086,117 @@ mod tests {
         };
         let mut r = asks(Step::No);
         r.is_sent_on(302, &last, &next);
-        assert_eq!(read(&r), "GET 0 Referer=https://a.example/ Origin=null");
+        let told = "Origin=null Referer=https://a.example/";
+        let said = "Sec-Fetch-Dest=empty Sec-Fetch-Mode=no-cors Sec-Fetch-Site=cross-site";
+        assert_eq!(read(&r), format!("GET 0 {told} {said}"));
         let mut r = asks(Step::Page);
         r.is_sent_on(303, &last, &next);
-        assert_eq!(read(&r), "GET 0 Referer=https://a.example/");
+        assert_eq!(read(&r), format!("GET 0 Referer=https://a.example/ {said}"));
         // The same thing asked again, on the same site: all of it goes along.
         let (mut r, was) = (asks(Step::No), asks(Step::No));
         r.is_sent_on(307, &last, &url("https://a.example/else"));
         assert_eq!(read(&r), read(&was));
+    }
+
+    fn asks(mode: Mode, url: &str) -> Request {
+        let mut r = Request {
+            mode,
+            from: "https://a.example".into(),
+            credentials: true,
+            ..Request::get(url)
+        };
+        r.introduce();
+        r
+    }
+    fn answer(url: &str, headers: &[(&str, &str)]) -> Head {
+        Head {
+            status: 200,
+            url: url.into(),
+            headers: { headers.iter() }
+                .map(|h| (h.0.into(), h.1.into()))
+                .collect(),
+            ..Head::default()
+        }
+    }
+    #[test]
+    fn a_server_is_told_what_a_request_is_for_and_only_over_a_safe_line() {
+        let said = |r: &Request| {
+            let all = r.headers.iter().filter(|h| h.0.starts_with(SAID));
+            all.map(|h| h.1.clone()).collect::<Vec<_>>().join(" ")
+        };
+        let mut r = asks(Mode::Cors, "https://a.example/x");
+        assert_eq!(said(&r), "empty cors same-origin");
+        // Once it was with another site it stays one that came from there.
+        let url = |s: &str| Url::parse(s, None).unwrap();
+        let (own, other) = (url("https://a.example/x"), url("https://b.example/x"));
+        r.is_sent_on(302, &own, &other);
+        assert_eq!(said(&r), "empty cors cross-site");
+        r.is_sent_on(302, &other, &own);
+        assert_eq!(said(&r), "empty cors cross-site");
+        assert_eq!(said(&asks(Mode::NoCors, "http://b.example/x")), "");
+    }
+    #[test]
+    fn a_site_that_is_asked_after_another_hears_who_asks_only_from_that_one_itself() {
+        let url = |s: &str| Url::parse(s, None).unwrap();
+        let own = url("https://a.example/x");
+        let (other, third) = (url("https://b.example/x"), url("https://c.example/x"));
+        let origin = |r: &Request| {
+            let said = r.headers.iter().find(|h| h.0 == "Origin");
+            said.map(|h| h.1.clone())
+        };
+        let mut r = asks(Mode::Cors, "https://a.example/x");
+        assert_eq!(origin(&r), None);
+        r.is_sent_on(302, &own, &other);
+        assert_eq!(origin(&r).as_deref(), Some("https://a.example"));
+        r.is_sent_on(302, &other, &third);
+        assert_eq!(origin(&r).as_deref(), Some("null"));
+    }
+    #[test]
+    fn another_site_decides_what_of_it_a_page_may_use() {
+        let to = "https://b.example/x";
+        let refused = |mode, headers: &[(&str, &str)]| {
+            let r = asks(mode, to);
+            r.refuses(&answer(to, headers)).is_some()
+        };
+        let lends = "Cross-Origin-Resource-Policy";
+        assert!(!refused(Mode::NoCors, &[]));
+        assert!(refused(Mode::NoCors, &[(lends, "same-origin")]));
+        assert!(!refused(Mode::NoCors, &[(lends, "cross-origin")]));
+        let lets = "Access-Control-Allow-Origin";
+        assert!(refused(Mode::Cors, &[]));
+        assert!(refused(Mode::Cors, &[(lets, "https://c.example")]));
+        assert!(!refused(Mode::Cors, &[(lets, "https://a.example")]));
+        let named = answer("https://me@b.example/x", &[(lets, "*")]);
+        assert!(asks(Mode::Cors, to).refuses(&named).is_some());
+    }
+    #[test]
+    fn the_place_in_a_page_is_kept_on_the_way_unless_a_server_names_another() {
+        let r = Request::get("https://a.example/x#here");
+        let next = |s: &str| r.led_to(Url::parse(s, None).unwrap()).href();
+        assert_eq!(next("https://a.example/y"), "https://a.example/y#here");
+        assert_eq!(next("https://a.example/y#z"), "https://a.example/y#z");
+    }
+    #[test]
+    fn a_form_says_where_it_comes_from_unless_the_page_wants_it_kept() {
+        let said = |policy, to: &str| {
+            let mut r = Request {
+                mode: Mode::Navigate,
+                method: "POST".into(),
+                from: "https://a.example".into(),
+                policy,
+                ..Request::get(to)
+            };
+            r.introduce();
+            let mut all = r.headers.into_iter();
+            all.find(|h| h.0 == "Origin").map(|h| h.1)
+        };
+        let own = Some("https://a.example".to_string());
+        assert_eq!(said("", "https://b.example/"), own);
+        assert_eq!(said("", "http://b.example/"), Some("null".into()));
+        assert_eq!(
+            said("no-referrer", "https://a.example/"),
+            Some("null".into())
+        );
+        assert_eq!(said("same-origin", "https://a.example/"), own);
     }
 }
