@@ -85,7 +85,7 @@ impl Flow {
         if look.ignores_contents[axis] || look.skips_contents {
             return [inner + look.instead[axis]; 2];
         }
-        if look.display.is_table() && axis == 0 {
+        if look.display.is_table() && axis == look.mode.line() {
             return self.table_wide(id);
         }
         if look.display.is_grid() && look.mode.line() == axis {
@@ -265,7 +265,7 @@ impl Flow {
         }
         least = least.min(high_least).max(low_least);
         most = most.min(high).max(low);
-        if look.display.is_table() && axis == 0 {
+        if look.display.is_table() && axis == look.mode.line() {
             // It is never narrower than its columns can be.
             let narrow = self.wide(id, axis)[0];
             (least, most) = (least.max(narrow), most.max(narrow));

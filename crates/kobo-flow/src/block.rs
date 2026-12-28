@@ -536,9 +536,9 @@ impl Flow {
         };
         let (least, most) = self.bounds(id, axis, Some(line), e);
         size = size.min(most).max(least);
-        if look.display.is_table() && axis == 0 {
+        if look.display.is_table() && axis == look.mode.line() {
             // It is never narrower than its columns can be.
-            size = size.max(self.wide(id, 0)[0]);
+            size = size.max(self.wide(id, axis)[0]);
         }
         let left = room - size;
         let start = match (auto.start, auto.end) {

@@ -187,6 +187,13 @@ impl Mode {
     pub fn block(self) -> usize {
         usize::from(!self.vertical)
     }
+    /// Something for the direction of the lines, and something for the other.
+    pub fn of<T>(self, line: T, block: T) -> [T; 2] {
+        match self.vertical {
+            true => [block, line],
+            false => [line, block],
+        }
+    }
     /// Sides given as top, right, bottom, left as those before and after a
     /// block, and at the start and the end of a line.
     pub fn sides<T: Copy>(self, [top, right, bottom, left]: [T; 4]) -> Sides<T> {

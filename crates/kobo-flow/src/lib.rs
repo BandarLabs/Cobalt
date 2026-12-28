@@ -202,8 +202,9 @@ struct Got {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Done {
     ByItself(Ask, Got),
-    /// A cell in a row that is higher than it, and what it was by itself.
-    Stretched(Ask, Got),
+    /// A cell in a row that is higher than it, what it was by itself, and
+    /// whether the lines of the table are vertical.
+    Stretched(Ask, Got, bool),
     InFlow(block::Told, block::Out),
 }
 

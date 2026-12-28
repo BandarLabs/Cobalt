@@ -207,7 +207,7 @@ fn a_list_tells_its_counter_and_a_button_is_never_part_of_a_table() {
     let html = "<ol start=5 id=a><li value=8 id=b></ol><button id=c style='display:table-cell'>
         x</button><i id=d>y</i>";
     let ask = "[getComputedStyle(a).counterReset, getComputedStyle(b).counterSet,
-        d.offsetTop >= c.offsetTop + c.offsetHeight].join()";
+        d.offsetLeft >= c.offsetWidth].join()";
     assert_eq!(told(html, ask), "list-item 4,list-item 8,true");
 }
 
@@ -229,4 +229,18 @@ fn words_for_a_box_come_to_what_other_boxes_would_have_said() {
     let ask = "[[a, '::first-letter'], [a, '::first-line'], [b], [c], [d]]
         .map(x => getComputedStyle(...x).display).join()";
     assert_eq!(told(html, ask), "inline,inline,flow-root,inline,block");
+}
+
+#[test]
+fn a_table_in_vertical_writing_has_its_rows_beside_each_other() {
+    let html = "<table id=t cellspacing=0 style='writing-mode:vertical-rl;height:100px'>
+        <caption style='width:7px'></caption>
+        <tr><td id=a style='padding:0;width:20px;height:30px'><td id=b style='padding:0'>
+        <tr><td id=c style='padding:0;width:40px'><td></table>";
+    let ask = "[t, a, b, c].map(e => { let r = e.getBoundingClientRect();
+        return [r.x, r.y, r.width, r.height].map(Math.round) }).join(' ')";
+    assert_eq!(
+        told(html, ask),
+        "0,0,67,100 40,0,20,30 40,30,20,70 0,0,40,30"
+    );
 }

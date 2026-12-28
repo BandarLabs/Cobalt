@@ -94,10 +94,10 @@ impl Trade {
             (Trade::Legend, Display::InlineTable) => Display::Table,
             (Trade::Legend, d) if is_part || d.is_inline() => Display::Block,
             (Trade::Button, Display::Inline | Display::InlineTable) => Display::InlineBlock,
-            // It is no table and no part of one, whatever it is called.
             (Trade::Button, Display::Table | Display::ListItem) => Display::FlowRoot,
-            (Trade::Button, _) if is_part => Display::FlowRoot,
-            // Search fields often have the look of a cell.
+            // It is no part of a table, whatever it is called: search fields
+            // often have the look of a cell.
+            (Trade::Button, _) if is_part => Display::InlineBlock,
             (t, _) if is_part && t.is_one_thing() => Display::InlineBlock,
             // With a title it can only be a block around that.
             (Trade::Fieldset, Display::InlineTable) => Display::InlineBlock,
