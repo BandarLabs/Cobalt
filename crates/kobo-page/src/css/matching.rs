@@ -1090,6 +1090,9 @@ struct Catch<'a> {
     /// Elements whose rules have to be looked for again.
     suspects: Vec<NodeId>,
     suspected: QuickSet<NodeId>,
+    /// Elements for which the same rules hold as before, with something else
+    /// laid over them.
+    moved: Vec<NodeId>,
     /// Elements all of whose insides are among them already.
     wide: QuickSet<NodeId>,
     /// Those about which nothing is known any more, with all in them.
@@ -1156,6 +1159,7 @@ impl<'a> Catch<'a> {
             patience,
             suspects: Vec::new(),
             suspected: QuickSet::default(),
+            moved: Vec::new(),
             wide: QuickSet::default(),
             dropped: QuickSet::default(),
             undone: QuickSet::default(),
@@ -1472,7 +1476,14 @@ impl<'a> Catch<'a> {
                     name,
                     old,
                     new,
-                } => attrs.push((target, name, old, new)),
+                } => match name {
+                    // No attribute is another one, but the element is on its
+                    // way somewhere, see `looks_otherwise`.
+                    local_name!("style") if old.is_none() && new.is_none() => {
+                        self.moved.push(target);
+                    }
+                    _ => attrs.push((target, name, old, new)),
+                },
             }
         }
         let runs = self.runs();
@@ -1882,6 +1893,10 @@ impl<'a> Catch<'a> {
             let come = top.iter().filter(|n| !old.contains(n));
             left.chain(come).for_each(|n| self.undo(*n));
         }
+        let mut moved = std::mem::take(&mut self.moved);
+        if styles(self.vm).glance.is_some() {
+            moved.drain(..).for_each(|n| self.suspect(n));
+        }
         let mut all = std::mem::take(&mut self.suspects);
         if let Some(g) = &mut styles(self.vm).glance {
             g.sift(&mut all);
@@ -1892,8 +1907,21 @@ impl<'a> Catch<'a> {
             self.renew(n);
             self.is_over();
         }
+        let mut moved = moved.into_iter();
+        while !self.cut {
+            let Some(n) = moved.next() else { break };
+            if self.suspected.insert(n) {
+                match styles(self.vm).asking.get(&n) {
+                    // Its rules may hold no longer, as some of them ask a
+                    // container.
+                    Some(None) => self.renew(n),
+                    _ => self.move_again(n),
+                }
+                self.is_over();
+            }
+        }
         if self.cut {
-            return self.owe(all.collect());
+            return self.owe(all.chain(moved).collect());
         }
         self.undone.extend(self.undone_before.drain());
         let other = self.all_undone || !self.undone.is_empty() || !self.late.is_empty();

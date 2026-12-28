@@ -46,15 +46,26 @@ impl Passing {
         now >= self.began + self.long
     }
     fn at(&self, now: f64) -> Rc<str> {
+        self.at_with(now, &mut HashMap::new())
+    }
+    /// The same for one of many: rows of a list often begin together to become
+    /// the same thing, and what is between is worked out for one of them.
+    fn at_with(&self, now: f64, known: &mut Between) -> Rc<str> {
         if now < self.began {
             return self.from.clone();
         }
         if self.is_over(now) {
             return self.to.clone();
         }
-        between_or_one(self.p, &self.from, &self.to, self.part(now))
+        let (from, to, part) = (&self.from, &self.to, self.part(now));
+        let way = (self.p, from.clone(), to.clone(), part.to_bits());
+        let value = known.entry(way);
+        let value = value.or_insert_with(|| between_or_one(self.p, from, to, part));
+        value.clone()
     }
 }
+/// What is between two values of a property at some part of the way.
+type Between = HashMap<(u16, Rc<str>, Rc<str>, u64), Rc<str>>;
 fn between_or_one(p: u16, a: &Rc<str>, b: &Rc<str>, t: f64) -> Rc<str> {
     match between::at(p, a, b, t) {
         Some(v) => v.into(),
@@ -604,6 +615,7 @@ pub fn sample(vm: &mut Vm) {
         stops.at(vm, k, part, out);
     }
 
+    let mut known = Between::new();
     let mut keys: Vec<Key> = all(vm).passing.keys().copied().collect();
     keys.sort_unstable();
     for k in keys {
@@ -619,7 +631,7 @@ pub fn sample(vm: &mut Vm) {
         is_active |= own.iter().any(|o| now >= o.began);
         let out = own.iter().map(|o| Decl {
             name: Name::Long(o.p),
-            val: Val::Text(o.at(now)),
+            val: Val::Text(o.at_with(now, &mut known)),
             important: true,
         });
         next.insert((k, true), out.collect());
@@ -847,5 +859,41 @@ mod tests {
         let status = p.run(Duration::from_millis(500));
         assert_eq!(number(&mut p, WIDTH), 200.0);
         assert_eq!(format!("{status:?}"), "Idle");
+    }
+    #[test]
+    fn a_rule_that_begins_to_hold_while_an_element_moves_is_followed() {
+        let mut p = page(
+            "<style>@keyframes k { from { width: 0px } to { width: 400px } }
+             #a { animation: k 400ms linear infinite; height: 9px }
+             #a.on { height: 30px }</style><div id=a></div>",
+        );
+        let high = |p: &mut _| number(p, "a.offsetHeight");
+        p.run(Duration::from_millis(100));
+        assert_eq!(high(&mut p), 9.0);
+        // It is both on its way and another one in the same moment.
+        said(&mut p, "a.className = 'on'; 0");
+        p.run(Duration::from_millis(100));
+        assert_eq!(high(&mut p), 30.0);
+        said(&mut p, "a.className = ''; 0");
+        p.run(Duration::from_millis(100));
+        assert_eq!(high(&mut p), 9.0);
+    }
+    #[test]
+    fn rules_that_ask_a_container_on_its_way_change_with_its_size() {
+        let mut p = page(
+            "<style>#a { container-type: inline-size; width: 100px; transition: width 200ms linear }
+             #a.on { width: 500px }
+             @keyframes k { from { opacity: 0 } }
+             #b { height: 5px; animation: k 100ms infinite }
+             @container (min-width: 300px) { #b { height: 50px } }</style>
+             <div id=a><div id=b></div></div>",
+        );
+        let high = |p: &mut _| number(p, "b.offsetHeight");
+        p.run(Duration::from_millis(50));
+        assert_eq!(high(&mut p), 5.0);
+        said(&mut p, "a.className = 'on'; 0");
+        assert_eq!(high(&mut p), 5.0);
+        p.run(Duration::from_millis(500));
+        assert_eq!((number(&mut p, WIDTH), high(&mut p)), (500.0, 50.0));
     }
 }
