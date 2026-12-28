@@ -28,7 +28,8 @@ Browse free book libraries and read their books on your Kobo.
   a book with and without its pictures, the illustrated edition is used if it
   fits on the reader; **Choose download** still offers the other.
 - Books open in the shared reader, with text size, front light, bookmarks and
-  highlights.
+  highlights. Hold a word and drag across a passage to highlight it. Drag
+  either handle to adjust the selection.
 - OPDS 1.2 and 2.0 catalogs look and behave the same.
 
 See [docs/OPDS.md](../../docs/OPDS.md) for how the OPDS client handles real
