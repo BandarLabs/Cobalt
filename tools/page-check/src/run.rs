@@ -303,7 +303,8 @@ fn is_test(suite: &Path, path: &str, workers: bool, https: bool) -> bool {
     if name.ends_with(".window.js") {
         return true;
     }
-    if !name.ends_with(".html") && !name.ends_with(".htm") {
+    let ends = [".html", ".htm", ".xhtml", ".xht", ".svg", ".xml"];
+    if !ends.iter().any(|e| name.ends_with(e)) {
         return false;
     }
     std::fs::read(suite.join(path.trim_start_matches('/')))
@@ -457,6 +458,11 @@ pub fn all(s: Settings) {
         }
     });
     let results = results.into_inner().expect("no thread panics");
+    if let Some(f) = &s.all {
+        let line = |(path, o): (&String, &Outcome)| format!("{path}\t{}\n", u8::from(o.clean()));
+        let text: String = results.iter().map(line).collect();
+        std::fs::write(f, text).expect("the list of all tests");
+    }
     if let Some(f) = &s.failures {
         let mut text = String::new();
         for (path, o) in &results {

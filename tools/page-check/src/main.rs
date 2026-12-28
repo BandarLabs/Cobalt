@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! page-check wpt [--suite DIR] [--jobs N] [--time-limit SECONDS]
-//!                [--list-failures FILE] [--server HOST:PORT] [--workers] [--https] PATH...
+//!                [--list-failures FILE] [--list-all FILE] [--server HOST:PORT] [--workers] [--https] PATH...
 //!                                         with --workers only what runs in one
 //! page-check show [--suite DIR] PATH      one test with every subtest
 //! page-check page [--width PIXELS] FILE   a page of your own: console and HTML
@@ -72,6 +72,8 @@ pub struct Settings {
     pub jobs: usize,
     pub limit: Duration,
     pub failures: Option<PathBuf>,
+    /// Where to write each test that was run, and whether all of it passed.
+    pub all: Option<PathBuf>,
     pub server: Option<String>,
     /// Run the tests in workers that can be, and no others.
     pub workers: bool,
@@ -119,6 +121,7 @@ fn main() {
         jobs: 4,
         limit: Duration::from_secs(20),
         failures: None,
+        all: None,
         server: None,
         workers: false,
         https: false,
@@ -152,6 +155,7 @@ fn main() {
             "--jobs" => s.jobs = value().parse().unwrap_or(1),
             "--time-limit" => s.limit = Duration::from_secs(value().parse().unwrap_or(20)),
             "--list-failures" => s.failures = Some(value().into()),
+            "--list-all" => s.all = Some(value().into()),
             "--keep" => s.kept = Some(value().into()),
             "--saved" => s.saved = Some(value().into()),
             "--most" => s.most = value().parse().unwrap_or(2048) << 10,
