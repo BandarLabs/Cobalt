@@ -6,6 +6,7 @@
 //! first bytes of a file before any of it is taken.
 
 mod jpeg;
+mod moving;
 mod others;
 mod shrink;
 #[cfg(all(test, feature = "compare"))]
@@ -13,6 +14,7 @@ mod tests;
 
 use crate::careful::or_none;
 use crate::scene::{Image, Loose};
+pub use moving::frames;
 use shrink::Shrink;
 
 /// What reading one picture may take beside the picture itself. A photo that

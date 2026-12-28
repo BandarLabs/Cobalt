@@ -6,13 +6,17 @@
 //! page there has no helpers.
 
 use kobo_paint::careful::or_none;
-use kobo_paint::scene::Loose;
+use kobo_paint::scene::{Frames, Loose};
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// Makes pixels of a file, see [`super::pictures::Decoder::decode`].
 pub type Decode = fn(&[u8], [u32; 2], bool) -> Option<Loose>;
+/// The pictures of a file that has one after another. `None` for one that
+/// stands still.
+pub type Moves = fn(Arc<Vec<u8>>, [u32; 2], bool) -> Option<Box<dyn Frames>>;
 /// Tells whoever runs the page that there is something to look at.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -20,11 +24,15 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 const STACK: usize = 16 << 20;
 
 /// What there is to do. The file is shared, not copied.
+enum Work {
+    Decode(Arc<Vec<u8>>, [u32; 2], bool),
+    /// The first of the pictures that a file has, and the next one of them.
+    Begin(Arc<Vec<u8>>, [u32; 2], bool),
+    Next(Box<dyn Frames>),
+}
 struct Job {
     ticket: u64,
-    file: Arc<Vec<u8>>,
-    need: [u32; 2],
-    greys: bool,
+    work: Work,
     /// Somebody looks at where it belongs.
     is_seen: bool,
 }
@@ -62,25 +70,38 @@ impl Shared {
     }
 }
 
-type Done = (u64, Option<Loose>);
+/// What has come of a job.
+pub enum Did {
+    Made(Option<Loose>),
+    /// The next picture and for how long it is shown, and what makes those that
+    /// come after it. `None` when there are no more.
+    Next(Option<(Loose, Duration, Box<dyn Frames>)>),
+}
+type Done = (u64, Did);
+fn next(mut all: Box<dyn Frames>) -> Option<(Loose, Duration, Box<dyn Frames>)> {
+    let (picture, stays) = all.next()?;
+    Some((picture, stays, all))
+}
 pub struct Helpers {
     /// How many there may be, and how many there are: a page without pictures
     /// starts none.
     most: usize,
     started: usize,
     decode: Decode,
+    moves: Moves,
     wake: Wake,
     shared: Arc<Shared>,
     tell: Sender<Done>,
     done: Receiver<Done>,
 }
 impl Helpers {
-    pub fn new(most: usize, decode: Decode, wake: Wake) -> Helpers {
+    pub fn new(most: usize, decode: Decode, moves: Moves, wake: Wake) -> Helpers {
         let (tell, done) = channel();
         Helpers {
             most,
             started: 0,
             decode,
+            moves,
             wake,
             shared: Arc::default(),
             tell,
@@ -96,14 +117,23 @@ impl Helpers {
         (need, greys): ([u32; 2], bool),
         is_seen: bool,
     ) -> bool {
+        self.does(ticket, Work::Decode(file, need, greys), is_seen)
+    }
+    /// Has the first picture made of a file that may have one after another.
+    pub fn opens(&mut self, ticket: u64, file: Arc<Vec<u8>>, need: [u32; 2], greys: bool) {
+        self.does(ticket, Work::Begin(file, need, greys), true);
+    }
+    /// Has the next one made, before it is time for it.
+    pub fn goes_on(&mut self, ticket: u64, all: Box<dyn Frames>) {
+        self.does(ticket, Work::Next(all), true);
+    }
+    fn does(&mut self, ticket: u64, work: Work, is_seen: bool) -> bool {
         let mut desk = self.shared.desk();
         let first = desk.jobs.iter().take_while(|j| j.is_seen).count();
         let at = if is_seen { first } else { desk.jobs.len() };
         let job = Job {
             ticket,
-            file,
-            need,
-            greys,
+            work,
             is_seen,
         };
         desk.jobs.insert(at, job);
@@ -124,11 +154,19 @@ impl Helpers {
             return;
         }
         let (shared, tell) = (self.shared.clone(), self.tell.clone());
-        let (decode, wake) = (self.decode, self.wake.clone());
+        let (decode, moves, wake) = (self.decode, self.moves, self.wake.clone());
         let work = move || {
             while let Some(job) = shared.next() {
-                let made = or_none(|| decode(&job.file, job.need, job.greys));
-                if tell.send((job.ticket, made)).is_err() {
+                let did = match job.work {
+                    Work::Decode(file, need, greys) => {
+                        Did::Made(or_none(|| decode(&file, need, greys)))
+                    }
+                    Work::Begin(file, need, greys) => {
+                        Did::Next(or_none(|| next(moves(file, need, greys)?)))
+                    }
+                    Work::Next(all) => Did::Next(or_none(|| next(all))),
+                };
+                if tell.send((job.ticket, did)).is_err() {
                     return;
                 }
                 wake();
@@ -149,7 +187,7 @@ impl Helpers {
     pub fn call_off(&self, unwanted: impl Fn(u64) -> bool) -> Vec<u64> {
         let mut gone = Vec::new();
         self.shared.desk().jobs.retain(|j| {
-            let goes = unwanted(j.ticket);
+            let goes = matches!(j.work, Work::Decode(..)) && unwanted(j.ticket);
             if goes {
                 gone.push(j.ticket);
             }

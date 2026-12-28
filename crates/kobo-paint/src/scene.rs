@@ -141,6 +141,15 @@ pub struct Loose {
     pub size: [u32; 2],
     pub rgba: Vec<u8>,
 }
+/// The pictures of a file that has one after another. A thread that does not
+/// paint makes them.
+pub trait Frames: Send {
+    /// The next one, and for how long it is shown. It goes on from the first
+    /// one as often as the file says, and there is none after that.
+    fn next(&mut self) -> Option<(Loose, std::time::Duration)>;
+    /// What is kept for it meanwhile.
+    fn bytes(&self) -> usize;
+}
 impl From<Loose> for Image {
     fn from(l: Loose) -> Image {
         Image {
