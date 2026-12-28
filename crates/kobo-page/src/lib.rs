@@ -130,6 +130,7 @@ pub mod ui;
 pub mod undo;
 pub mod url;
 pub mod url_class;
+mod url_pattern;
 #[cfg(test)]
 mod use_tests;
 pub mod viewport;
@@ -144,6 +145,7 @@ pub use live::{Cut, LivePage, Loading, Options, Status};
 pub mod animation;
 pub mod canvas;
 pub mod choice;
+mod closing;
 pub mod color;
 pub mod cues;
 pub mod dates;

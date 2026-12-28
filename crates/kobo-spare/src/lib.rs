@@ -64,10 +64,20 @@ impl<A> Spare<A> {
     /// Asks, and once more when that failed and something could be let go of.
     fn insist(&self, ask: impl Fn() -> *mut u8) -> *mut u8 {
         let got = ask();
-        if got.is_null() && self.give() {
-            return ask();
+        if got.is_null() {
+            return self.ask_again(ask);
         }
         got
+    }
+
+    /// Apart, as the rest is part of every place that asks for memory.
+    #[cold]
+    #[inline(never)]
+    fn ask_again(&self, ask: impl Fn() -> *mut u8) -> *mut u8 {
+        if self.give() {
+            return ask();
+        }
+        std::ptr::null_mut()
     }
 }
 impl<A: GlobalAlloc> Spare<A> {

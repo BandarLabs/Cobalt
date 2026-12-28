@@ -332,7 +332,7 @@ fn show_inside(
         } else {
             s.auto.push(n);
         }
-        dialog::opened(vm, n);
+        crate::closing::opened(vm, crate::closing::Open::Node(n));
     }
     let focused = dialog::focused(vm);
     state(vm).before.remove(&n);
@@ -414,6 +414,7 @@ fn hide_inside(vm: &mut Vm, n: NodeId, with: Hiding, source: Option<NodeId>) -> 
     s.auto.retain(|&x| x != n);
     s.hint.retain(|&x| x != n);
     let before = s.before.remove(&n);
+    crate::closing::closed(vm, crate::closing::Open::Node(n));
     page(vm).dom.version += 1;
     if with.events {
         tell_toggled(vm, n, false, false, source);

@@ -1,8 +1,9 @@
 //! `dialog`.
 
+use crate::closing::{self, Open};
 use crate::conv;
 use crate::error::dom_error;
-use crate::event::{fire, Target, CANCELABLE};
+use crate::event::Target;
 use crate::focus;
 use crate::global::this_is;
 use crate::html::DIALOG;
@@ -23,11 +24,6 @@ struct Dialogs {
     before: HashMap<NodeId, NodeId>,
     /// Every open dialog of the page, in the order they were opened.
     open: Vec<NodeId>,
-    /// Dialogs and popovers that Escape or the Back button may close, the
-    /// latest last. Those closed since are dropped when they are come upon.
-    closing: Vec<NodeId>,
-    /// Whose page is being asked whether it may close.
-    asking: Vec<NodeId>,
     /// The dialog and the popover that the last press began in.
     pressed: Option<(Option<NodeId>, Option<NodeId>)>,
 }
@@ -42,7 +38,6 @@ impl Part for Dialogs {
         self.modal.retain(|&n| !gone(n));
         self.results.retain(|&n, _| !gone(n));
         self.open.retain(|&n| !gone(n));
-        self.closing.retain(|&n| !gone(n));
         self.before.retain(|&n, &mut b| !gone(n) && !gone(b));
     }
 }
@@ -222,48 +217,25 @@ pub fn request_close(
     if !is_open(&p.dom, n) || !node.connected || !crate::legacy::is_seen(p, node.doc) {
         return Ok(());
     }
-    if state(vm).asking.contains(&n) {
-        return Ok(());
-    }
-    state(vm).asking.push(n);
-    let may = fire(vm, Target::Node(n), "cancel", CANCELABLE);
-    state(vm).asking.retain(|&x| x != n);
-    if may? {
+    if closing::ask(vm, Open::Node(n), Target::Node(n), false)? {
         close(vm, n, result, source)?;
     }
     Ok(())
 }
-/// Notes that a dialog or a popover has opened, above all the others.
-pub fn opened(vm: &mut Vm, n: NodeId) {
-    let s = state(vm);
-    s.closing.retain(|&x| x != n);
-    s.closing.push(n);
+pub fn is_shown(p: &Page, n: NodeId) -> bool {
+    is_open(&p.dom, n)
 }
-/// The Back button or Escape asks whatever opened last to close. False when
-/// nothing takes any notice.
-pub fn close_last(vm: &mut Vm) -> Res<bool> {
-    let mut at = state(vm).closing.len();
-    while at > 0 {
-        at -= 1;
-        let p = page(vm);
-        let Some(&n) = p.part_ref::<Dialogs>().and_then(|s| s.closing.get(at)) else {
-            continue;
-        };
-        if popover::closes_by_itself(p, n) {
-            popover::close_quietly(vm, n)?;
-            return Ok(true);
-        }
-        if !is_open(&p.dom, n) {
-            state(vm).closing.remove(at);
-        } else if closers(p, n) == "none" {
-            // It stands above the others and gives them no turn.
-            return Ok(false);
-        } else {
-            request_close(vm, n, None, None)?;
-            return Ok(true);
-        }
+/// Whether Escape and the Back button close it.
+pub fn may_be_dismissed(p: &Page, n: NodeId) -> bool {
+    closers(p, n) != "none"
+}
+/// Escape or the Back button. False when the page would not have it.
+pub fn dismiss(vm: &mut Vm, n: NodeId) -> Res<bool> {
+    if !closing::ask(vm, Open::Node(n), Target::Node(n), true)? {
+        return Ok(false);
     }
-    Ok(false)
+    close(vm, n, None, None)?;
+    Ok(true)
 }
 /// A press began or ended at an element, which closes the dialog and the
 /// popovers it was outside of from its beginning to its end. This comes before
@@ -318,10 +290,10 @@ pub fn open_changed(vm: &mut Vm, n: NodeId) {
     let was = s.open.contains(&n);
     if open && !was {
         s.open.push(n);
-        opened(vm, n);
+        closing::opened(vm, Open::Node(n));
     } else if was && !open {
         s.open.retain(|&x| x != n);
-        s.closing.retain(|&x| x != n);
+        closing::closed(vm, Open::Node(n));
     }
 }
 /// Part of the page was taken out.
@@ -344,6 +316,10 @@ pub fn removed(vm: &mut Vm, top: NodeId) {
     if let Some(s) = p.part_ref::<Dialogs>().filter(|s| !s.open.is_empty()) {
         let left = |n: &NodeId| dom.node(*n).connected;
         let kept: Vec<NodeId> = s.open.iter().copied().filter(left).collect();
+        let gone: Vec<NodeId> = s.open.iter().copied().filter(|n| !left(n)).collect();
+        for n in gone {
+            closing::closed(vm, Open::Node(n));
+        }
         state(vm).open = kept;
     }
 }
