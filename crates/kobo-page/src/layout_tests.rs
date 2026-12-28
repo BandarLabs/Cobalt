@@ -323,6 +323,13 @@ fn a_table_in_vertical_writing_has_its_rows_beside_each_other() {
 }
 
 #[test]
+fn a_field_lies_along_vertical_lines() {
+    let html = "<input type=range id=a><input type=range id=b style='writing-mode:vertical-lr'>";
+    let ask = "a.offsetWidth == b.offsetHeight && a.offsetHeight == b.offsetWidth";
+    assert_eq!(told(html, ask), "true");
+}
+
+#[test]
 fn a_column_ends_where_a_page_says_so() {
     let html = "<div style='columns:3;width:300px;column-gap:0;column-fill:auto'>
         <p id=a style='height:10px;margin:0;break-after:column'></p>

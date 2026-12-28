@@ -80,6 +80,22 @@ pub fn of(
     d: &Dress,
     wait: &mut HashSet<NodeId>,
 ) -> (Kind, Inside) {
+    let (mut kind, inside) = with_level_lines(vm, fonts, n, d, wait);
+    if let (true, Kind::Replaced(size)) = (d.look.mode.vertical, &mut kind) {
+        // A field lies along the lines like what is written in it.
+        if size.is_field {
+            size.size.reverse();
+        }
+    }
+    (kind, inside)
+}
+fn with_level_lines(
+    vm: &mut Vm,
+    fonts: &dyn Fonts,
+    n: NodeId,
+    d: &Dress,
+    wait: &mut HashSet<NodeId>,
+) -> (Kind, Inside) {
     let kids = (Kind::Box, Inside::Kids);
     let p = page(vm);
     let Some(e) = p.dom.element(n) else {
