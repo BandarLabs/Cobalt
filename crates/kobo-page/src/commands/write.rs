@@ -489,7 +489,6 @@ impl Work<'_> {
                 return;
             }
         }
-        let mut start = start;
         while let Some(c) = start
             .1
             .checked_sub(1)
