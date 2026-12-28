@@ -19,7 +19,10 @@
 //! The module is compiled only with the non-default `device-write` feature, so
 //! a default build contains no callable display-write code at all.
 
+mod beside;
 mod observation;
+pub use beside::Wake;
+use beside::{PanelQueue, Watch};
 pub use observation::{
     RefreshObservation, RefreshObservations, RefreshPhase, RefreshRequest, RefreshSession,
     MAX_REFRESH_OBSERVATIONS,
@@ -37,7 +40,7 @@ use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, MutexGuard, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -195,7 +198,7 @@ pub struct DisplaySession {
     /// after it see the same panel with nothing but the transform changed.
     calibrated: OnceLock<&'static DeviceProfile>,
     snapshot: DeviceSnapshot,
-    panel_work: Mutex<PanelWork>,
+    panel_work: Arc<PanelQueue>,
 }
 
 /// Maximum number of panel updates Cobalt will leave unfinished at once.
@@ -211,6 +214,8 @@ struct PanelRefresh {
     region: Rect,
     sent_at: Instant,
     request: RefreshRequest,
+    /// Whether a thread beside the caller is waiting for it. See [`beside`].
+    watch: Watch,
 }
 
 #[derive(Debug, Default)]
@@ -230,21 +235,7 @@ impl PanelWork {
             let wait_started = Instant::now();
             let result = wait(refresh.marker);
             let elapsed = wait_started.elapsed();
-            let since_submission = refresh.sent_at.elapsed();
-            let errno = match &result {
-                Err(DisplayError::Io(error)) => error.raw_os_error(),
-                _ => None,
-            };
-            self.observations.record(
-                refresh.request,
-                match &result {
-                    Ok(phase) => *phase,
-                    Err(_) => RefreshPhase::CompletionFailed,
-                },
-                elapsed,
-                Some(since_submission),
-                errno,
-            );
+            self.observe_wait(&refresh, &result, elapsed);
             result?;
             let removed = self.remove(refresh.marker);
             debug_assert!(removed);
@@ -255,6 +246,29 @@ impl PanelWork {
             timing.completed += 1;
         }
         Ok(timing)
+    }
+
+    /// Keeps the record of one wait, whichever thread it was made on.
+    fn observe_wait(
+        &mut self,
+        refresh: &PanelRefresh,
+        result: &Result<RefreshPhase, DisplayError>,
+        elapsed: Duration,
+    ) {
+        let errno = match result {
+            Err(DisplayError::Io(error)) => error.raw_os_error(),
+            _ => None,
+        };
+        self.observations.record(
+            refresh.request,
+            match result {
+                Ok(phase) => *phase,
+                Err(_) => RefreshPhase::CompletionFailed,
+            },
+            elapsed,
+            Some(refresh.sent_at.elapsed()),
+            errno,
+        );
     }
 
     fn matching(&self, mut selected: impl FnMut(&PanelRefresh) -> bool) -> Vec<PanelRefresh> {
@@ -447,7 +461,7 @@ impl DisplaySession {
             profile,
             calibrated: OnceLock::new(),
             snapshot,
-            panel_work: Mutex::new(PanelWork::default()),
+            panel_work: Arc::default(),
         })
     }
 
@@ -576,10 +590,10 @@ impl DisplaySession {
         &self,
         snapshot: &RegionSnapshot,
     ) -> Result<RefreshFenceTiming, DisplayError> {
-        let mut work = self.lock_panel_work()?;
+        let work = self.lock_panel_work()?;
         let region = snapshot.placement().region();
-        let timing =
-            self.finish_matching(&mut work, |unfinished| unfinished.region.intersects(region))?;
+        let (_work, timing) =
+            self.finish_matching(work, |unfinished| unfinished.region.intersects(region))?;
         surface::write_region(&self.framebuffer, self.geometry, snapshot)?;
         Ok(timing)
     }
@@ -600,9 +614,9 @@ impl DisplaySession {
         region: Rect,
         rows: impl IntoIterator<Item = &'a [u8]>,
     ) -> Result<(RefreshFenceTiming, Duration), DisplayError> {
-        let mut work = self.lock_panel_work()?;
-        let timing =
-            self.finish_matching(&mut work, |unfinished| unfinished.region.intersects(region))?;
+        let work = self.lock_panel_work()?;
+        let (_work, timing) =
+            self.finish_matching(work, |unfinished| unfinished.region.intersects(region))?;
         let converting = surface::write_grey_rows(&self.framebuffer, self.geometry, region, rows)?;
         Ok((timing, converting))
     }
@@ -618,9 +632,9 @@ impl DisplaySession {
         rows: impl IntoIterator<Item = &'a [u8]>,
         order: surface::ChannelOrder,
     ) -> Result<(RefreshFenceTiming, Duration), DisplayError> {
-        let mut work = self.lock_panel_work()?;
-        let timing =
-            self.finish_matching(&mut work, |unfinished| unfinished.region.intersects(region))?;
+        let work = self.lock_panel_work()?;
+        let (_work, timing) =
+            self.finish_matching(work, |unfinished| unfinished.region.intersects(region))?;
         let converting =
             surface::write_rgb_rows(&self.framebuffer, self.geometry, region, rows, order)?;
         Ok((timing, converting))
@@ -658,20 +672,20 @@ impl DisplaySession {
     ) -> Result<RefreshSubmissionTiming, DisplayError> {
         surface::RegionPlacement::new(self.geometry, plan.region)?;
         let mut work = self.lock_panel_work()?;
-        let prior = if plan.full {
-            self.finish_matching(&mut work, |_| true)?
+        let mut prior = RefreshFenceTiming::default();
+        if plan.full {
+            (work, prior) = self.finish_matching(work, |_| true)?;
         } else if work.unfinished.len() >= PANEL_WORK_LIMIT {
             let oldest = work.unfinished.front().map(|refresh| refresh.marker);
-            self.finish_matching(&mut work, |refresh| Some(refresh.marker) == oldest)?
-        } else {
-            RefreshFenceTiming::default()
-        };
+            (work, prior) = self.finish_matching(work, |refresh| Some(refresh.marker) == oldest)?;
+        }
         let issued = self.issue(plan, &mut work)?;
         work.unfinished.push_back(PanelRefresh {
             marker: issued.marker,
             region: plan.region,
             sent_at: Instant::now(),
             request: issued.request,
+            watch: Watch::Nobody,
         });
         Ok(RefreshSubmissionTiming {
             request: issued.request,
@@ -693,8 +707,42 @@ impl DisplaySession {
     /// Returns an error when the work lock is unavailable or an unfinished
     /// update cannot be completed.
     pub fn finish_pending(&self) -> Result<RefreshFenceTiming, DisplayError> {
-        let mut work = self.lock_panel_work()?;
-        self.finish_matching(&mut work, |_| true)
+        let work = self.lock_panel_work()?;
+        let (_work, timing) = self.finish_matching(work, |_| true)?;
+        Ok(timing)
+    }
+
+    /// Whether `region` could be written and submitted now without waiting
+    /// for the panel, `full` being what the plan for it will ask for.
+    ///
+    /// A panel takes a few hundred milliseconds over an update, and a write
+    /// that overlaps one still being shown has to wait for it. A caller with
+    /// nothing else to do can leave that to [`Self::write_grey_rows`] and
+    /// [`Self::refresh_deferred`]. One that also reads the touch screen
+    /// cannot: a finger that lands meanwhile is not seen until the wait is
+    /// over. So it asks here first. On `false` the waiting has begun on a
+    /// thread of its own, `wake` is called as each update it was waiting for
+    /// ends, and the caller asks again then.
+    ///
+    /// The answer holds until something else is submitted, so it is only good
+    /// for the one thread that draws.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the work lock is unavailable or an update in the
+    /// way was waited for and could not be completed.
+    pub fn free_for(&self, region: Rect, full: bool, wake: &Wake) -> Result<bool, DisplayError> {
+        if self.profile.completion_wait == CompletionWait::BypassUnreliableMxcfb {
+            // Nothing is waited for on this board, only a pause shorter than
+            // starting a thread for it.
+            return Ok(true);
+        }
+        let alone = self.backend == Backend::Mxcfb;
+        self.panel_work.free_for(region, full, alone, wake, || {
+            let framebuffer = self.framebuffer.try_clone().ok()?;
+            let backend = self.backend;
+            Some(move |marker| wait_for_update(&framebuffer, backend, marker))
+        })
     }
 
     /// [`Self::refresh`], instrumented.
@@ -711,7 +759,7 @@ impl DisplaySession {
         // Validate the region against this exact surface before the kernel sees it.
         surface::RegionPlacement::new(self.geometry, plan.region)?;
         let mut work = self.lock_panel_work()?;
-        self.finish_matching(&mut work, |_| true)?;
+        (work, _) = self.finish_matching(work, |_| true)?;
         let issued = self.issue(plan, &mut work)?;
         // Retain the marker until a successful wait, including on this
         // synchronous path. A failed wait must not forget outstanding work.
@@ -720,9 +768,10 @@ impl DisplaySession {
             region: plan.region,
             sent_at: Instant::now(),
             request: issued.request,
+            watch: Watch::Nobody,
         });
-        let completed =
-            self.finish_matching(&mut work, |refresh| refresh.marker == issued.marker)?;
+        let (_work, completed) =
+            self.finish_matching(work, |refresh| refresh.marker == issued.marker)?;
         Ok(RefreshTiming {
             request: issued.request,
             submitted_waveform: issued.submitted_waveform,
@@ -807,57 +856,68 @@ impl DisplaySession {
             sleep(BYPASSED_COMPLETION_PACING);
             return Ok(RefreshPhase::Paced);
         }
-        // The two backends currently use the same request shape. Keeping the
-        // calls separate makes the hardware boundary explicit if either ABI
-        // changes later.
-        match self.backend {
-            Backend::Hwtcon => {
-                let mut wait = hwtcon::HwtconUpdateMarkerData {
+        wait_for_update(&self.framebuffer, self.backend, marker)
+    }
+
+    fn finish_matching<'a>(
+        &'a self,
+        work: MutexGuard<'a, PanelWork>,
+        selected: impl Fn(&PanelRefresh) -> bool,
+    ) -> Result<(MutexGuard<'a, PanelWork>, RefreshFenceTiming), DisplayError> {
+        self.panel_work
+            .finish_matching(work, selected, |marker| self.wait_for_marker(marker))
+    }
+
+    fn lock_panel_work(&self) -> Result<MutexGuard<'_, PanelWork>, DisplayError> {
+        self.panel_work.lock()
+    }
+}
+
+/// Waits in the kernel for one update to finish.
+///
+/// Apart from the session, so that a thread beside the caller can make the
+/// same wait on a descriptor of its own.
+fn wait_for_update(
+    framebuffer: &File,
+    backend: Backend,
+    marker: u32,
+) -> Result<RefreshPhase, DisplayError> {
+    // The two backends currently use the same request shape. Keeping the
+    // calls separate makes the hardware boundary explicit if either ABI
+    // changes later.
+    match backend {
+        Backend::Hwtcon => {
+            let mut wait = hwtcon::HwtconUpdateMarkerData {
+                update_marker: marker,
+                collision_test: 0,
+            };
+            hwtcon::wait_for_update_complete(framebuffer, &mut wait)?;
+        }
+        Backend::Mxcfb => {
+            // Bounded, because some i.MX6SLL drivers hold this call for
+            // about five seconds after the update has finished. Giving up
+            // early treats the update as done, which at worst lets the
+            // next write start on a region still settling. That is a
+            // faint mark for one refresh, and far better than a frozen
+            // screen.
+            let framebuffer = framebuffer.try_clone()?;
+            let started = Instant::now();
+            match crate::refresh::wait_bounded(crate::refresh::MXCFB_WAIT_LIMIT, move || {
+                let mut wait = mxcfb::MxcfbUpdateMarkerData {
                     update_marker: marker,
                     collision_test: 0,
                 };
-                hwtcon::wait_for_update_complete(&self.framebuffer, &mut wait)?;
-            }
-            Backend::Mxcfb => {
-                // Bounded, because some i.MX6SLL drivers hold this call for
-                // about five seconds after the update has finished. Giving up
-                // early treats the update as done, which at worst lets the
-                // next write start on a region still settling. That is a
-                // faint mark for one refresh, and far better than a frozen
-                // screen.
-                let framebuffer = self.framebuffer.try_clone()?;
-                let started = Instant::now();
-                match crate::refresh::wait_bounded(crate::refresh::MXCFB_WAIT_LIMIT, move || {
-                    let mut wait = mxcfb::MxcfbUpdateMarkerData {
-                        update_marker: marker,
-                        collision_test: 0,
-                    };
-                    mxcfb::wait_for_update_complete(&framebuffer, &mut wait)
-                }) {
-                    crate::refresh::BoundedWait::Finished(result) => result?,
-                    crate::refresh::BoundedWait::TimedOut => eprintln!(
-                        "refresh: the panel had not confirmed update {marker:#x} after {} ms; carrying on",
-                        started.elapsed().as_millis()
-                    ),
-                }
+                mxcfb::wait_for_update_complete(&framebuffer, &mut wait)
+            }) {
+                crate::refresh::BoundedWait::Finished(result) => result?,
+                crate::refresh::BoundedWait::TimedOut => eprintln!(
+                    "refresh: the panel had not confirmed update {marker:#x} after {} ms; carrying on",
+                    started.elapsed().as_millis()
+                ),
             }
         }
-        Ok(RefreshPhase::Completed)
     }
-
-    fn finish_matching(
-        &self,
-        work: &mut PanelWork,
-        selected: impl FnMut(&PanelRefresh) -> bool,
-    ) -> Result<RefreshFenceTiming, DisplayError> {
-        work.finish_matching(selected, |marker| self.wait_for_marker(marker))
-    }
-
-    fn lock_panel_work(&self) -> Result<std::sync::MutexGuard<'_, PanelWork>, DisplayError> {
-        self.panel_work
-            .lock()
-            .map_err(|_| DisplayError::Io(io::Error::other("display work lock was poisoned")))
-    }
+    Ok(RefreshPhase::Completed)
 }
 
 impl Drop for DisplaySession {
@@ -1177,7 +1237,7 @@ mod tests {
     use std::path::Path;
     use std::time::Instant;
 
-    fn pending(marker: u32, region: Rect) -> PanelRefresh {
+    pub(super) fn pending(marker: u32, region: Rect) -> PanelRefresh {
         PanelRefresh {
             marker,
             region,
@@ -1197,6 +1257,7 @@ mod tests {
                 },
                 translated_waveform: Some(0),
             },
+            watch: super::Watch::Nobody,
         }
     }
 

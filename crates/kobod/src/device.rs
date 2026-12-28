@@ -38,7 +38,7 @@ mod desk;
 mod pairing;
 use crate::blackbox::{self, say, trace};
 use kobo_frame_plan::{FramePlanner, FrameRegion, FrameTransition, PanelWaveform};
-use kobo_hal::display::{DisplaySession, OWNER_UNLOCK_PHRASE};
+use kobo_hal::display::{DisplaySession, Wake, OWNER_UNLOCK_PHRASE};
 use kobo_hal::gpio::{self, GpioEvent, GpioSession};
 use kobo_hal::input::TouchSession;
 use kobo_hal::reader::{Reader, ReaderError, Watchdog, WATCHDOG_CHECK};
@@ -1272,6 +1272,9 @@ enum Event {
     /// owner touched the panel. That reads as a hung application, and it is
     /// what made both a chat reply and a book download look stuck.
     TaskReady,
+    /// The panel finished an update that a held frame was waiting behind.
+    /// See [`Painter::hold_when_busy`].
+    PanelFree,
     #[cfg(unix)]
     Storage(u64, u32, Option<Vec<u8>>),
     /// The process was asked to stop, and the session has to end the ordinary
@@ -2763,12 +2766,15 @@ impl Loading {
         whole_screen: Rect,
     ) -> Result<(), String> {
         let area = kobo_ui::draw_loading(&mut self.frame, self.space, self.current);
-        panel.paint_feedback(display, whole_screen, &self.frame, area)?;
+        // Waited for: the dots are drawn into a frame of their own, which the
+        // session could not paint a held step from.
+        panel.waiting(|panel| panel.paint_feedback(display, whole_screen, &self.frame, area))?;
         if self.version_due.is_some_and(|due| Instant::now() >= due) {
             self.version_due = None;
             let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
             let area = kobo_ui::draw_loading_version(&mut self.frame, &version);
-            panel.paint_feedback(display, whole_screen, &self.frame, area)?;
+            panel
+                .waiting(|panel| panel.paint_feedback(display, whole_screen, &self.frame, area))?;
         }
         self.current = (self.current + 1) % kobo_ui::LOADING_DOTS;
         // From now rather than from the last deadline, so a panel slow to
@@ -4394,6 +4400,14 @@ fn host_applications(
         Some((painter, shown)) if painter.fits(&surface) => (painter, Some(shown)),
         _ => (Painter::new(surface.width, surface.height), None),
     };
+    // The loop below is the only reader of touches, so it is told when the
+    // panel is free rather than waiting for it.
+    let panel_free = Mutex::new(sender.clone());
+    panel.hold_when_busy(Arc::new(move || {
+        if let Ok(events) = panel_free.lock() {
+            let _ = events.send(Event::PanelFree);
+        }
+    }));
     // Not `simulated()`. On the real panel that answered every battery read
     // with the same invented 72 percent, which is worse than refusing: an
     // application cannot tell an invented number from a measured one, so it
@@ -4707,6 +4721,7 @@ fn host_applications(
                     }
                 }
             }
+            panel.catch_up(display, whole_screen, &surface)?;
             if release_due.is_some_and(|(deadline, _)| now >= deadline) {
                 let (_, damage) = release_due.take().expect("release deadline existed");
                 panel.paint_feedback(display, whole_screen, &surface, damage)?;
@@ -5398,6 +5413,8 @@ fn host_applications(
                 // A heartbeat is a second chance to deliver a result, and a
                 // wake is the first: the drain is the only delivery path.
                 Err(RecvTimeoutError::Timeout) | Ok(Event::TaskReady) => {}
+                // What was held is painted at the top of the loop.
+                Ok(Event::PanelFree) => continue,
                 Ok(Event::AutoUpdate(plan)) => {
                     pending_updates = Some(plan);
                 }
@@ -8121,7 +8138,7 @@ fn host_applications(
                             watchdog.beat();
                             panel.forget();
                             surface.clear(kobo_ui::tone::PAPER);
-                            if let Err(why) = panel.paint(display, whole_screen, &surface) {
+                            if let Err(why) = panel.paint_waiting(display, whole_screen, &surface) {
                                 say(&format!("could not clear the sleeping picture: {why}"));
                             } else if let Err(why) = display.finish_pending() {
                                 say(&format!("could not confirm the wake clear: {why}"));
@@ -8142,16 +8159,18 @@ fn host_applications(
                             settle_scheme();
                             panel.forget();
                             status.refresh();
-                            repaint(
-                                &mut apps,
-                                front,
-                                display,
-                                whole_screen,
-                                &mut surface,
-                                &mut panel,
-                                &home,
-                                &mut status,
-                            )?;
+                            panel.waiting(|panel| {
+                                repaint(
+                                    &mut apps,
+                                    front,
+                                    display,
+                                    whole_screen,
+                                    &mut surface,
+                                    panel,
+                                    &home,
+                                    &mut status,
+                                )
+                            })?;
                             // The screen takes a second to come back, and an
                             // owner who has pressed the button and sees the
                             // sleeping picture still there presses again, or
@@ -9148,7 +9167,11 @@ fn rest_here(
                         }))
                         | Err(_) => break,
                         Ok(
-                            Event::Touch(_) | Event::Key(_) | Event::Gpio(_) | Event::Developer(..),
+                            Event::Touch(_)
+                            | Event::Key(_)
+                            | Event::Gpio(_)
+                            | Event::Developer(..)
+                            | Event::PanelFree,
                         ) => {}
                         Ok(Event::TaskReady) => nudged = true,
                         Ok(other) => kept.push(other),
@@ -9160,7 +9183,15 @@ fn rest_here(
             // travels beside. Its asker hears at once that the reader is
             // resting, where a question kept for later would be answered
             // to nobody and would count toward the limit below.
-            Ok(Event::Touch(_) | Event::Key(_) | Event::Gpio(_) | Event::Developer(..))
+            // Nor is the panel being free of anything: the sleeping picture
+            // is on it, and the session draws afresh when the rest ends.
+            Ok(
+                Event::Touch(_)
+                | Event::Key(_)
+                | Event::Gpio(_)
+                | Event::Developer(..)
+                | Event::PanelFree,
+            )
             | Err(RecvTimeoutError::Timeout) => {}
             Ok(Event::TaskReady) => nudged = true,
             Ok(Event::Stopping(number)) => {
@@ -12286,6 +12317,60 @@ struct Painter {
     /// Whether the next paint cleans what it repaints. See
     /// [`FramePlanner::plan_clean`].
     clean_next: bool,
+    /// What the surface holds and the panel could not take yet, being busy
+    /// there. It is painted from the surface as it is by then, not as it was
+    /// when it was held, so a panel that falls behind catches up in one step.
+    held: Vec<FrameRegion>,
+    /// Who is told when the panel may take what is held. Without one nothing
+    /// is held and every paint waits for the panel itself.
+    wake: Option<Wake>,
+}
+
+/// The panel as a [`Painter`] uses it, so the order it sends updates in can
+/// be tested without one.
+trait Panel {
+    /// See [`DisplaySession::free_for`].
+    fn free_for(&self, region: Rect, full: bool, wake: &Wake) -> Result<bool, String>;
+
+    /// Writes one region of `surface` and submits it.
+    fn show(
+        &self,
+        whole_screen: Rect,
+        surface: &Surface,
+        update: FrameRegion,
+    ) -> Result<(), String>;
+}
+
+impl Panel for DisplaySession {
+    fn free_for(&self, region: Rect, full: bool, wake: &Wake) -> Result<bool, String> {
+        Self::free_for(self, region, full, wake)
+            .map_err(|error| format!("wait for the panel: {error}"))
+    }
+
+    fn show(
+        &self,
+        whole_screen: Rect,
+        surface: &Surface,
+        update: FrameRegion,
+    ) -> Result<(), String> {
+        show_region(self, whole_screen, surface, update)
+    }
+}
+
+/// A planned region as the display session names one.
+fn panel_rect(region: kobo_ui::Rect) -> Rect {
+    Rect {
+        x: u32::try_from(region.x).unwrap_or(0),
+        y: u32::try_from(region.y).unwrap_or(0),
+        width: u32::try_from(region.width).unwrap_or(0),
+        height: u32::try_from(region.height).unwrap_or(0),
+    }
+}
+
+/// Whether a region goes out as a full update, which the panel takes only
+/// once everything before it is finished.
+const fn cleans(update: FrameRegion) -> bool {
+    matches!(update.waveform, PanelWaveform::Gc16 | PanelWaveform::Colour)
 }
 
 impl Painter {
@@ -12293,7 +12378,74 @@ impl Painter {
         Self {
             frames: FramePlanner::new(width, height),
             clean_next: false,
+            held: Vec::new(),
+            wake: None,
         }
+    }
+
+    /// Stops waiting for the panel inside a paint, for the loop that also
+    /// reads the touch screen.
+    ///
+    /// The panel takes a few hundred milliseconds over an update, and a
+    /// region cannot be written again before then without tearing it. A key
+    /// is drawn pressed and, a moment later, drawn released in the very same
+    /// place, so every key typed used to hold the loop for the rest of that
+    /// time, with the next finger already on the glass and nobody looking.
+    ///
+    /// From here on a region the panel is still busy with is held instead,
+    /// `wake` is called when it is done, and [`Self::catch_up`] paints it.
+    fn hold_when_busy(&mut self, wake: Wake) {
+        self.wake = Some(wake);
+    }
+
+    /// Paints with the panel waited for, as before [`Self::hold_when_busy`].
+    ///
+    /// For what is drawn from a surface other than the session's, which
+    /// nothing held could be painted from later, and for what has to be on
+    /// the panel before something else happens.
+    fn waiting<R>(&mut self, paint: impl FnOnce(&mut Self) -> R) -> R {
+        let wake = self.wake.take();
+        let painted = paint(self);
+        self.wake = wake;
+        painted
+    }
+
+    /// [`Self::paint`] with the panel waited for, see [`Self::waiting`].
+    fn paint_waiting(
+        &mut self,
+        panel: &impl Panel,
+        whole_screen: Rect,
+        surface: &Surface,
+    ) -> Result<(), String> {
+        self.waiting(|painter| painter.paint(panel, whole_screen, surface))
+    }
+
+    /// Paints what was held, as far as the panel can take it now.
+    ///
+    /// Called on every turn of the loop, so it looks at the panel before it
+    /// compares any frames.
+    fn catch_up(
+        &mut self,
+        panel: &impl Panel,
+        whole_screen: Rect,
+        surface: &Surface,
+    ) -> Result<(), String> {
+        let Some(wake) = self.wake.clone() else {
+            return Ok(());
+        };
+        for update in &self.held {
+            match panel.free_for(panel_rect(update.region), cleans(*update), &wake) {
+                Ok(true) => return self.paint(panel, whole_screen, surface),
+                // Nothing goes ahead of an update that cleans.
+                Ok(false) if cleans(*update) => break,
+                Ok(false) => {}
+                Err(error) => {
+                    self.forget();
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Forgets what is on the panel, so the next paint draws all of it.
@@ -12304,6 +12456,7 @@ impl Painter {
     /// the rest of the picture showing through.
     fn forget(&mut self) {
         self.frames.invalidate();
+        self.held.clear();
     }
 
     /// Asks the next paint to clean every region it repaints, for the paint
@@ -12318,144 +12471,196 @@ impl Painter {
 
     fn paint(
         &mut self,
-        display: &DisplaySession,
+        panel: &impl Panel,
         whole_screen: Rect,
         surface: &Surface,
     ) -> Result<(), String> {
+        // The whole surface is compared with what the panel shows, so
+        // whatever was held is found again here, or is no longer wanted.
+        let held = std::mem::take(&mut self.held);
         let planned = if std::mem::take(&mut self.clean_next) {
             self.frames.plan_clean(surface)
         } else {
             self.frames.plan(surface)
         };
-        let Some(transition) = planned else {
+        let Some(mut transition) = planned else {
             // Nothing moved. Refreshing anyway costs a visible flicker and
             // some battery to show exactly the same picture.
             return Ok(());
         };
-        self.apply(display, whole_screen, surface, &transition)
+        // A place that was to be cleaned still is, whatever is drawn there
+        // by the time the panel can take it.
+        for update in &mut transition.regions {
+            if !cleans(*update)
+                && held.iter().any(|was| {
+                    was.waveform == PanelWaveform::Gc16
+                        && was.region.intersection(update.region).is_some()
+                })
+            {
+                update.waveform = PanelWaveform::Gc16;
+            }
+        }
+        // And it goes first, or whatever is above it on the page would be
+        // sent ahead of it with every new frame.
+        if held.iter().any(|was| cleans(*was)) {
+            transition.regions.sort_by_key(|update| !cleans(*update));
+        }
+        self.apply(panel, whole_screen, surface, &transition)
     }
 
     fn paint_feedback(
         &mut self,
-        display: &DisplaySession,
+        panel: &impl Panel,
         whole_screen: Rect,
         surface: &Surface,
         damage: kobo_ui::Rect,
     ) -> Result<(), String> {
+        // Drawn already: by a frame that caught up in between, or because a
+        // key was pressed again before the panel had shown it let go.
+        if self.frames.shows(surface, damage) {
+            return Ok(());
+        }
         let Some(transition) = self.frames.plan_damage(surface, damage, PanelWaveform::Du) else {
             return Ok(());
         };
-        self.apply(display, whole_screen, surface, &transition)
+        self.apply(panel, whole_screen, surface, &transition)
     }
 
     fn apply(
         &mut self,
-        display: &DisplaySession,
+        panel: &impl Panel,
         whole_screen: Rect,
         surface: &Surface,
         transition: &FrameTransition,
     ) -> Result<(), String> {
+        let mut shown = Vec::with_capacity(transition.regions.len());
         for update in &transition.regions {
-            if let Err(error) = Self::apply_region(display, whole_screen, surface, *update) {
-                self.frames.invalidate();
-                return Err(error);
+            match self.show_or_hold(panel, whole_screen, surface, *update) {
+                Ok(true) => shown.push(*update),
+                Ok(false) => {}
+                Err(error) => {
+                    self.forget();
+                    return Err(error);
+                }
             }
         }
-        if !self.frames.commit(surface, transition) {
-            self.frames.invalidate();
+        if !shown.is_empty() && !self.frames.commit_part(surface, transition, &shown) {
+            self.forget();
             return Err("the frame planner rejected a completed refresh".to_owned());
         }
         Ok(())
     }
 
-    fn apply_region(
-        display: &DisplaySession,
+    /// Shows one region, or keeps it for [`Self::catch_up`] when the panel is
+    /// busy there. Answers whether it was shown.
+    fn show_or_hold(
+        &mut self,
+        panel: &impl Panel,
         whole_screen: Rect,
         surface: &Surface,
         update: FrameRegion,
-    ) -> Result<(), String> {
-        let region = Rect {
-            x: u32::try_from(update.region.x).unwrap_or(0),
-            y: u32::try_from(update.region.y).unwrap_or(0),
-            width: u32::try_from(update.region.width).unwrap_or(0),
-            height: u32::try_from(update.region.height).unwrap_or(0),
-        };
-        // A region is written in colour only where the panel can show it.
-        // Everywhere else it is the quality update it would have been before
-        // colour existed, drawn from the grey plane, which is what the session
-        // would downgrade it to anyway.
-        let colour = update
-            .waveform
-            .writes_colour()
-            .then(|| display.colour())
-            .flatten();
-        let intent = match update.waveform {
-            PanelWaveform::Du => RefreshIntent::FastFeedback,
-            PanelWaveform::Gl16 => RefreshIntent::TextContent,
-            PanelWaveform::Colour if colour.is_some() => RefreshIntent::ColourContent,
-            PanelWaveform::Gc16 | PanelWaveform::Colour => RefreshIntent::QualityContent,
-        };
-
-        let started = Instant::now();
-        // Convert and write only the rows the transition touches, a few at a
-        // time and straight out of the surface. The page used to be copied
-        // twice on its way, the second time at four bytes a pixel, and on a
-        // Clara BW touching those six new megabytes took longer than writing
-        // them.
-        let out_of_surface = || "the transition region is not inside the surface".to_owned();
-        let (fence, converted) = if let Some(order) = colour {
-            let rows = surface
-                .colour_rows(update.region)
-                .ok_or_else(out_of_surface)?;
-            display.write_rgb_rows(region, rows, order)
-        } else {
-            let rows = surface
-                .grey_rows(update.region)
-                .ok_or_else(out_of_surface)?;
-            display.write_grey_rows(region, rows)
+    ) -> Result<bool, String> {
+        if let Some(wake) = &self.wake {
+            // An update that cleans waits for all before it, so with others
+            // let past it a fast typist could keep it waiting for ever.
+            let behind_a_clean = self.held.iter().any(|held| cleans(*held));
+            if behind_a_clean || !panel.free_for(panel_rect(update.region), cleans(update), wake)? {
+                if !self.held.contains(&update) {
+                    self.held.push(update);
+                }
+                return Ok(false);
+            }
         }
-        .map_err(|error| format!("write the frame: {error}"))?;
-        let written = started.elapsed();
-        let plan = RefreshPlan::new(
-            region,
-            intent,
-            matches!(update.waveform, PanelWaveform::Gc16 | PanelWaveform::Colour),
-            whole_screen.width,
-            whole_screen.height,
-        )
-        .ok_or_else(|| "the refresh region is not inside the screen".to_owned())?;
-        let timing = display
-            .refresh_deferred(plan)
-            .map_err(|error| format!("show the frame: {error}"))?;
-        // One line per frame: how long the grayscale conversion, the
-        // framebuffer write and the two ioctls each took, and what was
-        // refreshed with which waveform. This is what found the Libra 2 tap
-        // delay, so it stays, but off by default and behind its own switch:
-        // every frame on every device is the wrong place for unconditional
-        // output. Stderr rather than the black box, which costs an fsync per
-        // line; start.sh already captures stderr.
-        if frame_timing_wanted() {
-            eprintln!(
-                "frame {}x{} marker={} backend={:?} requested={:?} applied={:?} wf={} translated={} convert={}ms write={}ms submit={}us fence={}ms completed={} pending={}",
-                region.width,
-                region.height,
-                timing.request.marker,
-                timing.request.backend,
-                timing.request.requested.intent,
-                timing.request.applied.intent,
-                timing.submitted_waveform,
-                timing.translated_waveform,
-                converted.as_millis(),
-                written.saturating_sub(converted).as_millis(),
-                timing.submit.as_micros(),
-                fence.wait.saturating_add(timing.prior.wait).as_millis(),
-                fence.completed.saturating_add(timing.prior.completed),
-                timing.unfinished,
-            );
-        }
-
-        Ok(())
+        panel.show(whole_screen, surface, update)?;
+        Ok(true)
     }
+}
+
+/// Writes one region of `surface` to the framebuffer and submits it.
+fn show_region(
+    display: &DisplaySession,
+    whole_screen: Rect,
+    surface: &Surface,
+    update: FrameRegion,
+) -> Result<(), String> {
+    let region = panel_rect(update.region);
+    // A region is written in colour only where the panel can show it.
+    // Everywhere else it is the quality update it would have been before
+    // colour existed, drawn from the grey plane, which is what the session
+    // would downgrade it to anyway.
+    let colour = update
+        .waveform
+        .writes_colour()
+        .then(|| display.colour())
+        .flatten();
+    let intent = match update.waveform {
+        PanelWaveform::Du => RefreshIntent::FastFeedback,
+        PanelWaveform::Gl16 => RefreshIntent::TextContent,
+        PanelWaveform::Colour if colour.is_some() => RefreshIntent::ColourContent,
+        PanelWaveform::Gc16 | PanelWaveform::Colour => RefreshIntent::QualityContent,
+    };
+
+    let started = Instant::now();
+    // Convert and write only the rows the transition touches, a few at a
+    // time and straight out of the surface. The page used to be copied
+    // twice on its way, the second time at four bytes a pixel, and on a
+    // Clara BW touching those six new megabytes took longer than writing
+    // them.
+    let out_of_surface = || "the transition region is not inside the surface".to_owned();
+    let (fence, converted) = if let Some(order) = colour {
+        let rows = surface
+            .colour_rows(update.region)
+            .ok_or_else(out_of_surface)?;
+        display.write_rgb_rows(region, rows, order)
+    } else {
+        let rows = surface
+            .grey_rows(update.region)
+            .ok_or_else(out_of_surface)?;
+        display.write_grey_rows(region, rows)
+    }
+    .map_err(|error| format!("write the frame: {error}"))?;
+    let written = started.elapsed();
+    let plan = RefreshPlan::new(
+        region,
+        intent,
+        cleans(update),
+        whole_screen.width,
+        whole_screen.height,
+    )
+    .ok_or_else(|| "the refresh region is not inside the screen".to_owned())?;
+    let timing = display
+        .refresh_deferred(plan)
+        .map_err(|error| format!("show the frame: {error}"))?;
+    // One line per frame: how long the grayscale conversion, the
+    // framebuffer write and the two ioctls each took, and what was
+    // refreshed with which waveform. This is what found the Libra 2 tap
+    // delay, so it stays, but off by default and behind its own switch:
+    // every frame on every device is the wrong place for unconditional
+    // output. Stderr rather than the black box, which costs an fsync per
+    // line; start.sh already captures stderr. The fence is only what this
+    // frame waited here; a wait made beside the loop is in the completion
+    // records the display session writes under the same switch.
+    if frame_timing_wanted() {
+        eprintln!(
+            "frame {}x{} marker={} backend={:?} requested={:?} applied={:?} wf={} translated={} convert={}ms write={}ms submit={}us fence={}ms completed={} pending={}",
+            region.width,
+            region.height,
+            timing.request.marker,
+            timing.request.backend,
+            timing.request.requested.intent,
+            timing.request.applied.intent,
+            timing.submitted_waveform,
+            timing.translated_waveform,
+            converted.as_millis(),
+            written.saturating_sub(converted).as_millis(),
+            timing.submit.as_micros(),
+            fence.wait.saturating_add(timing.prior.wait).as_millis(),
+            fence.completed.saturating_add(timing.prior.completed),
+            timing.unfinished,
+        );
+    }
+
+    Ok(())
 }
 
 /// Where panel touches are delivered right now.
@@ -13038,3 +13243,6 @@ mod battery_tests;
 
 #[cfg(test)]
 mod developer_tests;
+
+#[cfg(test)]
+mod painter_tests;
