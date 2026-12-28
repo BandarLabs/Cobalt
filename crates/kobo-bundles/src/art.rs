@@ -1,6 +1,6 @@
 //! The pictures, and the one way they reach a panel.
 //!
-//! They are John Tenniel's wood engravings for the two Alice books, cut in
+//! The original illustrations are John Tenniel's wood engravings for the two Alice books, cut in
 //! 1865 and 1871 to be printed as black lines on paper, which is still what
 //! an ink panel does best. Each is kept once as a small PNG holding ink, paper
 //! and a few flat tints. A greyscale reader is shown the ink on the paper and
@@ -33,6 +33,10 @@ pub enum Art {
     Rabbit,
     /// The footmen handing over a letter.
     Footmen,
+    Bookplate,
+    Nook,
+    Starters,
+    Wren,
 }
 
 /// A picture cut for one place on one panel.
@@ -61,7 +65,7 @@ enum Fit {
 }
 
 impl Art {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::Tea,
         Self::Country,
         Self::Armchair,
@@ -71,10 +75,18 @@ impl Art {
         Self::Train,
         Self::Rabbit,
         Self::Footmen,
+        Self::Bookplate,
+        Self::Nook,
+        Self::Starters,
+        Self::Wren,
     ];
 
     const fn packed(self) -> &'static [u8] {
         match self {
+            Self::Bookplate => include_bytes!("../art/bookplate.png"),
+            Self::Nook => include_bytes!("../art/nook.png"),
+            Self::Starters => include_bytes!("../art/starters.png"),
+            Self::Wren => include_bytes!("../art/wren.png"),
             Self::Tea => include_bytes!("../art/tea.png"),
             Self::Country => include_bytes!("../art/country.png"),
             Self::Armchair => include_bytes!("../art/armchair.png"),
@@ -89,7 +101,13 @@ impl Art {
 
     const fn fit(self) -> Fit {
         let (near, eye) = match self {
-            Self::Tea | Self::Country | Self::Armchair => return Fit::Whole,
+            Self::Tea
+            | Self::Country
+            | Self::Armchair
+            | Self::Bookplate
+            | Self::Nook
+            | Self::Starters
+            | Self::Wren => return Fit::Whole,
             Self::Turtle => ([0, 20, 1320, 680], (800, 215)),
             Self::Humpty => ([60, 0, 1290, 660], (560, 215)),
             Self::Chessmen => ([80, 60, 1010, 560], (540, 330)),
@@ -396,7 +414,7 @@ mod tests {
 
     #[test]
     fn a_whole_picture_is_never_cut_and_stands_in_the_middle_of_its_paper() {
-        for art in [Art::Tea, Art::Country, Art::Armchair] {
+        for art in Art::ALL.into_iter().filter(|art| !art.fills()) {
             let whole = size(art);
             for shape in SHAPES {
                 let ((x, y), (w, h)) = art.window(whole, shape);
@@ -427,7 +445,12 @@ mod tests {
                 .chunks_exact(3)
                 .filter(|pixel| pixel[0] != pixel[1] || pixel[1] != pixel[2])
                 .count();
-            assert!(coloured * 40 > plain.grey.len(), "{art:?} is hardly tinted");
+            if matches!(art, Art::Bookplate | Art::Nook | Art::Starters | Art::Wren) {
+                assert_eq!(coloured, 0);
+                assert!(plain.grey.contains(&0) && plain.grey.contains(&255));
+            } else {
+                assert!(coloured * 40 > plain.grey.len(), "{art:?} is hardly tinted");
+            }
             if matches!(art.fit(), Fit::Whole) {
                 assert!(plain.grey.iter().all(|&level| level == 0 || level == 255));
             }
