@@ -924,7 +924,7 @@ impl Default for Gutenbird {
             download: None,
             fetched: 0,
             complete: false,
-            book: BookView::new(),
+            book: BookView::new().sweeping(),
             book_font: None,
             place: None,
             keeping: None,
@@ -4749,6 +4749,23 @@ impl KoboApp for Gutenbird {
             }
         }
         self.on_action(context, action);
+    }
+
+    fn on_text_sweep(
+        &mut self,
+        context: &mut Context,
+        action: ActionId,
+        sweep: kobo_sdk::TextSweep,
+    ) {
+        if self.view == View::Reading {
+            if let Some(outcome) = self.book.sweep(context, action, sweep) {
+                self.touched = true;
+                self.after_reader(context, outcome);
+                return;
+            }
+        }
+        // Clear the runtime's temporary highlight if the page has changed.
+        self.show(context);
     }
 
     #[allow(clippy::too_many_lines)]
@@ -9185,6 +9202,39 @@ mod device_tests {
             list.contains("Open a book in a catalog and tap Read."),
             "{list}"
         );
+    }
+
+    #[test]
+    fn a_kept_book_saves_the_passage_and_handle_adjustments_with_its_place() {
+        use kobo_read::action;
+
+        let mut runner = AppRunner::new(keeping_two());
+        runner.action(action_id("device"));
+        runner.action(action_id("device-0"));
+        the_shelf_answers(&mut runner, BLOB);
+        let screen = runner.app().reading_screen(&runner.context());
+        assert!(screen.sweep);
+        let hold = screen.hold.unwrap();
+        assert_eq!(hold, action_id(action::HOLD));
+        let page = screen.layout_for(&CLARA_BW_METRICS);
+        let place = place_for(BLOB).unwrap();
+        let commands = runner.text_sweep(hold, page.sweep_between(0, 1).unwrap());
+        let first = Memory::decode(&saved(&commands, &place).unwrap());
+        assert_eq!(first.annotations.len(), 1);
+        let menu = runner.app().reading_screen(&runner.context());
+        let handles = menu
+            .layout_for(&CLARA_BW_METRICS)
+            .selection_handles
+            .unwrap();
+        assert_eq!(handles.action, action_id(action::SELECTED));
+        let wider = page.sweep_between(0, 3).unwrap();
+        let commands = runner.text_sweep(handles.action, wider);
+        let changed = Memory::decode(&saved(&commands, &place).unwrap());
+        assert_eq!(changed.annotations.len(), 1);
+        let original = first.annotations.values().next().unwrap();
+        let adjusted = &changed.annotations[&original.id];
+        assert_ne!(adjusted.range, original.range);
+        assert_eq!(adjusted.range.end.offset, wider.end.offset);
     }
 
     #[test]
