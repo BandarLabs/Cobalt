@@ -46,15 +46,19 @@ impl Area {
             all.into_iter().map(|x| x.1.clone()).collect()
         })
     }
+    /// Whether it is no more than an origin may keep.
+    fn fits(&self, key: &Text, value: &Text) -> bool {
+        let was = self.items.get(key).map_or(0, |v| key.len() + v.1.len());
+        self.used - was + key.len() + value.len() <= QUOTA
+    }
     /// What was there before, or an error when it is too much.
     fn put(&mut self, key: &Text, value: Text) -> Result<Option<Text>, ()> {
         let old = self.items.get(key);
         let was = old.map_or(0, |v| key.len() + v.1.len());
-        let used = self.used - was + key.len() + value.len();
-        if used > QUOTA {
+        if !self.fits(key, &value) {
             return Err(());
         }
-        self.used = used;
+        self.used = self.used - was + key.len() + value.len();
         if let Some(old) = self.items.get_mut(key) {
             return Ok(Some(std::mem::replace(&mut old.1, value)));
         }
@@ -178,6 +182,16 @@ fn key(vm: &mut Vm, c: &Call) -> Res<Text> {
 fn put(vm: &mut Vm, which: usize, key: &Text, value: Text) -> Res<()> {
     page(vm).charge(150 + (key.len() + value.len()) * 2);
     let a = area(vm, which);
+    // The sessions of other windows are not the program's to keep. What is there
+    // already needs no room.
+    let is_known = a.items.get(key).is_some_and(|v| v.1 == value);
+    if a.window.is_none() && !is_known && a.fits(key, &value) {
+        let (origin, session) = (a.origin.clone(), a.session);
+        if !shell(vm).has_room(session, &origin, key, &value) {
+            return full(vm);
+        }
+    }
+    let a = area(vm, which);
     match a.put(key, value.clone()) {
         Ok(Some(old)) if old == value => Ok(()),
         Ok(old) => {
@@ -189,12 +203,15 @@ fn put(vm: &mut Vm, which: usize, key: &Text, value: Text) -> Res<()> {
             tell_others(vm, which, Some(key), old, Some(value));
             Ok(())
         }
-        Err(()) => Err(dom_error(
-            vm,
-            "QuotaExceededError",
-            "The page's storage is full.",
-        )),
+        Err(()) => full(vm),
     }
+}
+fn full(vm: &mut Vm) -> Res<()> {
+    Err(dom_error(
+        vm,
+        "QuotaExceededError",
+        "The page's storage is full.",
+    ))
 }
 fn remove(vm: &mut Vm, which: usize, key: &Text) {
     let a = area(vm, which);

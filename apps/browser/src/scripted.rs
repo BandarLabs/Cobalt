@@ -217,6 +217,9 @@ impl Shell for Kept {
     fn stored(&mut self, session: bool, origin: &str) -> Vec<(Text, Text)> {
         self.sites().stored(session, origin)
     }
+    fn has_room(&mut self, session: bool, origin: &str, key: &Text, value: &Text) -> bool {
+        self.sites().has_room(session, origin, key, value)
+    }
     fn store(&mut self, session: bool, origin: &str, key: Option<&Text>, value: Option<&Text>) {
         self.sites().store(session, origin, key, value);
     }
