@@ -149,15 +149,11 @@ const PIXELS: usize = 8 << 20;
 /// No more than this is there at once, even if all of it is seen. One that is
 /// too much is not shown, which is better than an end of the program.
 const MOST: usize = 16 << 20;
-/// One picture may have half of that, and is decoded smaller if it has more.
-const ONE: usize = MOST / 2;
 /// Files, those that are still coming too.
 const FILES: usize = 12 << 20;
 const LARGEST: usize = 8 << 20;
 /// A picture inside of a drawing has no more pixels than this.
 const INSIDE: f32 = 640_000.0;
-/// What patterns hold for as long as there is the scene they are in.
-const HELD: usize = 3 << 20;
 
 /// A decoded one by its address, its size, and whether it has its colors.
 type Key = (Rc<str>, [u32; 2], bool);
@@ -512,7 +508,7 @@ impl Gallery for Of<'_> {
         let p = pictures(self.0);
         let need = need.map(|x| (x * 2.0).ceil().max(1.0) as u32);
         // It stays for as long as the scene does, on the screen or not.
-        let left = HELD.saturating_sub(p.held);
+        let left = p.for_patterns().saturating_sub(p.held);
         let i = p.pixels(address, need, false)?;
         let i = i.lean(left / 4, false).filter(|_| left >= 4)?;
         p.held += i.rgba.len();
@@ -561,6 +557,15 @@ pub fn hurry(vm: &mut Vm) {
     pictures(vm).owners = owners;
 }
 impl Pictures {
+    /// One picture may have half of what all may have, and is decoded smaller
+    /// if it has more.
+    fn one(&self) -> usize {
+        self.room_most / 2
+    }
+    /// What patterns may hold for as long as there is the scene they are in.
+    fn for_patterns(&self) -> usize {
+        self.room_most / 16 * 3
+    }
     /// The bytes of the decoded ones that were last seen at such a time.
     fn pixels_of(&self, when: impl Fn(u64) -> bool) -> usize {
         let all = self.made.values().filter(|m| when(m.0));
@@ -583,7 +588,7 @@ impl Pictures {
         let need = std::array::from_fn(|i| need[i].min(size[i].ceil().max(1.0) as u32));
         let greys = self.greys && !colors;
         let each = if greys { 1 } else { 4 };
-        let key = (name.clone(), within(need, ONE / each), greys);
+        let key = (name.clone(), within(need, self.one() / each), greys);
         if let Some((seen, image)) = self.made.get_mut(&key) {
             *seen = self.clock;
             return Ok(image.clone());
@@ -630,9 +635,9 @@ impl Pictures {
             self.put(&key.0, File::Broken, None);
             return None;
         }
-        let mut image = image.and_then(|i| i.lean(ONE / each, greys));
+        let mut image = image.and_then(|i| i.lean(self.one() / each, greys));
         let bytes = image.as_ref().map_or(0, |i| i.rgba.len());
-        if bytes > ONE || self.make_room(bytes).is_none() {
+        if bytes > self.one() || self.make_room(bytes).is_none() {
             // It has an alpha, or it is larger than what was asked for.
             image = image.and_then(|i| {
                 let [w, h] = i.size.map(|n| n as usize);
@@ -1366,8 +1371,11 @@ mod tests {
     fn a_picture_larger_than_all_the_room_is_decoded_smaller() {
         assert_eq!(within([100, 50], 5000), [100, 50]);
         for size in [[8000, 6000], [1, 90_000_000], [60_000, 3], [1072, 21_000]] {
-            let [w, h] = within(size, ONE);
-            assert!(w * h <= ONE as u32 && w > 0 && h > 0, "{size:?} {w} {h}");
+            let [w, h] = within(size, MOST / 2);
+            assert!(
+                w * h <= (MOST / 2) as u32 && w > 0 && h > 0,
+                "{size:?} {w} {h}"
+            );
         }
         let [w, h] = within([8000, 6000], 1 << 20);
         assert!((w * 3).abs_diff(h * 4) < 8 && w > 1100, "{w} {h}");
