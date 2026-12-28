@@ -310,6 +310,32 @@ impl Boxes {
             .position(is_side)?;
         Some((f64::from(all[i]) * 64.0).round() / 64.0)
     }
+    /// How far the margins of an element are from the sides of the box it is
+    /// placed in, as top, right, bottom and left, and how large that is: with
+    /// its padding for one that is placed by hand, and else without.
+    pub fn insets(&self, p: &Page, n: NodeId) -> Option<([f64; 4], [f64; 2])> {
+        let (d, id) = self.find(p, n)?;
+        let place = d.flow.place(id);
+        let is_out = d.flow.look(id).is_out();
+        let ([x, y, w, h], pad) = match place.holder {
+            PAGE => {
+                let [w, h] = wide(d.flow.view());
+                ([0.0, 0.0, w, h], [0.0; 4])
+            }
+            up if d.flow.is_in_lines(up) => return None,
+            up => (Boxes::inner(d, up).0, d.flow.place(up).padding),
+        };
+        if !is_out {
+            let [t, r, b, l] = pad.map(f64::from);
+            return Some(([0.0; 4], [(w - l - r).max(0.0), (h - t - b).max(0.0)]));
+        }
+        let ([left, top], [wide, high]) = (wide(place.at), wide(place.size));
+        let [t, r, b, l] = place.margin.map(f64::from);
+        let (left, top) = (left - x - l, top - y - t);
+        let right = w - left - l - wide - r;
+        let sides = [top, right, h - top - t - high - b, left];
+        Some((sides.map(|x| (x * 64.0).round() / 64.0), [w, h]))
+    }
     /// The columns of a grid, or its rows, as they were laid out: each by
     /// itself and in pixels, with the names the page gave to the lines.
     pub fn tracks_of(&self, p: &Page, n: NodeId, i: usize) -> Option<String> {

@@ -323,6 +323,18 @@ fn a_table_in_vertical_writing_has_its_rows_beside_each_other() {
 }
 
 #[test]
+fn a_script_is_told_how_far_something_placed_is_from_the_sides_around_it() {
+    let html = "<div style='position:relative;width:200px;height:100px;border:3px solid'>
+        <p id=a style='position:absolute;margin:1px;left:10%;width:30px;height:20px'></p>
+        <p id=b style='position:relative;margin:0;right:5px;bottom:auto'>x</p>
+        <p id=c style='left:10%'></p></div>";
+    let ask = "[a, b, c].map(e => { let s = getComputedStyle(e);
+        return [s.top, s.right, s.bottom, s.left].join() }).join(' ')";
+    let said = "0px,148px,78px,20px 0px,5px,0px,-5px auto,auto,auto,10%";
+    assert_eq!(told(html, ask), said);
+}
+
+#[test]
 fn a_field_lies_along_vertical_lines() {
     let html = "<input type=range id=a><input type=range id=b style='writing-mode:vertical-lr'>";
     let ask = "a.offsetWidth == b.offsetHeight && a.offsetHeight == b.offsetWidth";
