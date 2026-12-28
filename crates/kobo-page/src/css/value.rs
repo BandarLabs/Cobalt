@@ -359,7 +359,7 @@ pub fn is_math(name: &str) -> bool {
 }
 const MATH: &[&str] = &[
     "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan",
-    "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign",
+    "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "progress",
 ];
 
 impl Calc {
@@ -426,6 +426,13 @@ impl Calc {
                     .all(|c| c.kind(percent) == Some([0; 7]))
                     .then_some([0; 7]),
                 "sign" => all[0].kind(percent).map(|_| [0; 7]),
+                "progress" => {
+                    let t = same_kind(all, percent)?;
+                    let sum: i8 = t.iter().sum();
+                    // Of one kind, and not of a power of it.
+                    let is_one = t == [0; 7] || (sum == 1 && t.contains(&1));
+                    (is_one && t.iter().all(|p| *p >= 0)).then_some([0; 7])
+                }
                 _ => same_kind(all, percent),
             },
         }
@@ -574,6 +581,10 @@ impl Calc {
                 // The way of rounding that goes without saying.
                 if *name == "round" && all[0] == Calc::Word("nearest") {
                     args.remove(0);
+                }
+                if all[0] == Calc::Word("no-clamp") {
+                    let word = args.remove(0);
+                    args[0] = format!("{word} {}", args[0]);
                 }
                 format!("{name}({})", args.join(", "))
             }
@@ -748,6 +759,23 @@ fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
                 a - b * (a / b).floor()
             })
         }
+        // How far the first is on the way from the second to the third.
+        "progress" if same => {
+            let (at, from, to) = (n(0), n(1), n(2));
+            let goes_on = words == 1;
+            let far = if from != to {
+                (at - from) / (to - from)
+            } else if at == from || !goes_on {
+                0.0
+            } else {
+                f64::INFINITY.copysign(at - from)
+            };
+            // Clamping would hide what is no number.
+            plain(match goes_on || far.is_nan() {
+                true => far,
+                false => far.clamp(0.0, 1.0),
+            })
+        }
         "hypot" => like(nums.iter().map(|n| n.0 * n.0).sum::<f64>().sqrt()),
         "abs" if known => like(n(0).abs()),
         "sign" if known => plain(if n(0) == 0.0 { n(0) } else { n(0).signum() }),
@@ -806,6 +834,9 @@ fn function(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> 
         }
         args.push(Calc::Word(how.unwrap_or("nearest")));
     }
+    if name == "progress" && inner.take_word("no-clamp") {
+        args.push(Calc::Word("no-clamp"));
+    }
     loop {
         if name == "clamp" && inner.take_word("none") {
             args.push(Calc::Word("none"));
@@ -825,6 +856,7 @@ fn function(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> 
         "round" => args.len() == 3 || (args.len() == 2 && args[1].kind(percent) == Some([0; 7])),
         "mod" | "rem" | "atan2" | "pow" => args.len() == 2,
         "log" => args.len() <= 2,
+        "progress" => args.len() == 3 + usize::from(matches!(args[0], Calc::Word(_))),
         _ => args.len() == 1,
     };
     good.then_some(Calc::Func(name, args))
@@ -1005,6 +1037,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn progress_says_how_far_one_value_is_between_two_others() {
+        assert_eq!(
+            length("calc(progress(30px, 10px, 50px) * 8px)").as_deref(),
+            Some("calc(4px)")
+        );
+        assert_eq!(
+            length("calc(progress(90px, 10px, 50px) * 8px)").as_deref(),
+            Some("calc(8px)")
+        );
+        let on = "calc(progress(no-clamp 90px, 10px, 50px) * 8px)";
+        assert_eq!(length(on).as_deref(), Some("calc(16px)"));
+        assert_eq!(length("calc(progress(1px, 0deg, 2px) * 8px)"), None);
+        assert_eq!(length("calc(progress(1px, 2px) * 8px)"), None);
+    }
     #[test]
     fn numbers_are_written_without_what_adds_nothing() {
         assert_eq!(number(-0.0), "0");

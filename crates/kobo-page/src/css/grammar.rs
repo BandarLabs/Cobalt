@@ -1109,11 +1109,10 @@ pub fn resolve_one(cur: &mut Cur, env: &Env, percent: Option<Kind>) -> Option<St
     };
     Some(match c.resolve(env) {
         Calc::Num(n, u) if n.is_finite() => value::dimension(n, u),
-        Calc::Num(n, "px") if !n.is_nan() => {
-            // As far as a length goes.
-            value::dimension(33_554_400.0_f64.copysign(n), "px")
-        }
-        Calc::Num(n, u) if n.is_nan() => value::dimension(0.0, u),
+        // No angle is endless, and what is no number is nothing.
+        Calc::Num(n, u) if n.is_nan() || u == "deg" => value::dimension(0.0, u),
+        // As far as a length goes, and all else no further.
+        Calc::Num(n, u) => value::dimension(33_554_400.0_f64.copysign(n), u),
         c => c.write(),
     })
 }

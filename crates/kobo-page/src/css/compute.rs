@@ -309,7 +309,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         };
         return resolve_math(t, &b.env);
     }
-    let t = if t.bytes().any(|c| c.is_ascii_digit()) {
+    let t = if t.bytes().any(|c| c.is_ascii_digit()) || t.contains("calc(") {
         resolve_math(t, &b.env)
     } else {
         t.to_string()
