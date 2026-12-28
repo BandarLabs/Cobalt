@@ -198,7 +198,16 @@ fn rule_widths(p: u16, t: &str, env: &Env) -> String {
         Token::Ident(w) if &**w != "auto" => Some(line_width(&w.to_ascii_lowercase(), env)),
         _ => None,
     });
-    in_range(p, resolve_math(&t, env))
+    whole_lines(&in_range(p, resolve_math(&t, env)))
+}
+/// Lines as thick as they can be drawn, with none that is less than one.
+fn whole_lines(t: &str) -> String {
+    rewrite(t, |c| match c.next()? {
+        Token::Dimension(n, _) if n.value > 0.0 => {
+            Some(v::dimension(n.value.floor().max(1.0), "px"))
+        }
+        _ => None,
+    })
 }
 /// How thick a line is, whether or not it is drawn.
 pub fn line_width(t: &str, env: &Env) -> String {
@@ -213,9 +222,16 @@ pub fn line_width(t: &str, env: &Env) -> String {
 /// Arithmetic may come to a number that the property does not take. It is
 /// brought to the nearest that it does.
 fn in_range(p: u16, t: String) -> String {
-    let fits = |t: &str| super::decl::parse(props::Prop::Long(p), t).is_some();
-    if fits(&t) {
-        return t;
+    let read = |t: &str| super::decl::parse(props::Prop::Long(p), t);
+    let fits = |t: &str| read(t).is_some();
+    if let Some(all) = read(&t) {
+        return match &all[..] {
+            // Whole numbers are only so large.
+            [(_, one)] if !t.contains(|c: char| !(c.is_ascii_digit() || c == '-')) => {
+                one.shown().into()
+            }
+            _ => t,
+        };
     }
     let near = |low: f64, whole: bool| {
         super::grammar::rewrite(&t, |cur| {
@@ -250,6 +266,17 @@ fn in_range(p: u16, t: String) -> String {
     tries.find(|t| fits(t)).unwrap_or(t)
 }
 
+/// A value that lies between others, or beyond them, brought to the nearest
+/// that the property takes and written in its shortest form.
+pub fn within(p: u16, t: &str) -> String {
+    let t = in_range(p, t.to_string());
+    let read = super::decl::parse(props::Prop::Long(p), &t);
+    match read.as_deref() {
+        Some([(_, one)]) => one.shown().to_string(),
+        _ => t,
+    }
+}
+
 /// What a given value comes to on an element.
 pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> String {
     let long = props::long(p);
@@ -269,6 +296,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     match name {
         "font-size" => return number(b.env.em) + "px",
         "color" => return b.color.write(),
+        "caret-color" if t == "auto" => return b.color.write(),
         "font-weight" => return number(b.weight),
         "line-height" => {
             return match v::single(&resolve_math(t, &b.env)) {
@@ -360,9 +388,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         return rule_widths(p, t, &b.env);
     }
     if is_line_width(name) {
-        let style = format!("{}style", &name[..name.len() - "width".len()]);
-        let style = sibling(vm, k, &style);
-        if matches!(&*style, "none" | "hidden") && !name.starts_with("outline") {
+        if !name.starts_with("outline") && !is_drawn(vm, k, name) {
             return "0px".into();
         }
         return in_range(p, line_width(t, &b.env));
@@ -380,6 +406,11 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         colors(&t, &around)
     } else {
         t
+    };
+    let t = match name {
+        "box-shadow" | "text-shadow" if t != "none" => shadows(&t, name, &around),
+        "filter" | "backdrop-filter" if t != "none" => filters(&t, &around),
+        _ => t,
     };
     let t = addresses(&t, from);
     if matches!(name, "clip-path" | "offset-path" | "shape-outside") {
@@ -400,6 +431,30 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         _ => t,
     };
     match name {
+        // Tags go by their names, and the last of those that are alike counts.
+        "font-feature-settings" | "font-variation-settings" if t != "normal" => {
+            let tag = |s: &str| s.get(..6).unwrap_or(s).to_string();
+            let mut all: Vec<(String, &str)> = Vec::new();
+            for one in super::decl::commas(&t).into_iter().rev() {
+                let one = one.trim();
+                all.push((tag(one), one));
+            }
+            all.sort_by(|a, b| a.0.cmp(&b.0));
+            all.dedup_by(|b, a| a.0 == b.0);
+            let all: Vec<&str> = all.iter().map(|a| a.1).collect();
+            all.join(", ")
+        }
+        "font-size-adjust" if t.ends_with("from-font") => {
+            let of = match &t[..t.len() - 9] {
+                "cap-height " => "1cap",
+                "ch-width " => "1ch",
+                "ic-width " | "ic-height " => "1ic",
+                _ => "1ex",
+            };
+            let one = v::single(&resolve_math(of, &b.env)).map_or(b.env.em, |n| n.0);
+            let share = (one / b.env.em.max(f64::MIN_POSITIVE) * 1e4).round() / 1e4;
+            t.replace("from-font", &number(share))
+        }
         "letter-spacing" if t == "0px" => "normal".into(),
         "stroke-width" | "stroke-dashoffset" if v::single(&t).is_some_and(|n| n.1.is_empty()) => {
             t + "px"
@@ -421,7 +476,16 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         | "transform-origin"
         | "-webkit-mask-position-x"
         | "-webkit-mask-position-y"
-        | "mask-position" => places(&t, name),
+        | "mask-position" => {
+            let t = places(&t, name);
+            match t.strip_suffix(" 0px") {
+                // How near it is is only said when it is not where the page is.
+                Some(flat) if name == "transform-origin" && super::decl::words(&t).len() == 3 => {
+                    flat.into()
+                }
+                _ => t,
+            }
+        }
         "opacity"
         | "flood-opacity"
         | "stop-opacity"
@@ -433,6 +497,63 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         },
         _ => t,
     }
+}
+/// Shadows with the color and the lengths that they may leave out.
+fn shadows(t: &str, name: &str, around: &Around) -> String {
+    let least = if name == "box-shadow" { 4 } else { 3 };
+    let one = |part: &str| {
+        let is_length = |w: &String| {
+            let f = w.split_once('(');
+            v::single(w).is_some() || f.is_some_and(|f| v::is_math(f.0))
+        };
+        let (mut lengths, rest): (Vec<_>, Vec<_>) =
+            super::decl::words(part).into_iter().partition(is_length);
+        while lengths.len() < least {
+            lengths.push("0px".into());
+        }
+        let (inset, color): (Vec<_>, Vec<_>) = rest.into_iter().partition(|w| w == "inset");
+        let color = color.into_iter().next();
+        let color = color.unwrap_or_else(|| around.current.write());
+        let all = std::iter::once(color).chain(lengths).chain(inset);
+        all.collect::<Vec<_>>().join(" ")
+    };
+    let all: Vec<String> = super::decl::commas(t).into_iter().map(one).collect();
+    all.join(", ")
+}
+/// Filters with all that goes without saying, and shares as numbers.
+fn filters(t: &str, around: &Around) -> String {
+    let one = |f: String| {
+        let Some((name, args)) = f.split_once('(').filter(|f| f.0 != "url") else {
+            return f;
+        };
+        let args = args.strip_suffix(')').unwrap_or(args).trim();
+        let known = v::single(args);
+        let args = match name {
+            "drop-shadow" => shadows(args, "filter", around),
+            "blur" if args.is_empty() || known.as_ref().is_some_and(|n| n.0 <= 0.0) => "0px".into(),
+            "hue-rotate" if args.is_empty() || args == "0" => "0deg".into(),
+            "blur" | "hue-rotate" => args.into(),
+            _ if args.is_empty() => "1".into(),
+            _ => match known {
+                Some((n, u)) => {
+                    let most = match name {
+                        "grayscale" | "invert" | "opacity" | "sepia" => 1.0,
+                        _ => f64::INFINITY,
+                    };
+                    number((if u == "%" { n / 100.0 } else { n }).clamp(0.0, most))
+                }
+                None => args.into(),
+            },
+        };
+        format!("{name}({args})")
+    };
+    let all: Vec<_> = super::decl::words(t).into_iter().map(one).collect();
+    all.join(" ")
+}
+/// Whether there is a line, by the name of its width.
+fn is_drawn(vm: &mut Vm, k: Key, width: &str) -> bool {
+    let style = width.replace("-width", "-style");
+    !matches!(&*sibling(vm, k, &style), "none" | "hidden")
 }
 /// A word as it was given, without what it comes to because of another one.
 fn given_word(vm: &mut Vm, k: Key, name: &str) -> Rc<str> {
@@ -596,6 +717,19 @@ pub fn inherited(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>) -> Rc<str> {
                 return outer;
             }
             (number(b.env.lh) + "px").into()
+        }
+        // A line that is not drawn has no width, but tells what it was given.
+        name if name.starts_with("border-") && is_line_width(name) => {
+            if !is_drawn(vm, k, name) {
+                return "0px".into();
+            }
+            let (t, at) = cascade::given_at(vm, k, p);
+            let b = cascade::base(vm, at);
+            let t = match b.zoom == 1.0 {
+                true => t,
+                false => zoomed(&t, b.zoom).into(),
+            };
+            in_range(p, line_width(&t, &b.env)).into()
         }
         _ => outer,
     }

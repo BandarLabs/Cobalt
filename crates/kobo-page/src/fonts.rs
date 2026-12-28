@@ -32,11 +32,12 @@ use std::rc::Rc;
 
 /// The attributes of a `FontFace`, what they are called in a rule, and what
 /// they say when nothing is said.
-static TOLD: [(&str, &str, &str); 12] = [
+static TOLD: [(&str, &str, &str); 13] = [
     ("family", "font-family", ""),
     ("style", "font-style", "normal"),
     ("weight", "font-weight", "normal"),
     ("stretch", "font-stretch", "normal"),
+    ("width", "font-width", "normal"),
     ("unicodeRange", "unicode-range", "U+0-10FFFF"),
     ("featureSettings", "font-feature-settings", "normal"),
     ("variationSettings", "font-variation-settings", "normal"),
@@ -776,6 +777,10 @@ static FACES: Interface = Interface {
         }),
         ro("ready", |vm, c| {
             this_set(vm, c)?;
+            if known(vm).ready.is_object() && !faces(vm).is_empty() {
+                // What was just put on the page may need others.
+                crate::layout::refresh_for_script(vm);
+            }
             let old = known(vm).ready;
             if old.is_object() {
                 return Ok(old);

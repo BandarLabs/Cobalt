@@ -171,13 +171,14 @@ const LONG: &[Long] = longs! {
     "font-family" "i" "serif" "<family>#";
     "font-feature-settings" "i" "normal" "normal | [ <feature-tag> [ <integer+> | on | off ]? ]#";
     "font-kerning" "i" "auto" "auto | normal | none";
-    "font-language-override" "i" "normal" "normal | <string>";
+    "font-language-override" "i" "normal" "normal | <language-tag>";
     "font-optical-sizing" "i" "auto" "auto | none";
     "font-palette" "i" "normal" "normal | light | dark | <dashed> | palette-mix( <any> )";
     "font-size" "i" "medium" "<generic-size> | math | <lp+>";
     "font-size-adjust" "i" "none" "none | [ [ ex-height | cap-height | ch-width | ic-width | ic-height ]? [ from-font | <number+> ] ]";
     "font-stretch" "i" "normal" "normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | <percent+>";
-    "font-style" "i" "normal" "normal | italic | oblique <angle0>?";
+    "font-style" "i" "normal" "normal | italic | oblique <slant>?";
+    "font-synthesis-position" "i" "auto" "auto | none";
     "font-synthesis-small-caps" "i" "auto" "auto | none";
     "font-synthesis-style" "i" "auto" "auto | none | oblique-only";
     "font-synthesis-weight" "i" "auto" "auto | none";
@@ -614,7 +615,7 @@ const SHORT: &[Short] = shorts! {
     "flex-flow" By("<'flex-direction'> || <'flex-wrap'>"), "flex-direction" "flex-wrap";
     "font" Font,
         "font-style" "font-variant-ligatures" "font-variant-caps" "font-variant-alternates" "font-variant-numeric" "font-variant-east-asian" "font-variant-position" "font-variant-emoji" "font-weight" "font-stretch" "font-size" "line-height" "font-family" "font-size-adjust" "font-kerning" "font-feature-settings" "font-language-override" "font-optical-sizing" "font-variation-settings" "font-palette";
-    "font-synthesis" FontSynthesis, "font-synthesis-weight" "font-synthesis-style" "font-synthesis-small-caps";
+    "font-synthesis" FontSynthesis, "font-synthesis-weight" "font-synthesis-style" "font-synthesis-small-caps" "font-synthesis-position";
     "font-variant" FontVariant, "font-variant-ligatures" "font-variant-caps" "font-variant-alternates" "font-variant-numeric" "font-variant-east-asian" "font-variant-position" "font-variant-emoji";
     "gap" Pair, "row-gap" "column-gap";
     "grid" Grid, "grid-template-rows" "grid-template-columns" "grid-template-areas" "grid-auto-rows" "grid-auto-columns" "grid-auto-flow";

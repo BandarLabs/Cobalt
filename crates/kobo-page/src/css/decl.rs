@@ -8,10 +8,26 @@ use super::value::{self, Cur, Nest};
 use kobo_dom::token::{preprocess, write_ident, Tok, Token, Tokenizer};
 use std::rc::Rc;
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum Name {
     Long(u16),
     Custom(Rc<str>),
+}
+impl Name {
+    /// The name of a longhand, or of a custom property.
+    pub fn text(&self) -> Rc<str> {
+        match self {
+            Name::Long(p) => props::long(*p).name.into(),
+            Name::Custom(n) => n.clone(),
+        }
+    }
+    /// For one that [`Name::text`] has given.
+    pub fn of(text: &str) -> Name {
+        match text.starts_with("--") {
+            true => Name::Custom(text.into()),
+            false => Name::Long(props::id(text)),
+        }
+    }
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Val {
@@ -216,6 +232,8 @@ fn tidy(i: u16, text: String) -> String {
         "background-size" | "mask-size" => {
             let one = |l: &str| match l.trim() {
                 "auto auto" => "auto".to_string(),
+                l @ ("auto" | "cover" | "contain") => l.to_string(),
+                l if words(l).len() == 1 => format!("{l} auto"),
                 l => l.to_string(),
             };
             commas(&text)
@@ -285,6 +303,14 @@ fn tidy(i: u16, text: String) -> String {
                 .map(one)
                 .collect::<Vec<_>>()
                 .join(", ")
+        }
+        "font-size-adjust" => match text.strip_prefix("ex-height ") {
+            Some(t) => t.into(),
+            None => text,
+        },
+        // Up to four letters, and what fills them up is not said.
+        "font-language-override" if text != "normal" => {
+            format!("{}\"", text.trim_end_matches('"').trim_end())
         }
         "text-emphasis-style" => match text.strip_prefix("filled ") {
             Some(s) => s.into(),
@@ -728,8 +754,8 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
                     return Some(longs.iter().map(none).collect());
                 }
             }
-            let out = whole("weight || style || small-caps", toks)?;
-            let off = ["weight", "style", "small-caps"]
+            let out = whole("weight || style || small-caps || position", toks)?;
+            let off = ["weight", "style", "small-caps", "position"]
                 .iter()
                 .zip(longs)
                 .filter(|(w, _)| !out.words.iter().any(|x| x == *w));
@@ -1083,7 +1109,7 @@ fn font(longs: &[u16], toks: &[Tok]) -> Option<Given> {
     let mut cur = Cur::new(toks);
     let mut all: Given = Vec::new();
     let first = [
-        ("font-style", "normal | italic | oblique <angle0>?"),
+        ("font-style", "normal | italic | oblique <slant>?"),
         ("font-variant-caps", "normal | small-caps"),
         ("font-weight", "normal | bold | bolder | lighter | <weight>"),
         (
@@ -1307,16 +1333,10 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
         }
         How::Line => line([v[0], v[1], v[2]]),
         How::Rules => put_rules(&v).unwrap_or_default(),
-        How::Insets => {
-            let pair = |a: &str, b: &str| match a == b {
-                true => a.to_string(),
-                false => format!("{a} {b}"),
-            };
-            match v.iter().all(|x| *x == v[0]) {
-                true => v[0].into(),
-                false => format!("{} / {}", pair(v[0], v[1]), pair(v[2], v[3])),
-            }
-        }
+        How::Insets => match v.iter().all(|x| *x == v[0]) {
+            true => v[0].into(),
+            false => format!("{} {} / {} {}", v[0], v[1], v[2], v[3]),
+        },
         How::Both(one) => {
             let half = v.len() / 2;
             match props::find(one) {
@@ -1344,7 +1364,10 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
             if v[1] != start(1) || w || o {
                 let mut t = v[1].to_string();
                 if w || o {
-                    t += &format!(" / {}", if w { v[2] } else { "1" });
+                    t += " /";
+                }
+                if w {
+                    t = format!("{t} {}", v[2]);
                 }
                 if o {
                     t += &format!(" / {}", v[3]);
@@ -1385,7 +1408,7 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
             }
         }
         How::FontSynthesis => {
-            let on: Vec<&str> = ["weight", "style", "small-caps"]
+            let on: Vec<&str> = ["weight", "style", "small-caps", "position"]
                 .into_iter()
                 .zip(&v)
                 .filter(|(_, v)| **v == "auto")
@@ -1502,15 +1525,10 @@ fn line(v: [&str; 3]) -> String {
 /// other.
 fn place(x: &str, y: &str) -> String {
     let four = |s: &str, side: &str| {
-        let w = words(s);
-        if w.len() == 2 {
-            s.to_string()
-        } else if ["left", "right", "top", "bottom"].contains(&s) {
-            format!("{s} 0%")
-        } else if s == "center" {
-            format!("{side} 50%")
-        } else {
-            format!("{side} {s}")
+        let words_alone = ["left", "right", "top", "bottom", "center"];
+        match words(s).len() == 2 || words_alone.contains(&s) {
+            true => s.to_string(),
+            false => format!("{side} {s}"),
         }
     };
     if words(x).len() == 2 || words(y).len() == 2 {
@@ -1661,6 +1679,10 @@ fn put_font(longs: &[u16], v: &[&str]) -> String {
             return String::new();
         }
         if n == "font-stretch" {
+            x = x
+                .strip_prefix("calc(")
+                .and_then(|x| x.strip_suffix(')'))
+                .unwrap_or(x);
             if let Some(w) = widths.iter().find(|w| w.0 == x) {
                 x = w.1;
             }
@@ -1728,6 +1750,8 @@ pub enum Holds {
     Page,
     /// Of `@position-try`: where a box is and how large.
     Place,
+    /// Of `@function`: what it comes to, and what it keeps to itself.
+    Function,
     /// The descriptors of another rule, by name and grammar.
     Descriptors(&'static [(&'static str, &'static str)]),
 }
@@ -1743,6 +1767,8 @@ pub struct Block {
     pub holds: Holds,
 }
 
+/// The name in `@function` for what it comes to.
+pub const RESULT: &str = "result";
 /// A custom property's value, `None` if it cannot be one.
 pub fn custom(src: &str, toks: &[Tok]) -> Option<Val> {
     if !keepable(toks) {
@@ -1798,7 +1824,8 @@ impl Holds {
         match self {
             Holds::Properties => true,
             Holds::Keyframe => {
-                !name.starts_with("animation") || name == "animation-timing-function"
+                let own = ["animation-timing-function", "animation-composition"];
+                !name.starts_with("animation") || own.contains(&&*name)
             }
             Holds::Page => [
                 "margin",
@@ -1844,7 +1871,7 @@ impl Holds {
                             | "position-area"
                     )
             }
-            Holds::Descriptors(_) => false,
+            Holds::Function | Holds::Descriptors(_) => false,
         }
     }
 }
@@ -1861,10 +1888,34 @@ fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
     if toks.is_empty() && g == "<any>" {
         return Some(Val::Text("".into()));
     }
+    if g == super::rules::SOURCE {
+        // A place that makes no sense takes none of the others with it.
+        let good = |one: &[Tok]| sound(one).then(|| whole(g, one)).flatten();
+        let all: Vec<String> = super::fill::split(&toks, &Token::Comma)
+            .into_iter()
+            .filter_map(|one| good(one).map(|o| o.text()))
+            .collect();
+        return (!all.is_empty()).then(|| Val::Text(all.join(", ").into()));
+    }
     if toks.is_empty() || !sound(&toks) {
         return None;
     }
-    Some(Val::Text(whole(g, &toks)?.text().into()))
+    let text = whole(g, &toks)?.text();
+    // Numbers that only make sense in their order.
+    let numbers = |one: &str| -> Vec<f64> {
+        let numbers = words(one).into_iter();
+        numbers.filter_map(|w| w.parse().ok()).collect()
+    };
+    let parts = || commas(&text).into_iter().map(numbers);
+    let is_sound = match g {
+        super::rules::ADDED => {
+            let all: Vec<f64> = parts().flatten().collect();
+            all.windows(2).all(|w| w[0] > w[1])
+        }
+        super::rules::RANGES => parts().all(|p| p.len() < 2 || p[0] <= p[1]),
+        _ => true,
+    };
+    is_sound.then(|| Val::Text(text.into()))
 }
 
 impl Block {
@@ -1882,8 +1933,18 @@ impl Block {
         if name.starts_with("--") {
             return Some(Name::Custom(name.into()));
         }
+        if self.is_result(name) {
+            return Some(Name::Custom(RESULT.into()));
+        }
         self.holds.descriptor(name)?;
+        if name.eq_ignore_ascii_case("font-width") {
+            return Some(Name::Custom("font-stretch".into()));
+        }
         Some(Name::Custom(name.to_ascii_lowercase().into()))
+    }
+    /// Whether this is what a function comes to, which is any value at all.
+    fn is_result(&self, name: &str) -> bool {
+        self.holds == Holds::Function && name.eq_ignore_ascii_case(RESULT)
     }
     /// Adds what one declaration says, as a style sheet does it: what comes
     /// later wins over what came before, unless that is important.
@@ -1904,7 +1965,11 @@ impl Block {
     /// `false` if it says nothing.
     pub fn read(&mut self, name: &str, src: &str, toks: &[Tok]) -> bool {
         let (toks, important) = importance(toks);
-        if name.starts_with("--") {
+        if important && self.holds == Holds::Function {
+            return false;
+        }
+        let name = if self.is_result(name) { RESULT } else { name };
+        if self.holds == Holds::Function && name == RESULT || name.starts_with("--") {
             if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
                 return false;
             }
@@ -1920,7 +1985,8 @@ impl Block {
             else {
                 return false;
             };
-            self.add(Name::Custom(name.to_ascii_lowercase().into()), v, important);
+            let name = self.own(name).expect("it has a grammar");
+            self.add(name, v, important);
             return true;
         }
         if important && matches!(self.holds, Holds::Keyframe | Holds::Place) {
@@ -2012,7 +2078,11 @@ impl Block {
     pub fn set(&mut self, name: &str, value: &str, important: bool) -> bool {
         let value = &*preprocess(value);
         let toks = kobo_dom::token::all(value);
-        if name.starts_with("--") {
+        if important && self.holds == Holds::Function {
+            return false;
+        }
+        let name = if self.is_result(name) { RESULT } else { name };
+        if self.holds == Holds::Function && name == RESULT || name.starts_with("--") {
             if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
                 return false;
             }

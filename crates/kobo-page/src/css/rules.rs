@@ -5,6 +5,7 @@
 //! at it. Most of a page's sheets is never needed, and the reader is slow.
 
 use super::decl::{self, block_of, declaration, past_semicolon, Block, Holds};
+use super::fill::{self, Taken};
 use super::grammar::{self, escaped, is_wide};
 use super::media::{self, Query};
 use super::value::{self, Cur, Nest};
@@ -67,6 +68,8 @@ pub enum What {
         media: Media,
         layer: Option<String>,
         supports: Option<String>,
+        /// It is only for a part of the tree.
+        scope: Option<[Option<Rc<SelectorList>>; 2]>,
         sheet: RefCell<Option<Rc<Sheet>>>,
     },
     Media {
@@ -128,6 +131,14 @@ pub enum What {
     PositionTry {
         name: String,
         body: Body,
+    },
+    /// A function that the page makes.
+    Function {
+        name: String,
+        takes: Vec<Taken>,
+        /// The type of what it gives.
+        returns: String,
+        rules: RefCell<Rules>,
     },
     ViewTransition(Body),
     FontFeatures {
@@ -323,6 +334,7 @@ pub enum Place {
     InScope,
     InPage,
     InKeyframes,
+    InFunction,
 }
 
 struct Reader<'s> {
@@ -335,7 +347,7 @@ struct Reader<'s> {
 /// goes through the rules calls itself for each level.
 /// At 200 levels, nested groups exhausted a default test thread's stack on
 /// Apple silicon before reaching the limit. Leave room for the caller too.
-const DEEPEST: usize = 64;
+const DEEPEST: usize = 100;
 
 pub fn new_rule(what: What) -> Rc<Rule> {
     Rc::new(Rule {
@@ -346,13 +358,15 @@ pub fn new_rule(what: What) -> Rc<Rule> {
     })
 }
 
+/// One of the places a font may come from.
+pub const SOURCE: &str = "local( <family> ) | [ <url> [ format( <string> | collection | embedded-opentype | opentype | svg | truetype | woff | woff2 ) ]? [ tech( [ features-opentype | features-aat | features-graphite | color-COLRv0 | color-COLRv1 | color-SVG | color-sbix | color-CBDT | variations | palettes | incremental | incremental-patch | incremental-range | incremental-auto ]# ) ]? ]";
 pub const FONT_FACE: &[(&str, &str)] = &[
     ("font-family", "<family>"),
-    ("src", "[ [ <url> | local( <family> ) ] [ format( [ <string> | <ident> ]# ) ]? [ tech( <ident># ) ]? ]#"),
+    ("src", SOURCE),
     ("font-style", "auto | normal | italic | oblique <angle0>{0,2}"),
     ("font-weight", "auto | [ normal | bold | <weight> ]{1,2}"),
     ("font-stretch", "auto | [ normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | <percent+> ]{1,2}"),
-    ("font-width", "auto | [ normal | <percent+> ]{1,2}"),
+    ("font-width", "auto | [ normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | <percent+> ]{1,2}"),
     ("unicode-range", "<urange>#"),
     ("font-variant", "<any>"),
     ("font-feature-settings", "normal | [ <feature-tag> [ <integer+> | on | off ]? ]#"),
@@ -365,17 +379,21 @@ pub const FONT_FACE: &[(&str, &str)] = &[
     ("line-gap-override", "[ normal | <percent+> ]{1,2}"),
     ("size-adjust", "<percent+>"),
 ];
+/// The signs of a counter that is a sum, the largest first.
+pub const ADDED: &str = "[ <integer+> && [ <string> | <image> | <ident> ] ]#";
+/// From where to where a counter goes, the smaller end first.
+pub const RANGES: &str = "auto | [ [ <integer> | infinite ]{2} ]#";
 const COUNTER_STYLE: &[(&str, &str)] = &[
-    ("system", "cyclic | numeric | alphabetic | symbolic | additive | [ fixed <integer>? ] | [ extends <ident> ]"),
+    ("system", "cyclic | numeric | alphabetic | symbolic | additive | [ fixed <integer>? ] | [ extends <style-name> ]"),
     ("symbols", "[ <string> | <image> | <ident> ]+"),
-    ("additive-symbols", "[ <integer+> && [ <string> | <image> | <ident> ] ]#"),
+    ("additive-symbols", ADDED),
     ("negative", "[ <string> | <image> | <ident> ]{1,2}"),
     ("prefix", "<string> | <image> | <ident>"),
     ("suffix", "<string> | <image> | <ident>"),
-    ("range", "auto | [ [ <integer> | infinite ]{2} ]#"),
+    ("range", RANGES),
     ("pad", "<integer+> && [ <string> | <image> | <ident> ]"),
-    ("speak-as", "auto | bullets | numbers | words | spell-out | <ident>"),
-    ("fallback", "<ident>"),
+    ("speak-as", "auto | bullets | numbers | words | spell-out | <style-name>"),
+    ("fallback", "<style-name>"),
 ];
 const FONT_PALETTE: &[(&str, &str)] = &[
     ("font-family", "<family>#"),
@@ -485,7 +503,7 @@ impl Reader<'_> {
         if let Some(at) = &p.at {
             return self.at_rule(at, &p, place);
         }
-        if place == Place::InPage {
+        if matches!(place, Place::InPage | Place::InFunction) {
             return None;
         }
         let body = p.body?;
@@ -530,17 +548,21 @@ impl Reader<'_> {
             src: whole,
             pos: range.0,
         };
-        let mut first = Block::default();
+        let holds = match place {
+            Place::InFunction => Holds::Function,
+            _ => Holds::Properties,
+        };
+        let mut first = Block::new(holds);
         let mut run: Option<Block> = None;
         let mut rules: Rules = Vec::new();
-        let blank = Block::default();
+        let blank = Block::new(holds);
         while let Some(x) = c.next(&blank, true) {
             match x {
                 Content::Declaration(name, toks) => {
                     let to = if own && rules.is_empty() && run.is_none() {
                         &mut first
                     } else {
-                        run.get_or_insert_with(Block::default)
+                        run.get_or_insert_with(|| Block::new(holds))
                     };
                     to.read(&name, whole, &toks);
                 }
@@ -560,7 +582,7 @@ impl Reader<'_> {
     }
     /// The rules of a block that holds rules.
     fn group(&self, range: (usize, usize), place: Place) -> Rules {
-        if matches!(place, Place::InStyle | Place::InScope) {
+        if matches!(place, Place::InStyle | Place::InScope | Place::InFunction) {
             return self.mixed(range, place, false).1;
         }
         let src = self.src.clone();
@@ -606,7 +628,10 @@ impl Reader<'_> {
                 body: Body::later(&self.src, p.body?, Holds::Properties),
             }));
         }
-        let deep = matches!(place, Place::InStyle | Place::InScope);
+        let deep = matches!(place, Place::InStyle | Place::InFunction);
+        if place == Place::InFunction && !matches!(at, "media" | "supports" | "container") {
+            return None;
+        }
         let one_name = || match &toks[..] {
             [Tok {
                 t: Token::Ident(s), ..
@@ -634,7 +659,8 @@ impl Reader<'_> {
                         name: names.into_iter().next().unwrap_or_default(),
                         rules: RefCell::new(self.group(b, inner)),
                     },
-                    None if !names.is_empty() => What::Layers(names),
+                    // Within a style there are only groups of declarations.
+                    None if !names.is_empty() && place != Place::InStyle => What::Layers(names),
                     _ => return None,
                 }
             }
@@ -647,30 +673,7 @@ impl Reader<'_> {
                 }
             }
             "scope" => {
-                let mut c = Cur::new(&toks);
-                let names = self.names.borrow();
-                let list = |c: &mut Cur| -> Option<Rc<SelectorList>> {
-                    let from = c.at;
-                    if c.peek()? != &Token::Open('(') {
-                        return None;
-                    }
-                    c.enter()?;
-                    let text = &src[c.toks[from].to..c.toks[c.at - 1].from];
-                    select::parse(text, &names).ok().map(Rc::new)
-                };
-                let start = if c.done() || c.word().is_some() {
-                    None
-                } else {
-                    Some(list(&mut c)?)
-                };
-                let end = if c.take_word("to") {
-                    Some(list(&mut c)?)
-                } else {
-                    None
-                };
-                if !c.done() {
-                    return None;
-                }
+                let [start, end] = self.scope(Cur::new(&toks), place)?;
                 What::Scope {
                     start,
                     end,
@@ -773,6 +776,15 @@ impl Reader<'_> {
                 name: one_name().filter(|n| n.starts_with("--"))?,
                 body: Body::later(&self.src, p.body?, Holds::Place),
             },
+            "function" => {
+                let (name, takes, returns) = function(src, &toks)?;
+                What::Function {
+                    name,
+                    takes,
+                    returns,
+                    rules: RefCell::new(self.group(p.body?, Place::InFunction)),
+                }
+            }
             "view-transition" => {
                 if !toks.is_empty() {
                     return None;
@@ -866,6 +878,35 @@ impl Reader<'_> {
         };
         Some(new_rule(what))
     }
+    /// Where a scope begins and where it ends.
+    fn scope(&self, mut c: Cur, place: Place) -> Option<[Option<Rc<SelectorList>>; 2]> {
+        let names = self.names.borrow();
+        let list = |c: &mut Cur, place: Place| -> Option<Rc<SelectorList>> {
+            let from = c.at;
+            if c.peek()? != &Token::Open('(') {
+                return None;
+            }
+            c.enter()?;
+            let text = &self.src[c.toks[from].to..c.toks[c.at - 1].from];
+            let list = match place {
+                Place::InStyle => select::parse_nested(text, &names),
+                Place::InScope => select::parse_scoped(text, &names),
+                _ => select::parse(text, &names),
+            };
+            let is_box = |s: &select::Selector| s.element().is_none();
+            let list = list.ok().filter(|l| l.all.iter().all(is_box));
+            list.map(Rc::new)
+        };
+        let start = match c.done() || c.word().is_some() {
+            true => None,
+            false => Some(list(&mut c, place)?),
+        };
+        let end = match c.take_word("to") {
+            true => Some(list(&mut c, Place::InScope)?),
+            false => None,
+        };
+        c.done().then_some([start, end])
+    }
     fn import(&self, prelude: &[Tok]) -> Option<What> {
         let toks: Vec<Tok> = prelude
             .iter()
@@ -899,6 +940,10 @@ impl Reader<'_> {
             let text = self.src[c.toks[from].to..to].trim();
             supports = Some(text.to_string());
         }
+        let mut scope = None;
+        if c.function().as_deref() == Some("scope") {
+            scope = Some(self.scope(c.enter()?, Place::Group)?);
+        }
         let rest = c.toks.get(c.at).map_or(0, |t| t.from);
         let list = if c.done() {
             vec![]
@@ -911,13 +956,24 @@ impl Reader<'_> {
             media: Rc::new(RefCell::new(list)),
             layer,
             supports,
+            scope,
             sheet: RefCell::new(None),
         })
     }
 }
+fn scope_text([start, end]: &[Option<Rc<SelectorList>>; 2]) -> String {
+    let mut out = String::new();
+    if let Some(s) = start {
+        out += &format!(" ({})", s.write(None));
+    }
+    if let Some(s) = end {
+        out += &format!(" to ({})", s.write(None));
+    }
+    out
+}
 /// Selectors in `@scope`, which begin at the scope unless they say more.
 fn scoped(src: &str, toks: &[Tok], names: &Names) -> Option<SelectorList> {
-    select::parse_tokens(src, toks, names, false).ok()
+    select::scoped_tokens(src, toks, names).ok()
 }
 
 /// `add_name` keeps what a prefix stands for.
@@ -1159,6 +1215,17 @@ pub fn single_in(
     if import && !matches!(place, Place::Top | Place::InKeyframes) {
         return Err(Refused::Place);
     }
+    let alone = [
+        "font-face",
+        "page",
+        "keyframes",
+        "property",
+        "counter-style",
+    ];
+    let in_style = matches!(place, Place::InStyle);
+    if in_style && p.at.as_deref().is_some_and(|a| alone.contains(&a)) {
+        return Err(Refused::Place);
+    }
     r.rule(p, place).ok_or(Refused::Syntax)
 }
 /// Declarations alone, as may be put into a nested group.
@@ -1366,6 +1433,7 @@ impl Rule {
             What::Page { .. } => return Place::InPage,
             What::Keyframes { .. } => return Place::InKeyframes,
             What::Scope { .. } => return Place::InScope,
+            What::Function { .. } => return Place::InFunction,
             _ => {}
         }
         let mut at = self.above();
@@ -1373,6 +1441,7 @@ impl Rule {
             match r.what {
                 What::Style { .. } => return Place::InStyle,
                 What::Scope { .. } => return Place::InScope,
+                What::Function { .. } => return Place::InFunction,
                 _ => at = r.above(),
             }
         }
@@ -1409,26 +1478,28 @@ impl Rule {
         if let Some(f) = &*full.borrow() {
             return Some(f.clone());
         }
-        let own = selectors.borrow().clone();
-        let out = if own.has_nest() {
-            let mut at = self.above();
-            let mut outer = None;
-            while let Some(r) = at {
-                if let Some(f) = r.full() {
-                    outer = Some(f);
-                    break;
-                }
-                if let What::Scope { .. } = r.what {
-                    break;
-                }
-                at = r.above();
-            }
-            Rc::new(own.nested_in(outer.as_ref()))
-        } else {
-            own
-        };
+        let out = self.filled(&selectors.borrow().clone());
         *full.borrow_mut() = Some(out.clone());
         Some(out)
+    }
+    /// Selectors of this rule with every `&` filled in.
+    pub fn filled(&self, own: &Rc<SelectorList>) -> Rc<SelectorList> {
+        if !(own.has_nest() || own.is_relative()) {
+            return own.clone();
+        }
+        let mut at = self.above();
+        let mut outer = None;
+        while let Some(r) = at {
+            if let Some(f) = r.full() {
+                outer = Some(f);
+                break;
+            }
+            if let What::Scope { .. } = r.what {
+                break;
+            }
+            at = r.above();
+        }
+        Rc::new(own.nested_in(outer.as_ref()))
     }
     /// Puts other selectors in. `false` if the text has none.
     pub fn set_selectors(self: &Rc<Rule>, text: &str) -> bool {
@@ -1439,11 +1510,10 @@ impl Rule {
             Some(s) => s.names.borrow().clone(),
             None => Names::default(),
         };
-        let nested = self.above().is_some_and(|p| p.place() == Place::InStyle);
-        let read = if nested {
-            select::parse_nested(text, &names)
-        } else {
-            select::parse(text, &names)
+        let read = match self.above().map(|p| p.place()) {
+            Some(Place::InStyle) => select::parse_nested(text, &names),
+            Some(Place::InScope) => select::parse_scoped(text, &names),
+            _ => select::parse(text, &names),
         };
         let Ok(l) = read else { return false };
         *selectors.borrow_mut() = Rc::new(l);
@@ -1503,6 +1573,7 @@ impl Rule {
                 media,
                 layer,
                 supports,
+                scope,
                 ..
             } => {
                 out = format!("@import url({})", quoted(url));
@@ -1513,6 +1584,9 @@ impl Rule {
                 }
                 if let Some(s) = supports {
                     out += &format!(" supports({s})");
+                }
+                if let Some(s) = scope {
+                    out += &format!(" scope({})", scope_text(s).trim());
                 }
                 let m = media::text(&media.borrow());
                 if !m.is_empty() {
@@ -1532,13 +1606,7 @@ impl Rule {
                 group(format!("@container {}", self.what.condition()), rules)
             }
             What::Scope { start, end, rules } => {
-                out = "@scope".into();
-                if let Some(s) = start {
-                    out += &format!(" ({})", s.write(None));
-                }
-                if let Some(s) = end {
-                    out += &format!(" to ({})", s.write(None));
-                }
+                out = "@scope".to_string() + &scope_text(&[start.clone(), end.clone()]);
                 group(out, rules)
             }
             What::Starting { rules } => group("@starting-style".into(), rules),
@@ -1586,6 +1654,24 @@ impl Rule {
             }
             What::PositionTry { name, body } => {
                 block(format!("@position-try {}", escaped(name)), body)
+            }
+            What::Function {
+                name,
+                takes,
+                returns,
+                rules,
+            } => {
+                let takes: Vec<String> = takes.iter().map(taken_text).collect();
+                out = format!("@function {}({})", escaped(name), takes.join(", "));
+                if returns != "*" {
+                    out += &format!(" returns {}", type_text(returns));
+                }
+                out += " { ";
+                for r in rules.borrow().iter() {
+                    out += &r.text();
+                    out.push(' ');
+                }
+                out + "}"
             }
             What::ViewTransition(b) => block("@view-transition".into(), b),
             What::FontFeatures { family, blocks } => {
@@ -1639,10 +1725,109 @@ impl Rule {
         }
     }
 }
+/// What stands before the block of `@function`: its name, what it takes, and
+/// the type of what it gives.
+fn function(src: &str, toks: &[Tok]) -> Option<(String, Vec<Taken>, String)> {
+    let Token::Function(name) = &toks.first()?.t else {
+        return None;
+    };
+    if !name.starts_with("--") || name.len() == 2 {
+        return None;
+    }
+    let end = value::close_of(toks, 0);
+    let rest = toks.get(end + 1..)?;
+    let inner = toks.get(1..end)?;
+    let mut takes: Vec<Taken> = Vec::new();
+    if !inner.is_empty() {
+        for part in fill::split(inner, &Token::Comma) {
+            let one = taken(src, part)?;
+            if takes.iter().any(|t| t.name == one.name) {
+                return None;
+            }
+            takes.push(one);
+        }
+    }
+    let returns = match rest {
+        [] => "*".into(),
+        [word, kind @ ..] if word.t.is_ident("returns") => type_of(src, kind)?,
+        _ => return None,
+    };
+    Some((name.to_string(), takes, returns))
+}
+fn taken(src: &str, toks: &[Tok]) -> Option<Taken> {
+    let (first, rest) = toks.split_first()?;
+    let Token::Ident(name) = &first.t else {
+        return None;
+    };
+    if !name.starts_with("--") {
+        return None;
+    }
+    let kind = fill::split(rest, &Token::Colon).first()?.len();
+    let syntax = match &rest[..kind] {
+        [] => "*".into(),
+        kind => type_of(src, kind)?,
+    };
+    let instead = match rest.get(kind + 1..) {
+        None => None,
+        Some([]) => return None,
+        Some(toks) => {
+            let text = decl::verbatim(src, toks);
+            let is_open = toks
+                .iter()
+                .any(|t| matches!(&t.t, Token::Function(f) if fill::is_later(f)));
+            let fits = decl::is_custom_value(src, toks)
+                && (is_open || super::registry::read(&syntax, text).is_some());
+            fits.then_some(())?;
+            Some(text.into())
+        }
+    };
+    Some(Taken {
+        name: (&**name).into(),
+        syntax,
+        instead,
+    })
+}
+/// A type: one word of a syntax, or a whole one in `type()`.
+fn type_of(src: &str, toks: &[Tok]) -> Option<String> {
+    let first = toks.first()?;
+    let text = match &first.t {
+        Token::Function(f) if f.eq_ignore_ascii_case("type") => {
+            let end = value::close_of(toks, 0);
+            (end + 1 == toks.len()).then_some(())?;
+            decl::verbatim(src, toks.get(1..end)?)
+        }
+        _ => {
+            let is_many = |t: &Tok| t.t == Token::Delim('|');
+            let is_any = first.t == Token::Delim('*');
+            (!is_any && !toks.iter().any(is_many)).then_some(())?;
+            decl::verbatim(src, toks)
+        }
+    };
+    super::registry::is_syntax(text).then(|| text.trim().to_string())
+}
+fn type_text(syntax: &str) -> String {
+    match syntax.contains('|') {
+        true => format!("type({syntax})"),
+        false => syntax.into(),
+    }
+}
+fn taken_text(t: &Taken) -> String {
+    let mut out = escaped(&t.name);
+    if t.syntax != "*" {
+        out.push(' ');
+        out += &type_text(&t.syntax);
+    }
+    if let Some(i) = &t.instead {
+        out += &format!(": {i}");
+    }
+    out
+}
+/// One rule or run of declarations of a block, on a line of its own. What is in
+/// it is not moved further in.
 fn indented(out: &mut String, text: &str) {
-    for line in text.split('\n') {
+    if !text.is_empty() {
         out.push_str("  ");
-        out.push_str(line);
+        out.push_str(text);
         out.push('\n');
     }
 }
@@ -1662,6 +1847,7 @@ impl What {
             | What::Scope { rules, .. }
             | What::Starting { rules }
             | What::Page { rules, .. }
+            | What::Function { rules, .. }
             | What::Keyframes { rules, .. } => Some(rules),
             _ => None,
         }

@@ -1052,6 +1052,7 @@ pub fn checkpoint(vm: &mut Vm) -> Res<()> {
     }
     page(vm).no_checkpoint = false;
     done?;
+    crate::page::moment_is_over(vm);
     crate::idb::rest(vm);
     note_rejections(vm);
     crate::changes::settle(vm)

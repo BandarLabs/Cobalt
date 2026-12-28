@@ -339,7 +339,8 @@ pub enum Calc {
     Func(&'static str, Vec<Calc>),
     /// A word in the place of an argument, as in `clamp(none, 1px, 2px)`.
     Word(&'static str),
-    /// The place of an element among its siblings, one of [`COUNTS`].
+    /// The place of an element among its siblings, one of [`COUNTS`], or a part
+    /// of another color, one of [`COLOR_PARTS`].
     Count(&'static str),
     /// A length that hangs on another box, `anchor()` or `anchor-size()`. It is
     /// known when everything is laid out.
@@ -366,6 +367,12 @@ pub fn is_math(name: &str) -> bool {
 }
 /// Numbers that hang on where an element stands among others.
 pub const COUNTS: [&str; 2] = ["sibling-index", "sibling-count"];
+/// What the parts of a color are called where another is made from it. In sums
+/// they are only read with [`PART`] before them, which no page can write.
+pub const COLOR_PARTS: [&str; 13] = [
+    "r", "g", "b", "h", "s", "l", "w", "a", "c", "x", "y", "z", "alpha",
+];
+pub const PART: char = '\0';
 const MATH: &[&str] = &[
     "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan",
     "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "progress",
@@ -627,7 +634,8 @@ impl Calc {
             Calc::Num(n, "") if !n.is_finite() => number(*n),
             Calc::Num(n, u) => dimension(*n, u),
             Calc::Word(w) => (*w).into(),
-            Calc::Count(f) => format!("{f}()"),
+            Calc::Count(f) if COUNTS.contains(f) => format!("{f}()"),
+            Calc::Count(f) => (*f).into(),
             Calc::Far(t) => t.to_string(),
             Calc::Func(name, all) => {
                 let mut args: Vec<String> = all.iter().map(|c| c.inner(true)).collect();
@@ -1009,6 +1017,10 @@ fn atom(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> {
         Token::Number(x) => n(x, ""),
         Token::Percent(x) => n(x, "%"),
         Token::Dimension(x, u) => n(x, unit(u)?.0),
+        Token::Ident(s) if s.starts_with(PART) => {
+            let known = |p: &&&str| s[1..].eq_ignore_ascii_case(p);
+            Some(Calc::Count(COLOR_PARTS.iter().find(known)?))
+        }
         Token::Ident(s) => {
             let x = match &*s.to_ascii_lowercase() {
                 "e" => std::f64::consts::E,

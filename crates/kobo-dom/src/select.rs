@@ -294,7 +294,7 @@ impl Selector {
             add(sum, more)
         });
     }
-    fn uses(&self, what: &dyn Fn(&Part) -> bool) -> bool {
+    pub fn uses(&self, what: &dyn Fn(&Part) -> bool) -> bool {
         self.parts
             .iter()
             .any(|p| what(p) || p.lists().is_some_and(|l| l.uses(what)))
@@ -362,26 +362,41 @@ impl SelectorList {
     pub fn has_nest(&self) -> bool {
         self.uses(&|p| matches!(p, Part::Nest))
     }
+    /// Whether one of them begins with a combinator, as in `@scope`.
+    pub fn is_relative(&self) -> bool {
+        let begins = |s: &Selector| matches!(s.parts.last(), Some(Part::Anchor));
+        self.all.iter().any(begins)
+    }
+    /// The list for elements below the root of a scope. Those that speak of it
+    /// themselves say where they are.
+    #[must_use]
+    pub fn below_scope(&self) -> SelectorList {
+        let mut out = self.clone();
+        for s in &mut out.all {
+            if !s.is_invalid() && !s.uses(&|p| matches!(p, Part::Scope)) {
+                s.parts.push(Part::Comb(Comb::Descendant));
+                s.parts.push(root_of_scope());
+            }
+        }
+        out
+    }
     /// The list with every `&` standing for what is given: the selector of the
     /// rule around it, or `None` at the top, where it is `:scope`.
     #[must_use]
     pub fn nested_in(&self, outer: Option<&Rc<SelectorList>>) -> SelectorList {
-        let deeper = |l: &Rc<SelectorList>| Rc::new(l.nested_in(outer));
+        self.placed(outer, false)
+    }
+    /// `is_asked` in `:has()`, where a selector starts from who is asked.
+    fn placed(&self, outer: Option<&Rc<SelectorList>>, is_asked: bool) -> SelectorList {
+        let deeper = |l: &Rc<SelectorList>| Rc::new(l.placed(outer, is_asked));
         let all = self.all.iter().map(|s| {
             let parts = s.parts.iter().map(|p| match p {
-                Part::Nest => match outer {
-                    Some(l) => Part::Is(l.clone()),
-                    None => Part::Where(Rc::new(SelectorList {
-                        all: vec![Selector {
-                            parts: vec![Part::Scope],
-                            ..Selector::default()
-                        }],
-                    })),
-                },
+                Part::Nest => outer.map_or_else(root_of_scope, |l| Part::Is(l.clone())),
+                Part::Anchor if !is_asked => root_of_scope(),
                 Part::Is(l) => Part::Is(deeper(l)),
                 Part::Where(l) => Part::Where(deeper(l)),
                 Part::Not(l) => Part::Not(deeper(l)),
-                Part::Has(l) => Part::Has(deeper(l)),
+                Part::Has(l) => Part::Has(Rc::new(l.placed(outer, true))),
                 Part::Host(Some(l)) => Part::Host(Some(deeper(l))),
                 Part::HostContext(l) => Part::HostContext(deeper(l)),
                 Part::Slotted(l) => Part::Slotted(deeper(l)),
@@ -401,6 +416,16 @@ impl SelectorList {
         });
         SelectorList { all: all.collect() }
     }
+}
+
+/// `:where(:scope)`
+fn root_of_scope() -> Part {
+    Part::Where(Rc::new(SelectorList {
+        all: vec![Selector {
+            parts: vec![Part::Scope],
+            ..Selector::default()
+        }],
+    }))
 }
 
 // ---- Reading ----
@@ -447,18 +472,24 @@ pub fn parse_nested(text: &str, names: &Names) -> Parsed<SelectorList> {
     let toks = crate::token::all(&text);
     parse_tokens(&text, &toks, names, true)
 }
+/// Reads the selectors of a rule in `@scope`, which may begin with a combinator
+/// as well. They then stand below the root of the scope.
+pub fn parse_scoped(text: &str, names: &Names) -> Parsed<SelectorList> {
+    let text = crate::token::preprocess(text);
+    let toks = crate::token::all(&text);
+    scoped_tokens(&text, &toks, names)
+}
+pub fn scoped_tokens(text: &str, toks: &[Tok], names: &Names) -> Parsed<SelectorList> {
+    let mut list = tokens_as(text, toks, names, true)?;
+    for s in &mut list.all {
+        if let Some(Part::Comb(_)) = s.parts.last() {
+            s.parts.push(Part::Anchor);
+        }
+    }
+    Ok(list)
+}
 pub fn parse_tokens(text: &str, toks: &[Tok], names: &Names, nested: bool) -> Parsed<SelectorList> {
-    let rules = Rules {
-        relative: nested,
-        ..Rules::default()
-    };
-    let mut p = Parser {
-        text,
-        toks,
-        at: 0,
-        names,
-    };
-    let mut list = p.list(rules)?;
+    let mut list = tokens_as(text, toks, names, nested)?;
     if nested {
         for s in &mut list.all {
             let bare = matches!(s.parts.last(), Some(Part::Comb(_)));
@@ -471,6 +502,19 @@ pub fn parse_tokens(text: &str, toks: &[Tok], names: &Names, nested: bool) -> Pa
         }
     }
     Ok(list)
+}
+fn tokens_as(text: &str, toks: &[Tok], names: &Names, relative: bool) -> Parsed<SelectorList> {
+    let rules = Rules {
+        relative,
+        ..Rules::default()
+    };
+    let mut p = Parser {
+        text,
+        toks,
+        at: 0,
+        names,
+    };
+    p.list(rules)
 }
 
 struct Parser<'a, 'b> {
@@ -1763,6 +1807,9 @@ impl<'a> Matcher<'a> {
         let mut m = Matcher::styles(dom, states, scope);
         m.query = true;
         m.scope = Some(scope);
+        if dom.shadows {
+            m.host = dom.shadow(dom.root(scope)).map(|s| s.host);
+        }
         m
     }
     /// For the rules of a style sheet, in the document of `n`.
@@ -1943,7 +1990,7 @@ impl<'a> Matcher<'a> {
                     Comb::Slotted if self.query => None,
                     Comb::Slotted => self.slot_of(n),
                     Comb::Part if self.query => None,
-                    Comb::Part => self.dom.shadow(self.dom.root(n)).map(|s| s.host),
+                    Comb::Part => self.as_part(n).map(|p| p.0),
                 };
                 at = end + 1;
                 match c {
@@ -1978,6 +2025,37 @@ impl<'a> Matcher<'a> {
                 }
             };
         }
+    }
+    /// The host in the tree the rule was written in that an element is a part
+    /// of, or the host of that tree, and what the part is called there. Hosts
+    /// in between pass on those that they name in `exportparts`.
+    fn as_part(&self, n: NodeId) -> Option<(NodeId, Vec<Text>)> {
+        let mut names = self.dom.attr(n, &LocalName::from("part"))?.words();
+        let host_of = |n: NodeId| self.dom.shadow(self.dom.root(n)).map(|s| s.host);
+        let mut at = host_of(n)?;
+        for _ in 0..64 {
+            let outer = host_of(at);
+            if self.host == Some(at) || self.host == outer {
+                return Some((at, names));
+            }
+            let passed = self.dom.attr(at, &LocalName::from("exportparts"))?.to_str();
+            let mut there = Vec::new();
+            for one in passed.split(',') {
+                let mut sides = one.split(':').map(str::trim);
+                let (Some(inner), outer, None) = (sides.next(), sides.next(), sides.next()) else {
+                    continue;
+                };
+                if !inner.is_empty() && names.iter().any(|w| w.eq_str(inner)) {
+                    there.push(Text::from(outer.unwrap_or(inner)));
+                }
+            }
+            if there.is_empty() {
+                return None;
+            }
+            names = there;
+            at = outer?;
+        }
+        None
     }
     /// The slot of the tree the rule was written in that this lands in,
     /// through slots of trees further in.
@@ -2145,7 +2223,8 @@ impl<'a> Matcher<'a> {
                 })
             }),
             Part::Attr(a) => self.attribute(a, n),
-            Part::Nest => false,
+            // Where nothing is around it, it is what is asked.
+            Part::Nest => self.query && self.scope == Some(n),
             Part::Is(l) | Part::Where(l) => self.matches(l, n),
             Part::Not(l) => !self.matches(l, n),
             Part::Has(l) => self.has(l, n),
@@ -2191,7 +2270,9 @@ impl<'a> Matcher<'a> {
             Part::State(s, _) => self.states.state(dom, n, *s),
             Part::Custom(name) => self.states.custom(n, name),
             Part::Slotted(l) => {
-                if self.query {
+                // Slots of a tree stand for what is given to them.
+                let is_slot = || self.dom.is_html(n, &local_name!("slot"));
+                if self.query || is_slot() && self.dom.shadow(self.dom.root(n)).is_some() {
                     return false;
                 }
                 // The slotted element is outside, where it is like any other.
@@ -2205,11 +2286,11 @@ impl<'a> Matcher<'a> {
                 outside.matches(l, n)
             }
             Part::PartNames(names) => {
+                let has = |all: &[Text], n: &str| all.iter().any(|w| w.eq_str(n));
                 !self.query
-                    && dom.attr(n, &LocalName::from("part")).is_some_and(|v| {
-                        let words = v.words();
-                        names.iter().all(|n| words.iter().any(|w| w.eq_str(n)))
-                    })
+                    && self
+                        .as_part(n)
+                        .is_some_and(|p| names.iter().all(|n| has(&p.1, n)))
             }
             Part::Element(_) => !self.query,
         }

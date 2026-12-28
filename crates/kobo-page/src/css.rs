@@ -1,5 +1,6 @@
 //! Style sheets, `element.style` and `getComputedStyle`.
 
+pub mod between;
 pub mod cascade;
 pub mod color;
 pub mod compute;
@@ -7,6 +8,7 @@ pub mod containers;
 pub mod cssom;
 pub mod customs;
 pub mod decl;
+pub mod easing;
 pub mod fill;
 mod followed;
 pub mod grammar;
@@ -17,6 +19,7 @@ pub mod matching;
 pub mod matrix;
 pub mod media;
 pub mod motion;
+pub mod moving;
 pub mod objects;
 pub mod props;
 pub mod registry;

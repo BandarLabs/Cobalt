@@ -21,7 +21,7 @@ use super::matching::{Moves, Source, LAYS, OWN, SLOW};
 use super::objects::SharedBlock;
 use super::props::{self, Prop};
 use super::registry::{Is, Registered};
-use super::rules::{Rule, Sheet};
+use super::rules::{Rule, Sheet, What};
 use super::value::{Env, Letters};
 use crate::global::Way;
 use crate::page::{page, Page, Part};
@@ -46,6 +46,7 @@ pub type Key = (NodeId, u16);
 type Weight = (bool, u8, i8, bool, u32, u32, u32, (u32, u32), u32);
 
 /// What of an element its other values and its children build on.
+#[derive(Clone)]
 pub struct Base {
     pub env: Env,
     pub color: Rgba,
@@ -155,6 +156,8 @@ type OfAlike = (Rc<Group>, Option<Rc<Customs>>, Rc<Known>);
 /// See the fields; most of them are the business of [`super::matching`].
 #[derive(Default)]
 pub struct Styles {
+    /// What is drawn by lot in this page, by what it is drawn for.
+    lots: std::hash::RandomState,
     /// The tree, the states, the sheets and the window these are for.
     pub(super) of: (u64, u64, u64, u32, u32),
     /// See [`sheets::Sheets::whole`].
@@ -563,7 +566,12 @@ pub fn turned(vm: &mut Vm) -> Option<Vec<NodeId>> {
 pub fn faces(vm: &mut Vm, doc: NodeId) -> Vec<Rc<Rule>> {
     fresh(vm);
     let all = rules_of(vm, doc);
-    all.iter().flat_map(|r| r.faces.iter().cloned()).collect()
+    let mut all: Vec<(u32, Rc<Rule>)> = all
+        .iter()
+        .flat_map(|ix| ix.faces.iter().map(|(l, r)| (ix.rank(*l), r.clone())))
+        .collect();
+    all.sort_by_key(|r| r.0);
+    all.into_iter().map(|r| r.1).collect()
 }
 /// The `@font-feature-values` rules in force in a document.
 pub fn font_features(vm: &mut Vm, doc: NodeId) -> Vec<Rc<Rule>> {
@@ -576,12 +584,12 @@ pub fn font_features(vm: &mut Vm, doc: NodeId) -> Vec<Rc<Rule>> {
 pub fn position_try(vm: &mut Vm, doc: NodeId, name: &str) -> Option<Rc<Rule>> {
     fresh(vm);
     let all = rules_of(vm, doc);
-    all.iter().rev().find_map(|r| r.tries.get(name).cloned())
+    index::ruling(&all, |r| r.tries.get(name))
 }
 /// The `@counter-style` rule with a name that is in force in a document.
 pub fn counter_style(vm: &mut Vm, doc: NodeId, name: &str) -> Option<Rc<Rule>> {
     let all = rules_of(vm, doc);
-    all.iter().rev().find_map(|r| r.counts.get(name).cloned())
+    index::ruling(&all, |r| r.counts.get(name))
 }
 /// The number of what the sheets and the window are now.
 pub fn sheets_now(vm: &mut Vm) -> (u64, u32, u32) {
@@ -811,6 +819,9 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
             true => Raw::Inherit,
             false => Raw::Initial,
         };
+    }
+    if k.1 != 0 && is_of_letters(props::long(p).name) && is_painted_over(vm, k.1) {
+        return Raw::Inherit;
     }
     let names = same_side(vm, k, p);
     let mut all = found(&group.hits, &names);
@@ -1042,6 +1053,7 @@ fn put_in_here(
     let by = Here {
         vm,
         k,
+        name: props::name(p),
         by: By::Property(of),
         look: &mut look,
     };
@@ -1109,6 +1121,8 @@ enum By<'a> {
 struct Here<'a> {
     vm: &'a mut Vm,
     k: Key,
+    /// The property as it is written, for what is drawn by lot.
+    name: &'a str,
     by: By<'a>,
     /// The custom properties.
     look: &'a mut dyn FnMut(&str) -> Look,
@@ -1156,6 +1170,18 @@ impl fill::Source for Here<'_> {
     fn start(&mut self, name: &str) -> (Option<Rc<str>>, bool) {
         let known = registered(self.vm, self.k);
         (known.start(name), known.inherits(name))
+    }
+    fn draw(&mut self, lot: &fill::Lot) -> f64 {
+        use std::hash::BuildHasher;
+        let element = lot.element.then_some(self.k);
+        let property = lot.property.then_some(self.name);
+        let lots = &styles(self.vm).lots;
+        let n = lots.hash_one((lot, element, property));
+        // As many bits as the fraction has room for.
+        (n >> 12) as f64 / (1u64 << 52) as f64
+    }
+    fn made(&mut self, name: &str) -> Option<Rc<fill::Made>> {
+        made(self.vm, self.k, name)
     }
     fn attribute(&mut self, name: &str) -> Option<String> {
         let dom = &page(self.vm).dom;
@@ -1212,6 +1238,33 @@ impl fill::Source for Here<'_> {
         list.is_some_and(|q| media::matches(&[q], &screen, &|_| None))
     }
 }
+/// A function of the page with what it says at an element.
+fn made(vm: &mut Vm, k: Key, name: &str) -> Option<Rc<fill::Made>> {
+    let f = super::matching::function(vm, k.0, name)?;
+    let What::Function { takes, returns, .. } = &f.rule.what else {
+        return None;
+    };
+    let mut says = Vec::new();
+    for (around, rule) in &f.says {
+        let holds = |a: &Rc<[Rc<Rule>]>| containers::hold(vm, a, k.0, k.1 != 0);
+        if !around.as_ref().is_none_or(holds) {
+            continue;
+        }
+        let Some(body) = rule.what.body() else {
+            continue;
+        };
+        let body = body.get();
+        says.extend(body.list.iter().filter_map(|d| match &d.name {
+            Name::Custom(n) => Some((n.clone(), d.val.shown().into())),
+            Name::Long(_) => None,
+        }));
+    }
+    Some(Rc::new(fill::Made {
+        takes: takes.clone(),
+        returns: returns.clone(),
+        says,
+    }))
+}
 /// Many elements come to the same text once all is put in.
 fn read_filled(vm: &mut Vm, p: Prop, text: String) -> Option<Rc<decl::Set>> {
     if text.len() > READ.1 {
@@ -1230,7 +1283,7 @@ fn read_filled(vm: &mut Vm, p: Prop, text: String) -> Option<Rc<decl::Set>> {
     set
 }
 /// The names that lead to the same side of a box as this one does.
-fn same_side(vm: &mut Vm, k: Key, p: u16) -> Vec<Name> {
+pub(super) fn same_side(vm: &mut Vm, k: Key, p: u16) -> Vec<Name> {
     if props::group(p).is_none() {
         return vec![Name::Long(p)];
     }
@@ -1273,6 +1326,7 @@ pub fn says(vm: &mut Vm, k: Key, cond: &super::media::Cond, env: &Env) -> bool {
     let mut here = Here {
         vm,
         k,
+        name: "",
         by: By::Env(env),
         look: &mut look,
     };
@@ -1300,11 +1354,16 @@ fn registered(vm: &mut Vm, k: Key) -> Rc<Known> {
 /// the last one.
 fn known_in(vm: &mut Vm, doc: NodeId) -> Known {
     let mut all = styles(vm).registered.clone();
-    for run in rules_of(vm, doc).iter().rev() {
-        for r in run.registered.iter().rev() {
-            if all.iter().all(|a| a.name != r.name) {
-                all.push(r.clone());
-            }
+    let runs = rules_of(vm, doc);
+    let of_run = |ix: &'_ Rc<Index>| {
+        let ranked = ix.registered.iter().map(|(l, r)| (ix.rank(*l), r.clone()));
+        ranked.collect::<Vec<_>>()
+    };
+    let mut said: Vec<(u32, Registered)> = runs.iter().flat_map(of_run).collect();
+    said.sort_by_key(|r| r.0);
+    for (_, r) in said.into_iter().rev() {
+        if all.iter().all(|a| a.name != r.name) {
+            all.push(r);
         }
     }
     let env = plain_env(vm, doc);
@@ -1733,6 +1792,7 @@ fn own_customs(
                 Some(v) => match (Here {
                     vm: &mut *vm,
                     k,
+                    name: &n,
                     by: By::Env(env),
                     look: &mut look,
                 })
@@ -1943,6 +2003,24 @@ pub fn custom_shown(vm: &mut Vm, k: Key, name: &str) -> String {
         dark: b.dark,
     };
     compute::colors(&v, &around)
+}
+/// The type of a custom property, where it has one.
+pub(super) fn syntax_of(vm: &mut Vm, k: Key, name: &str) -> Option<String> {
+    Some(registered(vm, k).find(name)?.syntax.clone())
+}
+/// The custom properties whose values have others between them.
+pub(super) fn typed_names(vm: &mut Vm, k: Key) -> Vec<Rc<str>> {
+    let known = registered(vm, k);
+    let typed = known.list.iter().filter(|r| !r.is_open());
+    typed.map(|r| r.name.as_str().into()).collect()
+}
+/// A value that was worked out already, as computed ones are written.
+pub(super) fn custom_written(vm: &mut Vm, k: Key, name: &str, v: &Rc<str>) -> Rc<str> {
+    let syntax = syntax_of(vm, k, name).unwrap_or_default();
+    match syntax.contains("<integer>") && !syntax.contains("<number>") {
+        true => typed(v, Is::Whole, &base(vm, k).env).into(),
+        false => v.clone(),
+    }
 }
 pub fn custom_names(vm: &mut Vm, k: Key) -> Vec<Rc<str>> {
     fresh(vm);
@@ -2221,6 +2299,11 @@ fn value_now(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
     }
     own_value(vm, k, p)
 }
+/// Whether a property says how large letters are and how far apart lines. Text
+/// that is only painted in another way stays where it is.
+fn is_of_letters(name: &str) -> bool {
+    name == "line-height" || name.starts_with("font-")
+}
 /// Whether a pseudo-element is no box, but text of the element that is painted
 /// in another way.
 fn is_painted_over(vm: &mut Vm, which: u16) -> bool {
@@ -2337,17 +2420,137 @@ fn by_outer_font(vm: &mut Vm, k: Key, p: u16, t: Rc<str>, own: &Env) -> Rc<str> 
 }
 /// A value as it was declared, where it takes nothing over any more.
 pub fn given(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
+    given_at(vm, k, p).0
+}
+/// The same with the element that it is said of.
+pub fn given_at(vm: &mut Vm, k: Key, p: u16) -> (Rc<str>, Key) {
     let mut at = k;
     loop {
         match raw(vm, at, p) {
-            Raw::Given(t, _) => return t,
+            Raw::Given(t, _) => return (t, at),
             Raw::Inherit => match above(vm, at) {
                 Some(u) => at = u,
-                None => return props::long(p).initial.into(),
+                None => return (props::long(p).initial.into(), at),
             },
-            Raw::Initial => return props::long(p).initial.into(),
+            Raw::Initial => return (props::long(p).initial.into(), at),
         }
     }
+}
+/// Whether something important has the last word on a property, whatever moves.
+pub(super) fn is_firm(vm: &mut Vm, k: Key, names: &[Name]) -> bool {
+    fresh(vm);
+    let all = found(&group(vm, k).hits, names);
+    all.last().is_some_and(|f| f.weight.0)
+}
+/// What a longhand comes to on an element without its animations, or if one of
+/// their keyframes had the last word. What a transformation does is told as it
+/// was said, as that says more of the way than where it leads.
+pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) -> Rc<str> {
+    fresh(vm);
+    let mut hits: Vec<Hit> = {
+        let group = group(vm, k);
+        group.hits.iter().filter(|h| !h.moved).cloned().collect()
+    };
+    let p = match p {
+        Name::Long(p) => *p,
+        Name::Custom(n) => {
+            hits.extend(said.map(|(_, source)| Hit {
+                source,
+                author: true,
+                depth: 0,
+                inline: false,
+                moved: true,
+                steps: 0,
+            }));
+            let up = above(vm, k).map(|u| customs(vm, u));
+            let (known, b) = (registered(vm, k), base(vm, k));
+            let none = HashSet::new();
+            let (all, _) = own_customs(vm, k, &hits, &known, up, &b.env, None, &none);
+            return all.get(n).unwrap_or_default();
+        }
+    };
+    let names = same_side(vm, k, p);
+    let mut all = found(&hits, &names);
+    if let Some((val, source)) = said {
+        all.push(Found {
+            weight: all.last().map_or(Weight::default(), |f| f.weight),
+            val,
+            source,
+            author: true,
+            inline: false,
+            layer: u32::MAX,
+            depth: 0,
+        });
+    }
+    let said = raw_of(vm, k, p, &names, &mut all);
+    come_to(vm, k, p, said)
+}
+/// The value of a longhand as a transition goes by it, and whether that is the
+/// color of the letters, whichever it is.
+pub(super) fn to_go_by(vm: &mut Vm, k: Key, p: &Name) -> (Rc<str>, bool) {
+    let p = match p {
+        Name::Long(p) => *p,
+        Name::Custom(n) => {
+            let by_letters = custom(vm, k, n).is_some_and(|t| &*t == "currentcolor");
+            return (custom_shown(vm, k, n).into(), by_letters);
+        }
+    };
+    let name = props::long(p).name;
+    if name == "transform" {
+        return (as_if(vm, k, &Name::Long(p), None), false);
+    }
+    if name.starts_with("min-") && &*given(vm, k, p) == "auto" {
+        return ("auto".into(), false);
+    }
+    let by_letters = name.ends_with("-color") && {
+        fresh(vm);
+        let names = same_side(vm, k, p);
+        let mut all = found(&group(vm, k).hits, &names);
+        let said = raw_of(vm, k, p, &names, &mut all);
+        matches!(said, Raw::Given(t, _) if t.eq_ignore_ascii_case("currentcolor"))
+    };
+    (value(vm, k, p), by_letters)
+}
+fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
+    let name = props::long(p).name;
+    let (t, from): (Rc<str>, Rc<str>) = match (said, above(vm, k)) {
+        (Raw::Inherit, Some(u)) => {
+            let v = value(vm, u, p);
+            return compute::inherited(vm, k, p, v);
+        }
+        (Raw::Given(t, base), _) => (t, base),
+        _ => (props::long(p).initial.into(), "".into()),
+    };
+    let b = base(vm, k);
+    let (up, outer) = outer_env(vm, k);
+    match name {
+        "font-size" => (super::value::number(compute::font_size(&t, &outer)) + "px").into(),
+        "font-weight" => {
+            let t = super::grammar::resolve_math(&t, &outer);
+            let outer = up.map_or(400.0, |b| b.weight);
+            super::value::number(compute::font_weight(&t, outer)).into()
+        }
+        "color" => {
+            let around = super::color::Around {
+                current: up.map_or(super::color::Around::NOBODY.current, |b| b.color),
+                dark: b.dark,
+            };
+            compute::colors(&t, &around).into()
+        }
+        "transform" => super::grammar::resolve_math(&t, &b.env).into(),
+        "display" | "math-depth" => t,
+        _ => {
+            let t = by_outer_font(vm, k, p, t, &b.env);
+            compute::value(vm, k, p, &t, &from, &b).into()
+        }
+    }
+}
+/// A value that was worked out already, as computed ones are written.
+pub(super) fn written(vm: &mut Vm, k: Key, p: u16, v: &str) -> Rc<str> {
+    let mut b = Base::clone(&base(vm, k));
+    b.zoom = 1.0;
+    let v = compute::within(p, v);
+    compute::value(vm, k, p, &v, "", &b).into()
 }
 /// The value by name, for native code.
 pub fn named(vm: &mut Vm, k: Key, name: &str) -> Rc<str> {

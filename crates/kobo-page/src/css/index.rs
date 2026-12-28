@@ -18,6 +18,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// An `@scope`, with selectors that say all they are about.
+pub struct Scope {
+    pub rule: Rc<Rule>,
+    pub start: Option<Rc<SelectorList>>,
+    pub end: Option<Rc<SelectorList>>,
+}
+pub type Scopes = Option<Rc<[Rc<Scope>]>>;
+/// Rules with a name, each with its layer.
+pub type Ranked = Vec<(u32, Rc<Rule>)>;
 /// One of the selectors of a rule.
 pub struct Entry {
     pub rule: Rc<Rule>,
@@ -29,7 +38,9 @@ pub struct Entry {
     /// See [`Rule::stamp`].
     pub stamp: u32,
     /// `@scope` rules around it, from the outside in.
-    pub scopes: Option<Rc<[Rc<Rule>]>>,
+    pub scopes: Scopes,
+    /// It is not for the root of its scope, which it does not speak of.
+    pub is_below: bool,
     /// What is asked about elements for it has the same answer whichever
     /// element `:scope` is.
     pub is_steady: bool,
@@ -158,6 +169,13 @@ fn needs(s: &Selector) -> [u32; 3] {
     out
 }
 
+/// A function that the page makes, with what it says on this screen.
+pub struct Function {
+    pub rule: Rc<Rule>,
+    pub layer: u32,
+    /// Its blocks, each with the `@container` rules around it.
+    pub says: Vec<(Around, Rc<Rule>)>,
+}
 pub struct Index {
     pub entries: Vec<Entry>,
     pub ids: QuickMap<u64, Vec<Candidate>>,
@@ -169,17 +187,19 @@ pub struct Index {
     pub host: Vec<Candidate>,
     pub slotted: Vec<Candidate>,
     pub parts: Vec<Candidate>,
-    pub registered: Vec<Registered>,
+    pub registered: Vec<(u32, Registered)>,
     /// `@font-face` rules.
-    pub faces: Vec<Rc<Rule>>,
+    pub faces: Ranked,
     /// What features of fonts are called, by `@font-feature-values`.
     pub features: Vec<Rc<Rule>>,
     /// `@position-try` rules by their names.
-    pub tries: HashMap<String, Rc<Rule>>,
+    pub tries: HashMap<String, Ranked>,
     /// The `@counter-style` rules.
-    pub counts: HashMap<String, Rc<Rule>>,
+    pub counts: HashMap<String, Ranked>,
     /// `@keyframes` by name.
-    pub frames: HashMap<String, Rc<Rule>>,
+    pub frames: HashMap<String, Ranked>,
+    /// `@function` by name, in their order.
+    pub functions: HashMap<String, Vec<Rc<Function>>>,
     /// Some of the rules are in `@container`.
     pub asks: bool,
     pub speaks: Speaks,
@@ -209,6 +229,7 @@ impl Default for Index {
             tries: HashMap::new(),
             counts: HashMap::new(),
             frames: HashMap::new(),
+            functions: HashMap::new(),
             asks: false,
             speaks: Speaks::default(),
             place: Cell::new(0),
@@ -310,7 +331,41 @@ pub fn number(all: &mut Vec<Rc<PseudoElement>>, p: &Rc<PseudoElement>) -> u16 {
 }
 
 /// Rules of one kind around another, from the outside in.
-type Around = Option<Rc<[Rc<Rule>]>>;
+fn in_scope(
+    all: &Scopes,
+    rule: &Rc<Rule>,
+    start: &Option<Rc<SelectorList>>,
+    end: &Option<Rc<SelectorList>>,
+) -> Scopes {
+    let mut start = start.as_ref().map(|l| rule.filled(l));
+    if all.is_some() {
+        start = start.map(|l| Rc::new(l.below_scope()));
+    }
+    let end = end.as_ref().map(|l| l.nested_in(None).below_scope());
+    let own = Rc::new(Scope {
+        rule: rule.clone(),
+        start,
+        end: end.map(Rc::new),
+    });
+    let all = all.iter().flat_map(|s| s.iter().cloned());
+    Some(all.chain([own]).collect())
+}
+fn add(to: &mut HashMap<String, Ranked>, name: &str, layer: usize, r: &Rc<Rule>) {
+    let all = to.entry(name.into()).or_default();
+    all.push((layer as u32, r.clone()));
+}
+/// The rule of a name that counts: the last one in the layer that counts most.
+pub fn ruling<'a>(
+    runs: &'a [Rc<Index>],
+    of: impl Fn(&'a Index) -> Option<&'a Ranked>,
+) -> Option<Rc<Rule>> {
+    let all = runs.iter().flat_map(|ix| {
+        let all = of(ix).into_iter().flatten();
+        all.map(|(layer, r)| (ix.rank(*layer), r))
+    });
+    all.max_by_key(|r| r.0).map(|r| r.1.clone())
+}
+pub type Around = Option<Rc<[Rc<Rule>]>>;
 fn with(all: &Around, more: &Rc<Rule>) -> Around {
     let all = all.iter().flat_map(|s| s.iter().cloned());
     Some(all.chain([more.clone()]).collect())
@@ -327,22 +382,22 @@ impl Builder<'_> {
         let named = |n: &str| self.named.get(n).cloned();
         media::matches(&m.borrow(), self.screen, &named)
     }
-    fn sheet(&mut self, s: &Rc<Sheet>, layer: usize, depth: u32) {
+    fn sheet(&mut self, s: &Rc<Sheet>, layer: usize, scopes: &Scopes, depth: u32) {
         if s.disabled.get() || depth > 32 || !self.holds(&s.media) {
             return;
         }
         let rules = s.rules().clone();
-        self.rules(&rules, layer, depth);
+        self.rules(&rules, layer, scopes, depth);
     }
     /// Rules may be nested as deep as a page likes, so the way is kept here.
-    fn rules(&mut self, rules: &Rules, layer: usize, depth: u32) {
-        let mut work = vec![(rules.clone(), 0, layer, None, None)];
+    fn rules(&mut self, rules: &Rules, layer: usize, scopes: &Scopes, depth: u32) {
+        let mut work = vec![(rules.clone(), 0, layer, scopes.clone(), None)];
         while let Some((rules, mut i, layer, scopes, containers)) = work.pop() {
             while i < rules.len() {
                 let r = rules[i].clone();
                 i += 1;
                 let mut inner = layer;
-                let mut within: Around = scopes.clone();
+                let mut within: Scopes = scopes.clone();
                 let mut asking: Around = containers.clone();
                 match &r.what {
                     What::Style { .. } => self.style(&r, &r, layer, &scopes, &containers),
@@ -357,7 +412,10 @@ impl Builder<'_> {
                         }
                     }
                     What::Import {
-                        layer: name, sheet, ..
+                        layer: name,
+                        sheet,
+                        scope,
+                        ..
                     } => {
                         let to = match name.as_deref() {
                             Some("") => self.layers.child(layer, ""),
@@ -365,7 +423,10 @@ impl Builder<'_> {
                             None => layer,
                         };
                         if let Some(s) = sheet.borrow().clone() {
-                            self.sheet(&s, to, depth + 1);
+                            if let Some([start, end]) = scope {
+                                within = in_scope(&scopes, &r, start, end);
+                            }
+                            self.sheet(&s, to, &within, depth + 1);
                         }
                     }
                     What::Media { media, .. } if !self.holds(media) => continue,
@@ -379,19 +440,30 @@ impl Builder<'_> {
                             self.layers.path(layer, n);
                         }
                     }
-                    What::Scope { .. } => {
-                        within = with(&scopes, &r);
+                    What::Scope { start, end, .. } => {
+                        within = in_scope(&scopes, &r, start, end);
                     }
-                    What::FontFace(_) => self.index.faces.push(r.clone()),
+                    What::FontFace(_) => self.index.faces.push((layer as u32, r.clone())),
                     What::FontFeatures { .. } => self.index.features.push(r.clone()),
                     What::PositionTry { name, .. } => {
-                        self.index.tries.insert(name.clone(), r.clone());
+                        add(&mut self.index.tries, name, layer, &r);
+                    }
+                    What::Function { name, rules, .. } => {
+                        let mut says = Vec::new();
+                        self.function(&rules.borrow().clone(), &None, 0, &mut says);
+                        let f = Rc::new(Function {
+                            rule: r.clone(),
+                            layer: layer as u32,
+                            says,
+                        });
+                        let all = self.index.functions.entry(name.clone());
+                        all.or_default().push(f);
                     }
                     What::CounterStyle { name, .. } => {
-                        self.index.counts.insert(name.borrow().clone(), r.clone());
+                        add(&mut self.index.counts, &name.borrow(), layer, &r);
                     }
                     What::Keyframes { name, .. } => {
-                        self.index.frames.insert(name.borrow().clone(), r.clone());
+                        add(&mut self.index.frames, &name.borrow(), layer, &r);
                     }
                     What::CustomMedia { name, fixed, media } => {
                         let now = match fixed {
@@ -407,13 +479,13 @@ impl Builder<'_> {
                         inherits,
                         initial,
                     } => {
-                        self.index.registered.retain(|p| p.name != *name);
-                        self.index.registered.push(Registered {
+                        let own = Registered {
                             name: name.clone(),
                             syntax: syntax.clone(),
                             inherits: *inherits,
                             initial: initial.clone(),
-                        });
+                        };
+                        self.index.registered.push((layer as u32, own));
                     }
                     What::Container { .. } => {
                         self.index.asks = true;
@@ -439,13 +511,47 @@ impl Builder<'_> {
             }
         }
     }
+    /// The blocks of a function that count here.
+    fn function(
+        &mut self,
+        rules: &Rules,
+        around: &Around,
+        depth: u32,
+        out: &mut Vec<(Around, Rc<Rule>)>,
+    ) {
+        // The reader lets no more into each other.
+        if depth > 64 {
+            return;
+        }
+        for r in rules {
+            let mut within = around.clone();
+            match &r.what {
+                What::Nested(_) => {
+                    out.push((around.clone(), r.clone()));
+                    continue;
+                }
+                What::Media { media, .. } if !self.holds(media) => continue,
+                What::Supports { holds: false, .. } => continue,
+                What::Media { .. } | What::Supports { .. } => {}
+                What::Container { .. } => {
+                    self.index.asks = true;
+                    within = with(around, r);
+                }
+                _ => continue,
+            }
+            if let Some(own) = r.what.rules() {
+                let own = own.borrow().clone();
+                self.function(&own, &within, depth + 1, out);
+            }
+        }
+    }
     /// `from` is the rule whose selectors count.
     fn style(
         &mut self,
         r: &Rc<Rule>,
         from: &Rc<Rule>,
         layer: usize,
-        scopes: &Around,
+        scopes: &Scopes,
         containers: &Around,
     ) {
         let list = match &from.what {
@@ -455,20 +561,28 @@ impl Builder<'_> {
                 None => return,
             },
         };
+        let speaks_of_it = |s: &Selector| s.uses(&|p| matches!(p, Piece::Scope));
+        let is_one = |s: &Selector| !s.parts.iter().any(|p| matches!(p, Piece::Comb(_)));
+        // One compound is just not for the root. What is asked of elements
+        // further out must be so within the scope.
+        let is_far = |s: &Selector| !is_one(s) && !speaks_of_it(s);
+        let list = match scopes.is_some() && list.all.iter().any(is_far) {
+            true => Rc::new(list.below_scope()),
+            false => list,
+        };
         for (i, s) in list.all.iter().enumerate() {
             if s.is_invalid() {
                 continue;
             }
             self.index.speaks.add(s);
             let mut is_steady = true;
-            let last = scopes.as_ref().and_then(|s| s.last());
-            if let Some(What::Scope { start, end, .. }) = last.map(|r| &r.what) {
-                let [start, end] = [start, end].map(|l| l.as_deref());
+            for one in scopes.iter().flat_map(|s| s.iter()) {
+                let [start, end] = [&one.start, &one.end].map(|l| l.as_deref());
                 let mut all = start.into_iter().chain(end).chain([&*list]);
-                is_steady = !all.any(asks_for_scope);
+                is_steady &= !all.any(asks_for_scope);
                 self.index.speaks.add_scope(s, start, end);
-                self.index.speaks.scoped |= !is_steady;
             }
+            self.index.speaks.scoped |= !is_steady;
             let entry = self.index.entries.len() as u32;
             let which = s.element().map_or(0, |p| number(self.pseudos, p));
             self.index.entries.push(Entry {
@@ -479,6 +593,7 @@ impl Builder<'_> {
                 layer: layer as u32,
                 stamp: r.stamp.get(),
                 scopes: scopes.clone(),
+                is_below: scopes.is_some() && is_one(s) && !speaks_of_it(s),
                 is_steady,
                 containers: containers.clone(),
                 marks: Cell::new(UNKNOWN),
@@ -502,7 +617,9 @@ impl Builder<'_> {
                 pick = Some(&mut ix.host);
             } else {
                 // `:is(:host, a)` may be about either.
-                if subject.iter().any(may_be_host) {
+                // So may one about the root of a scope.
+                let is_root = scopes.is_some() && speaks_of_it(s);
+                if is_root || subject.iter().any(may_be_host) {
                     ix.host.push(c);
                 }
                 for p in subject {
@@ -664,7 +781,7 @@ impl Tree {
             pseudos,
         };
         for s in sheets {
-            b.sheet(&s.0, 0, 0);
+            b.sheet(&s.0, 0, &None, 0);
         }
         let mut index = b.index;
         index.leads |= self.layers.all.len() > before;

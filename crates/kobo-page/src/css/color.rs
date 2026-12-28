@@ -1,6 +1,6 @@
 //! Colors: reading, mixing and writing them.
 
-use super::value::{is_math, number, Calc, Cur, Env, Kind};
+use super::value::{is_math, number, Calc, Cur, Env, Kind, COLOR_PARTS, PART};
 use kobo_dom::token::{Num, Tok, Token};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -70,8 +70,9 @@ pub enum Color {
     /// One made from the parts of another, `rgb(from red r g calc(b + 9))`:
     /// the function, the other color, and what comes after it.
     From(&'static str, Box<Color>, String),
-    /// Something with a part that only the element knows, kept as text.
-    Text(String),
+    /// One with sums among its parts, as text. The color it comes to is there
+    /// unless only the element can work them out.
+    Sums(String, Option<Rgba>),
 }
 
 /// What a color that is not a color by itself comes to.
@@ -79,6 +80,52 @@ pub enum Color {
 pub struct Around {
     pub current: Rgba,
     pub dark: bool,
+}
+impl Around {
+    /// For colors that no element has a say in any more.
+    pub const NOBODY: Around = Around {
+        current: Rgba {
+            space: Space::Rgb,
+            parts: [Some(0.0); 3],
+            alpha: Some(1.0),
+        },
+        dark: false,
+    };
+}
+/// So far on the way from one color to another. Those that are said in the old
+/// ways go there by their red, green and blue.
+pub fn on_the_way(a: Rgba, b: Rgba, t: f64) -> Rgba {
+    let space = match (a.space, b.space) {
+        (Rgb, Rgb) => Rgb,
+        _ => Oklab,
+    };
+    let mut out = between(a.to_mix(space), b.to_mix(space), t, "shorter");
+    out.alpha = out.alpha.map(|a| a.clamp(0.0, 1.0));
+    if space == Rgb && out.alpha == Some(0.0) {
+        // Nothing is left of the color.
+        out.parts = [Some(0.0); 3];
+    }
+    if space == Oklab {
+        out.parts[0] = out.parts[0].map(|l| l.clamp(0.0, 1.0));
+    }
+    out
+}
+/// Two colors put together, each as much of it as is to be seen of it.
+pub fn together(a: Rgba, b: Rgba) -> Rgba {
+    let space = if a.space == b.space { a.space } else { Srgb };
+    let (a, b) = (a.to(space), b.to(space));
+    let (x, y) = (a.alpha.unwrap_or(0.0), b.alpha.unwrap_or(0.0));
+    let alpha = (x + y).min(1.0);
+    let (p, q) = (a.values(), b.values());
+    let sum = |i: usize| match alpha {
+        0.0 => 0.0,
+        all => (p[i] * x + q[i] * y) / all,
+    };
+    Rgba {
+        space,
+        parts: [0, 1, 2].map(|i| Some(sum(i))),
+        alpha: Some(alpha),
+    }
 }
 
 fn rgb(n: u32) -> Rgba {
@@ -310,9 +357,16 @@ enum PartOf {
     Num(f64),
     Percent(f64),
 }
-/// The part that begins here. `Err` for one that only the element can work
-/// out.
-fn part(cur: &mut Cur, hue: bool) -> Option<Result<PartOf, ()>> {
+/// The part that begins here, and the sum it is told in, if it is one. `Err`
+/// for one that only the element can work out.
+fn part(cur: &mut Cur, hue: bool) -> Option<(Result<PartOf, ()>, Option<String>)> {
+    let sum = match cur.peek()? {
+        Token::Function(_) => Calc::read(&mut cur.clone(), None).map(|c| c.0.write()),
+        _ => None,
+    };
+    Some((part_alone(cur, hue)?, sum))
+}
+fn part_alone(cur: &mut Cur, hue: bool) -> Option<Result<PartOf, ()>> {
     let out = match cur.peek()? {
         Token::Ident(s) if s.eq_ignore_ascii_case("none") => PartOf::None,
         Token::Number(n) => PartOf::Num(n.value),
@@ -449,7 +503,7 @@ impl Color {
                 let on_black = (light + 0.05) / 0.05;
                 rgb(if on_white >= on_black { 0xFF_FFFF } else { 0 })
             }
-            Color::Text(_) => return None,
+            Color::Sums(_, c) => return *c,
         })
     }
     pub fn write(&self) -> String {
@@ -458,7 +512,7 @@ impl Color {
             Color::Known(c) => c.write(),
             Color::LightDark(b) => format!("light-dark({}, {})", b.0.write(), b.1.write()),
             Color::From(name, base, rest) => format!("{name}(from {} {rest})", base.write()),
-            Color::Text(s) => s.clone(),
+            Color::Sums(s, _) => s.clone(),
             Color::Contrast(c) => format!("contrast-color({})", c.write()),
             Color::Mix { space, hue, all } => {
                 let name = NAMED_SPACES
@@ -538,7 +592,6 @@ fn hex(s: &str) -> Option<Rgba> {
 /// `base` is there for a color that is made from another. It may lie outside of
 /// what a screen shows, and is as clear as that other where nothing is said.
 fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
-    let all = cur.toks;
     let mut space = match name {
         "rgb" | "rgba" => Rgb,
         "hsl" | "hsla" => Hsl,
@@ -563,6 +616,9 @@ fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
     let mut later = false;
     let mut percents = 0;
     let mut nones = false;
+    // The parts as they are said, for when there are sums among them.
+    let mut told: Vec<String> = Vec::new();
+    let mut has_sums = false;
     for (i, slot) in parts.iter_mut().enumerate() {
         if i > 0 {
             let comma = cur.take(&Token::Comma);
@@ -573,12 +629,12 @@ fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
                 return None;
             }
         }
-        let p = match part(&mut cur, is_hue(i))? {
-            Ok(p) => p,
-            Err(()) => {
-                later = true;
-                continue;
-            }
+        let (p, sum) = part(&mut cur, is_hue(i))?;
+        has_sums |= sum.is_some();
+        let Ok(p) = p else {
+            later = true;
+            told.push(sum?);
+            continue;
         };
         let scale = match (space, i) {
             (Rgb, _) => 255.0,
@@ -610,10 +666,15 @@ fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
                 }
             });
         }
+        let shown = slot.map(|n| match space {
+            Rgb => n.clamp(0.0, 255.0).round(),
+            _ => n,
+        });
+        told.push(sum.unwrap_or(shown.map_or("none".into(), number)));
     }
     if commas {
         let even = match space {
-            Rgb => percents == 0 || percents == 3,
+            Rgb => percents == 0 || percents == 3 || later,
             _ => percents == 2 || later,
         };
         if nones || !even {
@@ -630,9 +691,14 @@ fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
         if !cur.take(&sep) {
             return None;
         }
-        alpha = match part(&mut cur, false)? {
+        let (p, sum) = part(&mut cur, false)?;
+        has_sums |= sum.is_some();
+        alpha = match p {
             Ok(PartOf::None) if commas => return None,
-            Ok(PartOf::None) => None,
+            Ok(PartOf::None) => {
+                nones = true;
+                None
+            }
             Ok(PartOf::Num(n)) => Some(n),
             Ok(PartOf::Percent(p)) => Some(p / 100.0),
             Err(()) => {
@@ -640,15 +706,32 @@ fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
                 None
             }
         };
+        let shown = alpha.map_or("none".into(), |a| number(a.clamp(0.0, 1.0)));
+        match sum {
+            Some(s) => told.push(s),
+            None if shown != "1" => told.push(shown),
+            None => {}
+        }
         if !cur.done() {
             return None;
         }
     }
+    let is_old = matches!(space, Rgb | Hsl | Hwb);
+    let text = (later || has_sums && !is_old).then(|| {
+        let alpha = told.split_off(3).pop();
+        let alpha = alpha.map_or(String::new(), |a| format!(" / {a}"));
+        let body = told.join(" ") + &alpha;
+        match name {
+            "color" => format!("color({} {body})", name_of(space)),
+            _ => format!("{}({body})", name.trim_end_matches('a')),
+        }
+    });
+    let sums = |c: Option<Rgba>| match text {
+        Some(t) => Color::Sums(t, c),
+        None => Color::Known(c.expect("it is all known")),
+    };
     if later {
-        return Some(Color::Text(format!(
-            "{name}({})",
-            super::grammar::plain(all)
-        )));
+        return Some(sums(None));
     }
     let alpha = alpha.map(|a| a.clamp(0.0, 1.0));
     match space {
@@ -680,8 +763,10 @@ fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
         parts,
         alpha,
     };
-    // These two have always been turned into red, green and blue at once.
-    if matches!(space, Hsl | Hwb) {
+    // These two have always been turned into red, green and blue at once, but
+    // for the newer ones that leave a part open.
+    let is_open = parts.contains(&None) || alpha.is_none();
+    if matches!(space, Hsl | Hwb) && !is_open {
         let to = c.to(Srgb);
         if base.is_some() {
             return Some(Color::Known(to));
@@ -694,7 +779,13 @@ fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
             alpha: Some(alpha.unwrap_or(0.0)),
         }));
     }
-    Some(Color::Known(c))
+    Some(sums(Some(c)))
+}
+fn name_of(space: Space) -> &'static str {
+    let all = NAMED_SPACES.iter().chain(MIX_SPACES);
+    all.into_iter()
+        .find(|s| s.1 == space)
+        .map_or("srgb", |s| s.0)
 }
 
 /// The functions that take the parts of another color, with what they call
@@ -723,7 +814,18 @@ fn from_other(name: &str, mut cur: Cur) -> Option<Color> {
     let rest = &cur.toks[cur.at..];
     // Whether it can be read does not hang on the color it is made from.
     made_from(name, BLACK, rest)?;
-    let rest = super::grammar::plain(rest);
+    // In sums the names of parts have their place like any number.
+    let mut rest = rest.to_vec();
+    for t in &mut rest {
+        let named = match &t.t {
+            Token::Ident(w) => COLOR_PARTS.iter().find(|p| w.eq_ignore_ascii_case(p)),
+            _ => None,
+        };
+        if let Some(p) = named {
+            t.t = Token::Ident(format!("{PART}{p}").into());
+        }
+    }
+    let rest = super::grammar::plain(&rest).replace(PART, "");
     Some(Color::From(name, Box::new(base), rest))
 }
 /// The names of the parts are replaced by what the color has there, and then
@@ -741,29 +843,45 @@ fn made_from(name: &str, base: Rgba, rest: &[Tok]) -> Option<Rgba> {
     let base = match (name, base.space) {
         ("alpha", Rgb) => base.to(Srgb),
         ("alpha", _) => base,
-        _ => base.to(space),
+        _ => {
+            let mut there = base.to(space);
+            there.parts = there.parts.map(|p| Some(p.unwrap_or(0.0)));
+            base.leave_open(there)
+        }
     };
-    let known_as = |word: &str| {
+    let known_as = |word: &str, is_in_sum: bool| {
         let i = parts.iter().position(|p| word.eq_ignore_ascii_case(p));
         let part = match i {
             Some(i) => base.parts[i],
             None if word.eq_ignore_ascii_case("alpha") => base.alpha,
             None => return None,
         };
+        let Some(part) = part.or(is_in_sum.then_some(0.0)) else {
+            return Some(Token::Ident("none".into()));
+        };
         // Sums leave tiny rests behind that would only be read as noise.
-        Some((part.unwrap_or(0.0) * 1e10).round() / 1e10)
+        Some(Token::Number(Num {
+            value: (part * 1e10).round() / 1e10,
+            int: false,
+            signed: false,
+        }))
     };
     let mut toks = rest.to_vec();
+    let mut deep = 0;
     for t in &mut toks {
-        if let Some(value) = match &t.t {
-            Token::Ident(w) => known_as(w),
-            _ => None,
-        } {
-            t.t = Token::Number(Num {
-                value,
-                int: false,
-                signed: false,
-            });
+        let new = match &t.t {
+            Token::Ident(w) => known_as(w, deep > 0),
+            Token::Close(_) => {
+                deep -= 1;
+                None
+            }
+            other => {
+                deep += i32::from(other.closer().is_some());
+                None
+            }
+        };
+        if let Some(new) = new {
+            t.t = new;
         }
     }
     // Commas are the old way of writing, which has none of this.
@@ -781,7 +899,7 @@ fn made_from(name: &str, base: Rgba, rest: &[Tok]) -> Option<Rgba> {
         if !c.take(&Token::Delim('/')) {
             return None;
         }
-        let alpha = match part(&mut c, false)? {
+        let alpha = match part(&mut c, false)?.0 {
             Ok(PartOf::None) => None,
             Ok(PartOf::Num(n)) => Some(n.clamp(0.0, 1.0)),
             Ok(PartOf::Percent(p)) => Some((p / 100.0).clamp(0.0, 1.0)),
@@ -790,7 +908,7 @@ fn made_from(name: &str, base: Rgba, rest: &[Tok]) -> Option<Rgba> {
         return c.done().then_some(Rgba { alpha, ..base });
     }
     let made = match known(name, Cur::new(&toks), Some(&base))? {
-        Color::Known(c) => c,
+        Color::Known(c) | Color::Sums(_, Some(c)) => c,
         // A part that only the element can work out is taken as it is there.
         _ => return Some(base),
     };
@@ -854,9 +972,6 @@ fn mix(mut cur: Cur) -> Option<Color> {
             return None;
         }
     }
-    if all.iter().all(|c| c.1 == Some(0.0)) {
-        return None;
-    }
     Some(Color::Mix { space, hue, all })
 }
 fn blend(space: Space, hue: &str, all: &[(Rgba, Option<f64>)]) -> Option<Rgba> {
@@ -867,10 +982,11 @@ fn blend(space: Space, hue: &str, all: &[(Rgba, Option<f64>)]) -> Option<Rgba> {
     } else {
         0.0
     };
-    let shares: Vec<f64> = all.iter().map(|c| c.1.unwrap_or(rest)).collect();
+    let mut shares: Vec<f64> = all.iter().map(|c| c.1.unwrap_or(rest)).collect();
     let sum: f64 = shares.iter().sum();
     if sum == 0.0 {
-        return None;
+        // As much of one as of another, but nothing of it is seen.
+        shares.fill(1.0);
     }
     let mut so_far = all[0].0.to_mix(space);
     let mut weight = shares[0];
@@ -883,7 +999,7 @@ fn blend(space: Space, hue: &str, all: &[(Rgba, Option<f64>)]) -> Option<Rgba> {
         so_far.alpha = so_far.alpha.map(|a| a * sum / 100.0);
     }
     Some(match space {
-        Hsl | Hwb => so_far.to(Srgb),
+        Hsl | Hwb if !so_far.parts.contains(&None) && so_far.alpha.is_some() => so_far.to(Srgb),
         _ => so_far,
     })
 }
@@ -922,7 +1038,8 @@ fn between(a: Rgba, b: Rgba, t: f64, how: &str) -> Rgba {
         let v = x * wa * (1.0 - t) + y * wb * t;
         *out = Some(match alpha {
             Some(0.0) | None => v,
-            Some(a) => v / a,
+            // No color is there more than wholly.
+            Some(a) => v / a.min(1.0),
         });
     }
     Rgba {
@@ -1187,7 +1304,8 @@ impl Rgba {
             .filter(|_| matches!(space, Rgb | Srgb | Hsl | Hwb));
         let screen = || near.unwrap_or_else(|| times(&XYZ_SRGB, xyz).map(srgb_curve));
         let parts = match space {
-            Rgb => screen().map(|x| x * 255.0),
+            // A half that sums have made a hair less is still a half.
+            Rgb => screen().map(|x| (x * 255.0 * 1e9).round() / 1e9),
             Srgb => screen(),
             SrgbLinear => times(&XYZ_SRGB, xyz),
             DisplayP3 => times(&XYZ_P3, xyz).map(srgb_curve),
@@ -1222,12 +1340,15 @@ impl Rgba {
                     [h, min * 100.0, (1.0 - max) * 100.0]
                 } else {
                     let l = (max + min) / 2.0;
-                    let s = if d < 1e-9 || l <= 0.0 || l >= 1.0 {
+                    let s = if d < 1e-9 || l == 0.0 || l == 1.0 {
                         0.0
                     } else {
                         (max - l) / l.min(1.0 - l)
                     };
-                    [h, s * 100.0, l * 100.0]
+                    // Beyond what a screen shows it may be less than nothing,
+                    // which is so much of the color across.
+                    let h = if s < 0.0 { (h + 180.0) % 360.0 } else { h };
+                    [h, s.abs() * 100.0, l * 100.0]
                 }
             }
             Lab | Lch => {
@@ -1280,20 +1401,25 @@ impl Rgba {
     }
     /// For mixing, where a part that is missing stays so in a like space.
     fn to_mix(&self, space: Space) -> Rgba {
-        let mut out = self.to(space);
-        let light = |s: Space| matches!(s, Lab | Lch | Oklab | Oklch);
-        if light(self.space) && light(space) && self.parts[0].is_none() {
-            out.parts[0] = None;
-        }
-        let both_round = matches!(self.space, Lch | Oklch) && matches!(space, Lch | Oklch);
-        if both_round {
-            for i in 1..3 {
-                if self.parts[i].is_none() {
-                    out.parts[i] = None;
-                }
+        self.leave_open(self.to(space))
+    }
+    /// The same color elsewhere without the parts that are missing here and
+    /// mean the same there.
+    fn leave_open(&self, mut there: Rgba) -> Rgba {
+        let means = |s: Space| match s {
+            Hsl => ["hue", "chroma", "light"],
+            Hwb => ["hue", "white", "black"],
+            Lab | Oklab => ["light", "a", "b"],
+            Lch | Oklch => ["light", "chroma", "hue"],
+            _ => ["red", "green", "blue"],
+        };
+        for (part, means_here) in self.parts.iter().zip(means(self.space)) {
+            let same = means(there.space).iter().position(|m| *m == means_here);
+            if let (None, Some(i)) = (part, same) {
+                there.parts[i] = None;
             }
         }
-        out
+        there
     }
 
     pub fn write(&self) -> String {
@@ -1334,6 +1460,15 @@ impl Rgba {
             Lch => format!("lch({body})"),
             Oklab => format!("oklab({body})"),
             Oklch => format!("oklch({body})"),
+            Hsl | Hwb => {
+                let share = |i: usize| match i {
+                    0 => shown[0].clone(),
+                    i if shown[i] == "none" => shown[i].clone(),
+                    i => format!("{}%", shown[i]),
+                };
+                let name = if self.space == Hsl { "hsl" } else { "hwb" };
+                format!("{name}({} {} {}{tail})", share(0), share(1), share(2))
+            }
             s => {
                 let name = NAMED_SPACES
                     .iter()
@@ -1363,7 +1498,7 @@ pub fn parse(s: &str) -> Option<Color> {
 /// One whose parts hang on lengths, once those are known.
 pub fn parse_with(s: &str, env: &Env) -> Option<Color> {
     match parse(s)? {
-        Color::Text(t) => parse(&super::grammar::resolve_math(&t, env)),
+        Color::Sums(t, _) => parse(&super::grammar::resolve_math(&t, env)),
         c => Some(c),
     }
 }

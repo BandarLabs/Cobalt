@@ -6,6 +6,7 @@ use super::decl::{keepable, verbatim};
 use super::media::{self, Cond};
 use super::value::{self, close_of, tokens};
 use kobo_dom::token::{Tok, Token};
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -64,10 +65,23 @@ pub trait Source {
     fn asks(&mut self, _what: &str, _text: &str) -> bool {
         false
     }
+    /// A number from 0 to nearly 1, the same one whenever the same is asked.
+    fn draw(&mut self, _lot: &Lot) -> f64 {
+        0.0
+    }
     /// A function that the page has made.
     fn made(&mut self, _name: &str) -> Option<Rc<Made>> {
         None
     }
+}
+/// Who shares a number that is drawn: everybody who asks with the same name,
+/// or only the same element, property and place in its value.
+#[derive(Default, Debug, Hash)]
+pub struct Lot {
+    pub name: Option<String>,
+    pub element: bool,
+    pub property: bool,
+    pub index: Option<u32>,
 }
 impl<F: FnMut(&str) -> Look> Source for F {
     fn property(&mut self, name: &str) -> Look {
@@ -98,6 +112,11 @@ enum Which {
     Attribute,
     If,
     Inherit,
+    /// A name put together from parts.
+    Ident,
+    /// One of several values, and a number between two, drawn by lot.
+    Item,
+    Random,
     /// One that the page has made.
     Own,
 }
@@ -111,6 +130,9 @@ fn which(name: &str) -> Option<Which> {
         ("attr", Which::Attribute),
         ("if", Which::If),
         ("inherit", Which::Inherit),
+        ("ident", Which::Ident),
+        ("random-item", Which::Item),
+        ("random", Which::Random),
     ];
     let found = all.iter().find(|w| w.0.eq_ignore_ascii_case(name));
     found.map(|w| w.1)
@@ -145,6 +167,20 @@ pub fn is_good(src: &str, name: &str, args: &[Tok]) -> bool {
             arguments(args).is_some_and(|(a, _)| is_later(a) || asked_of(src, a).is_some())
         }
         Some(Which::If) => branches(args).is_some(),
+        Some(Which::Ident) => {
+            let alone = |t: &Tok| !matches!(t.t, Token::Open('{') | Token::Comma);
+            let is_one = split(args, &Token::Comma).len() == 1;
+            !trim(args).is_empty() && keepable(args) && is_one && args.iter().all(alone)
+        }
+        Some(Which::Item) => {
+            let all = split(args, &Token::Comma);
+            let good = |a: &&[Tok]| one_given(a).is_some();
+            all.len() > 1 && !trim(all[0]).is_empty() && all.iter().all(good)
+        }
+        Some(Which::Random) => {
+            let all = split(args, &Token::Comma);
+            (2..=4).contains(&all.len()) && all.iter().all(|a| !trim(a).is_empty() && keepable(a))
+        }
         Some(Which::Own) => given(args).is_some(),
     }
 }
@@ -250,17 +286,19 @@ fn given<'a, 's>(toks: &'a [Tok<'s>]) -> Option<Vec<&'a [Tok<'s>]>> {
     if trim(toks).is_empty() {
         return Some(Vec::new());
     }
-    let one = |part: &'a [Tok<'s>]| {
-        let part = trim(part);
-        match part.first()?.t {
-            Token::Open('{') => bare(part),
-            _ => {
-                let braces = split(part, &Token::Open('{')).len() > 1;
-                (!braces).then_some(part)
-            }
-        }
+    let all = split(toks, &Token::Comma).into_iter();
+    all.map(|part| one_given(part).filter(|p| !p.is_empty()))
+        .collect()
+}
+/// An argument without the braces that may be around it.
+fn one_given<'a, 's>(part: &'a [Tok<'s>]) -> Option<&'a [Tok<'s>]> {
+    let part = trim(part);
+    let inner = match part.first().map(|t| &t.t) {
+        Some(Token::Open('{')) => bare(part)?,
+        _ if split(part, &Token::Open('{')).len() > 1 => return None,
+        _ => part,
     };
-    split(toks, &Token::Comma).into_iter().map(one).collect()
+    keepable(inner).then_some(inner)
 }
 /// The parts between tokens that are not within brackets.
 pub fn split<'a, 's>(toks: &'a [Tok<'s>], at: &Token) -> Vec<&'a [Tok<'s>]> {
@@ -444,6 +482,8 @@ fn fetches(name: &str) -> bool {
 }
 /// How deep functions may stand in one another.
 const DEEP: usize = 64;
+/// How many functions of the page may be called for one value.
+const MANY: u32 = 4096;
 struct Filler<'s> {
     src: &'s mut dyn Source,
     circle: bool,
@@ -454,6 +494,19 @@ struct Filler<'s> {
     /// The first of them that leads back to itself, by its place there. None
     /// of those from there on comes to anything.
     round: Option<usize>,
+    /// How many times something was drawn for this value.
+    lots: u32,
+    calls: Calls,
+}
+/// The functions of the page a value is in, from the outermost on.
+#[derive(Clone)]
+struct Calls {
+    way: Vec<Rc<str>>,
+    /// How many more may be called for one value, as each may call others more
+    /// than once.
+    left: Rc<Cell<u32>>,
+    /// The first in the way that was called again from within.
+    again: Rc<Cell<usize>>,
 }
 impl<'s> Filler<'s> {
     fn new(src: &'s mut dyn Source) -> Filler<'s> {
@@ -463,6 +516,12 @@ impl<'s> Filler<'s> {
             told: false,
             attributes: Vec::new(),
             round: None,
+            lots: 0,
+            calls: Calls {
+                way: Vec::new(),
+                left: Rc::new(Cell::new(MANY)),
+                again: Rc::new(Cell::new(usize::MAX)),
+            },
         }
     }
     /// What cannot be put in is nothing, unless that ends more than this part.
@@ -509,11 +568,20 @@ impl<'s> Filler<'s> {
             done = (end + 1).min(toks.len());
             let name = &toks[i].t;
             i = done;
-            if kind == Which::If {
-                self.branch(text, args, depth, out)?;
-                continue;
+            match kind {
+                Which::If => {
+                    self.branch(text, args, depth, out)?;
+                    continue;
+                }
+                Which::Item => {
+                    self.item(text, args, depth, out)?;
+                    continue;
+                }
+                _ => {}
             }
             let (own, rest) = match (kind, name) {
+                (Which::Ident, _) => (self.ident(text, args, depth)?, None),
+                (Which::Random, _) => (self.random(text, args, depth)?, None),
                 (Which::Own, Token::Function(f)) => (self.call(f, text, args, depth)?, None),
                 _ => {
                     let (what, rest) = arguments(args).ok_or(Stop::Nothing)?;
@@ -554,13 +622,15 @@ impl<'s> Filler<'s> {
     ) -> Result<Look, Stop> {
         let is_whole = |t: &Tok| !matches!(&t.t, Token::Function(f) if is_later(f));
         let whole;
+        // Which property it is tells of an attribute that its name comes from.
+        let mut told = false;
         let (text, what) = if what.iter().all(is_whole) {
             (text, what.to_vec())
         } else {
             let inner = self.inner(text, what, depth);
             match self.part(inner)? {
                 None => return Ok(Look::Missing),
-                Some(t) => whole = t.0,
+                Some(t) => (whole, told) = t,
             }
             (&*whole, kobo_dom::token::all(&whole))
         };
@@ -577,13 +647,141 @@ impl<'s> Filler<'s> {
             return Ok(Look::Missing);
         };
         let is_custom = n.starts_with("--") && n.len() > 2;
-        Ok(match kind {
+        let look = match kind {
             Which::Var if is_custom => self.src.property(n),
             Which::Inherit if is_custom => self.src.further(n),
             // No part of the screen is covered here.
             Which::Env if n.starts_with("safe-area-inset-") => Look::Is("0px".into()),
             _ => Look::Missing,
+        };
+        Ok(match look {
+            Look::Is(v) if told => Look::Told(v),
+            look => look,
         })
+    }
+    /// The name that `ident()` puts together.
+    fn ident(&mut self, text: &str, args: &[Tok], depth: usize) -> Result<Look, Stop> {
+        let (whole, told) = self.inner(text, args, depth)?;
+        let whole = self.src.worked_out(&whole);
+        let mut name = String::new();
+        for t in kobo_dom::token::all(&whole) {
+            match &t.t {
+                Token::White => {}
+                Token::Ident(s) | Token::Str(s) => name.push_str(s),
+                Token::Number(n) if n.value.fract() == 0.0 => name += &value::number(n.value),
+                _ => return Err(Stop::Nothing),
+            }
+        }
+        if name.is_empty() {
+            return Err(Stop::Nothing);
+        }
+        let mut out = String::new();
+        kobo_dom::token::write_ident(&mut out, &name);
+        let out = out.into();
+        Ok(if told { Look::Told(out) } else { Look::Is(out) })
+    }
+    /// What is drawn for a key, from 0 to nearly 1, and whether the key has
+    /// something from an attribute in it. `None` for what is no key.
+    fn lot(&mut self, text: &str, key: &[Tok], depth: usize) -> Result<Option<(f64, bool)>, Stop> {
+        let key = one_given(key).ok_or(Stop::Nothing)?;
+        let (whole, told) = self.inner(text, key, depth)?;
+        let whole = self.src.worked_out(&whole);
+        let toks = tokens(&whole);
+        if let [f, Tok {
+            t: Token::Number(n),
+            ..
+        }] = &toks[..]
+        {
+            let fits = f.t.is_ident("fixed") && (0.0..=1.0).contains(&n.value);
+            return Ok(fits.then_some((n.value.min(1.0 - 1e-9), told)));
+        }
+        let mut lot = Lot::default();
+        for t in &toks {
+            let Token::Ident(w) = &t.t else {
+                return Ok(None);
+            };
+            let was = match &*w.to_ascii_lowercase() {
+                "auto" if toks.len() == 1 => {
+                    (lot.element, lot.property, lot.index) = (true, true, Some(self.lots));
+                    false
+                }
+                "element-scoped" => std::mem::replace(&mut lot.element, true),
+                "property-scoped" => std::mem::replace(&mut lot.property, true),
+                "property-index-scoped" => {
+                    lot.index = Some(self.lots);
+                    std::mem::replace(&mut lot.property, true)
+                }
+                n if n.starts_with("--") => lot.name.replace(w.to_string()).is_some(),
+                _ => return Ok(None),
+            };
+            if was {
+                return Ok(None);
+            }
+        }
+        if toks.is_empty() {
+            return Ok(None);
+        }
+        self.lots += 1;
+        Ok(Some((self.src.draw(&lot), told)))
+    }
+    /// Puts in one of the values of `random-item()`.
+    fn item(
+        &mut self,
+        text: &str,
+        args: &[Tok],
+        depth: usize,
+        out: &mut Built,
+    ) -> Result<(), Stop> {
+        let all = split(args, &Token::Comma);
+        let (key, items) = all.split_first().ok_or(Stop::Nothing)?;
+        let (at, told) = self.lot(text, key, depth)?.ok_or(Stop::Nothing)?;
+        let i = (at * items.len() as f64) as usize;
+        let one = items.get(i).and_then(|one| one_given(one));
+        let one = one.ok_or(Stop::Nothing)?;
+        let from = out.text.len();
+        self.put(text, one, depth + 1, out)?;
+        if told {
+            out.told.push(from..out.text.len());
+        }
+        Ok(())
+    }
+    /// A number between two others, or one of the steps from the first to the
+    /// second.
+    fn random(&mut self, text: &str, args: &[Tok], depth: usize) -> Result<Look, Stop> {
+        let mut all = split(args, &Token::Comma);
+        let begins_key = |a: &[Tok]| match trim(a).first().map(|t| &t.t) {
+            Some(Token::Ident(w)) => !w.eq_ignore_ascii_case("by"),
+            Some(Token::Open('{')) => true,
+            _ => false,
+        };
+        let key = begins_key(all[0]).then(|| all.remove(0));
+        let drawn = match key {
+            Some(key) => self.lot(text, key, depth)?,
+            None => self.lot("auto", &kobo_dom::token::all("auto"), depth)?,
+        };
+        let (at, mut told) = drawn.ok_or(Stop::Nothing)?;
+        let mut parts = Vec::new();
+        for a in &all {
+            let a = match trim(a) {
+                [by, rest @ ..] if parts.len() == 2 && by.t.is_ident("by") => trim(rest),
+                a => a,
+            };
+            let (t, from_attribute) = self.inner(text, a, depth)?;
+            told |= from_attribute;
+            parts.push(t);
+        }
+        let sum: Rc<str> = match &parts[..] {
+            [low, high] => {
+                format!("calc(({low}) + (max({high}, {low}) - ({low})) * {at})")
+            }
+            [low, high, step] => format!(
+                "min(max({high}, {low}), ({low}) + \
+                 round(down, (max({high}, {low}) - ({low}) + ({step})) * {at}, {step}))"
+            ),
+            _ => return Err(Stop::Nothing),
+        }
+        .into();
+        Ok(if told { Look::Told(sum) } else { Look::Is(sum) })
     }
     fn attribute(
         &mut self,
@@ -813,14 +1011,235 @@ impl<'s> Filler<'s> {
             (u == v || is_zero(a, u, v) || is_zero(b, v, u)) && sign.holds(a, b)
         }))
     }
-    fn call(
-        &mut self,
-        _name: &str,
-        _text: &str,
-        _args: &[Tok],
-        _depth: usize,
-    ) -> Result<Look, Stop> {
-        Ok(Look::Missing)
+    /// What a function of the page gives for these arguments.
+    fn call(&mut self, name: &str, text: &str, args: &[Tok], depth: usize) -> Result<Look, Stop> {
+        let args = given(args).ok_or(Stop::Nothing)?;
+        // One that calls itself, by whatever way, comes to nothing.
+        let again = self.calls.again.clone();
+        if let Some(i) = self.calls.way.iter().position(|c| **c == *name) {
+            again.set(again.get().min(i));
+            return Ok(Look::Circle);
+        }
+        let left = &self.calls.left;
+        left.set(left.get().checked_sub(1).ok_or(Stop::Nothing)?);
+        let Some(made) = self.src.made(name).filter(|m| args.len() <= m.takes.len()) else {
+            return Ok(Look::Missing);
+        };
+        let mut known: Vec<(Rc<str>, Given)> = Vec::new();
+        let starts = made.takes.iter();
+        let starts = starts
+            .map(|t| (t.name.clone(), t.instead.clone()))
+            .collect();
+        for (i, takes) in made.takes.iter().enumerate() {
+            let mut own = Given::Nothing;
+            if let Some(arg) = args.get(i) {
+                let inner = self.inner(text, arg, depth);
+                if let Some((t, told)) = self.part(inner)? {
+                    own = self.fits(&takes.syntax, &t, told);
+                }
+            }
+            if matches!(own, Given::Nothing) {
+                if let Some(t) = &takes.instead {
+                    own = Given::Later(t.clone(), takes.syntax.clone());
+                }
+            }
+            known.push((takes.name.clone(), own));
+        }
+        for (n, t) in &made.says {
+            known.retain(|k| k.0 != *n);
+            known.push((n.clone(), Given::Later(t.clone(), "*".into())));
+        }
+        let mut calls = self.calls.clone();
+        calls.way.push(name.into());
+        let mut frame = Frame {
+            around: &mut *self.src,
+            known,
+            starts,
+            way: Vec::new(),
+            round: None,
+            calls,
+            depth: depth + 1,
+            stop: None,
+        };
+        let look = frame.come_to(super::decl::RESULT);
+        // What nobody asks for may call the function again all the same.
+        let names: Vec<_> = frame.known.iter().map(|k| k.0.clone()).collect();
+        for name in names {
+            frame.come_to(&name);
+        }
+        if let Some(n) = frame.stop {
+            return Err(Stop::Needs(n));
+        }
+        let own = self.calls.way.len();
+        if again.get() <= own {
+            if again.get() == own {
+                again.set(usize::MAX);
+            }
+            return Ok(Look::Missing);
+        }
+        let own = match look {
+            Look::Is(t) => self.fits(&made.returns, &t, false),
+            Look::Told(t) => self.fits(&made.returns, &t, true),
+            _ => Given::Nothing,
+        };
+        Ok(match own {
+            Given::Is(t, true) => Look::Told(t),
+            Given::Is(t, false) => Look::Is(t),
+            _ => Look::Missing,
+        })
+    }
+    /// A value of a type as it is here.
+    fn fits(&mut self, syntax: &str, text: &str, told: bool) -> Given {
+        let read = match syntax.trim() {
+            "*" => Some(text.trim().to_string()),
+            s => self.src.typed(s, text),
+        };
+        read.map_or(Given::Nothing, |t| Given::Is(t.into(), told))
+    }
+}
+/// What is known of a name in a function.
+#[derive(Clone)]
+enum Given {
+    /// A value, and whether there is something from an attribute in it.
+    Is(Rc<str>, bool),
+    /// One of a type that nobody has asked for yet.
+    Later(Rc<str>, String),
+    Nothing,
+}
+/// A function that is being worked out: it knows its arguments and what it says
+/// itself, and of the rest what is known where it was called.
+struct Frame<'s> {
+    around: &'s mut dyn Source,
+    known: Vec<(Rc<str>, Given)>,
+    /// What its arguments are where nothing is given for them.
+    starts: Vec<(Rc<str>, Option<Rc<str>>)>,
+    /// The names that are being worked out, each because of the one before.
+    way: Vec<Rc<str>>,
+    /// The first of these that leads back to itself. None of those from there
+    /// on comes to anything.
+    round: Option<usize>,
+    calls: Calls,
+    depth: usize,
+    /// What has to be known before any of this can be.
+    stop: Option<Rc<str>>,
+}
+impl Frame<'_> {
+    fn come_to(&mut self, name: &str) -> Look {
+        let Some(at) = self.known.iter().position(|k| *k.0 == *name) else {
+            return match name.starts_with("--") {
+                true => self.around.property(name),
+                false => Look::Missing,
+            };
+        };
+        let (name, own) = self.known[at].clone();
+        let (text, syntax) = match own {
+            Given::Is(t, false) => return Look::Is(t),
+            Given::Is(t, true) => return Look::Told(t),
+            Given::Nothing => return Look::Missing,
+            Given::Later(t, s) => (t, s),
+        };
+        let here = self.way.len();
+        let depth = self.depth + here;
+        if let Some(i) = self.way.iter().position(|w| *w == name) {
+            self.round = Some(self.round.map_or(i, |r| r.min(i)));
+            return Look::Circle;
+        }
+        if depth > DEEP {
+            return Look::Missing;
+        }
+        self.way.push(name.clone());
+        let word = text.trim().to_ascii_lowercase();
+        let made = match &*word {
+            "initial" => Ok(None),
+            "inherit" | "unset" if &*name != super::decl::RESULT => {
+                match self.around.property(&name) {
+                    Look::Is(t) => Ok(Some((t.to_string(), false))),
+                    Look::Told(t) => Ok(Some((t.to_string(), true))),
+                    Look::Later(n) => Err(Stop::Needs(n)),
+                    _ => Ok(None),
+                }
+            }
+            _ => {
+                let calls = self.calls.clone();
+                let mut filler = Filler::new(self);
+                filler.calls = calls;
+                let toks = kobo_dom::token::all(&text);
+                let inner = filler.inner(&text, &toks, depth);
+                let went_round = filler.circle;
+                let inner = filler.part(inner);
+                inner.map(|t| t.filter(|_| !went_round))
+            }
+        };
+        self.way.pop();
+        let in_circle = self.round.is_some_and(|r| r <= here);
+        let is_first = self.round == Some(here);
+        if is_first {
+            self.round = None;
+        }
+        let own = match made {
+            Err(Stop::Needs(n)) => {
+                self.stop.get_or_insert(n.clone());
+                return Look::Later(n);
+            }
+            Ok(Some((t, told))) if !in_circle => {
+                let read = match syntax.trim() {
+                    "*" => Some(t.trim().to_string()),
+                    s => self.around.typed(s, &t),
+                };
+                read.map_or(Given::Nothing, |t| Given::Is(t.into(), told))
+            }
+            _ => Given::Nothing,
+        };
+        let look = match &own {
+            Given::Is(t, false) => Look::Is(t.clone()),
+            Given::Is(t, true) => Look::Told(t.clone()),
+            _ if in_circle && !is_first => return Look::Circle,
+            _ => Look::Missing,
+        };
+        self.known[at].1 = own;
+        look
+    }
+}
+impl Source for Frame<'_> {
+    fn property(&mut self, name: &str) -> Look {
+        self.come_to(name)
+    }
+    /// What is further out is where the function was called.
+    fn further(&mut self, name: &str) -> Look {
+        self.around.property(name)
+    }
+    fn start(&mut self, name: &str) -> (Option<Rc<str>>, bool) {
+        match self.known.iter().any(|k| *k.0 == *name) {
+            true => {
+                let start = self.starts.iter().find(|s| *s.0 == *name);
+                (start.and_then(|s| s.1.clone()), true)
+            }
+            false => self.around.start(name),
+        }
+    }
+    fn attribute(&mut self, name: &str) -> Option<String> {
+        self.around.attribute(name)
+    }
+    fn read(&mut self, name: &str, text: &str) -> Option<String> {
+        match self.known.iter().any(|k| *k.0 == *name) {
+            true => Some(text.trim().into()),
+            false => self.around.read(name, text),
+        }
+    }
+    fn typed(&mut self, syntax: &str, text: &str) -> Option<String> {
+        self.around.typed(syntax, text)
+    }
+    fn worked_out(&mut self, text: &str) -> String {
+        self.around.worked_out(text)
+    }
+    fn asks(&mut self, what: &str, text: &str) -> bool {
+        self.around.asks(what, text)
+    }
+    fn draw(&mut self, lot: &Lot) -> f64 {
+        self.around.draw(lot)
+    }
+    fn made(&mut self, name: &str) -> Option<Rc<Made>> {
+        self.around.made(name)
     }
 }
 /// Whether what a condition asks about the custom properties of an element is

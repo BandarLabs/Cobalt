@@ -124,8 +124,8 @@ const NAMED: &[(&str, &str)] = &[
         "linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier( <number> , <number> , <number> , <number> ) | steps( <integer1> [ , [ jump-start | jump-end | jump-none | jump-both | start | end ] ]? ) | linear( [ <number> && <percent>{0,2} ]# )",
     ),
     ("shadow", "<color>? && [ <length>{2} <length+>? <length>? ]"),
-    ("box-shadow", "<color>? && [ <length>{2} <length+>? <length>? ] && inset?"),
-    ("text-shadow", "<color>? && <length>{2,3}"),
+    ("box-shadow", "<color>? && [ <length>{2} [ <length+> <length>? ]? ] && inset?"),
+    ("text-shadow", "<color>? && [ <length>{2} <length+>? ]"),
     (
         "transform",
         "matrix( <number># ) | matrix3d( <number># ) | translate( <lp> [ , <lp> ]? ) | translateX( <lp> ) | translateY( <lp> ) | translateZ( <length> ) | translate3d( <lp> , <lp> , <length> ) | scale( <np>#{1,2} ) | scaleX( <np> ) | scaleY( <np> ) | scaleZ( <np> ) | scale3d( <np>#{3} ) | rotate( <angle0> ) | rotateX( <angle0> ) | rotateY( <angle0> ) | rotateZ( <angle0> ) | rotate3d( <number> , <number> , <number> , <angle0> ) | skew( <angle0> [ , <angle0> ]? ) | skewX( <angle0> ) | skewY( <angle0> ) | perspective( none | <length+> )",
@@ -632,6 +632,24 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             }
             _ if k == "ap" => numeric(cur, &[Angle, Percent], None, false),
             _ => numeric(cur, &[Angle], None, false),
+        },
+        "style-name" => match &*cur.word()? {
+            "none" => None,
+            _ => kind("ident", cur),
+        },
+        "slant" => {
+            if let Token::Dimension(n, u) = cur.peek()? {
+                let turn =
+                    super::value::unit(u).map_or(0.0, |u| n.value * super::value::canonical(u.0).1);
+                if turn.abs() > 90.0 {
+                    return None;
+                }
+            }
+            kind("angle0", cur)
+        }
+        "language-tag" => match cur.peek()? {
+            Token::Str(s) if s.is_ascii() && (1..=4).contains(&s.len()) => kind("string", cur),
+            _ => None,
         },
         "time" => numeric(cur, &[Time], None, false),
         "time+" => numeric(cur, &[Time], zero, false),

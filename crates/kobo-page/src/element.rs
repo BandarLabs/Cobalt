@@ -34,6 +34,7 @@ pub static ELEMENT: Interface = Interface {
         rw("className", reflect, set_reflect).with(1),
         rw("slot", reflect, set_reflect).with(2).unscopable(),
         rw("classList", class_list, set_class_list),
+        rw("part", part_list, set_part),
         ro("attributes", attributes),
         ro("children", children),
         ro("firstElementChild", child_element).with(0),
@@ -711,6 +712,13 @@ fn class_list(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn set_class_list(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::forward(vm, c, "classList", "value")
+}
+fn part_list(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let slot = page(vm).slots.part_list;
+    token_list(vm, c, "part", slot)
+}
+fn set_part(vm: &mut Vm, c: &Call) -> Res<Value> {
+    crate::idl::forward(vm, c, "part", "value")
 }
 fn this_tokens(vm: &mut Vm, c: &Call) -> Res<u32> {
     match vm.page_thing(c.this) {

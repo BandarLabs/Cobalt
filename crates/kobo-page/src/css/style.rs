@@ -62,7 +62,9 @@ descriptors! {
     PAGE_DESCRIPTORS "CSSPageDescriptors" 0 PAGE_NAMES;
     FONT_FACE_DESCRIPTORS "CSSFontFaceDescriptors" 1 FONT_FACE_NAMES;
     POSITION_DESCRIPTORS "CSSPositionTryDescriptors" 2 POSITION_NAMES;
+    FUNCTION_DESCRIPTORS "CSSFunctionDescriptors" 3 FUNCTION_NAMES;
 }
+const FUNCTION_NAMES: &[&str] = &[super::decl::RESULT];
 const PAGE_NAMES: &[&str] = &[
     "margin",
     "margin-top",
@@ -151,6 +153,7 @@ pub fn install(vm: &mut Vm) {
         &PAGE_DESCRIPTORS,
         &FONT_FACE_DESCRIPTORS,
         &POSITION_DESCRIPTORS,
+        &FUNCTION_DESCRIPTORS,
     ] {
         crate::idl::install(vm, i);
     }
@@ -297,7 +300,8 @@ fn all_names() -> Vec<String> {
 }
 fn named(data: u32) -> &'static str {
     if data & FEW != 0 {
-        let list = [PAGE_NAMES, FONT_FACE_NAMES, POSITION_NAMES][data as usize >> 8 & 3];
+        let list = [PAGE_NAMES, FONT_FACE_NAMES, POSITION_NAMES, FUNCTION_NAMES];
+        let list = list[data as usize >> 8 & 3];
         return list[data as usize & 0xFF];
     }
     let i = data as u16;
@@ -434,7 +438,7 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     let Some(which) = which.filter(|_| cascade::is_styled(vm, *n)) else {
         return String::new();
     };
-    super::motion::look(vm);
+    super::moving::asked(vm, (*n, which));
     // Styles that ask how large a box is are known once it is laid out.
     let mut has_asked = false;
     let mut ask = |vm: &mut Vm| {
@@ -448,7 +452,14 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     ask(vm);
     let k = (*n, which);
     if name.starts_with("--") {
-        return cascade::custom_shown(vm, k, name);
+        let now = match super::moving::is_any(vm) {
+            true => super::moving::now(vm, k, &Name::Custom(name.into())),
+            false => None,
+        };
+        return match now {
+            Some(v) => v.to_string(),
+            None => cascade::custom_shown(vm, k, name),
+        };
     }
     let mut v = computed(vm, k, name).unwrap_or_default();
     // It may be the first value of the page that is a share of a container.
@@ -456,9 +467,32 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
         v = computed(vm, k, name).unwrap_or_default();
     }
     match props::find(name) {
-        Some(Property::Long(i)) => used(vm, k, props::long(i).name, &v).unwrap_or(v),
+        Some(Property::Long(i)) if !super::moving::is_any(vm) => {
+            used(vm, k, props::long(i).name, &v).unwrap_or(v)
+        }
+        Some(Property::Long(i)) => {
+            let i = physical_of(vm, k, i);
+            let name = props::long(i).name;
+            match super::moving::now(vm, k, &Name::Long(i)) {
+                // The layout has only seen where it ends, but knows best what
+                // a word comes to.
+                Some(v) if is_size(name) && v.contains(|c: char| c.is_ascii_digit()) => {
+                    share_of_around(vm, k, name, &v).unwrap_or(v.to_string())
+                }
+                now => {
+                    let v = now.map_or(v, |v| v.to_string());
+                    used(vm, k, name, &v).unwrap_or(v)
+                }
+            }
+        }
         _ => v,
     }
+}
+/// The longhand for a side of the box that a logical one is about.
+pub(super) fn physical_of(vm: &mut Vm, k: cascade::Key, p: u16) -> u16 {
+    let m = cascade::base(vm, k).mode;
+    let from_far = m.right_to_left != m.upward;
+    props::physical(p, m.vertical, m.block_from_far, from_far)
 }
 /// What the styles come to, whatever the layout made of it.
 pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<String> {
@@ -469,22 +503,160 @@ pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Strin
         Property::Long(i) => cascade::value(vm, k, i).to_string(),
         Property::Short(i) => {
             let longs = props::longs_of(i).iter();
-            let vals: Vec<Val> = longs
-                .map(|l| Val::Text(cascade::value(vm, k, *l)))
-                .collect();
+            let moves = super::moving::is_any(vm);
+            let mut one = |l: u16| {
+                let l = if moves { physical_of(vm, k, l) } else { l };
+                let now = if moves {
+                    super::moving::now(vm, k, &Name::Long(l))
+                } else {
+                    None
+                };
+                now.unwrap_or_else(|| cascade::value(vm, k, l))
+            };
+            let vals: Vec<Val> = longs.map(|l| Val::Text(one(*l))).collect();
             let vals: Vec<&Val> = vals.iter().collect();
             put_together(i, &vals)
         }
     })
 }
+fn is_size(name: &str) -> bool {
+    matches!(
+        name,
+        "width" | "height" | "left" | "right" | "top" | "bottom"
+    ) || name.starts_with("margin-")
+        || name.starts_with("padding-")
+}
+/// A size with percentages in pixels, by the box around it.
+fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    let is_size = matches!(
+        name,
+        "width" | "height" | "left" | "right" | "top" | "bottom"
+    ) || name.starts_with("margin-")
+        || name.starts_with("padding-");
+    if k.1 != 0 || !is_size || !v.contains('%') || !crate::layout::is_there(page(vm)) {
+        return None;
+    }
+    crate::layout::refresh_for_script(vm);
+    let b = crate::layout::element(page(vm), k.0)?;
+    let around = match b.container {
+        Some(c) => crate::layout::element(page(vm), c)?.content,
+        None => crate::layout::viewport(page(vm)),
+    };
+    let whole = match name {
+        "height" | "top" | "bottom" => around.height,
+        _ => around.width,
+    };
+    let env = cascade::base(vm, k).env;
+    super::compute::share(v, &env, whole).map(|n| number(n) + "px")
+}
+/// How far a box that is put somewhere is from the sides of what it is put in.
+/// Scripts are told that in place of percentages and of `auto`.
+fn inset(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    let is_open = v == "auto" || v.contains('%');
+    if !is_open || k.1 != 0 || !crate::layout::is_there(page(vm)) {
+        return None;
+    }
+    let name = props::long(physical_of(vm, k, props::id(name))).name;
+    let is_down = matches!(name, "top" | "bottom");
+    let other = match name {
+        "top" => "bottom",
+        "bottom" => "top",
+        "left" => "right",
+        _ => "left",
+    };
+    let position = cascade::named(vm, k, "position");
+    let is_lifted = matches!(&*position, "absolute" | "fixed");
+    if &*position == "static" || (&*position == "sticky" && v == "auto") {
+        return None;
+    }
+    crate::layout::refresh_for_script(vm);
+    let b = crate::layout::element(page(vm), k.0)?;
+    let mut around = b.container;
+    if &*position == "sticky" {
+        while let Some(c) = around {
+            if &*cascade::named(vm, (c, 0), "overflow-x") != "visible" {
+                break;
+            }
+            around = crate::layout::element(page(vm), c)?.container;
+        }
+    }
+    let env = cascade::base(vm, k).env;
+    let pixels = |vm: &mut Vm, k, name: &str| -> f64 {
+        super::compute::share(&cascade::named(vm, k, name), &env, 0.0).unwrap_or(0.0)
+    };
+    // Where the box around it starts and ends: within its edge for one that is
+    // lifted out, and within its padding for the others.
+    let mut is_of_any_height = false;
+    let [start, end] = match around {
+        None => {
+            let all = crate::layout::viewport(page(vm));
+            [0.0, if is_down { all.height } else { all.width }]
+        }
+        Some(c) => {
+            let outer = crate::layout::element(page(vm), c)?;
+            let r = outer.border;
+            is_of_any_height =
+                !is_lifted && is_down && &*cascade::named(vm, (c, 0), "height") == "auto";
+            match is_down {
+                _ if !is_lifted => {
+                    let c = outer.content;
+                    [0.0, if is_down { c.height } else { c.width }]
+                }
+                true => [
+                    r.y + pixels(vm, (c, 0), "border-top-width"),
+                    r.y + r.height - pixels(vm, (c, 0), "border-bottom-width"),
+                ],
+                false => [
+                    r.x + pixels(vm, (c, 0), "border-left-width"),
+                    r.x + r.width - pixels(vm, (c, 0), "border-right-width"),
+                ],
+            }
+        }
+    };
+    if v != "auto" && !is_of_any_height {
+        let n = super::compute::share(v, &env, end - start)?;
+        return Some(number(n) + "px");
+    }
+    if !is_lifted {
+        // It is moved from where it would be, by the other side if by any.
+        let by = cascade::named(vm, k, other);
+        let by = match &*by {
+            "auto" => 0.0,
+            _ if is_of_any_height && by.contains('%') => 0.0,
+            by => super::compute::share(by, &env, end - start)?,
+        };
+        return Some(number(0.0 - by) + "px");
+    }
+    let edge = pixels(vm, k, &format!("margin-{name}"));
+    let n = match name {
+        "top" => b.border.y - start,
+        "left" => b.border.x - start,
+        "bottom" => end - b.border.y - b.border.height,
+        _ => end - b.border.x - b.border.width,
+    };
+    let scrolled = around.and_then(|c| Some(crate::layout::own(page(vm))?.scrolled_by(c)));
+    let [x, y] = scrolled.unwrap_or_default().map(f64::from);
+    let by = if is_down { y } else { x };
+    let by = if name == "top" || name == "left" {
+        by
+    } else {
+        -by
+    };
+    Some(number(n - edge + by) + "px")
+}
 /// What the layout made of a size: scripts have always been told that instead
 /// of what the styles ask for, where there is a box.
 fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    if matches!(name, "top" | "right" | "bottom" | "left") || name.starts_with("inset-") {
+        return inset(vm, k, name, v);
+    }
     let across = matches!(name, "width" | "inline-size");
     let size = across || matches!(name, "height" | "block-size");
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
     let open = edge && (v.contains('%') || v.contains("calc("));
-    if k.1 != 0 || !(size || open) || !crate::layout::is_there(page(vm)) {
+    // What a box is turned and seen around is told by how large it is.
+    let is_middle = matches!(name, "transform-origin" | "perspective-origin") && v.contains('%');
+    if k.1 != 0 || !(size || open || is_middle) || !crate::layout::is_there(page(vm)) {
         return None;
     }
     let display = cascade::named(vm, k, "display");
@@ -504,6 +676,20 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     }
     if &*display == "inline" && !is_replaced(vm, k.0) {
         return None;
+    }
+    if is_middle {
+        let env = cascade::base(vm, k).env;
+        let one = |(i, w): (usize, String)| {
+            let whole = if i == 0 {
+                b.border.width
+            } else {
+                b.border.height
+            };
+            let n = super::compute::share(&w, &env, whole);
+            n.map_or(w, |n| number(n) + "px")
+        };
+        let all = super::decl::words(v).into_iter().enumerate().map(one);
+        return Some(all.collect::<Vec<_>>().join(" "));
     }
     let whole = &*cascade::named(vm, k, "box-sizing") == "border-box";
     let r = if whole { b.border } else { b.content };
