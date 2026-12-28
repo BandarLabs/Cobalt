@@ -868,11 +868,12 @@ fn make(
                     s.cut_words = (true, true);
                 }
             }
-            "line-break" => {
-                if &*c.text(name) == "anywhere" {
-                    s.breaks = Breaks::All;
-                }
-            }
+            "line-break" => match &*c.text(name) {
+                "anywhere" => s.breaks = Breaks::All,
+                "strict" => s.strict = Strict::Yes,
+                "loose" => s.strict = Strict::No,
+                _ => s.strict = Strict::Usual,
+            },
             "overflow-wrap" => {
                 let t = c.text(name);
                 s.cut_words = (matches!(&*t, "break-word" | "anywhere"), &*t == "anywhere");

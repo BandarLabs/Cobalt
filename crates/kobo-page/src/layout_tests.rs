@@ -232,6 +232,17 @@ fn words_for_a_box_come_to_what_other_boxes_would_have_said() {
 }
 
 #[test]
+fn a_page_says_how_strictly_signs_are_kept_off_the_beginning_of_a_line() {
+    let html = "<style>div { font: 10px/10px monospace; width: min-content }</style>
+        <div id=a>\u{6587}\u{3041}</div><div id=b style='line-break:strict'>\u{6587}\u{3041}</div>
+        <div id=c>\u{6587}\u{3005}</div><div id=d style='line-break:loose'>\u{6587}\u{3005}</div>
+        <div id=e style='line-break:loose'>\u{6587}\u{30fb}</div>
+        <div id=f lang=ja style='line-break:loose'>\u{6587}\u{30fb}</div>";
+    let ask = "[a, b, c, d, e, f].map(x => x.offsetHeight / 10).join()";
+    assert_eq!(told(html, ask), "2,1,1,2,1,2");
+}
+
+#[test]
 fn a_table_in_vertical_writing_has_its_rows_beside_each_other() {
     let html = "<table id=t cellspacing=0 style='writing-mode:vertical-rl;height:100px'>
         <caption style='width:7px'></caption>

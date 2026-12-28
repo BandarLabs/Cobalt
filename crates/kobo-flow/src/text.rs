@@ -1,7 +1,7 @@
 //! Text: how wide it is, and where a line may end in it.
 
 use crate::clusters;
-use crate::style::{Breaks, Font, Look, Space, Style, Turned};
+use crate::style::{Breaks, Font, Look, Space, Strict, Style, Turned};
 use crate::words;
 use unicode_linebreak::{break_property, BreakClass as Class};
 
@@ -595,7 +595,13 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
     if is_wide(next) && closes_quote(last) && first.is_some_and(is_wide) {
         return !sticks_to_last(next);
     }
-    if holds_on || is_held {
+    if is_wide(last) && may_begin(style, next) {
+        return !holds_on;
+    }
+    if holds_on
+        || is_held
+        || style.strict == Strict::Yes && kind(next) == Some(Class::ConditionalJapaneseStarter)
+    {
         return false;
     }
     if stands_alone(last) || stands_alone(next) {
@@ -637,6 +643,40 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
             )
         ),
     }
+}
+/// Whether a sign that usually stands with what is before it may come first in
+/// a line, since the page wants no more than the least of those rules.
+fn may_begin(style: &Style, next: char) -> bool {
+    if style.strict != Strict::No {
+        return false;
+    }
+    let is_repeated = matches!(
+        next,
+        '\u{3005}' | '\u{303b}' | '\u{309d}' | '\u{309e}' | '\u{30fd}' | '\u{30fe}'
+    );
+    let is_said = |p: &std::rc::Rc<crate::style::Parting>| {
+        let first = p.language.split('-').next();
+        matches!(first, Some("ja" | "zh"))
+    };
+    let is_other = matches!(
+        next,
+        // Dashes, dots and colons between words, and marks that end a sentence.
+        '\u{2010}'
+            | '\u{2013}'
+            | '\u{301c}'
+            | '\u{30a0}'
+            | '\u{30fb}'
+            | '\u{ff1a}'
+            | '\u{ff1b}'
+            | '\u{ff65}'
+            | '\u{203c}'
+            | '\u{2047}'
+            ..='\u{2049}' | '\u{ff01}' | '\u{ff1f}'
+            // Units after a number.
+            | '\u{b0}' | '\u{2030}' | '\u{2032}' | '\u{2033}' | '\u{2035}' | '\u{2103}'
+            | '\u{2109}' | '\u{fe6a}' | '\u{ff05}' | '\u{ffe0}'
+    );
+    is_repeated || is_other && style.parting.as_ref().is_some_and(is_said)
 }
 /// Pieces of a text from its start on, each twice as long as the one before,
 /// and at last all of it. What a line takes of a very long word is found with

@@ -283,6 +283,16 @@ impl Default for Space {
         }
     }
 }
+/// How strictly lines keep signs of Chinese and Japanese off their beginning.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Strict {
+    #[default]
+    Usual,
+    /// Small letters do not stand there either.
+    Yes,
+    /// Marks of repetition and others do, as in narrow columns.
+    No,
+}
 /// Where lines may break beside the usual places.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Breaks {
@@ -696,6 +706,7 @@ pub struct Style {
     /// So many lines are shown, and what comes after them is not.
     pub clamp: Option<u16>,
     pub breaks: Breaks,
+    pub strict: Strict,
     /// A word that is too long for a line may be cut anywhere. The second is
     /// for `anywhere`, which counts for the narrowest width too.
     pub cut_words: (bool, bool),
@@ -879,6 +890,7 @@ impl Default for Style {
             parting: None,
             clamp: None,
             breaks: Breaks::Usual,
+            strict: Strict::Usual,
             cut_words: (false, false),
             bidi: Bidi::Normal,
             justify: Justify::Usual,
@@ -964,6 +976,7 @@ impl Style {
             ends: self.ends,
             parting: self.parting.clone(),
             breaks: self.breaks,
+            strict: self.strict,
             cut_words: self.cut_words,
             justify: self.justify,
             marks: self.marks,
