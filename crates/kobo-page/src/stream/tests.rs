@@ -148,7 +148,7 @@ fn a_film_goes_on_where_somebody_wants_it_once_that_is_there() {
     };
     heard(&mut p, Now::Playing, 0.5);
     assert_eq!(
-        does(&mut p, "said() + v.currentTime"),
+        does(&mut p, "said() + v.currentTime.toFixed(1)"),
         "play waiting playing0.5"
     );
     does(&mut p, "v.currentTime = 20.5");
@@ -162,6 +162,65 @@ fn a_film_goes_on_where_somebody_wants_it_once_that_is_there() {
     does(&mut p, "b.appendBuffer(far)");
     assert_eq!(does(&mut p, "said() + v.seeking"), "seeked canplayfalse");
     assert_eq!(does(&mut p, "ranges(b.buffered)"), "0.00-4.00,20.00-22.00");
+}
+
+#[test]
+fn a_film_that_is_stopped_for_a_moment_goes_on_from_where_the_program_has_it() {
+    let mut p = begun();
+    does(&mut p, "b.appendBuffer(front)");
+    does(&mut p, "film.duration = 30; b.appendBuffer(one)");
+    does(&mut p, "v.play()");
+    let all = p.asks().into_iter();
+    let node = { all }.find_map(|a| match a {
+        Ask::Sound(Sound::Stream {
+            node,
+            what: Stream::Play(_),
+        }) => Some(node.raw()),
+        _ => None,
+    });
+    let node = node.expect("it was to be played");
+    let heard = |p: &mut LivePage, now, at| {
+        p.heard(
+            node,
+            Heard {
+                now,
+                at,
+                length: None,
+            },
+        );
+        p.run(Duration::from_millis(10));
+    };
+    heard(&mut p, Now::Playing, 1.0);
+    // The page is busy for a while and hears nothing.
+    does(&mut p, "v.muted = true");
+    let later = p.now() + Duration::from_millis(1500);
+    crate::page::page(&mut p.vm).tasks.skip_to(later);
+    let time: f64 = does(&mut p, "v.currentTime").parse().expect("a number");
+    assert!((2.4..3.0).contains(&time), "{time}");
+    p.asks();
+    does(&mut p, "said(); v.pause(); v.play()");
+    let all: Vec<Sound> = p
+        .asks()
+        .into_iter()
+        .filter_map(|a| match a {
+            Ask::Sound(s) if !matches!(s, Sound::Tone { .. }) => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(all[..], [Sound::Pause(_), Sound::GoOn(_)]),
+        "{all:?}"
+    );
+    // The answer to the first is late, and stops nothing any more.
+    heard(&mut p, Now::Paused, 2.7);
+    heard(&mut p, Now::Playing, 2.7);
+    assert_eq!(
+        does(&mut p, "said() + v.paused"),
+        "play waiting playingfalse"
+    );
+    // One that nobody on the page has asked for does.
+    heard(&mut p, Now::Paused, 3.0);
+    assert_eq!(does(&mut p, "v.paused + ' ' + v.currentTime"), "true 3");
 }
 
 #[test]

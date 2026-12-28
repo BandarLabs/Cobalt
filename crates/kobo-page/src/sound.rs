@@ -26,6 +26,9 @@ pub enum Sound {
     },
     /// It is to be quiet, and may go on from there later.
     Pause(NodeId),
+    /// Asked only of a program that shows films: it goes on from where it is,
+    /// which the program knows better than the page.
+    GoOn(NodeId),
     /// It goes on at this second.
     Seek(NodeId, f64),
     /// The page has no more use for it.
@@ -94,7 +97,11 @@ impl Sound {
             Sound::Play { node, .. } | Sound::Load { node, .. } | Sound::Tone { node, .. } => *node,
             #[cfg(feature = "streams")]
             Sound::Stream { node, .. } => *node,
-            Sound::Pause(n) | Sound::Seek(n, _) | Sound::Stop(n) | Sound::Open(n) => *n,
+            Sound::Pause(n)
+            | Sound::Seek(n, _)
+            | Sound::Stop(n)
+            | Sound::Open(n)
+            | Sound::GoOn(n) => *n,
         }
     }
 }

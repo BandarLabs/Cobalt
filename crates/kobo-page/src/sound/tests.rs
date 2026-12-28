@@ -185,7 +185,7 @@ fn a_page_with_a_button_of_its_own_hears_how_its_sound_is_doing() {
     );
     says(
         &mut p,
-        "[a.duration, a.currentTime, a.readyState, a.seekable.end(0)].join()",
+        "[a.duration, a.currentTime.toFixed(1), a.readyState, a.seekable.end(0)].join()",
         "60,0.5,4,60",
     );
     // The network falls behind and comes back.
@@ -245,7 +245,11 @@ fn only_one_sound_is_heard_at_a_time() {
     says(&mut p, "[a.paused, b.paused].join()", "true,false");
     // What is still said of the first is no news.
     tell(&mut p, first, Now::Playing, 2.0, Some(5.0));
-    says(&mut p, "[a.paused, a.currentTime].join()", "true,1");
+    says(
+        &mut p,
+        "[a.paused, a.currentTime.toFixed(1)].join()",
+        "true,1.0",
+    );
     // Taken out of the page it falls silent.
     does(&mut p, "b.remove()");
     assert!(matches!(sounds(&mut p)[..], [Sound::Pause(n)] if n.raw() == second));
@@ -474,8 +478,8 @@ fn several_films_run_side_by_side_and_each_is_as_loud_and_fast_as_its_page_says(
     tell(&mut p, w, Now::Playing, 2.0, Some(9.0));
     says(
         &mut p,
-        "[v.paused, w.paused, v.currentTime, w.currentTime].join()",
-        "false,false,1,2",
+        "[v.paused, w.paused, v.currentTime.toFixed(1), w.currentTime.toFixed(1)].join()",
+        "false,false,1.0,2.0",
     );
     sounds(&mut p);
     does(&mut p, "v.playbackRate = 2; v.volume = 0.5; w.pause()");

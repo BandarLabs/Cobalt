@@ -340,6 +340,7 @@ impl View {
                 url, title, from, ..
             } => m.with("play").with(url).with(title).num(from),
             Sound::Pause(_) => m.with("pause"),
+            Sound::GoOn(_) => m.with("go").with(""),
             Sound::Seek(_, to) => m.with("seek").num(to),
             Sound::Stop(_) => m.with("stop"),
             Sound::Open(_) => m.with("open"),

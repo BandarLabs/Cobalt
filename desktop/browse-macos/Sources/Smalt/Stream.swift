@@ -232,7 +232,8 @@ final class StreamFilm: Film {
     override func pause() {
         isWanted = false
         clock.rate = 0
-        if last != "paused" { say("paused") }
+        // Always, as the page counts the answers to what it has asked for.
+        say("paused")
         look()
     }
     override func seek(_ to: Double) {
@@ -249,7 +250,8 @@ final class StreamFilm: Film {
             guard let sound = l.renderer as? AVSampleBufferAudioRenderer else { continue }
             (sound.volume, sound.isMuted) = (Float(volume), isMuted)
         }
-        if clock.rate != 0 { clock.rate = Float(rate) }
+        // The same speed once more would have the sound begin anew.
+        if clock.rate != 0, clock.rate != Float(rate) { clock.rate = Float(rate) }
         hears()
     }
     private func hears() {

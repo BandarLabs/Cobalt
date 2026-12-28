@@ -82,7 +82,8 @@ final class Films {
         if let stream = film as? StreamFilm, stream.hear(verb, m) { return }
         switch verb {
         case "play": film.play(from: m.number(4))
-        case "go": film.play(from: m.number(2))
+        // Without a place it goes on from where it is.
+        case "go": film.play(from: m.text(2).isEmpty ? .nan : m.number(2))
         case "pause": film.pause()
         case "seek": film.seek(m.number(2))
         case "tone":

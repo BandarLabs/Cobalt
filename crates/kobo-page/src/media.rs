@@ -24,7 +24,7 @@ use kobo_js::data::Kind;
 use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const EMPTY: u8 = 0;
 const IDLE: u8 = 1;
@@ -40,6 +40,8 @@ const ENOUGH: u8 = 4;
 /// So long after a tap a page may start a sound that it was tapped for. On a
 /// slow reader that has to fetch a list first, it takes a while.
 const MEANT: Duration = Duration::from_secs(20);
+/// So long after the last word of it a film is still taken to run.
+const SILENCE: Duration = Duration::from_secs(5);
 
 struct Media {
     network: u8,
@@ -54,7 +56,15 @@ struct Media {
     default_rate: f64,
     rate: f64,
     keeps_pitch: bool,
+    /// Where it was when somebody last said so, and when that was if it has
+    /// run since, see [`at`].
     time: f64,
+    since: Option<Instant>,
+    /// The program knows where it is, and may just go on from there.
+    is_placed: bool,
+    /// So many times the program was told to stop it and has yet to say that it
+    /// has.
+    stops: u32,
     /// Which attempt this is; an older one that is still under way stops.
     turn: u32,
     /// Counts the calls of `load`, which drops events that are still to come.
@@ -95,6 +105,9 @@ impl Default for Media {
             rate: 1.0,
             keeps_pitch: true,
             time: 0.0,
+            since: None,
+            is_placed: false,
+            stops: 0,
             turn: 0,
             loads: 0,
             playing: Vec::new(),
@@ -431,13 +444,14 @@ static METHODS: &[Method] = &[
     }),
 ];
 fn pause(vm: &mut Vm, n: NodeId) {
+    stand_still(vm, n);
     let s = state(vm, n);
     if !std::mem::replace(&mut s.paused, true) {
         let old = std::mem::take(&mut s.playing);
         refuse(vm, old, "AbortError", "It was stopped before it began.");
         tell(vm, n, "pause");
         if is_on_air(vm, n) {
-            want(vm, Sound::Pause(n));
+            hush(vm, n);
             redraw(vm, n);
         }
     }
@@ -501,7 +515,7 @@ fn number(vm: &mut Vm, c: &Call) -> Res<Value> {
         VOLUME => s.volume,
         DEFAULT_RATE => s.default_rate,
         RATE => s.rate,
-        _ => s.time,
+        _ => at(vm, n),
     }))
 }
 fn set_number(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -514,6 +528,12 @@ fn set_number(vm: &mut Vm, c: &Call) -> Res<Value> {
             "IndexSizeError",
             "The volume goes from 0 to 1.",
         ));
+    }
+    if c.data == RATE && state(vm, n).since.is_some() {
+        // Up to now it ran as fast as before.
+        stand_still(vm, n);
+        let now = page(vm).tasks.now();
+        state(vm, n).since = Some(now);
     }
     let s = state(vm, n);
     let (place, kind) = match c.data {
@@ -679,7 +699,15 @@ fn begin(vm: &mut Vm, n: NodeId) {
     let s = state(vm, n);
     s.begun = true;
     if std::mem::take(&mut s.ended) {
-        s.time = 0.0;
+        (s.time, s.is_placed) = (0.0, false);
+    }
+    // While the page was busy it has gone on, and to send it to where the page
+    // saw it last would have a word or two heard twice.
+    if std::mem::replace(&mut s.is_placed, true) && is_free {
+        want(vm, Sound::GoOn(n));
+        tone(vm, n);
+        redraw(vm, n);
+        return;
     }
     let what = Sound::Play {
         node: n,
@@ -699,8 +727,40 @@ fn begin(vm: &mut Vm, n: NodeId) {
     tone(vm, n);
     redraw(vm, n);
 }
+/// Tells the program to stop it.
+fn hush(vm: &mut Vm, n: NodeId) {
+    want(vm, Sound::Pause(n));
+    let s = state(vm, n);
+    s.stops += u32::from(s.stream.is_some());
+}
+/// Where it is now. The program says so a few times a second. Between two of
+/// its words, and while the page is too busy to hear one, it runs on.
+fn at(vm: &mut Vm, n: NodeId) -> f64 {
+    let now = page(vm).tasks.now();
+    let is_free = sound::films_are_on(vm);
+    let s = state(vm, n);
+    let Some(since) = s.since else {
+        return s.time;
+    };
+    let gone = now.saturating_duration_since(since).min(SILENCE);
+    // Only a program with films is told how fast a page wants them.
+    let rate = if is_free { s.rate } else { 1.0 };
+    let most = if s.length.is_finite() {
+        s.length.max(s.time)
+    } else {
+        f64::MAX
+    };
+    (s.time + gone.as_secs_f64() * rate).clamp(0.0, most)
+}
+/// It is not known to run any more, so it is where it has come to.
+fn stand_still(vm: &mut Vm, n: NodeId) {
+    let time = at(vm, n);
+    let s = state(vm, n);
+    (s.time, s.since) = (time, None);
+}
 /// Another sound is heard now, or the program has put this one away.
 fn fall_silent(vm: &mut Vm, n: NodeId) {
+    stand_still(vm, n);
     let s = state(vm, n);
     s.waiting = false;
     let old = std::mem::take(&mut s.playing);
@@ -737,7 +797,7 @@ fn go_to(vm: &mut Vm, n: NodeId, to: f64) {
         f64::MAX
     };
     let to = to.clamp(0.0, most);
-    s.time = to;
+    (s.time, s.since) = (to, None);
     s.ended = false;
     if s.stream.is_some() {
         s.seeking = true;
@@ -745,15 +805,20 @@ fn go_to(vm: &mut Vm, n: NodeId, to: f64) {
             want(vm, Sound::Seek(n, to));
             tell(vm, n, "seeking");
             stream_changed(vm, n);
+        } else {
+            s.is_placed = false;
         }
         return;
     }
     if s.ready == 0 || s.length.is_infinite() {
         // It will begin there.
+        s.is_placed = false;
         return;
     }
     if is_on_air(vm, n) {
         want(vm, Sound::Seek(n, to));
+    } else {
+        state(vm, n).is_placed = false;
     }
     for kind in ["seeking", "timeupdate", "seeked"] {
         tell(vm, n, kind);
@@ -841,7 +906,7 @@ fn look_at(vm: &mut Vm, n: NodeId) {
 /// Where it is, in seconds.
 #[cfg(feature = "streams")]
 pub fn now(vm: &mut Vm, n: NodeId) -> f64 {
-    state(vm, n).time
+    at(vm, n)
 }
 /// Has a film shown whose pieces a script will give.
 fn put_together(vm: &mut Vm, n: NodeId, film: Obj, url: String) {
@@ -890,8 +955,8 @@ pub fn stream_changed(vm: &mut Vm, n: NodeId) {
     } else if have.size[0] > 0 {
         film_is(vm, n, have.size);
     }
+    let at = at(vm, n);
     let s = state(vm, n);
-    let at = s.time;
     // The first picture may be a little late.
     let there = have.there.iter().find(|t| t.0 - 0.2 <= at && at < t.1);
     let is_over = have.ended && at >= have.length - 0.1;
@@ -975,6 +1040,14 @@ pub fn heard(vm: &mut Vm, n: NodeId, how: Heard) {
     if !is_on_air(vm, n) {
         return;
     }
+    let s = state(vm, n);
+    if how.now == Now::Paused && s.stops > 0 {
+        s.stops -= 1;
+        if !s.paused {
+            // It has been told to go on since, and is about to.
+            return;
+        }
+    }
     let is_there = matches!(
         how.now,
         Now::Ready | Now::Playing | Now::Paused | Now::Ended
@@ -998,8 +1071,15 @@ pub fn heard(vm: &mut Vm, n: NodeId, how: Heard) {
     // One that is on its way elsewhere may still say where it was.
     let moved = is_there && how.now != Now::Ready && s.time != how.at && !s.seeking;
     if moved {
-        s.time = how.at;
+        // The word was a moment on its way, and a clock never steps back.
+        let ahead = at(vm, n) - how.at;
+        let is_late = how.now == Now::Playing && (0.0..1.0).contains(&ahead);
+        state(vm, n).time = if is_late { how.at + ahead } else { how.at };
     }
+    let runs = how.now == Now::Playing && !state(vm, n).seeking;
+    let since = runs.then(|| page(vm).tasks.now());
+    let s = state(vm, n);
+    s.since = since;
     let was_paused = s.paused;
     match how.now {
         Now::Ready => page(vm).dom.version += 1,
@@ -1055,6 +1135,8 @@ pub fn heard(vm: &mut Vm, n: NodeId, how: Heard) {
 }
 /// The program has nothing more to do with it.
 fn is_off(vm: &mut Vm, n: NodeId) {
+    let s = state(vm, n);
+    (s.is_placed, s.stops) = (false, 0);
     let all = page(vm).part::<All>();
     if !all.free.remove(&n) {
         all.current = None;
@@ -1096,7 +1178,7 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) {
                 |vm, v| {
                     let n = crate::conv::node(vm, v)?;
                     if !page(vm).dom.node(n).connected && !state(vm, n).paused {
-                        want(vm, Sound::Pause(n));
+                        hush(vm, n);
                         fall_silent(vm, n);
                     }
                     Ok(())
@@ -1192,7 +1274,8 @@ fn load(vm: &mut Vm, n: NodeId) {
     (s.ended, s.waiting) = (false, false);
     s.source = None;
     s.passed.clear();
-    s.time = 0.0;
+    (s.time, s.since) = (0.0, None);
+    (s.is_placed, s.stops) = (false, 0);
     (s.size, s.begun) = ([0; 2], false);
     (s.seeking, s.shows) = (false, false);
     let stream = s.stream.take();
