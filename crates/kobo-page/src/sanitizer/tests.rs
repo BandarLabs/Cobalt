@@ -250,3 +250,49 @@ fn long_lists_and_much_that_goes_take_no_more_than_their_share() {
     assert_eq!(got, "<b>1</b>");
     assert!(begun.elapsed() < Duration::from_secs(60));
 }
+
+fn with_policies(body: &str) -> LivePage {
+    let rule = "require-trusted-types-for 'script'";
+    let options = Options {
+        headers: vec![("Content-Security-Policy".into(), rule.into())],
+        ..Options::default()
+    };
+    let body = format!("<div id=a></div><script>{TRY}</script>{body}");
+    shown_with(options, &body, "").0
+}
+
+#[test]
+fn a_page_that_asks_for_it_takes_only_markup_that_a_policy_has_looked_at() {
+    let mut p = with_policies("");
+    for (by, want) in [
+        ("a.innerHTML = '<b>1</b>'", "TypeError"),
+        ("a.insertAdjacentHTML('beforeend', '<b>1</b>')", "TypeError"),
+        ("a.setHTMLUnsafe('<b>1</b>')", "TypeError"),
+        ("a.setHTML('<b>1</b>'), a.innerHTML", "<b>1</b>"),
+        ("var t = trustedTypes.createPolicy('p', {createHTML: s => s + '!', createParserOptions: o => o})", "undefined"),
+        ("a.innerHTML = t.createHTML('<i>2</i>'), a.innerHTML", "<i>2</i>!"),
+        // What the script asks for beyond the text has to be looked at too.
+        ("a.setHTMLUnsafe(t.createHTML(''), {runScripts: true})", "TypeError"),
+        (
+            "a.setHTMLUnsafe('<u>3</u><s></s>', t.createParserOptions({sanitizer: {removeElements: ['s']}})),
+            a.innerHTML",
+            "<u>3</u>",
+        ),
+    ] {
+        let by = match by.strip_prefix("var ") {
+            Some(set) => format!("({set}, undefined)"),
+            None => by.to_string(),
+        };
+        assert_eq!(value(&mut p, &format!("tried(() => ({by}))")), want, "{by}");
+    }
+}
+
+#[test]
+fn the_policy_named_default_can_clean_what_old_methods_are_given() {
+    let mut p = with_policies(
+        "<script>trustedTypes.createPolicy('default', {createParserOptions: (o, type, sink) =>
+            ({sanitizer: {removeElements: ['s'], removeAttributes: ['id']}})})</script>",
+    );
+    let by = "a.innerHTML = '<b id=x>1</b><s>2</s>'; a.innerHTML";
+    assert_eq!(value(&mut p, by), "<b>1</b>");
+}

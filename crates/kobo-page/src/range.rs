@@ -6,7 +6,7 @@ use crate::idl::{need, op, ro, Interface, INTERFACE};
 use crate::page::{page, wrap, wrap_or_null};
 use kobo_dom::range::{Point, Take};
 use kobo_dom::tree::RangeEnds;
-use kobo_dom::{Data, Dom, NodeId, Text};
+use kobo_dom::{Data, Dom, NodeId};
 use kobo_js::data::{HostData, Kind};
 use kobo_js::{Call, Obj, Res, Value, Vm};
 use std::any::Any;
@@ -489,8 +489,8 @@ fn contextual_fragment(vm: &mut Vm, c: &Call) -> Res<Value> {
     let r = this(vm, c)?;
     need(vm, c, 1)?;
     let v = c.arg(vm, 0);
-    let html: Text = conv::text(vm, v)?;
+    let html = crate::trusted::Markup::read(vm, v)?;
     let n = r.get().0 .0;
-    let f = crate::parsing::contextual_fragment(vm, n, &html)?;
+    let f = crate::parsing::contextual_fragment(vm, n, html)?;
     Ok(wrap(vm, f))
 }

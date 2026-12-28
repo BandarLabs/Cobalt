@@ -7,6 +7,7 @@ use crate::lists::{atom_of, atom_text, by_class, by_tag, by_tag_ns, collection, 
 use crate::node::{around, assigned_slot, element_link, one_node, pre_insert, remove, NODE};
 use crate::page::{page, wrap, wrap_or_null};
 use crate::tokens;
+use crate::trusted::Markup;
 use kobo_dom::tree::{plain_name, written};
 use kobo_dom::{
     local_name, ns, Attribute, Data, Dom, LocalName, Namespace, NodeId, QualName, Text,
@@ -951,10 +952,11 @@ fn insert_adjacent(vm: &mut Vm, c: &Call) -> Res<Value> {
     let place = conv::text(vm, place)?.to_ascii_lower().to_str();
     let mut element = None;
     let mut text = Text::new();
-    if c.data == 0 {
-        element = Some(conv::element(vm, what)?);
-    } else {
-        text = conv::text(vm, what)?;
+    let mut html = None;
+    match c.data {
+        0 => element = Some(conv::element(vm, what)?),
+        1 => text = conv::text(vm, what)?,
+        _ => html = Some(Markup::read(vm, what)?),
     }
     let outside = matches!(&*place, "beforebegin" | "afterend");
     if !outside && !matches!(&*place, "afterbegin" | "beforeend") {
@@ -979,10 +981,10 @@ fn insert_adjacent(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(Value::NULL);
     }
     let doc = page(vm).dom.node(n).doc;
-    let node = match (c.data, element) {
-        (0, Some(e)) => e,
-        (1, _) => page(vm).dom.make_text(doc, text),
-        _ => {
+    let node = match (element, html) {
+        (Some(e), _) => e,
+        (_, None) => page(vm).dom.make_text(doc, text),
+        (_, Some(html)) => {
             let mut context = if outside { parent.unwrap_or(n) } else { n };
             let dom = &page(vm).dom;
             if !dom.is_element(context)
@@ -990,7 +992,8 @@ fn insert_adjacent(vm: &mut Vm, c: &Call) -> Res<Value> {
             {
                 context = crate::parsing::body_like(vm, context);
             }
-            crate::parsing::read_fragment(vm, context, &text)?
+            let to = (c.this, "Element insertAdjacentHTML");
+            crate::parsing::old_fragment(vm, context, html, to, false)?
         }
     };
     let dom = &page(vm).dom;

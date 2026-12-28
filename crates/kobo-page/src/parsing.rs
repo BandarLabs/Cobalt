@@ -10,6 +10,7 @@ use crate::idl::{illegal_this, need, op, ro, rw, Attr, Interface, Method, INTERF
 use crate::node::{pre_insert, CHARACTER_DATA};
 use crate::page::{page, wrap, wrap_with};
 use crate::sanitizer::{Options, Rules};
+use crate::trusted::{comply, comply_streamed, comply_text, Asked, Markup};
 use crate::windows::{for_owner, in_realm_of};
 use kobo_dom::parse::{HtmlParser, Reading, Step};
 use kobo_dom::stream::Place;
@@ -208,7 +209,7 @@ fn own_url(vm: &mut Vm) -> String {
 fn parse_from_string(vm: &mut Vm, c: &Call) -> Res<Value> {
     need(vm, c, 2)?;
     let (text, kind) = (c.arg(vm, 0), c.arg(vm, 1));
-    let text = conv::text(vm, text)?.to_str();
+    let text = Markup::read(vm, text)?;
     let kind = conv::text(vm, kind)?.to_str();
     if !matches!(
         &*kind,
@@ -216,6 +217,7 @@ fn parse_from_string(vm: &mut Vm, c: &Call) -> Res<Value> {
     ) {
         return Err(vm.type_error(&format!("'{kind}' is not a type of document to read.")));
     }
+    let text = comply_text(vm, c.this, text, "DOMParser parseFromString")?.to_str();
     let url = own_url(vm);
     let doc = read_document(vm, &text, &kind, &url, false).expect("only a strict one fails");
     let v = wrap_document(vm, doc);
@@ -225,9 +227,15 @@ fn parse_from_string(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn parse_html(vm: &mut Vm, c: &Call) -> Res<Value> {
     need(vm, c, 1)?;
     let (text, options) = (c.arg(vm, 0), c.arg(vm, 1));
-    let text = conv::text(vm, text)?.to_str();
-    let options = Options::read(vm, options, false)?;
-    let rules = options.rules(vm, c.data & UNSAFE == 0)?;
+    let safe = c.data & UNSAFE == 0;
+    let (text, options) = if safe {
+        (conv::text(vm, text)?, Options::read(vm, options, false)?)
+    } else {
+        let (text, asked) = (Markup::read(vm, text)?, Asked::read(vm, options, false)?);
+        comply(vm, c.this, text, asked, "Document parseHTMLUnsafe")?
+    };
+    let text = text.to_str();
+    let rules = options.rules(vm, safe)?;
     let data = DocumentData {
         declarative_shadows: true,
         ..blank_html("about:blank")
@@ -267,11 +275,32 @@ fn scripting(vm: &mut Vm, n: NodeId) -> bool {
     let dom = &page(vm).dom;
     dom.document(dom.node(n).doc).is_some_and(|d| d.has_window)
 }
-/// Reads markup as if it stood in `context`. Scripts in it never run.
-pub fn read_fragment(vm: &mut Vm, context: NodeId, text: &Text) -> Res<NodeId> {
-    if is_html(vm, context) {
-        return Ok(read_html_fragment(vm, context, text, false, None));
+/// Reads markup for one of the methods that were there before there were
+/// options, as if it stood in `context`. `to` is the object it was given to,
+/// and what the policies of the page call it. Scripts in it do not run unless
+/// `run` says so, or a policy.
+pub fn old_fragment(
+    vm: &mut Vm,
+    context: NodeId,
+    html: Markup,
+    (of, sink): (Value, &str),
+    run: bool,
+) -> Res<NodeId> {
+    let (f, run) = if is_html(vm, context) {
+        let (text, options) = comply(vm, of, html, Asked::always(run), sink)?;
+        let run = options.run;
+        let rules = options.rules(vm, false)?;
+        (read_html_fragment(vm, context, &text, false, rules), run)
+    } else {
+        let text = comply_text(vm, of, html, sink)?;
+        (read_xml_fragment(vm, context, &text)?, run)
+    };
+    if run {
+        crate::script::revive(vm, f);
     }
+    Ok(f)
+}
+fn read_xml_fragment(vm: &mut Vm, context: NodeId, text: &Text) -> Res<NodeId> {
     let context = context_of(vm, context);
     let read = kobo_dom::xml::parse_fragment(&mut page(vm).dom, context, &text.to_str());
     read.map_err(|e| {
@@ -318,7 +347,7 @@ pub fn body_like(vm: &mut Vm, place: NodeId) -> NodeId {
     body
 }
 /// `range.createContextualFragment()`: the scripts in it do run.
-pub fn contextual_fragment(vm: &mut Vm, node: NodeId, text: &Text) -> Res<NodeId> {
+pub fn contextual_fragment(vm: &mut Vm, node: NodeId, html: Markup) -> Res<NodeId> {
     let dom = &page(vm).dom;
     let around = match dom.node(node).data {
         Data::Element(_) => Some(node),
@@ -333,8 +362,9 @@ pub fn contextual_fragment(vm: &mut Vm, node: NodeId, text: &Text) -> Res<NodeId
         Some(e) => e,
         None => body_like(vm, node),
     };
-    let f = read_fragment(vm, context, text)?;
-    crate::script::revive(vm, f);
+    // It is the window of the node whose rules hold, not that of the range.
+    let to = (wrap(vm, node), "Range createContextualFragment");
+    let f = old_fragment(vm, context, html, to, true)?;
     crate::changes::settle(vm)?;
     Ok(f)
 }
@@ -347,6 +377,13 @@ fn this_place(vm: &mut Vm, c: &Call) -> Res<NodeId> {
         return Ok(n);
     }
     illegal_this(vm)
+}
+/// What policies call the kind of place this is.
+fn interface_of(vm: &mut Vm, n: NodeId) -> &'static str {
+    match page(vm).dom.shadow(n) {
+        Some(_) => "ShadowRoot",
+        None => "Element",
+    }
 }
 /// The element that markup in this place is read inside of.
 fn context_of(vm: &mut Vm, n: NodeId) -> NodeId {
@@ -388,8 +425,9 @@ fn outer_html(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn set_inner_html(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_place(vm, c)?;
     let v = c.arg(vm, 0);
-    let text = conv::text_null_empty(vm, v)?;
-    let f = read_fragment(vm, n, &text)?;
+    let html = Markup::read_or_null(vm, v)?;
+    let sink = format!("{} innerHTML", interface_of(vm, n));
+    let f = old_fragment(vm, n, html, (c.this, &sink), false)?;
     let into = children_of(vm, n);
     page(vm).dom.replace_all(into, Some(f));
     crate::changes::settle(vm)?;
@@ -398,7 +436,7 @@ fn set_inner_html(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn set_outer_html(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_element(vm, c)?;
     let v = c.arg(vm, 0);
-    let text = conv::text_null_empty(vm, v)?;
+    let html = Markup::read_or_null(vm, v)?;
     let Some(parent) = page(vm).dom.parent(n) else {
         return Ok(Value::UNDEFINED);
     };
@@ -413,7 +451,7 @@ fn set_outer_html(vm: &mut Vm, c: &Call) -> Res<Value> {
         Data::Fragment(_) => body_like(vm, parent),
         _ => parent,
     };
-    let f = read_fragment(vm, context, &text)?;
+    let f = old_fragment(vm, context, html, (c.this, "Element outerHTML"), false)?;
     page(vm).dom.replace(f, n);
     crate::changes::settle(vm)?;
     Ok(Value::UNDEFINED)
@@ -460,15 +498,31 @@ fn place_html(vm: &mut Vm, c: &Call) -> Res<Value> {
         this_node(vm, c)?
     };
     let stream = c.data & STREAM != 0;
+    let safe = c.data & UNSAFE == 0;
     let (text, options) = if stream {
-        (Text::new(), c.arg(vm, 0))
+        (Markup::join([]), c.arg(vm, 0))
     } else {
         need(vm, c, 1)?;
         let (text, options) = (c.arg(vm, 0), c.arg(vm, 1));
-        (conv::text(vm, text)?, options)
+        let text = match safe {
+            true => Markup::plain(conv::text(vm, text)?),
+            false => Markup::read(vm, text)?,
+        };
+        (text, options)
     };
-    let safe = c.data & UNSAFE == 0;
-    let options = Options::read(vm, options, !safe)?;
+    let (text, options) = if safe {
+        (text.text, Options::read(vm, options, false)?)
+    } else {
+        let asked = Asked::read(vm, options, true)?;
+        let all = INSIDE.iter().chain(BESIDE);
+        let name = all.filter(|m| m.data == c.data).map(|m| m.name).next();
+        let whose = if inside { interface_of(vm, n) } else { "Node" };
+        let sink = format!("{whose} {}", name.unwrap_or_default());
+        match stream {
+            true => (Text::new(), comply_streamed(vm, c.this, asked, &sink)?),
+            false => comply(vm, c.this, text, asked, &sink)?,
+        }
+    };
     let run = options.run;
 
     let into = if inside {
@@ -602,10 +656,15 @@ fn close(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn write(vm: &mut Vm, c: &Call) -> Res<Value> {
     let doc = this_document(vm, c)?;
-    let mut text = String::new();
-    for v in c.args(vm) {
-        text.push_str(&conv::text(vm, v)?.to_str());
-    }
+    let all: Res<Vec<Markup>> = c
+        .args(vm)
+        .into_iter()
+        .map(|v| Markup::read(vm, v))
+        .collect();
+    let sink = ["Document write", "Document writeln"][c.data as usize];
+    let mut text = comply_text(vm, c.this, Markup::join(all?), sink)?
+        .to_str()
+        .to_string();
     if c.data == 1 {
         text.push('\n');
     }

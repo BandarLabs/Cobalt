@@ -81,6 +81,10 @@ pub fn install(vm: &mut Vm) {
 pub(super) fn config_of(vm: &mut Vm, v: Value) -> Option<Config> {
     vm.host_data::<Sanitizer>(v).map(|s| s.0.clone())
 }
+/// A new `Sanitizer`, for a function of the page that is asked about options.
+pub fn new_sanitizer(vm: &mut Vm, config: Config) -> Value {
+    crate::idl::new_object(vm, &SANITIZER, Sanitizer(config)).into()
+}
 
 fn element(vm: &mut Vm, v: Value) -> Res<Name> {
     name(vm, v, HTML)

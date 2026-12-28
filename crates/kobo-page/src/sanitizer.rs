@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
-pub use object::install;
+pub use object::{install, new_sanitizer};
 
 const HTML: &str = "http://www.w3.org/1999/xhtml";
 const SVG: &str = "http://www.w3.org/2000/svg";
@@ -86,6 +86,21 @@ pub struct Raw {
     comments: Option<bool>,
     data: Option<bool>,
     script_urls: Option<bool>,
+}
+impl Raw {
+    fn is_empty(&self) -> bool {
+        let lists = [
+            &self.remove,
+            &self.unwrap,
+            &self.attributes,
+            &self.remove_attributes,
+        ];
+        lists.iter().all(|l| l.is_none())
+            && self.elements.is_none()
+            && self.instructions.is_none()
+            && self.remove_instructions.is_none()
+            && [self.comments, self.data, self.script_urls] == [None; 3]
+    }
 }
 
 fn atom(t: &Text) -> LocalName {
@@ -196,7 +211,7 @@ impl Given {
     }
     /// The config that is meant. What it does not speak of gets through only if
     /// `permissive`.
-    fn config(self, vm: &mut Vm, permissive: bool) -> Res<Config> {
+    pub fn config(self, vm: &mut Vm, permissive: bool) -> Res<Config> {
         match self {
             Given::Usual => Ok(usual::config()),
             Given::Made(c) => Ok(*c),
@@ -229,6 +244,23 @@ impl Options {
                 None => None,
             },
         })
+    }
+    /// Whether they ask for no more than what happens without any.
+    pub fn say_nothing(&self) -> bool {
+        let empty = match &self.sanitizer {
+            Some(Given::Raw(r)) => r.is_empty(),
+            Some(_) => false,
+            None => true,
+        };
+        empty && !self.run
+    }
+    /// The same with a config of their own, which nobody can change any more.
+    pub fn settled(self, vm: &mut Vm) -> Res<Options> {
+        let sanitizer = match self.sanitizer {
+            Some(g) => Some(Given::Made(Box::new(g.config(vm, true)?))),
+            None => None,
+        };
+        Ok(Options { sanitizer, ..self })
     }
     /// The filter for the parser. `None` when everything is to stay as it is,
     /// which is never so where it has to be `safe`.
