@@ -290,7 +290,10 @@ impl Cookies {
     /// The headers to greet the server of a connection with, besides those
     /// that a page has no say in.
     pub(crate) fn greeting(&mut self, url: &str, why: &Why, origin: &str) -> Vec<(String, String)> {
-        let mut headers = vec![("Origin".to_owned(), origin.to_owned())];
+        let mut headers = vec![
+            ("Origin".to_owned(), origin.to_owned()),
+            ("User-Agent".to_owned(), crate::agent::of(origin).to_owned()),
+        ];
         let line = fitting(&self.jar.for_request(url, why));
         if !line.is_empty() {
             headers.push(("Cookie".into(), line));
@@ -323,6 +326,8 @@ pub(crate) struct Errand {
     turned_away: bool,
     era: u32,
     ask: Ask,
+    /// The headers that ask whether what is kept is still the same.
+    questions: Vec<(&'static str, String)>,
 }
 /// What the next task of an errand is for.
 ///
@@ -435,11 +440,20 @@ impl Errand {
             steps: 0,
             turned_away: false,
             era: cookies.era,
+            questions: Vec::new(),
         })
     }
     /// The address that was asked for first.
     pub(crate) fn asked_for(&self) -> &str {
         &self.request.url
+    }
+    /// Asks the server only for what has changed. The page does not hear of it.
+    pub(crate) fn asks_whether(&mut self, questions: Vec<(&'static str, String)>) {
+        self.questions = questions;
+    }
+    /// The request, if it goes out with such a question of Browse's own.
+    pub(crate) fn asked_whether(&self) -> Option<&Request> {
+        self.request().filter(|_| !self.questions.is_empty())
     }
     /// The request as the page made it, as long as no server has sent it on.
     pub(crate) fn request(&self) -> Option<&Request> {
@@ -484,8 +498,12 @@ impl Errand {
         let verb = Verb::parse(&r.method)?;
         let mut headers: Vec<(&str, String)> = Vec::new();
         for (name, value) in &r.headers {
-            // Whatever the page says, its cookies come from the jar.
-            if name.eq_ignore_ascii_case("cookie") || !is_theirs(name, value) {
+            // Whatever the page says, its cookies come from the jar, and it has
+            // no say in what asks for it.
+            let is_ours = ["cookie", "user-agent"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n));
+            if is_ours || !is_theirs(name, value) {
                 continue;
             }
             let Some(value) = as_text(value) else {
@@ -499,6 +517,13 @@ impl Errand {
         if !headers.iter().any(|h| h.0.eq_ignore_ascii_case("accept")) {
             headers.push(("Accept", "*/*".into()));
         }
+        // Another address knows nothing of what is kept from this one.
+        if self.steps == 0 {
+            let all = self.questions.iter().filter(|q| is_theirs(q.0, &q.1));
+            headers.extend(all.cloned());
+        }
+        let page = if r.step == Step::Page { &url } else { &r.front };
+        headers.push(("User-Agent", crate::agent::of(page).into()));
         let line = fitting(&cookies.jar.for_request(&url, &self.why));
         if !line.is_empty() {
             headers.push(("Cookie", line));
@@ -929,7 +954,10 @@ pub(crate) mod tests {
             ),
             (_, "https://bank.example/shared.js") => (
                 200,
-                vec!["Cache-Control: public, max-age=600".into()],
+                vec![
+                    "Cache-Control: public, max-age=6000".into(),
+                    "Content-Type: text/javascript".into(),
+                ],
                 "a.append(' shared')".into(),
             ),
             (_, "https://bank.example/now.js") => (200, vec![], "a.append(' now')".into()),
@@ -1740,6 +1768,7 @@ pub(crate) mod tests {
             ("x-one", "2"),
             ("Host", "evil.example"),
             ("Cookie", "sid=1"),
+            ("user-agent", "Another"),
             ("X-Cobalt-Final-URL", "1"),
             ("X-Odd", "\u{E9}"),
         ];
@@ -1766,7 +1795,8 @@ pub(crate) mod tests {
             asking.headers[..2],
             [("Accept", "text/html"), ("X-One", "1, 2")]
         );
-        assert_eq!(asking.headers.len(), 3);
+        assert_eq!(asking.headers[2], ("User-Agent", crate::agent::AGENT));
+        assert_eq!(asking.headers.len(), 4);
         let odd = Request {
             method: "TRACE".into(),
             ..Request::by_hand(BANK)

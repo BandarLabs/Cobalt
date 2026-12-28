@@ -171,7 +171,12 @@ impl Flow {
                 stirred[up] = true;
             }
         }
-        let high = high.min((end - top).max(0.0));
+        // Floats have gone to the columns with what they are in. A column goes
+        // around all of its own, and nothing after it does.
+        let before = run.top;
+        let hangs = run.floats.take(|y| shift(y - before)[1]);
+        let hangs = hangs.map_or(0.0, |y| y - before - top);
+        let high = high.min((end - top).max(0.0)).max(hangs);
         let between = (1..starts.len()).map(|c| [c as f32 * (each + gap) - gap / 2.0, top, high]);
         let between: Vec<_> = between.collect();
         if !between.is_empty() {

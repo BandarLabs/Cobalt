@@ -15,19 +15,31 @@ const GRID: u32 = 12;
 pub(crate) struct Strut {
     plus: f32,
     minus: f32,
+    /// The largest that cells of old documents leave out at their ends.
+    soft: f32,
 }
 impl Strut {
-    pub fn of(x: f32) -> Strut {
+    pub fn of(x: f32, is_soft: bool) -> Strut {
         let mut s = Strut::default();
-        s.add(x);
+        s.add(x, is_soft);
         s
     }
-    pub fn add(&mut self, x: f32) {
-        self.plus = self.plus.max(x);
+    pub fn add(&mut self, x: f32, is_soft: bool) {
+        match is_soft {
+            true => self.soft = self.soft.max(x),
+            false => self.plus = self.plus.max(x),
+        }
         self.minus = self.minus.min(x);
     }
     pub fn sum(self) -> f32 {
-        self.plus + self.minus
+        self.plus.max(self.soft) + self.minus
+    }
+    /// What is left of it where a box ends.
+    fn at_end(self, look: &crate::Look) -> Strut {
+        match look.sheds {
+            true => Strut { soft: 0.0, ..self },
+            false => self,
+        }
     }
 }
 
@@ -272,11 +284,24 @@ impl Flow {
     /// own lower margin is not among them, even if there is nothing between.
     /// Something that goes below floats ends them: that the box around it
     /// stands where it does no longer depends on what is in it. Then it says so.
-    fn leading(&mut self, id: Id, at: &Above, strut: &mut Strut, near: &mut Clear) -> bool {
+    /// Where the box around it `sheds` margins at its start, soft ones do not
+    /// count.
+    fn leading(
+        &mut self,
+        id: Id,
+        at: &Above,
+        strut: &mut Strut,
+        near: &mut Clear,
+        sheds: bool,
+    ) -> bool {
         let (around, line) = (at.mode, at.line);
         let e = self.edges(id, Some(line));
         let m = around.sides(e.margin);
-        strut.add(m.before);
+        let soft = self.node(id).look.soft[0];
+        if !(sheds && soft) {
+            strut.add(m.before, soft);
+        }
+        let sheds = sheds || self.node(id).look.sheds;
         if self.is_closed(id, around) || around.sides(e.inner()).before > 0.0 {
             return false;
         }
@@ -299,7 +324,7 @@ impl Flow {
                     return true;
                 }
                 let before = *strut;
-                let ended = flow.leading(k, at, strut, near);
+                let ended = flow.leading(k, at, strut, near, sheds);
                 if clear.is_any() {
                     let below = at.floats.below(clear);
                     if below.is_some_and(|b| b > at.top + strut.sum()) {
@@ -314,7 +339,10 @@ impl Flow {
                     break;
                 }
                 let e = flow.edges(k, Some(line));
-                strut.add(around.sides(e.margin).after);
+                let soft = flow.node(k).look.soft[1];
+                if !(sheds && soft) {
+                    strut.add(around.sides(e.margin).after, soft);
+                }
             }
             false
         })
@@ -538,11 +566,15 @@ impl Flow {
             top: run.top + run.y,
             floats: &*run.floats,
         };
+        // Nothing but empty boxes came before it.
+        let is_first = run.y == 0.0 && run.first.is_none();
+        let sheds = is_first && self.node(run.owner).look.sheds;
+        let soft = look.soft[1];
         if !run.lead && !is_moved {
-            let ended = self.leading(id, &above, &mut strut, &mut Clear::default());
+            let ended = self.leading(id, &above, &mut strut, &mut Clear::default(), sheds);
             y += strut.sum();
-            if hollow && !ended {
-                strut.add(m.after);
+            if hollow && !ended && !(sheds && soft) {
+                strut.add(m.after, soft);
             }
         }
         if look.clear.is_any() {
@@ -559,7 +591,7 @@ impl Flow {
                 if below > y || is_moved {
                     strut = Strut::default();
                     if hollow {
-                        self.leading(id, &above, &mut strut, &mut Clear::default());
+                        self.leading(id, &above, &mut strut, &mut Clear::default(), sheds);
                     }
                     y = below.max(y);
                     run.y = y;
@@ -569,7 +601,7 @@ impl Flow {
                         // It stands there with its lower edge as well, and what
                         // follows is as far from it as the margins say.
                         run.y -= strut.sum();
-                        strut.add(m.after);
+                        strut.add(m.after, soft);
                         run.cleared = true;
                     }
                 }
@@ -626,7 +658,7 @@ impl Flow {
             let got = self.by_itself(id, ask);
             Out {
                 block: got.size[b],
-                trail: Strut::of(m.after),
+                trail: Strut::of(m.after, soft),
                 first: got.first,
                 last: got.last,
                 mixed: false,
@@ -742,7 +774,7 @@ impl Flow {
                 }
             }
             let is_open = inner.after == 0.0 && !run.cleared;
-            let (y, strut) = (run.y, run.strut);
+            let (y, strut) = (run.y, run.strut.at_end(&look));
             let (mut first, mut last, mixed) = (run.first, run.last, run.mixed);
             let settled = told.lead && !run.lead;
             let near = if settled { Clear::default() } else { run.near };
@@ -760,10 +792,10 @@ impl Flow {
             }
             size = size.min(most).max(least);
             // The margin of the last box goes out where the block ends with it.
-            let mut trail = Strut::of(own);
+            let mut trail = Strut::of(own, look.soft[1]);
             if is_open && named.is_none() && size == whole {
                 trail = strut;
-                trail.add(own);
+                trail.add(own, look.soft[1]);
             }
             flow.settle(id, &placed, mode, line, size - inner.across(), -up);
             flow.lines_end(id, lined - up + inner.before, size - inner.after);
@@ -1139,6 +1171,7 @@ impl Flow {
             self.flow(&mut run, &kids);
         }
         let mark = self.room_for_mark(id, run.first);
+        run.strut = run.strut.at_end(&look);
         let mut content = run.next_y().max(mark);
         let (first, last, placed) = (run.first, run.last, run.placed);
         let mut lined = run.lined;

@@ -326,3 +326,60 @@ fn a_window_that_the_reader_opens_lies_over_the_page_until_it_closes_itself() {
     p.run(Duration::from_millis(200));
     assert_eq!(ask(&mut p, "String(w.closed)"), "true");
 }
+
+#[test]
+fn a_function_taken_from_another_window_works_on_what_it_is_used_on() {
+    // Pages do so for a function that nobody has put another in the place of,
+    // and go on using it when the frame is gone.
+    let (mut p, _) = shown(Frames::All, "<p>One</p>", INNER);
+    let script = "(() => {
+        const f = document.createElement('iframe');
+        document.body.append(f);
+        const w = f.contentWindow, out = [];
+        const get = (of, name) => Object.getOwnPropertyDescriptor(of, name).get;
+        const { replaceState, pushState } = w.History.prototype;
+        replaceState.call(history, { a: 1 }, '', '?one');
+        out.push(location.search, get(w.History.prototype, 'state').call(history).a);
+        out.push(w.location.href, String(w.history.state));
+        out.push(get(w.location, 'search').call(location));
+        w.performance.mark.call(performance, 'here');
+        out.push(performance.getEntriesByName('here').length);
+        out.push(w.performance.getEntriesByName('here').length);
+        const e = w.document.createEvent.call(document, 'Event');
+        out.push(e instanceof Event);
+        f.remove();
+        pushState.call(history, null, '', '?two');
+        out.push(location.search, history.length);
+        return out.join(' ');
+    })()";
+    assert_eq!(
+        ask(&mut p, script),
+        "?one 1 about:blank null ?one 1 0 true ?two 2"
+    );
+}
+/// The function is of the page's own window and works in the window that its
+/// object is of. That must not open a window of another site.
+#[test]
+fn a_borrowed_function_tells_nothing_of_a_page_of_another_site() {
+    let (mut p, _) = shown(Frames::All, TWO, "<title>Secret</title>");
+    let script = "(() => {
+        const own = document.querySelector('#a').contentWindow;
+        const other = document.querySelector('#b').contentWindow;
+        const get = (of, name) => Object.getOwnPropertyDescriptor(of, name).get;
+        const all = {
+            href: w => get(location, 'href').call(w.location),
+            search: w => get(location, 'search').call(w.location),
+            text: w => location.toString.call(w.location),
+            reload: w => location.reload.call(w.location),
+            state: w => get(History.prototype, 'state').call(w.history),
+            push: w => history.pushState.call(w.history, 1, ''),
+            cookie: w => get(Document.prototype, 'cookie').call(w.document),
+            marks: w => performance.getEntries.call(w.performance),
+        };
+        const said = w => Object.keys(all).filter(k => {
+            try { all[k](w); return true; } catch { return false; }
+        });
+        return said(other).join() + ' | ' + said(own).length;
+    })()";
+    assert_eq!(ask(&mut p, script), " | 8");
+}

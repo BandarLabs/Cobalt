@@ -311,6 +311,16 @@ pub fn for_owner(vm: &mut Vm, c: &Call, run: fn(&mut Vm, &Call) -> Res<Value>) -
     let r = c.this.as_object().map_or(vm.realm(), |o| vm.realm_of(o));
     vm.in_realm(r, |vm| run(vm, c))
 }
+/// The same as a function that can stand in a table of members. What there is
+/// one of in each window has all its members written so: a page may keep a
+/// function of another window, such as one that nobody has put a different one
+/// in the place of, and use it on what is its own.
+#[macro_export]
+macro_rules! as_owner {
+    ($run:expr) => {
+        |vm, c| $crate::windows::for_owner(vm, c, $run)
+    };
+}
 /// The realm of a node's object, which stays the one it was made in when the
 /// node moves to the document of another window.
 pub fn realm_made_in(vm: &mut Vm, n: NodeId) -> RealmId {
@@ -330,7 +340,9 @@ pub fn in_realm_of<T>(vm: &mut Vm, n: NodeId, run: impl FnOnce(&mut Vm) -> T) ->
 /// The address that a window acts for: that of its document, or for an empty
 /// one that of the page around it.
 pub fn address(vm: &mut Vm) -> String {
-    let p = page(vm);
+    address_in(page(vm))
+}
+pub fn address_in(p: &crate::page::Page) -> String {
     let mut doc = p.document;
     while let Some(d) = doc {
         let url = p.dom.document(d).map_or("", |d| &d.url);

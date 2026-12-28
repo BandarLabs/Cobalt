@@ -169,6 +169,8 @@ struct Job {
     charset: String,
     integrity: String,
     made: Option<Made>,
+    /// Another script has put it there.
+    is_added: bool,
 }
 
 /// The scripts of one piece of markup that is streamed into the page.
@@ -291,6 +293,10 @@ impl Scripts {
         let open = self.streams.iter().filter(|s| !s.ended);
         let held: usize = open.map(|s| s.deferred.len()).sum();
         self.count() > held
+    }
+    /// Whether all that are still to come have been added by other scripts.
+    pub fn are_extra(&self) -> bool {
+        self.jobs().all(|j| j.is_added)
     }
     fn stream(&mut self, id: u32) -> &mut Streamed {
         let at = self.streams.iter().position(|s| s.id == id);
@@ -531,6 +537,7 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     p.scripts.last += 1;
     let id = p.scripts.last;
     let mut job = Job {
+        is_added: parsed.is_none(),
         id,
         node: n,
         doc,
@@ -613,6 +620,8 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         false => Rank::Later,
     };
     let p = page(vm);
+    let own = p.dom.attr(n, &LocalName::from("referrerpolicy"));
+    request.policy = crate::reflect::REFERRER.say(own).unwrap_or("");
     let request = p.sign(request);
     let request = p.wire.borrow_mut().start(request);
     p.scripts.expect(request, Coming::Script(id));
@@ -937,13 +946,21 @@ fn run_classic(vm: &mut Vm, n: NodeId, script: Script) -> Res<Value> {
     let run = |vm: &mut Vm| rest::script(vm, ours, |vm| vm.eval_part(script));
     rest::then(vm, ours, &[], run, move |vm, r, _| {
         let ours = rest::takes(vm);
-        page(vm).scripts.current = old;
-        match r {
-            Err(t) if t.is_stopped() => return Err(t),
-            Err(t) => report_first(vm, t.value())?,
-            Ok(_) => {}
-        }
-        rest::nothing(rest::opened(vm, ours, checkpoint))
+        // The microtasks a script leaves are still part of its run, and ask
+        // which one it is.
+        let run = |vm: &mut Vm| {
+            let ours = rest::takes(vm);
+            match r {
+                Err(t) if t.is_stopped() => return Err(t),
+                Err(t) => report_first(vm, t.value())?,
+                Ok(_) => {}
+            }
+            rest::nothing(rest::opened(vm, ours, checkpoint))
+        };
+        rest::then(vm, ours, &[], run, move |vm, done, _| {
+            page(vm).scripts.current = old;
+            done
+        })
     })
 }
 /// Tells the page about an error of a script, and all who listen hear of it

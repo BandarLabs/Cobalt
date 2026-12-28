@@ -118,8 +118,11 @@ fn a_font_is_fetched_when_text_needs_it_and_the_page_is_laid_out_again() {
     assert_eq!(value(&mut p, "s.check('20px Mine', 'a')"), "true");
     assert_eq!(site.answer(), "none.ttf");
     settle(&mut p);
+    let before = p.page().dom.version;
     assert_eq!(site.answer(), "a.woff2");
     settle(&mut p);
+    // Whoever shows the page finds that it looks otherwise now.
+    assert_ne!(p.page().dom.version, before);
     assert_eq!(site.answer(), "");
     assert_eq!(
         value(&mut p, "log.join()"),

@@ -78,6 +78,13 @@ impl Floats {
     pub fn bottom(&self) -> Option<f32> {
         (!self.is_empty()).then_some(self.lowest)
     }
+    /// Takes all of them away, as columns do with those in them. Gives where the
+    /// lowest one ends after each was moved by what is said for its top.
+    pub fn take(&mut self, by: impl Fn(f32) -> f32) -> Option<f32> {
+        let all = std::mem::take(self);
+        let ends = all.left.iter().chain(&all.right);
+        ends.map(|s| s.bottom + by(s.top)).reduce(f32::max)
+    }
     /// What is free between the floats from `y` on for `height`, as where it
     /// begins and where it ends.
     pub fn free(&self, y: f32, height: f32, left: f32, right: f32) -> (f32, f32) {

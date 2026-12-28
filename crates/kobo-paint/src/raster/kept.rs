@@ -93,11 +93,24 @@ struct One {
     alpha: Option<Vec<u8>>,
     is_used: bool,
 }
-#[derive(Default)]
-pub struct Kept(Vec<One>);
+pub struct Kept {
+    all: Vec<One>,
+    room: usize,
+}
+impl Default for Kept {
+    fn default() -> Self {
+        Kept {
+            all: Vec::new(),
+            room: ROOM,
+        }
+    }
+}
 impl Kept {
+    pub fn set_room(&mut self, bytes: usize) {
+        self.room = bytes;
+    }
     pub fn find<const N: usize>(&mut self, key: &Key, area: Area) -> Option<Patch<N>> {
-        let one = self.0.iter_mut().find(|o| o.key == *key)?;
+        let one = self.all.iter_mut().find(|o| o.key == *key)?;
         one.is_used = true;
         let pixels = one.color.chunks_exact(N);
         Some(Patch {
@@ -109,9 +122,9 @@ impl Kept {
     pub fn add<const N: usize>(&mut self, key: Key, p: &Patch<N>) {
         let bytes = |o: &One| o.color.len() + o.alpha.as_ref().map_or(0, Vec::len);
         let more = p.color.len() * (N + usize::from(p.alpha.is_some()));
-        let have: usize = self.0.iter().map(bytes).sum();
-        if have + more <= ROOM {
-            self.0.push(One {
+        let have: usize = self.all.iter().map(bytes).sum();
+        if have + more <= self.room {
+            self.all.push(One {
                 key,
                 color: p.color.as_flattened().to_vec(),
                 alpha: p.alpha.clone(),
@@ -121,8 +134,8 @@ impl Kept {
     }
     /// Lets go of what the screen that is done had no use for.
     pub fn next(&mut self) {
-        self.0.retain(|o| o.is_used);
-        self.0.iter_mut().for_each(|o| o.is_used = false);
+        self.all.retain(|o| o.is_used);
+        self.all.iter_mut().for_each(|o| o.is_used = false);
     }
 }
 

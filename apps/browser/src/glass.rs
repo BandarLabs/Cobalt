@@ -5,8 +5,8 @@
 //! one screen at a time to be painted, and finds the element under a tap.
 
 use crate::decoder::Drawn;
-use crate::page_mode::{frame, pad_link_targets, PageMode, HANDLE};
-use kobo_paint::raster::{Bands, Painter};
+use crate::page_mode::{frame, height_on, pad_link_targets, PageMode, HANDLE};
+use kobo_paint::raster::{Bands, Last, Painter};
 use kobo_paint::scene::Target;
 use kobo_paint::{FontBook, Scene, Window};
 use kobo_sdk::keyboard::Keyboard;
@@ -17,9 +17,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// Dots of the panel to one CSS pixel when nothing is enlarged. A phone shows
-/// about as much of a page on the same size of glass.
-const DENSITY: f32 = 2.0;
+/// CSS pixels to an inch of what the interface is laid out at when nothing is
+/// enlarged: two dots for each on a panel of 300 to the inch. A phone shows
+/// about as much of a page on the same size of glass, and letters are as large
+/// on a panel with fewer dots.
+const TO_AN_INCH: f32 = 150.0;
 
 /// The most of a screen left empty so that nothing is cut in two. Something
 /// taller than that is cut after all.
@@ -40,6 +42,9 @@ pub(crate) struct Glass {
     bands: Bands,
     /// Keeps the letters it has drawn for the next screen.
     painter: RefCell<Painter>,
+    /// What was painted last, without its dots, which have gone to the panel.
+    /// It tells whether a page that has changed looks any different here.
+    last: RefCell<Option<Last>>,
     fonts: Rc<FontBook>,
     metrics: DisplayMetrics,
     zoom: u16,
@@ -56,6 +61,8 @@ pub(crate) struct Glass {
     lifted: Option<f32>,
     /// What is on the glass: where it begins and how high it is.
     sent: Cell<Option<(u32, u32)>>,
+    /// The page has changed since then.
+    is_old: Cell<bool>,
     pub(crate) patience: Duration,
     /// A screen was not finished in that time.
     gave_up: Cell<bool>,
@@ -64,7 +71,7 @@ pub(crate) struct Glass {
 /// The width in CSS pixels a page is laid out for, and the height of a screen.
 pub(crate) fn size(metrics: &DisplayMetrics, zoom: u16) -> Option<(u32, u32)> {
     let (width, height) = PageMode::viewport(metrics, "", zoom)?;
-    let scale = scale(zoom);
+    let scale = scale(metrics, zoom);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -76,16 +83,33 @@ pub(crate) fn size(metrics: &DisplayMetrics, zoom: u16) -> Option<(u32, u32)> {
 }
 
 /// Dots of the panel to one CSS pixel at this zoom.
-pub(crate) fn dots(zoom: u16) -> f64 {
-    f64::from(scale(zoom))
+pub(crate) fn dots(metrics: &DisplayMetrics, zoom: u16) -> f64 {
+    f64::from(scale(metrics, zoom))
 }
 
-fn scale(zoom: u16) -> f32 {
-    DENSITY * f32::from(zoom.max(25)) / 100.0
+fn scale(metrics: &DisplayMetrics, zoom: u16) -> f32 {
+    #[expect(clippy::cast_precision_loss, reason = "a few hundred dots")]
+    let to_an_inch = metrics.pixels_per_inch.clamp(75, 600) as f32;
+    to_an_inch / TO_AN_INCH * f32::from(zoom.max(25)) / 100.0
 }
 
 pub(crate) fn target_action(node: u32) -> ActionId {
     action_id(&format!("glass-{node}"))
+}
+
+/// What a screen looks like.
+enum Dots {
+    New(Vec<u8>),
+    /// Those that are on the glass already.
+    AsTheyWere,
+}
+
+/// Drops the picture that a page is on, and has the page know of it.
+pub(crate) fn let_go(context: &mut Context, glass: Option<&Glass>) {
+    context.drop_picture(HANDLE);
+    if let Some(glass) = glass {
+        glass.forget();
+    }
 }
 
 #[expect(
@@ -103,11 +127,12 @@ impl Glass {
         wide: f32,
     ) -> Option<Self> {
         let room = PageMode::viewport(metrics, "", zoom)?;
-        let scale = scale(zoom) / wide;
+        let scale = scale(metrics, zoom) / wide;
         let tops = cuts(&scene, room.1 as f32 / scale, 0.0);
         Some(Self {
             bands: Bands::of(&scene),
             painter: RefCell::new(Painter::with_drawings(Box::new(Drawn::default()))),
+            last: RefCell::new(None),
             scene,
             fonts,
             metrics: *metrics,
@@ -119,6 +144,7 @@ impl Glass {
             screen: 0,
             lifted: None,
             sent: Cell::new(None),
+            is_old: Cell::new(false),
             patience: PATIENCE,
             gave_up: Cell::new(false),
         })
@@ -129,7 +155,7 @@ impl Glass {
     pub(crate) fn change(&mut self, scene: Rc<Scene>, to: Option<f32>) {
         self.scene = scene;
         self.bands = Bands::of(&self.scene);
-        self.sent.set(None);
+        self.is_old.set(true);
         let top = self.tops[self.screen];
         self.begin_at(to.unwrap_or(top));
     }
@@ -168,16 +194,23 @@ impl Glass {
         &self.scene
     }
     pub(crate) fn scene_mut(&mut self) -> &mut Rc<Scene> {
+        // On another part of the page it is of no use, and as long as it has
+        // the scene too that would be copied to be changed.
+        let here = self.sent.get().map(|(top, _)| top);
+        if here != Some(self.top().to_bits()) {
+            *self.last.get_mut() = None;
+        }
         &mut self.scene
     }
+    /// The lower edge of it. A line or a picture that has no room on this
+    /// screen is seen as far as it goes, as in any window, and the next screen
+    /// begins with all of it.
     pub(crate) fn bottom(&self) -> f32 {
         let full = self.top() + self.room.1 as f32 / self.scale;
         if self.lifted.is_some() {
             return full.min(self.scene.size[1]);
         }
-        self.tops
-            .get(self.screen + 1)
-            .map_or(full, |next| next.min(full))
+        full
     }
 
     /// Turns to the screen that shows this height of the page.
@@ -343,8 +376,7 @@ impl Glass {
         ))
         .keyboard(keyboard, "Go")
         .build();
-        kobo_web_layout::picture_box(&preview, &self.metrics, HANDLE)
-            .map_or(1, |(_, room)| room.min(height).max(1))
+        height_on(&preview, &self.metrics).map_or(1, |room| room.min(height).max(1))
     }
 
     pub(crate) fn screen(
@@ -375,8 +407,7 @@ impl Glass {
         let (width, height) = self.room;
         let picture = TilePicture::new(HANDLE, width, height);
         let preview = below(above.unframed_picture(picture, 500)).build();
-        kobo_web_layout::picture_box(&preview, &self.metrics, HANDLE)
-            .map_or(1, |(_, room)| room.min(height).max(1))
+        height_on(&preview, &self.metrics).map_or(1, |room| room.min(height).max(1))
     }
     /// The page at that height, with all on it that can be tapped.
     pub(crate) fn between(&self, builder: ScreenBuilder, height: u32) -> ScreenBuilder {
@@ -387,8 +418,16 @@ impl Glass {
     /// The same as [`Glass::publish`], but only when it is not there already:
     /// each letter that is typed would paint the whole page again.
     pub(crate) fn publish_once(&self, context: &mut Context, color: bool, height: u32) -> bool {
+        self.is_there(height) && !self.is_old.get() || self.publish_at(context, color, height)
+    }
+
+    fn is_there(&self, height: u32) -> bool {
         self.sent.get() == Some((self.top().to_bits(), height))
-            || self.publish_at(context, color, height)
+    }
+    /// Something else has been in front, or the picture was let go of, so it
+    /// has to be sent again even if the page is as it was.
+    pub(crate) fn forget(&self) {
+        self.sent.set(None);
     }
 
     /// Whether the page takes longer to paint than anybody would wait.
@@ -408,11 +447,17 @@ impl Glass {
     }
     fn publish_at(&self, context: &mut Context, color: bool, height: u32) -> bool {
         let width = self.room.0;
-        self.sent.set(None);
         let Some(pixels) = self.pixels(height, color) else {
+            self.sent.set(None);
             self.gave_up.set(true);
             return false;
         };
+        self.is_old.set(false);
+        // The panel would only blink.
+        let Dots::New(pixels) = pixels else {
+            return true;
+        };
+        self.sent.set(None);
         let sent = if color {
             context.put_colour_picture(HANDLE, width, height, pixels)
         } else {
@@ -424,29 +469,36 @@ impl Glass {
         sent.is_some()
     }
 
-    fn pixels(&self, height: u32, color: bool) -> Option<Vec<u8>> {
+    /// The dots of the screen. `None` when they took too long.
+    fn pixels(&self, height: u32, color: bool) -> Option<Dots> {
         let start = Instant::now();
-        // What belongs to the next screen is not begun on this one.
         let used = (((self.bottom() - self.top()) * self.scale).round() as u32).min(height);
         let mut painter = self.painter.borrow_mut();
-        let mut data = painter
-            .paint_unless(
-                &self.scene,
-                &self.bands,
-                &self.fonts,
-                Window {
-                    top: self.top(),
-                    width: self.room.0,
-                    height: used,
-                    scale: self.scale,
-                    fixed: self.screen == 0 && self.lifted.is_none(),
-                    // Bars that stick cost a part of every screen too.
-                    stuck: self.screen == 0,
-                    color,
-                },
-                &|| start.elapsed() >= self.patience,
-            )?
-            .data;
+        let mut last = self.last.borrow_mut();
+        if !self.is_there(height) {
+            *last = None;
+        }
+        let is_new = painter.paint_again(
+            &mut last,
+            &self.scene,
+            &self.bands,
+            &self.fonts,
+            Window {
+                top: self.top(),
+                width: self.room.0,
+                height: used,
+                scale: self.scale,
+                fixed: self.screen == 0 && self.lifted.is_none(),
+                // Bars that stick cost a part of every screen too.
+                stuck: self.screen == 0,
+                color,
+            },
+            &|| start.elapsed() >= self.patience,
+        )?;
+        if !is_new {
+            return Some(Dots::AsTheyWere);
+        }
+        let mut data = std::mem::take(&mut last.as_mut()?.pixels.data);
         let [r, g, b, _] = self.scene.ground.0;
         let rest = (height - used) as usize * self.room.0 as usize;
         if color {
@@ -455,7 +507,7 @@ impl Glass {
             let grey = (u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29 + 128) >> 8;
             data.resize(data.len() + rest, grey as u8);
         }
-        Some(data)
+        Some(Dots::New(data))
     }
 }
 
@@ -522,7 +574,7 @@ fn cut(whole: &[[f32; 2]], tallest: f32, end: f32, least: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kobo_paint::scene::{Color, Cover, Rect, TargetKind};
+    use kobo_paint::scene::{Brush, Color, Cover, Item, Rect, Shape, TargetKind};
 
     fn page(height: f32, lines: f32) -> Scene {
         let mut whole = Vec::new();
@@ -631,6 +683,50 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_changes_where_nobody_looks_is_not_sent_again() {
+        // A bar on each line, and one that is as wide as this further down.
+        let bars = |first: f32, last: f32| {
+            let mut scene = page(9000.0, 20.0);
+            let bar = |[top, _]: &[f32; 2]| Item::Fill {
+                shape: Shape {
+                    rect: Rect {
+                        at: [0.0, *top],
+                        size: [if *top > 5000.0 { last } else { first }, 10.0],
+                    },
+                    radii: [[0.0; 2]; 4],
+                },
+                brush: Brush::Solid(Color([0, 0, 0, 255])),
+            };
+            scene.items = scene.whole.iter().map(bar).collect();
+            scene
+        };
+        let mut glass = glass(bars(100.0, 100.0));
+        let height = glass.room.1;
+        let is_sent = |glass: &Glass| {
+            let dots = glass.pixels(height, false).expect("there is time");
+            let is_new = matches!(dots, Dots::New(_));
+            if is_new {
+                glass.sent.set(Some((glass.top().to_bits(), height)));
+            }
+            is_new
+        };
+        assert!(is_sent(&glass));
+        assert!(!is_sent(&glass));
+        glass.change(Rc::new(bars(100.0, 100.0)), None);
+        assert!(!is_sent(&glass), "it is all the same");
+        glass.change(Rc::new(bars(100.0, 200.0)), None);
+        assert!(!is_sent(&glass), "that is far down");
+        glass.change(Rc::new(bars(150.0, 200.0)), None);
+        assert!(is_sent(&glass));
+        glass.forget();
+        assert!(is_sent(&glass), "something else was on the panel");
+        assert!(glass.turn(true));
+        assert!(is_sent(&glass));
+        assert!(glass.turn(false));
+        assert!(is_sent(&glass));
+    }
+
+    #[test]
     fn a_page_that_grows_stays_at_the_place_that_was_being_read() {
         let mut glass = glass(page(5000.0, 20.0));
         glass.turn(true);
@@ -679,13 +775,11 @@ mod tests {
     fn a_screen_has_as_many_pixels_as_the_glass_even_where_the_page_was_cut_early() {
         let glass = glass(page(5000.0, 23.0));
         let (width, height) = glass.room;
-        assert_eq!(
-            glass.pixels(height, false).unwrap().len(),
-            (width * height) as usize
-        );
-        assert_eq!(
-            glass.pixels(height, true).unwrap().len(),
-            (width * height * 3) as usize
-        );
+        for (color, each) in [(false, 1), (true, 3)] {
+            let Some(Dots::New(dots)) = glass.pixels(height, color) else {
+                panic!("there is nothing on it yet");
+            };
+            assert_eq!(dots.len(), (width * height * each) as usize);
+        }
     }
 }

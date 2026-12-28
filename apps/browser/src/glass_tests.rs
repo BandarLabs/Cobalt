@@ -817,3 +817,78 @@ fn back_leaves_a_page_that_has_come_but_still_loads_for_the_one_before() {
     assert!(reader.runner.app().on_glass());
     assert!(reader.text().contains("Opened"), "{}", reader.text());
 }
+
+/// A page has as many CSS pixels to an inch on every reader, so that its text
+/// is as large on one with fewer dots, and a little larger on a large one.
+#[test]
+fn text_is_as_large_on_a_reader_with_fewer_dots() {
+    for profile in kobo_profile::SUPPORTED_PROFILES {
+        let side = |dots: u32| i32::try_from(dots).unwrap();
+        let ppi = i32::from(profile.pixels_per_inch);
+        let scale = kobo_ui::TextScale::Default;
+        let metrics = kobo_ui::DisplayMetrics::for_panel(
+            side(profile.width),
+            side(profile.height),
+            ppi,
+            scale,
+        );
+        let (width, height) = crate::glass::size(&metrics, 100).unwrap();
+        let expected = match (profile.width, ppi) {
+            (1072, 300) | (758, 212) => 536,
+            (1264, 300) => 596,
+            (1404, 227) => 742,
+            other => panic!("no page has been measured for {} {other:?}", profile.id),
+        };
+        assert_eq!(width, expected, "{}", profile.id);
+        assert!(height > width, "{}", profile.id);
+        let inches = f64::from(profile.width) / f64::from(ppi);
+        let to_an_inch = f64::from(width) / inches;
+        assert!((118.0..152.0).contains(&to_an_inch), "{}", profile.id);
+        let dots = crate::glass::dots(&metrics, 100) * f64::from(width);
+        assert!(
+            (dots - f64::from(profile.width)).abs() < 2.0,
+            "{}",
+            profile.id
+        );
+        // Twice as large, half as much of it.
+        let (half, _) = crate::glass::size(&metrics, 200).unwrap();
+        assert!(half.abs_diff(width / 2) < 2, "{}", profile.id);
+    }
+}
+
+/// Nothing is left empty at the foot of a screen, and nothing is left out
+/// between two of them.
+#[test]
+fn a_screen_is_filled_down_to_the_bar_and_the_next_begins_with_what_was_cut() {
+    let page = "<!doctype html><meta name=viewport content='width=device-width'>
+        <style>* { margin: 0 } div { height: 440px }</style><h1>News</h1><div></div>
+        <p style='font-size: 50px; line-height: 100px'>One<br>Two<br>Three<br>Four</p>
+        <div></div><div></div>
+        <p style='position: fixed; bottom: 0; height: 60px'><a href=/yes>Agree</a></p>";
+    let mut reader = painted(&[(HOME, page), ("https://example.com/yes", "<h1>Agreed</h1>")]);
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = reader.runner.app().screen(&metrics).build();
+    assert!(screen.reading, "the reader draws no clock above it");
+    let around = kobo_ui::Chrome::for_screen(&screen, false, None);
+    let layout = screen.layout_with(&metrics, &around);
+    let picture = { layout.nodes.iter() }
+        .find(|n| matches!(n.kind, kobo_ui::LayoutKind::Picture(_)))
+        .unwrap();
+    let foot = picture.rect.y + picture.rect.height;
+    let bar = metrics.height - metrics.top_bar_height();
+    assert!((0..2).contains(&(bar - foot)), "{foot} {bar}");
+
+    let ends = glass(&reader).bottom();
+    let (_, tall) = crate::glass::size(&metrics, 100).unwrap();
+    assert!(
+        (f64::from(ends) - f64::from(tall)).abs() < 1.0,
+        "{ends} {tall}"
+    );
+    let again = reader.runner.app_mut().glass.as_mut().unwrap();
+    assert!(again.turn(true));
+    assert!(again.top() < ends - 10.0, "{} {ends}", again.top());
+    assert!(again.turn(false));
+    // The button of a notice down there is whole and can be tapped.
+    tap(&mut reader, TargetKind::Link);
+    assert!(reader.text().contains("Agreed"));
+}

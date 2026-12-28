@@ -149,6 +149,14 @@ pub fn color(t: &str) -> Option<Color> {
             return Some(Color([r, g, b, 255]));
         }
     }
+    // How a canvas keeps them.
+    if let Some(all) = t.strip_prefix('#').filter(|h| h.len() == 6) {
+        let is_hex = all.bytes().all(|b| b.is_ascii_hexdigit());
+        if let (true, Ok(n)) = (is_hex, u32::from_str_radix(all, 16)) {
+            let [_, r, g, b] = n.to_be_bytes();
+            return Some(Color([r, g, b, 255]));
+        }
+    }
     let toks = tokens(t);
     let mut c = Cur::new(&toks);
     read_color(&mut c)

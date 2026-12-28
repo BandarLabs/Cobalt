@@ -7,10 +7,10 @@
 //! a long menu has as many as a story.
 
 use crate::css::cascade;
-use crate::flow::{self, Shown};
+use crate::flow::{self, Shown, Source};
 use crate::page::{page, Page, Part};
 use crate::reader::{self, Stage};
-use kobo_dom::NodeId;
+use kobo_dom::{local_name, NodeId};
 use kobo_flow::style::Overflow;
 use kobo_flow::{Id, Kind};
 use kobo_js::Vm;
@@ -48,6 +48,13 @@ const FONTS: Duration = Duration::from_secs(1);
 /// So long scripts that can wait do so for the first screen, which may never
 /// come: a sheet can stay away.
 const HELD: Duration = Duration::from_secs(10);
+/// A page that has loaded and stood still for so long is what it will be, even
+/// if it has timers that go on without end.
+const STILL: Duration = Duration::from_millis(400);
+/// The same for one that still waits for an answer.
+const ASKS: Duration = Duration::from_millis(1500);
+/// And one that never stands still is shown so long after it has loaded.
+const LOADED: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum How {
@@ -87,6 +94,10 @@ pub struct First {
     wasted: Duration,
     /// When the page was first given time.
     begun: Option<Instant>,
+    /// The version of the tree that was seen last, and since when.
+    still: Option<(u64, Instant)>,
+    /// When the page was first seen to have loaded.
+    loaded: Option<Instant>,
     /// Scripts wait no longer.
     is_free: bool,
     /// The last look was broken off.
@@ -221,7 +232,9 @@ pub fn ask(vm: &mut Vm) -> bool {
         How::Wanted => {}
     }
     let version = p.dom.version;
-    let is_read = reader::stage(vm) != Stage::Reading;
+    let stage = reader::stage(vm);
+    let is_read = stage != Stage::Reading;
+    note_changes(page(vm), stage == Stage::Loaded);
     let stands = is_read || reader::stands(vm);
     let p = page(vm);
     let due = is_due(p);
@@ -240,13 +253,13 @@ pub fn ask(vm: &mut Vm) -> bool {
     let from = kobo_js::clock::now();
     let rests = is_read && rests(p);
     // Somebody may have tapped what was read before. The next look goes on.
-    let there = crate::boxes::giving_way(vm, |vm| is_there(vm, is_read, rests));
+    let there = crate::boxes::giving_way(vm, |vm| look(vm, is_read, rests));
     let p = page(vm);
     p.part::<First>().is_broken = there.is_none();
     let Some((there, more)) = there else {
         return false;
     };
-    if !there {
+    if there == There::Nothing {
         let version = p.dom.version;
         let nodes = p.dom.table_len();
         let now = p.tasks.now();
@@ -264,7 +277,7 @@ pub fn ask(vm: &mut Vm) -> bool {
         }
         return false;
     }
-    if !crate::fonts::are_coming(vm) {
+    if there == There::Shapes || !crate::fonts::are_coming(vm) {
         return tell(vm);
     }
     let p = page(vm);
@@ -296,10 +309,30 @@ pub fn until(p: &Page) -> Option<Instant> {
             let last = f.last.filter(|_| p.scripts.sheets == 0);
             let changed = last.filter(|l| l.version != p.dom.version);
             let over = last.filter(|l| !l.rests).and(f.begun).map(|b| b + HELD);
-            let all = [held, changed.map(|l| l.again()), over];
+            let still = last.filter(|l| !l.rests).and(settles(p));
+            let all = [held, changed.map(|l| l.again()), over, still];
             all.into_iter().flatten().filter(|t| *t > now).min()
         }
     }
+}
+
+fn note_changes(p: &mut Page, has_loaded: bool) {
+    let (version, now) = (p.dom.version, p.tasks.now());
+    let f = p.part::<First>();
+    if f.still.is_none_or(|(v, _)| v != version) {
+        f.still = Some((version, now));
+    }
+    if has_loaded {
+        f.loaded.get_or_insert(now);
+    }
+}
+/// When a page that has loaded counts as being what it will be.
+fn settles(p: &Page) -> Option<Instant> {
+    let f = p.part_ref::<First>()?;
+    let loaded = f.loaded?;
+    let is_wanted = p.wire.borrow().is_wanted();
+    let since = f.still.map_or(loaded, |(_, t)| t.max(loaded));
+    Some((since + if is_wanted { ASKS } else { STILL }).min(loaded + LOADED))
 }
 
 /// Whether a page has nothing left to do that could put something on it, or
@@ -312,31 +345,49 @@ fn rests(p: &Page) -> bool {
     let has_run =
         p.scripts.count() == 0 && !p.tasks.has_ready() && p.tasks.next_timer().is_none_or(is_far);
     let is_done = (has_run || !p.scripting) && !p.wire.borrow().is_wanted();
-    is_done || begun.is_some_and(|b| now >= b + HELD)
+    is_done || settles(p).is_some_and(|t| now >= t) || begun.is_some_and(|b| now >= b + HELD)
 }
-/// Whether the first screen is there, and if not, how much larger the tree
-/// should be before anybody looks again.
-fn is_there(vm: &mut Vm, is_read: bool, rests: bool) -> (bool, f32) {
+/// What there is of a first screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum There {
+    Nothing,
+    /// Only what needs no fonts.
+    Shapes,
+    Text,
+}
+/// Looks for the first screen, and if it is not there, tells how much larger
+/// the tree should be before anybody looks again.
+fn look(vm: &mut Vm, is_read: bool, rests: bool) -> (There, f32) {
+    let rests = rests || is_read && page(vm).options.draws_often;
     let mut more = MORE[1];
     let seen = flow::read(vm, |vm, tree| {
         let d = tree.page()?;
-        let (reached, wanted) = (place(d)?, DOWN * d.view()[1]);
+        // All there is may have a place of its own.
+        let reached = place(d).unwrap_or(0.0);
+        let wanted = DOWN * d.view()[1];
         let is_far = reached >= wanted;
         more = (wanted / reached.max(1.0)).clamp(MORE[0], MORE[1]);
         if !is_far && !is_read {
-            return Some(false);
+            return Some(There::Nothing);
         }
         let wanted = match () {
             () if is_far => LINES,
             () if rests => 1,
             () => SHORT,
         };
-        let is_enough = lines(vm, d, d.view()[1], wanted) >= wanted;
+        if lines(vm, d, d.view()[1], wanted) >= wanted {
+            return Some(There::Text);
+        }
         // Text that begins below the screen is all there is when nothing more
         // comes.
-        Some(is_enough || rests && lines(vm, d, f32::INFINITY, 1) > 0)
+        Some(match () {
+            () if !rests => There::Nothing,
+            () if has_marks(vm, d) => There::Shapes,
+            () if lines(vm, d, f32::INFINITY, 1) > 0 => There::Text,
+            () => There::Nothing,
+        })
     });
-    (seen.flatten() == Some(true), more)
+    (seen.flatten().unwrap_or(There::Nothing), more)
 }
 /// How far down the last thing stands that has been read. What is placed by
 /// itself may be anywhere, so it does not count.
@@ -396,6 +447,51 @@ fn lines(vm: &mut Vm, d: Shown, end: f32, most: usize) -> usize {
     }
     found.len()
 }
+/// Whether there is anything on the screen but text: a picture, or a box that
+/// has a colour or an edge. The colour of the page itself is not anything.
+///
+/// Some pages never have more, and some have only a grey shape for what a
+/// script never brings. Whoever waits for one should still see that it is there.
+fn has_marks(vm: &mut Vm, d: Shown) -> bool {
+    let mut open = HashSet::new();
+    let mut work: Vec<Id> = d.root().into_iter().collect();
+    while let Some(id) = work.pop() {
+        work.extend(d.kids(id).iter().rev());
+        let is_picture = matches!(d.kind(id), Kind::Replaced(_));
+        if !is_picture && !matches!(d.kind(id), Kind::Box) || d.is_in_lines(id) && !is_picture {
+            continue;
+        }
+        let [x, y, w, h] = d.rect(id);
+        let is_on = x + w > 0.0 && x < d.view()[0] && y + h > 0.0 && y < d.view()[1];
+        if !is_on || w <= 1.0 || h <= 1.0 {
+            continue;
+        }
+        let is_drawn = is_picture
+            || match d.source(id) {
+                Some(Source::Element(n)) => !is_page(vm, n) && has_colour(vm, d, id),
+                _ => false,
+            };
+        if is_drawn && is_seen(vm, d, id, &mut open) {
+            return true;
+        }
+    }
+    false
+}
+/// Whether an element is the page as a whole, whose colour lies behind all.
+fn is_page(vm: &mut Vm, n: NodeId) -> bool {
+    let whole = [local_name!("html"), local_name!("body")];
+    whole.iter().any(|name| page(vm).dom.is_html(n, name))
+}
+fn has_colour(vm: &mut Vm, d: Shown, id: Id) -> bool {
+    let Some(k) = d.key(vm, id) else {
+        return false;
+    };
+    let colour = cascade::named(vm, k, "background-color");
+    let colour = crate::scene::read::color(&colour);
+    colour.is_some_and(|c| c.0[3] > 0)
+        || &*cascade::named(vm, k, "background-image") != "none"
+        || d.place(id).border.iter().any(|e| *e > 0.0)
+}
 /// Whether text is not hidden, by itself or by something it is in. Pages often
 /// hide all of themselves until a script has run, and have text for those who
 /// listen to them in boxes of one dot.
@@ -408,10 +504,15 @@ fn is_seen(vm: &mut Vm, d: Shown, id: Id, open: &mut HashSet<Id>) -> bool {
     }
     let mut at = d.parent(id);
     let mut way = Vec::new();
+    // What has a place of its own is only cut by what it is measured from, and
+    // by what that is in. Often it is all there is, in a page of no height.
+    let mut until = None;
     while at != kobo_flow::PAGE && !open.contains(&at) {
         let look = d.look(at);
         let [w, h] = d.place(at).size;
-        let is_cut = look.overflow != [Overflow::Visible; 2] && !d.is_in_lines(at);
+        until = until.filter(|&u| u != at);
+        let is_cut =
+            until.is_none() && look.overflow != [Overflow::Visible; 2] && !d.is_in_lines(at);
         if is_cut && (w <= 1.0 || h <= 1.0) {
             return false;
         }
@@ -420,7 +521,10 @@ fn is_seen(vm: &mut Vm, d: Shown, id: Id, open: &mut HashSet<Id>) -> bool {
                 return false;
             }
         }
-        way.push(at);
+        if until.is_none() {
+            way.push(at);
+            until = look.is_out().then(|| d.place(at).holder);
+        }
         at = d.parent(at);
     }
     open.extend(way);

@@ -19,6 +19,8 @@ pub struct Screen {
     pub scripts: bool,
     /// Bits of grey of a panel without colours, or 0.
     pub grey: u32,
+    /// There is a mouse, and what changes is seen at once.
+    pub desk: bool,
 }
 /// Queries that a sheet gave a name.
 pub type Custom<'a> = &'a dyn Fn(&str) -> Option<Named>;
@@ -442,10 +444,13 @@ impl Screen {
             "orientation" if self.height >= self.width => "portrait",
             "orientation" => "landscape",
             "scan" => "progressive",
+            "update" if self.desk => "fast",
             // Paper that shows ink: it changes, but slowly.
             "update" => "slow",
             "overflow-block" | "overflow-inline" => "scroll",
+            "hover" | "any-hover" if self.desk => "hover",
             "hover" | "any-hover" => "none",
+            "pointer" | "any-pointer" if self.desk => "fine",
             "pointer" | "any-pointer" => "coarse",
             "color-gamut" => "srgb",
             "dynamic-range" | "video-dynamic-range" => "standard",
@@ -895,6 +900,7 @@ mod tests {
         dark: false,
         scripts: true,
         grey: 0,
+        desk: false,
     };
     fn is(q: &str) -> bool {
         matches(&parse(q), &S, &|_| None)
@@ -939,6 +945,14 @@ mod tests {
         ] {
             assert!(!is(q), "{q}");
         }
+    }
+
+    #[test]
+    fn a_mouse_points_at_small_things_and_stays_over_them() {
+        let mouse = Screen { desk: true, ..S };
+        let is = |q: &str| matches(&parse(q), &mouse, &|_| None);
+        assert!(is("(hover: hover) and (any-hover) and (pointer: fine)"));
+        assert!(!is("(any-pointer: coarse)") && !is("(hover: none)"));
     }
 
     #[test]

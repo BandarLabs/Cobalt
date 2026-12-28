@@ -1022,6 +1022,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_page_is_no_longer_for_what_a_contained_box_cuts_off() {
+        let high = |css: &str| {
+            let mut p = page_of(&format!(
+                "<!DOCTYPE html><body style='margin:0'><div style='height:900px;{css}'>
+                 <p style='position:absolute;top:0;bottom:-99999px;width:1px'></p></div>"
+            ));
+            p.eval("document.documentElement.scrollHeight").unwrap()
+        };
+        for css in [
+            "contain:paint",
+            "contain:content",
+            "content-visibility:auto",
+        ] {
+            assert_eq!(high(css), "900", "{css}");
+        }
+        assert_ne!(high("position:relative;contain:layout"), "900");
+        assert_ne!(high("position:relative"), "900");
+    }
+
+    #[test]
     fn a_table_is_no_narrower_than_its_caption_and_turns_within_its_borders() {
         let mut p = page_of(
             "<!DOCTYPE html><style>body { margin: 0 } td { padding: 0 } div { height: 10px }
@@ -1209,5 +1229,97 @@ pub(crate) mod tests {
         assert_eq!(texts(&mut p), "ab<c>");
         p.eval("a.removeAttribute('data-a')").unwrap();
         assert_eq!(texts(&mut p), "b<c>");
+    }
+
+    /// How high the last box of each of these is, in a document of old and in
+    /// one of today, in lines of ten pixels.
+    fn high_in_both(cases: &[&str]) -> [String; 2] {
+        ["", "<!DOCTYPE html>"].map(|kind| {
+            let all: String = cases
+                .iter()
+                .map(|c| format!("<table cellpadding=0><tr><td class=t>{c}</table>"))
+                .collect();
+            let mut p = page_of(&format!(
+                "{kind}<style>td, h3 {{ font: 10px/10px a }} table {{ border-spacing: 0 }}</style>{all}"
+            ));
+            let script = "[...document.querySelectorAll('.t')].map(e => e.offsetHeight).join()";
+            p.eval(script).expect("it is laid out")
+        })
+    }
+    #[test]
+    fn cells_of_old_documents_leave_out_the_margins_that_paragraphs_have_by_themselves() {
+        let [old, new] = high_in_both(&[
+            "<p>a</p>",
+            "<p>a<p>b</p>",
+            "<div><p>a</p></div>",
+            "a<p>b</p>",
+            "<p>a</p>b",
+            // Lists and headings show theirs below.
+            "<ul><li>a</ul>",
+            "<h3>a</h3>",
+            // What the page asks for counts, and what keeps to itself.
+            "<p style='margin:10px 0'>a</p>",
+            "<div style='overflow:hidden'><p>a</p></div>",
+            "<p></p>",
+            "<p></p>a",
+        ]);
+        assert_eq!(old, "10,30,10,30,30,20,20,30,30,0,10");
+        assert_eq!(new, "30,50,30,40,40,30,30,30,30,10,20");
+    }
+    #[test]
+    fn the_first_paragraph_of_an_old_document_stands_at_the_top() {
+        for (kind, want) in [("", "8,8"), ("<!DOCTYPE html>", "20,20")] {
+            let mut p = page_of(&format!("{kind}<body><p style='font-size:20px'>a"));
+            let script = "const y = e => e.getBoundingClientRect().y;
+                [y(document.body), y(document.querySelector('p'))].join()";
+            assert_eq!(p.eval(script).unwrap(), want);
+        }
+    }
+    #[test]
+    fn lines_in_a_field_are_at_least_as_high_as_its_letters() {
+        let mut p = page_of(
+            "<!DOCTYPE html><style>input { font-size: 30px; padding: 0; border: 0 }</style>
+             <input><input style='line-height:10px'><input style='line-height:60px'>",
+        );
+        let script = "const [a, b, c] = [...document.querySelectorAll('input')]
+            .map(e => e.offsetHeight); [a == b, a >= 30, c].join()";
+        assert_eq!(p.eval(script).unwrap(), "true,true,60");
+    }
+    #[test]
+    fn a_tick_box_has_no_room_inside_until_a_page_draws_it_itself() {
+        let mut p = page_of(
+            "<!DOCTYPE html><style>input { margin: 0; width: 13px; height: 13px; padding: 5px 10px;
+             border: 2px solid; box-sizing: content-box } .own { appearance: none }</style>
+             <input type=checkbox><input type=radio><input type=checkbox class=own>
+             <input type=range>",
+        );
+        let script = "[...document.querySelectorAll('input')]
+            .map(e => e.offsetWidth + 'x' + e.offsetHeight).join()";
+        assert_eq!(p.eval(script).unwrap(), "13x13,13x13,37x27,37x27");
+    }
+    #[test]
+    fn edges_take_as_much_room_as_whole_dots_of_the_panel() {
+        let options = |scale| Options {
+            scale,
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        for (scale, want) in [
+            (1.0, "11,11,12"),
+            (2.0, "10.5,11.5,12"),
+            (3.0, "10.33,11.67,12"),
+        ] {
+            let net = Box::new(crate::net::Offline::new());
+            let mut p = LivePage::new("https://a.test/", options(scale), net);
+            p.read(
+                "<!DOCTYPE html><style>div { height: 10px; border-top: solid }</style>
+                 <div style='border-width:.1px'></div><div style='border-width:1.92px'></div>
+                 <div style='border-width:2px'></div>",
+            );
+            p.end();
+            let script = "[...document.querySelectorAll('div')]
+                .map(e => +e.getBoundingClientRect().height.toFixed(2)).join()";
+            assert_eq!(p.eval(script).unwrap(), want, "{scale}");
+        }
     }
 }

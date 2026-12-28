@@ -81,10 +81,18 @@ fn find(vm: &mut Vm, c: &Call) -> Res<Option<(NodeId, u32)>> {
             *p = conv::double(vm, v)?;
         }
     }
-    let [x, y] = place;
-    let Some(top) = topmost(vm, c, (x, y))? else {
-        return Ok(None);
-    };
+    let at = (place[0], place[1]);
+    let top = topmost(vm, c, at)?;
+    Ok(top.map(|top| nearest(vm, top, at)))
+}
+/// The place in the text of the page that is nearest to a place in view, for
+/// whoever marks text by dragging.
+pub fn at(vm: &mut Vm, at: (f64, f64)) -> Option<(NodeId, u32)> {
+    let doc = page(vm).doc();
+    let top = *crate::geometry::under(vm, doc, at).first()?;
+    Some(nearest(vm, top, at))
+}
+fn nearest(vm: &mut Vm, top: NodeId, (x, y): (f64, f64)) -> (NodeId, u32) {
     let dom = &page(vm).dom;
     // What is within these is not the page's to see.
     let is_field = ["input", "textarea", "select"]
@@ -92,7 +100,7 @@ fn find(vm: &mut Vm, c: &Call) -> Res<Option<(NodeId, u32)>> {
         .any(|&t| dom.is_html(top, &t.into()));
     if is_field || dom.element(top).is_some_and(|e| e.shadow.is_some()) {
         let parent = dom.node(top).parent;
-        return Ok(parent.map(|p| (p, dom.index_of(top))));
+        return parent.map_or((top, 0), |p| (p, dom.index_of(top)));
     }
     let texts: Vec<NodeId> = dom
         .descendants(top)
@@ -148,7 +156,7 @@ fn find(vm: &mut Vm, c: &Call) -> Res<Option<(NodeId, u32)>> {
         let is_nearer = low > 0 && (goal - before.max(0.0)).abs() < (after - goal).abs();
         Some((n, if is_nearer { low - 1 } else { low }))
     });
-    Ok(Some(found.flatten().unwrap_or((top, 0))))
+    found.flatten().unwrap_or((top, 0))
 }
 
 #[cfg(test)]
@@ -192,5 +200,38 @@ mod tests {
              [c.offsetNode == document.body, c.offset, s.collapsed, s.startOffset, \
               document.caretPositionFromPoint(-1, 5), c instanceof CaretPosition].join()";
         assert_eq!(p.eval(other).as_deref(), Ok("true,2,true,0,,true"));
+    }
+
+    #[test]
+    fn text_is_marked_from_one_place_in_view_to_another() {
+        let mut p = page_of(
+            "<style>body{margin:0;font:16px/20px serif}</style>\
+             <p style='margin:0'>one two</p><p style='margin:0'>three <img> four</p>",
+        );
+        let ends = p.act(|vm| Ok((super::at(vm, (0.0, 10.0)), super::at(vm, (500.0, 10.0)))));
+        let Some((Some(a), Some(b))) = ends else {
+            panic!("no text there: {ends:?}")
+        };
+        assert_eq!((a.1, b.1), (0, 7));
+        let boxes = |p: &mut LivePage| p.act(|vm| Ok(crate::geometry::marked(vm))).unwrap();
+        assert!(boxes(&mut p).is_empty(), "nothing is marked yet");
+        p.act(|vm| {
+            crate::selection::mark(vm, a, b);
+            Ok(())
+        });
+        assert_eq!(
+            p.eval("getSelection().toString()").as_deref(),
+            Ok("one two")
+        );
+        assert_eq!(boxes(&mut p).len(), 1);
+        // Drawn upwards from the end of the second line, over a picture.
+        p.act(|vm| {
+            let end = super::at(vm, (500.0, 30.0)).unwrap();
+            crate::selection::mark(vm, end, a);
+            Ok(())
+        });
+        let all = boxes(&mut p);
+        assert_eq!(all.len(), 3, "only text is told of: {all:?}");
+        assert!(all.iter().all(|r| r.width > 0.0));
     }
 }

@@ -465,7 +465,9 @@ pub(crate) const DEPTH: u32 = 220;
 /// the last of them does.
 pub(crate) const ROOM: usize = 400 << 10;
 
-/// How many bytes of code are made before that which is not in use goes.
+/// How many bytes of code are made before that which is not in use goes. Where
+/// there is a lot of room it is a share of that: what goes too early is only
+/// compiled again.
 const MORE_CODE: usize = 1 << 20;
 
 pub struct Vm {
@@ -995,6 +997,12 @@ impl Vm {
     /// long as there are things to keep: with few of them it would come round
     /// too often for what it gives back.
     fn next_due(now: usize, least: usize, limit: usize) -> usize {
+        // Where there is a lot of room more of it may lie about. Without a limit
+        // nothing is known about that.
+        let least = match limit {
+            usize::MAX => least,
+            _ => least.max(limit >> 5),
+        };
         let twice = now.saturating_add(now.max(least));
         // A heap that is nearly full may go a little over its limit, as a page
         // would do nothing but collect otherwise.
@@ -2207,7 +2215,8 @@ impl Vm {
         // Most tasks of a page leave no job behind and end here all the same.
         self.kept.clear();
         // Seeing who is called makes the next call of each function slower.
-        if self.heap.code > self.code_left + MORE_CODE {
+        let more = MORE_CODE.max(self.limits.heap >> 6);
+        if self.heap.code > self.code_left + more {
             self.let_code_go();
         }
         Ok(())

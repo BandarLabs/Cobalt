@@ -157,7 +157,12 @@ fn event_of(name: &str) -> &str {
 }
 /// Puts these handlers on an object.
 pub fn install(vm: &mut Vm, o: Obj, names: &[&'static str]) {
-    for name in names {
+    // Whether these are there is how most pages find out about a finger.
+    let is_touched = !page(vm).options.desk;
+    for name in names
+        .iter()
+        .filter(|n| is_touched || !n.starts_with("ontouch"))
+    {
         let key = vm.intern(event_of(name));
         crate::idl::members(vm, o, &[on(name).with(key.0)], &[]);
     }

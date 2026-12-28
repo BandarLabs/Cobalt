@@ -4,7 +4,8 @@ Read web pages the way you read a book: laid out in pages, turned with a tap.
 
 <table>
 <tr>
-<td colspan="2" valign="top"><img width="300" src="screenshots/article.png" alt="An article laid out in pages"><br>An article laid out in pages</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/index.png" alt="Try the sample pages offline"><br>Try the sample pages offline</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/article.png" alt="Read an article a page at a time"><br>Read an article a page at a time</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/links.png" alt="Every link on a page, in a list"><br>Every link on a page, in a list</td>

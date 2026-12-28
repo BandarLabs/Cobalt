@@ -161,8 +161,19 @@ pub struct Speaks {
     pub later: QuickMap<Name, Felt>,
     /// `:has()` looks at siblings somewhere.
     pub has_beside: bool,
-    /// `@scope` is about, which is not looked at so closely.
+    /// Something in it hangs on more than is told here, so that any change
+    /// may be felt by anybody.
     pub scoped: bool,
+}
+/// Whether a question in it asks for `:scope`, which is another element each
+/// time, so that no answer can be kept.
+pub fn asks_for_scope(l: &SelectorList) -> bool {
+    let is_scope = |p: &Part| matches!(p, Part::Scope);
+    l.uses(&|p| match p {
+        Part::Has(l) | Part::HasSlotted(l) => l.uses(&is_scope),
+        Part::Nth(n) => n.of.as_ref().is_some_and(|l| l.uses(&is_scope)),
+        _ => false,
+    })
 }
 /// What is around a compound while a selector is walked through.
 #[derive(Clone, Copy)]
@@ -191,6 +202,29 @@ impl Speaks {
             depth: 0,
         };
         self.walk(s, seen);
+    }
+    /// A rule for this selector stands in an `@scope`. Where that begins and
+    /// where it ends is up to elements that the one it is for is in, or is.
+    pub fn add_scope(
+        &mut self,
+        s: &Selector,
+        start: Option<&SelectorList>,
+        end: Option<&SelectorList>,
+    ) {
+        for l in start.into_iter().chain(end) {
+            for at in [At::Own, At::Within] {
+                let seen = Seen {
+                    at,
+                    subject: name_in(s.subject()),
+                    has: false,
+                    counts: false,
+                    loose: false,
+                    out: false,
+                    depth: 0,
+                };
+                self.list(l, seen);
+            }
+        }
     }
     fn list(&mut self, l: &SelectorList, seen: Seen) -> bool {
         // Nobody writes them nested so deep.
@@ -455,6 +489,21 @@ mod tests {
         assert!(!out("a") && !out("b") && !out("d") && !out("f") && !out("p"));
         assert!(out("c") && out("e") && out("g"));
         assert_eq!(m.asked.values().filter(|a| a.1.out).count(), 3);
+    }
+    #[test]
+    fn where_a_scope_begins_and_ends_is_felt_by_what_is_in_it() {
+        let of = |css: &str| kobo_dom::select::parse(css, &Default::default()).unwrap();
+        let mut m = Speaks::default();
+        m.add_scope(&of("p.x").all[0], Some(&of(".a > .b")), Some(&of(".c")));
+        for name in ["a", "b", "c"] {
+            let all = class(&m, name, "");
+            assert_eq!(all[0].own, name != "a", "{name}");
+            let far = all[0].far().expect("it is felt further in");
+            assert!(far.within.takes(&[class_name(Text::from("x").loose_key())]));
+            assert!(!far.within.takes(&[class_name(Text::from("y").loose_key())]));
+        }
+        assert!(!asks_for_scope(&of(":scope > a:has(b), :not(:scope)")));
+        assert!(asks_for_scope(&of("a:not(:has(:is(:scope)))")));
     }
     #[test]
     fn a_question_is_kept_with_whom_its_answer_matters_to() {

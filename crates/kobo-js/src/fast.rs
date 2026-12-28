@@ -16,7 +16,9 @@
 use crate::atom::{Atom, View};
 use crate::builtins::typed::{quick_get, quick_put};
 use crate::builtins::{self, round};
-use crate::code::{Code, Op, Site, ADDS, GETTER, LEXICAL, MISSING, NO_FIELDS, OWN, R, SELF};
+use crate::code::{
+    ArgsObject, Code, Op, Site, ADDS, GETTER, LEXICAL, MISSING, NO_FIELDS, OWN, R, SELF,
+};
 use crate::data::{ElemKind, Kind};
 use crate::heap::{flag, Object};
 use crate::shape::{attr, ShapeId};
@@ -981,6 +983,117 @@ step! {
     }
 }
 
+// The function that runs.
+step! {
+    fn callee(m, regs, w, t, $) {
+        put(regs, w.a, get(regs, 0u8));
+        next!()
+    }
+}
+step! {
+    fn save_scope(m, regs, w, t, $) {
+        put(regs, w.a, Value::env(m.vm.env));
+        next!()
+    }
+}
+// Before something is taken out of a value.
+step! {
+    fn coercible(m, regs, w, t, $) {
+        if get(regs, w.a).is_nullish() {
+            rest!()
+        }
+        next!()
+    }
+}
+// What is a text already.
+step! {
+    fn text(m, regs, w, t, $) {
+        let v = get(regs, w.b);
+        if !v.is_string() {
+            rest!()
+        }
+        put(regs, w.a, v);
+        next!()
+    }
+}
+step! {
+    fn choose(m, regs, w, t, $) {
+        let (Some(n), Some((low, targets, default))) =
+            (get(regs, w.a).as_int(), m.code.rare().tables.get(w.n as usize))
+        else {
+            rest!()
+        };
+        // Below the first one it is no small number either.
+        let to = n.checked_sub(*low).and_then(|i| targets.get(i as u32 as usize));
+        jump!(*to.unwrap_or(default))
+    }
+}
+/// Whether an object has what another value names. The empty value when it
+/// takes more than looking.
+#[inline(never)]
+fn has(vm: &mut Vm, k: Value, o: Value) -> Value {
+    let key = match (k.as_string(), k.as_symbol()) {
+        (Some(s), _) => vm.heap.known_atom(s),
+        (_, key) => key,
+    };
+    let (Some(o), Some(key)) = (o.as_object(), key) else {
+        return Value::EMPTY;
+    };
+    vm.has_quick(o, key).map_or(Value::EMPTY, Value::bool)
+}
+step! {
+    fn is_in(m, regs, w, t, $) {
+        let v = has(m.vm, get(regs, w.b), get(regs, w.c));
+        if v.is_empty() {
+            rest!()
+        }
+        put(regs, w.a, v);
+        next!()
+    }
+}
+/// The object behind a `with` if a name is one of its properties, else
+/// nothing. The empty value when it takes more than looking.
+#[inline(never)]
+fn behind(vm: &mut Vm, holder: Value, key: Atom) -> Value {
+    let Some(o) = holder.as_object() else {
+        return Value::UNDEFINED;
+    };
+    match vm.has_quick(o, key) {
+        Some(false) => Value::UNDEFINED,
+        // It may say that the name is not meant.
+        Some(true) if vm.has_quick(o, crate::atom::sym::UNSCOPABLES) == Some(false) => holder,
+        _ => Value::EMPTY,
+    }
+}
+step! {
+    fn find_in(m, regs, w, t, $) {
+        let Some(site) = m.code.sites.get(w.n as usize) else { rest!() };
+        let mut e = m.vm.env;
+        for _ in 0..w.b {
+            e = m.vm.heap.env(e).parent;
+        }
+        let v = behind(m.vm, m.vm.heap.env(e).get(0), site.key);
+        if v.is_empty() {
+            rest!()
+        }
+        if v.is_undefined() {
+            next!()
+        }
+        put(regs, w.a, v);
+        next!(2)
+    }
+}
+step! {
+    fn for_in_next(m, regs, w, t, $) {
+        let v = m.vm.for_in_quick(get(regs, w.b));
+        if v.is_empty() {
+            rest!()
+        }
+        put(regs, w.a, v);
+        next!(2)
+    }
+}
+
 // The same in a block, for the function's own `this`.
 step! {
     fn this_object(m, regs, w, t, $) {
@@ -1033,10 +1146,38 @@ step! {
             // What was a fraction once mostly stays one.
             t[0].set(Word { run: arith_floats::<OP, WIDE>, ..w });
         }
-        let Some(v) = sum::<OP>(x, y) else { rest!() };
+        let Some(v) = sum::<OP>(x, y) else {
+            if OP == ADD && x.is_string() && y.is_string() {
+                return join::<WIDE>(m, regs, t);
+            }
+            rest!()
+        };
         put(regs, w.one::<WIDE>(), v);
         next!()
     }
+}
+// Two texts, one after the other.
+step! {
+    #[inline(never)]
+    fn join<const WIDE: bool>(m, regs, w, t, $) {
+        let v = joined(m.vm, get(regs, w.two::<WIDE>()), get(regs, w.three::<WIDE>()));
+        if v.is_empty() {
+            rest!()
+        }
+        put(regs, w.one::<WIDE>(), v);
+        next!()
+    }
+}
+/// The empty value when they are no texts, or too long together.
+#[inline(never)]
+fn joined(vm: &mut Vm, x: Value, y: Value) -> Value {
+    let (Some(x), Some(y)) = (x.as_string(), y.as_string()) else {
+        return Value::EMPTY;
+    };
+    if vm.heap.str_len(x) + vm.heap.str_len(y) > crate::vm::MAX_STRING {
+        return Value::EMPTY;
+    }
+    vm.heap.raw_concat(x, y).into()
 }
 // The same where both numbers have been fractions, which are looked for first.
 step! {
@@ -2054,7 +2195,9 @@ fn remember<const METHOD: bool>(m: &mut Run, t: &[Cell<Word>]) {
         cell.set(Word { run, c, n, ..w });
         return;
     }
-    if cache.holder >= SELF {
+    // What was read just now may be of a kind that the place notes nothing of.
+    // Then this is an older note, and the prototype in it may be gone.
+    if cache.holder >= SELF || cache.epoch != m.vm.heap.shapes.epoch {
         return;
     }
     let value = m.vm.heap.obj(Obj(cache.holder)).slot(cache.slot);
@@ -2774,7 +2917,15 @@ step! {
             t[0].set(Word { run: elem_by_name::<ONCE, WIDE>, ..w });
             return elem_by_name::<ONCE, WIDE>(m, regs, t);
         }
-        rest!()
+        let x = m.vm.by_number(v, k);
+        if x.is_empty() {
+            rest!()
+        }
+        if ONCE {
+            put(regs, w.one::<WIDE>() + 1, k);
+        }
+        put(regs, w.one::<WIDE>(), x);
+        next!()
     }
 }
 // A property whose name is in a register, as tables of names have it.
@@ -2805,7 +2956,7 @@ step! {
         } else if let Some(x) = element(m, v, k) {
             x
         } else {
-            rest!()
+            m.vm.by_number(v, k)
         };
         if x.is_empty() {
             rest!()
@@ -2822,7 +2973,7 @@ step! {
         if !k.is_string() {
             return find_put_elem::<WIDE>(m, regs, t);
         }
-        if m.vm.overwrite_by_name(o, k, v) {
+        if m.vm.overwrite_by_name(o, k, v) || m.vm.add_by_name(o, k, v) {
             next!()
         }
         rest!()
@@ -3401,6 +3552,53 @@ step! {
         start!(m, t, false, w, w.c as usize)
     }
 }
+// A call that nothing comes after but the return: what is called takes the
+// place of the function that runs.
+step! {
+    fn tail_call(m, regs, w, t, $) {
+        turn!(m, t);
+        let vm = &mut *m.vm;
+        let f = get(regs, w.b);
+        let Some(ob) = vm.heap.at(f.object_place()) else { rest!() };
+        let Kind::Closure { func, env, .. } = ob.kind else {
+            return call_native(m, regs, t);
+        };
+        let is_near = ob.realm == vm.heap.realm;
+        let (Some(callee), Some(frame)) = (code_of(m.codes, func), vm.frames.last_mut()) else {
+            rest!()
+        };
+        let head = &callee.head;
+        // Arguments that were left where the caller put them are in the way.
+        let is_plain = frame.flags & !crate::interp::mode::ENTRY == 0
+            && !matches!(m.code.args_object, ArgsObject::Kept(_))
+            && (frame.base as usize) < STACK - ROOM;
+        if !(is_plain && is_near && head.quick.get()) {
+            rest!()
+        }
+        frame.func = func;
+        frame.pc = 0;
+        frame.env = env;
+        frame.regs = head.regs;
+        vm.env = env;
+        for i in 0..AHEAD + w.c as usize {
+            put(regs, i, get(regs, w.b as usize + i));
+        }
+        for i in w.c..head.params {
+            put(regs, i + FRONT as u8, Value::UNDEFINED);
+        }
+        let words = head.words.get().map_or(&[][..], |w| &w[..]);
+        m.code = callee;
+        m.words = words;
+        if let Some(r) = head.this_reg {
+            let this = get(regs, THIS);
+            if this.is_object() {
+                put(regs, r, this);
+                go!(m, regs, words.get(1..).unwrap_or(&[]))
+            }
+        }
+        go!(m, regs, words)
+    }
+}
 /// An object for a constructor to fill, when it has made some before and is
 /// unchanged since.
 macro_rules! made_by {
@@ -3975,6 +4173,21 @@ fn quick<const WIDE: bool>(ops: &[Op], at: usize) -> Option<Word> {
         }),
         Op::Check { a, .. } | Op::CheckThis { a } => three(check, a, 0, 0),
         Op::This { dst } => three(this, dst, 0, 0),
+        Op::Callee { dst } => three(callee, dst, 0, 0),
+        Op::SaveScope { dst } => three(save_scope, dst, 0, 0),
+        Op::RequireCoercible { a } => three(coercible, a, 0, 0),
+        Op::ToStr { dst, a } => three(text, dst, a, 0),
+        Op::Switch { a, at } => num(choose, a, at.into()),
+        Op::In { dst, a, b } => three(is_in, dst, a, b),
+        Op::FindIn { dst, depth, site } => Some(Word {
+            run: find_in,
+            a: s(dst)?,
+            b: u8::try_from(depth).ok()?,
+            c: 0,
+            d: 0,
+            n: site.into(),
+        }),
+        Op::ForInNext { dst, it } => three(for_in_next, dst, it, 0),
 
         Op::Add { dst, a, b } => three_any(arith::<ADD, WIDE>, dst, a, b),
         Op::Sub { dst, a, b } => three_any(arith::<SUB, WIDE>, dst, a, b),
@@ -4095,6 +4308,14 @@ fn quick<const WIDE: bool>(ops: &[Op], at: usize) -> Option<Word> {
 
         Op::Call { dst, at, argc } => Some(Word {
             run: find_call,
+            a: s(dst)?,
+            b: s(at)?,
+            c: u8::try_from(argc).ok()?,
+            d: 0,
+            n: 0,
+        }),
+        Op::TailCall { dst, at, argc } => Some(Word {
+            run: tail_call,
             a: s(dst)?,
             b: s(at)?,
             c: u8::try_from(argc).ok()?,

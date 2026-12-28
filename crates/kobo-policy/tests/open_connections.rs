@@ -299,11 +299,16 @@ fn losing_the_network_ends_every_connection() {
 #[test]
 fn only_so_many_are_open_and_each_place_is_free_again() {
     let mut runner = runner("rss");
-    // Nobody listens there, and one that did not open takes no place.
+    // Close after reading the greeting. Each open must fail and release
+    // its place, even on hosts that take a long time to reject a TCP dial.
+    let (closed, refusing) = serve(20, |mut stream| {
+        head(&mut stream);
+    });
     for task in 0..20 {
-        let ended = finish(&mut runner, task, open("https://localhost:1/"));
+        let ended = finish(&mut runner, task, open(&closed));
         assert_eq!(ended, TaskOutcome::Failed(TaskError::Unreachable));
     }
+    refusing.join().unwrap();
     let (url, server) = serve(6, |mut stream| {
         welcome(&mut stream);
         stream

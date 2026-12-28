@@ -24,10 +24,22 @@ use std::time::{Duration, Instant};
 static TIMES: AtomicU32 = AtomicU32::new(25);
 /// What was slept through, in microseconds.
 static SLEPT: AtomicU64 = AtomicU64::new(0);
+/// Work of ours that nobody would do there, in microseconds.
+static OURS: AtomicU64 = AtomicU64::new(0);
 
 /// Processor time of this program so far.
 fn worked() -> Duration {
-    clock_gettime(ClockId::CLOCK_PROCESS_CPUTIME_ID).map_or(Duration::ZERO, Duration::from)
+    let all = clock_gettime(ClockId::CLOCK_PROCESS_CPUTIME_ID);
+    let all = all.map_or(Duration::ZERO, Duration::from);
+    all.saturating_sub(Duration::from_micros(OURS.load(Ordering::Relaxed)))
+}
+/// Does something that is not part of what the page takes.
+fn aside<T>(f: impl FnOnce() -> T) -> T {
+    let before = worked();
+    let out = f();
+    let took = worked().saturating_sub(before);
+    OURS.fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+    out
 }
 fn there() -> Instant {
     static BEGAN: OnceLock<Instant> = OnceLock::new();
@@ -197,6 +209,143 @@ impl Run<'_> {
     }
 }
 
+/// What the page looks like after each so many seconds of work, with LINE.
+#[derive(Default)]
+struct Line {
+    every: f64,
+    next: f64,
+    marks: Vec<(String, Vec<Vec<u8>>)>,
+    kinds: HashMap<&'static str, f64>,
+    painter: Option<kobo_paint::raster::Painter>,
+}
+/// The same as in Browse.
+const CALM: Duration = Duration::from_secs(4);
+/// Screens that are compared.
+const SEEN: u32 = 3;
+impl Line {
+    fn new() -> Line {
+        let every = std::env::var("LINE").ok().and_then(|s| s.parse().ok());
+        Line {
+            every: every.unwrap_or(0.0),
+            ..Line::default()
+        }
+    }
+    fn look(&mut self, r: &mut Run<'_>, state: &str) {
+        let work = worked().as_secs_f64() * f64::from(TIMES.load(Ordering::Relaxed));
+        if self.every == 0.0 || work < self.next {
+            return;
+        }
+        self.next = work + self.every;
+        self.mark(r, work, state);
+    }
+    /// What is shown is laid out for that anyway.
+    fn saw(&self, p: &mut LivePage, calm: &mut kobo_page::calm::Calm) {
+        if self.every > 0.0 {
+            aside(|| p.scene().map(|s| calm.saw(&s, 0.0, site::SCREEN)));
+        }
+    }
+    fn mark(&mut self, r: &mut Run<'_>, work: f64, state: &str) {
+        let at = (clock::now() - r.began).as_secs_f64();
+        let mut kinds: Vec<_> = r
+            .kinds
+            .iter()
+            .map(|k| (*k.0, k.1.took.as_secs_f64()))
+            .collect();
+        kinds.sort_by(|a, b| a.0.cmp(b.0));
+        let mut said = String::new();
+        for (k, t) in kinds {
+            let before = self.kinds.insert(k, t).unwrap_or(0.0);
+            if t - before > 0.3 {
+                said += &format!(" {k} {:.1};", t - before);
+            }
+        }
+        let l = r.p.loading();
+        let heard: usize = r.p.page().listeners.values().map(Vec::len).sum();
+        let busy = r.p.page().wire.borrow().busy();
+        let version = r.p.page().dom.version;
+        let line = format!(
+            "work {work:5.1} at {at:5.1} {state:7} {}{} scripts {:2} asks {} listens {heard:5} version {version:7}",
+            if l.read { "read " } else { "     " },
+            if l.loaded { "loaded" } else { "      " },
+            l.scripts,
+            u8::from(busy),
+        );
+        let screens = aside(|| self.screens(r.p));
+        self.marks.push((format!("{line} |{said}"), screens));
+    }
+    fn screens(&mut self, p: &mut LivePage) -> Vec<Vec<u8>> {
+        use kobo_paint::raster::{Bands, Painter, Window};
+        let Some(mut scene) = p.scene() else {
+            return Vec::new();
+        };
+        let fonts = p.fonts();
+        let painter = self
+            .painter
+            .get_or_insert_with(|| Painter::with_drawings(Box::new(crate::pictures::Pens::new())));
+        let mut out = Vec::new();
+        for i in 0..SEEN {
+            let top = (i * site::SCREEN) as f32;
+            let window = Window {
+                top,
+                width: 1072,
+                height: site::SCREEN * 2,
+                scale: 2.0,
+                fixed: true,
+                stuck: true,
+                color: false,
+            };
+            p.develop(&mut scene, top, top + site::SCREEN as f32);
+            let seen = painter.paint(&scene, &Bands::of(&scene), &fonts, window);
+            let dot = seen.data.len() / (seen.width * seen.height) as usize;
+            out.push(seen.data.chunks_exact(dot).map(|d| d[0]).collect());
+        }
+        out
+    }
+    /// Tells how much each time differed from the end, in hundredths of the
+    /// dots of each screen.
+    fn tell(&self) {
+        let Some((_, end)) = self.marks.last() else {
+            return;
+        };
+        let mut last = &Vec::new();
+        for (line, screens) in &self.marks {
+            let mut said = String::new();
+            for other in [end, last] {
+                for (a, b) in screens.iter().zip(other) {
+                    let other = a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 40);
+                    said += &format!(" {:5.1}", other.count() as f64 * 100.0 / b.len() as f64);
+                }
+                said += " |";
+            }
+            println!("[{said}] {line}");
+            if let (Some(out), Some(screen)) = (std::env::var_os("OUT"), screens.first()) {
+                let mut all = kobo_paint::raster::Pixels {
+                    width: 1072,
+                    height: 0,
+                    data: Vec::new(),
+                };
+                for s in screens {
+                    all.height += (s.len() / 1072) as u32;
+                    all.data.extend_from_slice(s);
+                }
+                if screen.len() != 0 && (last.is_empty() || said_is_new(&said)) {
+                    let work: String = line.split_whitespace().take(2).collect();
+                    let name = std::path::Path::new(&out).join(format!("{work}.png"));
+                    let _ = std::fs::write(name, site::png(&all));
+                }
+            }
+            last = screens;
+        }
+    }
+}
+
+/// Whether any of the numbers behind the first bar says that much has changed.
+fn said_is_new(said: &str) -> bool {
+    let of = said.split('|').nth(1).unwrap_or("");
+    of.split_whitespace()
+        .any(|n| n.parse::<f64>().is_ok_and(|n| n > 0.5))
+}
+
 pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
     let began = clock::now();
     let mut r = Run {
@@ -215,7 +364,15 @@ pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
     let (mut first, mut rested) = (None, None);
     let mut told = 0;
     let mut after_stop = None;
+    let mut line = Line::new();
+    let (mut calm, mut dozes) = (kobo_page::calm::Calm::default(), false);
     let end = loop {
+        let state = match (first.is_some(), rested.is_some()) {
+            (_, true) => "rested",
+            (true, _) => "seen",
+            _ => "",
+        };
+        line.look(&mut r, state);
         let from = clock::now();
         if from - began > ENOUGH {
             break "it never does";
@@ -223,7 +380,9 @@ pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
         let frame = r.p.page().tasks.last_frame;
         let scripts = r.p.page().scripts.count();
         seen.borrow_mut().heard = None;
+        let before = worked();
         let status = r.p.step(Duration::ZERO);
+        let took = (worked().saturating_sub(before)) * TIMES.load(Ordering::Relaxed) as u32;
         let heard = seen.borrow_mut().take_heard();
         let kind = match &heard {
             Some(_) => "an answer",
@@ -256,12 +415,25 @@ pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
             r.note(kind, "", from);
             if is_there {
                 r.show();
+                line.saw(r.p, &mut calm);
                 first = Some(clock::now());
                 continue;
             }
         }
         let now = clock::now();
         let busy = r.p.page().wire.borrow().busy();
+        if line.every > 0.0 && first.is_some() && !dozes {
+            // As Browse does it.
+            calm.add(r.p, took, busy);
+            if calm.worked() >= CALM && !r.p.is_aside() {
+                line.saw(r.p, &mut calm);
+                dozes = !calm.worked().is_zero();
+                if dozes {
+                    let work = worked().as_secs_f64() * f64::from(TIMES.load(Ordering::Relaxed));
+                    line.mark(&mut r, work, "dozes");
+                }
+            }
+        }
         let pause = if rested.is_none() { HOLDS } else { UNASKED };
         let rests = match status {
             Status::Busy => false,
@@ -272,6 +444,7 @@ pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
         let is_shown = first.is_some() || rested.is_some();
         if is_shown && status != Status::Busy && is_due && r.has_changed() {
             r.show();
+            line.saw(r.p, &mut calm);
         }
         if rested.is_none() && (rests && first.is_some() || now - began > PATIENCE) {
             r.show();
@@ -301,6 +474,11 @@ pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
     };
     if r.has_changed() {
         r.show();
+    }
+    if line.every > 0.0 {
+        let work = worked().as_secs_f64() * f64::from(TIMES.load(Ordering::Relaxed));
+        line.mark(&mut r, work, "end");
+        line.tell();
     }
     let or = |t: Option<Instant>| t.map_or("never".into(), |t| format!("{:.1} s", since(t)));
     let whole = since(clock::now());

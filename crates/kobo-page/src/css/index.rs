@@ -8,7 +8,9 @@ use super::decl;
 use super::media::{self, Named};
 use super::registry::Registered;
 use super::rules::{Rule, Rules, Sheet, What};
-use super::speaks::{attr_name, class_name, id_name, kind_name, names_of, Name, Speaks};
+use super::speaks::{
+    asks_for_scope, attr_name, class_name, id_name, kind_name, names_of, Name, Speaks,
+};
 use kobo_dom::select::{Comb, Part as Piece, PseudoElement, Selector, SelectorList};
 use kobo_dom::{Dom, NodeId};
 use kobo_js::shape::QuickMap;
@@ -28,6 +30,9 @@ pub struct Entry {
     pub stamp: u32,
     /// `@scope` rules around it, from the outside in.
     pub scopes: Option<Rc<[Rc<Rule>]>>,
+    /// What is asked about elements for it has the same answer whichever
+    /// element `:scope` is.
+    pub is_steady: bool,
     /// `@container` rules around it.
     pub containers: Option<Rc<[Rc<Rule>]>>,
     /// What its declarations may do, once somebody asked.
@@ -433,8 +438,15 @@ impl Builder<'_> {
                 continue;
             }
             self.index.speaks.add(s);
-            // The start and the end of a scope may be anywhere.
-            self.index.speaks.scoped |= scopes.is_some();
+            let mut is_steady = true;
+            let last = scopes.as_ref().and_then(|s| s.last());
+            if let Some(What::Scope { start, end, .. }) = last.map(|r| &r.what) {
+                let [start, end] = [start, end].map(|l| l.as_deref());
+                let mut all = start.into_iter().chain(end).chain([&*list]);
+                is_steady = !all.any(asks_for_scope);
+                self.index.speaks.add_scope(s, start, end);
+                self.index.speaks.scoped |= !is_steady;
+            }
             let entry = self.index.entries.len() as u32;
             let which = s.element().map_or(0, |p| number(self.pseudos, p));
             self.index.entries.push(Entry {
@@ -445,6 +457,7 @@ impl Builder<'_> {
                 layer: layer as u32,
                 stamp: r.stamp.get(),
                 scopes: scopes.clone(),
+                is_steady,
                 containers: containers.clone(),
                 marks: Cell::new(UNKNOWN),
             });

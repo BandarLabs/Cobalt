@@ -114,6 +114,11 @@ impl Customs {
     pub fn marks(&self) -> [u128; 2] {
         self.marks
     }
+    /// The same for a few of them.
+    pub fn marks_of(&self, names: &[Rc<str>]) -> [u128; 2] {
+        let each = names.iter().map(|n| mark(n, self.get(n).as_deref()));
+        [each.fold(0, u128::wrapping_add), 0]
+    }
     pub fn get(&self, name: &str) -> Option<Rc<str>> {
         if let Some(v) = self.own.get(name) {
             return v.clone();

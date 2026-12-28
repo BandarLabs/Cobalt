@@ -16,9 +16,18 @@ use tiny_skia::{
 
 /// A canvas with more pixels than this is kept smaller than the page thinks
 /// it is: these are all that most readers have on their screen.
-const MOST: f32 = (1072 * 1448) as f32;
+const READER: f32 = (1072 * 1448) as f32;
+const MOST: f32 = if cfg!(feature = "large") {
+    (8192 * 4096) as f32
+} else {
+    READER
+};
 /// For the shapes that things are cut to, of one canvas.
-const CUTS: usize = 6 << 20;
+const CUTS: usize = if cfg!(feature = "large") {
+    256 << 20
+} else {
+    6 << 20
+};
 /// What is further away than this is moved here, where the numbers of the
 /// painter still tell one pixel from the next.
 const FAR: f32 = 1e6;
@@ -172,8 +181,17 @@ impl Canvas {
     /// page thinks it is for that, and `None` if hardly anything would be left.
     pub fn within(size: [u32; 2], bytes: usize) -> Option<Canvas> {
         let all = size[0] as f32 * size[1] as f32;
-        let most = MOST.min((bytes / 4) as f32);
-        if most < MOST.min(all) / 4.0 {
+        let room = (bytes / 4) as f32;
+        // Even on a computer, a page can have a reader's drawing budget.
+        // If the larger backing store would be refused, try the reader size
+        // before giving up. Leave room for the page's other canvases.
+        let limit = if room < MOST.min(all) / 4.0 {
+            READER
+        } else {
+            MOST
+        };
+        let most = limit.min(room);
+        if most < limit.min(all) / 4.0 {
             return None;
         }
         let shrink = (most / all.max(1.0)).sqrt().min(1.0);
@@ -565,7 +583,7 @@ fn paint(
             blend_mode: blend,
             ..Paint::default()
         };
-        fill(on, &shape, FillRule::Winding, &paint, cut);
+        fill(on, &shape, FillRule::Winding, &paint, None, cut);
         return;
     }
     // Lives as long as what is painted with it.
@@ -614,6 +632,15 @@ fn paint(
         blend_mode: blend,
         ..Paint::default()
     };
+    // Most of what is drawn is of one color and laid over what is there.
+    let flat = match (&look.ink, blend) {
+        (Ink::Color(c), BlendMode::SourceOver) => {
+            let mut c = tiny(*c);
+            c.apply_opacity(look.alpha);
+            Some(c.to_color_u8().premultiply())
+        }
+        _ => None,
+    };
     let moved = |p: &Path| match corner {
         [0, 0] => Some(p.clone()),
         _ => p.clone().transform(there),
@@ -621,7 +648,7 @@ fn paint(
     match what {
         What::Fill(p, rule) => {
             if let Some(p) = moved(p) {
-                fill(on, &p, *rule, &paint, cut);
+                fill(on, &p, *rule, &paint, flat, cut);
             }
         }
         What::Stroke(p, s) => {
@@ -641,7 +668,7 @@ fn paint(
                 }
             }
             let Some(p) = p.transform(back) else { return };
-            along(on, &p, &dashed(&p, s), &place, back, paint, cut);
+            along(on, &p, &dashed(&p, s), &place, back, paint, flat, cut);
         }
         What::Stamp(..) => {}
     }
@@ -666,6 +693,7 @@ fn along(
     place: &Transform,
     back: Transform,
     mut paint: Paint,
+    flat: Option<PremultipliedColorU8>,
     cut: Option<&Mask>,
 ) {
     let scale = place.sx.hypot(place.ky).max(place.kx.hypot(place.sy));
@@ -692,6 +720,9 @@ fn along(
     let outline = parts.stroke(&s, detail);
     let outline = outline.and_then(|o| o.transform(*place));
     if let Some(o) = outline.filter(|o| is_near(o, FAR * 1e3)) {
+        if flat.is_some_and(|c| crate::dabs::fill(on, &o, FillRule::Winding, c, cut)) {
+            return;
+        }
         on.fill_path(&o, &paint, FillRule::Winding, Transform::identity(), cut);
     }
 }
@@ -705,7 +736,15 @@ fn dashed(p: &Path, l: &Line) -> Stroke {
     }
     s
 }
-fn fill(on: &mut PixmapMut, p: &Path, rule: FillRule, paint: &Paint, cut: Option<&Mask>) {
+/// `flat` is the color if it is one, and laid over what is there.
+fn fill(
+    on: &mut PixmapMut,
+    p: &Path,
+    rule: FillRule,
+    paint: &Paint,
+    flat: Option<PremultipliedColorU8>,
+    cut: Option<&Mask>,
+) {
     // A path that was finished may still begin with what is no number, which
     // the painter would end the program over.
     if !is_near(p, 1e12) {
@@ -723,7 +762,12 @@ fn fill(on: &mut PixmapMut, p: &Path, rule: FillRule, paint: &Paint, cut: Option
         && p.points()
             .windows(2)
             .all(|w| (w[0].x == w[1].x) != (w[0].y == w[1].y));
-    if square {
+    let clears = paint.blend_mode == BlendMode::Clear;
+    if square && cut.is_none() && (clears || flat.is_some()) {
+        crate::dabs::fill_whole(on, r, flat);
+    } else if !square && flat.is_some_and(|c| crate::dabs::fill(on, p, rule, c, cut)) {
+        // It was small.
+    } else if square {
         on.fill_rect(r, paint, Transform::identity(), cut);
     } else {
         on.fill_path(p, paint, rule, Transform::identity(), cut);
@@ -914,6 +958,7 @@ pub fn holds(path: &Path, line: Option<(&Line, &Transform)>, rule: FillRule, p: 
                 back,
                 paint,
                 None,
+                None,
             );
         }
     }
@@ -1092,7 +1137,7 @@ mod tests {
     }
     #[test]
     fn one_that_is_too_large_is_kept_smaller_and_looks_the_same() {
-        let mut c = Canvas::new([8000, 4000]).expect("it is made smaller");
+        let mut c = Canvas::within([8000, 4000], 12 << 20).expect("it is made smaller");
         assert!(c.bytes() < 7 << 20);
         let base = c.base();
         let path = rect(&base, [4000.0, 0.0, 4000.0, 4000.0]).expect("a rectangle");
@@ -1105,7 +1150,10 @@ mod tests {
         let less = Canvas::within([1000, 500], 1_500_000).expect("a little smaller");
         assert_eq!((less.size(), less.bytes() / 10_000), ([1000, 500], 149));
         assert!(Canvas::within([1000, 500], 400_000).is_none());
-        assert!(Canvas::new([u32::MAX, u32::MAX]).is_some_and(|c| c.bytes() < 7 << 20));
+        // A square rounds each side independently at the configured limit.
+        let side = MOST.sqrt().round() as usize;
+        let square = Canvas::new([u32::MAX, u32::MAX]).expect("a bounded square");
+        assert_eq!(square.drawn(), 4 * side * side);
     }
     #[test]
     fn a_line_is_as_wide_as_where_it_was_drawn_and_has_an_end_of_dashes() {

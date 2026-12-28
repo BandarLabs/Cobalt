@@ -176,3 +176,34 @@ fn few_files_are_under_way_ahead_and_little_of_them_is_kept_until_the_page_takes
     let large = format!("/*{}*/", "x".repeat(400_000));
     assert_eq!(sheets_asked_for_with(&large), [8, 9, 10, 10, 10, 10, 40]);
 }
+
+#[test]
+fn a_link_that_says_again_what_it_is_does_not_load_again() {
+    let page = "<link id=l rel=preload as=style href=one.css onload=\"this.rel='stylesheet'\">\
+        <p id=p>Text";
+    let (mut p, line) = open(&[page], false);
+    p.end();
+    let asked = || {
+        let s = line.0.borrow();
+        s.asked.iter().map(|a| a.1.clone()).collect::<Vec<_>>()
+    };
+    settle(&mut p);
+    line.answer("one.css", "p { color: red }");
+    settle(&mut p);
+    assert_eq!(asked(), ["one.css"]);
+    let mut run = |script: &str| {
+        p.eval(script).unwrap();
+        settle(&mut p);
+        asked().len()
+    };
+    for name in ["rel", "href", "as"] {
+        assert_eq!(
+            run(&format!(
+                "l.setAttribute('{name}', l.getAttribute('{name}'))"
+            )),
+            1
+        );
+    }
+    assert_eq!(run("l.crossOrigin = 'anonymous'; l.media = 'screen'"), 1);
+    assert_eq!(run("l.href = 'two.css'"), 2);
+}

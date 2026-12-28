@@ -34,7 +34,9 @@ impl Seen {
     }
     /// With the page moved up by so much.
     fn at(html: &str, top: f32) -> Seen {
-        let s = page_of(html).scene().expect("a page");
+        Seen::drawn(&page_of(html).scene().expect("a page"), top)
+    }
+    fn drawn(s: &kobo_paint::Scene, top: f32) -> Seen {
         let window = Window {
             top,
             width: SIZE[0],
@@ -44,7 +46,7 @@ impl Seen {
             stuck: true,
             color: false,
         };
-        Seen(BOOK.with(|b| raster(&s, b, window)).data)
+        Seen(BOOK.with(|b| raster(s, b, window)).data)
     }
     fn grey(&self, x: usize, y: usize) -> u8 {
         self.0[y * SIZE[0] as usize + x]
@@ -152,6 +154,70 @@ fn boxes_and_backgrounds_are_mixed_with_what_is_below_them() {
             "{mode}: {a} and {b}, not {grey}"
         );
     }
+}
+/// The pieces of many maps are added to each other, in a box of their own. On
+/// white paper there would be nothing left of them.
+#[test]
+fn nothing_mixes_with_what_is_behind_the_box_that_keeps_it() {
+    let of = |around: &str| {
+        let s = Seen::of(&format!(
+            "<div style='background:#fff;width:40px;height:40px'><div style='{around}'>
+             <img style='mix-blend-mode:plus-lighter;background:#404040;width:40px;height:40px;
+             display:block'></div></div>"
+        ));
+        s.grey(20, 20)
+    };
+    assert_eq!(of(""), 255);
+    for around in [
+        "position:relative;z-index:1",
+        "transform:translate(0,0)",
+        "isolation:isolate",
+        "opacity:0.999",
+    ] {
+        assert!(near(of(around), 64), "{around}: {}", of(around));
+    }
+}
+#[test]
+fn what_lies_beyond_a_contained_box_is_not_seen() {
+    for (css, is_cut) in [("contain:paint", true), ("contain:layout", false)] {
+        let s = Seen::of(&format!(
+            "<div style='width:40px;height:20px;{css}'>
+             <div style='width:40px;height:60px;background:#000'></div></div>"
+        ));
+        assert_eq!(s.grey(20, 10), 0, "{css}");
+        assert_eq!(s.grey(20, 40) == 255, is_cut, "{css}");
+    }
+}
+#[test]
+fn a_box_is_on_top_with_a_number_of_any_length() {
+    for z in ["999999999999", "calc(999999999999)", "2147483647", "5"] {
+        let s = Seen::of(&format!(
+            "<style>div{{position:absolute;width:40px;height:40px}}</style>
+             <div style='background:#000;z-index:{z}'></div>
+             <div style='background:#fff;z-index:4'></div>"
+        ));
+        assert_eq!(s.grey(20, 20), 0, "{z}");
+    }
+}
+/// Questions about cookies are asked over the page that they are about.
+#[test]
+fn the_page_is_seen_through_a_frame_as_far_as_its_document_lets_it() {
+    let of = |style: &str| {
+        let mut p = page_of(&format!(
+            "<div style='background:#646464;width:40px;height:40px'><iframe srcdoc='<style>{style}
+             i{{display:block;width:9px;height:9px;background:#000}}</style><i></i>'
+             style='border:0;width:40px;height:40px;display:block'></iframe></div>"
+        ));
+        p.run(std::time::Duration::from_millis(50));
+        let s = Seen::drawn(&p.scene().expect("a page"), 0.0);
+        assert_eq!(s.grey(12, 12), 0, "the frame is not there");
+        s.grey(30, 30)
+    };
+    assert_eq!(of(""), 100);
+    let dimmed = of("body{background:rgba(0,0,0,.5)}");
+    assert!(near(dimmed, 50), "{dimmed}");
+    assert_eq!(of("body{background:#fff}"), 255);
+    assert_eq!(of("html{color-scheme:dark}"), 255);
 }
 #[test]
 fn a_background_may_stay_in_place_while_the_page_goes_by() {
@@ -537,4 +603,12 @@ fn what_a_page_hides_from_others_is_not_drawn_as_it_is() {
     let mut signs = all.split("Glyph { id: ").skip(1);
     let first = signs.next().and_then(|s| s.split(',').next()).unwrap_or("");
     assert_eq!(signs.filter(|s| s.starts_with(first)).count(), 3, "{all}");
+}
+#[test]
+fn a_box_with_a_title_on_its_edge_has_a_shadow_too() {
+    let s = Seen::of(
+        "<fieldset style='margin:0;border:0;padding:0;width:50px;height:50px;
+         box-shadow:10px 10px #000'><legend>a</legend></fieldset>",
+    );
+    assert_eq!((s.grey(55, 40), s.grey(65, 40)), (0, 255));
 }

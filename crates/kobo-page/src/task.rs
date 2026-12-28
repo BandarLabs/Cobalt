@@ -447,8 +447,14 @@ pub fn run_frame(vm: &mut Vm) -> Res<()> {
 }
 fn draw_frame(vm: &mut Vm) -> Res<()> {
     let ours = rest::takes(vm);
+    let every = page(vm).options.frame;
     let tasks = &mut page(vm).tasks;
-    tasks.last_frame = Some(tasks.now());
+    // One that is a little late leaves the next where it would have been, or
+    // there would be fewer in a second than were asked for.
+    let now = tasks.now();
+    let due = tasks.last_frame.map(|t| t + every);
+    let is_near = |t: &Instant| *t <= now && now < *t + every;
+    tasks.last_frame = Some(due.filter(is_near).unwrap_or(now));
     tasks.draw = false;
     // All of a frame happens at one time.
     let now = page(vm).time();

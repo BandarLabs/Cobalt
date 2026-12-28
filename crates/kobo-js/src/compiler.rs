@@ -2673,7 +2673,12 @@ impl<'a> Compiler<'a> {
                         self.named(value, r, Name::Known(k))?;
                         if k.is_index() {
                             let key = self.temp()?;
-                            self.emit(Op::Str { dst: key, atom: k });
+                            // The number leads to the same place as its text,
+                            // which would have to be made and read again.
+                            match k.index().and_then(|i| i32::try_from(i).ok()) {
+                                Some(n) => self.emit(Op::Int { dst: key, n }),
+                                None => self.emit(Op::Str { dst: key, atom: k }),
+                            };
                             self.emit(Op::InitElem { obj, key, src: r });
                         } else {
                             let site = self.site(k)?;
@@ -6148,6 +6153,150 @@ mod tests {
             run(text),
             format!(";2;6;1,2,2,2,3,3,6,7,7,4,5,5,TypeError,1,TypeError,1,{nine},{nine},{nine}")
         );
+    }
+
+    #[test]
+    fn a_number_names_what_a_table_has_wherever_it_keeps_it() {
+        let text = "
+            'use strict';
+            const read = (x, i) => x[i], call = (x, i) => { try { return x[i](2) } catch (e) { return e.name } };
+            const above = { 7: 'far', get 8() { return this === t }, 70000: y => y + 1 };
+            const t = Object.create(above), out = [];
+            t[90000] = 'own'; t[80000] = function () { return this === t };
+            const list = [1, , 3], odd = new Proxy({}, { get: (o, k) => typeof k + k });
+            Array.prototype[1] = 'under';
+            for (let i = 0; i < 3; i++)
+                out.push(read(t, 90000), read(t, 7), read(t, 8), read(t, 9), read(t, -1), read(t, 1.5),
+                    call(t, 80000), call(t, 70000), call(t, 9), read(list, 1), read(list, 5),
+                    read(odd, 3), read('ab', 1), read('ab', 2), read(new String('xy'), 1), read(5, 0));
+            delete Array.prototype[1]; out.push(read(list, 1));
+            delete t[90000]; out.push(read(t, 90000)); above[90000] = 'late'; out.push(read(t, 90000));
+            Object.defineProperty(t, 90001, { get: () => 'asked' }); out.push(read(t, 90001));
+            const o = { 5: 'five', '6': 'six', 2147483648: 'large', '07': 'text', [4]: 'four' };
+            out.push(Object.keys(o), o[5] + o['6'] + o[2147483648] + o['07']);
+            out.join()";
+        let one = "own,far,true,,,,true,3,TypeError,under,,string3,b,,y,";
+        let end = "4,5,6,2147483648,07,fivesixlargetext";
+        assert_eq!(run(text), format!("{one},{one},{one},,,late,asked,{end}"));
+    }
+
+    #[test]
+    fn a_table_is_given_new_names_unless_something_is_in_the_way() {
+        let text = "
+            const put = (o, k, v) => { 'use strict'; try { o[k] = v; return o[k] } catch (e) { return e.name } };
+            const names = Object.keys({ a: 0, set: 0, fixed: 0, name: 0, length: 0, below: 0 }), out = [];
+            const above = { set set(v) { out.push('set' + v) } };
+            Object.defineProperty(above, 'fixed', { value: 1 });
+            for (const make of [() => ({}), () => Object.create(above), () => Object.freeze({}),
+                    () => function f() {}, () => [], () => Object.preventExtensions({ a: 1 }), () => 'text'])
+                for (const n of names) out.push(put(make(), n, 7));
+            const p = {}, o = Object.create(p); o.x; put(p, 'below', 1); out.push(o.below);
+            const t = {}; for (const n of names) put(t, n, n); out.push(Object.keys(t).join('+'));
+            out.join()";
+        assert_eq!(
+            run(text),
+            "7,7,7,7,7,7,7,set7,,TypeError,7,7,7,\
+             TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,\
+             7,7,7,TypeError,TypeError,7,7,7,7,7,7,7,\
+             7,TypeError,TypeError,TypeError,TypeError,TypeError,\
+             TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,\
+             1,a+set+fixed+name+length+below"
+        );
+    }
+
+    #[test]
+    fn a_function_that_ends_in_a_call_makes_way_for_it() {
+        let text = "
+            'use strict';
+            const out = [];
+            const odd = n => n ? even(n - 1) : 'odd', even = n => n ? odd(n - 1) : 'even';
+            out.push(odd(100001), even(100001));
+            function told() { return [this && this.n, arguments.length, ...arguments].join('+') }
+            const by = { n: 1, told, tell(a) { return this.told(a, 2) }, pass() { return told(...arguments) } };
+            function fewer(a, b, c) { return [a, b, c, this].join('+') }
+            function more(a, b, c) { let d = a; { let e = b; return fewer(e) } }
+            function* some() { return told(1) } async function later() { return told(2) }
+            class A { constructor() { return made(this) } static of() { return new this() } }
+            function made(x) { x.is = new.target === undefined; return x }
+            function native(a, b) { return Math.max(a, b) } function bound(f) { return f(3) }
+            function fails() { return null_() } const null_ = undefined;
+            function caught() { try { return fails() } catch (e) { return e.name } finally { out.push('last') } }
+            function keeps() { const all = arguments; return (() => told(all[1], all.length))() }
+            function calls(f) { return f.call(by, 4) } function spread(f, l) { return f.apply(null, l) }
+            for (let i = 0; i < 3; i++)
+                out.push(by.tell(5), by.pass(6, 7), more(1, 2, 3), some().next().value, A.of().is, native(3, 9),
+                    bound(told.bind({ n: 8 })), caught(), keeps(1, 2), calls(told), spread(told, [1, 2]),
+                    [3, 1, 2].map(x => native(x, 2)).join('-'), bound(x => class { static y = x }.y));
+            let said; later().then(x => said = x);
+            out.join()";
+        let one =
+            "last,1+2+5+2,+2+6+7,2+++,+1+1,true,9,8+1+3,TypeError,+2+2+2,1+1+4,+2+1+2,3-2-2,3";
+        assert_eq!(run(text), format!("even,odd,{one},{one},{one}"));
+    }
+
+    #[test]
+    fn names_are_looked_for_where_a_program_says() {
+        let text = "
+            const has = (k, o) => { try { return k in o } catch (e) { return e.name } }, s = Symbol(), out = [];
+            const o = Object.create({ up: 1, get got() { return out.push('no') } }, { own: { value: 1 } });
+            o[s] = 1; o[3] = 1; function f() {}
+            for (let i = 0; i < 3; i++)
+                out.push(has('up', o), has('own', o), has('got', o), has('none', o), has(s, o), has(3, o), has('3', o),
+                    has('name', f), has('length', []), has('x', 'x'), has('p', new Proxy({}, { has: (o, k) => k == 'p' })));
+            var free = 'free', x = 'outer', hidden = 'outer';
+            const box = { x: 'inner', hidden: 'inner', [Symbol.unscopables]: { hidden: true } };
+            const look = new Function('box', 'with (box) { return () => x + hidden + free + typeof none }')(box);
+            this.x = x; this.hidden = hidden; this.free = free;
+            out.push(look(), look()); delete box.x; out.push(look()); box.free = 'mine'; out.push(look());
+            out.join()";
+        let one = "true,true,true,false,true,true,true,true,true,TypeError,true";
+        assert_eq!(
+            run(text),
+            format!(
+                "{one},{one},{one},innerouterfreeundefined,innerouterfreeundefined,\
+                 outerouterfreeundefined,outeroutermineundefined"
+            )
+        );
+    }
+
+    #[test]
+    fn a_walk_over_names_sees_what_becomes_of_them() {
+        let text = "
+            const out = [];
+            const walk = (o, f) => { let all = ''; for (const k in o) { all += k; f && f(o, k) } return all };
+            const o = () => Object.create({ up: 1, b: 2 }, Object.getOwnPropertyDescriptors({ a: 1, b: 2, c: 3, 4: 5 }));
+            for (let i = 0; i < 3; i++)
+                out.push(walk(o()), walk(o(), (o, k) => { delete o.c }), walk(o(), (o, k) => { o.d = 1 }),
+                    walk(o(), o => Object.defineProperty(o, 'c', { enumerable: false })),
+                    walk('ab'), walk(null), walk([7, 8]), walk({}));
+            out.join()";
+        let one = "4abcup,4abup,4abcup,4abup,01,,01,";
+        assert_eq!(run(text), format!("{one},{one},{one}"));
+    }
+
+    #[test]
+    fn a_choice_is_made_by_the_value_and_not_by_its_kind() {
+        let text = "
+            const pick = x => { switch (x) { case 1: return 'a'; case 2: return 'b'; case 3: return 'c';
+                case 5: return 'e'; case 6: return 'f'; default: return '-' } };
+            const all = [1, 2, 3, 4, 5, 6, 0, -1, 7, 2.5, 3 + 0.0, -0, NaN, '1', null, 2147483647, -2147483648, 1e300];
+            const once = () => all.map(pick).join('');
+            const { a } = { a: 1 }, open = x => { try { const { a } = x; return a } catch (e) { return e.name } };
+            const text = (x, y) => `${x}${y}` + (x + y), out = [];
+            for (let i = 0; i < 3; i++)
+                out.push(once(), open({ a: 2 }), open(null), open('x'), open(undefined), text('p', 'q'), text('p', 1), text(1, 2));
+            out.join()";
+        let one = "abc-ef----c-------,2,TypeError,,TypeError,pqpq,p1p1,123";
+        assert_eq!(run(text), format!("{one},{one},{one}"));
+    }
+
+    #[test]
+    fn a_text_that_gets_too_long_is_refused_and_the_rest_goes_on() {
+        let text = "
+            const twice = s => s + s; let s = 'ab', n = 0;
+            try { for (;;) { s = twice(s); n++ } } catch (e) { s = e.name }
+            s + n + twice('x')";
+        assert_eq!(run(text), "RangeError27xx");
     }
 
     #[test]

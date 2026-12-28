@@ -523,7 +523,18 @@ impl Flow {
                     ask.room[main] = Room::Is(r);
                 }
             }
-            return self.size_of(id, ask).size[main];
+            let size = self.size_of(id, ask).size;
+            if across.is_none() {
+                // A limit across carries over to the way along, or a picture
+                // that is held to the width of a column keeps its full height.
+                let (least, most) = self.bounds(id, cross, whole[cross], e);
+                let held = size[cross].min(most).max(least);
+                if held != size[cross] {
+                    ask.known[cross] = Some(held);
+                    return self.size_of(id, ask).size[main];
+                }
+            }
+            return size[main];
         }
         if across.is_none() && cross == look.mode.line() {
             // As wide as it wants to be, but not wider than the room.

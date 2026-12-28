@@ -56,6 +56,12 @@ pub struct Options {
     pub zone_data: fn(&str) -> Option<Vec<u8>>,
     /// `navigator.onLine` at the start.
     pub online: bool,
+    /// The page is on a computer with a mouse and a screen that changes at
+    /// once, and not on a reader that is touched. Pages ask, and many bring
+    /// what they have for phones where there is only a finger.
+    pub desk: bool,
+    /// What `navigator.platform` says. It has to fit `user_agent`.
+    pub platform: String,
     /// Lays the page out for its scripts, with text as wide as these fonts
     /// say. `None` for no layout, unless the program puts one in with
     /// [`LivePage::set_layout`]. [`kobo_flow::Average`] will do for a start.
@@ -84,10 +90,25 @@ pub struct Options {
     /// what the reader does opens one then, and one that has nothing to do with
     /// the page is still asked for as another page.
     pub shows_windows: bool,
+    /// There is room enough to keep the text of scripts as it is. Otherwise it
+    /// is packed while nothing else is to do, and what is called for the first
+    /// time later on has to wait for its text.
+    pub keeps_scripts: bool,
     /// The program asks [`LivePage::first_screen`] after each step, so nothing
     /// that can wait comes before the first screen: scripts that are `async`, or
     /// wait for the end of the document, run after it.
     pub early: bool,
+    /// The program can draw at next to no cost, so whatever there is once the
+    /// document has been read is the first screen, also if that is only shapes
+    /// for what scripts have yet to bring. On a slow panel they would only be
+    /// in the way of the page.
+    pub draws_often: bool,
+    /// How long after `DOMContentLoaded` the `load` event waits for pictures
+    /// and for scripts that other scripts have added, or for ever as the
+    /// standard has it. Many a page takes its curtain away at `load`. On a slow
+    /// reader a script that only counts its visitors, or a picture far below,
+    /// would keep it up for a minute.
+    pub load_waits: Option<Duration>,
     /// How many screens below what is in sight count as seen once the page has
     /// loaded and waits for nothing, so that what it fetches or shows only
     /// when it is reached is there when the reader turns to it. They are added
@@ -132,11 +153,13 @@ impl Default for Options {
             slice: None,
             frame: Duration::from_millis(125),
             headers: Vec::new(),
-            user_agent: "Mozilla/5.0 (Linux; E-Reader) Browse/1.0".into(),
+            user_agent: "Mozilla/5.0 (X11; Linux armv7l) Browse/1.0".into(),
             languages: vec!["en-US".into(), "en".into()],
             zone: Rc::new(Zone::utc()),
             zone_data: |_| None,
             online: true,
+            desk: false,
+            platform: "Linux armv7l".into(),
             fonts: None,
             book: None,
             hyphens: None,
@@ -145,7 +168,10 @@ impl Default for Options {
             frames: Frames::default(),
             popups: false,
             shows_windows: false,
+            keeps_scripts: false,
             early: false,
+            draws_often: false,
+            load_waits: None,
             ahead: 0,
         }
     }
@@ -757,6 +783,12 @@ impl LivePage {
             live && self.did(|vm| vm.in_realm(r, &what))
         })
     }
+    /// Whether a script waits for its turn that could have it at once.
+    pub fn has_due(&mut self) -> bool {
+        let now = self.now();
+        let tasks = &self.page().tasks;
+        tasks.has_ready() || tasks.next_timer().is_some_and(|t| t <= now)
+    }
     /// How far the page has come.
     pub fn loading(&mut self) -> Loading {
         let stage = reader::stage(&mut self.vm);
@@ -813,6 +845,14 @@ impl LivePage {
         if (self.in_a_row == MANY || self.is_late()) && self.arrive(Duration::ZERO) {
             return Status::Busy;
         }
+        // Nor does what has not been read of it wait, or a timer.
+        if self.in_a_row == MANY + MANY / 2
+            && (self.advance()
+                || self.in_a_window(reader::finish_loading)
+                || self.did(crate::task::run_timer))
+        {
+            return Status::Busy;
+        }
         if self.in_a_row >= MANY * 2 {
             self.in_a_row = 0;
             if self.draws(true) {
@@ -840,8 +880,12 @@ impl LivePage {
         if self.draws(busy) {
             return Status::Busy;
         }
-        // Nothing is due, whether the network still has something or not.
-        if self.vm.pack_scripts() {
+        // Nothing is due. While a page still loads, what comes next calls
+        // functions of the same scripts that have not run yet, and each of
+        // them would have its text unpacked again.
+        let rests = !busy && self.loading().loaded;
+        let packs = !self.page().options.keeps_scripts;
+        if packs && (rests || self.vm.is_code_heavy()) && self.vm.pack_scripts() {
             return Status::Busy;
         }
         let busy = self.page().wire.borrow().busy();
@@ -861,7 +905,14 @@ impl LivePage {
         let frame = self.next_frame(now, busy);
         let p = page(&mut self.vm);
         let first = crate::first::until(p);
-        let next = [frame, p.tasks.next_timer(), first, workers::next_timer(p)];
+        let load = reader::until(p);
+        let next = [
+            frame,
+            p.tasks.next_timer(),
+            first,
+            load,
+            workers::next_timer(p),
+        ];
         let next = next.into_iter().flatten().min();
         let wait = next.map_or(wait, |t| wait.min(t.saturating_duration_since(now)));
         if busy {
@@ -1211,6 +1262,29 @@ impl LivePage {
     pub fn set_decoder(&mut self, d: Box<dyn crate::scene::pictures::Decoder>) {
         crate::scene::pictures::set_decoder(&mut self.vm, d);
     }
+    /// Lets pictures have threads of their own and more room than a reader has.
+    /// Without this they are decoded when a screen is put together, by the
+    /// thread that does it.
+    #[cfg(any(test, feature = "helpers"))]
+    pub fn set_picture_means(&mut self, m: crate::scene::pictures::Means) {
+        crate::scene::pictures::set_means(&mut self.vm, m);
+    }
+    /// As [`LivePage::develop`], but waits for all pictures that are seen.
+    pub fn develop_all(
+        &mut self,
+        scene: &mut std::rc::Rc<kobo_paint::Scene>,
+        top: f32,
+        bottom: f32,
+    ) {
+        let density = self.page().options.scale as f32;
+        let scene = std::rc::Rc::make_mut(scene);
+        crate::scene::pictures::develop_all(&mut self.vm, scene, top, bottom, density);
+    }
+    /// Whether other threads have decoded pictures since the last screen was put
+    /// together, and how many they still have to decode.
+    pub fn developed(&mut self) -> (bool, usize) {
+        crate::scene::pictures::made(&mut self.vm)
+    }
     /// Whether pictures have come that the last scene does not have, and how
     /// many it still waits for.
     pub fn pictures(&mut self) -> (bool, usize) {
@@ -1331,6 +1405,30 @@ mod tests {
         fn busy(&self) -> bool {
             !self.0.is_empty()
         }
+    }
+
+    #[test]
+    fn the_text_of_scripts_is_packed_once_the_page_rests_and_not_while_it_loads() {
+        let mut script = String::new();
+        for i in 0..4000 {
+            script += &format!("function f{i}(a) {{ return a + {i} }}\n");
+        }
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://example.org/", Options::default(), net);
+        p.read(&format!(
+            "<!DOCTYPE html><script>{script}</script><p>text</p>"
+        ));
+        p.run(Duration::from_millis(20));
+        p.vm.collect_garbage();
+        p.run(Duration::from_millis(20));
+        assert!(
+            p.vm.pack_scripts(),
+            "nobody has done it while more may come"
+        );
+        p.end();
+        p.run(Duration::from_millis(50));
+        assert!(!p.vm.pack_scripts(), "all of it is done");
+        assert_eq!(p.eval("f7(1) + f3999(1)").as_deref(), Ok("4008"));
     }
 
     #[test]

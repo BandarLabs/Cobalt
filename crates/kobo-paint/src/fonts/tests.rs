@@ -476,7 +476,8 @@ fn numbers_of_the_oldest_family_are_all_half_as_wide_as_it_is_large() {
         ..FontDetails::default()
     }));
     assert!(b.width(&f, "1") < 40.0);
-    assert!(b.width(&font("georgia", 100.0), "1") < 40.0);
+    // The others have numbers of their own widths.
+    assert!(b.width(&font("georgia", 100.0), "1") < 45.0);
 }
 
 #[test]
@@ -619,4 +620,121 @@ fn a_broken_font_with_colors_never_stops_the_program() {
             b.colored(r.face, r.glyphs[0].id, r.color);
         }
     }
+}
+
+/// Lines as they are measured elsewhere, at 16 pixels: each family, whether it is
+/// bold and slanted, and how wide each of [`LINES`] is.
+static FULL: &str = include_str!("full.txt");
+const LINES: [&str; 3] = [
+    "She had always meant to go back to the village by the sea, but the years went by and the \
+     letters from her brother grew shorter, until one morning in the spring there were none at all.",
+    "THE QUICK BROWN FOX JUMPS",
+    "WAVE Today Tomorrow AV To Yes. LT \"Paper\" 11 1971, P. F. Vo Wa Ty r, y. f. it’s A V T o",
+];
+
+#[test]
+fn each_line_of_a_family_that_is_not_here_is_as_full_as_with_the_real_one() {
+    let b = FontBook::new();
+    let mut wrong = String::new();
+    for line in FULL.lines() {
+        let part: Vec<&str> = line.split('|').collect();
+        let mut f = font(part[0], 16.0);
+        f.weight = part[1].parse().unwrap();
+        f.italic = part[2] == "italic";
+        // Letters that draw near to each other do so a little differently.
+        let near = [0.015, 0.015, 0.04];
+        for ((text, want), near) in LINES.iter().zip(&part[3..]).zip(near) {
+            let (is, want) = (b.width(&f, text), want.parse::<f32>().unwrap());
+            if (is - want).abs() > want * near {
+                wrong += &format!("{line}: {is}\n");
+            }
+        }
+    }
+    assert_eq!(wrong, "");
+}
+
+#[test]
+fn letters_stand_in_the_middle_of_the_room_they_have_elsewhere() {
+    let b = FontBook::new();
+    let f = font("verdana", 100.0);
+    let ink = b.ink(&f, "n");
+    assert!((b.width(&f, "n") - 63.3).abs() < 0.1);
+    assert!((ink[0] + ink[2] - 63.3).abs() < 4.0, "{ink:?}");
+    // One with a mark, and two that have grown together, have the same room.
+    assert!((b.width(&f, "é") - b.width(&f, "e")).abs() < 0.01);
+    let both = b.width(&f, "f") + b.width(&f, "i");
+    assert!((b.width(&f, "fi") - both).abs() < 0.01);
+}
+
+#[test]
+fn letters_of_the_interface_are_set_wider_apart_the_smaller_they_are() {
+    let b = FontBook::new();
+    for (size, weight, wide) in [
+        (11.0, 400.0, 0.5894),
+        (16.0, 400.0, 0.564),
+        (16.0, 700.0, 0.6079),
+        (20.0, 400.0, 0.5479),
+        (48.0, 400.0, 0.5342),
+        (48.0, 700.0, 0.5835),
+    ] {
+        let mut f = font("system-ui", size);
+        f.weight = weight;
+        let is = b.width(&f, "n") / size;
+        assert!((is - wide).abs() < 0.0025, "{size} {weight}: {is}");
+    }
+}
+
+#[test]
+fn numbers_line_up_when_a_page_asks_for_it() {
+    let b = FontBook::new();
+    let mut f = font("system-ui", 100.0);
+    assert!(b.width(&f, "1") < b.width(&f, "0") - 5.0);
+    f.details = Some(Rc::new(FontDetails {
+        features: vec![(*b"tnum", 1)],
+        ..FontDetails::default()
+    }));
+    assert!((b.width(&f, "1") - b.width(&f, "0")).abs() < 0.01);
+}
+
+#[test]
+fn a_name_that_few_computers_have_gives_way_to_the_next_one() {
+    let b = FontBook::new();
+    let line = |f: &str| b.metrics(&font(f, 100.0)).line;
+    assert_eq!(line("liberation mono, menlo, monospace"), line("menlo"));
+    assert_eq!(line("liberation serif, georgia"), line("georgia"));
+    // Alone it still says what the letters are to look like.
+    assert_eq!(line("liberation mono"), line("courier new"));
+}
+
+#[test]
+fn bold_lines_are_as_high_as_in_the_real_family() {
+    let b = FontBook::new();
+    let mut f = font("helvetica neue", 100.0);
+    let upright = b.metrics(&f);
+    f.weight = 700.0;
+    let bold = b.metrics(&f);
+    assert_eq!([upright.ascent, upright.descent], [95.0, 21.5]);
+    assert_eq!([bold.ascent, bold.descent], [97.5, 21.5]);
+}
+
+#[test]
+fn signs_that_no_family_has_take_the_room_they_have_elsewhere() {
+    let b = FontBook::new();
+    let of = |family: &str, sign: &str| {
+        let f = font(family, 100.0);
+        (
+            b.width(&f, sign),
+            line_with(&b, &f, sign) - b.metrics(&f).line,
+        )
+    };
+    assert_eq!(of("arial", "↩").0, 100.0);
+    assert_eq!(of("georgia", "✓").0, 76.3);
+    // The family of the interface has most of them itself.
+    assert_eq!(of("system-ui", "→").0, 88.8);
+    assert_eq!(of("system-ui", "↗"), (74.4, 0.0));
+    // The faces they come from have high lines.
+    assert_eq!(of("arial", "⇒"), (92.0, 35.0));
+    assert_eq!(of("arial", "✓").1, 0.0);
+    // Where all letters are equally wide, so are signs.
+    assert_eq!(of("menlo", "↩").0, of("menlo", "a").0);
 }

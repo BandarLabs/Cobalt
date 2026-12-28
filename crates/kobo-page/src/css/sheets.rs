@@ -309,6 +309,21 @@ pub fn frame_shown(vm: &mut Vm, doc: NodeId) -> Res<()> {
     }
     Ok(())
 }
+/// Whether the end of the document is not to be told of yet: browsers do not
+/// read past a sheet that is linked to within the body. Those that are measured
+/// as soon as the page is read have their looks by then.
+pub fn holds_end(vm: &mut Vm) -> bool {
+    if page(vm).scripts.sheets == 0 {
+        return false;
+    }
+    let of_blocking = { sheets(vm).groups.iter() }.filter(|(_, g)| g.blocks.get());
+    let all: Vec<NodeId> = of_blocking.map(|(n, _)| *n).collect();
+    let p = page(vm);
+    let Some(body) = { p.document }.and_then(|d| p.dom.root_child(d, &local_name!("body"))) else {
+        return false;
+    };
+    all.iter().any(|n| p.dom.ancestors(*n).any(|a| a == body))
+}
 /// Whether a document waits for sheets.
 pub fn is_waiting(vm: &mut Vm, doc: NodeId) -> bool {
     let all: Vec<NodeId> = sheets(vm).groups.keys().copied().collect();
@@ -317,7 +332,8 @@ pub fn is_waiting(vm: &mut Vm, doc: NodeId) -> bool {
 
 /// Reads a `style` element that came into a document or has other text now.
 pub fn style(vm: &mut Vm, n: NodeId) -> Res<()> {
-    if !page(vm).dom.node(n).connected {
+    let dom = &page(vm).dom;
+    if !dom.node(n).connected || dom.is_being_read(n) {
         return Ok(());
     }
     if !is_css(attr(vm, n, "type")) {

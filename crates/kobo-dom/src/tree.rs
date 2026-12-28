@@ -84,7 +84,7 @@ pub struct Element {
     pub keep_no_registry: bool,
     /// The definition it was made or upgraded by, by its number.
     pub definition: Option<u32>,
-    /// What a `script` element remembers, of [`script_flag`].
+    /// What a `script` or `style` element remembers, of [`script_flag`].
     pub script: u8,
 }
 pub mod script_flag {
@@ -97,6 +97,10 @@ pub mod script_flag {
     pub const NOT_ASYNC: u8 = 4;
     /// The markup ended before it did, so it can never run.
     pub const CUT: u8 = 8;
+    /// A `style` that the parser is still reading. It is told of once, when it
+    /// is closed: one may have megabytes, which come in many pieces, and to go
+    /// through all there is after each of them takes longer than all the rest.
+    pub const OPEN: u8 = 16;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -797,11 +801,28 @@ impl Dom {
             e.name.local == local_name!("style") && matches!(e.name.ns, ns!(html) | ns!(svg))
         })
     }
+    /// Whether the parser has yet to come to the end of a `style`.
+    pub fn is_being_read(&self, id: NodeId) -> bool {
+        let e = self.element(id);
+        e.is_some_and(|e| e.script & script_flag::OPEN != 0) && self.is_style(id)
+    }
+    /// The parser has come to the end of an element.
+    pub(crate) fn closed(&mut self, id: NodeId) {
+        if self.is_being_read(id) {
+            if let Some(e) = self.element_mut(id) {
+                e.script &= !script_flag::OPEN;
+            }
+            self.restyled(Some(id));
+        }
+    }
     /// Writes down that the text in a style element is another.
     fn restyled(&mut self, id: Option<NodeId>) {
         let Some(id) = id.filter(|&id| self.node(id).connected && self.is_style(id)) else {
             return;
         };
+        if self.is_being_read(id) {
+            return;
+        }
         if !matches!(self.changes.last(), Some(Change::Filled(n)) if *n == id) {
             self.changes.push(Change::Filled(id));
         }

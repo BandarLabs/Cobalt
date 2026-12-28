@@ -477,3 +477,29 @@ fn what_goes_to_a_slot_that_is_hidden_has_no_box() {
         assert_eq!(says(&mut p, look), "1", "{resizes}");
     }
 }
+
+#[test]
+fn a_page_hears_whether_it_is_touched_or_pointed_at_with_a_mouse() {
+    let asks = "[matchMedia('(any-pointer: coarse)').matches,
+        matchMedia('(pointer: fine) and (hover: hover) and (any-hover)').matches,
+        matchMedia('(update: fast)').matches,
+        'ontouchstart' in window, 'ontouchstart' in document.body, 'onclick' in window,
+        navigator.maxTouchPoints, navigator.platform].join()";
+    let on = |desk, platform: &str| {
+        let options = Options {
+            desk,
+            platform: platform.into(),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/page", options, net);
+        p.read("<!DOCTYPE html><body>");
+        p.end();
+        says(&mut p, asks)
+    };
+    assert_eq!(
+        on(false, "Some reader"),
+        "true,false,false,true,true,true,1,Some reader"
+    );
+    assert_eq!(on(true, "Desk"), "false,true,true,false,false,true,0,Desk");
+}

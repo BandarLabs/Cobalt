@@ -87,6 +87,18 @@
     "arxiv": [
       {
         "name": "arxiv.png",
+        "caption": "Browse papers by field",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "arxiv/group.png",
+        "caption": "Choose a subject in Computer Science",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "arxiv/listing.png",
         "caption": "Recent Artificial Intelligence papers",
         "width": 1072,
         "height": 1448
@@ -190,7 +202,32 @@
         "height": 1448
       }
     ],
-    "browser": [],
+    "browser": [
+      {
+        "name": "browser.png",
+        "caption": "Browse showing the sample article Notes on reading from paper screens with navigation controls below.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "browser/index.png",
+        "caption": "Try the built-in sample pages offline",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "browser/links.png",
+        "caption": "Pick a link from the current page",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "browser/fragment.png",
+        "caption": "Jump to a section of the article",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "calibre-web": [
       {
         "name": "calibre-web.png",
@@ -323,26 +360,32 @@
         "height": 1448
       },
       {
+        "name": "fanshelf/shelf.png",
+        "caption": "Check the shelf for new chapters",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "fanshelf/updates.png",
+        "caption": "See which works have updates",
+        "width": 1072,
+        "height": 1448
+      },
+      {
         "name": "fanshelf/fandom-filter.png",
-        "caption": "Fandom filter",
+        "caption": "Filter the shelf by fandom",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "fanshelf/manage.png",
-        "caption": "Manage",
+        "caption": "Choose downloads to remove",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "fanshelf/reading.png",
-        "caption": "Reading",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "fanshelf/shelf.png",
-        "caption": "Shelf",
+        "caption": "Read a downloaded EPUB",
         "width": 1072,
         "height": 1448
       }
@@ -382,13 +425,19 @@
     "flashcards": [
       {
         "name": "flashcards.png",
-        "caption": "Reveal and rate an answer",
+        "caption": "Reveal the answer and rate the card",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "flashcards/first-use.png",
         "caption": "Start with a sample or import a deck",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "flashcards/question.png",
+        "caption": "Read the prompt before revealing the answer",
         "width": 1072,
         "height": 1448
       },
@@ -414,13 +463,25 @@
     "frame": [
       {
         "name": "frame.png",
-        "caption": "Ansel Adams's The Tetons and the Snake River filling the Frame screen on a Kobo Clara BW.",
+        "caption": "A photo fills the screen",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "frame/settings.png",
+        "caption": "Choose a slideshow mode and interval",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "frame/details.png",
+        "caption": "Check the album and transfer status",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "frame/companion-preview.png",
-        "caption": "Companion preview",
+        "caption": "Compare crop and pad on the computer",
         "width": 1066,
         "height": 1337
       }
@@ -710,7 +771,13 @@
     "mirror": [
       {
         "name": "mirror.png",
-        "caption": "A NASA Science story from a web page on the computer, set as a page on a Kobo.",
+        "caption": "Read the selected story on the Kobo",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "mirror/desktop.png",
+        "caption": "Pick a browser page on the computer",
         "width": 1072,
         "height": 1448
       }

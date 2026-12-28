@@ -19,6 +19,7 @@ use crate::jar::{is_at_home, Answer, Cookies, Errand, Led, Sent};
 use crate::left::Left;
 use crate::left_out;
 use crate::room::{Room, Watch};
+use crate::shelved::Shelved;
 use crate::sites::Sites;
 use crate::sockets::{self, Lines};
 use std::cell::{Cell, RefCell, RefMut};
@@ -28,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use kobo_js::date::Zone;
 use kobo_page::ask::Ask;
+use kobo_page::calm::Calm;
 use kobo_page::control::Control;
 use kobo_page::fill::Entry;
 use kobo_page::live::{Frames, LivePage, Options, Status};
@@ -75,6 +77,10 @@ const SOON: Duration = Duration::from_millis(1500);
 /// A page with fewer lines of text than this may still be putting itself
 /// together, and what it says so far is likely "Loading".
 const LINES: usize = 8;
+/// A page that keeps itself covered until all of it is there is uncovered so
+/// long after it has been read, though a picture further down or a script that
+/// watches its visitors is still to come.
+const LOAD_WAITS: Duration = Duration::from_secs(3);
 /// How far waits are skipped while a page loads. Without an end, a page that
 /// sets the next timer in each timer would never come to rest.
 const SKIPPED: Duration = Duration::from_secs(5);
@@ -88,6 +94,9 @@ const UNASKED: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_secs(3);
 /// How long a page keeps its clock after the last tap.
 const AWAKE: Duration = Duration::from_secs(60);
+/// Work after which a page that shows nothing new is let rest. Some keep the
+/// processor to themselves for a minute more, with nothing to be seen of it.
+const CALM: Duration = Duration::from_secs(4);
 /// What scripts may use. An app has 256 MB in all, and the page has to be laid
 /// out beside them.
 const HEAP: usize = 64 * 1024 * 1024;
@@ -122,6 +131,7 @@ struct Memory {
     left: Option<Box<Left>>,
     cookies: Cookies,
     fresh: Fresh,
+    shelved: Shelved,
     sites: Sites,
 }
 
@@ -150,6 +160,34 @@ impl Kept {
     fn fresh(&self) -> RefMut<'_, Fresh> {
         RefMut::map(self.0.borrow_mut(), |memory| &mut memory.fresh)
     }
+    /// The files that sites have sent and their pages may use again.
+    pub(crate) fn files(&self) -> RefMut<'_, Shelved> {
+        RefMut::map(self.0.borrow_mut(), |memory| &mut memory.shelved)
+    }
+    /// An answer of the reader about one of them.
+    pub(crate) fn file_came(
+        &self,
+        context: &mut Context,
+        name: &str,
+        result: &kobo_sdk::StoreResult,
+    ) {
+        let memory = &mut *self.0.borrow_mut();
+        memory
+            .shelved
+            .heard(context, &mut memory.fresh, name, result);
+    }
+    /// Writes them down once a page sends for no more, or at once when Browse
+    /// is left.
+    pub(crate) fn keep_files(&self, context: &mut Context, now: bool) {
+        let memory = &mut *self.0.borrow_mut();
+        memory.shelved.keep(context, &mut memory.fresh, now);
+    }
+    /// Forgets them.
+    pub(crate) fn clear_files(&self, context: &mut Context) {
+        let memory = &mut *self.0.borrow_mut();
+        memory.fresh.clear();
+        memory.shelved.clear(context);
+    }
     /// Forgets everything that a site could know its owner by.
     pub(crate) fn clear(&self, context: &mut Context) {
         drop(self.left().take());
@@ -162,6 +200,7 @@ impl Kept {
         memory.cookies.clear(context);
         // Files may have a mark in them that tells one reader from another.
         memory.fresh.clear();
+        memory.shelved.clear(context);
         memory.sites.clear();
     }
 }
@@ -393,6 +432,12 @@ pub(crate) struct Scripted {
     laid_out_in: Duration,
     /// The state of the document that was last handed over.
     shown: u64,
+    calm: Calm,
+    /// It has shown nothing new for long. It gets a moment each second, until
+    /// somebody does something or an answer comes.
+    dozes: bool,
+    /// How far down the glass is.
+    top: f32,
     /// What it wants of its sound.
     sounds: Vec<Sound>,
     lines: Lines,
@@ -440,10 +485,10 @@ impl Scripted {
         let began = Rc::new(Cell::new(Instant::now()));
         let since = Rc::clone(&began);
         let options = Options {
-            // Page view draws two dots of the panel for each CSS pixel.
+            // As much of a page to an inch on every panel.
             width: size.map_or(536, |s| s.0),
             height: size.map_or(724, |s| s.1),
-            scale: glass::dots(zoom),
+            scale: glass::dots(metrics, zoom),
             // The panel has sixteen greys. Pictures take a quarter of the room
             // when they are kept in greys only.
             grey: if color { 0 } else { 4 },
@@ -460,6 +505,7 @@ impl Scripted {
             zone_data: |name| std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok(),
             ahead: AHEAD,
             early: true,
+            load_waits: Some(LOAD_WAITS),
             // The patterns that Books breaks its lines with.
             hyphens: Some(Rc::new(|language, word| {
                 kobo_ui::Hyphenation::of_language(language)
@@ -468,6 +514,7 @@ impl Scripted {
             // One for each page, as pages bring faces along.
             book: Some(Rc::new(FontBook::new())),
             headers: said,
+            user_agent: crate::agent::of(&url.to_string()).into(),
             popups: true,
             shows_windows: true,
             // Charts, posts and questions about cookies come from other sites.
@@ -523,6 +570,9 @@ impl Scripted {
             handed_over: now,
             laid_out_in: Duration::ZERO,
             shown: 0,
+            calm: Calm::default(),
+            dozes: false,
+            top: 0.0,
             sounds: Vec::new(),
             lines: Lines::default(),
             says: Vec::new(),
@@ -585,7 +635,7 @@ impl Scripted {
         if room == Room::Little {
             // In the order of what is missed least.
             drop(self.kept.left().take());
-            self.kept.fresh().clear();
+            self.kept.fresh().give_back();
             self.live.give_back();
             room = self.room.look();
         }
@@ -603,6 +653,11 @@ impl Scripted {
         let start = Instant::now();
         self.began.set(start);
         self.crowded = false;
+        if self.dozes && !self.desk.borrow().came.is_empty() {
+            // Most are only told that they have been counted.
+            self.dozes = false;
+            self.calm.ease(CALM / 2);
+        }
         if let Some(bytes) = self.unread.take() {
             // Reading it runs the first scripts already.
             self.see_to_room();
@@ -674,7 +729,10 @@ impl Scripted {
             Status::Waiting | Status::Until(_) => self.desk.borrow().waits() <= pictures,
             Status::Idle | Status::Stopped => true,
         };
-        let due = if self.settling {
+        let falls_asleep = self.falls_asleep(start.elapsed(), pictures);
+        let due = if falls_asleep {
+            true
+        } else if self.settling {
             rests || self.touched.elapsed() > PATIENCE
         } else {
             let since = self.handed_over.elapsed();
@@ -683,7 +741,7 @@ impl Scripted {
         };
         let goes_on = !due && !first && self.held && self.may_go_on(status);
         let looks = looks && !due && !goes_on;
-        if (due || first || goes_on || looks) && !self.is_laid_out() {
+        if !falls_asleep && (due || first || goes_on || looks) && !self.is_laid_out() {
             // Somebody wants something, and this can be done after that.
             self.sleep(context, Status::Busy);
             return News::Nothing;
@@ -725,6 +783,8 @@ impl Scripted {
         if is_owed {
             let left = UNASKED.saturating_sub(self.handed_over.elapsed());
             self.nap_for(context, u32::try_from(left.as_secs()).unwrap_or(0) + 1);
+        } else if self.dozes && status == Status::Busy {
+            self.sleep(context, Status::Until(Instant::now()));
         } else {
             self.sleep(context, status);
         }
@@ -885,6 +945,12 @@ impl Scripted {
         true
     }
 
+    /// Whether it is let rest, though it has something to do.
+    #[cfg(test)]
+    pub(crate) fn dozes(&self) -> bool {
+        self.dozes
+    }
+
     /// Asks to be called again when there will be something to do.
     fn sleep(&mut self, context: &mut Context, status: Status) {
         let seconds = match status {
@@ -969,6 +1035,38 @@ impl Scripted {
         self.live.page().dom.version != self.shown
             || self.live.pictures().0
             || self.goes_to.is_some()
+    }
+
+    /// Whether the page has just come to where it may rest, after a step that
+    /// took so long.
+    fn falls_asleep(&mut self, took: Duration, pictures: usize) -> bool {
+        if self.shown == 0 {
+            return false;
+        }
+        let waits = self.desk.borrow().waits() > pictures;
+        self.calm.add(&mut self.live, took, waits);
+        #[cfg(not(test))]
+        let calm = CALM;
+        #[cfg(test)]
+        let calm = tests::CALM_AFTER.get().unwrap_or(CALM);
+        // To look at a large page takes long too.
+        let least = calm.max(self.laid_out_in * 2);
+        if self.dozes || self.live.is_aside() || self.calm.worked() < least {
+            return false;
+        }
+        if !self.is_laid_out() {
+            return false;
+        }
+        if let Some(scene) = self.ready.clone() {
+            self.saw(&scene);
+        }
+        self.dozes = !self.calm.worked().is_zero();
+        self.dozes
+    }
+    /// This is what the page looks like now.
+    fn saw(&mut self, scene: &Scene) {
+        let height = self.live.page().options.height;
+        self.calm.saw(scene, self.top, height);
     }
 
     /// Whether the pictures of the screen in front are there while there is
@@ -1086,7 +1184,7 @@ impl Scripted {
             };
             let sent_on = self.sent_on.iter().position(|s| has_room(&s.2.url()));
             let sent_on = sent_on.and_then(|at| self.sent_on.remove(at));
-            let (id, sheet, way) = if let Some((id, sheet, errand)) = sent_on {
+            let (id, sheet, mut way) = if let Some((id, sheet, errand)) = sent_on {
                 self.desk.borrow_mut().open -= 1;
                 (id, sheet, Way::With(Box::new(errand)))
             } else {
@@ -1123,6 +1221,13 @@ impl Scripted {
             if let Some(answer) = self.used_again(&way) {
                 self.takes(id, sheet, url, answer);
                 continue;
+            }
+            if let Way::With(errand) = &mut way {
+                let key = errand
+                    .request()
+                    .and_then(|r| Key::of(&self.url.origin(), r));
+                let questions = key.map(|key| self.kept.fresh().questions(&key));
+                errand.asks_whether(questions.unwrap_or_default());
             }
             let long = self.long.contains(&id);
             let length = if long { most } else { FILE };
@@ -1275,7 +1380,8 @@ impl Scripted {
         let url = errand.asked_for().to_owned();
         let origin = self.url.origin();
         let request = errand.request();
-        let key = request.and_then(|r| Some((Key::of(&origin, r)?, r.picture)));
+        let mut key = request.and_then(|r| Some((Key::of(&origin, r)?, r.picture, r.rank)));
+        let whether = errand.asked_whether().cloned();
         let led = errand.taken(&mut self.kept.cookies(), outcome);
         match led {
             Led::On(errand) => {
@@ -1301,9 +1407,23 @@ impl Scripted {
             }
             // No page in front is asked for here, so nobody is asked who
             // they are.
-            Led::Done(answer) | Led::Who(_, answer) => {
-                if let Some((key, is_picture)) = key {
-                    self.kept.fresh().keep(key, &answer, is_picture);
+            Led::Done(mut answer) | Led::Who(_, mut answer) => {
+                if let (Some(request), 304) = (whether, answer.status) {
+                    let key = key.take().map(|k| k.0);
+                    let same = key.and_then(|k| self.kept.fresh().is_the_same(&k, &answer));
+                    let Some(same) = same else {
+                        // It has been thrown out since, so it has to come
+                        // after all.
+                        let mut desk = self.desk.borrow_mut();
+                        desk.open -= 1;
+                        desk.wanted.push_front((id, request));
+                        drop(desk);
+                        return self.work(context);
+                    };
+                    answer = same;
+                }
+                if let Some((key, is_picture, rank)) = key {
+                    self.kept.fresh().keep(key, &answer, is_picture, rank);
                 }
                 self.takes(id, sheet, url, answer);
             }
@@ -1382,6 +1502,8 @@ impl Scripted {
 
     /// Somebody has done something, and the page gets time to answer it.
     fn stir(&mut self) {
+        self.calm.ease(Duration::ZERO);
+        self.dozes = false;
         self.touched = Instant::now();
         self.began.set(self.touched);
         self.settling = true;
@@ -1470,7 +1592,9 @@ impl Scripted {
         (1.0 / self.live.zoom().clamp(0.05, 1.0)) as f32
     }
     pub(crate) fn scene(&mut self) -> Option<Rc<Scene>> {
-        self.ready.take().or_else(|| self.live.scene())
+        let scene = self.ready.take().or_else(|| self.live.scene())?;
+        self.saw(&scene);
+        Some(scene)
     }
     /// Gets the pictures of the screen in front ready, and lets go of others.
     pub(crate) fn develop(&mut self, glass: &mut Glass) {
@@ -1492,8 +1616,9 @@ impl Scripted {
 
     /// Lays the page out for another width.
     pub(crate) fn resize(&mut self, context: &mut Context, zoom: u16) {
-        if let Some((width, height)) = glass::size(&context.metrics(), zoom) {
-            let scale = glass::dots(zoom);
+        let metrics = context.metrics();
+        if let Some((width, height)) = glass::size(&metrics, zoom) {
+            let scale = glass::dots(&metrics, zoom);
             self.stir();
             self.live.resize(width, height, scale);
             self.sleep(context, Status::Busy);
@@ -1508,6 +1633,7 @@ impl Scripted {
             self.goes_to = None;
         }
         self.stir();
+        self.top = top;
         self.live.scrolled_to(0.0, f64::from(top));
         self.sleep(context, Status::Busy);
     }
@@ -1798,6 +1924,9 @@ pub(crate) mod tests {
     thread_local! {
         /// So many times more is a page that is being laid out told to stop.
         pub(crate) static BREAKS_OFF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// The work after which a page may rest, if a test cannot wait for it.
+        pub(crate) static CALM_AFTER: std::cell::Cell<Option<std::time::Duration>> =
+            const { std::cell::Cell::new(None) };
     }
 
     #[test]
