@@ -11,6 +11,7 @@ mod shrink;
 #[cfg(all(test, feature = "compare"))]
 mod tests;
 
+use crate::careful::or_none;
 use crate::scene::{Image, Loose};
 use shrink::Shrink;
 
@@ -60,7 +61,7 @@ pub fn decode(file: &[u8], need: [u32; 2], greys: bool) -> Option<Image> {
 
 /// The same as [`decode`] for a thread that is not the one which paints.
 pub fn decode_loose(file: &[u8], need: [u32; 2], greys: bool) -> Option<Loose> {
-    let way = way(file);
+    let way = or_none(|| Some(way(file)))?;
     let need = need.map(|n| n.max(1) as usize);
     let order = Order {
         need: if way > 4 { [need[1], need[0]] } else { need },
@@ -69,7 +70,7 @@ pub fn decode_loose(file: &[u8], need: [u32; 2], greys: bool) -> Option<Loose> {
         room: ROOM,
         avif: kobo_avif::MOST_PIXELS,
     };
-    let image = read(file, order)?.finish()?;
+    let image = or_none(|| read(file, order)?.finish())?;
     let pixels = image.size[0] as usize * image.size[1] as usize;
     if way < 2 || pixels == 0 {
         return Some(image);
@@ -128,7 +129,7 @@ pub fn on_paper(file: &[u8], need: [u32; 2], greys: bool, means: Means) -> Optio
         room: means.room,
         avif: means.avif,
     };
-    read(file, order)?.sheet()
+    or_none(|| read(file, order)?.sheet())
 }
 
 fn way(file: &[u8]) -> u8 {

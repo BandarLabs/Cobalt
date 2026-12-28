@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use kobo_paint::careful::or_none;
 use kobo_sdk::{Context, Header, Task, TaskId, TaskOutcome};
 use kobo_web_layout::picture_handle;
 
@@ -403,6 +404,9 @@ pub(crate) fn prepare_css_tile(
 /// panel still gets grey for a picture that has no colour in it, at a
 /// third of the bytes.
 pub(crate) fn prepare_for(bytes: &[u8], width: u32, height: u32, colour: bool) -> Option<Prepared> {
+    or_none(|| made_for(bytes, width, height, colour))
+}
+fn made_for(bytes: &[u8], width: u32, height: u32, colour: bool) -> Option<Prepared> {
     let decoded = if crate::svg_image::sniff(bytes) {
         crate::page_images::svg_picture(bytes)?
     } else if !crate::image_supply::supported_raster(bytes) {
