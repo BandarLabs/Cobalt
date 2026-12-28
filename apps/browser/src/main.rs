@@ -2718,7 +2718,7 @@ impl Browser {
             if !image_supply::supported_raster(bytes) {
                 return false;
             }
-            let Ok((w, h)) = kobo_image::size(bytes) else {
+            let Some((w, h)) = decoder::size(bytes) else {
                 return false;
             };
             let pixels = u64::from(w) * u64::from(h);

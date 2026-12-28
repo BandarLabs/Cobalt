@@ -5,9 +5,9 @@
 //! processor the page does not wait for them. The reader has only one, and a
 //! page there has no helpers.
 
+use kobo_paint::careful::or_none;
 use kobo_paint::scene::Loose;
 use std::collections::VecDeque;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -127,10 +127,7 @@ impl Helpers {
         let (decode, wake) = (self.decode, self.wake.clone());
         let work = move || {
             while let Some(job) = shared.next() {
-                // The file is a stranger's. One that a decoder stumbles over is
-                // a broken picture, and the others still have to be made.
-                let make = || decode(&job.file, job.need, job.greys);
-                let made = catch_unwind(AssertUnwindSafe(make)).unwrap_or(None);
+                let made = or_none(|| decode(&job.file, job.need, job.greys));
                 if tell.send((job.ticket, made)).is_err() {
                     return;
                 }

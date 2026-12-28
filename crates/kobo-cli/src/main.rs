@@ -5257,8 +5257,19 @@ fn device_build_command(package: &str, features: Option<&str>) -> Result<Command
     if let Some(features) = features {
         command.args(["--features", features]);
     }
+    if UNWINDING.contains(&package) {
+        command.args(["--config", "profile.release.panic=\"unwind\""]);
+    }
     Ok(command)
 }
+
+/// Programs that go on after a panic, where all others end.
+///
+/// Browse decodes files that anybody may have made, with decoders that others
+/// have written. One of those that stumbles is to cost a page that picture and
+/// not its reader the page. This makes a program about a twentieth larger, so
+/// it is for those that have such a place and catch what happens there.
+const UNWINDING: &[&str] = &["kobo-browser"];
 
 #[derive(Clone)]
 enum RemoteProgram {

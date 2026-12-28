@@ -5,9 +5,15 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use kobo_page::scene::pictures::Decoder;
+use kobo_paint::careful::or_none;
 use kobo_paint::raster::{Area, Drawings};
 use kobo_paint::scene::Image;
 use resvg::usvg::Tree;
+
+/// How large a picture says that it is, by the first bytes of its file.
+pub(crate) fn size(file: &[u8]) -> Option<(u32, u32)> {
+    or_none(|| kobo_image::size(file).ok())
+}
 
 pub(crate) struct Files;
 

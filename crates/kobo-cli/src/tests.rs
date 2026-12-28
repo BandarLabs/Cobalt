@@ -1211,6 +1211,21 @@ fn every_uploaded_artifact_is_built_from_this_workspace() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn only_a_program_that_catches_a_panic_is_built_to_unwind() {
+    let unwinds = |package| {
+        let command = super::device_build_command(package, None).expect("build command");
+        let found = command
+            .get_args()
+            .any(|argument| argument == "profile.release.panic=\"unwind\"");
+        found
+    };
+    assert!(unwinds("kobo-browser"));
+    assert!(!unwinds("kobod"));
+    assert!(!unwinds("kobo-doctor"));
+}
+
 #[test]
 fn every_installed_package_is_a_member_of_this_workspace() {
     let manifest = fs::read_to_string(super::workspace_manifest()).expect("read the workspace");
