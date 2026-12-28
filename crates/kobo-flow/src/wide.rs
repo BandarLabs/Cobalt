@@ -82,7 +82,16 @@ impl Flow {
                 .any(|l| is_share(*l));
             return [if shrinks { inner.min(w) } else { w }, w];
         }
-        if look.ignores_contents[axis] || look.skips_contents {
+        // The tracks of a grid have a size without anything in them.
+        let is_bare = look.display.is_grid() && look.instead[axis] == 0.0;
+        if (look.ignores_contents[axis] || look.skips_contents) && !is_bare {
+            // Columns have a width without anything in them.
+            if let (Some((count, width)), true) = (look.columns, look.instead[axis] == 0.0) {
+                let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(look.font.size);
+                let n = f32::from(count.unwrap_or(1).max(1));
+                let all = width.unwrap_or(0.0) * n + gap * (n - 1.0);
+                return [inner + if axis == look.mode.line() { all } else { 0.0 }; 2];
+            }
             return [inner + look.instead[axis]; 2];
         }
         if look.display.is_table() && axis == look.mode.line() {

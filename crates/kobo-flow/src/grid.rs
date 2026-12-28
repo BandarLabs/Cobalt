@@ -123,6 +123,8 @@ struct Frame {
     /// The room there is the way items follow each other in lanes, if that is
     /// known, and how far in each of them stands there and how long it is.
     stack_room: Option<f32>,
+    /// Its tracks are as large as they would be without anything in them.
+    bare: bool,
     at_in_stack: Vec<[f32; 2]>,
     /// Items of grids within that stand on lines with others.
     shims: [Vec<(Id, (bool, f32))>; 2],
@@ -356,6 +358,7 @@ impl Flow {
             high: rooms[1].0,
             more: [0.0; 2],
             stack_room: None,
+            bare: false,
             at_in_stack: Vec::new(),
             shims: Default::default(),
         };
@@ -450,6 +453,9 @@ impl Flow {
     }
     /// What there is in some tracks, those in grids within included.
     fn loads(&mut self, f: &Frame, i: usize) -> Vec<Load> {
+        if f.bare {
+            return Vec::new();
+        }
         let mut out = Vec::with_capacity(f.plan.items.len());
         let ways = Self::ways(&f.look);
         let places = f
@@ -1078,6 +1084,7 @@ impl Flow {
             (room.map(|r| r.max(least)), least)
         });
         let mut f = self.frame(id, rooms, &given);
+        f.bare = look.ignores_contents[Self::ways(&look)[0]];
         if is_share(look.gap[1]) {
             f.gap[0] = 0.0;
         }
@@ -1136,7 +1143,9 @@ impl Flow {
                 ));
             }
         }
-        if look.ignores_contents[across] {
+        // Without a size to take instead, only the tracks have one.
+        let is_bare = look.ignores_contents[across] && look.instead[across] == 0.0;
+        if look.ignores_contents[across] && !is_bare {
             named = named.or(Some(look.instead[across] + e.inner_along(across)));
         }
         let bounds = match ask.own && ask.known[across].is_none() {
@@ -1156,6 +1165,16 @@ impl Flow {
         let rooms = [(is(goal), 0.0), (high.or(some(limits[1])), limits[0])];
         let given = self.given(id);
         let mut f = self.frame(id, rooms, &given);
+        let (mut named, mut high) = (named, high);
+        if is_bare && named.is_none() && f.plan.stack.is_none() {
+            f.bare = true;
+            self.size_columns(&mut f, goal, false);
+            let tall = self.size_rows(&mut f, None, limits) + edge;
+            named = Some(tall.min(bounds.1).max(bounds.0));
+            high = named.map(|h| (h - edge).max(0.0));
+            f = self.frame(id, rooms, &given);
+            f.high = high;
+        }
         if let (None, Some(h)) = (&given[1], high) {
             f.gap[1] = self.len(look.gap[0], Some(h)).unwrap_or(0.0).max(0.0);
         }

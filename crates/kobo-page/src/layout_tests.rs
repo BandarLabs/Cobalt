@@ -302,6 +302,13 @@ fn a_box_keeps_the_size_it_had_when_its_contents_are_left_out() {
 }
 
 #[test]
+fn a_grid_that_does_not_go_by_its_contents_is_as_large_as_its_tracks() {
+    let html = "<div id=a style='display:inline-grid;contain:size;grid:30px auto / 70px auto'>
+        <p style='width:500px;height:400px'></div>";
+    assert_eq!(told(html, "a.offsetWidth + ' ' + a.offsetHeight"), "70 30");
+}
+
+#[test]
 fn a_table_in_vertical_writing_has_its_rows_beside_each_other() {
     let html = "<table id=t cellspacing=0 style='writing-mode:vertical-rl;height:100px'>
         <caption style='width:7px'></caption>
