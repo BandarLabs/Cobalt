@@ -56,6 +56,16 @@ pub trait Shell {
         false
     }
 
+    /// Whether something of a page may fill the whole screen. That is refused
+    /// by whoever has no way back from it.
+    fn may_fill(&mut self) -> bool {
+        true
+    }
+    /// Something does so from now on, or no longer. It fills the view that the
+    /// page has, so nothing has to be done for it. Who can give the page more
+    /// room does so here. [`crate::whole::leave_all`] is the way back.
+    fn fill(&mut self, _on: bool) {}
+
     /// The databases of an origin with their plans, which are bytes that mean
     /// something only to the page. Asked for once, and nothing else before it.
     fn databases(&mut self, _origin: &str) -> Vec<(Text, Vec<u8>)> {

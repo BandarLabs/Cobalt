@@ -1,0 +1,73 @@
+//! Tests of elements that fill the whole screen.
+
+use crate::frame_tests::shown_with;
+use crate::typing::{key_down, Key};
+use crate::{LivePage, Options};
+use std::time::Duration;
+
+/// A page where a touch of the paragraph runs `script`, and what it says.
+fn touched(script: &str) -> LivePage {
+    let html = "<div id=box><p id=p>text</p></div><div id=out></div>";
+    let mut p = shown_with(Options::default(), html, "").0;
+    let whole = format!(
+        "const said = []; const say = (...a) => said.push(...a); \
+         const drawn = () => new Promise(done => requestAnimationFrame(() => done())); \
+         for (const kind of ['fullscreenchange', 'fullscreenerror']) \
+           document.addEventListener(kind, e => say(kind + ':' + (e.target.id || 'page'))); \
+         p.onclick = async () => {{ {script} }}"
+    );
+    p.eval(&whole).expect("the script runs");
+    let doc = p.page().doc();
+    let n = p.page().dom.by_id(doc, &"p".into()).expect("a paragraph");
+    p.tap(n.raw());
+    p.run(Duration::from_secs(2));
+    p
+}
+fn said(p: &mut LivePage) -> String {
+    p.eval("said.join(' ')").expect("what was said")
+}
+
+#[test]
+fn an_element_fills_the_screen_after_a_touch_and_goes_back() {
+    let mut p = touched(
+        "await box.requestFullscreen(); say(document.fullscreenElement.id); await drawn(); \
+         say(box.matches(':fullscreen'), getComputedStyle(box).position); \
+         await document.exitFullscreen(); say(document.fullscreenElement); await drawn(); \
+         say(getComputedStyle(box).position)",
+    );
+    assert_eq!(
+        said(&mut p),
+        "box fullscreenchange:box true fixed  fullscreenchange:box static"
+    );
+}
+#[test]
+fn one_touch_fills_the_screen_only_once() {
+    let mut p = touched(
+        "await box.requestFullscreen(); \
+         await p.requestFullscreen().catch(e => say(e.name)); say(document.fullscreenElement.id)",
+    );
+    assert_eq!(said(&mut p).split(' ').next(), Some("TypeError"));
+    assert!(said(&mut p).contains("box"));
+}
+#[test]
+fn nothing_fills_the_screen_once_it_is_taken_out() {
+    let mut p = touched(
+        "await box.requestFullscreen(); await drawn(); box.remove(); \
+         say(document.fullscreenElement === null); await drawn()",
+    );
+    assert_eq!(
+        said(&mut p),
+        "fullscreenchange:box true fullscreenchange:page"
+    );
+}
+#[test]
+fn the_reader_leaves_with_a_key_that_the_page_never_hears_of() {
+    let mut p = touched(
+        "onkeydown = e => { say(e.key); e.preventDefault() }; await box.requestFullscreen()",
+    );
+    p.act(|vm| key_down(vm, &Key::named("Escape"), false))
+        .expect("the key is pressed");
+    p.run(Duration::from_millis(100));
+    assert_eq!(p.eval("document.fullscreenElement").as_deref(), Ok("null"));
+    assert!(!said(&mut p).contains("Escape"));
+}
