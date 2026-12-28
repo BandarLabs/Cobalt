@@ -22,7 +22,7 @@
 mod beside;
 mod observation;
 pub use beside::Wake;
-use beside::{PanelQueue, Watch};
+use beside::{Outbox, PanelQueue, Sending, Watch};
 pub use observation::{
     RefreshObservation, RefreshObservations, RefreshPhase, RefreshRequest, RefreshSession,
     MAX_REFRESH_OBSERVATIONS,
@@ -199,6 +199,7 @@ pub struct DisplaySession {
     calibrated: OnceLock<&'static DeviceProfile>,
     snapshot: DeviceSnapshot,
     panel_work: Arc<PanelQueue>,
+    outbox: Outbox,
 }
 
 /// Maximum number of panel updates Cobalt will leave unfinished at once.
@@ -221,6 +222,9 @@ struct PanelRefresh {
 #[derive(Debug, Default)]
 struct PanelWork {
     unfinished: VecDeque<PanelRefresh>,
+    /// Why the kernel refused an update sent beside the caller, until the
+    /// drawing thread has been told.
+    refused: Option<io::Error>,
     observations: observation::History,
 }
 
@@ -246,6 +250,27 @@ impl PanelWork {
             timing.completed += 1;
         }
         Ok(timing)
+    }
+
+    /// Keeps the record of one submission, whichever thread it was made on.
+    fn observe_send(
+        &mut self,
+        request: &mut RefreshRequest,
+        sent: &io::Result<u32>,
+        submit: Duration,
+    ) {
+        request.translated_waveform = sent.as_ref().ok().copied();
+        self.observations.record(
+            *request,
+            if sent.is_ok() {
+                RefreshPhase::Submitted
+            } else {
+                RefreshPhase::SubmissionFailed
+            },
+            submit,
+            None,
+            sent.as_ref().err().and_then(io::Error::raw_os_error),
+        );
     }
 
     /// Keeps the record of one wait, whichever thread it was made on.
@@ -462,6 +487,7 @@ impl DisplaySession {
             calibrated: OnceLock::new(),
             snapshot,
             panel_work: Arc::default(),
+            outbox: Outbox::default(),
         })
     }
 
@@ -671,7 +697,9 @@ impl DisplaySession {
         plan: RefreshPlan,
     ) -> Result<RefreshSubmissionTiming, DisplayError> {
         surface::RegionPlacement::new(self.geometry, plan.region)?;
-        let mut work = self.lock_panel_work()?;
+        // Behind whatever is still being sent beside this, so updates reach
+        // the panel in the order they were made.
+        let mut work = self.panel_work.all_sent(self.lock_panel_work()?)?;
         let mut prior = RefreshFenceTiming::default();
         if plan.full {
             (work, prior) = self.finish_matching(work, |_| true)?;
@@ -695,6 +723,63 @@ impl DisplaySession {
             prior,
             unfinished: work.unfinished.len(),
         })
+    }
+
+    /// [`Self::refresh_deferred`] with the submission made on a thread of its
+    /// own, for a caller that found the region free with [`Self::free_for`].
+    ///
+    /// Handing an update over is meant to take no time, and mostly does. On a
+    /// Clara BW about one in six was held in the driver until an earlier
+    /// update elsewhere on the panel had finished, for up to 200 ms, and a
+    /// caller that also reads touches saw none in that time.
+    ///
+    /// The region counts as unfinished from here on, so nothing is written
+    /// over it before the kernel has read it. `sent` is called with what the
+    /// submission measured, and `wake` once the next step can be taken. A
+    /// submission the kernel refuses is reported by the next call that asks
+    /// whether the panel is free.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::refresh_deferred`], which this falls back to when no thread
+    /// can be had.
+    pub fn refresh_beside(
+        &self,
+        plan: RefreshPlan,
+        wake: &Wake,
+        sent: impl FnOnce(&RefreshSubmissionTiming) + Send + 'static,
+    ) -> Result<(), DisplayError> {
+        surface::RegionPlacement::new(self.geometry, plan.region)?;
+        // Not on the board that only pauses between updates. Everything is
+        // called free there, and the pause is made on the way through
+        // [`Self::refresh_deferred`].
+        let beside = self.profile.completion_wait != CompletionWait::BypassUnreliableMxcfb
+            && self.free_for(plan.region, plan.full, wake)?;
+        if let (true, Ok(framebuffer)) = (beside, self.framebuffer.try_clone()) {
+            let request = self.request(plan)?;
+            let sending = Sending {
+                refresh: PanelRefresh {
+                    marker: request.marker,
+                    region: plan.region,
+                    sent_at: Instant::now(),
+                    request,
+                    watch: Watch::Sending,
+                },
+                send: Box::new(move |request| send_update(&framebuffer, request)),
+                sent: Box::new(sent),
+                wake: Arc::clone(wake),
+            };
+            return match self.outbox.post(&self.panel_work, sending)? {
+                None => Ok(()),
+                Some(sending) => {
+                    let timing = self.refresh_deferred(plan)?;
+                    (sending.sent)(&timing);
+                    Ok(())
+                }
+            };
+        }
+        sent(&self.refresh_deferred(plan)?);
+        Ok(())
     }
 
     /// Completes every update submitted through [`Self::refresh_deferred`].
@@ -781,61 +866,36 @@ impl DisplaySession {
         })
     }
 
+    /// What asking for `requested` comes to on this panel, under a marker of
+    /// its own.
+    fn request(&self, requested: RefreshPlan) -> Result<RefreshRequest, DisplayError> {
+        Ok(RefreshRequest {
+            marker: unique_marker()?,
+            backend: self.backend,
+            requested,
+            applied: self.for_this_panel(requested),
+            translated_waveform: None,
+        })
+    }
+
     fn issue(
         &self,
         requested: RefreshPlan,
         work: &mut PanelWork,
     ) -> Result<IssuedRefresh, DisplayError> {
-        let plan = self.for_this_panel(requested);
-        let marker = unique_marker()?;
-        let submitted_waveform = plan.waveform(self.backend);
-        let mut request = RefreshRequest {
-            marker,
-            backend: self.backend,
-            requested,
-            applied: plan,
-            translated_waveform: None,
-        };
-        let (translated, submit) = match self.backend {
-            Backend::Hwtcon => {
-                let mut update = plan.hwtcon_update_data(marker);
-                let started = Instant::now();
-                let result = hwtcon::send_update(&self.framebuffer, &mut update);
-                let elapsed = started.elapsed();
-                (result.map(|()| update.waveform_mode), elapsed)
-            }
-            Backend::Mxcfb => {
-                let mut update = plan.mxcfb_update_data(marker);
-                let started = Instant::now();
-                let result = mxcfb::send_update(&self.framebuffer, &mut update);
-                let elapsed = started.elapsed();
-                (result.map(|()| update.waveform_mode), elapsed)
-            }
-        };
-        match translated {
-            Ok(translated_waveform) => {
-                request.translated_waveform = Some(translated_waveform);
-                work.observations
-                    .record(request, RefreshPhase::Submitted, submit, None, None);
-                Ok(IssuedRefresh {
-                    marker,
-                    request,
-                    submitted_waveform,
-                    translated_waveform,
-                    submit,
-                })
-            }
-            Err(error) => {
-                work.observations.record(
-                    request,
-                    RefreshPhase::SubmissionFailed,
-                    submit,
-                    None,
-                    error.raw_os_error(),
-                );
-                Err(DisplayError::Io(error))
-            }
-        }
+        let mut request = self.request(requested)?;
+        let started = Instant::now();
+        let sent = send_update(&self.framebuffer, &request);
+        let submit = started.elapsed();
+        work.observe_send(&mut request, &sent, submit);
+        let translated_waveform = sent?;
+        Ok(IssuedRefresh {
+            marker: request.marker,
+            request,
+            submitted_waveform: request.applied.waveform(self.backend),
+            translated_waveform,
+            submit,
+        })
     }
 
     /// Read bounded kernel-operation observations without completing pending
@@ -870,6 +930,24 @@ impl DisplaySession {
 
     fn lock_panel_work(&self) -> Result<MutexGuard<'_, PanelWork>, DisplayError> {
         self.panel_work.lock()
+    }
+}
+
+/// Hands one update to the kernel, which answers with the waveform it chose.
+///
+/// Apart from the session for the reason [`wait_for_update`] is.
+fn send_update(framebuffer: &File, request: &RefreshRequest) -> io::Result<u32> {
+    match request.backend {
+        Backend::Hwtcon => {
+            let mut update = request.applied.hwtcon_update_data(request.marker);
+            hwtcon::send_update(framebuffer, &mut update)?;
+            Ok(update.waveform_mode)
+        }
+        Backend::Mxcfb => {
+            let mut update = request.applied.mxcfb_update_data(request.marker);
+            mxcfb::send_update(framebuffer, &mut update)?;
+            Ok(update.waveform_mode)
+        }
     }
 }
 

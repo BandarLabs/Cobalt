@@ -6,7 +6,11 @@
 //! seen, once for every key somebody types. So the call is made on a thread of
 //! its own, and the drawing thread is told when it returns.
 //!
-//! Two things about the drivers decide how:
+//! Handing an update over is a call of the same kind. It mostly returns at
+//! once and is sometimes held until an earlier update has finished, so it is
+//! made beside the drawing thread too, by one thread that keeps the order.
+//!
+//! Two things about the drivers decide how waits are made:
 //!
 //! 1. An i.MX driver frees its record of an update when the wait for it
 //!    returns. Two waits for one update free it twice, inside the kernel. An
@@ -19,12 +23,14 @@
 //!    go of the lock before it waits, and updates elsewhere go ahead.
 
 use super::{
-    DisplayError, PanelRefresh, PanelWork, RefreshFenceTiming, RefreshPhase, PANEL_WORK_LIMIT,
+    DisplayError, PanelRefresh, PanelWork, RefreshFenceTiming, RefreshPhase, RefreshRequest,
+    RefreshSubmissionTiming, PANEL_WORK_LIMIT,
 };
 use crate::refresh::Rect;
 use std::fmt;
 use std::io;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
 /// Called when an update that was in the way has finished or failed.
@@ -36,6 +42,9 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Watch {
     Nobody,
+    /// It is written, and is on its way to the kernel beside the caller. It
+    /// cannot be waited for yet, since the kernel does not know it.
+    Sending,
     /// A thread beside the caller is inside the kernel's wait.
     Running,
     /// Such a wait failed, with the kernel's number for why. Kept until the
@@ -75,7 +84,9 @@ impl PanelQueue {
         wait: impl FnMut(u32) -> Result<RefreshPhase, DisplayError>,
     ) -> Result<(MutexGuard<'a, PanelWork>, RefreshFenceTiming), DisplayError> {
         let started = Instant::now();
-        let watched = |refresh: &PanelRefresh| refresh.watch == Watch::Running && selected(refresh);
+        let watched = |refresh: &PanelRefresh| {
+            matches!(refresh.watch, Watch::Running | Watch::Sending) && selected(refresh)
+        };
         let beside = work.matching(watched);
         while work.unfinished.iter().any(watched) {
             work = self.ended.wait(work).map_err(poisoned)?;
@@ -107,6 +118,61 @@ impl PanelQueue {
         ))
     }
 
+    /// Waits until the kernel has every update that was sent beside the
+    /// caller, so one sent by the caller itself comes after them.
+    pub(super) fn all_sent<'a>(
+        &self,
+        mut work: MutexGuard<'a, PanelWork>,
+    ) -> Result<MutexGuard<'a, PanelWork>, DisplayError> {
+        while work.sending() {
+            work = self.ended.wait(work).map_err(poisoned)?;
+        }
+        work.report_refusal()?;
+        Ok(work)
+    }
+
+    /// Hands one update to the kernel and keeps what came of it.
+    fn send(&self, sending: Sending) {
+        let mut request = sending.refresh.request;
+        let started = Instant::now();
+        let result = (sending.send)(&request);
+        let submit = started.elapsed();
+        let timing = {
+            let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+            work.observe_send(&mut request, &result, submit);
+            match result {
+                Ok(translated_waveform) => {
+                    for refresh in &mut work.unfinished {
+                        if refresh.marker == request.marker {
+                            refresh.request = request;
+                            refresh.sent_at = Instant::now();
+                            refresh.watch = Watch::Nobody;
+                        }
+                    }
+                    Some(RefreshSubmissionTiming {
+                        request,
+                        submitted_waveform: request.applied.waveform(request.backend),
+                        translated_waveform,
+                        submit,
+                        prior: RefreshFenceTiming::default(),
+                        unfinished: work.unfinished.len(),
+                    })
+                }
+                Err(error) => {
+                    // Never on its way, so there is nothing to wait for.
+                    work.remove(request.marker);
+                    work.refused = Some(error);
+                    None
+                }
+            }
+        };
+        self.ended.notify_all();
+        if let Some(timing) = timing {
+            (sending.sent)(&timing);
+        }
+        (sending.wake)();
+    }
+
     /// See [`super::DisplaySession::free_for`].
     ///
     /// `alone` is a kernel that takes no submission during a wait. `waiter`
@@ -124,6 +190,7 @@ impl PanelQueue {
         W: FnOnce(u32) -> Result<RefreshPhase, DisplayError> + Send + 'static,
     {
         let mut work = self.lock()?;
+        work.report_refusal()?;
         let crowded = work.unfinished.len() >= PANEL_WORK_LIMIT;
         let oldest = work.unfinished.front().map(|refresh| refresh.marker);
         let mut in_the_way = work.matching(|refresh| {
@@ -149,6 +216,11 @@ impl PanelQueue {
             // One at a time, so the lock is let go between them and what is
             // free by then can be submitted.
             in_the_way.truncate(1);
+        }
+        // No wait is begun ahead of an update still being sent: the kernel
+        // might hold that one up behind the wait. Its sender wakes the caller.
+        if work.sending() && !in_the_way.is_empty() {
+            return Ok(false);
         }
         for refresh in &in_the_way {
             if refresh.watch == Watch::Running {
@@ -208,6 +280,62 @@ impl PanelQueue {
     }
 }
 
+/// The submission itself, answering with the waveform the kernel chose.
+type Submission = Box<dyn FnOnce(&RefreshRequest) -> io::Result<u32> + Send>;
+
+/// One update on its way to the kernel.
+pub(super) struct Sending {
+    pub(super) refresh: PanelRefresh,
+    pub(super) send: Submission,
+    pub(super) sent: Box<dyn FnOnce(&RefreshSubmissionTiming) + Send>,
+    pub(super) wake: Wake,
+}
+
+/// The one thread that sends updates, started for the first of them.
+///
+/// One, so they reach the panel in the order they were drawn. It ends with
+/// the session, whose end of the line this is.
+#[derive(Default)]
+pub(super) struct Outbox(OnceLock<Option<Sender<Sending>>>);
+
+impl Outbox {
+    /// Queues `sending` behind the others, and marks its region unfinished.
+    ///
+    /// Gives it back when there is no thread to send it.
+    pub(super) fn post(
+        &self,
+        queue: &Arc<PanelQueue>,
+        sending: Sending,
+    ) -> Result<Option<Sending>, DisplayError> {
+        let line = self.0.get_or_init(|| {
+            let queue = Arc::clone(queue);
+            let (line, updates) = channel::<Sending>();
+            std::thread::Builder::new()
+                .name("panel-send".to_owned())
+                .stack_size(64 * 1024)
+                .spawn(move || {
+                    for sending in updates {
+                        queue.send(sending);
+                    }
+                })
+                .ok()
+                .map(|_| line)
+        });
+        let Some(line) = line else {
+            return Ok(Some(sending));
+        };
+        // Queued under the lock, so it cannot be reported sent before it is
+        // known to be on its way.
+        let mut work = queue.lock()?;
+        let refresh = sending.refresh;
+        if let Err(unsent) = line.send(sending) {
+            return Ok(Some(unsent.0));
+        }
+        work.unfinished.push_back(refresh);
+        Ok(None)
+    }
+}
+
 impl PanelWork {
     fn watch(&mut self, marker: u32, watch: Watch) {
         for refresh in &mut self.unfinished {
@@ -216,12 +344,27 @@ impl PanelWork {
             }
         }
     }
+
+    fn sending(&self) -> bool {
+        self.unfinished
+            .iter()
+            .any(|refresh| refresh.watch == Watch::Sending)
+    }
+
+    /// Passes on, once, that an update sent beside the caller was refused.
+    fn report_refusal(&mut self) -> Result<(), DisplayError> {
+        self.refused
+            .take()
+            .map_or(Ok(()), |error| Err(DisplayError::Io(error)))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::pending;
-    use super::{DisplayError, PanelQueue, RefreshPhase, Wake, PANEL_WORK_LIMIT};
+    use super::{
+        DisplayError, Outbox, PanelQueue, RefreshPhase, Sending, Wake, Watch, PANEL_WORK_LIMIT,
+    };
     use crate::refresh::Rect;
     use std::io;
     use std::sync::mpsc::{channel, Receiver, Sender};
@@ -416,5 +559,103 @@ mod tests {
             .finish_matching(work, |_| true, |_| Ok(RefreshPhase::Completed))
             .unwrap();
         assert_eq!(timing.completed, 1);
+    }
+
+    /// Posts an update of `region` whose submission returns what the test
+    /// sends it.
+    fn post(
+        panel: &Panel,
+        outbox: &Outbox,
+        marker: u32,
+        region: Rect,
+        order: &Arc<Mutex<Vec<u32>>>,
+    ) -> Sender<io::Result<u32>> {
+        let (answer, answered) = channel();
+        let order = Arc::clone(order);
+        let left = outbox
+            .post(
+                &panel.queue,
+                Sending {
+                    refresh: super::PanelRefresh {
+                        watch: Watch::Sending,
+                        ..pending(marker, region)
+                    },
+                    send: Box::new(move |request| {
+                        order.lock().unwrap().push(request.marker);
+                        answered.recv().unwrap()
+                    }),
+                    sent: Box::new(|_| {}),
+                    wake: Arc::clone(&panel.wake),
+                },
+            )
+            .unwrap();
+        assert!(left.is_none());
+        answer
+    }
+
+    #[test]
+    fn a_submission_the_driver_holds_stops_nobody_and_keeps_its_place() {
+        let panel = Panel::showing(&[]);
+        let outbox = Outbox::default();
+        let order = Arc::default();
+        let first = post(&panel, &outbox, 1, at(0), &order);
+        // The first is inside the driver, and all this still returns.
+        assert!(panel.free_for(at(100), false, false).unwrap());
+        let second = post(&panel, &outbox, 2, at(100), &order);
+        assert!(!panel.free_for(at(0), false, false).unwrap());
+        assert!(
+            panel.waits.try_recv().is_err(),
+            "nothing to wait for before the kernel knows of it"
+        );
+        first.send(Ok(3)).unwrap();
+        panel.woken.recv_timeout(PATIENCE).unwrap();
+        second.send(Ok(3)).unwrap();
+        panel.woken.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(*order.lock().unwrap(), vec![1, 2]);
+
+        // Sent is not shown: the region is still not to be written over.
+        assert!(!panel.free_for(at(0), false, false).unwrap());
+        let (marker, answer) = panel.wait_begun();
+        assert_eq!(marker, 1);
+        answer.send(Ok(RefreshPhase::Completed)).unwrap();
+        panel.woken.recv_timeout(PATIENCE).unwrap();
+        assert!(panel.free_for(at(0), false, false).unwrap());
+        assert_eq!(panel.left(), vec![2]);
+    }
+
+    #[test]
+    fn handing_the_panel_back_waits_for_what_is_still_being_sent() {
+        let panel = Panel::showing(&[]);
+        let outbox = Outbox::default();
+        let answer = post(&panel, &outbox, 1, at(0), &Arc::default());
+        let queue = Arc::clone(&panel.queue);
+        let (done, finished) = channel();
+        let waiting = std::thread::spawn(move || {
+            let work = queue.lock().unwrap();
+            let (work, _) = queue
+                .finish_matching(work, |_| true, |_| Ok(RefreshPhase::Completed))
+                .unwrap();
+            assert!(work.unfinished.is_empty());
+            done.send(()).unwrap();
+        });
+        assert!(finished.recv_timeout(Duration::from_millis(50)).is_err());
+        answer.send(Ok(3)).unwrap();
+        finished.recv_timeout(PATIENCE).unwrap();
+        waiting.join().unwrap();
+    }
+
+    #[test]
+    fn a_refused_submission_is_reported_once_and_leaves_nothing_to_wait_for() {
+        let panel = Panel::showing(&[]);
+        let outbox = Outbox::default();
+        let answer = post(&panel, &outbox, 1, at(0), &Arc::default());
+        answer.send(Err(io::Error::from_raw_os_error(22))).unwrap();
+        panel.woken.recv_timeout(PATIENCE).unwrap();
+        assert!(panel.left().is_empty());
+        let Err(DisplayError::Io(error)) = panel.free_for(at(100), false, false) else {
+            panic!("the refusal was not reported");
+        };
+        assert_eq!(error.raw_os_error(), Some(22));
+        assert!(panel.free_for(at(0), false, false).unwrap());
     }
 }

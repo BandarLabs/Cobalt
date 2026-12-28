@@ -79,7 +79,13 @@ impl Panel for Glass {
         Ok(!busy)
     }
 
-    fn show(&self, _: Rect, surface: &Surface, update: FrameRegion) -> Result<(), String> {
+    fn show(
+        &self,
+        _: Rect,
+        surface: &Surface,
+        update: FrameRegion,
+        _: Option<&Wake>,
+    ) -> Result<(), String> {
         let region = panel_rect(update.region);
         if self.in_the_way(region, cleans(update)) {
             // What the display session does with a write that would tear:

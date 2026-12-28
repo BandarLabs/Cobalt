@@ -12332,12 +12332,14 @@ trait Panel {
     /// See [`DisplaySession::free_for`].
     fn free_for(&self, region: Rect, full: bool, wake: &Wake) -> Result<bool, String>;
 
-    /// Writes one region of `surface` and submits it.
+    /// Writes one region of `surface` and submits it, beside the caller when
+    /// there is somebody to wake once that is done.
     fn show(
         &self,
         whole_screen: Rect,
         surface: &Surface,
         update: FrameRegion,
+        wake: Option<&Wake>,
     ) -> Result<(), String>;
 }
 
@@ -12352,8 +12354,9 @@ impl Panel for DisplaySession {
         whole_screen: Rect,
         surface: &Surface,
         update: FrameRegion,
+        wake: Option<&Wake>,
     ) -> Result<(), String> {
-        show_region(self, whole_screen, surface, update)
+        show_region(self, whole_screen, surface, update, wake)
     }
 }
 
@@ -12571,7 +12574,7 @@ impl Painter {
                 return Ok(false);
             }
         }
-        panel.show(whole_screen, surface, update)?;
+        panel.show(whole_screen, surface, update, self.wake.as_ref())?;
         Ok(true)
     }
 }
@@ -12582,6 +12585,7 @@ fn show_region(
     whole_screen: Rect,
     surface: &Surface,
     update: FrameRegion,
+    wake: Option<&Wake>,
 ) -> Result<(), String> {
     let region = panel_rect(update.region);
     // A region is written in colour only where the panel can show it.
@@ -12628,9 +12632,6 @@ fn show_region(
         whole_screen.height,
     )
     .ok_or_else(|| "the refresh region is not inside the screen".to_owned())?;
-    let timing = display
-        .refresh_deferred(plan)
-        .map_err(|error| format!("show the frame: {error}"))?;
     // One line per frame: how long the grayscale conversion, the
     // framebuffer write and the two ioctls each took, and what was
     // refreshed with which waveform. This is what found the Libra 2 tap
@@ -12640,27 +12641,32 @@ fn show_region(
     // line; start.sh already captures stderr. The fence is only what this
     // frame waited here; a wait made beside the loop is in the completion
     // records the display session writes under the same switch.
-    if frame_timing_wanted() {
-        eprintln!(
-            "frame {}x{} marker={} backend={:?} requested={:?} applied={:?} wf={} translated={} convert={}ms write={}ms submit={}us fence={}ms completed={} pending={}",
-            region.width,
-            region.height,
-            timing.request.marker,
-            timing.request.backend,
-            timing.request.requested.intent,
-            timing.request.applied.intent,
-            timing.submitted_waveform,
-            timing.translated_waveform,
-            converted.as_millis(),
-            written.saturating_sub(converted).as_millis(),
-            timing.submit.as_micros(),
-            fence.wait.saturating_add(timing.prior.wait).as_millis(),
-            fence.completed.saturating_add(timing.prior.completed),
-            timing.unfinished,
-        );
+    let report = move |timing: &kobo_hal::display::RefreshSubmissionTiming| {
+        if frame_timing_wanted() {
+            eprintln!(
+                "frame {}x{} marker={} backend={:?} requested={:?} applied={:?} wf={} translated={} convert={}ms write={}ms submit={}us fence={}ms completed={} pending={}",
+                region.width,
+                region.height,
+                timing.request.marker,
+                timing.request.backend,
+                timing.request.requested.intent,
+                timing.request.applied.intent,
+                timing.submitted_waveform,
+                timing.translated_waveform,
+                converted.as_millis(),
+                written.saturating_sub(converted).as_millis(),
+                timing.submit.as_micros(),
+                fence.wait.saturating_add(timing.prior.wait).as_millis(),
+                fence.completed.saturating_add(timing.prior.completed),
+                timing.unfinished,
+            );
+        }
+    };
+    match wake {
+        Some(wake) => display.refresh_beside(plan, wake, report),
+        None => display.refresh_deferred(plan).map(|timing| report(&timing)),
     }
-
-    Ok(())
+    .map_err(|error| format!("show the frame: {error}"))
 }
 
 /// Where panel touches are delivered right now.
