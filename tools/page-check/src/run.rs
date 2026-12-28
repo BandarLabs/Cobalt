@@ -108,7 +108,12 @@ fn report(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     let files = Files::new(s.suite.clone(), s.server.clone());
     let (file, query) = path.split_at(path.find('?').unwrap_or(path.len()));
-    let Some((body, headers)) = files.get(file, query) else {
+    let origin = if file.contains(".https.") {
+        SAFE_ORIGIN
+    } else {
+        ORIGIN
+    };
+    let Some((body, headers)) = files.get(origin, file, query) else {
         return (Outcome::broken(9, "no such file"), Vec::new());
     };
     let kind = headers
@@ -129,11 +134,6 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     };
     let clock = files.clock.clone();
     let jar = files.jar.clone();
-    let origin = if file.contains(".https.") {
-        SAFE_ORIGIN
-    } else {
-        ORIGIN
-    };
     let url = format!("{origin}{path}");
     jar.lock()
         .expect("no thread panics")

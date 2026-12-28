@@ -136,7 +136,7 @@ impl Files {
         self.clock.next.set(self.late.first().map(|x| x.0));
     }
     /// The body of a file with its headers, or a page made for a script.
-    pub fn get(&self, path: &str, query: &str) -> Option<(Vec<u8>, Heads)> {
+    pub fn get(&self, origin: &str, path: &str, query: &str) -> Option<(Vec<u8>, Heads)> {
         let kind = |t: &str| vec![("Content-Type".to_string(), t.to_string())];
         if path == "/resources/testharnessreport.js" {
             return Some((REPORT.into(), kind("text/javascript")));
@@ -187,7 +187,7 @@ impl Files {
             let is_filled_in = f.to_string_lossy().ends_with(".sub.headers");
             if let Ok(mut text) = std::fs::read_to_string(f) {
                 if is_filled_in {
-                    text = substitute(&text, path, query);
+                    text = substitute(&text, origin, path, query);
                 }
                 for line in text.lines() {
                     if let Some((k, v)) = line.split_once(':') {
@@ -199,7 +199,7 @@ impl Files {
             }
         }
         if name.contains(".sub.") || query.contains("pipe=sub") {
-            body = substitute(&String::from_utf8_lossy(&body), path, query).into();
+            body = substitute(&String::from_utf8_lossy(&body), origin, path, query).into();
         }
         Some((body, headers))
     }
@@ -324,8 +324,8 @@ impl Files {
     fn answer(&self, r: &Request) -> Result<(Head, Vec<u8>), String> {
         let after = r.url.split_once("://").ok_or("not an address")?.1;
         let (host, path) = after.split_at(after.find('/').unwrap_or(after.len()));
-        if !host.contains("web-platform.test") || host.starts_with("nonexistent.") {
-            return Err("no such host".into());
+        if !is_there(&r.url) {
+            return Err("nobody is there".into());
         }
         let path = path.split('#').next().unwrap_or("/");
         let (path, query) = path.split_at(path.find('?').unwrap_or(path.len()));
@@ -355,7 +355,11 @@ impl Files {
             };
             return Ok((head, body));
         }
-        let found = self.get(path, query);
+        let found = self.get(
+            &r.url[..r.url.len() - after.len() + host.len()],
+            path,
+            query,
+        );
         let (mut status, reason) = if found.is_some() {
             (200, "OK")
         } else {
@@ -385,6 +389,18 @@ impl Files {
     }
 }
 
+/// Whether the test server is at an address: its name, and a port that speaks
+/// the way the address says.
+fn is_there(url: &str) -> bool {
+    let Some(url) = Url::parse(url, None) else {
+        return false;
+    };
+    let host = url.hostname();
+    let is_known = host.trim_end_matches('.').ends_with("web-platform.test");
+    is_known
+        && !host.starts_with("nonexistent.")
+        && remote::is_safe_port(url.port) == Some(url.scheme == "https")
+}
 fn field(query: &str, name: &str) -> Option<String> {
     let mut all = query.trim_start_matches('?').split('&');
     let of = |w: &str| Some(decode(w.strip_prefix(name)?.strip_prefix('=')?));
@@ -477,15 +493,24 @@ impl Net for Files {
         }
         if let (Some(server), Some(after)) = (&self.server, request.url.split("://").nth(1)) {
             let (host, path) = after.split_at(after.find('/').unwrap_or(after.len()));
-            let known = host.contains("web-platform.test") && !host.starts_with("nonexistent.");
-            let (path, query) = path.split_at(path.find('?').unwrap_or(path.len()));
-            let here = || self.get(path, query).is_some();
-            if known && (needs_server(&request, path, query) || !here()) {
+            let (path, query) = path.split('#').next().map_or(("/", ""), |path| {
+                path.split_at(path.find('?').unwrap_or(path.len()))
+            });
+            let origin = &request.url[..request.url.len() - after.len() + host.len()];
+            // What stands in the file for something only the server knows.
+            let is_sub = path.contains(".sub.") || query.contains("pipe=sub");
+            let is_left = |b: &[u8]| is_sub && b.windows(2).any(|w| w == b"{{");
+            let here = || {
+                self.get(origin, path, query)
+                    .is_some_and(|b| !is_left(&b.0))
+            };
+            if is_there(&request.url) && (needs_server(&request, path, query) || !here()) {
                 let line = Line::default();
                 self.open.insert(id, line.clone());
                 self.clock.is_open.set(true);
                 let call = Call {
                     server: server.clone(),
+                    suite: self.suite.clone(),
                     id,
                     request,
                     jar: self.jar.clone(),
@@ -599,7 +624,9 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&decode_bytes(s)).into_owned()
 }
 /// Fills in what the server knows, such as `{{host}}`.
-fn substitute(text: &str, path: &str, query: &str) -> String {
+fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
+    let (scheme, host) = origin.split_once("://").unwrap_or(("http", origin));
+    let (hostname, port) = host.rsplit_once(':').unwrap_or((host, ""));
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find("{{") {
@@ -612,14 +639,17 @@ fn substitute(text: &str, path: &str, query: &str) -> String {
             n if n.starts_with("hosts[alt][") => {
                 format!("{}.not-web-platform.test", &n[11..n.len() - 1])
             }
-            "ports[http][0]" | "location[port]" => "8000".into(),
+            "ports[http][0]" => "8000".into(),
+            "location[port]" => port.into(),
             "ports[http][1]" => "8001".into(),
             "ports[https][0]" => "8443".into(),
+            "ports[https][1]" => "8444".into(),
             "ports[ws][0]" => "8888".into(),
-            "location[server]" => ORIGIN.into(),
-            "location[scheme]" => "http".into(),
-            "location[host]" => "web-platform.test:8000".into(),
-            "location[hostname]" => "web-platform.test".into(),
+            "ports[wss][0]" => "8889".into(),
+            "location[server]" => origin.into(),
+            "location[scheme]" => scheme.into(),
+            "location[host]" => host.into(),
+            "location[hostname]" => hostname.into(),
             "location[pathname]" => path.into(),
             "location[path]" => format!("{path}{query}"),
             "location[query]" => query.into(),

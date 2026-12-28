@@ -442,7 +442,11 @@ impl Call {
         let turn = TURN.lock().expect("no thread panics");
         let stream = TcpStream::connect(("127.0.0.1", port))?;
         stream.set_nodelay(true)?;
-        let as_page = format!("http://{after}");
+        let scheme = match self.url.starts_with("wss:") {
+            true => "https",
+            false => "http",
+        };
+        let as_page = format!("{scheme}://{after}");
         let cookies = self
             .jar
             .lock()
