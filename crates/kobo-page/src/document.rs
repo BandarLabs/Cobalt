@@ -235,13 +235,8 @@ fn info(vm: &mut Vm, c: &Call) -> Res<Value> {
         4 if main => p.ready_state.into(),
         4 => "complete".into(),
         5 => crate::frame::referrer_of(p, doc),
-        7 => {
-            // Whatever a script makes has the origin of its page.
-            let d = p.document.and_then(|n| p.dom.document(n)).unwrap_or(d);
-            let o = crate::url::origin(&d.url);
-            let host = o.split("://").nth(1).unwrap_or("");
-            host.split(':').next().unwrap_or("").into()
-        }
+        // Whatever a script makes has the origin of its page.
+        7 => p.origin.host(),
         _ => String::new(),
     };
     Ok(vm.new_str(&s))
@@ -763,7 +758,11 @@ fn make_document(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     let proto = page(vm).proto_for(c, &DOCUMENT).resolve(vm)?;
     let n = page(vm).dom.make_document(blank_xml("about:blank"));
-    Ok(crate::page::wrap_with(vm, n, proto))
+    let made = crate::page::wrap_with(vm, n, proto);
+    if let Some(o) = made.as_object() {
+        crate::location::on_made(vm, o);
+    }
+    Ok(made)
 }
 fn create_document(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_impl(vm, c)?;

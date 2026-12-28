@@ -490,6 +490,18 @@ impl Event {
             self.canceled = true;
         }
     }
+    /// A handler wants the reader asked before the page is left. Only the event
+    /// that is about leaving takes that; any other of its name goes on.
+    pub fn refuse_to_leave(vm: &mut Vm, e: Obj, text: Value) {
+        if !std::ptr::eq(data(vm, e).interface, &BEFORE_UNLOAD_EVENT) {
+            return;
+        }
+        data(vm, e).cancel();
+        let old = data(vm, e).text.as_string();
+        if old.is_none_or(|s| vm.heap.str_len(s) == 0) {
+            data(vm, e).text = text;
+        }
+    }
     /// For the `init...Event` methods. False while it is under way, when they
     /// do nothing.
     pub fn restart(&mut self, kind: Atom, bubbles: bool, cancelable: bool) -> bool {

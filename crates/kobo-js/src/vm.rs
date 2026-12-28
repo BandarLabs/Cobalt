@@ -137,6 +137,13 @@ pub struct HostClass {
     pub keys: Option<fn(&mut Vm, Obj, u32) -> Vec<Atom>>,
 }
 
+/// See [`Vm::places`].
+#[derive(Clone, Copy)]
+pub struct Places {
+    pub at: fn(&mut Vm, Obj, u32) -> Option<Value>,
+    pub count: fn(&mut Vm, Obj) -> usize,
+}
+
 pub struct NativeInfo {
     pub run: NativeFn,
     pub name: Atom,
@@ -552,6 +559,13 @@ pub struct Vm {
     /// Where the host keeps its own state; see [`Host`].
     pub host: Option<Box<dyn Host>>,
     pub host_classes: Vec<Option<HostClass>>,
+    /// What is in the numbered places of a window, such as its frames, and how
+    /// many there are. They are asked for a global object that is marked with
+    /// [`crate::heap::flag::OPEN_ENDED`], which nobody else can give numbers to.
+    pub places: Option<Places>,
+    /// Asked when a property of a host's object is read that can only be
+    /// written: some must refuse rather than give nothing.
+    pub unread: Option<fn(&mut Vm, Obj) -> Res<Value>>,
     /// Called when a promise is rejected with nobody listening (`false`) and
     /// when somebody listens after all (`true`).
     pub on_rejection: Option<fn(&mut Vm, Obj, bool)>,
@@ -686,6 +700,8 @@ impl Vm {
             unhandled: Vec::new(),
             host: None,
             host_classes: Vec::new(),
+            places: None,
+            unread: None,
             zone: Rc::new(crate::date::Zone::utc()),
             zone_data: |_| None,
             zones: Vec::new(),
@@ -2166,6 +2182,15 @@ impl Vm {
         let shape = self.heap.obj(o).shape;
         let (slot, attrs) = self.heap.shapes.find_quick(shape, key)?;
         (attrs & attr::ACCESSOR == 0).then(|| self.heap.obj(o).slot(slot))
+    }
+    /// Whether an object has a property of its own under a named key, which
+    /// no script and no host is asked about.
+    pub fn has_plain(&mut self, o: Obj, key: Atom) -> bool {
+        if self.is_unfilled(o) {
+            self.write_lazy(o);
+        }
+        let shape = self.heap.obj(o).shape;
+        self.heap.shapes.find_quick(shape, key).is_some()
     }
     /// `{ value, done }`
     pub fn iter_result(&mut self, value: Value, done: bool) -> Value {

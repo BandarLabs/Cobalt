@@ -347,6 +347,7 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
     }
     if p.dom.is_html(n, &local_name!("meta")) {
         crate::csp::meta(vm, n);
+        crate::fetch::policy::meta(vm, n);
         crate::css::scheme::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }

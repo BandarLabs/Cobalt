@@ -116,7 +116,9 @@ impl Page {
             return;
         };
         let policy = match request.policy {
-            "" => crate::fetch::policy::in_page(self),
+            "" => self
+                .document
+                .map_or("", |doc| crate::fetch::policy::of_doc(self, doc)),
             own => own,
         };
         let own = crate::windows::address_in(self);

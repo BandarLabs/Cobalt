@@ -10,7 +10,7 @@
 //! fonts, sound and film, styles wherever they stand, and markup that no policy
 //! of the page has looked at. The page is told of
 //! what it was refused, by the event that sites listen for. No server is sent a
-//! report, and a `sandbox` that a header asks for is not made.
+//! report.
 
 use crate::event::{How, Target};
 use crate::page::{page, Page, Part};
@@ -111,11 +111,14 @@ struct Policy {
     text: String,
     /// It holds nothing back and only tells.
     tells_only: bool,
+    /// The words of a `sandbox` that the page is put in.
+    sandbox: Option<Vec<Text>>,
 }
 
 impl Policy {
     fn read(text: &str, own: Option<&Url>) -> Option<Policy> {
         let mut says: Vec<(String, Vec<Source>)> = Vec::new();
+        let mut sandbox = None;
         for part in text.split(';') {
             let mut words = part.split_ascii_whitespace();
             let Some(name) = words.next().map(str::to_ascii_lowercase) else {
@@ -123,6 +126,9 @@ impl Policy {
             };
             // Of two with one name the first counts.
             if says.iter().all(|s| s.0 != name) {
+                if name == "sandbox" {
+                    sandbox = Some(words.clone().map(Text::from).collect());
+                }
                 says.push((name, words.filter_map(source).collect()));
             }
         }
@@ -132,6 +138,7 @@ impl Policy {
             says,
             text: text.trim().into(),
             tells_only: false,
+            sandbox,
         })
     }
     fn list(&self, names: &[&str]) -> Option<&[Source]> {
@@ -304,6 +311,9 @@ fn of_headers<'h>(all: impl Iterator<Item = &'h str>, own: Option<&Url>) -> Vec<
 #[derive(Default)]
 struct Policies {
     of: HashMap<NodeId, Vec<Policy>>,
+    /// What each document tells others of its address; see
+    /// [`crate::fetch::policy`].
+    told: HashMap<NodeId, &'static str>,
     /// The headers of the page itself have been read.
     read: bool,
     /// A text is being made into a script that has been asked about before.
@@ -333,6 +343,7 @@ impl Part for Policies {
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.of.retain(|&n, _| !gone(n));
+        self.told.retain(|&n, _| !gone(n));
         self.untold.retain(|r| !gone(r.doc));
         for r in &mut self.untold {
             r.whose = r.whose.filter(|&n| !gone(n));
@@ -348,6 +359,10 @@ fn policies(p: &mut Page) -> &mut Policies {
         if !all.is_empty() {
             p.part::<Policies>().of.insert(doc, all);
         }
+        if let Some(told) = crate::fetch::policy::of_answer(&p.options.headers) {
+            // A page that has said something since means that.
+            p.part::<Policies>().told.entry(doc).or_insert(told);
+        }
     }
     p.part::<Policies>()
 }
@@ -358,6 +373,20 @@ pub fn given(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head) {
     if !all.is_empty() {
         policies(p).of.entry(doc).or_default().extend(all);
     }
+    if let Some(told) = crate::fetch::policy::of_answer(&head.headers) {
+        policies(p).told.insert(doc, told);
+    }
+}
+/// The sandboxes that a document is put in by what came with it, each with the
+/// words for what it leaves the page.
+pub fn sandboxes(p: &mut Page, doc: NodeId) -> Vec<Vec<Text>> {
+    let all = policies(p).of.get(&doc).into_iter().flatten();
+    let all = all.filter(|p| !p.tells_only);
+    all.filter_map(|p| p.sandbox.clone()).collect()
+}
+/// Forgets the rules for what a document may bring in.
+pub fn lift(p: &mut Page, doc: NodeId) {
+    policies(p).of.remove(&doc);
 }
 /// A worker goes by what came with its script. One that the page has made of
 /// its own text has no server, and goes by the rules of whoever made it.
@@ -371,10 +400,29 @@ pub fn worker(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head, mak
 /// A document that was made here has the policies of the one that made it.
 /// Otherwise an empty frame would be a way around them.
 pub fn inherit(p: &mut Page, doc: NodeId, from: NodeId) {
-    let all = &mut policies(p).of;
-    if let Some(list) = all.get(&from).cloned() {
-        all.insert(doc, list);
+    let all = policies(p);
+    if let Some(list) = all.of.get(&from).cloned() {
+        all.of.insert(doc, list);
     }
+    if let Some(told) = all.told.get(&from).copied() {
+        all.told.insert(doc, told);
+    }
+}
+/// What a document tells of its address, as [`crate::fetch::policy`] has it.
+/// Empty when it does not say.
+pub fn told_policy(p: &Page, doc: NodeId) -> &'static str {
+    let all = p.part_ref::<Policies>();
+    let own = all.and_then(|all| all.told.get(&doc)).copied();
+    // Nobody has looked at the page's own headers yet.
+    let first = || {
+        let is_new = !all.is_some_and(|all| all.read) && doc == p.main_doc();
+        let headers = is_new.then_some(&p.options.headers)?;
+        crate::fetch::policy::of_answer(headers)
+    };
+    own.or_else(first).unwrap_or("")
+}
+pub fn set_told_policy(p: &mut Page, doc: NodeId, told: &'static str) {
+    policies(p).told.insert(doc, told);
 }
 /// A `<meta>` came into the page. It can only make things stricter.
 pub fn meta(vm: &mut Vm, n: NodeId) {
@@ -394,6 +442,7 @@ pub fn meta(vm: &mut Vm, n: NodeId) {
     for policy in &mut all {
         let not_here = ["frame-ancestors", "report-uri", "sandbox"];
         policy.says.retain(|s| !not_here.contains(&&*s.0));
+        policy.sandbox = None;
     }
     crate::css::style::read_all_inline(vm, doc);
     policies(page(vm)).of.entry(doc).or_default().extend(all);

@@ -522,8 +522,11 @@ fn going_back_within_a_page_leads_to_where_the_reader_was() {
     assert_eq!(says(&mut p, "heard"), (far + 200.0).to_string());
     p.act(|vm| crate::location::travel(vm, 1));
     assert_eq!(says(&mut p, "scrollY"), (far + 200.0).to_string());
-    // A page may see to it by itself.
+    // A page may see to it by itself, for each place that it says so in.
     says(&mut p, "history.scrollRestoration = 'manual'");
     p.act(|vm| crate::location::travel(vm, -1));
-    assert_eq!(says(&mut p, "scrollY"), (far + 200.0).to_string());
+    let now = "[scrollY, history.scrollRestoration].join()";
+    assert_eq!(says(&mut p, now), "700,auto");
+    p.act(|vm| crate::location::travel(vm, 1));
+    assert_eq!(says(&mut p, now), "700,manual");
 }

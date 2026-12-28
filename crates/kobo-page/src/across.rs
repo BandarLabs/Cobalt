@@ -185,6 +185,13 @@ fn number(vm: &Vm, c: &Call, i: usize) -> u32 {
     vm.captured(c, i).as_num().unwrap_or(0.0) as u32
 }
 
+/// The address of another site's page can be set and not read.
+pub fn unread(vm: &mut Vm, o: Obj) -> Res<Value> {
+    if matches!(vm.heap.obj(o).kind, Kind::Page { .. }) && is_place(vm, o) {
+        return Err(refused(vm));
+    }
+    Ok(Value::UNDEFINED)
+}
 fn is_place(vm: &mut Vm, o: Obj) -> bool {
     let place = page(vm).claim_class(PLACE);
     matches!(vm.heap.obj(o).kind, Kind::Page { class, .. } if class == place)

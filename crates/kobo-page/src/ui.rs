@@ -1233,7 +1233,8 @@ fn follow(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
     let mut go = crate::ask::Navigation::get("");
     let says = |word: &str| rel.split_ascii_whitespace().any(|r| r == word);
     go.referrer = !says("noreferrer");
-    go.target = a(&local_name!("target")).unwrap_or_default();
+    let own = a(&local_name!("target")).unwrap_or_default();
+    go.target = crate::submit::target_of(&p.dom, n, own);
     go.alone = says("noopener")
         || !go.referrer
         || go.target.eq_ignore_ascii_case("_blank") && !says("opener");

@@ -384,6 +384,10 @@ impl LivePage {
         vm.on_realm = Some(crate::windows::entered);
         vm.on_rejection = Some(crate::script::on_rejection);
         vm.on_fill = Some(crate::idl::fill);
+        for words in crate::csp::sandboxes(page(&mut vm), doc) {
+            crate::frame::hold_main(&mut vm, &words);
+        }
+        crate::frame::main_begins(&mut vm);
         let mark = vm.mark();
         install(&mut vm);
         vm.on_import = Some(crate::modules::on_import);

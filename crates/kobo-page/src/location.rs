@@ -18,11 +18,15 @@ use crate::url::Url;
 use crate::windows::{caller, may_look, Origin, MAIN};
 use kobo_dom::{local_name, NodeId, Text};
 use kobo_js::atom::sym;
+use kobo_js::heap::flag;
+use kobo_js::shape::attr;
+use kobo_js::vm::NativeFn;
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 pub static LOCATION: Interface = Interface {
     name: "Location",
@@ -151,6 +155,8 @@ pub struct Place {
     stand: Option<Stand>,
     /// How far the window was scrolled when it left this place.
     scroll: Option<(f64, f64)>,
+    /// The page sees to that itself: `history.scrollRestoration`.
+    is_manual: bool,
     /// How scripts know it, once one has asked.
     entry: Option<Rc<Entry>>,
 }
@@ -168,6 +174,8 @@ struct Steps {
     list: Vec<(Who, SharedPlace, SharedPlace)>,
     /// How many of them led to where everything is now.
     at: usize,
+    /// How many there have been in all.
+    pushed: u32,
     /// How many pages lie before and after this one.
     outside: (u32, u32),
 }
@@ -201,7 +209,10 @@ pub struct History {
     number: u32,
     /// `history.state`, made from the place when it is asked for.
     state: Option<Value>,
-    manual_scroll: bool,
+    /// Since when its changes of address are counted, and how many there were.
+    changes: Option<(Instant, u32)>,
+    /// `location.ancestorOrigins`, with whether the window was gone then.
+    above: Option<(bool, Obj)>,
 }
 impl Part for History {
     fn per_window() -> bool {
@@ -217,8 +228,16 @@ impl Part for History {
         if let Some(v) = self.state {
             m.value(v);
         }
+        if let Some((_, o)) = self.above {
+            m.object(o);
+        }
     }
 }
+/// So many times in so long may a page change its address or go somewhere in
+/// the history. More than that nobody can have asked for, and it would keep the
+/// program busy with nothing else.
+const MOST_CHANGES: u32 = 200;
+const CHANGES_IN: Duration = Duration::from_secs(10);
 /// More entries than this and the oldest is forgotten.
 const MOST_ENTRIES: usize = 100;
 
@@ -259,6 +278,7 @@ fn place(vm: &mut Vm) -> SharedPlace {
         by: number(vm),
         stand: who.and_then(|n| crate::frame::stands(page(vm), n)),
         scroll: None,
+        is_manual: false,
         entry: None,
     }));
     histories(vm).now.insert(who, place.clone());
@@ -443,6 +463,10 @@ fn travel_as(vm: &mut Vm, by: i32, asked: Asked) -> Res<Option<i32>> {
             }
             let scroll = goal.borrow().scroll;
             let (new, by) = (goal.borrow().url.clone(), goal.borrow().by);
+            // Whatever it was about to show is not wanted any more.
+            if let Some(n) = who {
+                crate::frame::give_up(vm, n);
+            }
             let stand = goal.borrow().stand.clone();
             if by != number(vm) {
                 if let Some(n) = who {
@@ -508,6 +532,7 @@ pub fn document_came(vm: &mut Vm, n: NodeId, r: Option<RealmId>, url: &str, step
         by,
         stand: stand.clone(),
         scroll: None,
+        is_manual: false,
         entry: None,
     }));
     let old = s.now.get(&Some(n)).cloned();
@@ -521,6 +546,7 @@ pub fn document_came(vm: &mut Vm, n: NodeId, r: Option<RealmId>, url: &str, step
             let mut old = old.borrow_mut();
             let is_same = old.url == url || kind == Kind::Reload;
             let stays_ours = origin_of(&old) == own;
+            let is_manual = old.is_manual && kind == Kind::Traverse;
             // One that is gone back to has what was kept for it.
             let state = old.state.take().filter(|_| old.url == url);
             let entry = old.entry.take().filter(|_| stays_ours);
@@ -531,6 +557,7 @@ pub fn document_came(vm: &mut Vm, n: NodeId, r: Option<RealmId>, url: &str, step
                 by,
                 stand,
                 scroll: None,
+                is_manual,
                 entry,
             };
         }
@@ -559,6 +586,7 @@ fn add(vm: &mut Vm, who: Who, old: SharedPlace, new: SharedPlace) {
     let s = steps(vm, who);
     s.list.truncate(s.at);
     s.list.push((who, old, new));
+    s.pushed = s.pushed.wrapping_add(1);
     s.outside.1 = 0;
     if s.list.len() >= MOST_ENTRIES {
         s.list.remove(0);
@@ -578,7 +606,7 @@ fn arrived(vm: &mut Vm, old: &str, new: &str, scroll: Option<(f64, f64)>) -> Res
         &[("state", state), ("hasUAVisualTransition", Value::FALSE)],
     );
     crate::event::dispatch(vm, Target::Obj(vm.global), e)?;
-    if let Some(to) = scroll.filter(|_| !history(vm).manual_scroll) {
+    if let Some(to) = scroll.filter(|_| !place(vm).borrow().is_manual) {
         let pane = pane(vm);
         crate::boxes::scroll::go(vm, pane, to);
     }
@@ -611,7 +639,7 @@ pub fn pointed_at(p: &crate::page::Page) -> Option<NodeId> {
     place_in(p, url)
 }
 /// The element in the page that an address points to after the `#`.
-fn place_in(p: &crate::page::Page, url: &str) -> Option<NodeId> {
+pub(crate) fn place_in(p: &crate::page::Page, url: &str) -> Option<NodeId> {
     let doc = p.document?;
     let (_, name) = passage::plain(url).split_once('#')?;
     let find = |name: &Text| {
@@ -731,7 +759,9 @@ fn put_entry(vm: &mut Vm, url: String, state: Option<Message>, replace: bool) {
     let stand = old.borrow().stand.clone();
     let by = number(vm);
     let kept = old.borrow().entry.clone().filter(|_| replace);
+    let is_manual = old.borrow().is_manual;
     let new = Place {
+        is_manual,
         entry: kept.map(|e| Entry::new(Some(e.key().into()), &url, by)),
         url,
         state,
@@ -856,10 +886,16 @@ pub fn go_from(vm: &mut Vm, url: &str, replace: bool) -> Res<()> {
     }
     Ok(())
 }
-/// Goes to another place in the document of the running window.
+/// Goes to another place in the document of the running window. The same place
+/// is no new one.
 pub fn to_fragment(vm: &mut Vm, new: &str, replace: bool, source: Option<NodeId>) -> Res<()> {
     let here = crate::handler::page_url(vm);
     let replace = replace || new == here && !navigation::must_push(vm);
+    to_part(vm, new, replace, source)
+}
+/// The same when it is known whether it takes the place of the one before.
+pub fn to_part(vm: &mut Vm, new: &str, replace: bool, source: Option<NodeId>) -> Res<()> {
+    let here = crate::handler::page_url(vm);
     let m = Move {
         stays: true,
         source,
@@ -907,12 +943,7 @@ static LOCATION_ATTRS: &[Attr] = &[
     rw("pathname", as_owner!(get), as_owner!(set)).with(8),
     rw("search", as_owner!(get), as_owner!(set)).with(9),
     rw("hash", as_owner!(get), as_owner!(set)).with(10),
-    ro("ancestorOrigins", |vm, c| {
-        idl::this_single(vm, c, &LOCATION)?;
-        let o = c.this.as_object().expect("just looked");
-        let slot = page(vm).slots.slot_a;
-        idl::same(vm, o, slot, |vm| Ok(crate::names::new_list(vm, Vec::new())))
-    }),
+    ro("ancestorOrigins", as_owner!(ancestor_origins)),
 ];
 static LOCATION_METHODS: &[Method] = &[
     op("assign", 1, as_owner!(assign)).with(0),
@@ -929,6 +960,20 @@ static LOCATION_METHODS: &[Method] = &[
     op("toString", 0, as_owner!(get)).with(0),
 ];
 
+fn ancestor_origins(vm: &mut Vm, c: &Call) -> Res<Value> {
+    idl::this_single(vm, c, &LOCATION)?;
+    let gone = is_gone(vm);
+    // One that is no longer shown has another list, which is empty.
+    match history(vm).above {
+        Some((then, list)) if then == gone => return Ok(list.into()),
+        _ => {}
+    }
+    let r = vm.realm();
+    let all = crate::frame::above(page(vm), r);
+    let list = crate::names::new_list(vm, all);
+    history(vm).above = list.as_object().map(|o| (gone, o));
+    Ok(list)
+}
 /// Loads the page of the running window once more.
 pub fn reload(vm: &mut Vm) -> Res<()> {
     let m = Move::new(Kind::Reload, &crate::handler::page_url(vm));
@@ -962,16 +1007,25 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     Ok(vm.new_str(&s))
 }
+/// Whether the running window has shown nothing but the empty page that it
+/// began with, which is no place to go back to.
+fn is_first(vm: &mut Vm) -> bool {
+    let own = who(vm);
+    own.is_some_and(|n| crate::frame::is_first(page(vm), n))
+}
 /// Whether the running window is no longer shown, and so goes nowhere.
 fn is_gone(vm: &mut Vm) -> bool {
     let p = page(vm);
     !crate::frame::is_live(p, p.realm)
 }
-/// An address as the script that is running means it, whose own page is what
-/// it is relative to.
+/// An address as a script means it. It is relative to the page that everything
+/// which runs now began with, as long as that may be looked into.
 pub fn address_from(vm: &mut Vm, v: Value) -> Res<String> {
     let t = conv::usv(vm, v)?;
-    let from = caller(vm);
+    let by = caller(vm);
+    let first = crate::rest::entry(vm).filter(|&r| vm.has_realm(r));
+    let first = first.filter(|&r| may_look(page(vm), by, r));
+    let from = first.unwrap_or(by);
     match vm.in_realm(from, |vm| crate::url_class::found(vm, &t)) {
         Some(u) => Ok(u),
         None => crate::url_class::refuse(vm),
@@ -1010,6 +1064,7 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
     let mut url = here(vm);
     match c.data {
         2 => {
+            let v = v.replace(['\t', '\n', '\r'], "");
             let scheme = v.split(':').next().unwrap_or("").to_ascii_lowercase();
             let good = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
                 && scheme
@@ -1059,14 +1114,33 @@ fn make_location(vm: &mut Vm) -> Obj {
         vm.put_new(o, key, f, 0);
     }
     vm.put_new(o, sym::TO_PRIMITIVE, Value::UNDEFINED, 0);
-    vm.heap.obj_mut(o).flags |= kobo_js::heap::flag::FIXED_PROTO;
+    vm.heap.obj_mut(o).flags |= flag::FIXED_PROTO | flag::OPEN_ENDED;
     o
 }
 
 // ---- history ----
 
+/// Throws unless `this` is the history of a document that is shown.
 fn this_history(vm: &mut Vm, c: &Call) -> Res<()> {
-    idl::this_single(vm, c, &HISTORY)
+    idl::this_single(vm, c, &HISTORY)?;
+    let own = page(vm).part::<Kept>().0.first().copied();
+    if is_gone(vm) || c.this.as_object() != own {
+        let why = "The document is not shown any more.";
+        return Err(dom_error(vm, "SecurityError", why));
+    }
+    Ok(())
+}
+/// Whether the running window has changed its address so often that this is
+/// not to happen now.
+fn is_too_often(vm: &mut Vm) -> bool {
+    let now = page(vm).tasks.now();
+    let h = history(vm);
+    let (since, count) = match h.changes {
+        Some((since, n)) if now.saturating_duration_since(since) < CHANGES_IN => (since, n),
+        _ => (now, 0),
+    };
+    h.changes = Some((since, count.saturating_add(1)));
+    count >= MOST_CHANGES
 }
 fn length(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_history(vm, c)?;
@@ -1077,20 +1151,15 @@ fn length(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn scroll_restoration(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_history(vm, c)?;
-    let s = if history(vm).manual_scroll {
-        "manual"
-    } else {
-        "auto"
-    };
-    Ok(vm.new_str(s))
+    let is_manual = place(vm).borrow().is_manual;
+    Ok(vm.new_str(if is_manual { "manual" } else { "auto" }))
 }
 fn set_scroll_restoration(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_history(vm, c)?;
     let v = c.arg(vm, 0);
-    match &*vm.to_text(v)? {
-        "auto" => history(vm).manual_scroll = false,
-        "manual" => history(vm).manual_scroll = true,
-        _ => {}
+    let how = vm.to_text(v)?;
+    if matches!(&*how, "auto" | "manual") {
+        place(vm).borrow_mut().is_manual = &*how == "manual";
     }
     Ok(Value::UNDEFINED)
 }
@@ -1125,23 +1194,38 @@ fn go(vm: &mut Vm, c: &Call) -> Res<Value> {
         1 => -1,
         _ => 1,
     };
+    if is_too_often(vm) {
+        return Ok(Value::UNDEFINED);
+    }
     if by == 0 {
         reload(vm)?;
         return Ok(Value::UNDEFINED);
     }
+    let own = who(vm);
+    let pushed = steps(vm, own).pushed;
+    let job = [Value::int(by), Value::from_u32(pushed)];
+    let job = vm.new_array(job.to_vec());
     crate::task::queue(
         vm,
-        |vm, v| {
-            let by = v.as_int().unwrap_or(0);
-            let left = travel_as(vm, by, Asked::Script)?.unwrap_or(0);
+        |vm, job| {
+            let job = vm.collect(job)?;
+            let (by, pushed) = (vm.to_int32(job[0])?, vm.to_uint32(job[1])?);
             let own = who(vm);
+            // It counts from where the window was when the script said so,
+            // whatever has been added since.
+            let since = steps(vm, own).pushed.wrapping_sub(pushed);
+            let by = by.saturating_sub(i32::try_from(since).unwrap_or(i32::MAX));
+            if by == 0 {
+                return Ok(());
+            }
+            let left = travel_as(vm, by, Asked::Script)?.unwrap_or(0);
             // What lies around the page is of no concern to other windows.
             if left != 0 && crate::frame::popup::top_of(page(vm), own).is_none() {
                 ask(vm, Ask::Travel(left));
             }
             Ok(())
         },
-        Value::int(by),
+        job.into(),
     );
     Ok(Value::UNDEFINED)
 }
@@ -1173,7 +1257,10 @@ fn change_state(vm: &mut Vm, c: &Call) -> Res<Value> {
             }
         }
     }
-    let replace = c.data == 1;
+    if is_too_often(vm) {
+        return Ok(Value::UNDEFINED);
+    }
+    let replace = c.data == 1 || is_first(vm);
     let m = Move {
         stays: true,
         state: Some(state),
@@ -1369,9 +1456,8 @@ pub fn set_domain(vm: &mut Vm, c: &Call) -> Res<Value> {
     let doc = conv::this_document(vm, c)?;
     let v = c.arg(vm, 0);
     let wanted = conv::usv(vm, v)?.to_str();
-    let own = page(vm).dom.document(doc).map(|d| d.url.clone());
-    let own = own.and_then(|u| Url::parse(&u, None));
-    let host = own.map_or_else(String::new, |u| u.hostname());
+    let of_window = page(vm).document == Some(doc);
+    let host = page(vm).origin.host();
     let wanted = crate::url::Host::parse(&wanted, true).map_or_else(String::new, |h| h.text());
     let fits = !wanted.is_empty()
         && (host == wanted
@@ -1383,7 +1469,12 @@ pub fn set_domain(vm: &mut Vm, c: &Call) -> Res<Value> {
         let why = "The page's host is not within this domain.";
         return Err(dom_error(vm, "SecurityError", why));
     }
-    if vm.realm() != MAIN && who(vm).is_none() || page(vm).origin.text() == "null" {
+    let r = vm.realm();
+    if !of_window
+        || r != MAIN && who(vm).is_none()
+        || page(vm).origin.text() == "null"
+        || !crate::frame::has_domain(page(vm), r)
+    {
         let why = "The document has no domain to change.";
         return Err(dom_error(vm, "SecurityError", why));
     }
@@ -1444,6 +1535,27 @@ static DOCUMENT_ATTRS: &[Attr] = &[
     ro("location", |_, _| Ok(Value::NULL)),
 ];
 
+/// Gives a document that a script has made the `location` that every document
+/// has as its own. This one leads nowhere.
+pub fn on_made(vm: &mut Vm, doc: Obj) {
+    let get = kept_function(vm, 3, "get location", 0, |_, _| Ok(Value::NULL));
+    let set = kept_function(vm, 4, "set location", 1, |vm, _| {
+        Err(vm.type_error("The document is not in a window."))
+    });
+    let pair = vm.heap.pair(get.into(), set.into());
+    let key = vm.intern("location");
+    vm.put_new(doc, key, pair, attr::E | attr::ACCESSOR);
+}
+/// The same function for all who ask, made when somebody does.
+fn kept_function(vm: &mut Vm, at: usize, name: &str, needs: u8, run: NativeFn) -> Obj {
+    if let Some(&f) = page(vm).part::<Kept>().0.get(at) {
+        return f;
+    }
+    let name = vm.intern(name);
+    let f = vm.new_native_data(name, needs, run, 0);
+    page(vm).part::<Kept>().0.push(f);
+    f
+}
 fn cookie_address(vm: &mut Vm, c: &Call) -> Res<Option<String>> {
     let doc = conv::this_document(vm, c)?;
     cookies_at(vm, doc)
@@ -1516,6 +1628,14 @@ pub fn install(vm: &mut Vm) {
     on_document(vm, doc);
     let proto = idl::install(vm, &crate::document::DOCUMENT);
     idl::members(vm, proto, DOCUMENT_ATTRS, &[]);
+}
+/// The running window shows another document, whose history is another one too.
+pub fn new_document(vm: &mut Vm, doc: NodeId) {
+    let h = idl::single(vm, &HISTORY);
+    if let Some(old) = page(vm).part::<Kept>().0.first_mut() {
+        *old = h;
+    }
+    on_document(vm, doc);
 }
 /// Gives the document of the running window its own `location`, which cannot
 /// be taken from it.

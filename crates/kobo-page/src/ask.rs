@@ -33,6 +33,9 @@ pub struct Navigation {
     pub download: Option<String>,
     /// The new page may be told where the reader came from.
     pub referrer: bool,
+    /// How much of that, by the element that leads there. Empty when it goes by
+    /// what the page says.
+    pub policy: &'static str,
     /// A new window for it is not to know which one it was opened from.
     pub alone: bool,
     /// The origin that wants it. Empty when it is like no other.
@@ -203,7 +206,7 @@ pub fn ask(vm: &mut Vm, what: Ask) {
     let what = match what {
         // Such an address is a script for a page that is there, and no page.
         Ask::Go(to) if to.url.starts_with("javascript:") => return,
-        Ask::Go(to) => match crate::frame::goal(page(vm), MAIN, &to.target) {
+        Ask::Go(to) => match crate::frame::goal(page(vm), MAIN, &to.target.as_str().into()) {
             Goal::Frame(n) if to.download.is_none() => {
                 return crate::frame::go(vm, n, to, Some(MAIN))
             }

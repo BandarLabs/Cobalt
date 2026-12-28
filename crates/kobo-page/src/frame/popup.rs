@@ -23,22 +23,37 @@ use std::any::Any;
 
 /// What sets a window apart from a frame.
 pub struct Popup {
-    /// Whose `open` it was; `None` once nobody is to know.
-    opener: Option<Opener>,
     /// Who an empty page in it acts for, and what addresses in it are
     /// relative to.
     pub(super) origin: Origin,
     pub(super) base: String,
     pub(super) address: String,
     pub(super) rules: Rules,
+    /// Those of one group can find each other by name.
+    pub(super) group: u32,
+    /// The frame that it was opened from, which a sandbox lets send it
+    /// somewhere. No other one that finds it later may.
+    pub(super) maker: Option<NodeId>,
     pub place: Place,
     /// It has gone as far as its scripts know, though its page is still there.
     closing: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Opener {
+pub(super) enum Opener {
     Page,
     Frame(NodeId),
+}
+impl Opener {
+    fn of(own: Option<NodeId>) -> Opener {
+        own.map_or(Opener::Page, Opener::Frame)
+    }
+    /// What the program must not let go of while the window is there.
+    pub(super) fn node(&self) -> Option<NodeId> {
+        match self {
+            Opener::Frame(n) => Some(*n),
+            Opener::Page => None,
+        }
+    }
 }
 /// Where a window is on the screen and what it shows around its page.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -213,7 +228,7 @@ pub fn open(
     vm: &mut Vm,
     from: RealmId,
     to: Option<Navigation>,
-    name: &str,
+    name: &Text,
     features: &Features,
     alone: bool,
 ) -> Option<NodeId> {
@@ -242,12 +257,17 @@ pub fn open(
         place.height = p.options.height as i32;
     }
     let origin = if alone { super::new_origin(vm) } else { origin };
+    let group = match alone {
+        true => super::new_group(vm),
+        false => super::group(page(vm), own),
+    };
     let popup = Popup {
-        opener: (!alone).then(|| own.map_or(Opener::Page, Opener::Frame)),
         origin,
         base,
         address,
         rules,
+        group,
+        maker: own.filter(|_| !alone),
         place,
         closing: false,
     };
@@ -259,10 +279,11 @@ pub fn open(
     let main = page(vm).main_doc();
     let holder = kobo_dom::tree::html_name("iframe");
     let n = page(vm).dom.make_element(main, holder);
-    begin_empty(vm, n, false, Some(Box::new(popup)));
+    let opener = (!alone).then(|| Opener::of(own));
+    begin_empty(vm, n, false, opener, Some(Box::new(popup)));
     page(vm).part::<Order>().0.push(n);
-    if !name.eq_ignore_ascii_case("_blank") {
-        super::set_name(vm, n, name.into());
+    if !name.eq_ignore_case("_blank") {
+        super::set_name(vm, n, name.clone());
     }
     if let Some(url) = blank {
         let doc = frame(page(vm), n)?.doc;
@@ -285,7 +306,9 @@ pub fn open(
 /// `window.opener` of the running window, as it may see it.
 pub fn opener(vm: &mut Vm) -> Value {
     let own = vm.realm();
-    let r = match at(page(vm), own).and_then(|p| p.opener) {
+    let p = page(vm);
+    let opener = frame_at(p, own).and_then(|n| frame(p, n)?.opener);
+    let r = match opener {
         None => return Value::NULL,
         Some(Opener::Page) => MAIN,
         Some(Opener::Frame(n)) => match ensure(vm, n) {
@@ -298,7 +321,21 @@ pub fn opener(vm: &mut Vm) -> Value {
 /// A script wants the running window to forget who opened it.
 pub fn forget_opener(vm: &mut Vm) {
     let r = vm.realm();
-    change(vm, r, |p| p.opener = None);
+    if let Some(n) = frame_at(page(vm), r) {
+        set_opener(vm, n, None);
+    }
+}
+/// The window of a realm has used `open` for a window that was there already.
+pub fn used_by(vm: &mut Vm, n: NodeId, by: RealmId) {
+    let own = frame_at(page(vm), by);
+    if own != Some(n) {
+        set_opener(vm, n, Some(Opener::of(own)));
+    }
+}
+fn set_opener(vm: &mut Vm, n: NodeId, opener: Option<Opener>) {
+    if let Some(f) = frames(vm).of.get_mut(&n) {
+        f.opener = opener;
+    }
 }
 /// Moves the running window, or changes its size.
 pub fn set_place(vm: &mut Vm, what: impl FnOnce(&mut Place)) {
@@ -361,13 +398,6 @@ fn gone(vm: &mut Vm, _: Value) -> Res<()> {
 impl Popup {
     pub fn address(&self) -> &str {
         &self.address
-    }
-    /// What the program must not let go of while the window is there.
-    pub(super) fn nodes(&self) -> Option<NodeId> {
-        match self.opener {
-            Some(Opener::Frame(n)) => Some(n),
-            _ => None,
-        }
     }
 }
 
