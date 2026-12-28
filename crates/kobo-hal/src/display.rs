@@ -22,7 +22,7 @@
 mod beside;
 mod observation;
 pub use beside::Wake;
-use beside::{Outbox, PanelQueue, Sending, Watch};
+use beside::{Outbox, Pace, PanelQueue, Sending, Watch};
 pub use observation::{
     RefreshObservation, RefreshObservations, RefreshPhase, RefreshRequest, RefreshSession,
     MAX_REFRESH_OBSERVATIONS,
@@ -225,6 +225,8 @@ struct PanelWork {
     /// Why the kernel refused an update sent beside the caller, until the
     /// drawing thread has been told.
     refused: Option<io::Error>,
+    /// How long updates of each kind have taken here.
+    pace: Pace,
     observations: observation::History,
 }
 
@@ -728,10 +730,10 @@ impl DisplaySession {
     /// [`Self::refresh_deferred`] with the submission made on a thread of its
     /// own, for a caller that found the region free with [`Self::free_for`].
     ///
-    /// Handing an update over is meant to take no time, and mostly does. On a
-    /// Clara BW about one in six was held in the driver until an earlier
-    /// update elsewhere on the panel had finished, for up to 200 ms, and a
-    /// caller that also reads touches saw none in that time.
+    /// Handing an update over takes no time unless a wait for another one is
+    /// under way, which holds the kernel's lock. [`Self::free_for`] keeps
+    /// those waits short, and what is left of them is spent on that thread
+    /// rather than on one that also reads touches.
     ///
     /// The region counts as unfinished from here on, so nothing is written
     /// over it before the kernel has read it. `sent` is called with what the

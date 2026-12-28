@@ -6,32 +6,45 @@
 //! seen, once for every key somebody types. So the call is made on a thread of
 //! its own, and the drawing thread is told when it returns.
 //!
-//! Handing an update over is a call of the same kind. It mostly returns at
-//! once and is sometimes held until an earlier update has finished, so it is
-//! made beside the drawing thread too, by one thread that keeps the order.
+//! Handing an update over returns at once unless a wait is under way, and is
+//! then held until that wait is over. So it is made beside the drawing thread
+//! too, by one thread that keeps the order.
 //!
-//! Two things about the drivers decide how waits are made:
+//! Two things about the kernels decide how waits are made:
 //!
 //! 1. An i.MX driver frees its record of an update when the wait for it
 //!    returns. Two waits for one update free it twice, inside the kernel. An
 //!    update is therefore waited for by one thread at a time, and anybody else
 //!    who needs it finished waits for that thread instead.
-//! 2. An i.MX kernel holds the framebuffer's lock for as long as a wait lasts,
-//!    and submitting an update needs the same lock. While one wait is under
-//!    way there, nothing can be submitted anywhere on the panel without
-//!    stopping for it, so nothing is called free. The `MediaTek` driver lets
-//!    go of the lock before it waits, and updates elsewhere go ahead.
+//! 2. The framebuffer's lock is held for as long as a wait lasts, and
+//!    submitting an update needs the same lock. On i.MX nothing is therefore
+//!    called free while a wait is under way. On `MediaTek`, where updates
+//!    elsewhere on the panel run side by side, the wait is put off instead:
+//!    its thread sleeps until shortly before the update should be over, and
+//!    updates sent meanwhile go straight through. Measured on a Clara BW,
+//!    where a submission took 2 ms beside an update nobody was waiting for
+//!    and up to 190 ms beside one somebody was.
 
 use super::{
     DisplayError, PanelRefresh, PanelWork, RefreshFenceTiming, RefreshPhase, RefreshRequest,
     RefreshSubmissionTiming, PANEL_WORK_LIMIT,
 };
 use crate::refresh::Rect;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long before an update should be over the kernel's wait for it begins.
+///
+/// The most a submission can be held for, and more than updates of one kind
+/// differ by: on a Clara BW they took 281 to 297 ms.
+const WAIT_AHEAD: Duration = Duration::from_millis(40);
+
+/// A wait that returned sooner than this found its update already over.
+const AT_ONCE: Duration = Duration::from_millis(5);
 
 /// Called when an update that was in the way has finished or failed.
 ///
@@ -45,7 +58,8 @@ pub(super) enum Watch {
     /// It is written, and is on its way to the kernel beside the caller. It
     /// cannot be waited for yet, since the kernel does not know it.
     Sending,
-    /// A thread beside the caller is inside the kernel's wait.
+    /// A thread beside the caller is waiting for it, in the kernel or until
+    /// it is time to.
     Running,
     /// Such a wait failed, with the kernel's number for why. Kept until the
     /// drawing thread has been told, which is where a failed wait has always
@@ -68,6 +82,46 @@ impl fmt::Debug for PanelQueue {
 
 fn poisoned<T>(_: PoisonError<T>) -> DisplayError {
     DisplayError::Io(io::Error::other("display work lock was poisoned"))
+}
+
+/// The shortest time each kind of update has been seen to take, by waveform
+/// and whether it was a full one.
+///
+/// Learnt here rather than written down, because it differs between panels
+/// and with the temperature.
+#[derive(Debug, Default)]
+pub(super) struct Pace(BTreeMap<(u32, bool), Duration>);
+
+impl Pace {
+    fn kind(refresh: &PanelRefresh) -> (u32, bool) {
+        let applied = refresh.request.applied;
+        (applied.waveform(refresh.request.backend), applied.full)
+    }
+
+    /// How long after it was sent `refresh` can be left before waiting for
+    /// it. No time at all until one of its kind has been timed.
+    fn rest(&self, refresh: &PanelRefresh) -> Duration {
+        self.0
+            .get(&Self::kind(refresh))
+            .map_or(Duration::ZERO, |took| took.saturating_sub(WAIT_AHEAD))
+    }
+
+    /// Learns from a wait that lasted `waited` and ended `took` after the
+    /// update was sent.
+    ///
+    /// Only a wait that was really held saw the end. One that returned at
+    /// once says no more than that the update was over by then, and what is
+    /// known may be too long, so it is dropped and the next one is timed from
+    /// the start.
+    fn learn(&mut self, refresh: &PanelRefresh, waited: Duration, took: Duration) {
+        let kind = Self::kind(refresh);
+        if waited < AT_ONCE {
+            self.0.remove(&kind);
+        } else {
+            let shortest = self.0.entry(kind).or_insert(took);
+            *shortest = took.min(*shortest);
+        }
+    }
 }
 
 impl PanelQueue {
@@ -226,8 +280,15 @@ impl PanelQueue {
             if refresh.watch == Watch::Running {
                 continue;
             }
-            let started = waiter()
-                .is_some_and(|wait| self.wait_beside(*refresh, wait, Arc::clone(wake)).is_ok());
+            // With nothing let through during a wait there is nothing to put
+            // it off for.
+            let rest = if alone {
+                Duration::ZERO
+            } else {
+                work.pace.rest(refresh)
+            };
+            let started =
+                waiter().is_some_and(|wait| self.wait_beside(*refresh, rest, wait, wake).is_ok());
             if !started {
                 // With no thread to be had the wait happens where it always
                 // did, inside the write. Slow, but the frame is shown.
@@ -238,25 +299,30 @@ impl PanelQueue {
         Ok(in_the_way.is_empty())
     }
 
-    /// Waits for `refresh` on a thread of its own.
+    /// Waits for `refresh` on a thread of its own, from `rest` after it was
+    /// sent.
     ///
     /// Called with the work locked, so the thread cannot report an update
     /// ended before it has been marked as waited for.
     fn wait_beside(
         self: &Arc<Self>,
         refresh: PanelRefresh,
+        rest: Duration,
         wait: impl FnOnce(u32) -> Result<RefreshPhase, DisplayError> + Send + 'static,
-        wake: Wake,
+        wake: &Wake,
     ) -> io::Result<()> {
         let queue = Arc::clone(self);
+        let wake = Arc::clone(wake);
         std::thread::Builder::new()
             .name("panel-beside".to_owned())
             // As small as the bounded wait's, and for the same reason.
             .stack_size(64 * 1024)
             .spawn(move || {
+                std::thread::sleep(rest.saturating_sub(refresh.sent_at.elapsed()));
                 let started = Instant::now();
                 let result = wait(refresh.marker);
                 let elapsed = started.elapsed();
+                let took = refresh.sent_at.elapsed();
                 {
                     // Even past a panic elsewhere: an update left marked as
                     // waited for would be waited for by everybody else for
@@ -265,6 +331,7 @@ impl PanelQueue {
                     work.observe_wait(&refresh, &result, elapsed);
                     match result {
                         Ok(_) => {
+                            work.pace.learn(&refresh, elapsed, took);
                             work.remove(refresh.marker);
                         }
                         Err(DisplayError::Io(error)) => {
@@ -363,13 +430,14 @@ impl PanelWork {
 mod tests {
     use super::super::tests::pending;
     use super::{
-        DisplayError, Outbox, PanelQueue, RefreshPhase, Sending, Wake, Watch, PANEL_WORK_LIMIT,
+        DisplayError, Outbox, Pace, PanelQueue, RefreshPhase, Sending, Wake, Watch,
+        PANEL_WORK_LIMIT,
     };
     use crate::refresh::Rect;
     use std::io;
     use std::sync::mpsc::{channel, Receiver, Sender};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -621,6 +689,59 @@ mod tests {
         panel.woken.recv_timeout(PATIENCE).unwrap();
         assert!(panel.free_for(at(0), false, false).unwrap());
         assert_eq!(panel.left(), vec![2]);
+    }
+
+    #[test]
+    fn a_wait_leaves_the_kernel_alone_until_the_update_is_nearly_over() {
+        let known = Duration::from_millis(240);
+        let begun_after = |alone| {
+            let panel = Panel::showing(&[]);
+            let sent = Instant::now();
+            {
+                let mut work = panel.queue.lock().unwrap();
+                work.unfinished.push_back(pending(1, at(0)));
+                work.pace.learn(&pending(9, at(0)), known, known);
+            }
+            assert!(!panel.free_for(at(0), false, alone).unwrap());
+            // Known to be waited for all the while, so nobody else begins.
+            assert_eq!(
+                panel.queue.lock().unwrap().unfinished[0].watch,
+                Watch::Running
+            );
+            let (_, answer) = panel.wait_begun();
+            let begun = sent.elapsed();
+            answer.send(Ok(RefreshPhase::Completed)).unwrap();
+            panel.woken.recv_timeout(PATIENCE).unwrap();
+            assert!(panel.free_for(at(0), false, alone).unwrap());
+            begun
+        };
+        assert!(begun_after(false) >= Duration::from_millis(200));
+        // Nothing is let through during a wait there, so it begins directly.
+        let at_once = (0..5).map(|_| begun_after(true)).min().unwrap();
+        assert!(at_once < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn a_kind_of_update_is_timed_by_the_waits_that_saw_it_end() {
+        let ms = Duration::from_millis;
+        let text = pending(1, at(0));
+        let mut full = text;
+        full.request.applied.full = true;
+        let mut pace = Pace::default();
+        assert_eq!(pace.rest(&text), ms(0));
+        // Asked about long after it ended: says nothing of how long it took.
+        pace.learn(&text, ms(0), ms(3000));
+        assert_eq!(pace.rest(&text), ms(0));
+
+        pace.learn(&text, ms(150), ms(290));
+        pace.learn(&text, ms(30), ms(281));
+        pace.learn(&text, ms(30), ms(297));
+        assert_eq!(pace.rest(&text), ms(241));
+        assert_eq!(pace.rest(&full), ms(0), "a full one is another kind");
+
+        // Over before the wait began, so what was known is too long now.
+        pace.learn(&text, ms(0), ms(242));
+        assert_eq!(pace.rest(&text), ms(0));
     }
 
     #[test]
