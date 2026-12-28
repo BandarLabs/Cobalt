@@ -155,6 +155,11 @@ impl Request<'_> {
             .ok_or_else(|| Response::malformed(Malformed::Bad))
     }
 
+    /// Read an upload in parts, with the same limit as a single file.
+    pub(super) fn upload_reader(&mut self) -> Result<std::io::Take<impl Read + '_>, Malformed> {
+        self.head.body_reader(self.stream, self.limits.upload)
+    }
+
     /// Copies the body to `sink`, up to the upload limit.
     ///
     /// # Errors

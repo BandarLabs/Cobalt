@@ -370,7 +370,7 @@ function sought(app, query) {
 //   updates   ids of the ones with an update this reader can take
 //   groups    { id, title, apps } for each group with something to show
 //   found     how many apps are shown at all
-export function storeShelves(store, installed, catalog, query) {
+export function storeShelves(store, installed, catalog, query, scope = "all") {
   const apps = storeApps(store, installed, catalog);
   const wanted = app => sought(app, query);
   const grouped = new Set();
@@ -388,8 +388,9 @@ export function storeShelves(store, installed, catalog, query) {
   for (const group of groups) group.apps = group.apps.filter(wanted).sort(byTitle);
 
   const held = [...apps.values()].filter(app => app.on_reader);
-  const onReader = installed ? held.filter(wanted).sort(byTitle) : null;
-  const shown = groups.filter(group => group.apps.length > 0);
+  const onReader = installed ? held.filter(app => wanted(app) &&
+    (scope !== "updates" || (app.update && app.runs))).sort(byTitle) : null;
+  const shown = scope === "all" ? groups.filter(group => group.apps.length > 0) : [];
   return {
     onReader,
     updates: held.filter(app => app.update && app.runs).sort(byTitle).map(app => app.id),
@@ -628,6 +629,20 @@ export function runningJob(jobs, kind) {
 
 // The four places, in order, and the one an address names.
 export const PLACES = ["reader", "apps", "send", "settings", "tools", "browser", "service"];
+
+// Each saved name with a mounted volume is represented only once.
+// An explicit choice of a wireless reader survives plugging in another USB drive.
+export function appTargets(state) {
+  if (!state) return [];
+  const mounted = state.readers.filter(reader => reader.cobalt);
+  const wireless = state.saved.filter(saved => !saved.volume)
+    .map(saved => ({ wifi: saved.name, model: saved.name }));
+  return [...mounted, ...wireless];
+}
+
+export function targetKey(reader) {
+  return reader ? (reader.wifi ? "wifi:" + reader.wifi : "usb:" + reader.volume) : "";
+}
 
 export function placeFor(hash) {
   return routeFor(hash).place;

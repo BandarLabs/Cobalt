@@ -2617,6 +2617,148 @@ fn panel_actions_check_reader_file_type_and_single_use_before_starting() {
 
 #[cfg(unix)]
 #[test]
+fn sync_status_retains_the_nested_folders_in_the_commands_pretty_json() {
+    let (running, desk) = running("sync-pretty");
+    let page = running.open();
+    let status = json!({
+        "format": "kobo-sync-status",
+        "running": true,
+        "folders": [{"id":"kobo-books","path":"/home/ada/Books","errors":0}],
+    });
+    std::fs::write(
+        desk.root.join("kobo.stdout"),
+        serde_json::to_string_pretty(&status).unwrap(),
+    )
+    .unwrap();
+    let response = page.get("/api/reader/read?what=sync");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.json(), status);
+    assert_eq!(desk.commands(), ["sync status --json"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn mirror_exclusions_take_one_app_name_and_ocr_and_login_use_fixed_commands() {
+    let (running, desk) = running("panel-connections");
+    let page = running.open();
+    let post = |action: &str, application: &str| {
+        page.post(
+            "/api/panels/run",
+            &json!({"action": action, "application": application}).to_string(),
+        )
+    };
+    for invalid in [
+        "",
+        "  ",
+        "--help",
+        "Slack\nMail",
+        "../Desktop/Mail",
+        r"C:\Mail",
+        &"x".repeat(257),
+    ] {
+        assert_eq!(post("mirror-never", invalid).status, 400);
+        assert_eq!(post("mirror-allow", invalid).status, 400);
+    }
+    assert!(desk.commands().is_empty());
+    let cases = [
+        ("mirror-list", "mirror never"),
+        ("mirror-never", "mirror never Text Editor"),
+        ("mirror-allow", "mirror allow Text Editor"),
+        ("mirror-ocr", "mirror ocr"),
+        ("mirror-ocr-get", "mirror ocr get"),
+        ("mirror-ocr-remove", "mirror ocr remove"),
+        ("keeper-status", "sidekick background status"),
+        ("keeper-on", "sidekick background on"),
+        ("keeper-off", "sidekick background off"),
+    ];
+    for (action, expected) in cases {
+        let response = post(action, " Text Editor ");
+        let done = page.finished(response.json()["job"].as_u64().unwrap());
+        assert_eq!(done["ok"], true);
+        assert_eq!(desk.commands().last().unwrap(), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_test_or_model_download_can_stop_with_its_child_but_other_work_cannot() {
+    use std::time::{Duration, Instant};
+
+    let (running, desk) = running("panel-stop");
+    let page = running.open();
+    let stop = |id| page.post("/api/job/stop", &json!({"id":id}).to_string());
+    assert_eq!(page.post("/api/job/stop", "{}").status, 400);
+    assert_eq!(stop(100_u64).status, 409);
+    // The grandchild holds the output pipe open. Both processes must stop
+    // for the relay threads to finish and the job to release its slot.
+    crate::test_programs::write(
+        &desk.root.join("kobo"),
+        b"#!/bin/sh\nsleep 15 &\necho ready\nwait\n",
+        0o755,
+    )
+    .unwrap();
+    for (path, request, label) in [
+        (
+            "/api/helper",
+            json!({"what":"sidekick","action":"test"}),
+            "Stop waiting",
+        ),
+        (
+            "/api/panels/run",
+            json!({"action":"mirror-ocr-get"}),
+            "Stop download",
+        ),
+    ] {
+        let job = page.post(path, &request.to_string()).json()["job"]
+            .as_u64()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = page.get(&format!("/api/job?id={job}")).json();
+            if status["text"] == "ready\n" && status["cancel"] == label {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{status}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let summaries = page.get("/api/state").json();
+        assert_eq!(
+            summaries["jobs"].as_array().unwrap().last().unwrap()["cancel"],
+            label
+        );
+        assert_eq!(stop(job).status, 200);
+        let result = page.finished(job);
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["stopped"], true);
+        assert!(result["cancel"].is_null());
+        assert_eq!(stop(job).status, 409);
+        assert!(Instant::now() < deadline);
+    }
+    let (release, held) = std::sync::mpsc::channel();
+    let id = running
+        .shared
+        .jobs
+        .start(
+            Kind::Reader,
+            "Installing Cobalt",
+            None,
+            move |_| {
+                let _ = held.recv();
+                Finish {
+                    ok: true,
+                    code: None,
+                }
+            },
+            || {},
+        )
+        .unwrap();
+    assert_eq!(stop(id).status, 409);
+    release.send(()).unwrap();
+    assert_eq!(page.finished(id)["ok"], true);
+}
+
+#[cfg(unix)]
+#[test]
 fn mirror_is_shown_web_addresses_and_never_a_path_typed_as_one() {
     let (running, desk) = running("panel-mirror");
     let page = running.open();
@@ -2731,4 +2873,187 @@ fn anki_downloads_are_opt_in_and_replacing_the_collection_requires_consent() {
         json!({"enabled":false,"files":[]})
     );
     assert!(!desk.root.join("config/offer-anki-downloads").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn web_send_queues_a_book_or_converted_pdf_for_the_chosen_reader() {
+    let (running, desk) = running("send-book-options");
+    let page = running.open();
+    std::fs::write(
+        desk.root.join("config/readers"),
+        "reader = clara\nserial = N365410043013\naddress = 192.168.1.20\npaired = yes\n",
+    )
+    .expect("saved readers");
+    std::fs::write(desk.root.join("cobalt-extract"), b"").expect("stand-in helper");
+    for (name, convert, command) in [
+        (
+            "Dune.epub",
+            false,
+            "send Dune.epub --to books --reader clara --later",
+        ),
+        (
+            "Proof.PDF",
+            true,
+            "send Proof.PDF --to books --reader clara --as-epub --later",
+        ),
+    ] {
+        let offer = page
+            .post_bytes(&format!("/api/send/file?name={name}"), b"document")
+            .json();
+        if convert {
+            assert_eq!(offer["can_convert"], true);
+        }
+        let body = json!({"upload": offer["upload"], "reader": "clara", "to": "books", "later": true, "as_epub": convert});
+        let reply = page.post("/api/send/start", &body.to_string());
+        page.finished(reply.json()["job"].as_u64().expect("a job"));
+        assert_eq!(desk.commands().last().expect("command"), command);
+    }
+}
+
+#[test]
+fn unsupported_send_options_refuse_before_consuming_the_upload() {
+    let (running, desk) = running("send-options-refused");
+    let page = running.open();
+    let pdf = page
+        .post_bytes("/api/send/file?name=Score.pdf", b"%PDF-1.4")
+        .json();
+    assert_eq!(pdf["can_convert"], false);
+    let note = page
+        .post_bytes("/api/send/file?name=Note.md", b"text")
+        .json();
+    for body in [
+        json!({"upload":pdf["upload"], "to":"books", "as_epub":true}),
+        json!({"upload":pdf["upload"], "to":"books", "later":"true"}),
+        json!({"upload":pdf["upload"], "to":"musicstand", "later":true}),
+        json!({"upload":pdf["upload"], "later":true}),
+        json!({"upload":note["upload"], "to":"books", "as_epub":true}),
+    ] {
+        assert_eq!(
+            page.post("/api/send/start", &body.to_string()).status,
+            400,
+            "{body}"
+        );
+    }
+    assert!(desk.commands().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn web_send_validates_article_options_and_runs_clip() {
+    let (running, desk) = running("send-article-options");
+    let page = running.open();
+    let address = "https://example.org/read";
+    for options in [
+        json!({"url":address,"pictures":"--out"}),
+        json!({"url":address,"pictures":true}),
+        json!({"url":address,"later":"yes"}),
+    ] {
+        assert_eq!(
+            page.post("/api/send/address", &options.to_string()).status,
+            400
+        );
+    }
+    assert!(desk.commands().is_empty());
+    for (pictures, flag) in [
+        ("colour", " --colour"),
+        ("none", " --no-pictures"),
+        ("grey", ""),
+    ] {
+        let body = json!({"url":address,"pictures":pictures,"later":true});
+        let reply = page.post("/api/send/address", &body.to_string());
+        page.finished(reply.json()["job"].as_u64().expect("a job"));
+        assert_eq!(
+            desk.commands().last().expect("command"),
+            &format!("clip {address}{flag} --later")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pairing_needs_an_explicit_local_address_name_and_confirmation() {
+    let (running, desk) = running("web-pair-reader");
+    let page = running.open();
+    let pair = |name: &str, address: &str, confirmed: bool| {
+        page.post(
+            "/api/readers/pair",
+            &json!({"name":name,"address":address,"confirmed":confirmed}).to_string(),
+        )
+    };
+    for address in [
+        "",
+        "localhost",
+        "8.8.8.8",
+        "127.0.0.1",
+        "100.128.0.1",
+        "--help",
+    ] {
+        assert_eq!(pair("Clara", address, true).status, 400);
+    }
+    assert_eq!(pair("--help", "192.168.0.10", true).status, 400);
+    assert_eq!(pair("Clara", "192.168.0.10", false).status, 400);
+    assert!(desk.commands().is_empty());
+    for address in ["192.168.0.10", "100.64.2.1"] {
+        let job = pair("Clara", address, true).json()["job"].as_u64().unwrap();
+        page.finished(job);
+        let report = page.get(&format!("/api/job?id={job}")).json();
+        assert_eq!(report["operation"], "pair");
+    }
+    assert_eq!(
+        desk.commands(),
+        [
+            "pair Clara --device 192.168.0.10",
+            "pair Clara --device 100.64.2.1"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_can_be_previewed_on_usb_or_wifi_and_cannot_skip_the_backup() {
+    let (running, desk) = running("web-restore");
+    let page = running.open();
+    let mount = desk.plug("restore-usb", CLARA_BW, Some("0.3.37"));
+    save(&desk, "N365000000013", "Clara");
+    let restore = |body: Value| page.post("/api/reader/restore", &body.to_string());
+    for body in [
+        json!({"reader":"Clara","action":"restore"}),
+        json!({"reader":"Clara","action":"preview","volume":mount}),
+        json!({"reader":"Clara","action":"preview","folder":"../other"}),
+        json!({"reader":"Clara","action":"restore","confirmed":true,"folder":false}),
+        json!({"reader":"Clara","action":"--no-backup"}),
+        json!({"action":"preview"}),
+    ] {
+        assert_eq!(restore(body).status, 400);
+    }
+    assert!(desk.commands().is_empty());
+    for body in [
+        json!({"reader":"Clara","action":"preview"}),
+        json!({"volume":mount,"action":"preview"}),
+        json!({"volume":mount,"action":"restore","confirmed":true}),
+    ] {
+        let response = restore(body);
+        assert_eq!(response.status, 200, "{}", response.body);
+        page.finished(response.json()["job"].as_u64().unwrap());
+    }
+    let lines = desk.commands();
+    assert_eq!(
+        lines[0],
+        "restore --non-interactive --dry-run --reader Clara"
+    );
+    assert_eq!(
+        lines[1],
+        format!(
+            "restore --non-interactive --dry-run --volume {}",
+            mount.display()
+        )
+    );
+    assert_eq!(
+        lines[2],
+        format!(
+            "restore --non-interactive --yes --volume {}",
+            mount.display()
+        )
+    );
 }

@@ -148,7 +148,15 @@ struct Action {
 
 fn action(id: &str) -> Option<Action> {
     let (command, remote, files, options) = match id {
+        "check-dictionary" => ("dict check", false, "tsv,zip", ""),
+        "convert-pdf" => ("convert", false, "pdf", "out-epub"),
+        "save-article" => ("clip", false, "", "address out-epub"),
+        "save-page" => ("clip", false, "html,htm", "source-url out-epub"),
+        "version-full" => ("version --full", false, "", ""),
         "pair-tailnet" => ("sidekick init --tailnet", true, "", ""),
+        "keeper-status" => ("sidekick background status", false, "", ""),
+        "keeper-on" => ("sidekick background on", false, "", ""),
+        "keeper-off" => ("sidekick background off", false, "", ""),
         "browse-on" => ("sidekick browser on", true, "", ""),
         "browse-off" => ("sidekick browser off", false, "", ""),
         "claude" => ("sidekick setup claude", false, "", ""),
@@ -185,6 +193,12 @@ fn action(id: &str) -> Option<Action> {
         "mirror-hold" => ("mirror hold", false, "", ""),
         "mirror-follow" => ("mirror follow", false, "", ""),
         "mirror-status" => ("mirror status", false, "", ""),
+        "mirror-list" => ("mirror never", false, "", ""),
+        "mirror-never" => ("mirror never", false, "", "application"),
+        "mirror-allow" => ("mirror allow", false, "", "application"),
+        "mirror-ocr" => ("mirror ocr", false, "", ""),
+        "mirror-ocr-get" => ("mirror ocr get", false, "", ""),
+        "mirror-ocr-remove" => ("mirror ocr remove", false, "", ""),
         "mirror-page" => ("mirror show", false, "", "address"),
         "mirror-file" => (
             "mirror show",
@@ -200,8 +214,8 @@ fn action(id: &str) -> Option<Action> {
         "music-score" => (
             "musicstand score",
             false,
-            "wav,mp3,aif,aiff,m4a,flac,ogg",
-            "title band part out",
+            "wav,mp3,aif,aiff,m4a,flac,ogg,aac,caf,mid,midi",
+            "title band part tempo out",
         ),
         "cards-stage" => ("flashcards stage", false, "cobfc", ""),
         "cards-reviews" => ("flashcards export-review-log", false, "", ""),
@@ -268,7 +282,18 @@ fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Respo
                     .to_string(),
             ),
             "name" => line.push(name(body)?.into()),
+            "application" => {
+                let application = word(body, "application")?;
+                if application.contains(['/', '\\', ':']) {
+                    return Err(bad("Enter an app name without a folder path."));
+                }
+                line.push(application.into());
+            }
             // Anything else would be read as the name of a file here.
+            "source-url" => {
+                line.push("--url".into());
+                options(line, body, "address")?;
+            }
             "address" => {
                 let address = word(body, "address")?.trim();
                 if !address.starts_with("https://") && !address.starts_with("http://") {
@@ -279,6 +304,17 @@ fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Respo
             "replace" | "band" => {
                 if body[option] == true {
                     line.push(format!("--{option}"));
+                }
+            }
+            "tempo" => {
+                if !body[option].is_null() {
+                    let bpm = body[option]
+                        .as_f64()
+                        .filter(|n| (30.0..=300.0).contains(n))
+                        .ok_or_else(|| {
+                            bad("Choose a tempo between 30 and 300 beats per minute.")
+                        })?;
+                    line.extend(["--tempo".into(), bpm.to_string()]);
                 }
             }
             "pattern" => options(line, body, "caption section")?,

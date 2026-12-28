@@ -64,17 +64,48 @@ update, stop and reopen the service to use the new build. Stopping the web
 service leaves separately configured queue, Sidekick, Sync and Birds
 processes alone.
 
-- **Reader** shows your connection and battery. Pick a saved reader here.
-- **Apps** uses the mounted reader or the selected reader over Wi-Fi.
-- **Send to Kobo** accepts files and article links and shows recent transfers.
-- **Settings** has display, sleep, wallpaper, Wi-Fi, time zone, dictionary,
-  update and backup controls for a saved reader.
+- **Reader** shows your connection, address and battery. Pick a saved reader
+  or add one by its Wi-Fi or Tailscale address if you already set it up.
+  Check the name and address on the Kobo before saving. Use **Check connection**
+  to run reader diagnostics.
+- **Apps** lets you search the catalog, see what's installed and filter for
+  updates. Check the destination before changing apps, especially if you
+  have another Kobo connected by USB.
+- **Send to Kobo** accepts dropped files and article links. You can queue a
+  book for later, review recent transfers and set up browser shortcuts.
+  When the Mac PDF helper is available, you can send a PDF as an EPUB.
+  Sending the original PDF keeps the page layout.
+- **Reader Settings** has display, sleep, wallpaper, Wi-Fi, time zone,
+  dictionary, update and backup controls. Check release notes before
+  requesting an update. With a Kobo mounted over USB you can also manage
+  dictionaries, back up data and review repairs without Wi-Fi.
 - **Reader tools** has the Deck editor, app accounts, keys, certificates,
   imports, file exports and controls for Sidekick, Sync, Paperterm and Birds.
-  Select a tool and then an action. For folders and generated files, enter a
-  full path under your home folder. Give new output files a fresh name.
-- **Service** has the command reference, local diagnostics and login controls.
-- **Browsers** sets up the Send to Kobo extension.
+  Select a tool and then an action. Use **File Tools** to check a dictionary
+  or save an article or HTML file as an EPUB. For folders and generated files,
+  enter a full path under your home folder. Give new output files a fresh name.
+- **Service** has the command reference, version details, local diagnostics
+  and login controls.
+
+#### Restore a backup
+
+Open **Backups** for the saved reader or **Restore** on the mounted Kobo.
+Close Cobalt on the reader. Leave the folder blank for the latest backup
+or enter the full path to a specific backup folder under your home folder.
+Choose **Preview Restore** and check the target and planned changes. The
+preview leaves reader data alone. Confirm **Restore** to back up the current
+data and replace it with the saved app data, accounts and settings.
+
+#### Working with files and connections
+
+Select multiple photos for Frame or page images for one Music Stand score.
+Name the pages in order (for example, `01.png`, `02.png`, `10.png`). Review
+the preview before sending. In Vault, review excluded folders and any notes
+that would be removed before replacing a collection.
+
+The browser uses the CLI on this computer. Availability depends on the
+installed helpers and operating system. For interactive Paperterm sessions,
+run the command shown in the panel in a terminal on this computer.
 
 #### Deck, Flashcards and app accounts
 
@@ -114,6 +145,9 @@ output. Standard account forms come from `account::ACCOUNTS`.
 
 Run `node --test tools/kobo-ui*.mjs` and `cargo test -p kobo-cli --locked`.
 The panel tests compare the browser destinations with Swift’s panel ids.
+With Playwright and its Chromium browser installed, run
+`node tools/kobo-ui-browser.cjs` for responsive navigation, reader selection,
+transfers and recovery with simulated devices. All requests are intercepted.
 Add a fixture that checks the actual arguments and rejected inputs for a new
 kind of operation.
 

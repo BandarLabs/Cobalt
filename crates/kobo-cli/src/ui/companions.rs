@@ -16,6 +16,7 @@
 //! read, by the same command that would read it from a terminal.
 
 use std::fs;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -147,12 +148,19 @@ pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Respons
         return Err(command_failed(&output));
     }
     let said = String::from_utf8_lossy(&output.stdout);
-    let last = said
-        .lines()
-        .rev()
-        .find(|line| line.trim_start().starts_with('{'));
-    let value: Value = last
-        .and_then(|line| serde_json::from_str(line).ok())
+    // Sync prints a pretty-printed object with nested folders. Other commands
+    // can write progress lines before their one-line JSON answer.
+    let answer = said
+        .rfind("\n{")
+        .map_or(said.as_ref(), |at| &said[at + 1..]);
+    let value: Value = serde_json::from_str(answer)
+        .ok()
+        .or_else(|| {
+            said.lines()
+                .rev()
+                .find(|line| line.trim_start().starts_with('{'))
+                .and_then(|line| serde_json::from_str(line).ok())
+        })
         .ok_or_else(|| {
             failed("Cobalt couldn’t read the helper’s response. Check for updates and try again.")
         })?;
@@ -533,6 +541,70 @@ fn dropped(scratch: &Path, name: Option<&str>) -> Option<(PathBuf, Vec<String>)>
     })
 }
 
+/// A browser selection is one upload, one job and one cleanup, even when
+/// interrupted. A bounded JSON line of [name, length] pairs precedes the
+/// files in that order. Only the index is held in memory. No client-supplied
+/// path is ever opened. Music Stand reads a named folder as one score of
+/// pages and a separate score per PDF.
+fn save_selection(
+    source: io::Take<impl Read>,
+    folder: &Path,
+    app: &str,
+    score: Option<&str>,
+) -> Result<(), Response> {
+    let invalid = || bad("Choose the files again. The selection was incomplete.");
+    let length = source.limit();
+    let mut stream = BufReader::new(source);
+    let mut header = Vec::new();
+    stream
+        .by_ref()
+        .take(64 * 1024)
+        .read_until(b'\n', &mut header)
+        .map_err(|_| invalid())?;
+    if header.last() != Some(&b'\n') {
+        return Err(invalid());
+    }
+    let files: Vec<(String, u64)> = serde_json::from_slice(&header).map_err(|_| invalid())?;
+    let total = files
+        .iter()
+        .try_fold(header.len() as u64, |sum, (_, n)| sum.checked_add(*n));
+    if files.is_empty() || files.len() > 512 || total != Some(length) {
+        return Err(invalid());
+    }
+    let named;
+    let destination = if app == "musicstand" {
+        let title = score
+            .and_then(score_title)
+            .filter(|title| super::api::safe_name(title) == *title)
+            .ok_or_else(|| bad("Choose a valid score title of up to 60 characters."))?;
+        named = folder.join(title);
+        fs::create_dir(&named).map_err(|_| failed("Could not create the score folder."))?;
+        &named
+    } else {
+        folder
+    };
+    for (name, size) in files {
+        let cleaned = super::api::safe_name(&name);
+        let extension = cleaned
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase());
+        let allowed = matches!(extension.as_deref(), Some("png" | "jpg" | "jpeg"))
+            || (app == "musicstand" && extension.as_deref() == Some("pdf"))
+            || (app == "frame" && matches!(extension.as_deref(), Some("webp" | "gif")));
+        if !allowed || size == 0 || name.contains(['/', '\\']) {
+            return Err(bad("Choose nonempty images or Music Stand PDFs."));
+        }
+        let mut out = fs::File::create_new(destination.join(cleaned))
+            .map_err(|_| bad("Could not save the selection. Check for duplicate names."))?;
+        let copied = io::copy(&mut stream.by_ref().take(size), &mut out)
+            .map_err(|_| failed("Could not save the files. Check your free space."))?;
+        if copied != size {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 /// Browser pickers supply bytes, never a host path. Keep each upload in
 /// its own drop folder and give the existing push job ownership on success.
 pub fn file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
@@ -558,12 +630,19 @@ pub fn file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let name = super::api::safe_name(&request.head.query("name").unwrap_or_default());
     let write = || -> Result<Response, Response> {
         fs::create_dir(&folder).map_err(|_| failed("Could not prepare the upload."))?;
-        let mut out = fs::File::create_new(folder.join(name))
-            .map_err(|_| failed("Could not save this file."))?;
-        request.save(&mut out).map_err(Response::malformed)?;
-        drop(out);
+        if request.head.query("batch").as_deref() == Some("1") {
+            let score = request.head.query("score");
+            let source = request.upload_reader().map_err(Response::malformed)?;
+            save_selection(source, &folder, &app, score.as_deref())?;
+        } else {
+            let mut out = fs::File::create_new(folder.join(name))
+                .map_err(|_| failed("Could not save this file."))?;
+            request.save(&mut out).map_err(Response::malformed)?;
+        }
         let body = json!({"app": app, "drop": folder.file_name().and_then(|n| n.to_str()),
-            "fit": request.head.query("fit"), "album": request.head.query("album")});
+            "fit": request.head.query("fit"), "album": request.head.query("album"),
+            "plan": request.head.query("plan").as_deref() == Some("1"),
+            "replace": request.head.query("replace").as_deref() == Some("1")});
         let (title, mut line, _) = push_line(&shared.machine.scratch, &body)?;
         line.extend(["--reader".to_owned(), reader]);
         let cleanup = folder.clone();
@@ -617,6 +696,63 @@ pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     })
 }
 
+/// Only a Music Stand output folder is accepted for the shortcut after
+/// transcription. The reader gets the page images. The MIDI and `MusicXML`
+/// files remain with the owner and no cleanup ever runs on this folder.
+fn generated_score(folder: &Path) -> Result<(), Response> {
+    let refuse = || bad("Choose the pages from the finished score instead.");
+    let mut pages = false;
+    for entry in fs::read_dir(folder).map_err(|_| refuse())? {
+        let entry = entry.map_err(|_| refuse())?;
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            return Err(refuse());
+        }
+        let name = entry.file_name();
+        let name = name.to_str().ok_or_else(refuse)?;
+        if matches!(
+            Path::new(name).extension().and_then(|ext| ext.to_str()),
+            Some("mid" | "musicxml")
+        ) {
+            continue;
+        }
+        if !name
+            .strip_prefix("page-")
+            .and_then(|s| s.strip_suffix(".png"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(refuse());
+        }
+        pages = true;
+    }
+    if pages {
+        Ok(())
+    } else {
+        Err(refuse())
+    }
+}
+
+fn vault_line(folder: &Path, verb: &str, body: &Value) -> Result<Vec<String>, Response> {
+    let mut line = vec![
+        "vault".to_owned(),
+        verb.to_owned(),
+        folder.display().to_string(),
+    ];
+    if let Some(items) = body.get("exclude") {
+        let Some(items) = items.as_array() else {
+            return Err(bad("Give a list of paths to leave out."));
+        };
+        for item in items {
+            let Some(exclude) = item.as_str().and_then(album_name) else {
+                return Err(bad(
+                    "Each path to leave out is one line of up to 60 characters.",
+                ));
+            };
+            line.extend(["--exclude".to_owned(), exclude.to_owned()]);
+        }
+    }
+    Ok(line)
+}
+
 /// The command a push runs, before its reader is added: its title, its
 /// words, and the drop folder to clear once it has run.
 ///
@@ -628,6 +764,7 @@ fn push_line(
     body: &Value,
 ) -> Result<(&'static str, Vec<String>, Option<PathBuf>), Response> {
     let flag = |name: &str| body.get(name).and_then(Value::as_bool) == Some(true);
+    let verb = if flag("plan") { "plan" } else { "push" };
     let (title, mut line, cleanup) = match text(body, "app").unwrap_or_default() {
         "frame" => {
             let Some(folder) = text(body, "drop").and_then(|name| drop_folder(scratch, name))
@@ -636,7 +773,7 @@ fn push_line(
             };
             let mut line = vec![
                 "frame".to_owned(),
-                "push".to_owned(),
+                verb.to_owned(),
                 folder.display().to_string(),
             ];
             match text(body, "fit") {
@@ -653,18 +790,36 @@ fn push_line(
                 return Err(bad("An album name is one line of up to 60 characters."));
             };
             line.extend(["--album".to_owned(), album.to_owned()]);
-            ("Sending photos to Frame", line, Some(folder))
+            let title = if flag("plan") {
+                "Comparing photos with your Kobo"
+            } else {
+                "Sending photos to Frame"
+            };
+            (title, line, Some(folder))
         }
         // Each PDF is a score of its own; the page pictures together are
         // one score, named after the folder they are in, which is why the
         // window puts them in a folder of the score's name.
         "musicstand" => {
-            let Some((folder, entries)) = dropped(scratch, text(body, "drop")) else {
-                return Err(bad("Choose the scores again."));
+            let mut line = vec!["musicstand".to_owned(), verb.to_owned()];
+            let cleanup = if let Some(path) = text(body, "generated") {
+                let folder = owner_folder(path)?;
+                generated_score(&folder)?;
+                line.push(folder.display().to_string());
+                None
+            } else {
+                let Some((folder, entries)) = dropped(scratch, text(body, "drop")) else {
+                    return Err(bad("Choose the scores again."));
+                };
+                line.extend(entries);
+                Some(folder)
             };
-            let mut line = vec!["musicstand".to_owned(), "push".to_owned()];
-            line.extend(entries);
-            ("Sending scores to Music Stand", line, Some(folder))
+            let title = if flag("plan") {
+                "Comparing scores with your Kobo"
+            } else {
+                "Sending scores to Music Stand"
+            };
+            (title, line, cleanup)
         }
         "wallpaper" => {
             let Some((folder, pictures)) = dropped(scratch, text(body, "drop")) else {
@@ -676,24 +831,7 @@ fn push_line(
         }
         "vault" => {
             let folder = owner_folder(text(body, "folder").unwrap_or_default())?;
-            let verb = if flag("plan") { "plan" } else { "push" };
-            let mut line = vec![
-                "vault".to_owned(),
-                verb.to_owned(),
-                folder.display().to_string(),
-            ];
-            for exclude in body
-                .get("exclude")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                let Some(exclude) = album_name(exclude) else {
-                    return Err(bad("Each folder to leave out is one line of text."));
-                };
-                line.extend(["--exclude".to_owned(), exclude.to_owned()]);
-            }
+            let line = vault_line(&folder, verb, body)?;
             let title = if verb == "plan" {
                 "Comparing notes with your Kobo"
             } else {
@@ -970,6 +1108,132 @@ pub fn score(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_browser_selection_keeps_page_names_and_plans_the_same_replacement() {
+        let scratch = fresh_folder(&std::env::temp_dir(), "score-selection");
+        let folder = scratch.join("drop-example");
+        fs::create_dir_all(&folder).unwrap();
+        let files = b"[[\"2.jpg\",3],[\"1.png\",4],[\"Other.pdf\",2]]\nabc1234%%";
+        let source = files.as_slice().take(files.len() as u64);
+        save_selection(source, &folder, "musicstand", Some("Page images")).unwrap();
+        let pages = folder.join("Page images");
+        assert_eq!(fs::read(pages.join("1.png")).unwrap(), b"1234");
+        assert_eq!(fs::read(pages.join("2.jpg")).unwrap(), b"abc");
+        assert_eq!(fs::read(pages.join("Other.pdf")).unwrap(), b"%%");
+        for (plan, verb) in [(true, "plan"), (false, "push")] {
+            let body =
+                json!({"app":"musicstand", "drop":"drop-example","plan":plan,"replace":true});
+            let (_, line, cleanup) = push_line(&scratch, &body).unwrap();
+            assert_eq!(
+                line,
+                ["musicstand", verb, pages.to_str().unwrap(), "--replace"]
+            );
+            assert_eq!(cleanup.as_deref(), Some(folder.as_path()));
+        }
+        fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn incomplete_or_unsafe_selections_cannot_be_sent() {
+        let folder = fresh_folder(&std::env::temp_dir(), "file-selection");
+        fs::create_dir(&folder).unwrap();
+        for payload in [
+            "[]\n",
+            "[[\"../a.png\",1]]\na",
+            "[[\"x.pdf\",1]]\na",
+            "[[\"a.png\",0]]\n",
+            "[[\"a.png\",2]]\na",
+            "[[\"a.png\",1]]\naa",
+            "[[\"a.png\",18446744073709551615]]\n",
+            "[[\"a.png\",1],[\"a.png\",1]]\nab",
+        ] {
+            let source = payload.as_bytes().take(payload.len() as u64);
+            assert!(
+                save_selection(source, &folder, "frame", None).is_err(),
+                "{payload}"
+            );
+        }
+        let file = b"[[\"b.png\",2]]\na";
+        let source = file.as_slice().take(file.len() as u64 + 1);
+        assert!(save_selection(source, &folder, "frame", None).is_err());
+        let source = file.as_slice().take(file.len() as u64 + 1);
+        assert!(save_selection(source, &folder, "musicstand", Some("../up")).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn generated_scores_accept_only_the_finished_page_set() {
+        let folder = fresh_folder(&std::env::temp_dir(), "generated-score");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("Piece.musicxml"), b"xml").unwrap();
+        assert!(generated_score(&folder).is_err());
+        fs::write(folder.join("page-01.png"), b"image").unwrap();
+        assert!(generated_score(&folder).is_ok());
+        fs::write(folder.join("other.jpg"), b"other").unwrap();
+        assert!(generated_score(&folder).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn vault_exclusions_stay_separate_arguments_for_plan_and_send() {
+        for verb in ["plan", "push"] {
+            let line = vault_line(
+                Path::new("Notes"),
+                verb,
+                &json!({"exclude":["Private notes","Old"]}),
+            )
+            .unwrap();
+            assert_eq!(
+                line,
+                [
+                    "vault",
+                    verb,
+                    "Notes",
+                    "--exclude",
+                    "Private notes",
+                    "--exclude",
+                    "Old"
+                ]
+            );
+        }
+        for invalid in [json!([40]), json!("Private"), json!(["--replace"])] {
+            assert!(vault_line(Path::new("Notes"), "plan", &json!({"exclude":invalid})).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn browser_batch_is_one_cli_job_per_reader_and_rejects_partial_uploads() {
+        use super::super::server::Limits;
+        use super::super::testing::{make_desk, quick, Running};
+        let (machine, desk) = make_desk("browser-batch");
+        let path = desk.root.join("config/readers");
+        let mut store = crate::readers::Store::load(&path).unwrap();
+        store.name("N365A1B2C3D4E", "192.168.1.23", "kobo").unwrap();
+        store.save(&path).unwrap();
+        let running = Running::start(machine, Limits::default(), quick());
+        let page = running.open();
+        let route = "/api/app/file?app=frame&reader=kobo&batch=1&fit=pad&album=April&replace=1";
+        assert_eq!(page.post_bytes(route, b"[[\"x.jpg\",9]]\nx").status, 400);
+        assert!(desk.commands().is_empty());
+        let bytes = b"[[\"x.jpg\",2],[\"y.png\",1]]\nxyz";
+        for flag in ["1", "0"] {
+            let reply = page.post_bytes(&format!("{route}&plan={flag}"), bytes);
+            assert_eq!(reply.status, 200, "{}", reply.body);
+            assert_eq!(
+                page.finished(reply.json()["job"].as_u64().unwrap())["ok"],
+                true
+            );
+        }
+        let commands = desk.commands();
+        assert_eq!(commands.len(), 2);
+        assert!(commands[0].starts_with("frame plan "));
+        assert!(commands[1].starts_with("frame push "));
+        assert!(commands
+            .iter()
+            .all(|cmd| cmd.ends_with("--fit pad --album April --replace --reader kobo")));
+    }
 
     #[test]
     fn a_push_from_the_frame_panel_replaces_only_when_the_owner_ticked_replace() {

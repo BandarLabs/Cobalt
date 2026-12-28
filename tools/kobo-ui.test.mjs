@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import {
   PLACES,
   absence,
+  appTargets,
+  targetKey,
   afterFailure,
   afterwards,
   age,
@@ -570,8 +572,9 @@ test("the page draws its pictures from its own server and at widths that keep th
   assert.ok(script.includes("const shotAddress = name => `/api/shot?name=${encodeURIComponent(name)}`;"));
   assert.equal([...script.matchAll(/\.src = /g)].length, 1);
   assert.ok(script.includes("picture.src = shotAddress(name);"));
-  // A quarter and a half of the reader's 1072 pixels, and no other width.
-  assert.match(style, /\.shelf \{[^}]*grid-template-columns: repeat\(auto-fill, 268px\)/);
+  // The shelf uses compact previews, leaving the large pictures for details.
+  assert.match(style, /\.shelf \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(style, /@media \(max-width: 1000px\) \{\s*\.shelf \{ grid-template-columns: minmax\(0, 1fr\)/);
   assert.match(style, /\.gallery figure \{[^}]*flex: 0 0 536px/);
   assert.match(style, /\.shot \{[^}]*aspect-ratio: 1072 \/ 1448/);
   // Nothing moves on its own in the store.
@@ -781,4 +784,28 @@ test("the page is styled for paper and for night, and for a narrow window", () =
   }
   assert.match(style, /-apple-system/);
   assert.match(style, /serif/);
+});
+
+test("app scopes intersect search and keep incompatible updates off the update list", () => {
+  const installed = [{id: "one"}, {id: "two"}, {id: "three"}];
+  const catalog = [
+    {id: "one", update_available: true},
+    {id: "two", update_available: true, runs_on_this_reader: false},
+    {id: "three"}, {id: "four"},
+  ];
+  const shelved = (scope, query = "") => storeShelves(null, installed, catalog, query, scope);
+  assert.equal(shelved("all").found, 4);
+  assert.equal(shelved("installed").found, 3);
+  assert.deepEqual(shelved("installed").groups, []);
+  assert.deepEqual(shelved("updates").onReader.map(app => app.id), ["one"]);
+  assert.equal(shelved("updates", "three").found, 0);
+  assert.equal(storeShelves(null, null, null, "", "updates").onReader, null);
+});
+
+test("each app destination is selectable once, including USB and network readers with matching labels", () => {
+  const readers = [{volume: "D:\\", cobalt: {}, saved_as: "Clara"}, {volume: "E:\\", cobalt: null}];
+  const saved = [{name:"Clara", volume:"D:\\"}, {name:"Libra"}, {name:"New", volume:"E:\\"}];
+  assert.deepEqual(appTargets({ readers, saved }).map(targetKey), ["usb:D:\\", "wifi:Libra"]);
+  assert.deepEqual(appTargets(null), []);
+  assert.equal(targetKey(null), "");
 });

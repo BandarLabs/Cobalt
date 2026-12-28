@@ -22,6 +22,7 @@ const key = {
   label: "Name",
   choices: ["openai", "anthropic", "gemini", "exa", "elevenlabs", "lichess", "ravelry"],
 };
+const application = { application: { label: "App name", maxLength: 256, placeholder: "Text Editor" } };
 const token = { label: "API key", type: "password" };
 const certificate = { label: "Certificate name" };
 const overwrite = "This replaces any existing value with the same name.";
@@ -30,6 +31,15 @@ const remove = "Apps using it may stop connecting.";
 export const panels = [
   { id: "deck", title: "Deck", local: true },
   { id: "accounts", title: "App accounts" },
+  {
+    id: "files", title: "File Tools", local: true,
+    tasks: [
+      actions("check-dictionary", "Check dictionary", { file: file("Dictionary", ".tsv,.zip") }),
+      actions("save-article", "Save article as EPUB", { address: { label: "Article URL" }, output: output("New .epub file") }),
+      actions("save-page", "Convert saved web page", { file: file("Saved web page", ".html,.htm"), address: { label: "Original URL" }, output: output("New .epub file") }),
+      actions("convert-pdf", "Convert PDF to EPUB", { file: file("PDF", ".pdf"), output: output("New .epub file") }),
+    ],
+  },
   {
     id: "access",
     title: "Keys & Certificates",
@@ -64,7 +74,10 @@ export const panels = [
     tasks: [
       actions("pair-tailnet", "Pair over Tailscale", {}, "This pairs the reader with this computer."),
       actions("browse-on", "Enable Browse", {}, "Allow your paired Kobo to browse through this computer."),
-      actions("browse-off", "Disable Browse"),
+      actions("browse-off", "Disable Browse", {}, "Your reader will stop using this computer to render web pages."),
+      actions("keeper-status", "Check login settings"),
+      actions("keeper-on", "Start Sidekick at login", {}, "Keep the helper running, maintain pairing and watch the send queue when you sign in."),
+      actions("keeper-off", "Stop starting Sidekick at login", {}, "Stop the background keeper and remove its login item."),
       ...["codex", "claude"].map((id) =>
         actions(
           id,
@@ -90,10 +103,11 @@ export const panels = [
     read: true,
     tasks: [
       actions("music-score", "Make score", {
-        file: file("Recording", ".wav,.mp3,.aif,.aiff,.m4a,.flac,.ogg"),
+        file: file("Recording or MIDI", ".wav,.mp3,.aif,.aiff,.m4a,.flac,.ogg,.aac,.caf,.mid,.midi"),
         title,
         band: { label: "Separate instruments", type: "checkbox" },
         part: { label: "Part (optional)" },
+        tempo: { label: "Beats per minute (optional)", type: "number", min: 30, max: 300, step: "any" },
         output: output(),
       }),
     ],
@@ -165,6 +179,7 @@ export const panels = [
   { id: "paperterm", title: "Paperterm", read: true },
   {
     id: "mirror",
+    local: true,
     title: "Mirror",
     tasks: [
       actions("mirror-on", "Turn on Mirror", {}, "This shows what is open on this computer on your paired Kobo while Mirror is open there."),
@@ -172,6 +187,9 @@ export const panels = [
       actions("mirror-hold", "Keep this page"),
       actions("mirror-follow", "Follow the screen again"),
       actions("mirror-status", "Check Mirror"),
+      actions("mirror-list", "List excluded apps"),
+      actions("mirror-never", "Never show an app", application),
+      actions("mirror-allow", "Allow an app again", application, "Windows of this app may appear on your Kobo when Mirror is on."),
       actions("mirror-page", "Show a web page", {
         address: { label: "Web address", placeholder: "https://" },
       }),
@@ -179,6 +197,9 @@ export const panels = [
         file: file("Document, book or picture", ".epub,.pdf,.docx,.odt,.html,.htm,.md,.txt,.png,.jpg,.jpeg"),
       }),
       actions("mirror-clear", "Take the page away"),
+      actions("mirror-ocr", "Check OCR model"),
+      actions("mirror-ocr-get", "Download OCR model", {}, "Download 658 MB to read scanned pages, formulas and tables locally on this Mac."),
+      actions("mirror-ocr-remove", "Remove OCR model", {}, "Delete the local model and use pictures for formulas and tables."),
     ],
   },
   {
@@ -262,6 +283,29 @@ export const panels = [
   },
 ];
 
+// One selection, one CLI plan or push. The first line gives byte lengths
+// for the bounded reader in companions.rs. The browser can stream File
+// objects directly without reading the whole album into JavaScript.
+export function selectionUpload(files, { app, reader, plan, replace, title, fit }) {
+  const frame = app === "frame";
+  if (!files.length) throw new Error(frame ? "Choose JPEG, PNG, GIF or WebP photos." : "Choose PDFs or page images.");
+  if (files.length > 512) throw new Error("Choose up to 512 files at once.");
+  const names = new Set();
+  for (const file of files) {
+    if (!file.size) throw new Error(`${file.name} is empty.`);
+    if (names.has(file.name)) throw new Error(`More than one file is named ${file.name}. Choose files with unique names.`);
+    names.add(file.name);
+  }
+  const header = new Blob([JSON.stringify(files.map(file => [file.name, file.size])), "\n"]);
+  if (header.size > 65536) throw new Error("Choose fewer files or shorten their names.");
+  const query = new URLSearchParams({ app, reader, batch: "1", plan: plan ? "1" : "0", replace: replace ? "1" : "0" });
+  if (frame) {
+    query.set("album", title.trim());
+    query.set("fit", fit);
+  } else query.set("score", title.trim() || "Sheet music");
+  return { query, body: new Blob([header, ...files]) };
+}
+
 export function accountFields(account) {
   const fields = {};
   if (account.server) fields.server = { label: "Server", placeholder: account.example };
@@ -281,7 +325,44 @@ export function appTool(id, accounts) {
   return null;
 }
 
-export function renderTasks(ui, tasks, account = false) {
+// Use the service's host, not the browser's platform. Keep the complete
+// registry immutable so reconnects cannot carry over a different set of actions.
+export function tasksForComputer(tasks, computer) {
+  const windows = computer.os === "windows";
+  return tasks
+    .filter((task) => {
+      if (task.id === "convert-pdf") return computer.convert_pdf;
+      if (task.id.startsWith("mirror-ocr")) return computer.mirror_ocr;
+      if (task.id === "keeper-on" || task.id === "keeper-off") return !windows;
+      return true;
+    })
+    .map((task) => {
+      if (task.id === "mirror-on") {
+        const hint = {
+          macos: "Use Cobalt for Mac. Allow Accessibility for text and Screen Recording for pictures in System Settings → Privacy & Security.",
+          linux: "Mirror uses desktop accessibility. Restart browsers if prompted. On Wayland, choose from readable windows. Without systemd, keep kobo mirror watch running.",
+          windows: "Mirror uses Windows UI Automation and starts at login. Open PDFs in Edge or Chrome to follow their text.",
+        };
+        return { ...task, hint: hint[computer.os] };
+      }
+      if (task.id === "mirror-file") {
+        const hint = windows
+          ? "For PDFs, open the file in Edge or Chrome and turn on Mirror, or send the original to Books."
+          : computer.os === "linux"
+            ? "PDFs need poppler-utils. Scans are shown as pictures."
+            : "PDFs need Cobalt for Mac. The optional OCR model requires Apple silicon.";
+        const file = task.fields.file;
+        return { ...task, hint, fields: { file: windows ? { ...file, accept: file.accept.replace(".pdf,", "") } : file } };
+      }
+      if (task.id === "mirror-never" || task.id === "mirror-allow") {
+        return { ...task, hint: "Enter one app name. Password managers and private browser windows stay excluded." };
+      }
+      return task;
+    });
+}
+
+export function renderTasks(ui, definitions, account = false) {
+  const tasks = account ? definitions : tasksForComputer(definitions, ui.computer);
   const { h, select, primary, change, run, reader, upload, feedback, desk } = ui;
   const area = h("div");
   const current = account ? desk.account : desk.tasks[desk.tool];
@@ -347,7 +428,9 @@ export function renderTasks(ui, tasks, account = false) {
       if (!Object.values(inputs).every((input) => input.reportValidity())) return;
       const warning =
         task.warning || (inputs.replace?.checked && "This will replace existing items on the reader.");
-      if (warning && !confirm(task.label + " · " + (inputs.volume?.value || reader) + "?\n" + warning)) return;
+      const hostAction = task.id.startsWith("mirror-") || task.id.startsWith("keeper-");
+      const target = hostAction ? "this computer" : inputs.volume?.value || reader;
+      if (warning && !confirm(task.label + " · " + target + "?\n" + warning)) return;
       const data = { reader };
       const files = [];
       for (const [key, input] of Object.entries(inputs)) {
@@ -359,6 +442,16 @@ export function renderTasks(ui, tasks, account = false) {
               : input.type === "number"
                 ? input.valueAsNumber
                 : input.value;
+      }
+      const madeScore = task.id === "music-score" ? () => {
+        preview.replaceChildren(h("div", { class: "actions" },
+          primary("Send score to " + reader, () => run(() =>
+            change("/api/app/push", { reader, app: "musicstand", generated: data.output }))),
+        ));
+      } : undefined;
+      if (madeScore) {
+        preview.replaceChildren();
+        area.oninput = () => preview.replaceChildren();
       }
       clear();
       run(async () => {
@@ -436,7 +529,7 @@ export function renderTasks(ui, tasks, account = false) {
         );
         drawGrid(best);
         return { kept: true, said: "Choose a grid size to send this puzzle." };
-      }, true);
+      }, !["browse-on", "browse-off", "pair-tailnet"].includes(task.id), undefined, madeScore);
     };
     area.replaceChildren(
       h("div", { class: "panel-fields" }, fields),
