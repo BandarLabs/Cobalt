@@ -785,7 +785,7 @@ impl Flow {
             _ => {}
         }
         let look = self.node(id).look.clone();
-        let hangs = |l: Len| matches!(l, Len::Part(_) | Len::Math(_));
+        let hangs = |l: Len| matches!(l, Len::Part(_) | Len::Math(_) | Len::Stretch);
         let all = self.of_cell(id);
         let shares = all.iter().any(|&k| {
             let s = &self.node(k).look;

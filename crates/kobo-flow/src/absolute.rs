@@ -146,11 +146,13 @@ impl Flow {
         }
         let mut known = [None; 2];
         let mut room = [Room::Most; 2];
+        let fills = |i: usize| [look.size[i], look.min[i], look.max[i]].contains(&Len::Stretch);
         for i in 0..2 {
             let used = near[i].unwrap_or(0.0) + far[i].unwrap_or(0.0) + e.margin_along(i);
             let left = match (near[i], far[i], i, reversed) {
                 (None, None, 0, false) => size[0] - still[0] - used,
                 (None, None, 0, true) => still[0] - used,
+                (None, None, 1, _) if fills(1) => size[1] - still[1] - used,
                 _ => size[i] - used,
             };
             room[i] = Room::Is(left.max(0.0));
@@ -183,7 +185,23 @@ impl Flow {
             lift: 0.0,
             loose: false,
         };
-        let got = self.by_itself(id, ask);
+        let mut got = self.by_itself(id, ask);
+        // Limits by the room there is, which only this place knows.
+        let mut ask = ask;
+        for i in 0..2 {
+            let (least, most) = (look.min[i], look.max[i]);
+            if let (Room::Is(r), true) = (room[i], [least, most].contains(&Len::Stretch)) {
+                let r = r.max(e.inner_along(i));
+                let own = self.bounds(id, i, whole[i], &e);
+                let most = if most == Len::Stretch { r } else { own.1 };
+                let least = if least == Len::Stretch { r } else { own.0 };
+                let size = got.size[i].min(most).max(least);
+                if size != got.size[i] {
+                    ask.known[i] = Some(size);
+                    got = self.by_itself(id, ask);
+                }
+            }
+        }
         let mut at = [0.0; 2];
         for i in 0..2 {
             let (m0, m1, a0, a1) = match i {

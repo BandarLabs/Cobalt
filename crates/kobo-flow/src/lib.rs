@@ -778,6 +778,11 @@ impl Flow {
     }
     /// The size of the border box along an axis that the style names.
     fn named(&self, id: Id, l: Len, axis: usize, whole: Option<f32>, e: &Edges) -> Option<f32> {
+        if l == Len::Stretch {
+            // What is placed by hand has room of its own and asks for that.
+            let whole = whole.filter(|_| !self.node(id).look.is_out())?;
+            return Some((whole - e.margin_along(axis)).max(e.inner_along(axis)));
+        }
         let x = self.len(l, whole)?.max(0.0);
         let inner = e.inner_along(axis);
         Some(match self.node(id).look.border_box {

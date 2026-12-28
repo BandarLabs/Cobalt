@@ -3,7 +3,7 @@
 //! In all pairs here the way the items go comes before the way across; `ways`
 //! says which side of the page that is.
 
-use crate::block::{across_ratio, acts_auto};
+use crate::block::{across_ratio, acts_auto, acts_auto_across};
 use crate::style::{
     AlignContent, AlignItems, FlexDirection, FlexWrap, Len, Look, Overflow, Tracks,
 };
@@ -246,7 +246,7 @@ impl Flow {
         if let (None, Some(r), true) = (
             named,
             look.ratio,
-            acts_auto(look.size[across], ask.whole[across]),
+            acts_auto_across(look.size[across], ask.whole[across]),
         ) {
             named = Some(across_ratio(line, r.0, across, look.border_box, &e));
             by_shape = look.min[across].is_auto()
@@ -433,6 +433,12 @@ impl Flow {
             (Some(b), _) => b,
             (_, Len::MinContent) => measure(self)[0],
             (_, Len::MaxContent) => measure(self)[1],
+            // No wider than there is room, but where a word is.
+            (_, Len::FitContent) if whole[main].is_some() && main == look.mode.line() => {
+                let [least, most] = measure(self);
+                let room = whole[main].unwrap_or(0.0) - e.margin_along(main);
+                most.min(room).max(least)
+            }
             _ => match by_shape {
                 Some(b) if is_shown || look.min[main] != Len::Auto || scrolls => b,
                 Some(b) => b.max(measure(self)[0]),
