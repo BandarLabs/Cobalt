@@ -354,10 +354,11 @@ fn resolve_profile(
         let identity = &snapshot.identity;
         let claims_this_reader = identity.device_code == Some(profile.device_code)
             && identity.serial_prefix.as_deref() == Some(profile.serial_prefix);
-        // A candidate must not take away a session that worked from the
-        // live probe. A different kernel accounts for one hard blocker.
-        // Any other hard blocker still has to stop the normal write gate.
-        let probe_instead = !profile.write_ready
+        // Preserve the Forma 377's live calibration path while it awaits
+        // review, and only when the kernel is the sole hard blocker.
+        // Other candidates, including the Shine 5, still require an exact kernel.
+        let probe_instead = profile.id == kobo_profile::FORMA_377.id
+            && !profile.write_ready
             && identity
                 .kernel_release
                 .as_deref()
@@ -1560,11 +1561,22 @@ mod tests {
 
     #[test]
     fn a_write_ready_profile_still_rejects_a_different_kernel() {
+        assert_kernel_mismatch_rejected(&CLARA_BW_391);
+    }
+
+    #[test]
+    fn the_tolino_shine_5_rejects_a_different_kernel_even_while_awaiting_review() {
+        assert_kernel_mismatch_rejected(&kobo_profile::TOLINO_SHINE_5_T302);
+    }
+
+    fn assert_kernel_mismatch_rejected(expected: &DeviceProfile) {
+        // The converted Shine 5 shares the Clara BW's hardware and product ID.
         let mut snapshot = matched_snapshot();
+        snapshot.identity.serial_prefix = Some(expected.serial_prefix.into());
         snapshot.identity.kernel_release = Some("unmeasured-kernel".into());
         let (profile, standing) =
             super::resolve_profile(&snapshot, kobo_profile::TouchTransform::Direct).unwrap();
-        assert_eq!(profile.id, CLARA_BW_391.id);
+        assert_eq!(profile.id, expected.id);
         assert_eq!(standing, super::Standing::UntestedFirmware);
         assert!(matches!(
             DisplaySession::open_verified(
