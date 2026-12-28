@@ -95,6 +95,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/recording.mjs",
+        handle: page::recording,
+    },
+    Route {
+        method: "GET",
         path: "/panels.mjs",
         handle: page::panels,
     },

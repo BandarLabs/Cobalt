@@ -204,7 +204,7 @@ const url = "http://127.0.0.1:7800/";
       const local = files.get(path + new URL(req.url()).search);
       if (local) return route.fulfill({ path: join(__dirname, "..", local) });
       if (path === "/") return route.fulfill({ path: join(assets, "index.html") });
-      if (["/app.js", "/app.css", "/logic.mjs", "/path.mjs", "/panels.mjs"].includes(path))
+      if (["/app.js", "/app.css", "/logic.mjs", "/path.mjs", "/panels.mjs", "/recording.mjs"].includes(path))
         return route.fulfill({ path: join(assets, path.slice(1)) });
       if (!path.startsWith("/api/") || path === "/api/shot" || path === "/api/reader/picture")
         return route.fulfill({ status: 404 });
@@ -540,6 +540,73 @@ const url = "http://127.0.0.1:7800/";
     assert.doesNotMatch(await readerPage.innerText(), /Waiting for USB/);
     assert.match(await readerPage.innerText(), /Add a reader by address/);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    // Only the local or USB tools should be offered before pairing.
+    await go("tools/flashcards");
+    await tasks.selectOption("cards-preview");
+    const original = page.getByLabel("Collection", { exact: true });
+    await original.setInputFiles({ name: "Original.cobfc", mimeType: "application/octet-stream", buffer: Buffer.from("test") });
+    await page.getByLabel("Card number (optional)").fill("2");
+    await page.getByLabel("Save as").fill("C:\\Users\\Owner\\Card.html");
+    await click("Preview cards");
+    await page.locator("#place-tools fieldset:enabled").waitFor();
+    assert(calls.some(([p, v]) => p === "/api/panels/run" && v.action === "cards-preview" && v.card === 2 && !v.reader));
+    await tasks.selectOption("cards-merge");
+    assert.equal(await original.evaluate((input) => input.files[0].name), "Original.cobfc");
+    await page.getByLabel("Anki deck").setInputFiles({ name: "New.apkg", mimeType: "application/octet-stream", buffer: Buffer.from("test") });
+    await page.getByLabel("Save as").fill("C:\\Users\\Owner\\New.cobfc");
+    await click("Merge deck into a copy");
+    await page.locator("#place-tools fieldset:enabled").waitFor();
+    assert(calls.some(([p, v]) => p === "/api/panels/run" && v.action === "cards-merge" && v.files.length === 2));
+    assert.equal(await tasks.locator("option[value=cards-send]").count(), 0);
+    await tasks.selectOption("cards-stage");
+    await page.getByText(/Connect your Kobo by USB and choose Connect/).waitFor();
+
+    // A silent local stream exercises Chromium's actual encoder and decoder.
+    // No physical microphone or permissions are used by the test.
+    await page.evaluate(() => {
+      navigator.mediaDevices.getUserMedia = async () => { throw new Error("denied"); };
+    });
+    await go("tools/musicstand");
+    await click("Record microphone");
+    await page.getByText(/Microphone unavailable/).waitFor();
+    await page.evaluate(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        window.context = new AudioContext();
+        await window.context.resume();
+        const node = window.context.createMediaStreamDestination();
+        const silent = window.context.createBufferSource();
+        silent.buffer = window.context.createBuffer(1, 48000, 48000);
+        silent.loop = true;
+        silent.connect(node);
+        silent.start();
+        window.testStream = node.stream;
+        return node.stream;
+      };
+    });
+    const trackState = () => page.evaluate(() => window.testStream.getTracks()[0].readyState);
+    const fileCount = () => calls.filter(([p]) => p === "/api/panels/file").length;
+    const countBefore = fileCount();
+    await click("Record microphone");
+    await page.getByText(/^Recording · [1-9]\d* s$/).waitFor();
+    await click("Stop recording");
+    await page.getByText(/Recording ready/).waitFor();
+    assert.equal(await trackState(), "ended");
+    const header = await page.getByLabel("Recording or MIDI").evaluate(async (input) => {
+      const file = input.files[0];
+      const bytes = new DataView(await file.arrayBuffer());
+      return [file.name, bytes.getUint32(0), bytes.getUint32(8), bytes.getUint16(22, true), bytes.byteLength > 44];
+    });
+    assert.deepEqual(header, ["Recording.wav", 0x52494646, 0x57415645, 1, true]);
+    assert.equal(fileCount(), countBefore);
+    await click("Clear recording");
+    assert.equal(await page.getByLabel("Recording or MIDI").evaluate(input => input.files.length), 0);
+    await page.evaluate(() => window.context.close());
+    await click("Record microphone");
+    await page.getByRole("button", { name: "Stop recording" }).waitFor();
+    await go("reader");
+    assert.equal(await trackState(), "ended");
+    await page.evaluate(() => window.context.close());
+
     await firstRun("windows", null, fresh);
     await link("Open browser installer").waitFor();
     await noInstall();

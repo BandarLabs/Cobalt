@@ -124,6 +124,14 @@ single JSON file, use **Inspect pack** or **Send to reader**. Switching
 between related actions keeps the selected source while you stay on the
 same tool and reader.
 
+You can prepare files before saving a reader. In **Music Stand**, choose a
+recording or MIDI file, or use **Record microphone** and give the browser
+permission. Keep the tab visible and stop within five minutes. Leaving the
+panel or hiding the tab during capture discards the take. Choose **Make
+score** to pass it to the local CLI. To use audio from another application,
+choose a saved file. Direct capture from individual apps is available in
+the native Mac companion.
+
 The browser uses the CLI on this computer. Availability depends on the
 installed helpers and operating system. For interactive Paperterm sessions,
 run the command shown in the panel in a terminal on this computer.
@@ -143,6 +151,11 @@ Open **Reader tools → Flashcards** to import an Anki deck. A regular
 `.apkg` adds cards. A `.colpkg` or `collection.apkg` replaces every deck
 after confirmation and keeps your review log. After sending, open Flashcards
 on the Kobo, select your decks and tap **Start review**.
+
+Use **Collection tools** to preview a card by number or merge a deck into
+a copy of an existing collection. Choose a new output file under your
+home folder. With a Kobo mounted over USB, you can stage a collection or
+save the review log without pairing over Wi-Fi.
 
 **Search AnkiWeb** opens the shared deck catalog in a new tab.
 **Suggest decks from Downloads** offers new Anki files in the Downloads
@@ -166,6 +179,8 @@ output. Standard account forms come from `account::ACCOUNTS`.
 
 Run `node --test tools/kobo-ui*.mjs` and `cargo test -p kobo-cli --locked`.
 The panel tests compare the browser destinations with Swift’s panel ids.
+For actions that work before pairing, include the id in `offlineActions`
+and test it with no saved reader.
 With Playwright and its Chromium browser installed, run
 `node tools/kobo-ui-browser.cjs` for responsive navigation, reader selection,
 transfers and recovery with simulated devices. All requests are intercepted.

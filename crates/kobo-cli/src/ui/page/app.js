@@ -61,7 +61,7 @@ import {
   withoutReader,
 } from "/path.mjs";
 
-import { panels, appTool, accountsPanel, selectionUpload, renderTasks, deckPanel, isAnki, ankiLink, ankiSummary } from "/panels.mjs";
+import { panels, availableTasks, appTool, accountsPanel, selectionUpload, renderTasks, deckPanel, isAnki, ankiLink, ankiSummary } from "/panels.mjs";
 
 const token = document.querySelector('meta[name="kobo-token"]').content;
 
@@ -549,7 +549,12 @@ function toolLink(id, reader, label) {
   } }, label || (tool === "accounts" ? "Connect account" : "Open settings"));
 }
 
+function closeRecording() {
+  desk.closeRecording?.();
+  desk.closeRecording = null;
+}
 function openPanel() {
+  closeRecording();
   desk.closeAnki?.();
   desk.closeAnki = null;
   const place = view.place;
@@ -590,6 +595,7 @@ function openPanel() {
   };
   async function run(work, keep = false, success, onDone) {
     if (form.disabled) return;
+    desk.closeRecording?.();
     form.disabled = true;
     feedback("Working…");
     try {
@@ -629,7 +635,7 @@ function openPanel() {
       form.disabled = false;
     }
   }
-  const read = key => ask(`/api/reader/read?what=${key}&reader=${encodeURIComponent(reader)}`, 90_000);
+  const read = key => ask(`/api/reader/read?what=${key}&reader=${encodeURIComponent(reader || "")}`, 90_000);
   const save = (key, value) => run(() => change("/api/reader/change", { what: key, reader, value: String(value) }));
   const helper = (action, extra = {}) => run(() => change("/api/helper", { what, action, reader, ...extra }));
   const pick = (label, key, value, options, detail) =>
@@ -1161,7 +1167,8 @@ function openPanel() {
           row("Folder sync and Birds", "Manage listeners and shared folders.", h("a", { href: "#tools", class: "button", onclick: () => { desk.tool = "sync"; } }, "Reader tools"))),
           h("p", { class: "quiet service-note" }, "Only this computer can open the dashboard. To reopen it, run ", h("code", null, "kobo daemon open"), "."));
       } else if (spec) {
-        if (!reader && !spec.local) {
+        const definitions = availableTasks(spec, reader);
+        if (!reader && !spec.local && !definitions?.length) {
           content.replaceChildren(h("p",null,"Set up a Kobo to use these controls."));
         } else if (what === "deck") {
           content.replaceChildren(deckPanel(ui,await change("/api/deck",{action:"show"})));
@@ -1171,9 +1178,9 @@ function openPanel() {
         } else {
           const live = h("div");
           content.replaceChildren(live);
-          if (spec.tasks) {
-            const tasks = renderTasks(ui,spec.tasks);
-            content.append(what === "flashcards" ? h("details",{class:"whole"},h("summary",null,"Collection tools"),tasks) : tasks);
+          if (definitions?.length) {
+            const tasks = renderTasks(ui, definitions);
+            content.append(what === "flashcards" && reader ? h("details",{class:"whole"},h("summary",null,"Collection tools"),tasks) : tasks);
           }
           if (what === "musicstand") {
             const status = h("p", { class: "quiet", role: "status" }, "Checking transcription models…");
@@ -1191,6 +1198,10 @@ function openPanel() {
               status.textContent = models.band ? "Solo and band models installed." :
                 models.solo ? "Solo model installed." : "Install models to make a score. This requires Python 3.10 or later, or uv.";
             }).catch(error => { status.textContent = error.message; });
+          }
+          if (!reader) {
+            feedback(result, failed);
+            return;
           }
           if (["frame", "musicstand", "vault"].includes(what)) {
             // Sending can queue while the Kobo sleeps. Keep the selection
@@ -2756,6 +2767,7 @@ function checkConnection(status, body) {
 function lose(reason) {
   if (view.lost && view.lost !== "unreachable") return;
   view.lost = reason;
+  closeRecording();
   desk.closeAnki?.();
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   show(view);
@@ -2868,6 +2880,7 @@ addEventListener("beforeunload", event => {
 // Tells the server the window is closing, so it can stop without waiting
 // out its idle limit. Sent so that it outlives the page it is sent from.
 addEventListener("pagehide", () => {
+  desk.closeRecording?.();
   if (view.lost) return;
   fetch("/api/goodbye", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "X-Kobo-Token": token }, body: "{}" }).catch(() => {});
 });
@@ -2890,6 +2903,7 @@ function refreshVisibleReader() {
   locate();
 }
 addEventListener("visibilitychange", () => {
+  if (document.hidden) desk.closeRecording?.();
   if (!document.hidden && !view.lost) {
     refresh();
     refreshVisibleReader();

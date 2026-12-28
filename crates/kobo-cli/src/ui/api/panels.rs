@@ -224,7 +224,9 @@ fn action(id: &str) -> Option<Action> {
         "cards-reviews" => ("flashcards export-review-log", false, "", ""),
         "cards-status" => ("flashcards status", false, "", ""),
         "cards-check" => ("flashcards verify", false, "cobfc", ""),
-        "cards-preview" => ("flashcards preview", false, "cobfc", "out-html"),
+        "cards-preview" => ("flashcards preview", false, "cobfc", "out-html card"),
+        "cards-merge" => ("flashcards import", false, "apkg cobfc", "merge-copy"),
+        "cards-formats" => ("flashcards formats", false, "", ""),
         "cards-send" => ("flashcards push", true, "cobfc", ""),
         "cards-import" => ("flashcards import", false, "apkg", "merge"),
         "cards-replace" => ("flashcards import", false, "colpkg", "collection"),
@@ -276,6 +278,29 @@ fn destination(body: &Value, suffix: &str) -> Result<String, Response> {
     Ok(output.display().to_string())
 }
 
+fn collection_output(line: &mut Vec<String>, body: &Value, mode: &str) -> Result<(), Response> {
+    // The helper takes the original collection after the new output.
+    // Both inputs are single-use uploads and only the output is writable.
+    let existing = if mode == "merge-copy" {
+        Some(
+            line.pop()
+                .ok_or_else(|| bad("Choose an existing collection."))?,
+        )
+    } else {
+        None
+    };
+    let flag = if mode == "collection" {
+        "--replace"
+    } else {
+        "--merge"
+    };
+    line.extend([flag.into(), destination(body, ".cobfc")?]);
+    if let Some(input) = existing {
+        line.extend(["--merge-into".into(), input]);
+    }
+    Ok(())
+}
+
 fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Response> {
     for option in spec.split_whitespace() {
         match option {
@@ -307,6 +332,15 @@ fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Respo
             "replace" | "band" => {
                 if body[option] == true {
                     line.push(format!("--{option}"));
+                }
+            }
+            "card" => {
+                if !body[option].is_null() {
+                    let number = body[option]
+                        .as_u64()
+                        .filter(|n| *n > 0 && u32::try_from(*n).is_ok())
+                        .ok_or_else(|| bad("Choose a positive whole card number."))?;
+                    line.extend(["--card".into(), number.to_string()]);
                 }
             }
             "tempo" => {
@@ -349,14 +383,7 @@ fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Respo
                 }
                 line.extend(["--app".into(), app.into()]);
             }
-            "merge" | "collection" => {
-                let flag = if option == "merge" {
-                    "--merge"
-                } else {
-                    "--replace"
-                };
-                line.extend([flag.into(), destination(body, ".cobfc")?]);
-            }
+            "merge" | "merge-copy" | "collection" => collection_output(line, body, option)?,
             "out" => line.extend(["--out".into(), destination(body, "")?]),
             _ => {
                 let ext = option
@@ -468,4 +495,27 @@ pub(super) fn run(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         .json()
         .and_then(|body| prepare(shared, &body))
         .unwrap_or_else(|response| response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_card_numbers_are_optional_and_start_at_one() {
+        let mut line = Vec::new();
+        assert!(options(&mut line, &json!({}), "card").is_ok());
+        assert!(line.is_empty());
+        for invalid in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!("--replace"),
+            json!(u64::MAX),
+        ] {
+            assert!(options(&mut line, &json!({"card":invalid}), "card").is_err());
+        }
+        assert!(options(&mut line, &json!({"card":2}), "card").is_ok());
+        assert_eq!(line, ["--card", "2"]);
+    }
 }

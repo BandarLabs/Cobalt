@@ -2602,6 +2602,15 @@ fn panel_actions_check_reader_file_type_and_single_use_before_starting() {
             .as_u64()
             .unwrap()
     };
+    let package_id = file("Deck.apkg");
+    assert_eq!(
+        run(json!({"action":"cards-merge","files":[package_id,file("wrong.pdf")]})).status,
+        400
+    );
+    assert_eq!(
+        run(json!({"action":"cards-merge","files":[package_id,file("original.cobfc")]})).status,
+        404
+    );
     let args = |id| json!({"action":"feed-send","reader":"kobo","files":[id]});
     assert_eq!(run(args(file("foo.exe"))).status, 400);
     assert!(desk.commands().is_empty());

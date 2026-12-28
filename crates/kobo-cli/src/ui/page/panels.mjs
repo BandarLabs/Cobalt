@@ -1,3 +1,5 @@
+import { microphone } from "./recording.mjs";
+
 // Each entry owns the fields and actions that appear for one app. Action
 // ids select fixed, validated operations in ui/api/panels.rs.
 const file = (label, accept) => ({ type: "file", label, accept });
@@ -16,6 +18,7 @@ const pattern = {
   section: { label: "Section (optional)" },
 };
 const pack = file("Pack manifest", ".json");
+const deck = file("Anki deck", ".apkg");
 const collection = file("Collection", ".cobfc");
 const feeds = file("Subscriptions", ".opml,.xml");
 const key = {
@@ -137,9 +140,18 @@ export const panels = [
     title: "Flashcards",
     tasks: [
       actions("cards-check", "Verify collection", { file: collection }),
-      actions("cards-preview", "Preview cards", { file: collection, output: output("New .html file") }),
+      actions("cards-preview", "Preview cards", {
+        file: collection,
+        card: { label: "Card number (optional)", type: "number", min: 1, step: 1, placeholder: "1" },
+        output: output("New .html file"),
+      }),
       actions("cards-import", "Convert deck locally", {
-        file: file("Anki deck", ".apkg"),
+        file: deck,
+        output: output("New .cobfc file"),
+      }),
+      actions("cards-merge", "Merge deck into a copy", {
+        file: deck,
+        existing: collection,
         output: output("New .cobfc file"),
       }),
       actions("cards-replace", "Convert collection locally", {
@@ -163,6 +175,7 @@ export const panels = [
         output: output("New .ndjson file"),
       }),
       actions("cards-status", "Check importer"),
+      actions("cards-formats", "Supported formats"),
     ],
   },
   {
@@ -369,6 +382,22 @@ export function tasksForComputer(tasks, computer) {
     });
 }
 
+// File preparation and USB transfers do not need a saved network reader.
+// The CLI still validates every input and the current mount before a write.
+const offlineActions = new Set([
+  "frame-preview", "music-score", "vault-preview", "feed-check", "story-check",
+  "keeper-status", "keeper-on", "keeper-off", "browse-off", "codex", "claude", "sync-plan",
+  "comic-check", "comic-preview", "puzzle-preview", "pattern-check", "pattern-prepare",
+  "converter-status", "converter-install", "pack-check", "pack-folder-check",
+  "pack-new", "pack-photos", "cards-check", "cards-preview", "cards-import",
+  "cards-merge", "cards-replace", "cards-reviews", "cards-stage", "cards-status", "cards-formats",
+]);
+
+export function availableTasks(panel, reader) {
+  if (reader || panel.local) return panel.tasks;
+  return panel.tasks?.filter(task => offlineActions.has(task.id));
+}
+
 export function renderTasks(ui, definitions, account = false) {
   const tasks = account ? definitions : tasksForComputer(definitions, ui.computer);
   const { h, select, primary, change, run, reader, upload, feedback, desk } = ui;
@@ -434,6 +463,10 @@ export function renderTasks(ui, definitions, account = false) {
           ),
       );
     });
+    if (inputs.volume && !ui.volumes.length) {
+      area.replaceChildren(h("p", { class: "quiet" }, "Connect your Kobo by USB and choose Connect on the reader. The mounted reader will appear here."));
+      return;
+    }
     const clear = () => {
       for (const field of Object.values(inputs)) if (field.type === "password") field.value = "";
     };
@@ -444,7 +477,7 @@ export function renderTasks(ui, definitions, account = false) {
       const warning =
         task.warning || (inputs.replace?.checked && "This will replace existing items on the reader.");
       const hostAction = task.id.startsWith("mirror-") || task.id.startsWith("keeper-");
-      const target = hostAction ? "this computer" : inputs.volume?.value || reader;
+      const target = hostAction ? "this computer" : inputs.volume?.value || reader || "this computer";
       if (warning && !confirm(task.label + " · " + target + "?\n" + warning)) return;
       const data = { reader };
       const files = [];
@@ -465,7 +498,7 @@ export function renderTasks(ui, definitions, account = false) {
           sources.get(folder).value = data.output;
         }));
       } : undefined;
-      const madeScore = task.id === "music-score" ? () => {
+      const madeScore = task.id === "music-score" && reader ? () => {
         preview.replaceChildren(h("div", { class: "actions" },
           primary("Send score to " + reader, () => run(() =>
             change("/api/app/push", { reader, app: "musicstand", generated: data.output }))),
@@ -523,9 +556,9 @@ export function renderTasks(ui, definitions, account = false) {
             "div",
             { class: "actions" },
             size,
-            name,
-            h("label", { class: "tick" }, replace, "Replace puzzles"),
-            primary("Send puzzle", () => {
+            reader && name,
+            reader && h("label", { class: "tick" }, replace, "Replace puzzles"),
+            reader && primary("Send puzzle", () => {
               if (
                 !name.reportValidity() ||
                 (replace.checked && !confirm("Replace all photo puzzles on " + reader + "?"))
@@ -550,17 +583,19 @@ export function renderTasks(ui, definitions, account = false) {
           ),
         );
         drawGrid(best);
-        return { kept: true, said: "Choose a grid size to send this puzzle." };
+        return { kept: true, said: reader ? "Choose a grid size to send this puzzle." : "Choose a grid size to preview this puzzle." };
       }, !["browse-on", "browse-off", "pair-tailnet"].includes(task.id), undefined, madeScore || downloaded);
     };
+    const action = primary(account ? "Connect to " + task.service : task.label, submit);
     area.replaceChildren(
+      task.id === "music-score" && microphone(ui, inputs, action),
       h("div", { class: "panel-fields" }, fields),
       h(
         "div",
         { class: "quiet" },
         task.hint || (inputs.output ? "Enter a new full path in a folder inside your home folder." : ""),
       ),
-      h("div", { class: "actions" }, primary(account ? "Connect to " + task.service : task.label, submit)),
+      h("div", { class: "actions" }, action),
       preview,
     );
   }
