@@ -218,6 +218,24 @@ fn a_key_does_only_what_it_was_made_for() {
     );
 }
 
+/// The fifth example of the paper that GCM comes from.
+#[test]
+fn a_start_of_any_length_goes_with_gcm() {
+    let script = "const k = await s.importKey('raw', un('feffe9928665731c6d6a8f9467308308'), 'AES-GCM', \
+         false, ['encrypt', 'decrypt']); const how = { name: 'AES-GCM', iv: un('cafebabefacedbad'), \
+         additionalData: un('feedfacedeadbeeffeedfacedeadbeefabaddad2') }; \
+         const m = un('d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72' \
+         + '1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39'); \
+         const c = await s.encrypt(how, k, m); say(hex(c).slice(0, 16)); say(hex(c).slice(-32)); \
+         say(hex(await s.decrypt(how, k, c)) == hex(m)); new Uint8Array(c)[3] ^= 1; \
+         await s.decrypt(how, k, c).catch(e => say(e.name)); how.iv = new Uint8Array(0); \
+         await s.encrypt(how, k, m).catch(e => say(e.name));";
+    assert_eq!(
+        told(script),
+        "61353b4c2806934a 3612d2e79e3b0785561be14aaca2fccb true OperationError OperationError"
+    );
+}
+
 #[test]
 fn data_is_taken_as_it_is_once_the_algorithm_has_been_read() {
     let script = "const k = await s.importKey('raw', new Uint8Array(16), 'AES-GCM', true, ['encrypt']); \

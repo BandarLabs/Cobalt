@@ -31,6 +31,7 @@ aes-gcm = { version = "0.10", default-features = false, features = ["aes", "allo
 aes-kw = { version = "0.2", default-features = false, features = ["alloc"] }
 cbc = { version = "0.1", default-features = false, features = ["alloc", "block-padding"] }
 getrandom = "0.2"
+ghash = { version = "0.5", default-features = false }
 hkdf = { version = "0.12", default-features = false }
 hmac = { version = "0.12", default-features = false }
 p256 = { version = "0.13", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "ecdh"] }

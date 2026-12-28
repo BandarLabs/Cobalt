@@ -2133,6 +2133,7 @@ dependencies = [
  "cbc",
  "encoding_rs",
  "getrandom 0.2.17",
+ "ghash",
  "hkdf",
  "hmac",
  "kobo-avif",
