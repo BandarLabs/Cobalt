@@ -263,6 +263,74 @@ pub fn for_tag(local: &str) -> &'static Interface {
     BY_TAG.get(local).copied().unwrap_or(&SVG_ELEMENT)
 }
 
+/// The numbers of the words that an element's attribute may have, which are all
+/// named the same way: the start, and the words from 0 on.
+static NUMBERS: &[(&Element, &str, &str)] = &[
+    (
+        &TEXT_CONTENT,
+        "LENGTHADJUST",
+        "UNKNOWN SPACING SPACINGANDGLYPHS",
+    ),
+    (&TEXT_PATH, "TEXTPATH_METHODTYPE", "UNKNOWN ALIGN STRETCH"),
+    (&TEXT_PATH, "TEXTPATH_SPACINGTYPE", "UNKNOWN AUTO EXACT"),
+    (
+        &MARKER,
+        "SVG_MARKERUNITS",
+        "UNKNOWN USERSPACEONUSE STROKEWIDTH",
+    ),
+    (&MARKER, "SVG_MARKER_ORIENT", "UNKNOWN AUTO ANGLE"),
+    (&GRADIENT, "SVG_SPREADMETHOD", "UNKNOWN PAD REFLECT REPEAT"),
+    (
+        &BLEND,
+        "SVG_FEBLEND_MODE",
+        "UNKNOWN NORMAL MULTIPLY SCREEN DARKEN LIGHTEN OVERLAY COLOR_DODGE \
+        COLOR_BURN HARD_LIGHT SOFT_LIGHT DIFFERENCE EXCLUSION HUE SATURATION COLOR LUMINOSITY",
+    ),
+    (
+        &COLOR_MATRIX,
+        "SVG_FECOLORMATRIX_TYPE",
+        "UNKNOWN MATRIX SATURATE HUEROTATE LUMINANCETOALPHA",
+    ),
+    (
+        &TRANSFER_FUNCTION,
+        "SVG_FECOMPONENTTRANSFER_TYPE",
+        "UNKNOWN IDENTITY TABLE DISCRETE LINEAR GAMMA",
+    ),
+    (
+        &COMPOSITE,
+        "SVG_FECOMPOSITE_OPERATOR",
+        "UNKNOWN OVER IN OUT ATOP XOR ARITHMETIC",
+    ),
+    (
+        &CONVOLVE_MATRIX,
+        "SVG_EDGEMODE",
+        "UNKNOWN DUPLICATE WRAP NONE",
+    ),
+    (&BLUR, "SVG_EDGEMODE", "UNKNOWN DUPLICATE WRAP NONE"),
+    (&DISPLACEMENT_MAP, "SVG_CHANNEL", "UNKNOWN R G B A"),
+    (
+        &MORPHOLOGY,
+        "SVG_MORPHOLOGY_OPERATOR",
+        "UNKNOWN ERODE DILATE",
+    ),
+    (
+        &TURBULENCE,
+        "SVG_TURBULENCE_TYPE",
+        "UNKNOWN FRACTALNOISE TURBULENCE",
+    ),
+    (&TURBULENCE, "SVG_STITCHTYPE", "UNKNOWN STITCH NOSTITCH"),
+];
+/// Both the class and what is made of it have them.
+fn add_numbers(vm: &mut Vm, i: &'static Interface, on: Obj) {
+    let own = |e: &Element| std::ptr::eq(&e.interface, i);
+    for (_, start, words) in NUMBERS.iter().filter(|n| own(n.0)) {
+        for (n, word) in words.split_ascii_whitespace().enumerate() {
+            let name = format!("{start}_{word}");
+            vm.def_value(on, &name, Value::from_u32(n as u32), attr::E);
+        }
+    }
+}
+
 static UNIT_TYPES: Interface = Interface {
     name: "SVGUnitTypes",
     consts: &[
@@ -283,6 +351,8 @@ pub fn install(vm: &mut Vm) {
     lists::install(vm);
     for e in ALL {
         crate::idl::install(vm, &e.interface);
+        let ctor = page(vm).ctor(&e.interface);
+        add_numbers(vm, &e.interface, ctor);
     }
     for (e, attrs, methods) in MORE {
         let proto = crate::idl::install(vm, &e.interface);
@@ -301,6 +371,7 @@ fn add_members(vm: &mut Vm, i: &'static Interface, proto: Obj) {
         .map(|(k, m)| ro(m.0, animated).with((at << 8 | k) as u32))
         .collect();
     crate::idl::members(vm, proto, &all, &[]);
+    add_numbers(vm, i, proto);
 }
 
 fn this(vm: &mut Vm, c: &Call) -> Res<NodeId> {

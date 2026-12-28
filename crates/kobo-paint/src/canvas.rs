@@ -447,6 +447,44 @@ impl Canvas {
         let size = [self.map.width(), self.map.height()];
         png(size, self.map.pixels().iter().map(|p| plain(*p)))
     }
+    /// A file of the kind that a page asks for, and which kind it became. One
+    /// that nobody here can write is a PNG, as pages expect. The quality is from
+    /// 0 to 1.
+    pub fn file(&self, kind: &str, quality: Option<f64>) -> (Vec<u8>, &'static str) {
+        #[cfg(feature = "files")]
+        if let Some(file) = self.other_file(kind, quality) {
+            return file;
+        }
+        let _ = (kind, quality);
+        (self.png(), "image/png")
+    }
+    /// `None` also for one that is larger than such files can be.
+    #[cfg(feature = "files")]
+    fn other_file(&self, kind: &str, quality: Option<f64>) -> Option<(Vec<u8>, &'static str)> {
+        let [w, h] = [self.map.width(), self.map.height()];
+        let mut out = Vec::new();
+        if kind.eq_ignore_ascii_case("image/jpeg") {
+            let sides = [u16::try_from(w).ok()?, u16::try_from(h).ok()?];
+            // Nothing is seen through such a file, and black is behind it.
+            let all = self.map.pixels().iter();
+            let rgb: Vec<u8> = all.flat_map(|p| [p.red(), p.green(), p.blue()]).collect();
+            let quality = quality.filter(|q| (0.0..=1.0).contains(q)).unwrap_or(0.92);
+            let quality = ((quality * 100.0).round() as u8).max(1);
+            let mut pen = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+            let [w, h] = sides.map(u32::from);
+            pen.encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
+                .ok()?;
+            return Some((out, "image/jpeg"));
+        }
+        if kind.eq_ignore_ascii_case("image/webp") {
+            // Every pixel is kept, whatever quality would have been enough.
+            let rgba: Vec<u8> = self.map.pixels().iter().flat_map(|p| plain(*p)).collect();
+            let pen = image_webp::WebPEncoder::new(&mut out);
+            pen.encode(&rgba, w, h, image_webp::ColorType::Rgba8).ok()?;
+            return Some((out, "image/webp"));
+        }
+        None
+    }
 }
 /// The pixels of a picture as a file.
 pub fn file(i: &Image) -> Option<Vec<u8>> {
@@ -995,6 +1033,41 @@ pub fn letters(book: &crate::FontBook, runs: &[crate::scene::Run], t: &Transform
     all.finish()
 }
 
+#[cfg(all(test, feature = "files"))]
+mod file_tests {
+    use super::*;
+
+    #[test]
+    fn a_canvas_becomes_the_kind_of_file_that_a_page_asks_for() {
+        let mut c = Canvas::new([40, 20]).expect("a small one");
+        let mut path = tiny_skia::PathBuilder::new();
+        path.push_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, 20.0, 20.0).expect("a rectangle"));
+        let path = path.finish().expect("a path");
+        let look = Look {
+            ink: Ink::Color(crate::scene::Color([200, 40, 10, 255])),
+            alpha: 1.0,
+            place: Transform::identity(),
+            blend: BlendMode::SourceOver,
+            cut: None,
+            shadow: None,
+            smooth: true,
+        };
+        c.draw(&What::Fill(&path, FillRule::Winding), &look);
+        let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 12);
+        for (kind, clear) in [("image/JPEG", [0, 0, 0, 255]), ("image/webp", [0; 4])] {
+            let (file, is) = c.file(kind, Some(0.9));
+            assert!(is.eq_ignore_ascii_case(kind));
+            let image = crate::files::decode(&file, [40, 20], false).expect("a picture");
+            let all: Vec<_> = image.colors().collect();
+            assert_eq!(image.size, [40, 20]);
+            assert!(near(all[5], [200, 40, 10, 255]), "{kind} {:?}", all[5]);
+            assert!(near(all[35], clear), "{kind} {:?}", all[35]);
+        }
+        let long = |q| c.file("image/jpeg", Some(q)).0.len();
+        assert!(long(0.1) < long(1.0));
+        assert_eq!(c.file("image/tiff", None).1, "image/png");
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

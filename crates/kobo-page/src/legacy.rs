@@ -221,7 +221,8 @@ static CANVAS_METHODS: &[Method] = &[
     }),
     op("toDataURL", 0, |vm, c| {
         let n = canvas(vm, c)?;
-        crate::canvas::address(vm, n)
+        let (kind, quality) = (c.arg(vm, 0), c.arg(vm, 1));
+        crate::canvas::address(vm, n, kind, quality)
     }),
     op("transferControlToOffscreen", 0, |vm, c| {
         canvas(vm, c)?;
@@ -235,8 +236,9 @@ static CANVAS_METHODS: &[Method] = &[
             return Err(vm.type_error("The callback is not a function."));
         }
         // Made now, since more may be drawn before it is handed over.
-        let file = match crate::canvas::file(vm, n)? {
-            Some(f) => crate::blob::new_blob(vm, f, "image/png".into()).into(),
+        let (kind, quality) = (c.arg(vm, 1), c.arg(vm, 2));
+        let file = match crate::canvas::file(vm, n, kind, quality)? {
+            Some((f, kind)) => crate::blob::new_blob(vm, f, kind.into()).into(),
             None => Value::NULL,
         };
         let both = vm.new_array(vec![f, file]).into();
