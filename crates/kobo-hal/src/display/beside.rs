@@ -46,6 +46,14 @@ const WAIT_AHEAD: Duration = Duration::from_millis(40);
 /// A wait that returned sooner than this found its update already over.
 const AT_ONCE: Duration = Duration::from_millis(5);
 
+/// How soon after an update was sent a wait has to begin to say, by itself,
+/// how long that kind takes.
+///
+/// Waits stop for each other in the kernel. One begun long after its update
+/// was over can be held behind another and then looks like an update that
+/// took seconds.
+const FROM_THE_START: Duration = Duration::from_millis(200);
+
 /// Called when an update that was in the way has finished or failed.
 ///
 /// On the thread that waited, so it should only pass the word on.
@@ -109,17 +117,27 @@ impl Pace {
     /// Learns from a wait that lasted `waited` and ended `took` after the
     /// update was sent.
     ///
-    /// Only a wait that was really held saw the end. One that returned at
-    /// once says no more than that the update was over by then, and what is
-    /// known may be too long, so it is dropped and the next one is timed from
-    /// the start.
+    /// One that returned at once says only that the update was over by then.
+    /// Sooner than was known, and what is known is too long now: it is
+    /// dropped, and the next one is timed from the start. Later says nothing,
+    /// and is common: a key released seconds ago is waited for as well, when
+    /// something is next drawn over it.
     fn learn(&mut self, refresh: &PanelRefresh, waited: Duration, took: Duration) {
         let kind = Self::kind(refresh);
-        if waited < AT_ONCE {
-            self.0.remove(&kind);
-        } else {
-            let shortest = self.0.entry(kind).or_insert(took);
-            *shortest = took.min(*shortest);
+        match self.0.get(&kind) {
+            Some(&known) if took < known => {
+                if waited < AT_ONCE {
+                    self.0.remove(&kind);
+                } else {
+                    self.0.insert(kind, took);
+                }
+            }
+            Some(_) => {}
+            None => {
+                if waited >= AT_ONCE && took.saturating_sub(waited) <= FROM_THE_START {
+                    self.0.insert(kind, took);
+                }
+            }
         }
     }
 }
@@ -732,12 +750,20 @@ mod tests {
         // Asked about long after it ended: says nothing of how long it took.
         pace.learn(&text, ms(0), ms(3000));
         assert_eq!(pace.rest(&text), ms(0));
+        // Nor does one that was held then, behind the wait for another.
+        pace.learn(&text, ms(281), ms(2190));
+        assert_eq!(pace.rest(&text), ms(0));
 
         pace.learn(&text, ms(150), ms(290));
         pace.learn(&text, ms(30), ms(281));
         pace.learn(&text, ms(30), ms(297));
         assert_eq!(pace.rest(&text), ms(241));
         assert_eq!(pace.rest(&full), ms(0), "a full one is another kind");
+
+        // The same two once the time is known: it stays known.
+        pace.learn(&text, ms(0), ms(3000));
+        pace.learn(&text, ms(281), ms(2190));
+        assert_eq!(pace.rest(&text), ms(241));
 
         // Over before the wait began, so what was known is too long now.
         pace.learn(&text, ms(0), ms(242));
