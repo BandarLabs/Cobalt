@@ -1313,12 +1313,23 @@ impl Flow {
             if let Some(m) = turns(i).filter(|_| n.look.holds) {
                 out = turned_box(m, out);
             }
-            if out[2] > out[0] && out[3] > out[1] {
-                let [x, y] = p.at;
-                join(
-                    &mut all[to],
-                    [x + out[0], y + out[1], x + out[2], y + out[3]],
-                );
+            let [x, y] = p.at;
+            let seen = [x + out[0], y + out[1], x + out[2], y + out[3]];
+            // Nor does one that is shown where nothing can be scrolled to.
+            let is_lost = scrolls && {
+                let (back, end, border) = match p.holder {
+                    PAGE => ([false; 2], [f32::MAX; 2], [0.0; 4]),
+                    h => (self.goes_back(h), self.place(h).size, self.place(h).border),
+                };
+                let first = [border[3], border[0]];
+                let last = [end[0] - border[1], end[1] - border[2]];
+                (0..2).any(|i| match back[i] {
+                    true => seen[i] >= last[i],
+                    false => seen[i + 2] <= first[i],
+                })
+            };
+            if out[2] > out[0] && out[3] > out[1] && !is_lost {
+                join(&mut all[to], seen);
             }
             if self.is_inline(i) && p.holder != PAGE {
                 // A line is as long as the boxes in it are with their margins.

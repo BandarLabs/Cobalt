@@ -294,10 +294,10 @@ mod tests {
     fn an_area_goes_from_its_first_cell_to_its_last() {
         let a = areas("\"a a .\" \"b b c\" \"b b c\"");
         assert_eq!(a.len(), 3);
+        assert_eq!(a[1].rows, [1, 3]);
+        assert_eq!(a[1].columns, [0, 2]);
         // Cells at the edge that have no name are there all the same.
         let a = areas("\"a .\"");
         assert_eq!((a.len(), a[1].columns), (2, [0, 2]));
-        assert_eq!(a[1].rows, [1, 3]);
-        assert_eq!(a[1].columns, [0, 2]);
     }
 }

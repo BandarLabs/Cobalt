@@ -114,3 +114,13 @@ fn a_box_without_a_size_makes_nothing_to_scroll_to() {
         "100 100"
     );
 }
+
+#[test]
+fn what_is_shown_before_the_first_corner_of_a_box_makes_nothing_to_scroll_to() {
+    let html = "<div id=s style='width:100px;height:100px;overflow:auto;position:relative'>
+        <div style='position:absolute;left:300px;top:-300px;width:50px;height:50px'></div></div>";
+    assert_eq!(
+        told(html, "s.scrollWidth + ' ' + s.scrollHeight"),
+        "100 100"
+    );
+}
