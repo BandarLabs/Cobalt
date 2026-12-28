@@ -112,6 +112,10 @@ impl<'a> Shown<'a> {
     pub fn between_columns(self, id: Id) -> &'a [[f32; 3]] {
         self.d.flow.between_columns(id)
     }
+    /// What an `offset-path` does to a box, about its corner.
+    pub fn along(self, id: Id) -> Option<crate::css::matrix::M> {
+        self.boxes.along(self.d, id)
+    }
     /// What a sticky box holds on to.
     pub fn hold(self, id: Id) -> Option<crate::boxes::stick::Hold> {
         crate::boxes::stick::Hold::of(&self.d.flow, id)

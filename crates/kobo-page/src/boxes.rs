@@ -5,6 +5,7 @@
 //! happen; what they mean is found out when a box is asked for, so a page
 //! that never asks pays next to nothing.
 
+pub mod along;
 mod anchors;
 pub mod counters;
 pub mod emphasis;

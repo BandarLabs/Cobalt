@@ -831,6 +831,9 @@ fn moves(p: u16) -> bool {
         "grid-template-columns",
         "grid-template-rows",
         "object-position",
+        "offset-anchor",
+        "offset-distance",
+        "offset-rotate",
         "background-image",
         "aspect-ratio",
     ];

@@ -76,9 +76,28 @@ const NAMED: &[(&str, &str)] = &[
         "none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset",
     ),
     ("line-width", "<length+> | thin | medium | thick"),
+    ("shape", "<basic-shape> | path( [ [ nonzero | evenodd ] , ]? <string> )"),
     (
-        "shape",
-        "inset( <lp>{1,4} [ round <lp+>{1,4} [ / <lp+>{1,4} ]? ]? ) | xywh( <lp>{2} <lp+>{2} [ round <lp+>{1,4} [ / <lp+>{1,4} ]? ]? ) | rect( [ <lp> | auto ]{4} [ round <lp+>{1,4} [ / <lp+>{1,4} ]? ]? ) | circle( [ <lp+> | closest-side | farthest-side | closest-corner | farthest-corner ]? [ at <position> ]? ) | ellipse( [ [ <lp+> | closest-side | farthest-side | closest-corner | farthest-corner ]{2} ]? [ at <position> ]? ) | polygon( [ [ nonzero | evenodd ] , ]? [ <lp> <lp> ]# ) | path( [ [ nonzero | evenodd ] , ]? <string> ) | shape( <any> )",
+        "basic-shape",
+        "inset( <lp>{1,4} <corners>? ) | xywh( <lp>{2} <lp+>{2} <corners>? ) | rect( [ <lp> | auto ]{4} <corners>? ) | circle( [ <lp+> | <reach> ]? [ at <position> ]? ) | ellipse( [ [ <lp+> | <reach> ]{2} ]? [ at <position> ]? ) | polygon( [ [ nonzero | evenodd ] [ round <length+> ]? , | round <length+> , ]? [ <lp> <lp> ]# ) | shape( [ nonzero | evenodd ]? from <position> , <shape-step># )",
+    ),
+    ("corners", "round <lp+>{1,4} [ / <lp+>{1,4} ]?"),
+    (
+        "reach",
+        "closest-side | farthest-side | closest-corner | farthest-corner",
+    ),
+    (
+        "shape-step",
+        "[ move | line ] <step-end> | hline [ to [ <lp> | left | center | right | x-start | x-end ] | by <lp> ] | vline [ to [ <lp> | top | center | bottom | y-start | y-end ] | by <lp> ] | curve <step-end> with <control> [ / <control> ]? | smooth <step-end> [ with <control> ]? | arc <step-end> of <lp>{1,2} [ [ cw | ccw ] || [ large | small ] || rotate <angle0> ]? | close",
+    ),
+    ("step-end", "to <position> | by <lp>{2}"),
+    (
+        "control",
+        "<position> | <lp>{2} from [ start | end | origin ]",
+    ),
+    (
+        "ray",
+        "ray( <angle> && [ <reach> | sides ]? && contain? && [ at <position> ]? )",
     ),
     ("box", "border-box | padding-box | content-box"),
     ("shape-box", "<box> | margin-box"),
@@ -606,6 +625,15 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             Token::Str(s) => {
                 let mut out = String::new();
                 write_string(&mut out, s);
+                Some(out)
+            }
+            _ => None,
+        },
+        // The way of a movement is kept as it is understood, not as written.
+        "path-data" => match cur.next()? {
+            Token::Str(s) => {
+                let mut out = String::new();
+                write_string(&mut out, &crate::svg::shape::written_out(s)?);
                 Some(out)
             }
             _ => None,

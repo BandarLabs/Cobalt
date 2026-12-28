@@ -259,9 +259,9 @@ const LONG: &[Long] = longs! {
     "object-position" "" "50% 50%" "<position>";
     "offset-anchor" "" "auto" "auto | <position>";
     "offset-distance" "" "0px" "<lp>";
-    "offset-path" "" "none" "none | ray( <any> ) | <url> | <shape> || <geometry-box>";
+    "offset-path" "" "none" "none | [ [ <ray> | <url> | path( <path-data> ) | <basic-shape> ] || <geometry-box> ]";
     "offset-position" "" "normal" "normal | auto | <position>";
-    "offset-rotate" "" "auto" "[ auto | reverse ] || <angle0>";
+    "offset-rotate" "" "auto" "[ auto | reverse ] || <angle>";
     "opacity" "" "1" "<opacity>";
     "order" "" "0" "<integer>";
     "orphans" "i" "2" "<integer1>";
@@ -454,11 +454,6 @@ const IDLE: &[&str] = &[
     "math-depth",
     "math-shift",
     "math-style",
-    "offset-anchor",
-    "offset-distance",
-    "offset-path",
-    "offset-position",
-    "offset-rotate",
     "overflow-anchor",
     "overflow-clip-margin",
     "position-visibility",

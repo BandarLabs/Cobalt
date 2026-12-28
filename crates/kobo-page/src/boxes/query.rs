@@ -1,8 +1,10 @@
 //! Where things are in what is seen: boxes with everything on the way to the
 //! window counted in, be it scrolled, moved, turned or stuck to an edge.
 
+use super::along::Around;
 use super::stick::Hold;
 use super::{Boxes, Doc};
+use crate::css::matrix::M;
 use crate::layout::{Clip, ElementBox};
 use crate::page::Page;
 use crate::rect::Rect;
@@ -69,6 +71,26 @@ impl Way {
         Some(((m[3] * x - m[2] * y) / det, (m[0] * y - m[1] * x) / det))
     }
 }
+/// The box that one is placed in.
+fn around(d: &Doc, id: Id) -> Around {
+    let own = d.flow.place(id);
+    let at = wide(own.at);
+    if own.holder == PAGE {
+        let size = wide(d.flow.view());
+        return Around {
+            size,
+            at,
+            ..Around::default()
+        };
+    }
+    let holder = d.flow.place(own.holder);
+    Around {
+        size: wide(holder.size),
+        border: holder.border.map(f64::from),
+        padding: holder.padding.map(f64::from),
+        at,
+    }
+}
 fn wide(a: [f32; 2]) -> [f64; 2] {
     a.map(f64::from)
 }
@@ -87,6 +109,11 @@ impl Boxes {
         let made = d.made.get(&id);
         let own = || self.rec(d.owner(id)?)?.dress.as_ref();
         made.or_else(own).map(|x| &**x)
+    }
+    /// What an `offset-path` does to a box, about its corner.
+    pub(crate) fn along(&self, d: &Doc, id: Id) -> Option<M> {
+        let turn = self.worn(d, id)?.turn.as_ref()?;
+        turn.along(wide(d.flow.place(id).size), || around(d, id))
     }
     fn scroll_of(&self, d: &Doc, id: Id) -> (f64, f64) {
         // That of the root is the window's.
@@ -125,7 +152,7 @@ impl Boxes {
             if d.flow.look(at).holds {
                 let turn = self.worn(d, at).and_then(|x| x.turn.clone());
                 if let Some(t) = turn {
-                    let t = t.matrix(wide(place.size));
+                    let t = t.matrix(wide(place.size), || around(d, at));
                     m = m.then([t[0], t[1], t[4], t[5], t[12], t[13]]);
                 }
             }
