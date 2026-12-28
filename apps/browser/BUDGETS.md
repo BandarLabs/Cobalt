@@ -7,10 +7,12 @@ establish current first-paint or page-turn latency.
 ## Clara BW memory check, December 28, 2026
 
 A reader with swap now lets an application map 384 MiB, and one without it
-256 MiB as before. A page of about 800 web components, scrolled for 175
-screens, stays at 220 MiB mapped and 167 MiB resident under the lower limit.
-Before components shared one index of their styles it had ended Browse at the
-first turns.
+256 MiB as before. A page of about 800 web components, turned to its end,
+stays at 220 MiB mapped and 167 MiB resident under the lower limit. Before
+components shared one index of their styles it had ended Browse at the first
+turns. Under the higher limit seven openings of such pages one after another
+came to 285 MiB mapped and 233 MiB resident at most, with 77 MiB still
+available to the reader and nothing swapped out.
 
 ## Clara BW memory check, December 18, 2026
 
