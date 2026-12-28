@@ -564,6 +564,9 @@ pub struct Layer {
     pub apart: bool,
     /// Moves along when the page is scrolled past it.
     pub stick: Option<Stick>,
+    /// The number of what a page may move from one picture to the next, so that
+    /// whoever has a sheet for it finds it again. 0 for all others.
+    pub mover: u32,
 }
 impl Layer {
     /// Nothing happens to what is in such a layer but that it is cut off, so

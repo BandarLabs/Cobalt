@@ -233,9 +233,11 @@ final class PageView: NSView, NSTextInputClient {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for s in sheets.values {
-            var y = 0.0
+            var (x, y) = (0.0, 0.0)
             switch s.way {
             case .page: break
+            // On whole dots, or its letters would swim.
+            case .moved(let right, let down): (x, y) = ((right * unit * dots).rounded() / dots, (down * unit * dots).rounded() / dots)
             case .screen: y = layoutTop
             case .stick(let all):
                 y = all.reduce(0) { $0 + $1.moved(now, now + plan.size.height) } * unit
@@ -243,7 +245,7 @@ final class PageView: NSView, NSTextInputClient {
                 y = seen.minY + ((y - seen.minY) * dots).rounded() / dots
                 if y.magnitude < 0.5 / dots { y = 0 }
             }
-            s.place(y)
+            s.place(y, x)
         }
         for (l, m) in zip(marks, plan.marks) where m.isStill { l.frame = frame(of: m) }
         if !films.all.isEmpty { layFilms() }
@@ -351,7 +353,7 @@ final class PageView: NSView, NSTextInputClient {
     fileprivate func isCovered(_ p: NSPoint) -> Bool {
         guard let plan else { return true }
         for s in sheets.values {
-            let at = CGPoint(x: p.x / unit * plan.scale, y: (p.y - s.down) / unit * plan.scale)
+            let at = CGPoint(x: (p.x - s.across) / unit * plan.scale, y: (p.y - s.down) / unit * plan.scale)
             let row = Int(at.y) / Tile.high
             guard at.y >= 0, let place = sheets.first(where: { $0.value === s })?.key else { continue }
             if tiles[.init(sheet: place, row: row)]?.covers(at) == true { return true }
@@ -686,9 +688,9 @@ private final class SheetLayer: CALayer {
         frameOfIt?.frame = to
         edge = to.origin
     }
-    private(set) var down = 0.0
-    func place(_ y: Double) {
-        down = y
-        position = CGPoint(x: -edge.x, y: y - edge.y)
+    private(set) var down = 0.0, across = 0.0
+    func place(_ y: Double, _ x: Double) {
+        (down, across) = (y, x)
+        position = CGPoint(x: x - edge.x, y: y - edge.y)
     }
 }

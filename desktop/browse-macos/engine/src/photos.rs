@@ -79,9 +79,11 @@ impl Photos {
             Some((i, self.of(address, pixels(to, self.scale))))
         })
     }
-    /// How many have not come yet between two heights of a sheet.
-    pub fn lacks(&self, p: &Plate, range: Range) -> usize {
-        self.between(p, range).filter(|i| i.1.is_none()).count()
+    /// Which have not come yet between two heights of a sheet.
+    pub fn lacks(&self, p: &Plate, range: Range) -> Vec<Rc<str>> {
+        let all = self.between(p, range).filter(|i| i.1.is_none());
+        all.filter_map(|(i, _)| Some(source(&p.scene, i)?.address.clone()))
+            .collect()
     }
     /// Puts them in a sheet, and gives back what was there. That has to go in
     /// again after painting, or no two scenes would be the same.
@@ -106,12 +108,15 @@ pub fn swap(p: &mut Plate, mut all: Vec<(usize, Image)>) -> Vec<(usize, Image)> 
 }
 /// The address of a picture whose pixels are elsewhere.
 pub fn named(s: &Scene, item: usize) -> Option<&str> {
+    Some(&source(s, item)?.address)
+}
+fn source(s: &Scene, item: usize) -> Option<&kobo_paint::scene::Source> {
     if !matches!(s.items[item], Item::Image { .. }) {
         return None;
     }
     // They are in the order of the items.
     let at = s.pictures.binary_search_by_key(&item, |p| p.item).ok()?;
-    Some(&s.pictures[at].address)
+    s.pictures.get(at)
 }
 
 impl View {
@@ -297,7 +302,7 @@ mod tests {
                 address: format!("/{n}").into(),
             });
         }
-        let all = split(&Rc::new(scene), [400.0, 600.0]);
+        let all = split(&Rc::new(scene), [400.0, 600.0], &mut Default::default());
         all.into_iter().next().expect("it has one sheet")
     }
     fn with(all: &[(&str, [u32; 2])]) -> Photos {
@@ -318,10 +323,10 @@ mod tests {
     #[test]
     fn a_sheet_lacks_those_that_are_not_there_in_the_size_it_shows_them() {
         let p = sheet(&[0.0, 100.0, 1000.0]);
-        assert_eq!(with(&[]).lacks(&p, [0.0, 200.0]), 2);
-        assert_eq!(with(&[]).lacks(&p, [900.0, 1100.0]), 1);
+        assert_eq!(with(&[]).lacks(&p, [0.0, 200.0]).len(), 2);
+        assert_eq!(with(&[]).lacks(&p, [900.0, 1100.0]).len(), 1);
         let some = with(&[("/0", [200, 100]), ("/1", [100, 50])]);
-        assert_eq!(some.lacks(&p, [0.0, 200.0]), 1);
+        assert_eq!(some.lacks(&p, [0.0, 200.0]), ["/1".into()]);
     }
     #[test]
     fn a_sheet_is_as_it_was_once_its_pixels_are_out_of_it_again() {

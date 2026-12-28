@@ -130,7 +130,7 @@ struct Plan {
             return min(max(bottom.map { to - $0 } ?? 0, least), 0)
         }
     }
-    enum Way: Equatable { case page, screen, stick([Stick]) }
+    enum Way: Equatable { case page, screen, stick([Stick]), moved(Double, Double) }
     struct Sheet { let id: Int, way: Way, clip: CGRect? }
     enum Go: Equatable { case to(Double), by(Double) }
     /// A place where the wheel may be meant for something else than the page.
@@ -192,6 +192,11 @@ struct Plan {
             guard l.count >= 2, let id = Int(l[0]) else { return nil }
             var way = Way.page
             if l[1] == "screen" { way = .screen }
+            if l[1].hasPrefix("moved:") {
+                let v = l[1].dropFirst(6).split(separator: ",").compactMap { Double($0) }
+                guard v.count == 2, v.allSatisfy({ $0.isFinite && abs($0) < 1e8 }) else { return nil }
+                way = .moved(v[0], v[1])
+            }
             if l[1].hasPrefix("stick:") {
                 way = .stick(l[1].dropFirst(6).split(separator: ";").compactMap { s in
                     let v = s.split(separator: ",").map { Double($0) }

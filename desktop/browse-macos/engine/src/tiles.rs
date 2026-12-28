@@ -6,7 +6,7 @@
 //! one is there it goes on with the old one.
 
 use super::photos::{named, swap, Photos};
-use super::plates::{split, Plate, Way};
+use super::plates::{split, Movers, Plate, Way};
 use super::{say, used, View};
 use crate::wire::Msg;
 use kobo_flow::style::{Overflow, Position};
@@ -40,8 +40,8 @@ struct Have {
     /// Left, top, width and height in dots of its sheet.
     at: [i32; 4],
     mark: u64,
-    /// So many pictures in it have not come yet.
-    lacks: usize,
+    /// The pictures in it that have not come yet.
+    lacks: Vec<Rc<str>>,
     /// The page looks otherwise there now.
     old: bool,
     /// Only in these parts of it, if that is known.
@@ -57,6 +57,8 @@ enum Go {
     By(f32),
 }
 pub struct Tiles {
+    /// What the page moves about, on sheets of their own.
+    movers: Movers,
     /// The window can put tiles together.
     pub on: bool,
     plates: Vec<Plate>,
@@ -94,6 +96,7 @@ impl Default for Tiles {
     fn default() -> Self {
         Tiles {
             on: false,
+            movers: Movers::default(),
             plates: Vec::new(),
             made_of: None,
             have: HashMap::new(),
@@ -135,26 +138,39 @@ impl Tiles {
     }
     /// Whether a tile on the screen was painted without all of its pictures.
     pub fn lacks_some(&self, top: f32) -> bool {
-        if self.have.values().all(|h| h.lacks == 0) {
+        if self.have.values().all(|h| h.lacks.is_empty()) {
             return false;
         }
         self.plates.iter().any(|p| {
             let mut rows = self.rows(p, top, 0.0, 0.0);
-            rows.any(|r| self.have.get(&(p.id, r)).is_some_and(|h| h.lacks > 0))
+            rows.any(|r| {
+                self.have
+                    .get(&(p.id, r))
+                    .is_some_and(|h| !h.lacks.is_empty())
+            })
         })
     }
     /// Has those painted again that would get more of their pictures now.
     pub fn finds_filled(&mut self, photos: &Photos) {
         let scale = self.scale;
-        for (place, h) in self.have.iter_mut().filter(|h| h.1.lacks > 0) {
+        for (place, h) in self.have.iter_mut().filter(|h| !h.1.lacks.is_empty()) {
             let Some(p) = self.plates.iter().find(|p| p.id == place.0) else {
                 continue;
             };
             let row = [place.1, place.1 + 1].map(|r| (r * HIGH) as f32 / scale);
-            if photos.lacks(p, row) < h.lacks {
-                h.old = true;
-                self.rests = false;
+            let still = photos.lacks(p, row);
+            let has_come =
+                |n: &str| h.lacks.iter().any(|l| **l == *n) && !still.iter().any(|l| **l == *n);
+            if !h.lacks.iter().any(|n| has_come(n)) {
+                continue;
             }
+            let waits = h.old && h.news.is_none();
+            let (old, new) = (signed(p, row, &has_come), signed(p, row, &|_| false));
+            let parts = parts_that_differ((&old, &p.bands), (&new, &p.bands), window(h.at, scale));
+            h.news = { parts.filter(|_| h.is_whole && !waits) }
+                .map(|n| all_of(h.news.take().unwrap_or_default(), n));
+            (h.old, h.lacks) = (true, still);
+            self.rests = false;
         }
     }
     /// Has the parts painted again where pictures of these names are: of all
@@ -185,8 +201,7 @@ impl Tiles {
                 if parts.as_ref().is_some_and(Vec::is_empty) {
                     continue;
                 }
-                let is_known = h.is_whole && h.lacks == 0;
-                h.news = { parts.filter(|_| is_known) }
+                h.news = { parts.filter(|_| h.is_whole) }
                     .map(|n| all_of(h.news.take().unwrap_or_default(), n));
                 h.old = true;
                 self.rests = false;
@@ -243,6 +258,19 @@ impl Tiles {
             return Some([0, row * HIGH, wide, HIGH]);
         }
         let [l, t, r, b] = p.sides.map(|v| v * self.scale);
+        // What is moved may be seen from its other end later. It has some more
+        // room, or all of it would be painted again for each thing that comes
+        // to it.
+        if let Way::Moved(_) = p.way {
+            let is_small = r - l <= HIGH as f32 && b - t <= HIGH as f32;
+            let [x, y] = if is_small { [64, 64] } else { [HIGH * 4, HIGH] };
+            let before = |v: f32, by: i32| (v.floor() as i32 - 1).div_euclid(by) * by;
+            let after = |v: f32, by: i32| (v.ceil() as i32 + 1 + by - 1).div_euclid(by) * by;
+            let (l, r) = (before(l, x).max(0), after(r, x));
+            let t = before(t, y).max(row * HIGH);
+            let b = after(b, y).min((row + 1) * HIGH);
+            return (l < r && t < b).then_some([l, t, r - l, b - t]);
+        }
         let (l, r) = (
             (l.floor() as i32 - 1).max(0),
             (r.ceil() as i32 + 1).min(wide),
@@ -322,7 +350,7 @@ impl Tiles {
             }
             (self.size, self.scale) = (size, scale);
         }
-        let new = split(scene, size.map(|s| s as f32));
+        let new = split(scene, size.map(|s| s as f32), &mut self.movers);
         let old = std::mem::replace(&mut self.plates, new);
         let high = HIGH as f32 / scale;
         let mut kept = std::mem::take(&mut self.have);
@@ -339,13 +367,17 @@ impl Tiles {
             };
             let (top, bottom) = (place.1 as f32 * high, (place.1 + 1) as f32 * high);
             let before = std::mem::replace(&mut h.old, true).then(|| h.news.take());
-            if h.is_whole && h.lacks == 0 && before != Some(None) && at == h.at {
-                if !looks_the_same(was, is, top, bottom) {
+            let has_come = |n: &str| news && h.lacks.iter().any(|l| **l == *n);
+            let is_filled = news && !h.lacks.is_empty();
+            if h.is_whole && before != Some(None) && at == h.at && was.is_clear == is.is_clear {
+                if is_filled || !looks_the_same(was, is, top, bottom) {
                     let window = window(at, scale);
-                    let [old, new] = [was, is].map(|p| (&p.scene, &p.bands));
-                    let new = has_same_pictures(was, is, top, bottom)
-                        .then(|| parts_that_differ(old, new, window))
-                        .flatten();
+                    let rows = [top, bottom];
+                    let (a, b) = match !is_filled && has_same_pictures(was, is, top, bottom) {
+                        true => (was.scene.clone(), is.scene.clone()),
+                        false => (signed(was, rows, &has_come), signed(is, rows, &|_| false)),
+                    };
+                    let new = parts_that_differ((&a, &was.bands), (&b, &is.bands), window);
                     h.news = new.map(|n| all_of(before.flatten().unwrap_or_default(), n));
                 } else {
                     h.news = before.flatten();
@@ -355,7 +387,7 @@ impl Tiles {
             }
             h.old = before.is_some()
                 || (at != h.at && is.is_clear && !fits(at, h.at))
-                || (news && h.lacks > 0)
+                || is_filled
                 || !looks_the_same(was, is, top, bottom);
             true
         });
@@ -363,6 +395,24 @@ impl Tiles {
         self.made_of = Some(scene.clone());
         self.rests = false;
     }
+}
+/// A sheet with the names of its pictures in the place of their pixels, so that
+/// it can be told where there are others. Those that are said to be are.
+fn signed(p: &Plate, [top, bottom]: [f32; 2], is_other: &dyn Fn(&str) -> bool) -> Rc<Scene> {
+    let mut scene = p.scene.clone();
+    for i in p.bands.between(top, bottom) {
+        let Some(name) = named(&p.scene, i as usize) else {
+            continue;
+        };
+        let mut sign = name.as_bytes().to_vec();
+        if is_other(name) {
+            sign.push(0);
+        }
+        if let Item::Image { image, .. } = &mut Rc::make_mut(&mut scene).items[i as usize] {
+            image.rgba = sign.into();
+        }
+    }
+    scene
 }
 /// The parts that are in either. Those that lie over each other become one.
 fn all_of(a: Vec<Part>, b: Vec<Part>) -> Vec<Part> {
@@ -463,6 +513,14 @@ struct Holes {
 }
 impl Holes {
     fn of(p: &Plate, at: [i32; 4], scale: f32) -> Holes {
+        // The painter knows no pixels that one can see through. But what is the
+        // same on black and on white hides both.
+        if p.is_clear {
+            return Holes {
+                both: Some([0, 255].map(|v| on_paper(p, v))),
+                parts: vec![[0, 0, at[0] + at[2], at[3]]],
+            };
+        }
         let [top, bottom] = [at[1], at[1] + at[3]].map(|y| y as f32 / scale);
         let films: Vec<usize> = { p.bands.between(top, bottom) }
             .iter()
@@ -537,6 +595,20 @@ impl Holes {
         ("rgba", out)
     }
 }
+/// A sheet with black or white behind it, and in the place of its films.
+fn on_paper(p: &Plate, v: u8) -> Rc<Scene> {
+    let mut scene = p.scene.clone();
+    let s = Rc::make_mut(&mut scene);
+    s.ground = Color([v, v, v, 255]);
+    for i in &mut s.items {
+        if let Item::Fill { brush, .. } = i {
+            if matches!(brush, Brush::Film(..)) {
+                *brush = Brush::Solid(Color([v, v, v, 255]));
+            }
+        }
+    }
+    scene
+}
 /// Makes a pixel that was painted on black one that can be seen through, by
 /// how it looks on white.
 fn see_through(o: &mut [u8], light: &[u8]) {
@@ -578,37 +650,12 @@ fn paint(
             data,
         };
     }
-    // The painter knows no pixels that one can see through. But what is the
-    // same on black and on white paper hides both, and what is as different as
-    // they are hides nothing.
-    let was = p.scene.clone();
-    let [black, white] = [0, 255].map(|v| {
-        p.scene = was.clone();
-        Rc::make_mut(&mut p.scene).ground = Color([v, v, v, 255]);
-        Rc::make_mut(&mut p.scene).items.iter_mut().for_each(|i| {
-            if let Item::Fill { brush, .. } = i {
-                if matches!(brush, Brush::Film(..)) {
-                    *brush = Brush::Solid(Color([v, v, v, 255]));
-                }
-            }
-        });
-        painter.paint(&p.scene, &p.bands, fonts, window).data
-    });
-    p.scene = was;
-    let (w, x) = ((left + wide) as usize, left as usize);
-    let rows = black.chunks_exact(w * 3).zip(white.chunks_exact(w * 3));
+    let holes = Holes::of(p, at, scale);
+    let (_, data) = holes.paint(painter, fonts, p, window, [left, 0, left + wide, high]);
     let row = wide as usize * 4;
-    let mut data = vec![0; row * high as usize];
     // The part that has something in it.
     let (mut l, mut r, mut t, mut b) = (usize::MAX, 0, usize::MAX, 0);
-    for (y, ((dark, light), out)) in rows.zip(data.chunks_exact_mut(row)).enumerate() {
-        let dots = dark[x * 3..]
-            .chunks_exact(3)
-            .zip(light[x * 3..].chunks_exact(3));
-        for ((d, e), o) in dots.zip(out.chunks_exact_mut(4)) {
-            o[..3].copy_from_slice(d);
-            see_through(o, e);
-        }
+    for (y, out) in data.chunks_exact(row).enumerate() {
         let is_there = |o: &[u8]| o[3] > 0;
         if let Some(first) = out.chunks_exact(4).position(is_there) {
             let last = out.chunks_exact(4).rposition(is_there).unwrap_or(first);
@@ -624,7 +671,9 @@ fn paint(
             data: Vec::new(),
         };
     }
-    let is_all = (l, r, t, b) == (0, wide as usize, 0, high as usize);
+    // With its empty edges it can be painted on later, if they are not most.
+    let is_moved = matches!(p.way, Way::Moved(_));
+    let is_all = is_moved || (r - l) * (b - t) * 2 > (wide * high) as usize;
     let data = match is_all {
         true => data,
         false => {
@@ -634,12 +683,15 @@ fn paint(
     };
     Made {
         place,
-        at: [
-            left + l as i32,
-            top + t as i32,
-            (r - l) as i32,
-            (b - t) as i32,
-        ],
+        at: match is_all {
+            true => at,
+            false => [
+                left + l as i32,
+                top + t as i32,
+                (r - l) as i32,
+                (b - t) as i32,
+            ],
+        },
         form: "rgba",
         data,
     }
@@ -859,7 +911,7 @@ impl View {
             self.develops(n, all);
         }
         let lacks = self.photos.lacks(&self.tiles.plates[n], all);
-        if lacks > 0 && !is_seen && self.awaits_pictures() {
+        if !lacks.is_empty() && !is_seen && self.awaits_pictures() {
             return false;
         }
         if self.paints_news(place, n) {
@@ -868,7 +920,6 @@ impl View {
         let plate = &mut self.tiles.plates[n];
         let was = self.photos.put_in(plate, all);
         let made = paint(&mut self.painter, &fonts, plate, place, at, scale);
-        let is_clear = plate.is_clear;
         swap(plate, was);
         let mark = mark(made.form, &made.data);
         let was = self.tiles.have.get(&place);
@@ -881,7 +932,7 @@ impl View {
                 lacks,
                 old: false,
                 news: None,
-                is_whole: made.form == "rgb" || (made.form == "rgba" && !is_clear),
+                is_whole: made.form == "rgb" || (made.form == "rgba" && made.at == at),
             },
         );
         if !is_there {
@@ -916,6 +967,7 @@ impl View {
             match &p.way {
                 Way::Page => sheets.push_str("page"),
                 Way::Screen => sheets.push_str("screen"),
+                Way::Moved([x, y]) => _ = write!(sheets, "moved:{x},{y}"),
                 Way::Stick(all) => {
                     let or = |v: Option<f32>| v.map_or("-".into(), |v| v.to_string());
                     let one = |s: &kobo_paint::scene::Stick| {
@@ -1167,7 +1219,7 @@ mod tests {
             ..Scene::default()
         });
         let (mut painter, fonts) = (Painter::new(), FontBook::new());
-        let all = split(&scene, [8.0, 4.0]).into_iter();
+        let all = split(&scene, [8.0, 4.0], &mut Movers::default()).into_iter();
         all.map(|mut p| paint(&mut painter, &fonts, &mut p, (0, 0), [0, 0, 8, 4], 1.0))
             .collect()
     }
@@ -1222,7 +1274,7 @@ mod tests {
             let have = Have {
                 at: [0, row * HIGH, 80, HIGH],
                 mark: 1,
-                lacks: 0,
+                lacks: Vec::new(),
                 old: false,
                 news: None,
                 is_whole: true,
@@ -1240,6 +1292,54 @@ mod tests {
             (6..=10).contains(&top) && (30..=34).contains(&b),
             "{top} {b}"
         );
+    }
+    #[test]
+    fn what_is_moved_gets_a_sheet_that_is_painted_once() {
+        let scene = |x: f32| {
+            let slid = kobo_paint::scene::Layer {
+                matrix: Some([1.0, 0.0, 0.0, 1.0, x, 3.0]),
+                mover: 9,
+                ..Default::default()
+            };
+            Rc::new(Scene {
+                size: [400.0, 300.0],
+                items: vec![
+                    fill([0.0, 0.0], [400.0, 300.0], RED),
+                    Item::layer(slid),
+                    fill([-20.0, 10.0], [50.0, 50.0], RED),
+                    Item::Pop,
+                    fill([100.0, 0.0], [60.0, 60.0], RED),
+                    fill([0.0, 200.0], [9.0, 9.0], RED),
+                ],
+                ..Scene::default()
+            })
+        };
+        let mut t = Tiles::default();
+        let mut take = |x: f32| {
+            t.takes(&scene(x), [400, 300], 1.0, false);
+            let ways: Vec<Way> = t.plates.iter().map(|p| p.way.clone()).collect();
+            let own = t.plates.get(1).map(|p| (p.id, p.scene.clone(), p.sides));
+            (ways, own)
+        };
+        // Nobody knows yet that it moves.
+        assert_eq!(take(0.0).0, [Way::Page]);
+        let (ways, one) = take(5.0);
+        let Way::Moved([x, y]) = ways[1] else {
+            panic!("{ways:?}");
+        };
+        let (_, sheet, sides) = one.clone().expect("a sheet");
+        assert_eq!([x + sides[0], y + sides[1]], [-15.0, 13.0]);
+        assert_eq!(ways.len(), 2);
+        // It gets below something, which has to be above it from then on.
+        let (ways, two) = take(90.0);
+        assert_eq!(ways.len(), 3);
+        assert_eq!(ways[2], Way::Page);
+        let two = two.expect("a sheet");
+        assert_eq!((two.0, two.2), (one.expect("a sheet").0, sides));
+        assert_eq!(two.1.items, sheet.items);
+        assert_eq!(take(5.0).0.len(), 3);
+        let over = &t.plates[2].scene.items;
+        assert_eq!(over.len(), 1, "{over:?}");
     }
     #[test]
     fn a_sheet_that_gets_shorter_says_which_of_its_tiles_are_gone() {
@@ -1263,7 +1363,7 @@ mod tests {
             let have = Have {
                 at: [0, row * HIGH, 8, HIGH],
                 mark: 1,
-                lacks: 0,
+                lacks: Vec::new(),
                 old: false,
                 news: None,
                 is_whole: false,

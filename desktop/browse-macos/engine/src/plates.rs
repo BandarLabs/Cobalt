@@ -3,12 +3,17 @@
 //! sticks to an edge of it for a while. Each is painted by itself, and the
 //! window slides them over each other without asking the page.
 //!
+//! What a script or a style moves about has a sheet of its own too as long as it
+//! is moved, or a map that is dragged would be painted anew for every step.
+//!
 //! What is painted over something that moves otherwise has to be on a sheet
 //! above it, so there may be more than one that moves with the page.
 
 use kobo_paint::raster::Bands;
 use kobo_paint::scene::{near, Brush, Item, Layer, Rect, Run, Scene, Source, Stick};
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// From the left, the top, the right and the bottom edge, in CSS pixels.
 pub type Sides = [f32; 4];
@@ -21,6 +26,8 @@ pub enum Way {
     Screen,
     /// With the page, and further as each of these says.
     Stick(Vec<Stick>),
+    /// With the page, so far to the right and down from there.
+    Moved([f32; 2]),
 }
 impl Way {
     /// How far down from its own place it is on a screen, before the page as
@@ -28,6 +35,7 @@ impl Way {
     pub fn moved(&self, top: f32, bottom: f32) -> f32 {
         match self {
             Way::Page => 0.0,
+            Way::Moved(by) => by[1],
             Way::Screen => top,
             Way::Stick(all) => all.iter().map(|s| s.moved(top, bottom)).sum(),
         }
@@ -48,10 +56,123 @@ pub struct Plate {
 }
 /// More than this do not stick: a table may have a thousand cells that do.
 const MOST_STUCK: usize = 40;
+/// More than this are not moved by themselves.
+const MOST_MOVED: usize = 48;
+/// What rests for so long goes back to the page when that is painted.
+const MOVES: Duration = Duration::from_secs(20);
+/// So much is left free to the left of and above what is moved, in CSS pixels,
+/// for what may still come to it there. Nothing is kept of what is empty.
+const FREE: f32 = 1024.0;
+/// Nothing wider than so many windows gets a sheet for itself.
+const WIDEST: f32 = 3.0;
 /// So many rectangles of a sheet are told apart when something is put above it.
 const MOST_RECTS: usize = 48;
 
+/// What was seen to move.
+struct Mover {
+    /// Tells its sheet from others.
+    id: u32,
+    by: [f32; 2],
+    /// When it was somewhere else last.
+    since: Option<Instant>,
+    /// Where on the page it has been since it began to move.
+    been: Sides,
+    /// What of its layer is at the corner of its sheet.
+    corner: Option<[f32; 2]>,
+    /// It is there in this scene.
+    is_there: bool,
+}
+/// All that a page has moved lately, by its numbers in the scene.
+#[derive(Default)]
+pub struct Movers {
+    all: HashMap<u32, Mover>,
+    count: u32,
+}
+impl Movers {
+    /// Looks at where a scene has them, and says which have sheets of their
+    /// own.
+    fn look(&mut self, scene: &Scene, ends: &[usize], view: [f32; 2]) -> Vec<bool> {
+        let mut out = vec![false; scene.items.len()];
+        self.all.values_mut().for_each(|m| m.is_there = false);
+        let now = Instant::now();
+        let mut count = 0;
+        for (i, item) in scene.items.iter().enumerate() {
+            let Item::Push(l) = item else { continue };
+            let Some(by) = is_slid(l).filter(|_| l.mover > 0) else {
+                continue;
+            };
+            let next = &mut self.count;
+            let m = self.all.entry(l.mover).or_insert_with(|| {
+                *next = (*next + 1) % 60_000;
+                Mover {
+                    id: 30_000 + *next,
+                    by,
+                    since: None,
+                    been: NOWHERE,
+                    corner: None,
+                    is_there: true,
+                }
+            });
+            m.is_there = true;
+            if m.by != by {
+                (m.by, m.since) = (by, Some(now));
+            }
+            if m.since.is_none_or(|t| now - t > MOVES) {
+                (m.since, m.been, m.corner) = (None, NOWHERE, None);
+                continue;
+            }
+            let own = &scene.items[i + 1..ends[i].min(scene.items.len())];
+            let s = reach(own);
+            let is_wide = s[2] - s[0] > view[0] * WIDEST;
+            if count < MOST_MOVED && s[0] < s[2] && s[1] < s[3] && !is_wide && are_free(l, own) {
+                out[i] = true;
+                count += 1;
+            }
+        }
+        self.all.retain(|_, m| m.is_there);
+        out
+    }
+}
+/// How far a layer is moved that is otherwise as it is, but for its edges and
+/// how much is seen through it.
+fn is_slid(l: &Layer) -> Option<[f32; 2]> {
+    let mut rest = l.clone();
+    (rest.matrix, rest.opacity, rest.clip, rest.mover) = (None, None, None, 0);
+    rest.apart = false;
+    if rest != Layer::default() {
+        return None;
+    }
+    match l.matrix {
+        None => Some([0.0; 2]),
+        Some([1.0, 0.0, 0.0, 1.0, x, y]) => Some([x, y]),
+        Some(_) => None,
+    }
+}
+/// Whether all that is in a layer looks the same whatever is behind it. What
+/// mixes with other things may do so within a layer that keeps to itself.
+fn are_free(around: &Layer, own: &[Item]) -> bool {
+    let mut apart = vec![around.apart];
+    own.iter().all(|i| match i {
+        Item::Glass { .. } => false,
+        Item::Fill { brush, .. } => !matches!(brush, Brush::Film(..)),
+        Item::Push(l) => {
+            let is_in = apart.last() == Some(&true);
+            apart.push(is_in || l.apart);
+            l.stick.is_none() && (is_in || l.blend == kobo_paint::raster::Blend::Normal)
+        }
+        Item::Pop => {
+            apart.pop();
+            true
+        }
+        _ => true,
+    })
+}
+
 struct Making {
+    /// Its number, for what is moved by itself.
+    id: Option<u32>,
+    /// Where on its sheet it is, if that is not where it is on the page.
+    own: Option<Sides>,
     way: Way,
     clip: Option<Sides>,
     items: Vec<Item>,
@@ -63,6 +184,8 @@ struct Making {
 impl Making {
     fn new(way: Way, clip: Option<Sides>) -> Self {
         Making {
+            id: None,
+            own: None,
             way,
             clip,
             items: Vec::new(),
@@ -87,7 +210,8 @@ impl Making {
         self.rects.iter().any(|r| {
             let mut r = *r;
             match &self.way {
-                Way::Page => {}
+                // Its rectangles are where it has been.
+                Way::Page | Way::Moved(_) => {}
                 Way::Screen => r[3] += far,
                 Way::Stick(all) => {
                     for s in all {
@@ -105,11 +229,14 @@ struct Split<'a> {
     scene: &'a Scene,
     /// The end of the layer that begins at each place.
     ends: Vec<usize>,
-    /// How many layers before each place stick.
-    sticks: Vec<u32>,
+    /// How many layers before each place stick, and how many are moved.
+    sticks: Vec<[u32; 2]>,
+    /// Whether a layer that begins there is one that is moved.
+    moves: Vec<bool>,
+    movers: &'a mut Movers,
     /// The address of the picture at each place, for those that have one.
-    named: std::collections::HashMap<usize, Rc<str>>,
-    named_fixed: std::collections::HashMap<usize, Rc<str>>,
+    named: HashMap<usize, Rc<str>>,
+    named_fixed: HashMap<usize, Rc<str>>,
     all: Vec<Making>,
     /// How much of what stays in its place was dealt with.
     next: usize,
@@ -118,10 +245,12 @@ struct Split<'a> {
 }
 
 /// `view` is the size of the window.
-pub fn split(scene: &Rc<Scene>, view: [f32; 2]) -> Vec<Plate> {
+pub fn split(scene: &Rc<Scene>, view: [f32; 2], movers: &mut Movers) -> Vec<Plate> {
+    let ends = ends(&scene.items);
+    let moves = movers.look(scene, &ends, view);
     let sticks = |i: &Item| matches!(i, Item::Push(l) if l.stick.is_some()) || is_clear(i);
     let page = [0.0, 0.0, view[0].max(scene.size[0]), scene.size[1]];
-    if scene.fixed.is_empty() && !scene.items.iter().any(sticks) {
+    if scene.fixed.is_empty() && !scene.items.iter().any(sticks) && !moves.contains(&true) {
         return vec![Plate {
             id: 0,
             way: Way::Page,
@@ -138,7 +267,9 @@ pub fn split(scene: &Rc<Scene>, view: [f32; 2]) -> Vec<Plate> {
     };
     let mut s = Split {
         scene,
-        ends: ends(&scene.items),
+        ends,
+        moves,
+        movers,
         sticks: Vec::with_capacity(scene.items.len() + 1),
         named: named(false),
         named_fixed: named(true),
@@ -147,15 +278,18 @@ pub fn split(scene: &Rc<Scene>, view: [f32; 2]) -> Vec<Plate> {
         view,
         far: (scene.size[1] - view[1]).max(0.0),
     };
-    let mut count = 0;
-    s.sticks.push(0);
-    for i in &scene.items {
-        count += u32::from(sticks(i));
+    let mut count = [0; 2];
+    s.sticks.push(count);
+    for (i, moves) in scene.items.iter().zip(&s.moves) {
+        count = [
+            count[0] + u32::from(sticks(i)),
+            count[1] + u32::from(*moves),
+        ];
         s.sticks.push(count);
     }
-    s.walk(0, scene.items.len(), &mut Vec::new(), None);
+    s.walk(0, scene.items.len(), &mut Vec::new(), None, [0.0; 2]);
     s.fixed_before(usize::MAX);
-    let mut counts = [0; 3];
+    let mut counts = [0; 4];
     let made = s.all.into_iter().enumerate();
     made.filter(|(n, m)| *n == 0 || !m.items.is_empty())
         .map(|(n, mut m)| {
@@ -164,11 +298,13 @@ pub fn split(scene: &Rc<Scene>, view: [f32; 2]) -> Vec<Plate> {
                 Way::Page => 0,
                 Way::Screen => 1,
                 Way::Stick(_) => 2,
+                Way::Moved(_) => 3,
             };
-            let id = kind as u32 * 10_000 + counts[kind];
+            let id = m.id.unwrap_or(kind as u32 * 10_000 + counts[kind]);
             counts[kind] += 1;
             let sides = match n {
                 0 => page,
+                _ if m.own.is_some() => m.own.unwrap_or(NOWHERE),
                 _ => m.rects.iter().copied().fold(NOWHERE, both),
             };
             if n > 0 {
@@ -196,7 +332,15 @@ pub fn split(scene: &Rc<Scene>, view: [f32; 2]) -> Vec<Plate> {
 
 impl Split<'_> {
     /// Goes over what is within some layers and nothing else.
-    fn walk(&mut self, from: usize, to: usize, within: &mut Vec<usize>, clip: Option<Sides>) {
+    /// They move it so far.
+    fn walk(
+        &mut self,
+        from: usize,
+        to: usize,
+        within: &mut Vec<usize>,
+        clip: Option<Sides>,
+        by: [f32; 2],
+    ) {
         let scene = self.scene;
         let mut i = from;
         while i < to {
@@ -212,7 +356,31 @@ impl Split<'_> {
             };
             let end = self.ends[i].min(to);
             let after = (end + 1).min(to);
-            let has_stuck = self.sticks[end] > self.sticks[i];
+            let [has_stuck, has_moved] = [0, 1].map(|k| self.sticks[end][k] > self.sticks[i][k]);
+            let is_square = l.clip.as_ref().is_none_or(|c| c.radii == [[0.0; 2]; 4]);
+            if self.moves[i] {
+                self.slide(i, after, clip, by);
+                i = after;
+                continue;
+            }
+            // Among what stands somewhere else than it was put there may be
+            // something that moves, but nothing that sticks to the screen.
+            let slid = is_slid(l).filter(|_| {
+                has_moved && !has_stuck && is_square && l.opacity.is_none_or(|o| o >= 1.0)
+            });
+            if let Some(s) = slid {
+                let by = [by[0] + s[0], by[1] + s[1]];
+                let own = l.clip.as_ref().map(|c| moved(sides(&c.rect), by));
+                let clip = match (clip, own) {
+                    (Some(a), Some(b)) => Some(within_both(a, b)),
+                    (a, b) => a.or(b),
+                };
+                within.push(i);
+                self.walk(i + 1, end, within, clip, by);
+                within.pop();
+                i = after;
+                continue;
+            }
             let stuck = self.all.iter().filter(|m| matches!(m.way, Way::Stick(_)));
             if !has_stuck || stuck.count() >= MOST_STUCK {
                 self.put(i, after, within);
@@ -225,7 +393,7 @@ impl Split<'_> {
                     (a, b) => a.or(b),
                 };
                 within.push(i);
-                self.walk(i + 1, end, within, clip);
+                self.walk(i + 1, end, within, clip, by);
                 within.pop();
             } else {
                 self.put(i, after, within);
@@ -253,9 +421,10 @@ impl Split<'_> {
         let is_alone = from + 1 == to && is_clear(&self.scene.items[from]);
         if self.all.len() > 1 || is_alone {
             let mut s = reach(&self.scene.items[from..to]);
-            for w in within {
+            for w in within.iter().rev() {
                 if let Item::Push(l) = &self.scene.items[*w] {
                     s = l.clip.map_or(s, |c| within_both(s, sides(&c.rect)));
+                    s = l.matrix.map_or(s, |m| moved(s, [m[4], m[5]]));
                 }
             }
             if s[0] >= s[2] || s[1] >= s[3] {
@@ -296,6 +465,58 @@ impl Split<'_> {
             }
             to_it.items.push(scene.items[i].clone());
         }
+    }
+    /// Puts something that is moved on a sheet for itself.
+    fn slide(&mut self, from: usize, to: usize, clip: Option<Sides>, by: [f32; 2]) {
+        let scene = self.scene;
+        let Item::Push(l) = &scene.items[from] else {
+            return;
+        };
+        let Some(m) = self.movers.all.get_mut(&l.mover) else {
+            return;
+        };
+        let mut layer = (**l).clone();
+        (layer.matrix, layer.mover) = (None, 0);
+        let s = seen(&layer, reach(&scene.items[from + 1..to]));
+        if s[0] >= s[2] || s[1] >= s[3] {
+            return;
+        }
+        // Its sheet begins somewhere before it, and still does when more has
+        // come to it, as long as there is room.
+        let fits = |c: &[f32; 2]| {
+            let [x, y] = [s[0] - c[0], s[1] - c[1]];
+            x >= 0.0 && y >= 0.0 && x <= FREE * 3.0 && y <= FREE * 3.0
+        };
+        let corner = m.corner.filter(fits);
+        let corner = corner.unwrap_or_else(|| [s[0], s[1]].map(|v| (v - FREE).floor()));
+        m.corner = Some(corner);
+        let all = [by[0] + m.by[0], by[1] + m.by[1]];
+        let mut now = moved(s, all);
+        if let Some(c) = clip {
+            now = within_both(now, c);
+        }
+        if now[0] < now[2] && now[1] < now[3] {
+            m.been = both(m.been, now);
+        }
+        let mut sheet = Making::new(Way::Moved([all[0] + corner[0], all[1] + corner[1]]), clip);
+        sheet.id = Some(m.id);
+        sheet.own = Some(moved(s, corner.map(|c| -c)));
+        sheet.touches(m.been);
+        layer.matrix = Some([1.0, 0.0, 0.0, 1.0, -corner[0], -corner[1]]);
+        for i in from..to {
+            if let Some(address) = self.named.get(&i) {
+                sheet.pictures.push(Source {
+                    item: sheet.items.len(),
+                    fixed: false,
+                    address: address.clone(),
+                });
+            }
+            sheet.items.push(match i == from {
+                true => Item::layer(layer.clone()),
+                false => scene.items[i].clone(),
+            });
+        }
+        self.all.push(sheet);
     }
     fn stick(&mut self, from: usize, to: usize, s: Stick, clip: Option<Sides>) {
         let way = Way::Stick(vec![s]);

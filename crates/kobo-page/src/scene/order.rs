@@ -338,6 +338,11 @@ impl Painter<'_, '_> {
             l.opacity = (e.opacity < 1.0).then_some(e.opacity);
             l.matrix = moved.matrix;
             l.lean = moved.lean;
+            #[cfg(feature = "movement")]
+            if self.depth == 0 && e.transform.is_some() && e.glass.is_none() {
+                let k = self.d.key(self.vm, id).filter(|_| self.on == 0);
+                l.mover = k.filter(|k| k.1 == 0).map_or(0, |k| k.0.raw());
+            }
             l.filter = e.filter;
             l.tint.clone_from(&e.tint);
             l.blend = e.blend;
