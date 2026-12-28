@@ -104,6 +104,10 @@ pub(super) struct Moving {
     /// Something in view is on its way.
     is_active: bool,
     is_resting: bool,
+    /// The state of the page when it was painted last, moved on with each frame
+    /// that made nothing but the layers of these other ones.
+    painted: Option<(u64, u64, (u64, u32, u32))>,
+    since: Vec<Key>,
 }
 impl Moving {
     pub fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
@@ -141,6 +145,40 @@ pub fn met(vm: &mut Vm, k: Key) {
         m.watched.insert(k, None);
         m.new.push(k);
     }
+}
+
+/// The page has been put together as it is now.
+#[cfg(feature = "movement")]
+pub fn painted(vm: &mut Vm) {
+    let now = state(vm);
+    let m = all(vm);
+    m.painted = Some(now);
+    m.since.clear();
+}
+/// What has moved since then, if that is all that is different.
+#[cfg(feature = "movement")]
+pub fn only_layers(vm: &mut Vm) -> Option<Vec<Key>> {
+    let now = state(vm);
+    let m = all(vm);
+    (m.painted == Some(now) && !m.since.is_empty()).then(|| m.since.clone())
+}
+/// Whether something is laid over the rules of an element or a part of it.
+#[cfg(feature = "movement")]
+pub fn is_moved(p: &Page, k: Key) -> bool {
+    let shown = p
+        .part_ref::<Motions>()
+        .and_then(|m| m.moving.shown.get(&k.0));
+    shown.is_some_and(|all| all.iter().any(|s| s.0 == k.1))
+}
+/// Whether two blocks for one element differ in nothing but how the whole of it
+/// is moved and faded.
+fn differ_in_layers(a: &[Decl], b: &[Decl]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a == b
+                || a.name == b.name
+                    && matches!(&a.name, Name::Long(p) if ids(|i| i.layers.contains(p)))
+        })
 }
 
 // ---- Transitions ----
@@ -612,14 +650,24 @@ fn shared(list: Vec<Decl>) -> SharedBlock {
 /// Puts new blocks in the place of the old ones.
 fn lay(vm: &mut Vm, mut next: HashMap<(Key, bool), Vec<Decl>>) {
     let mut stirred: Vec<NodeId> = Vec::new();
+    let was = state(vm);
+    // Those of which only the layer is another one, as long as that is all.
+    let mut layers = Some(Vec::new());
     let shown = &mut all(vm).shown;
     shown.retain(|n, own| {
         own.retain_mut(|(which, block, passing)| {
             let Some(list) = next.remove(&((*n, *which), *passing)) else {
                 stirred.push(*n);
+                layers = None;
                 return false;
             };
             if block.borrow().list != list {
+                if !differ_in_layers(&block.borrow().list, &list) {
+                    layers = None;
+                }
+                if let Some(l) = &mut layers {
+                    l.push((*n, *which));
+                }
                 // Another block, as rules that are the same are taken to say
                 // the same.
                 *block = shared(list);
@@ -630,6 +678,7 @@ fn lay(vm: &mut Vm, mut next: HashMap<(Key, bool), Vec<Decl>>) {
         !own.is_empty()
     });
     for (((n, which), passing), list) in next {
+        layers = None;
         let own = shown.entry(n).or_default();
         own.push((which, shared(list), passing));
         own.sort_by_key(|s| (s.0, s.2));
@@ -639,6 +688,17 @@ fn lay(vm: &mut Vm, mut next: HashMap<(Key, bool), Vec<Decl>>) {
     stirred.dedup();
     if !stirred.is_empty() {
         crate::boxes::restyled(page(vm), &stirred);
+        let now = state(vm);
+        let m = all(vm);
+        match layers.filter(|_| m.painted == Some(was)) {
+            Some(own) => {
+                m.painted = Some(now);
+                m.since.extend(own);
+                m.since.sort_unstable();
+                m.since.dedup();
+            }
+            None => m.painted = None,
+        }
     }
 }
 

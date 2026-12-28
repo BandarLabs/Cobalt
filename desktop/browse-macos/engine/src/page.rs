@@ -990,7 +990,10 @@ impl View {
             self.looked = start;
             self.version = version;
             let news = self.p.pictures().0;
-            let scene = self.p.scene();
+            // Nothing but what moves is made anew while that is all there is.
+            let moved = self.scene.clone().filter(|_| !asked && !news);
+            let moved = moved.and_then(|last| self.p.scene_after(&last));
+            let scene = moved.or_else(|| self.p.scene());
             self.numbers.layout += used() - before;
             self.took = start.elapsed();
             if let Some(scene) = scene {

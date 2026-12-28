@@ -266,6 +266,8 @@ impl Painter<'_, '_> {
             self.push(Item::Pop);
         }
         if let Some(l) = layer {
+            #[cfg(feature = "movement")]
+            self.keep_layer(id);
             self.push(Item::layer(l));
             self.work.push(Work::End(self.floor, self.stick));
             self.stick = stick.or(self.stick);
@@ -324,7 +326,7 @@ impl Painter<'_, '_> {
         Some(hold.on_page())
     }
     /// What is painted as one because of how it is changed as a whole.
-    fn layer(&mut self, id: Id, skin: &Skin, moved: Moved) -> Option<Layer> {
+    pub(super) fn layer(&mut self, id: Id, skin: &Skin, moved: Moved) -> Option<Layer> {
         let e = skin.effects.as_ref();
         if e.is_none() && moved.matrix.is_none() && skin.mask.is_empty() && skin.stencil.is_none() {
             return None;

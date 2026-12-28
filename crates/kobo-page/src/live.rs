@@ -1261,6 +1261,18 @@ impl LivePage {
         crate::image::hurry(&mut self.vm);
         Some(std::rc::Rc::new(scene))
     }
+    /// The page after `last`, which has to be what [`LivePage::scene`] or this
+    /// gave last. `None` if more is different than how a few boxes are moved or
+    /// faded as a whole: then the page has to be put together again.
+    #[cfg(feature = "movement")]
+    pub fn scene_after(
+        &mut self,
+        last: &kobo_paint::Scene,
+    ) -> Option<std::rc::Rc<kobo_paint::Scene>> {
+        let fonts = self.page().options.book.clone()?;
+        let scene = crate::scene::again::again(&mut self.vm, &fonts, last)?;
+        Some(std::rc::Rc::new(scene))
+    }
     /// The same for a program that may have something better to do. Once `over`
     /// says yes there is no scene, and the rest is left for the next time.
     pub fn scene_unless(

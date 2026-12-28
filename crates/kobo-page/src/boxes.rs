@@ -253,6 +253,12 @@ impl Boxes {
     pub fn id(&self, n: NodeId) -> Option<Id> {
         self.rec(n)?.id
     }
+    #[cfg(feature = "movement")]
+    pub fn with_parts(&self, n: NodeId) -> [Option<Id>; 3] {
+        let r = self.rec(n);
+        let [before, after, _] = r.map_or([None; 3], Rec::made);
+        [r.and_then(|r| r.id), before, after]
+    }
     pub fn scrolled_by(&self, n: NodeId) -> [f32; 2] {
         let (x, y) = self.scrolls.get(&n).copied().unwrap_or_default();
         [x as f32, y as f32]

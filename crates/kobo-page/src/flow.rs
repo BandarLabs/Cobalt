@@ -119,6 +119,12 @@ impl<'a> Shown<'a> {
     pub fn box_of(self, n: NodeId) -> Option<Id> {
         self.boxes.id(n)
     }
+    /// The box of an element and those that styles put before and after what
+    /// is in it.
+    #[cfg(feature = "movement")]
+    pub fn boxes_of(self, n: NodeId) -> [Option<Id>; 3] {
+        self.boxes.with_parts(n)
+    }
     /// What is in a box, in the order of the page: elements, text and what
     /// the styles add. Those of a parent without a box stand in its place.
     pub fn kids(self, id: Id) -> &'a [Id] {

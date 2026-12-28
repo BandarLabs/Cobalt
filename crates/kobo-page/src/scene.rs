@@ -5,6 +5,8 @@
 //! [`Scene`]: a flat list of things to paint, the lowest first. Nothing is
 //! drawn here, and no picture is decoded before it is on the screen.
 
+#[cfg(feature = "movement")]
+pub mod again;
 pub mod boxes;
 pub mod controls;
 pub mod depth;
@@ -94,6 +96,9 @@ pub struct Painter<'a, 'v> {
     /// How many frames it is in.
     depth: u32,
     doc: NodeId,
+    /// The layers of what is on its way.
+    #[cfg(feature = "movement")]
+    layers: HashMap<crate::css::cascade::Key, again::At>,
 }
 
 /// All that is painted of a page. `None` without a layout, and once whoever
@@ -106,7 +111,21 @@ pub fn scene(vm: &mut Vm, fonts: &FontBook) -> Option<Scene> {
         let [w, h] = d.view();
         let size = [size[0].max(w), size[1].max(h)];
         let mut p = Painter::new(vm, tree, d, fonts, size, 0);
-        p.run().then(|| p.done())
+        if !p.run() {
+            return None;
+        }
+        #[cfg(feature = "movement")]
+        {
+            // The buttons on films are told apart by what is around them.
+            let layers = std::mem::take(&mut p.layers);
+            let layers = if p.films.is_empty() {
+                layers
+            } else {
+                HashMap::new()
+            };
+            again::made(p.vm, layers);
+        }
+        Some(p.done())
     })?
 }
 
@@ -156,6 +175,8 @@ impl<'a, 'v> Painter<'a, 'v> {
             named: None,
             depth,
             doc,
+            #[cfg(feature = "movement")]
+            layers: HashMap::new(),
         }
     }
     fn done(mut self) -> Scene {

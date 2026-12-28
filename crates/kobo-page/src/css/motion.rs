@@ -10,6 +10,8 @@
 
 mod moving;
 
+#[cfg(feature = "movement")]
+pub use moving::{is_moved, only_layers, painted};
 pub use moving::{is_moving, is_on, met, remember, sample, Stops};
 
 use super::between::Easing;
@@ -43,6 +45,8 @@ struct Ids {
     own_pace: u16,
     opacity: u16,
     visibility: u16,
+    /// Those that move or fade a box as a whole.
+    layers: Vec<u16>,
 }
 fn ids<R>(f: impl FnOnce(&Ids) -> R) -> R {
     thread_local! {
@@ -68,6 +72,7 @@ fn ids<R>(f: impl FnOnce(&Ids) -> R) -> R {
             own_pace: props::id("animation-timing-function"),
             opacity: props::id("opacity"),
             visibility: props::id("visibility"),
+            layers: longs(&["transform", "translate", "rotate", "scale", "opacity"]),
         };
     }
     IDS.with(f)
