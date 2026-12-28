@@ -263,11 +263,12 @@ fn is_list(vm: &mut Vm, id: u32) -> bool {
         _ => true,
     }
 }
-/// The rules in a list, or in `@keyframes`, which is a list itself.
-pub fn rules_of(t: &Thing) -> Option<Rules> {
+/// Looks into the rules in a list, or in `@keyframes`, which is a list itself.
+/// A script asks for one after the other of thousands, so they are not copied.
+pub fn in_rules<R>(t: &Thing, f: impl FnOnce(&Rules) -> R) -> Option<R> {
     Some(match t {
-        Thing::SheetRules(s) => s.rules().clone(),
-        Thing::RuleRules(r) | Thing::Rule(r) => r.what.rules()?.borrow().clone(),
+        Thing::SheetRules(s) => f(&s.rules()),
+        Thing::RuleRules(r) | Thing::Rule(r) => f(&r.what.rules()?.borrow()),
         _ => return None,
     })
 }
@@ -277,11 +278,11 @@ fn length(vm: &mut Vm, id: u32) -> usize {
     }
     match at(vm, id) {
         Some(t @ (Thing::Inline(_) | Thing::Style(_) | Thing::Computed(..))) => {
-            super::style::names(vm, &t).len()
+            super::style::count_names(vm, &t)
         }
         Some(Thing::Media(m, _)) => m.borrow().len(),
         Some(Thing::SheetList(n)) => super::sheets::listed(vm, n).len(),
-        Some(t) => rules_of(&t).map_or(0, |r| r.len()),
+        Some(t) => in_rules(&t, Vec::len).unwrap_or(0),
         None => 0,
     }
 }
@@ -302,8 +303,8 @@ fn get(vm: &mut Vm, _: Obj, id: u32, key: Atom) -> Res<Option<Prop>> {
 pub fn item(vm: &mut Vm, t: &Thing, i: usize) -> Option<Value> {
     match t {
         Thing::Inline(_) | Thing::Style(_) | Thing::Computed(..) => {
-            let names = super::style::names(vm, t);
-            names.get(i).map(|n| vm.new_str(n))
+            let name = super::style::nth_name(vm, t, i)?;
+            Some(vm.new_str(&name))
         }
         Thing::Media(m, _) => {
             let text = m.borrow().get(i).map(Query::text)?;
@@ -314,7 +315,7 @@ pub fn item(vm: &mut Vm, t: &Thing, i: usize) -> Option<Value> {
             Some(super::cssom::sheet_object(vm, &s))
         }
         t => {
-            let r = rules_of(t)?.get(i).cloned()?;
+            let r = in_rules(t, |all| all.get(i).cloned())??;
             Some(super::cssom::rule_object(vm, &r))
         }
     }

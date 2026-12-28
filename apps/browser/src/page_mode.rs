@@ -31,6 +31,20 @@ pub(crate) fn frame(
     address: &str,
     typing: bool,
 ) -> ScreenBuilder {
+    let builder = around(title, page, pages, address, typing);
+    let picture = TilePicture::new(HANDLE, width, height);
+    if width > 1 {
+        // Under a keyboard too, where it is only cut off. In the margins of
+        // prose it would be made smaller, which takes the reader longer for
+        // each letter than all else on the screen.
+        builder.full_bleed_picture(picture, 500)
+    } else {
+        builder.unframed_picture(picture, 500)
+    }
+}
+
+/// The same without the page itself.
+fn around(title: &str, page: usize, pages: usize, address: &str, typing: bool) -> ScreenBuilder {
     let builder =
         ScreenBuilder::new("browser-painted-page").top_bar(format!("{}/{pages} {title}", page + 1));
     let builder = if typing {
@@ -43,7 +57,7 @@ pub(crate) fn frame(
     // The transport row comes from the browser's own chrome, which replaces
     // whatever this screen sets here; setting one as well is a bar silently
     // lost to the other.
-    let builder = builder
+    builder
         .reading(true)
         .page_turns("previous-page", "next-page")
         .page_position(
@@ -51,13 +65,23 @@ pub(crate) fn frame(
             u16::try_from(pages.max(1)).unwrap_or(u16::MAX),
         )
         .field("edit-address", address, "Search or enter address")
-        .field_kind(kobo_sdk::FieldKind::Address);
-    let picture = TilePicture::new(HANDLE, width, height);
-    if width > 1 && !typing {
-        builder.full_bleed_picture(picture, 500)
-    } else {
-        builder.unframed_picture(picture, 500)
-    }
+        .field_kind(kobo_sdk::FieldKind::Address)
+}
+
+/// How much of a page of this size is seen above a keyboard. For that it is
+/// put where it takes what is left and no more.
+pub(crate) fn height_over(
+    keyboard: &Keyboard,
+    (width, height): (u32, u32),
+    metrics: &DisplayMetrics,
+) -> Option<u32> {
+    let bars =
+        around("", 0, 1, "", true).unframed_picture(TilePicture::new(HANDLE, width, height), 500);
+    let preview =
+        crate::browser_chrome::address_keys(crate::browser_chrome::toolbar(bars, 100, true))
+            .keyboard(keyboard, "Go")
+            .build();
+    height_on(&preview, metrics)
 }
 
 /// What the runtime draws around a screen. A page that is read has no strip
@@ -425,18 +449,11 @@ impl PageMode {
         self.page = self.view.page_at(top);
     }
     fn visible_height(&self, keyboard: Option<&Keyboard>) -> u32 {
-        let (width, height) = self.viewport;
+        let (_, height) = self.viewport;
         let Some(keyboard) = keyboard else {
             return height;
         };
-        let preview = crate::browser_chrome::address_keys(crate::browser_chrome::toolbar(
-            frame("", width, height, 0, 1, "", true),
-            100,
-            true,
-        ))
-        .keyboard(keyboard, "Go")
-        .build();
-        height_on(&preview, &self.metrics).map_or(1, |room| {
+        height_over(keyboard, self.viewport, &self.metrics).map_or(1, |room| {
             if self.scroll_top.is_some() {
                 return room.min(height).max(1);
             }

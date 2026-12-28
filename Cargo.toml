@@ -52,6 +52,7 @@ members = [
     "crates/kobo-sidekickd",
     "crates/kobo-sim",
     "crates/kobo-smoke",
+    "crates/kobo-spare",
     "crates/kobo-tap",
     "crates/kobo-ui",
     "crates/kobo-guard",

@@ -406,7 +406,8 @@ pub fn rules_of(vm: &mut Vm, root: NodeId) -> Rc<[Rc<Index>]> {
     let mut all = sheets::listed(vm, root);
     all.extend(sheets::adopted(vm, root));
     let s = styles(vm);
-    let t = Tree::new(&all, &screen, &mut s.pseudos);
+    let t = s.tree_for(&all, size);
+    let t = t.unwrap_or_else(|| Tree::new(&all, &screen, &mut s.pseudos));
     let shared = t.shared.clone();
     s.trees.insert(root, t);
     s.questions = None;
@@ -1231,7 +1232,11 @@ impl<'a> Catch<'a> {
             let Some(mut t) = s.trees.remove(&root) else {
                 continue;
             };
-            turns.push((root, t.renew(&all, &screen, &mut s.pseudos)));
+            let turn = match s.tree_for(&all, (screen.width, screen.height)) {
+                Some(same) => t.turn_to(same),
+                None => t.renew(&all, &screen, &mut s.pseudos),
+            };
+            turns.push((root, turn));
             let shared = t.shared.clone();
             s.trees.insert(root, t);
             hear_of_containers(vm, &shared);
@@ -2165,6 +2170,113 @@ mod tests {
                     s.borderTopWidth, s.getPropertyValue('--v'), b.content, b.height,
                     e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight].join(' ')) }
             return out.join('\\n') }";
+
+    fn page_of(code: &str) -> LivePage {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read("<!DOCTYPE html><body>");
+        p.end();
+        p.eval(code).expect("it runs");
+        p
+    }
+    /// How many trees have rules, and how many indexes there are for them.
+    fn indexes(p: &mut LivePage) -> (usize, usize) {
+        let s = super::styles(&mut p.vm);
+        let mut all: Vec<_> = { s.trees.values() }
+            .flat_map(|t| &t.runs)
+            .map(Rc::as_ptr)
+            .collect();
+        let trees = s.trees.values().filter(|t| !t.runs.is_empty()).count();
+        all.sort_unstable();
+        all.dedup();
+        (trees, all.len())
+    }
+    const COMPONENTS: &str = "
+        var one = new CSSStyleSheet(), two = new CSSStyleSheet();
+        one.replaceSync('b{color:rgb(1,0,0)} @layer x{b{width:1px;display:block}}');
+        two.replaceSync('b{color:rgb(2,0,0)}');
+        var all = [], see = () => all.map(r => getComputedStyle(r.querySelector('b')).color
+            .match(/\\d+/)[0]).join();
+        for (var i = 0; i < 40; i++) {
+            var host = document.body.appendChild(document.createElement('div'));
+            var root = host.attachShadow({mode: 'open'});
+            root.innerHTML = '<b>x</b>';
+            root.adoptedStyleSheets = [one];
+            all.push(root) }";
+
+    #[test]
+    fn components_under_the_same_sheets_have_one_index() {
+        let mut p = page_of(COMPONENTS);
+        let ones = vec!["1"; 40].join(",");
+        assert_eq!(p.eval("see()").as_deref(), Ok(&*ones));
+        assert_eq!(indexes(&mut p), (40, 1));
+        let alone = {
+            let mut p = page_of(&COMPONENTS.replace("i < 40", "i < 1"));
+            p.eval("see()").expect("it is asked");
+            crate::page::Part::weigh(super::styles(&mut p.vm))
+        };
+        let all = crate::page::Part::weigh(super::styles(&mut p.vm));
+        assert!(alone > 0 && all == alone, "{all} for all, {alone} for one");
+        // Another sheet for all of them is again one for all.
+        p.eval("for (var r of all) r.adoptedStyleSheets = [one, two]")
+            .expect("they take it");
+        let twos = vec!["2"; 40].join(",");
+        assert_eq!(p.eval("see()").as_deref(), Ok(&*twos));
+        let (trees, runs) = indexes(&mut p);
+        assert!(trees == 40 && runs <= 2, "{runs} indexes");
+    }
+
+    #[test]
+    fn a_change_in_one_component_is_not_felt_in_those_that_shared_its_index() {
+        let mut p = page_of(COMPONENTS);
+        p.eval("see()").expect("it is asked");
+        let expect = |p: &mut LivePage, code: &str, with: &dyn Fn(usize) -> &'static str| {
+            let all: Vec<&str> = (0..40).map(with).collect();
+            let code = format!("{code}; see()");
+            assert_eq!(p.eval(&code).as_deref(), Ok(&*all.join(",")), "{code}");
+        };
+        // One takes a sheet more, which counts more than what was there.
+        expect(&mut p, "all[3].adoptedStyleSheets = [one, two]", &|i| {
+            ["1", "2"][usize::from(i == 3)]
+        });
+        // One has it the other way round, and with a layer of its own.
+        expect(
+            &mut p,
+            "var s = document.createElement('style');
+             s.textContent = '@layer y, x; @layer y{b{color:rgb(9,0,0)!important}}';
+             all[5].append(s)",
+            &|i| match i {
+                3 => "2",
+                5 => "9",
+                _ => "1",
+            },
+        );
+        // Its sheet has other rules now, for all that are under it.
+        expect(
+            &mut p,
+            "one.replaceSync('b{color:rgb(4,0,0)}')",
+            &|i| match i {
+                3 => "2",
+                5 => "9",
+                _ => "4",
+            },
+        );
+        // The first one, whose index the others took, goes away.
+        expect(
+            &mut p,
+            "all[0].adoptedStyleSheets = [two]; all[1].adoptedStyleSheets = []",
+            &|i| match i {
+                0 | 3 => "2",
+                1 => "0",
+                5 => "9",
+                _ => "4",
+            },
+        );
+    }
 
     #[test]
     fn who_is_asked_before_the_rules_of_the_root_are_there_is_asked_again() {
