@@ -24,10 +24,13 @@ use kobo_js::data::{ElemKind, HostData, Kind};
 use kobo_js::shape::attr;
 use kobo_js::{Call, Marker, Res, Value, Vm};
 use kobo_paint::canvas::{Cut, Gradient, Stamp, Transform, Way};
+use kobo_paint::scene::Color as Seen;
 use path::{Trace, PATH};
 use std::any::Any;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// What may be put into a property of the context. Anything else is ignored.
 #[derive(Clone, Copy)]
@@ -154,7 +157,7 @@ struct State {
     set: Vec<Value>,
     place: M,
     dash: Vec<f64>,
-    cut: Option<Rc<Cut>>,
+    cut: Option<Arc<Cut>>,
 }
 impl State {
     fn new() -> State {
@@ -214,7 +217,7 @@ const MOST_SAVED: usize = 1000;
 struct Shades(Rc<RefCell<Gradient>>);
 crate::idl::plain_data!(Shades);
 struct Tiles {
-    stamp: Rc<Stamp>,
+    stamp: Arc<Stamp>,
     foreign: bool,
     repeats: [bool; 2],
     place: Transform,
@@ -470,7 +473,7 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
         Paint(_) if paints => Some(v),
         Paint(_) | Color(_) => {
             let text = vm.to_text(v)?;
-            shown(&text).map(|t| vm.new_str(&t))
+            known(&text).0.map(|t| vm.new_str(&t))
         }
         Word(all) => {
             let text = vm.to_text(v)?;
@@ -491,6 +494,28 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
         this(vm, c)?.now.set[c.data as usize] = v;
     }
     Ok(Value::UNDEFINED)
+}
+/// How the context tells a color that a script has named, and the color. A
+/// chart has a handful of them and sets one before each shape.
+fn known(text: &str) -> (Option<Rc<str>>, Option<Seen>) {
+    type Colors = HashMap<Box<str>, (Option<Rc<str>>, Option<Seen>)>;
+    thread_local! {
+        static ALL: RefCell<Colors> = RefCell::default();
+    }
+    ALL.with_borrow_mut(|all| {
+        if let Some(c) = all.get(text) {
+            return c.clone();
+        }
+        // One that moves from color to color names new ones without end.
+        if all.len() >= 256 {
+            all.clear();
+        }
+        let made = (shown(text).map(Rc::from), crate::scene::read::color(text));
+        if text.len() <= 64 {
+            all.insert(text.into(), made.clone());
+        }
+        made
+    })
 }
 /// A color as the context tells it: with six digits when nothing shines
 /// through.
