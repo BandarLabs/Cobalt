@@ -907,7 +907,14 @@ pub fn numeric(cur: &mut Cur, kinds: &[Kind], low: Option<f64>, int: bool) -> Op
     let fits = |n: f64| low.is_none_or(|l| n >= l);
     let out = match cur.peek()? {
         Token::Number(n) if has(Kind::Number) && (!int || n.int) => {
-            fits(n.value).then(|| number(n.value))?
+            // Pages put things on top with numbers of any length. All browsers
+            // stop at the same one.
+            let shown = if int {
+                n.value.clamp(f64::from(i32::MIN), f64::from(i32::MAX))
+            } else {
+                n.value
+            };
+            fits(n.value).then(|| number(shown))?
         }
         // Zero needs no unit, but only where a number means nothing else.
         Token::Number(n) if n.value == 0.0 && has(Kind::Length) && !has(Kind::Number) => {
@@ -936,7 +943,8 @@ pub fn numeric(cur: &mut Cur, kinds: &[Kind], low: Option<f64>, int: bool) -> Op
             };
             return Some(match c {
                 Calc::Num(n, "") if int && n.is_finite() => {
-                    Calc::Num((n + 0.5).floor(), "").write()
+                    let n = (n + 0.5).floor();
+                    Calc::Num(n.clamp(f64::from(i32::MIN), f64::from(i32::MAX)), "").write()
                 }
                 c => c.write(),
             });
