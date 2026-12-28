@@ -653,18 +653,6 @@ enum Deletion {
 }
 
 impl Downloads {
-    // Use the same atomic shelf upload and offline reader as EPUB downloads.
-    pub fn export_article(
-        &mut self,
-        c: &mut kobo_sdk::Context,
-        page: &super::Loaded,
-        colour: bool,
-    ) {
-        if self.show_article(page) {
-            self.save_article(c, &page.url, article(page, colour));
-        }
-    }
-
     /// Nothing under way, with only what is remembered of articles.
     pub fn anew(self) -> Self {
         Self {
@@ -677,14 +665,15 @@ impl Downloads {
     pub fn read_article(
         &mut self,
         c: &mut kobo_sdk::Context,
-        url: &Url,
-        html: String,
+        page: &super::Loaded,
+        scripted: Option<&mut super::scripted::Scripted>,
         colour: bool,
     ) {
         if self.visible || self.busy() {
             return;
         }
-        self.article = Some(ReaderMode::new(c, url, html, colour));
+        let html = article_html(page, scripted);
+        self.article = Some(ReaderMode::new(c, &page.url, html, colour));
         self.visible = true;
         self.listing = false;
     }
@@ -782,13 +771,6 @@ impl Downloads {
         true
     }
 
-    /// Shows the article being saved while the paired computer makes its
-    /// book. False, with nothing changed, when a transfer is already on
-    /// screen.
-    pub fn await_article(&mut self, page: &super::Loaded) -> bool {
-        self.show_article(page)
-    }
-
     /// The paired computer's answer for the article [`Self::await_article`]
     /// shows. A whole book is saved as Browse saves its own. Anything else,
     /// or none, and Browse makes the book from the page, as it would have
@@ -797,6 +779,7 @@ impl Downloads {
         &mut self,
         c: &mut kobo_sdk::Context,
         page: Option<&super::Loaded>,
+        scripted: Option<&mut super::scripted::Scripted>,
         book: Option<Vec<u8>>,
         colour: bool,
     ) {
@@ -822,13 +805,14 @@ impl Downloads {
             });
         let book = match (made, page) {
             (Some(book), _) => Ok(book),
-            (None, Some(page)) => article(page, colour),
+            (None, Some(page)) => article(page, scripted, colour),
             (None, None) => Err(UNAVAILABLE.to_owned()),
         };
         self.save_article(c, &url, book);
     }
 
-    fn show_article(&mut self, page: &super::Loaded) -> bool {
+    /// Starts an export only if no other transfer is on screen.
+    pub fn await_article(&mut self, page: &super::Loaded) -> bool {
         if self.visible || self.busy() {
             return false;
         }
@@ -1610,8 +1594,8 @@ fn binary_offers_keep_the_original_url_and_deletion_waits_for_confirmation() {
 }
 
 // Send to Kobo accepts a supplied page and a Fetch implementation. Only
-// offer images already in the current page cache. Export must never replay
-// a POST, fetch another page, or send the address to a companion.
+// offer images already in the current page cache. Local export must never
+// replay a POST or fetch another page.
 struct LoadedPictures<'a>(&'a super::Loaded);
 
 impl kobo_article::Fetch for LoadedPictures<'_> {
@@ -1667,9 +1651,31 @@ fn shelf_name(address: &Url, title: &str) -> String {
     format!("download-{label}-{}.epub", &id[id.len() - 16..])
 }
 
-fn article(page: &super::Loaded, colour: bool) -> Result<Book, String> {
-    let bytes = page.page_source.as_deref().ok_or(UNAVAILABLE)?;
-    let html = kobo_article::page_text(bytes).map_err(|e| e.to_string())?;
+/// Use the same document for Reader mode and local export. The layout
+/// snapshot can be partial and carries tap targets in place of real links.
+fn article_html(
+    page: &super::Loaded,
+    scripted: Option<&mut super::scripted::Scripted>,
+) -> Result<String, String> {
+    if let Some(live) = scripted {
+        return live.article_html().ok_or_else(|| {
+            "The page is still loading. Wait for it to finish, then try again.".to_owned()
+        });
+    }
+    let bytes = page
+        .page_source
+        .as_deref()
+        .or(page.article_source.as_deref())
+        .ok_or(UNAVAILABLE)?;
+    kobo_article::page_text(bytes).map_err(|e| e.to_string())
+}
+
+fn article(
+    page: &super::Loaded,
+    scripted: Option<&mut super::scripted::Scripted>,
+    colour: bool,
+) -> Result<Book, String> {
+    let html = article_html(page, scripted)?;
     let options = kobo_article::Options {
         colour,
         pictures: !page.linked_images.is_empty(),

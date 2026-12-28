@@ -211,11 +211,16 @@ pub(crate) struct ReaderMode {
 }
 
 impl ReaderMode {
-    pub(crate) fn new(context: &mut Context, url: &Url, html: String, colour: bool) -> Self {
+    pub(crate) fn new(
+        context: &mut Context,
+        url: &Url,
+        html: Result<String, String>,
+        colour: bool,
+    ) -> Self {
         let metrics = context.metrics();
         let mut this = Self {
             url: url.without_fragment(),
-            stage: Stage::Page(html),
+            stage: html.map_or_else(Stage::Refused, Stage::Page),
             options: Options {
                 colour,
                 panel: (metrics.width.unsigned_abs(), metrics.height.unsigned_abs()),

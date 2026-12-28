@@ -7662,6 +7662,69 @@ fn a_page_without_an_article_says_so_in_reader_mode_and_leads_back() {
 }
 
 #[test]
+fn export_reader_keeps_the_end_of_a_large_article_outside_the_layout_budget() {
+    let html = article_for_export().replace(
+        "Observation 10.",
+        &format!("<!--{}-->Observation 10.", "x".repeat(512 * 1024)),
+    );
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let commands = open_web_page(&mut r, &html);
+    store.pump(&mut r, commands);
+    let page = r.app().loaded.as_ref().unwrap();
+    assert!(page.page_source.is_none());
+    assert!(r.app().scripted.is_none());
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("export-reader"));
+    assert!(fetches(&commands).is_empty());
+    store.pump(&mut r, commands);
+    assert!(saved_article(&store, &r).contains("Observation 10."));
+    r.action(action_id("download-done"));
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("reader-mode"));
+    read_on(&mut r, commands, None);
+    assert!(r.app().downloads.book.is_open());
+}
+
+#[test]
+fn export_reader_uses_the_live_article_in_page_view_and_reader_after_a_timeout() {
+    const URL: &str = "https://example.com/shore";
+    let html = article_for_export().replace(
+        "<article>",
+        &format!("<article data-detail='{}'>", "x".repeat(512 * 1024)),
+    );
+    let mut reader = scripted_tests::Reader::with_shelf(&[(URL, &html)]);
+    reader.runner.app_mut().plain = false;
+    reader.open(URL);
+    assert!(reader.runner.app().on_glass());
+    reader.act("browser-more");
+    let page = reader.runner.app().loaded.as_ref().unwrap();
+    assert!(page.page_source.is_none() && page.article_source.is_none());
+    reader.act("export-reader");
+    let saved = |reader: &scripted_tests::Reader| {
+        saved_article(reader.store.as_ref().unwrap(), &reader.runner)
+    };
+    assert!(saved(&reader).contains("Observation 10."));
+    reader.act("download-done");
+    reader.act("native-reader");
+    assert!(reader.runner.app().plain);
+    reader.runner.store_result(StoreResult::Loaded {
+        key: "chromium".into(),
+        value: Some(format!("{}\n192.168.1.9:9331", "x".repeat(44)).into_bytes()),
+    });
+    reader.act("browser-more");
+    let commands = reader.runner.action(action_id("export-reader"));
+    assert!(export_request(&commands).is_some());
+    let deadline = naps(&commands)[0];
+    let commands = reader
+        .runner
+        .task_outcome(deadline, TaskOutcome::Completed(Vec::new()));
+    reader.serve(commands);
+    assert!(saved(&reader).contains("Observation 10."));
+    assert_eq!(reader.asked, [URL]);
+}
+
+#[test]
 fn export_reader_never_refetches_missing_or_empty_content() {
     for missing in [false, true] {
         let mut r = runner(TextScale::Default);
