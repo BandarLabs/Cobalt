@@ -104,8 +104,8 @@ const AWAKE: Duration = Duration::from_secs(60);
 /// Work after which a page that shows nothing new is let rest. Some keep the
 /// processor to themselves for a minute more, with nothing to be seen of it.
 const CALM: Duration = Duration::from_secs(4);
-/// What scripts may use. An app may have no more than 256 MB in all, and the page has to be laid
-/// out beside them.
+/// What scripts may use. Without swap an app has 256 MB in all, and the page
+/// has to be laid out beside them.
 const HEAP: usize = 64 * 1024 * 1024;
 /// How many screens further down a page may fetch what it would only fetch
 /// when it is reached. A turned page is drawn once, and a picture that comes
