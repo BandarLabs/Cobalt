@@ -1,6 +1,8 @@
 //! Shared fixed-layout reader for library and shelf PDFs.
+mod cache;
 mod layout;
 
+use cache::{Cache, Region};
 use kobo_sdk::{
     action_id, ActionId, Context, PictureHandle, Screen, ScreenBuilder, Task, TaskError, TaskId,
     TaskOutcome, TilePicture,
@@ -14,7 +16,7 @@ const PAGE: PictureHandle = PictureHandle(4094);
 struct Request {
     target: Place,
     // None requests a small grey page to measure before rendering a region.
-    part: Option<Part>,
+    render: Option<(Part, Region)>,
 }
 
 struct Raster<'a> {
@@ -68,7 +70,7 @@ pub struct Pdf {
     error: Option<&'static str>,
     steps: u16,
     pending: Option<(TaskId, Request)>,
-    ahead: Option<(Place, Part, Vec<u8>)>,
+    cache: Cache,
     sheets: std::collections::VecDeque<(u32, Sheet)>,
 }
 
@@ -98,7 +100,7 @@ impl Pdf {
             controls: false,
             error: None,
             pending: None,
-            ahead: None,
+            cache: Cache::default(),
         };
         pdf.request(c, pdf.place);
         pdf
@@ -113,7 +115,8 @@ impl Pdf {
         self.displayed.map(Place::saved)
     }
 
-    fn request(&mut self, c: &mut Context, target: Place) {
+    // True when the result is already visible, including a synchronous error.
+    fn request(&mut self, c: &mut Context, target: Place) -> bool {
         let m = c.metrics();
         let mut colour = c.panel_shows_colour();
         let mut width = m.width.clamp(1, 4096);
@@ -134,6 +137,30 @@ impl Pdf {
                 .find(|(p, _)| *p == page)
                 .map(|(_, sheet)| sheet.part(target, (width, height)))
         };
+        let render = part.map(|part| {
+            (
+                part,
+                Region {
+                    page,
+                    edges: part.edges,
+                    width,
+                    height,
+                    colour,
+                },
+            )
+        });
+        if let Some((part, key)) = render {
+            if let Some(data) = self.cache.get(key) {
+                // A prefetch hit needs neither a worker nor a panel update.
+                if target != self.place {
+                    return false;
+                }
+                if let Some(image) = Raster::read(&data, page) {
+                    self.present(c, part, &image);
+                    return true;
+                }
+            }
+        }
         let work = if let Some(region) = part.filter(|_| !target.plain()) {
             Task::PdfRegion {
                 id: self.id.clone(),
@@ -160,10 +187,12 @@ impl Pdf {
                 colour,
             }
         };
-        self.pending = c.spawn(work).map(|id| (id, Request { target, part }));
+        self.pending = c.spawn(work).map(|id| (id, Request { target, render }));
         if self.pending.is_none() && self.place == target {
             self.error = Some("Could not start the PDF reader.");
+            return true;
         }
+        false
     }
 
     fn present(&mut self, c: &mut Context, part: Part, image: &Raster<'_>) {
@@ -204,19 +233,17 @@ impl Pdf {
         let wanted = request.target == self.place;
         if let TaskOutcome::Completed(data) = outcome {
             if let Some(image) = Raster::read(data, request.target.page) {
-                if let Some(part) = request.part {
+                if let Some((part, key)) = request.render {
+                    self.cache.insert(key, data);
                     if wanted {
                         self.present(c, part, &image);
-                    } else {
-                        self.ahead = Some((request.target, part, data.clone()));
                     }
                     return Some(wanted);
                 }
                 if let Some(sheet) = Sheet::measure(image.width, image.height, image.pixels) {
                     self.sheets.push_front((request.target.page, sheet));
                     self.sheets.truncate(3);
-                    self.request(c, request.target);
-                    return Some(wanted && self.error.is_some());
+                    return Some(self.request(c, request.target));
                 }
             }
         }
@@ -243,12 +270,6 @@ impl Pdf {
         }
         if let Some((id, _)) = self.pending.take() {
             c.cancel(id);
-        }
-        if let Some((_, part, data)) = self.ahead.take().filter(|(target, _, _)| *target == place) {
-            if let Some(image) = Raster::read(&data, place.page) {
-                self.present(c, part, &image);
-                return;
-            }
         }
         self.request(c, place);
     }
@@ -424,6 +445,40 @@ mod tests {
     }
 
     #[test]
+    fn reversing_a_turn_uses_both_cached_pages_without_starting_a_worker() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "doc.pdf".into(), "Book".into(), false, 0);
+        for _ in 0..3 {
+            pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+            if pdf.position() == Some((1, 3)) {
+                pdf.act(&mut c, action_id(kobo_read::action::FORWARD));
+            }
+        }
+        assert_eq!(pdf.position(), Some((2, 3)));
+        pdf.act(&mut c, action_id(kobo_read::action::BACK));
+        assert_eq!(pdf.position(), Some((1, 3)));
+        assert!(pdf.pending.is_none());
+        pdf.act(&mut c, action_id(kobo_read::action::FORWARD));
+        assert_eq!(pdf.position(), Some((2, 3)));
+        assert!(pdf.pending.is_none());
+    }
+
+    #[test]
+    fn a_proof_can_resolve_to_a_cached_page_and_must_redraw() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "doc.pdf".into(), "Book".into(), false, 0);
+        pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+        pdf.act(&mut c, action_id("pdf-trim"));
+        let proof = pdf.pending.unwrap().0;
+        // A white page keeps the full rectangle, even when trimmed.
+        assert_eq!(pdf.woke(&mut c, proof, &page()), Some(true));
+        assert!(pdf.displayed.unwrap().trim);
+        pdf.act(&mut c, action_id("pdf-trim"));
+        assert!(!pdf.displayed.unwrap().trim);
+        assert_eq!(pdf.position(), Some((1, 3)));
+    }
+
+    #[test]
     fn changing_views_cancels_the_old_render_and_does_not_save_a_measurement() {
         let mut c = Context::default();
         let mut pdf = Pdf::open(&mut c, "map.pdf".into(), "Map".into(), false, 0);
@@ -433,7 +488,16 @@ mod tests {
         pdf.act(&mut c, action_id("pdf-trim"));
         assert_eq!(pdf.woke(&mut c, stale, &page()), None);
         let proof = pdf.pending.unwrap().0;
-        assert_eq!(pdf.woke(&mut c, proof, &page()), Some(false));
+        let mut proof_data = Vec::new();
+        for n in [3_u32, 10, 10, 1] {
+            proof_data.extend(n.to_be_bytes());
+        }
+        proof_data.extend([255; 100]);
+        proof_data[16 + 44] = 0;
+        assert_eq!(
+            pdf.woke(&mut c, proof, &TaskOutcome::Completed(proof_data)),
+            Some(false)
+        );
         assert_eq!(pdf.displayed_place(), Some((0, 0)));
         let crop = pdf.pending.unwrap().0;
         assert_eq!(pdf.woke(&mut c, crop, &page()), Some(true));

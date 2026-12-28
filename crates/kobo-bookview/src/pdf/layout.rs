@@ -97,6 +97,7 @@ pub(super) struct Sheet {
     width: u16,
     height: u16,
     ink: [u16; 4],
+    blank: bool,
     gutter: u16,
 }
 
@@ -157,6 +158,7 @@ impl Sheet {
             width,
             height,
             ink,
+            blank: right == 0,
             gutter,
         })
     }
@@ -184,8 +186,25 @@ impl Sheet {
         let window = u16::try_from(height)
             .unwrap_or(UNIT)
             .clamp(100, bottom - top);
-        let travel = bottom - top - window;
-        let rows = 1 + travel.div_ceil(window - window / 10);
+        let stride = window - window / 10;
+        let mut travel = bottom - top - window;
+        let mut start = top;
+        if place.view == View::Width && !place.trim {
+            if self.blank {
+                return Part::PAGE;
+            }
+            // Keep the requested scale and the full horizontal span. Only
+            // give up blank vertical space if doing so saves a whole turn.
+            // Prefer keeping the top edge, shifting down for a low footer.
+            let [_, first, _, last] = self.ink;
+            let needed = (last - first).saturating_sub(window);
+            let turns = needed.div_ceil(stride);
+            if turns < travel.div_ceil(stride) {
+                travel = turns * stride;
+                start = last.saturating_sub(window + travel);
+            }
+        }
+        let rows = 1 + travel.div_ceil(stride);
         let count = if columns { 2 * rows } else { rows };
         let index = if columns && (Place::CORNER..u16::MAX).contains(&place.step) {
             [0, rows - 1, rows, count - 1][usize::from(place.step - Place::CORNER)]
@@ -194,7 +213,7 @@ impl Sheet {
         };
         let x = if index >= rows { right - span } else { left };
         let offset = u32::from(travel) * u32::from(index % rows) / u32::from((rows - 1).max(1));
-        let y = top + u16::try_from(offset).unwrap_or(0);
+        let y = start + u16::try_from(offset).unwrap_or(0);
         Part {
             edges: [x, y, x + span, y + window],
             index,
@@ -215,6 +234,52 @@ mod tests {
         }
         assert!(Sheet::measure(10, 20, &[0; 199]).is_none());
         assert!(Sheet::measure(PROOF + 1, 1, &[255; 385]).is_none());
+    }
+
+    #[test]
+    fn width_skips_blank_overflow_but_keeps_a_footer() {
+        let mut pixels = vec![255; 100 * 140];
+        let width = Place {
+            view: View::Width,
+            ..Place::restore((0, 0))
+        };
+        let plan = |pixels: &[u8], step| {
+            Sheet::measure(100, 140, pixels)
+                .unwrap()
+                .part(Place { step, ..width }, (100, 135))
+        };
+        assert_eq!(plan(&pixels, 0), Part::PAGE);
+        pixels[10 * 100] = 0;
+        pixels[129 * 100] = 0;
+        let part = plan(&pixels, 1);
+        assert_eq!((part.index, part.count), (0, 1));
+        assert_eq!(part.edges, [0, 0, UNIT, 9642]);
+
+        pixels[139 * 100] = 0;
+        let shifted = plan(&pixels, 0);
+        assert_eq!(shifted.count, 1);
+        assert_eq!(shifted.edges, [0, 358, UNIT, UNIT]);
+
+        pixels[0] = 0;
+        assert_eq!(plan(&pixels, 0).count, 2);
+        assert_eq!(plan(&pixels, 1).edges[3], UNIT);
+    }
+
+    #[test]
+    fn width_uses_the_fewest_turns_that_cover_the_padded_print() {
+        let mut pixels = vec![255; 100 * 300];
+        pixels[15 * 100] = 0;
+        pixels[263 * 100] = 0;
+        let sheet = Sheet::measure(100, 300, &pixels).unwrap();
+        let width = Place {
+            view: View::Width,
+            ..Place::restore((0, 0))
+        };
+        let first = sheet.part(width, (100, 140));
+        let last = sheet.part(Place { step: 1, ..width }, (100, 140));
+        assert_eq!(first.count, 2);
+        assert!(first.edges[1] <= sheet.ink[1] && last.edges[3] >= sheet.ink[3]);
+        assert!(last.edges[1] < first.edges[3]);
     }
 
     #[test]
@@ -251,7 +316,7 @@ mod tests {
     #[test]
     fn turns_cover_each_strip_in_order_and_back_across_page_sizes() {
         for (w, h) in [(100, 180), (300, 100), (50, 384), (1, 384), (100, 135)] {
-            let sheet = Sheet::measure(w, h, &vec![255; usize::from(w) * usize::from(h)]).unwrap();
+            let sheet = Sheet::measure(w, h, &vec![0; usize::from(w) * usize::from(h)]).unwrap();
             for view in [View::Width, View::Columns] {
                 let mut place = Place {
                     page: 0,

@@ -1603,6 +1603,10 @@ served from memory, save both values of `displayed_place()` for this document.
 Pass them back unchanged to `resume`. The first value counts pages from zero.
 The second keeps the reading mode, margin choice and position on that page.
 
+Width keeps the horizontal scale and skips turns that would only reveal blank
+margins. Each open PDF retains up to six recently rendered regions within a
+12 MiB budget, including the next turn. Closing the document frees the cache.
+
 Protocol 22 adds `Task::PdfRegion`. Its four edges run from 0 to 10,000 across
 and down the visible page, starting at the top left. The output dimensions
 limit the rendered picture. The same library permission, shelf rules and
