@@ -124,9 +124,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             item("Find…", #selector(B.find), "f"), item("Find Next", #selector(B.findNext), "g"),
             item("Find Previous", #selector(B.findPrevious), "g", [.command, .shift]),
         ])
+        // The key with the plus on it says "=" to whoever does not hold Shift.
+        let plus = item("Zoom In", #selector(B.zoomIn), "=")
+        (plus.isHidden, plus.allowsKeyEquivalentWhenHidden) = (true, true)
         menu(NSMenu(title: "View"), [
             item("Reload", #selector(B.reloadPage), "r"), item("Stop", #selector(B.stopLoading), "."), .separator(),
-            item("Zoom In", #selector(B.zoomIn), "+"), item("Zoom Out", #selector(B.zoomOut), "-"), item("Actual Size", #selector(B.zoomReset), "0"), .separator(),
+            item("Zoom In", #selector(B.zoomIn), "+"), plus, item("Zoom Out", #selector(B.zoomOut), "-"), item("Actual Size", #selector(B.zoomReset), "0"), .separator(),
             item("Reader Mode", #selector(B.readerMode), "r", [.command, .shift]), .separator(),
             item("Downloads", #selector(B.showDownloads), "j", [.command, .shift]), item("Mute Tab", #selector(B.muteTab), "m", [.command, .option]), .separator(),
             item("View Source", #selector(B.viewSource), "u", [.command, .option]),

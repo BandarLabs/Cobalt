@@ -128,8 +128,9 @@ enum Checks {
             // What a keyboard sends with the keys that write nothing.
             let says = ["Escape": "\u{1b}", "Return": "\r", "Down": "\u{F701}", "Up": "\u{F700}", "Backspace": "\u{7f}", "Tab": "\t"][w[1]] ?? w[1]
             let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods(w.count > 3 ? w[3] : ""), timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, characters: says, charactersIgnoringModifiers: says, isARepeat: false, keyCode: UInt16(n(2)))!
-            if !(e.modifierFlags.contains(.command) && win.performKeyEquivalent(with: e)) { win.sendEvent(e) }
-            then("ok")
+            let isTaken = e.modifierFlags.contains(.command) && (win.performKeyEquivalent(with: e) || NSApp.mainMenu?.performKeyEquivalent(with: e) == true)
+            if !isTaken { win.sendEvent(e) }
+            then(isTaken ? "taken" : "ok")
         case "wheel":
             // Many small turns, as a hand makes them, and how long the main
             // thread needed for each.
