@@ -69,8 +69,10 @@
     </section>
 
     <section id="place-lost" aria-labelledby="title-lost" hidden>
-      <h1 id="title-lost">This window has stopped</h1>
-      <p class="reading">Run <code>kobo daemon open</code> in a terminal to open it again.</p>
+      <h1 id="title-lost" tabindex="-1">This window is no longer connected</h1>
+      <p class="reading" id="lost-reason"></p>
+      <p class="reading">To open a fresh window, run <code>kobo daemon open</code> in a terminal on this computer.</p>
+      <div class="actions" id="lost-actions"></div>
     </section>
   </main>
 </div>

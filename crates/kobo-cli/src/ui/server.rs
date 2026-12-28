@@ -406,8 +406,8 @@ fn stranger(path: &str) -> Response {
             reason: "Unauthorized",
             ..Response::file(
                 "text/plain; charset=utf-8",
-                b"This address opened Cobalt once and cannot open it again.\n\n\
-                  Run kobo ui in a terminal to open a new window.\n",
+                b"This address cannot open Cobalt. If you have an active window, continue there.\n\n\
+                  Run kobo ui --browser in a terminal to open a fresh window.\n",
             )
         }
     } else {

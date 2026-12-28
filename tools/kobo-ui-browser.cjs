@@ -574,6 +574,32 @@ const url = "http://127.0.0.1:7800/";
     await firstRun("macos", "0.3.92", { ...cable, saved_as: null });
     await action("Link this computer").waitFor();
     assert(!calls.some(([p]) => p === "/api/reader/install" || p === "/api/reader/remove"));
+    // A second service can end this window’s session without stopping
+    // either service. In particular, closing the old tab must be safe.
+    const nextState = async (status, kind) => {
+      await page.route("**/api/state", (route) => route.fulfill({ status, json: { kind } }), { times: 1 });
+      const reply = page.waitForResponse((r) => r.url().endsWith("/api/state") && r.status() === status);
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await reply;
+    };
+    const lost = page.locator("#place-lost");
+    await nextState(401, "session");
+    await lost.waitFor();
+    assert.match(await lost.innerText(), /another window/);
+    assert.doesNotMatch(await lost.innerText(), /stopp|shutting down/i);
+    assert(await page.locator(".places").isHidden());
+    await page.reload();
+    await readerPage.getByRole("button", { name: "Link this computer" }).waitFor();
+    await nextState(503, "stopping");
+    await lost.waitFor();
+    assert.match(await lost.innerText(), /shutting down/);
+    await page.reload();
+    await readerPage.getByRole("button", { name: "Link this computer" }).waitFor();
+    await page.route("**/api/state", (route) => route.abort(), { times: 3 });
+    await lost.getByRole("button", { name: "Reconnect" }).waitFor();
+    assert.match(await lost.innerText(), /Can’t reach/);
+    await click("Reconnect");
+    await readerPage.getByRole("button", { name: "Link this computer" }).waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

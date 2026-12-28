@@ -109,10 +109,7 @@ async function answered(path, options, patience) {
     );
   }
   const body = await response.json().catch(() => null);
-  if (response.status === 401) {
-    lose();
-    throw new Refused("", 401);
-  }
+  checkConnection(response.status, body);
   if (!response.ok) {
     const refused = new Refused(body?.error || `The request was refused (${response.status}).`, response.status);
     refused.kind = body?.kind ?? "failed";
@@ -149,6 +146,7 @@ function upload(path, file, progressed) {
     request.onload = () => {
       let body = null;
       try { body = JSON.parse(request.responseText); } catch { body = null; }
+      checkConnection(request.status, body);
       if (request.status === 200) resolve(body ?? {});
       else reject(new Refused(body?.error || `The file was refused (${request.status}).`, request.status));
     };
@@ -1121,7 +1119,7 @@ function openPanel() {
             if (!confirm("Stop Cobalt after current work finishes? Background delivery by this service will stop.")) return;
             try {
               await change("/api/service", { action: "stop" });
-              lose();
+              lose("stopping");
             } catch (error) { feedback(error.message, true); }
           })),
           state && row("Start at login", "Run the web service without opening a tab.", select("Start at login", state.login ? "on" : "off",
@@ -2748,10 +2746,50 @@ function show({ place, app }) {
   drawActivity();
 }
 
-function lose() {
-  if (view.lost) return;
-  view.lost = true;
+// Only an explicit shutdown response tells us the service is stopping.
+// An older window can lose access while another one continues to work.
+function checkConnection(status, body) {
+  if (status === 401 || (status === 403 && body?.kind === "session")) lose("session");
+  if (status === 503 && body?.kind === "stopping") lose("stopping");
+}
+
+function lose(reason) {
+  if (view.lost && view.lost !== "unreachable") return;
+  view.lost = reason;
+  desk.closeAnki?.();
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   show(view);
+  document.querySelector(".places").hidden = true;
+  document.querySelector(".wordmark").removeAttribute("href");
+  document.getElementById("activity").hidden = true;
+  const title = document.getElementById("title-lost");
+  const detail = document.getElementById("lost-reason");
+  const actions = document.getElementById("lost-actions");
+  actions.replaceChildren();
+  if (reason === "session") {
+    title.textContent = "This window is no longer connected";
+    detail.textContent = "This window’s session has ended. If you opened Cobalt in another window, continue there. You can close this one.";
+  } else if (reason === "stopping") {
+    title.textContent = "Cobalt is shutting down";
+    detail.textContent = "The local service was asked to stop. It will finish any work in progress before it quits.";
+  } else {
+    title.textContent = "Can’t reach the local Cobalt service";
+    detail.textContent = "The service may be busy or may have restarted. Check any transfers in the active window before sending again.";
+    const retry = primary("Reconnect", async () => {
+      retry.disabled = true;
+      try {
+        await ask("/api/state");
+        if (view.lost === "unreachable") location.reload();
+      } catch {
+        retry.disabled = false;
+        if (view.lost === "unreachable") detail.textContent = "The local service still isn’t responding. Try again or open a fresh window.";
+      }
+    });
+    actions.append(retry);
+  }
+  document.title = "Cobalt – " + title.textContent;
+  title.focus();
+  scrollTo(0, 0);
 }
 
 // Reads the state, and draws again only when something in it changed, so a
@@ -2763,12 +2801,10 @@ async function refresh() {
     state = await ask("/api/state");
     view.misses = 0;
   } catch {
-    // One missed answer is a busy moment. Three in a row is a server that
-    // has gone.
-    view.misses += 1;
-    if (view.misses >= 3) lose();
+    if (!view.lost && ++view.misses >= 3) lose("unreachable");
     return;
   }
+  if (view.lost) return;
   const text = JSON.stringify(state);
   if (text === view.stateText) return;
   const first = view.state === null;
@@ -2826,11 +2862,13 @@ addEventListener("hashchange", () => show(routeFor(location.hash)));
 // asked, because an owner who closes the tab mid-install should do it
 // knowing the reader is being written to.
 addEventListener("beforeunload", event => {
+  if (view.lost) return;
   if ([view.reader.job, view.apps.job, view.send.job].some(job => job?.running)) event.preventDefault();
 });
 // Tells the server the window is closing, so it can stop without waiting
 // out its idle limit. Sent so that it outlives the page it is sent from.
 addEventListener("pagehide", () => {
+  if (view.lost) return;
   fetch("/api/goodbye", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "X-Kobo-Token": token }, body: "{}" }).catch(() => {});
 });
 
@@ -2851,5 +2889,10 @@ function refreshVisibleReader() {
   if (desk.discoveryKey === JSON.stringify(view.state.saved) && Date.now() - desk.discoveryStarted < 15_000) return;
   locate();
 }
-addEventListener("visibilitychange", refreshVisibleReader);
+addEventListener("visibilitychange", () => {
+  if (!document.hidden && !view.lost) {
+    refresh();
+    refreshVisibleReader();
+  }
+});
 setInterval(refreshVisibleReader, 60_000);
