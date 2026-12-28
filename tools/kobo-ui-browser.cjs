@@ -3,12 +3,18 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const { join } = require("node:path");
+const { pathToFileURL } = require("node:url");
 const assets = join(__dirname, "../crates/kobo-cli/src/ui/page");
 const url = "http://127.0.0.1:7800/";
 (async () => {
+  const { panels } = await import(pathToFileURL(join(assets, "panels.mjs")));
   const browser = await chromium.launch({ executablePath: process.env.KOBO_TEST_CHROMIUM });
   try {
-    const page = await browser.newPage({ viewport: { width: 1160, height: 850 }, colorScheme: "dark" });
+    const page = await browser.newPage({
+      viewport: { width: 1160, height: 850 },
+      colorScheme: "dark",
+      timezoneId: "Asia/Kolkata",
+    });
     const errors = [],
       calls = [];
     page.on("pageerror", (e) => {
@@ -86,11 +92,30 @@ const url = "http://127.0.0.1:7800/";
         ],
       },
     };
+    let releaseWifi;
+    const pendingWifi = new Promise((resolve) => {
+      releaseWifi = resolve;
+    });
     const fixture = {
       "/api/goodbye": {},
-      "/api/store": { apps: {}, groups: [] },
+      "/api/store": {
+        apps: {
+          frame: {
+            title: "Frame",
+            shots: [{ name: "frame.png", caption: "A photo", width: 1072, height: 1448 }],
+          },
+        },
+        groups: [],
+      },
       "/api/state": status,
-      "/api/accounts": { accounts: [] },
+      "/api/deck": { pages: [], version: "1", icons: ["default"], presets: ["home"], max_pages: 6 },
+      "/api/anki/downloads": { enabled: false, files: [] },
+      "/api/accounts": {
+        accounts: [
+          { id: "readeck", title: "Readeck", service: "Readeck", server: true },
+          { id: "readlater", title: "Read Later", service: "Wallabag", server: true, username: true, client: true },
+        ],
+      },
       "/api/browsers": { browsers: [] },
       "/api/send": {
         readers: [clara, other],
@@ -106,15 +131,38 @@ const url = "http://127.0.0.1:7800/";
       "/api/reader/read": (q) =>
         ({
           sleep,
+          frame: {
+            photos: [
+              { id: "a", title: "Coast" },
+              { id: "b", title: "Harbour" },
+            ],
+          },
+          timezone: { zone: null },
+          zones: { zones: [{ id: "Asia/Kolkata", city: "Kolkata", offset_minutes: 330 }] },
           updates: { channel: "stable", apps: true, cobalt: false },
           notes: {
             can_update_now: true,
             channel: "stable",
             installed: "0.3.91",
-            releases: [{ version: "0.3.92", published: "Dec 20", notes: "Changes for the new version" }],
+            releases: [
+              {
+                version: "0.3.92",
+                published: "Dec 20",
+                url: "https://example.org/release",
+                notes: "Changes for the new version",
+              },
+            ],
           },
         })[q.get("what")] || {},
-      "/api/reader/change": {},
+      "/api/reader/change": (_, body) =>
+        body.what.startsWith("wallpaper.")
+          ? { now: sleep }
+          : body.what === "timezone.set"
+            ? { now: { zone: { id: body.value } } }
+            : {},
+      "/api/reader/wifi": () => pendingWifi,
+      "/api/panels/file": { upload: 11 },
+      "/api/app/file": { job: 16 },
       "/api/reader/check": { job: 1 },
       "/api/job": (q) => ({
         title: "Checking your reader",
@@ -156,11 +204,11 @@ const url = "http://127.0.0.1:7800/";
         return route.fulfill({ path: join(assets, path.slice(1)) });
       if (!path.startsWith("/api/") || path === "/api/shot" || path === "/api/reader/picture")
         return route.fulfill({ status: 404 });
-      const body = path === "/api/send/file" ? {} : (req.postDataJSON() ?? {});
+      const body = path.endsWith("/file") ? {} : (req.postDataJSON() ?? {});
       calls.push([path, body, q.toString()]);
       if (!fixture[path]) errors.push("Unexpected request " + path);
       const data = fixture[path] || {};
-      return route.fulfill({ json: typeof data === "function" ? data(q) : data });
+      return route.fulfill({ json: typeof data === "function" ? await data(q, body) : data });
     });
     await page.goto(url);
     const click = async (name) => page.getByRole("button", { name, exact: true }).first().click();
@@ -179,6 +227,24 @@ const url = "http://127.0.0.1:7800/";
     assert.equal(calls.filter(([path]) => path === "/api/readers/find").length, 1);
     await click("Check connection");
     await click("Done");
+    await go("settings/timezone");
+    const zone = page.getByLabel("Time zone", { exact: true });
+    await zone.waitFor();
+    await page.getByRole("link", { name: "Manage", exact: true }).waitFor();
+    assert.match(await zone.innerText(), /Kolkata \(UTC\+05:30\)/);
+    await click("Use this computer’s time zone");
+    await page.waitForFunction(
+      () => document.querySelector('select[aria-label="Time zone"]').value === "Asia/Kolkata",
+    );
+    assert(
+      calls.some(
+        ([p, b]) => p === "/api/reader/change" && b.what === "timezone.set" && b.value === "Asia/Kolkata",
+      ),
+    );
+    releaseWifi({ supported: true, on: null });
+    const wifi = page.getByLabel("Keep Wi-Fi on");
+    await wifi.waitFor();
+    assert.equal(await wifi.inputValue(), "");
     await go("settings/sleep");
     await page.locator(".pictures").waitFor();
     const changed = page.waitForResponse("**/api/reader/change");
@@ -193,8 +259,63 @@ const url = "http://127.0.0.1:7800/";
     await page.getByText("The Cobalt Times", { exact: true }).last().click();
     await page.getByLabel("Section 2").selectOption("science");
     await click("Use This Edition");
+    await page.getByText("Weather, Reading Life and agenda", { exact: true }).click();
+    await page.getByLabel("Latitude").fill("-33.86");
+    await page.getByLabel("Longitude").fill("151.21");
+    await page.getByLabel("City", { exact: true }).fill("Sydney");
+    const locationSaved = page.waitForResponse("**/api/reader/change");
+    await click("Set weather location");
+    await locationSaved;
+    assert(calls.some(([p, b]) => b.what === "wallpaper.location" && b.value === "-33.86,151.21,Sydney"));
+    assert.equal(calls.filter(([p, _, q]) => p === "/api/reader/read" && q.includes("what=sleep")).length, 1);
+    await page.getByText("Weather, Reading Life and agenda", { exact: true }).click();
+    const agenda = page.locator('#place-settings input[accept=".tsv,.txt"]');
+    page.once("dialog", (d) => d.accept());
+    const agendaSent = page.waitForResponse("**/api/panels/run");
+    await agenda.setInputFiles({
+      name: "Events.tsv",
+      mimeType: "text/plain",
+      buffer: Buffer.from("2026-12-20\t14:00\tRead"),
+    });
+    await agendaSent;
+    assert(
+      calls.some(
+        ([p, b]) =>
+          p === "/api/panels/run" &&
+          b.reader === clara.name &&
+          b.action === "wallpaper-agenda" &&
+          b.files[0] === 11,
+      ),
+    );
+    await page.locator("#place-settings fieldset:enabled").waitFor();
+    const pictures = page.locator("#place-settings input[type=file][multiple]");
+    page.once("dialog", (d) => d.accept());
+    const uploaded = page.waitForResponse("**/api/app/file?*");
+    await pictures.setInputFiles(
+      ["first.png", "last.png"].map((name) => ({
+        name,
+        mimeType: "image/png",
+        buffer: Buffer.from("image"),
+      })),
+    );
+    await uploaded;
+    assert(
+      calls.some(
+        ([p, _, q]) => p === "/api/app/file" && q.includes("app=wallpaper") && q.includes("batch=1"),
+      ),
+    );
     await go("settings/updates");
     await page.getByText("Release Notes", { exact: true }).waitFor();
+    page.once("dialog", (d) => d.dismiss());
+    const channel = page.getByLabel("Update channel");
+    await channel.selectOption("beta");
+    assert.equal(await channel.inputValue(), "stable");
+    assert(!calls.some(([p, b]) => b.what === "updates.channel"));
+    await page.getByText("0.3.92 · Dec 20", { exact: true }).click();
+    assert.equal(
+      await page.getByRole("link", { name: "Release page" }).getAttribute("href"),
+      "https://example.org/release",
+    );
     page.once("dialog", (d) => d.dismiss());
     await click("Check and Update…");
     assert(!calls.some(([p, v]) => v.what === "updates.now"));
@@ -243,17 +364,74 @@ const url = "http://127.0.0.1:7800/";
     await click("Send another file");
     for (const width of [390, 760, 820, 1140]) {
       await page.setViewportSize({ width, height: 820 });
-      for (const hash of ["reader", "apps", "send", "settings/sleep", "settings/updates", "tools/mirror"]) {
+      for (const hash of [
+        "reader",
+        "apps",
+        "apps/frame",
+        "send",
+        "settings/timezone",
+        "settings/sleep",
+        "settings/updates",
+        "settings/dictionaries",
+        "settings/lastbackup",
+        "browser",
+        "service",
+        ...panels.map(({ id }) => "tools/" + id),
+      ]) {
         await go(hash);
+        if (hash.startsWith("tools/")) {
+          const panel = panels.find(({ id }) => hash === "tools/" + id);
+          await page.locator("#title-tools").filter({ hasText: panel.title }).waitFor();
+        }
+        const failure = page.locator("#place-" + hash.split("/")[0] + " .wrong:visible");
+        if (await failure.count()) errors.push([hash, width, await failure.allInnerTexts()]);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
         if (overflow > 1) errors.push([hash, width, overflow]);
       }
     }
+    await go("tools/accounts");
+    const account = page.getByLabel("App account", { exact: true });
+    await page.getByLabel("Access token").fill("example");
+    await account.selectOption("readlater");
+    assert.equal(await page.getByLabel("Password").inputValue(), "");
+    await account.selectOption("readeck");
+    assert.equal(await page.getByLabel("Access token").inputValue(), "");
+    await go("tools/frame");
+    await page.getByLabel("Select Coast").check();
+    await page.getByLabel("Select Harbour").check();
+    await page.getByRole("button", { name: "Remove selected (2)", exact: true }).waitFor();
+    await click("Deselect all");
+    assert.equal(await page.locator("#place-tools input:checked").count(), 0);
+    await go("tools/fieldbook");
+    const tasks = page.getByLabel("Action", { exact: true });
+    await tasks.selectOption("pack-folder-check");
+    await page.getByLabel("Source folder").fill("/Users/Owner/Birds");
+    await tasks.selectOption("pack-folder-send");
+    assert.equal(await page.getByLabel("Source folder").inputValue(), "/Users/Owner/Birds");
+    await page.getByLabel("Replace existing items on the reader").check();
+    page.once("dialog", (d) => d.dismiss());
+    await click("Send pack with photos");
+    assert(!calls.some(([p, b]) => b.action === "pack-folder-send"));
+    await go("tools/rss");
+    const feed = page.locator("#place-tools input[type=file]");
+    await feed.setInputFiles({
+      name: "News.opml",
+      mimeType: "application/xml",
+      buffer: Buffer.from("<opml/>"),
+    });
+    await tasks.selectOption("feed-send");
+    assert.equal(await feed.evaluate((input) => input.files[0].name), "News.opml");
+    await go("tools/stash");
+    await page.getByLabel("Source folder").fill("/Users/Owner/Clippings");
+    await tasks.selectOption("stash-sync");
+    assert.equal(await page.getByLabel("Source folder").inputValue(), "/Users/Owner/Clippings");
     await go("tools/files");
     assert((await page.locator("#place-tools").innerText()).includes("Save article as EPUB"));
     await go("service");
+    assert.equal(await page.getByRole("button", { name: "Update…", exact: true }).count(), 0);
+    await page.getByRole("link", { name: "Installation guide" }).waitFor();
     await click("Show versions");
-    await page.getByText("Success", { exact: true }).first().waitFor();
+    await page.locator("#place-service").getByText("Success", { exact: true }).waitFor();
     assert(calls.some(([p, v]) => p === "/api/panels/run" && v.action === "version-full"));
     await go("reader");
     await page

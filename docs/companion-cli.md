@@ -87,6 +87,18 @@ processes alone.
 - **Service** has the command reference, version details, local diagnostics
   and login controls.
 
+#### Reader preferences
+
+In **General**, pick a city and UTC offset or apply this computer’s time zone
+if your Kobo supports it. Dictionaries are available while Wi-Fi status loads.
+
+In **Display & Sleep**, choose a static picture or a dynamic scene. Use
+**Add wallpapers** for one or more JPEG or PNG files. Pictures with the
+same name are replaced. Open **Weather, Reading Life and agenda** to set or
+clear a weather location, favourite line or schedule. Weather sends the
+coordinates to Open-Meteo. An agenda is a tab-separated text file of up to
+64 KiB with a local date, time and event title on each line.
+
 #### Restore a backup
 
 Open **Backups** for the saved reader or **Restore** on the mounted Kobo.
@@ -102,6 +114,12 @@ Select multiple photos for Frame or page images for one Music Stand score.
 Name the pages in order (for example, `01.png`, `02.png`, `10.png`). Review
 the preview before sending. In Vault, review excluded folders and any notes
 that would be removed before replacing a collection.
+
+In **Fieldbook**, use **Inspect pack folder** or **Send pack with photos**
+for a folder containing `packs.v1`, `attribution.json` and pictures. For a
+single JSON file, use **Inspect pack** or **Send to reader**. Switching
+between related actions keeps the selected source while you stay on the
+same tool and reader.
 
 The browser uses the CLI on this computer. Availability depends on the
 installed helpers and operating system. For interactive Paperterm sessions,

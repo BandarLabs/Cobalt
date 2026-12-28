@@ -1183,10 +1183,9 @@ button.shot {
     gap: var(--s5);
     width: auto;
     max-width: none;
-    margin-left: calc(-1 * var(--s5));
-    margin-right: calc(-1 * var(--s5));
-    padding: var(--s5);
-    scroll-padding-left: var(--s5);
+    margin-inline: calc(-1 * var(--s4));
+    padding: var(--s4);
+    scroll-padding-left: var(--s4);
   }
 
   .gallery figure {

@@ -31,3 +31,12 @@ test("Music Stand keeps page images together, adds by default and refuses ambigu
   assert.throws(() => selectionUpload(Array(513).fill(image), options), /512/);
   assert.throws(() => selectionUpload([file("雪".repeat(23000) + ".png", "x")], options), /shorten/);
 });
+
+test("wallpaper selections carry only reader and upload options", () => {
+  const wallpapers = { app: "wallpaper", reader: target.reader };
+  const { query } = selectionUpload([file("sky.jpg", "1"), file("lake.PNG", "2")], wallpapers);
+  assert.deepEqual(Object.fromEntries(query), {
+    app: "wallpaper", reader: target.reader, batch: "1", plan: "0", replace: "0",
+  });
+  assert.throws(() => selectionUpload([file("book.pdf", "3")], wallpapers), /JPEG or PNG/);
+});

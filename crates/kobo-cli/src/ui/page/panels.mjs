@@ -218,6 +218,8 @@ export const panels = [
     title: "Fieldbook",
     tasks: [
       actions("pack-check", "Inspect pack", { file: pack }),
+      actions("pack-folder-check", "Inspect pack folder", { folder }),
+      actions("pack-folder-send", "Send pack with photos", { folder, replace }),
       actions("pack-list", "List on Kobo"),
       actions("pack-new", "Create pack", {
         file: file("Species list", ".csv"),
@@ -288,6 +290,9 @@ export const panels = [
 // objects directly without reading the whole album into JavaScript.
 export function selectionUpload(files, { app, reader, plan, replace, title, fit }) {
   const frame = app === "frame";
+  if (app === "wallpaper" && (!files.length || files.some(file => !/\.(png|jpe?g)$/i.test(file.name)))) {
+    throw new Error("Choose JPEG or PNG wallpapers.");
+  }
   if (!files.length) throw new Error(frame ? "Choose JPEG, PNG, GIF or WebP photos." : "Choose PDFs or page images.");
   if (files.length > 512) throw new Error("Choose up to 512 files at once.");
   const names = new Set();
@@ -302,7 +307,7 @@ export function selectionUpload(files, { app, reader, plan, replace, title, fit 
   if (frame) {
     query.set("album", title.trim());
     query.set("fit", fit);
-  } else query.set("score", title.trim() || "Sheet music");
+  } else if (app === "musicstand") query.set("score", title.trim() || "Sheet music");
   return { query, body: new Blob([header, ...files]) };
 }
 
@@ -337,6 +342,9 @@ export function tasksForComputer(tasks, computer) {
       return true;
     })
     .map((task) => {
+      if (task.id.startsWith("pack-folder-")) {
+        return { ...task, hint: "Choose the folder created by Download photos. It contains packs.v1, attribution.json and the accompanying pictures." };
+      }
       if (task.id === "mirror-on") {
         const hint = {
           macos: "Use Cobalt for Mac. Allow Accessibility for text and Screen Recording for pictures in System Settings → Privacy & Security.",
@@ -365,6 +373,9 @@ export function renderTasks(ui, definitions, account = false) {
   const tasks = account ? definitions : tasksForComputer(definitions, ui.computer);
   const { h, select, primary, change, run, reader, upload, feedback, desk } = ui;
   const area = h("div");
+  // Only actions using the very same source definition share a selection.
+  // A new tool or reader gets a new map, and confirmations are never reused.
+  const sources = new Map();
   const current = account ? desk.account : desk.tasks[desk.tool];
   const chosen = tasks.find((task) => task.id === current) || tasks[0];
   const picker = select(
@@ -388,7 +399,8 @@ export function renderTasks(ui, definitions, account = false) {
     const inputs = {};
     const fields = Object.entries(task.fields).map(([key, { label, options, choices, ...attrs }]) => {
       const mounted = ui.volumes.map((r) => [r.volume, r.model + " · " + r.volume]);
-      const input =
+      const source = task.fields[key];
+      const input = sources.get(source) ?? (
         key === "volume"
           ? select(label, "", [["", "Choose a connected Kobo"], ...mounted])
           : options
@@ -403,8 +415,11 @@ export function renderTasks(ui, definitions, account = false) {
                 autoComplete: "off",
                 required: attrs.type !== "checkbox" && !label.includes("(optional)"),
                 ...attrs,
-              });
+              }));
       if (key === "volume") input.required = true;
+      if (!account && (attrs.type === "file" || key === "folder" || key === "caption" || key === "section")) {
+        sources.set(source, input);
+      }
       inputs[key] = input;
       if (choices) input.setAttribute("list", "key-names");
       return h(
@@ -443,13 +458,20 @@ export function renderTasks(ui, definitions, account = false) {
                 ? input.valueAsNumber
                 : input.value;
       }
+      const downloaded = task.id === "pack-photos" ? () => {
+        preview.replaceChildren(primary("Review pack with photos", () => {
+          picker.value = "pack-folder-check";
+          picker.dispatchEvent(new Event("change"));
+          sources.get(folder).value = data.output;
+        }));
+      } : undefined;
       const madeScore = task.id === "music-score" ? () => {
         preview.replaceChildren(h("div", { class: "actions" },
           primary("Send score to " + reader, () => run(() =>
             change("/api/app/push", { reader, app: "musicstand", generated: data.output }))),
         ));
       } : undefined;
-      if (madeScore) {
+      if (madeScore || downloaded) {
         preview.replaceChildren();
         area.oninput = () => preview.replaceChildren();
       }
@@ -529,7 +551,7 @@ export function renderTasks(ui, definitions, account = false) {
         );
         drawGrid(best);
         return { kept: true, said: "Choose a grid size to send this puzzle." };
-      }, !["browse-on", "browse-off", "pair-tailnet"].includes(task.id), undefined, madeScore);
+      }, !["browse-on", "browse-off", "pair-tailnet"].includes(task.id), undefined, madeScore || downloaded);
     };
     area.replaceChildren(
       h("div", { class: "panel-fields" }, fields),

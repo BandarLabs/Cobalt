@@ -589,6 +589,28 @@ export function waitingFacts(item, readers, now) {
   return facts.join(" · ");
 }
 
+// Different browser and reader time-zone databases use different aliases.
+// Compare names after the browser normalizes them, but send the reader ID.
+export function localZone(zones, id = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  const exact = zones.find(zone => zone.id === id);
+  if (exact || !id) return exact;
+  const canonical = timeZone => {
+    try { return new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone; }
+    catch { return null; }
+  };
+  const local = canonical(id);
+  return local && zones.find(zone => canonical(zone.id) === local);
+}
+
+export function zoneLabel(zone) {
+  const minutes = zone.offset_minutes;
+  const name = zone.city || zone.id;
+  if (!Number.isInteger(minutes)) return name;
+  const two = n => String(n).padStart(2, "0");
+  const offset = Math.abs(minutes);
+  return `${name} (UTC${minutes < 0 ? "−" : "+"}${two(Math.floor(offset / 60))}:${two(offset % 60)})`;
+}
+
 // When a reader last took something that had been waiting, naming the
 // reader only when there is more than one saved.
 export function lastReached(reached, readers, now) {

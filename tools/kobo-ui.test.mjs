@@ -24,6 +24,8 @@ import {
   installingNeeds,
   keptWaiting,
   lastReached,
+  localZone,
+  zoneLabel,
   linked,
   pictureDue,
   placeFor,
@@ -814,4 +816,13 @@ test("each app destination is selectable once, including USB and network readers
   assert.deepEqual(appTargets({ readers, saved }).map(targetKey), ["usb:D:\\", "wifi:Libra"]);
   assert.deepEqual(appTargets(null), []);
   assert.equal(targetKey(null), "");
+});
+
+test("city matching respects aliases, fractional offsets and unavailable time zones", () => {
+  const zone = { id: "Asia/Kolkata", city: "Kolkata", offset_minutes: 330 };
+  assert.equal(localZone([zone], "Asia/Calcutta"), zone);
+  assert.equal(localZone([zone], "Europe/London"), undefined);
+  assert.equal(zoneLabel(zone), "Kolkata (UTC+05:30)");
+  assert.equal(zoneLabel({ city: "St. John’s", offset_minutes: -210 }), "St. John’s (UTC−03:30)");
+  assert.equal(zoneLabel({ id: "UTC", offset_minutes: null }), "UTC");
 });

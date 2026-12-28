@@ -25,6 +25,8 @@ import {
   installingNeeds,
   keptWaiting,
   lastReached,
+  localZone,
+  zoneLabel,
   linked,
   pictureDue,
   planStep,
@@ -620,7 +622,7 @@ function openPanel() {
         if (keep) feedback(summary);
         else await load(summary);
       } else if (result?.kept) feedback(result.said);
-      else await load(result?.said || "Saved.");
+      else await load(result?.said || "Saved.", false, result?.now);
     } catch (error) {
       feedback(error.message, true);
       if (!spec) await load(message.textContent, true);
@@ -665,11 +667,17 @@ function openPanel() {
 
   const chooseFile = (app, title, accept) => {
     if (app === "wallpaper") {
-      const field = h("input", { type: "file", accept, hidden: true, onchange: () => {
-        const file = field.files[0];
-        if (!file) return;
-        const query = new URLSearchParams({ app, reader, name: file.name });
-        run(() => upload(`/api/app/file?${query}`, file, sent => feedback(`Uploading ${fileSize(sent)}`)));
+      const field = h("input", { type: "file", accept, multiple: true, hidden: true, onchange: () => {
+        const files = [...field.files];
+        field.value = "";
+        if (!files.length) return;
+        if (!confirm(`Add ${files.length} ${files.length === 1 ? "wallpaper" : "wallpapers"} to ${reader}? Pictures with the same name will be replaced.`)) return;
+        run(() => {
+          const { query, body } = selectionUpload(files, { app, reader });
+          const limit = view.state.computer.upload_limit;
+          if (body.size > limit) throw new Error(`Choose up to ${fileSize(limit)} per transfer.`);
+          return upload(`/api/app/file?${query}`, body, sent => feedback(`Uploading ${fileSize(sent)} of ${fileSize(body.size)}`));
+        });
       } });
       return h("div", { class: "actions" }, field, primary(title, () => field.click()));
     }
@@ -765,18 +773,120 @@ function openPanel() {
       }));
   }
 
+  // The session check can take much longer than the zone lookup. Keep
+  // each control usable even when its neighbour is still waiting or failed.
+  function generalSettings() {
+    function settingRow(title, loadValue, render) {
+      const holder = row(title);
+      const update = data => holder.replaceChildren(...render(data).childNodes);
+      async function refreshRow() {
+        holder.replaceChildren(...row(title, "Checking…").childNodes);
+        try {
+          update(await loadValue());
+        } catch (error) {
+          holder.replaceChildren(...row(title, error.message, button("Retry", refreshRow)).childNodes);
+        }
+      }
+      refreshRow();
+      return holder;
+    }
+    let zones;
+    const zoneRow = settingRow("Time zone", async () => {
+      const [status, list] = await Promise.all([read("timezone"), read("zones")]);
+      zones = list.zones;
+      return status;
+    }, status => {
+      const here = localZone(zones);
+      const choose = next => run(async () => {
+        const result = await change("/api/reader/change", { what: next ? "timezone.set" : "timezone.clear", reader, value: next });
+        if (!result.now) return result;
+        zoneRow.replaceChildren(...zoneControls(result.now).childNodes);
+        return { kept: true, said: result.said || "Saved." };
+      });
+      function zoneControls(current) {
+        const chosen = current.zone?.id || "";
+        return row("Time zone", null, select("Time zone", chosen,
+          [["", "Not set"], ...zones.map(z => [z.id, zoneLabel(z)])], choose),
+          here && here.id !== chosen && button("Use this computer’s time zone", () => choose(here.id)));
+      }
+      return zoneControls(status);
+    });
+    function wifiControls(data) {
+      if (!data.supported) return row("Keep Wi-Fi on", "This reader does not support changing this setting.");
+      const choices = [["true", "On"], ["false", "Off"]];
+      if (data.on == null) choices.unshift(["", "Unknown"]);
+      return row("Keep Wi-Fi on", data.pending_restart && "Restart your reader to finish.",
+        select("Keep Wi-Fi on", String(data.on ?? ""), choices, value => {
+          if (!value) return;
+          run(async () => {
+            const next = await change("/api/reader/wifi/set", { reader, on: value === "true" });
+            wifiRow.replaceChildren(...wifiControls(next).childNodes);
+            return { kept: true, said: "Saved." };
+          });
+        }));
+    }
+    const wifiRow = settingRow("Keep Wi-Fi on", () =>
+      ask(`/api/reader/wifi?reader=${encodeURIComponent(reader)}`, 90_000), wifiControls);
+    return group(row("Dictionaries", "Install or remove dictionaries", link("Manage", "settings/dictionaries")), zoneRow, wifiRow);
+  }
+
+  function sceneSettings() {
+    const field = (label, attrs = {}) => h("input", { class: "field", required: true, "aria-label": label, placeholder: label, ...attrs });
+    const lat = field("Latitude", { type: "number", min: -90, max: 90, step: "any" });
+    const lon = field("Longitude", { type: "number", min: -180, max: 180, step: "any" });
+    const city = field("City");
+    const line = field("Favourite line", { maxLength: 120 });
+    const clear = (key, label) => button("Clear", () => {
+      if (confirm(`Clear ${label} on ${reader}?`)) save("wallpaper." + key, "clear");
+    }, { "aria-label": "Clear " + label });
+    const agenda = h("input", { type: "file", accept: ".tsv,.txt", hidden: true, onchange: () => {
+      const file = agenda.files[0];
+      agenda.value = "";
+      if (!file) return;
+      if (file.size > 65536 || !file.size) return feedback("Choose a nonempty agenda up to 64 KiB.", true);
+      if (!confirm(`Replace the agenda on ${reader} with ${file.name}?`)) return;
+      run(async () => {
+        const result = await upload("/api/panels/file?name=" + encodeURIComponent(file.name), file, () => feedback("Uploading agenda…"));
+        return change("/api/panels/run", { action: "wallpaper-agenda", reader, files: [result.upload] });
+      });
+    } });
+    return h("details", { class: "whole" }, h("summary", null, "Weather, Reading Life and agenda"),
+      h("p", { class: "quiet" }, "Weather sends these coordinates to Open-Meteo when the scene refreshes."),
+      h("div", { class: "panel-fields" }, lat, lon, city),
+      h("div", { class: "actions" }, button("Set weather location", () => {
+        if (![lat, lon, city].every(input => input.reportValidity())) return;
+        save("wallpaper.location", [lat.value, lon.value, city.value.trim()].join(","));
+      }), clear("location", "weather location")),
+      h("h3", null, "Reading Life"),
+      h("div", { class: "actions" }, line, button("Set favourite line", () => {
+        if (!line.reportValidity()) return;
+        if (line.value.trim() === "clear") return feedback("The word “clear” is reserved. Use Clear to remove the current line.", true);
+        save("wallpaper.highlight", line.value.trim());
+      }), clear("highlight", "favourite line")),
+      h("h3", null, "Agenda"),
+      h("p", { class: "quiet" }, "Use a tab-separated text file with one event per line. Enter the local date (YYYY-MM-DD), time (HH:MM) and title."),
+      h("div", { class: "actions" }, agenda, button("Choose agenda…", () => agenda.click()), clear("agenda", "agenda")));
+  }
+
   function display(data) {
     const paper = data.wallpaper;
     const pictures = paper.pictures;
     const current = pictures.find(p => p.name === paper.chosen);
+    const collections = [false, true].map(dynamic => {
+      const group = pictures.filter(p => Boolean(p.dynamic) === dynamic);
+      return group.length > 0 && h("optgroup", { label: dynamic ? "Dynamic scenes" : "Static pictures" },
+        group.map(p => h("option", { value: p.name, selected: p.name === paper.chosen }, p.title || p.name)));
+    });
+    const wallpaper = h("select", { class: "field", "aria-label": "Wallpaper",
+      onchange: () => save("wallpaper.choose", wallpaper.value) }, collections);
     return [
       group(pick("Appearance", "sleep.appearance", data.appearance, [["light", "Light"], ["dark", "Dark"], ["auto", "Automatic"]]),
         pick("Sleep after", "sleep.after", data.after_minutes, data.after_choices.map(n => [n, `${n} minutes`])),
         toggle("Stay in Cobalt when asleep", "sleep.stay", data.stay)),
       h("h3", null, "Sleep wallpaper"),
-      group(pick("Wallpaper", "wallpaper.choose", paper.chosen, pictures.map(p => [p.name, p.title || p.name]), current?.hint),
+      group(row("Wallpaper", current?.hint, wallpaper),
         paper.mode && pick("Refresh", "wallpaper.mode", paper.mode, [["auto", "Desk mode on power"], ["battery", "Always save battery"]]),
-        toggle("Border", "wallpaper.border", paper.border),
+        pick("Scaling", "wallpaper.border", paper.border ? "on" : "off", [["off", "Fill screen"], ["on", "Fit to screen"]]),
         pick("Logo position", "wallpaper.logo", paper.logo, [["top", "Top"], ["bottom", "Bottom"]])),
       paper.countries?.length > 0 && paper.sections?.length > 0 && newspaper(paper),
       h("div", { class: "pictures" }, pictures.filter(p => p.name.startsWith("cobalt.") || p.sent).map(p =>
@@ -787,7 +897,8 @@ function openPanel() {
         button("Remove…", () => {
           if (confirm("Remove " + p.title + " from " + reader + "?")) save("wallpaper.rm", p.name);
         })))),
-      chooseFile("wallpaper", "Add wallpaper", "image/jpeg,image/png"),
+      chooseFile("wallpaper", "Add wallpapers…", "image/jpeg,image/png"),
+      sceneSettings(),
     ];
   }
 
@@ -860,7 +971,8 @@ function openPanel() {
             h("p", { class: "quiet" }, [result.installed, result.channel].filter(Boolean).join(" · ")),
             ...result.releases.map(release => h("details", { class: "whole" },
               h("summary", null, release.version + " · " + release.published),
-              h("div", { class: "reference" }, release.notes || "No release notes."))),
+              h("div", { class: "reference" }, release.notes || "No release notes."),
+              release.url?.startsWith("https://") && h("a", { href: release.url, target: "_blank", rel: "noopener noreferrer" }, "Release page"))),
           );
           if (!result.releases.length) notes.append(result.installed ? "No newer releases." : "Couldn’t determine the installed version.");
           if (result.can_update_now && result.releases.length) {
@@ -873,21 +985,21 @@ function openPanel() {
         }
       };
       refreshNotes();
+      const channel = select("Update channel", data.channel, [["stable", "Stable"], ["beta", "Beta"]], next => {
+        if (next === "beta" && !confirm(`Switch ${reader} to beta updates? Beta releases can contain bugs. Switching back keeps this version until a newer stable release is available.`)) {
+          channel.value = data.channel;
+          return;
+        }
+        save("updates.channel", next);
+      });
       return [group(
-        pick("Update channel", "updates.channel", data.channel, [["stable", "Stable"], ["beta", "Beta"]]),
+        row("Update channel", null, channel),
         toggle("Update Cobalt automatically", "updates.cobalt", data.cobalt),
         toggle("Update apps automatically", "updates.apps", data.apps)),
         h("h3", null, "Release Notes"), notes];
     }
     if (what === "lastbackup") return backupPanel(data);
-    if (what === "timezone") {
-      const [zone, list, wifi] = data;
-      return [group(row("Dictionaries", "Install or remove dictionaries", link("Manage", "settings/dictionaries")), row("Time zone", null, select("Time zone", zone.zone?.id || "",
-        [["", "Automatic"], ...list.zones.map(z => [z.id, z.id])], id => save(id ? "timezone.set" : "timezone.clear", id))),
-        wifi.supported && row("Keep Wi-Fi on", wifi.pending_restart && "Restart your reader to finish.",
-          select("Keep Wi-Fi on", String(wifi.on), [["true", "On"], ["false", "Off"]],
-            value => run(() => change("/api/reader/wifi/set", { reader, on: value === "true" })))))];
-    }
+    if (what === "timezone") return [generalSettings()];
     if (what === "flashcards") return ankiPanel(reader);
     if (what === "birds") {
       if (ui.computer.os === "windows") {
@@ -965,30 +1077,42 @@ function openPanel() {
     const items = data.photos || data.scores || data.notes || [];
     const photos = what === "frame";
     const checked = new Set();
+    const clear = button("Deselect all", () => {
+      for (const box of list.querySelectorAll("input:checked")) box.checked = false;
+      checked.clear();
+      selectionChanged();
+    }, { hidden: true });
+    function selectionChanged() {
+      clear.hidden = !checked.size;
+      remove.disabled = !checked.size;
+      remove.textContent = checked.size ? `Remove selected (${checked.size})` : "Remove selected";
+    }
     const remove = button("Remove selected", () => {
       if (confirm(`Remove ${checked.size} selected photos from ${reader}?`)) save("frame.rm", [...checked].join(","));
     }, { disabled: true });
-    return [
-      h("div", { class: "actions" }, h("h3", null, `On ${reader} · ${items.length}`), photos && items.length > 1 && remove),
-      group(items.map(item => {
+    const list = group(items.map(item => {
         const name = item.title || item.name || item.path || item.id;
         return row(name, item.album || (item.pages ? `${item.pages} pages` : item.synced ? "Synced" : null),
           photos && items.length > 1 && h("input", { type: "checkbox", "aria-label": `Select ${name}`, onchange: event => {
             if (event.target.checked) checked.add(item.id);
             else checked.delete(item.id);
-            remove.disabled = !checked.size;
+            selectionChanged();
           } }),
           !item.synced && button("Remove", () => {
             if (confirm(`Remove ${name} from ${reader}?`)) save(`${what}.rm`, item.id);
           }, { "aria-label": `Remove ${name}` }));
-      })),
+      }));
+    return [
+      h("div", { class: "actions" }, h("h3", null, `On ${reader} · ${items.length}`), photos && items.length > 1 && [clear, remove]),
+      list,
     ];
   }
 
   const ui = { h, shape, button, primary, select, reader, desk, change, upload, feedback, run, openPanel, volumes:view.state.readers, computer: view.state.computer };
-  async function load(result = "", failed = false) {
+  async function load(result = "", failed = false, updated = null) {
     try {
       if (service) {
+        const update = view.state.computer.update;
         const send = await ask("/api/send");
         const state = view.state.daemon ? await change("/api/service", { action: "status" }) : null;
         content.replaceChildren(group(
@@ -1022,9 +1146,14 @@ function openPanel() {
               message.replaceChildren(button("Close",() => feedback("")),h("pre",{class:"reference"},text));
             } catch (error) { feedback(error.message,true); }
           })),
-          row("Companion version", view.state.computer.kobo,button("Update",() => {
-            if (confirm("Update Cobalt on this computer? Reopen the service after updating.")) run(() => change("/api/update"));
-          })),
+          row("Companion version", [view.state.computer.kobo, update?.channel].filter(Boolean).join(" · ")),
+          !update ? row("Updates", "This build cannot update itself. Use the installer or rebuild from source.",
+            guide("Installation guide", "INSTALL.md#updating"))
+            : update.running ? row("Updates", "Updates stay on the installed channel.", button("Update…", () => {
+                const target = update.app ? "the CLI and Mac app" : "the CLI";
+                if (confirm(`Update ${target} on this computer from the ${update.channel} channel? Reopen the service after updating.`)) run(() => change("/api/update"));
+              }))
+            : row("Update installed", `Reopen Cobalt to use version ${update.installed}.`),
           row("File Tools", "Check dictionaries and save articles as EPUB files.", link("Open", "tools/files")),
           row("File delivery", `${send.waiting.length} waiting`, link("Transfers", "send")),
           row("Sidekick", send.helper?.said || "Checks pairing while Cobalt runs.",
@@ -1074,7 +1203,7 @@ function openPanel() {
             const refreshShelf = async () => {
               live.replaceChildren(h("p", { class: "quiet" }, `Checking ${reader}…`));
               try {
-                const data = await read(what);
+                const data = updated ?? await read(what);
                 live.replaceChildren(...panel(data));
               } catch (error) {
                 live.replaceChildren(note(error.message, true),
@@ -1102,9 +1231,8 @@ function openPanel() {
           if (!current) throw new Error("That USB reader is no longer connected.");
           data = current.backup ?? {};
         } else if (what === "dictionaries") data = await ask(`/api/dictionaries?${new URLSearchParams(dictTarget)}`, 100_000);
-        else if (what === "timezone") data = await Promise.all([read("timezone"), read("zones"),
-          ask(`/api/reader/wifi?reader=${encodeURIComponent(reader)}`, 90_000)]);
-        else data = await read(what);
+        else if (what === "timezone") data = null;
+        else data = updated ?? await read(what);
         content.replaceChildren(...panel(data).filter(Boolean));
       }
       feedback(result, failed);

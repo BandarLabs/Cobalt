@@ -286,6 +286,19 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
         "wallpaper.mode" if matches!(value, "auto" | "battery") => {
             words(&["wallpaper", "mode", value])
         }
+        "wallpaper.location" if value == "clear" || kobo_ui::DeskPlace::parse(value).is_some() => {
+            words(&["wallpaper", "location", value])
+        }
+        "wallpaper.highlight"
+            if !value.is_empty()
+                && !value.starts_with('-')
+                && value.chars().count() <= 120
+                && !value.chars().any(char::is_control) =>
+        {
+            words(&["wallpaper", "highlight", value])
+        }
+        // Files are accepted only through the single-use panel upload.
+        "wallpaper.agenda" if value == "clear" => words(&["wallpaper", "agenda", "clear"]),
         "wallpaper.choose" => words(&["wallpaper", "choose", plain_name(value).ok_or_else(wrong)?]),
         "wallpaper.rm" => words(&["wallpaper", "rm", plain_name(value).ok_or_else(wrong)?]),
         "wallpaper.border" => words(&["wallpaper", "border", on_off(value).ok_or_else(wrong)?]),
@@ -1233,6 +1246,18 @@ mod tests {
         assert!(commands
             .iter()
             .all(|cmd| cmd.ends_with("--fit pad --album April --replace --reader kobo")));
+        let route = "/api/app/file?app=wallpaper&reader=kobo&batch=1";
+        let reply = page.post_bytes(route, bytes);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert_eq!(
+            page.finished(reply.json()["job"].as_u64().unwrap())["ok"],
+            true
+        );
+        let commands = desk.commands();
+        assert_eq!(commands.len(), 3);
+        assert!(commands[2].starts_with("wallpaper add "));
+        assert!(commands[2].contains("/x.jpg "));
+        assert!(commands[2].ends_with("/y.png --reader kobo"));
     }
 
     #[test]
@@ -1287,6 +1312,25 @@ mod tests {
         );
         assert!(line("wallpaper.edition", "IN:top,--sim").is_err());
         assert_eq!(line("wallpaper.logo", "top").unwrap(), "wallpaper logo top");
+        assert_eq!(
+            line("wallpaper.location", "-33.86,151.21,Sydney").unwrap(),
+            "wallpaper location -33.86,151.21,Sydney"
+        );
+        assert!(line("wallpaper.location", "200,400,Nowhere").is_err());
+        assert!(line("wallpaper.highlight", "--sim").is_err());
+        assert!(line("wallpaper.highlight", &"x".repeat(121)).is_err());
+        assert_eq!(
+            line("wallpaper.highlight", "My favourite line").unwrap(),
+            "wallpaper highlight My favourite line"
+        );
+        for key in [
+            "wallpaper.highlight",
+            "wallpaper.location",
+            "wallpaper.agenda",
+        ] {
+            assert!(line(key, "clear").is_ok());
+        }
+        assert!(line("wallpaper.agenda", "/tmp/events.tsv").is_err());
         assert_eq!(
             line("wallpaper.choose", "picture-harbour.jpg").unwrap(),
             "wallpaper choose picture-harbour.jpg"

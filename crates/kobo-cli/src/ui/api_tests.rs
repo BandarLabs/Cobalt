@@ -2590,6 +2590,9 @@ fn panel_actions_check_reader_file_type_and_single_use_before_starting() {
         json!({"action":"key-list","reader":"attic"}),
         json!({"action":"feed-send","reader":"kobo"}),
         json!({"action":"pack-export","reader":"kobo","output":"../bad.csv"}),
+        json!({"action":"pack-folder-send","reader":"kobo","folder":"../birds"}),
+        json!({"action":"pack-folder-check","folder":"--sim"}),
+        json!({"action":"wallpaper-agenda","reader":"kobo","folder":"/tmp/events.tsv"}),
     ] {
         assert!(matches!(run(data).status, 400 | 404));
     }
@@ -2613,6 +2616,17 @@ fn panel_actions_check_reader_file_type_and_single_use_before_starting() {
     assert_eq!(commands.len(), 1);
     assert!(commands[0].starts_with("feeds push "));
     assert!(commands[0].ends_with("/feed.opml --reader kobo"));
+    let agenda = file("events.tsv");
+    let args = json!({"action":"wallpaper-agenda","reader":"kobo","files":[agenda]});
+    let response = run(args.clone());
+    assert_eq!(
+        page.finished(response.json()["job"].as_u64().unwrap())["ok"],
+        true
+    );
+    assert_eq!(run(args).status, 404);
+    let commands = desk.commands();
+    assert!(commands[1].starts_with("wallpaper agenda "));
+    assert!(commands[1].ends_with("/events.tsv --reader kobo"));
 }
 
 #[cfg(unix)]
