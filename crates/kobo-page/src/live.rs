@@ -333,6 +333,7 @@ pub fn install(vm: &mut Vm) {
     crate::navigation::install(vm);
     crate::passing::install(vm);
     crate::cookie_store::install(vm);
+    crate::sanitizer::install(vm);
     crate::trusted::install(vm);
     crate::locks::install(vm);
     crate::window::note_open(vm);

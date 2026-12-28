@@ -421,7 +421,7 @@ mod tests {
             };
             count += 1;
             let ours: Vec<String> = dom.changes.drain(..).map(kind).collect();
-            let other = parse_anything(&mut dom, place, &t, Reading::default(), &|| false);
+            let other = parse_anything(&mut dom, place, &t, Reading::default(), None, &|| false);
             let theirs: Vec<String> = dom.changes.drain(..).map(kind).collect();
             let [mut a, mut b] = [String::new(), String::new()];
             told(&dom, own, 0, &mut a);

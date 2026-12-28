@@ -7,11 +7,11 @@
 
 use crate::error::dom_error;
 use crate::page::{page, Part};
-use crate::sanitizer::Config;
+use crate::sanitizer::Rules;
 use crate::streams::{caught, host_data, readable, rejected, resolved, writable};
 use kobo_dom::parse::{HtmlParser, Reading, Step};
-use kobo_dom::stream::{Filter, Kept, Place};
-use kobo_dom::{Dom, NodeId};
+use kobo_dom::stream::{Filter, Place};
+use kobo_dom::NodeId;
 use kobo_js::data::Kind;
 use kobo_js::{Marker, Obj, Res, Value, Vm};
 use std::any::Any;
@@ -103,19 +103,13 @@ fn entry(vm: &mut Vm, id: u32) -> Option<&mut Entry> {
     list(vm).iter_mut().find(|e| e.id == id)
 }
 
-impl Filter for Config {
-    fn look(&self, dom: &mut Dom, n: NodeId) -> Kept {
-        self.judge(dom, n)
-    }
-}
-
 /// A stream whose text is read as if it stood in `context`, and goes to
 /// `place`.
 pub fn open(
     vm: &mut Vm,
     context: NodeId,
     place: Place,
-    config: Option<Config>,
+    rules: Option<Rules>,
     (scripting, run): (bool, bool),
 ) -> Res<Obj> {
     let how = Reading {
@@ -124,7 +118,7 @@ pub fn open(
         shadows: true,
         inert: !run,
     };
-    let filter = config.map(|c| Box::new(c) as Box<dyn Filter>);
+    let filter = rules.map(|r| Box::new(r) as Box<dyn Filter>);
     let parser = HtmlParser::into(&mut page(vm).dom, context, place, how, filter);
     let all = page(vm).part::<Streaming>();
     all.last += 1;
