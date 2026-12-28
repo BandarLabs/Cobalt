@@ -7,6 +7,7 @@
 use super::area::Area;
 use super::picture::Patch;
 use crate::scene::Image;
+use std::any::Any;
 
 /// So many bytes may be kept, which is a screen full of photos, twice.
 const ROOM: usize = 3 << 20;
@@ -89,8 +90,9 @@ fn digest(b: &[u8]) -> u64 {
 
 struct One {
     key: Key,
-    color: Vec<u8>,
-    alpha: Option<Vec<u8>>,
+    /// A [`Patch`] of as many planes as the key says.
+    patch: Box<dyn Any>,
+    bytes: usize,
     is_used: bool,
 }
 pub struct Kept {
@@ -112,22 +114,17 @@ impl Kept {
     pub fn find<const N: usize>(&mut self, key: &Key, area: Area) -> Option<Patch<N>> {
         let one = self.all.iter_mut().find(|o| o.key == *key)?;
         one.is_used = true;
-        let pixels = one.color.chunks_exact(N);
-        Some(Patch {
-            area,
-            color: pixels.map(|p| std::array::from_fn(|i| p[i])).collect(),
-            alpha: one.alpha.clone(),
-        })
+        let patch = one.patch.downcast_ref::<Patch<N>>()?.clone();
+        Some(Patch { area, ..patch })
     }
     pub fn add<const N: usize>(&mut self, key: Key, p: &Patch<N>) {
-        let bytes = |o: &One| o.color.len() + o.alpha.as_ref().map_or(0, Vec::len);
-        let more = p.color.len() * (N + usize::from(p.alpha.is_some()));
-        let have: usize = self.all.iter().map(bytes).sum();
-        if have + more <= self.room {
+        let bytes = p.color.len() * (N + usize::from(p.alpha.is_some()));
+        let have: usize = self.all.iter().map(|o| o.bytes).sum();
+        if have + bytes <= self.room {
             self.all.push(One {
                 key,
-                color: p.color.as_flattened().to_vec(),
-                alpha: p.alpha.clone(),
+                patch: Box::new(p.clone()),
+                bytes,
                 is_used: true,
             });
         }
@@ -157,6 +154,8 @@ mod tests {
         assert!(kept.find::<1>(&key(8), area).is_none());
         let again = kept.find::<1>(&key(7), area).expect("it is kept");
         assert_eq!(again.color, made(7).color);
+        let twice = kept.find::<1>(&key(7), area).expect("it is kept");
+        assert!(std::rc::Rc::ptr_eq(&again.color, &twice.color));
         kept.next();
         assert!(kept.find::<1>(&key(7), area).is_some());
         kept.next();

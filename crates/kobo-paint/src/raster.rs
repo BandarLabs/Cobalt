@@ -1296,11 +1296,7 @@ impl<const N: usize> Job<'_, N> {
             };
             job.inner(items, inner, all);
             let s = job.finish()?;
-            Some(Patch {
-                area: seen,
-                color: s.color,
-                alpha: s.alpha,
-            })
+            Some(Patch::new(seen, s.color, s.alpha))
         });
     }
     /// Paints the same pixels again at every step within a shape. `make` is
