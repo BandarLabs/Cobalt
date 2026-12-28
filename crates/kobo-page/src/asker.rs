@@ -131,6 +131,9 @@ impl Page {
         // Whoever is asked over a safe line may still send it on to an open one.
         request.is_safe = crate::safe::is_around(self, r);
         request.is_made_safe = crate::safe::is_made(self, r, &url, is_shown);
+        if request.is_made_safe {
+            request.watch_the_way();
+        }
         if let Some(safe) = crate::safe::instead(self, r, &url, is_shown) {
             request.url = safe.href();
         } else if crate::safe::refuses(self, r, &url) {

@@ -718,6 +718,13 @@ fn may_go(
     if what == What::Frame && matches!(&*to.scheme, "about" | "javascript") {
         return true;
     }
+    // Rules that only tell are asked before an open line gives way to a safe
+    // one, as somebody who wants to know of those has written them.
+    let is_twin = first.is_some() && page(vm).wire.borrow().was_named_open(url);
+    let named = is_twin.then(|| Url {
+        scheme: "http".into(),
+        ..to.clone()
+    });
     let nonce = match (whose, what) {
         (Some(n), What::Sheet) => nonce_of(page(vm), n),
         (Some(n), What::Script) => nonce_of(page(vm), n),
@@ -734,10 +741,11 @@ fn may_go(
     // worker or asks for a file by a call.
     let brings = matches!(what, What::Worker | What::Script) && whose.is_none();
     judge(vm, &all, &asked, |p, list| {
+        let to = named.as_ref().filter(|_| p.tells_only).unwrap_or(&to);
         nonce_counts(list, &nonce)
             || match brings && has(list, &Source::Dynamic) {
                 true => true,
-                false => p.names(list, &to, first.is_some()),
+                false => p.names(list, to, first.is_some()),
             }
     })
 }

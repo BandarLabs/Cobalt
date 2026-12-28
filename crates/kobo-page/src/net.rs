@@ -10,6 +10,7 @@ use crate::fetch::load::is_trustworthy;
 use crate::url::Url;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,9 @@ pub struct Request {
     pub is_refused: bool,
     /// Where servers may send it on to, by the page's own rules.
     pub ways: crate::csp::Ways,
+    /// Whether the last server that sent it on named an open line, which gave
+    /// way to a safe one. What is on its way and what waits for it share it.
+    pub led_open: Option<Arc<AtomicBool>>,
 }
 /// Whose rules something is fetched by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -223,10 +227,18 @@ impl Request {
         if let (None, Some((_, hash))) = (&next.fragment, self.url.split_once('#')) {
             next.fragment = Some(hash.into());
         }
-        match self.is_made_safe {
-            true => crate::safe::made_safe(next),
-            false => next,
+        if !self.is_made_safe {
+            return next;
         }
+        let safe = crate::safe::made_safe(next.clone());
+        if let Some(led_open) = &self.led_open {
+            led_open.store(safe.scheme != next.scheme, Ordering::Relaxed);
+        }
+        safe
+    }
+    /// Has it remember whether a server names an open line on the way.
+    pub fn watch_the_way(&mut self) {
+        self.led_open = Some(Arc::default());
     }
     /// What the page is given in place of an answer when a server leads it to
     /// where the page's own rules do not let it go. Whoever is there is not
@@ -603,6 +615,9 @@ const OPEN: usize = 8;
 /// No more of them are begun while this much lies here for them, as whoever
 /// fetches it may keep it as well.
 const KEPT: usize = 1 << 20;
+/// So many addresses are known to stand for open ones. They are asked about as
+/// soon as something has come from there.
+const NAMED: usize = 64;
 /// The connection as the page holds it: numbers its requests, and lets one
 /// wait for its answer without losing what arrives for others meanwhile.
 pub struct Wire {
@@ -620,6 +635,9 @@ pub struct Wire {
     /// What was asked, without its body and headers, for as long as nothing has
     /// come of it.
     asked: HashMap<u64, Request>,
+    /// Addresses that something came from in place of the open ones that a
+    /// server had named, the latest last.
+    named_open: VecDeque<String>,
     /// Those whose answers may change what the page says: scripts, sheets and
     /// what scripts fetch.
     wanted: HashSet<u64>,
@@ -642,6 +660,7 @@ impl Wire {
             whose: HashMap::new(),
             trips: HashMap::new(),
             asked: HashMap::new(),
+            named_open: VecDeque::new(),
             wanted: HashSet::new(),
             holding: None,
             held: Vec::new(),
@@ -738,6 +757,13 @@ impl Wire {
         let Arrival::Head(head) = &what else {
             return what;
         };
+        let led_open = self.asked.get(&id).and_then(|r| r.led_open.as_ref());
+        if led_open.is_some_and(|led| led.load(Ordering::Relaxed)) {
+            self.named_open.push_back(head.url.clone());
+            if self.named_open.len() > NAMED {
+                self.named_open.pop_front();
+            }
+        }
         // Of what comes from where the page may not go it sees the address and
         // nothing else, for it is told of that.
         let came = Url::parse(&head.url, None);
@@ -757,6 +783,11 @@ impl Wire {
             }
             None => what,
         }
+    }
+    /// Whether an address that a server has led to stands for an open one that
+    /// it named.
+    pub fn was_named_open(&self, url: &str) -> bool {
+        self.named_open.iter().any(|named| named == url)
     }
     /// Notes what has arrived. The trip of a request that is over, if a page
     /// is told of it.
@@ -1093,9 +1124,11 @@ mod tests {
         r.is_sent_on(303, &last, &next);
         assert_eq!(read(&r), format!("GET 0 Referer=https://a.example/ {said}"));
         // The same thing asked again, on the same site: all of it goes along.
-        let (mut r, was) = (asks(Step::No), asks(Step::No));
+        let mut r = asks(Step::No);
         r.is_sent_on(307, &last, &url("https://a.example/else"));
-        assert_eq!(read(&r), read(&was));
+        let kept = "Content-Type=text/plain Authorization=Bearer x Origin=https://c.example";
+        let told = "Referer=https://a.example/form?secret";
+        assert_eq!(read(&r), format!("POST 1 {kept} {told} {said}"));
     }
 
     fn asks(mode: Mode, url: &str) -> Request {

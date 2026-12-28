@@ -1,5 +1,6 @@
 use super::{of_headers, Policy, What};
 use crate::frame_tests::shown_with;
+use crate::net::{Arrival, Head, Net, Request};
 use crate::url::Url;
 use crate::{LivePage, Options};
 use std::time::Duration;
@@ -352,4 +353,55 @@ fn what_makes_functions_of_texts_asks_the_policies_of_the_page() {
         require-trusted-types-for 'script'";
     let mut p = page_with(rules, &body);
     assert_eq!(told(&mut p), "EvalError EvalError 3 TypeError 6 EvalError");
+}
+
+/// A server that leads whoever asks it to an open line of another.
+#[derive(Default)]
+struct Leads(Vec<(u64, Arrival)>);
+impl Net for Leads {
+    fn start(&mut self, id: u64, request: Request) {
+        let next = Url::parse("http://open.example/a.png", None).unwrap();
+        let head = Head {
+            status: 200,
+            url: request.led_to(next).href(),
+            ..Head::default()
+        };
+        self.0
+            .extend([(id, Arrival::Head(head)), (id, Arrival::Done)]);
+    }
+    fn cancel(&mut self, id: u64) {
+        self.0.retain(|r| r.0 != id);
+    }
+    fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+        (!self.0.is_empty()).then(|| self.0.remove(0))
+    }
+    fn busy(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
+#[test]
+fn a_rule_that_only_tells_hears_of_an_open_line_that_gave_way_to_a_safe_one() {
+    let told_by = |wish: &str| {
+        let headers = [
+            ("Content-Security-Policy-Report-Only", "img-src https:"),
+            ("Content-Security-Policy", wish),
+        ];
+        let options = Options {
+            headers: headers.map(|h| (h.0.into(), h.1.into())).to_vec(),
+            ..Options::default()
+        };
+        let net = Box::new(Leads::default());
+        let mut p = LivePage::new("https://example.com/", options, net);
+        p.read(&format!(
+            "{LISTENS}<img src='https://pictures.example/a.png'>"
+        ));
+        p.end();
+        p.run(Duration::from_millis(100));
+        told(&mut p)
+    };
+    let told = "img-src|https://pictures.example/a.png|report||#document";
+    assert_eq!(told_by("upgrade-insecure-requests"), told);
+    // Nothing is held back by what was only told, and a rule that holds is
+    // asked of the safe line.
+    assert_eq!(told_by("upgrade-insecure-requests; img-src https:"), told);
 }
