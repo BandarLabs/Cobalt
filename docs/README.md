@@ -3,7 +3,7 @@
 ## Using Cobalt
 
 <p>
-  <img src="media/site/apps/store.png" width="31%" alt="App Store catalog">
+  <img src="media/site/apps/store.png" width="31%" alt="Books and audiobooks in the App Store">
   <img src="media/site/apps/settings/update.png" width="31%" alt="Software update and update options">
   <img src="media/site/apps/settings/app-storage.png" width="31%" alt="Space used by Audiobooks and its downloads">
 </p>

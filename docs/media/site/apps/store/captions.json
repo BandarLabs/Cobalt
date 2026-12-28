@@ -1,4 +1,7 @@
 {
-  "catalog.png": "Browse the catalog or filter by installation status",
+  "catalog.png": "Browse bundles and individual apps",
+  "books.png": "See which apps in a bundle are already installed",
+  "updates.png": "Check installed apps for updates",
+  "permission.png": "Review the permissions an app needs",
   "installed.png": "Open or remove an installed app"
 }

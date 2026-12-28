@@ -31,11 +31,12 @@ const systemApps = [
   }
 ];
 const screenshots = {
-  arxiv: ["arxiv.png", "Recent Artificial Intelligence papers in Preprints"],
+  arxiv: ["arxiv.png", "Fields in Preprints with subject counts and a button to search arXiv"],
   audiobook: ["audiobook.png", "An audiobook player with cover art and playback controls on a Kobo"],
   backgammon: ["backgammon.png", "Backgammon on a Kobo in the middle of a game against the computer, with its last move marked on the board and described below it."],
   birds: ["birds.png", "A labelled collage of public-domain bird plates filling a Kobo screen."],
   brief: ["brief.png", "A numbered daily news brief on a Kobo"],
+  browser: ["browser.png", "Browse showing the sample article Notes on reading from paper screens with navigation controls below."],
   "calibre-web": ["calibre-web.png", "The first page of Pride and Prejudice from a calibre-web library on a Kobo."],
   chat: ["chat.png", "An answer displayed for touch-friendly reading on a Kobo"],
   stash: ["stash.png", "Stash on a Kobo listing four unread Web Clipper articles by published date, with sort and filter buttons in the bar."],
@@ -56,7 +57,7 @@ const screenshots = {
   kitchencard: ["kitchencard.png", "Kitchen Card showing a large cooking instruction with Steps and Ingredients tabs."],
   lichess: ["lichess.png", "Lichess on Kobo with Play the computer first, then Play online, Your games, Puzzles and How to play."],
   logicpack: ["logicpack.png", "A solved Hashi puzzle in Logic Pack, with sixteen islands joined by single and double bridges."],
-  launcher: ["launcher.png", "Twelve apps on the Cobalt launcher, with Books, Browse, Settings and Kobo reader tabs below"],
+  launcher: ["launcher.png", "The Cobalt launcher with three updates beside the App Store icon"],
   magnet: ["magnet.png", "The Kobo hall sensor responding to a magnet"],
   mirror: ["mirror.png", "A NASA Science story from a web page on the computer, set as a page on a Kobo."],
   morse: ["morse.png", "A letter filling the Kobo screen while the front light sends Morse code"],
@@ -76,7 +77,7 @@ const screenshots = {
   "rss-miniflux": ["rss-miniflux.png", "An essay from Walden open in Digest on a Kobo, under an engraving of Thoreau's house."],
   settings: ["settings.png", "Cobalt Settings with display, sleep, software update and storage controls"],
   sidekick: ["sidekick.png", "Sidekick showing several coding-agent sessions and their pending approvals."],
-  store: ["store.png", "The App Store catalog with filters for installed apps, updates and available apps"],
+  store: ["store.png", "The App Store with the Books and audiobooks bundle and two app updates"],
   sudoku: ["sudoku.png", "An original Sudoku puzzle with pencil notes, an answer entered in grey and the selected square's row, column and box shaded"],
   syncthing: ["syncthing.png", "Sync folders: notes for Vault, photos for Frame and books come from the computer, and out goes back to it."],
   tailscale: ["tailscale.png", "Tailscale connected on a Kobo, with the reader's tailnet name and address"],

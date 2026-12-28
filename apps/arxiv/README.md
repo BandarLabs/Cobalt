@@ -4,6 +4,10 @@ Browse and search arXiv preprints, and read them on your Kobo.
 
 <table>
 <tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/subjects.png" alt="Browse papers by field"><br>Browse papers by field</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/group.png" alt="Choose a subject in Computer Science"><br>Choose a subject in Computer Science</td>
+</tr>
+<tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/listing.png" alt="A subject's newest preprints"><br>A subject's newest preprints</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/abstract.png" alt="A paper's abstract"><br>A paper's abstract</td>
 </tr>
