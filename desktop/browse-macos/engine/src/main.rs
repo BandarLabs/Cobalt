@@ -2,13 +2,15 @@
 //!
 //! ```text
 //! browse-engine broker     started by the window: keeps cookies, decides what
-//!                          a page may ask for, and starts the two below
+//!                          a page may ask for, and starts those below
 //! browse-engine net        talks to servers; can open nothing but connections
 //! browse-engine page       runs one page; can open neither files nor
 //!                          connections and starts no other program
+//! browse-engine gpu        draws the WebGL of one page; reaches the graphics
+//!                          processor and neither files of anybody nor servers
 //! ```
 //!
-//! What comes from the web is read in the last two only, and the system holds
+//! What comes from the web is read in the last three only, and the system holds
 //! them to that even if a page takes one of them over.
 
 mod broker;
@@ -16,6 +18,8 @@ mod emoji;
 mod fetch;
 #[path = "../../../../apps/browser/src/fresh.rs"]
 mod fresh;
+mod gpu;
+mod hand;
 mod haste;
 /// What [`fresh`] keeps.
 mod jar {
@@ -56,6 +60,7 @@ fn main() {
         Some("broker") => broker::run(),
         Some("net") => fetch::run(),
         Some("page") => page::run(),
+        Some("gpu") => gpu::run(),
         _ => {
             eprintln!("browse-engine is started by Smalt");
             std::process::exit(2);

@@ -20,6 +20,8 @@ movement = []
 large = ["kobo-paint/large"]
 # `WebAssembly`, for a program with room for an interpreter of its own for it.
 wasm = ["dep:kobo-wasm", "kobo-js/lent"]
+# `WebGL`, for a program that draws with a graphics processor.
+gl = []
 
 [dependencies]
 kobo-avif = { path = "../kobo-avif" }

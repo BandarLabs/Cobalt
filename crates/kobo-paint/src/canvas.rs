@@ -75,6 +75,10 @@ impl Stamp {
     pub fn size(&self) -> [f32; 2] {
         self.size
     }
+    /// Its points, whose colors are multiplied with how much is seen of them.
+    pub fn pixels(&self) -> ([u32; 2], &[u8]) {
+        ([self.map.width(), self.map.height()], self.map.data())
+    }
     pub fn bytes(&self) -> usize {
         self.map.data().len()
     }
@@ -200,6 +204,13 @@ impl Canvas {
             shown: None,
             cuts: Rc::new(Cell::new(CUTS)),
         })
+    }
+    /// One with this picture on it, which has four bytes for each point.
+    pub fn of(image: &Image) -> Option<Canvas> {
+        let [w, h] = image.size;
+        let mut c = Canvas::new(image.size)?;
+        c.write([0, 0], w, &image.rgba, [0, 0, w, h]);
+        Some(c)
     }
     /// The most pixels that are kept of a picture of this size.
     pub fn most(size: [u32; 2]) -> [u32; 2] {

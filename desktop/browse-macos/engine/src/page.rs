@@ -21,6 +21,7 @@ use kobo_paint::{FontBook, Scene};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
 use std::io::{stdin, stdout, BufReader};
+use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -177,7 +178,12 @@ impl Net for Pipe {
         true
     }
 }
-struct Outside(Rc<RefCell<Desk>>);
+struct Outside {
+    desk: Rc<RefCell<Desk>>,
+    /// Where commands to draw go, and whether somebody was asked to hear them.
+    mouth: Option<UnixStream>,
+    is_heard: bool,
+}
 impl Shell for Outside {
     fn alert(&mut self, message: &str) {
         say(&Msg::new(b'A', 0).with("alert").with(message));
@@ -203,17 +209,31 @@ impl Shell for Outside {
     fn fills_screen(&mut self) -> bool {
         true
     }
+    fn draws_for_pages(&mut self) -> bool {
+        self.mouth.is_some()
+    }
+    fn draws(&mut self, commands: &[u8], asks: bool) -> Option<Vec<u8>> {
+        if !std::mem::replace(&mut self.is_heard, true) {
+            say(&Msg::new(b'3', 0));
+        }
+        let mouth = self.mouth.as_mut()?;
+        let said = crate::hand::asks(mouth, commands, asks);
+        if said.is_none() {
+            self.mouth = None;
+        }
+        said
+    }
     fn cookies(&mut self, url: &str) -> String {
-        let mut desk = self.0.borrow_mut();
+        let mut desk = self.desk.borrow_mut();
         desk.look();
         desk.jar.get(url, true)
     }
     fn set_cookie(&mut self, url: &str, line: &str) {
-        self.0.borrow_mut().jar.set(url, line, true);
+        self.desk.borrow_mut().jar.set(url, line, true);
         say(&Msg::new(b'J', 0).with(url).with(line));
     }
     fn stored(&mut self, session: bool, origin: &str) -> Vec<(Text, Text)> {
-        let mut desk = self.0.borrow_mut();
+        let mut desk = self.desk.borrow_mut();
         desk.look();
         desk.parts.clear();
         say(&Msg::new(b'Q', 0).num(u8::from(session)).with(origin));
@@ -243,7 +263,7 @@ impl Outside {
     /// The page stands still until the reader has answered, however long that
     /// takes. When the tab is closed, this process ends with it.
     fn asks_reader(&mut self, m: Msg) -> Msg {
-        let mut desk = self.0.borrow_mut();
+        let mut desk = self.desk.borrow_mut();
         desk.reply = None;
         say(&m);
         loop {
@@ -411,7 +431,14 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         ..Options::default()
     };
     let mut p = LivePage::new(&url, options, Box::new(Pipe(desk.clone())));
-    set_shell(&mut p.vm, Box::new(Outside(desk.clone())));
+    set_shell(
+        &mut p.vm,
+        Box::new(Outside {
+            desk: desk.clone(),
+            mouth: crate::hand::taken(std::env::args().nth(2)),
+            is_heard: false,
+        }),
+    );
     p.set_decoder(Box::new(crate::pictures::Files));
     // One processor is for the page.
     let more = std::thread::available_parallelism().map_or(0, |n| n.get() - 1);

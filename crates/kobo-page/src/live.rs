@@ -345,6 +345,8 @@ pub fn install(vm: &mut Vm) {
     crate::locks::install(vm);
     #[cfg(feature = "wasm")]
     crate::wasm::install(vm);
+    #[cfg(feature = "gl")]
+    crate::webgl::install(vm);
     crate::window::note_open(vm);
     hide_shared_memory(vm);
 }

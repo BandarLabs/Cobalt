@@ -173,6 +173,8 @@ pub mod tracks;
 pub mod validity;
 #[cfg(feature = "wasm")]
 mod wasm;
+#[cfg(feature = "gl")]
+pub mod webgl;
 pub mod whole;
 #[cfg(test)]
 mod whole_tests;

@@ -1,6 +1,6 @@
-//! What the rules around a page and around the network keep out, tried with
+//! What the rules around a page, its drawings and the network keep out, tried with
 //! programs of the system in place of our own.
-use crate::broker::{NET_RULES, PAGE_RULES};
+use crate::broker::{GPU_RULES, NET_RULES, PAGE_RULES};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -24,7 +24,7 @@ fn does(rules: Option<&str>, program: &str, with: &[&str]) -> bool {
 #[track_caller]
 fn is_kept_out(program: &str, with: &[&str]) {
     assert!(does(None, program, with), "{program} works by itself");
-    for rules in [PAGE_RULES, NET_RULES] {
+    for rules in [PAGE_RULES, GPU_RULES, NET_RULES] {
         assert!(!does(Some(rules), program, with), "{program} {with:?}");
     }
 }
@@ -38,7 +38,7 @@ fn own_file(name: &str) -> String {
 
 #[test]
 fn a_program_that_needs_nothing_runs() {
-    for rules in [PAGE_RULES, NET_RULES] {
+    for rules in [PAGE_RULES, GPU_RULES, NET_RULES] {
         assert!(does(Some(rules), "/usr/bin/true", &[]));
     }
 }
@@ -91,5 +91,17 @@ fn nobody_can_be_let_in() {
     };
     assert!(listens("(version 1)(allow default)"));
     assert!(!listens(PAGE_RULES));
+    assert!(!listens(GPU_RULES));
     assert!(!listens(NET_RULES));
+}
+#[test]
+fn whoever_draws_can_do_so_inside() {
+    // These tests are a program too, and one of them draws.
+    let own = std::env::current_exe().and_then(|p| p.canonicalize());
+    let own = own.expect("this program");
+    let own = own.to_str().expect("a name");
+    let draws = ["--exact", "gpu::tests::a_shader_is_compiled_and_draws"];
+    assert!(does(Some(GPU_RULES), own, &draws));
+    // A page itself does not get at the graphics processor.
+    assert!(!does(Some(PAGE_RULES), own, &draws));
 }

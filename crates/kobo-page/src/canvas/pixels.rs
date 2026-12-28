@@ -155,6 +155,12 @@ pub fn hold(vm: &mut Vm, stamp: Rc<Stamp>) -> Rc<Held> {
 /// Takes what is drawn, which leaves the canvas clear. `None` for one that
 /// cannot have any pixels.
 pub fn take(vm: &mut Vm, n: NodeId) -> Option<Rc<Held>> {
+    #[cfg(feature = "gl")]
+    if crate::webgl::is_here(vm, n) {
+        let image = crate::webgl::shown(vm, n)?;
+        let stamp = Stamp::new(&image, image.size.map(|n| n as f32))?;
+        return Some(hold(vm, Rc::new(stamp)));
+    }
     of(vm, n)?;
     let s = page(vm).part::<Canvases>().all.remove(&n);
     pictures::renewed(vm);
@@ -175,6 +181,10 @@ pub fn is_foreign(vm: &mut Vm, n: NodeId) -> bool {
 }
 /// What is seen of it, if something was drawn on it.
 pub fn shown(vm: &mut Vm, n: NodeId) -> Option<kobo_paint::scene::Image> {
+    #[cfg(feature = "gl")]
+    if crate::webgl::is_here(vm, n) {
+        return crate::webgl::shown(vm, n);
+    }
     let greys = page(vm).options.grey > 0;
     let s = page(vm).part::<Canvases>().all.get_mut(&n)?;
     s.canvas.as_mut().map(|c| c.shown(greys))
@@ -186,6 +196,12 @@ pub fn shown(vm: &mut Vm, n: NodeId) -> Option<kobo_paint::scene::Image> {
 pub fn stamp(vm: &mut Vm, n: NodeId, scale: [f32; 2]) -> Option<(Rc<Stamp>, bool)> {
     let p = page(vm);
     if p.dom.is_html(n, &LocalName::from("canvas")) {
+        #[cfg(feature = "gl")]
+        if crate::webgl::is_here(vm, n) {
+            let image = crate::webgl::read(vm, n)?;
+            let stamp = Stamp::new(&image, image.size.map(|n| n as f32))?;
+            return Some((Rc::new(stamp), false));
+        }
         let foreign = is_foreign(vm, n);
         return Some((Rc::new(of(vm, n)?.stamp()), foreign));
     }

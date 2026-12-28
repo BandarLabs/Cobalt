@@ -61,6 +61,19 @@ pub trait Shell {
         false
     }
 
+    /// Whether somebody draws what the `WebGL` of a page asks for.
+    #[cfg(feature = "gl")]
+    fn draws_for_pages(&mut self) -> bool {
+        false
+    }
+    /// Has these commands done, which are written as [`crate::webgl::ops`]
+    /// says. If something is asked in them, the answers come back, and nothing
+    /// otherwise. `None` when nobody draws any more.
+    #[cfg(feature = "gl")]
+    fn draws(&mut self, _commands: &[u8], _asks: bool) -> Option<Vec<u8>> {
+        None
+    }
+
     /// The databases of an origin with their plans, which are bytes that mean
     /// something only to the page. Asked for once, and nothing else before it.
     fn databases(&mut self, _origin: &str) -> Vec<(Text, Vec<u8>)> {

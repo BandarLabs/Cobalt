@@ -157,7 +157,24 @@ pub static OFFSCREEN: Interface = Interface {
             let v = c.arg(vm, 0);
             match &*vm.to_text(v)? {
                 "2d" => {}
-                "bitmaprenderer" | "webgl" | "webgl2" | "webgpu" => {
+                #[cfg(feature = "gl")]
+                kind @ ("webgl" | "webgl2") => {
+                    let (n, two, how) = (node(vm, c)?, kind == "webgl2", c.arg(vm, 1));
+                    if !this(vm, c)?.context.is_undefined() && !crate::webgl::is_here(vm, n) {
+                        return Ok(Value::NULL);
+                    }
+                    let v = crate::webgl::context(vm, c.this, n, two, how)?;
+                    if v.is_object() {
+                        this(vm, c)?.context = v;
+                    }
+                    return Ok(v);
+                }
+                #[cfg(not(feature = "gl"))]
+                "webgl" | "webgl2" => {
+                    node(vm, c)?;
+                    return Ok(Value::NULL);
+                }
+                "bitmaprenderer" | "webgpu" => {
                     node(vm, c)?;
                     return Ok(Value::NULL);
                 }
@@ -165,6 +182,10 @@ pub static OFFSCREEN: Interface = Interface {
             }
             let n = node(vm, c)?;
             let known = this(vm, c)?.context;
+            #[cfg(feature = "gl")]
+            if crate::webgl::is_here(vm, n) {
+                return Ok(Value::NULL);
+            }
             if !known.is_undefined() {
                 return Ok(known);
             }

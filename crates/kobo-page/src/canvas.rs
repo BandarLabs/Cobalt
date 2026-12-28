@@ -5,6 +5,8 @@
 
 pub mod bitmap;
 mod draw;
+#[cfg(feature = "gl")]
+pub(crate) use draw::{may_be_read, source, Source};
 pub mod offscreen;
 mod path;
 pub mod pixels;
@@ -695,6 +697,18 @@ fn image_data(vm: &mut Vm, width: u32, height: u32) -> Res<Value> {
     let d = points(vm, width, height)?;
     Ok(new_object(vm, &IMAGE_DATA, d).into())
 }
+/// The size and the points of an `ImageData`. `None` for anything else, and
+/// inside for one whose buffer was handed over.
+#[cfg(feature = "gl")]
+#[allow(clippy::type_complexity)]
+pub fn points_of(vm: &mut Vm, v: Value) -> Option<Option<([u32; 2], Vec<u8>)>> {
+    let d = vm.host_data::<ImageData>(v)?;
+    let (size, data) = ([d.width, d.height], d.data);
+    let bytes = data.as_object().and_then(|o| vm.buffer_bytes(o));
+    let all = size[0] as usize * size[1] as usize * 4;
+    let bytes = bytes.filter(|b| b.len() >= all).map(<[u8]>::to_vec);
+    Some(bytes.map(|b| (size, b)))
+}
 fn this_data<'a>(vm: &'a mut Vm, c: &Call) -> Res<&'a mut ImageData> {
     if vm.host_data::<ImageData>(c.this).is_none() {
         return illegal_this(vm);
@@ -819,7 +833,9 @@ pub fn context(vm: &mut Vm, canvas: Value) -> Res<Value> {
             let words = "The drawing on this canvas was handed to another one.";
             return Err(dom_error(vm, "InvalidStateError", words));
         }
-        return Ok(v);
+        // Null for one that is drawn on in another way.
+        let is = vm.host_data::<Context>(v).is_some();
+        return Ok(if is { v } else { Value::NULL });
     }
     let node = conv::node(vm, canvas)?;
     let data = Context::new(canvas, node);
@@ -832,6 +848,10 @@ pub fn context(vm: &mut Vm, canvas: Value) -> Res<Value> {
 /// `width` or `height` was set, which begins everything anew, even if it was
 /// the same before.
 pub fn resized(vm: &mut Vm, n: NodeId) {
+    #[cfg(feature = "gl")]
+    if crate::webgl::resized(vm, n) {
+        return;
+    }
     pixels::clear(vm, n);
     let slot = page(vm).slots.context;
     let known = page(vm).wrapper(n).and_then(|o| vm.own_data(o, slot));
@@ -867,6 +887,12 @@ pub fn file(
         .then(|| vm.to_number(quality))
         .transpose()?;
     draw::may_be_read(vm, n)?;
+    #[cfg(feature = "gl")]
+    if crate::webgl::is_here(vm, n) {
+        let image = crate::webgl::read(vm, n);
+        let c = image.and_then(|i| kobo_paint::canvas::Canvas::of(&i));
+        return Ok(c.map(|c| c.file(&kind, quality)));
+    }
     Ok(pixels::of(vm, n).map(|c| c.file(&kind, quality)))
 }
 

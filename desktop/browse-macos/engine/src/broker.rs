@@ -14,6 +14,8 @@ use kobo_page::net::{Rank, Request};
 use kobo_page::url::Url;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{stdin, stdout, BufReader, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
 use std::time::{Duration, Instant};
@@ -88,6 +90,21 @@ pub const PAGE_RULES: &str = r#"(version 1)
   (literal "/private/var") (literal "/private/var/db") (literal "/var") (literal "/etc") (literal "/private/etc"))
 (allow sysctl-read)
 "#;
+/// The same for the one that draws for a page. It gets at the graphics
+/// processor and the memory that pictures are kept in, and at what compiles
+/// shaders. The system asks for the folders that this program is in, which gives
+/// it their names and nothing in them.
+pub const GPU_RULES: &str = r#"(version 1)
+(deny default)
+(allow process-exec* (literal (param "EXE")))
+(allow file-read* (literal (param "EXE")) (literal "/") (literal "/dev/urandom")
+  (subpath "/usr/lib") (subpath "/System/Library") (subpath "/System/Volumes/Preboot/Cryptexes"))
+(allow file-read-metadata (literal "/usr") (literal "/private") (literal "/private/var"))
+(allow sysctl-read)
+(allow iokit-open (iokit-user-client-class "IOSurfaceRootUserClient" "AGXDeviceUserClient"))
+(allow file-read-metadata (path-ancestors (param "EXE")))
+(allow mach-lookup (global-name "com.apple.MTLCompilerService"))
+"#;
 /// The same for the one that talks to servers, with connections to the port
 /// for protected ones and nothing on this computer but its name service.
 pub const NET_RULES: &str = r#"(version 1)
@@ -117,8 +134,20 @@ enum News {
     Look,
 }
 
+/// Draws for a page and ends with it.
+struct Drawer(Child);
+impl Drop for Drawer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 struct Page {
     child: Child,
+    /// The other end of what it speaks into when it wants something drawn,
+    /// until there is somebody who hears it.
+    ear: Option<UnixStream>,
+    drawer: Option<Drawer>,
     to: Sender<Msg>,
     origin: String,
     owner: Option<Owner>,
@@ -297,24 +326,45 @@ pub fn run() {
 
 type Started = (Child, std::process::ChildStdin, std::process::ChildStdout);
 fn start(what: &str, rules: &str) -> std::io::Result<Started> {
-    let own = std::env::current_exe()?.canonicalize()?;
-    // The clock of this place is all that a page learns of where it runs.
-    // It also learns whether this computer has a decoder for AV1.
-    let has_av1 = std::env::var(AV1).unwrap_or_default();
-    let mut child = Command::new("/usr/bin/sandbox-exec")
-        .arg("-D")
-        .arg(format!("EXE={}", own.display()))
-        .args(["-p", rules])
-        .arg(&own)
-        .arg(what)
-        .env_clear()
-        .env(AV1, has_av1)
+    let mut child = program(what, rules)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
     let pipes = child.stdin.take().zip(child.stdout.take());
     let (i, o) = pipes.ok_or(std::io::ErrorKind::BrokenPipe)?;
     Ok((child, i, o))
+}
+/// A page, with something to speak into for whoever draws for it.
+fn start_page() -> std::io::Result<(Started, UnixStream)> {
+    let (mouth, ear) = crate::hand::pair()?;
+    let mut c = program("page", PAGE_RULES)?;
+    let c = c.stdin(Stdio::piped()).stdout(Stdio::piped());
+    // Nobody else is started meanwhile, as one thread does all of that.
+    let mut child = crate::hand::over(&mouth, |n| c.arg(n.to_string()).spawn())?;
+    let pipes = child.stdin.take().zip(child.stdout.take());
+    let (i, o) = pipes.ok_or(std::io::ErrorKind::BrokenPipe)?;
+    Ok(((child, i, o), ear))
+}
+fn start_drawer(ear: UnixStream) -> std::io::Result<Drawer> {
+    let other = OwnedFd::from(ear.try_clone()?);
+    let mut c = program("gpu", GPU_RULES)?;
+    let c = c.stdin(OwnedFd::from(ear)).stdout(other);
+    Ok(Drawer(c.spawn()?))
+}
+fn program(what: &str, rules: &str) -> std::io::Result<Command> {
+    let own = std::env::current_exe()?.canonicalize()?;
+    // The clock of this place is all that a page learns of where it runs.
+    // It also learns whether this computer has a decoder for AV1.
+    let has_av1 = std::env::var(AV1).unwrap_or_default();
+    let mut c = Command::new("/usr/bin/sandbox-exec");
+    c.arg("-D")
+        .arg(format!("EXE={}", own.display()))
+        .args(["-p", rules])
+        .arg(&own)
+        .arg(what)
+        .env_clear()
+        .env(AV1, has_av1);
+    Ok(c)
 }
 /// A thread that writes, so that nobody else waits for a process that does not
 /// read.
@@ -1089,7 +1139,7 @@ impl Broker {
             true => self.sets_aside(tab),
             false => self.close(tab),
         }
-        let (child, i, o) = match start("page", PAGE_RULES) {
+        let ((child, i, o), ear) = match start_page() {
             Ok(all) => all,
             Err(why) => {
                 return tell(&Msg::new(b'Z', tab).with(format!("No page could be started: {why}")))
@@ -1104,6 +1154,8 @@ impl Broker {
         );
         let p = Page {
             child,
+            ear: Some(ear),
+            drawer: None,
             to,
             origin: Url::parse(url, None).map_or(String::new(), |u| u.origin()),
             owner: Owner::at(url),
@@ -1364,6 +1416,15 @@ impl Broker {
                     tell(&Msg { tab, ..m });
                 }
             }
+            // It has something to be drawn, for the first time.
+            b'3' => {
+                let ear = self.pages.get_mut(&page).and_then(|p| p.1.ear.take());
+                // If this fails its ear is gone, which it hears.
+                let drawer = ear.and_then(|e| start_drawer(e).ok());
+                if let Some(p) = self.pages.get_mut(&page) {
+                    p.1.drawer = drawer;
+                }
+            }
             // Only its article. That is shown as a page in its place.
             b'~' => {
                 let url = m.text(2);
@@ -1578,7 +1639,8 @@ impl Broker {
         self.left(page);
         self.more();
     }
-    /// Ends pages that take more memory than one page should.
+    /// Ends pages that take more memory than one page should. Of one whose
+    /// drawings do, only those are ended, and it hears of that.
     fn look(&mut self) {
         if self.pages.is_empty() {
             return;
@@ -1586,7 +1648,9 @@ impl Broker {
         let ids: Vec<String> = self
             .pages
             .values()
-            .map(|p| p.1.child.id().to_string())
+            .flat_map(|p| [Some(p.1.child.id()), p.1.drawer.as_ref().map(|d| d.0.id())])
+            .flatten()
+            .map(|id| id.to_string())
             .collect();
         let start = Instant::now();
         let said = Command::new("/bin/ps")
@@ -1601,11 +1665,14 @@ impl Broker {
             if rss / 1024 < MOST_MEMORY {
                 continue;
             }
-            for (tab, p) in self
-                .pages
-                .values_mut()
-                .filter(|p| u64::from(p.1.child.id()) == id)
-            {
+            for (tab, p) in self.pages.values_mut() {
+                let draws = |d: &mut Drawer| u64::from(d.0.id()) == id;
+                if p.drawer.as_mut().is_some_and(draws) {
+                    p.drawer = None;
+                }
+                if u64::from(p.child.id()) != id {
+                    continue;
+                }
                 eprintln!(
                     "a page of tab {tab} took {} MB after {:?}",
                     rss / 1024,
@@ -1778,6 +1845,8 @@ mod tests {
             let page = u64::from(tab);
             let url = "https://front.example/";
             let p = Page {
+                drawer: None,
+                ear: None,
                 // Any program will do that ends with its input.
                 child: Command::new("/bin/cat")
                     .stdin(Stdio::piped())

@@ -16,16 +16,16 @@ kobo-dom = { path = "../../../crates/kobo-dom" }
 kobo-flow = { path = "../../../crates/kobo-flow" }
 kobo-js = { path = "../../../crates/kobo-js" }
 kobo-net = { path = "../../../crates/kobo-net" }
-kobo-page = { path = "../../../crates/kobo-page", features = ["streams", "helpers", "movement", "wasm", "large"] }
+kobo-page = { path = "../../../crates/kobo-page", features = ["streams", "helpers", "movement", "wasm", "large", "gl"] }
 kobo-paint = { path = "../../../crates/kobo-paint", features = ["drawings", "files", "large"] }
 kobo-protocol = { path = "../../../crates/kobo-protocol" }
 kobo-web-document = { path = "../../../crates/kobo-web-document" }
 # The version that the painter has. It finds the pictures in the Mac's own font.
 rustybuzz = "0.20.1"
-nix = { version = "0.31", default-features = false, features = ["resource", "time"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "resource", "time"] }
 
 [lints.rust]
-# Allowed in one place, `haste.rs`.
+# Allowed in few places: `haste.rs`, `hand.rs` and `gpu`.
 unsafe_code = "deny"
 
 # The repository's own release settings, so that what is measured here is what
