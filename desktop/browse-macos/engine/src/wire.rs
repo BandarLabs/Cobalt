@@ -10,11 +10,21 @@ use std::io::{self, Read, Write};
 const MOST: usize = 128 << 20;
 const MOST_FIELDS: usize = 4096;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Msg {
     pub kind: u8,
     pub tab: u32,
     pub fields: Vec<Vec<u8>>,
+}
+// Messages can contain keystrokes and passwords. Never dump their payloads.
+impl std::fmt::Debug for Msg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Msg")
+            .field("kind", &self.kind)
+            .field("tab", &self.tab)
+            .field("fields", &self.fields.len())
+            .finish()
+    }
 }
 impl Msg {
     pub fn new(kind: u8, tab: u32) -> Msg {

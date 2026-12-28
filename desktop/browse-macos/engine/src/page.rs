@@ -300,6 +300,7 @@ struct View {
     /// Address and title of a window that the page has opened over itself.
     over: Option<(String, String)>,
     has_icon: bool,
+    logins: bool,
     /// Pictures have come since the window was told of any.
     news: bool,
     numbers: Numbers,
@@ -456,6 +457,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         place: None,
         over: None,
         has_icon: false,
+        logins: headers.iter().any(|h| h.0 == ":logins"),
         news: false,
         numbers: Numbers {
             begun: Some(begun),
@@ -600,6 +602,10 @@ impl View {
                     self.moved |= from.is_some();
                     self.points(at);
                 }
+                b'@' if self.logins && self.over.is_none() => {
+                    self.on_page(move |vm| crate::logins::fill(vm, &m).map(|_| ()));
+                    self.touched = true;
+                }
                 b'd' | b'u' => {
                     let down = m.kind == b'd';
                     let times: u32 = m.get(2);
@@ -611,6 +617,12 @@ impl View {
                     let goes_on = held.contains('s');
                     self.drag = (down && is_text).then_some(at);
                     let keys = desk::held_keys(&held);
+                    let login = self.logins
+                        && m.bytes(5) == b"1"
+                        && self.over.is_none()
+                        && !down
+                        && is_first
+                        && held.is_empty();
                     self.on_page(move |vm| {
                         for k in &keys {
                             ui::key_down(vm, k, false)?;
@@ -628,7 +640,18 @@ impl View {
                                 mark_around(vm, at, times > 2);
                             }
                         } else {
+                            if login {
+                                if let Some(m) = n.and_then(|n| crate::logins::submit(vm, Some(n)))
+                                {
+                                    say(&m);
+                                }
+                            }
                             ui::pointer_up(vm, id, button)?;
+                            if login {
+                                if let Some(m) = crate::logins::offer(vm) {
+                                    say(&m);
+                                }
+                            }
                         }
                         for k in keys.iter().rev() {
                             ui::key_up(vm, k)?;
@@ -647,6 +670,9 @@ impl View {
                     };
                     let held = m.text(1);
                     let with = desk::held_keys(&held);
+                    let login = self.logins && m.bytes(2) == b"1" && self.over.is_none();
+                    let enter = login && name == "Enter" && held.is_empty();
+                    let tab = login && name == "Tab";
                     let is_left = Rc::new(Cell::new(false));
                     let told = is_left.clone();
                     let (page, all) = (f64::from(self.size[1]) * 0.875, 1e9);
@@ -663,7 +689,17 @@ impl View {
                         for w in &with {
                             ui::key_down(vm, w, false)?;
                         }
+                        if enter {
+                            if let Some(m) = crate::logins::submit(vm, None) {
+                                say(&m);
+                            }
+                        }
                         told.set(kobo_page::typing::press(vm, &key, false)?);
+                        if tab {
+                            if let Some(m) = crate::logins::offer(vm) {
+                                say(&m);
+                            }
+                        }
                         ui::key_up(vm, &key)?;
                         for w in with.iter().rev() {
                             ui::key_up(vm, w)?;

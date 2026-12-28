@@ -111,6 +111,7 @@ enum News {
 
 struct Page {
     child: Child,
+    logins: bool,
     to: Sender<Msg>,
     origin: String,
     owner: Option<Owner>,
@@ -485,6 +486,13 @@ impl Broker {
     fn window(&mut self, m: Msg) {
         let tab = m.tab;
         match m.kind {
+            b'@' => {
+                if let Some(p) = self.login_page(tab, m.get(0)) {
+                    if m.fields.len() == 6 && m.bytes(1) == p.origin.as_bytes() {
+                        let _ = p.to.send(m);
+                    }
+                }
+            }
             b'o' => {
                 let ticket: u64 = m.get(1);
                 let waits = self.opening.iter().position(|o| o.0 == ticket);
@@ -558,6 +566,14 @@ impl Broker {
             _ => self.pass(m),
         }
     }
+    /// Bind both directions to the same committed document. A navigation in
+    /// flight, including a reload at the same origin, invalidates the offer.
+    fn login_page(&self, tab: u32, document: u64) -> Option<&Page> {
+        let t = self.tabs.get(&tab)?;
+        let (owner, p) = self.pages.get(&document)?;
+        (p.logins && *owner == tab && t.page == Some(document) && t.next == document).then_some(p)
+    }
+
     /// On to the page of its tab.
     fn pass(&mut self, m: Msg) {
         let page = self.tabs.get(&m.tab).and_then(|t| t.page);
@@ -1053,7 +1069,15 @@ impl Broker {
             move |m| News::Page(page, m),
             News::PageGone(page),
         );
+        let logins = self.folder.is_some()
+            && html
+            && !is_text
+            && (200..300).contains(&status)
+            && Url::parse(url, None)
+                .as_ref()
+                .is_some_and(crate::logins::secure);
         let p = Page {
+            logins,
             child,
             to,
             origin: Url::parse(url, None).map_or(String::new(), |u| u.origin()),
@@ -1085,8 +1109,13 @@ impl Broker {
         if self.still {
             m = m.with(STILL).with("1");
         }
-        tell(&Msg::new(b'D', tab).with(url).num(status));
         if let Some((_, p)) = self.pages.get(&page) {
+            let mut arrival = Msg::new(b'D', tab).with(url).num(status);
+            if logins {
+                arrival = arrival.num(page).with(&*p.origin);
+                m = m.with(":logins").with("1");
+            }
+            tell(&arrival);
             let _ = p.to.send(m);
             if has_tiles {
                 let _ = p.to.send(Msg::new(b'h', tab).num(1));
@@ -1117,6 +1146,19 @@ impl Broker {
         let tab = *tab;
         let is_own = |url: &str| p.owner.is_some() && Owner::at(url) == p.owner;
         match m.kind {
+            b'@' => {
+                if let Some(p) = self.login_page(tab, page) {
+                    if m.fields.len() == 3
+                        && m.bytes(0).len() <= 5
+                        && m.bytes(1).len() <= 512
+                        && m.bytes(2).len() <= 16384
+                    {
+                        let mut out = Msg::new(b'@', tab).num(page).with(&*p.origin);
+                        out.fields.extend(m.fields);
+                        tell(&out);
+                    }
+                }
+            }
             b'(' => self.connects(tab, page, &m),
             b'>' | b')' if self.lines.contains_key(&(page, m.get(0))) => {
                 let mut out = Msg::new(m.kind, 0).num(page);
@@ -1605,6 +1647,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn login_fill_is_bound_to_a_normal_committed_tab_and_its_origin() {
+        let (mut b, _) = broker();
+        let (tx, rx) = channel();
+        let p = &mut b.pages.get_mut(&1).unwrap().1;
+        p.to = tx;
+        b.tabs.get_mut(&1).unwrap().next = 1;
+        let fill = |tab, doc: u64, origin: &str| {
+            Msg::new(b'@', tab)
+                .num(doc)
+                .with(origin)
+                .num(4)
+                .num(5)
+                .with("test")
+                .with("dummy")
+        };
+        let origin = "https://front.example";
+        b.window(fill(1, 1, origin)); // private / ineligible
+        b.pages.get_mut(&1).unwrap().1.logins = true;
+        b.window(fill(1, 1, "https://front.example:8443"));
+        b.window(fill(2, 1, origin));
+        b.window(fill(1, 2, origin));
+        b.tabs.get_mut(&1).unwrap().next = 3;
+        b.window(fill(1, 1, origin));
+        assert!(rx.try_recv().is_err());
+        b.tabs.get_mut(&1).unwrap().next = 1;
+        b.window(fill(1, 1, origin));
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
     fn a_request_reads_back_as_it_was_written() {
         let mut r = Request::by_hand("https://example.com/a");
         r.method = "POST".into();
@@ -1649,6 +1721,7 @@ mod tests {
             let page = u64::from(tab);
             let url = "https://front.example/";
             let p = Page {
+                logins: false,
                 // Any program will do that ends with its input.
                 child: Command::new("/bin/cat")
                     .stdin(Stdio::piped())

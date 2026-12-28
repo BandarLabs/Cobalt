@@ -72,6 +72,22 @@ pub fn unmark_name(name: &str) -> Option<(u32, Option<&str>)> {
     Some((number.parse().ok()?, own))
 }
 
+/// Fills a password in one operation. Preserve its redaction even if a script
+/// later reveals it as text. A subsequent human edit marks it as new again.
+pub fn password(vm: &mut Vm, n: NodeId, value: &Text) -> Res<()> {
+    let p = page(vm);
+    if !matches!(
+        crate::control::kind(p, n),
+        Some(crate::control::Kind::Secret(_))
+    ) {
+        return Ok(());
+    }
+    crate::control::note_secret(p, n);
+    forms::write_by_user(vm, n, value, "insertReplacementText")?;
+    forms::control(page(vm), n).by_user = false;
+    Ok(())
+}
+
 /// Brings one control to what was entered. Does nothing where it says that
 /// already, so a whole form can be brought over after each change.
 pub fn fill(vm: &mut Vm, n: NodeId, entry: &Entry) -> Res<()> {

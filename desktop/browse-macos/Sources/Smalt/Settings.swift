@@ -3,6 +3,7 @@ import AppKit
 final class SettingsWindow: NSWindowController {
     private static var one: SettingsWindow?
     private let search = NSPopUpButton()
+    private let passwords = NSButton(checkboxWithTitle: "Offer to save and fill passwords with Keychain", target: nil, action: nil)
     private let restores = NSButton(checkboxWithTitle: "Reopen the tabs that were open last time", target: nil, action: nil)
     private let ads = NSButton(checkboxWithTitle: "Leave out ads and tracking", target: nil, action: nil)
     static var restoresTabs: Bool { UserDefaults.standard.object(forKey: "restoresTabs") as? Bool ?? true }
@@ -15,12 +16,12 @@ final class SettingsWindow: NSWindowController {
         w.window?.makeKeyAndOrderFront(nil)
     }
     private init() {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 250), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 290), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: w)
         (w.title, w.isReleasedWhenClosed, w.tabbingMode) = ("Settings", false, .disallowed)
         w.center()
         search.addItems(withTitles: Search.allCases.map(\.rawValue))
-        for c in [search, restores, ads] as [NSControl] { (c.target, c.action) = (self, #selector(changed)) }
+        for c in [search, restores, ads, passwords] as [NSControl] { (c.target, c.action) = (self, #selector(changed)) }
         let usual = NSButton(title: "Make Smalt the Default Browser…", target: self, action: #selector(makeUsual))
         let clear = NSButton(title: "Clear Cookies and Site Data…", target: self, action: #selector(clearSites))
         let past = NSButton(title: "Clear History…", target: self, action: #selector(clearHistory))
@@ -28,6 +29,7 @@ final class SettingsWindow: NSWindowController {
             [NSTextField(labelWithString: "Search with:"), search],
             [NSTextField(labelWithString: "Tabs:"), restores],
             [NSTextField(labelWithString: "Pages:"), ads],
+            [NSTextField(labelWithString: "Passwords:"), passwords],
             [NSTextField(labelWithString: "Privacy:"), clear],
             [NSGridCell.emptyContentView, past],
             [NSTextField(labelWithString: "Links in other apps:"), usual],
@@ -44,8 +46,11 @@ final class SettingsWindow: NSWindowController {
         search.selectItem(withTitle: Search.chosen.rawValue)
         restores.state = Self.restoresTabs ? .on : .off
         ads.state = Engine.leavesOutAds ? .on : .off
+        passwords.state = LoginBar.enabled ? .on : .off
     }
     @objc private func changed() {
+        UserDefaults.standard.set(passwords.state == .on, forKey: "offerPasswords")
+        if !LoginBar.enabled { BrowserWindow.dismissPasswords() }
         Search.chosen = Search(rawValue: search.titleOfSelectedItem ?? "") ?? .duckduckgo
         UserDefaults.standard.set(restores.state == .on, forKey: "restoresTabs")
         if (ads.state == .on) != Engine.leavesOutAds { Engine.leavesOutAds = ads.state == .on }
