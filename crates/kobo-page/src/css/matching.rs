@@ -1772,28 +1772,45 @@ impl<'a> Catch<'a> {
             Piece::State(s, _) => still && Touched::tells_of(*s),
             _ => false,
         };
+        // Which of them may have other answers now, and the state it is about
+        // if not every element can be in that. A page has a dozen of these and
+        // was asked some thousand, so most are passed over by one bit.
+        let bit = |q: usize| 1u64 << ((q as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58);
+        let mut bits = 0;
+        let mut open: QuickMap<usize, Option<kobo_dom::select::State>> = QuickMap::default();
+        for (id, q) in known.iter() {
+            let again = match q.about {
+                About::State => w.state && !is_still(&q.part),
+                About::Language => w.language,
+                About::Way => w.way,
+                About::Level => w.level,
+                About::Has | About::Place | About::Inside => false,
+            };
+            let always = q.states || q.out && (w.state || w.out);
+            if again || always {
+                let state = match q.part {
+                    Piece::State(s, _) if !always && q.about == About::State => Some(s),
+                    _ => None,
+                };
+                bits |= bit(*id);
+                open.insert(*id, state);
+            }
+        }
+        if open.is_empty() {
+            return;
+        }
         let p = page(self.vm);
-        let dom = &p.dom;
-        let can_be = |p: &Piece, n: NodeId| match p {
-            Piece::State(s, _) => crate::select::can_be(dom, n, *s),
-            _ => true,
-        };
         let Some(asks) = p.part_ref::<Styles>().map(|s| &s.asks) else {
             return;
         };
         for (n, list) in &*asks.0.borrow() {
             for c in list {
-                let Some(q) = known.get(&(*c >> 1 & !1)) else {
+                let id = *c >> 1 & !1;
+                if bits & bit(id) == 0 {
                     continue;
-                };
-                let again = match q.about {
-                    About::State => w.state && !is_still(&q.part) && can_be(&q.part, *n),
-                    About::Language => w.language,
-                    About::Way => w.way,
-                    About::Level => w.level,
-                    About::Has | About::Place | About::Inside => false,
-                };
-                if again || q.states || q.out && (w.state || w.out) {
+                }
+                let Some(state) = open.get(&id) else { continue };
+                if state.is_none_or(|s| crate::select::can_be(&p.dom, *n, s)) {
                     self.ask.push((*n, *c >> 1));
                 }
             }
