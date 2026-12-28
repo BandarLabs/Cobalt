@@ -56,7 +56,7 @@ pub fn pixels(to: &Rect, density: f32) -> [u32; 2] {
     let area = space.snap(to);
     [area.width(), area.height()].map(|n| n.max(1) as u32)
 }
-use surface::{light, tone, Amount, Clip, Ink, Paint, Surface, ROOM};
+use surface::{is_all, light, tone, Amount, Clip, Ink, Paint, Surface, ROOM};
 
 /// Which part of a page is painted.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -677,12 +677,22 @@ impl<const N: usize> Job<'_, N> {
                 // Most pixels are as the one before them, and the sums are long.
                 let mut last = ([0; N], 0, [0; N], 0);
                 let mut mixed = last.0;
-                for (i, c) in color.iter_mut().enumerate() {
-                    let x = left + i as i32;
-                    if x < under.area.left || x >= under.area.right {
-                        continue;
-                    }
-                    let n = under.at(x, y);
+                // Where nothing is behind it, it stays as it is, and that is
+                // so for all of a picture that is the first in its layer.
+                let from = (under.area.left - left).clamp(0, count as i32);
+                let to = (under.area.right - left).clamp(from, count as i32);
+                let row = if from < to {
+                    under.at(left + from, y)
+                } else {
+                    0
+                };
+                let (from, to) = (from as usize, to as usize);
+                let behind = under.alpha.as_ref();
+                let is_alone = behind.is_some_and(|b| is_all(&b[row..row + to - from], 0));
+                let all = if is_alone { from..from } else { from..to };
+                for i in all {
+                    let c = &mut color[i];
+                    let n = row + i - from;
                     let back = under.alpha.as_ref().map_or(255, |b| b[n]);
                     let own = alpha.map_or(255, |a| a[i]);
                     let now = (*c, own, under.color[n], back);
