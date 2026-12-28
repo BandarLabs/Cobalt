@@ -92,6 +92,12 @@ pub fn at(vm: &mut Vm, at: (f64, f64)) -> Option<(NodeId, u32)> {
     let top = *crate::geometry::under(vm, doc, at).first()?;
     Some(nearest(vm, top, at))
 }
+/// The same for something that must be known: nothing where the page has no
+/// layout of its own.
+pub fn letter(vm: &mut Vm, place: (f64, f64)) -> Option<(NodeId, u32)> {
+    crate::layout::own(page(vm))?;
+    at(vm, place)
+}
 fn nearest(vm: &mut Vm, top: NodeId, (x, y): (f64, f64)) -> (NodeId, u32) {
     let dom = &page(vm).dom;
     // What is within these is not the page's to see.
@@ -110,10 +116,12 @@ fn nearest(vm: &mut Vm, top: NodeId, (x, y): (f64, f64)) -> (NodeId, u32) {
     let found = ask(vm, |b, p| {
         // The nearest line, those at the same height first.
         let off = |from: f64, to: f64, at: f64| (from - at).max(at - to).max(0.0);
-        let mut best: Option<((f64, f64), NodeId, Rect)> = None;
+        // Of the spaces between two elements nothing is to be seen.
+        let mut best: Option<((f64, f64, bool), NodeId, Rect)> = None;
         for n in texts {
             for r in b.text_rects(p, n, 0, u32::MAX) {
-                let far = (off(r.y, r.y + r.height, y), off(r.x, r.x + r.width, x));
+                let across = off(r.x, r.x + r.width, x);
+                let far = (off(r.y, r.y + r.height, y), across, r.width == 0.0);
                 if best.as_ref().is_none_or(|b| far < b.0) {
                     best = Some((far, n, r));
                 }

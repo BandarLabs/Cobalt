@@ -438,6 +438,16 @@ pub fn new_file_list(vm: &mut Vm, files: Vec<Obj>) -> Obj {
     o
 }
 
+/// Shows other files in a list that a script holds.
+pub fn fill_list(vm: &mut Vm, list: Obj, files: Vec<Obj>) {
+    if let Kind::Page { class, id } = vm.heap.head(list).kind {
+        let part = page(vm).part::<Files>();
+        if let (true, Some(l)) = (part.class == class, part.lists.get_mut(&id)) {
+            l.1 = files;
+        }
+    }
+}
+
 pub static CLONER: Cloner = Cloner {
     pack: |vm, o| {
         let b = contents(vm, o.into());
