@@ -188,7 +188,7 @@ impl Files {
             let is_filled_in = f.to_string_lossy().ends_with(".sub.headers");
             if let Ok(mut text) = std::fs::read_to_string(f) {
                 if is_filled_in {
-                    text = substitute(&text, origin, path, query);
+                    text = substitute(&text, origin, path, query, false);
                 }
                 for line in text.lines() {
                     if let Some((k, v)) = line.split_once(':') {
@@ -200,7 +200,8 @@ impl Files {
             }
         }
         if name.contains(".sub.") || query.contains("pipe=sub") {
-            body = substitute(&String::from_utf8_lossy(&body), origin, path, query).into();
+            let text = String::from_utf8_lossy(&body);
+            body = substitute(&text, origin, path, query, is_text(&name, query)).into();
         }
         Some((body, headers))
     }
@@ -511,7 +512,7 @@ impl Net for Files {
                 self.clock.is_open.set(true);
                 let call = Call {
                     server: server.clone(),
-                    suite: self.suite.clone(),
+                    suite: Some(self.suite.clone()),
                     id,
                     request,
                     jar: self.jar.clone(),
@@ -624,20 +625,24 @@ fn decode_bytes(s: &str) -> Vec<u8> {
 fn decode(s: &str) -> String {
     String::from_utf8_lossy(&decode_bytes(s)).into_owned()
 }
-/// What came with the address, as it can stand in a file: in markup without
-/// anything that would end a text or an attribute.
-fn within(path: &str, given: &str) -> String {
-    let file = path.split('?').next().unwrap_or(path);
-    let is_markup = [".html", ".htm", ".xht", ".xhtml", ".xml", ".svg"];
-    if !is_markup.iter().any(|e| file.ends_with(e)) {
-        return given.into();
+/// Whether what came with the address goes into a file as text. Markup asks for
+/// that by its name, and an address may ask for it or say that it wants none.
+fn is_text(name: &str, query: &str) -> bool {
+    if !name.contains(".sub.") {
+        return !decode(query).contains("pipe=sub(none");
     }
+    let is_markup = [".html", ".htm", ".xht", ".xhtml", ".xml", ".svg"];
+    is_markup.iter().any(|e| name.ends_with(e))
+}
+/// What came with the address without anything that would end a text or an
+/// attribute.
+fn as_text(given: &str) -> String {
     let given = given.replace('&', "&amp;").replace('<', "&lt;");
     let given = given.replace('>', "&gt;").replace('"', "&quot;");
     given.replace('\'', "&#x27;")
 }
 /// Fills in what the server knows, such as `{{host}}`.
-fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
+fn substitute(text: &str, origin: &str, path: &str, query: &str, is_text: bool) -> String {
     let (scheme, host) = origin.split_once("://").unwrap_or(("http", origin));
     let (hostname, port) = host.rsplit_once(':').unwrap_or((host, ""));
     let mut out = String::with_capacity(text.len());
@@ -681,7 +686,8 @@ fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
                     .split('&')
                     .filter_map(|p| p.split_once('='))
                     .find(|p| p.0 == key)
-                    .map_or(String::new(), |p| within(path, &decode(p.1)))
+                    .map(|p| decode(p.1))
+                    .map_or(String::new(), |v| if is_text { as_text(&v) } else { v })
             }
             n => format!("{{{{{n}}}}}"),
         };
@@ -690,4 +696,26 @@ fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filled(name: &str, query: &str) -> String {
+        let is_text = is_text(name, query);
+        substitute("{{GET[code]}}", "http://a.test", name, query, is_text)
+    }
+
+    #[test]
+    fn what_an_address_says_goes_into_markup_as_text() {
+        assert_eq!(filled("a.sub.html", "?code=%3Cb%3E"), "&lt;b&gt;");
+        assert_eq!(filled("a.html", "?pipe=sub&code=%22"), "&quot;");
+        assert_eq!(filled("a.sub.js", "?code=%22"), "\"");
+    }
+    #[test]
+    fn an_address_that_wants_its_words_as_they_are_gets_them() {
+        let query = "?1&pipe=sub(none)&code=say(%22loaded%22)";
+        assert_eq!(filled("a.html", query), "say(\"loaded\")");
+    }
 }
