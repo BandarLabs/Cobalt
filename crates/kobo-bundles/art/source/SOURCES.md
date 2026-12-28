@@ -23,3 +23,11 @@ scan is on Wikimedia Commons, marked as public domain, under the name below.
 holds the outlines of the flat colours that go under the ink on a colour
 reader, drawn by hand for Cobalt. `pack.py OUTDIR NAME` writes one finished
 picture. They need numpy, scipy and pillow, and expect the scans in `full/`.
+
+## Welcome illustrations
+
+The four monochrome vignettes are original generated artwork for Cobalt's
+welcome screens. The open book and mountains (`bookplate.png`), sleeping
+cat (`nook.png`), starter sets (`starters.png`) and bird (`wren.png`)
+are the four panels of a single print sheet, packed as 768 × 512 one-bit
+PNGs. They contain no colour tints.

@@ -200,6 +200,21 @@ impl Head {
         Ok(body)
     }
 
+    /// A bounded stream for uploads containing more than one file. Callers
+    /// must verify the promised byte count even if the connection ends early.
+    pub(super) fn body_reader<'a>(
+        &mut self,
+        stream: &'a mut dyn Read,
+        limit: u64,
+    ) -> Result<std::io::Take<impl Read + 'a>, Malformed> {
+        let length = self.length()?;
+        if length > limit {
+            return Err(Malformed::TooLarge);
+        }
+        let early = std::io::Cursor::new(std::mem::take(&mut self.early));
+        Ok(early.chain(stream).take(length))
+    }
+
     /// Copies the body to `sink` as it arrives, for an upload that is too
     /// large to hold. Returns the number of bytes written.
     ///
@@ -212,30 +227,12 @@ impl Head {
         limit: u64,
         sink: &mut impl Write,
     ) -> Result<u64, Malformed> {
-        let length = self.length()?;
-        if length > limit {
-            return Err(Malformed::TooLarge);
+        let mut source = self.body_reader(stream, limit)?;
+        let length = source.limit();
+        match std::io::copy(&mut source, sink) {
+            Ok(n) if n == length => Ok(n),
+            _ => Err(Malformed::Incomplete),
         }
-        let early = std::mem::take(&mut self.early);
-        let from_head = early
-            .len()
-            .min(usize::try_from(length).unwrap_or(usize::MAX));
-        sink.write_all(&early[..from_head])
-            .map_err(|_| Malformed::Incomplete)?;
-        let mut left = length - from_head as u64;
-        let mut chunk = vec![0_u8; 64 * 1024];
-        while left > 0 {
-            let want = chunk.len().min(usize::try_from(left).unwrap_or(usize::MAX));
-            match stream.read(&mut chunk[..want]) {
-                Ok(0) | Err(_) => return Err(Malformed::Incomplete),
-                Ok(read) => {
-                    sink.write_all(&chunk[..read])
-                        .map_err(|_| Malformed::Incomplete)?;
-                    left -= read as u64;
-                }
-            }
-        }
-        Ok(length)
     }
 }
 

@@ -51,6 +51,7 @@ const SLEEP_IN_PLACE_DEFAULT: &str = "sleep-in-place-default";
 /// every command a computer sends, so the switch needs no request of its
 /// own and turning it off counts at once.
 const DEVELOPER_MODE: &str = "developer-mode";
+const PREVIEW_WELCOME: &str = "preview-welcome";
 /// The two answers to the question turning developer mode on asks first.
 const CONFIRM_DEVELOPER: &str = "confirm-developer";
 const CANCEL_DEVELOPER: &str = "cancel-developer";
@@ -706,6 +707,7 @@ enum AboutPart {
     Text(&'static str, &'static str),
     /// The developer mode switch: its summary and whether it is on.
     DeveloperMode(&'static str, bool),
+    PreviewWelcome,
 }
 
 /// Whether the reader is in use, or getting ready to sleep or asleep.
@@ -833,6 +835,7 @@ struct Settings {
     /// answered, so the switch is drawn from what is kept, as the sleep
     /// switch is.
     developer_mode: Option<bool>,
+    preview: Option<Box<kobo_bundles::welcome::Welcome>>,
     /// Where the last tap on the developer mode switch stands.
     developer_step: DeveloperStep,
     /// This reader's address on the local network, when the runtime said.
@@ -911,6 +914,11 @@ fn reading_status(
 
 impl Settings {
     fn show(&mut self, context: &mut Context) {
+        if let Some(welcome) = &mut self.preview {
+            let screen = welcome.screen(context);
+            context.set_screen(screen);
+            return;
+        }
         self.keep_clocks(context);
         self.clamp_page(context);
         let screen = match self.view {
@@ -2766,6 +2774,9 @@ impl Settings {
                 "Lets a computer drive this reader over SSH."
             };
             parts.push(AboutPart::DeveloperMode(summary, on));
+            if on && self.developer_step != DeveloperStep::Refused {
+                parts.push(AboutPart::PreviewWelcome);
+            }
         }
         parts
     }
@@ -2853,6 +2864,9 @@ impl Settings {
             screen = match part {
                 AboutPart::Facts(title, facts) => screen.section(*title).facts(facts.clone()),
                 AboutPart::Text(title, text) => screen.section(*title).text(*text),
+                AboutPart::PreviewWelcome => {
+                    screen.outlined_button(PREVIEW_WELCOME, "Preview onboarding")
+                }
                 AboutPart::DeveloperMode(summary, on) => {
                     screen.toggle(DEVELOPER_MODE, "Developer mode", *summary, *on)
                 }
@@ -3571,6 +3585,26 @@ impl KoboApp for Settings {
         reason = "one explicit dispatch table for every screen"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if let Some(welcome) = &mut self.preview {
+            use kobo_bundles::welcome::Outcome;
+            match welcome.act(context, action) {
+                Outcome::Stay => return,
+                Outcome::Show => {}
+                Outcome::Finished(_) | Outcome::Books | Outcome::Settings => self.preview = None,
+            }
+            self.show(context);
+            return;
+        }
+        if action == action_id(PREVIEW_WELCOME)
+            && self.view == View::About
+            && self.developer_mode == Some(true)
+            && self.developer_step != DeveloperStep::Refused
+            && self.developer_step != DeveloperStep::Asking
+        {
+            self.preview = Some(Box::new(kobo_bundles::welcome::Welcome::preview()));
+            self.show(context);
+            return;
+        }
         if self.view == View::Storage {
             if !self.storage.action(context, action) {
                 self.view = View::Home;
@@ -6662,7 +6696,55 @@ mod tests {
     }
 
     #[test]
-    fn the_developer_mode_switch_is_the_last_thing_on_about() {
+    fn preview_requires_developer_mode_and_can_only_draw() {
+        use kobo_bundles::welcome::{
+            APPS, BACK, BOOKS, DONE, INSTALL, INTERESTS, NEXT, SAMPLE, SKIP,
+        };
+        use kobo_sdk::{Command, KoboApp};
+        for kept in [None, Some("off")] {
+            let (mut settings, mut context) = about_with_developer_mode(kept);
+            settings.on_action(&mut context, action_id(super::PREVIEW_WELCOME));
+            assert!(settings.preview.is_none());
+        }
+        let (mut settings, mut context) = about_with_developer_mode(Some("on"));
+        for path in [
+            &[SKIP][..],
+            &[NEXT, BOOKS],
+            &[NEXT, SAMPLE, NEXT, NEXT, INSTALL],
+            &[NEXT, APPS, "set-puzzles", "welcome-app-sudoku", DONE],
+            &[
+                NEXT,
+                APPS,
+                INTERESTS,
+                "welcome-bundle-news",
+                NEXT,
+                BACK,
+                BACK,
+                SKIP,
+            ],
+        ] {
+            for name in std::iter::once(super::PREVIEW_WELCOME).chain(path.iter().copied()) {
+                settings.on_action(&mut context, action_id(name));
+                let commands = context.take_commands();
+                assert!(
+                    commands.iter().any(|c| matches!(c, Command::SetScreen(_))),
+                    "{name}"
+                );
+                assert!(
+                    commands
+                        .iter()
+                        .all(|c| matches!(c, Command::SetScreen(_) | Command::PutPicture { .. })),
+                    "unexpected side effect from {name}"
+                );
+            }
+            assert!(settings.preview.is_none());
+            assert!(settings.view == super::View::About);
+            assert_eq!(settings.developer_mode, Some(true));
+        }
+    }
+
+    #[test]
+    fn the_developer_mode_switch_is_last_when_preview_is_disabled() {
         let (settings, _context) = about_with_developer_mode(None);
         let screen = settings.about();
         assert!(matches!(

@@ -1,6 +1,4 @@
-use super::welcome::{
-    whole, Step, Welcome, AGAIN, DONE, INSTALL, MORE, NEXT, PAGES, SKIP, STOP, WIFI,
-};
+use super::welcome::{whole, Step, Welcome, AGAIN, DONE, INSTALL, MORE, NEXT, SKIP, STOP, WIFI};
 use super::{launcher, Launcher, View, RECENT, WELCOMED};
 use kobo_bundles::{Pick, BUNDLES};
 use kobo_sdk::{
@@ -39,14 +37,22 @@ fn tap(name: &str) -> ActionId {
 /// What each app a bundle names really declares.
 fn declared(id: &str) -> Vec<String> {
     let names: &[&str] = match id {
-        "gutenbird" => &["network", "frontlight-control"],
+        "gutenbird" | "rss" | "hn" => &["network", "frontlight-control"],
+        "browser" => &[
+            "network",
+            "frontlight-control",
+            "bluetooth-control",
+            "bluetooth-audio",
+            "audio",
+        ],
         "audiobook" => &["network", "audio", "bluetooth-audio", "bluetooth-control"],
         "lichess" => &["network", "hold-wifi", "keep-awake"],
         "draft" => &["bluetooth-control"],
         "frame" => &["keep-awake", "scheduled-wake"],
         "tailscale" => &["keep-awake"],
-        "verses" | "panels" | "pubquiz" | "rss" | "browser" | "hn" | "deck" | "paperterm"
-        | "sidekick" | "homepanel" => &["network"],
+        "verses" | "panels" | "pubquiz" | "deck" | "paperterm" | "sidekick" | "homepanel" => {
+            &["network"]
+        }
         _ => &[],
     };
     names.iter().map(|&name| name.to_owned()).collect()
@@ -226,10 +232,14 @@ impl Reader {
         matches!(self.runner.app().view, View::Home)
     }
 
+    fn interests(&mut self) {
+        self.tap(NEXT);
+        self.tap(super::welcome::APPS);
+        self.tap(super::welcome::INTERESTS);
+    }
+
     fn choose(&mut self, bundles: &[&str]) {
-        for _ in 0..PAGES.len() {
-            self.tap(NEXT);
-        }
+        self.interests();
         for bundle in bundles {
             self.tap(&format!("welcome-bundle-{bundle}"));
         }
@@ -402,6 +412,9 @@ impl Check<'_> {
                 .diagnostics(&self.metrics, &super::welcome::chrome(&screen))
                 .issues
         );
+        if matches!(welcome.step, Step::Start | Step::Sets | Step::Sample) {
+            assert!(screen.owns_back, "{on}, {what}: missing back navigation");
+        }
         let found = reachable(&screen, &self.metrics);
         for name in expected {
             assert!(
@@ -498,6 +511,7 @@ impl Check<'_> {
 }
 
 fn walk(context: &mut Context, on: &str) -> usize {
+    use super::welcome::{APPS, BOOKS, INTERESTS, SAMPLE};
     let metrics = context.metrics();
     let mut check = Check {
         context,
@@ -505,10 +519,28 @@ fn walk(context: &mut Context, on: &str) -> usize {
         on,
         checked: 0,
     };
+    let mut preview = Welcome::preview();
+    check.screen(&mut preview, &[SKIP, NEXT], "preview");
+    preview.step = Step::Start;
+    check.screen(&mut preview, &[BOOKS, APPS, SKIP, SAMPLE], "preview start");
     let mut welcome = Welcome::default();
-    for page in 0..PAGES.len() {
-        welcome.step = Step::Page(page);
-        check.screen(&mut welcome, &[SKIP, NEXT], "a first page");
+    check.screen(&mut welcome, &[SKIP, NEXT], "welcome");
+    welcome.step = Step::Start;
+    check.screen(&mut welcome, &[BOOKS, APPS, SKIP, SAMPLE], "start page");
+    welcome.step = Step::Sets;
+    check.screen(
+        &mut welcome,
+        &["set-books", "set-news", "set-puzzles", SKIP, INTERESTS],
+        "sets",
+    );
+    welcome.step = Step::Sample;
+    check.screen(&mut welcome, &[NEXT, SKIP], "sample");
+    for page in 0..12 {
+        welcome.step = Step::Poem(page);
+        let actions = check.screen(&mut welcome, &[SKIP, NEXT], "poem");
+        if !actions.contains(&tap(MORE)) {
+            break;
+        }
     }
     welcome.step = Step::Offline;
     check.screen(&mut welcome, &[SKIP, WIFI, AGAIN], "no connection");
@@ -542,6 +574,84 @@ fn a_new_owner_sees_the_welcome_before_the_grid() {
 }
 
 #[test]
+fn choosing_books_records_the_start_page_and_opens_the_library() {
+    let mut reader = Reader::new_owner(&SHIPPED);
+    reader.tap(NEXT);
+    reader.tap(super::welcome::BOOKS);
+    assert!(reader
+        .saves()
+        .contains(&(super::START_PAGE.into(), "books".into())));
+    assert!(reader.saves().contains(&(WELCOMED.into(), "done".into())));
+    assert!(matches!(
+        reader.runner.app().view,
+        View::Starting(super::BOOKS)
+    ));
+    let mut reader = Reader::on(panel("clara-bw-391", TextScale::Default, false));
+    reader.start();
+    reader.lists(&SHIPPED);
+    reader.identity();
+    reader.remembers(&[
+        (super::START_PAGE, "books"),
+        (WELCOMED, "done"),
+        (super::whats_new::SEEN, env!("CARGO_PKG_VERSION")),
+    ]);
+    assert!(matches!(
+        reader.runner.app().view,
+        View::Starting(super::BOOKS)
+    ));
+    reader.runner.app_mut().view = View::Home;
+    reader.tap("start-apps");
+    assert!(reader
+        .saves()
+        .contains(&(super::START_PAGE.into(), "apps".into())));
+}
+
+#[test]
+fn switching_from_a_set_to_the_poem_only_offers_verses() {
+    use super::welcome::{APPS, BACK, SAMPLE};
+    let mut reader = Reader::new_owner(&SHIPPED);
+    reader.device(DeviceResult::Apps {
+        entries: catalog(&|id| SHIPPED.contains(&id)),
+    });
+    for action in [NEXT, APPS, "set-puzzles"] {
+        reader.tap(action);
+    }
+    assert!(reader.words().contains("Install 4 apps"));
+
+    for action in [BACK, BACK, SAMPLE, NEXT, NEXT] {
+        reader.tap(action);
+    }
+    assert!(reader.words().contains("Install 1 app"));
+    assert!(reader.installing().is_empty());
+    reader.tap(INSTALL);
+    assert_eq!(reader.installing(), ["verses"]);
+}
+
+#[test]
+fn back_keeps_choices_and_individual_changes_until_review() {
+    let mut reader = Reader::new_owner(&SHIPPED);
+    reader.device(DeviceResult::Apps {
+        entries: catalog(&|id| SHIPPED.contains(&id)),
+    });
+    reader.interests();
+    assert!(reader.words().contains("What interests you?"));
+    reader.tap(NEXT);
+    assert!(reader.words().contains("What interests you?"));
+    reader.tap("welcome-bundle-puzzles");
+    reader.tap(super::welcome::BACK);
+    assert!(reader.words().contains("Pick a starter set"));
+    reader.tap(super::welcome::INTERESTS);
+    reader.tap(NEXT);
+    assert!(reader.words().contains("Install 4 apps"));
+    assert!(reader.installing().is_empty());
+    reader.tap("welcome-app-sudoku");
+    reader.tap(super::welcome::BACK);
+    reader.tap(NEXT);
+    assert!(reader.words().contains("Install 3 apps"));
+    assert!(reader.installing().is_empty());
+}
+
+#[test]
 fn an_owner_who_has_opened_an_app_never_sees_the_welcome_and_is_asked_nothing_more() {
     let mut reader = Reader::on(panel("clara-bw-391", TextScale::Default, false));
     reader.start();
@@ -555,7 +665,7 @@ fn an_owner_who_has_opened_an_app_never_sees_the_welcome_and_is_asked_nothing_mo
     let answers = first.len();
     reader.remembers(&[(RECENT, "rss")]);
     assert!(
-        reader.asked.is_empty() && answers <= 2,
+        reader.asked.is_empty() && answers <= 3,
         "a settled reader was asked more"
     );
     assert!(reader.at_home());
@@ -596,7 +706,7 @@ fn a_store_that_cannot_be_read_shows_the_grid() {
 
 #[test]
 fn skipping_at_any_point_leads_home_for_good_and_installs_nothing() {
-    for taps in 0..=PAGES.len() {
+    for taps in 0..=1 {
         let mut reader = Reader::new_owner(&SHIPPED);
         for _ in 0..taps {
             reader.tap(NEXT);
@@ -702,6 +812,7 @@ fn a_reader_without_a_connection_keeps_the_choices_until_there_is_one() {
     let mut reader = Reader::new_owner(&[]);
     reader.device(DeviceResult::Failed(DeviceError::Unreachable));
     reader.choose(&["news", "puzzles"]);
+    assert!(reader.words().contains("Check availability"));
     reader.tap(INSTALL);
     assert!(reader.installing().is_empty());
     reader.device(DeviceResult::Failed(DeviceError::Unreachable));
@@ -756,7 +867,25 @@ fn what_an_app_may_do_is_said_before_it_is_installed() {
         entries: catalog(&|_| false),
     });
     reader.choose(&["news"]);
-    assert_eq!(reader.words().matches("Can go online").count(), 3);
+    let words = reader.words();
+    assert_eq!(words.matches("Can go online").count(), 3);
+    assert!(words.contains("adjust the front light"));
+    assert!(words.contains("use Bluetooth"));
+}
+
+#[test]
+fn an_empty_catalog_does_not_claim_the_owner_has_every_app() {
+    let mut reader = Reader::new_owner(&[]);
+    reader.device(DeviceResult::Apps {
+        entries: Vec::new(),
+    });
+    reader.choose(&["puzzles"]);
+    assert!(reader.words().contains("No apps available"));
+    reader.tap(super::welcome::BACK);
+    assert!(reader.words().contains("What interests you?"));
+    reader.tap(SKIP);
+    assert!(reader.at_home());
+    assert!(reader.installing().is_empty());
 }
 
 /// Draws the welcome for a person to look at, when `WELCOME_OUT` says where.
@@ -777,10 +906,18 @@ fn capture_the_welcome_when_requested() {
         reader.lists(&SHIPPED);
         reader.identity();
         reader.remembers(&[]);
-        for page in 1..=PAGES.len() {
-            reader.paint(&format!("{page}-page"));
-            reader.tap(NEXT);
-        }
+        reader.paint("1-page");
+        reader.tap(NEXT);
+        reader.paint("2-home");
+        reader.tap(super::welcome::SAMPLE);
+        reader.paint("3-sample");
+        reader.tap(NEXT);
+        reader.paint("3-poem");
+        reader.tap(super::welcome::BACK);
+        reader.tap(super::welcome::BACK);
+        reader.tap(super::welcome::APPS);
+        reader.paint("3-starters");
+        reader.tap(super::welcome::INTERESTS);
         reader.paint("4-choose");
         reader.device(DeviceResult::Apps {
             entries: catalog(&|id| SHIPPED.contains(&id)),
@@ -825,6 +962,13 @@ fn capture_the_welcome_when_requested() {
         reader.device(DeviceResult::Apps {
             entries: catalog(&|id| SHIPPED.contains(&id)),
         });
+        for action in [NEXT, super::welcome::APPS, "set-puzzles"] {
+            reader.tap(action);
+        }
+        reader.paint("puzzles-review");
+        for action in [super::welcome::BACK; 3] {
+            reader.tap(action);
+        }
         reader.choose(&every);
         for page in 1..=4 {
             reader.paint(&format!("c-all-{page}"));
