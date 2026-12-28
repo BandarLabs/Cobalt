@@ -534,10 +534,11 @@ fn fetch(vm: &mut Vm, job: Value) -> Res<()> {
         finish(vm, n, turn, None);
         return Ok(());
     };
-    let Some(url) = Url::parse(&url, None) else {
+    let Some(mut url) = Url::parse(&url, None) else {
         finish(vm, n, turn, None);
         return Ok(());
     };
+    crate::blob::hold(vm, &mut url);
     // Its text can be read by the page, so another site has to agree, which it
     // is only asked when the player says so.
     let p = page(vm);

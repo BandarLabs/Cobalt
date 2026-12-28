@@ -1621,6 +1621,9 @@ pub fn stop_going(vm: &mut Vm, doc: NodeId) {
     };
     if let (true, Some(r)) = (give_up(vm, n), frame(page(vm), n).and_then(|f| f.realm)) {
         page(vm).wire.borrow_mut().cancel_all(r);
+    } else if let Some(f) = frames(vm).of.get_mut(&n).filter(|f| f.begins) {
+        // Its element may name a script, which is not to run any more either.
+        f.turn += 1;
     }
 }
 /// Another page that is on its way into a frame is not wanted any more. False
