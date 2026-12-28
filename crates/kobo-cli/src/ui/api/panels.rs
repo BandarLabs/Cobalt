@@ -148,7 +148,15 @@ struct Action {
 
 fn action(id: &str) -> Option<Action> {
     let (command, remote, files, options) = match id {
+        "check-dictionary" => ("dict check", false, "tsv,zip", ""),
+        "convert-pdf" => ("convert", false, "pdf", "out-epub"),
+        "save-article" => ("clip", false, "", "address out-epub"),
+        "save-page" => ("clip", false, "html,htm", "source-url out-epub"),
+        "version-full" => ("version --full", false, "", ""),
         "pair-tailnet" => ("sidekick init --tailnet", true, "", ""),
+        "keeper-status" => ("sidekick background status", false, "", ""),
+        "keeper-on" => ("sidekick background on", false, "", ""),
+        "keeper-off" => ("sidekick background off", false, "", ""),
         "browse-on" => ("sidekick browser on", true, "", ""),
         "browse-off" => ("sidekick browser off", false, "", ""),
         "claude" => ("sidekick setup claude", false, "", ""),
@@ -169,6 +177,9 @@ fn action(id: &str) -> Option<Action> {
         "converter-install" => ("needles converter install", false, "", ""),
         "pack-list" => ("fieldbook ls", true, "", ""),
         "pack-check" => ("fieldbook inspect", false, "json", ""),
+        "pack-folder-check" => ("fieldbook inspect", false, "", "folder"),
+        "pack-folder-send" => ("fieldbook push", true, "", "folder replace"),
+        "wallpaper-agenda" => ("wallpaper agenda", true, "tsv,txt", ""),
         "pack-send" => ("fieldbook push", true, "json", "replace"),
         "pack-new" => ("fieldbook new", false, "csv", "title region out-json"),
         "pack-photos" => ("fieldbook photos", false, "json", "out"),
@@ -185,6 +196,12 @@ fn action(id: &str) -> Option<Action> {
         "mirror-hold" => ("mirror hold", false, "", ""),
         "mirror-follow" => ("mirror follow", false, "", ""),
         "mirror-status" => ("mirror status", false, "", ""),
+        "mirror-list" => ("mirror never", false, "", ""),
+        "mirror-never" => ("mirror never", false, "", "application"),
+        "mirror-allow" => ("mirror allow", false, "", "application"),
+        "mirror-ocr" => ("mirror ocr", false, "", ""),
+        "mirror-ocr-get" => ("mirror ocr get", false, "", ""),
+        "mirror-ocr-remove" => ("mirror ocr remove", false, "", ""),
         "mirror-page" => ("mirror show", false, "", "address"),
         "mirror-file" => (
             "mirror show",
@@ -200,14 +217,16 @@ fn action(id: &str) -> Option<Action> {
         "music-score" => (
             "musicstand score",
             false,
-            "wav,mp3,aif,aiff,m4a,flac,ogg",
-            "title band part out",
+            "wav,mp3,aif,aiff,m4a,flac,ogg,aac,caf,mid,midi",
+            "title band part tempo out",
         ),
         "cards-stage" => ("flashcards stage", false, "cobfc", ""),
         "cards-reviews" => ("flashcards export-review-log", false, "", ""),
         "cards-status" => ("flashcards status", false, "", ""),
         "cards-check" => ("flashcards verify", false, "cobfc", ""),
-        "cards-preview" => ("flashcards preview", false, "cobfc", "out-html"),
+        "cards-preview" => ("flashcards preview", false, "cobfc", "out-html card"),
+        "cards-merge" => ("flashcards import", false, "apkg cobfc", "merge-copy"),
+        "cards-formats" => ("flashcards formats", false, "", ""),
         "cards-send" => ("flashcards push", true, "cobfc", ""),
         "cards-import" => ("flashcards import", false, "apkg", "merge"),
         "cards-replace" => ("flashcards import", false, "colpkg", "collection"),
@@ -259,6 +278,29 @@ fn destination(body: &Value, suffix: &str) -> Result<String, Response> {
     Ok(output.display().to_string())
 }
 
+fn collection_output(line: &mut Vec<String>, body: &Value, mode: &str) -> Result<(), Response> {
+    // The helper takes the original collection after the new output.
+    // Both inputs are single-use uploads and only the output is writable.
+    let existing = if mode == "merge-copy" {
+        Some(
+            line.pop()
+                .ok_or_else(|| bad("Choose an existing collection."))?,
+        )
+    } else {
+        None
+    };
+    let flag = if mode == "collection" {
+        "--replace"
+    } else {
+        "--merge"
+    };
+    line.extend([flag.into(), destination(body, ".cobfc")?]);
+    if let Some(input) = existing {
+        line.extend(["--merge-into".into(), input]);
+    }
+    Ok(())
+}
+
 fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Response> {
     for option in spec.split_whitespace() {
         match option {
@@ -268,7 +310,18 @@ fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Respo
                     .to_string(),
             ),
             "name" => line.push(name(body)?.into()),
+            "application" => {
+                let application = word(body, "application")?;
+                if application.contains(['/', '\\', ':']) {
+                    return Err(bad("Enter an app name without a folder path."));
+                }
+                line.push(application.into());
+            }
             // Anything else would be read as the name of a file here.
+            "source-url" => {
+                line.push("--url".into());
+                options(line, body, "address")?;
+            }
             "address" => {
                 let address = word(body, "address")?.trim();
                 if !address.starts_with("https://") && !address.starts_with("http://") {
@@ -279,6 +332,26 @@ fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Respo
             "replace" | "band" => {
                 if body[option] == true {
                     line.push(format!("--{option}"));
+                }
+            }
+            "card" => {
+                if !body[option].is_null() {
+                    let number = body[option]
+                        .as_u64()
+                        .filter(|n| *n > 0 && u32::try_from(*n).is_ok())
+                        .ok_or_else(|| bad("Choose a positive whole card number."))?;
+                    line.extend(["--card".into(), number.to_string()]);
+                }
+            }
+            "tempo" => {
+                if !body[option].is_null() {
+                    let bpm = body[option]
+                        .as_f64()
+                        .filter(|n| (30.0..=300.0).contains(n))
+                        .ok_or_else(|| {
+                            bad("Choose a tempo between 30 and 300 beats per minute.")
+                        })?;
+                    line.extend(["--tempo".into(), bpm.to_string()]);
                 }
             }
             "pattern" => options(line, body, "caption section")?,
@@ -310,14 +383,7 @@ fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Respo
                 }
                 line.extend(["--app".into(), app.into()]);
             }
-            "merge" | "collection" => {
-                let flag = if option == "merge" {
-                    "--merge"
-                } else {
-                    "--replace"
-                };
-                line.extend([flag.into(), destination(body, ".cobfc")?]);
-            }
+            "merge" | "merge-copy" | "collection" => collection_output(line, body, option)?,
             "out" => line.extend(["--out".into(), destination(body, "")?]),
             _ => {
                 let ext = option
@@ -429,4 +495,27 @@ pub(super) fn run(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         .json()
         .and_then(|body| prepare(shared, &body))
         .unwrap_or_else(|response| response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_card_numbers_are_optional_and_start_at_one() {
+        let mut line = Vec::new();
+        assert!(options(&mut line, &json!({}), "card").is_ok());
+        assert!(line.is_empty());
+        for invalid in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!("--replace"),
+            json!(u64::MAX),
+        ] {
+            assert!(options(&mut line, &json!({"card":invalid}), "card").is_err());
+        }
+        assert!(options(&mut line, &json!({"card":2}), "card").is_ok());
+        assert_eq!(line, ["--card", "2"]);
+    }
 }

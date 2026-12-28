@@ -807,8 +807,8 @@ fn drain(stream: Option<Box<dyn std::io::Read + Send>>) -> (Heard, std::thread::
     (heard, reader)
 }
 
-/// Stops a command that ran past its time, and everything it started.
-fn stop_group(child: &mut std::process::Child) {
+/// Stops a child started in its own process group, including its helpers.
+pub(crate) fn stop_group(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
         let _ = Command::new("kill")
