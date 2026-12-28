@@ -123,7 +123,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.3.91"
+version = "0.3.92"
 edition = "2021"
 rust-version = "1.85.1"
 license = "AGPL-3.0-only"
@@ -238,3 +238,6 @@ html5ever = { path = "vendor/html5ever" }
 # leave out what a small grey picture does not show. See
 # vendor/heifer-av1-dec/COBALT-CHANGES.md.
 heifer-av1-dec = { path = "vendor/heifer-av1-dec" }
+# The allocator of Browse on the reader, which leaves large pieces to the
+# system. See vendor/dlmalloc/COBALT-CHANGES.md.
+dlmalloc = { path = "vendor/dlmalloc" }

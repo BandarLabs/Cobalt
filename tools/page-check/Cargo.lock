@@ -315,6 +315,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dlmalloc"
+version = "0.2.14"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "ecdsa"
 version = "0.16.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -682,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-js"
-version = "0.3.91"
+version = "0.3.92"
 dependencies = [
  "miniz_oxide 0.9.1",
  "regex-syntax",
@@ -907,6 +916,7 @@ dependencies = [
 name = "page-check"
 version = "0.1.0"
 dependencies = [
+ "dlmalloc",
  "kobo-dom",
  "kobo-flow",
  "kobo-js",

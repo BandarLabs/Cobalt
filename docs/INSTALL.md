@@ -112,7 +112,7 @@ checks for updates over Wi-Fi. Apps install, update and uninstall one at a
 time, and appear in the launcher straight away.
 
 <p>
-  <img src="media/site/apps/store/catalog.png" width="36%" alt="App Store catalog with installed, updates and available filters">
+  <img src="media/site/apps/store/catalog.png" width="36%" alt="App Store with the Puzzles bundle and available updates">
   <img src="media/site/apps/store/installed.png" width="36%" alt="Sudoku after installation, with Open and Uninstall actions"><br>
   <sub>App Store in the Clara BW simulator, showing the catalog and an installed app.</sub>
 </p>

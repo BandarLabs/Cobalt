@@ -566,6 +566,24 @@ fn a_script_that_measures_in_the_page_of_a_frame_goes_on_as_itself() {
     assert_eq!(all, 45, "{}", logs[0]);
 }
 
+#[test]
+fn a_page_that_sends_itself_messages_without_end_still_loads_and_hears_its_timers() {
+    let html = "<script>
+        const line = new MessageChannel();
+        line.port1.onmessage = () => line.port2.postMessage(0);
+        line.port2.postMessage(0);
+        setTimeout(() => log.push('timer'), 1);
+        addEventListener('load', () => log.push('load'));
+        </script><p>words";
+    let mut p = page(Options::default(), html);
+    for _ in 0..2000 {
+        assert_eq!(p.step(Duration::ZERO), Status::Busy);
+    }
+    let mut said: Vec<_> = log_of(&mut p).split(' ').map(String::from).collect();
+    said.sort();
+    assert_eq!(said, ["load", "timer"]);
+}
+
 /// Nothing that is asked for ever comes.
 #[derive(Default)]
 struct Mute(usize);

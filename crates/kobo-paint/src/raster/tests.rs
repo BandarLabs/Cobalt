@@ -744,7 +744,7 @@ fn what_stays_in_place_is_painted_among_the_things_it_lies_between() {
     assert_eq!(greys(false), [1, 1, 3, 3]);
 }
 #[test]
-fn very_many_layers_with_little_or_nothing_to_see_in_them_take_no_time() {
+fn thousands_of_nearly_empty_layers_do_not_repaint_the_whole_screen() {
     let faint = Layer {
         opacity: Some(0.5),
         ..Layer::default()
@@ -763,14 +763,20 @@ fn very_many_layers_with_little_or_nothing_to_see_in_them_take_no_time() {
     ] {
         let one = layer(l, items);
         let all = one.iter().cloned().cycle().take(one.len() * 4_000);
-        let begun = std::time::Instant::now();
-        let r = rows(1000, 1000, all.collect());
-        let took = begun.elapsed().as_secs_f64();
-        for (y, row) in r.iter().enumerate() {
+        let s = scene(1000, 1000, all.collect());
+        let mut painter = Painter::new();
+        let pixels = painter.paint(&s, &Bands::of(&s), &FontBook::new(), window(1000, 1000));
+        assert_eq!(pixels.data.len(), 1_000_000);
+        for (y, row) in pixels.data.chunks_exact(1000).enumerate() {
             for (x, v) in row.iter().enumerate() {
                 assert_eq!(*v == 0, dark == Some([x, y]), "{x} {y}");
             }
         }
-        assert!(took < 1.0, "{took}");
+        // Once the screen's work budget is spent, only the dots and the
+        // cost of visiting the remaining items should count. Allow another
+        // budget for both. Clearing a surface per layer would take 4,000 passes.
+        let [over, limit] = painter.times_over();
+        let budget = limit + budget::LEAST as f32 / pixels.data.len() as f32;
+        assert!(over < 2.0 * budget, "{over}");
     }
 }

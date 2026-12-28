@@ -93,6 +93,9 @@ impl Saved {
         format!("{method} {}", url.replace('|', "%7C"))
     }
     fn answer(&self, r: &Request) -> Result<Answer, String> {
+        if is_left_out(&self.page, &r.url) {
+            return Err("left out".into());
+        }
         let mut url = r.url.split('#').next().unwrap_or("").to_string();
         let mut method = &*r.method;
         for _ in 0..HOPS {
@@ -115,6 +118,22 @@ impl Saved {
 }
 
 // ---- Asking ----
+
+/// Whether Browse would leave this out: LEFT_OUT names its list of hosts.
+fn is_left_out(page: &str, url: &str) -> bool {
+    static LIST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let list = LIST.get_or_init(|| {
+        let file = std::env::var_os("LEFT_OUT");
+        file.and_then(|f| std::fs::read_to_string(f).ok())
+            .unwrap_or_default()
+    });
+    let host = |url: &str| Url::parse(url, None).map_or(String::new(), |u| u.hostname());
+    let (page, host) = (host(page), host(url));
+    let is_in = |host: &str, d: &str| host == d || host.ends_with(&format!(".{d}"));
+    let mut hosts = list.lines().map(str::trim);
+    let found = hosts.find(|d| !d.is_empty() && !d.starts_with('#') && is_in(&host, d));
+    found.is_some_and(|d| !is_in(&page, d))
+}
 
 /// Machines on a network of one's own trust whoever can reach them, which a
 /// page from elsewhere now could.
