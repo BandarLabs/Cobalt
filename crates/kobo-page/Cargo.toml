@@ -38,6 +38,7 @@ hkdf = { version = "0.12", default-features = false }
 hmac = { version = "0.12", default-features = false }
 p256 = { version = "0.13", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "ecdh"] }
 p384 = { version = "0.13", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "ecdh"] }
+p521 = { version = "0.13", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "ecdh", "getrandom"] }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 rand_core = { version = "0.6", default-features = false, features = ["getrandom"] }
 sha1 = { version = "0.10", default-features = false }

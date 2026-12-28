@@ -775,6 +775,7 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "p256",
  "p384",
+ "p521",
  "pbkdf2",
  "rand_core",
  "sha1",
@@ -965,6 +966,20 @@ dependencies = [
  "ecdsa",
  "elliptic-curve",
  "primeorder",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "p521"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fc9e2161f1f215afdfce23677034ae137bbd45016a880c2eb3ba8eb95f085b2"
+dependencies = [
+ "base16ct",
+ "ecdsa",
+ "elliptic-curve",
+ "primeorder",
+ "rand_core",
  "sha2 0.10.9",
 ]
 

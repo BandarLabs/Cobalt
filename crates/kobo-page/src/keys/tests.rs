@@ -329,3 +329,25 @@ fn keys_on_the_twisted_curve_sign_and_share_as_the_standards_say() {
         "92a009a9f0d4cab8 true false true false DataError true OperationError"
     );
 }
+
+/// The digests are shorter than a number of this curve, and its numbers do not
+/// fill their last byte.
+#[test]
+fn the_longest_curve_signs_and_shares_too() {
+    let script = "const a = { name: 'ECDSA', namedCurve: 'P-521' }, h = { name: 'ECDSA', hash: 'SHA-512' }; \
+         const { privateKey: k, publicKey: p } = await s.generateKey(a, true, ['sign', 'verify']); \
+         const g = await s.sign(h, k, data); say(g.byteLength); say(await s.verify(h, p, g, data)); \
+         say(await s.verify(h, p, g, text('other'))); \
+         for (const hash of ['SHA-1', 'SHA-384']) say(await s.verify({ name: 'ECDSA', hash }, p, \
+         await s.sign({ name: 'ECDSA', hash }, k, data), data)); \
+         const j = await s.exportKey('jwk', k); say(j.d.length); \
+         const again = await s.importKey('pkcs8', await s.exportKey('pkcs8', k), a, true, ['sign']); \
+         say((await s.exportKey('jwk', again)).d == j.d); \
+         const e = { name: 'ECDH', namedCurve: 'P-521' }; \
+         const one = await s.generateKey(e, false, ['deriveBits']); \
+         const two = await s.generateKey(e, false, ['deriveBits']); \
+         const b1 = await s.deriveBits({ name: 'ECDH', public: two.publicKey }, one.privateKey, 521); \
+         const b2 = await s.deriveBits({ name: 'ECDH', public: one.publicKey }, two.privateKey, 521); \
+         say(b1.byteLength); say(hex(b1) == hex(b2))";
+    assert_eq!(told(script), "132 true false true true 88 true 66 true");
+}
