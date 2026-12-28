@@ -4,11 +4,41 @@
 
 use kobo_flow::style::Font;
 use kobo_flow::{Average, Fonts, Metrics};
+use kobo_paint::FontBook;
+use std::rc::Rc;
 
-#[derive(Debug)]
 pub struct Squares {
     /// Dots of the screen to a pixel, which letters are rounded to.
     pub scale: f32,
+    /// For a page that brings fonts of its own: what is written in one of those
+    /// measures what it does there.
+    pub book: Option<Rc<FontBook>>,
+}
+impl std::fmt::Debug for Squares {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Squares at {}", self.scale)
+    }
+}
+impl Squares {
+    /// The book, if a font of the page is asked for.
+    fn own(&self, font: &Font, text: &str) -> Option<&FontBook> {
+        let book = self.book.as_deref()?;
+        (!book.rules_for(font, text).is_empty()).then_some(book)
+    }
+}
+/// The fonts for a page, by whether it speaks of any of its own.
+pub fn of(page: &str) -> (Squares, Option<Rc<FontBook>>) {
+    let speaks = ["@font-face", "FontFace", "document.fonts"];
+    let book = speaks.iter().any(|s| page.contains(s)).then(|| {
+        let book = FontBook::new();
+        book.set_density(1.0);
+        Rc::new(book)
+    });
+    let squares = Squares {
+        scale: 1.0,
+        book: book.clone(),
+    };
+    (squares, book)
 }
 fn is_squares(font: &Font) -> bool {
     let first = font.family.split(',').next().unwrap_or_default();
@@ -17,7 +47,10 @@ fn is_squares(font: &Font) -> bool {
 impl Fonts for Squares {
     fn metrics(&self, font: &Font) -> Metrics {
         if !is_squares(font) {
-            return Average.metrics(font);
+            return match self.own(font, "x") {
+                Some(book) => book.metrics(font),
+                None => Average.metrics(font),
+            };
         }
         let round = |part: f32| (font.size * part * self.scale).round() / self.scale;
         Metrics {
@@ -28,11 +61,17 @@ impl Fonts for Squares {
         }
     }
     fn letters(&self, font: &Font) -> Option<[f32; 3]> {
-        is_squares(font).then_some([0.8, 1.0, 0.8])
+        match self.own(font, "x").filter(|_| !is_squares(font)) {
+            Some(book) => book.letters(font),
+            None => is_squares(font).then_some([0.8, 1.0, 0.8]),
+        }
     }
     fn width(&self, font: &Font, text: &str) -> f32 {
         if !is_squares(font) {
-            return Average.width(font, text);
+            return match self.own(font, text) {
+                Some(book) => book.width(font, text),
+                None => Average.width(font, text),
+            };
         }
         // Two of its letters have no width, whatever they are asked for.
         let all = text
