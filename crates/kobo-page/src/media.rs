@@ -852,6 +852,14 @@ fn choose(vm: &mut Vm, n: NodeId) -> Option<(Option<NodeId>, String, f64)> {
         let kind = kind.map(|k| k.to_str().to_string());
         let will_do = kind.is_none_or(|k| k.trim().is_empty() || !can_play(vm, &k).is_empty());
         let own = page(vm).dom.attr(s, &src).cloned().filter(|_| will_do);
+        let film = own.as_ref().and_then(|a| crate::html::address(vm, n, a));
+        let film = film.filter(|a| {
+            crate::stream::behind(vm, a).is_some()
+                && crate::csp::may_show(vm, n, crate::csp::What::Media, a)
+        });
+        if let Some(url) = film {
+            return Some((Some(s), url, 0.0));
+        }
         if let Some((url, from)) = own.and_then(|a| whole(vm, &a)) {
             return Some((Some(s), url, from));
         }
@@ -865,6 +873,11 @@ fn settle_on_one(vm: &mut Vm, n: NodeId) -> bool {
     let Some((source, url, from)) = choose(vm, n) else {
         return false;
     };
+    if let Some(film) = crate::stream::behind(vm, &url) {
+        state(vm, n).source = source;
+        put_together(vm, n, film, url);
+        return true;
+    }
     page(vm).part::<All>().busy.remove(&n);
     let s = state(vm, n);
     (s.source, s.url, s.network) = (source, url, IDLE);

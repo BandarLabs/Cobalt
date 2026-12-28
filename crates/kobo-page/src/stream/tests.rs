@@ -119,6 +119,24 @@ fn a_page_hears_of_each_step_as_a_film_is_put_together() {
 }
 
 #[test]
+fn a_film_may_be_put_together_behind_one_of_several_sources() {
+    let mut p = film();
+    does(
+        &mut p,
+        "said(); v.removeAttribute('src'); film = new MediaSource();
+        film.onsourceopen = () => log.push('open');
+        for (const [src, type] of [[URL.createObjectURL(new Blob(['x'])), 'video/none'],
+            [URL.createObjectURL(film), ''], ['https://example.com/a.m3u8', '']]) {
+            let s = document.createElement('source');
+            [s.src, s.type] = [src, type]; s.onerror = () => log.push('not ' + type); v.append(s);
+        }
+        v.load()",
+    );
+    let said = does(&mut p, "said() + ' ' + (v.currentSrc == v.children[1].src)");
+    assert_eq!(said, "emptied closed loadstart not video/none open true");
+}
+
+#[test]
 fn a_film_goes_on_where_somebody_wants_it_once_that_is_there() {
     let mut p = begun();
     does(&mut p, "b.appendBuffer(front)");
