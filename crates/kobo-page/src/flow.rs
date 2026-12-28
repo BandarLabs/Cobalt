@@ -112,6 +112,10 @@ impl<'a> Shown<'a> {
     pub fn between_columns(self, id: Id) -> &'a [[f32; 3]] {
         self.d.flow.between_columns(id)
     }
+    /// What an `offset-path` does to a box, about its corner.
+    pub fn along(self, id: Id) -> Option<crate::css::matrix::M> {
+        self.boxes.along(self.d, id)
+    }
     /// What a sticky box holds on to.
     pub fn hold(self, id: Id) -> Option<crate::boxes::stick::Hold> {
         crate::boxes::stick::Hold::of(&self.d.flow, id)
@@ -226,6 +230,10 @@ impl<'a> Shown<'a> {
     /// What a piece of text shows.
     pub fn text(self, id: Id, f: &Fragment) -> Cow<'a, str> {
         self.d.flow.shown(id, f)
+    }
+    /// A piece of a text cut to some of the bytes of it.
+    pub fn cut_to(self, id: Id, f: &Fragment, from: u32, to: u32) -> Option<Fragment> {
+        self.d.flow.cut_to(id, f, from, to)
     }
     /// How far a box that scrolls by itself is scrolled.
     pub fn scrolled(self, n: NodeId) -> [f32; 2] {
@@ -1327,5 +1335,45 @@ pub(crate) mod tests {
                 .map(e => +e.getBoundingClientRect().height.toFixed(2)).join()";
             assert_eq!(p.eval(script).unwrap(), want, "{scale}");
         }
+    }
+    #[test]
+    fn questions_about_the_screen_in_a_frame_are_answered_anew_when_it_grows() {
+        let mut p = page_of(
+            "<!DOCTYPE html><iframe id=f srcdoc='<p>in it' width=200></iframe><script>
+             const seen = [];
+             f.onload = () => {
+                 const w = f.contentWindow, q = w.matchMedia('(max-width: 200px)');
+                 seen.push(q.matches);
+                 q.onchange = e => seen.push(e instanceof w.MediaQueryListEvent, e.matches);
+                 w.onresize = () => seen.push('resize');
+                 f.width = 300;
+                 seen.push(q.matches);
+             };
+             </script>",
+        );
+        p.run(std::time::Duration::from_secs(1));
+        assert_eq!(
+            p.eval("seen.join()").unwrap(),
+            "true,false,resize,true,false"
+        );
+    }
+    #[test]
+    fn rows_of_a_table_are_not_what_is_touched() {
+        let mut p = page_of(
+            "<!DOCTYPE html><table id=t style='margin: 0; border: 3px solid; width: 90px'>
+             <tr style='background: grey'><td id=c>cell</table>",
+        );
+        let script = "[document.elementsFromPoint(30, 20).map(e => e.id).join('/'),
+             t.clientWidth, t.offsetWidth].join()";
+        assert_eq!(p.eval(script).unwrap(), "c/t//,90,90");
+    }
+    #[test]
+    fn an_old_page_whose_body_scrolls_by_itself_has_nothing_that_scrolls_it() {
+        let mut p = page_of("<body>text");
+        let script = "const h = document.documentElement.style, b = document.body.style, seen = [];
+             const look = () => seen.push(document.scrollingElement?.localName);
+             look(); h.overflow = 'clip'; b.overflow = 'scroll'; look(); b.overflow = 'clip';
+             look(); seen.join()";
+        assert_eq!(p.eval(script).unwrap(), "body,,body");
     }
 }

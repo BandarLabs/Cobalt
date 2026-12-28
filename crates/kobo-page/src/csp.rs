@@ -7,7 +7,8 @@
 //!
 //! What is asked here before it is done: scripts of every kind, texts that are
 //! made into scripts, connections, forms, `<base>`, frames, workers, pictures,
-//! fonts, sound and film, and styles wherever they stand. The page is told of
+//! fonts, sound and film, styles wherever they stand, and markup that no policy
+//! of the page has looked at. The page is told of
 //! what it was refused, by the event that sites listen for. No server is sent a
 //! report, and a `sandbox` that a header asks for is not made.
 
@@ -89,6 +90,8 @@ enum Source {
     Dynamic,
     /// Whoever is told of a refusal may see how the refused text begins.
     Sample,
+    /// `'script'`, for which texts have to be looked at before they are used.
+    Looked,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Place {
@@ -228,6 +231,7 @@ fn source(word: &str) -> Option<Source> {
             "unsafe-hashes" => Source::Hashes,
             "strict-dynamic" => Source::Dynamic,
             "report-sample" => Source::Sample,
+            "script" => Source::Looked,
             _ if small.starts_with("nonce-") => Source::Nonce(quoted[6..].into()),
             _ if small.starts_with("sha256-")
                 || small.starts_with("sha384-")
@@ -819,6 +823,51 @@ pub fn as_asked<T>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> Res<T>) -> Res<T> {
     let r = run(vm);
     policies(page(vm)).asked = before;
     r
+}
+/// The directive that asks for texts to have been looked at by a policy of the
+/// page before they become markup.
+const LOOKED: &str = "require-trusted-types-for";
+impl Policy {
+    fn wants_looked(&self) -> bool {
+        self.list(&[LOOKED])
+            .is_some_and(|l| has(l, &Source::Looked))
+    }
+}
+/// Whether the document whose scripts run now wants to know who has looked at
+/// a text, even if it holds nothing back.
+pub fn wants_looked(vm: &mut Vm) -> bool {
+    let p = page(vm);
+    let Some(doc) = p.document else { return false };
+    let all = policies(p).of.get(&doc);
+    all.is_some_and(|all| all.iter().any(Policy::wants_looked))
+}
+/// Tells of a text that nobody has looked at. True when it may not be used.
+/// `sink` names what it was given to.
+pub fn refuses_text(vm: &mut Vm, sink: &str, text: &Text) -> bool {
+    let Some((doc, all)) = here(vm) else {
+        return false;
+    };
+    let mut refused = false;
+    for p in all.iter().filter(|p| p.wants_looked()) {
+        refused |= !p.tells_only;
+        let begin = text.slice(0, text.len().min(40)).to_str();
+        let refusal = Refusal {
+            doc,
+            whose: None,
+            blocked: "trusted-types-sink".into(),
+            directive: LOOKED,
+            policy: p.text.clone(),
+            sample: format!("{sink}|{begin}"),
+            tells_only: p.tells_only,
+            place: vm.place_now(),
+        };
+        tell_later(vm, refusal);
+    }
+    if refused {
+        let line = format!("The page's own rules ({LOOKED}) do not allow this text for {sink}.");
+        page(vm).console.push(line);
+    }
+    refused
 }
 /// What the page at an address says about who may show it in a frame, if it
 /// says anything. `around` are the addresses of the pages around it.

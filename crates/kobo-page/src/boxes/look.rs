@@ -3,6 +3,7 @@
 //! Elements for which the same rules count, in boxes that look the same, share
 //! one [`Dress`]: most of a page is made of a few dozen of them.
 
+use super::along::{self, Along, Around};
 use super::anchors::speaks_of_it;
 use crate::css::cascade::{self, Key, Moving};
 use crate::css::compute;
@@ -121,6 +122,10 @@ pub struct Turn {
     /// `translate`, `rotate`, `scale` and `transform`, as far as they are not
     /// `none`, as functions.
     text: String,
+    /// Where `transform` begins in it.
+    own_from: usize,
+    /// The place on an `offset-path`, which comes before `transform`.
+    along: Option<Box<Along>>,
     /// The same as a matrix if it does not hang on the box.
     fixed: Option<M>,
     origin: [Len; 2],
@@ -130,27 +135,41 @@ pub struct Turn {
 }
 impl Turn {
     /// The matrix for a box of this size, about its first corner.
-    pub fn matrix(&self, size: [f64; 2]) -> M {
-        let m = match self.fixed {
-            Some(m) => m,
-            None => {
-                let whole = |t: &str, i: usize| compute::share(t, &self.env, size[i]);
-                matrix::read(&with_shares(&self.text, &whole)).map_or(matrix::ONE, |m| m.0)
-            }
+    ///
+    /// `around` tells of the box it is in, which few ask for.
+    pub fn matrix(&self, size: [f64; 2], around: impl FnOnce() -> Around) -> M {
+        let read = |t: &str| {
+            let whole = |t: &str, i: usize| compute::share(t, &self.env, size[i]);
+            matrix::read(&with_shares(t, &whole)).map_or(matrix::ONE, |m| m.0)
         };
-        let o: Vec<f64> = (0..2)
-            .map(|i| match self.origin[i] {
-                Len::Px(x) => f64::from(x),
-                Len::Part(p) => f64::from(p) * size[i],
-                _ => compute::share(&self.origin_text[i], &self.env, size[i]).unwrap_or(0.0),
-            })
-            .collect();
+        let m = match (&self.along, self.fixed) {
+            (Some(a), _) => {
+                let there = a.matrix(&self.env, size, self.origin(size), &around());
+                let (before, own) = self.text.split_at(self.own_from);
+                matrix::times(&matrix::times(&read(before), &there), &read(own))
+            }
+            (None, Some(m)) => m,
+            (None, None) => read(&self.text),
+        };
+        let o = self.origin(size);
         let by = |x: f64, y: f64| {
             let mut m = matrix::ONE;
             (m[12], m[13]) = (x, y);
             m
         };
         matrix::times(&matrix::times(&by(o[0], o[1]), &m), &by(-o[0], -o[1]))
+    }
+    fn origin(&self, size: [f64; 2]) -> [f64; 2] {
+        [0, 1].map(|i| match self.origin[i] {
+            Len::Px(x) => f64::from(x),
+            Len::Part(p) => f64::from(p) * size[i],
+            _ => compute::share(&self.origin_text[i], &self.env, size[i]).unwrap_or(0.0),
+        })
+    }
+    /// What an `offset-path` alone does to the box.
+    pub fn along(&self, size: [f64; 2], around: impl FnOnce() -> Around) -> Option<M> {
+        let a = self.along.as_ref()?;
+        Some(a.matrix(&self.env, size, self.origin(size), &around()))
     }
 }
 /// Puts in what the shares in `translate()` and its like come to.
@@ -228,6 +247,8 @@ pub struct Dress {
     pub anchor_name: Rc<str>,
     /// A control without the looks it has by itself.
     pub bare: bool,
+    /// A control as large as what is in it, by `field-sizing`.
+    pub fits: bool,
     pub(super) env: Env,
     lines_fixed: bool,
     pub(super) customs: Rc<Customs>,
@@ -536,6 +557,7 @@ fn make(
         anchored: false,
         anchor_name: "".into(),
         bare: false,
+        fits: false,
         env: base.env,
         lines_fixed: up.is_some_and(|u| u.lines_fixed),
         customs: match (own_customs, up) {
@@ -925,11 +947,14 @@ fn make(
                 }
                 s.holds |= t.split(',').any(|x| x.trim() == "position");
             }
-            "transform" | "translate" | "rotate" | "scale" | "transform-origin" => turns = true,
+            "transform" | "translate" | "rotate" | "scale" | "transform-origin" | "offset-path" => {
+                turns = true;
+            }
             "list-style-type" => d.list.kind = c.text(name),
             "list-style-position" => d.list.inside = &*c.text(name) == "inside",
             "content" => d.content = c.text(name),
             "anchor-name" => d.anchor_name = c.text(name),
+            "field-sizing" => d.fits = &*c.text(name) == "content",
             "appearance" => d.bare = &*c.text(name) == "none",
             "position-area" => d.anchored |= speaks_of_it(name, &c.text(name)),
 
@@ -1334,11 +1359,13 @@ fn turn(c: &mut Maker) -> Option<Turn> {
         let parts: Vec<&str> = scale.split(' ').take(2).collect();
         text += &format!("scale({})", parts.join(","));
     }
+    let own_from = text.len();
     let own = c.text("transform");
     if &*own != "none" {
         text += &own;
     }
-    if text.is_empty() {
+    let along = along::read(c.vm, c.k).map(Box::new);
+    if text.is_empty() && along.is_none() {
         return None;
     }
     let origin = c.text("transform-origin");
@@ -1352,6 +1379,8 @@ fn turn(c: &mut Maker) -> Option<Turn> {
     Some(Turn {
         fixed,
         text,
+        own_from,
+        along,
         origin: [c.read(&origin_text[0]), c.read(&origin_text[1])],
         origin_text,
         env: c.env,

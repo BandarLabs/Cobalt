@@ -55,6 +55,10 @@ pub enum Ty {
     Fonts,
     /// A `TouchList`.
     Touches,
+    /// How a move through the history is made; "push" when missing.
+    Way,
+    /// The same or null.
+    WayOrNull,
     /// A list of objects of an interface that only a method gives away.
     List(&'static str),
 }
@@ -204,6 +208,18 @@ events! {
     POP_STATE_EVENT "PopStateEvent": EVENT NEW [
         ("state", Ty::Any), ("hasUAVisualTransition", Ty::Bool),
     ]
+    NAVIGATE_EVENT "NavigateEvent": EVENT NEW_WITH [
+        ("navigationType", Ty::Way), ("destination", Ty::Must("NavigationDestination")),
+        ("canIntercept", Ty::Bool), ("userInitiated", Ty::Bool), ("hashChange", Ty::Bool),
+        ("signal", Ty::Must("AbortSignal")), ("formData", Ty::Of("FormData")),
+        ("downloadRequest", Ty::TextOrNull), ("info", Ty::Undefined),
+        ("hasUAVisualTransition", Ty::Bool), ("sourceElement", Ty::Element),
+    ] {
+        methods: crate::navigation::EVENT_METHODS,
+    }
+    NAVIGATION_CURRENT_ENTRY_CHANGE_EVENT "NavigationCurrentEntryChangeEvent": EVENT NEW_WITH [
+        ("navigationType", Ty::WayOrNull), ("from", Ty::Must("NavigationHistoryEntry")),
+    ]
     FONT_LOAD_EVENT "FontFaceSetLoadEvent": EVENT NEW [("fontfaces", Ty::Fonts)]
     PAGE_TRANSITION_EVENT "PageTransitionEvent": EVENT NEW [("persisted", Ty::Bool)]
     STORAGE_EVENT "StorageEvent": EVENT NEW [
@@ -308,7 +324,11 @@ fn field(vm: &mut Vm, c: &Call) -> Res<Value> {
     let key = Atom(c.data);
     if let Some(f) = e.fields.iter().find(|f| f.0 == key) {
         let (v, at) = (f.1, e.current);
-        if let Some(n) = as_node(vm, v).filter(|_| vm.intern("source") == key) {
+        if let Some(n) = as_node(vm, v).filter(|_| {
+            ["source", "sourceElement"]
+                .iter()
+                .any(|n| vm.intern(n) == key)
+        }) {
             // What is behind an event may stand in a shadow tree that whoever
             // listens is not to look into.
             let at = as_node(vm, at);
@@ -391,6 +411,14 @@ pub fn convert(vm: &mut Vm, ty: Ty, v: Value) -> Res<Value> {
             }
             conv::frozen(vm, list)?
         }
+        Ty::WayOrNull if v.is_null() => v,
+        Ty::Way | Ty::WayOrNull => {
+            let word = vm.to_text(v)?;
+            if !matches!(&*word, "push" | "replace" | "reload" | "traverse") {
+                return Err(vm.type_error("The provided value is not a valid NavigationType."));
+            }
+            vm.new_str(&word)
+        }
         Ty::Touches => {
             let list = conv::sequence(vm, v)?;
             for &t in &list {
@@ -424,6 +452,8 @@ pub fn missing(vm: &mut Vm, ty: Ty) -> Res<Value> {
         Ty::Text | Ty::Usv => vm.new_str(""),
         Ty::TextOrNull | Ty::Any | Ty::Target | Ty::Window | Ty::Element | Ty::Of(_) => Value::NULL,
         Ty::Undefined => Value::UNDEFINED,
+        Ty::Way => vm.new_str("push"),
+        Ty::WayOrNull => Value::NULL,
         Ty::Ports | Ty::Fonts => conv::frozen(vm, Vec::new())?,
         Ty::Touches => crate::transfer::touch_list(vm, Vec::new()),
         Ty::List(_) => vm.new_array(Vec::new()).into(),

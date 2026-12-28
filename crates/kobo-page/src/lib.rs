@@ -62,6 +62,7 @@ pub mod forms;
 #[cfg(test)]
 mod frame_tests;
 pub mod handler;
+pub mod highlights;
 pub mod html;
 pub mod idb;
 pub mod idl;
@@ -85,6 +86,7 @@ mod mending;
 pub mod messaging;
 pub mod misc;
 pub mod modules;
+mod navigation;
 pub mod net;
 pub mod node;
 pub mod observer;

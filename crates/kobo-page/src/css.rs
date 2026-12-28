@@ -9,6 +9,7 @@ pub mod cssom;
 pub mod customs;
 pub mod decl;
 pub mod fill;
+mod followed;
 pub mod grammar;
 pub mod hints;
 pub mod index;
@@ -48,6 +49,7 @@ pub fn install(vm: &mut Vm) {
     let css = vm.new_with(proto, Kind::PLAIN);
     vm.root(css.into());
     crate::idl::members(vm, css, &[], CSS);
+    crate::highlights::install(vm, css);
     vm.def_tag(css, "CSS");
     vm.def_value(global, "CSS", css.into(), attr::HIDDEN);
 }

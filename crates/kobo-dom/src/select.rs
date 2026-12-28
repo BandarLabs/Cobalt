@@ -154,10 +154,21 @@ impl Nth {
     }
 }
 /// A pseudo-element, by its name in lower case and what is in its parentheses.
+/// `::highlight(*)`, which is for all names, has nothing there.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct PseudoElement {
     pub name: Rc<str>,
     pub arg: Option<Rc<str>>,
+}
+impl std::fmt::Display for PseudoElement {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "::{}", crate::token::ident(&self.name))?;
+        match &self.arg {
+            Some(a) => write!(f, "({a})"),
+            None if &*self.name == "highlight" => f.write_str("(*)"),
+            None => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -727,6 +738,12 @@ impl<'a, 'b> Parser<'a, 'b> {
                             continue;
                         }
                     }
+                    // A highlight is no box, so nobody can point at it.
+                    let is_highlight =
+                        |p: &Part| matches!(p, Part::Element(e) if &*e.name == "highlight");
+                    if parts.last().is_some_and(is_highlight) {
+                        return Err(Invalid);
+                    }
                     parts.push(self.pseudo_class(rules)?);
                 }
                 _ if from == 0 => return Err(Invalid),
@@ -871,7 +888,7 @@ impl<'a, 'b> Parser<'a, 'b> {
         }
         let arg = if function {
             let mut inner = self.inside()?;
-            Some(inner.element_arg(&name)?)
+            inner.element_arg(&name)?
         } else {
             let known = matches!(
                 &*name,
@@ -926,11 +943,16 @@ impl<'a, 'b> Parser<'a, 'b> {
         Ok(())
     }
     /// What is in the parentheses of a pseudo-element.
-    fn element_arg(&mut self, name: &str) -> Parsed<Rc<str>> {
+    fn element_arg(&mut self, name: &str) -> Parsed<Option<Rc<str>>> {
         self.white();
         let out: Rc<str> = match name {
             "highlight" => match self.peek() {
                 Some(Token::Ident(s)) => crate::token::ident(s).into(),
+                Some(Token::Delim('*')) => {
+                    self.at += 1;
+                    self.done()?;
+                    return Ok(None);
+                }
                 _ => return Err(Invalid),
             },
             "picker" => match self.peek() {
@@ -939,7 +961,7 @@ impl<'a, 'b> Parser<'a, 'b> {
             },
             "cue" | "cue-region" => {
                 let list = self.list(Rules::default())?;
-                return Ok(list.to_string().into());
+                return Ok(Some(list.to_string().into()));
             }
             "view-transition-group"
             | "view-transition-image-pair"
@@ -964,13 +986,13 @@ impl<'a, 'b> Parser<'a, 'b> {
                     self.at += 2;
                 }
                 self.done()?;
-                return Ok(out.into());
+                return Ok(Some(out.into()));
             }
             _ => return Err(Invalid),
         };
         self.at += 1;
         self.done()?;
-        Ok(out)
+        Ok(Some(out))
     }
 
     fn pseudo_class(&mut self, rules: Rules) -> Parsed<Part> {
@@ -1617,11 +1639,7 @@ fn write_part(out: &mut String, p: &Part, default: Option<&Namespace>) {
             out.push(')');
         }
         Part::Element(e) => {
-            out.push_str("::");
-            write_ident(out, &e.name);
-            if let Some(a) = &e.arg {
-                let _ = write!(out, "({a})");
-            }
+            let _ = write!(out, "{e}");
         }
         _ => {}
     }

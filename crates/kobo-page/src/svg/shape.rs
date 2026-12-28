@@ -107,7 +107,7 @@ pub fn functions(s: &str) -> Vec<Function> {
 
 /// An outline as straight lines, curves cut into short ones. Each part starts
 /// anew somewhere.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct Outline(pub Vec<Vec<P>>);
 
 fn apart(a: P, b: P) -> f64 {
@@ -338,6 +338,62 @@ impl Outline {
         }
         out
     }
+}
+/// The `d` of a path with each step on its own and one space between all. `None`
+/// when any of it is wrong, or there is nothing.
+pub fn written_out(d: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = d;
+    let mut what = None;
+    let skip = |c: char| c.is_ascii_whitespace() || c == ',';
+    loop {
+        rest = rest.trim_start_matches(skip);
+        let Some(c) = rest.chars().next() else { break };
+        if c.is_ascii_alphabetic() {
+            what = Some(if c == 'z' { 'Z' } else { c });
+            rest = &rest[1..];
+        } else if what == Some('Z') {
+            return None;
+        }
+        let step = what?;
+        let many = match step.to_ascii_uppercase() {
+            'M' | 'L' | 'T' => 2,
+            'H' | 'V' => 1,
+            'C' => 6,
+            'S' | 'Q' => 4,
+            'A' => 7,
+            'Z' => 0,
+            _ => return None,
+        };
+        if out.is_empty() && !matches!(step, 'M' | 'm') {
+            return None;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push(step);
+        for i in 0..many {
+            rest = rest.trim_start_matches(skip);
+            let n = if many == 7 && (i == 3 || i == 4) {
+                let flag = rest.chars().next().filter(|c| matches!(c, '0' | '1'))?;
+                rest = &rest[1..];
+                f64::from(u8::from(flag == '1'))
+            } else {
+                let (n, more) = number(rest)?;
+                rest = more;
+                n
+            };
+            out.push(' ');
+            out += &crate::css::value::number(n);
+        }
+        // More points after the first are lines.
+        what = match step {
+            'M' => Some('L'),
+            'm' => Some('l'),
+            s => Some(s),
+        };
+    }
+    (!out.is_empty()).then_some(out)
 }
 fn grow(into: &mut Option<[f64; 4]>, x: f64, y: f64) {
     let r = into.get_or_insert([x, y, x, y]);

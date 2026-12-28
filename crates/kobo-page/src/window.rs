@@ -134,6 +134,7 @@ static METHODS: &[Method] = &[
     }),
     op("stop", 0, |vm, _| {
         crate::fetch::load::stop_all(vm);
+        crate::navigation::stop(vm)?;
         Ok(Value::UNDEFINED)
     }),
     op("focus", 0, crate::focus::windows::focus_window),
@@ -317,7 +318,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         Goal::Page | Goal::Frame(_) if empty => {}
         Goal::Page if !frame::may_send(page(vm), from, None) => {}
         Goal::Other if !frame::may_open(page(vm), from) => {}
-        Goal::Page => vm.in_realm(MAIN, |vm| crate::location::follow(vm, nav))?,
+        Goal::Page => vm.in_realm(MAIN, |vm| crate::location::follow(vm, nav, None))?,
         Goal::Frame(n) => frame::sent(vm, n, nav, from),
         // Where another window opens, if at all, is not for this page to know.
         Goal::Other => {
@@ -326,7 +327,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
             } else {
                 target.clone()
             };
-            vm.in_realm(MAIN, |vm| crate::location::follow(vm, nav))?;
+            vm.in_realm(MAIN, |vm| crate::location::follow(vm, nav, None))?;
         }
     }
     // What the words of the standard lead to is there already.

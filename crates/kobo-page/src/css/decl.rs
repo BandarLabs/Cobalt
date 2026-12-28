@@ -285,11 +285,99 @@ fn tidy(i: u16, text: String) -> String {
             None => text,
         },
         "contain-intrinsic-width" | "contain-intrinsic-height" => text,
+        "clip-path" | "offset-path" | "shape-outside" => shape(&text),
         "overflow-x" | "overflow-y" if text == "overlay" => "auto".into(),
         "scroll-snap-type" => text.trim_end_matches(" proximity").into(),
         _ if text == "first baseline" => "baseline".into(),
         _ => text,
     }
+}
+/// A step of a `shape()` without what goes without saying in it.
+fn step(text: &str) -> String {
+    let mut all = words(text.trim());
+    if all.first().is_some_and(|w| w == "arc") {
+        if let Some(i) = all.iter().position(|w| w == "rotate") {
+            if value::single(&all[i + 1]).is_some_and(|a| a.0 == 0.0) {
+                all.drain(i..=i + 1);
+            }
+        }
+        all.retain(|w| w != "ccw" && w != "small");
+    }
+    all.join(" ")
+}
+/// A shape without what goes without saying in it.
+fn shape(text: &str) -> String {
+    let mut all = words(text);
+    for w in &mut all {
+        let Some((name, args)) = w.split_once('(') else {
+            continue;
+        };
+        let Some(args) = args.strip_suffix(')') else {
+            continue;
+        };
+        let short = match name {
+            "circle" | "ellipse" => {
+                let usual = match name {
+                    "circle" => "closest-side",
+                    _ => "closest-side closest-side",
+                };
+                let rest = args.strip_prefix(usual).map(str::trim_start);
+                match rest {
+                    Some(rest) if rest.is_empty() || rest.starts_with("at ") => rest.to_string(),
+                    _ => continue,
+                }
+            }
+            "inset" | "xywh" | "rect" => {
+                let all = words(args);
+                let (from, round) = match all.iter().position(|w| w == "round") {
+                    Some(i) => (&all[..i], Some(&all[i + 1..])),
+                    None => (&all[..], None),
+                };
+                let mut out = match name {
+                    "inset" => sides(from),
+                    _ => from.join(" "),
+                };
+                if let Some(round) = round {
+                    let mut parts = round.split(|w| w == "/").map(sides);
+                    let across = parts.next().unwrap_or_default();
+                    let down = parts.next().filter(|d| *d != across);
+                    if across != "0px" || down.is_some() {
+                        out = format!("{out} round {across}");
+                    }
+                    if let Some(down) = down {
+                        out = format!("{out} / {down}");
+                    }
+                }
+                out
+            }
+            "ray" => {
+                let all = words(args);
+                let is_said = |w: &&String| *w != "closest-side";
+                all.iter()
+                    .filter(is_said)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+            "shape" => {
+                let args = args.strip_prefix("nonzero ").unwrap_or(args);
+                let steps = commas(args).into_iter().map(step);
+                steps.collect::<Vec<_>>().join(", ")
+            }
+            // An address, which may hold anything.
+            "url" => continue,
+            _ => {
+                let args = args.strip_prefix("nonzero").unwrap_or(args);
+                let args = args.trim_start_matches([',', ' ']);
+                args.strip_prefix("round 0px, ").unwrap_or(args).to_string()
+            }
+        };
+        *w = format!("{name}({short})");
+    }
+    if all.len() > 1 && all.last().is_some_and(|w| w == "border-box") {
+        all.pop();
+    }
+    all.join(" ")
 }
 fn same_twice(s: &str) -> String {
     match &words(s)[..] {
@@ -355,7 +443,7 @@ pub fn commas(s: &str) -> Vec<&str> {
     out
 }
 /// Four sides with as few words as say it.
-fn sides(all: &[String]) -> String {
+pub fn sides(all: &[String]) -> String {
     let get = |i: usize| match i {
         3 if all.len() < 4 => &all[usize::from(all.len() > 1)],
         2 if all.len() < 3 => &all[0],
@@ -982,12 +1070,23 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 t => format!("{} / {t}", v[0]),
             },
             "offset" => {
-                let mut out: Vec<&str> = (0..4)
-                    .filter(|i| v[*i] != start(*i))
-                    .map(|i| v[i])
-                    .collect();
+                let turn = match v[3].strip_prefix("auto ").and_then(value::single) {
+                    Some((0.0, _)) => start(3),
+                    _ => v[3],
+                };
+                let v = [v[0], v[1], v[2], turn, v[4]];
+                let moves = v[2] != start(2) || v[3] != start(3);
+                // Without a path nothing could be said of what follows it.
+                let is_said = |i: usize| match i {
+                    1 => v[1] != start(1) || moves,
+                    i => v[i] != start(i),
+                };
+                let mut out: Vec<&str> = (0..4).filter(|i| is_said(*i)).map(|i| v[i]).collect();
                 if out.is_empty() {
-                    out.push(v[0]);
+                    out.push(match v[4] == start(4) {
+                        true => v[0],
+                        false => v[1],
+                    });
                 }
                 let out = out.join(" ");
                 if v[4] == start(4) {

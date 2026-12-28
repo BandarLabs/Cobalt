@@ -6,7 +6,7 @@ use crate::idl::{need, op, ro, Interface, INTERFACE};
 use crate::page::{page, wrap, wrap_or_null};
 use kobo_dom::range::{Point, Take};
 use kobo_dom::tree::RangeEnds;
-use kobo_dom::{Data, Dom, NodeId, Text};
+use kobo_dom::{Data, Dom, NodeId};
 use kobo_js::data::{HostData, Kind};
 use kobo_js::{Call, Obj, Res, Value, Vm};
 use std::any::Any;
@@ -261,6 +261,7 @@ fn set_end(vm: &mut Vm, c: &Call) -> Res<Value> {
     check_point(vm, p)?;
     move_end(&page(vm).dom, &r, c.data == 0, p);
     crate::selection::end_moved(vm, c.this, c.data == 0, p);
+    crate::highlights::range_moved(vm);
     Ok(Value::UNDEFINED)
 }
 /// The parent of a node and the node's place in it.
@@ -283,6 +284,7 @@ fn set_beside(vm: &mut Vm, c: &Call) -> Res<Value> {
     let p = (parent, at + (c.data & 1));
     move_end(&page(vm).dom, &r, c.data < 2, p);
     crate::selection::end_moved(vm, c.this, c.data < 2, p);
+    crate::highlights::range_moved(vm);
     Ok(Value::UNDEFINED)
 }
 fn collapse(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -310,9 +312,10 @@ fn select_contents(vm: &mut Vm, c: &Call) -> Res<Value> {
     r.set(((n, 0), (n, len)));
     moved(vm, c)
 }
-/// The range may be what is selected.
+/// The range may be what is selected, or in a highlight.
 fn moved(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::selection::range_moved(vm, c.this);
+    crate::highlights::range_moved(vm);
     Ok(Value::UNDEFINED)
 }
 fn clone_range(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -489,8 +492,8 @@ fn contextual_fragment(vm: &mut Vm, c: &Call) -> Res<Value> {
     let r = this(vm, c)?;
     need(vm, c, 1)?;
     let v = c.arg(vm, 0);
-    let html: Text = conv::text(vm, v)?;
+    let html = crate::trusted::Markup::read(vm, v)?;
     let n = r.get().0 .0;
-    let f = crate::parsing::contextual_fragment(vm, n, &html)?;
+    let f = crate::parsing::contextual_fragment(vm, n, html)?;
     Ok(wrap(vm, f))
 }

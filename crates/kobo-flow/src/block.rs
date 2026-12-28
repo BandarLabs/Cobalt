@@ -45,7 +45,34 @@ impl Strut {
 
 /// A size that says nothing, or is a share of what nobody knows.
 pub(crate) fn acts_auto(l: Len, whole: Option<f32>) -> bool {
-    l.is_auto() || (whole.is_none() && crate::tracks::is_share(l))
+    l.is_auto() || (whole.is_none() && (crate::tracks::is_share(l) || l == Len::Stretch))
+}
+/// Sizes that go by the contents alone.
+pub(crate) fn is_by_contents(l: Len) -> bool {
+    matches!(l, Len::MinContent | Len::MaxContent | Len::FitContent)
+}
+/// The same across lines, where all that goes by the contents is `auto`.
+pub(crate) fn acts_auto_across(l: Len, whole: Option<f32>) -> bool {
+    acts_auto(l, whole) || is_by_contents(l)
+}
+/// Limits across lines that go by the contents, once those are laid out.
+pub(crate) fn limits_by(
+    look: &crate::Look,
+    axis: usize,
+    high: f32,
+    limits: (f32, f32),
+) -> (f32, f32) {
+    let least = if is_by_contents(look.min[axis]) {
+        high
+    } else {
+        limits.0
+    };
+    let most = if is_by_contents(look.max[axis]) {
+        high
+    } else {
+        limits.1
+    };
+    (least, most.max(least))
 }
 /// Whether a box that has a shape is larger than that where its contents are.
 fn grows_past_shape(look: &crate::Look, axis: usize) -> bool {
@@ -544,6 +571,23 @@ impl Flow {
         }
     }
 
+    /// How far a block goes that fills the room in another one across lines.
+    /// Margins that may go out through an edge of that one take nothing away.
+    fn filled(&mut self, owner: Id, base: f32, mode: Mode, e: &Edges) -> f32 {
+        let is_closed = self.is_closed(owner, mode) || self.node(owner).parent == PAGE;
+        let look = &self.node(owner).look;
+        let (border, padding) = (mode.sides(look.border), mode.sides(look.padding));
+        let goes_out = |b: f32, p: Len| !is_closed && b == 0.0 && p == Len::ZERO;
+        let m = mode.sides(e.margin);
+        let mut size = base;
+        if !goes_out(border.before, padding.before) {
+            size -= m.before;
+        }
+        if !goes_out(border.after, padding.after) {
+            size -= m.after;
+        }
+        size.max(e.inner_along(mode.block()))
+    }
     /// Puts one block below what is there.
     pub(crate) fn block(&mut self, run: &mut Run, id: Id) {
         let mode = run.mode;
@@ -608,6 +652,10 @@ impl Flow {
             }
         }
         let (mut size, mut start) = self.line_size(id, mode, run.line, run.base, &e);
+        let filled = match (look.size[b], run.base) {
+            (Len::Stretch, Some(base)) => Some(self.filled(run.owner, base, mode, &e)),
+            _ => None,
+        };
         let out = if self.is_closed(id, mode) {
             // It stands beside floats and not around them.
             run.high = run.high.min(y);
@@ -645,6 +693,10 @@ impl Flow {
             known[l] = Some(size);
             let mut whole = [Some(run.line); 2];
             whole[b] = run.base;
+            known[b] = filled.map(|f| {
+                let (least, most) = self.bounds(id, b, run.base, &e);
+                f.min(most).max(least)
+            });
             let mut room = [Room::Most; 2];
             room[l] = Room::Is(size);
             let ask = Ask {
@@ -670,7 +722,7 @@ impl Flow {
             let inner = mode.sides(e.inner());
             let told = Told {
                 line: size,
-                block: None,
+                block: filled,
                 base: run.base,
                 lead: inner.before == 0.0,
                 near: match run.lead && inner.before == 0.0 {
@@ -733,7 +785,7 @@ impl Flow {
                 .or_else(|| flow.named(id, look.size[b], b, told.base, &e));
             let ratio = look
                 .ratio
-                .filter(|_| named.is_none() && acts_auto(look.size[b], told.base));
+                .filter(|_| named.is_none() && acts_auto_across(look.size[b], told.base));
             if let Some(r) = ratio {
                 named = Some(across_ratio(told.line, r.0, b, look.border_box, &e));
             }
@@ -790,6 +842,7 @@ impl Flow {
             if ratio.is_some() && grows_past_shape(&look, b) {
                 size = size.max(whole);
             }
+            let (least, most) = limits_by(&look, b, whole, (least, most));
             size = size.min(most).max(least);
             // The margin of the last box goes out where the block ends with it.
             let mut trail = Strut::of(own, look.soft[1]);
@@ -1123,7 +1176,7 @@ impl Flow {
         }
         let ratio = look
             .ratio
-            .filter(|_| named.is_none() && acts_auto(look.size[b], ask.whole[b]));
+            .filter(|_| named.is_none() && acts_auto_across(look.size[b], ask.whole[b]));
         if let Some(r) = ratio {
             named = Some(across_ratio(line_size, r.0, b, look.border_box, &e));
         }
@@ -1189,6 +1242,10 @@ impl Flow {
         if ratio.is_some() && grows_past_shape(&look, b) {
             size = size.max(content + inner.across());
         }
+        let (least, most) = match ask.own && ask.known[b].is_none() {
+            true => limits_by(&look, b, content + inner.across(), (least, most)),
+            false => (least, most),
+        };
         let size = size.min(most).max(least);
         let free = size - inner.across() - content;
         let lift = ask.lift - up
@@ -1252,10 +1309,17 @@ impl Flow {
 
     /// The size of something that has one of its own.
     pub(crate) fn replaced(&mut self, id: Id, ask: Ask) -> Got {
-        let Kind::Replaced(natural) = self.node(id).kind else {
+        let Kind::Replaced(mut natural) = self.node(id).kind else {
             return Got::default();
         };
         let look = self.node(id).look.clone();
+        for i in 0..2 {
+            // One that is not to go by its contents has no size of its own.
+            if look.ignores_contents[i] {
+                natural.size[i] = Some(look.instead[i]);
+                natural.ratio = None;
+            }
+        }
         let e = self.edges(id, ask.whole[0]);
         self.store_edges(id, &e);
         let mut size: [Option<f32>; 2] = std::array::from_fn(|i| {
@@ -1281,7 +1345,14 @@ impl Flow {
         };
         let bounds: [(f32, f32); 2] = std::array::from_fn(|i| match ask.own {
             true => {
-                let one = |l: Len| self.named(id, l, i, ask.whole[i], &e);
+                let by_itself = || {
+                    let other = size[1 - i].and_then(|o| by_ratio(o, i));
+                    other.or(natural.size[i].map(|n| n + edge[i]))
+                };
+                let one = |l: Len| match l {
+                    l if is_by_contents(l) => by_itself(),
+                    l => self.named(id, l, i, ask.whole[i], &e),
+                };
                 let least = one(look.min[i]).unwrap_or(0.0).max(edge[i]);
                 (least, one(look.max[i]).unwrap_or(f32::INFINITY).max(least))
             }

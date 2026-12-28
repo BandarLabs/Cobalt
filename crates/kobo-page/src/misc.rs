@@ -1,7 +1,5 @@
 //! `crypto` and `screen`.
 
-use crate::conv;
-use crate::digest::{digest, Sha};
 use crate::error::{dom_error, exception, quota_error};
 use crate::event::EVENT_TARGET;
 use crate::idl::{need, op, ro, single, this_single, Interface, INTERFACE};
@@ -53,7 +51,7 @@ pub static CRYPTO: Interface = Interface {
 pub static SUBTLE_CRYPTO: Interface = Interface {
     name: "SubtleCrypto",
     methods: &[
-        op("digest", 2, hash),
+        op("digest", 2, crate::keys::run).with(11),
         op("encrypt", 3, crate::keys::run).with(0),
         op("decrypt", 3, crate::keys::run).with(1),
         op("sign", 3, crate::keys::run).with(2),
@@ -105,36 +103,6 @@ fn uuid(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_single(vm, c, &CRYPTO)?;
     Ok(vm.new_str(&random_uuid()))
 }
-/// A promise for the outcome of something that is done at once.
-fn promise(vm: &mut Vm, r: Res<Value>) -> Res<Value> {
-    crate::streams::as_promise(vm, r).map(Value::from)
-}
-fn hash(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let r = hash_now(vm, c);
-    promise(vm, r)
-}
-fn hash_now(vm: &mut Vm, c: &Call) -> Res<Value> {
-    this_single(vm, c, &SUBTLE_CRYPTO)?;
-    need(vm, c, 2)?;
-    let mut name = c.arg(vm, 0);
-    if name.is_object() {
-        name = match conv::member(vm, name, "name")? {
-            Some(v) => v,
-            None => return Err(vm.type_error("The algorithm has no name.")),
-        };
-    }
-    let name = vm.to_text(name)?;
-    let data = c.arg(vm, 1);
-    let data = crate::encoding::source(vm, data)?;
-    match Sha::named(&name) {
-        Some(kind) => Ok(vm.new_buffer(digest(kind, &data)).into()),
-        None => Err(dom_error(
-            vm,
-            "NotSupportedError",
-            "There is no such digest here.",
-        )),
-    }
-}
 // ---- Screen ----
 
 pub static SCREEN: Interface = Interface {
@@ -182,7 +150,7 @@ pub static ORIENTATION: Interface = Interface {
                 "NotSupportedError",
                 "The page cannot choose how the reader is held.",
             );
-            promise(vm, Err(kobo_js::Throw(e)))
+            crate::streams::as_promise(vm, Err(kobo_js::Throw(e))).map(Value::from)
         }),
         op("unlock", 0, |vm, c| {
             this_single(vm, c, &ORIENTATION)?;

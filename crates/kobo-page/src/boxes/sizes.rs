@@ -6,7 +6,7 @@ use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
 use crate::page::{page, Page};
 use kobo_dom::{local_name, ns, LocalName, NodeId};
-use kobo_flow::style::{Font, Look};
+use kobo_flow::style::Font;
 use kobo_flow::text::{self, Fonts};
 use kobo_flow::{Kind, Natural};
 use kobo_js::Vm;
@@ -136,6 +136,16 @@ pub fn of(
         }
         "progress" => fixed(10.0 * em, em),
         "meter" => fixed(5.0 * em, em),
+        "textarea" if d.fits => {
+            // Its text is laid out like any other, so it breaks where the box
+            // ends. Nothing of it is painted: the field does that.
+            let mut t = written_in(p, n);
+            if t.is_empty() || t.ends_with('\n') {
+                // The line on which something would be typed.
+                t.push('\u{200b}');
+            }
+            return (Kind::Box, Inside::Text(t));
+        }
         "textarea" => {
             let cols = count(p, n, "cols", 20, 10_000) as f32;
             let rows = count(p, n, "rows", 2, 10_000) as f32;
@@ -148,13 +158,23 @@ pub fn of(
             let close = m.ascent.round() + m.descent.round();
             let options = crate::choice::options_of(&p.dom, n);
             let several = p.dom.has_attr(n, &local_name!("multiple"));
-            let rows = count(p, n, "size", if several { 4 } else { 1 }, 10_000);
-            let widest = options.iter().take(500).map(|&o| {
+            let mut rows = count(p, n, "size", if several { 4 } else { 1 }, 10_000);
+            let is_list = rows > 1 || several;
+            let mut shown = &options[..options.len().min(500)];
+            let chosen;
+            if d.fits && is_list {
+                rows = options.len().clamp(1, 10_000) as u32;
+            } else if d.fits {
+                chosen = crate::choice::chosen(p, n);
+                shown = &chosen[..chosen.len().min(1)];
+            }
+            let p = page(vm);
+            let widest = shown.iter().map(|&o| {
                 let t = crate::choice::label_of(&p.dom, o).to_str().to_string();
                 text::width(fonts, &style.font, &t)
             });
             let widest = widest.fold(0.0, f32::max).ceil();
-            match rows > 1 || several {
+            match is_list {
                 true => fixed(widest + 4.0, rows as f32 * (close + 2.0)),
                 false => {
                     // Without its own looks it has no arrow, and lines like
@@ -171,11 +191,25 @@ pub fn of(
             // the same.
             let narrow = fonts.width(&style.font, "i") == letter;
             let letter = if narrow { letter } else { em * 0.521_25 };
-            return input(vm, fonts, n, &d.look, [line, letter], d.bare);
+            return input(vm, fonts, n, d, [line, letter]);
         }
         _ => return kids,
     };
     (kind, Inside::Nothing)
+}
+/// The words that a field shows: what was typed, or what it asks for.
+fn written_in(p: &Page, n: NodeId) -> String {
+    let t = forms::value_of(p, n).to_str().to_string();
+    if !t.is_empty() {
+        return match forms::is_text_area(&p.dom, n) {
+            false if forms::input_type(&p.dom, n) == Type::Password => {
+                "\u{2022}".repeat(t.chars().count())
+            }
+            _ => t,
+        };
+    }
+    let asks = p.dom.attr(n, &local_name!("placeholder"));
+    asks.map_or_else(String::new, |t| t.to_str().to_string())
 }
 /// The button of a field for files, which pages often give their own looks.
 pub struct FileButton {
@@ -264,10 +298,10 @@ fn input(
     vm: &mut Vm,
     fonts: &dyn Fonts,
     n: NodeId,
-    look: &Look,
+    d: &Dress,
     [line, letter]: [f32; 2],
-    bare: bool,
 ) -> (Kind, Inside) {
+    let (look, bare) = (&d.look, d.bare);
     let font = &look.font;
     let p = page(vm);
     let ty = forms::input_type(&p.dom, n);
@@ -309,7 +343,15 @@ fn input(
             };
             // What is typed has to fit: lines may only be higher than usual.
             let usual = text::metrics(fonts, look).line;
-            fixed(size * letter, line.max(usual))
+            let width = match d.fits {
+                true => {
+                    let t = d.case.of(&written_in(p, n)).into_owned();
+                    // With the room for the place where something is typed.
+                    text::width(fonts, font, &t).ceil() + 1.0
+                }
+                false => size * letter,
+            };
+            fixed(width, line.max(usual))
         }
     };
     (kind, Inside::Nothing)
@@ -408,6 +450,47 @@ mod tests {
         fn busy(&self) -> bool {
             !self.0.is_empty()
         }
+    }
+    #[test]
+    fn a_field_is_as_large_as_what_is_in_it_where_a_page_asks_for_that() {
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><style>input,textarea,select{field-sizing:content}</style>
+            <input id=i placeholder=Search size=50><br><textarea id=t cols=60 rows=9></textarea>
+            <br><select id=s><option>A<option>A much longer choice</select>
+            <select id=l size=9><option>A<option>B<option>C</select>
+            <script>
+            const by = name => document.getElementById(name).getBoundingClientRect();
+            const wide = name => by(name).width, high = name => by(name).height;
+            function check(...all) { return all.map(Boolean).join(); }
+            </script>",
+        );
+        p.end();
+        let mut is = |script: &str| p.eval(script).expect("runs");
+        // As wide as the words that say what it is for, and then as the others.
+        is("var w = wide('i'); i.value = 'a'; var one = wide('i')");
+        assert_eq!(
+            is("check(one > 5, one < w, wide('i') === one)"),
+            "true,true,true"
+        );
+        is("i.value = 'many more words than were in it before'");
+        assert_eq!(is("check(wide('i') > w * 2)"), "true");
+        is("i.value = ''");
+        assert_eq!(is("check(wide('i') === w)"), "true");
+        // A line for each, and one more where the next would be typed.
+        is("var h = high('t'); t.value = 'a\\nb\\n'; var three = high('t')");
+        is("t.style.maxWidth = '60px'; t.value = 'some words that need more than one line'");
+        assert_eq!(
+            is("check(h > 10, three > h * 2, wide('t') < 80, high('t') > three)"),
+            "true,true,true,true"
+        );
+        is("var a = wide('s'); s.selectedIndex = 1");
+        assert_eq!(is("check(wide('s') > a * 2, high('l') < 100)"), "true,true");
     }
     struct Nobody;
     impl Decoder for Nobody {

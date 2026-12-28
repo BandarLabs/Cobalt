@@ -309,7 +309,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         };
         return resolve_math(t, &b.env);
     }
-    let t = if t.bytes().any(|c| c.is_ascii_digit()) {
+    let t = if t.bytes().any(|c| c.is_ascii_digit()) || t.contains("calc(") {
         resolve_math(t, &b.env)
     } else {
         t.to_string()
@@ -320,6 +320,9 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         t
     };
     let t = addresses(&t, from);
+    if matches!(name, "clip-path" | "offset-path" | "shape-outside") {
+        return shape(&t, &b.env);
+    }
     // What goes without saying is not said.
     let t = match name {
         "background-image" | "mask-image" | "border-image-source" => t
@@ -335,6 +338,16 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         _ => t,
     };
     match name {
+        "offset-anchor" | "offset-position" if t == "auto" || t == "normal" => t,
+        "offset-anchor" | "offset-position" => places(&t, name),
+        "offset-rotate" => match t.strip_prefix("reverse") {
+            // The other way round is half a turn.
+            Some(rest) => {
+                let by = v::single(rest.trim()).map_or(0.0, |b| b.0);
+                format!("auto {}deg", number(by + 180.0))
+            }
+            None => t,
+        },
         "background-position-x"
         | "background-position-y"
         | "object-position"
@@ -359,45 +372,95 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
 fn given_word(vm: &mut Vm, k: Key, name: &str) -> Rc<str> {
     cascade::given(vm, k, props::id(name))
 }
+/// A shape whose places are percentages, and boxes said in another way as the
+/// `inset()` they are.
+fn shape(t: &str, env: &Env) -> String {
+    let all = super::decl::words(t).into_iter().map(|w| {
+        let Some((name, args)) = w.split_once('(') else {
+            return w;
+        };
+        let args = args.strip_suffix(')').unwrap_or(args);
+        let words = super::decl::words(args);
+        match name {
+            "ray" | "circle" | "ellipse" => match words.iter().position(|w| w == "at") {
+                Some(i) => {
+                    let at = places(&words[i + 1..].join(" "), "object-position");
+                    let before = words[..=i].join(" ");
+                    format!("{name}({before} {at})")
+                }
+                None => w,
+            },
+            "xywh" | "rect" => {
+                let end = words.iter().position(|w| w == "round");
+                let (box_, round) = words.split_at(end.unwrap_or(words.len()));
+                let [a, b, c, d] = box_ else { return w };
+                let from_far = |t: &str| match t {
+                    "auto" => "0%".into(),
+                    t => resolve_math(&format!("calc(100% - ({t}))"), env),
+                };
+                let near = |t: &str| match t {
+                    "auto" => "0%".to_string(),
+                    t => t.into(),
+                };
+                let four = match name {
+                    "rect" => [near(a), from_far(b), from_far(c), near(d)],
+                    _ => [
+                        b.clone(),
+                        from_far(&format!("{a} + {c}")),
+                        from_far(&format!("{b} + {d}")),
+                        a.clone(),
+                    ],
+                };
+                let mut args = super::decl::sides(&four);
+                for w in round {
+                    args.push(' ');
+                    args += w;
+                }
+                format!("inset({args})")
+            }
+            _ => w,
+        }
+    });
+    all.collect::<Vec<_>>().join(" ")
+}
 /// Words for places as percentages.
 fn places(t: &str, name: &str) -> String {
-    let down = name.ends_with("-y");
-    let mut out = Vec::new();
-    for part in super::decl::commas(t) {
-        let words = super::decl::words(part.trim());
-        let one = |w: &str| match w {
-            "left" | "top" | "x-start" | "y-start" => "0%".to_string(),
-            "center" => "50%".into(),
-            "right" | "bottom" | "x-end" | "y-end" => "100%".into(),
-            w => w.into(),
-        };
-        let mut all: Vec<String> = match &words[..] {
-            // From the far side, `right 10px`.
-            [side, by]
-                if matches!(&**side, "right" | "bottom")
-                    && !matches!(&**by, "left" | "right" | "top" | "bottom" | "center") =>
-            {
-                let sum = match v::single(by) {
-                    Some((n, u)) if u == "%" => number(100.0 - n) + "%",
-                    Some((n, u)) if n < 0.0 => format!("calc(100% + {}{u})", number(-n)),
-                    Some((0.0, _)) => "100%".into(),
-                    _ => format!("calc(100% - {by})"),
-                };
-                vec![sum]
+    // One of the two sides on its own, or both.
+    let is_one = name.ends_with("-x") || name.ends_with("-y");
+    let one = |w: &str| match w {
+        "left" | "top" | "x-start" | "y-start" => "0%".to_string(),
+        "center" => "50%".into(),
+        "right" | "bottom" | "x-end" | "y-end" => "100%".into(),
+        w => w.into(),
+    };
+    let from = |side: &str, by: &String| match (side, v::single(by)) {
+        ("left" | "top", _) => by.clone(),
+        // From the far side, `right 10px`.
+        (_, Some((n, u))) if u == "%" => number(100.0 - n) + "%",
+        (_, Some((n, u))) if n < 0.0 => format!("calc(100% + {}{u})", number(-n)),
+        (_, Some((0.0, _))) => "100%".into(),
+        _ => format!("calc(100% - {by})"),
+    };
+    let is_side = |w: &str| matches!(w, "left" | "right" | "top" | "bottom");
+    let out: Vec<String> = super::decl::commas(t)
+        .into_iter()
+        .map(|part| {
+            let words = super::decl::words(part.trim());
+            let mut all: Vec<String> = match &words[..] {
+                [side, by] if is_one && is_side(side) && !is_side(by) && by != "center" => {
+                    vec![from(side, by)]
+                }
+                [a, x, b, y] if !is_one && is_side(a) && is_side(b) => {
+                    vec![from(a, x), from(b, y)]
+                }
+                w => w.iter().map(|w| one(w)).collect(),
+            };
+            if !is_one && all.len() == 1 {
+                all.push("50%".into());
             }
-            [side, by]
-                if matches!(&**side, "left" | "top")
-                    && !matches!(&**by, "left" | "right" | "top" | "bottom" | "center") =>
-            {
-                vec![by.clone()]
-            }
-            w => w.iter().map(|w| one(w)).collect(),
-        };
-        if !down && all.len() == 1 && !name.contains("position-") {
-            all.push("50%".into());
-        }
-        out.push(all.join(" "));
-    }
+            all.join(" ")
+        })
+        .collect();
     out.join(", ")
 }
 /// Boxes that float, are placed by hand or stand in a flexible box or a grid

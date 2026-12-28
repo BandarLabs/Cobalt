@@ -34,7 +34,8 @@ pub fn pane_of(p: &Page, n: NodeId) -> Option<Pane> {
     if is_old && p.dom.body(doc) == Some(n) {
         // One that scrolls by itself, within a root that does not, does so.
         let own = p.part_ref::<Boxes>().and_then(|b| b.dress(n));
-        if own.is_none_or(|d| d.look.overflow == [Overflow::Visible; 2]) {
+        let scrolls = Overflow::scrolls;
+        if !own.is_some_and(|d| d.look.overflow.into_iter().any(scrolls)) {
             return Some(Pane::Window(doc));
         }
     }

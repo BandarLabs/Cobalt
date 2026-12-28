@@ -284,7 +284,7 @@ fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(Value::num(if c.data % 2 == 0 { w } else { h }.round()));
     }
     let own = ask(vm, |b, p| {
-        let [_, _, mut w, mut h] = b.client(p, n);
+        let [mut w, mut h] = b.client_size(p, n);
         if is_page {
             if let Some([vw, vh]) = crate::boxes::view_of(p, doc) {
                 (w, h) = (vw, vh);
@@ -328,7 +328,8 @@ fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
     let p = page(vm);
     let doc = p.dom.node(n).doc;
     let body = p.dom.body(doc);
-    if !there || Some(n) == body || p.dom.document_element(doc) == Some(n) {
+    let is_body = p.dom.is_html(n, &local_name!("body"));
+    if !there || is_body || p.dom.document_element(doc) == Some(n) {
         return None;
     }
     let own = p.part_ref::<Boxes>();
@@ -431,6 +432,13 @@ const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
         true => dom.body(doc),
         false => dom.document_element(doc),
     };
+    if let Some(n) = n.filter(|_| is_old && layout::is_there(page(vm))) {
+        // A body that scrolls by itself does not stand for the page.
+        layout::refresh_for_script(vm);
+        let pane = scroll::pane_of(page(vm), n);
+        let n = matches!(pane, Some(Pane::Window(_))).then_some(n);
+        return Ok(wrap_or_null(vm, n));
+    }
     Ok(wrap_or_null(vm, n))
 })];
 /// What is at a place in view, which documents and shadow roots tell.
@@ -473,17 +481,21 @@ fn at_point(vm: &mut Vm, c: &Call) -> Res<Vec<NodeId>> {
     let all = under(vm, doc, (x, y));
     Ok(seen_from(vm, root, all))
 }
+/// Whether a place is in what is seen of a document.
+pub fn is_in_view(p: &crate::page::Page, doc: NodeId, (x, y): (f64, f64)) -> bool {
+    let view = match crate::boxes::view_of(p, doc) {
+        Some([w, h]) => Rect::new(0.0, 0.0, w, h),
+        None if doc == p.main_doc() => layout::viewport(p),
+        None => return false,
+    };
+    // The lower and the right edge belong to what is not in view any more.
+    (0.0..view.width).contains(&x) && (0.0..view.height).contains(&y)
+}
 /// The elements of a document at a place in what is seen of it.
 pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
     layout::refresh_for_script(vm);
     let p = page(vm);
-    let view = match crate::boxes::view_of(p, doc) {
-        Some([w, h]) => Rect::new(0.0, 0.0, w, h),
-        None if doc == p.main_doc() => layout::viewport(p),
-        None => return Vec::new(),
-    };
-    // The lower and the right edge belong to what is not in view any more.
-    if !(0.0..view.width).contains(&x) || !(0.0..view.height).contains(&y) {
+    if !is_in_view(p, doc, (x, y)) {
         return Vec::new();
     }
     if layout::own(p).is_some() {
@@ -558,8 +570,28 @@ pub fn marked(vm: &mut Vm) -> Vec<Rect> {
         _ => Vec::new(),
     }
 }
+/// The first node with something in a range, and the one after the last.
+pub fn ends_of_walk(
+    dom: &kobo_dom::Dom,
+    start: (NodeId, u32),
+    end: (NodeId, u32),
+) -> (Option<NodeId>, Option<NodeId>) {
+    let behind = match dom.is_text(end.0) {
+        true => None,
+        false => dom.children(end.0).nth(end.1 as usize),
+    };
+    let behind = behind.or_else(|| dom.after(end.0, dom.root(end.0)));
+    let first = match dom.is_text(start.0) {
+        true => Some(start.0),
+        false => dom
+            .children(start.0)
+            .nth(start.1 as usize)
+            .or_else(|| dom.after(start.0, dom.root(start.0))),
+    };
+    (first, behind)
+}
 /// The boxes of all elements in a range, and those of the text between.
-fn range_rects(
+pub fn range_rects(
     vm: &mut Vm,
     (start, end): ((NodeId, u32), (NodeId, u32)),
     only_text: bool,
@@ -572,19 +604,8 @@ fn range_rects(
     // From the first node with something in the range to the one after it. A
     // range over a deep page has as many ends of elements in it as the page, so
     // each node is told by what it is and not by where it stands.
-    let behind = match dom.is_text(end.0) {
-        true => None,
-        false => dom.children(end.0).nth(end.1 as usize),
-    };
-    let behind = behind.or_else(|| dom.after(end.0, dom.root(end.0)));
+    let (mut at, behind) = ends_of_walk(dom, start, end);
     let not_whole: HashSet<NodeId> = std::iter::once(end.0).chain(dom.ancestors(end.0)).collect();
-    let mut at = match dom.is_text(start.0) {
-        true => Some(start.0),
-        false => dom
-            .children(start.0)
-            .nth(start.1 as usize)
-            .or_else(|| dom.after(start.0, dom.root(start.0))),
-    };
     let mut parts = Vec::new();
     while let Some(n) = at.filter(|&n| Some(n) != behind) {
         if dom.is_text(n) {

@@ -1574,3 +1574,81 @@ fn boxes_in_which_very_many_others_go_on_keep_only_their_first_and_last_lines() 
     let last = p.lines(nest[0])[1];
     assert_eq!(last, p.lines(nest[99])[19]);
 }
+
+#[test]
+fn what_stretches_fills_the_room_but_for_the_margins_that_stay_within() {
+    let mut p = Page::new(block());
+    let holds = |border: f32| Style {
+        size: [Len::Auto, Len::Px(50.0)],
+        border: [border, 0.0, 0.0, 0.0],
+        ..block()
+    };
+    let fills = Style {
+        size: [Len::Px(20.0), Len::Stretch],
+        margin: [Len::Px(4.0), Len::ZERO, Len::Px(3.0), Len::ZERO],
+        ..block()
+    };
+    let outer = p.add(p.root, holds(0.0));
+    let open = p.add(outer, fills.clone());
+    assert_eq!(p.at(open)[3], 50.0);
+    // The upper one stays below the border.
+    let outer = p.add(p.root, holds(1.0));
+    let under = p.add(outer, fills);
+    assert_eq!(p.at(under)[3], 46.0);
+
+    // As a limit it counts both, and is none where nobody knows the room.
+    let limited = |axis: usize| {
+        let mut s = block();
+        s.size = [Len::ZERO; 2];
+        s.margin = [Len::Px(4.0); 4];
+        s.min[axis] = Len::Stretch;
+        s
+    };
+    let across = p.add(outer, limited(0));
+    assert_eq!(p.at(across)[2], 92.0);
+    let down = p.add(outer, limited(1));
+    assert_eq!(p.at(down)[3], 42.0);
+    let unknown = p.add(p.root, limited(1));
+    assert_eq!(p.at(unknown)[3], 0.0);
+}
+
+#[test]
+fn a_height_held_to_the_contents_counts_the_lines_they_really_take() {
+    let mut p = Page::new(block());
+    let mut narrow = |size: f32, least: Len, most: Len| {
+        let mut s = block();
+        s.size = [Len::Px(50.0), Len::Px(size)];
+        (s.min[1], s.max[1]) = (least, most);
+        let b = p.add(p.root, s);
+        p.text(b, "aaaa aaaa");
+        p.at(b)[3]
+    };
+    // Two lines, though without an end to the room it would be one.
+    assert_eq!(narrow(0.0, Len::FitContent, Len::Auto), 20.0);
+    assert_eq!(narrow(90.0, Len::Auto, Len::MinContent), 20.0);
+    assert_eq!(narrow(90.0, Len::MaxContent, Len::Auto), 90.0);
+}
+#[test]
+fn a_picture_held_to_its_contents_keeps_its_shape() {
+    let mut p = Page::new(block());
+    let mut picture = |change: fn(&mut Style)| {
+        let kind = Kind::Replaced(crate::Natural {
+            size: [Some(80.0), Some(40.0)],
+            ratio: Some(2.0),
+        });
+        let mut s = block();
+        change(&mut s);
+        let b = p.put(p.root, kind, s);
+        p.at(b)[2..].to_vec()
+    };
+    let small = picture(|s| {
+        (s.size, s.min[0]) = ([Len::ZERO, Len::Px(20.0)], Len::MinContent);
+    });
+    assert_eq!(small, [40.0, 20.0]);
+    // One whose contents are not to count has the size it is told instead.
+    let other = picture(|s| {
+        s.ignores_contents = [true; 2];
+        s.instead = [7.0, 5.0];
+    });
+    assert_eq!(other, [7.0, 5.0]);
+}

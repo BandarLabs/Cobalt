@@ -302,13 +302,16 @@ fn unsaid(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
 }
 /// Ends the transitions of some properties at once.
 fn stop(vm: &mut Vm, k: Key, is_it: impl Fn(u16) -> bool) -> bool {
-    let Some(mut own) = all(vm).passing.remove(&k) else {
-        return false;
-    };
-    let gone: Vec<u16> = own.iter().map(|o| o.p).filter(|p| is_it(*p)).collect();
-    own.retain(|o| !is_it(o.p));
-    if !own.is_empty() {
-        all(vm).passing.insert(k, own);
+    // Those that a script steers are not among the others here.
+    let known = motions(vm).transitions.iter();
+    let steered = known.filter(|(x, u)| x.0 == k && u.is_steered);
+    let mut gone: Vec<u16> = steered.map(|(x, _)| x.1).filter(|p| is_it(*p)).collect();
+    if let Some(mut own) = all(vm).passing.remove(&k) {
+        gone.extend(own.iter().map(|o| o.p).filter(|p| is_it(*p)));
+        own.retain(|o| !is_it(o.p));
+        if !own.is_empty() {
+            all(vm).passing.insert(k, own);
+        }
     }
     for p in &gone {
         if let Some(u) = motions(vm).transitions.remove(&(k, *p)) {
@@ -316,6 +319,13 @@ fn stop(vm: &mut Vm, k: Key, is_it: impl Fn(u16) -> bool) -> bool {
         }
     }
     !gone.is_empty()
+}
+/// A script has taken a transition into its own hands, and says from now on
+/// where it is.
+pub fn hand_over(vm: &mut Vm, k: Key, p: u16) {
+    if let Some(own) = all(vm).passing.get_mut(&k) {
+        own.retain(|o| o.p != p);
+    }
 }
 /// Has one property go from what it was to what it is to be.
 fn pass(vm: &mut Vm, k: Key, s: Slow, was: Rc<str>, to: Rc<str>, now: f64) {
@@ -520,27 +530,6 @@ fn part_of(a: &Animation, since: f64) -> (Option<f64>, bool) {
     let at = (since / a.duration - round) * 100.0;
     (Some(a.turned(round, at) / 100.0), true)
 }
-/// What is known of an animation is brought in line with what the rules say of
-/// it now.
-pub(super) fn renew(vm: &mut Vm, k: Key, mut u: Under, a: Animation) -> Under {
-    let now = page(vm).time();
-    if a.is_paused {
-        u.held = u.held.or(Some(now - u.began));
-        for t in std::mem::take(&mut u.timers) {
-            crate::task::cancel(vm, t);
-        }
-        let name = u.name.clone();
-        let coming = &mut motions(vm).coming;
-        coming.retain(|_, c| !(c.target == k && c.name == name));
-    } else if let Some(held) = u.held.take() {
-        u.began = now - held;
-        let told = (held > 0.0).then(|| a.round(held));
-        u.timers = plan_all(vm, k, &a, u.began, told);
-    }
-    u.by = Some(a);
-    u
-}
-
 // ---- Frames ----
 
 pub(super) fn in_frame(vm: &mut Vm) {
@@ -583,7 +572,9 @@ pub fn sample(vm: &mut Vm) {
     keys.sort_unstable();
     for k in keys {
         let own = motions(vm).animations.get(&k);
-        let own = own.into_iter().flatten().filter_map(|u| {
+        // One that a script has taken into its own hands is among its own.
+        let own = own.into_iter().flatten().filter(|u| !u.is_steered);
+        let own = own.filter_map(|u| {
             let a = u.by.clone()?;
             Some((a, u.held.unwrap_or(now - u.began), u.held.is_some()))
         });
@@ -615,10 +606,9 @@ pub fn sample(vm: &mut Vm) {
     }
 
     // What scripts have begun comes after what the rules say.
-    for (n, stops, part, runs) in animation::at_now(vm) {
-        let k = (n, 0);
+    for (k, stops, part, runs) in animation::at_now(vm) {
         if runs {
-            if is_near(vm, n) {
+            if is_near(vm, k.0) {
                 is_active = true;
             } else {
                 has_far = true;
@@ -859,6 +849,48 @@ mod tests {
         assert_eq!(number(&mut p, WIDTH), 200.0);
         said(&mut p, "m.finish(); 0");
         assert_eq!(number(&mut p, WIDTH), 100.0);
+    }
+    #[test]
+    fn a_movement_of_the_styles_is_seen_where_a_script_puts_it() {
+        let mut p = page(
+            "<style>@keyframes k { from { width: 0px } to { width: 400px } }
+             #a { width: 50px; animation: k 400ms linear infinite }
+             #b { width: 100px; transition: width 400ms linear } #b.on { width: 500px }
+             #c::before { content: ''; display: block; width: 7px; animation: k 9s linear }
+             </style><div id=a></div><div id=b></div><div id=c></div>",
+        );
+        let first = |p: &mut _, id: &str| {
+            said(
+                p,
+                &format!("var m = {id}.getAnimations({{ subtree: true }})[0]; m.pause(); 0"),
+            );
+        };
+        first(&mut p, "a");
+        said(&mut p, "m.currentTime = 100; 0");
+        assert_eq!(number(&mut p, WIDTH), 100.0);
+        p.run(Duration::from_millis(60));
+        assert_eq!(number(&mut p, WIDTH), 100.0);
+        said(&mut p, "m.cancel(); 0");
+        assert_eq!(number(&mut p, WIDTH), 50.0);
+        // It goes on from there, and slowly.
+        said(
+            &mut p,
+            "m.play(); m.playbackRate = 0.01; m.currentTime = 200; 0",
+        );
+        let there = number(&mut p, WIDTH);
+        assert!((199.0..210.0).contains(&there), "{there}");
+
+        said(&mut p, "b.className = 'on'; b.offsetWidth");
+        first(&mut p, "b");
+        said(&mut p, "m.currentTime = 300; 0");
+        assert_eq!(number(&mut p, "b.offsetWidth"), 400.0);
+        said(&mut p, "m.finish(); 0");
+        assert_eq!(number(&mut p, "b.offsetWidth"), 500.0);
+
+        first(&mut p, "c");
+        said(&mut p, "m.currentTime = 4500; 0");
+        let part = "parseFloat(getComputedStyle(c, '::before').width)";
+        assert_eq!(number(&mut p, part), 200.0);
     }
     #[test]
     fn what_is_important_moves_like_all_else_and_the_page_comes_to_rest() {

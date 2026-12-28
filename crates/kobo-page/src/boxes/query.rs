@@ -1,8 +1,10 @@
 //! Where things are in what is seen: boxes with everything on the way to the
 //! window counted in, be it scrolled, moved, turned or stuck to an edge.
 
+use super::along::Around;
 use super::stick::Hold;
 use super::{Boxes, Doc};
+use crate::css::matrix::M;
 use crate::layout::{Clip, ElementBox};
 use crate::page::Page;
 use crate::rect::Rect;
@@ -69,6 +71,26 @@ impl Way {
         Some(((m[3] * x - m[2] * y) / det, (m[0] * y - m[1] * x) / det))
     }
 }
+/// The box that one is placed in.
+fn around(d: &Doc, id: Id) -> Around {
+    let own = d.flow.place(id);
+    let at = wide(own.at);
+    if own.holder == PAGE {
+        let size = wide(d.flow.view());
+        return Around {
+            size,
+            at,
+            ..Around::default()
+        };
+    }
+    let holder = d.flow.place(own.holder);
+    Around {
+        size: wide(holder.size),
+        border: holder.border.map(f64::from),
+        padding: holder.padding.map(f64::from),
+        at,
+    }
+}
 fn wide(a: [f32; 2]) -> [f64; 2] {
     a.map(f64::from)
 }
@@ -87,6 +109,11 @@ impl Boxes {
         let made = d.made.get(&id);
         let own = || self.rec(d.owner(id)?)?.dress.as_ref();
         made.or_else(own).map(|x| &**x)
+    }
+    /// What an `offset-path` does to a box, about its corner.
+    pub(crate) fn along(&self, d: &Doc, id: Id) -> Option<M> {
+        let turn = self.worn(d, id)?.turn.as_ref()?;
+        turn.along(wide(d.flow.place(id).size), || around(d, id))
     }
     fn scroll_of(&self, d: &Doc, id: Id) -> (f64, f64) {
         // That of the root is the window's.
@@ -125,7 +152,7 @@ impl Boxes {
             if d.flow.look(at).holds {
                 let turn = self.worn(d, at).and_then(|x| x.turn.clone());
                 if let Some(t) = turn {
-                    let t = t.matrix(wide(place.size));
+                    let t = t.matrix(wide(place.size), || around(d, at));
                     m = m.then([t[0], t[1], t[4], t[5], t[12], t[13]]);
                 }
             }
@@ -328,6 +355,17 @@ impl Boxes {
         }
         Boxes::inner(d, id).0
     }
+    /// Width and height of what `client` tells. A table never scrolls, and all
+    /// of it counts, its border and its captions as well.
+    pub fn client_size(&self, p: &Page, n: NodeId) -> [f64; 2] {
+        match self.find(p, n) {
+            Some((d, id)) if d.flow.look(id).display.is_table() => Boxes::inner(d, id).1,
+            _ => {
+                let [_, _, w, h] = self.client(p, n);
+                [w, h]
+            }
+        }
+    }
     /// What an element scrolls over: how far to the left, up, right and down
     /// from the corner of its padding box. Of the root, it is that of the page.
     pub fn reach(&mut self, p: &Page, n: NodeId) -> [f64; 4] {
@@ -488,7 +526,19 @@ impl Boxes {
                 (true, false) => (Rc::new(key.clone()), context),
                 (false, _) => (within, context),
             };
-            if dress.is_none_or(|x| x.visible && x.touched) && owner.is_some() {
+            // Rows and what holds them are painted within the cells, and it is
+            // those or the table that is touched.
+            let is_rows = matches!(
+                look.display,
+                Display::Row
+                    | Display::HeadGroup
+                    | Display::RowGroup
+                    | Display::FootGroup
+                    | Display::ColumnGroup
+                    | Display::Column
+            );
+            let is_seen = dress.is_none_or(|x| x.visible && x.touched);
+            if is_seen && owner.is_some() && !is_rows {
                 let (from, inside, parts) = Boxes::parts(d, id);
                 let way = self.way(p, d, doc, from, inside);
                 if let Some((x, y)) = way.back(point) {

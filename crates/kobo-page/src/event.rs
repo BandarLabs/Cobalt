@@ -527,6 +527,20 @@ fn act(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     Ok(Value::UNDEFINED)
 }
+/// Whether an event is on its way to those who listen.
+pub fn is_sent(vm: &mut Vm, e: Obj) -> bool {
+    data(vm, e).dispatching
+}
+/// Refuses an event that is on its way in the place of those who listen.
+pub fn refuse_if_sent(vm: &mut Vm, e: Obj) {
+    let e = data(vm, e);
+    e.canceled |= e.dispatching;
+}
+/// Changes what an event holds under a name.
+pub fn set_field(vm: &mut Vm, e: Obj, name: &str, v: Value) {
+    let key = vm.intern(name);
+    data(vm, e).set_field(key, v);
+}
 /// The type and the two flags every `init...Event` method begins with.
 pub fn init_args(vm: &mut Vm, c: &Call) -> Res<(Atom, bool, bool)> {
     crate::idl::need(vm, c, 1)?;

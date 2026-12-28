@@ -251,6 +251,18 @@ fn no_window_opens_while_a_page_is_being_left() {
 }
 
 #[test]
+fn a_document_is_not_begun_anew_while_its_page_is_being_left() {
+    let mut p = opening(
+        "a.contentWindow.onpagehide = () => {
+            const d = a.contentDocument;
+            left = [d.open() === d, d.write('x'), d.body.innerText.trim()].join();
+        };
+        a.src = '/next'",
+    );
+    assert_eq!(ask(&mut p, "left"), "true,,inside");
+}
+
+#[test]
 fn a_touch_in_one_window_does_not_count_in_another() {
     let mut p = opening("w = open('/other')");
     tab(&mut p);

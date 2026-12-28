@@ -23,6 +23,7 @@ use html5ever::TokenizerResult;
 use html5ever::{local_name, ns, LocalName, Namespace, QualName};
 use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::collections::{HashMap, HashSet};
 
 pub struct Sink {
     dom: RefCell<Dom>,
@@ -38,8 +39,11 @@ pub struct Sink {
     /// Form controls and the form they were read inside of, which counts even
     /// when the markup put them elsewhere in the tree.
     line: Cell<u64>,
-    /// The element made last, until it is put somewhere.
-    fresh: Cell<Option<NodeId>>,
+    /// The element that was made last, until it is put somewhere.
+    fresh: Cell<Option<Fresh>>,
+    /// Others that nobody has put anywhere yet. Where tags are closed in the
+    /// wrong order, copies of elements are filled before they get a place.
+    unplaced: RefCell<HashMap<NodeId, usize>>,
     /// How often the parser has looked at an open element. For every control,
     /// table and end that fits nothing it goes through all of them.
     looks: Cell<usize>,
@@ -62,6 +66,9 @@ pub struct Sink {
     asked: Cell<bool>,
     /// The text is over, and what is unfinished now stays so.
     ending: Cell<bool>,
+    /// Elements in formulas that hold HTML, as they said before the filter took
+    /// the attribute away. How the text is read depends only on the text.
+    hold_html: RefCell<HashSet<NodeId>>,
     /// An instruction without an end, which goes nowhere.
     unfinished: Cell<Option<NodeId>>,
     /// The scripts in drawings that have not been read to their end.
@@ -116,7 +123,32 @@ fn convert(attrs: Vec<html5ever::Attribute>) -> impl Iterator<Item = Attribute> 
     })
 }
 
+/// Whether an attribute of an `annotation-xml` says that there is HTML in it.
+fn names_html(a: &Attribute) -> bool {
+    let v = &a.value;
+    a.name.ns == ns!()
+        && a.name.local == local_name!("encoding")
+        && (v.eq_ignore_case("text/html") || v.eq_ignore_case("application/xhtml+xml"))
+}
+fn says_html(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(names_html)
+}
+
+/// An element without a place, and how many changes there were before it was
+/// made.
+type Fresh = (NodeId, usize);
+
 impl Sink {
+    /// Whether an element gets its first place now.
+    fn take_fresh(&self, n: NodeId) -> Option<usize> {
+        match self.fresh.get() {
+            Some((last, since)) if last == n => {
+                self.fresh.set(None);
+                Some(since)
+            }
+            _ => self.unplaced.borrow_mut().remove(&n),
+        }
+    }
     /// Which custom elements a new element knows follows from where it goes.
     fn take_registry(&self, dom: &mut Dom, n: NodeId, parent: NodeId) {
         let without = dom.element(n).is_some_and(|e| {
@@ -150,8 +182,12 @@ impl Sink {
     fn add_to(&self, t: &Target, place: Option<Place>, child: NodeOrText<NodeId>) {
         let n = match child {
             NodeOrText::AppendText(s) => {
-                if let Some(place) = place {
-                    self.text.add(&mut self.dom.borrow_mut(), place, &s);
+                let mut dom = self.dom.borrow_mut();
+                // No text stands in a document, whatever the filter leaves out
+                // between the two.
+                let holds = |p: &Place| !matches!(dom.node(p.parent).data, Data::Document(_));
+                if let Some(place) = place.filter(holds) {
+                    self.text.add(&mut dom, place, &s);
                 }
                 return;
             }
@@ -159,7 +195,9 @@ impl Sink {
             NodeOrText::AppendNode(n) => n,
         };
         let mut dom = self.tree();
-        let is_new = self.fresh.take() == Some(n) || !dom.is_element(n);
+        let since = self.take_fresh(n);
+        let is_new = since.is_some() || !dom.is_element(n);
+        let since = since.unwrap_or(dom.changes.len());
         let place = if is_new || !t.move_beside(n, place) {
             place
         } else {
@@ -173,7 +211,7 @@ impl Sink {
             if !is_new {
                 return;
             }
-            crate::stream::forget(&mut dom, n);
+            crate::stream::forget(&mut dom, n, since);
             return;
         };
         if is_new && self.begins_patch(&mut dom, n, place.parent) {
@@ -187,7 +225,7 @@ impl Sink {
         if is_new {
             self.take_registry(&mut dom, n, place.parent);
             if t.is_out(place.parent, n) {
-                crate::stream::forget(&mut dom, n);
+                crate::stream::forget(&mut dom, n, since);
             }
         }
         if fits(&dom, n, place.parent) {
@@ -219,8 +257,15 @@ impl Sink {
         self.patches.borrow_mut().extend(patch);
         found
     }
+    /// Who decides where the children of a node go. What the parser puts into
+    /// its own document is only the root it wants for itself, unless it is this
+    /// document that is being read.
+    fn target_for(&self, parent: NodeId) -> Option<&Target> {
+        let t = self.into.as_ref()?;
+        (parent != self.page || t.root.get() == Some(parent)).then_some(t)
+    }
     fn add(&self, parent: NodeId, before: Option<NodeId>, child: NodeOrText<NodeId>) {
-        if let Some(t) = self.into.as_ref().filter(|_| parent != self.page) {
+        if let Some(t) = self.target_for(parent) {
             let dom = self.dom.borrow();
             let patches = self.patches.borrow();
             let patch = patches.iter().rev().find(|p| p.contents == parent);
@@ -248,7 +293,7 @@ impl Sink {
             }
         };
         let mut dom = self.tree();
-        if self.fresh.take() == Some(n) {
+        if self.take_fresh(n).is_some() {
             if self.begins_patch(&mut dom, n, parent) {
                 return;
             }
@@ -312,14 +357,26 @@ impl TreeSink for Sink {
         _: ElementFlags,
     ) -> NodeId {
         let mut dom = self.dom.borrow_mut();
+        let since = dom.changes.len();
         // The first is the root the parser wants for itself.
         let first = self.into.as_ref().filter(|t| t.root.get().is_none());
-        let id = dom.make_element(if first.is_some() { self.page } else { self.doc }, name);
+        let doc = if first.is_some() { self.page } else { self.doc };
+        let attrs: Vec<Attribute> = convert(attrs).collect();
+        let is_annotation = name.local == local_name!("annotation-xml");
+        let holds_html = is_annotation && self.into.is_some() && says_html(&attrs);
+        let attrs = match &self.into {
+            Some(t) => attrs.into_iter().filter(|a| t.allows(&name, a)).collect(),
+            None => attrs.into_iter().collect(),
+        };
+        let id = dom.make_element(doc, name);
         if let Some(t) = first {
             t.root.set(Some(id));
         }
+        if holds_html {
+            self.hold_html.borrow_mut().insert(id);
+        }
         let e = dom.element_mut(id).expect("just made");
-        e.attrs = convert(attrs).collect();
+        e.attrs = attrs;
         let is = e
             .attrs
             .iter()
@@ -351,7 +408,9 @@ impl TreeSink for Sink {
             // It has broken out of the drawing, along with the scripts there.
             self.drawn.borrow_mut().clear();
         }
-        self.fresh.set(Some(id));
+        if let Some((n, since)) = self.fresh.replace(Some((id, since))) {
+            self.unplaced.borrow_mut().insert(n, since);
+        }
         dom.note_handlers(id);
         let fetches = dom
             .local(id)
@@ -479,7 +538,13 @@ impl TreeSink for Sink {
     }
     fn add_attrs_if_missing(&self, target: &NodeId, attrs: Vec<html5ever::Attribute>) {
         let mut dom = self.dom.borrow_mut();
+        let Some(tag) = dom.element(*target).map(|e| e.name.clone()) else {
+            return;
+        };
         for a in convert(attrs) {
+            if self.into.as_ref().is_some_and(|t| !t.allows(&tag, &a)) {
+                continue;
+            }
             if dom.attr_ns(*target, &a.name.ns, &a.name.local).is_none() {
                 dom.append_attr(*target, a);
             }
@@ -505,14 +570,15 @@ impl TreeSink for Sink {
             dom.remove(c);
             dom.append(c, *new_parent);
         }
+        if let Some(t) = &self.into {
+            t.move_inside(*node, *new_parent);
+        }
     }
     fn is_mathml_annotation_xml_integration_point(&self, node: &NodeId) -> bool {
-        self.dom
-            .borrow()
-            .attr(*node, &local_name!("encoding"))
-            .is_some_and(|v| {
-                v.eq_ignore_case("text/html") || v.eq_ignore_case("application/xhtml+xml")
-            })
+        let dom = self.dom.borrow();
+        dom.element(*node)
+            .is_some_and(|e| e.attrs.iter().any(names_html))
+            || self.hold_html.borrow().contains(node)
     }
     fn set_current_line(&self, line: u64) {
         self.line.set(line);
@@ -539,10 +605,15 @@ impl TreeSink for Sink {
             // The filter may think nothing of the template, or of what makes it
             // a shadow tree.
             let mode = LocalName::from("shadowrootmode");
-            if !t.wants(&mut dom, *template) || !dom.has_attr(*template, &mode) {
+            if !t.wants(&dom, *template) || !dom.has_attr(*template, &mode) {
                 return false;
             }
         }
+        // Not all that stands in the markup need have got through.
+        let is_there = |a: &&html5ever::Attribute| {
+            self.into.is_none() || dom.attr_ns(*template, &a.name.ns, &a.name.local).is_some()
+        };
+        let attrs: Vec<_> = attrs.iter().filter(is_there).collect();
         let attr = |name: &str| attrs.iter().find(|a| &*a.name.local == name);
         let set = |name: &str| attr(name).is_some();
         let own = set("shadowrootcustomelementregistry");
@@ -947,10 +1018,17 @@ fn as_it_is() -> TokenizerOpts {
 impl HtmlParser {
     /// Reads a whole page into `doc`.
     pub fn new(doc: NodeId, how: Reading) -> HtmlParser {
-        let builder = TreeBuilder::new(
-            Self::sink(doc, how, None),
-            Self::options(how.scripting, QuirksMode::NoQuirks),
-        );
+        Self::with(Self::sink(doc, how, None))
+    }
+    /// The same, but leaves out what a filter does not want.
+    pub fn filtered(doc: NodeId, how: Reading, filter: Box<dyn Filter>) -> HtmlParser {
+        let mut sink = Self::sink(doc, how, None);
+        sink.into = Some(Target::whole(doc, filter));
+        Self::with(sink)
+    }
+    fn with(sink: Sink) -> HtmlParser {
+        let how = sink.how;
+        let builder = TreeBuilder::new(sink, Self::options(how.scripting, QuirksMode::NoQuirks));
         HtmlParser {
             tokenizer: Tokenizer::new(Reader(builder, Depth::default()), as_it_is()),
             input: vec![BufferQueue::default()],
@@ -997,6 +1075,7 @@ impl HtmlParser {
             closed: RefCell::new(Vec::new()),
             line: Cell::new(1),
             fresh: Cell::new(None),
+            unplaced: RefCell::default(),
             looks: Cell::new(0),
             defined: RefCell::new(Vec::new()),
             of_shadows,
@@ -1007,6 +1086,7 @@ impl HtmlParser {
             patches: RefCell::new(Vec::new()),
             asked: Cell::new(false),
             ending: Cell::new(false),
+            hold_html: RefCell::default(),
             unfinished: Cell::new(None),
             how,
         }
@@ -1217,6 +1297,10 @@ pub fn parse_fragment_unless(
     over: &dyn Fn() -> bool,
 ) -> NodeId {
     let registry = how.registry.unwrap_or_else(|| dom.registry_at(context));
+    let how = Reading {
+        registry: Some(registry),
+        ..how
+    };
     let context = dom.shadow(context).map_or(context, |s| s.host);
     let owner = dom.node(context).doc;
     let html = html.to_str();
@@ -1225,7 +1309,26 @@ pub fn parse_fragment_unless(
             return fragment;
         }
     }
-    parse_anything(dom, context, &html, how, over)
+    parse_anything(dom, context, &html, how, None, over)
+}
+/// The same for markup of which a filter leaves something out. What it does not
+/// want is never part of anything: it is made in a document without a window,
+/// and nothing is fetched or run for it.
+pub fn parse_fragment_filtered(
+    dom: &mut Dom,
+    context: NodeId,
+    html: &Text,
+    how: Reading,
+    filter: Box<dyn Filter>,
+    over: &dyn Fn() -> bool,
+) -> NodeId {
+    let registry = how.registry.unwrap_or_else(|| dom.registry_at(context));
+    let how = Reading {
+        registry: Some(registry),
+        ..how
+    };
+    let context = dom.shadow(context).map_or(context, |s| s.host);
+    parse_anything(dom, context, &html.to_str(), how, Some(filter), over)
 }
 /// The same without a look at how plain it is.
 pub(crate) fn parse_anything(
@@ -1233,13 +1336,22 @@ pub(crate) fn parse_anything(
     context: NodeId,
     html: &str,
     how: Reading,
+    filter: Option<Box<dyn Filter>>,
     over: &dyn Fn() -> bool,
 ) -> NodeId {
     let registry = how.registry.unwrap_or_else(|| dom.registry_at(context));
     let owner = dom.node(context).doc;
     let before = dom.changes.len();
     let doc = stand_in(dom, owner, registry, how.shadows);
-    let sink = HtmlParser::sink(doc, how, Some(dom.registry_at(owner)));
+    let mut sink = HtmlParser::sink(doc, how, Some(dom.registry_at(owner)));
+    let gathered = filter.is_some().then(|| dom.make_fragment(doc));
+    if let Some(parent) = gathered {
+        let place = Place {
+            parent,
+            before: None,
+        };
+        sink.into = Some(Target::new(place, filter));
+    }
     let tokenizer = inside(dom, context, sink);
     std::mem::swap(&mut *tokenizer.sink.sink.dom.borrow_mut(), dom);
     let text = StrTendril::from(html);
@@ -1266,16 +1378,23 @@ pub(crate) fn parse_anything(
     let fragment = dom.make_fragment(owner);
     // It only stood in for the owner, so moving there means nothing.
     dom.moving_home = true;
-    // The parser put everything in a root element of its own.
-    if let Some(root) = dom.document_element(doc) {
-        let children: Vec<NodeId> = dom.children(root).collect();
+    // The parser put everything in a root element of its own, or thinks so.
+    let root = dom.document_element(doc);
+    if let Some(from) = gathered.or(root) {
+        let children: Vec<NodeId> = dom.children(from).collect();
         for c in children {
             dom.append(c, fragment);
         }
-        dom.remove(root);
-        dom.free(root);
     }
-    dom.free(doc);
+    for done in root.into_iter().chain(gathered) {
+        dom.remove(done);
+        dom.free(done);
+    }
+    // What the filter left out still says that it belongs to this document, so
+    // they go together, when nobody holds them any more.
+    if gathered.is_none() {
+        dom.free(doc);
+    }
     dom.moving_home = false;
     // Nobody is to hear how the fragment came about.
     let own = dom.changes.split_off(before);

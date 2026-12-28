@@ -10,6 +10,7 @@ use crate::error::dom_error;
 use crate::idl::{illegal_this, op, ro, rw, same, Interface, INTERFACE};
 use crate::layout::{wait_for, What};
 use crate::page::page;
+use kobo_dom::select::PseudoElement;
 use kobo_dom::{local_name, NodeId, Text};
 use kobo_js::atom::Atom;
 use kobo_js::data::Kind;
@@ -263,7 +264,7 @@ fn by_script_name(name: &str) -> Option<Property> {
     (out.starts_with('-') == (name.starts_with("webkit") || name.starts_with("Webkit")))
         .then_some(p)
 }
-fn camel(name: &str) -> String {
+pub(super) fn camel(name: &str) -> String {
     let mut out = String::new();
     let mut up = false;
     for c in name.trim_start_matches('-').chars() {
@@ -509,6 +510,14 @@ fn is_replaced(vm: &mut Vm, n: NodeId) -> bool {
 }
 
 /// `window.getComputedStyle(element, pseudo)`
+/// The pseudo-element that a selector names and nothing else.
+pub fn part_named(t: &str) -> Option<Rc<PseudoElement>> {
+    let list = kobo_dom::select::parse(t, &Default::default()).ok()?;
+    let [s] = &list.all[..] else { return None };
+    let is_part = |p: &&kobo_dom::select::Part| !matches!(p, kobo_dom::select::Part::Any(_));
+    let is_alone = s.parts.iter().filter(is_part).count() == 1;
+    is_alone.then(|| s.element().cloned())?
+}
 pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::need(vm, c, 1)?;
     let v = c.arg(vm, 0);
@@ -518,17 +527,7 @@ pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
     if !which.is_nullish() {
         let t = conv::text(vm, which)?.to_str();
         if t.starts_with(':') {
-            let list = kobo_dom::select::parse(&t, &Default::default()).ok();
-            let one = list.filter(|l| l.all.len() == 1);
-            let e = one.and_then(|l| {
-                let s = &l.all[0];
-                let alone = s
-                    .parts
-                    .iter()
-                    .filter(|p| !matches!(p, kobo_dom::select::Part::Any(_)));
-                (alone.count() == 1).then(|| s.element().cloned())?
-            });
-            number = e.map(|e| cascade::pseudo(vm, &e));
+            number = part_named(&t).map(|e| cascade::pseudo(vm, &e));
         }
     }
     let owner = c.arg(vm, 0);

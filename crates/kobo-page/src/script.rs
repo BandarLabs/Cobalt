@@ -737,7 +737,7 @@ pub fn is_script_file(head: &Head) -> bool {
     kind.is_some_and(|m| is_js_mime(&m.essence()))
 }
 /// Whether the site wants its word on what something is to be taken strictly.
-fn says_nosniff(head: &Head) -> bool {
+pub fn says_nosniff(head: &Head) -> bool {
     let v = head.header("x-content-type-options").unwrap_or("");
     let first = v.split(',').next().unwrap_or("").trim();
     first.eq_ignore_ascii_case("nosniff")

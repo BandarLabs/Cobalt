@@ -1964,6 +1964,11 @@ impl Dom {
         self.version += 1;
         self.touches.steps += 1;
     }
+    /// The page looks otherwise, though no element is another or has other
+    /// styles. Whoever shows it goes by the version.
+    pub fn is_to_be_shown_anew(&mut self) {
+        self.step();
+    }
     /// An element has other styles, though nothing in the tree has changed. To
     /// those who read the touches this is as if its `style` had.
     pub fn looks_otherwise(&mut self, n: NodeId) {

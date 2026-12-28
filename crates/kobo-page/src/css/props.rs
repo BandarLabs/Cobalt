@@ -259,9 +259,9 @@ const LONG: &[Long] = longs! {
     "object-position" "" "50% 50%" "<position>";
     "offset-anchor" "" "auto" "auto | <position>";
     "offset-distance" "" "0px" "<lp>";
-    "offset-path" "" "none" "none | ray( <any> ) | <url> | <shape> || <geometry-box>";
+    "offset-path" "" "none" "none | [ [ <ray> | <url> | path( <path-data> ) | <basic-shape> ] || <geometry-box> ]";
     "offset-position" "" "normal" "normal | auto | <position>";
-    "offset-rotate" "" "auto" "[ auto | reverse ] || <angle0>";
+    "offset-rotate" "" "auto" "[ auto | reverse ] || <angle>";
     "opacity" "" "1" "<opacity>";
     "order" "" "0" "<integer>";
     "orphans" "i" "2" "<integer1>";
@@ -440,10 +440,11 @@ const EXTRA: &[(&str, &str)] = &[
 /// pointers and bars for scrolling are not among them: there is nothing here
 /// that they would change, and what a page does in their place only costs time.
 /// Nor is `margin-trim`: a common toolkit tells by it which browsers do not know
-/// `@property`, and gives those dozens of variables for each element.
+/// `@property`, and gives those dozens of variables for each element. Nor is
+/// `resize`, though no box has a corner to pull at: the sign for one in a field
+/// goes by it.
 const IDLE: &[&str] = &[
     "baseline-source",
-    "field-sizing",
     "font-palette",
     "font-variant-emoji",
     "hanging-punctuation",
@@ -453,15 +454,9 @@ const IDLE: &[&str] = &[
     "math-depth",
     "math-shift",
     "math-style",
-    "offset-anchor",
-    "offset-distance",
-    "offset-path",
-    "offset-position",
-    "offset-rotate",
     "overflow-anchor",
     "overflow-clip-margin",
     "position-visibility",
-    "resize",
     "ruby-align",
     "ruby-position",
     "shape-image-threshold",

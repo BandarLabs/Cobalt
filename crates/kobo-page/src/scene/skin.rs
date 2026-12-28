@@ -92,6 +92,7 @@ names! {
     ObjectFit "object-fit"
     ObjectPosition "object-position"
     ImageRendering "image-rendering"
+    OffsetPath "offset-path"
     Opacity "opacity"
     OutlineColor "outline-color"
     OutlineOffset "outline-offset"
@@ -259,6 +260,8 @@ pub struct Moves {
     pub rotate: Rc<str>,
     pub scale: Rc<str>,
     pub transform: Rc<str>,
+    /// It has an `offset-path`, of which the layout knows more.
+    pub is_along: bool,
 }
 /// How a box is painted.
 #[derive(Clone, Debug, PartialEq)]
@@ -674,7 +677,8 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
     }
     let none: Rc<str> = "none".into();
     let moves = [P::Transform, P::Rotate, P::Scale, P::Translate].map(|p| own(vm, p));
-    if moves.iter().any(Option::is_some) {
+    let is_along = own(vm, P::OffsetPath).is_some();
+    if is_along || moves.iter().any(Option::is_some) {
         let [transform, rotate, scale, translate] = moves;
         let origin = get(vm, k, P::TransformOrigin);
         let toks = tokens(&origin);
@@ -693,6 +697,7 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
             rotate: rotate.unwrap_or(none.clone()),
             scale: scale.unwrap_or(none.clone()),
             transform: transform.unwrap_or(none),
+            is_along,
         }));
     }
     if let Some(t) = own(vm, P::Filter) {
@@ -947,7 +952,7 @@ fn cut(t: &str) -> Option<Cut> {
         "polygon" => {
             let mut all = Vec::new();
             for mut p in parts(c.toks) {
-                if matches!(p.word().as_deref(), Some("nonzero" | "evenodd")) {
+                if matches!(p.word().as_deref(), Some("nonzero" | "evenodd" | "round")) {
                     continue;
                 }
                 all.push([read::read_size(&mut p)?, read::read_size(&mut p)?]);
@@ -972,15 +977,15 @@ fn around(n: &[Size]) -> Option<[Size; 4]> {
 impl Moves {
     /// The matrix about the corner of the page, for a border box there.
     pub fn matrix(&self, at: [f32; 2], size: [f32; 2]) -> Option<[f32; 6]> {
-        let m = self.whole(at, size);
+        let m = self.whole(at, size, None);
         let middle = [0, 1].map(|i| f64::from(at[i] + size[i] / 2.0));
         let m = super::depth::flat(&m, middle);
         let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
         let still = m.iter().zip(STILL).all(|(a, b)| near(*a, b));
         (!still && m.iter().all(|x| x.is_finite())).then_some(m)
     }
-    /// The same in space.
-    pub fn whole(&self, at: [f32; 2], size: [f32; 2]) -> M {
+    /// The same in space, with what an `offset-path` does.
+    pub fn whole(&self, at: [f32; 2], size: [f32; 2], along: Option<M>) -> M {
         let [w, h] = size;
         let one = |t: &str| -> Option<M> {
             if t == "none" {
@@ -1007,6 +1012,9 @@ impl Moves {
             if let Some(s) = one(&format!("{name}({list})")) {
                 m = matrix::times(&m, &s);
             }
+        }
+        if let Some(t) = along {
+            m = matrix::times(&m, &t);
         }
         if let Some(t) = one(&self.transform) {
             m = matrix::times(&m, &t);
@@ -1094,6 +1102,7 @@ mod tests {
             rotate: "none".into(),
             scale: "none".into(),
             transform: "translate(-50%, calc(100% - 10px))".into(),
+            is_along: false,
         };
         let m = m.matrix([30.0, 40.0], [100.0, 50.0]).expect("it moves");
         assert_eq!(m, [1.0, 0.0, 0.0, 1.0, -50.0, 40.0]);
@@ -1106,6 +1115,7 @@ mod tests {
             rotate: "none".into(),
             scale: "2".into(),
             transform: "none".into(),
+            is_along: false,
         };
         let m = m.matrix([10.0, 10.0], [100.0, 100.0]).expect("it grows");
         assert_eq!(m, [2.0, 0.0, 0.0, 2.0, -60.0, -60.0]);

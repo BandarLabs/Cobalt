@@ -97,6 +97,7 @@ pub(crate) fn is_watched(p: &Page) -> bool {
         || crate::intersection::is_watching(p)
         || crate::image::is_waiting(p)
         || crate::frame::is_waiting(p)
+        || crate::boxes::is_watching_views(p)
 }
 /// Whether somebody waits to hear of boxes that a change to the tree may have
 /// moved.

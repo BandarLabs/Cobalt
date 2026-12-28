@@ -5,6 +5,7 @@
 //! happen; what they mean is found out when a box is asked for, so a page
 //! that never asks pays next to nothing.
 
+pub mod along;
 mod anchors;
 pub mod counters;
 pub mod emphasis;
@@ -200,8 +201,10 @@ impl Part for Boxes {
 #[derive(Default)]
 struct Views {
     of: HashMap<NodeId, [f64; 2]>,
-    /// Those whose windows have not heard yet that they have another size.
-    changed: Vec<NodeId>,
+    /// Those that have another one since their windows were told.
+    new: Vec<NodeId>,
+    /// A script in one of them waits for another size.
+    is_watched: bool,
 }
 impl Part for Views {
     fn as_any(&self) -> &dyn Any {
@@ -212,18 +215,25 @@ impl Part for Views {
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.of.retain(|n, _| !gone(*n));
-        self.changed.retain(|n| !gone(*n));
-    }
-}
-/// The documents in frames that are larger or smaller since this was asked.
-pub fn other_views(p: &mut Page) -> Vec<NodeId> {
-    match p.part_ref::<Views>() {
-        Some(v) if !v.changed.is_empty() => std::mem::take(&mut p.part::<Views>().changed),
-        _ => Vec::new(),
+        self.new.retain(|n| !gone(*n));
     }
 }
 pub fn view_of(p: &Page, doc: NodeId) -> Option<[f64; 2]> {
     p.part_ref::<Views>()?.of.get(&doc).copied()
+}
+/// From now on every frame of the page finds out how large frames are.
+pub fn watch_views(p: &mut Page) {
+    p.part::<Views>().is_watched = true;
+}
+pub fn is_watching_views(p: &Page) -> bool {
+    p.part_ref::<Views>().is_some_and(|v| v.is_watched)
+}
+/// The documents in frames of another size than when this was last asked.
+pub fn resized_views(p: &mut Page) -> Vec<NodeId> {
+    match p.part_ref::<Views>().is_some_and(|v| !v.new.is_empty()) {
+        true => std::mem::take(&mut p.part::<Views>().new),
+        false => Vec::new(),
+    }
 }
 
 /// Turns the layout of this crate on, with the fonts it measures text by.
@@ -537,6 +547,14 @@ pub fn resized(p: &mut Page, n: NodeId) {
         // Those who watch have to hear of it, though the tree is as it was.
         crate::layout::changed(p);
         p.part::<Boxes>().seen_none();
+    }
+}
+/// Other words are in a field, or something else is chosen. That matters to the
+/// few that are as large as what is in them.
+pub fn refilled(p: &mut Page, n: NodeId) {
+    let rec = p.part_ref::<Boxes>().and_then(|b| b.rec(n));
+    if rec.is_some_and(|r| r.dress.as_ref().is_some_and(|d| d.fits)) {
+        resized(p, n);
     }
 }
 /// Something else stands in the slots of a shadow tree, or it is new.
@@ -1782,7 +1800,7 @@ impl Work<'_> {
                     Some(w) => Some([w.width.into(), w.height.into()]),
                     None => self.b.content_size(p, f),
                 };
-                let old = p.part_ref::<Views>().and_then(|v| v.of.get(&doc).copied());
+                let old = view_of(p, doc);
                 let Some(view) = view else {
                     if self.b.docs.contains_key(&doc) {
                         // Those without a box of their own know of others.
@@ -1796,14 +1814,13 @@ impl Work<'_> {
                 let is_new = !self.b.docs.contains_key(&doc);
                 let waits = self.b.anew.as_mut().is_some_and(|d| d.insert(doc));
                 if old != Some(view) {
-                    let views = page(self.vm).part::<Views>();
-                    views.of.insert(doc, view);
-                    // Its window hears of that in the next frame. The first
-                    // size is no news, and a window of its own hears of it
-                    // when somebody changes it.
-                    if old.is_some() && own.is_none() {
-                        views.changed.push(doc);
-                        page(self.vm).tasks.draw();
+                    let p = page(self.vm);
+                    let v = p.part::<Views>();
+                    v.of.insert(doc, view);
+                    // A window of its own hears of it from whoever sizes it.
+                    if old.is_some() && own.is_none() && !v.new.contains(&doc) {
+                        v.new.push(doc);
+                        p.tasks.draw();
                     }
                     cascade::forget_in(page(self.vm), doc);
                     if let Some(d) = self.b.docs.get_mut(&doc) {

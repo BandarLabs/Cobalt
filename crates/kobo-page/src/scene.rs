@@ -19,6 +19,7 @@ pub mod helpers;
 #[cfg(not(any(test, feature = "helpers")))]
 #[path = "scene/no_helpers.rs"]
 mod helpers;
+mod lit;
 pub mod order;
 pub mod pictures;
 pub mod read;
@@ -81,6 +82,7 @@ pub struct Painter<'a, 'v> {
     /// The box whose background is that of the whole page.
     canvas: Option<Id>,
     texts: text::Texts,
+    lights: lit::Lights,
     taps: QuickMap<Id, Option<(NodeId, kobo_paint::scene::TargetKind)>>,
     targets: Vec<Target>,
     covers: Vec<Cover>,
@@ -165,6 +167,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             size,
             canvas: None,
             texts: text::Texts::default(),
+            lights: lit::Lights::default(),
             taps: QuickMap::default(),
             targets: Vec::new(),
             covers: Vec::new(),

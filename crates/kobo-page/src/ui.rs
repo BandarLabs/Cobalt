@@ -1103,6 +1103,21 @@ pub fn before_frame(vm: &mut Vm) -> Res<()> {
             fire(vm, Target::Obj(view), "resize", crate::event::QUIET)?;
         }
     }
+    let views = crate::boxes::resized_views(page(vm));
+    if !views.is_empty() {
+        // They may be as they were by now.
+        crate::layout::refresh_for_script(vm);
+    }
+    for doc in &views {
+        if let Some(r) = crate::frame::showing(page(vm), *doc) {
+            vm.in_realm(r, |vm| {
+                fire(vm, Target::Obj(vm.global), "resize", crate::event::QUIET).map(|_| ())
+            })?;
+        }
+    }
+    if !views.is_empty() {
+        crate::css::resized(vm)?;
+    }
     if !std::mem::replace(&mut ui(vm).scroll_told, true) {
         let doc = page(vm).doc();
         fire(vm, Target::Node(doc), "scroll", BUBBLES)?;
@@ -1112,25 +1127,7 @@ pub fn before_frame(vm: &mut Vm) -> Res<()> {
 }
 /// And what it ends with.
 pub fn after_frame(vm: &mut Vm) -> Res<()> {
-    tell_frames(vm)?;
     each_window(vm, focus::fix_up)
-}
-/// Tells the windows of frames that they are larger or smaller now.
-fn tell_frames(vm: &mut Vm) -> Res<()> {
-    let changed = crate::boxes::other_views(page(vm));
-    if changed.is_empty() {
-        return Ok(());
-    }
-    for r in crate::frame::windows(page(vm)) {
-        let p = page(vm);
-        let is_one = p.doc_of(r).is_some_and(|doc| changed.contains(&doc));
-        if is_one && crate::frame::is_live(p, r) {
-            let tell =
-                |vm: &mut Vm| fire(vm, Target::Obj(vm.global), "resize", crate::event::QUIET);
-            vm.in_realm(r, tell)?;
-        }
-    }
-    Ok(())
 }
 fn each_window(vm: &mut Vm, what: fn(&mut Vm) -> Res<()>) -> Res<()> {
     for r in crate::frame::windows(page(vm)) {
@@ -1273,6 +1270,8 @@ fn follow(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
         return Ok(());
     };
     go.url = url;
+    let by_person = crate::event::data(vm, e).trusted;
+    crate::navigation::note(vm, n, by_person, None, None);
     crate::frame::follow(vm, n, go, true)
 }
 
@@ -1633,24 +1632,7 @@ pub fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 pub fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     let old = window_scroll(vm);
-    let from = if c.data == 1 { old } else { (0.0, 0.0) };
-    let mut to = old;
-    let read = |vm: &mut Vm, v: Value| -> Res<f64> {
-        let x = vm.to_number(v)?;
-        Ok(if x.is_finite() { x } else { 0.0 })
-    };
-    if c.argc >= 2 {
-        let (x, y) = (c.arg(vm, 0), c.arg(vm, 1));
-        to = (from.0 + read(vm, x)?, from.1 + read(vm, y)?);
-    } else {
-        let options = c.arg(vm, 0);
-        if let Some(v) = conv::member(vm, options, "left")? {
-            to.0 = from.0 + read(vm, v)?;
-        }
-        if let Some(v) = conv::member(vm, options, "top")? {
-            to.1 = from.1 + read(vm, v)?;
-        }
-    }
+    let to = crate::boxes::scroll::wanted(vm, c, old, c.data == 1)?;
     scroll_by_script(vm, to);
     Ok(())
 }

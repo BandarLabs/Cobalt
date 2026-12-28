@@ -144,9 +144,19 @@ fn serve(socket: TcpStream, config: Arc<ServerConfig>, seen: &Arc<Seen>, number:
     }
     if stream.conn.alpn_protocol() == Some(b"h2") {
         if seen.is_mad.load(Ordering::SeqCst) {
+            // Only once it was asked for something. Whoever hears nonsense
+            // before that has yet to ask, and may do so somewhere else.
+            let mut said = Vec::new();
+            let mut piece = [0; 4096];
+            while !has_asked(&said) {
+                match stream.read(&mut piece) {
+                    Ok(read @ 1..) => said.extend_from_slice(&piece[..read]),
+                    _ => return,
+                }
+            }
             let _ = stream.write_all(b"HTTP/1.1 400 What is this\r\n\r\n");
             let _ = stream.flush();
-            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.read(&mut piece);
             return;
         }
         let _ = stream.sock.set_read_timeout(Some(Duration::from_millis(2)));
@@ -154,6 +164,22 @@ fn serve(socket: TcpStream, config: Arc<ServerConfig>, seen: &Arc<Seen>, number:
     } else {
         serve_alone(stream, seen, number);
     }
+}
+
+/// Whether a request is among what an HTTP/2 client has said: after its
+/// greeting, a frame with the headers of one.
+fn has_asked(said: &[u8]) -> bool {
+    const GREETING: usize = 24;
+    const HEADERS: u8 = 1;
+    let mut rest = said.get(GREETING..).unwrap_or_default();
+    while let [a, b, c, kind, ..] = *rest {
+        if kind == HEADERS {
+            return true;
+        }
+        let length = u32::from_be_bytes([0, a, b, c]) as usize;
+        rest = rest.get(9 + length..).unwrap_or_default();
+    }
+    false
 }
 
 /// What the protocol's crate reads from and writes to on this side.

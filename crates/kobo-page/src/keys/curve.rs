@@ -1,4 +1,4 @@
-//! Keys on the two curves that pages use. They are kept as bytes, and each use
+//! Keys on the three curves that pages use. They are kept as bytes, and each use
 //! makes them into what the library has for the curve.
 
 use super::der::{self, Reader};
@@ -8,11 +8,12 @@ use rand_core::OsRng;
 pub enum Curve {
     P256,
     P384,
+    P521,
 }
 /// The name of all keys on curves.
 const EC: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 
-/// Runs the same for either curve, with its library as `c`.
+/// Runs the same for each curve, with its library as `c`.
 macro_rules! with {
     ($curve:expr, |$c:ident| $do:expr) => {
         match $curve {
@@ -24,6 +25,10 @@ macro_rules! with {
                 use p384 as $c;
                 $do
             }
+            Curve::P521 => {
+                use p521 as $c;
+                $do
+            }
         }
     };
 }
@@ -33,6 +38,7 @@ impl Curve {
         match name {
             "P-256" => Some(Curve::P256),
             "P-384" => Some(Curve::P384),
+            "P-521" => Some(Curve::P521),
             _ => None,
         }
     }
@@ -40,6 +46,15 @@ impl Curve {
         match self {
             Curve::P256 => "P-256",
             Curve::P384 => "P-384",
+            Curve::P521 => "P-521",
+        }
+    }
+    /// What a signature with it is called in a JSON Web Key.
+    pub fn signs_as(self) -> &'static str {
+        match self {
+            Curve::P256 => "ES256",
+            Curve::P384 => "ES384",
+            Curve::P521 => "ES512",
         }
     }
     /// Bytes in a number.
@@ -47,12 +62,14 @@ impl Curve {
         match self {
             Curve::P256 => 32,
             Curve::P384 => 48,
+            Curve::P521 => 66,
         }
     }
     fn id(self) -> &'static [u8] {
         match self {
             Curve::P256 => &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07],
             Curve::P384 => &[0x2b, 0x81, 0x04, 0x00, 0x22],
+            Curve::P521 => &[0x2b, 0x81, 0x04, 0x00, 0x23],
         }
     }
     pub fn new_secret(self) -> Vec<u8> {
