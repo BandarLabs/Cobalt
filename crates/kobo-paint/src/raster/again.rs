@@ -12,7 +12,7 @@
 //! take their color from what is under all of them, or spread over it, and such
 //! a thing is painted whole or not at all.
 
-use super::area::{whole, Space};
+use super::area::{whole, Area, Space};
 use super::bands::places;
 use super::{blur, budget, order, shadow, Bands, Painter, Part, Pixels, Window, FINE};
 use crate::fonts::FontBook;
@@ -38,12 +38,13 @@ pub struct Last {
 const STRIP: i32 = 16;
 
 /// Where on the screen a thing is. `whole` are the rows of which either all are
-/// painted or none.
+/// painted or none, and `wide` how far to the sides that goes.
 struct Shown {
     fixed: bool,
     item: u32,
     rows: Range<i32>,
     whole: Vec<Range<i32>>,
+    wide: Range<i32>,
 }
 impl Shown {
     fn item<'s>(&self, scene: &'s Scene) -> Option<&'s Item> {
@@ -91,7 +92,8 @@ impl Painter {
                 blur::begin();
                 for r in &rows {
                     let to = r.start as usize * line..r.end as usize * line;
-                    let own = self.rows(scene, bands, fonts, window, r.clone(), is_over);
+                    let area = Area::new(0, r.start, window.width as i32, r.end);
+                    let own = self.bytes(scene, bands, fonts, window, area, is_over);
                     match (own, l.pixels.data.get_mut(to)) {
                         (Some(own), Some(to)) if own.len() == to.len() => to.copy_from_slice(&own),
                         _ => is_done = false,
@@ -118,28 +120,31 @@ impl Painter {
     }
 }
 impl Painter {
-    /// Only these rows of a window, as they are when all of it is painted.
-    pub fn paint_rows(
+    /// Only this part of a window, as it is when all of it is painted: from the
+    /// left, the top, the right and the bottom edge, in pixels.
+    pub fn paint_part(
         &mut self,
         scene: &Scene,
         bands: &Bands,
         fonts: &FontBook,
         window: Window,
-        rows: Range<i32>,
+        [left, top, right, bottom]: [i32; 4],
     ) -> Vec<u8> {
         blur::begin();
-        let own = self.rows(scene, bands, fonts, window, rows, &|| false);
+        let area = Area::new(left, top, right, bottom);
+        let own = self.bytes(scene, bands, fonts, window, area, &|| false);
         self.kept.next();
         own.unwrap_or_default()
     }
 }
-/// The rows of a window in which one scene looks otherwise than another, for
-/// whoever keeps the pixels. `None` if that is all of them.
-pub fn rows_that_differ(
+/// The parts of a window in which one scene looks otherwise than another, for
+/// whoever keeps the pixels: from the left, the top, the right and the bottom
+/// edge. `None` if that is nearly all of it.
+pub fn parts_that_differ(
     old: (&Rc<Scene>, &Bands),
     new: (&Rc<Scene>, &Bands),
     window: Window,
-) -> Option<Vec<Range<i32>>> {
+) -> Option<Vec<[i32; 4]>> {
     let last = Last {
         scene: old.0.clone(),
         window,
@@ -148,11 +153,18 @@ pub fn rows_that_differ(
         pixels: Pixels::default(),
     };
     let parts = order(new.0, new.1, &window);
-    let rows = last
-        .is_like(new.0, &window)
-        .then(|| news(&last, new.0, &parts))?;
-    let count: i32 = rows.iter().map(|r| r.end - r.start).sum();
-    (count * 4 < window.height as i32 * 3).then_some(rows)
+    if !last.is_like(new.0, &window) {
+        return None;
+    }
+    let both = Both::of(&last, new.0, &parts);
+    let part = |r: Range<i32>| {
+        let c = both.columns(&r, window.width as i32);
+        [c.start, r.start, c.end, r.end]
+    };
+    let parts: Vec<_> = both.rows().into_iter().map(part).collect();
+    let dots = |p: &[i32; 4]| i64::from(p[2] - p[0]) * i64::from(p[3] - p[1]);
+    let count: i64 = parts.iter().map(dots).sum();
+    (count * 4 < i64::from(window.width) * i64::from(window.height) * 3).then_some(parts)
 }
 impl Last {
     /// Whether it is the same part of the page on the same ground.
@@ -194,6 +206,12 @@ fn shown(scene: &Scene, parts: &[Part], window: &Window) -> Vec<Shown> {
             if place[0] > place[2] || !place.iter().all(|v| v.is_finite()) {
                 rows = 0..0;
             }
+            let side = |x: f32| whole(space.x(x).clamp(-1e6, 1e6));
+            let (a, b) = (side(place[0]), side(place[2]));
+            let mut cols = a.min(b) - 2..a.max(b) + 3;
+            if rows.is_empty() {
+                cols = 0..0;
+            }
             let mut own = Vec::new();
             match item {
                 Item::Push(l) => {
@@ -201,6 +219,7 @@ fn shown(scene: &Scene, parts: &[Part], window: &Window) -> Vec<Shown> {
                     if l.blend.is_of_masks() {
                         // It takes away what it does not cover.
                         rows = 0..high;
+                        cols = 0..window.width as i32;
                     }
                     if is_whole {
                         let wide = space.x(place[0]) < 0.0 || space.x(place[2]) > wide;
@@ -211,6 +230,9 @@ fn shown(scene: &Scene, parts: &[Part], window: &Window) -> Vec<Shown> {
                             true => 0..high,
                             false => rows.clone(),
                         });
+                        if is_turned(l) && is_cut {
+                            cols = 0..window.width as i32;
+                        }
                     }
                     around.push(is_whole);
                     let by = { l.stick.filter(|_| window.stuck) }
@@ -231,11 +253,16 @@ fn shown(scene: &Scene, parts: &[Part], window: &Window) -> Vec<Shown> {
                 _ if around.contains(&true) => {}
                 _ => indivisible(item, &now, &rows, high, &mut own),
             }
+            if let Item::Glass { blur, .. } = item {
+                let far = shadow::reach(blur * now.even()) + 2;
+                cols = cols.start - far..cols.end + far;
+            }
             out.push(Shown {
                 fixed: part.fixed,
                 item: number,
                 rows,
                 whole: own,
+                wide: cols,
             });
         }
     }
@@ -320,60 +347,130 @@ fn is_as_large(image: &Image, to: &crate::scene::Rect, space: &Space) -> bool {
 
 /// The rows that are not what they were.
 fn news(last: &Last, scene: &Scene, parts: &[Part]) -> Vec<Range<i32>> {
-    let high = last.window.height as i32;
-    let old = shown(&last.scene, &last.parts, &last.window);
-    let shown = shown(scene, parts, &last.window);
-    let known = known((&old, &last.scene), (&shown, scene));
-    let mut new = vec![false; high.max(0) as usize];
-    let mark = |new: &mut Vec<bool>, r: &Range<i32>| {
-        let r = r.start.clamp(0, high) as usize..r.end.clamp(0, high) as usize;
-        let part = new.get_mut(r).unwrap_or(&mut []);
-        let is_more = part.contains(&false);
-        part.fill(true);
-        is_more
-    };
-    // In each strip the same things have to follow each other.
-    let strips = (high + STRIP - 1) / STRIP;
-    let mut now: Vec<Vec<u32>> = vec![Vec::new(); strips.max(0) as usize];
-    let mut then = now.clone();
-    let add = |to: &mut Vec<Vec<u32>>, r: Range<i32>, n: u32| {
-        let r = r.start.clamp(0, high)..r.end.clamp(0, high);
-        if !r.is_empty() {
-            let strips = (r.start / STRIP) as usize..((r.end + STRIP - 1) / STRIP) as usize;
-            to[strips].iter_mut().for_each(|s| s.push(n));
-        }
-    };
-    for (s, n) in shown.iter().zip(&known) {
-        add(&mut now, s.rows.clone(), n.unwrap_or(u32::MAX));
-    }
-    for (n, s) in old.iter().enumerate() {
-        add(&mut then, s.rows.clone(), n as u32);
-    }
-    for (n, (a, b)) in now.iter().zip(&then).enumerate() {
-        if a != b || a.contains(&u32::MAX) {
-            let from = n as i32 * STRIP;
-            mark(&mut new, &(from..from + STRIP));
+    Both::of(last, scene, parts).rows()
+}
+/// Two screens beside each other.
+struct Both {
+    high: i32,
+    old: Vec<Shown>,
+    shown: Vec<Shown>,
+    /// Which of the old ones each of the new ones is.
+    known: Vec<Option<u32>>,
+}
+/// What is in each strip, back to front.
+type Strips = Vec<Vec<u32>>;
+impl Both {
+    fn of(last: &Last, scene: &Scene, parts: &[Part]) -> Both {
+        let old = shown(&last.scene, &last.parts, &last.window);
+        let shown = shown(scene, parts, &last.window);
+        let known = known((&old, &last.scene), (&shown, scene));
+        let high = last.window.height as i32;
+        Both {
+            high,
+            old,
+            shown,
+            known,
         }
     }
-    // What is painted whole may bring others in which are.
-    let mut is_more = true;
-    while is_more {
-        is_more = false;
-        for r in shown.iter().flat_map(|s| &s.whole) {
-            let own = r.start.clamp(0, high) as usize..r.end.clamp(0, high) as usize;
-            if new.get(own).is_some_and(|p| p.contains(&true)) {
-                is_more |= mark(&mut new, r);
+    /// What is in the strips now, and what was. What is new has the number
+    /// `u32::MAX`.
+    fn strips(&self) -> [Strips; 2] {
+        let high = self.high;
+        let strips = (high + STRIP - 1) / STRIP;
+        let mut now: Strips = vec![Vec::new(); strips.max(0) as usize];
+        let mut then = now.clone();
+        let add = |to: &mut Strips, r: Range<i32>, n: u32| {
+            let r = r.start.clamp(0, high)..r.end.clamp(0, high);
+            if !r.is_empty() {
+                let strips = (r.start / STRIP) as usize..((r.end + STRIP - 1) / STRIP) as usize;
+                to[strips].iter_mut().for_each(|s| s.push(n));
+            }
+        };
+        for (s, n) in self.shown.iter().zip(&self.known) {
+            add(&mut now, s.rows.clone(), n.unwrap_or(u32::MAX));
+        }
+        for (n, s) in self.old.iter().enumerate() {
+            add(&mut then, s.rows.clone(), n as u32);
+        }
+        [now, then]
+    }
+    fn rows(&self) -> Vec<Range<i32>> {
+        let high = self.high;
+        let mut new = vec![false; high.max(0) as usize];
+        let mark = |new: &mut Vec<bool>, r: &Range<i32>| {
+            let r = r.start.clamp(0, high) as usize..r.end.clamp(0, high) as usize;
+            let part = new.get_mut(r).unwrap_or(&mut []);
+            let is_more = part.contains(&false);
+            part.fill(true);
+            is_more
+        };
+        // In each strip the same things have to follow each other.
+        let [now, then] = self.strips();
+        for (n, (a, b)) in now.iter().zip(&then).enumerate() {
+            if a != b || a.contains(&u32::MAX) {
+                let from = n as i32 * STRIP;
+                mark(&mut new, &(from..from + STRIP));
             }
         }
-    }
-    let mut out: Vec<Range<i32>> = Vec::new();
-    for (y, _) in (0..).zip(&new).filter(|(_, is)| **is) {
-        match out.last_mut() {
-            Some(r) if r.end == y => r.end += 1,
-            _ => out.push(y..y + 1),
+        // What is painted whole may bring others in which are.
+        let mut is_more = true;
+        while is_more {
+            is_more = false;
+            for r in self.shown.iter().flat_map(|s| &s.whole) {
+                let own = r.start.clamp(0, high) as usize..r.end.clamp(0, high) as usize;
+                if new.get(own).is_some_and(|p| p.contains(&true)) {
+                    is_more |= mark(&mut new, r);
+                }
+            }
         }
+        let mut out: Vec<Range<i32>> = Vec::new();
+        for (y, _) in (0..).zip(&new).filter(|(_, is)| **is) {
+            match out.last_mut() {
+                Some(r) if r.end == y => r.end += 1,
+                _ => out.push(y..y + 1),
+            }
+        }
+        out
     }
-    out
+    /// How far to the sides these rows, which are some of [`Both::rows`], are
+    /// not what they were.
+    fn columns(&self, rows: &Range<i32>, wide: i32) -> Range<i32> {
+        let meets = |a: &Range<i32>, b: &Range<i32>| a.start < b.end && b.start < a.end;
+        let mut is_gone = vec![true; self.old.len()];
+        for n in self.known.iter().flatten() {
+            is_gone[*n as usize] = false;
+        }
+        // Those that stay may lie over each other the other way round now.
+        let strips = (rows.start / STRIP) as usize..((rows.end + STRIP - 1) / STRIP) as usize;
+        let [now, then] = self.strips();
+        for (a, b) in now.iter().zip(&then).take(strips.end).skip(strips.start) {
+            let a = a.iter().filter(|n| **n != u32::MAX);
+            if !a.eq(b.iter().filter(|n| !is_gone[**n as usize])) {
+                return 0..wide;
+            }
+        }
+        let new = self.shown.iter().zip(&self.known);
+        let new = new.filter(|(_, n)| n.is_none()).map(|(s, _)| s);
+        let gone = self.old.iter().zip(&is_gone);
+        let gone = gone.filter(|(_, is)| **is).map(|(s, _)| s);
+        let mut out = wide..0;
+        for s in new.chain(gone).filter(|s| meets(&s.rows, rows)) {
+            out = out.start.min(s.wide.start)..out.end.max(s.wide.end);
+        }
+        // As with the rows, what is painted whole brings in others.
+        let mut is_more = true;
+        while is_more {
+            is_more = false;
+            for s in &self.shown {
+                let is_in = s.wide.start >= out.start && s.wide.end <= out.end;
+                if !is_in && meets(&s.wide, &out) && s.whole.iter().any(|w| meets(w, rows)) {
+                    out = out.start.min(s.wide.start)..out.end.max(s.wide.end);
+                    is_more = true;
+                }
+            }
+        }
+        out.start.clamp(0, wide)..out.end.clamp(0, wide)
+    }
 }
 /// For each thing the number it had among those of the last screen, if it is
 /// there as it was.
@@ -674,14 +771,19 @@ mod tests {
             // The same for who keeps the pixels elsewhere.
             if let (Some(l), Some(old)) = (&last, &before) {
                 let was = Bands::of(&l.scene);
-                let rows = rows_that_differ((&l.scene, &was), (&now, &bands), window);
-                let rows = rows.filter(|_| l.window == window);
+                let parts = parts_that_differ((&l.scene, &was), (&now, &bands), window);
+                let parts = parts.filter(|_| l.window == window);
                 let (mut own, line) = (Pixels::clone(old), old.data.len() / 200);
-                for r in rows.iter().flatten() {
-                    let new = painter.paint_rows(&now, &bands, &fonts, window, r.clone());
-                    own.data[r.start as usize * line..r.end as usize * line].copy_from_slice(&new);
+                let each = line / 200;
+                for &[l, t, r, b] in parts.iter().flatten() {
+                    let new = painter.paint_part(&now, &bands, &fonts, window, [l, t, r, b]);
+                    let [l, r] = [l, r].map(|x| x as usize * each);
+                    for (y, row) in (t..b).zip(new.chunks_exact((r - l).max(1))) {
+                        let y = y as usize * line;
+                        own.data[y + l..y + r].copy_from_slice(row);
+                    }
                 }
-                assert!(rows.is_none() || own == whole, "seed {seed}, step {step}");
+                assert!(parts.is_none() || own == whole, "seed {seed}, step {step}");
             }
             let is_new = painter.paint_again(&mut last, &now, &bands, &fonts, window, &|| false);
             let is_new = is_new.expect("nobody stops it");
