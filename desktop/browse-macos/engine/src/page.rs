@@ -3,7 +3,6 @@
 use crate::broker::write_request;
 use crate::fetch::{END, MORE};
 use crate::wire::Msg;
-use crate::AGENT;
 use kobo_js::date::Zone;
 use kobo_page::ask::Ask;
 use kobo_page::cookies::Jar;
@@ -438,7 +437,10 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         patience: LONGEST,
         slice: Some(SLICE),
         frame: MOVING,
-        user_agent: AGENT.into(),
+        user_agent: crate::agent::of(
+            &kobo_page::url::Url::parse(&url, None).map_or(String::new(), |u| u.hostname()),
+        )
+        .into(),
         desk: true,
         platform: "MacIntel".into(),
         zone: Rc::new(Zone::system()),

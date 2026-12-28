@@ -9,7 +9,7 @@ use crate::fresh::{Fresh, Key};
 use crate::jar::Answer;
 use crate::kept::{Folder, Store};
 use crate::wire::Msg;
-use crate::{left_out, AGENT};
+use crate::{agent, left_out};
 use kobo_page::cookies::{Jar, Owner, Step, Why};
 use kobo_page::net::{Rank, Request};
 use kobo_page::url::Url;
@@ -835,7 +835,12 @@ impl Broker {
                 headers.push((name.into(), value.into()));
             }
         };
-        add("User-Agent", AGENT);
+        let page = self.pages.get(&f.page);
+        let host = match page.filter(|_| f.request.step != Step::Page) {
+            Some((_, p)) => p.url.host().to_string(),
+            None => f.url.hostname(),
+        };
+        add("User-Agent", agent::of(&host));
         f.far = f.far.max(distance(&f.request.from, &f.url));
         for (name, value) in purpose(&f.request, f.far) {
             add(name, value);
@@ -931,7 +936,7 @@ impl Broker {
         let cookies = self.jar.for_request(&href, &why);
         for (name, value) in [
             ("Origin", &*origin),
-            ("User-Agent", AGENT),
+            ("User-Agent", agent::of(p.url.host())),
             ("Cookie", &cookies),
             ("Sec-WebSocket-Protocol", &m.text(2)),
         ] {
@@ -1007,7 +1012,7 @@ impl Broker {
             m.fields.truncate(5);
             m.fields.resize(5, Vec::new());
             m.fields[2] = to.without_fragment().into_bytes();
-            m = m.with(cookies).with(AGENT);
+            m = m.with(cookies).with(agent::of(p.url.host()));
         }
         tell(&Msg { tab, ..m });
     }
@@ -1021,7 +1026,7 @@ impl Broker {
         let href = to.without_fragment();
         let cookies = self.jar.for_request(&href, &Why::by_hand(&href));
         let m = Msg::new(b'W', tab).with(&*href).with(name);
-        tell(&m.with(cookies).with(AGENT).with(what));
+        tell(&m.with(cookies).with(agent::of(&to.hostname())).with(what));
     }
 
     fn answer(&mut self, m: Msg) {

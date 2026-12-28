@@ -13,6 +13,7 @@
 //! What comes from the web is read in the last three only, and the system holds
 //! them to that even if a page takes one of them over.
 
+mod agent;
 mod broker;
 mod emoji;
 mod fetch;
@@ -50,12 +51,6 @@ mod wire;
 #[path = "../../../../tools/page-check/src/words.rs"]
 #[allow(dead_code)]
 mod words;
-
-/// The form that sites know, with Smalt at its end. Forums send a browser they
-/// have never heard of a page for search engines, and others send it scripts for
-/// browsers of ten years ago.
-pub const AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
-     (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Smalt/0.1";
 
 /// Whether what has panicked is only a picture. All that is decoded is caught
 /// where it was asked for, in the threads of a page that have no name of their
