@@ -21,7 +21,7 @@ use super::matching::{Moves, Source, LAYS, SLOW};
 use super::objects::SharedBlock;
 use super::props::{self, Prop};
 use super::registry::Registered;
-use super::rules::Rule;
+use super::rules::{Rule, Sheet};
 use super::value::{Env, Letters};
 use crate::global::Way;
 use crate::page::{page, Page, Part};
@@ -223,6 +223,16 @@ impl Part for Styles {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+    /// Only the rules, which a page of many components may have many times. The
+    /// rest goes with the nodes, and is counted there.
+    fn weigh(&self) -> usize {
+        let mut seen: HashSet<*const index::Index> = HashSet::new();
+        let runs = self.trees.values().flat_map(|t| &t.runs);
+        { runs }
+            .filter(|r| seen.insert(Rc::as_ptr(r)))
+            .map(|r| r.weigh())
+            .sum()
+    }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.trees.retain(|n, _| !gone(*n));
         self.questions = None;
@@ -251,6 +261,11 @@ impl Part for Styles {
 /// More elements than this that have to be laid out anew need no list.
 const TURNED: usize = 1 << 15;
 impl Styles {
+    /// The rules of another tree of nodes that is under the same sheets.
+    pub(super) fn tree_for(&self, sheets: &[Rc<Sheet>], size: (f64, f64)) -> Option<index::Tree> {
+        let mut all = self.trees.values();
+        all.find_map(|t| t.for_another(sheets, size))
+    }
     /// Forgets everything about elements.
     pub(super) fn forget(&mut self) {
         self.kept.clear();
