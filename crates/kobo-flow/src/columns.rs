@@ -54,6 +54,7 @@ impl Flow {
         run.y = run.next_y();
         run.strut = Default::default();
         let (top, before) = (run.y, run.placed.len());
+        let lines_before = (run.first.take(), run.last.take());
         self.flow(run, kids);
         let bottom = run.next_y();
         run.line = whole;
@@ -65,11 +66,28 @@ impl Flow {
         let block = run.mode.block();
         let fills = self.node(run.owner).look.fills;
         let (parts, rows) = self.parts(run, before);
+        // Where a column ends whatever there is room for.
+        let mut told: Vec<f32> = Vec::new();
+        for p in &parts {
+            let n = self.node(p.id);
+            if n.look.parts != [false; 2] && !n.look.is_out() && !self.is_in_lines(p.id) {
+                let at = p.from + n.place.at[1];
+                let edges = [at, at + n.place.size[block]];
+                let is_told = |i: &usize| n.look.parts[*i];
+                told.extend([0, 1].into_iter().filter(is_told).map(|i| edges[i]));
+            }
+        }
+        told.sort_by(f32::total_cmp);
         let split = |height: f32| {
             let mut starts = vec![top];
+            let mut told = told.iter().peekable();
             for r in &rows {
                 let from = *starts.last().unwrap_or(&top);
-                if r[1] - from > height + 0.01 && r[0] > from {
+                let mut ends = r[1] - from > height + 0.01;
+                while told.next_if(|t| **t <= r[0] + 0.01).is_some() {
+                    ends = true;
+                }
+                if ends && r[0] > from {
                     starts.push(r[0]);
                 }
             }
@@ -84,6 +102,11 @@ impl Flow {
         // which some piece ends.
         let tallest = rows.iter().map(|r| r[1] - r[0]).fold(0.0, f32::max);
         let (mut low, mut high) = (height.max(tallest), total);
+        let n = n.max(split(total).len());
+        if fills && run.base.is_none() {
+            // One after the other, and there is no end to the first.
+            low = high;
+        }
         for _ in 0..24 {
             if high - low < 0.5 {
                 break;
@@ -106,6 +129,17 @@ impl Flow {
             [c as f32 * (each + gap), top - starts[c]]
         };
         let mut end = top;
+        // The first and the last line are the uppermost and the lowest of all
+        // columns.
+        let mut lines = [f32::INFINITY, f32::NEG_INFINITY];
+        let mut stands = |y: f32| {
+            let y = y + shift(y - 1.0)[1];
+            lines = [lines[0].min(y), lines[1].max(y)];
+        };
+        [run.first, run.last]
+            .into_iter()
+            .flatten()
+            .for_each(&mut stands);
         // How far each part has gone, for those that are measured from it.
         let mut gone: Vec<[f32; 2]> = Vec::with_capacity(parts.len());
         // Those in which something was moved. Another time they are to be laid
@@ -121,7 +155,8 @@ impl Flow {
                 let [a, b] = shift(part.from + y);
                 [a - up[0], b - up[1]]
             };
-            let p = &mut self.node_mut(id).place;
+            let n = self.node_mut(id);
+            let p = &mut n.place;
             let mut own = up;
             if let Some(line) = line {
                 for f in &mut p.fragments {
@@ -129,6 +164,7 @@ impl Flow {
                     let [a, b] = line(f);
                     let [x, y] = by((a + b) / 2.0);
                     moved = [moved[0] + x.abs(), moved[1] + y.abs()];
+                    stands(part.from + f.base);
                     f.at = [f.at[0] + x, f.at[1] + y];
                     f.base += y;
                     end = end.max(part.from + up[1] + line(f)[1]);
@@ -140,6 +176,11 @@ impl Flow {
                 p.still = [p.still[0] + x, p.still[1] + y];
             } else {
                 let at = part.from + p.at[1];
+                if let Some(Done::InFlow(_, out)) = n.done() {
+                    let own = out.stands_on().into_iter().flatten();
+                    own.for_each(|y| stands(at + y));
+                }
+                let p = &mut n.place;
                 own = shift(at);
                 let [x, y] = by(p.at[1]);
                 moved = [x, y];
@@ -159,6 +200,9 @@ impl Flow {
             }
             gone.push(own);
         }
+        let has_lines = lines[0].is_finite();
+        run.first = lines_before.0.or(has_lines.then_some(lines[0]));
+        run.last = has_lines.then_some(lines[1]).or(lines_before.1);
         // Each is in one that comes before it here.
         for (i, part) in parts.iter().enumerate().rev() {
             if !stirred[i] {

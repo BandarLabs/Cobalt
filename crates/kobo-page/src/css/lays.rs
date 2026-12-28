@@ -34,6 +34,8 @@ const MOVING: &[&str] = &[
     "border-top-width",
     "bottom",
     "box-sizing",
+    "break-after",
+    "break-before",
     "break-inside",
     "caption-side",
     "clear",

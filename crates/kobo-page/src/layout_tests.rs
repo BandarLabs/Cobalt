@@ -323,6 +323,17 @@ fn a_table_in_vertical_writing_has_its_rows_beside_each_other() {
 }
 
 #[test]
+fn a_column_ends_where_a_page_says_so() {
+    let html = "<div style='columns:3;width:300px;column-gap:0;column-fill:auto'>
+        <p id=a style='height:10px;margin:0;break-after:column'></p>
+        <p id=b style='height:40px;margin:0'></p>
+        <p id=c style='height:20px;margin:0;-webkit-column-break-before:always'></p></div>
+        <div id=d>x</div>";
+    let ask = "[a, b, c].map(e => e.offsetLeft + ' ' + e.offsetTop).join() + d.offsetTop";
+    assert_eq!(told(html, ask), "0 0,100 0,200 040");
+}
+
+#[test]
 fn shares_of_a_height_reach_further_in_documents_of_old() {
     let html = "<body style='margin:10px'><div><p id=a style='height:50%;margin:0'></div>
         <div style='height:80px'><div><p id=b style='height:25%;margin:0;top:50%'></div></div>

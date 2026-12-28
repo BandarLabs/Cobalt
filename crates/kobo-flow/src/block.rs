@@ -121,6 +121,13 @@ pub(crate) struct Out {
     near: Clear,
 }
 
+impl Out {
+    /// Where its first and its last line stand, from its upper edge.
+    pub fn stands_on(&self) -> [Option<f32>; 2] {
+        [self.first, self.last]
+    }
+}
+
 /// The state while boxes are put into one that contains them.
 pub(crate) struct Run<'a> {
     pub owner: Id,
