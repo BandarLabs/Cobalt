@@ -20,7 +20,7 @@ cargo metadata --format-version 1 --all-features
 | MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `h2`, `html-escape`, `memchr`, `memoffset`, `new_debug_unreachable`, `nix`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `rustbus`, `simd-adler32`, `slab`, `tokio`, `tokio-util`, `tracing`, `tracing-core`, `vt100`, `zip` |
 | Apache-2.0 and ISC | `ring` |
 | ISC | `rustls-webpki`, `untrusted` |
-| BSD-3-Clause | `alloc-no-stdlib`, `alloc-stdlib`, `brotli-decompressor`, `rusty-opus`, `subtle` |
+| BSD-3-Clause | `alloc-no-stdlib`, `alloc-stdlib`, `brotli-decompressor`, `curve25519-dalek`, `ed25519-dalek`, `rusty-opus`, `subtle` |
 | MPL-2.0 | `symphonia` and its `symphonia-*` crates; `cssparser`, `selectors`, `dtoa-short` |
 | CDLA-Permissive-2.0 | `webpki-roots` |
 | Apache-2.0 and Unicode-3.0 | `idna_mapping`, whose tables are made from the Unicode data files |
