@@ -395,3 +395,26 @@ fn a_borrowed_function_tells_nothing_of_a_page_of_another_site() {
     })()";
     assert_eq!(ask(&mut p, script), " | 8");
 }
+
+#[test]
+fn a_frame_in_a_sandboxed_page_is_in_its_sandbox_too() {
+    let body = "<script>var heard = []; onmessage = e => heard.push(e.data)</script>
+        <iframe sandbox=allow-scripts srcdoc=\"<iframe src=/near></iframe>\"></iframe>";
+    let inner = "<script>top.postMessage(origin, '*')</script>";
+    let (mut p, _) = shown(Frames::All, body, inner);
+    assert_eq!(ask(&mut p, "heard.join()"), "null");
+}
+
+#[test]
+fn an_empty_frame_knows_the_page_around_it_and_does_not_speak_for_it() {
+    let (mut p, _) = shown(Frames::All, "<iframe id=a></iframe>", "");
+    let script = "a.contentDocument.referrer";
+    assert_eq!(ask(&mut p, script), "https://example.com/");
+    let page = p.page();
+    let doc = crate::frame::documents(page).next().expect("one frame");
+    assert_eq!(crate::windows::spoken_of(page, doc), "");
+    assert_eq!(
+        crate::windows::address_of(page, doc),
+        "https://example.com/"
+    );
+}

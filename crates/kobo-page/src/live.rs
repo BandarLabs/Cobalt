@@ -364,20 +364,20 @@ impl LivePage {
         if let Some(language) = options.languages.first() {
             vm.locale = language.as_str().into();
         }
-        let scripting = options.scripting;
         let mut p = Page::new(&mut vm, options, net);
+        p.origin = match crate::url::origin(url) {
+            o if o == "null" => Origin::Opaque(0),
+            o => Origin::known(o),
+        };
+        crate::frame::sandbox_page(&mut p);
         crate::boxes::set(&mut p, fonts);
         let doc = p.dom.make_document(kobo_dom::DocumentData {
-            has_window: scripting,
+            has_window: p.scripting,
             registry: kobo_dom::PAGE_REGISTRY,
             declarative_shadows: true,
             ..crate::document::blank_html(url)
         });
         p.document = Some(doc);
-        p.origin = match crate::url::origin(url) {
-            o if o == "null" => Origin::Opaque(0),
-            o => Origin::known(o),
-        };
         vm.host = Some(Box::new(p));
         // The page and its workers share one thread: whoever waited in it for
         // another would wait for ever.
@@ -388,7 +388,8 @@ impl LivePage {
         let mark = vm.mark();
         install(&mut vm);
         vm.on_import = Some(crate::modules::on_import);
-        vm.on_text = Some(crate::csp::may_make);
+        vm.on_text = Some(crate::trusted::may_make);
+        vm.vouched = Some(crate::trusted::script_of);
         vm.on_meta = Some(crate::modules::on_meta);
         reader::begin(&mut vm, doc, false);
         vm.release(mark);
@@ -1332,7 +1333,10 @@ impl LivePage {
             if !to.referrer || to.from != crate::url::origin(&own) {
                 return None;
             }
-            let policy = crate::fetch::policy::of_page(vm);
+            let policy = match to.policy {
+                "" => crate::fetch::policy::of_page(vm),
+                own => own,
+            };
             crate::fetch::policy::referrer(policy, &own, &url)
         })
     }

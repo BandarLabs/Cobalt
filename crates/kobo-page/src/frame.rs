@@ -65,6 +65,36 @@ impl Rules {
         opens: true,
         escapes: true,
     };
+    /// What is left of them in one more sandbox, whose words `has` knows.
+    fn within(&mut self, has: impl Fn(&str) -> bool) {
+        self.scripts &= has("allow-scripts");
+        self.own_origin &= has("allow-same-origin");
+        self.others = false;
+        self.top_if_touched &= has("allow-top-navigation-by-user-activation");
+        self.top &= has("allow-top-navigation");
+        self.opens &= has("allow-popups");
+        self.escapes &= has("allow-popups-to-escape-sandbox");
+    }
+    /// What is left of them for a page whose server asks for a sandbox itself.
+    fn within_own(mut self, headers: &[(String, String)]) -> Rules {
+        for words in crate::csp::sandboxes(headers) {
+            self.within(|w| words.iter().any(|x| x == w));
+        }
+        self
+    }
+}
+/// Puts the page itself into the sandbox that its server asks for, before
+/// anything of it is read.
+pub fn sandbox_page(p: &mut Page) {
+    let rules = Rules::FREE.within_own(&p.options.headers);
+    if rules == Rules::FREE {
+        return;
+    }
+    p.scripting &= rules.scripts;
+    if !rules.own_origin {
+        p.origin = Origin::Opaque(0);
+    }
+    p.part::<Frames>().page = Some(rules);
 }
 pub struct Frame {
     doc: NodeId,
@@ -127,6 +157,8 @@ struct Coming {
     /// Text rather than HTML.
     plain: bool,
     referrer: String,
+    /// What may be told of it to a site that it is sent on to.
+    policy: &'static str,
 }
 /// Where a link or form is about to lead.
 struct Plan {
@@ -137,6 +169,8 @@ struct Plan {
 }
 #[derive(Default)]
 struct Frames {
+    /// What the page itself may do, if its server wants it in a sandbox.
+    page: Option<Rules>,
     of: HashMap<NodeId, Frame>,
     coming: HashMap<u64, Coming>,
     planned: Vec<Plan>,
@@ -275,7 +309,12 @@ pub fn documents(p: &Page) -> impl Iterator<Item = NodeId> + '_ {
 /// `document.referrer`
 pub fn referrer_of(p: &Page, doc: NodeId) -> String {
     let f = frame_of(p, doc).and_then(|n| frame(p, n));
-    f.map(|f| f.referrer.clone()).unwrap_or_default()
+    match f {
+        // The empty page that a frame begins with comes from the page around it.
+        Some(f) if f.first && f.referrer.is_empty() => crate::windows::address_of(p, doc),
+        Some(f) => f.referrer.clone(),
+        None => String::new(),
+    }
 }
 /// The `Refresh` header that came with what a frame shows.
 pub fn refresh_of(p: &Page, n: NodeId) -> Option<String> {
@@ -436,6 +475,7 @@ fn stop(vm: &mut Vm, r: RealmId) {
     crate::workers::owner_gone(p, r);
     crate::idb::window_gone(p, r);
     crate::sockets::window_gone(p, r);
+    crate::locks::window_gone(p, r);
 }
 pub fn attribute_changed(vm: &mut Vm, n: NodeId, name: &LocalName) -> Res<()> {
     let p = page(vm);
@@ -501,26 +541,23 @@ fn rules_for(p: &Page, n: NodeId) -> Rules {
     if let Some(w) = popup::of(p, n) {
         return w.rules;
     }
-    let mut out = Rules::FREE;
-    if let Some(up) = frame_of(p, p.dom.node(n).doc).and_then(|f| frame(p, f)) {
-        out = Rules {
-            scripts: up.scripting,
-            own_origin: true,
-            ..up.rules
-        };
-    }
+    let mut out = rules_of(p, frame_of(p, p.dom.node(n).doc));
     if let Some(t) = p.dom.attr(n, &local_name!("sandbox")) {
         let words = t.words();
-        let has = |w: &str| words.iter().any(|x| x.eq_ignore_case(w));
-        out.scripts &= has("allow-scripts");
-        out.own_origin = has("allow-same-origin");
-        out.others = false;
-        out.top_if_touched &= has("allow-top-navigation-by-user-activation");
-        out.top &= has("allow-top-navigation");
-        out.opens &= has("allow-popups");
-        out.escapes &= has("allow-popups-to-escape-sandbox");
+        out.within(|w| words.iter().any(|x| x.eq_ignore_case(w)));
     }
     out
+}
+/// What the window of a frame may do, or of the page itself when it is `None`.
+fn rules_of(p: &Page, n: Option<NodeId>) -> Rules {
+    match n {
+        None => p.part_ref::<Frames>().and_then(|f| f.page),
+        Some(n) => frame(p, n).map(|f| Rules {
+            scripts: f.scripting,
+            ..f.rules
+        }),
+    }
+    .unwrap_or(Rules::FREE)
 }
 /// Whether the sandbox of a window lets it send another one elsewhere. `None`
 /// is the page.
@@ -556,8 +593,7 @@ pub fn may_open(p: &Page, from: RealmId) -> bool {
     if p.part_ref::<Frames>().is_some_and(|f| f.goodbyes > 0) {
         return false;
     }
-    let own = frame_at(p, from).and_then(|n| frame(p, n));
-    own.is_none_or(|f| f.rules.opens)
+    rules_of(p, frame_at(p, from)).opens
 }
 /// One that nothing else has.
 pub fn new_origin(vm: &mut Vm) -> Origin {
@@ -703,7 +739,11 @@ fn load(vm: &mut Vm, n: NodeId, first: bool) -> Res<()> {
         release(vm, n);
         return Ok(());
     }
-    go(vm, n, Navigation::get(url), None);
+    let to = Navigation {
+        policy: crate::fetch::policy::of_element(page(vm), n),
+        ..Navigation::get(url)
+    };
+    go(vm, n, to, None);
     Ok(())
 }
 /// Whether a page with this address would show itself in itself without end:
@@ -989,6 +1029,9 @@ pub fn go(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>) {
 /// The same for a link or a form.
 fn go_by(vm: &mut Vm, n: NodeId, mut to: Navigation, from: Option<RealmId>, by: Option<NodeId>) {
     crate::location::forget_coming(vm, n);
+    if let Some(from) = from {
+        crate::safe::lead(page(vm), from, by, &mut to.url);
+    }
     let origin = |r| page(vm).origin_of(r).map(|o| o.text().to_string());
     if let Some(from) = from.and_then(origin) {
         if !may_go(vm, n, &mut to, by, &from) {
@@ -1062,7 +1105,9 @@ fn go_as(
         f.begins &= begins && f.first;
     }
     if to.url.starts_with("javascript:") {
-        run_address(vm, n, turn, &to.url, from);
+        // A frame that begins with one is sent there by the page it stands in.
+        let sent = from_realm.map_or((page(vm).realm_of_node(n), Some(n)), |r| (r, by));
+        run_address(vm, n, turn, &to.url, (from, sent));
         return;
     }
     let p = page(vm);
@@ -1134,6 +1179,9 @@ fn go_as(
     let framed = !own && popup::of(page(vm), n).is_none();
     let what = policy_word(page(vm), n);
     if framed && !crate::csp::may_use(vm, holder, what, &to.url) {
+        if page(vm).dom.is_html(n, &local_name!("object")) {
+            return fall_back(vm, n);
+        }
         let rules = Rules {
             own_origin: false,
             ..rules
@@ -1223,7 +1271,12 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
     };
     let p = page(vm);
     let from = from_realm.unwrap_or(realm_around(p, n));
-    let own = vm.in_realm(from, crate::windows::address);
+    // What is told depends on where it goes in the end.
+    let safe = match popup::of(p, n) {
+        Some(_) => None,
+        None => crate::safe::instead(p, realm_around(p, n), &url, false),
+    };
+    let url = safe.unwrap_or(url);
     let mut request = Request::get(&url.without_fragment());
     request.rank = Rank::Later;
     request.initiator = "iframe";
@@ -1232,14 +1285,12 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
     if let Some(kind) = to.content_type {
         request.headers.push(("Content-Type".into(), kind));
     }
-    let own = in_realm_of(vm, n, |vm| {
-        let policy = crate::fetch::policy::of_page(vm);
-        crate::fetch::policy::referrer(policy, &own, &url)
-    });
-    let own = own.filter(|_| to.referrer);
-    if let Some(own) = &own {
-        request.headers.push(("Referer".into(), own.clone()));
+    request.policy = to.policy;
+    if to.referrer {
+        page(vm).tell_from(from, &mut request);
     }
+    let own = request.referrer().map(str::to_string);
+    let policy = request.policy;
     // Whoever may have led there first, the page asks for itself now.
     let itself = frame(page(vm), n).filter(|f| f.again).and_then(|f| f.realm);
     let request = page(vm).sign_step(n, itself.unwrap_or(from), request);
@@ -1260,6 +1311,7 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
         text: String::new(),
         plain: false,
         referrer: own.unwrap_or_default(),
+        policy,
     };
     frames(vm).coming.insert(id, c);
 }
@@ -1271,6 +1323,13 @@ fn is_near(p: &Page, n: NodeId, url: &str) -> bool {
     }
     let main = p.origin_of(MAIN).map(Origin::text);
     main == Some(&*own) || origin_at(p, n).map(Origin::text) == Some(&*own)
+}
+/// An `object` has nothing to show: what stands in it is shown instead.
+fn fall_back(vm: &mut Vm, n: NodeId) {
+    release(vm, n);
+    remove(vm, n);
+    crate::boxes::resized(page(vm), n);
+    let _ = in_realm_of(vm, n, |vm| fire(vm, Target::Node(n), "error", QUIET));
 }
 /// An empty page in place of one that is not fetched.
 fn show_nothing(vm: &mut Vm, n: NodeId, url: &str, rules: Rules) {
@@ -1293,8 +1352,15 @@ fn page_url_of(p: &Page, doc: NodeId) -> Option<String> {
     p.dom.document(doc).map(|d| d.url.clone())
 }
 /// Runs the script in a `javascript:` address in a while. Text that it gives
-/// is the frame's next page.
-fn run_address(vm: &mut Vm, n: NodeId, turn: u32, url: &str, from: Option<Origin>) {
+/// is the frame's next page. Whoever sends it there is known by its origin, its
+/// window, and the element that does it.
+fn run_address(
+    vm: &mut Vm,
+    n: NodeId,
+    turn: u32,
+    url: &str,
+    (from, (by, link)): (Option<Origin>, (RealmId, Option<NodeId>)),
+) {
     let allowed = {
         let p = page(vm);
         let f = frame(p, n);
@@ -1305,10 +1371,20 @@ fn run_address(vm: &mut Vm, n: NodeId, turn: u32, url: &str, from: Option<Origin
         release(vm, n);
         return;
     }
+    let url = vm.in_realm(by, |vm| crate::location::admit(vm, url, link));
+    // A policy of the page is a script, which may have taken the frame away.
+    if frame(page(vm), n).is_none_or(|f| f.turn != turn) {
+        return;
+    }
+    let Ok(Some(url)) = url else {
+        release(vm, n);
+        return;
+    };
     in_realm_of(vm, n, |vm| {
         let node = wrap(vm, n);
-        let url = vm.new_str(url);
-        let job = vm.new_array(vec![node, Value::from_u32(turn), url]);
+        let url = vm.new_str(&url);
+        let job = vec![node, Value::from_u32(turn), url, Value::from_u32(by.into())];
+        let job = vm.new_array(job);
         crate::task::queue(vm, address_due, job.into());
     });
 }
@@ -1326,7 +1402,8 @@ fn address_due(vm: &mut Vm, job: Value) -> Res<()> {
     if let Some(f) = frames(vm).of.get_mut(&n) {
         f.goes = false;
     }
-    let given = vm.in_realm(r, |vm| crate::location::run_address(vm, &address))?;
+    let by = v[3].as_num().map_or(r, |by| by as RealmId);
+    let given = vm.in_realm(r, |vm| crate::location::run_address(vm, &address, by))?;
     if let (Some(text), Some(f)) = (given, frame(page(vm), n)) {
         let (origin, old) = (f.origin.clone(), f.doc);
         let url = page_url_of(page(vm), old).unwrap_or_default();
@@ -1477,7 +1554,7 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
             return;
         }
     }
-    let rules = rules_for(page(vm), n);
+    let rules = rules_for(page(vm), n).within_own(&head.headers);
     let sent_on = popup::of(page(vm), n).is_none() && crate::csp::went_on(&asked, &url);
     let holder = page(vm).dom.node(n).doc;
     let against = sent_on && {
@@ -1513,7 +1590,17 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         }
     }
     let realm = put(vm, n, doc, origin, rules);
-    let from = frames(vm).coming.get(&id).map(|c| c.referrer.clone());
+    // A server that has sent it on elsewhere may have been told more than who is
+    // there now.
+    let from = frames(vm).coming.get(&id).map(|c| {
+        let is_same = crate::url::origin(&c.asked) == crate::url::origin(&url);
+        let to = Url::parse(&url, None).filter(|_| !is_same);
+        match to {
+            Some(to) => crate::fetch::policy::referrer(c.policy, &c.referrer, &to),
+            None => Some(c.referrer.clone()),
+        }
+        .unwrap_or_default()
+    });
     if let Some(f) = frames(vm).of.get_mut(&n) {
         f.referrer = from.unwrap_or_default();
         f.refresh = head.header("refresh").map(str::to_string);
@@ -1608,12 +1695,7 @@ fn finish(vm: &mut Vm, id: u64) {
         Some((r, doc)) => vm.in_realm(r, |vm| reader::end(vm, doc)),
         None if is_object(&page(vm).dom, n) => {
             if c.missing && page(vm).dom.is_html(n, &local_name!("object")) {
-                // What stands in the element is shown instead.
-                release(vm, n);
-                remove(vm, n);
-                crate::boxes::resized(page(vm), n);
-                let _ = in_realm_of(vm, n, |vm| fire(vm, Target::Node(n), "error", QUIET));
-                return;
+                return fall_back(vm, n);
             }
             if let Some(f) = frames(vm).of.get_mut(&n) {
                 f.quiet = true;
@@ -1693,6 +1775,7 @@ fn goal_in(p: &Page, own: Option<NodeId>, target: &str) -> Goal {
 pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) -> Res<()> {
     let p = page(vm);
     to.from = crate::asker::origin(p, realm_around(p, from));
+    to.policy = crate::fetch::policy::of_element(p, from);
     let own = frame_of(p, p.dom.node(from).doc);
     let goal = goal_in(p, own, &to.target);
     let into = match goal {

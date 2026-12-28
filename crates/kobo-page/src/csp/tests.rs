@@ -1,4 +1,4 @@
-use super::{of_headers, What};
+use super::{of_headers, Policy, What};
 use crate::frame_tests::shown_with;
 use crate::url::Url;
 use crate::{LivePage, Options};
@@ -216,10 +216,10 @@ fn a_page_is_told_of_what_it_was_refused_and_by_which_rule() {
     let said = told(&mut p);
     for part in [
         "script-src-elem|inline|enforce|told.push('ran')|no",
-        "img-src|https://pictures.example/a.png?b=1|enforce||i",
+        "img-src|https://pictures.example/a.png?b=1|enforce||#document",
         "script-src-attr|inline|enforce|told.push(1)|p",
         "threw",
-        "script-src|eval|enforce||#document",
+        "script-src|eval|enforce|1|#document",
         "connect-src|https://other.example/x|enforce||#document",
     ] {
         assert!(said.contains(part), "{part} is missing in {said}");
@@ -312,4 +312,44 @@ fn a_trusted_script_may_add_one_with_its_text_in_it() {
     ] {
         assert_eq!(told(&mut page_with(rules, &body)), ran, "{rules}");
     }
+}
+
+#[test]
+fn a_server_can_put_its_own_page_into_a_sandbox() {
+    let body = "<p id=p>x</p><script>p.textContent = 'ran ' + origin</script>";
+    let text = |rules: &str| {
+        let mut p = page_with(rules, body);
+        let n = p.page().doc();
+        p.page().dom.text_of(n).to_str().trim().to_string()
+    };
+    assert!(text("sandbox allow-scripts").starts_with("ran null"));
+    assert!(text("sandbox allow-scripts allow-same-origin").starts_with("ran https://example.com"));
+    assert!(text("sandbox").starts_with("x"));
+}
+
+#[test]
+fn a_page_that_is_all_in_its_address_has_nothing_of_its_own() {
+    let own = Url::parse("data:text/html,x", None);
+    let p = Policy::read("img-src 'self'", own.as_ref()).unwrap();
+    let list = p.list(What::Picture.names()).unwrap();
+    let to = Url::parse("data:image/gif,x", None).unwrap();
+    assert!(!p.names(list, &to, false));
+}
+
+#[test]
+fn what_makes_functions_of_texts_asks_the_policies_of_the_page() {
+    let body = format!(
+        "{START}<script nonce=n1>
+        const tried = f => {{ try {{ return f() }} catch (e) {{ return e.name }} }};
+        told.push(tried(() => eval('1 + 1')), tried(() => new Function('return 5')()));
+        const p = trustedTypes.createPolicy('a', {{ createScript: s => s }});
+        told.push(tried(() => eval(p.createScript('1 + 2'))));
+        told.push(tried(() => trustedTypes.createPolicy('b', {{}}).name));
+        trustedTypes.createPolicy('default', {{ createScript: s => s.includes('6') ? s : null }});
+        told.push(tried(() => eval('6')), tried(() => eval('7')))</script>"
+    );
+    let rules = "script-src 'nonce-n1' 'unsafe-eval'; trusted-types a default; \
+        require-trusted-types-for 'script'";
+    let mut p = page_with(rules, &body);
+    assert_eq!(told(&mut p), "EvalError EvalError 3 TypeError 6 EvalError");
 }
