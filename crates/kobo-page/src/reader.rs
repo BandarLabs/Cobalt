@@ -340,7 +340,7 @@ fn advance_xml(vm: &mut Vm, doc: NodeId) -> Res<bool> {
     }
     match step {
         Ok(XmlStep::Script(n)) => {
-            let done = crate::changes::settle(vm);
+            let done = crate::css::sheets::from_parser(vm);
             script(vm, doc, done, n, line)?;
         }
         Ok(XmlStep::Done) => finish(vm, doc)?,
@@ -422,6 +422,8 @@ fn script(vm: &mut Vm, doc: NodeId, done: Res<()>, n: NodeId, line: u32) -> Res<
         let ours = rest::takes(vm);
         page(vm).held.truncate(keep);
         let before = lines_before(vm, n, line);
+        // What the page waits for may be there now and not for long.
+        crate::held::settle(vm);
         let Some(r) = reader(vm, doc) else {
             return done;
         };

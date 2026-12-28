@@ -90,17 +90,32 @@ pub fn holds(vm: &mut Vm) -> bool {
     if now >= *held.since.get_or_insert(now) + LONGEST {
         return false;
     }
-    let mut links = std::mem::take(&mut held.links);
-    let mut things = std::mem::take(&mut held.things);
-    links.retain(|&n| reads && expects(vm, doc, n));
+    if !reads {
+        held.links.clear();
+    }
+    settle(vm);
+    let mut things = std::mem::take(&mut page(vm).part::<Held>().things);
     things.retain(|&n| {
-        page(vm).dom.node(n).connected
-            && (crate::css::sheets::waits_for(vm, n).is_some() || page(vm).scripts.waits_for(n))
+        let p = page(vm);
+        let still = says(p, n, "blocking", "render");
+        let is_there = p.dom.node(n).connected;
+        let waits = match crate::css::sheets::waits_for(vm, n) {
+            Some(from_parser) => from_parser || still,
+            None => still && page(vm).scripts.waits_for(n),
+        };
+        is_there && waits
     });
-    let holds = !has_begun || !links.is_empty() || !things.is_empty();
     let held = page(vm).part::<Held>();
-    (held.links, held.things) = (links, things);
-    holds
+    held.things = things;
+    !has_begun || !held.links.is_empty() || !held.things.is_empty()
+}
+/// Forgets the links whose part of the page is there by now.
+pub fn settle(vm: &mut Vm) {
+    let p = page(vm);
+    let Some(doc) = p.document else { return };
+    let mut links = std::mem::take(&mut p.part::<Held>().links);
+    links.retain(|&n| expects(vm, doc, n));
+    page(vm).part::<Held>().links = links;
 }
 /// Whether a link names a part of the page that is not there yet as a whole.
 fn expects(vm: &mut Vm, doc: NodeId, n: NodeId) -> bool {
