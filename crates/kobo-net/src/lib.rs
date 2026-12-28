@@ -43,7 +43,7 @@ mod shared;
 pub mod sockets;
 mod upload;
 
-pub use exchanged::{Asking, Exchange, Exchanged, SignIn, Verb};
+pub use exchanged::{Asking, Exchange, Exchanged, SignIn, Verb, Wanted};
 pub use lines::{LineStreamAction, LineStreamOwner, LineStreams, MAX_RETAINED_STREAMS};
 pub use refusal::Refusal;
 pub use reply::Reply;
@@ -1220,6 +1220,14 @@ impl Method<'_> {
     }
 
     /// What the application asked for in a frame, if this is one.
+    /// Whether the body behind this head is wanted.
+    fn wants(&self, head: &[u8]) -> bool {
+        match self {
+            Self::Framed(exchange) => exchange.wanted.is_none_or(|wanted| wanted(head)),
+            Self::Get { .. } | Self::Body { .. } => true,
+        }
+    }
+
     fn framed(&self) -> Option<Verb> {
         match self {
             Self::Framed(exchange) => Some(exchange.asking.verb),
@@ -3023,6 +3031,7 @@ fn exchange(
     let mut buffer = [0_u8; 16 * 1024];
     let mut last_progress = Instant::now();
     let mut announced = 0;
+    let mut is_looked_at = false;
     // Nothing at all is what a kept connection that had been closed answers.
     // Once a server has announced an answer, its silence is not that.
     let said_nothing = |announced: usize| {
@@ -3060,6 +3069,12 @@ fn exchange(
             }
             Ok(None) => {}
             Err(error) => return Err(Failed::Real(error)),
+        }
+        if let (Some((start, _)), false) = (&framing.head, is_looked_at) {
+            is_looked_at = true;
+            if !method.wants(&response[..*start]) {
+                return Err(Failed::Real(TaskError::TooLarge));
+            }
         }
         framing.reserve(&mut response, ceiling)?;
         match tls.read(&mut buffer) {

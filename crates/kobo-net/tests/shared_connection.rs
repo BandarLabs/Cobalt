@@ -695,6 +695,26 @@ fn an_answer_past_its_limit_is_refused_and_called_off() {
 }
 
 #[test]
+fn an_answer_whose_head_is_not_wanted_is_called_off() {
+    let (_turn, seen) = server();
+    let ask = |path: &str| {
+        let get = Asking {
+            verb: Verb::Get,
+            headers: Vec::new(),
+            body: "",
+        };
+        let exchange = kobo_net::Exchange::from(get)
+            .if_wanted(|head| !String::from_utf8_lossy(head).contains("content-length"));
+        let url = format!("https://localhost{path}");
+        kobo_net::exchange_framed(&url, &exchange, 8 << 20, true, &AtomicBool::new(false))
+    };
+    assert_eq!(ask("/announced/200000"), Err(TaskError::TooLarge));
+    assert!(ask("/plain/20000").is_ok());
+    assert_eq!(seen.connections(), 1);
+    assert_eq!(seen.called_off.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_cancelled_request_is_called_off_and_the_others_go_on() {
     let (_turn, seen) = server();
     assert!(is_whole("/plain/7"));

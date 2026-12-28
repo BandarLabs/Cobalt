@@ -316,3 +316,28 @@ fn what_the_owner_typed_goes_to_its_site_and_nowhere_else() {
         assert_eq!(send(&elsewhere, &exchange), Err(TaskError::Denied));
     }
 }
+
+#[test]
+fn an_answer_whose_head_is_not_wanted_is_left_at_once() {
+    let (url, server) = serve(|mut stream| {
+        let _ = head(&mut stream);
+        say(
+            &mut stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 9000\r\n\r\nPK",
+        );
+        // Nothing more comes, and nobody waits for it.
+        stream.read(&mut [0]).unwrap_or(0)
+    });
+    let get = Asking {
+        verb: Verb::Get,
+        headers: Vec::new(),
+        body: "",
+    };
+    let exchange = Exchange::from(get).if_wanted(|head| {
+        let head = String::from_utf8_lossy(head);
+        assert!(head.starts_with("HTTP/1.1 200") && head.ends_with("\r\n\r\n"));
+        !head.contains("application/zip")
+    });
+    assert_eq!(send(&url, &exchange), Err(TaskError::TooLarge));
+    assert_eq!(server.join().unwrap(), 0);
+}

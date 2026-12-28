@@ -439,11 +439,16 @@ pub(crate) enum Sending<'a> {
     Coming(&'a Upload),
 }
 
+/// Looks at the head of an answer, as it is written in HTTP/1.1, and says
+/// whether the body is wanted.
+pub type Wanted = fn(head: &[u8]) -> bool;
+
 /// A framed request with everything that belongs to it.
 pub struct Exchange<'a> {
     pub asking: Asking<'a>,
     pub(crate) sign_in: Option<SignedIn<'a>>,
     pub(crate) body: Sending<'a>,
+    pub(crate) wanted: Option<Wanted>,
 }
 
 /// By hand for the same reason as that of [`Asking`].
@@ -463,6 +468,7 @@ impl<'a> From<Asking<'a>> for Exchange<'a> {
             asking,
             sign_in: None,
             body: Sending::Text,
+            wanted: None,
         }
     }
 }
@@ -497,6 +503,16 @@ impl<'a> Exchange<'a> {
     #[must_use]
     pub fn with_bytes(self, body: Vec<u8>) -> Option<Self> {
         self.with(Sending::Bytes(body))
+    }
+
+    /// Asks `wanted` as soon as the head of the answer is there. One whose body
+    /// is not is [`TaskError::TooLarge`], and nothing more of it is read.
+    #[must_use]
+    pub fn if_wanted(self, wanted: Wanted) -> Self {
+        Self {
+            wanted: Some(wanted),
+            ..self
+        }
     }
 
     /// Takes a body that arrives while it is sent, with the same rules.

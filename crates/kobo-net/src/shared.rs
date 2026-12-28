@@ -618,7 +618,7 @@ impl Line {
         let repeats = method.repeats();
         let answered = errand.send(request, method.body(), repeats)?;
         let limit = (max_bytes as usize).saturating_add(MAX_HEADER_BYTES);
-        errand.receive(answered, method.framed() == Some(Verb::Head), limit)
+        errand.receive(answered, method, limit)
     }
 }
 
@@ -859,11 +859,15 @@ impl<'a> Errand<'a> {
     fn receive(
         &mut self,
         (response, _sending): (http::Response<RecvStream>, Option<SendStream<Bytes>>),
-        is_bodyless: bool,
+        method: &Method<'_>,
         limit: usize,
     ) -> Result<Vec<u8>, Lost> {
         let (head, mut body) = response.into_parts();
         let mut answer = front(&head).map_err(Lost::Real)?;
+        let is_bodyless = method.framed() == Some(Verb::Head);
+        if !body.is_end_stream() && !method.wants(&answer) {
+            return Err(Lost::Real(TaskError::TooLarge));
+        }
         let length = head
             .headers
             .get(http::header::CONTENT_LENGTH)
