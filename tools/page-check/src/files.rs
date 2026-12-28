@@ -176,14 +176,15 @@ impl Files {
             "txt" => "text/plain",
             _ => "application/octet-stream",
         });
-        let mut own = file.clone().into_os_string();
-        own.push(".headers");
-        let sub_headers = {
-            let mut s = file.clone().into_os_string();
-            s.push(".sub.headers");
+        // Those of all files in the folder go before those of the file itself.
+        let of = |file: &std::path::Path, end: &str| {
+            let mut s = file.as_os_str().to_owned();
+            s.push(end);
             s
         };
-        for f in [own, sub_headers] {
+        let folder = file.with_file_name("__dir__");
+        let all = [&folder, &file].map(|f| [of(f, ".headers"), of(f, ".sub.headers")]);
+        for f in all.into_iter().flatten() {
             let is_filled_in = f.to_string_lossy().ends_with(".sub.headers");
             if let Ok(mut text) = std::fs::read_to_string(f) {
                 if is_filled_in {
@@ -623,6 +624,18 @@ fn decode_bytes(s: &str) -> Vec<u8> {
 fn decode(s: &str) -> String {
     String::from_utf8_lossy(&decode_bytes(s)).into_owned()
 }
+/// What came with the address, as it can stand in a file: in markup without
+/// anything that would end a text or an attribute.
+fn within(path: &str, given: &str) -> String {
+    let file = path.split('?').next().unwrap_or(path);
+    let is_markup = [".html", ".htm", ".xht", ".xhtml", ".xml", ".svg"];
+    if !is_markup.iter().any(|e| file.ends_with(e)) {
+        return given.into();
+    }
+    let given = given.replace('&', "&amp;").replace('<', "&lt;");
+    let given = given.replace('>', "&gt;").replace('"', "&quot;");
+    given.replace('\'', "&#x27;")
+}
 /// Fills in what the server knows, such as `{{host}}`.
 fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
     let (scheme, host) = origin.split_once("://").unwrap_or(("http", origin));
@@ -668,7 +681,7 @@ fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
                     .split('&')
                     .filter_map(|p| p.split_once('='))
                     .find(|p| p.0 == key)
-                    .map_or(String::new(), |p| decode(p.1))
+                    .map_or(String::new(), |p| within(path, &decode(p.1)))
             }
             n => format!("{{{{{n}}}}}"),
         };
