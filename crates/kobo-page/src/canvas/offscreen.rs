@@ -207,6 +207,7 @@ pub static OFFSCREEN: Interface = Interface {
                 size,
                 held,
                 foreign,
+                plain: None,
             };
             Ok(bitmap::object(vm, b))
         }),

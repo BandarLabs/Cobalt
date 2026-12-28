@@ -158,10 +158,46 @@ fn colors(i: &kobo_paint::scene::Image) -> Vec<u8> {
         _ => i.colors().flatten().collect(),
     }
 }
+fn of_size(size: [u32; 2]) -> [usize; 2] {
+    size.map(|n| n as usize)
+}
+/// A picture that had to be read smaller than it is has its own size again. A
+/// script counts on that, and a part of its texture would stay empty else.
+fn as_large(size: [u32; 2], has: [u32; 2], b: Vec<u8>) -> Vec<u8> {
+    /// No texture is larger along both sides.
+    const MOST: usize = 8192 * 8192;
+    let ([w, h], [own_w, own_h]) = (of_size(size), of_size(has));
+    if size == has || w * h > MOST || b.len() < own_w * own_h * 4 || own_w * own_h == 0 {
+        return b;
+    }
+    // The two points that each one lies between, and how far it is from the
+    // first of them.
+    let between = |n: usize, all: usize, own: usize| {
+        let at = ((n as f32 + 0.5) * own as f32 / all as f32 - 0.5).clamp(0.0, (own - 1) as f32);
+        (at as usize, (at as usize + 1).min(own - 1), at.fract())
+    };
+    let across: Vec<_> = (0..w).map(|x| between(x, w, own_w)).collect();
+    let mut out = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        let (up, down, much) = between(y, h, own_h);
+        let line = |y: usize| &b[y * own_w * 4..(y + 1) * own_w * 4];
+        let (up, down) = (line(up), line(down));
+        for (l, r, far) in &across {
+            for k in 0..4 {
+                let of = |line: &[u8]| {
+                    let (a, b) = (f32::from(line[l * 4 + k]), f32::from(line[r * 4 + k]));
+                    a + (b - a) * far
+                };
+                out.push((of(up) + (of(down) - of(up)) * much + 0.5) as u8);
+            }
+        }
+    }
+    out
+}
 /// The points of something that shows a picture, and whether the colors are
 /// multiplied already. `None` for one that has nothing to show.
 fn picture(vm: &mut Vm, v: Value) -> Res<Option<([usize; 2], Vec<u8>, bool)>> {
-    let of = |size: [u32; 2]| size.map(|n| n as usize);
+    let of = of_size;
     if let Some(points) = crate::canvas::points_of(vm, v) {
         return Ok(points.map(|(size, b)| (of(size), b, false)));
     }
@@ -171,8 +207,11 @@ fn picture(vm: &mut Vm, v: Value) -> Res<Option<([usize; 2], Vec<u8>, bool)>> {
             if b.foreign {
                 return Err(dom_error(vm, "SecurityError", foreign));
             }
+            if let Some(i) = &b.plain {
+                return Ok(Some((of(i.size), i.rgba.to_vec(), true)));
+            }
             let held = b.held.as_ref().map(|h| h.stamp().pixels());
-            Ok(held.map(|(size, b)| (of(size), b.to_vec(), true)))
+            Ok(held.map(|(size, own)| (of(b.size), as_large(b.size, size, own.to_vec()), true)))
         }
         Source::Node(n) if page(vm).dom.is_html(n, &kobo_dom::local_name!("canvas")) => {
             canvas::may_be_read(vm, n)?;
@@ -205,7 +244,7 @@ fn picture(vm: &mut Vm, v: Value) -> Res<Option<([usize; 2], Vec<u8>, bool)>> {
                 return Err(dom_error(vm, "SecurityError", foreign));
             }
             let image = pictures::drawn(vm, &address, size);
-            Ok(image.map(|i| (of(i.size), colors(&i), false)))
+            Ok(image.map(|i| (of(size), as_large(size, i.size, colors(&i)), false)))
         }
     }
 }
@@ -562,6 +601,18 @@ mod tests {
         // Sizes that no memory has are refused and do not end the program.
         s.unpack[5] = i32::MAX;
         assert!(tight(&b, [1 << 31, 1 << 31, 1 << 31], 16, &s).is_none());
+    }
+    #[test]
+    fn one_that_was_read_smaller_fills_all_of_its_texture() {
+        let two = vec![0, 0, 0, 255, 200, 100, 0, 255];
+        let four = as_large([4, 2], [2, 1], two.clone());
+        assert_eq!(four.len(), 32);
+        assert_eq!(
+            four[..16],
+            [0, 0, 0, 255, 50, 25, 0, 255, 150, 75, 0, 255, 200, 100, 0, 255]
+        );
+        assert_eq!(four[..16], four[16..]);
+        assert_eq!(as_large([2, 1], [2, 1], two.clone()), two);
     }
     #[test]
     fn a_picture_is_given_in_the_format_that_the_script_wants() {

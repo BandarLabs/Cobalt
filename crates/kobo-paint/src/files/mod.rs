@@ -14,8 +14,14 @@ mod tests;
 use crate::scene::{Image, Loose};
 use shrink::Shrink;
 
-/// What reading one picture may take beside the picture itself.
-const ROOM: usize = 12 << 20;
+/// What reading one picture may take beside the picture itself. A photo that
+/// comes in passes needs all of its parts at once, and is read smaller than it
+/// is if there is no room for them.
+const ROOM: usize = if cfg!(feature = "large") {
+    160 << 20
+} else {
+    12 << 20
+};
 /// A picture has no more pixels than this. All of them are gone over, and a
 /// small file can say that it has four thousand millions.
 const PIXELS: usize = 100_000_000;

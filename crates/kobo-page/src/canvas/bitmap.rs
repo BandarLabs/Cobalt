@@ -26,13 +26,17 @@ pub struct Bits {
     pub held: Option<Rc<Held>>,
     /// Something of another site is in it, which no script may read.
     pub foreign: bool,
+    /// As it was in its file, for a script that wants no color multiplied. Only
+    /// if that makes a difference: where nothing is seen a color is lost else.
+    pub plain: Option<Image>,
 }
 /// `None` after it was closed or handed over.
 struct Bitmap(Option<Bits>);
 impl HostData for Bitmap {
     fn weigh(&self) -> usize {
         let held = self.0.as_ref().and_then(|b| b.held.as_ref());
-        100 + held.map_or(0, |h| h.stamp().bytes())
+        let plain = self.0.as_ref().and_then(|b| b.plain.as_ref());
+        100 + held.map_or(0, |h| h.stamp().bytes()) + plain.map_or(0, |i| i.rgba.len())
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -124,6 +128,8 @@ struct How {
     size: [Option<u32>; 2],
     turned: bool,
     rough: bool,
+    /// No color is to be multiplied with how much is seen of it.
+    plain: bool,
 }
 fn unusable<T>(vm: &mut Vm) -> Res<T> {
     let words = "There is no picture in this.";
@@ -219,6 +225,9 @@ fn options_of(vm: &mut Vm, options: Value, how: &mut How) -> Res<()> {
             return Err(vm.type_error(&format!("This is no value of {name}.")));
         }
         how.turned |= &*t == "flipY";
+        // Only a texture can hold such colors.
+        let is_plain = name == "premultiplyAlpha" && &*t == "none";
+        how.plain |= is_plain && cfg!(feature = "gl");
         how.rough |= &*t == "pixelated";
     }
     for (i, name) in ["resizeWidth", "resizeHeight"].into_iter().enumerate() {
@@ -253,14 +262,18 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
     };
     let scale = [out[0] as f32 / own[0], out[1] as f32 / own[1]];
     let mut foreign = false;
+    let mut plain = None;
     let stamp = match from {
         From::Bits(b) => {
-            foreign = b.foreign;
+            (foreign, plain) = (b.foreign, b.plain);
             b.held.map(|h| h.stamp().clone())
         }
         From::Points(rgba, size) => {
             let rgba = rgba.into();
-            Stamp::new(&Image { size, rgba }, all).map(Rc::new)
+            let image = Image { size, rgba };
+            let stamp = Stamp::new(&image, all).map(Rc::new);
+            plain = Some(image);
+            stamp
         }
         From::Node(n) => pixels::stamp(vm, n, scale).map(|(stamp, of_others)| {
             foreign = of_others;
@@ -270,13 +283,25 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
             // No more of it is read than is kept.
             let need = [0, 1].map(|i| (all[i] * scale[i].min(1.0)).ceil() as u32);
             let image = pictures::of_file(vm, file.get(), Canvas::most(need))?;
-            Stamp::new(&image, all).map(Rc::new)
+            let stamp = Stamp::new(&image, all).map(Rc::new);
+            plain = Some(image);
+            stamp
         }
     };
+    // One that is another size has to be made anew, and is multiplied then.
+    let is_same = |i: &Image| how.plain && how.part.is_none() && out == size && i.size == size;
+    let is_clear = |i: &Image| i.each() == Some(4) && i.rgba.chunks_exact(4).any(|p| p[3] < 255);
+    let mut plain = plain.filter(|i| is_same(i) && is_clear(i));
+    if let Some(i) = plain.as_mut().filter(|_| how.turned) {
+        let line = i.size[0] as usize * 4;
+        let lines = i.rgba.chunks_exact(line).rev().flatten();
+        i.rgba = lines.copied().collect::<Vec<u8>>().into();
+    }
     let blank = Bits {
         size: out,
         held: None,
         foreign,
+        plain: None,
     };
     let Some(stamp) = stamp else {
         return Some(blank);
@@ -309,9 +334,14 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
             Rc::new(c.into_stamp())
         }
     };
-    page(vm).charge(stamp.bytes());
+    let more = plain.as_ref().map_or(0, |i| i.rgba.len());
+    page(vm).charge(stamp.bytes() + more);
     let held = Some(pixels::hold(vm, stamp));
-    Some(Bits { held, ..blank })
+    Some(Bits {
+        held,
+        plain,
+        ..blank
+    })
 }
 
 #[cfg(test)]
