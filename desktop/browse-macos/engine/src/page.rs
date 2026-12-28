@@ -56,7 +56,7 @@ const LONGEST: Duration = Duration::from_secs(10);
 /// A script is put aside after so long, for whoever scrolls or clicks.
 const SLICE: Duration = Duration::from_millis(30);
 /// Time between two frames that nobody asked for while a page loads.
-const LOADING: Duration = Duration::from_millis(400);
+const LOADING: Duration = Duration::from_millis(100);
 /// Scripts that are due go before the painter for no longer than this.
 const HOLDS: Duration = Duration::from_millis(4);
 const MOVING: Duration = Duration::from_micros(16_667);
@@ -70,6 +70,9 @@ const READY: u8 = 1;
 struct Desk {
     from: Receiver<Msg>,
     came: VecDeque<(u64, Arrival)>,
+    /// More of the page itself, and whether there will be none after that.
+    text: VecDeque<Vec<u8>>,
+    is_whole: bool,
     ui: VecDeque<Msg>,
     open: HashSet<u64>,
     jar: Jar,
@@ -115,6 +118,12 @@ impl Desk {
                     self.came.push_back((id, Arrival::Failed(m.text(1))));
                 }
             }
+            b'p' if !self.is_whole => {
+                let mut m = m;
+                self.text.extend(m.fields.drain(..).next());
+            }
+            b'p' => {}
+            b'e' => self.is_whole = true,
             OVER => std::process::exit(0),
             // It has done what it is for: nobody waits any more.
             READY => {}
@@ -396,7 +405,9 @@ pub fn run() {
 fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
     let Ok(first) = from.recv() else { return };
     let begun = Instant::now();
-    let is_hidden = first.pairs(7).iter().any(|h| h.0 == crate::broker::HIDDEN);
+    let has = |name: &str| first.pairs(7).iter().any(|h| h.0 == name);
+    let is_hidden = has(crate::broker::HIDDEN);
+    let goes_on = has(crate::broker::GOES_ON);
     crate::haste::is_looked_at(!is_hidden);
     let (w, h, scale): (u32, u32, f64) = (first.get(0), first.get(1), first.get(2));
     let (w, h) = (w.clamp(200, 6000), h.clamp(200, 6000));
@@ -404,6 +415,8 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
     let desk = Rc::new(RefCell::new(Desk {
         from,
         came: VecDeque::new(),
+        text: VecDeque::new(),
+        is_whole: !goes_on,
         ui: VecDeque::new(),
         open: HashSet::new(),
         jar: Jar::read(&first.text(6)),
@@ -526,13 +539,24 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
     };
     let before = used();
     v.p.read_bytes(first.bytes(5));
-    v.p.end();
+    if !goes_on {
+        v.p.end();
+    }
     v.numbers.scripts += used() - before;
     v.tell_loading(true);
     let mut loading = true;
+    let mut is_read = !goes_on;
     loop {
         v.hears();
         let before = used();
+        let more = std::mem::take(&mut v.desk.borrow_mut().text);
+        for bytes in more {
+            v.p.read_bytes(&bytes);
+        }
+        if !is_read && v.desk.borrow().is_whole {
+            is_read = true;
+            v.p.end();
+        }
         // What moves has a clock of its own, so this waits for the next of it.
         let status = v.p.step(Duration::from_millis(10));
         let took = used() - before;
@@ -565,7 +589,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         if all.loaded && v.numbers.loaded == 0.0 {
             v.numbers.loaded = begun.elapsed().as_secs_f64();
         }
-        let quiet = rests || matches!(status, Status::Idle | Status::Stopped);
+        let quiet = is_read && (rests || matches!(status, Status::Idle | Status::Stopped));
         if loading && quiet && v.shown {
             loading = false;
             v.numbers.rest = begun.elapsed().as_secs_f64();
@@ -575,6 +599,8 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         let mut desk = v.desk.borrow_mut();
         if !desk.ui.is_empty()
             || !desk.came.is_empty()
+            || !desk.text.is_empty()
+            || desk.is_whole != is_read
             || v.touched
             || (v.moved && !v.photos.holds())
             || v.tiles.has_more()
@@ -1215,6 +1241,8 @@ fn what_the_window_hands_a_form_reaches_it_and_not_the_cookies() {
     let mut desk = Desk {
         from: std::sync::mpsc::channel().1,
         came: VecDeque::new(),
+        text: VecDeque::new(),
+        is_whole: true,
         ui: VecDeque::new(),
         open: HashSet::new(),
         jar: Jar::new(),

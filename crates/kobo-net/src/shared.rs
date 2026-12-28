@@ -882,6 +882,7 @@ impl<'a> Errand<'a> {
         }
         let mut inner = self.line.inner();
         let mut context = Context::from_waker(&self.waker);
+        let mut told = 0;
         loop {
             match body.poll_data(&mut context) {
                 Poll::Ready(Some(Ok(piece))) => {
@@ -903,6 +904,14 @@ impl<'a> Errand<'a> {
                     return Err(Lost::Real(TaskError::Unreachable));
                 }
                 Poll::Pending => {}
+            }
+            if answer.len() > told && method.is_heard() {
+                told = answer.len();
+                // Nobody else has to wait while that is made use of.
+                drop(inner);
+                method.hears(&answer).map_err(Lost::Real)?;
+                inner = self.line.inner();
+                continue;
             }
             // Room for more is only announced when this has run, and running
             // it may bring more, which must not be waited for at the socket.

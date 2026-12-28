@@ -52,6 +52,9 @@ pub const WITHOUT_ADS: &str = ":without-ads";
 pub const STILL: &str = ":still";
 /// And that nobody sees it yet.
 pub const HIDDEN: &str = ":hidden";
+/// Nor of this: what stands here of the page is its beginning. The rest comes in
+/// letters `p`, and `e` says that there is no more.
+pub const GOES_ON: &str = ":goes-on";
 /// Pairs of what a site keeps in one message, of which each is two fields.
 const PAIRS: usize = 1000;
 const DOCUMENT: u64 = u64::MAX;
@@ -238,6 +241,8 @@ struct Flight {
     key: Option<Key>,
     /// It asks whether the answer that is kept is still the same.
     whether: bool,
+    /// It is a page that is being shown while the rest of it comes.
+    is_shown: bool,
     /// It went out before everything that sites had left was cleared, so
     /// nothing that comes with its answer is kept.
     is_past: bool,
@@ -677,6 +682,12 @@ impl Broker {
                 let out = self.flights.values();
                 let out = out.filter(|f| f.tab == tab && f.id != DOCUMENT && !f.request.report);
                 asked.extend(out.map(|f| (f.page, f.id)));
+                // What has come of a page is all that there will be of it.
+                for f in self.flights.values().filter(|f| f.tab == tab && f.is_shown) {
+                    if let Some((_, p)) = self.pages.get(&f.page) {
+                        let _ = p.to.send(Msg::new(b'e', tab).with("stopped"));
+                    }
+                }
                 self.call_off(|f| f.tab == tab && !f.request.report);
                 for (page, id) in asked {
                     if let Some((_, p)) = self.pages.get(&page) {
@@ -770,6 +781,7 @@ impl Broker {
             since: Instant::now(),
             key: None,
             whether: false,
+            is_shown: false,
             is_past: false,
         });
     }
@@ -835,7 +847,11 @@ impl Broker {
         }
         self.counter += 1;
         let is_opened = f.id == DOCUMENT && f.request.method == "GET";
-        let whose = if is_opened { crate::fetch::OPENED } else { 0 };
+        let whose = match is_opened {
+            true if self.as_text.contains(&f.page) => crate::fetch::OPENED_WHOLE,
+            true => crate::fetch::OPENED,
+            false => 0,
+        };
         let mut m = Msg::new(b'R', whose)
             .num(self.counter)
             .with(&*f.request.method)
@@ -1010,16 +1026,20 @@ impl Broker {
         if matches!(m.kind, b'(' | b'<') {
             return self.line_news(m);
         }
+        if matches!(m.kind, b'p' | b'e') {
+            return self.page_goes_on(&m);
+        }
         let Some(mut f) = self.flights.remove(&m.get(0)) else {
             return self.more();
         };
         let is_shared = m.text(1) == "1";
-        if m.kind == b'H' || is_shared {
+        let is_answer = matches!(m.kind, b'H' | b'h');
+        if is_answer || is_shared {
             self.heard.insert(f.url.hostname(), is_shared);
         } else {
             self.heard.remove(&f.url.hostname());
         }
-        if m.kind != b'H' {
+        if !is_answer {
             let why = m.text(2);
             if f.id == DOCUMENT && why == "TooLarge" && f.request.method == "GET" {
                 // Too much for a page, so it is something to keep.
@@ -1096,7 +1116,18 @@ impl Broker {
             t.bytes += m.bytes(3).len();
         }
         if f.id == DOCUMENT {
+            if m.kind == b'h' {
+                headers.push((GOES_ON.into(), "1".into()));
+            }
             self.show(f.tab, f.page, &f.url.href(), status, m.bytes(3), headers);
+            // It keeps its place among what is under way, and is called off with
+            // the page.
+            if m.kind == b'h' && self.pages.contains_key(&f.page) {
+                f.is_shown = true;
+                self.flights.insert(m.get(0), f);
+            } else if m.kind == b'h' {
+                let _ = self.net.send(Msg::new(b'K', 0).num(m.text(0)));
+            }
         } else {
             // Where a server leads on may be somewhere else the next time.
             if let Some(mut key) = f.key.take().filter(|_| f.hops == 0) {
@@ -1132,6 +1163,25 @@ impl Broker {
             }
         }
         self.more();
+    }
+
+    /// More of a page that is shown already, or its end.
+    fn page_goes_on(&mut self, m: &Msg) {
+        let number = m.get(0);
+        let Some(f) = self.flights.get(&number) else {
+            return;
+        };
+        let (tab, page) = (f.tab, f.page);
+        if let Some(t) = self.tabs.get_mut(&tab) {
+            t.bytes += m.bytes(1).len();
+        }
+        if let Some((_, p)) = self.pages.get(&page) {
+            let _ = p.to.send(Msg::new(m.kind, tab).with(m.bytes(1)));
+        }
+        if m.kind == b'e' {
+            self.flights.remove(&number);
+            self.more();
+        }
     }
 
     /// What was asked for is no page, so the tab keeps the one it has.
@@ -1732,6 +1782,7 @@ impl Broker {
                 since: Instant::now(),
                 key,
                 whether,
+                is_shown: false,
                 is_past: false,
             });
         }
@@ -2384,6 +2435,55 @@ mod tests {
         b.window(Msg::new(b'X', 1));
         let ended = hears.try_iter().filter(|m| m.kind == b'X').count();
         assert_eq!(ended, WITH_ONE_HOST + 1);
+    }
+
+    /// A page of the first tab that is shown, and of which more is to come.
+    fn comes(b: &mut Broker) -> std::sync::mpsc::Receiver<Msg> {
+        let request = Request::by_hand("https://front.example/");
+        let f = Flight {
+            tab: 1,
+            page: 1,
+            id: DOCUMENT,
+            url: Url::parse(&request.url, None).unwrap(),
+            why: request.why(),
+            request,
+            hops: 0,
+            far: 0,
+            since: Instant::now(),
+            key: None,
+            whether: false,
+            is_shown: true,
+            is_past: false,
+        };
+        b.flights.insert(7, f);
+        told(b)
+    }
+    #[test]
+    fn a_page_gets_the_rest_of_itself_as_it_comes_and_hears_of_its_end() {
+        let (mut b, _net) = broker();
+        let hears = comes(&mut b);
+        b.answer(Msg::new(b'p', 0).num(7).with("<p>one"));
+        b.answer(Msg::new(b'p', 0).num(7).with("<p>two"));
+        b.answer(Msg::new(b'e', 0).num(7));
+        // Nobody is waiting for this one any more.
+        b.answer(Msg::new(b'p', 0).num(7).with("<p>late"));
+        let all: Vec<_> = hears.try_iter().map(|m| (m.kind, m.text(0))).collect();
+        let is = [(b'p', "<p>one"), (b'p', "<p>two"), (b'e', "")];
+        assert_eq!(all, is.map(|m| (m.0, m.1.to_string())));
+        assert!(b.flights.is_empty());
+        assert_eq!(b.tabs[&1].bytes, 12);
+    }
+    #[test]
+    fn who_stops_or_leaves_a_page_that_still_comes_gets_no_more_of_it() {
+        let (mut b, said) = broker();
+        let hears = comes(&mut b);
+        b.window(Msg::new(b'X', 1));
+        assert_eq!(hears.try_iter().map(|m| m.kind).collect::<Vec<_>>(), [b'e']);
+        assert_eq!(sent(&said).1, [7]);
+        let _hears = comes(&mut b);
+        b.window(Msg::new(b'x', 1));
+        assert_eq!(sent(&said).1, [7]);
+        assert!(b.flights.is_empty());
     }
 
     #[test]

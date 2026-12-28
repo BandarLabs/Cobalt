@@ -449,6 +449,8 @@ pub struct Exchange<'a> {
     pub(crate) sign_in: Option<SignedIn<'a>>,
     pub(crate) body: Sending<'a>,
     pub(crate) wanted: Option<Wanted>,
+    /// Told of the answer as far as it is here, each time more of it is.
+    pub(crate) hears: Option<&'a dyn Fn(&[u8]) -> Result<(), TaskError>>,
 }
 
 /// By hand for the same reason as that of [`Asking`].
@@ -469,6 +471,7 @@ impl<'a> From<Asking<'a>> for Exchange<'a> {
             sign_in: None,
             body: Sending::Text,
             wanted: None,
+            hears: None,
         }
     }
 }
@@ -685,7 +688,7 @@ fn is_field(name: &str, value: &[u8]) -> bool {
 }
 
 /// Everything of a framed answer that stands before the body.
-fn front(
+pub(crate) fn front(
     status: u16,
     address: &str,
     headers: &[httparse::Header<'_>],

@@ -5,13 +5,15 @@
 //!      id of one whose answer nobody wants any more.
 //! Out: `H` id, shared, status, body, then names and values; or `X` id,
 //!      shared, why not. `shared` is 1 when the host takes any number of
-//!      requests over one connection.
+//!      requests over one connection. A page comes piece by piece: `h` like
+//!      `H` with an empty body, `p` id, bytes, and `e` id, why it ended early
+//!      if it did.
 //!
 //! What stays open for a page is in [`crate::lines`].
 
 use crate::lines::Lines;
 use crate::wire::Msg;
-use kobo_net::{exchange_framed, Asking, Exchange, Exchanged, SignIn, Verb};
+use kobo_net::{exchange_arriving, Asking, Exchange, Exchanged, Piece, SignIn, Verb};
 use std::collections::HashMap;
 use std::io::{stdin, stdout, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +24,8 @@ const LARGEST: u32 = 48 << 20;
 
 /// The number of the tab in a request for what somebody opens in one.
 pub const OPENED: u32 = 1;
+/// The same where the page is of use only as a whole, as for its source.
+pub const OPENED_WHOLE: u32 = 2;
 /// A file that is shorter is here before anybody looks for it.
 const SHORT: u64 = 4 << 20;
 /// Whether an answer with this head is shown in a tab, or is here at once. It
@@ -41,6 +45,19 @@ fn is_for_a_page(head: &[u8]) -> bool {
     let is_shown = crate::broker::may_be_shown(kind) && !is_kept;
     let is_short = of("content-length").parse().is_ok_and(|n: u64| n < SHORT);
     !status.is_some_and(|s| s.starts_with('2')) || is_shown || is_short
+}
+
+/// Whether this is a page that can be shown while it comes.
+fn is_shown_early(head: &Exchanged<'_>) -> bool {
+    let of = |name: &str| {
+        let value = String::from_utf8_lossy(head.header(name).unwrap_or(b"")).into_owned();
+        value.trim().to_ascii_lowercase()
+    };
+    let kind = of("content-type");
+    let kind = kind.split(';').next().unwrap_or("").trim();
+    matches!(kind, "text/html" | "application/xhtml+xml")
+        && !(300..400).contains(&head.status)
+        && !of("content-disposition").starts_with("attachment")
 }
 
 /// Files and connections that may be open at once. A program that is started
@@ -80,14 +97,16 @@ pub fn run() {
         std::thread::spawn(move || {
             let answer = exchange(&m, &stop);
             let shared = u8::from(is_shared(&m.text(2)));
-            let answer = answer.map_or_else(
-                |why| Msg::new(b'X', 0).num(id).num(shared).with(why),
-                |answer| {
+            let answer = match answer {
+                Ok(Some(answer)) => {
                     let mut out = Msg::new(b'H', 0).num(id).num(shared);
                     out.fields.extend(answer);
                     out
-                },
-            );
+                }
+                Ok(None) => Msg::new(b'e', 0).num(id),
+                Err((true, why)) => Msg::new(b'e', 0).num(id).with(why),
+                Err((false, why)) => Msg::new(b'X', 0).num(id).num(shared).with(why),
+            };
             under_way
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -129,7 +148,28 @@ fn framed(method: &str, url: &str, headers: &[(String, String)]) -> Result<Strin
 }
 
 /// Status, body, and names and values of headers.
-fn exchange(m: &Msg, stop: &AtomicBool) -> Result<Vec<Vec<u8>>, String> {
+fn fields(answer: &Exchanged<'_>) -> Vec<Vec<u8>> {
+    let mut out = vec![answer.status.to_string().into_bytes(), answer.body.to_vec()];
+    for (name, value) in &answer.headers {
+        // Each byte of a header is a character to the engine.
+        let value: String = value.iter().map(|&b| char::from(b)).collect();
+        out.extend([name.as_bytes().to_vec(), value.into_bytes()]);
+    }
+    out
+}
+
+/// The answer, or nothing when it was sent on as it came. An error says whether
+/// a part of it was.
+fn exchange(m: &Msg, stop: &AtomicBool) -> Result<Option<Vec<Vec<u8>>>, (bool, String)> {
+    let mut has_begun = false;
+    let done = exchange_with(m, stop, &mut has_begun);
+    done.map_err(|why| (has_begun, why))
+}
+fn exchange_with(
+    m: &Msg,
+    stop: &AtomicBool,
+    has_begun: &mut bool,
+) -> Result<Option<Vec<Vec<u8>>>, String> {
     let (method, url) = (m.text(1), m.text(2));
     let headers = m.pairs(4);
     let framed = framed(&method, &url, &headers)?;
@@ -140,19 +180,31 @@ fn exchange(m: &Msg, stop: &AtomicBool) -> Result<Vec<Vec<u8>>, String> {
     }
     // Of what somebody opens only the head is read where it is a file that takes
     // a while. The window fetches that one, and shows how far it is.
-    if m.tab == OPENED {
+    if matches!(m.tab, OPENED | OPENED_WHOLE) {
         exchange = exchange.if_wanted(is_for_a_page);
     }
-    let framed =
-        exchange_framed(&url, &exchange, LARGEST, true, stop).map_err(|e| format!("{e:?}"))?;
+    let id: u64 = m.get(0);
+    let shared = || u8::from(is_shared(&url));
+    let mut listener = |piece: Piece<'_>| {
+        let out = match piece {
+            Piece::Head(head) if m.tab == OPENED && is_shown_early(head) => {
+                *has_begun = true;
+                let mut out = Msg::new(b'h', 0).num(id).num(shared());
+                out.fields.extend(fields(head));
+                out
+            }
+            Piece::Head(_) => return false,
+            Piece::Body(bytes) => Msg::new(b'p', 0).num(id).with(bytes),
+        };
+        let _ = out.send(&mut stdout().lock());
+        true
+    };
+    let framed = exchange_arriving(&url, exchange, LARGEST, stop, &mut listener);
+    let Some(framed) = framed.map_err(|e| format!("{e:?}"))? else {
+        return Ok(None);
+    };
     let answer = Exchanged::parse(&framed).ok_or("an answer nobody can read")?;
-    let mut out = vec![answer.status.to_string().into_bytes(), answer.body.to_vec()];
-    for (name, value) in &answer.headers {
-        // Each byte of a header is a character to the engine.
-        let value: String = value.iter().map(|&b| char::from(b)).collect();
-        out.extend([name.as_bytes().to_vec(), value.into_bytes()]);
-    }
-    Ok(out)
+    Ok(Some(fields(&answer)))
 }
 
 #[cfg(test)]
@@ -180,6 +232,22 @@ mod tests {
         assert!(is_for_a_page(
             b"HTTP/1.1 302 Found\r\ncontent-type: application/zip\r\n\r\n"
         ));
+    }
+    #[test]
+    fn a_page_is_shown_while_it_comes_but_no_file_and_no_way_onward() {
+        let is = |status: u16, headers: &[(&'static str, &'static [u8])]| {
+            is_shown_early(&Exchanged {
+                status,
+                address: "https://a.test/",
+                headers: headers.to_vec(),
+                body: b"",
+            })
+        };
+        let html = ("Content-Type", &b"Text/HTML; charset=utf-8"[..]);
+        assert!(is(200, &[html]) && is(404, &[html]));
+        assert!(!is(302, &[html]));
+        assert!(!is(200, &[html, ("content-disposition", b"Attachment")]));
+        assert!(!is(200, &[("content-type", b"application/pdf")]) && !is(200, &[]));
     }
     #[test]
     fn what_signs_somebody_in_is_sent_and_only_to_its_server() {

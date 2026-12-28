@@ -24,6 +24,7 @@
 //! requests and Kobo-specific TLS roots stay visible, while Rustls uses its
 //! maintained ring provider instead of an experimental provider.
 
+mod arriving;
 mod brotli;
 pub mod exchanged;
 #[cfg(debug_assertions)]
@@ -43,6 +44,8 @@ mod shared;
 pub mod sockets;
 mod upload;
 
+use arriving::Arriving;
+pub use arriving::{Listener, Piece};
 pub use exchanged::{Asking, Exchange, Exchanged, SignIn, Verb, Wanted};
 pub use lines::{LineStreamAction, LineStreamOwner, LineStreams, MAX_RETAINED_STREAMS};
 pub use refusal::Refusal;
@@ -1219,7 +1222,19 @@ impl Method<'_> {
         }
     }
 
-    /// What the application asked for in a frame, if this is one.
+    /// Tells whoever uses an answer while it comes what there is of it.
+    fn hears(&self, answer: &[u8]) -> Result<(), TaskError> {
+        match self {
+            Self::Framed(Exchange { hears: Some(h), .. }) => h(answer),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether there is anybody to tell.
+    fn is_heard(&self) -> bool {
+        matches!(self, Self::Framed(Exchange { hears: Some(_), .. }))
+    }
+
     /// Whether the body behind this head is wanted.
     fn wants(&self, head: &[u8]) -> bool {
         match self {
@@ -1228,6 +1243,7 @@ impl Method<'_> {
         }
     }
 
+    /// What the application asked for in a frame, if this is one.
     fn framed(&self) -> Option<Verb> {
         match self {
             Self::Framed(exchange) => Some(exchange.asking.verb),
@@ -1550,6 +1566,42 @@ pub fn exchange_framed(
         cancel,
     )?;
     exchanged::frame(response, exchange.asking.verb, url, max_bytes, whole)
+}
+
+/// The same for an answer that is used while it comes. `listener` hears of its
+/// head, and then of its body piece by piece. `None` once it has heard all, or
+/// the whole answer when it did not want that.
+///
+/// # Errors
+///
+/// As for [`exchange_framed`]. Some of the body may have been heard by then.
+pub fn exchange_arriving(
+    url: &str,
+    exchange: Exchange<'_>,
+    max_bytes: u32,
+    cancel: &AtomicBool,
+    listener: &mut Listener<'_>,
+) -> Result<Option<Vec<u8>>, TaskError> {
+    if !exchange.may_go_to(url) {
+        return Err(TaskError::Denied);
+    }
+    let verb = exchange.asking.verb;
+    let mut listener = |piece: Piece<'_>| listener(piece);
+    let arriving = RefCell::new(Arriving::new(&mut listener, url, max_bytes));
+    let hears = |answer: &[u8]| arriving.borrow_mut().hear(answer);
+    let exchange = Exchange {
+        hears: Some(&hears),
+        ..exchange
+    };
+    let method = Method::Framed(&exchange);
+    let response = request(&parse(url)?, &method, max_bytes, Reach::NotHome, cancel)?;
+    // One that came all at once was over before anybody was told.
+    hears(&response)?;
+    if arriving.borrow().has_begun() {
+        arriving.borrow().end()?;
+        return Ok(None);
+    }
+    exchanged::frame(response, verb, url, max_bytes, true).map(Some)
 }
 
 #[allow(
@@ -3077,6 +3129,9 @@ fn exchange(
             }
         }
         framing.reserve(&mut response, ceiling)?;
+        if is_looked_at {
+            method.hears(&response).map_err(Failed::Real)?;
+        }
         match tls.read(&mut buffer) {
             // The far end hung up. If it had already sent a whole response
             // the loop above would have returned, so this is either a
@@ -3298,7 +3353,7 @@ fn stays_open(response: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::public;
 
     #[test]
@@ -4505,7 +4560,7 @@ mod tests {
     }
 
     /// A gzip member carrying `content`, as a server would send one.
-    fn gzipped(content: &[u8]) -> Vec<u8> {
+    pub(crate) fn gzipped(content: &[u8]) -> Vec<u8> {
         let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
         out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(content, 6));
         out.extend_from_slice(&[0; 8]);

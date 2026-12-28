@@ -7,7 +7,7 @@ use h2::server::{self, SendResponse};
 use h2::{Reason, RecvStream, SendStream};
 use http::{Request, Response};
 use kobo_net::exchanged::REQUEST_TYPE;
-use kobo_net::{Asking, Exchanged, RequestOptions, Verb, WriteMethod};
+use kobo_net::{Asking, Exchanged, Piece, RequestOptions, Verb, WriteMethod};
 use kobo_protocol::TaskError;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -712,6 +712,40 @@ fn an_answer_whose_head_is_not_wanted_is_called_off() {
     assert!(ask("/plain/20000").is_ok());
     assert_eq!(seen.connections(), 1);
     assert_eq!(seen.called_off.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_answer_is_heard_piece_by_piece_or_comes_whole_as_its_listener_likes() {
+    let (_turn, seen) = server();
+    let ask = |path: &str, wants: bool| {
+        let get = Asking {
+            verb: Verb::Get,
+            headers: Vec::new(),
+            body: "",
+        };
+        let mut heard = Vec::new();
+        let mut listener = |piece: Piece<'_>| {
+            if let Piece::Body(more) = piece {
+                heard.push(more.to_vec());
+            }
+            wants
+        };
+        let url = format!("https://localhost{path}");
+        let never = AtomicBool::new(false);
+        let whole =
+            kobo_net::exchange_arriving(&url, get.into(), 8 << 20, &never, &mut listener).unwrap();
+        (heard, whole)
+    };
+    for path in ["/announced/300000", "/brotli/300000", "/plain/300000"] {
+        let (heard, whole) = ask(path, true);
+        assert!(whole.is_none() && heard.len() > 1, "{path} {}", heard.len());
+        assert!(heard.concat() == content("/300000"), "{path}");
+        let (heard, whole) = ask(path, false);
+        assert!(heard.is_empty());
+        let whole = whole.unwrap();
+        assert!(Exchanged::parse(&whole).unwrap().body == content("/300000"));
+    }
+    assert_eq!(seen.connections(), 1);
 }
 
 #[test]

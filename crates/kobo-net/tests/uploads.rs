@@ -2,7 +2,8 @@
 //! the owner has typed for a site, against real servers.
 
 use kobo_net::{
-    exchange_framed, trust_owner_root, Asking, Exchange, Exchanged, Reply, SignIn, Upload, Verb,
+    exchange_framed, trust_owner_root, Asking, Exchange, Exchanged, Piece, Reply, SignIn, Upload,
+    Verb,
 };
 use kobo_protocol::TaskError;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -340,4 +341,43 @@ fn an_answer_whose_head_is_not_wanted_is_left_at_once() {
     });
     assert_eq!(send(&url, &exchange), Err(TaskError::TooLarge));
     assert_eq!(server.join().unwrap(), 0);
+}
+
+#[test]
+fn a_page_is_heard_of_while_its_server_still_works_on_the_rest() {
+    let (go_on, waits) = std::sync::mpsc::channel::<()>();
+    let (url, server) = serve(move |mut stream| {
+        let _ = head(&mut stream);
+        say(
+            &mut stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\
+             Transfer-Encoding: chunked\r\n\r\n5\r\n<h1>T\r\n",
+        );
+        // Without the first part nobody would ever ask for the second.
+        let asked = waits.recv_timeout(Duration::from_secs(5)).is_ok();
+        say(&mut stream, "2\r\nop\r\n0\r\n\r\n");
+        asked
+    });
+    let get = Asking {
+        verb: Verb::Get,
+        headers: Vec::new(),
+        body: "",
+    };
+    let mut heard = Vec::new();
+    let mut listener = |piece: Piece<'_>| {
+        match piece {
+            Piece::Head(head) => assert_eq!(head.header("content-type"), Some(&b"text/html"[..])),
+            Piece::Body(more) => {
+                heard.extend_from_slice(more);
+                let _ = go_on.send(());
+            }
+        }
+        true
+    };
+    let never = AtomicBool::new(false);
+    let exchange = Exchange::from(get);
+    let whole = kobo_net::exchange_arriving(&url, exchange, 4096, &never, &mut listener);
+    assert_eq!(whole, Ok(None));
+    assert_eq!(heard, b"<h1>Top");
+    assert!(server.join().unwrap());
 }
