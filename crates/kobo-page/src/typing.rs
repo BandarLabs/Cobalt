@@ -389,7 +389,7 @@ fn default(vm: &mut Vm, key: &Key, first: NodeId) -> Res<()> {
     let shift = mods(vm).shift;
     match &*key.key {
         "Tab" => focus::tab(vm, shift).map(|_| ()),
-        "Escape" => crate::dialog::close_last(vm).map(|_| ()),
+        "Escape" => crate::closing::close_last(vm).map(|_| ()),
         "Enter" if clicks(page(vm), n, false) => synthetic_click(vm, n, true).map(|_| ()),
         // The button must have had the key from the beginning.
         " " if clicks(page(vm), n, true) => {

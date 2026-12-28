@@ -93,6 +93,8 @@ pub struct Ui {
     clicking: HashSet<NodeId>,
     /// The element that Space went down on, which is clicked when it comes up.
     pub space_on: Option<NodeId>,
+    /// The touch that a page has kept something open by. It does so once.
+    asked: HashMap<Option<NodeId>, Instant>,
     /// How large all of the page is, as far as the program said.
     pub page_size: (f64, f64),
     /// The page changed under a pointer that did not move.
@@ -121,6 +123,7 @@ impl Default for Ui {
             touched: HashMap::new(),
             clicking: HashSet::new(),
             space_on: None,
+            asked: HashMap::new(),
             page_size: (0.0, 0.0),
             stirred: false,
             clipboard: Default::default(),
@@ -207,6 +210,21 @@ pub fn touch_now(vm: &mut Vm) {
     let p = page(vm);
     let (now, top) = (p.tasks.now(), top(p));
     p.part::<Ui>().touched.insert(top, now);
+    crate::closing::touched(vm);
+}
+/// Whether there was a touch since the page last kept something open that the
+/// person wanted closed.
+pub fn is_unasked(p: &mut Page) -> bool {
+    let top = top(p);
+    let ui = p.part::<Ui>();
+    ui.touched.contains_key(&top) && ui.touched.get(&top) != ui.asked.get(&top)
+}
+pub fn asked(p: &mut Page) {
+    let top = top(p);
+    let ui = p.part::<Ui>();
+    if let Some(&t) = ui.touched.get(&top) {
+        ui.asked.insert(top, t);
+    }
 }
 /// What is under a mouse, for `:hover`, and what is being pressed, for
 /// `:active`. All around them count too.

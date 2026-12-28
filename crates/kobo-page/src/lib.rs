@@ -139,6 +139,7 @@ pub use live::{Cut, LivePage, Loading, Options, Status};
 pub mod animation;
 pub mod canvas;
 pub mod choice;
+mod closing;
 pub mod color;
 pub mod cues;
 pub mod dates;
