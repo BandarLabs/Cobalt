@@ -10,6 +10,7 @@ publish = false
 png = "0.18.1"
 jpeg-decoder = { version = "0.3.2", default-features = false }
 resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"], optional = true }
+kobo-svg = { path = "../kobo-svg", optional = true }
 kobo-text = { path = "../kobo-text", optional = true }
 kobo-html = { path = "../kobo-html", optional = true }
 kobo-net = { path = "../kobo-net" }
@@ -26,7 +27,7 @@ kobo-ui = { path = "../kobo-ui" }
 # of text they are written as. Optional because the KaTeX faces and the
 # rasteriser behind it are some three megabytes, which only a reader of papers
 # has any use for.
-raster = ["kobo-doc/raster", "dep:resvg", "dep:kobo-text", "dep:kobo-html"]
+raster = ["kobo-doc/raster", "dep:resvg", "dep:kobo-svg", "dep:kobo-text", "dep:kobo-html"]
 
 [lints]
 workspace = true

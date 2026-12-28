@@ -596,9 +596,11 @@ extension Questions {
         let (alert, field) = renaming(name)
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         alert.beginSheetModal(for: window) { response in
-            let new = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard response == .alertFirstButtonReturn, !new.isEmpty, new != name else { return }
-            Task { await store.rename(saved: name, to: new) }
+            Task { @MainActor in
+                let new = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard response == .alertFirstButtonReturn, !new.isEmpty, new != name else { return }
+                await store.rename(saved: name, to: new)
+            }
         }
     }
 

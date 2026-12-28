@@ -247,6 +247,9 @@ pub enum Chrome {
     Note,
     /// The field the words to find are typed into.
     Find,
+    /// Where a link to the web leads, under the words that make it, and a way
+    /// to open it.
+    Visit,
     /// Where those words are in the book, each place a way to it.
     Found,
     /// The stepper through the book and the digits of a page, for going
@@ -647,6 +650,14 @@ pub mod action {
     /// One internal link target, distinct from a TOC/mark jump because it
     /// records an origin that Back can return to.
     pub const LINK: &str = "reader-link-";
+    /// One link to the web, suffixed with its address, for an application
+    /// that follows them itself. See [`super::Reader::visit`].
+    pub const VISIT: &str = "reader-visit-";
+    /// Opens the link whose address is being shown.
+    pub const OPEN: &str = "reader-open";
+    /// Puts the page being read among the owner's books. The application
+    /// answers this one itself.
+    pub const KEEP: &str = "reader-keep";
     /// Turns a list drawn over the book (the contents, the notes, the links
     /// on a page) back a page.
     pub const LIST_BACK: &str = "reader-list-back";
@@ -822,8 +833,24 @@ pub struct Reader {
     /// Whether a held word may be drawn out into a highlight; see
     /// [`Reader::offer_sweeps`].
     offers_sweeps: bool,
+    /// Whether what somebody marks here is kept; see
+    /// [`Reader::offer_marks`].
+    offers_marks: bool,
+    /// What following a link to the web is called, when that is the
+    /// application's to do; see [`Reader::offer_visits`].
+    visits: Option<&'static str>,
+    /// The address of the link that was pressed, while it is being shown.
+    visiting: Option<String>,
+    /// The same destinations as on the page, including relative links.
+    /// Built only for apps that follow links themselves.
+    visit_targets: std::sync::OnceLock<BTreeMap<kobo_ui::ActionId, String>>,
+    /// Whether the page can be put among the owner's books; see
+    /// [`Reader::offer_keep`].
+    offers_keep: bool,
     /// Only the public article address, never an app's API endpoint.
     web_source: Option<String>,
+    /// For a book that is only shown and could be kept: whether it is.
+    kept: Option<bool>,
     /// The word a finger is being held to account for, while its screen is up.
     word: Option<word::Held>,
     /// The field a note on that word is typed into.
@@ -873,6 +900,28 @@ impl Reader {
         reader
     }
 
+    /// Lays a document out from its start as far as the saved place, and
+    /// leaves the rest to [`Self::advance_layout`].
+    ///
+    /// [`Self::open_incremental`] starts at the place instead, which is what a
+    /// long novel left near its end needs: laying out everything before it is
+    /// most of the book. The page it cuts there is cut again once the pages
+    /// before it are known, and in a book that happens once. A paper takes in
+    /// its formulas a batch at a time as they are typeset, and starting at the
+    /// place for each would move the words under the reader after every one.
+    #[must_use]
+    pub fn open_to_place(
+        document: Document,
+        memory: Memory,
+        panel: &DisplayMetrics,
+        pictures: BTreeMap<String, kobo_ui::TilePicture>,
+    ) -> Self {
+        let mut reader = Self::unmeasured(document, memory, panel, pictures);
+        reader.in_steps = true;
+        reader.lay_out_again(panel);
+        reader
+    }
+
     fn unmeasured(
         document: Document,
         memory: Memory,
@@ -892,7 +941,13 @@ impl Reader {
             go_to: goto::GoTo::default(),
             offers_copy: false,
             offers_sweeps: false,
+            offers_marks: true,
+            visits: None,
+            visiting: None,
+            visit_targets: std::sync::OnceLock::new(),
+            offers_keep: false,
             web_source: None,
+            kept: None,
             word: None,
             note: kobo_sdk::keyboard::TextEntry::new(),
             line_ends: if document.is_epub {
@@ -1501,6 +1556,65 @@ impl Reader {
         }
     }
 
+    /// Turns to the page on which `words` are written, and says whether that
+    /// is another page than the one showing. `None` when they are nowhere in
+    /// the document.
+    ///
+    /// For a page followed from somewhere else, such as a computer's screen,
+    /// where the only thing both sides know about a place is what is written
+    /// there. The two seldom hold the paragraph letter for letter, since one
+    /// has a link or a note mark the other set apart, so fewer and fewer of
+    /// the opening words are tried until some are found. Never fewer than
+    /// four of a longer place, because three words are in most documents
+    /// twice. A place of three is tried as it is: it is a heading, and all
+    /// there was to see.
+    ///
+    /// Words written more than once are taken where they are nearest to the
+    /// block `near`: a refrain is the one beside the place being read, not
+    /// the first in the book.
+    ///
+    /// Unlike [`Self::follow`] this leaves no way back, because the reader
+    /// did not press anything to come here.
+    pub fn turn_to_words(
+        &mut self,
+        words: &str,
+        near: Locator,
+        panel: &DisplayMetrics,
+    ) -> Option<bool> {
+        let words: Vec<&str> = words.split_whitespace().collect();
+        let hit = [12, 7, 4]
+            .into_iter()
+            .filter(|most| *most == 4 || *most <= words.len())
+            .find_map(|most| {
+                let opening = words.get(..most.min(words.len()))?.join(" ");
+                self.search(&opening, MAX_SEARCH_RESULTS)
+                    .into_iter()
+                    .min_by_key(|hit| hit.at.abs_diff(near))
+            })?;
+        let page = self.page_holding_place(hit.at, hit.offset);
+        // While the document is still being laid out, a place on a page that
+        // is cut already is gone to there, under the title it stands under.
+        // Any other is laid out from, as a book opened at it would be.
+        let is_cut = page + 1 < self.pages.len()
+            && self.pages[0]
+                .first()
+                .is_some_and(|first| first.block <= hit.at);
+        if self.layout_pending() && !is_cut {
+            self.memory.at = hit.at;
+            self.memory.within = hit.offset;
+            self.panel = *panel;
+            self.start_layout();
+            return Some(true);
+        }
+        let moved = page != self.page;
+        if moved {
+            self.page = page;
+            self.found = None;
+            self.remember_position();
+        }
+        Some(moved)
+    }
+
     /// Goes to a linked/search result while preserving an exact logical way
     /// back. Page numbers are deliberately never stored here.
     pub fn follow(&mut self, block: Locator, panel: &DisplayMetrics) {
@@ -1933,6 +2047,12 @@ impl Reader {
         self.tell(BannerLevel::Attention, problem);
     }
 
+    /// Says what is being done, in a line at the foot of the page, until the
+    /// next thing the reader does.
+    pub fn say(&mut self, words: impl Into<String>) {
+        self.tell(BannerLevel::Info, words);
+    }
+
     /// Says something on the next repaint at `level`.
     fn tell(&mut self, level: BannerLevel, problem: impl Into<String>) {
         self.problem = Some(problem.into());
@@ -1965,8 +2085,95 @@ impl Reader {
         self.offers_sweeps = offered;
     }
 
+    /// Offers to keep a book that is gone once it is closed, or says that it
+    /// has been kept. Whoever opened it answers [`action::KEEP`] before it
+    /// reaches the reader, which has nowhere to put a book.
+    pub const fn offer_keeping(&mut self, kept: bool) {
+        self.kept = Some(kept);
+    }
+
+    /// Says whether bookmarks, highlights and notes may be made.
+    ///
+    /// They may unless this says otherwise. A page that is only passing
+    /// through, such as one followed from a computer's screen, is gone when
+    /// the next one comes, and a highlight made in it would go with it.
+    pub const fn offer_marks(&mut self, offered: bool) {
+        self.offers_marks = offered;
+    }
+
+    /// Says that links to the web are the application's to follow, and what
+    /// the button that does it says.
+    ///
+    /// A link pressed is ordinarily opened in the reader's own browser, and an
+    /// EPUB's are not offered at all, since a book is mostly read where there
+    /// is nothing to open them with. An application that has somewhere better
+    /// to take one says so here, and asks [`Reader::visit`] what was chosen.
+    ///
+    /// Pressing the words shows where they lead first. The sides of the page
+    /// turn it, and on a page thick with links about one turn in twenty lands
+    /// on one: that has to cost a tap beside the box and not the page.
+    pub const fn offer_visits(&mut self, label: Option<&'static str>) {
+        self.visits = label;
+    }
+
+    /// The address to open, when `action` chose one that is the application's
+    /// to follow.
+    #[must_use]
+    pub fn visit(&self, action: kobo_ui::ActionId) -> Option<&str> {
+        match self.chrome {
+            Chrome::Visit if action == kobo_sdk::action_id(action::OPEN) => {
+                self.visiting.as_deref()
+            }
+            // In the list the words are read before they are pressed.
+            Chrome::Links => self.pressed_link(action),
+            _ => None,
+        }
+    }
+
+    fn pressed_link(&self, action: kobo_ui::ActionId) -> Option<&str> {
+        self.visits?;
+        self.visit_targets
+            .get_or_init(|| {
+                self.every_link()
+                    .filter_map(|link| {
+                        let name = self.link_action(link)?;
+                        let target = name.strip_prefix(action::VISIT)?;
+                        Some((kobo_sdk::action_id(&name), target.to_owned()))
+                    })
+                    .collect()
+            })
+            .get(&action)
+            .map(String::as_str)
+    }
+
+    /// What pressing a link to the web opens, at its words: the address, and
+    /// the button.
+    fn visit_box(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        let address = self.visiting.as_deref().unwrap_or_default();
+        screen.popover(format!("{}{address}", action::VISIT), |panel| {
+            panel
+                .secondary(address_in_brief(address))
+                .button(action::OPEN, self.visits.unwrap_or_default())
+        })
+    }
+
+    /// Says whether the page can be put among the owner's books. The
+    /// application makes the copy, and answers [`action::KEEP`] itself.
+    pub const fn offer_keep(&mut self, offered: bool) {
+        self.offers_keep = offered;
+    }
+
+    /// Whether an action would make a mark where none are kept. A finger held
+    /// beside the words asks for the list of what can be marked, whether or
+    /// not the page has a control for it.
+    fn refuses(&self, name: &str) -> bool {
+        let marks = [action::BOOKMARK, action::MARKING, action::HIGHLIGHTS];
+        !self.offers_marks && (marks.contains(&name) || name.starts_with(action::MARK))
+    }
+
     /// Offer the original page under Links and resolve its relative anchors.
     pub fn set_web_source(&mut self, url: &str) {
+        self.visit_targets.take();
         self.web_source = kobo_sdk::is_web_url(url).then(|| url.to_owned());
     }
 
@@ -2052,6 +2259,7 @@ impl Reader {
                 self.set_chrome(next, panel);
                 Outcome::Repaint
             }
+            _ if self.refuses(name) => Outcome::Repaint,
             // Back to the book puts every panel away, the type panel too.
             action::BOOK
             | action::HIGHLIGHTS
@@ -2243,6 +2451,11 @@ impl Reader {
             self.return_from_link(panel);
             return Outcome::Save;
         }
+        if let Some(address) = self.pressed_link(action).map(str::to_owned) {
+            self.set_chrome(Chrome::Visit, panel);
+            self.visiting = Some(address);
+            return Outcome::Repaint;
+        }
         let mut names: Vec<String> = vec![
             action::FORWARD.into(),
             action::BACK.into(),
@@ -2382,6 +2595,7 @@ impl Reader {
             | Chrome::Hidden
             | Chrome::Word
             | Chrome::Selected
+            | Chrome::Visit
             | Chrome::Note
             | Chrome::Find
             | Chrome::Found
@@ -2598,6 +2812,7 @@ impl Reader {
                 screen.popover(action::SELECTED, |panel| self.selection_menu(panel))
             }
             Chrome::Word => screen.popover(action::SELECTED, |panel| self.definition_menu(panel)),
+            Chrome::Visit => self.visit_box(screen),
             _ => screen.popover(action::CONTROLS, |panel| self.controls_panel(panel)),
         }
         .build()
@@ -2681,22 +2896,32 @@ impl Reader {
 
         // Keep the names short enough to read alongside one another. The
         // shelf gives the icon and its name the same touch target.
-        let mut row = vec![(
-            action::BOOKMARK.to_owned(),
-            if self.is_bookmarked() {
-                "Bookmarked"
-            } else {
-                "Bookmark"
-            },
-            Glyph::Bookmark,
-        )];
-        if !self.markable().is_empty() {
-            row.push((action::MARKING.to_owned(), "Mark text", Glyph::Tag));
+        let mut row = Vec::new();
+        match self.kept {
+            Some(false) => row.push((action::KEEP.to_owned(), "Save article", Glyph::Download)),
+            Some(true) => row.push((action::KEEP.to_owned(), "In library", Glyph::Check)),
+            None => {}
+        }
+        if self.offers_marks {
+            row.push((
+                action::BOOKMARK.to_owned(),
+                if self.is_bookmarked() {
+                    "Bookmarked"
+                } else {
+                    "Bookmark"
+                },
+                Glyph::Bookmark,
+            ));
+            if !self.markable().is_empty() {
+                row.push((action::MARKING.to_owned(), "Mark text", Glyph::Tag));
+            }
         }
         // Offered only for a book that published its own contents. A button
         // that opens an empty list is a dead end somebody has to back out of,
-        // and the parts worked out from headings are not a contents list.
-        if !self.document.contents.is_empty() {
+        // and the parts worked out from headings are not a contents list. Nor
+        // is one with a single place in it, as an article has.
+        let is_article = self.kept.is_some() && self.document.contents.len() < 2;
+        if !self.document.contents.is_empty() && !is_article {
             row.push((action::CONTENTS.to_owned(), "Contents", Glyph::Book));
         }
         // Offered only where there is somewhere to go from, so the control
@@ -2705,7 +2930,12 @@ impl Reader {
         if !self.links_here().is_empty() {
             row.push((action::LINKS.to_owned(), "Links", Glyph::Globe));
         }
-        row.push((action::HIGHLIGHTS.to_owned(), "Saved", Glyph::Note));
+        if self.offers_marks {
+            row.push((action::HIGHLIGHTS.to_owned(), "Saved", Glyph::Note));
+        }
+        if self.offers_keep && self.kept.is_none() {
+            row.push((action::KEEP.to_owned(), "Save", Glyph::Download));
+        }
         // A lens, which is what every search anywhere is drawn as. The words
         // to look for are typed, so this is the one control here that leads
         // to a keyboard, and it says nothing until it has been asked.
@@ -2776,13 +3006,31 @@ impl Reader {
         }
     }
 
+    /// The links the document makes, with those that leave it where somebody
+    /// has said they can be followed.
+    fn every_link(&self) -> impl Iterator<Item = &kobo_doc::Link> {
+        let outside: &[kobo_doc::Link] = if self.visits.is_some() {
+            &self.document.outside
+        } else {
+            &[]
+        };
+        self.document.links.iter().chain(outside)
+    }
+
     fn link_action(&self, link: &kobo_doc::Link) -> Option<String> {
         if let Some(block) = self.document.destination(link) {
             return Some(format!("{}{block}", action::LINK));
         }
         let target = link.target.trim();
+        let action_for = |url: String| {
+            if self.visits.is_some() {
+                format!("{}{url}", action::VISIT)
+            } else {
+                url
+            }
+        };
         if kobo_sdk::is_web_url(target) {
-            return Some(target.to_owned());
+            return Some(action_for(target.to_owned()));
         }
         if target.is_empty() || target.starts_with('#') || target.contains('\\') {
             return None;
@@ -2793,30 +3041,26 @@ impl Reader {
             url.push('#');
             url.push_str(fragment);
         }
-        kobo_sdk::is_web_url(&url).then_some(url)
+        kobo_sdk::is_web_url(&url).then(|| action_for(url))
     }
 
     /// Where inside one paragraph the links are, and what each one answers.
     ///
-    /// Found by the words rather than by an offset, because a paragraph cut
-    /// across a page break arrives here as a piece of itself with its lines
-    /// rejoined, so an offset into the block would land in the wrong place or
-    /// off the end. A link whose words cannot be found in this piece -- cut in
-    /// half by the break, or rewritten by the parser -- is simply left out, and
-    /// the list under "Links on this page" still has it.
+    /// A link whose words cannot be found in this piece -- on the page after,
+    /// or rewritten by the parser -- is simply left out, and the list under
+    /// "Links on this page" still has it.
     fn links_in(&self, piece: &Piece) -> Vec<(String, usize, usize)> {
         let mut found: Vec<(String, usize, usize)> = Vec::new();
-        for link in &self.document.links {
+        for link in self.every_link() {
             if Locator::try_from(link.block) != Ok(piece.block) {
                 continue;
             }
             let Some(name) = self.link_action(link) else {
                 continue;
             };
-            let Some(start) = piece.text.find(&link.text) else {
+            let Some((start, end)) = words_of(link, piece) else {
                 continue;
             };
-            let end = start + link.text.len();
             // Two links over the same words would draw two underlines in the
             // same place and give the second one a target the first covers.
             if found.iter().any(|(_, from, to)| start < *to && *from < end) {
@@ -2843,7 +3087,7 @@ impl Reader {
         if let Some(url) = &self.web_source {
             found.push(("Open original in Browse".into(), url.clone()));
         }
-        for link in &self.document.links {
+        for link in self.every_link() {
             let Ok(at) = Locator::try_from(link.block) else {
                 continue;
             };
@@ -3326,6 +3570,56 @@ fn list_chrome(name: &str) -> Chrome {
     }
 }
 
+/// The part of `piece` that is the words of `link`.
+///
+/// By where the book says they are, when both that and where the piece begins
+/// are known. A paragraph cut by a page break may have the words on the other
+/// page, or half of them on each, and may say them a second time where they
+/// are no link at all. What was put together some other way is searched for
+/// the words, as whole words if there are any.
+fn words_of(link: &kobo_doc::Link, piece: &Piece) -> Option<(usize, usize)> {
+    let offset = piece
+        .source_offset
+        .and_then(|offset| usize::try_from(offset).ok());
+    if let (Some(at), Some(offset)) = (link.at, offset) {
+        let from = at.max(offset);
+        let to = (at + link.text.len()).min(offset + piece.text.len());
+        if from >= to {
+            return None;
+        }
+        let here = piece.text.get(from - offset..to - offset);
+        if here.is_some() && here == link.text.get(from - at..to - at) {
+            return Some((from - offset, to - offset));
+        }
+    }
+    let is_whole = |start: usize| {
+        let before = piece.text[..start].chars().next_back();
+        let after = piece.text[start + link.text.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    };
+    let mut places = piece.text.match_indices(&link.text).map(|(start, _)| start);
+    let start = places
+        .find(|start| is_whole(*start))
+        .or_else(|| piece.text.find(&link.text))?;
+    Some((start, start + link.text.len()))
+}
+
+/// An address as somebody would say it: without the scheme, and cut where it
+/// would run past a line.
+fn address_in_brief(address: &str) -> String {
+    const MOST: usize = 44;
+    let plain = address
+        .split_once("://")
+        .map_or(address, |(_, rest)| rest)
+        .trim_start_matches("www.")
+        .trim_end_matches('/');
+    if plain.chars().count() <= MOST {
+        return plain.to_owned();
+    }
+    let start: String = plain.chars().take(MOST).collect();
+    format!("{start}\u{2026}")
+}
+
 /// The block a `reader-mark-`, `reader-go-` or `reader-place-` action
 /// refers to.
 #[must_use]
@@ -3596,6 +3890,27 @@ impl Reader {
             self.set_chrome(Chrome::Controls, panel);
         }
         self.start_layout();
+    }
+
+    /// Reflow late formula and diagram sizes as far as the page being read.
+    ///
+    /// The pages up to this one are certain when it returns, so what is drawn
+    /// next stays where it is while the rest is counted.
+    ///
+    /// Somebody on the go-to screen is typing a page number against the count
+    /// in front of them. That count is kept true for them, at the price of
+    /// laying the whole document out at once.
+    pub fn set_pictures_to_place(
+        &mut self,
+        pictures: BTreeMap<String, kobo_ui::TilePicture>,
+        panel: &DisplayMetrics,
+    ) {
+        self.pictures = pictures;
+        if self.chrome == Chrome::GoTo {
+            self.repaginate(panel);
+        } else {
+            self.lay_out_again(panel);
+        }
     }
 
     /// Every picture the book refers to, in the order it refers to them.
@@ -4156,6 +4471,10 @@ struct Placing<'a> {
     /// The room the opening of the picture's caption takes under it, which
     /// has to be on the page the picture is on.
     caption: i32,
+    /// Whether the picture may be drawn smaller to stay on this page. Not
+    /// when it is mathematics, which is set to the size of the words and
+    /// would be the one line on the page in smaller, greyer type.
+    shrinks: bool,
 }
 
 /// A picture put off until the page has turned, with the captions under it.
@@ -4260,7 +4579,8 @@ fn place_picture(
         && *placing.used + placing.gap + placing.seam + height + placing.caption > area.height
     {
         let room = area.height - *placing.used - placing.gap - placing.seam - placing.caption;
-        if let Some((plate_mm, shrunk)) = shrunk_plate(height, room, metrics) {
+        let smaller = shrunk_plate(height, room, metrics).filter(|_| placing.shrinks);
+        if let Some((plate_mm, shrunk)) = smaller {
             piece.plate_mm = Some(plate_mm);
             height = shrunk;
         } else {
@@ -4421,8 +4741,18 @@ fn picture_height(
     } else {
         height
     };
-    let ceiling = metrics.tenth_mm(i32::from(MAX_PICTURE_MM) * 10);
-    fitted.min(ceiling).min(area.height).max(1)
+    fitted.min(tallest_picture(metrics, area)).max(1)
+}
+
+/// The tallest a picture is ever drawn on a page of this shape.
+///
+/// For whoever makes the pictures: mathematics typeset taller than this is
+/// scaled down to it, and comes out grey for the trouble.
+#[must_use]
+pub fn tallest_picture(metrics: &kobo_ui::DisplayMetrics, area: ProseArea) -> i32 {
+    metrics
+        .tenth_mm(i32::from(MAX_PICTURE_MM) * 10)
+        .min(area.height)
 }
 
 /// Where the book itself says a chapter begins.
@@ -4778,8 +5108,15 @@ fn names_figures(blocks: &[Block], first: usize, cells: &[String]) -> bool {
             .any(|cells| !kobo_ui::row_names_the_columns(cells))
 }
 
-fn table_columns(blocks: &[Block], from: usize, area: ProseArea) -> Vec<u16> {
+fn table_columns(
+    blocks: &[Block],
+    from: usize,
+    metrics: &DisplayMetrics,
+    area: ProseArea,
+) -> Vec<u16> {
     let mut wants: Vec<u16> = Vec::new();
+    // The widest thing in each column that a line cannot be broken inside.
+    let mut words: Vec<i32> = Vec::new();
     for block in &blocks[from.min(blocks.len())..] {
         let Block::Row { cells, .. } = block else {
             break;
@@ -4793,9 +5130,136 @@ fn table_columns(blocks: &[Block], from: usize, area: ProseArea) -> Vec<u16> {
                 Some(want) => *want = (*want).max(width),
                 None => wants.push(width),
             }
+            let word = widest_word(&loosened(cell), area);
+            match words.get_mut(column) {
+                Some(widest) => *widest = (*widest).max(word),
+                None => words.push(word),
+            }
         }
     }
-    wants
+    share_columns(&wants, &words, metrics, area).unwrap_or(wants)
+}
+
+/// How wide the longest unbroken run of a cell is.
+fn widest_word(cell: &str, area: ProseArea) -> i32 {
+    cell.split_whitespace()
+        .map(|word| kobo_ui::measure_text_in(word, FontSize::Body, area.face).0)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Shares a page's width between columns that want more of it than there is.
+///
+/// The layout shares it in proportion to what each column asked for beyond a
+/// bare minimum. That takes a little from every column, and a little is
+/// enough to break `40001+3500` or `IAUGKS` across two lines in a column a
+/// letter too narrow, beside a column of sentences with room to spare. So the
+/// short columns are given what they asked for here and the long ones divide
+/// what is left, and no column is made narrower than its longest word.
+///
+/// Where even the longest words do not all fit, the shorter ones do and the
+/// longest are broken: one ragged column instead of a table of them.
+///
+/// `None` leaves it to the layout: everything fits, or nothing sensible does.
+/// The widths handed back fit the page as they are, so the layout uses them
+/// unchanged and every runtime draws the table that was measured.
+fn share_columns(
+    wants: &[u16],
+    words: &[i32],
+    metrics: &DisplayMetrics,
+    area: ProseArea,
+) -> Option<Vec<u16>> {
+    let count = i32::try_from(wants.len()).ok().filter(|count| *count > 0)?;
+    let between = metrics
+        .space(kobo_ui::Space::Small)
+        .saturating_mul(count - 1);
+    let usable = area.width - between;
+    let minimum = metrics.tenth_mm(kobo_ui::MIN_TABLE_COLUMN_TENTH_MM);
+    let columns: Vec<(i32, i32)> = wants
+        .iter()
+        .zip(words)
+        .map(|(want, word)| {
+            let want = i32::from(*want);
+            ((*word).max(minimum).min(want), want)
+        })
+        .collect();
+    let sum = |width: &dyn Fn(i32, i32) -> i32| -> i32 {
+        columns
+            .iter()
+            .map(|(least, want)| width(*least, *want))
+            .fold(0, i32::saturating_add)
+    };
+    if sum(&|_, want| want) <= usable || sum(&|least, _| least.min(minimum)) > usable {
+        return None;
+    }
+    let words_fit = sum(&|least, _| least) <= usable;
+    let width = |level: i32, least: i32, want: i32| {
+        if words_fit {
+            level.clamp(least, want)
+        } else {
+            level.max(minimum).min(least)
+        }
+    };
+    // The widest any column may be for all of them to fit.
+    let (mut low, mut high) = (0, usable);
+    while low < high {
+        let middle = low + (high - low + 1) / 2;
+        if sum(&|least, want| width(middle, least, want)) <= usable {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    columns
+        .iter()
+        .map(|(least, want)| u16::try_from(width(low, *least, *want)).ok())
+        .collect()
+}
+
+/// A measurement written so that a line can end inside it.
+///
+/// `(3.71±5.12)×10⁹` is one unbroken word, and in a column too narrow for it
+/// the line ended wherever it ran out: `×1` on one line and `0⁹` under it,
+/// which reads as another number. With room round its signs it ends at one.
+fn loosened(cell: &str) -> std::borrow::Cow<'_, str> {
+    if !cell.contains(['±', '×']) {
+        return std::borrow::Cow::Borrowed(cell);
+    }
+    let mut out = String::with_capacity(cell.len() + 8);
+    for (at, character) in cell.char_indices() {
+        if matches!(character, '±' | '×') {
+            // Nothing to its left means it belongs to what follows.
+            if at > 0 && !out.ends_with([' ', '(']) {
+                out.push(' ');
+            }
+            out.push(character);
+            if at > 0 && !cell[at + character.len_utf8()..].starts_with([' ', ')']) {
+                out.push(' ');
+            }
+        } else {
+            out.push(character);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// The cells of a row as they are set, given the columns they go in.
+fn set_cells(cells: &[String], widths: &[i32], stacked: bool, area: ProseArea) -> Vec<String> {
+    cells
+        .iter()
+        .enumerate()
+        .map(|(column, cell)| {
+            let fits = stacked
+                || widths
+                    .get(column)
+                    .is_none_or(|width| widest_word(cell, area) <= *width);
+            if fits {
+                cell.clone()
+            } else {
+                loosened(cell).into_owned()
+            }
+        })
+        .collect()
 }
 
 /// The width the layout will give each column of a table, and whether it
@@ -5206,7 +5670,7 @@ fn paginate(
         // on its own: half a row is the top half of several columns at once.
         if let Block::Row { cells, header } = block {
             if columns.is_empty() {
-                columns = table_columns(&document.blocks, index_of(index), area);
+                columns = table_columns(&document.blocks, index_of(index), metrics, area);
                 // A row the book marked as the heading is one, whatever is
                 // under it; only an unmarked row is judged by what follows.
                 head = (*header || names_figures(&document.blocks, index_of(index), cells))
@@ -5214,7 +5678,8 @@ fn paginate(
                 row_index = 0;
             }
             let labels = head.as_ref().map_or(&[][..], |(_, cells)| cells.as_slice());
-            let stacked = column_widths(&columns, metrics, area).1;
+            let (widths, stacked) = column_widths(&columns, metrics, area);
+            let cells = &set_cells(cells, &widths, stacked, area);
             // Marked as the heading it is, whatever the markup called it:
             // LaTeXML writes every cell as data, and the layout has to know
             // which row names the others before it can say so beside them.
@@ -5225,7 +5690,7 @@ fn paginate(
             };
             let header = matches!(kind, Kind::Row { header: true });
             let next_row = match document.blocks.get(index_of(index) + 1) {
-                Some(Block::Row { cells, .. }) => Some(cells),
+                Some(Block::Row { cells, .. }) => Some(set_cells(cells, &widths, stacked, area)),
                 _ => None,
             };
             // Stacked, the heading row is not drawn at all: its headings are
@@ -5234,7 +5699,7 @@ fn paginate(
             // beside and it is read as the one row it is.
             let under = next_row.map(|next| {
                 row_drawn(
-                    row_height(next, &columns, labels, 1, metrics, area),
+                    row_height(&next, &columns, labels, 1, metrics, area),
                     false,
                     stacked,
                     metrics,
@@ -5297,6 +5762,7 @@ fn paginate(
                             page: &mut page,
                             used: &mut used,
                             gap,
+                            shrinks: true,
                         },
                         area,
                     );
@@ -5501,6 +5967,7 @@ fn paginate(
                         page: &mut page,
                         used: &mut used,
                         gap,
+                        shrinks: !name.starts_with(kobo_doc::FORMULA_PICTURE_PREFIX),
                     },
                     metrics,
                     area,
@@ -6269,6 +6736,7 @@ mod tests {
         let mut document = book(1000);
         document.links.push(kobo_doc::Link {
             block: 600,
+            at: None,
             text: "Paragraph number 599".into(),
             target: "far-on".into(),
         });
@@ -6315,6 +6783,75 @@ mod tests {
             );
             assert_eq!(r.top(), 600, "{name} moved the page under it");
         }
+    }
+
+    #[test]
+    fn a_paper_opened_as_far_as_its_place_shows_the_page_it_will_still_be_on_once_counted() {
+        let memory = Memory {
+            at: 600,
+            ..Memory::default()
+        };
+        let whole = Reader::open(book(1000), memory.clone(), &panel());
+        let mut r = Reader::open_to_place(book(1000), memory, &panel(), BTreeMap::new());
+        assert!(r.layout_pending(), "the whole paper was laid out");
+        assert_eq!(r.page(), whole.page());
+        assert_eq!(r.page_number(), whole.page_number());
+
+        // The page before is known too, so a turn back does not wait.
+        assert_eq!(r.act(action::BACK, &panel()), Outcome::Save);
+        assert_eq!(r.page_number(), whole.page_number() - 1);
+        assert_eq!(r.act(action::FORWARD, &panel()), Outcome::Save);
+
+        while r.layout_pending() {
+            r.advance_layout();
+            assert_eq!(r.page(), whole.page(), "the page moved while counting");
+        }
+        assert_eq!(r.pages, whole.pages);
+    }
+
+    #[test]
+    fn pictures_that_arrive_late_move_no_page_that_is_already_being_read() {
+        let mut document = book(1000);
+        for at in [300, 900] {
+            document.blocks[at] = Block::Picture {
+                name: format!("formula:{at}"),
+                alt: "x".into(),
+                illustration: false,
+            };
+        }
+        let memory = Memory {
+            at: 600,
+            ..Memory::default()
+        };
+        let mut r =
+            Reader::open_to_place(document.clone(), memory.clone(), &panel(), BTreeMap::new());
+        let pictures: BTreeMap<_, _> = [300_u32, 900]
+            .into_iter()
+            .map(|at| {
+                let picture = kobo_ui::TilePicture::new(kobo_ui::PictureHandle(at), 400, 300);
+                (format!("formula:{at}"), picture)
+            })
+            .collect();
+        let whole = Reader::open_with_pictures(document, memory, &panel(), pictures.clone());
+
+        r.set_pictures_to_place(pictures.clone(), &panel());
+        assert!(r.layout_pending());
+        assert_eq!(r.page(), whole.page());
+        assert_eq!(r.page_number(), whole.page_number());
+        while r.layout_pending() {
+            r.advance_layout();
+        }
+        assert_eq!(r.pages, whole.pages);
+
+        // A page number is being typed against the count on the screen, so
+        // the count is not taken away in the middle of it.
+        r.act(action::CONTROLS, &panel());
+        r.act(action::GO_TO, &panel());
+        assert_eq!(r.chrome(), Chrome::GoTo);
+        r.set_pictures_to_place(pictures, &panel());
+        assert_eq!(r.chrome(), Chrome::GoTo);
+        assert_eq!(r.page_count(), whole.page_count());
+        assert!(!r.layout_pending());
     }
 
     #[test]
@@ -6850,6 +7387,7 @@ mod tests {
             anchors: [("note-1".to_owned(), 1usize)].into_iter().collect(),
             links: vec![kobo_doc::Link {
                 block: 0,
+                at: None,
                 text: "1".into(),
                 target: "note-1".into(),
             }],
@@ -6887,6 +7425,7 @@ mod tests {
             anchors: [("appendix".to_owned(), 1usize)].into_iter().collect(),
             links: vec![kobo_doc::Link {
                 block: 0,
+                at: None,
                 text: "the appendix".into(),
                 target: "appendix".into(),
             }],
@@ -6923,6 +7462,119 @@ mod tests {
         assert_eq!(elsewhere, Some(kobo_sdk::action_id(action::FORWARD)));
     }
 
+    /// A book that cites a page on the web, on its first page.
+    fn citing() -> Document {
+        Document {
+            blocks: vec![Block::Paragraph(
+                "As the survey found, rabbits are numerous.".into(),
+            )],
+            outside: vec![kobo_doc::Link {
+                block: 0,
+                at: None,
+                text: "the survey".into(),
+                target: "https://example.org/survey?year=2026#rabbits".into(),
+            }],
+            ..Document::default()
+        }
+    }
+
+    #[test]
+    fn a_link_out_of_a_book_is_offered_only_where_something_can_follow_it() {
+        let mut reader = Reader::open(citing(), Memory::default(), &panel());
+        assert!(reader.links_here().is_empty());
+        reader.offer_visits(Some("Open there"));
+        let (words, name) = reader.links_here().remove(0);
+        assert_eq!(words, "the survey");
+        // Under a name of its own, or the runtime would open the address in
+        // the reader's browser before the application was asked.
+        assert!(!kobo_sdk::is_web_url(&name));
+        reader.set_chrome(Chrome::Links, &panel());
+        assert_eq!(
+            reader.visit(kobo_sdk::action_id(&name)),
+            Some("https://example.org/survey?year=2026#rabbits")
+        );
+    }
+
+    #[test]
+    fn pressing_a_link_out_of_the_book_shows_where_it_leads_and_a_tap_beside_it_stays() {
+        let mut reader = Reader::open(citing(), Memory::default(), &panel());
+        reader.offer_visits(Some("Open there"));
+        let link = kobo_sdk::action_id(&reader.links_here()[0].1);
+        let open = kobo_sdk::action_id(action::OPEN);
+        assert_eq!(reader.visit(link), None, "a press alone goes nowhere");
+        assert_eq!(reader.act_on(link, &panel()), Outcome::Repaint);
+        let shown = reader.screen("A Book");
+        let layout = shown.layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let says = |words: &str| {
+            let mut lines = layout.nodes.iter().flat_map(|node| &node.text_lines);
+            lines.any(|line| line.contains(words))
+        };
+        assert!(says("example.org/survey?year=2026"));
+        assert_eq!(
+            reader.visit(open),
+            Some("https://example.org/survey?year=2026#rabbits")
+        );
+        let beside = reader.act_on(kobo_ui::ActionId::BACK, &panel());
+        assert_eq!(beside, Outcome::Repaint);
+        assert_eq!(reader.chrome(), Chrome::Hidden);
+        assert_eq!(reader.visit(open), None);
+    }
+
+    #[test]
+    fn a_link_is_drawn_on_its_own_words_and_not_where_they_are_said_first() {
+        let words = "The Eurasian kingfisher is found across Eurasia, and a kingfisher eats fish.";
+        let at = words.find("Eurasia,").expect("the place");
+        let document = Document {
+            blocks: vec![Block::Paragraph(words.into())],
+            outside: vec![kobo_doc::Link {
+                block: 0,
+                at: Some(at),
+                text: "Eurasia".into(),
+                target: "https://example.org/eurasia".into(),
+            }],
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document.clone(), Memory::default(), &panel());
+        reader.offer_visits(Some("Open there"));
+        let links = reader.links_in(&reader.pages[0][0]);
+        assert_eq!((links[0].1, links[0].2), (at, at + "Eurasia".len()));
+        // One that does not say where it is goes by whole words.
+        let mut unplaced = document;
+        unplaced.outside[0].at = None;
+        let mut reader = Reader::open(unplaced, Memory::default(), &panel());
+        reader.offer_visits(Some("Open there"));
+        assert_eq!(reader.links_in(&reader.pages[0][0])[0].1, at);
+    }
+
+    #[test]
+    fn a_link_cut_by_the_end_of_a_page_is_drawn_on_both_sides_of_it() {
+        let link = kobo_doc::Link {
+            block: 0,
+            at: Some(10),
+            text: "the morning ferry".into(),
+            target: "https://example.org/ferry".into(),
+        };
+        let reader = Reader::open(citing(), Memory::default(), &panel());
+        let mut piece = reader.pages[0][0].clone();
+        piece.source_offset = Some(0);
+        piece.text = "Going out the morning".into();
+        assert_eq!(words_of(&link, &piece), Some((10, 21)));
+        piece.source_offset = Some(22);
+        piece.text = "ferry, and the morning ferry again".into();
+        assert_eq!(words_of(&link, &piece), Some((0, 5)));
+        piece.source_offset = Some(29);
+        piece.text = "and the morning ferry again".into();
+        assert_eq!(words_of(&link, &piece), None, "it was on the page before");
+    }
+
+    #[test]
+    fn an_address_is_said_without_its_scheme_and_cut_to_a_line() {
+        assert_eq!(address_in_brief("https://www.example.org/"), "example.org");
+        let long = format!("https://example.org/{}", "a".repeat(80));
+        let brief = address_in_brief(&long);
+        assert!(brief.chars().count() == 45 && brief.ends_with('\u{2026}'));
+    }
+
     /// A contents page a book sets into its own text is a list, every entry
     /// of it a link, and a list was drawn with no targets at all: the titles
     /// were on the page and none of them answered a finger.
@@ -6954,11 +7606,13 @@ mod tests {
             links: vec![
                 kobo_doc::Link {
                     block: 1,
+                    at: None,
                     text: "The Wealth of Nations".into(),
                     target: "OEBPS/book001.xhtml".into(),
                 },
                 kobo_doc::Link {
                     block: 2,
+                    at: None,
                     text: "Book II: capital".into(),
                     target: "OEBPS/book001.xhtml#s4".into(),
                 },
@@ -7162,6 +7816,7 @@ mod tests {
                 .enumerate()
                 .map(|(block, title)| kobo_doc::Link {
                     block,
+                    at: None,
                     text: title.clone(),
                     target: "chapter".into(),
                 })
@@ -7202,6 +7857,7 @@ mod tests {
             blocks: vec![Block::Paragraph("A sentence citing the website.".into())],
             links: vec![kobo_doc::Link {
                 block: 0,
+                at: None,
                 text: "the website".into(),
                 target: target.into(),
             }],
@@ -7249,6 +7905,26 @@ mod tests {
         assert_eq!(links[2].1, "https://news.example/other");
         reader.set_web_source("file:///tmp/secret");
         assert!(reader.links_here().is_empty());
+    }
+
+    #[test]
+    fn visits_resolve_relative_article_links_before_offering_them() {
+        let doc = kobo_doc::html::parse(r#"<p><a href="../notes#top">See</a></p>"#);
+        let mut reader = Reader::open(doc, Memory::default(), &panel());
+        reader.set_web_source("https://news.example/a/story");
+        reader.offer_visits(Some("Open there"));
+        let name = reader.links_here()[1].1.clone();
+        assert!(!kobo_sdk::is_web_url(&name));
+        let link = kobo_sdk::action_id(&name);
+        let target = Some("https://news.example/notes#top");
+        assert_eq!(reader.act_on(link, &panel()), Outcome::Repaint);
+        assert_eq!(reader.visit(kobo_sdk::action_id(action::OPEN)), target);
+        reader.set_chrome(Chrome::Links, &panel());
+        assert_eq!(reader.visit(link), target);
+        reader.set_web_source("https://other.example/a/story");
+        assert_eq!(reader.visit(link), None);
+        reader.offer_visits(None);
+        assert_eq!(reader.links_here()[1].1, "https://other.example/notes#top");
     }
 
     #[test]
@@ -7995,6 +8671,7 @@ mod tests {
         doc.anchors.insert("second".into(), 15);
         doc.links.push(kobo_doc::Link {
             block: 1,
+            at: None,
             text: "Paragraph".into(),
             target: "second".into(),
         });
@@ -9127,6 +9804,54 @@ mod tests {
         assert!(reader.search("paper lantern", 0).is_empty());
     }
 
+    /// Twenty chapters under the same two-word heading, each long enough that
+    /// no two of them share a page.
+    fn followed() -> Reader {
+        let blocks = (0..20)
+            .flat_map(|n| {
+                let long = "The path goes on by the water and past the mill. ".repeat(30);
+                [
+                    Block::Heading {
+                        level: 2,
+                        text: "The mill".into(),
+                    },
+                    Block::Paragraph(format!(
+                        "In chapter {n} the keeper wrote[{n}] of a boat that came by. {long}"
+                    )),
+                ]
+            })
+            .collect();
+        let document = Document {
+            blocks,
+            ..Document::default()
+        };
+        Reader::open(document, Memory::default(), &panel())
+    }
+
+    #[test]
+    fn words_that_go_on_differently_still_turn_to_the_page_they_begin_on() {
+        let mut reader = followed();
+        // The screen being followed has no note mark in the sentence.
+        let words = "In chapter 9 the keeper wrote of a boat that came by. The path goes on";
+        assert_eq!(reader.turn_to_words(words, 0, &panel()), Some(true));
+        assert_eq!(reader.page, reader.page_holding_place(19, 0));
+        assert_eq!(reader.turn_to_words(words, 0, &panel()), Some(false));
+        assert_eq!(
+            reader.turn_to_words("Nobody wrote this down here", 0, &panel()),
+            None
+        );
+        assert_eq!(reader.page, reader.page_holding_place(19, 0));
+    }
+
+    #[test]
+    fn a_heading_used_again_and_again_is_the_one_nearest_the_place_being_read() {
+        let mut reader = followed();
+        assert_eq!(reader.turn_to_words("The mill", 24, &panel()), Some(true));
+        let page = reader.page;
+        assert_eq!(reader.turn_to_words("The mill", 38, &panel()), Some(true));
+        assert!(reader.page > page);
+    }
+
     #[test]
     fn a_search_result_shows_the_words_that_were_searched_for() {
         let filler = "word ".repeat(80);
@@ -9540,6 +10265,7 @@ mod tests {
         document.anchors.insert("note".into(), 30);
         document.links.push(kobo_doc::Link {
             block: 1,
+            at: None,
             text: "footnote".into(),
             target: "note".into(),
         });
@@ -9602,6 +10328,85 @@ mod tests {
         assert!(!rows[1].header);
         assert_eq!(rows[1].cells, vec!["Small", "71.2", "5M"]);
         assert_eq!(weights.len(), 3, "one measured width per column");
+    }
+
+    /// The area of a book's page and the widths these cells would be given.
+    fn widths_of(rows: &[&[&str]]) -> (super::ProseArea, Vec<i32>) {
+        let panel = panel();
+        let area = panel.book_page_area(true);
+        let blocks: Vec<Block> = rows
+            .iter()
+            .map(|cells| Block::Row {
+                header: false,
+                cells: cells.iter().map(|cell| (*cell).to_owned()).collect(),
+            })
+            .collect();
+        let columns = super::table_columns(&blocks, 0, &panel, area);
+        (area, super::column_widths(&columns, &panel, area).0)
+    }
+
+    #[test]
+    fn a_short_column_is_not_broken_to_make_room_beside_a_long_one() {
+        let long = "secure over the air updates with signed firmware and rollback support";
+        let rows: [&[&str]; 2] = [
+            &["Steps", "Method", "Notes"],
+            &["40001+3500", "IAUGKS", long],
+        ];
+        let (area, widths) = widths_of(&rows);
+        for (column, cell) in rows[1][..2].iter().enumerate() {
+            let wanted = super::widest_word(cell, area);
+            assert!(
+                widths[column] >= wanted,
+                "{cell} is {wanted} wide in a column of {}",
+                widths[column]
+            );
+        }
+    }
+
+    #[test]
+    fn a_measurement_too_wide_for_its_column_breaks_at_a_sign() {
+        assert_eq!(super::loosened("(3.71±5.12)×10⁹"), "(3.71 ± 5.12) × 10⁹");
+        assert_eq!(super::loosened("±0.2"), "±0.2");
+        assert_eq!(super::loosened("plain"), "plain");
+        let panel = panel();
+        let area = panel.book_page_area(true);
+        let cells = ["70.31±9.03".to_owned()];
+        let wide = super::set_cells(&cells, &[area.width], false, area);
+        assert_eq!(wide, cells, "a cell with room for it is left as written");
+        let narrow = super::set_cells(&cells, &[1], false, area);
+        assert_eq!(narrow, ["70.31 ± 9.03"]);
+    }
+
+    #[test]
+    fn a_crowded_table_is_drawn_the_way_it_was_measured() {
+        let cells = |row: usize| -> Vec<String> {
+            [
+                "restart-rand",
+                "(3.71±5.12)×10⁹",
+                "5.92±0.40",
+                "0.94±0.01",
+                "characteristics",
+            ]
+            .iter()
+            .map(|cell| format!("{cell}{row}"))
+            .collect()
+        };
+        let mut reader = Reader::open(
+            Document {
+                blocks: (0..60)
+                    .map(|row| Block::Row {
+                        header: row == 0,
+                        cells: cells(row),
+                    })
+                    .collect(),
+                ..Document::default()
+            },
+            Memory::default(),
+            &panel(),
+        );
+        no_cell_falls_off_a_page(&reader);
+        reader.act("reader-next", &panel());
+        no_cell_falls_off_a_page(&reader);
     }
 
     #[test]
@@ -11061,6 +11866,35 @@ mod article_tests {
     }
 
     #[test]
+    fn an_equation_that_misses_the_foot_of_a_page_goes_over_at_its_own_size() {
+        // The same page as above, where a photograph would have been set
+        // smaller. An equation is already the size of the words.
+        let name = format!("{}0", kobo_doc::FORMULA_PICTURE_PREFIX);
+        let mut blocks = paragraphs(12);
+        blocks.push(Block::Picture {
+            name: name.clone(),
+            alt: "a = b".into(),
+            illustration: false,
+        });
+        blocks.push(Block::Paragraph("After.".into()));
+        let mut reader = with_pictures(
+            Document {
+                blocks,
+                ..Document::default()
+            },
+            &[(&name, 600, 4000)],
+        );
+        let pages = pages_drawn(&mut reader);
+        let equation = |page: &[Piece]| {
+            page.iter()
+                .find(|piece| piece.kind == Kind::Picture)
+                .map(|piece| piece.plate_mm)
+        };
+        assert_eq!(equation(&pages[0]), None, "not on the first page");
+        assert_eq!(equation(&pages[1]), Some(None), "and whole on the next");
+    }
+
+    #[test]
     fn a_picture_that_would_lose_a_third_of_itself_goes_over_whole() {
         let mut blocks = paragraphs(20);
         blocks.push(plate("tall.jpg"));
@@ -11367,6 +12201,7 @@ mod article_tests {
     fn story_with_links() -> Reader {
         let link = |block: usize, text: &str| kobo_doc::Link {
             block,
+            at: None,
             text: text.into(),
             target: format!("note-{block}"),
         };

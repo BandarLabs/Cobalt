@@ -1466,6 +1466,18 @@ fn read_slots(field: &str) -> [Slots; 9] {
 }
 
 impl KoboApp for Grimoire {
+    fn on_device_result(
+        &mut self,
+        c: &mut Context,
+        _request: kobo_sdk::DeviceRequest,
+        result: kobo_sdk::DeviceResult,
+    ) {
+        if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
+            if self.book.took_light(percent) {
+                self.show(c);
+            }
+        }
+    }
     fn on_start(&mut self, c: &mut Context) {
         c.store().load(STATE);
         self.show(c);
@@ -2594,6 +2606,19 @@ mod tests {
             .flat_map(|node| node.text_lines.clone())
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    #[test]
+    fn an_open_reference_shows_the_level_the_light_is_at() {
+        let mut runner = kobo_sdk::AppRunner::new(Grimoire::default());
+        runner.start();
+        runner.store_result(StoreResult::Loaded {
+            key: STATE.into(),
+            value: None,
+        });
+        runner.action(action_id("entry-0"));
+        runner.device_result(kobo_sdk::DeviceResult::Frontlight { percent: 40 });
+        assert_eq!(runner.app().book.memory().expect("open").light, Some(40));
     }
 
     #[test]

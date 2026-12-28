@@ -48,6 +48,20 @@ wait-for Remove from library
 tap Back
 wait-idle
 expect offline ·
+# The same paper opens from its listing with Wi-Fi off. Back still
+# retraces the abstract and the original search results.
+scenario offline
+tap XStack: A Benchmark for ML Repo Migration
+wait-for Remove from library
+tap Full text
+wait-idle 20000
+wait-for Abstract
+expect-missing Princeton University
+tap Back
+wait-for Remove from library
+tap Back
+wait-for offline ·
+scenario normal
 tap Back
 wait-idle
 tap Library

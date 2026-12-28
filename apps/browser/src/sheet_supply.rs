@@ -115,8 +115,11 @@ impl SheetSupply {
         } else if census.links.iter().any(|link| {
             // The net layer is https-only and refuses plain http before connecting, so a census-admitted http
             // link is settled here instead of costing a task that cannot succeed. Fail closed, no upgrade.
-            link.as_ref()
-                .is_none_or(|url| url.scheme() != kobo_web_document::Scheme::Https)
+            // Nor can one with an address that this runtime does not take.
+            link.as_ref().is_none_or(|url| {
+                url.scheme() != kobo_web_document::Scheme::Https
+                    || url.without_fragment().to_string().len() > context.longest_address()
+            })
         }) {
             Some(Why::Unfetchable)
         } else {
@@ -150,7 +153,7 @@ impl SheetSupply {
         }
         let max_bytes =
             u32::try_from(self.budget.map_or(0, |b| b.max_sheet_bytes)).unwrap_or(u32::MAX);
-        while context.tasks_in_flight() < kobo_sdk::MAX_TASKS_IN_FLIGHT {
+        while context.tasks_in_flight() < context.tasks_at_once() {
             let Some((index, url)) = self.pending.pop_front() else {
                 break;
             };

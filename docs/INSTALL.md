@@ -112,7 +112,7 @@ checks for updates over Wi-Fi. Apps install, update and uninstall one at a
 time, and appear in the launcher straight away.
 
 <p>
-  <img src="media/site/apps/store/catalog.png" width="36%" alt="App Store catalog with installed, updates and available filters">
+  <img src="media/site/apps/store/catalog.png" width="36%" alt="App Store with the Puzzles bundle and available updates">
   <img src="media/site/apps/store/installed.png" width="36%" alt="Sudoku after installation, with Open and Uninstall actions"><br>
   <sub>App Store in the Clara BW simulator, showing the catalog and an installed app.</sub>
 </p>
@@ -244,6 +244,9 @@ deleting anything, it moves your `secrets`, `trust`, `state`, `data`, `apps` and
 `store` folders to `.adds/cobalt.recovery.N` on the Kobo, and it reports any
 `.adds/cobalt.unusable` folders. Check those before deleting them. SSH is
 turned off again.
+
+Uninstalling Browse, or Cobalt, signs you out of the sites you signed in to
+with Browse.
 
 To remove the `kobo` command, delete the `binary` path listed in
 `~/.local/share/kobo/install-state`, then `~/.local/share/kobo`, then the

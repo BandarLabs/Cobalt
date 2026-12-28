@@ -1,0 +1,19 @@
+[package]
+name = "heifer-av1-dec"
+version = "1.10.0"
+edition = "2024"
+rust-version = "1.85.1"
+description = "Pure-Rust AV1 decoder for AVIF, close to dav1d in speed — no C/dav1d dependency, no unsafe code, MIT/Apache-2.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/HarpeLm/Heifer"
+homepage = "https://harpelm.github.io/Heifer/"
+publish = false
+
+[dependencies]
+bytemuck = { version = "1.23", features = ["min_const_generics"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[workspace]

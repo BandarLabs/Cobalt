@@ -66,6 +66,69 @@ pub fn confirms(record: Option<&[u8]>, address: &str, code: &str) -> bool {
             .is_some_and(|text| text.trim() == confirmed_record(address, code))
 }
 
+/// The address of a computer as somebody typed it, cleaned, and with `port`
+/// filled in when they gave none. `None` when it could not be an address.
+///
+/// Refused where it was typed, because one that is saved fails later and
+/// elsewhere, as a computer that does not answer.
+#[must_use]
+pub fn typed_address(typed: &str, port: u16) -> Option<String> {
+    let typed = typed.trim();
+    let typed = typed
+        .strip_prefix("https://")
+        .unwrap_or(typed)
+        .trim_end_matches('/');
+    // Without brackets the whole IPv6 address is the host, even when
+    // the last group looks like a port.
+    let (host, port) = if let Ok(ip) = typed.parse::<std::net::Ipv6Addr>() {
+        (format!("[{ip}]"), port)
+    } else if let Some(rest) = typed.strip_prefix('[') {
+        let (ip, rest) = rest.split_once(']')?;
+        let ip = ip.parse::<std::net::Ipv6Addr>().ok()?;
+        (format!("[{ip}]"), typed_port(rest, port)?)
+    } else {
+        let end = typed.find(':').unwrap_or(typed.len());
+        let (host, rest) = typed.split_at(end);
+        let name = host.strip_suffix('.').unwrap_or(host);
+        if name.len() > 253
+            || !name.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
+            || (name.contains('.')
+                && name.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+                && name.parse::<std::net::Ipv4Addr>().is_err())
+        {
+            return None;
+        }
+        (host.to_owned(), typed_port(rest, port)?)
+    };
+    (port != 0).then(|| format!("{host}:{port}"))
+}
+
+fn typed_port(rest: &str, default: u16) -> Option<u16> {
+    if rest.is_empty() {
+        return Some(default);
+    }
+    let digits = rest.strip_prefix(':')?;
+    if !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// A pairing code as somebody typed it, if it is one the computer could have
+/// made: six letters and digits.
+#[must_use]
+pub fn typed_code(typed: &str) -> Option<String> {
+    let code = typed.trim().to_ascii_lowercase();
+    (code.len() == 6 && code.chars().all(|c| c.is_ascii_alphanumeric())).then_some(code)
+}
+
 /// The most hosts one pairing holds.
 ///
 /// Two places, two hosts. A third would mean a third full connection
@@ -240,7 +303,9 @@ impl Hosts {
 
 #[cfg(test)]
 mod tests {
-    use super::{confirmed_record, confirms, not_there, record, Hosts, TaskError};
+    use super::{
+        confirmed_record, confirms, not_there, record, typed_address, typed_code, Hosts, TaskError,
+    };
 
     #[test]
     fn a_confirmation_is_believed_only_for_the_pairing_it_names() {
@@ -397,6 +462,52 @@ mod tests {
         let again = Hosts::paired(HOME, Some(saved.as_bytes()), read);
         assert_eq!(again.all(), [AWAY, HOME]);
         assert_eq!(record(&[HOME, AWAY]), format!("{HOME}\n{AWAY}"));
+    }
+
+    #[test]
+    fn a_typed_address_is_cleaned_and_given_the_port_it_was_typed_without() {
+        let typed = |text| typed_address(text, 9331);
+        let given = Some("192.168.1.20:9331".to_owned());
+        assert_eq!(typed("192.168.1.20"), given);
+        assert_eq!(typed(" https://192.168.1.20:9331/ "), given);
+        assert_eq!(
+            typed("mac.tail.ts.net:80"),
+            Some("mac.tail.ts.net:80".into())
+        );
+        assert_eq!(typed("[fd7a::1]"), Some("[fd7a::1]:9331".into()));
+        assert_eq!(typed("[fd7a::1]:80"), Some("[fd7a::1]:80".into()));
+        assert_eq!(typed(""), None);
+        assert_eq!(typed("my mac/home"), None);
+    }
+
+    #[test]
+    fn a_typed_host_and_port_must_both_make_sense() {
+        for bad in [
+            "my mac",
+            "computer:",
+            "host:notaport",
+            "mac:65536",
+            "mac:0",
+            ":9331",
+            "mac:12:34",
+            "[fd7a::1",
+            "[bad]:9331",
+            "192.168.1.300",
+            "a..b",
+        ] {
+            assert_eq!(typed_address(bad, 9331), None, "{bad}");
+        }
+        assert_eq!(
+            typed_address("fd7a::1", 9331).as_deref(),
+            Some("[fd7a::1]:9331")
+        );
+    }
+
+    #[test]
+    fn a_typed_code_is_six_letters_and_digits_whatever_their_case() {
+        assert_eq!(typed_code(" ABC234 "), Some("abc234".into()));
+        assert_eq!(typed_code("abc23"), None);
+        assert_eq!(typed_code("abc-23"), None);
     }
 
     #[test]

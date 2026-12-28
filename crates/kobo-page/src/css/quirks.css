@@ -1,0 +1,5 @@
+table { font-weight: initial; font-style: initial; font-variant: initial; font-size: initial; line-height: initial; white-space: initial; text-align: initial; }
+input:not([type=image i]), textarea { box-sizing: border-box; }
+img[align=left i] { margin-right: 3px; }
+img[align=right i] { margin-left: 3px; }
+form { margin-block-end: 1em; }

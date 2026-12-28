@@ -1,0 +1,137 @@
+%relative
+0=jetzt;1in # Sekunde|5in # Sekunden;1vor # Sekunde|5vor # Sekunden
+0=jetzt;in # Sek.;vor # Sek.
+0=jetzt;in # s;vor # s
+0=in dieser Minute;1in # Minute|5in # Minuten;1vor # Minute|5vor # Minuten
+0=in dieser Minute;in # Min.;vor # Min.
+0=in dieser Minute;in # m;vor # m
+0=in dieser Stunde;1in # Stunde|5in # Stunden;1vor # Stunde|5vor # Stunden
+0=in dieser Stunde;in # Std.;vor # Std.
+0=in dieser Stunde;in # Std.;vor # Std.
+-2=vorgestern|-1=gestern|0=heute|1=morgen|2=übermorgen;1in # Tag|5in # Tagen;1vor # Tag|5vor # Tagen
+-2=vorgestern|-1=gestern|0=heute|1=morgen|2=übermorgen;1in # Tag|5in # Tagen;1vor # Tag|5vor # Tagen
+-2=vorgestern|-1=gestern|0=heute|1=morgen|2=übermorgen;1in # Tag|5in # Tagen;1vor # Tag|5vor # Tagen
+-1=letzte Woche|0=diese Woche|1=nächste Woche;1in # Woche|5in # Wochen;1vor # Woche|5vor # Wochen
+-1=letzte Woche|0=diese Woche|1=nächste Woche;1in # Woche|5in # Wochen;1vor # Woche|5vor # Wochen
+-1=letzte Woche|0=diese Woche|1=nächste Woche;in # Wo.;vor # Wo.
+-1=letzten Monat|0=diesen Monat|1=nächsten Monat;1in # Monat|5in # Monaten;1vor # Monat|5vor # Monaten
+-1=letzten Monat|0=diesen Monat|1=nächsten Monat;1in # Monat|5in # Monaten;1vor # Monat|5vor # Monaten
+-1=letzten Monat|0=diesen Monat|1=nächsten Monat;1in # Monat|5in # Monaten;1vor # Monat|5vor # Monaten
+-1=letztes Quartal|0=dieses Quartal|1=nächstes Quartal;1in # Quartal|5in # Quartalen;1vor # Quartal|5vor # Quartalen
+-1=letztes Quartal|0=dieses Quartal|1=nächstes Quartal;in # Quart.;vor # Quart.
+-1=letztes Quartal|0=dieses Quartal|1=nächstes Quartal;in # Q;vor # Q
+-1=letztes Jahr|0=dieses Jahr|1=nächstes Jahr;1in # Jahr|5in # Jahren;1vor # Jahr|5vor # Jahren
+-1=letztes Jahr|0=dieses Jahr|1=nächstes Jahr;1in # Jahr|5in # Jahren;1vor # Jahr|5vor # Jahren
+-1=letztes Jahr|0=dieses Jahr|1=nächstes Jahr;1in # Jahr|5in # Jahren;1vor # Jahr|5vor # Jahren
+%units
+1# Acre|5# Acres;# ac
+1# Bit|5# Bit;1# Bit|5# Bit;# b
+1# Byte|5# Byte;1# Byte|5# Byte;# B
+# Grad Celsius;# °C
+# Zentimeter;# cm
+1# Tag|5# Tage;# Tg.;#d
+# Grad;#°
+# Grad Fahrenheit;# °F;#°F
+1# Flüssigunze|5# Flüssigunzen;1# fl.oz.|5# fl oz
+# Fuß;# ft
+1# Gallone|5# Gallonen;# gal
+1# Gigabit|5# Gigabit;# Gb
+1# Gigabyte|5# Gigabyte;# GB
+# Gramm;# g
+# Hektar;# ha
+1# Stunde|5# Stunden;# Std.;#h
+# Zoll
+1# Kilobit|5# Kilobit;# kb
+1# Kilobyte|5# Kilobyte;# kB
+# Kilogramm;# kg
+# Kilometer;# km
+# Liter;# l
+1# Megabit|5# Megabit;# Mb
+1# Megabyte|5# Megabyte;# MB
+# Meter;# m
+1# Mikrosekunde|5# Mikrosekunden;# μs;#μs
+1# Meile|5# Meilen;# mi
+1# skandinavische Meile|5# skandinavische Meilen;# smi;#smi
+# Milliliter;# ml
+# Millimeter;# mm
+1# Millisekunde|5# Millisekunden;# ms;#ms
+1# Minute|5# Minuten;# Min.;#min
+1# Monat|5# Monate;# Mon.;#M
+1# Nanosekunde|5# Nanosekunden;# ns;#ns
+1# Unze|5# Unzen;# oz
+# Prozent;# %
+# Petabyte;# PB
+# Pfund;# lb
+1# Sekunde|5# Sekunden;# Sek.;#s
+1# Stone|5# Stones;# st
+1# Terabit|5# Terabit;# Tb
+1# Terabyte|5# Terabyte;# TB
+1# Woche|5# Wochen;# Wo.;#W
+1# Yard|5# Yards;# yd
+1# Jahr|5# Jahre;# J;#J
+%per
+@ pro 
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/fl.oz.;@/fl.oz.
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/W;=
+=
+=
+%speeds
+# Kilometer pro Stunde;# km/h
+# Liter pro Kilometer;# l/km;#l/km
+# Meter pro Sekunde;# m/s
+1# Meile pro Gallone|5# Meilen pro Gallone;# mpg;#mpg
+1# Meile pro Stunde|5# Meilen pro Stunde;# mi/h
+%dates
+ce=n. Chr.
+bce=v. Chr.
+be=B.E./BE/BE
+cop=AM
+ah=AH
+broc=vor Volksrepublik China/v. VR China/v. VR China
+islamic=Muharram,Safar,Rabiʻ I,Rabiʻ II,Dschumada I,Dschumada II,Radschab,Shaʻban,Ramadan,Shawwal,Dhu l-qaʿda,Dhu l-Hiddscha
+hebrew=Tischri,Cheschwan,Kislew,Tevet,Schevat,Adar I,Adar,Nisan,Ijjar,Siwan,Tammus,Aw,Elul,Adar II
+persian=Farwardin,Ordibehescht,Chordād,Tir,Mordād,Schahriwar,Mehr,Ābān,Āsar,Déi,Bahman,Essfand
+coptic=Thout,Paopi,Hathor,Koiak,Tobi,Meschir,Paremhat,Paremoude,Paschons,Paoni,Epip,Mesori,Nasie
+ethiopic=Mäskäräm,Ṭəqəmt,Ḫədar,Taḫśaś,Ṭərr,Yäkatit,Mägabit,Miyazya,Gənbot,Säne,Ḥamle,Nähase,Ṗagumen
+indian=Chaitra,Vaisakha,Jyaishtha,Ashadha,Sravana,Bhadrapada,Ashvina,Kartika,Margasirsha,Pausha,Magha,Phalguna

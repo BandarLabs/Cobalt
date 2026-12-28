@@ -46,10 +46,10 @@ refresh the list and clear changes your notes now reflect.
 
 Sync skips changed, missing or older notes without a matching snapshot. It
 also skips edits it cannot safely apply, such as tags in a complex YAML
-structure. Other notes still sync. Review the reported files and use
-`kobo export --app stash --out ~/Downloads` to collect the changes as a
-JSON text file. Apply any changes you want to keep by hand and push again.
-Use this approach for changes made before upgrading, too.
+structure. Other notes still sync. Each skipped note is reported with the
+change you made, such as `read: true` or `+"recipe"`. Make any change you
+want to keep by hand, sync again, and reopen Stash. The same applies to
+changes made before upgrading.
 
 To send a folder without writing to your notes, run
 `kobo stash push ~/Vault/Clippings`. Notes with bodies larger than 1 MiB
@@ -71,9 +71,10 @@ python3 scripts/check-apps-sim.py stash
 
 [Teon L Brooks](https://github.com/teonbrooks) contributed
 [Stash and its original push and export workflow](https://github.com/BandarLabs/Cobalt/pull/196).
-He also created [Cobalt Clippings Sync](https://github.com/teonbrooks/cobalt-clippings-sync)
-for scheduled sync in Obsidian. Version 0.1.0 uses the earlier Clippings
-commands. The built-in command runs on demand without a plugin.
+Teon also maintains
+[Stash Sync](https://community.obsidian.md/plugins/stash-sync), an Obsidian
+plugin that runs `kobo stash sync` on a schedule or on demand. The built-in
+command works without it.
 
 Markdown is parsed with `pulldown-cmark` (MIT). Stash is unofficial and not
 affiliated with Obsidian or Dynalist Inc.

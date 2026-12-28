@@ -1,0 +1,138 @@
+%relative
+0=nå;1om # sekund|5om # sekunder;1for # sekund siden|5for # sekunder siden
+0=nå;om # sek;for # sek siden
+0=nå;+# s;-# s
+0=dette minuttet;1om # minutt|5om # minutter;1for # minutt siden|5for # minutter siden
+0=dette minuttet;om # min;for # min siden
+0=dette minuttet;+# min;-# min
+0=denne timen;1om # time|5om # timer;1for # time siden|5for # timer siden
+0=denne timen;om # t;for # t siden
+0=denne timen;+# t;-# t
+-2=i forgårs|-1=i går|0=i dag|1=i morgen|2=i overmorgen;1om # dag|5om # dager;1for # dag siden|5for # dager siden
+-2=i forgårs|-1=i går|0=i dag|1=i morgen|2=i overmorgen;om # d.;for # d. siden
+-2=-2 d.|-1=i går|0=i dag|1=i morgen|2=+2 d.;+# d.;-# d.
+-1=forrige uke|0=denne uken|1=neste uke;1om # uke|5om # uker;1for # uke siden|5for # uker siden
+-1=forrige uke|0=denne uken|1=neste uke;om # u.;for # u. siden
+-1=forrige uke|0=denne uken|1=neste uke;om # u.;for # u. siden
+-1=forrige måned|0=denne måneden|1=neste måned;1om # måned|5om # måneder;1for # måned siden|5for # måneder siden
+-1=forrige md.|0=denne md.|1=neste md.;om # md.;for # md. siden
+-1=forrige md.|0=denne md.|1=neste md.;+# md.;-# md.
+-1=forrige kvartal|0=dette kvartalet|1=neste kvartal;1om # kvartal|5om # kvartaler;1for # kvartal siden|5for # kvartaler siden
+-1=forrige kv.|0=dette kv.|1=neste kv.;om # kv.;for # kv. siden
+-1=forrige kv.|0=dette kv.|1=neste kv.;+# kv.;-# kv.
+-1=i fjor|0=i år|1=neste år;om # år;for # år siden
+-1=i fjor|0=i år|1=neste år;om # år;for # år siden
+-1=i fjor|0=i år|1=neste år;+# år;-# år
+%units
+# acre;# ac
+# bit;# bit;#bit
+# byte;# B;#B
+1# grad celsius|5# grader celsius;# °C;#°C
+# centimeter;# cm;#cm
+# døgn;# d;# d
+1# grad|5# grader;#°
+1# grad fahrenheit|5# grader fahrenheit;# °F;#°F
+1# væskeunse|5# væskeunser;# fl oz
+# fot
+# gallon;# gal
+# gigabit;# Gb;#Gb
+# gigabyte;# GB;#GB
+# gram;# g;#g
+# hektar;# ha;#ha
+1# time|5# timer;# t;# t
+1# tomme|5# tommer;# to
+# kilobit;# kb;#kb
+# kilobyte;# kB;#kB
+# kilogram;# kg;#kg
+# kilometer;# km;#km
+# liter;# l;#l
+# megabit;# Mb;#Mb
+# megabyte;# MB;#MB
+# meter;# m;#m
+1# mikrosekund|5# mikrosekunder;# μs;# μs
+1# mile|5# miles;1# mile|5# miles;# mile
+# mil;# mil;#mil
+# milliliter;# ml;#ml
+# millimeter;# mm;#mm
+1# millisekund|5# millisekunder;# ms;# ms
+1# minutt|5# minutter;# min;# min
+1# måned|5# måneder;# md.;# m
+1# nanosekund|5# nanosekunder;# ns;# ns
+1# unse|5# unser;1# unse|5# unser;#oz
+# prosent;# %
+# petabyte;# PB;#PB
+# pund
+1# sekund|5# sekunder;# sek;# s
+# stone;# st
+# terabit;# Tb;#Tb
+# terabyte;# TB;#TB
+1# uke|5# uker;# u;# u
+# yard;# yard;#yd
+# år;# år;# å
+%per
+@ per 
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/mile;=
+=
+=
+=
+=
+=
+=
+=
+=;@/unse;@/unse
+=
+=
+=
+=;@/s;=
+=
+=
+=
+=
+=
+=;=;@/år
+%speeds
+# kilometer per time;# km/t;#km/t
+# liter per kilometer;# l/km;#l/km
+# meter per sekund;# m/s;#m/s
+1# mile per gallon|5# miles per gallon;# mpg;#mpg
+1# engelsk mil per time|5# engelske mil per time;1# mile/t|5# miles/t;# mile/t
+%dates
+ce=etter Kristus/e.Kr./e.Kr.
+bce=før Kristus/f.Kr./f.Kr.
+cop=AM
+shaka=saka
+ah=AH
+broc=Før R.O.C./Før ROC/Før ROC
+islamic=muharram,safar,rabiʻ I,rabiʻ II,jumada I,jumada II,rajab,shaʻban,ramadan,shawwal,dhuʻl-qiʻdah,dhuʻl-hijjah
+islamic.short=muh.,saf.,rab. I,rab. II,jum. I,jum. II,raj.,sha.,ram.,shaw.,dhuʻl-q.,dhuʻl-h.
+hebrew=tishri,heshvan,kislev,tevet,shevat,adar I,adar,nisan,iyar,sivan,tamuz,av,elul,adar II
+persian=farvardin,ordibehesht,khordad,tir,mordad,shahrivar,mehr,aban,azar,dey,bahman,esfand
+coptic=tout,baba,hator,kiahk,toba,amshir,baramhat,baramouda,bashans,paona,epep,mesra,nasie
+ethiopic=meskerem,tekemt,hedar,tahsas,ter,yekatit,megabit,miazia,genbot,sene,hamle,nehasse,pagumen
+indian=chaitra,vaisakha,jyaistha,asadha,sravana,bhadra,asvina,kartika,agrahayana,pausa,magha,phalguna

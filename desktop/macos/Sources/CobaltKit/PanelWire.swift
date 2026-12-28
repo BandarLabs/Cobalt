@@ -464,6 +464,7 @@ public struct PushOptions: Equatable, Sendable {
 /// The apps that have a panel in the window, in the order the sidebar
 /// lists them, and what each panel is called there.
 public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
+    case mirror
     case frame
     case musicstand
     case vault
@@ -488,6 +489,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
 
     public var title: String {
         switch self {
+        case .mirror: return "Mirror"
         case .frame: return "Frame"
         case .musicstand: return "Music Stand"
         case .vault: return "Vault"
@@ -512,6 +514,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
 
     public var symbol: String {
         switch self {
+        case .mirror: return "macwindow.on.rectangle"
         case .frame: return "photo.on.rectangle"
         case .musicstand: return "music.note.list"
         case .vault: return "doc.text"
@@ -542,7 +545,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
     /// Books is built into Cobalt, so it isn't in apps installed. Inkling
     /// exports its result directly. The other apps publish SDK offers.
     public static func exportSources(installed: [String]) -> [String] {
-        ["books"] + ["chat", "draft", "habits", "inkling", "stash", "todo", "verses"].filter(installed.contains)
+        ["books"] + ["chat", "draft", "habits", "inkling", "todo", "verses"].filter(installed.contains)
     }
 
     /// Setup examples come from the catalogue. Match known tools only.

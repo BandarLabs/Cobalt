@@ -1,0 +1,834 @@
+use super::welcome::{
+    whole, Step, Welcome, AGAIN, DONE, INSTALL, MORE, NEXT, PAGES, SKIP, STOP, WIFI,
+};
+use super::{launcher, Launcher, View, RECENT, WELCOMED};
+use kobo_bundles::{Pick, BUNDLES};
+use kobo_sdk::{
+    ActionId, AppInfo, AppRunner, Chrome, Command, Context, DeviceError, DeviceRequest,
+    DeviceResult, DisplayMetrics, Glyph, Screen, StoreRequest, StoreResult, TextScale,
+};
+use kobo_ui::{PictureCache, Rect, Status, Surface};
+use std::collections::{BTreeSet, VecDeque};
+
+/// Names the panel a test process sizes its type for.
+const PANEL: &str = "KOBO_WELCOME_TEST_PANEL";
+
+/// One reader of each size and density. Type is sized once in a process, so
+/// each is walked in a process of its own.
+const PANELS: [&str; 4] = ["nia-382", "clara-bw-391", "libra-2-388", "elipsa-2e-389"];
+
+/// What a new reader has before anybody has chosen anything.
+const SHIPPED: [&str; 11] = [
+    "audiobook",
+    "todo",
+    "brief",
+    "chat",
+    "gutenbird",
+    "gallery",
+    "tictactoe",
+    "magnet",
+    "hn",
+    "rss",
+    "sidekick",
+];
+
+fn tap(name: &str) -> ActionId {
+    kobo_sdk::action_id(name)
+}
+
+/// What each app a bundle names really declares.
+fn declared(id: &str) -> Vec<String> {
+    let names: &[&str] = match id {
+        "gutenbird" => &["network", "frontlight-control"],
+        "audiobook" => &["network", "audio", "bluetooth-audio", "bluetooth-control"],
+        "lichess" => &["network", "hold-wifi", "keep-awake"],
+        "draft" => &["bluetooth-control"],
+        "frame" => &["keep-awake", "scheduled-wake"],
+        "tailscale" => &["keep-awake"],
+        "verses" | "panels" | "pubquiz" | "rss" | "browser" | "hn" | "deck" | "paperterm"
+        | "sidekick" | "homepanel" => &["network"],
+        _ => &[],
+    };
+    names.iter().map(|&name| name.to_owned()).collect()
+}
+
+fn info(id: &str, title: &str, installed: bool) -> AppInfo {
+    AppInfo {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        label: title.to_owned(),
+        summary: "An app.".to_owned(),
+        version: "1.0.0".to_owned(),
+        minimum_cobalt_version: env!("CARGO_PKG_VERSION").to_owned(),
+        glyph: Glyph::App,
+        capabilities: declared(id),
+        installed_version: installed.then(|| "1.0.0".to_owned()),
+    }
+}
+
+fn picks() -> impl Iterator<Item = &'static Pick> {
+    BUNDLES.iter().flat_map(|bundle| bundle.picks)
+}
+
+fn catalog(installed: &dyn Fn(&str) -> bool) -> Vec<AppInfo> {
+    picks()
+        .map(|pick| info(pick.id, pick.name, installed(pick.id)))
+        .collect()
+}
+
+fn panel(id: &str, text_scale: TextScale, sideways: bool) -> DisplayMetrics {
+    let profile = kobo_profile::SUPPORTED_PROFILES
+        .iter()
+        .find(|profile| profile.id == id)
+        .expect("the panel is a supported one");
+    let mut metrics = DisplayMetrics::for_panel(
+        i32::try_from(profile.width).expect("a panel's width"),
+        i32::try_from(profile.height).expect("a panel's height"),
+        i32::from(profile.pixels_per_inch),
+        text_scale,
+    );
+    if sideways {
+        std::mem::swap(&mut metrics.width, &mut metrics.height);
+    }
+    metrics
+}
+
+/// Whether to draw as a colour reader does, for a person looking.
+fn colour() -> bool {
+    std::env::var("COLOUR").is_ok()
+}
+
+/// A launcher on a reader, with the last screen it sent.
+struct Reader {
+    runner: AppRunner<Launcher>,
+    metrics: DisplayMetrics,
+    cache: PictureCache,
+    screen: Option<Screen>,
+    commands: Vec<Command>,
+    /// Keys the launcher has asked its store for and not been answered.
+    asked: VecDeque<String>,
+}
+
+impl Reader {
+    fn on(metrics: DisplayMetrics) -> Self {
+        Self {
+            runner: AppRunner::with_metrics(launcher(), metrics).showing_colour(colour()),
+            metrics,
+            cache: PictureCache::default(),
+            screen: None,
+            commands: Vec::new(),
+            asked: VecDeque::new(),
+        }
+    }
+
+    /// A reader nobody has used, with `installed` on it, at the welcome.
+    fn new_owner(installed: &[&str]) -> Self {
+        let mut reader = Self::on(panel("clara-bw-391", TextScale::Default, false));
+        reader.start();
+        reader.lists(installed);
+        reader.identity();
+        reader.remembers(&[]);
+        reader
+    }
+
+    fn take(&mut self, commands: Vec<Command>) {
+        for command in &commands {
+            match command {
+                Command::PutPicture {
+                    handle,
+                    width,
+                    height,
+                    format,
+                    pixels,
+                } => {
+                    self.cache
+                        .put_report_with(*handle, *width, *height, *format, pixels.clone());
+                }
+                Command::SetScreen(screen) => self.screen = Some(screen.clone()),
+                Command::Store(StoreRequest::Load { key }) => self.asked.push_back(key.clone()),
+                _ => {}
+            }
+        }
+        self.commands = commands;
+    }
+
+    fn start(&mut self) {
+        let commands = self.runner.start();
+        self.take(commands);
+    }
+
+    fn tap(&mut self, name: &str) {
+        let commands = self.runner.action(tap(name));
+        self.take(commands);
+    }
+
+    fn device(&mut self, result: DeviceResult) {
+        let commands = self.runner.device_result(result);
+        self.take(commands);
+    }
+
+    fn lists(&mut self, installed: &[&str]) {
+        self.device(DeviceResult::Apps {
+            entries: installed.iter().map(|id| info(id, id, true)).collect(),
+        });
+    }
+
+    fn identity(&mut self) {
+        self.device(DeviceResult::Failed(DeviceError::Backend));
+    }
+
+    /// Answers everything the launcher asks its store, which holds `kept`.
+    fn remembers(&mut self, kept: &[(&str, &str)]) {
+        while let Some(key) = self.asked.pop_front() {
+            let value = kept.iter().find(|(name, _)| *name == key);
+            let commands = self.runner.store_result(StoreResult::Loaded {
+                key,
+                value: value.map(|(_, value)| value.as_bytes().to_vec()),
+            });
+            self.take(commands);
+        }
+    }
+
+    fn saves(&self) -> Vec<(String, String)> {
+        self.commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Store(StoreRequest::Save { key, value }) => {
+                    Some((key.clone(), String::from_utf8_lossy(value).into_owned()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn installing(&self) -> Vec<String> {
+        self.commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Device(DeviceRequest::InstallApp { id }) => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn words(&self) -> String {
+        let screen = self.screen.as_ref().expect("a screen was sent");
+        screen
+            .layout_with(&self.metrics, &Chrome::measuring(true))
+            .nodes
+            .iter()
+            .flat_map(|node| node.text_lines.clone())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn at_home(&self) -> bool {
+        matches!(self.runner.app().view, View::Home)
+    }
+
+    fn choose(&mut self, bundles: &[&str]) {
+        for _ in 0..PAGES.len() {
+            self.tap(NEXT);
+        }
+        for bundle in bundles {
+            self.tap(&format!("welcome-bundle-{bundle}"));
+        }
+        self.tap(NEXT);
+    }
+
+    /// Writes what is on the panel to `WELCOME_OUT`, for a person to look at.
+    fn paint(&self, name: &str) {
+        let Ok(out) = std::env::var("WELCOME_OUT") else {
+            return;
+        };
+        let screen = self.screen.clone().expect("a screen was sent");
+        let chrome = Chrome::for_screen(
+            &screen,
+            true,
+            Some(Status::standard(
+                "09:06",
+                Some(kobo_ui::Percent::new(72)),
+                false,
+                kobo_ui::Signal::Strong,
+                false,
+            )),
+        )
+        .with_appearance(if colour() {
+            kobo_ui::Appearance::Colour
+        } else {
+            kobo_ui::Appearance::Grey
+        })
+        .with_scheme(if std::env::var("DARK").is_ok() {
+            kobo_ui::Scheme::Dark
+        } else {
+            kobo_ui::Scheme::Light
+        });
+        let screen = kobo_ui::ensure_way_back(screen, &chrome, "Cobalt");
+        let width = u32::try_from(self.metrics.width).expect("a width");
+        let height = u32::try_from(self.metrics.height).expect("a height");
+        let mut surface = Surface::new(width as usize, height as usize);
+        kobo_ui::render_all(
+            &screen,
+            &self.metrics,
+            &chrome,
+            &self.cache,
+            &mut surface,
+            None,
+        );
+        let png = if surface.has_colour() {
+            let rgb: Vec<u8> = surface
+                .pixels
+                .iter()
+                .enumerate()
+                .flat_map(|(at, &grey)| surface.rgb_at(at).unwrap_or([grey; 3]))
+                .collect();
+            kobo_image::encode_png_rgb(width, height, &rgb)
+        } else {
+            kobo_image::encode_png_grey(width, height, &surface.pixels)
+        }
+        .expect("a picture");
+        std::fs::create_dir_all(&out).expect("a folder");
+        std::fs::write(format!("{out}/{name}.png"), png).expect("written");
+    }
+}
+
+/// Everything an owner can tap on `screen`, asked the way the runtime asks:
+/// a control that is drawn and whose middle leads somewhere else is no
+/// control. The two edges are where a page is turned.
+fn reachable(screen: &Screen, metrics: &DisplayMetrics) -> BTreeSet<ActionId> {
+    let layout = screen.layout_with(metrics, &super::welcome::chrome(screen));
+    let middle = metrics.height / 2;
+    layout
+        .nodes
+        .iter()
+        .filter(|node| node.rect.width > 0 && node.rect.height > 0)
+        .map(|node| {
+            let Rect {
+                x,
+                y,
+                width,
+                height,
+            } = node.rect;
+            (x + width / 2, y + height / 2)
+        })
+        .chain([(1, middle), (metrics.width - 2, middle)])
+        .filter_map(|(x, y)| layout.hit_test(x, y))
+        .collect()
+}
+
+#[test]
+fn every_answer_is_whole_and_reachable_on_every_panel_at_every_text_size() {
+    let tests = std::env::current_exe().expect("the test binary has a path");
+    let running: Vec<_> = PANELS
+        .iter()
+        .map(|id| {
+            let child = std::process::Command::new(&tests)
+                .args([
+                    "welcome_tests::every_answer_is_whole_and_reachable_on_this_panel",
+                    "--exact",
+                    "--ignored",
+                ])
+                .env(PANEL, id)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("the test binary runs");
+            (id, child)
+        })
+        .collect();
+    for (id, child) in running {
+        let output = child.wait_with_output().expect("the test binary ends");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{id}:\n{said}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// The three ways a reader can be when the question is asked: as it ships,
+/// with nothing at all, and with every app a bundle names.
+fn standings() -> [(&'static str, Vec<AppInfo>); 3] {
+    [
+        ("as it ships", catalog(&|id| SHIPPED.contains(&id))),
+        ("with no apps", catalog(&|_| false)),
+        ("with every app", catalog(&|_| true)),
+    ]
+}
+
+#[test]
+#[ignore = "run once for each panel, in a process of its own, by the test above"]
+fn every_answer_is_whole_and_reachable_on_this_panel() {
+    let id = std::env::var(PANEL).unwrap_or_else(|_| "clara-bw-391".to_owned());
+    let mut screens = 0;
+    for sideways in [false, true] {
+        for scale in TextScale::STEPS {
+            let metrics = panel(&id, scale, sideways);
+            let runner = AppRunner::with_metrics(launcher(), metrics);
+            let mut context = runner.context();
+            kobo_ui::with_text_scale(scale, || {
+                screens += walk(&mut context, &format!("{id} {scale:?} sideways {sideways}"));
+            });
+        }
+    }
+    // A walk that stopped short would pass by checking nothing.
+    assert!(screens > 18 * 64 * 3, "only {screens} screens were checked");
+}
+
+/// Draws each screen and holds it to the same three things: all of it is
+/// there, no line is cut short, and what should be tapped can be.
+struct Check<'a> {
+    context: &'a mut Context,
+    metrics: DisplayMetrics,
+    on: &'a str,
+    checked: usize,
+}
+
+impl Check<'_> {
+    fn screen(
+        &mut self,
+        welcome: &mut Welcome,
+        expected: &[&str],
+        what: &str,
+    ) -> BTreeSet<ActionId> {
+        let on = self.on;
+        let screen = welcome.screen(self.context);
+        let _ = self.context.take_commands();
+        assert!(
+            whole(&screen, &self.metrics),
+            "{on}, {what}: {:?}",
+            screen
+                .diagnostics(&self.metrics, &super::welcome::chrome(&screen))
+                .issues
+        );
+        let found = reachable(&screen, &self.metrics);
+        for name in expected {
+            assert!(
+                found.contains(&tap(name)),
+                "{on}, {what}: {name} cannot be tapped"
+            );
+        }
+        self.checked += 1;
+        found
+    }
+
+    /// Every bundle is somewhere on the question, whatever is ticked.
+    fn question(&mut self, welcome: &mut Welcome, any: bool) {
+        let expected: &[&str] = if any { &[SKIP, NEXT] } else { &[SKIP] };
+        let mut seen = BTreeSet::new();
+        for page in 0..BUNDLES.len() {
+            welcome.step = Step::Choose(page);
+            let found = self.screen(welcome, expected, "the question");
+            let more = found.contains(&tap(MORE));
+            seen.extend(found);
+            if !more {
+                break;
+            }
+        }
+        for bundle in BUNDLES {
+            assert!(
+                seen.contains(&tap(&format!("welcome-bundle-{}", bundle.id))),
+                "{}: {} cannot be chosen",
+                self.on,
+                bundle.id
+            );
+        }
+    }
+
+    /// Every app the answer offers is on some page of the list, and every
+    /// page of it has a way on.
+    fn list(&mut self, welcome: &mut Welcome, answer: &[bool], entries: &[AppInfo], what: &str) {
+        let on = self.on;
+        let offered: BTreeSet<&str> = BUNDLES
+            .iter()
+            .zip(answer)
+            .filter(|(_, chosen)| **chosen)
+            .flat_map(|(bundle, _)| bundle.picks)
+            .map(|pick| pick.id)
+            .filter(|id| {
+                entries
+                    .iter()
+                    .any(|app| app.id == *id && !app.is_installed())
+            })
+            .collect();
+        let expected: &[&str] = if offered.is_empty() { &[DONE] } else { &[] };
+        let mut seen = BTreeSet::new();
+        for page in 0..=offered.len() {
+            welcome.step = Step::Review(page);
+            let found = self.screen(welcome, expected, what);
+            assert!(
+                found.contains(&tap(INSTALL)) || found.contains(&tap(DONE)),
+                "{on}, {what}: there is no way on"
+            );
+            seen.extend(found);
+            if page + 1 >= welcome.review_pages() {
+                break;
+            }
+        }
+        for id in &offered {
+            assert!(
+                seen.contains(&tap(&format!("welcome-app-{id}"))),
+                "{on}, {what}: {id} is offered and not listed"
+            );
+        }
+    }
+
+    /// Each app by name while it installs, and every way it can end.
+    fn endings(&mut self, welcome: &mut Welcome) {
+        for pick in picks() {
+            for stopping in [false, true] {
+                welcome.show_installing(pick, stopping);
+                self.screen(welcome, &[STOP], pick.name);
+            }
+        }
+        let all: Vec<&'static Pick> = picks().collect();
+        for failed in [1, 2, 7, all.len()] {
+            for why in [
+                None,
+                Some(DeviceError::Unreachable),
+                Some(DeviceError::Backend),
+                Some(DeviceError::Integrity),
+            ] {
+                welcome.show_short(&all[..failed], all.len() - failed, why);
+                self.screen(welcome, &[DONE, AGAIN], "some apps missing");
+            }
+        }
+    }
+}
+
+fn walk(context: &mut Context, on: &str) -> usize {
+    let metrics = context.metrics();
+    let mut check = Check {
+        context,
+        metrics,
+        on,
+        checked: 0,
+    };
+    let mut welcome = Welcome::default();
+    for page in 0..PAGES.len() {
+        welcome.step = Step::Page(page);
+        check.screen(&mut welcome, &[SKIP, NEXT], "a first page");
+    }
+    welcome.step = Step::Offline;
+    check.screen(&mut welcome, &[SKIP, WIFI, AGAIN], "no connection");
+    let standings = standings();
+    for answer in 0..1_usize << BUNDLES.len() {
+        let chosen: Vec<bool> = (0..BUNDLES.len())
+            .map(|at| (answer >> at) & 1 == 1)
+            .collect();
+        welcome.choose_only(&chosen);
+        check.question(&mut welcome, answer != 0);
+        if answer == 0 {
+            continue;
+        }
+        for (standing, entries) in &standings {
+            welcome.with_catalog(check.context, entries);
+            let what = format!("answer {chosen:?} {standing}");
+            check.list(&mut welcome, &chosen, entries, &what);
+        }
+    }
+    welcome.choose_only(&[true; BUNDLES.len()]);
+    welcome.with_catalog(check.context, &catalog(&|_| false));
+    check.endings(&mut welcome);
+    check.checked
+}
+
+#[test]
+fn a_new_owner_sees_the_welcome_before_the_grid() {
+    let reader = Reader::new_owner(&SHIPPED);
+    assert!(reader.words().contains("Welcome to Cobalt"));
+    assert!(!reader.at_home());
+}
+
+#[test]
+fn an_owner_who_has_opened_an_app_never_sees_the_welcome_and_is_asked_nothing_more() {
+    let mut reader = Reader::on(panel("clara-bw-391", TextScale::Default, false));
+    reader.start();
+    reader.lists(&SHIPPED);
+    reader.identity();
+    let first: Vec<String> = reader.asked.iter().cloned().collect();
+    assert!(
+        !first.contains(&WELCOMED.to_owned()),
+        "asked at once: {first:?}"
+    );
+    let answers = first.len();
+    reader.remembers(&[(RECENT, "rss")]);
+    assert!(
+        reader.asked.is_empty() && answers <= 2,
+        "a settled reader was asked more"
+    );
+    assert!(reader.at_home());
+    assert!(!reader.words().contains("Welcome to Cobalt"));
+}
+
+#[test]
+fn an_owner_who_skipped_the_welcome_or_read_earlier_notes_never_sees_it() {
+    for settled_by in [WELCOMED, super::whats_new::SEEN] {
+        let mut reader = Reader::on(panel("clara-bw-391", TextScale::Default, false));
+        reader.start();
+        reader.lists(&SHIPPED);
+        reader.identity();
+        reader.remembers(&[(settled_by, "0.3.41")]);
+        assert!(reader.at_home(), "{settled_by}");
+        assert!(
+            !reader.words().contains("Welcome to Cobalt"),
+            "{settled_by}"
+        );
+    }
+}
+
+#[test]
+fn a_store_that_cannot_be_read_shows_the_grid() {
+    let mut reader = Reader::on(panel("clara-bw-391", TextScale::Default, false));
+    reader.start();
+    reader.lists(&SHIPPED);
+    reader.identity();
+    while reader.asked.pop_front().is_some() {
+        let commands = reader
+            .runner
+            .store_result(StoreResult::Denied(kobo_sdk::StoreError::BadKey));
+        reader.take(commands);
+    }
+    assert!(reader.at_home());
+    assert!(!reader.words().contains("Welcome to Cobalt"));
+}
+
+#[test]
+fn skipping_at_any_point_leads_home_for_good_and_installs_nothing() {
+    for taps in 0..=PAGES.len() {
+        let mut reader = Reader::new_owner(&SHIPPED);
+        for _ in 0..taps {
+            reader.tap(NEXT);
+        }
+        reader.tap(SKIP);
+        assert!(reader.at_home(), "after {taps} pages");
+        assert!(reader.installing().is_empty());
+        assert!(reader.saves().iter().any(|(key, _)| key == WELCOMED));
+        assert!(!reader.saves().iter().any(|(key, _)| key == RECENT));
+    }
+}
+
+#[test]
+fn the_chosen_apps_install_one_at_a_time_and_come_first_on_the_grid() {
+    let mut reader = Reader::new_owner(&SHIPPED);
+    reader.device(DeviceResult::Apps {
+        entries: catalog(&|id| SHIPPED.contains(&id)),
+    });
+    reader.choose(&["puzzles"]);
+    assert!(reader.words().contains("Install 4 apps"));
+    reader.tap(INSTALL);
+    for id in ["sudoku", "crossword", "inkling", "nonograms"] {
+        assert_eq!(reader.installing(), [id]);
+        assert!(!reader.at_home());
+        reader.device(DeviceResult::Done);
+    }
+    assert!(reader.at_home());
+    assert!(reader.installing().is_empty());
+    let recent = "sudoku\ncrossword\ninkling\nnonograms".to_owned();
+    assert!(reader.saves().contains(&(RECENT.to_owned(), recent)));
+    assert!(reader.saves().iter().any(|(key, _)| key == WELCOMED));
+}
+
+#[test]
+fn an_app_left_out_is_not_installed_and_one_added_is() {
+    let mut reader = Reader::new_owner(&[]);
+    reader.device(DeviceResult::Apps {
+        entries: catalog(&|_| false),
+    });
+    reader.choose(&["puzzles"]);
+    reader.tap("welcome-app-sudoku");
+    reader.tap("welcome-app-logicpack");
+    reader.tap(INSTALL);
+    let mut installed = Vec::new();
+    while let [id] = reader.installing().as_slice() {
+        installed.push(id.clone());
+        reader.device(DeviceResult::Done);
+    }
+    assert_eq!(
+        installed,
+        ["crossword", "inkling", "nonograms", "logicpack"]
+    );
+}
+
+#[test]
+fn one_failure_is_named_and_the_rest_are_still_installed() {
+    let mut reader = Reader::new_owner(&[]);
+    reader.device(DeviceResult::Apps {
+        entries: catalog(&|_| false),
+    });
+    reader.choose(&["puzzles"]);
+    reader.tap(INSTALL);
+    reader.device(DeviceResult::Done);
+    reader.device(DeviceResult::Failed(DeviceError::Integrity));
+    reader.device(DeviceResult::Done);
+    reader.device(DeviceResult::Done);
+    let said = reader.words();
+    assert!(
+        said.contains("3 apps are ready") && said.contains("Not installed: Crossword."),
+        "{said}"
+    );
+    reader.tap(AGAIN);
+    assert_eq!(reader.installing(), ["crossword"]);
+    reader.device(DeviceResult::Done);
+    assert!(reader.at_home());
+}
+
+#[test]
+fn a_lost_connection_ends_the_installs_at_once_and_keeps_what_arrived() {
+    let mut reader = Reader::new_owner(&[]);
+    reader.device(DeviceResult::Apps {
+        entries: catalog(&|_| false),
+    });
+    reader.choose(&["puzzles"]);
+    reader.tap(INSTALL);
+    reader.device(DeviceResult::Done);
+    reader.device(DeviceResult::Failed(DeviceError::Unreachable));
+    assert!(reader.installing().is_empty(), "nothing more is tried");
+    let said = reader.words();
+    assert!(
+        said.contains("1 app is ready") && said.contains("Wi-Fi"),
+        "{said}"
+    );
+    reader.tap(DONE);
+    assert!(reader.at_home());
+    assert!(reader
+        .saves()
+        .contains(&(RECENT.to_owned(), "sudoku".to_owned())));
+}
+
+#[test]
+fn a_reader_without_a_connection_keeps_the_choices_until_there_is_one() {
+    let mut reader = Reader::new_owner(&[]);
+    reader.device(DeviceResult::Failed(DeviceError::Unreachable));
+    reader.choose(&["news", "puzzles"]);
+    reader.tap(INSTALL);
+    assert!(reader.installing().is_empty());
+    reader.device(DeviceResult::Failed(DeviceError::Unreachable));
+    assert!(reader.words().contains("Check your Wi-Fi"));
+    reader.tap(AGAIN);
+    reader.device(DeviceResult::Apps {
+        entries: catalog(&|_| false),
+    });
+    // The list is new, so it is shown before anything on it is installed.
+    assert!(reader.installing().is_empty());
+    assert!(reader.words().contains("Install 6 apps"));
+    reader.tap(INSTALL);
+    assert_eq!(reader.installing(), ["sudoku"]);
+}
+
+#[test]
+fn stop_finishes_the_app_under_way_and_starts_no_more() {
+    let mut reader = Reader::new_owner(&[]);
+    reader.device(DeviceResult::Apps {
+        entries: catalog(&|_| false),
+    });
+    reader.choose(&["puzzles"]);
+    reader.tap(INSTALL);
+    reader.tap(STOP);
+    assert!(!reader.at_home(), "the install under way is still said");
+    reader.device(DeviceResult::Done);
+    assert!(reader.at_home());
+    assert!(reader.installing().is_empty());
+}
+
+#[test]
+fn an_app_the_catalog_lacks_or_this_cobalt_cannot_run_is_not_offered() {
+    let mut reader = Reader::new_owner(&[]);
+    let mut entries = catalog(&|_| false);
+    entries.retain(|app| app.id != "crossword");
+    for app in &mut entries {
+        if app.id == "inkling" {
+            app.minimum_cobalt_version = "99.0.0".to_owned();
+        }
+    }
+    reader.device(DeviceResult::Apps { entries });
+    reader.choose(&["puzzles"]);
+    let said = reader.words();
+    assert!(said.contains("Sudoku") && !said.contains("Crossword") && !said.contains("Inkling"));
+    assert!(said.contains("Install 2 apps"), "{said}");
+}
+
+#[test]
+fn what_an_app_may_do_is_said_before_it_is_installed() {
+    let mut reader = Reader::new_owner(&[]);
+    reader.device(DeviceResult::Apps {
+        entries: catalog(&|_| false),
+    });
+    reader.choose(&["news"]);
+    assert_eq!(reader.words().matches("Can go online").count(), 3);
+}
+
+/// Draws the welcome for a person to look at, when `WELCOME_OUT` says where.
+#[test]
+fn capture_the_welcome_when_requested() {
+    let id = std::env::var("PANEL").unwrap_or_else(|_| "clara-bw-391".into());
+    let scale = std::env::var("SCALE")
+        .ok()
+        .and_then(|step| step.parse::<usize>().ok())
+        .map_or(TextScale::Default, |step| TextScale::STEPS[step]);
+    if std::env::var("WELCOME_OUT").is_err() {
+        return;
+    }
+    let metrics = panel(&id, scale, std::env::var("SIDEWAYS").is_ok());
+    kobo_ui::with_text_scale(scale, || {
+        let mut reader = Reader::on(metrics);
+        reader.start();
+        reader.lists(&SHIPPED);
+        reader.identity();
+        reader.remembers(&[]);
+        for page in 1..=PAGES.len() {
+            reader.paint(&format!("{page}-page"));
+            reader.tap(NEXT);
+        }
+        reader.paint("4-choose");
+        reader.device(DeviceResult::Apps {
+            entries: catalog(&|id| SHIPPED.contains(&id)),
+        });
+        for bundle in ["puzzles", "news"] {
+            reader.tap(&format!("welcome-bundle-{bundle}"));
+        }
+        reader.paint("5-chosen");
+        reader.tap(NEXT);
+        reader.paint("6-review");
+        reader.tap(INSTALL);
+        reader.device(DeviceResult::Done);
+        reader.paint("7-installing");
+        reader.device(DeviceResult::Failed(DeviceError::Unreachable));
+        reader.paint("8-short");
+        reader.tap(DONE);
+        reader.lists(&["sudoku", "rss", "gutenbird", "audiobook", "todo", "hn"]);
+        reader.paint("9-home");
+
+        let fresh = || {
+            let mut reader = Reader::on(metrics);
+            reader.start();
+            reader.lists(&SHIPPED);
+            reader.identity();
+            reader.remembers(&[]);
+            reader
+        };
+        let every: Vec<&str> = BUNDLES.iter().map(|bundle| bundle.id).collect();
+        let mut reader = fresh();
+        reader.device(DeviceResult::Failed(DeviceError::Unreachable));
+        reader.choose(&["puzzles"]);
+        reader.tap(INSTALL);
+        reader.device(DeviceResult::Failed(DeviceError::Unreachable));
+        reader.paint("a-offline");
+        let mut reader = fresh();
+        reader.device(DeviceResult::Apps {
+            entries: catalog(&|_| true),
+        });
+        reader.choose(&["puzzles", "news"]);
+        reader.paint("b-have");
+        let mut reader = fresh();
+        reader.device(DeviceResult::Apps {
+            entries: catalog(&|id| SHIPPED.contains(&id)),
+        });
+        reader.choose(&every);
+        for page in 1..=4 {
+            reader.paint(&format!("c-all-{page}"));
+            reader.tap(MORE);
+        }
+    });
+}

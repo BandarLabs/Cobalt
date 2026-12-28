@@ -28,7 +28,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The port the helper listens on for questions from an agent's hook.
-const HOOK_PORT: u16 = 9330;
+pub(crate) const HOOK_PORT: u16 = 9330;
 
 /// How long `test` waits for somebody to pick the reader up and answer.
 ///
@@ -1075,6 +1075,15 @@ impl AppPairing {
         }
     }
 
+    /// Mirror asks the same helper for the page in front on this computer.
+    fn mirror(address: &str, code: &str) -> Self {
+        Self {
+            app: "mirror",
+            key: kobo_mirror_format::PAIRED_KEY,
+            value: Some(format!("{address}|{code}")),
+        }
+    }
+
     pub(crate) fn paperterm(address: &str, code: &str) -> Self {
         Self {
             app: "paperterm",
@@ -1141,6 +1150,8 @@ impl Pairing {
                 AppPairing::hosts("deck", &sidekick_addresses),
                 AppPairing::books(&sidekick_address, &sidekick_code),
                 AppPairing::hosts("books", &sidekick_addresses),
+                AppPairing::mirror(&sidekick_address, &sidekick_code),
+                AppPairing::hosts("mirror", &sidekick_addresses),
                 AppPairing::paperterm(&paperterm_address, &paperterm_code),
                 AppPairing::hosts("paperterm", &paperterm_addresses),
             ],
@@ -1168,6 +1179,7 @@ impl Pairing {
             AppPairing::sidekick(&host_port("127.0.0.1", READER_PORT), &self.sidekick_code),
             AppPairing::deck(&host_port("127.0.0.1", READER_PORT), &self.sidekick_code),
             AppPairing::books(&host_port("127.0.0.1", READER_PORT), &self.sidekick_code),
+            AppPairing::mirror(&host_port("127.0.0.1", READER_PORT), &self.sidekick_code),
             AppPairing::paperterm(
                 &host_port("127.0.0.1", kobo_stream::DEFAULT_PORT),
                 &self.paperterm_code,
@@ -1730,7 +1742,7 @@ fn locate() -> Result<PathBuf, String> {
 #[path = "sidekick_keep.rs"]
 pub(crate) mod keep;
 
-fn config() -> Result<PathBuf, String> {
+pub(crate) fn config() -> Result<PathBuf, String> {
     if let Some(root) = std::env::var_os("KOBO_SIDEKICK_CONFIG_DIR") {
         return Ok(PathBuf::from(root).join("sidekick"));
     }

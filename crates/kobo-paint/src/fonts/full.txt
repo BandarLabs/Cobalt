@@ -1,0 +1,111 @@
+serif|400||1153.2|239.1|590.5
+serif|700||1231.2|253.3|619.0
+serif|400|italic|1157.4|232.0|568.6
+serif|700|italic|1188.1|243.6|594.4
+times new roman|400||1153.2|239.1|590.4
+times new roman|700||1231.2|253.3|618.9
+times new roman|400|italic|1157.3|232.0|568.6
+times new roman|700|italic|1188.1|243.6|594.3
+georgia|400||1269.0|248.7|624.3
+georgia|700||1477.7|278.5|715.9
+georgia|400|italic|1299.3|248.1|634.6
+georgia|700|italic|1511.5|278.7|726.3
+palatino|400||1275.9|247.7|616.8
+palatino|700||1315.9|257.8|629.9
+palatino|400|italic|1156.1|244.4|588.3
+palatino|700|italic|1279.6|253.6|620.1
+charter|400||1269.9|233.7|600.0
+charter|700||1353.3|241.2|629.7
+charter|400|italic|1221.3|226.0|582.8
+charter|700|italic|1326.8|237.5|622.7
+baskerville|400||1155.0|248.6|588.9
+baskerville|700||1357.6|258.6|651.4
+baskerville|400|italic|958.5|225.5|527.2
+baskerville|700|italic|1340.4|249.5|643.3
+iowan old style|400||1291.4|251.1|624.9
+iowan old style|700||1392.4|267.0|673.9
+iowan old style|400|italic|1114.1|230.5|561.0
+iowan old style|700|italic|1252.0|247.5|630.9
+helvetica neue|400||1288.0|244.5|617.8
+helvetica neue|700||1374.8|253.4|645.4
+helvetica neue|400|italic|1280.9|244.4|615.7
+helvetica neue|700|italic|1382.3|254.0|643.7
+lucida grande|400||1416.0|236.0|685.6
+lucida grande|700||1507.0|253.3|721.9
+lucida grande|400|italic|1416.0|236.0|685.6
+lucida grande|700|italic|1507.0|253.3|721.9
+verdana|400||1481.5|256|700.2
+verdana|700||1647.7|282.6|794.3
+verdana|400|italic|1484.0|256.1|722.3
+verdana|700|italic|1647.5|282.6|794.2
+geneva|400||1420.3|237.8|709.6
+geneva|700||1420.3|237.8|709.6
+geneva|400|italic|1420.3|237.8|709.6
+geneva|700|italic|1420.3|237.8|709.6
+tahoma|400||1294.5|227.8|616.5
+tahoma|700||1467.1|255.3|703.0
+tahoma|400|italic|1294.5|227.8|616.5
+tahoma|700|italic|1467.1|255.3|703.0
+trebuchet ms|400||1320.5|219.1|609.5
+trebuchet ms|700||1378.3|229.8|645.9
+trebuchet ms|400|italic|1336.5|219.6|613.0
+trebuchet ms|700|italic|1396.7|233.8|662.7
+cursive|400||1174.9|262.9|621.7
+cursive|700||1174.9|262.9|621.7
+cursive|400|italic|1174.9|262.9|621.7
+cursive|700|italic|1174.9|262.9|621.7
+fantasy|400||1267.0|253.0|582.7
+fantasy|700||1267.0|253.0|582.7
+fantasy|400|italic|1267.0|253.0|582.7
+fantasy|700|italic|1267.0|253.0|582.7
+avenir|400||1293.8|241.7|617.2
+avenir|700||1388.1|254.8|662.9
+avenir|400|italic|1293.8|241.7|617.2
+avenir|700|italic|1388.1|254.8|662.9
+avenir next|400||1312.4|242.2|618.3
+avenir next|700||1402.9|253.1|663.0
+avenir next|400|italic|1297.7|238.5|610.0
+avenir next|700|italic|1388.2|249.5|653.5
+optima|400||1240.9|237.4|602.8
+optima|700||1268.1|239.1|607.8
+optima|400|italic|1241.0|235.9|601.2
+optima|700|italic|1268.4|239.1|612.2
+futura|400||1323.8|248.0|646.1
+futura|700||1585.9|274.9|750.0
+futura|400|italic|1335.9|246.1|641.9
+futura|700|italic|1335.9|246.1|641.9
+gill sans|400||1182.4|230.9|576.0
+gill sans|700||1480.4|277.9|721.1
+gill sans|400|italic|1092.7|207.2|530.3
+gill sans|700|italic|1395.5|257.7|671.3
+seravek|400||1227.5|217.2|560.7
+seravek|700||1295.7|226.7|600.0
+seravek|400|italic|1182.7|212.8|543.6
+seravek|700|italic|1260.3|220.4|583.0
+hoefler text|400||1217.6|260.9|603.1
+hoefler text|700||1371.8|287.3|666.3
+hoefler text|400|italic|1067.2|242.6|543.6
+hoefler text|700|italic|1297.0|274.0|634.4
+didot|400||1303.3|262.1|636.4
+didot|700||1344.9|267.0|678.2
+didot|400|italic|1186.2|248.9|597.8
+didot|700|italic|1186.2|248.9|597.8
+rockwell|400||1439.5|257.1|695.4
+rockwell|700||1501.8|276.9|723.9
+rockwell|400|italic|1385.1|245.2|663.2
+rockwell|700|italic|1464.2|265.4|704.2
+comic sans ms|400||1366.3|258.6|663.1
+comic sans ms|700||1465.8|268.4|749.3
+comic sans ms|400|italic|1366.3|258.6|663.1
+comic sans ms|700|italic|1465.8|268.4|749.3
+pt sans|400||1244.0|216.5|572.9
+pt sans|700||1241.8|215.3|581.6
+pt sans|400|italic|1181.4|206.9|550.5
+pt sans|700|italic|1183.3|207.6|562.5
+pt serif|400||1283.5|231.7|614.5
+pt serif|700||1391.7|246.3|664.6
+pt serif|400|italic|1216.4|228.6|600.9
+pt serif|700|italic|1308.1|244.6|650.5
+system-ui|400||1303.5|239.1|618.2
+system-ui|600||1360.8|245.5|642.9
+system-ui|700||1389.7|248.9|655.3

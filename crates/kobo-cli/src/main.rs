@@ -46,6 +46,7 @@ mod harden;
 mod host_release;
 mod kept_apps;
 mod menu;
+mod mirror;
 mod musicstand;
 mod needles;
 mod nonograms;
@@ -667,6 +668,7 @@ const SEND_USAGE: &str = concat!(
     targets::target_choice!(),
     "\n       kobo send FILE --later\n",
     "       kobo send --preview FILE --out DIRECTORY [--to APP] [--profile PROFILE]\n",
+    "       kobo send FILE --to books --resend\n",
     "       kobo send FILE.pdf --as-epub [--later]\n",
     "       kobo convert FILE.pdf --out BOOK.epub\n",
     "       kobo send --retry\n",
@@ -693,6 +695,8 @@ const SEND_USAGE: &str = concat!(
     "opens PDFs a page at a time. Kobo EPUBs use the Kobo's own reader.\n",
     "A file sent to Books under the name of one already there replaces it,\n",
     "and the same file sent again is left as it is.\n",
+    "--resend checks Books again even if this computer has a receipt. Use it\n",
+    "after removing a book. An identical copy on the reader is left alone.\n",
     "Look for new books in Books > Recent on supported readers.\n",
     "\n",
     "Print to Kobo saves page images in Books > Printed. On your Kobo, turn on\n",
@@ -736,12 +740,16 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
         .ok_or_else(|| console::usage("Choose a file to send. Example: kobo send book.epub"))?;
     let path = Path::new(&file);
     if options.as_epub {
-        return send_converted(path, &target, options.later, &target_words);
+        return send_converted(path, &target, options.later, options.resend, &target_words);
     }
     let folder = path.is_dir();
     let Some(chosen) = send_companion(&file, options.app.as_deref())? else {
         return Ok(());
     };
+
+    if options.resend && (chosen != detect::Companion::Books || folder) {
+        return Err(console::usage("--resend takes one file for Books."));
+    }
 
     // Preview is local by definition: it renders or checks for the owner's
     // eyes on this computer, so target flags are a misunderstanding.
@@ -772,7 +780,14 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     // A book waits as a file in a folder. Every other app's file waits
     // with the app's own command, which is run once the reader is back.
     if chosen == detect::Companion::Books {
-        return send_to_books(&file, &target, options.later, &target_words, None);
+        return send_to_books(
+            &file,
+            &target,
+            options.later,
+            options.resend,
+            &target_words,
+            None,
+        );
     }
     let Some((reader_label, device_flags, target_label)) =
         app_destination(chosen, &file, &target.resolve()?, options.later)?
@@ -919,7 +934,7 @@ fn books_destination(
 /// not there.
 ///
 /// The same steps as any send, in the same order: the file is hashed, a
-/// receipt for the same bytes answers without touching the reader, the
+/// receipt for the same bytes answers locally unless --resend was requested, the
 /// selection is kept for `--retry` until the send is acknowledged, and the
 /// receipt is written only for what is on the reader. A book left waiting
 /// has no receipt, so sending it again finds it waiting and says so, where a
@@ -928,6 +943,7 @@ fn send_to_books(
     file: &str,
     target: &targets::TargetArgs,
     later: bool,
+    resend: bool,
     target_words: &str,
     original_pdf: Option<&str>,
 ) -> Result<(), String> {
@@ -947,9 +963,12 @@ fn send_to_books(
     };
     let receipts_path = receipts::receipts_path();
     let mut ledger = receipts::Receipts::load(&receipts_path)?;
-    if sha
-        .as_ref()
-        .is_some_and(|sha| ledger.find("books", &target_label, sha).is_some())
+    // A local receipt outlives a book removed on the reader. Only skip this
+    // shortcut on explicit request. The device still checks the content.
+    if !resend
+        && sha
+            .as_ref()
+            .is_some_and(|sha| ledger.find("books", &target_label, sha).is_some())
     {
         println!(
             "{file} is unchanged since it was sent to {destination_name} on {reader_label}, so there is \
@@ -960,6 +979,7 @@ fn send_to_books(
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending {
         as_epub: original_pdf.is_some(),
+        resend,
         file: file.to_owned(),
         app: Some("books".to_owned()),
         target: target_words.to_owned(),
@@ -1205,6 +1225,7 @@ fn send_dispatch(
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending {
         as_epub: false,
+        resend: false,
         file: file.to_owned(),
         app: Some(chosen.name().to_owned()),
         target: target_words.to_owned(),
@@ -1309,30 +1330,35 @@ fn send_arguments(arguments: &[String]) -> Result<(Vec<String>, String), String>
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending::load(&pending_path)?
         .ok_or_else(|| console::target("nothing is waiting to be retried"))?;
-    let mut rebuilt = vec![
-        pending.file.clone(),
-        if pending.as_epub {
-            "--as-epub"
-        } else {
-            "--replace"
-        }
-        .to_owned(),
-    ];
+    let rebuilt = retry_arguments(&pending);
+    console::Console::progress(&format!("retrying the kept send of {}", pending.file));
+    Ok((rebuilt, pending.target))
+}
+
+fn retry_arguments(pending: &receipts::Pending) -> Vec<String> {
+    let mut rebuilt = vec![pending.file.clone()];
+    if pending.resend {
+        rebuilt.push("--resend".to_owned());
+    }
+    if pending.as_epub {
+        rebuilt.push("--as-epub".to_owned());
+    } else if !pending.resend {
+        rebuilt.push("--replace".to_owned());
+    }
     // The kept file is sent as it was named, folder or not.
     if let Some(app) = pending.app.clone() {
         rebuilt.push("--to".to_owned());
         rebuilt.push(app);
     }
+    // The only target with spaces is a saved name such as Clara BW.
     rebuilt.extend(
         pending
             .target
-            .split(' ')
+            .splitn(2, ' ')
             .filter(|word| !word.is_empty())
             .map(str::to_owned),
     );
-    console::Console::progress(&format!("retrying the kept send of {}", pending.file));
-    let words = pending.target.clone();
-    Ok((rebuilt, words))
+    rebuilt
 }
 
 /// Writes a diagnostic report: redacted by default, `--include-paths` when
@@ -1400,6 +1426,7 @@ fn target_words(arguments: &[String]) -> String {
     reason = "each flag is an independent request from the command line"
 )]
 struct SendOptions {
+    resend: bool,
     as_epub: bool,
     file: Option<String>,
     app: Option<String>,
@@ -1415,6 +1442,7 @@ fn send_converted(
     path: &Path,
     target: &targets::TargetArgs,
     later: bool,
+    resend: bool,
     target_words: &str,
 ) -> Result<(), String> {
     let original = path.to_str().ok_or("Invalid filename")?;
@@ -1423,6 +1451,7 @@ fn send_converted(
             output.to_str().ok_or("Invalid filename")?,
             target,
             later,
+            resend,
             target_words,
             Some(original),
         )
@@ -1445,6 +1474,7 @@ impl SendOptions {
                             .clone(),
                     );
                 }
+                "--resend" if !options.resend => options.resend = true,
                 "--as-epub" if !options.as_epub => options.as_epub = true,
                 "--preview" if !options.preview => options.preview = true,
                 "--replace" if !options.replace => options.replace = true,
@@ -1473,6 +1503,16 @@ impl SendOptions {
                 }
                 _ => return Err(console::usage("Send one file or folder at a time.")),
             }
+        }
+        if options.resend
+            && (options.later
+                || options.preview
+                || options.replace
+                || options.app.as_deref().is_some_and(|app| app != "books"))
+        {
+            return Err(console::usage(
+                "Use --resend for an immediate send to Books.",
+            ));
         }
         if options.as_epub
             && (options.preview
@@ -1554,15 +1594,11 @@ fn send_preview(
         detect::Companion::Parser => parser_command(&["inspect".to_owned(), file.to_owned()]),
         detect::Companion::Vault => vault::command(&["preview".to_owned(), file.to_owned()]),
         detect::Companion::Needles => {
-            let out = out.ok_or_else(|| {
-                console::usage(format!("a {app_name} preview needs --out DIRECTORY"))
-            })?;
-            needles::command(&[
-                "preview".to_owned(),
-                file.to_owned(),
-                "--out".to_owned(),
-                out.to_owned(),
-            ])
+            let mut forwarded = vec!["preview".to_owned(), file.to_owned()];
+            if let Some(out) = out {
+                forwarded.extend(["--out".to_owned(), out.to_owned()]);
+            }
+            needles::command(&forwarded)
         }
         detect::Companion::MusicStand => {
             println!(
@@ -1643,6 +1679,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "deck" => deck::command(&arguments[1..]),
         "flashcards" => flashcards::command(&arguments[1..]),
         "frame" => frame::command(&arguments[1..]),
+        "mirror" => mirror::command(&arguments[1..]),
         "musicstand" => musicstand::command(&arguments[1..]),
         "wallpaper" => wallpaper::command(&arguments[1..]),
         "appearance" => wallpaper::appearance_command(&arguments[1..]),
@@ -10336,6 +10373,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
   readlater login --server URL ...  Sign Read Later in to Wallabag
   sync setup DIR --folder NAME | run | status | pause | resume | stop  Keep a folder in sync
   export --app APP --out DIR  Receive a copy an app prepared for you
+  mirror on | off | show FILE|URL  Show what is open on this computer on the reader
   sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
   stream init | status | stop | stream -- COMMAND  Pair Paperterm, then serve it a terminal
 
@@ -10431,6 +10469,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "flashcards",
     "frame",
     "help",
+    "mirror",
     "musicstand",
     "needles",
     "nonograms",

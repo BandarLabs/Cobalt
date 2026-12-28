@@ -1,0 +1,144 @@
+%relative
+0=teraz;1o # sekundu|3o # sekundy|4o # sekundy|5o # sekúnd;1pred # sekundou|3pred # sekundami|4pred # sekundy|5pred # sekundami
+0=teraz;o # s;pred # s
+0=teraz;o # s;pred # s
+0=v tejto minúte;1o # minútu|3o # minúty|4o # minúty|5o # minút;1pred # minútou|3pred # minútami|4pred # minúty|5pred # minútami
+0=v tejto minúte;o # min;pred # min
+0=v tejto minúte;o # min;pred # min
+0=v tejto hodine;1o # hodinu|3o # hodiny|4o # hodiny|5o # hodín;1pred # hodinou|3pred # hodinami|4pred # hodinou|5pred # hodinami
+0=v tejto hodine;o # h;pred # h
+0=v tejto hodine;o # h;pred # h
+-2=predvčerom|-1=včera|0=dnes|1=zajtra|2=pozajtra;1o # deň|3o # dni|4o # dňa|5o # dní;1pred # dňom|3pred # dňami|4pred # dňa|5pred # dňami
+-2=predvčerom|-1=včera|0=dnes|1=zajtra|2=pozajtra;o # d.;pred # d.
+-2=predvčerom|-1=včera|0=dnes|1=zajtra|2=pozajtra;o # d.;pred # d.
+-1=minulý týždeň|0=tento týždeň|1=budúci týždeň;1o # týždeň|3o # týždne|4o # týždňa|5o # týždňov;1pred # týždňom|3pred # týždňami|4pred # týždňa|5pred # týždňami
+-1=minulý týž.|0=tento týž.|1=budúci týž.;o # týž.;pred # týž.
+-1=minulý týž.|0=tento týž.|1=budúci týž.;o # týž.;pred # týž.
+-1=minulý mesiac|0=tento mesiac|1=budúci mesiac;1o # mesiac|3o # mesiace|4o # mesiaca|5o # mesiacov;1pred # mesiacom|3pred # mesiacmi|4pred # mesiaca|5pred # mesiacmi
+-1=minulý mes.|0=tento mes.|1=budúci mes.;o # mes.;pred # mes.
+-1=minulý mes.|0=tento mes.|1=budúci mes.;o # mes.;pred # mes.
+-1=minulý štvrťrok|0=tento štvrťrok|1=budúci štvrťrok;1o # štvrťrok|3o # štvrťroky|4o # štvrťroka|5o # štvrťrokov;1pred # štvrťrokom|3pred # štvrťrokmi|4pred # štvrťroka|5pred # štvrťrokmi
+-1=minulý štvrťr.|0=tento štvrťr.|1=budúci štvrťr.;o # štvrťr.;pred # štvrťr.
+-1=minulý štvrťr.|0=tento štvrťr.|1=budúci štvrťr.;o # štvrťr.;pred # štvrťr.
+-1=minulý rok|0=tento rok|1=budúci rok;1o # rok|3o # roky|4o # roka|5o # rokov;1pred # rokom|3pred # rokmi|4pred # roka|5pred # rokmi
+-1=minulý rok|0=tento rok|1=budúci rok;o # r.;pred # r.
+-1=minulý rok|0=tento rok|1=budúci rok;o # r.;pred # r.
+%units
+1# aker|3# akre|4# akra|5# akrov;# ac
+1# bit|3# bity|4# bitu|5# bitov;# b
+1# bajt|3# bajty|4# bajtu|5# bajtov;# B
+1# stupeň Celzia|3# stupne Celzia|4# stupňa Celzia|5# stupňov Celzia;# °C
+1# centimeter|3# centimetre|4# centimetra|5# centimetrov;# cm
+1# deň|3# dni|4# dňa|5# dní;1# deň|3# dni|4# dňa|5# dní;# d.
+1# stupeň|3# stupne|4# stupňa|5# stupňov;#°
+1# stupeň Fahrenheita|3# stupne Fahrenheita|4# stupňa Fahrenheita|5# stupňov Fahrenheita;# °F
+1# tekutá unca|3# tekuté unce|4# tekutej unce|5# tekutých uncí;# fl oz
+1# stopa|3# stopy|4# stopy|5# stôp;# ft;#′
+1# galón|3# galóny|4# galónu|5# galónov;# gal
+1# gigabit|3# gigabity|4# gigabitu|5# gigabitov;# Gb
+1# gigabajt|3# gigabajty|4# gigabajtu|5# gigabajtov;# GB
+1# gram|3# gramy|4# gramu|5# gramov;# g
+1# hektár|3# hektáre|4# hektára|5# hektárov;# ha
+1# hodina|3# hodiny|4# hodiny|5# hodín;# h
+1# palec|3# palce|4# palca|5# palcov;# in;#″
+1# kilobit|3# kilobity|4# kilobitu|5# kilobitov;# kb
+1# kilobajt|3# kilobajty|4# kilobajtu|5# kilobajtov;# kB
+1# kilogram|3# kilogramy|4# kilogramu|5# kilogramov;# kg
+1# kilometer|3# kilometre|4# kilometra|5# kilometrov;# km
+1# liter|3# litre|4# litra|5# litrov;# l
+1# megabit|3# megabity|4# megabitu|5# megabitov;# Mb
+1# megabajt|3# megabajty|4# megabajtu|5# megabajtov;# MB
+1# meter|3# metre|4# metra|5# metrov;# m
+1# mikrosekunda|3# mikrosekundy|4# mikrosekundy|5# mikrosekúnd;# μs
+1# míľa|3# míle|4# míle|5# míľ;# mi
+1# škandinávska míľa|3# škandinávske míle|4# škandinávskej míle|5# škandinávskych míľ;# ŠM
+1# mililiter|3# mililitre|4# mililitra|5# mililitrov;# ml
+1# milimeter|3# milimetre|4# milimetra|5# milimetrov;# mm
+1# milisekunda|3# milisekundy|4# milisekundy|5# milisekúnd;# ms
+1# minúta|3# minúty|4# minúty|5# minút;# min
+1# mesiac|3# mesiace|4# mesiaca|5# mesiacov;# mes.;# m.
+1# nanosekunda|3# nanosekundy|4# nanosekundy|5# nanosekúnd;# ns
+1# unca|3# unce|4# unce|5# uncí;# oz
+1# percento|3# percentá|4# percenta|5# percent;# %
+1# petabajt|3# petabajty|4# petabajtu|5# petabajtov;# PB
+1# libra|3# libry|4# libry|5# libier;# lb
+1# sekunda|3# sekundy|4# sekundy|5# sekúnd;# s
+1# kameň|3# kamene|4# kameňa|5# kameňov;# st
+1# terabit|3# terabity|4# terabitu|5# terabitov;# Tb
+1# terabajt|3# terabajty|4# terabajtu|5# terabajtov;# TB
+1# týždeň|3# týždne|4# týždňa|5# týždňov;# týž.;# t.
+1# yard|3# yardy|4# yardu|5# yardov;# yd
+1# rok|3# roky|4# roka|5# rokov;# r.
+%per
+@/
+=
+=
+=
+=
+@ na centimeter;=;=
+@ za deň;@/deň;=
+=
+=
+=
+@ na stopu;=;@/ft
+@ na galón;=;=
+=
+=
+@ na gram;=;=
+=
+@ za hodinu;=;=
+@ na palec;=;@/in
+=
+=
+@ na kilogram;=;=
+@ na kilometer;=;=
+@ na liter;=;=
+=
+=
+@ na meter;=;=
+=
+=
+=
+=
+=
+=
+@ za minútu;=;=
+@ za mesiac;=;=
+=
+@ na uncu;=;=
+=
+=
+@ na libru;=;=
+@ za sekundu;=;=
+=
+=
+=
+@ za týždeň;=;=
+=
+@ za rok;=;=
+%speeds
+1# kilometer za hodinu|3# kilometre za hodinu|4# kilometra za hodinu|5# kilometrov za hodinu;# km/h
+1# liter na kilometer|3# litre na kilometer|4# litra na kilometer|5# litrov na kilometer;# l/km
+1# meter za sekundu|3# metre za sekundu|4# metra za sekundu|5# metrov za sekundu;# m/s
+1# míľa na galón|3# míle na galón|4# míle na galón|5# míľ na galón;# mpg
+1# míľa za hodinu|3# míle za hodinu|4# míle za hodinu|5# míľ za hodinu;# mi/h
+%dates
+ce=po Kristovi/po Kr./po Kr.
+bce=pred Kristom/pred Kr./pred Kr.
+cop=AM
+shaka=Šaka
+ah=AH
+roc=ROC
+broc=pred ROC
+islamic=al-muharram,safar,rabí´ al-avval,rabí´ath-thání,džumádá l-úlá,džumádá l-áchira,radžab,ša´ bán,ramadán,šauvál,dhú l-ka´ da,dhú l-hidždža
+islamic.short=1,2,3,4,5,6,7,8,9,10,11,12
+hebrew=tišri,chešvan,kislev,tevet,ševat,adar I,adar,nisan,ijar,sivan,tamuz,av,elul,adar II
+hebrew.short=1,2,3,4,5,6,6,7,8,9,10,11,12,7
+persian=farvardin,ordibehešt,chordád,tír,mordád,šahrívar,mehr,ábán,ázar,dei,bahman,esfand
+persian.short=1,2,3,4,5,6,7,8,9,10,11,12
+coptic=tout,baba,hator,kiahk,toba,amshir,baramhat,baramouda,bashans,ba’ouna,abib,mesra,nasie
+coptic.short=1,2,3,4,5,6,7,8,9,10,11,12,13
+ethiopic=meskerem,tikemet,hidar,tahesas,tir,yekatit,megabit,miyaza,ginbot,sene,hamle,nehase,pagume
+ethiopic.short=1,2,3,4,5,6,7,8,9,10,11,12,13
+indian=čaitra,vaišákh,džjéšth,ášádh,šrávana,bhádrapad,ášvin,kártik,agrahajana,pauš,mágh,phálgun
+indian.short=1,2,3,4,5,6,7,8,9,10,11,12

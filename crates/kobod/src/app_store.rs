@@ -504,6 +504,9 @@ pub fn builtin_label(id: &str) -> Option<&'static str> {
 
 /// Atomically removes one installed package while preserving application data.
 ///
+/// What an application keeps off the card is not kept. The key to it goes
+/// here, and the reader clears the place itself.
+///
 /// # Errors
 ///
 /// Returns a bounded device error for an invalid identity, missing package,
@@ -535,6 +538,10 @@ pub fn uninstall_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<
     }
     fs::create_dir_all(&apps).map_err(|_| DeviceError::Backend)?;
     sync_directory(root)?;
+    // First, so that no removal is ever finished with the mark left behind.
+    // One that fails after this has signed somebody out, which can be put
+    // right by signing in.
+    remove_private_marks(root, id)?;
     remove_directory(&apps.join(format!("{id}.prev")))?;
     let removed = apps.join(format!("{id}.removed"));
     remove_directory(&removed)?;
@@ -553,6 +560,9 @@ pub fn uninstall_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<
         }
         return Err(DeviceError::Backend);
     }
+    // USB, Wi-Fi and the reader all commit removal here. A reinstall
+    // should ask before keeping the reader awake again.
+    crate::awake::removed(root, id);
     // The absence of the current directory is now the durable commit. Cleanup
     // can be retried later and must never roll a partially deleted app back.
     let _ignored = remove_directory(&removed);
@@ -1096,6 +1106,23 @@ fn builtin_is_installed(root: &Path, id: &str) -> Result<bool, DeviceError> {
     Ok(!is_uninstalled(root, id)? && safe_regular_file(&builtin_binary(root, id))?)
 }
 
+/// Whether the owner removed `id` and has not installed it again. A card that
+/// cannot be read counts as one where nothing was removed.
+#[must_use]
+pub fn is_removed(root: &Path, id: &str) -> bool {
+    is_uninstalled(root, id).unwrap_or(false)
+}
+
+/// Takes away the key to what `id` keeps off the card.
+///
+/// Whoever removes an application may be a computer with the card mounted,
+/// which reaches this key and not what it opens. Without it that is shut for
+/// good, and the reader clears it later. See [`kobo_policy::private`].
+fn remove_private_marks(root: &Path, id: &str) -> Result<(), DeviceError> {
+    kobo_policy::private::remove_marks(&root.join("state").join(id))
+        .map_err(|_| DeviceError::Backend)
+}
+
 fn is_uninstalled(root: &Path, id: &str) -> Result<bool, DeviceError> {
     safe_regular_file(&apps_root(root).join(format!("{id}.{UNINSTALLED_SUFFIX}")))
 }
@@ -1195,6 +1222,26 @@ fn installed_version(
             _ => Ok(None),
         },
         Err(error) => Err(error),
+    }
+}
+
+/// The version of an installed application, or `None` when it is absent, was
+/// taken off, or cannot be read.
+///
+/// Asked in the middle of a tap, so the binary is measured and not hashed.
+/// Nothing is run on the strength of the answer: an application it leads to
+/// is verified in full as it opens.
+#[must_use]
+pub fn installed_version_of(root: &Path, id: &str) -> Option<String> {
+    installed_version_using(root, id, &public_key().ok()?)
+}
+
+fn installed_version_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Option<String> {
+    resolve_checked(root, id, key, Check::Listing).ok()?;
+    match installed_manifest_checked(root, id, key, Check::Listing) {
+        Ok(manifest) => Some(manifest.version().to_owned()),
+        Err(DeviceError::NotFound) => managed_builtin(id).map(|app| app.version.to_owned()),
+        Err(_) => None,
     }
 }
 
@@ -1592,6 +1639,11 @@ fn stage_and_swap(
         return Err(DeviceError::Backend);
     }
     sync_directory(&apps)?;
+    // An application that was still running when it was removed can have put
+    // its mark back. Installed again, it begins with nothing.
+    if is_uninstalled(root, manifest.id())? {
+        remove_private_marks(root, manifest.id())?;
+    }
     remove_file(&apps.join(format!("{}.{UNINSTALLED_SUFFIX}", manifest.id())))?;
     Ok(())
 }
@@ -1822,6 +1874,17 @@ fn builtin_binary(root: &Path, id: &str) -> PathBuf {
     root.join("bin").join(format!("kobo-{id}"))
 }
 
+/// Whether `path` is the program of `id` as Cobalt or the Store put it
+/// there, and not one started from somewhere else for a trial.
+///
+/// One from the Store has its signature checked before it starts, whichever
+/// file in its folder is named. One that came with Cobalt is known by its
+/// place, which only an update of Cobalt writes to.
+#[must_use]
+pub fn is_shipped(root: &Path, id: &str, path: &Path) -> bool {
+    path.starts_with(apps_root(root).join(id)) || path == builtin_binary(root, id)
+}
+
 fn network_error(error: kobo_protocol::TaskError) -> DeviceError {
     match error {
         kobo_protocol::TaskError::Offline | kobo_protocol::TaskError::Unreachable => {
@@ -1943,6 +2006,7 @@ fn glyph(name: &str) -> Option<Glyph> {
         "photo" => Glyph::Photo,
         "keyboard" => Glyph::Keyboard,
         "sunrise" => Glyph::Sunrise,
+        "screens" => Glyph::Screens,
         _ => return None,
     })
 }
@@ -2055,6 +2119,17 @@ mod tests {
         minimum_cobalt_version: &str,
         glyph: &str,
     ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        release_asking(seed, id, version, minimum_cobalt_version, glyph, &[])
+    }
+
+    fn release_asking(
+        seed: &[u8; 32],
+        id: &str,
+        version: &str,
+        minimum_cobalt_version: &str,
+        glyph: &str,
+        capabilities: &[&str],
+    ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let binary = format!("{id} app binary").into_bytes();
         let manifest = Manifest::new(
             ManifestInput {
@@ -2065,7 +2140,7 @@ mod tests {
                 version: version.to_owned(),
                 minimum_cobalt_version: minimum_cobalt_version.to_owned(),
                 glyph: glyph.to_owned(),
-                capabilities: Vec::new(),
+                capabilities: capabilities.iter().map(|&name| name.to_owned()).collect(),
                 binary_sha256: kobo_net::sha256::hex_digest(&binary),
                 binary_bytes: binary.len() as u64,
             },
@@ -2084,6 +2159,104 @@ mod tests {
         let json = catalog.to_canonical_bytes();
         let signature = format!("{}\n", sign(&json, seed).expect("signature")).into_bytes();
         (json, signature, package)
+    }
+
+    /// An app that starts using a control it always showed has to ask for one
+    /// more permission. The people who already have it must be able to take
+    /// that update, and must still have what they saved.
+    #[test]
+    fn an_update_that_asks_for_one_more_permission_installs_and_keeps_what_was_saved() {
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let publish = |version: &str, capabilities: &[&str]| {
+            let (json, signature, package) =
+                release_asking(&seed, "shelf", version, "0.3.34", "note", capabilities);
+            refresh_with(&root, &key, |url, _| {
+                Ok(if url == CATALOG_URL {
+                    json.clone()
+                } else {
+                    signature.clone()
+                })
+            })
+            .expect("refresh");
+            package
+        };
+        let first = publish("1.0.0", &["network"]);
+        install_with(&root, "shelf", &key, |_, _| Ok(first.clone())).expect("install");
+        let state = root.join("state/shelf");
+        fs::create_dir_all(&state).expect("state directory");
+        fs::write(state.join("place-7"), b"at 12\nlight 0\n").expect("saved place");
+
+        let next = publish("1.0.1", &["network", "frontlight-control"]);
+        // A download that breaks off leaves the version people already have.
+        assert!(install_with(&root, "shelf", &key, |_, _| Ok(next[..20].to_vec())).is_err());
+        let kept = admit_using(&root, "shelf", &key).expect("the old version still opens");
+        assert!(!kept
+            .declared
+            .holds(kobo_policy::Capability::FrontlightControl));
+
+        install_with(&root, "shelf", &key, |_, _| Ok(next.clone())).expect("update");
+        let updated = admit_using(&root, "shelf", &key).expect("the new version opens");
+        assert!(updated.declared.holds(kobo_policy::Capability::Network));
+        assert!(updated
+            .declared
+            .holds(kobo_policy::Capability::FrontlightControl));
+        assert_eq!(
+            fs::read(state.join("place-7")).expect("saved place"),
+            b"at 12\nlight 0\n"
+        );
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn removing_an_app_takes_its_private_marks_and_an_update_leaves_them() {
+        // Browse ships with Cobalt and is updated by the Store, so it is
+        // removed, updated and installed again as an app of both kinds is.
+        let root = root();
+        let id = kobo_protocol::WEB_BROWSER;
+        fs::create_dir_all(root.join("bin")).expect("built-in directory");
+        fs::write(builtin_binary(&root, id), b"built-in").expect("built-in Browse");
+        let state = root.join("state").join(id);
+        fs::create_dir_all(&state).expect("state");
+        fs::write(state.join("history"), b"pages").expect("other state");
+        let mark = state.join(".private-browser");
+        let trial = state.join(".private-browser-development");
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let install_version = |version: &str| {
+            let (json, signature, package) = release_for(&seed, id, version);
+            refresh_with(&root, &key, |url, _| {
+                if url == CATALOG_URL {
+                    Ok(json.clone())
+                } else {
+                    Ok(signature.clone())
+                }
+            })
+            .expect("refresh");
+            install_with(&root, id, &key, |_, _| Ok(package.clone())).expect("install");
+        };
+
+        fs::write(&mark, [1; 32]).expect("mark");
+        fs::write(&trial, [2; 32]).expect("mark of a trial");
+        install_version("1.1.0");
+        assert!(mark.is_file(), "an update signed somebody out");
+
+        // The same call a computer makes on a mounted card.
+        uninstall_using(&root, id, &key).expect("uninstall");
+        assert!(!mark.exists(), "removed, and the mark still stands");
+        assert!(
+            !trial.exists(),
+            "removed, and the trial's mark still stands"
+        );
+        assert!(is_removed(&root, id));
+        assert_eq!(fs::read(state.join("history")).expect("state"), b"pages");
+
+        fs::write(&mark, [3; 32]).expect("a save by the copy still running");
+        install_version("1.2.0");
+        assert!(!mark.exists(), "installed again with what was there before");
+        assert!(!is_removed(&root, id));
+        fs::remove_dir_all(root).expect("remove test root");
     }
 
     #[test]
@@ -2190,7 +2363,24 @@ mod tests {
             1
         );
         assert!(app_binary(&root, "word-count").is_file());
-        uninstall(&root, "word-count").expect("uninstall");
+        // What decides whether a tapped link may open here.
+        let version = |root: &Path| installed_version_using(root, "word-count", &key);
+        let installed = version(&root).expect("a version");
+        assert_eq!(
+            Some(installed),
+            installed_version(&root, "word-count", &key).expect("installed")
+        );
+        assert_eq!(
+            installed_version_using(&root, "never-installed", &key),
+            None
+        );
+        crate::awake::agree(&root, "word-count", "Word Count").expect("remember");
+        crate::awake::agree(&root, "frame", "Frame").expect("other app");
+        uninstall_using(&root, "word-count", &key).expect("uninstall over USB");
+        let agreed = crate::awake::agreed(&root);
+        assert_eq!(agreed.len(), 1);
+        assert_eq!(agreed[0].id, "frame");
+        assert_eq!(version(&root), None);
         assert!(installed_manifests(&root, &key)
             .expect("installed")
             .is_empty());
@@ -2391,7 +2581,7 @@ mod tests {
                 assert_eq!(glyph(earlier), Some(wire), "{name}");
             }
         }
-        assert_eq!(marks, 34);
+        assert_eq!(marks, 35);
     }
 
     /// A glyph name this runtime has never heard of costs the application its

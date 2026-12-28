@@ -1,0 +1,138 @@
+%relative
+0=most;# másodperc múlva;# másodperccel ezelőtt
+0=most;# másodperc múlva;# másodperccel ezelőtt
+0=most;# másodperc múlva;# m.perce
+0=ebben a percben;# perc múlva;# perccel ezelőtt
+0=ebben a percben;# perc múlva;# perccel ezelőtt
+0=ebben a percben;# perc múlva;# perce
+0=ebben az órában;# óra múlva;# órával ezelőtt
+0=ebben az órában;# óra múlva;# órával ezelőtt
+0=ebben az órában;# óra múlva;# órája
+-2=tegnapelőtt|-1=tegnap|0=ma|1=holnap|2=holnapután;# nap múlva;# nappal ezelőtt
+-2=tegnapelőtt|-1=tegnap|0=ma|1=holnap|2=holnapután;# nap múlva;# napja
+-2=tegnapelőtt|-1=tegnap|0=ma|1=holnap|2=holnapután;# nap múlva;# napja
+-1=előző hét|0=ez a hét|1=következő hét;# hét múlva;# héttel ezelőtt
+-1=előző hét|0=ez a hét|1=következő hét;# hét múlva;# héttel ezelőtt
+-1=előző hét|0=ez a hét|1=következő hét;# hét múlva;# hete
+-1=előző hónap|0=ez a hónap|1=következő hónap;# hónap múlva;# hónappal ezelőtt
+-1=előző hónap|0=ez a hónap|1=következő hónap;# hónap múlva;# hónappal ezelőtt
+-1=előző hónap|0=ez a hónap|1=következő hónap;# hónap múlva;# hónapja
+-1=előző negyedév|0=ez a negyedév|1=következő negyedév;# negyedév múlva;# negyedévvel ezelőtt
+-1=előző negyedév|0=ez a negyedév|1=következő negyedév;# negyedév múlva;# negyedévvel ezelőtt
+-1=előző negyedév|0=ez a negyedév|1=következő negyedév;# n.év múlva;# negyedévvel ezelőtt
+-1=előző év|0=ez az év|1=következő év;# év múlva;# évvel ezelőtt
+-1=előző év|0=ez az év|1=következő év;# év múlva;# évvel ezelőtt
+-1=előző év|0=ez az év|1=következő év;# év múlva;# éve
+%units
+# hold;# kh;# ac
+# bit
+# bájt;# bájt;# B
+# Celsius-fok;# °C
+# centiméter;# cm
+# nap
+# fok;# fok;#°
+# Fahrenheit-fok;# °F
+# folyadékuncia;# fl oz
+# láb
+# gallon;# gal
+# gigabit;# Gb
+# gigabájt;# GB
+# gramm;# g
+# hektár;# ha
+# óra;# ó
+# hüvelyk
+# kilobit;# kb
+# kilobájt;# kB
+# kilogramm;# kg
+# kilométer;# km
+# liter;# l
+# megabit;# Mb
+# megabájt;# MB
+# méter;# m
+# mikroszekundum;# μs
+# mérföld;# mf
+# svéd mérföld;# mil
+# milliliter;# ml
+# milliméter;# mm
+# ezredmásodperc;# ms
+# perc;# p
+# hónap;# hónap;# h.
+# nanoszekundum;# ns
+# uncia;# oz;# uncia
+# százalék;#%
+# petabájt;# PB
+# font;# lb;# font
+# másodperc;# mp
+# stone;# st
+# terabit;# Tb
+# terabájt;# TB
+# hét
+# yard;# yd
+# év
+%per
+@ per 
+=
+=
+=
+=
+@/centimeter;=;=
+@/nap;=;=
+=
+=
+=
+@/láb;=;=
+@/gallon;=;=
+=
+=
+@/gramm;=;=
+=
+@/óra;=;=
+@/hüvelyk;@/in;=
+=
+=
+@/kilogramm;=;=
+@/kilométer;=;=
+@/liter;=;=
+=
+=
+@/méter;=;=
+=
+=
+=
+=
+=
+=
+@/perc;=;=
+@/hónap;@/hó;@/hó
+=
+@/uncia;=;=
+=
+=
+@/font;=;=
+@/másodperc;=;=
+=
+=
+=
+@/hét;=;=
+=
+@/év;=;=
+%speeds
+# kilométer per óra;# km/h
+# liter per kilométer;# l/km
+# méter per másodperc;# m/s
+# mérföld per gallon;# mpg
+# mérföld per óra;# mph
+%dates
+ce=időszámításunk szerint/i. sz./isz.
+bce=Krisztus előtt/i. e./ie.
+be=BK
+cop=AM
+heb=TÉ
+ah=MF
+roc=ROC
+broc=R.O.C. előtt
+islamic=Moharrem,Safar,Rébi el avvel,Rébi el accher,Dsemádi el avvel,Dsemádi el accher,Redseb,Sabán,Ramadán,Sevvál,Dsül kade,Dsül hedse
+islamic.short=Moh.,Safr.,Réb. 1,Réb. 2,Dsem. I,Dsem. II,Red.,Sab.,Rmdn.,Sev.,Dsül k.,Dsül h.
+hebrew=Tisri,Hesván,Kiszlév,Tévész,Svát,Ádár I,Ádár,Niszán,Ijár,Sziván,Tamuz,Áv,Elul,Ádár II
+persian=farvardin,ordibehesht,khordad,tir,mordad,shahrivar,mehr,aban,azar,dey,bahman,esfand
+coptic=Thot,Paophi,Athür,Koiak,Tübi,Mehir,Phamenóth,Pharmuthi,Pakhónsz,Pauni,Epip,Meszoré,Pi Kogi Enavot

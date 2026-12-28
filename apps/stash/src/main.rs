@@ -1,6 +1,5 @@
 mod md;
 mod model;
-use kobo_sdk::exports::{Export, Format};
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
     action_id, ActionId, Context, Glyph, KoboApp, Screen, ScreenBuilder, ShelfDownload,
@@ -103,16 +102,6 @@ struct Stash {
     /// alone can't tell "still loading" apart from "never going to load".
     body_error: Option<String>,
     entry: TextEntry,
-    export: Option<Export>,
-    /// Set when `pending` changes while `export` is still outstanding (not
-    /// `is_ready()`). An `Export` is a single owner-initiated slot whose
-    /// callbacks the runtime matches by key, not by which `Export` value
-    /// asked for them (see `kobo_sdk::exports`'s doc comment); replacing
-    /// `self.export` while one is still in flight would abandon those
-    /// callbacks, or worse, let them land on the replacement's state. Left
-    /// set until the outstanding export reaches `is_ready()`, at which point
-    /// `on_save`/`on_shelf` publish a fresh one from the latest `pending`.
-    export_dirty: bool,
     notice: Option<String>,
 }
 impl Default for Stash {
@@ -143,8 +132,6 @@ impl Default for Stash {
             note_page: 0,
             body_error: None,
             entry: TextEntry::new().opened_by("add-tag"),
-            export: None,
-            export_dirty: false,
             notice: None,
         }
     }
@@ -203,8 +190,8 @@ impl Stash {
     /// A new edit starts from the note's own current read state, not a
     /// hardcoded default -- otherwise tagging an already-read note (the only
     /// caller that doesn't also set `read` itself) would silently mark it
-    /// unread in the pending edit, and export that unintended state to the
-    /// companion plugin.
+    /// unread in the pending edit, and sync that unintended state back to
+    /// the vault.
     fn edit(&mut self, path: &str, base_read: bool) -> &mut PendingEdit {
         if self.pending_index(path).is_none() {
             self.pending.push(PendingEdit {
@@ -238,7 +225,6 @@ impl Stash {
         // active filter (Unread, most of all) -- Home's shelf has to catch
         // up before the reader sees it again.
         self.recompute_home_pages(cx);
-        self.sync_pending(cx);
     }
     fn add_tag(&mut self, cx: &mut Context, tag: &str) {
         let tag = tag.trim();
@@ -261,7 +247,6 @@ impl Stash {
         }
         // A new tag can be exactly the one a tag filter is narrowed to.
         self.recompute_home_pages(cx);
-        self.sync_pending(cx);
     }
     // A full queue must never evict an earlier edit, even if the newest
     // action just adds another tag to an existing entry.
@@ -296,53 +281,6 @@ impl Stash {
         load.start(cx);
         self.body_load = Some(load);
         self.body_load_id = Some(id);
-    }
-    /// Keeps the export offer for a paired computer to pull matched to
-    /// `self.pending`, without the reader ever having to ask for it.
-    ///
-    /// Exports are owner-initiated and single-slot (see
-    /// `kobo_sdk::exports`'s doc comment): nothing is exposed to `kobo
-    /// export` until something publishes an offer, and a later publish
-    /// simply replaces whatever offer was there before. Calling this
-    /// wherever `self.pending` can change is what stands in for the reader
-    /// tapping a "Prepare sync" button themselves -- a fresh offer, matching
-    /// the latest edits, is always either being prepared or already sitting
-    /// on the shelf.
-    ///
-    /// Only actually replaces `self.export` when the outstanding one (if
-    /// any) has reached `is_ready()`. An edit made while the previous export
-    /// is still being prepared just marks `export_dirty`; `on_save`/
-    /// `on_shelf` publish the fresh content once that export settles. See
-    /// `export_dirty`'s field comment for why replacing mid-flight is unsafe.
-    fn sync_pending(&mut self, cx: &mut Context) {
-        if let Some(export) = &self.export {
-            if !export.is_ready() {
-                // Reconciliation needed once this export settles even if
-                // `pending` is now empty: a ready export sitting there for
-                // edits that were since reverted is exactly as stale as one
-                // that no longer matches non-empty `pending`, and both need
-                // `publish_pending` to replace them.
-                self.export_dirty = true;
-                return;
-            }
-        }
-        self.publish_pending(cx);
-    }
-    fn publish_pending(&mut self, cx: &mut Context) {
-        self.export_dirty = false;
-        // An empty queue is published as an empty offer rather than dropped:
-        // the previous offer stays on the shelf under the same key, so a
-        // computer pulling after an undo (mark read, then unread) would
-        // otherwise still be handed the edit that was withdrawn.
-        match Export::new("Stash sync", Format::Text, encode_pending(&self.pending)) {
-            Ok(mut export) => {
-                export.begin(cx);
-                self.export = Some(export);
-            }
-            // Rare (an encode failure, not a transport one) and not worth a
-            // banner over: the next edit calls this again and tries fresh.
-            Err(_) => self.export = None,
-        }
     }
     /// Drops what the pushed manifest already says. Once a computer has
     /// merged an edit into the vault and pushed it back, the edit is done:
@@ -401,7 +339,6 @@ impl Stash {
                         self.recompute_home_pages(cx);
                         if pruned {
                             self.save_pending(cx);
-                            self.sync_pending(cx);
                         }
                     }
                     Err(error) => {
@@ -797,11 +734,6 @@ impl KoboApp for Stash {
                 if self.prune_reflected() {
                     self.save_pending(cx);
                 }
-                // Edits left over from a session that ended before a
-                // computer ever pulled them still need an offer waiting, and
-                // an offer left behind by edits that were undone just before
-                // the session ended needs replacing with an empty one.
-                self.sync_pending(cx);
             }
         }
         self.show(cx);
@@ -817,34 +749,12 @@ impl KoboApp for Stash {
                     "Your latest change could not be saved on the device. Try it again.".to_owned(),
                 );
             }
-            self.show(cx);
-            return;
-        }
-        if let Some(export) = self.export.as_mut() {
-            if export.on_save(cx, key, &result) {
-                if key == kobo_sdk::exports::OFFER_KEY && !export.is_ready() {
-                    self.export = None;
-                    self.notice =
-                        Some("Could not prepare the export. Reopen Stash to retry.".into());
-                } else if export.is_ready() && self.export_dirty {
-                    self.publish_pending(cx);
-                }
-                self.show(cx);
-                return;
-            }
         }
         self.show(cx);
     }
-    fn on_shelf(&mut self, cx: &mut Context, name: &str, result: StoreResult) {
-        if let Some(export) = self.export.as_mut() {
-            if export.on_shelf(cx, name, &result) {
-                self.show(cx);
-                return;
-            }
-        }
-        if self.advance_manifest(cx, &result) || self.advance_body(cx, &result) {
-            self.show(cx);
-            return;
+    fn on_shelf(&mut self, cx: &mut Context, _name: &str, result: StoreResult) {
+        if !self.advance_manifest(cx, &result) {
+            self.advance_body(cx, &result);
         }
         self.show(cx);
     }
@@ -959,94 +869,6 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use kobo_sdk::{AppRunner, Command, StoreRequest};
-
-    /// Feeds a generic success back to every store command an `Export`'s
-    /// `Import` issues (check-existing miss, upload, re-verify, receipt
-    /// save, then the offer save itself), driving it all the way to
-    /// `is_ready()` the same way the runtime eventually would. Mirrors
-    /// `kobo_sdk::exports`'s own test, adapted to go through `AppRunner`
-    /// instead of a bare `Context` + fake shelf/store.
-    ///
-    /// A shelf name's bytes are recorded as each `ShelfWrite` lands, so the
-    /// re-verify `ShelfRead` for that same name can hand back what was
-    /// actually written (its digest has to match for `Import` to accept
-    /// it); a name with nothing recorded yet is the initial check-existing
-    /// read, which is genuinely missing.
-    fn settle_export(runner: &mut AppRunner<Stash>, commands: Vec<Command>) {
-        let mut pending = commands;
-        let mut written: std::collections::HashMap<String, Vec<u8>> =
-            std::collections::HashMap::new();
-        for _ in 0..64 {
-            let Some(request) = pending.iter().find_map(|command| match command {
-                Command::Store(request) => Some(request.clone()),
-                _ => None,
-            }) else {
-                return;
-            };
-            pending.retain(|command| !matches!(command, Command::Store(r) if r == &request));
-            let result = match &request {
-                StoreRequest::Save { key, .. } => StoreResult::Saved { key: key.clone() },
-                StoreRequest::ShelfWrite {
-                    name,
-                    offset,
-                    bytes,
-                    ..
-                } => {
-                    let entry = written.entry(name.clone()).or_default();
-                    let start = usize::try_from(*offset).unwrap_or(0);
-                    if entry.len() < start {
-                        entry.resize(start, 0);
-                    }
-                    entry.truncate(start);
-                    entry.extend_from_slice(bytes);
-                    StoreResult::ShelfWritten {
-                        name: name.clone(),
-                        size: u32::try_from(entry.len()).unwrap_or(u32::MAX),
-                    }
-                }
-                StoreRequest::ShelfRead { name, .. } => match written.get(name) {
-                    Some(bytes) => StoreResult::ShelfRead {
-                        name: name.clone(),
-                        offset: 0,
-                        size: u32::try_from(bytes.len()).unwrap_or(0),
-                        bytes: bytes.clone(),
-                    },
-                    None => StoreResult::Denied(kobo_sdk::StoreError::Missing),
-                },
-                _ => panic!("unexpected export command {request:?}"),
-            };
-            pending.extend(runner.store_result(result));
-        }
-        panic!("export did not settle within 64 store round-trips");
-    }
-
-    #[test]
-    fn timing_probe_for_sync_pending_with_a_realistic_pending_list() {
-        let mut app = Stash {
-            manifest_loaded: true,
-            pending_loaded: true,
-            pending: (0..50)
-                .map(|i| PendingEdit {
-                    tag_only: false,
-                    source: String::new(),
-                    path: format!("Stash/{i}.md"),
-                    read: true,
-                    added_tags: vec!["read-on-kobo".to_owned()],
-                })
-                .collect(),
-            ..Stash::default()
-        };
-        let mut context = kobo_sdk::AppRunner::new(Stash::default()).context();
-        let t0 = std::time::Instant::now();
-        app.sync_pending(&mut context);
-        let elapsed = t0.elapsed();
-        println!("sync_pending with 50 pending edits: {elapsed:?}");
-        assert!(
-            elapsed < std::time::Duration::from_millis(50),
-            "sync_pending took {elapsed:?} on host -- should be trivial, not a real contributor \
-             to a lifecycle-callback overrun"
-        );
-    }
 
     #[test]
     #[ignore = "diagnostic timing probe against a real on-device manifest dump, not CI"]
@@ -1173,7 +995,7 @@ mod tests {
         // outstanding read cannot take one of the offer's unnamed replies,
         // and the offer is settled here so it is not left ahead of a test's
         // own requests in the runner's reply queue.
-        let commands = runner.store_result(StoreResult::Loaded {
+        runner.store_result(StoreResult::Loaded {
             key: PENDING_KEY.into(),
             value: None,
         });
@@ -1183,7 +1005,6 @@ mod tests {
             bytes: manifest_bytes(),
             size: u32::try_from(manifest_bytes().len()).unwrap(),
         });
-        settle_export(&mut runner, commands);
         runner
     }
 
@@ -1419,41 +1240,18 @@ mod tests {
     }
 
     #[test]
-    fn no_pending_edits_means_an_empty_export_offer() {
-        let runner = seeded();
-        let export = runner.app().export.as_ref().expect("an offer is kept");
-        assert!(export.is_ready());
-        assert_eq!(encode_pending(&runner.app().pending), br#"{"edits":[]}"#);
-    }
-
-    #[test]
-    fn marking_a_note_read_publishes_an_export_offer_without_being_asked() {
+    fn a_change_is_only_queued_never_exported() {
         let mut runner = seeded();
         runner.action(action_id("note-0"));
-        // Opening the note also starts its own body fetch; settle that
-        // (unrelated to this test) before it sits ahead of the export's own
-        // requests in the runner's reply queue.
-        runner.store_result(StoreResult::Denied(kobo_sdk::StoreError::Missing));
         let commands = runner.action(action_id("toggle-read"));
-        assert!(
-            runner.app().export.is_some(),
-            "an edit should publish an offer on its own, with no \"Prepare sync\" tap"
-        );
-        assert_eq!(runner.app().view, View::Note, "publishing stays invisible");
-        // Settle the outstanding export before reverting, matching the real
-        // runtime: `sync_pending` must not replace or drop `export` while
-        // its own callbacks are still in flight (see `export_dirty`), so
-        // reverting while it is still being prepared only clears it once
-        // this finishes, not immediately.
-        settle_export(&mut runner, commands);
-        assert!(runner.app().export.as_ref().is_some_and(Export::is_ready));
-        // Reverting the same edit empties `pending` again, and the offer is
-        // replaced with an empty one. Dropping it would leave the old offer
-        // on the shelf for a computer to pull and merge.
-        let commands = runner.action(action_id("toggle-read"));
-        settle_export(&mut runner, commands);
-        assert!(runner.app().pending.is_empty());
-        assert!(runner.app().export.as_ref().is_some_and(Export::is_ready));
+        assert!(commands
+            .iter()
+            .all(|command| !matches!(command, Command::Store(StoreRequest::ShelfWrite { .. }))));
+        assert!(commands.iter().all(|command| !matches!(
+            command,
+            Command::Store(StoreRequest::Save { key, .. }) if key != PENDING_KEY
+        )));
+        assert_eq!(runner.app().pending.len(), 1);
     }
 
     #[test]
@@ -1641,14 +1439,16 @@ mod tests {
         let marked_read = br#"{"version":1,"notes":[
             {"id":"note-0000000000000001","path":"A.md","title":"Alpha","published":"2026-01-01","read":true}
         ]}"#;
-        let commands = runner.store_result(StoreResult::ShelfRead {
+        runner.store_result(StoreResult::ShelfRead {
             name: MANIFEST.into(),
             offset: 0,
             bytes: marked_read.to_vec(),
             size: u32::try_from(marked_read.len()).unwrap(),
         });
-        // The emptied queue is offered again; let that finish.
-        settle_export(&mut runner, commands);
+        // The emptied queue is saved; answer that before the next request.
+        runner.store_result(StoreResult::Saved {
+            key: PENDING_KEY.into(),
+        });
         assert!(runner.app().pending.is_empty());
         // Marked unread in Obsidian afterwards: nothing pending, so the note
         // shows as the vault says rather than "read" from the old edit.

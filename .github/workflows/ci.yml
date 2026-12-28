@@ -147,6 +147,11 @@ jobs:
           sh -n install.sh docs/install.sh tools/installer-test.sh tools/build-host-release.sh tools/build-macos-shell.sh
           tools/installer-test.sh
       - run: node --test tools/*.test.mjs
+      - name: Test the web companion in Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/kobo-ui" --ignore-scripts --no-audit --no-fund --no-save playwright@1.66.1
+          "$RUNNER_TEMP/kobo-ui/node_modules/.bin/playwright" install --only-shell chromium
+          NODE_PATH="$RUNNER_TEMP/kobo-ui/node_modules" node tools/kobo-ui-browser.cjs
       - name: Require current generated app pages
         run: |
           node tools/generate-app-pages.mjs
@@ -217,6 +222,10 @@ jobs:
       # the same way the standalone importer is.
       - name: Test the vendored rasteriser's bounded cache
         run: cargo test --locked --manifest-path vendor/fontdue/Cargo.toml --features std
+      # Patched in the same way. Every piece of memory Browse has on a reader
+      # comes from it.
+      - name: Test the vendored allocator
+        run: cargo test --locked --manifest-path vendor/dlmalloc/Cargo.toml --features global
 
   host:
     needs: [plan, host-checks, host-tests]

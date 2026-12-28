@@ -3,11 +3,12 @@
   "display_name": "Daily Brief",
   "short_label": "Daily Brief",
   "summary": "A daily news brief that fetches a fresh one when you open it and keeps every story for offline reading.",
-  "version": "1.0.22",
+  "version": "1.0.23",
   "glyph": "sunrise",
   "capabilities": [
     "network",
-    "scheduled-wake"
+    "scheduled-wake",
+    "frontlight-control"
   ],
-  "release_notes": "Pictures fit the page with their captions under them, lists and subheads are set as the story sets them, and Go to page has a number pad."
+  "release_notes": "The front light button on a reading page now changes the light. It used to change only the number. The app asks for one new permission for this."
 }

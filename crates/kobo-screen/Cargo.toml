@@ -1,0 +1,28 @@
+[package]
+name = "kobo-screen"
+version.workspace = true
+edition.workspace = true
+publish = false
+rust-version.workspace = true
+license.workspace = true
+description = "Works out what is being read on a computer's screen"
+
+[dependencies]
+kobo-doc = { path = "../kobo-doc" }
+kobo-image = { path = "../kobo-image" }
+roxmltree = "0.20"
+unicode-normalization = "0.1.25"
+
+# Windows, clicks and pictures of the screen on a desktop that has them to
+# give. It speaks to the server itself, with nothing to install or link.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13.2", default-features = false, features = ["composite", "randr", "screensaver", "xinput"] }
+
+# Reading windows, and pictures of them, through safe wrappers of what Windows
+# has for each. The newest release of the first that Rust 1.85 can build.
+[target.'cfg(windows)'.dependencies]
+uiautomation = { version = "=0.24.4", default-features = false, features = ["control", "input"] }
+win-screenshot = "4.0.14"
+
+[lints]
+workspace = true
