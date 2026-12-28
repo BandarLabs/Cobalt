@@ -7,7 +7,7 @@ use crate::lists::{atom_of, atom_text, by_class, by_tag, by_tag_ns, collection, 
 use crate::node::{around, assigned_slot, element_link, one_node, pre_insert, remove, NODE};
 use crate::page::{page, wrap, wrap_or_null};
 use crate::tokens;
-use crate::trusted::Markup;
+use crate::trusted::{comply_attribute, Markup};
 use kobo_dom::tree::{plain_name, written};
 use kobo_dom::{
     local_name, ns, Attribute, Data, Dom, LocalName, Namespace, NodeId, QualName, Text,
@@ -362,7 +362,13 @@ fn set_attribute(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_element(vm, c)?;
     need(vm, c, 2)?;
     let (name, value) = (c.arg(vm, 0), c.arg(vm, 1));
-    let (name, value) = (conv::text(vm, name)?, conv::text(vm, value)?);
+    let name = conv::text(vm, name)?;
+    let value = if crate::csp::is_ruled(vm, n) {
+        let own = lookup_name(&page(vm).dom, n, &name).to_str();
+        comply_attribute(vm, n, (&ns!(), &own), value)?
+    } else {
+        conv::text(vm, value)?
+    };
     if !good_attr_name(&name.to_str()) {
         return Err(dom_error(
             vm,
@@ -391,9 +397,9 @@ fn set_attribute(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn set_attribute_ns(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (n, ns, name) = ns_args(vm, c)?;
     need(vm, c, 3)?;
-    let v = c.arg(vm, 2);
-    let value = conv::text(vm, v)?;
     let name = split_name(vm, ns, &name.to_str(), false)?;
+    let v = c.arg(vm, 2);
+    let value = comply_attribute(vm, n, (&name.ns, &name.local), v)?;
     page(vm).dom.set_attr_named(n, name, value);
     crate::changes::settle(vm)?;
     Ok(Value::UNDEFINED)
@@ -467,8 +473,14 @@ fn attr_arg(vm: &mut Vm, c: &Call) -> Res<(Value, NodeId)> {
 fn set_attribute_node(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = holder(vm, c)?;
     let (v, a) = attr_arg(vm, c)?;
+    let Data::Attr { name, value, .. } = &page(vm).dom.node(a).data else {
+        return illegal_this(vm);
+    };
+    let (name, value) = (name.clone(), value.clone());
+    let value = conv::value(vm, &value);
+    let value = comply_attribute(vm, n, (&name.ns, &name.local), value)?;
     let dom = &mut page(vm).dom;
-    let Data::Attr { owner, name, value } = &dom.node(a).data else {
+    let Data::Attr { owner, .. } = &dom.node(a).data else {
         return illegal_this(vm);
     };
     match owner {
@@ -483,8 +495,8 @@ fn set_attribute_node(vm: &mut Vm, c: &Call) -> Res<Value> {
         None => {}
     }
     let new = Attribute {
-        name: (**name).clone(),
-        value: value.clone(),
+        name: (*name).clone(),
+        value,
         node: Some(a),
     };
     let doc = dom.node(n).doc;
@@ -521,7 +533,17 @@ fn remove_attribute_node(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(v)
 }
 /// Gives an `Attr` node a value, and with it the attribute it stands for.
-pub fn set_attr_node_value(vm: &mut Vm, a: NodeId, text: Text) -> Res<()> {
+pub fn set_attr_node_value(vm: &mut Vm, a: NodeId, mut text: Text) -> Res<()> {
+    if let Data::Attr {
+        owner: Some(n),
+        name,
+        ..
+    } = &page(vm).dom.node(a).data
+    {
+        let (n, name) = (*n, name.clone());
+        let v = conv::value(vm, &text);
+        text = comply_attribute(vm, n, (&name.ns, &name.local), v)?;
+    }
     let dom = &mut page(vm).dom;
     let owner = match &dom.node(a).data {
         Data::Attr { owner, .. } => *owner,

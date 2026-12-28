@@ -13,7 +13,7 @@ use crate::idl::{
     illegal_this, members, need, new_object, op, promised, ro, this_single, Interface, INTERFACE,
 };
 use crate::kept::the_one;
-use crate::location::NAVIGATOR;
+use crate::location::this_navigator;
 use crate::page::{page, Page};
 use crate::streams;
 use kobo_js::{Call, Res, Value, Vm};
@@ -212,28 +212,31 @@ static FRAGMENT_DIRECTIVE: Interface = Interface {
     ..INTERFACE
 };
 
-pub fn install(vm: &mut Vm) {
-    for i in [
-        &PERMISSIONS,
-        &PERMISSION_STATUS,
-        &STORAGE_MANAGER,
-        &FRAGMENT_DIRECTIVE,
-        &FEATURE_POLICY,
-    ] {
+/// What a worker has of this too.
+pub fn install_common(vm: &mut Vm) {
+    for i in [&PERMISSIONS, &PERMISSION_STATUS] {
         crate::idl::install(vm, i);
     }
-    let nav = crate::idl::install(vm, &NAVIGATOR);
+    let nav = crate::location::navigator(vm);
+    let nav = crate::idl::install(vm, nav);
     let permissions = ro("permissions", |vm, c| {
-        this_single(vm, c, &NAVIGATOR)?;
+        this_navigator(vm, c)?;
         Ok(the_one(vm, &PERMISSIONS).into())
     });
     members(vm, nav, &[permissions], &[]);
     if crate::window::is_secure(vm) {
+        crate::idl::install(vm, &STORAGE_MANAGER);
         let storage = ro("storage", |vm, c| {
-            this_single(vm, c, &NAVIGATOR)?;
+            this_navigator(vm, c)?;
             Ok(the_one(vm, &STORAGE_MANAGER).into())
         });
         members(vm, nav, &[storage], &[]);
+    }
+}
+pub fn install(vm: &mut Vm) {
+    install_common(vm);
+    for i in [&FRAGMENT_DIRECTIVE, &FEATURE_POLICY] {
+        crate::idl::install(vm, i);
     }
     let doc = crate::idl::install(vm, &crate::document::DOCUMENT);
     members(

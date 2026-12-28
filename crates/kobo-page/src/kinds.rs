@@ -59,6 +59,8 @@ pub enum Ty {
     Way,
     /// The same or null.
     WayOrNull,
+    /// Whether a rule holds or only tells; "enforce" when missing.
+    Force,
     /// A list of objects of an interface that only a method gives away.
     List(&'static str),
 }
@@ -234,7 +236,7 @@ events! {
         ("documentURI", Ty::Usv), ("referrer", Ty::Usv), ("blockedURI", Ty::Usv),
         ("violatedDirective", Ty::Text), ("effectiveDirective", Ty::Text),
         ("originalPolicy", Ty::Text), ("sourceFile", Ty::Usv), ("sample", Ty::Text),
-        ("disposition", Ty::Text), ("statusCode", Ty::UShort), ("lineNumber", Ty::ULong),
+        ("disposition", Ty::Force), ("statusCode", Ty::UShort), ("lineNumber", Ty::ULong),
         ("columnNumber", Ty::ULong),
     ]
     SUBMIT_EVENT "SubmitEvent": EVENT NEW [("submitter", Ty::Of("HTMLElement"))]
@@ -417,6 +419,14 @@ pub fn convert(vm: &mut Vm, ty: Ty, v: Value) -> Res<Value> {
             }
             vm.new_str(&word)
         }
+        Ty::Force => {
+            let word = vm.to_text(v)?;
+            if !matches!(&*word, "enforce" | "report") {
+                let why = "The provided value is not a SecurityPolicyViolationEventDisposition.";
+                return Err(vm.type_error(why));
+            }
+            vm.new_str(&word)
+        }
         Ty::Touches => {
             let list = conv::sequence(vm, v)?;
             for &t in &list {
@@ -452,6 +462,7 @@ pub fn missing(vm: &mut Vm, ty: Ty) -> Res<Value> {
         Ty::Undefined => Value::UNDEFINED,
         Ty::Way => vm.new_str("push"),
         Ty::WayOrNull => Value::NULL,
+        Ty::Force => vm.new_str("enforce"),
         Ty::Ports | Ty::Fonts => conv::frozen(vm, Vec::new())?,
         Ty::Touches => crate::transfer::touch_list(vm, Vec::new()),
         Ty::List(_) => vm.new_array(Vec::new()).into(),

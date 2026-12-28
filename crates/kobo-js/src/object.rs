@@ -517,7 +517,10 @@ impl Vm {
         }
         let (get, _) = self.pair_of(value);
         if get.is_undefined() {
-            return Ok(Value::UNDEFINED);
+            return match self.unread {
+                Some(ask) => ask(self, receiver),
+                None => Ok(Value::UNDEFINED),
+            };
         }
         self.call(get, receiver, &[])
     }

@@ -5,6 +5,7 @@
 //! scripts can see. A stream's source and sink are either a script's object or
 //! native code, so that a response's body and `pipeTo` need no script.
 
+mod brotli;
 pub mod buffer;
 pub mod bytes;
 pub mod collect;

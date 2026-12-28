@@ -1401,7 +1401,7 @@ pub fn is_link(p: &Page, n: NodeId) -> bool {
     let Some(e) = p.dom.element(n) else {
         return false;
     };
-    if e.name.ns == ns!(svg) {
+    if e.name.ns == ns!(svg) || e.name.ns == ns!(mathml) {
         return e.name.local == A && link_address(p, n).is_some();
     }
     e.name.ns == ns!(html)
