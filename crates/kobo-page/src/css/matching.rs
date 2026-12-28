@@ -600,7 +600,9 @@ fn for_now(vm: &mut Vm, n: NodeId, groups: &Groups) {
         done: Vec::new(),
     };
     let connected = page(vm).dom.node(n).connected;
-    styles(vm).kept_of(connected).insert(n, own);
+    let s = styles(vm);
+    s.kept_of(connected).insert(n, own);
+    s.asked_early = true;
 }
 /// The keyframes of a name that an element can see: those of its own tree, of
 /// the one it holds and of those around it.
@@ -1856,7 +1858,9 @@ impl<'a> Catch<'a> {
         }
         self.undone.extend(self.undone_before.drain());
         let other = self.all_undone || !self.undone.is_empty() || !self.late.is_empty();
-        if other && !styles(self.vm).asking.is_empty() {
+        let s = styles(self.vm);
+        let early = std::mem::take(&mut s.asked_early);
+        if other && (early || !s.asking.is_empty()) {
             self.ask_containers();
         }
     }
@@ -2113,6 +2117,36 @@ mod tests {
             return out.join('\\n') }";
 
     #[test]
+    fn who_is_asked_before_the_rules_of_the_root_are_there_is_asked_again() {
+        // In which order they come hangs on how many nodes there are.
+        let mut wrong = Vec::new();
+        for n in 0..60 {
+            let options = Options {
+                fonts: Some(Rc::new(kobo_flow::Average)),
+                ..Options::default()
+            };
+            let net = Box::new(crate::net::Offline::new());
+            let mut p = LivePage::new("https://a.test/", options, net);
+            let more = "<b>.</b>".repeat(n);
+            p.read(&format!(
+                "<!DOCTYPE html><body>{more}<div><p>x<i class=k>y</i></p></div>"
+            ));
+            p.end();
+            let ask = "getComputedStyle(document.body).color + document.body.offsetWidth * 0";
+            assert_eq!(p.eval(ask).as_deref(), Ok("rgb(0, 0, 0)0"));
+            p.eval(
+                "var s = document.createElement('style'); s.textContent = \
+                 ':root{--i:rgb(1,2,3)} .k{animation:b 1s infinite} body{color:var(--i)}' + \
+                 '@keyframes b{0%,55%{opacity:1}to{opacity:.1}}'; document.head.append(s)",
+            )
+            .expect("it is added");
+            if p.eval(ask).as_deref() != Ok("rgb(1, 2, 3)0") {
+                wrong.push(n);
+            }
+        }
+        assert!(wrong.is_empty(), "with {wrong:?} more");
+    }
+    #[test]
     fn what_is_kept_after_a_change_is_what_would_be_found_anew() {
         changes_by_chance(false);
     }
@@ -2131,9 +2165,13 @@ mod tests {
             let net = Box::new(crate::net::Offline::new());
             let mut p = LivePage::new("https://a.test/", options, net);
             let scopes = if seed % 2 == 0 { SCOPES } else { "" };
+            // Rules that ask a container have a way of their own.
+            let asks = |l: &&str| l.contains("@container") || l.contains("var(--f");
+            let some = SHEET.lines().filter(|l| seed % 3 != 0 || !asks(l));
+            let sheet: String = some.collect();
             p.read(&format!(
                 "<!DOCTYPE html><head><style id=first>.a{{}} .b{{}} .c{{}}</style>
-                 <style>{SHEET}{scopes}</style></head><body><div id=root><div class=a><p>one</p>
+                 <style>{sheet}{scopes}</style></head><body><div id=root><div class=a><p>one</p>
                  <i class=c>two</i><p class=b>three</p></div><div class='b k'><input type=checkbox>
                  <p>four</p><div></div><bdi dir=auto>five</bdi></div></div></body>"
             ));

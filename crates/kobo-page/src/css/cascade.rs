@@ -176,6 +176,9 @@ pub struct Styles {
     /// properties. Their rules hang on values from further out. Where it is only
     /// the animations, with the marks of the properties they went by.
     pub(super) asking: QuickMap<NodeId, Option<Moves>>,
+    /// Somebody asked for values while rules were still being given out, and
+    /// what is further out may not have had all of its own by then.
+    pub(super) asked_early: bool,
     /// The elements the person points at or that have the focus.
     pub(super) touched: Option<Rc<Touched>>,
     /// The same as it was when all answers that hang on it alone were given.
