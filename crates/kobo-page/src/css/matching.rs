@@ -1772,13 +1772,22 @@ impl<'a> Catch<'a> {
             Piece::State(s, _) => still && Touched::tells_of(*s),
             _ => false,
         };
-        for (n, list) in styles(self.vm).asks.0.get_mut() {
+        let p = page(self.vm);
+        let dom = &p.dom;
+        let can_be = |p: &Piece, n: NodeId| match p {
+            Piece::State(s, _) => crate::select::can_be(dom, n, *s),
+            _ => true,
+        };
+        let Some(asks) = p.part_ref::<Styles>().map(|s| &s.asks) else {
+            return;
+        };
+        for (n, list) in &*asks.0.borrow() {
             for c in list {
                 let Some(q) = known.get(&(*c >> 1 & !1)) else {
                     continue;
                 };
                 let again = match q.about {
-                    About::State => w.state && !is_still(&q.part),
+                    About::State => w.state && !is_still(&q.part) && can_be(&q.part, *n),
                     About::Language => w.language,
                     About::Way => w.way,
                     About::Level => w.level,

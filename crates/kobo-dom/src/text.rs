@@ -20,6 +20,17 @@ fn loose_key(units: impl Iterator<Item = u16>) -> u64 {
     })
 }
 
+/// The key of the word that starts at or after a place, which is then behind
+/// that word.
+fn next_word_key<T: Copy + Into<u16>>(s: &[T], at: &mut usize) -> Option<u64> {
+    let space = |u: &T| is_space((*u).into());
+    let from = *at + s[*at..].iter().position(|u| !space(u))?;
+    let word = &s[from..];
+    let word = &word[..word.iter().position(space).unwrap_or(word.len())];
+    *at = from + word.len();
+    Some(loose_key(word.iter().map(|u| (*u).into())))
+}
+
 impl Default for Text {
     fn default() -> Self {
         Text::Latin1(Vec::new())
@@ -127,15 +138,9 @@ impl Text {
     /// The same for each word of it.
     pub fn loose_word_keys(&self) -> impl Iterator<Item = u64> + '_ {
         let mut at = 0;
-        std::iter::from_fn(move || {
-            while at < self.len() && is_space(self.at(at)) {
-                at += 1;
-            }
-            let from = at;
-            while at < self.len() && !is_space(self.at(at)) {
-                at += 1;
-            }
-            (at > from).then(|| loose_key((from..at).map(|i| self.at(i))))
+        std::iter::from_fn(move || match self {
+            Text::Latin1(s) => next_word_key(s, &mut at),
+            Text::Wide(s) => next_word_key(s, &mut at),
         })
     }
     /// The same text without half pairs (a `USVString`).
