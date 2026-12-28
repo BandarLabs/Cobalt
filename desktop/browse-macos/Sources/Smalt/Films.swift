@@ -59,8 +59,24 @@ final class Films {
         case "k-for":
             ringOf[of] = set
             (all[of] as? LockedFilm)?.keys = set == 0 ? nil : ring(set)
+            if set != 0, let film = all[of] as? FileFilm, film.keys?.isAsked == true { film.open(with: listens(ring(set))) }
         default: break
         }
+    }
+    /// Has the page hear of the keys that are asked for by films which the
+    /// system fetches itself.
+    private func listens(_ r: KeyRing) -> KeyRing {
+        r.found = { [weak self, weak r] address in
+            guard let self, let r else { return }
+            for (node, film) in self.all where (film as? FileFilm)?.keys === r { self.page?.hand("a", [Data("\(node)".utf8), Data("k-found".utf8), Data(address.utf8)]) }
+        }
+        return r
+    }
+    /// The keys for a film that comes as a list of parts, and may be locked.
+    /// Most pages say with which it is to be opened only when they hear so.
+    private func keys(for node: UInt32, _ url: URL) -> KeyRing? {
+        guard url.pathExtension.lowercased() == "m3u8" else { return nil }
+        return listens(rings[ringOf[node] ?? 0] ?? KeyRing { _, _, _ in })
     }
     var isLoud: Bool { all.values.contains { $0.isLoud } }
     #if CHECKS
@@ -83,7 +99,7 @@ final class Films {
             if (all[node] as? FileFilm)?.url != url {
                 all.removeValue(forKey: node)?.end()
                 guard all.count < Self.most else { return tell(node, "unplayable") }
-                all[node] = FileFilm(node, url, cookies: m.text(5), agent: m.text(6), of: self)
+                all[node] = FileFilm(node, url, cookies: m.text(5), agent: m.text(6), keys: keys(for: node, url), of: self)
             }
         }
         if verb == "surface" {
@@ -349,7 +365,9 @@ class PlayerFilm: Film {
 /// One whose file the system fetches by itself.
 final class FileFilm: PlayerFilm {
     let url: URL
-    fileprivate init(_ node: UInt32, _ url: URL, cookies: String, agent: String, of owner: Films) {
+    private(set) var keys: KeyRing?
+    private var how: [String: Any] = [:]
+    fileprivate init(_ node: UInt32, _ url: URL, cookies: String, agent: String, keys: KeyRing?, of owner: Films) {
         self.url = url
         super.init(node, of: owner)
         let own = cookies.components(separatedBy: "; ").compactMap { one -> HTTPCookie? in
@@ -359,10 +377,18 @@ final class FileFilm: PlayerFilm {
                 .domain: url.host ?? "", .path: "/", .secure: "TRUE",
             ])
         }
-        show(AVPlayerItem(asset: AVURLAsset(url: url, options: [
+        how = [
             AVURLAssetHTTPCookiesKey: own, AVURLAssetHTTPUserAgentKey: agent,
             // Nothing that a film names may lead to a file on this computer.
             AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidRemoteReferenceToLocal.rawValue,
-        ])))
+        ]
+        open(with: keys)
+    }
+    /// Begins with these keys at hand for what is locked in it.
+    func open(with keys: KeyRing?) {
+        self.keys = keys
+        let asset = AVURLAsset(url: url, options: how)
+        keys?.session.addContentKeyRecipient(asset)
+        show(AVPlayerItem(asset: asset))
     }
 }

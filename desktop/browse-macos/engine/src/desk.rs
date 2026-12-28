@@ -373,6 +373,15 @@ impl View {
                 Ok(())
             });
         }
+        if m.bytes(1) == b"k-found" {
+            let address = m.bytes(2).to_vec();
+            return self.on_page(move |vm| {
+                if let Some(n) = NodeId::from_raw(node) {
+                    kobo_page::locked::found_at(vm, n, address);
+                }
+                Ok(())
+            });
+        }
         let now = match m.bytes(1) {
             b"ready" => Now::Ready,
             b"waiting" => Now::Waiting,
@@ -546,8 +555,6 @@ impl View {
     }
 }
 
-/// What is to be said of a film that a script puts together. The samples are a
-/// table with 32 bytes for each, and then what is in them.
 /// What a page wants of the player for locked films.
 fn keys(what: Keys) -> Msg {
     let m = |of: u32, what: &str| Msg::new(b'a', 0).num(of).with(what);
@@ -564,6 +571,8 @@ fn keys(what: Keys) -> Msg {
         Keys::For { node, set } => m(node.raw(), "k-for").num(set),
     }
 }
+/// What is to be said of a film that a script puts together. The samples are a
+/// table with 32 bytes for each, and then what is in them.
 fn stream(m: Msg, what: Stream) -> Msg {
     match what {
         Stream::Begin => m.with("stream"),

@@ -565,6 +565,12 @@ final class KeyRing: NSObject, AVContentKeySessionDelegate {
     /// By the number of the page's session.
     private var all: [UInt32: One] = [:]
     private let tell: (UInt32, String, Data) -> Void
+    /// What a player has asked for that the page has not heard of yet, by the
+    /// address of the key.
+    private var offered: [String: AVContentKeyRequest] = [:]
+    var isAsked: Bool { !offered.isEmpty }
+    /// Hears where the key is that a player has come across.
+    var found: ((String) -> Void)?
 
     init(_ tell: @escaping (UInt32, String, Data) -> Void) {
         self.tell = tell
@@ -583,6 +589,7 @@ final class KeyRing: NSObject, AVContentKeySessionDelegate {
         let own = name == data ? String(decoding: name, as: UTF8.self) : ""
         let address = own.hasPrefix("skd://") && !own.contains(where: { "\"\r\n".contains($0) }) ? own : "skd://" + name.map { String(format: "%02x", $0) }.joined()
         all[id] = One(name: name, address: address)
+        if let r = offered.removeValue(forKey: address) { return contentKeySession(session, didProvide: r) }
         session.processContentKeyRequest(withIdentifier: address, initializationData: nil, options: nil)
     }
     func answer(_ id: UInt32, _ bytes: Data) {
@@ -599,7 +606,10 @@ final class KeyRing: NSObject, AVContentKeySessionDelegate {
     func contentKeySession(_: AVContentKeySession, didProvide r: AVContentKeyRequest) {
         let address = r.identifier as? String
         let own = all.filter { $0.value.address == address }
-        guard let id = (own.first { $0.value.request == nil } ?? own.first)?.key, let one = all[id], let seller else { return }
+        guard let id = (own.first { $0.value.request == nil } ?? own.first)?.key, let one = all[id], let seller else {
+            if let address { offered[address] = r; found?(address) }
+            return
+        }
         all[id]?.request = r
         r.makeStreamingContentKeyRequestData(forApp: seller, contentIdentifier: one.name, options: [AVContentKeyRequestProtocolVersionsKey: [1]]) { [weak self] data, e in
             DispatchQueue.main.async {

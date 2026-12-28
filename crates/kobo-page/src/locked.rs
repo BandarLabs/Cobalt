@@ -200,7 +200,7 @@ fn choose(vm: &mut Vm, wanted: Value) -> Res<Option<Obj>> {
         let mut can = Vec::new();
         for v in all {
             let name = conv::text(vm, v)?.to_str().to_string();
-            if matches!(&*name, "sinf" | "skd") {
+            if matches!(&*name, "sinf" | "skd" | "cenc") {
                 can.push(vm.new_str(&name));
             }
         }
@@ -434,6 +434,7 @@ fn begin(vm: &mut Vm, c: &Call) -> Res<Value> {
     let data = bytes(vm, c, 1)?;
     let names = match &*kind {
         "sinf" => names(&data),
+        "cenc" => names_in_front(&data),
         // The address of the key is its name.
         "skd" => vec![data.clone()],
         _ => {
@@ -469,6 +470,30 @@ fn names(data: &[u8]) -> Vec<Vec<u8>> {
         all.extend(name.map(<[u8]>::to_vec));
     }
     all.dedup();
+    all
+}
+/// The same from the box that stands in front of a film for every shop that
+/// lends it. All of them are for the same keys.
+fn names_in_front(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut all: Vec<Vec<u8>> = Vec::new();
+    let mut rest = data;
+    while let Some((size, inside)) = rest.split_first_chunk::<4>() {
+        let size = u32::from_be_bytes(*size) as usize;
+        // Its name, a version, whom it is for, how many keys, and those.
+        let own = inside.get(..size.saturating_sub(4)).unwrap_or_default();
+        if own.len() < 28 || !own.starts_with(b"pssh") {
+            break;
+        }
+        if own[4] > 0 {
+            let many = u32::from_be_bytes([own[24], own[25], own[26], own[27]]) as usize;
+            for name in own[28..].chunks_exact(16).take(many) {
+                if !all.iter().any(|a| a == name) {
+                    all.push(name.to_vec());
+                }
+            }
+        }
+        rest = &rest[size..];
+    }
     all
 }
 
@@ -646,24 +671,33 @@ pub fn told(vm: &mut Vm, session: u32, what: Told) {
 
 /// Tells a page that a film is locked, with what it has to say about the key.
 pub fn found(vm: &mut Vm, n: NodeId, lock: &crate::stream::mp4::Lock) {
-    let Some(o) = crate::page::wrap(vm, n).as_object() else {
-        return;
-    };
     // Some players look for the box and others for what is in it, right at the
     // beginning. Both find it when the one follows the other.
     let both = [&lock.said[..], &lock.said[8..]].concat();
     let data = format!("{{\"sinf\":[\"{}\"]}}", crate::encoding::base64(&both));
-    let data = vm.new_buffer(data.into_bytes()).into();
+    encrypted(vm, n, "sinf", data.into_bytes());
+}
+/// The same for one that the system fetches by itself. It has come to a part
+/// for which the key is at this address.
+pub fn found_at(vm: &mut Vm, n: NodeId, address: Vec<u8>) {
+    encrypted(vm, n, "skd", address);
+}
+fn encrypted(vm: &mut Vm, n: NodeId, kind: &str, data: Vec<u8>) {
+    let Some(o) = crate::page::wrap(vm, n).as_object() else {
+        return;
+    };
+    let kind = vm.new_str(kind);
+    vm.root(kind);
+    let data = vm.new_buffer(data).into();
     vm.root(data);
-    let job = vm.new_array(vec![o.into(), data]);
+    let job = vm.new_array(vec![o.into(), kind, data]);
     queue_for(
         vm,
         o,
         |vm, v| {
             let v = vm.collect(v)?;
             let n = conv::node(vm, v[0])?;
-            let kind = vm.new_str("sinf");
-            let fields = [("initDataType", kind), ("initData", v[1])];
+            let fields = [("initDataType", v[1]), ("initData", v[2])];
             let e = trusted(vm, &MEDIA_ENCRYPTED_EVENT, "encrypted", QUIET, &fields);
             dispatch(vm, Target::Node(n), e).map(|_| ())
         },

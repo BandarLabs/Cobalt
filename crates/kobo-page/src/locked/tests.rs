@@ -52,7 +52,7 @@ fn a_page_is_told_which_locked_films_can_be_opened_and_which_cannot() {
     assert_eq!(does(&mut p, "said()"), "NotSupportedError");
     does(
         &mut p,
-        "ask('com.apple.fps', { ...one, initDataTypes: ['cenc'] })",
+        "ask('com.apple.fps', { ...one, initDataTypes: ['keyids'] })",
     );
     assert_eq!(does(&mut p, "said()"), "NotSupportedError");
     does(
@@ -64,7 +64,10 @@ fn a_page_is_told_which_locked_films_can_be_opened_and_which_cannot() {
     assert_eq!(does(&mut p, "said()"), "NotSupportedError");
     does(&mut p, "ask('com.apple.fps', one)");
     let said = does(&mut p, "said()");
-    assert!(said.contains("\"initDataTypes\":[\"sinf\"]"), "{said}");
+    assert!(
+        said.contains("\"initDataTypes\":[\"cenc\",\"sinf\"]"),
+        "{said}"
+    );
     assert!(
         !said.contains("vp9") && said.contains("avc1.4d401f"),
         "{said}"
@@ -154,7 +157,7 @@ fn a_page_hears_when_the_system_has_no_use_for_what_it_was_given() {
     does(&mut p, "s = keys.createSession(), said()");
     does(
         &mut p,
-        "s.generateRequest('cenc', new Uint8Array(3)).catch(e => log.push(e.name))",
+        "s.generateRequest('keyids', new Uint8Array(3)).catch(e => log.push(e.name))",
     );
     does(
         &mut p,
@@ -174,4 +177,54 @@ fn a_page_hears_when_the_system_has_no_use_for_what_it_was_given() {
     // What is said about one that nobody knows is not heard.
     says(&mut p, 9999, Told::Status("usable"));
     assert_eq!(does(&mut p, "said()"), "");
+}
+
+#[test]
+fn a_key_may_be_asked_for_by_the_box_in_front_of_the_film() {
+    let own = |version: u8, keys: &[u8]| {
+        let mut b = b"pssh".to_vec();
+        b.extend([version, 0, 0, 0]);
+        b.extend([9; 16]);
+        if version > 0 {
+            b.extend((keys.len() as u32).to_be_bytes());
+            keys.iter().for_each(|&k| b.extend([k; 16]));
+        }
+        b.extend([0; 4]);
+        [&(b.len() as u32 + 4).to_be_bytes()[..], &b].concat()
+    };
+    let both = [own(0, &[]), own(1, &[3, 4]), own(1, &[4])].concat();
+    assert_eq!(super::names_in_front(&both), [vec![3; 16], vec![4; 16]]);
+    for end in 0..both.len() {
+        super::names_in_front(&both[..end]);
+    }
+    let mut p = opened("https://example.com/");
+    p.eval(ASK).unwrap();
+    does(&mut p, "ask('com.apple.fps', one)");
+    asked(&mut p);
+    does(
+        &mut p,
+        &format!(
+            "keys.createSession().generateRequest('cenc', {})",
+            bytes(&both)
+        ),
+    );
+    assert!(matches!(&asked(&mut p)[..], [Keys::Ask { name, .. }] if name[..] == [3; 16]));
+}
+
+#[test]
+fn a_film_that_the_system_fetches_says_where_its_key_is() {
+    let mut p = opened("https://example.com/");
+    does(
+        &mut p,
+        "v.onencrypted = e => log.push(e.initDataType, new TextDecoder().decode(e.initData))",
+    );
+    p.act(|vm| {
+        let v = vm.intern("v");
+        let v = vm.get(vm.global, v)?;
+        let n = crate::conv::node(vm, v)?;
+        super::found_at(vm, n, b"skd://key".to_vec());
+        Ok(())
+    });
+    p.run(Duration::from_secs(1));
+    assert_eq!(does(&mut p, "said()"), "skd skd://key");
 }
