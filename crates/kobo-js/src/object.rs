@@ -273,7 +273,9 @@ impl Vm {
                         }
                         return Ok(self.own_plain(o, key));
                     }
-                    if let Some(p) = (host.get)(self, o, id, key)? {
+                    let get = host.get;
+                    self.asks_host();
+                    if let Some(p) = get(self, o, id, key)? {
                         let value = if p.is_accessor() {
                             self.heap.pair(p.get, p.set)
                         } else {
@@ -900,7 +902,10 @@ impl Vm {
             }
             &Kind::Page { class, id } if receiver == Value::object(at) => {
                 match self.host_class(class) {
-                    Some(HostClass { set: Some(set), .. }) => set(self, at, id, key, v),
+                    Some(&HostClass { set: Some(set), .. }) => {
+                        self.asks_host();
+                        set(self, at, id, key, v)
+                    }
                     _ => Ok(None),
                 }
             }

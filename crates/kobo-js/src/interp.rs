@@ -2293,6 +2293,12 @@ impl Vm {
         self.sp = sp;
         r
     }
+    /// What the host does for a script may go through a whole page. The time is
+    /// looked at after about a hundred such calls.
+    #[inline(always)]
+    pub(crate) fn asks_host(&mut self) {
+        self.heap.poll = self.heap.poll.saturating_sub(100);
+    }
     /// With a register for the result a script calls it directly. Then the
     /// answer can be `Err` with [`Value::EMPTY`]: a function runs now that will
     /// put the result there.
@@ -2309,9 +2315,7 @@ impl Vm {
     ) -> Res<Value> {
         let run = self.natives[id as usize].run;
         if id >= self.own_natives {
-            // What the host does for a script may go through a whole page. The
-            // time is looked at after about a hundred such calls.
-            self.heap.poll = self.heap.poll.saturating_sub(100);
+            self.asks_host();
         }
         let this = if new_target.is_undefined() {
             self.stack.get(at + 1)
