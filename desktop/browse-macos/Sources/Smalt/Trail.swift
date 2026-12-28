@@ -96,9 +96,11 @@ struct Trail {
         let to = base + now
         if now != inner.at { stops[at].top = top }
         // A step that is new ends what lay ahead. Going forward to the last
-        // one that there is looks the same but for the address.
+        // one that there is looks the same but for the addresses on the way.
         let isKnown = stops.indices.contains(to) && stops[to].page == pages
-        let isNew = now == all && now > inner.at && !(isKnown && stops[to].url == url && all == inner.all)
+        let way = base + inner.at + 1
+        let isSameWay = passed.enumerated().allSatisfy { n, url in stops.indices.contains(way + n) && stops[way + n].url == url }
+        let isNew = now == all && now > inner.at && !(isKnown && stops[to].url == url && all == inner.all && isSameWay)
         if isNew || to >= stops.count {
             let from = base + inner.at + 1
             stops = Array(stops.prefix(min(to, from, stops.count)))

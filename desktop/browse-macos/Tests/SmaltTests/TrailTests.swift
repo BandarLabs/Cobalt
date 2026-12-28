@@ -84,6 +84,20 @@ final class TrailTests: XCTestCase {
         XCTAssertEqual(urls(t), ["a", "b", "c", "d"])
         XCTAssertEqual(t.step(-1), .load("c"))
     }
+    func testNewStepsThatEndWhereOldOnesDidReplaceThoseBetween() {
+        var t = trail("a")
+        t.moved("b", at: 1, of: 1, top: 0)
+        t.moved("c", at: 2, of: 2, top: 0)
+        t.moved("a", at: 0, of: 2, top: 0)
+        // Both were made before the window looked again.
+        t.moved("c", at: 2, of: 2, top: 0, passed: ["d"])
+        XCTAssertEqual(urls(t), ["a", "d", "c"])
+        // Going back and forward over them is no new way.
+        t.moved("a", at: 0, of: 2, top: 0)
+        t.moved("c", at: 2, of: 2, top: 0, passed: ["d"])
+        XCTAssertEqual(urls(t), ["a", "d", "c"])
+        XCTAssertEqual(t.step(-1), .within(-1))
+    }
     func testAPageThatWantsToLeaveGoesOnFromItsOwnSteps() {
         var t = trail("a", "b")
         t.moved("b1", at: 1, of: 1, top: 0)
