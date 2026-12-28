@@ -2320,6 +2320,19 @@ impl Vm {
             }));
         }
     }
+    /// Where the script stands that runs now, if one does.
+    pub fn place_now(&self) -> Option<crate::data::Place> {
+        let f = self.frames.last()?;
+        let func = &self.funcs[f.func as usize];
+        let code = func.code.as_ref();
+        let at = code.map_or(0, |c| c.position(f.pc.saturating_sub(1)));
+        let (line, column) = func.source.line(at);
+        Some(crate::data::Place {
+            name: func.source.name.clone(),
+            line: line as u32,
+            column: column as u32,
+        })
+    }
     /// Remembers this place for [`Vm::place_of`], as `throw` does.
     pub fn throw_here(&mut self) {
         self.thrown = self.frames.last().map(|f| {

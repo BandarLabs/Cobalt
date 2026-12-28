@@ -708,9 +708,8 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
         }
         return Ok(());
     };
-    let doc = page(vm).dom.node(n).doc;
-    let full = full(vm, n, &url)
-        .filter(|f| crate::csp::may_use(vm, doc, crate::csp::What::Picture, f, false));
+    let full =
+        full(vm, n, &url).filter(|f| crate::csp::may_show(vm, n, crate::csp::What::Picture, f));
     let Some(full) = full else {
         let i = images(vm).all.entry(n).or_default();
         i.url = url;
@@ -789,8 +788,33 @@ pub fn forget(vm: &mut Vm, doc: NodeId) {
     }
 }
 
+/// Whether the elements that show a picture may have it from where a server has
+/// sent the page on to.
+fn may_go_on(vm: &mut Vm, asked: &str, url: &str) -> bool {
+    let shows = |i: &(&NodeId, &Image)| i.1.url == asked;
+    let mut all: Vec<NodeId> = images(vm).all.iter().filter(shows).map(|i| *i.0).collect();
+    all.sort_unstable();
+    let what = crate::csp::What::Picture;
+    // Every one of them is told.
+    let refused = |n: &NodeId| !crate::csp::may_go_on(vm, Some(*n), what, (url, asked));
+    all.into_iter().filter(refused).count() == 0
+}
+
 /// Something came from the network. False when it was not for an image.
 pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
+    let i = images(vm);
+    let Some(Coming { url, .. }) = i.coming.get(&id) else {
+        return false;
+    };
+    if let Arrival::Head(h) = what {
+        let asked = url.clone();
+        if crate::csp::went_on(&asked, &h.url) && !may_go_on(vm, &asked, &h.url) {
+            images(vm).coming.remove(&id);
+            page(vm).wire.borrow_mut().cancel(id);
+            arrived_at(vm, &asked, None);
+            return true;
+        }
+    }
     let i = images(vm);
     let Some(Coming { url, body, .. }) = i.coming.get_mut(&id) else {
         return false;

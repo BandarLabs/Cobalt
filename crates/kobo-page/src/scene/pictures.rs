@@ -485,6 +485,13 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
 /// Sends for a file that is not there, or reads it if it is all in its
 /// address.
 fn ask(vm: &mut Vm, key: Rc<str>) {
+    // Which of the documents drawn here wants it is not known. With several,
+    // the rules of one would be held against the others.
+    let has_strangers = crate::asker::has_strangers(page(vm));
+    let doc = page(vm).main_doc();
+    if !has_strangers && !crate::csp::may_use(vm, doc, crate::csp::What::Picture, &key) {
+        return pictures(vm).put(&key, File::Broken, None);
+    }
     if key.starts_with("data:") {
         let file = Url::parse(&key, None).and_then(|u| crate::fetch::data::read(&u));
         let p = pictures(vm);
@@ -500,8 +507,7 @@ fn ask(vm: &mut Vm, key: Rc<str>) {
     let mut request = Request::picture(&key);
     request.initiator = "css";
     let mut request = page(vm).sign(request);
-    if crate::asker::has_strangers(page(vm)) {
-        // Which of the documents drawn here wants it is not known.
+    if has_strangers {
         request.give_nothing();
     }
     let id = page(vm).wire.borrow_mut().start(request);
