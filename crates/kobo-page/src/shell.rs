@@ -302,10 +302,41 @@ mod tests {
         );
         p.act(|vm| {
             let (key, new): (Text, Text) = ("a".into(), "2".into());
-            crate::storage::changed_elsewhere(vm, false, Some(&key), Some(&new), PAGE)
+            let origin = "https://example.com";
+            crate::storage::changed_elsewhere(vm, origin, Some(&key), Some(&new), PAGE);
+            Ok(())
         });
         p.run(Duration::from_secs(1));
         says(&mut p, "log + localStorage.a", "a,1,2,true2");
+    }
+    #[test]
+    fn what_another_origin_changes_is_not_told_to_a_page() {
+        let mut p = open("var log = 0; onstorage = () => log++; localStorage.a = 1");
+        p.act(|vm| {
+            let (key, new): (Text, Text) = ("a".into(), "2".into());
+            let origin = "https://example.net";
+            crate::storage::changed_elsewhere(vm, origin, Some(&key), Some(&new), PAGE);
+            Ok(())
+        });
+        p.run(Duration::from_secs(1));
+        says(&mut p, "log + localStorage.a", "01");
+    }
+    #[test]
+    fn a_page_holds_nothing_any_more_once_the_reader_has_cleared_it() {
+        let mut p = open(
+            "var log = []; onstorage = e => log.push(e.key, e.storageArea === localStorage);
+            localStorage.a = 1; sessionStorage.b = 2",
+        );
+        p.act(|vm| {
+            crate::storage::forget(vm);
+            Ok(())
+        });
+        p.run(Duration::from_secs(1));
+        says(
+            &mut p,
+            "[localStorage.length, sessionStorage.length, localStorage.a, log].join()",
+            "0,0,,,true,,false",
+        );
     }
     #[test]
     fn what_libraries_look_for_before_they_start_is_there() {
