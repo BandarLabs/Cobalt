@@ -258,7 +258,6 @@ pub fn take(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
     Ok(crate::script::arrived(vm, id, what)?
         || crate::image::arrived(vm, id, what)
         || crate::scene::pictures::arrived(vm, id, what)
-        || crate::tracks::arrived(vm, id, what)
         || crate::frame::arrived(vm, id, what)
         || crate::css::sheets::arrived(vm, id, what)?
         || crate::fetch::load::arrived(vm, id, what)?)
