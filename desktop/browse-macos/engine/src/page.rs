@@ -11,10 +11,10 @@ use kobo_page::live::{Cut, Frames, LivePage, Options, Status};
 use kobo_page::net::{Arrival, Head, Net, Rank, Request};
 use kobo_page::rect::Rect;
 use kobo_page::scene::pictures::Means;
+use kobo_page::selection;
 use kobo_page::shell::{set_shell, Shell};
 use kobo_page::ui::{self, Key, PointerKind};
 use kobo_page::Text;
-use kobo_page::{caret_at, selection};
 use kobo_paint::raster::{Bands, Painter, Window};
 use kobo_paint::scene::TargetKind;
 use kobo_paint::{FontBook, Scene};
@@ -216,8 +216,11 @@ impl Shell for Outside {
     fn films(&mut self) -> bool {
         true
     }
-    fn fills_screen(&mut self) -> bool {
+    fn may_fill(&mut self) -> bool {
         true
+    }
+    fn fill(&mut self, on: bool) {
+        say(&Msg::new(b'F', 0).num(u8::from(on)));
     }
     fn draws_for_pages(&mut self) -> bool {
         self.mouth.is_some()
@@ -335,8 +338,8 @@ struct View {
     /// Its own steps: which of them it is at, and how many there are.
     steps: (usize, usize),
     cursor: (u8, String),
-    /// Where the button went down on text and is held since.
-    drag: Option<(f64, f64)>,
+    /// The first button is held, so what the page shows may follow the mouse.
+    drags: bool,
     /// Marked text in the window.
     marks: Vec<Rect>,
     /// What was marked when it was looked at last. Scripts mark text as well.
@@ -528,7 +531,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         address: url,
         steps: (0, 0),
         cursor: (0, String::new()),
-        drag: None,
+        drags: false,
         marks: Vec::new(),
         chosen: None,
         tiles: tiles::Tiles::default(),
@@ -681,22 +684,12 @@ impl View {
                     self.touched |= self.tiles.on;
                 }
                 b'm' => {
-                    let from = self.drag;
                     self.on_page(move |vm| {
                         let id = ui::new_pointer(vm, PointerKind::Mouse);
                         let n = under(vm, at);
-                        ui::pointer_move(vm, id, n, at)?;
-                        // A hand that shakes while it clicks marks nothing.
-                        if from.is_some_and(|f| (f.0 - at.0).hypot(f.1 - at.1) > 3.0) {
-                            // The page may have been scrolled since, so it goes on
-                            // from the letter where it began.
-                            if let Some((a, b)) = selection::sides(vm).zip(caret_at::at(vm, at)) {
-                                selection::mark(vm, a.0, b);
-                            }
-                        }
-                        Ok(())
+                        ui::pointer_move(vm, id, n, at)
                     });
-                    self.moved |= from.is_some();
+                    self.moved |= self.drags;
                     self.points(at);
                 }
                 crate::logins::KIND if self.logins && self.over.is_none() => {
@@ -705,14 +698,10 @@ impl View {
                 }
                 b'd' | b'u' => {
                     let down = m.kind == b'd';
-                    let times: u32 = m.get(2);
                     let button = m.get::<i32>(3).clamp(0, 4);
                     let held = m.text(4);
                     let is_first = button == 0;
-                    // What is marked in a field is the field's own affair.
-                    let is_text = self.cursor.0 == 0 && is_first;
-                    let goes_on = held.contains('s');
-                    self.drag = (down && is_text).then_some(at);
+                    self.drags = down && is_first;
                     let keys = desk::held_keys(&held);
                     let login = self.logins
                         && m.bytes(5) == b"1"
@@ -730,13 +719,6 @@ impl View {
                         ui::pointer_move(vm, id, n, at)?;
                         if down {
                             ui::pointer_down(vm, id, button)?;
-                            if let Some(c) = caret_at::at(vm, at).filter(|_| is_text) {
-                                let from = selection::sides(vm).filter(|_| goes_on);
-                                selection::mark(vm, from.map_or(c, |f| f.0), c);
-                            }
-                            if is_text && times > 1 {
-                                mark_around(vm, at, times > 2);
-                            }
                         } else {
                             if let Some(n) = n.filter(|_| login) {
                                 tried(&since, crate::logins::attempt(vm, Some(n)));
@@ -1220,25 +1202,6 @@ fn tried(since: &Cell<Option<Instant>>, said: Option<Msg>) {
         since.set(Some(Instant::now()));
     }
     say(&m);
-}
-/// Marks the word at a place, or all of the text it is in.
-fn mark_around(vm: &mut kobo_js::Vm, at: (f64, f64), all: bool) {
-    let Some((n, i)) = caret_at::at(vm, at) else {
-        return;
-    };
-    let p = kobo_page::page::page(vm);
-    let Some(text) = p.dom.char_data(n) else {
-        return;
-    };
-    let units: Vec<u16> = text.units().collect();
-    let is_in = |u: &u16| {
-        all || char::from_u32((*u).into())
-            .is_none_or(|c| c.is_alphanumeric() || c == '\'' || c == '\u{2019}')
-    };
-    let i = (i as usize).min(units.len());
-    let from = i - units[..i].iter().rev().take_while(|u| is_in(u)).count();
-    let to = i + units[i..].iter().take_while(|u| is_in(u)).count();
-    selection::mark(vm, (n, from as u32), (n, to as u32));
 }
 fn under(vm: &mut kobo_js::Vm, at: (f64, f64)) -> Option<kobo_dom::NodeId> {
     let doc = kobo_page::page::page(vm).doc();

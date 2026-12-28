@@ -7,6 +7,8 @@
 use crate::boxes::scroll::{self, Pane};
 use crate::boxes::Boxes;
 use crate::conv::{self, this_document, this_element};
+use crate::css::cascade;
+use crate::focus::flat_ancestors;
 use crate::idl::{
     self, illegal_this, need, op, ro, rw, single, this_single, Attr, Interface, Method, INTERFACE,
 };
@@ -15,7 +17,7 @@ use crate::page::{page, wrap, wrap_or_null, Page};
 use crate::rect::Rect;
 use crate::ui::{self, Ui};
 use crate::window::Around;
-use kobo_dom::{local_name, NodeId};
+use kobo_dom::{local_name, ns, NodeId};
 use kobo_js::atom::Atom;
 use kobo_js::data::{HostData, Kind};
 use kobo_js::heap::Marker;
@@ -491,6 +493,61 @@ pub fn is_in_view(p: &crate::page::Page, doc: NodeId, (x, y): (f64, f64)) -> boo
     // The lower and the right edge belong to what is not in view any more.
     (0.0..view.width).contains(&x) && (0.0..view.height).contains(&y)
 }
+/// The one thing at a place in the window that `near` is in, for whoever knows
+/// that the page may have changed under it.
+pub fn hit(vm: &mut Vm, near: Option<NodeId>, at: (f64, f64)) -> Option<NodeId> {
+    let p = page(vm);
+    layout::own(p)?;
+    let mut doc = near.map_or(p.main_doc(), |n| p.dom.node(n).doc);
+    while let Some(f) = crate::frame::around(p, doc) {
+        doc = p.dom.node(f).doc;
+    }
+    under(vm, doc, at).first().copied()
+}
+/// What was opened over the page is touched wherever its backdrop is, and that
+/// is everywhere below it.
+fn backdrops(vm: &mut Vm, doc: NodeId, all: &mut Vec<NodeId>) {
+    let mut tops = crate::popover::top_layer(page(vm));
+    tops.retain(|&n| page(vm).dom.node(n).doc == doc);
+    let mut above = Vec::new();
+    for n in tops.into_iter().rev() {
+        above.push(n);
+        if !has_backdrop(vm, n) || all.contains(&n) {
+            continue;
+        }
+        let p = page(vm);
+        let is_above = |&e: &NodeId| flat_ancestors(p, e).any(|a| above.contains(&a));
+        let i = all.iter().position(|e| !is_above(e)).unwrap_or(all.len());
+        all.insert(i, n);
+    }
+}
+/// The parts of a drawing lie over the drawing itself.
+fn in_drawings(vm: &mut Vm, all: &mut Vec<NodeId>, at: (f64, f64)) {
+    let svg = local_name!("svg");
+    let is_one = |vm: &mut Vm, n: NodeId| {
+        let e = page(vm).dom.element(n);
+        e.is_some_and(|e| e.name.ns == ns!(svg) && e.name.local == svg)
+    };
+    let mut i = 0;
+    while i < all.len() {
+        if is_one(vm, all[i]) {
+            let parts = crate::svg::touch::at(vm, all[i], at);
+            let many = parts.len();
+            all.splice(i..i, parts);
+            i += many;
+        }
+        i += 1;
+    }
+}
+fn has_backdrop(vm: &mut Vm, n: NodeId) -> bool {
+    let name = kobo_dom::select::PseudoElement {
+        name: "backdrop".into(),
+        arg: None,
+    };
+    let k = (n, cascade::pseudo(vm, &std::rc::Rc::new(name)));
+    let mut says = |name: &str, word: &str| &*cascade::named(vm, k, name) == word;
+    !says("display", "none") && !says("pointer-events", "none") && says("visibility", "visible")
+}
 /// The elements of a document at a place in what is seen of it.
 pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
     layout::refresh_for_script(vm);
@@ -500,6 +557,9 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
     }
     if layout::own(p).is_some() {
         let mut all = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
+        backdrops(vm, doc, &mut all);
+        in_drawings(vm, &mut all, (x, y));
+        all.retain(|&n| !crate::focus::is_inert(page(vm), n));
         let root = page(vm).dom.document_element(doc);
         if root.is_some_and(|r| !all.contains(&r)) {
             all.extend(root);

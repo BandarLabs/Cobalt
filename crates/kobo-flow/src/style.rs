@@ -655,6 +655,9 @@ pub struct Style {
     pub instead: [f32; 2],
     /// What is in it is not laid out at all.
     pub skips_contents: bool,
+    /// Something may be written in it, so there is room for a line even while
+    /// nothing is.
+    pub keeps_line: bool,
     /// Where something with a size of its own stands in a line.
     pub stands: Stands,
     /// Its first title stands on its upper border, as in a `fieldset`.
@@ -817,6 +820,7 @@ impl Default for Style {
             ignores_contents: [false; 2],
             instead: [0.0; 2],
             skips_contents: false,
+            keeps_line: false,
             stands: Stands::Edge,
             framed: false,
             title: false,

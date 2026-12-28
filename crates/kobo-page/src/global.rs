@@ -73,7 +73,9 @@ pub fn install(vm: &mut Vm) {
             rw("contentEditable", editable, set_editable),
             ro("isContentEditable", |vm, c| {
                 let n = html_this(vm, c)?;
-                Ok(Value::bool(is_editable(&page(vm).dom, n)))
+                Ok(Value::bool(
+                    crate::focus::editing_host(page(vm), n).is_some(),
+                ))
             }),
             rw(
                 "innerText",
@@ -477,7 +479,7 @@ pub fn tab_index(vm: &mut Vm, n: NodeId) -> Res<Value> {
 // ---- Editing ----
 
 /// What `contenteditable` on this element itself says.
-fn own_editable(dom: &Dom, n: NodeId) -> Option<&'static str> {
+pub fn own_editable(dom: &Dom, n: NodeId) -> Option<&'static str> {
     let t = html_attr(dom, n, &local_name!("contenteditable"))?;
     if t.is_empty() || t.eq_ignore_case("true") {
         Some("true")

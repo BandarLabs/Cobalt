@@ -1524,6 +1524,7 @@ pub fn install(vm: &mut Vm) {
     let h = idl::single(vm, &HISTORY);
     if crate::window::is_secure(vm) {
         idl::install(vm, &crate::clipboard::CLIPBOARD);
+        idl::install(vm, &crate::clipboard::CLIPBOARD_ITEM);
         let proto = idl::install(vm, &NAVIGATOR);
         idl::members(vm, proto, CLIPBOARD, &[]);
     }

@@ -147,7 +147,7 @@ pub(super) fn pair(
                     orientation,
                     turn,
                 );
-                if panel.paint(display, whole, &card).is_err() {
+                if panel.paint_waiting(display, whole, &card).is_err() {
                     return false;
                 }
                 layout = Some(page.layout_with(&metrics.oriented(orientation), &chrome));

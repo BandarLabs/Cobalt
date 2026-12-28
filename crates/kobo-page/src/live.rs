@@ -340,6 +340,7 @@ pub fn install(vm: &mut Vm) {
     crate::shadow::install(vm);
     crate::observer::install(vm);
     crate::permissions::install(vm);
+    crate::whole::install(vm);
     crate::closing::install(vm);
     crate::navigation::install(vm);
     crate::passing::install(vm);
@@ -1068,7 +1069,7 @@ impl LivePage {
     pub fn leaves_whole_screen(&mut self) {
         self.later(|p| {
             _ = p.turn(|vm| {
-                crate::whole::leave(vm);
+                crate::whole::leave_all(vm);
                 Ok(())
             });
         });

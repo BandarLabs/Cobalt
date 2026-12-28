@@ -62,12 +62,6 @@ pub trait Shell {
         false
     }
 
-    /// Whether this program can let a page have the whole screen, as
-    /// [`crate::ask::Ask::Fill`] asks for.
-    fn fills_screen(&mut self) -> bool {
-        false
-    }
-
     /// Whether somebody draws what the `WebGL` of a page asks for.
     #[cfg(feature = "gl")]
     fn draws_for_pages(&mut self) -> bool {
@@ -89,6 +83,17 @@ pub trait Shell {
     fn draws(&mut self, _commands: &[u8], _asks: bool) -> Option<Vec<u8>> {
         None
     }
+
+    /// Whether something of a page may fill the whole screen. That is refused
+    /// unless a program says that there is a way back from it, as a reader
+    /// without a keyboard has no key to leave it with.
+    fn may_fill(&mut self) -> bool {
+        false
+    }
+    /// Something does so from now on, or no longer. It fills the view that the
+    /// page has, so nothing has to be done for it. Who can give the page more
+    /// room does so here. [`crate::whole::leave_all`] is the way back.
+    fn fill(&mut self, _on: bool) {}
 
     /// The databases of an origin with their plans, which are bytes that mean
     /// something only to the page. Asked for once, and nothing else before it.
@@ -326,10 +331,41 @@ mod tests {
         );
         p.act(|vm| {
             let (key, new): (Text, Text) = ("a".into(), "2".into());
-            crate::storage::changed_elsewhere(vm, false, Some(&key), Some(&new), PAGE)
+            let origin = "https://example.com";
+            crate::storage::changed_elsewhere(vm, origin, Some(&key), Some(&new), PAGE);
+            Ok(())
         });
         p.run(Duration::from_secs(1));
         says(&mut p, "log + localStorage.a", "a,1,2,true2");
+    }
+    #[test]
+    fn what_another_origin_changes_is_not_told_to_a_page() {
+        let mut p = open("var log = 0; onstorage = () => log++; localStorage.a = 1");
+        p.act(|vm| {
+            let (key, new): (Text, Text) = ("a".into(), "2".into());
+            let origin = "https://example.net";
+            crate::storage::changed_elsewhere(vm, origin, Some(&key), Some(&new), PAGE);
+            Ok(())
+        });
+        p.run(Duration::from_secs(1));
+        says(&mut p, "log + localStorage.a", "01");
+    }
+    #[test]
+    fn a_page_holds_nothing_any_more_once_the_reader_has_cleared_it() {
+        let mut p = open(
+            "var log = []; onstorage = e => log.push(e.key, e.storageArea === localStorage);
+            localStorage.a = 1; sessionStorage.b = 2",
+        );
+        p.act(|vm| {
+            crate::storage::forget(vm);
+            Ok(())
+        });
+        p.run(Duration::from_secs(1));
+        says(
+            &mut p,
+            "[localStorage.length, sessionStorage.length, localStorage.a, log].join()",
+            "0,0,,,true,,false",
+        );
     }
     #[test]
     fn what_libraries_look_for_before_they_start_is_there() {

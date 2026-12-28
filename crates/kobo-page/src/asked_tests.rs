@@ -33,8 +33,9 @@ fn who_asks_for_a_permission_is_answered() {
 fn a_page_that_wants_the_whole_screen_is_told_that_it_cannot_have_it() {
     let script = "document.onfullscreenerror = () => say('told'); \
          say(document.fullscreenEnabled); say(document.fullscreenElement); \
-         await p.requestFullscreen().catch(e => say(e.name));";
-    assert_eq!(told(script), "false null told TypeError");
+         await p.requestFullscreen().catch(e => say(e.name)); \
+         await new Promise(done => requestAnimationFrame(done));";
+    assert_eq!(told(script), "false null TypeError told");
 }
 
 #[test]
@@ -201,6 +202,6 @@ fn what_the_server_said_with_the_page_can_be_asked_for() {
     assert_eq!(
         p.eval(script).unwrap_or_default(),
         "[{\"name\":\"cache\",\"duration\":0,\"description\":\"hit\"},\
-         {\"name\":\"app\",\"duration\":12,\"description\":\"\"}]autoplay,storage-access,sync-xhr"
+         {\"name\":\"app\",\"duration\":12,\"description\":\"\"}]autoplay,fullscreen,storage-access,sync-xhr"
     );
 }

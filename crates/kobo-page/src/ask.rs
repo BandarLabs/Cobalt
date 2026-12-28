@@ -98,9 +98,6 @@ pub enum Ask {
     /// `window.close()` and `window.print()`.
     Close,
     Print,
-    /// The page wants the whole screen for itself, or no longer. Only a program
-    /// is asked that has said it can; see [`crate::shell::Shell::fills_screen`].
-    Fill(bool),
     /// The control wants its list, calendar or file chooser shown.
     Picker(NodeId),
     /// This text goes on the clipboard.

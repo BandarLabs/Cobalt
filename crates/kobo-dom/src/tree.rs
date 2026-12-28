@@ -1898,16 +1898,16 @@ impl Dom {
             }
         }
     }
-    /// Whether anybody has to hear which children came and went.
     /// Whether anybody follows what becomes of the children of `parent`.
     /// Players and pictures do, in a page or not, since tracks and sources are
-    /// read there.
+    /// read there, and so does a field that begins with the text in it.
     fn telling(&self, parent: NodeId) -> bool {
         self.watched
             || self.shadows
             || self.counts_children
             || self.element(parent).is_some_and(|e| {
-                matches!(&*e.name.local, "video" | "audio" | "picture") && e.name.ns == ns!(html)
+                matches!(&*e.name.local, "video" | "audio" | "picture" | "textarea")
+                    && e.name.ns == ns!(html)
             })
     }
     pub fn append(&mut self, node: NodeId, parent: NodeId) {
@@ -2146,6 +2146,43 @@ impl Dom {
             self.touches.push(Touch::Came(node));
         }
         self.changes.push(Change::Moved(node, old));
+    }
+    /// Puts a node elsewhere while each range that begins or ends in it, or
+    /// right beside it, goes along. An editor that puts a word into `<b>` wants
+    /// the word to stay marked.
+    pub fn insert_keeping_ranges(&mut self, node: NodeId, parent: NodeId, child: Option<NodeId>) {
+        if !self.has_ranges() {
+            return self.insert(node, parent, child);
+        }
+        let child = if child == Some(node) {
+            self.next(node)
+        } else {
+            child
+        };
+        let old = self.parent(node).map(|p| (p, self.index_of(node)));
+        let ranges: Vec<_> = self
+            .live_ranges()
+            .into_iter()
+            .map(|r| (r.get(), r))
+            .collect();
+        self.insert(node, parent, child);
+        let new = self.index_of(node);
+        for ((start, end), r) in ranges {
+            let kept = [start, end].map(|(n, i)| {
+                if self.contains(node, n) {
+                    return (n, i);
+                }
+                let mut i = i;
+                if let Some((p, at)) = old.filter(|(p, _)| *p == n) {
+                    if i == at || i == at + 1 {
+                        return (parent, new + (i - at));
+                    }
+                    i -= u32::from(i > at && p == n);
+                }
+                (n, i + u32::from(n == parent && i > new))
+            });
+            r.set((kept[0], kept[1]));
+        }
     }
     /// Takes the links to a node away.
     fn cut(&mut self, node: NodeId, parent: NodeId) {

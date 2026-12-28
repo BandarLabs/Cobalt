@@ -143,7 +143,6 @@ events! {
         ("predictedEvents", Ty::List("PointerEvent")),
     ] {
         methods: &[
-            op("getCoalescedEvents", 0, hidden_list).with(0),
             op("getPredictedEvents", 0, hidden_list).with(1),
         ],
     }
@@ -295,6 +294,11 @@ fn add_fields(vm: &mut Vm, i: &'static Interface, proto: Obj) {
         let get = vm.new_native_data(label, 0, field, key.0);
         let pair = vm.heap.pair(get.into(), Value::UNDEFINED);
         vm.put_new(proto, key, pair, attr::E | attr::C | attr::ACCESSOR);
+    }
+    // A page that anybody on the way may have changed is not to know as much.
+    if std::ptr::eq(i, &POINTER_EVENT) && crate::window::is_secure(vm) {
+        let get = op("getCoalescedEvents", 0, hidden_list).with(0);
+        crate::idl::members(vm, proto, &[], &[get]);
     }
 }
 fn own_fields(i: &'static Interface) -> &'static [(&'static str, Ty)] {
@@ -733,6 +737,7 @@ fn hidden_list(vm: &mut Vm, c: &Call) -> Res<Value> {
         return crate::idl::illegal_this(vm);
     }
     let list = match c.this.as_object() {
+        Some(o) if c.data == 0 => crate::event::moves_of(vm, o),
         Some(o) => field_of(vm, o, name),
         None => None,
     };

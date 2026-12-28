@@ -14,7 +14,7 @@ use crate::idl::{
 };
 use crate::kept::the_one;
 use crate::location::NAVIGATOR;
-use crate::page::page;
+use crate::page::{page, Page};
 use crate::streams;
 use kobo_js::{Call, Res, Value, Vm};
 
@@ -178,17 +178,28 @@ static FEATURE_POLICY: Interface = Interface {
     ..INTERFACE
 };
 /// What works here and what a page may keep itself from.
-const WHAT: &[&str] = &["autoplay", "clipboard-write", "storage-access", "sync-xhr"];
+const WHAT: &[&str] = &[
+    "autoplay",
+    "clipboard-write",
+    "fullscreen",
+    "storage-access",
+    "sync-xhr",
+];
 /// All of it that the page's own server has not forbidden, as in
 /// `Permissions-Policy: autoplay=()`.
 fn allowed(vm: &mut Vm) -> Vec<&'static str> {
-    let of = page(vm).options.headers.iter();
-    let of = of.filter(|h| h.0.eq_ignore_ascii_case("permissions-policy"));
-    let forbidden = of.flat_map(|h| h.1.split(','));
-    let forbidden = forbidden.filter_map(|p| p.trim().strip_suffix("=()"));
-    let forbidden: Vec<&str> = forbidden.collect();
+    let forbidden = forbidden(page(vm));
     let all = WHAT.iter().copied();
     all.filter(|w| !forbidden.contains(w)).collect()
+}
+fn forbidden(p: &Page) -> Vec<&str> {
+    let of = p.options.headers.iter();
+    let of = of.filter(|h| h.0.eq_ignore_ascii_case("permissions-policy"));
+    let all = of.flat_map(|h| h.1.split(','));
+    all.filter_map(|p| p.trim().strip_suffix("=()")).collect()
+}
+pub fn is_allowed(p: &Page, what: &str) -> bool {
+    !forbidden(p).contains(&what)
 }
 fn names(vm: &mut Vm, all: &[&str]) -> Value {
     let all = all.iter().map(|n| vm.new_str(n)).collect();
@@ -224,29 +235,11 @@ pub fn install(vm: &mut Vm) {
         });
         members(vm, nav, &[storage], &[]);
     }
-    let element = crate::idl::install(vm, &crate::element::ELEMENT);
-    members(
-        vm,
-        element,
-        &[on("onfullscreenchange"), on("onfullscreenerror")],
-        &[
-            op("requestFullscreen", 0, crate::whole::request),
-            op("webkitRequestFullscreen", 0, crate::whole::request),
-        ],
-    );
     let doc = crate::idl::install(vm, &crate::document::DOCUMENT);
     members(
         vm,
         doc,
         &[
-            ro("fullscreenEnabled", crate::whole::element).with(2),
-            ro("fullscreen", crate::whole::element).with(1),
-            ro("fullscreenElement", crate::whole::element),
-            ro("webkitFullscreenEnabled", crate::whole::element).with(2),
-            ro("webkitIsFullScreen", crate::whole::element).with(1),
-            ro("webkitFullscreenElement", crate::whole::element),
-            on("onfullscreenchange"),
-            on("onfullscreenerror"),
             ro("featurePolicy", |vm, c| {
                 conv::this_document(vm, c)?;
                 Ok(the_one(vm, &FEATURE_POLICY).into())
@@ -257,8 +250,6 @@ pub fn install(vm: &mut Vm) {
             }),
         ],
         &[
-            op("exitFullscreen", 0, crate::whole::exit),
-            op("webkitExitFullscreen", 0, crate::whole::exit),
             op("hasStorageAccess", 0, storage_access),
             op("requestStorageAccess", 0, storage_access).with(1),
         ],

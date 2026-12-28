@@ -181,7 +181,6 @@ impl View {
             Ask::Sound(s) => self.plays(s),
             Ask::Keys(k) => say(&keys(k)),
             Ask::Socket(s) => speaks(s),
-            Ask::Fill(yes) => say(&Msg::new(b'F', 0).num(u8::from(yes))),
             Ask::Print => say(&Msg::new(b'!', 0).with("print")),
             Ask::Close => say(&Msg::new(b'!', 0).with("close")),
             _ => {}

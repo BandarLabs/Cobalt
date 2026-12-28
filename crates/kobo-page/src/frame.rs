@@ -54,6 +54,15 @@ struct Rules {
     opens: bool,
     /// Those are free of all this.
     escapes: bool,
+    /// Something in it may fill the whole screen.
+    fills: Fills,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fills {
+    Never,
+    /// While its page is from where the one around it is.
+    Own,
+    Any,
 }
 impl Rules {
     const FREE: Rules = Rules {
@@ -64,6 +73,7 @@ impl Rules {
         top_if_touched: true,
         opens: true,
         escapes: true,
+        fills: Fills::Any,
     };
 }
 pub struct Frame {
@@ -102,6 +112,8 @@ pub struct Frame {
     leaving: bool,
     /// `document.referrer`
     referrer: String,
+    /// The origin of the page that sent it where it goes.
+    led_by: Option<Origin>,
     /// What the server said about going elsewhere after a while.
     refresh: Option<String>,
     /// Its scripts are being told that it may go somewhere else.
@@ -254,6 +266,32 @@ pub fn is_inside(p: &Page, n: NodeId) -> bool {
 pub fn around(p: &Page, doc: NodeId) -> Option<NodeId> {
     frame_of(p, doc).filter(|&n| popup::of(p, n).is_none())
 }
+/// Whether the running window is in a page from elsewhere.
+pub fn is_strange(p: &Page) -> bool {
+    let all = docs_around(p, p.doc());
+    all.last()
+        .is_some_and(|&d| origin_of_doc(p, d) != origin_of_doc(p, p.doc()))
+}
+fn origin_of_doc(p: &Page, doc: NodeId) -> Option<&Origin> {
+    match frame_of(p, doc) {
+        Some(n) => origin_of_frame(p, n),
+        None => p.origin_of(MAIN),
+    }
+}
+/// A document and those of the pages around it, the outermost last.
+pub fn docs_around(p: &Page, doc: NodeId) -> Vec<NodeId> {
+    let up = |&d: &NodeId| around(p, d).map(|n| p.dom.node(n).doc);
+    std::iter::successors(Some(doc), up).collect()
+}
+/// The documents of the same origin that are in frames of one.
+pub fn own_docs_in(p: &Page, doc: NodeId) -> Vec<NodeId> {
+    let (Some(own), Some(f)) = (origin_of_doc(p, doc), p.part_ref::<Frames>()) else {
+        return Vec::new();
+    };
+    let all = f.of.values().filter(|f| f.origin == *own).map(|f| f.doc);
+    all.filter(|&d| d != doc && docs_around(p, d).contains(&doc))
+        .collect()
+}
 /// The frame that shows a document.
 pub fn frame_of(p: &Page, doc: NodeId) -> Option<NodeId> {
     // Every element of a page asks, and there may be very many frames.
@@ -365,6 +403,7 @@ fn begin_empty(vm: &mut Vm, n: NodeId, hollow: bool, popup: Option<Box<popup::Po
         origin,
         scripting: rules.scripts,
         rules,
+        led_by: None,
         first: true,
         hollow,
         holds: None,
@@ -509,6 +548,7 @@ fn rules_for(p: &Page, n: NodeId) -> Rules {
             ..up.rules
         };
     }
+    out.fills = fills(p, n);
     if let Some(t) = p.dom.attr(n, &local_name!("sandbox")) {
         let words = t.words();
         let has = |w: &str| words.iter().any(|x| x.eq_ignore_case(w));
@@ -521,6 +561,45 @@ fn rules_for(p: &Page, n: NodeId) -> Rules {
         out.escapes &= has("allow-popups-to-escape-sandbox");
     }
     out
+}
+/// What the attributes of a frame say about filling the screen, such as
+/// `allow="fullscreen *"`.
+fn fills(p: &Page, n: NodeId) -> Fills {
+    if let Some(all) = p.dom.attr(n, &local_name!("allow")) {
+        let all = all.to_str();
+        for one in all.split(';') {
+            let mut words = one.split_ascii_whitespace();
+            if !words
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case("fullscreen"))
+            {
+                continue;
+            }
+            let words: Vec<&str> = words.collect();
+            return match &words[..] {
+                [] => Fills::Any,
+                w if w.contains(&"*") || w.contains(&"'src'") => Fills::Any,
+                ["'none'"] => Fills::Never,
+                _ => Fills::Own,
+            };
+        }
+    }
+    match p.dom.has_attr(n, &LocalName::from("allowfullscreen")) {
+        true => Fills::Any,
+        false => Fills::Own,
+    }
+}
+/// Whether every frame that a document is in lets it fill the screen.
+pub fn may_fill(p: &Page, mut doc: NodeId) -> bool {
+    while let Some(n) = around(p, doc) {
+        let Some(f) = frame(p, n) else { return false };
+        let is_own = origin_at(p, n).is_some_and(|o| *o == f.origin);
+        if f.rules.fills == Fills::Never || (f.rules.fills == Fills::Own && !is_own) {
+            return false;
+        }
+        doc = p.dom.node(n).doc;
+    }
+    true
 }
 /// Whether the sandbox of a window lets it send another one elsewhere. `None`
 /// is the page.
@@ -788,6 +867,12 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, origin: Origin, rules: Rules) -> Opt
     }
     crate::css::sheets::forget(vm, old_doc);
     crate::image::forget(vm, old_doc);
+    crate::whole::page_left(vm, old_doc);
+    let f = frame(page(vm), n)?;
+    let is_own = f.led_by.as_ref().is_none_or(|o| *o == origin);
+    if is_own && f.origin == origin {
+        crate::ui::carry_touch(page(vm), old_doc, doc);
+    }
     let f = frames(vm).of.get_mut(&n)?;
     (f.doc, f.origin, f.scripting, f.rules) = (doc, origin, scripting, rules);
     (f.first, f.hollow, f.goes, f.refresh) = (false, false, false, None);
@@ -1225,6 +1310,10 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
     };
     let p = page(vm);
     let from = from_realm.unwrap_or(realm_around(p, n));
+    let led_by = page(vm).origin_of(from).cloned();
+    if let Some(f) = frames(vm).of.get_mut(&n) {
+        f.led_by = led_by;
+    }
     let own = vm.in_realm(from, crate::windows::address);
     let mut request = Request::get(&url.without_fragment());
     request.rank = Rank::Later;

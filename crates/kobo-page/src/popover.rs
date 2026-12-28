@@ -34,6 +34,9 @@ struct Popovers {
     before: HashMap<NodeId, NodeId>,
     /// The buttons they were opened with.
     sources: HashMap<NodeId, NodeId>,
+    /// What came to lie over the page, in that order. Some of it may not any
+    /// more.
+    raised: Vec<NodeId>,
 }
 impl Part for Popovers {
     fn as_any(&self) -> &dyn Any {
@@ -48,6 +51,7 @@ impl Part for Popovers {
         self.auto.retain(|&n| !gone(n));
         self.hint.retain(|&n| !gone(n));
         self.busy.retain(|&n| !gone(n));
+        self.raised.retain(|&n| !gone(n));
         self.before.retain(|&n, &mut b| !gone(n) && !gone(b));
     }
 }
@@ -59,15 +63,20 @@ pub fn is_open(p: &Page, n: NodeId) -> bool {
     p.part_ref::<Popovers>()
         .is_some_and(|s| s.open.contains_key(&n))
 }
-/// All of them.
+/// Everything that lies over the page, from the lowest to the topmost.
 pub fn top_layer(p: &Page) -> Vec<NodeId> {
-    let mut all: Vec<NodeId> = p
-        .part_ref::<Popovers>()
-        .map_or(Vec::new(), |s| s.open.keys().copied().collect());
-    all.extend(dialog::modals(p));
-    // Beneath those, which may well be about it.
-    all.splice(0..0, crate::whole::over(p));
-    all
+    let Some(s) = p.part_ref::<Popovers>() else {
+        return Vec::new();
+    };
+    let all = s.raised.iter().copied();
+    all.filter(|&n| in_top_layer(p, n)).collect()
+}
+/// Something is over all that was opened before it.
+pub fn raise(p: &mut Page, n: NodeId) {
+    let mut raised = std::mem::take(&mut p.part::<Popovers>().raised);
+    raised.retain(|&x| x != n && in_top_layer(p, x));
+    raised.push(n);
+    p.part::<Popovers>().raised = raised;
 }
 /// What a popover was opened with. It stands by that, if it is placed by
 /// another element and does not say which.
@@ -76,9 +85,10 @@ pub fn source(p: &Page, n: NodeId) -> Option<NodeId> {
     s.open.get(&n)?;
     s.sources.get(&n).copied()
 }
-/// Whether an element lies over the page: an open popover or modal dialog.
+/// Whether an element lies over the page: an open popover or modal dialog, or
+/// what fills the screen.
 pub fn in_top_layer(p: &Page, n: NodeId) -> bool {
-    is_open(p, n) || dialog::is_modal(p, n) || crate::whole::over(p).any(|o| o == n)
+    is_open(p, n) || dialog::is_modal(p, n) || crate::whole::is_whole(p, n)
 }
 pub fn kind(dom: &Dom, n: NodeId) -> Option<&'static str> {
     POPOVER.say(dom.attr(n, &local_name!("popover")))
@@ -164,7 +174,7 @@ fn check(
     let clash = !open && hiding && kind(&p.dom, n) != Some("manual");
     if (!whatever && !node.connected)
         || doc.is_some_and(|d| d != node.doc)
-        || (!open && dialog::is_modal(p, n))
+        || (!open && (dialog::is_modal(p, n) || crate::whole::is_whole(p, n)))
         || clash
         || (!open && !whatever && !crate::legacy::is_seen(p, node.doc))
     {
@@ -337,6 +347,7 @@ fn show_inside(
     let focused = dialog::focused(vm);
     state(vm).before.remove(&n);
     state(vm).open.insert(n, what);
+    raise(page(vm), n);
     match source {
         Some(s) => state(vm).sources.insert(n, s),
         None => state(vm).sources.remove(&n),

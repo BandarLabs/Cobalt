@@ -79,7 +79,7 @@ fn meet_animation(vm: &mut Vm, k: Key, i: usize) {
         place: i as u64,
     };
     let start = u.start(&a, now);
-    let o = animation::of_sheet(vm, of, model(&a), &frames, start, a.is_paused);
+    let o = animation::of_sheet(vm, of, model(&a), &frames, [start, now], a.is_paused);
     motions(vm).animations.get_mut(&k).expect("just seen")[i].object = Some(o);
 }
 fn meet_transition(vm: &mut Vm, k: (Key, u16)) {
@@ -104,7 +104,7 @@ fn meet_transition(vm: &mut Vm, k: (Key, u16)) {
     });
     let mut model = model(&a);
     model.easing = easing_of(vm, k);
-    let o = animation::of_sheet(vm, of, model, &frames, start, false);
+    let o = animation::of_sheet(vm, of, model, &frames, [start, now], false);
     motions(vm)
         .transitions
         .get_mut(&k)
@@ -202,8 +202,9 @@ fn frames_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Frame> {
 /// has taken into its own hands stays as that says.
 pub(super) fn retimed(vm: &mut Vm, u: &Under) {
     if let (Some(o), Some(a), false) = (u.object, &u.by, u.is_steered) {
-        let start = u.start(a, page(vm).time());
-        animation::retimed(vm, o, model(a), start, a.is_paused);
+        let now = page(vm).time();
+        let start = u.start(a, now);
+        animation::retimed(vm, o, model(a), [start, now], a.is_paused);
     }
 }
 /// Whether a script has put an end to an animation that a style still names.

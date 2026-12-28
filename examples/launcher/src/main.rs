@@ -22,7 +22,7 @@ use kobo_sdk::{
 use std::process::ExitCode;
 
 mod notices;
-mod welcome;
+use kobo_bundles::welcome;
 #[cfg(test)]
 mod welcome_tests;
 mod whats_new;
@@ -148,10 +148,12 @@ fn opening(name: &str) -> String {
 struct Startup {
     catalogue: bool,
     order: bool,
+    start_page: bool,
 }
 
 /// The key that says the welcome has been seen or skipped.
 const WELCOMED: &str = "welcome";
+const START_PAGE: &str = "start-page";
 
 /// Working out whether this is somebody's first look at Cobalt.
 ///
@@ -225,19 +227,24 @@ struct Launcher {
     /// put away, and only putting it away says the notes were seen.
     sheet_up: bool,
     newcomer: Newcomer,
+    books_first: bool,
     /// The welcome, while it is showing.
     welcome: Option<Box<welcome::Welcome>>,
 }
 
 impl Launcher {
     fn show(&mut self, context: &mut Context) {
-        // The first tappable grid must already have its final order. Keep
-        // the runtime launch picture until both independent replies arrive.
+        // The first tappable grid must already have its final order. Wait
+        // for the app list, recent order and choice of start page.
         if let Some(startup) = &self.startup {
-            if !startup.catalogue || !startup.order {
+            if !startup.catalogue || !startup.order || !startup.start_page {
                 return;
             }
             self.startup = None;
+            if self.books_first && matches!(self.view, View::Home) && self.unseen.is_none() {
+                self.open_books(context);
+                return;
+            }
         }
         let screen = match self.view {
             View::Home => self.home(context),
@@ -423,10 +430,17 @@ impl Launcher {
         // The bell first, so it holds the trailing edge, and the count of new
         // ones beside it, so the place the owner looks never moves.
         if let Some(list) = &self.notices {
-            screen = screen.top_bar_glyph(notices::OPEN_LIST, "Notifications", Glyph::Bell);
-            if let Some(label) = notices::unread_label(list) {
+            // Leave one of the two controls for changing the start page.
+            let unread = notices::unread_label(list);
+            if !self.books_first || unread.is_none() {
+                screen = screen.top_bar_glyph(notices::OPEN_LIST, "Notifications", Glyph::Bell);
+            }
+            if let Some(label) = unread {
                 screen = screen.top_bar_action(notices::OPEN_LIST, label);
             }
+        }
+        if self.books_first {
+            screen = screen.top_bar_action("start-apps", "Start with Apps");
         }
         let mut tabs = vec![
             ("home", "Apps", Glyph::App),
@@ -568,6 +582,9 @@ impl KoboApp for Launcher {
         if self.release.notes().is_some() {
             context.store().load(whats_new::SEEN);
         }
+        if self.startup.is_some() {
+            context.store().load(START_PAGE);
+        }
         context.store().load(RECENT);
         self.show(context);
     }
@@ -580,6 +597,14 @@ impl KoboApp for Launcher {
     /// probably cannot be written either, and a sheet that could not record
     /// being put away would come back at every start.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == START_PAGE {
+            if let Some(startup) = &mut self.startup {
+                self.books_first = matches!(result, StoreResult::Loaded { value: Some(bytes), .. } if bytes == b"books");
+                startup.start_page = true;
+                self.show(context);
+            }
+            return;
+        }
         if key == RECENT {
             // Nothing recent and a store that can say so: perhaps a new
             // owner. The first paint waits for one or two more small reads
@@ -734,10 +759,15 @@ impl KoboApp for Launcher {
             context.launch(ENTRIES[SETTINGS].name);
             return;
         }
-        if action == action_id("books") {
-            self.view = View::Starting(BOOKS);
+        if self.books_first && action == action_id("start-apps") && matches!(self.view, View::Home)
+        {
+            self.books_first = false;
+            context.store().save(START_PAGE, "apps");
             self.show(context);
-            context.launch(ENTRIES[BOOKS].name);
+            return;
+        }
+        if action == action_id("books") {
+            self.open_books(context);
             return;
         }
         if action == action_id("next") || action == action_id("previous") {
@@ -882,33 +912,49 @@ impl Launcher {
         self.show(context);
     }
 
+    fn open_books(&mut self, context: &mut Context) {
+        self.view = View::Starting(BOOKS);
+        self.show(context);
+        context.launch(ENTRIES[BOOKS].name);
+    }
+
     /// Does what the welcome asked for after a tap or an answer.
     fn welcomed(&mut self, context: &mut Context, outcome: welcome::Outcome) {
         match outcome {
             welcome::Outcome::Stay => {}
             welcome::Outcome::Show => self.show(context),
             welcome::Outcome::Settings => context.launch(ENTRIES[SETTINGS].name),
+            welcome::Outcome::Books => {
+                self.books_first = true;
+                context.store().save(START_PAGE, "books");
+                self.finish_setup(context, Vec::new());
+                self.open_books(context);
+            }
             welcome::Outcome::Finished(installed) => {
-                self.welcome = None;
-                context.store().save(WELCOMED, "done");
-                // The notes tell somebody what changed since they last
-                // looked. Everything here is new to a new owner.
-                self.unseen = None;
-                if let Some(notes) = self.release.notes() {
-                    context.store().save(whats_new::SEEN, notes.version.clone());
-                }
-                // What was just chosen is what they will look for first.
-                if !installed.is_empty() {
-                    self.recent = installed;
-                    self.recent.truncate(RECENT_KEPT);
-                    context.store().save(RECENT, self.recent.join("\n"));
-                }
-                self.view = View::Home;
-                self.page = 0;
-                context.applications().installed();
+                self.finish_setup(context, installed);
                 self.show(context);
             }
         }
+    }
+
+    fn finish_setup(&mut self, context: &mut Context, installed: Vec<String>) {
+        self.welcome = None;
+        context.store().save(WELCOMED, "done");
+        // The notes tell somebody what changed since they last
+        // looked. Everything here is new to a new owner.
+        self.unseen = None;
+        if let Some(notes) = self.release.notes() {
+            context.store().save(whats_new::SEEN, notes.version.clone());
+        }
+        // What was just chosen is what they will look for first.
+        if !installed.is_empty() {
+            self.recent = installed;
+            self.recent.truncate(RECENT_KEPT);
+            context.store().save(RECENT, self.recent.join("\n"));
+        }
+        self.view = View::Home;
+        self.page = 0;
+        context.applications().installed();
     }
 
     /// Puts the sheet away for good. Returns whether `action` was its own.
@@ -2083,6 +2129,10 @@ mod tests {
             if notes {
                 runner.store_result(seen(Some(env!("CARGO_PKG_VERSION"))));
             }
+            runner.store_result(StoreResult::Loaded {
+                key: super::START_PAGE.to_owned(),
+                value: None,
+            });
             let apps = installed(&["Verses", "Chess"]);
             let order = recent(Some("chess"));
             let commands = if order_first {
@@ -2900,6 +2950,18 @@ Tailscale: the app shows how much data the reader has received and sent.
             .nodes
             .iter()
             .any(|node| node.text_lines.iter().any(|line| line.contains(words)))
+    }
+
+    #[test]
+    fn unread_notices_leave_room_for_the_start_page_choice() {
+        let mut runner = AppRunner::new(Launcher {
+            books_first: true,
+            ..Launcher::default()
+        });
+        let _ = runner.start();
+        let home = painted(runner.notices(kept(false)));
+        assert!(says(&home, "1 new"));
+        assert!(says(&home, "Start with Apps"));
     }
 
     #[test]
