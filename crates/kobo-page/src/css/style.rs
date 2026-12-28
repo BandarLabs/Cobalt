@@ -456,8 +456,13 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
         }
         Some(Property::Short(i)) => {
             let longs = props::longs_of(i).iter();
+            let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e));
             let vals: Vec<Val> = longs
-                .map(|l| Val::Text(cascade::value(vm, k, *l)))
+                .map(|l| {
+                    let v = cascade::value(vm, k, *l);
+                    let as_laid = is_edge.then(|| used(vm, k, props::long(*l).name, &v));
+                    Val::Text(as_laid.flatten().map_or(v, |v| v.into()))
+                })
                 .collect();
             let vals: Vec<&Val> = vals.iter().collect();
             put_together(i, &vals)

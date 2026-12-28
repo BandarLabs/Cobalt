@@ -206,8 +206,8 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         "font-weight" => return number(b.weight),
         "line-height" => {
             return match v::single(&resolve_math(t, &b.env)) {
-                Some((n, u)) if u.is_empty() => number(n * b.env.em) + "px",
-                _ => line_height(t, &b.env).map_or(t.into(), |n| number(n) + "px"),
+                Some((n, u)) if u.is_empty() => number(n.max(0.0) * b.env.em) + "px",
+                _ => line_height(t, &b.env).map_or(t.into(), |n| number(n.max(0.0)) + "px"),
             };
         }
         "math-depth" => return b.depth.to_string(),
@@ -260,6 +260,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             };
         }
         "word-spacing" if t == "normal" => return "0px".into(),
+        "letter-spacing" if matches!(t, "0px" | "0") => return "normal".into(),
         "font-stretch" => {
             let known = [
                 ("ultra-condensed", "50%"),
@@ -312,7 +313,12 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             "thick" => "5px",
             t => t,
         };
-        return resolve_math(t, &b.env);
+        let wide = resolve_math(t, &b.env);
+        // Only what was worked out can be less than nothing.
+        return match wide.starts_with('-') {
+            true => "0px".into(),
+            false => wide,
+        };
     }
     let given = t;
     let t = if t.bytes().any(|c| c.is_ascii_digit()) || t.contains("calc(") {
@@ -491,6 +497,9 @@ fn places(t: &str, name: &str) -> String {
 /// Boxes that float, are placed by hand or stand in a flexible box or a grid
 /// are blocks, and so is the outermost.
 fn display(vm: &mut Vm, k: Key, t: &str) -> String {
+    if k.1 == 0 && cascade::is_form_in_table(&page(vm).dom, k.0) {
+        return "none".into();
+    }
     if matches!(t, "none" | "contents") {
         let is_root = k.1 == 0 && above(vm, k).is_none();
         return if is_root && t == "contents" {

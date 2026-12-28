@@ -285,6 +285,25 @@ fn tidy(i: u16, text: String) -> String {
             None => text,
         },
         "contain-intrinsic-width" | "contain-intrinsic-height" => text,
+        "counter-increment" => counted(&text, "1"),
+        "counter-reset" | "counter-set" => counted(&text, "0"),
+        "list-style-type" => text.replacen("symbols(symbolic ", "symbols(", 1),
+        "text-justify" if text == "distribute" => "inter-character".into(),
+        "text-orientation" if text == "sideways-right" => "sideways".into(),
+        "writing-mode" => match &*text {
+            "lr" | "lr-tb" | "rl" | "rl-tb" => "horizontal-tb".into(),
+            "tb" | "tb-rl" => "vertical-rl".into(),
+            "tb-lr" => "vertical-lr".into(),
+            _ => text,
+        },
+        // The lower edge goes without saying where it is that of the text, and
+        // so does the upper one.
+        "text-box-edge" => match text.split_once(' ') {
+            Some((a, "text")) => a.into(),
+            Some(("text", b)) => b.into(),
+            Some((a, b)) if a == b => a.into(),
+            _ => text,
+        },
         "clip-path" | "offset-path" | "shape-outside" => shape(&text),
         "overflow-x" | "overflow-y" if text == "overlay" => "auto".into(),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
@@ -294,6 +313,28 @@ fn tidy(i: u16, text: String) -> String {
         _ if text == "first baseline" => "baseline".into(),
         _ => text,
     }
+}
+/// The names of counters, each with a number.
+fn counted(text: &str, usual: &str) -> String {
+    let is_name = |w: &str| {
+        !w.starts_with(|c: char| {
+            c.is_ascii_digit()
+                || "+-".contains(c) && w.len() > 1 && w.as_bytes()[1].is_ascii_digit()
+        }) && !w.starts_with("calc(")
+    };
+    let all = words(text);
+    if text == "none" {
+        return text.into();
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(all.len() * 2);
+    for (i, w) in all.iter().enumerate() {
+        out.push(w);
+        let is_alone = all.get(i + 1).is_none_or(|n| is_name(n));
+        if is_name(w) && is_alone && !w.starts_with("reversed(") {
+            out.push(usual);
+        }
+    }
+    out.join(" ")
 }
 /// `span 1 a` without the number, and no span over less than one track, which
 /// only what is worked out can come to.
@@ -536,6 +577,7 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             }
             Some(all)
         }
+        How::By(_) if props::short(s).name == "columns" => columns(longs, toks),
         How::By(g) => {
             let out = whole(g, toks)?;
             let mut all = given(&out);
@@ -812,12 +854,39 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             if let Some((_, c, w)) = whole_word {
                 return Some(vec![(longs[0], (*c).into()), (longs[1], (*w).into())]);
             }
-            let out = whole("<'white-space-collapse'> || <'text-wrap-mode'>", toks)?;
+            let g = "<'white-space-collapse'> || <'text-wrap-mode'> || <'white-space-trim'>";
+            let out = whole(g, toks)?;
             Some(given(&out))
         }
         // Only the words that every property takes.
         How::All => None,
     }
+}
+/// How wide columns are and how many there are, in any order: `auto` may be
+/// meant for either. How high they are comes after a slash.
+fn columns(longs: &[u16], toks: &[Tok]) -> Option<Vec<(u16, String)>> {
+    let slash = toks.iter().position(|t| t.t == Token::Delim('/'));
+    let said = whole(
+        "[ auto | <length+> | <integer1> ]{1,2}",
+        &toks[..slash.unwrap_or(toks.len())],
+    )?;
+    let mut all = Vec::new();
+    for w in said.words.iter().filter(|w| *w != "auto") {
+        let is_count = whole("<integer1>", &value::tokens(w)).is_some();
+        let long = longs[usize::from(is_count)];
+        if all.iter().any(|(l, _)| *l == long) {
+            return None;
+        }
+        all.push((long, w.clone()));
+    }
+    if all.is_empty() {
+        all.push((longs[0], "auto".into()));
+    }
+    if let Some(i) = slash {
+        let high = whole("auto | <length+>", &toks[i + 1..])?;
+        all.push((longs[2], high.words.first()?.clone()));
+    }
+    Some(all)
 }
 const WHITE_SPACE: &[(&str, &str, &str)] = &[
     ("normal", "collapse", "wrap"),
@@ -1108,8 +1177,23 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 }
             }
             "animation-range" if v[1] == "normal" => v[0].into(),
-            "text-box" if v == ["trim-both", "auto"] => "trim-both".into(),
-            "columns" if v == ["auto", "auto"] => "auto".into(),
+            "text-box" => match (v[0], v[1]) {
+                ("none", "auto") => "normal".into(),
+                (trim, "auto") => trim.into(),
+                ("trim-both", edge) => edge.into(),
+                (trim, edge) => format!("{trim} {edge}"),
+            },
+            "columns" => {
+                let said = v[..2].iter().filter(|x| **x != "auto");
+                let mut out = said.copied().collect::<Vec<_>>().join(" ");
+                if out.is_empty() {
+                    out.push_str("auto");
+                }
+                match v[2] {
+                    "auto" => out,
+                    high => format!("{out} / {high}"),
+                }
+            }
             _ => {
                 let said: Vec<&str> = (0..v.len())
                     .filter(|i| v[*i] != start(*i))
@@ -1285,10 +1369,12 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
         }
         How::WhiteSpace => {
             let word = WHITE_SPACE.iter().find(|w| w.1 == v[0] && w.2 == v[1]);
-            match word {
+            match word.filter(|_| v[2] == "none") {
                 Some(w) => w.0.into(),
-                None if v[1] == "wrap" => v[0].into(),
-                None => v.join(" "),
+                None => {
+                    let said = (0..3).filter(|i| v[*i] != start(*i)).map(|i| v[i]);
+                    said.collect::<Vec<_>>().join(" ")
+                }
             }
         }
         How::All => String::new(),

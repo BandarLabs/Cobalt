@@ -27,7 +27,7 @@ use crate::global::Way;
 use crate::page::{page, Page, Part};
 use crate::ui::Touched;
 use kobo_dom::select::PseudoElement;
-use kobo_dom::{local_name, NodeId};
+use kobo_dom::{local_name, Dom, NodeId};
 use kobo_flow::style::Font;
 use kobo_flow::Fonts;
 use kobo_js::shape::{QuickMap, QuickSet};
@@ -448,7 +448,16 @@ fn may_share(vm: &mut Vm, k: Key, group: &Group) -> bool {
     let p = page(vm);
     let up = p.dom.parent(k.0);
     let in_details = up.is_some_and(|u| p.dom.is_html(u, &local_name!("details")));
-    !in_details && !crate::popover::in_top_layer(p, k.0)
+    !in_details && !crate::popover::in_top_layer(p, k.0) && !is_form_in_table(&p.dom, k.0)
+}
+/// Whether this is a form that stands between the parts of a table, where the
+/// text of a page can put one. It takes no room there, whatever styles say.
+pub(super) fn is_form_in_table(dom: &Dom, n: NodeId) -> bool {
+    let is_part = |u: NodeId| {
+        let tag = dom.local(u);
+        tag.is_some_and(|t| matches!(&**t, "table" | "thead" | "tbody" | "tfoot" | "tr"))
+    };
+    dom.is_html(n, &local_name!("form")) && dom.is_html_doc(n) && dom.parent(n).is_some_and(is_part)
 }
 
 // ---- What hides an element ----

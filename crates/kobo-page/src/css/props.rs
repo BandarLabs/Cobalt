@@ -33,7 +33,7 @@ const LONG: &[Long] = longs! {
     "align-content" "" "normal" "normal | <baseline> | [ [ safe | unsafe ]? <content-position> ] | space-between | space-around | space-evenly | stretch";
     "align-items" "" "normal" "stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-place> ] ]";
     "align-self" "" "auto" "auto | stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-position> ] ]";
-    "alignment-baseline" "" "baseline" "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | text-top";
+    "alignment-baseline" "" "baseline" "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
     "anchor-name" "" "none" "none | <dashed>#";
     "anchor-scope" "" "none" "none | all | <dashed>#";
     "animation-composition" "" "replace" "[ replace | add | accumulate ]#";
@@ -124,6 +124,7 @@ const LONG: &[Long] = longs! {
     "column-count" "" "auto" "auto | <integer1>";
     "column-fill" "" "balance" "auto | balance | balance-all";
     "column-gap" "" "normal" "normal | <lp+>";
+    "column-height" "" "auto" "auto | <length+>";
     "column-rule-color" "c" "currentcolor" "<color>";
     "column-rule-style" "" "none" "<line-style>";
     "column-rule-width" "" "medium" "<line-width>";
@@ -356,7 +357,8 @@ const LONG: &[Long] = longs! {
     "text-align" "i" "start" "start | end | left | right | center | justify | match-parent | justify-all | -webkit-center | -webkit-left | -webkit-right | -webkit-match-parent";
     "text-align-last" "i" "auto" "auto | start | end | left | right | center | justify | match-parent";
     "text-anchor" "i" "start" "start | middle | end";
-    "text-box-edge" "i" "auto" "auto | [ text | cap | ex | ideographic | alphabetic | ideographic-ink ]{1,2}";
+    "text-autospace" "i" "normal" "normal | auto | no-autospace | [ ideograph-alpha || ideograph-numeric || punctuation ] || [ insert | replace ]";
+    "text-box-edge" "i" "auto" "auto | alphabetic | ideographic | ideographic-ink | ideographic ideographic | ideographic-ink ideographic-ink | [ text | cap | ex ] [ text | alphabetic ]?";
     "text-box-trim" "" "none" "none | trim-start | trim-end | trim-both";
     "text-combine-upright" "i" "none" "none | all | [ digits <integer1>? ]";
     "text-decoration-color" "c" "currentcolor" "<color>";
@@ -374,7 +376,7 @@ const LONG: &[Long] = longs! {
     "text-rendering" "i" "auto" "auto | optimizespeed | optimizelegibility | geometricprecision";
     "text-shadow" "ic" "none" "none | <text-shadow>#";
     "text-size-adjust" "i" "auto" "auto | none | <percent+>";
-    "text-spacing-trim" "i" "normal" "normal | space-all | trim-auto | space-first | trim-start | trim-both | trim-all";
+    "text-spacing-trim" "i" "normal" "normal | space-all | space-first | trim-start | trim-both | trim-all";
     "text-transform" "i" "none" "none | math-auto | [ [ capitalize | uppercase | lowercase ] || full-width || full-size-kana ]";
     "text-underline-offset" "i" "auto" "auto | <lp>";
     "text-underline-position" "i" "auto" "auto | [ [ under | from-font ] || [ left | right ] ]";
@@ -403,12 +405,13 @@ const LONG: &[Long] = longs! {
     "view-transition-name" "" "none" "none | <name>";
     "visibility" "i" "visible" "visible | hidden | collapse";
     "white-space-collapse" "i" "collapse" "collapse | discard | preserve | preserve-breaks | preserve-spaces | break-spaces";
+    "white-space-trim" "" "none" "none | discard-before || discard-after || discard-inner";
     "widows" "i" "2" "<integer1>";
     "width" "" "auto" "<size>";
     "will-change" "" "auto" "auto | [ scroll-position | contents | <ident> ]#";
     "word-break" "i" "normal" "normal | break-all | keep-all | manual | auto-phrase | break-word";
     "word-spacing" "i" "0px" "normal | <lp>";
-    "writing-mode" "i" "horizontal-tb" "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr";
+    "writing-mode" "i" "horizontal-tb" "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr | lr | lr-tb | rl | rl-tb | tb | tb-rl | tb-lr";
     "x" "" "0px" "<lp>";
     "y" "" "0px" "<lp>";
     "z-index" "" "auto" "auto | <integer>";
@@ -445,6 +448,7 @@ const EXTRA: &[(&str, &str)] = &[
 /// goes by it.
 const IDLE: &[&str] = &[
     "baseline-source",
+    "column-height",
     "font-palette",
     "font-variant-emoji",
     "hanging-punctuation",
@@ -460,7 +464,9 @@ const IDLE: &[&str] = &[
     "ruby-align",
     "ruby-position",
     "shape-image-threshold",
+    "text-autospace",
     "text-spacing-trim",
+    "white-space-trim",
 ];
 /// Values of others for which the same holds.
 const IDLE_VALUES: &[(&str, &str)] = &[
@@ -561,7 +567,7 @@ const SHORT: &[Short] = shorts! {
     "border-top" Line, "border-top-width" "border-top-style" "border-top-color";
     "border-width" Sides, "border-top-width" "border-right-width" "border-bottom-width" "border-left-width";
     "column-rule" Line, "column-rule-width" "column-rule-style" "column-rule-color";
-    "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count";
+    "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count" "column-height";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";
     "container" By("<'container-name'> [ / <'container-type'> ]?"), "container-name" "container-type";
     "flex" Flex, "flex-grow" "flex-shrink" "flex-basis";
@@ -603,14 +609,14 @@ const SHORT: &[Short] = shorts! {
     "scroll-padding-block" Pair, "scroll-padding-block-start" "scroll-padding-block-end";
     "scroll-padding-inline" Pair, "scroll-padding-inline-start" "scroll-padding-inline-end";
     "scroll-timeline" Layers("<'scroll-timeline-name'> <'scroll-timeline-axis'>?"), "scroll-timeline-name" "scroll-timeline-axis";
-    "text-box" By("<'text-box-trim'> || <'text-box-edge'>"), "text-box-trim" "text-box-edge";
+    "text-box" By("normal | <'text-box-trim'> || <'text-box-edge'>"), "text-box-trim" "text-box-edge";
     "text-decoration" By("<'text-decoration-line'> || <'text-decoration-thickness'> || <'text-decoration-style'> || <'text-decoration-color'>"), "text-decoration-line" "text-decoration-thickness" "text-decoration-style" "text-decoration-color";
     "text-emphasis" By("<'text-emphasis-style'> || <'text-emphasis-color'>"), "text-emphasis-style" "text-emphasis-color";
     "text-wrap" By("<'text-wrap-mode'> || <'text-wrap-style'>"), "text-wrap-mode" "text-wrap-style";
     "transition" Layers("<'transition-layer-property'> || <'transition-duration'> || <'transition-timing-function'> || <'transition-delay'> || <'transition-behavior'>"),
         "transition-property" "transition-duration" "transition-timing-function" "transition-delay" "transition-behavior";
     "view-timeline" Layers("<'view-timeline-name'> [ <'view-timeline-axis'> || <'view-timeline-inset'> ]?"), "view-timeline-name" "view-timeline-axis" "view-timeline-inset";
-    "white-space" WhiteSpace, "white-space-collapse" "text-wrap-mode";
+    "white-space" WhiteSpace, "white-space-collapse" "text-wrap-mode" "white-space-trim";
     "-webkit-text-stroke" By("<'-webkit-text-stroke-width'> || <'-webkit-text-stroke-color'>"), "-webkit-text-stroke-width" "-webkit-text-stroke-color";
     "all" All,;
 };

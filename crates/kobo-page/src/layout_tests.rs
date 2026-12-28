@@ -146,3 +146,25 @@ fn a_cell_that_may_only_be_so_wide_does_not_grow_with_its_words() {
         <td id=d style='max-width:10px;padding:0;overflow:hidden;white-space:nowrap'>many words";
     assert_eq!(told(html, "d.offsetWidth < 60"), "true");
 }
+
+#[test]
+fn a_form_between_the_rows_of_a_table_is_not_shown() {
+    let html = "<table><tr><form id=f><td>a</form></table><form id=g></form>";
+    let ask = "[f, g].map(x => getComputedStyle(x).display).join(' ')";
+    assert_eq!(told(html, ask), "none block");
+}
+
+#[test]
+fn a_script_is_told_the_short_form_of_what_is_said_about_columns_and_spaces() {
+    let ask = "let s = d.style, out = [];
+        for (let [p, v] of [['columns', 'auto 10em'], ['columns', '2 1px / 3px'],
+            ['whiteSpace', 'discard-after preserve'], ['whiteSpace', 'collapse nowrap'],
+            ['counterReset', 'a b 3'], ['textBox', 'text alphabetic trim-end'],
+            ['writingMode', 'tb-rl'], ['content', 'counter(a, none)']]) {
+            s.cssText = ''; s[p] = v; out.push(s[p]);
+        }
+        out.join(';')";
+    let said =
+        "10em;1px 2 / 3px;preserve discard-after;nowrap;a 0 b 3;trim-end alphabetic;vertical-rl;";
+    assert_eq!(told("<div id=d></div>", ask), said);
+}

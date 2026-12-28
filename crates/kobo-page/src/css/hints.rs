@@ -398,28 +398,29 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
         {
             set("text-align", &lower);
         }
-        "vspace" | "hspace" if framed || **tag == *"marquee" => {
+        "vspace" | "hspace" if (framed && **tag != *"table") || **tag == *"marquee" => {
             if let Some(len) = dimension(v) {
                 let axis = if name == "vspace" { "block" } else { "inline" };
                 set(&format!("margin-{axis}"), &len);
             }
         }
-        "marginheight" | "topmargin" | "bottommargin" | "marginwidth" | "leftmargin"
-        | "rightmargin"
-            if **tag == *"body" =>
-        {
+        "marginheight" | "topmargin" | "marginwidth" | "leftmargin" if **tag == *"body" => {
             let Some(len) = dimension(v) else { return };
             match name {
                 "marginheight" => set("margin-block", &len),
                 "marginwidth" => set("margin-inline", &len),
                 "topmargin" => set("margin-top", &len),
-                "bottommargin" => set("margin-bottom", &len),
-                "leftmargin" => set("margin-left", &len),
-                _ => set("margin-right", &len),
+                _ => set("margin-left", &len),
             }
         }
-        "frameborder" if **tag == *"iframe" && matches!(&*lower, "0" | "no") => {
-            set("border-width", "0");
+        "frameborder" if **tag == *"iframe" => {
+            // Whatever is no number means none as well.
+            let digits = v.trim_start_matches(['-', '+']);
+            let end = digits.find(|c: char| !c.is_ascii_digit());
+            let number = &digits[..end.unwrap_or(digits.len())];
+            if number.trim_start_matches('0').is_empty() {
+                set("border-width", "0");
+            }
         }
         "clear" if **tag == *"br" => match &*lower {
             "left" | "right" => set("clear", &lower),
@@ -513,7 +514,7 @@ fn is_heading(tag: &str) -> bool {
 }
 /// `12`, `12.5` or `12%`, with anything behind it.
 fn dimension(v: &str) -> Option<String> {
-    let v = v.trim_start().trim_start_matches('+');
+    let v = v.trim_start();
     let end = v
         .find(|c: char| !c.is_ascii_digit() && c != '.')
         .unwrap_or(v.len());

@@ -17,8 +17,9 @@ ol { list-style-type: decimal; }
 menu, ul, dir { list-style-type: disc; }
 :is(ol, ul, menu, dir) :is(ul, menu, dir) { list-style-type: circle; }
 :is(ol, ul, menu, dir) :is(ol, ul, menu, dir) :is(ul, menu, dir) { list-style-type: square; }
-li, summary { display: list-item; }
-summary { list-style: disclosure-closed inside; }
+li, details > summary:first-of-type { display: list-item; }
+li { text-align: match-parent; }
+details > summary:first-of-type { list-style: disclosure-closed inside; }
 details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 h1 { font-size: 2em; margin-block: 0.67em; font-weight: bold; }
 h2 { font-size: 1.5em; margin-block: 0.83em; font-weight: bold; }
@@ -80,14 +81,14 @@ img, video, audio, canvas, iframe, embed, object, svg { overflow: clip; }
 iframe { border: 2px inset; }
 fieldset { margin-inline: 2px; border: 2px groove threedface; padding: 0.35em 0.75em 0.625em; min-inline-size: min-content; }
 legend { padding-inline: 2px; }
-dialog { position: absolute; inset-inline: 0; margin: auto; border: solid; padding: 1em; background-color: canvas; color: canvastext; }
+dialog { position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 1em; background-color: canvas; color: canvastext; }
 dialog:modal { position: fixed; inset-block: 0; overflow: auto; visibility: visible; user-select: text; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); }
 dialog:modal::backdrop { background-color: rgb(0 0 0 / 10%); }
 [popover] { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 0.25em; overflow: auto; color: canvastext; background-color: canvas; }
 center { text-align: center; }
 [dir=rtl i], bdo[dir=rtl i] { direction: rtl; }
 [dir=ltr i] { direction: ltr; }
-[dir], bdi, output { unicode-bidi: isolate; }
+[dir], bdi, output, address, article, aside, blockquote, center, dd, dialog, dir, div, dl, dt, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, li, listing, main, menu, nav, ol, p, plaintext, pre, search, section, ul, xmp, table, caption, colgroup, col, thead, tbody, tfoot, tr, td, th { unicode-bidi: isolate; }
 input[type=tel i]:dir(ltr) { direction: ltr; }
 bdo, bdo[dir] { unicode-bidi: isolate-override; }
 optgroup { font-weight: bolder; }

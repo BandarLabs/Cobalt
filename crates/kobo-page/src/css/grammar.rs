@@ -142,7 +142,7 @@ const NAMED: &[(&str, &str)] = &[
     ("baseline", "baseline | first baseline | last baseline"),
     (
         "counter-style",
-        "<ident> | symbols( [ cyclic | numeric | alphabetic | symbolic | fixed ]? [ <string> | <image> ]+ )",
+        "<ident> | symbols( [ cyclic | symbolic | fixed ]? [ <string> | <image> ]+ ) | symbols( [ numeric | alphabetic ] [ <string> | <image> ] [ <string> | <image> ]+ )",
     ),
     (
         "content-item",
@@ -822,6 +822,9 @@ fn counter(cur: &mut Cur) -> Option<String> {
     if inner.take(&Token::Comma) {
         let style = match inner.peek()? {
             Token::Ident(s) => {
+                if is_wide(s) || s.eq_ignore_ascii_case("none") {
+                    return None;
+                }
                 inner.at += 1;
                 let low = s.to_ascii_lowercase();
                 // The names the standards define are written small.

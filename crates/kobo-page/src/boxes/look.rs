@@ -803,6 +803,10 @@ fn make(
             }
             "text-box-trim" | "text-box-edge" => {
                 let (trim, edge) = (c.text("text-box-trim"), c.text("text-box-edge"));
+                let edge = match &*edge {
+                    "alphabetic" => "text alphabetic",
+                    e => e,
+                };
                 let mut words = edge.split(' ').map(|w| match w {
                     "cap" => Edge::Capital,
                     "ex" => Edge::Small,
