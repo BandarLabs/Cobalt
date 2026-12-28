@@ -1173,6 +1173,22 @@ fn make(
     if contained && s.display == Display::Block {
         s.display = Display::FlowRoot;
     }
+    // Lanes are columns, unless a page has tracks for rows and none for columns.
+    let has_lanes = s.display.is_grid() && c.text("display").ends_with("lanes");
+    if has_lanes {
+        let is_none = |t: &str| matches!(t, "none" | "");
+        let g = tracks!();
+        g.lanes = Some(Lanes {
+            rows: is_none(&c.text("grid-template-columns"))
+                && !is_none(&c.text("grid-template-rows")),
+            slack: match &*c.text("fit-tolerance") {
+                "normal" => Some(Len::Px(font.size)),
+                "infinite" => None,
+                t => Some(c.read(t)),
+            },
+            dense: g.dense,
+        });
+    }
     d.items = s.display.is_flex()
         || s.display.is_grid()
         || (d.shows == Shows::Contents && up.is_some_and(|u| u.items));

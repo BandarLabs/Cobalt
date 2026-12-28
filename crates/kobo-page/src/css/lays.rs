@@ -52,6 +52,7 @@ const MOVING: &[&str] = &[
     "display",
     "field-sizing",
     "filter",
+    "fit-tolerance",
     "flex-basis",
     "flex-direction",
     "flex-grow",

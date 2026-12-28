@@ -542,9 +542,23 @@ pub enum Spot {
     SpanTo(Ident, u16),
 }
 
+/// How the items of a grid with lanes find their places.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Lanes {
+    /// The lanes are rows, and items follow each other along the columns.
+    pub rows: bool,
+    /// How much further in an item may stand than it has to, so that it comes
+    /// after the one before it. Nothing stands for any distance.
+    pub slack: Option<Len>,
+    /// Later items may go back to where there is room.
+    pub dense: bool,
+}
+
 /// What flexible boxes and grids ask for, about the box and what is in it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Tracks {
+    /// A grid that has tracks one way only.
+    pub lanes: Option<Lanes>,
     pub direction: FlexDirection,
     pub wrap: FlexWrap,
     pub grow: f32,
@@ -573,6 +587,7 @@ pub struct Tracks {
 impl Default for Tracks {
     fn default() -> Self {
         Tracks {
+            lanes: None,
             direction: FlexDirection::Row,
             wrap: FlexWrap::NoWrap,
             grow: 0.0,

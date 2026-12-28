@@ -168,3 +168,28 @@ fn a_script_is_told_the_short_form_of_what_is_said_about_columns_and_spaces() {
         "10em;1px 2 / 3px;preserve discard-after;nowrap;a 0 b 3;trim-end alphabetic;vertical-rl;";
     assert_eq!(told("<div id=d></div>", ask), said);
 }
+
+#[test]
+fn items_in_lanes_go_where_there_is_room_first() {
+    let html = "<style>.l { display: grid-lanes; width: 100px; grid-template-columns: 50px 50px;
+         position: relative } .l > * { height: 40px }</style>
+         <div class=l><i style='height: 60px'></i><i></i><i id=a></i>
+         <i id=b style='grid-column: span 2'></i><i id=c></i></div>
+         <div class=l id=d style='grid-auto-flow: dense'><i style='height: 90px'></i><i></i>
+         <i style='grid-column: span 2'></i><i id=e></i></div>
+         <div class=l id=f style='grid-template: 30px 30px / none; height: 60px'>
+         <i style='width: 20px'></i><i style='width: 5px'></i><i id=g></i></div>";
+    let at = "[a, b, c, e, g].map(x => x.offsetLeft + ' ' + x.offsetTop).join()";
+    assert_eq!(told(html, at), "50 40,0 80,0 120,50 40,20 0");
+    let tracks = "[d, f].map(x => getComputedStyle(x).gridTemplateRows).join()";
+    assert_eq!(told(html, tracks), "none,30px 30px");
+}
+
+#[test]
+fn lanes_come_as_often_as_what_is_in_them_has_room() {
+    let html = "<div id=a style='display: grid-lanes; width: 300px; gap: 10px;
+         grid-template-columns: repeat(auto-fit, max-content)'>
+         <i style='width: 90px'></i><i style='width: 40px'></i></div>";
+    let tracks = "getComputedStyle(a).gridTemplateColumns";
+    assert_eq!(told(html, tracks), "90px 90px 0px");
+}

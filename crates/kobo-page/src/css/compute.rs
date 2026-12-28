@@ -285,7 +285,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 up = up.and_then(|u| above(vm, u));
                 display = up.map(|u| given_word(vm, u, "display"));
             }
-            let keeps = display.is_some_and(|d| d.ends_with("flex") || d.ends_with("grid"));
+            let keeps = display.is_some_and(|d| has_items(&d));
             let keeps =
                 (keeps || &*sibling(vm, k, "aspect-ratio") != "auto") && cascade::is_shown(vm, k.0);
             return if keeps { "auto" } else { "0px" }.into();
@@ -496,6 +496,11 @@ fn places(t: &str, name: &str) -> String {
 }
 /// Boxes that float, are placed by hand or stand in a flexible box or a grid
 /// are blocks, and so is the outermost.
+/// Whether what is in such a box is laid out as its items.
+fn has_items(display: &str) -> bool {
+    let all = ["flex", "grid", "grid-lanes"];
+    all.contains(&display.strip_prefix("inline-").unwrap_or(display))
+}
 fn display(vm: &mut Vm, k: Key, t: &str) -> String {
     if k.1 == 0 && cascade::is_form_in_table(&page(vm).dom, k.0) {
         return "none".into();
@@ -520,7 +525,7 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
             up = above(vm, u);
             continue;
         }
-        block = d.ends_with("flex") || d.ends_with("grid");
+        block = has_items(&d);
         break;
     }
     if !block {
@@ -545,6 +550,7 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         "inline-table" => "table".into(),
         "inline-flex" => "flex".into(),
         "inline-grid" => "grid".into(),
+        "inline-grid-lanes" => "grid-lanes".into(),
         "-webkit-inline-box" => "-webkit-box".into(),
         "ruby" => "block ruby".into(),
         "math" => "block math".into(),

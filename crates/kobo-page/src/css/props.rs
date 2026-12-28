@@ -147,7 +147,7 @@ const LONG: &[Long] = longs! {
     "cy" "" "0px" "<lp>";
     "d" "" "none" "none | path( <string> )";
     "direction" "i" "ltr" "ltr | rtl";
-    "display" "" "inline" "none | contents | block | inline | flow-root | inline-block | list-item | table | inline-table | flex | inline-flex | grid | inline-grid | ruby | block ruby | math | block math | inline math | table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container | run-in | -webkit-box | -webkit-inline-box | <display>";
+    "display" "" "inline" "none | contents | block | inline | flow-root | inline-block | list-item | table | inline-table | flex | inline-flex | grid | inline-grid | grid-lanes | inline-grid-lanes | ruby | block ruby | math | block math | inline math | table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container | run-in | -webkit-box | -webkit-inline-box | <display>";
     "dominant-baseline" "i" "auto" "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
     "empty-cells" "i" "show" "show | hide";
     "field-sizing" "" "fixed" "fixed | content";
@@ -155,6 +155,7 @@ const LONG: &[Long] = longs! {
     "fill-opacity" "i" "1" "<opacity>";
     "fill-rule" "i" "nonzero" "nonzero | evenodd";
     "filter" "c" "none" "none | <filter>+";
+    "fit-tolerance" "" "normal" "normal | infinite | <lp+>";
     "flex-basis" "" "auto" "content | <size>";
     "flex-direction" "" "row" "row | row-reverse | column | column-reverse";
     "flex-grow" "" "0" "<number+>";

@@ -80,7 +80,9 @@ fn style_of(vm: &mut Vm, n: NodeId, loose: bool) -> Style {
         display: match &*display {
             "none" | "table-column" | "table-column-group" => Display::None,
             "contents" => Display::Contents,
-            "inline-block" | "inline-flex" | "inline-grid" => Display::InlineBlock,
+            "inline-block" | "inline-flex" | "inline-grid" | "inline-grid-lanes" => {
+                Display::InlineBlock
+            }
             "table" | "table-row-group" | "table-header-group" | "table-footer-group"
             | "table-caption" => Display::Table,
             "inline-table" => Display::InlineTable,

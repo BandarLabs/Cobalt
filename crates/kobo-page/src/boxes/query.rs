@@ -314,7 +314,11 @@ impl Boxes {
     /// itself and in pixels, with the names the page gave to the lines.
     pub fn tracks_of(&self, p: &Page, n: NodeId, i: usize) -> Option<String> {
         let (d, id) = self.find(p, n)?;
-        if !d.flow.look(id).display.is_grid() {
+        let look = d.flow.look(id);
+        let lanes = look.tracks.as_ref().and_then(|t| t.lanes);
+        // There are no tracks along the lanes.
+        let is_open = lanes.is_some_and(|l| usize::from(!l.rows) == i);
+        if !look.display.is_grid() || is_open {
             return None;
         }
         let lines = d.flow.grid_lines(id)?;

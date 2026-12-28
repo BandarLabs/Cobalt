@@ -854,7 +854,7 @@ fn display(cur: &mut Cur) -> Option<String> {
     while let Some(w) = cur.word() {
         match &*w {
             "block" | "inline" | "run-in" if outside.is_none() => outside = Some(w),
-            "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby" | "math"
+            "flow" | "flow-root" | "table" | "flex" | "grid" | "grid-lanes" | "ruby" | "math"
                 if inside.is_none() =>
             {
                 inside = Some(w);
