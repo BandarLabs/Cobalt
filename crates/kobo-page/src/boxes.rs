@@ -952,14 +952,14 @@ impl Work<'_> {
         }
         let id = root.and_then(|r| self.b.rec(r)).and_then(|r| r.id);
         let dot = 1.0 / page(self.vm).options.scale.max(0.1) as f32;
-        let old = page(self.vm)
-            .dom
-            .document(doc)
-            .is_some_and(|d| d.quirks != kobo_dom::Quirks::No);
+        let quirks = page(self.vm).dom.document(doc).map(|d| d.quirks);
+        let old = quirks.is_some_and(|q| q != kobo_dom::Quirks::No);
         if let Some(d) = self.b.docs.get_mut(&doc) {
             // Lines are as high as what is on them, also where a page is read
             // as in old times only in part.
             d.flow.set_old(old);
+            d.flow
+                .set_reaching(quirks == Some(kobo_dom::Quirks::Quirks));
             d.flow.set_dot(dot);
             d.flow.set_root(id);
         }

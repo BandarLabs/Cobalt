@@ -324,6 +324,8 @@ pub struct Flow {
     through: usize,
     /// It is a document that is read as in old times.
     old: bool,
+    /// Shares of a height go by the next box around that has one.
+    reaching: bool,
     dot: f32,
     depth: u32,
     stale: bool,
@@ -392,6 +394,7 @@ impl Flow {
             held: held::Share::default(),
             through: 0,
             old: false,
+            reaching: false,
             dot: 1.0,
             depth: 0,
             stale: true,
@@ -519,6 +522,13 @@ impl Flow {
     /// Whether lines are as high as in documents of old.
     pub fn set_old(&mut self, old: bool) {
         if std::mem::replace(&mut self.old, old) != old {
+            self.forget();
+        }
+    }
+    /// Whether shares of a height go by the next box around that has one, as in
+    /// documents of old, and not only by the box around itself.
+    pub fn set_reaching(&mut self, reaching: bool) {
+        if std::mem::replace(&mut self.reaching, reaching) != reaching {
             self.forget();
         }
     }

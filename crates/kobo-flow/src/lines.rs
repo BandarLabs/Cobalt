@@ -817,7 +817,7 @@ impl Flow {
                     let e = self.edges(id, Some(run.line));
                     let m = mode.sides(e.margin);
                     let mut whole = [Some(run.line); 2];
-                    whole[1 - l] = run.base;
+                    whole[1 - l] = self.base_for(run, id);
                     let mut rooms = [Room::Most; 2];
                     rooms[l] = Room::Is((run.line - m.along()).max(0.0));
                     let got = self.by_itself(
@@ -1054,7 +1054,7 @@ impl Flow {
         let e = self.edges(id, Some(run.line));
         let m = run.mode.sides(e.margin).along();
         let mut whole = [Some(run.line); 2];
-        whole[1 - l] = run.base;
+        whole[1 - l] = self.base_for(run, id);
         let mut room = [Room::Most; 2];
         room[l] = Room::Is((run.line - m).max(0.0));
         let ask = Ask {

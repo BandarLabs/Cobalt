@@ -321,3 +321,19 @@ fn a_table_in_vertical_writing_has_its_rows_beside_each_other() {
         "0,0,67,100 40,0,20,30 40,30,20,70 0,0,40,30"
     );
 }
+
+#[test]
+fn shares_of_a_height_reach_further_in_documents_of_old() {
+    let html = "<body style='margin:10px'><div><p id=a style='height:50%;margin:0'></div>
+        <div style='height:80px'><div><p id=b style='height:25%;margin:0;top:50%'></div></div>
+        <table height=100px><td><p id=c style='height:50%;margin:0'></table>";
+    let options = Options {
+        fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://a.test/", options, Box::new(Offline::new()));
+    p.read(html);
+    p.end();
+    let ask = "[a.offsetHeight * 2 == innerHeight - 20, b.offsetHeight, c.offsetHeight].join()";
+    assert_eq!(p.eval(ask).unwrap(), "true,20,0");
+}
