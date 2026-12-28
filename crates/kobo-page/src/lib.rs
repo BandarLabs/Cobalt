@@ -83,6 +83,7 @@ mod mending;
 pub mod messaging;
 pub mod misc;
 pub mod modules;
+mod navigation;
 pub mod net;
 pub mod node;
 pub mod observer;

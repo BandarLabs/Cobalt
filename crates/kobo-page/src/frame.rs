@@ -18,6 +18,7 @@ use crate::conv;
 use crate::event::{fire, Target, QUIET};
 use crate::idl::{op, ro, Attr, Interface, Method};
 use crate::live::Frames as Which;
+use crate::navigation::{Kind, Move};
 use crate::net::{Arrival, Rank, Request};
 use crate::page::{page, wrap, Page, Part};
 use crate::reader::{self, Stage};
@@ -400,6 +401,9 @@ fn remove(vm: &mut Vm, n: NodeId) {
     crate::focus::windows::removed(vm, n);
     let mut left = vec![n];
     while let Some(n) = left.pop() {
+        if let Some(r) = frame(page(vm), n).and_then(|f| f.realm) {
+            let _ = vm.in_realm(r, crate::navigation::window_gone);
+        }
         let Some(f) = frames(vm).of.remove(&n) else {
             continue;
         };
@@ -622,6 +626,11 @@ fn make(vm: &mut Vm, n: NodeId, url: &str, kind: &str, base: Option<String>) -> 
 pub struct Stand {
     origin: Origin,
     base: Option<String>,
+}
+impl Stand {
+    pub fn origin(&self) -> &Origin {
+        &self.origin
+    }
 }
 /// What the window of a realm would pass on.
 fn stand_of(vm: &mut Vm, r: RealmId) -> Option<Stand> {
@@ -965,10 +974,69 @@ pub fn loaded(vm: &mut Vm) -> Res<()> {
 
 /// Sends a frame to another address. `from` is the realm of whoever does.
 pub fn go(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>) {
-    let stand = from.and_then(|r| stand_of(vm, r));
-    go_as(vm, n, to, from, stand);
+    go_by(vm, n, to, from, None);
 }
-fn go_as(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>, stand: Option<Stand>) {
+/// The same for a link or a form.
+fn go_by(vm: &mut Vm, n: NodeId, mut to: Navigation, from: Option<RealmId>, by: Option<NodeId>) {
+    crate::location::forget_coming(vm, n);
+    let origin = |r| page(vm).origin_of(r).map(|o| o.text().to_string());
+    if let Some(from) = from.and_then(origin) {
+        if !may_go(vm, n, &mut to, by, &from) {
+            return;
+        }
+    }
+    let stand = from.and_then(|r| stand_of(vm, r));
+    go_as(vm, n, to, from, stand, by);
+}
+/// Whether the scripts of a frame let it go to another page. What leads to
+/// another place on the same one they are asked about when it gets there.
+/// Nor are they when another origin sends it somewhere.
+fn may_go(vm: &mut Vm, n: NodeId, to: &mut Navigation, by: Option<NodeId>, from: &str) -> bool {
+    let p = page(vm);
+    let Some(f) = frame(p, n).filter(|f| !f.leaving && !f.asks && !f.first) else {
+        return true;
+    };
+    let (Some(r), Some(here)) = (f.realm, page_url_of(p, f.doc)) else {
+        return true;
+    };
+    let old = Url::parse(&here, None).map(|u| u.without_fragment());
+    let same = |u: &Url| u.fragment.is_some() && Some(u.without_fragment()) == old;
+    let Some(url) = Url::parse(&to.url, None) else {
+        return true;
+    };
+    if url.scheme == "javascript" || to.method == "GET" && same(&url) {
+        return true;
+    }
+    if origin_at(p, n).is_none_or(|o| o.text() != from) {
+        return true;
+    }
+    let asked = vm.in_realm(r, |vm| {
+        to.replace |= crate::location::takes_place_of(vm, to, &here);
+        let m = Move {
+            source: by,
+            ..Move::new(Kind::of(to.replace), &to.url)
+        };
+        crate::navigation::announce(vm, m)
+    });
+    matches!(asked, Ok(Some(_)))
+}
+/// Whether the page of a window is hearing that it is being left.
+pub fn is_leaving(p: &Page, r: RealmId) -> bool {
+    let f = frame_at(p, r).and_then(|n| frame(p, n));
+    f.is_some_and(|f| f.leaving || f.asks)
+}
+/// Whether a frame has shown nothing but the empty page it begins with.
+pub fn is_first(p: &Page, n: NodeId) -> bool {
+    frame(p, n).is_none_or(|f| f.first)
+}
+fn go_as(
+    vm: &mut Vm,
+    n: NodeId,
+    to: Navigation,
+    from: Option<RealmId>,
+    stand: Option<Stand>,
+    by: Option<NodeId>,
+) {
     if frame(page(vm), n).is_none_or(|f| f.leaving || f.asks) {
         return;
     }
@@ -989,7 +1057,8 @@ fn go_as(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>, stand: O
     }
     let p = page(vm);
     let here = frame(p, n).and_then(|f| page_url_of(p, f.doc));
-    if to.method == "GET" && url.fragment.is_some() {
+    let again = frame(p, n).is_some_and(|f| f.again);
+    if to.method == "GET" && url.fragment.is_some() && !again {
         let old = here.as_ref().and_then(|u| Url::parse(u, None));
         if old.is_some_and(|h| h.without_fragment() == url.without_fragment()) {
             // Another place on the page that is there already.
@@ -1001,7 +1070,7 @@ fn go_as(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>, stand: O
             match realm {
                 Some(r) => {
                     let _ = vm.in_realm(r, |vm| {
-                        crate::location::to_fragment(vm, &url.href(), replace)
+                        crate::location::to_fragment(vm, &url.href(), replace, by)
                     });
                 }
                 None => {
@@ -1620,6 +1689,24 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
         Goal::Frame(n) => Some(n),
         _ => None,
     };
+    if let Some(name) = &to.download {
+        // The page that the link is on hears of it, as it stays.
+        let m = Move {
+            source: Some(from),
+            download: Some(name.clone()),
+            ..Move::new(Kind::Push, &to.url)
+        };
+        let goes = in_realm_of(vm, from, |vm| {
+            let goes = crate::navigation::announce(vm, m)?.is_some();
+            if goes {
+                crate::navigation::stop(vm)?;
+            }
+            Ok(goes)
+        })?;
+        if !goes {
+            return Ok(());
+        }
+    }
     let planned = &mut frames(vm).planned;
     planned.retain(|p| p.from != from || !by_itself && Some(p.into) != into);
     if let Some(n) = into.filter(|_| to.download.is_none()) {
@@ -1642,7 +1729,7 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
                 if !may_send(page(vm), from, Some(p.into)) {
                     return Ok(());
                 }
-                go(vm, p.into, p.to, Some(from));
+                go_by(vm, p.into, p.to, Some(from), Some(p.from));
             }
             Ok(())
         };
@@ -1659,13 +1746,13 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
         return Ok(());
     }
     let Some(own) = own else {
-        return crate::location::follow(vm, to);
+        return crate::location::follow(vm, to, Some(from));
     };
     let p = page(vm);
-    let from = frame(p, own).and_then(|f| f.realm).unwrap_or(p.realm);
+    let realm = frame(p, own).and_then(|f| f.realm).unwrap_or(p.realm);
     let allowed = match goal {
-        Goal::Other => may_open(p, from),
-        _ => may_send(p, from, None),
+        Goal::Other => may_open(p, realm),
+        _ => may_send(p, realm, None),
     };
     if !allowed {
         return Ok(());
@@ -1673,7 +1760,7 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
     if matches!(goal, Goal::Page) {
         to.target.clear();
     }
-    vm.in_realm(MAIN, |vm| crate::location::follow(vm, to))
+    vm.in_realm(MAIN, |vm| crate::location::follow(vm, to, Some(from)))
 }
 /// A script says where a frame is to go, which is right whatever a form had in
 /// mind.
@@ -1697,7 +1784,7 @@ pub fn show_again(vm: &mut Vm, n: NodeId, url: &str, stand: Option<Stand>) {
         }
         return;
     }
-    go_as(vm, n, to, None, stand);
+    go_as(vm, n, to, None, stand, None);
 }
 /// Loads the page of a frame once more.
 pub fn reload(vm: &mut Vm, n: NodeId) -> Res<()> {
@@ -1705,7 +1792,6 @@ pub fn reload(vm: &mut Vm, n: NodeId) -> Res<()> {
     let url = frame(p, n).and_then(|f| page_url_of(p, f.doc));
     match url {
         Some(u) if !u.starts_with("about:") => {
-            let u = u.split('#').next().unwrap_or_default().to_string();
             if let Some(f) = frames(vm).of.get_mut(&n) {
                 f.again = true;
             }

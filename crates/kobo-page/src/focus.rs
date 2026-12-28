@@ -464,6 +464,25 @@ fn clear(vm: &mut Vm) -> Res<()> {
     shift(vm, None, false)
 }
 /// Moves the focus within the running window.
+/// How often the focus has moved in the running window.
+pub fn moves(vm: &mut Vm) -> u32 {
+    page(vm).part::<Focus>().moves
+}
+/// Puts the focus where a new page would have it: on what asks for it, or on
+/// nothing.
+pub fn begin_anew(vm: &mut Vm) -> Res<()> {
+    let p = page(vm);
+    let asks = |&n: &NodeId| p.dom.has_attr(n, &local_name!("autofocus"));
+    let all: Vec<NodeId> = p.dom.descendants(p.doc()).filter(asks).collect();
+    let to = all.into_iter().find_map(|n| area_of(p, n));
+    set(vm, to, false)?;
+    // The Tab key begins at the top again as well.
+    let f = page(vm).part::<Focus>();
+    if f.at == to {
+        f.from = to;
+    }
+    Ok(())
+}
 fn shift(vm: &mut Vm, to: Option<NodeId>, visible: bool) -> Res<()> {
     let f = page(vm).part::<Focus>();
     let old = f.at;

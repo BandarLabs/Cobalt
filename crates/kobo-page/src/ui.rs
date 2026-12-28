@@ -1241,6 +1241,8 @@ fn follow(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
         return Ok(());
     };
     go.url = url;
+    let by_person = crate::event::data(vm, e).trusted;
+    crate::navigation::note(vm, n, by_person, None, None);
     crate::frame::follow(vm, n, go, true)
 }
 

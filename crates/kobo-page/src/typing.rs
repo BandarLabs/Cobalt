@@ -407,6 +407,7 @@ fn default(vm: &mut Vm, key: &Key, first: NodeId) -> Res<()> {
             if input_type(page(vm), n) == "search" {
                 crate::event::fire(vm, Target::Node(n), "search", crate::event::BUBBLES)?;
             }
+            crate::navigation::pressed(vm, true);
             crate::submit::submit_by_return(vm, n)
         }
         _ => typed(vm, key),

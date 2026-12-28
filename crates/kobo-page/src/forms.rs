@@ -2214,6 +2214,8 @@ pub fn tapped(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
                     }
                     crate::submit::tapped(page(vm), n, at[0], at[1]);
                 }
+                let by_person = crate::event::data(vm, e).trusted;
+                crate::navigation::pressed(vm, by_person);
                 return crate::submit::submit(vm, form, Some(n), true);
             }
         }

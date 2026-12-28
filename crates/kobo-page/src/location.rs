@@ -11,6 +11,7 @@ use crate::error::dom_error;
 use crate::event::{Target, HASH_CHANGE_EVENT, POP_STATE_EVENT, QUIET};
 use crate::frame::Stand;
 use crate::idl::{self, need, op, ro, rw, Attr, Interface, Method, INTERFACE};
+use crate::navigation::{self, Entry, Kind, Move};
 use crate::page::{page, Part};
 use crate::shell::shell;
 use crate::url::Url;
@@ -141,7 +142,7 @@ empty_lists! {
 
 /// Where a window is or was: what `pushState`, following a `#` and, in a frame,
 /// going to another page add.
-struct Place {
+pub struct Place {
     url: String,
     state: Option<Message>,
     /// The number of the document it was shown by; see [`History::number`].
@@ -150,8 +151,10 @@ struct Place {
     stand: Option<Stand>,
     /// How far the window was scrolled when it left this place.
     scroll: Option<(f64, f64)>,
+    /// How scripts know it, once one has asked.
+    entry: Option<Rc<Entry>>,
 }
-type SharedPlace = Rc<RefCell<Place>>;
+pub type SharedPlace = Rc<RefCell<Place>>;
 fn weigh_place(p: &SharedPlace) -> usize {
     let p = p.borrow();
     200 + p.url.len() + p.state.as_ref().map_or(0, Message::weigh)
@@ -173,6 +176,10 @@ struct Steps {
 struct Histories {
     of: HashMap<Who, Steps>,
     now: HashMap<Who, SharedPlace>,
+    /// How the document of a frame came there, and from which place.
+    came: HashMap<NodeId, (Option<Rc<Entry>>, Kind)>,
+    /// Where a frame is going back to, or loading its page once more.
+    coming: HashMap<NodeId, Kind>,
     documents: u32,
 }
 impl Part for Histories {
@@ -231,7 +238,7 @@ fn who(vm: &mut Vm) -> Who {
     crate::frame::frame_at(p, p.realm)
 }
 /// The number of the document that the running window shows.
-fn number(vm: &mut Vm) -> u32 {
+pub fn number(vm: &mut Vm) -> u32 {
     if history(vm).number == 0 {
         let s = histories(vm);
         s.documents += 1;
@@ -252,6 +259,7 @@ fn place(vm: &mut Vm) -> SharedPlace {
         by: number(vm),
         stand: who.and_then(|n| crate::frame::stands(page(vm), n)),
         scroll: None,
+        entry: None,
     }));
     histories(vm).now.insert(who, place.clone());
     place
@@ -273,16 +281,115 @@ fn set_url(vm: &mut Vm, url: &str) {
 pub fn set_outside(vm: &mut Vm, before: u32, after: u32) {
     steps(vm, None).outside = (before, after);
 }
+/// How scripts know a place.
+pub fn entry_of(p: &SharedPlace) -> Rc<Entry> {
+    let mut p = p.borrow_mut();
+    let p = &mut *p;
+    let made = || Entry::new(None, &p.url, p.by);
+    p.entry.get_or_insert_with(made).clone()
+}
+/// The places that the running window has in the history, as far as they are
+/// next to each other and of the same origin, and which of them it is at.
+/// `None` for one that has shown nothing yet, or that is like no other.
+pub fn places(vm: &mut Vm) -> Option<(Vec<SharedPlace>, usize)> {
+    let own = who(vm);
+    let p = page(vm);
+    if own.is_some_and(|n| crate::frame::is_first(p, n))
+        || matches!(p.origin, Origin::Opaque(_))
+        || !crate::frame::is_live(p, p.realm)
+    {
+        return None;
+    }
+    let now = place(vm);
+    let s = steps(vm, own);
+    let mut all: Vec<SharedPlace> = Vec::new();
+    for x in s.list.iter().filter(|x| x.0 == own) {
+        if all.is_empty() {
+            all.push(x.1.clone());
+        }
+        all.push(x.2.clone());
+    }
+    let Some(at) = all.iter().position(|p| Rc::ptr_eq(p, &now)) else {
+        return Some((vec![now], 0));
+    };
+    let (by, here) = (now.borrow().by, page(vm).origin.text().to_string());
+    let same = |p: &&SharedPlace| p.borrow().by == by || origin_of(&p.borrow()) == here;
+    let before = all[..at].iter().rev().take_while(same).count();
+    let after = all[at..].iter().take_while(same).count();
+    Some((all[at - before..at + after].to_vec(), before))
+}
+/// The origin of the page at a place. An empty one has it from another page.
+fn origin_of(p: &Place) -> String {
+    match &p.stand {
+        Some(s) if p.url.starts_with("about:") => s.origin().text().into(),
+        _ => Url::parse(&p.url, None).map_or_else(String::new, |u| u.origin()),
+    }
+}
+/// How the document of the running window came there: from which place, as far
+/// as it may know, and how.
+pub fn came_from(vm: &mut Vm) -> (Option<Rc<Entry>>, Kind) {
+    let came = who(vm).and_then(|n| histories(vm).came.get(&n).cloned());
+    came.unwrap_or((None, Kind::Push))
+}
+/// How many steps through the history lead the running window to a place.
+fn steps_to(vm: &mut Vm, to: &SharedPlace) -> Option<i32> {
+    let own = who(vm);
+    let now = place(vm);
+    let s = steps(vm, own);
+    let mut at = s
+        .list
+        .iter()
+        .find(|x| x.0 == own)
+        .map_or(now, |x| x.1.clone());
+    let mut best: Option<i32> = None;
+    for i in 0..=s.list.len() {
+        if let Some(x) = i.checked_sub(1).map(|i| &s.list[i]).filter(|x| x.0 == own) {
+            at = x.2.clone();
+        }
+        let by = i as i32 - s.at as i32;
+        if Rc::ptr_eq(&at, to) && best.is_none_or(|b| by.abs() < b.abs()) {
+            best = Some(by);
+        }
+    }
+    best
+}
+/// Has the running window go to one of its places, as a script wants. False
+/// when that is not for this window to say.
+pub fn go_to_place(vm: &mut Vm, to: &SharedPlace) -> Res<bool> {
+    match steps_to(vm, to) {
+        Some(by) => Ok(travel_as(vm, by, Asked::Script)?.is_some()),
+        None => Ok(true),
+    }
+}
+/// The same when its scripts have been asked about it already.
+pub fn go_back_to(vm: &mut Vm, to: &SharedPlace) -> Res<()> {
+    match steps_to(vm, to) {
+        Some(by) => travel_as(vm, by, Asked::Already).map(|_| ()),
+        None => Ok(()),
+    }
+}
+/// Who wants a step through the history.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Person,
+    Script,
+    /// The scripts have had their say.
+    Already,
+}
 /// Goes back or forward within the page. What is left over of `by` leads out
 /// of it; zero when it does not.
 pub fn travel(vm: &mut Vm, by: i32) -> Res<i32> {
+    Ok(travel_as(vm, by, Asked::Person)?.unwrap_or(0))
+}
+/// `None` when the window may not go there.
+fn travel_as(vm: &mut Vm, by: i32, asked: Asked) -> Res<Option<i32>> {
     let from = vm.realm();
     let own = who(vm);
     let s = steps(vm, own);
     let last = s.list.len() as i64;
     let to = s.at as i64 + i64::from(by);
     if to < 0 || to > last {
-        return Ok((if to < 0 { to } else { to - last }) as i32);
+        return Ok(Some((if to < 0 { to } else { to - last }) as i32));
     }
     let to = to as usize;
     // Each window goes once, to where the last of its steps leads.
@@ -299,7 +406,22 @@ pub fn travel(vm: &mut Vm, by: i32) -> Res<i32> {
     // A page in a sandbox does not get to move those around it.
     let p = page(vm);
     if goals.iter().any(|g| !crate::frame::may_send(p, from, g.0)) {
-        return Ok(0);
+        return Ok(None);
+    }
+    // Only the page itself can refuse, so it is asked before its frames.
+    goals.sort_by_key(|g| g.0.is_some());
+    if asked != Asked::Already {
+        let was = (steps(vm, own).at, last);
+        for (who, goal) in &goals {
+            if !may_leave(vm, *who, goal, asked == Asked::Person)? {
+                return Ok(Some(0));
+            }
+        }
+        // A script has gone somewhere else meanwhile.
+        let s = steps(vm, own);
+        if (s.at, s.list.len() as i64) != was {
+            return Ok(Some(0));
+        }
     }
     steps(vm, own).at = to;
     for (who, goal) in goals {
@@ -313,6 +435,8 @@ pub fn travel(vm: &mut Vm, by: i32) -> Res<i32> {
         let left = histories(vm).now.insert(who, goal.clone());
         vm.in_realm(r, |vm| {
             let old = crate::handler::page_url(vm);
+            let used = navigation::is_used(vm);
+            let was = left.as_ref().filter(|_| used).map(entry_of);
             if let Some(p) = left.filter(|p| !Rc::ptr_eq(p, &goal)) {
                 let at = scrolled(vm);
                 p.borrow_mut().scroll = at;
@@ -322,15 +446,47 @@ pub fn travel(vm: &mut Vm, by: i32) -> Res<i32> {
             let stand = goal.borrow().stand.clone();
             if by != number(vm) {
                 if let Some(n) = who {
+                    histories(vm).coming.insert(n, Kind::Traverse);
                     crate::frame::show_again(vm, n, &new, stand);
                 }
                 return Ok(());
             }
             set_url(vm, &new);
+            let scroll = navigation::scroll_for(vm, scroll);
+            navigation::changed(vm, Kind::Traverse, was)?;
             arrived(vm, &old, &new, scroll)
         })?;
     }
-    Ok(0)
+    Ok(Some(0))
+}
+/// Whether the scripts of a window let it go to another place.
+fn may_leave(vm: &mut Vm, who: Who, goal: &SharedPlace, by_person: bool) -> Res<bool> {
+    let r = match who {
+        None => MAIN,
+        Some(n) => match crate::frame::ensure(vm, n) {
+            Some(r) => r,
+            None => return Ok(true),
+        },
+    };
+    vm.in_realm(r, |vm| {
+        // One that shows a page of another origin there learns nothing of it.
+        let is_own = |p: &(Vec<SharedPlace>, usize)| p.0.iter().any(|p| Rc::ptr_eq(p, goal));
+        if !navigation::is_used(vm) || !places(vm).is_some_and(|p| is_own(&p)) {
+            return Ok(true);
+        }
+        let stays = goal.borrow().by == number(vm);
+        let url = goal.borrow().url.clone();
+        let m = Move {
+            stays,
+            to: Some((goal.clone(), by_person)),
+            ..Move::new(Kind::Traverse, &url)
+        };
+        Ok(navigation::announce(vm, m)?.is_some())
+    })
+}
+/// A frame goes somewhere else than it was going back to.
+pub fn forget_coming(vm: &mut Vm, n: NodeId) {
+    histories(vm).coming.remove(&n);
 }
 /// A frame has a new document. It takes the place of the one before in the
 /// history, or adds a step.
@@ -344,25 +500,38 @@ pub fn document_came(vm: &mut Vm, n: NodeId, r: Option<RealmId>, url: &str, step
     };
     let stand = crate::frame::stands(page(vm), n);
     let s = histories(vm);
+    let kind = s.coming.remove(&n);
+    let kind = kind.unwrap_or(Kind::of(!step));
     let new = Rc::new(RefCell::new(Place {
         url: url.into(),
         state: None,
         by,
         stand: stand.clone(),
         scroll: None,
+        entry: None,
     }));
-    match s.now.get(&Some(n)).cloned() {
+    let old = s.now.get(&Some(n)).cloned();
+    let own = origin_of(&new.borrow());
+    let from = old.as_ref().filter(|p| origin_of(&p.borrow()) == own);
+    let from = from.filter(|_| own != "null").map(entry_of);
+    s.came.insert(n, (from, kind));
+    match old {
         Some(old) if step => add(vm, Some(n), old, new),
         Some(old) => {
             let mut old = old.borrow_mut();
+            let is_same = old.url == url || kind == Kind::Reload;
+            let stays_ours = origin_of(&old) == own;
             // One that is gone back to has what was kept for it.
             let state = old.state.take().filter(|_| old.url == url);
+            let entry = old.entry.take().filter(|_| stays_ours);
+            let entry = entry.map(|e| e.for_document(url, by, is_same));
             *old = Place {
                 url: url.into(),
                 state,
                 by,
                 stand,
                 scroll: None,
+                entry,
             };
         }
         None => {
@@ -375,6 +544,8 @@ pub fn forget_frame(vm: &mut Vm, n: NodeId) {
     let all = histories(vm);
     all.now.remove(&Some(n));
     all.of.remove(&Some(n));
+    all.came.remove(&n);
+    all.coming.remove(&n);
     let gone = |x: &(Who, SharedPlace, SharedPlace)| x.0 == Some(n);
     for s in all.of.values_mut() {
         s.at -= s.list[..s.at].iter().filter(|x| gone(x)).count();
@@ -508,14 +679,63 @@ fn show_fragment(vm: &mut Vm, url: &str) -> Res<()> {
     let to = Some(n).filter(|&n| crate::focus::is_focusable(page(vm), n));
     crate::focus::set(vm, to, false)
 }
+/// Gives the running window another address without loading anything. With
+/// `keeps_target` the element that the old one pointed to stays pointed to.
+pub fn settle(
+    vm: &mut Vm,
+    url: String,
+    state: Option<Message>,
+    replace: bool,
+    keeps_target: bool,
+) -> Res<()> {
+    let used = navigation::is_used(vm);
+    let from = used.then(|| entry_of(&place(vm)));
+    put_entry(vm, url.clone(), state, replace);
+    let p = page(vm);
+    let doc = p.doc();
+    let old = p.dom.document(doc).map(|d| d.url.clone());
+    let old = old.and_then(|u| Some(u.split_once('#')?.1.to_string()));
+    let gone_to = p.dom.gone_to.get(&doc).cloned().or(old);
+    set_url(vm, &url);
+    if keeps_target {
+        let gone_to = gone_to.unwrap_or_default();
+        page(vm).dom.gone_to.insert(doc, gone_to);
+    }
+    navigation::changed(vm, Kind::of(replace), from)
+}
+/// Takes the running window to where it was scrolled to before.
+pub fn scroll_to(vm: &mut Vm, to: (f64, f64)) {
+    let pane = pane(vm);
+    crate::boxes::scroll::go(vm, pane, to);
+}
+/// Takes the reader to what the address of the running window points to, or to
+/// the top of the page.
+pub fn show_own(vm: &mut Vm) -> Res<()> {
+    let url = crate::handler::page_url(vm);
+    let doc = page(vm).doc();
+    if page(vm).dom.gone_to.remove(&doc).is_some() {
+        page(vm).dom.version += 1;
+    }
+    if pointed_at(page(vm)).is_some() || passage::find(page(vm), &url).is_some() {
+        return show_fragment(vm, &url);
+    }
+    if vm.realm() == MAIN {
+        ask(vm, Ask::Scroll(0, 0));
+    }
+    crate::ui::scroll_by_script(vm, (0.0, 0.0));
+    Ok(())
+}
 fn put_entry(vm: &mut Vm, url: String, state: Option<Message>, replace: bool) {
     let old = place(vm);
     history(vm).state = None;
     let stand = old.borrow().stand.clone();
+    let by = number(vm);
+    let kept = old.borrow().entry.clone().filter(|_| replace);
     let new = Place {
+        entry: kept.map(|e| Entry::new(Some(e.key().into()), &url, by)),
         url,
         state,
-        by: number(vm),
+        by,
         stand,
         scroll: None,
     };
@@ -555,7 +775,7 @@ pub fn navigate(vm: &mut Vm, url: &str, replace: bool, from: RealmId) -> Res<()>
         if url.starts_with("javascript:") && !may_look(p, from, MAIN) {
             return Ok(());
         }
-        return follow(vm, to);
+        return follow(vm, to, None);
     }
     // A window that is no longer shown goes nowhere.
     if let Some(n) = who(vm) {
@@ -568,7 +788,8 @@ pub fn navigate(vm: &mut Vm, url: &str, replace: bool, from: RealmId) -> Res<()>
 }
 /// Sends the page to where a script, a link or a form says: within it when only
 /// what follows the `#` is different, and out of it otherwise.
-pub fn follow(vm: &mut Vm, mut nav: Navigation) -> Res<()> {
+/// `source` is the link or form, where it was one.
+pub fn follow(vm: &mut Vm, mut nav: Navigation, source: Option<NodeId>) -> Res<()> {
     let Some(to) = Url::parse(&nav.url, None) else {
         return Ok(());
     };
@@ -599,17 +820,55 @@ pub fn follow(vm: &mut Vm, mut nav: Navigation) -> Res<()> {
         && to.fragment.is_some()
         && from.is_some_and(|f| f.without_fragment() == to.without_fragment())
     {
-        return to_fragment(vm, &to.href(), nav.replace);
+        return to_fragment(vm, &to.href(), nav.replace, source);
     }
     nav.url = to.href();
+    let replace = nav.replace || takes_place_of(vm, &nav, &here);
+    let m = Move {
+        source,
+        ..Move::new(Kind::of(replace), &nav.url)
+    };
+    // A page of another origin does not get to look at what is sent where.
+    let is_own = nav.from == crate::asker::origin(page(vm), MAIN);
+    if is_own && navigation::announce(vm, m)?.is_none() {
+        return Ok(());
+    }
     ask(vm, Ask::Go(nav));
     Ok(())
 }
+/// Whether a page takes the place of the one that is there in the history,
+/// because it has the same address.
+pub fn takes_place_of(vm: &mut Vm, nav: &Navigation, here: &str) -> bool {
+    nav.method == "GET" && nav.url == here && !navigation::must_push(vm)
+}
+/// Goes where a script says that has already looked at the address.
+pub fn go_from(vm: &mut Vm, url: &str, replace: bool) -> Res<()> {
+    let from = vm.realm();
+    let to = Navigation {
+        replace,
+        from: crate::asker::origin(page(vm), from),
+        ..Navigation::get(url)
+    };
+    match who(vm) {
+        Some(n) => crate::frame::sent(vm, n, to, from),
+        None if from == MAIN => follow(vm, to, None)?,
+        None => {}
+    }
+    Ok(())
+}
 /// Goes to another place in the document of the running window.
-pub fn to_fragment(vm: &mut Vm, new: &str, replace: bool) -> Res<()> {
+pub fn to_fragment(vm: &mut Vm, new: &str, replace: bool, source: Option<NodeId>) -> Res<()> {
     let here = crate::handler::page_url(vm);
-    put_entry(vm, new.into(), None, replace || new == here);
-    set_url(vm, new);
+    let replace = replace || new == here && !navigation::must_push(vm);
+    let m = Move {
+        stays: true,
+        source,
+        ..Move::new(Kind::of(replace), new)
+    };
+    if navigation::announce(vm, m)?.is_none() {
+        return Ok(());
+    }
+    settle(vm, new.into(), None, replace, false)?;
     arrived(vm, &here, new, None)?;
     show_fragment(vm, new)
 }
@@ -671,13 +930,20 @@ static LOCATION_METHODS: &[Method] = &[
 ];
 
 /// Loads the page of the running window once more.
-fn reload(vm: &mut Vm) -> Res<()> {
+pub fn reload(vm: &mut Vm) -> Res<()> {
+    let m = Move::new(Kind::Reload, &crate::handler::page_url(vm));
+    if navigation::announce(vm, m)?.is_none() {
+        return Ok(());
+    }
     if vm.realm() == MAIN {
         ask(vm, Ask::Reload);
         return Ok(());
     }
     match who(vm) {
-        Some(n) => crate::frame::reload(vm, n),
+        Some(n) => {
+            histories(vm).coming.insert(n, Kind::Reload);
+            crate::frame::reload(vm, n)
+        }
         None => Ok(()),
     }
 }
@@ -867,7 +1133,7 @@ fn go(vm: &mut Vm, c: &Call) -> Res<Value> {
         vm,
         |vm, v| {
             let by = v.as_int().unwrap_or(0);
-            let left = travel(vm, by)?;
+            let left = travel_as(vm, by, Asked::Script)?.unwrap_or(0);
             let own = who(vm);
             // What lies around the page is of no concern to other windows.
             if left != 0 && crate::frame::popup::top_of(page(vm), own).is_none() {
@@ -907,20 +1173,20 @@ fn change_state(vm: &mut Vm, c: &Call) -> Res<Value> {
             }
         }
     }
-    put_entry(vm, url.clone(), Some(state), c.data == 1);
+    let replace = c.data == 1;
+    let m = Move {
+        stays: true,
+        state: Some(state),
+        ..Move::new(Kind::of(replace), &url)
+    };
     // The new address takes nobody anywhere.
-    let p = page(vm);
-    let doc = p.doc();
-    let old = p.dom.document(doc).map(|d| d.url.clone());
-    let old = old.and_then(|u| Some(u.split_once('#')?.1.to_string()));
-    let gone_to = p.dom.gone_to.get(&doc).cloned().or(old);
-    set_url(vm, &url);
-    let gone_to = gone_to.unwrap_or_default();
-    page(vm).dom.gone_to.insert(doc, gone_to);
+    if let Some(m) = navigation::announce(vm, m)? {
+        settle(vm, url, m.state, replace, true)?;
+    }
     Ok(Value::UNDEFINED)
 }
 /// Whether a page may show this address as its own.
-fn may_become(old: &Url, new: &Url) -> bool {
+pub fn may_become(old: &Url, new: &Url) -> bool {
     let same_place = old.scheme == new.scheme
         && old.username == new.username
         && old.password == new.password

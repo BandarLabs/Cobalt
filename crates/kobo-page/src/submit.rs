@@ -527,6 +527,9 @@ fn send(
     // Scripts that send a form on while the page loads mean another page.
     let itself = go.target.is_empty() || go.target.eq_ignore_ascii_case("_self");
     go.replace = itself && !page(vm).settled;
+    let sent = Some(&list).filter(|_| go.method == "POST");
+    let by_person = crate::navigation::was_pressed(vm);
+    crate::navigation::note(vm, form, by_person, button, sent);
     crate::frame::follow(vm, form, go, asked)
 }
 
