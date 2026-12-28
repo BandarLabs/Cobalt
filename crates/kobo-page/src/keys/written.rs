@@ -2,11 +2,13 @@
 //! No script is asked anything here: what it gave has been taken apart before.
 
 use super::given::{Wanted, WebKey, USES, WEB_KEY};
+use super::rsa::{Private, SECRETS};
 use super::{der, Alg, Curve, Public, Raw, Stuff};
 use crate::conv;
 use crate::digest::Sha;
 use crate::encoding::base64;
 use kobo_js::{Obj, Value, Vm};
+use std::rc::Rc;
 
 /// The name of an error and what is wrong.
 pub type Fault = (&'static str, &'static str);
@@ -121,6 +123,7 @@ fn from_bytes(format: &str, bytes: &[u8], wanted: &Wanted) -> Option<Stuff> {
             c.point_of(&s).map(|p| Stuff::Secret(s, p))
         }
         (Alg::Rsa(_) | Alg::Pss(_) | Alg::Oaep(_), "spki") => rsa_from_spki(bytes).map(Stuff::Rsa),
+        (Alg::Rsa(_) | Alg::Pss(_) | Alg::Oaep(_), "pkcs8") => rsa_from_pkcs8(bytes),
         (_, "raw") => secret_of(wanted, bytes.to_vec()),
         _ => None,
     }
@@ -175,8 +178,19 @@ fn from_web(key: &WebKey, wanted: &Wanted, extractable: bool, uses: u16) -> Opti
                 }
             }
         }
-        (_, "RSA") if alg.is_rsa() && key.text("d").is_none() => {
-            Public::new(&key.bytes("n")?, &key.bytes("e")?).map(Stuff::Rsa)?
+        (_, "RSA") if alg.is_rsa() => {
+            let open = Public::new(&key.bytes("n")?, &key.bytes("e")?)?;
+            match key.text("d") {
+                None => Stuff::Rsa(open),
+                Some(_) => {
+                    (!key.has_others).then_some(())?;
+                    let mut secrets = SECRETS.map(|_| Vec::new());
+                    for (s, name) in secrets.iter_mut().zip(SECRETS) {
+                        *s = key.bytes(name)?;
+                    }
+                    Stuff::RsaSecret(Rc::new(Private::new(open, secrets)?))
+                }
+            }
         }
         (_, "oct") if alg.is_aes() || matches!(alg, Alg::Hmac(_)) => {
             secret_of(wanted, key.bytes("k")?)?
@@ -202,7 +216,8 @@ pub fn write(format: &str, k: &Raw) -> Result<Written, Fault> {
         (Stuff::Secret(s, p), "pkcs8", Some(c)) => c.to_pkcs8(s, p),
         (Stuff::Rsa(p), "spki", _) => rsa_to_spki(p),
         (Stuff::Bytes(..), ..) => return Err(NO_SUCH_FORM),
-        (Stuff::Rsa(_), "raw", _) => return Err(NO_SUCH_FORM),
+        (Stuff::RsaSecret(k), "pkcs8", _) => rsa_to_pkcs8(k),
+        (Stuff::Rsa(_) | Stuff::RsaSecret(_), "raw", _) => return Err(NO_SUCH_FORM),
         _ => return Err(("InvalidAccessError", "Such keys have another form.")),
     }))
 }
@@ -233,6 +248,16 @@ fn to_web(k: &Raw) -> WebKey {
         }
         Stuff::Rsa(p) => {
             all.extend([("kty", "RSA".into()), ("n", text(&p.n)), ("e", text(&p.e))]);
+        }
+        Stuff::RsaSecret(k) => {
+            let (n, e) = (text(&k.open.n), text(&k.open.e));
+            all.extend([("kty", "RSA".into()), ("n", n), ("e", e)]);
+            all.extend(
+                SECRETS
+                    .iter()
+                    .zip(&k.secrets)
+                    .map(|(name, s)| (*name, text(s))),
+            );
         }
     }
     all.extend(k.alg.web_name(size).map(|n| ("alg", n)));
@@ -295,15 +320,49 @@ impl WebKey {
 // ---- RSA ----
 
 const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+fn rsa_name() -> Vec<u8> {
+    let (name, none) = (der::part(der::NAME, &[RSA]), der::part(der::NULL, &[]));
+    der::part(der::LIST, &[&name, &none])
+}
 fn rsa_from_spki(bytes: &[u8]) -> Option<Public> {
-    let mut key = der::Reader(bytes).list()?;
+    let mut all = der::Reader(bytes);
+    let mut key = all.list()?;
     (key.list()?.take(der::NAME)? == RSA).then_some(())?;
-    let mut numbers = der::Reader(key.take(der::BITS)?.strip_prefix(&[0])?).list()?;
-    Public::new(numbers.take(der::NUMBER)?, numbers.take(der::NUMBER)?)
+    let mut bits = der::Reader(key.take(der::BITS)?.strip_prefix(&[0])?);
+    let mut numbers = bits.list()?;
+    let open = Public::new(numbers.natural()?, numbers.natural()?);
+    let is_whole = all.is_empty() && key.is_empty() && bits.is_empty() && numbers.is_empty();
+    open.filter(|_| is_whole)
 }
 fn rsa_to_spki(k: &Public) -> Vec<u8> {
     let numbers = der::part(der::LIST, &[&der::number(&k.n), &der::number(&k.e)]);
     let bits = der::part(der::BITS, &[&[0], &numbers]);
-    let (name, none) = (der::part(der::NAME, &[RSA]), der::part(der::NULL, &[]));
-    der::part(der::LIST, &[&der::part(der::LIST, &[&name, &none]), &bits])
+    der::part(der::LIST, &[&rsa_name(), &bits])
+}
+/// The two versions that stand before the key are zero, as a key with more
+/// than two primes is written with another one.
+fn rsa_from_pkcs8(bytes: &[u8]) -> Option<Stuff> {
+    let mut all = der::Reader(bytes);
+    let mut info = all.list()?;
+    (info.take(der::NUMBER)? == [0]).then_some(())?;
+    (info.list()?.take(der::NAME)? == RSA).then_some(())?;
+    let mut key = der::Reader(info.take(der::BYTES)?);
+    let mut numbers = key.list()?;
+    (numbers.take(der::NUMBER)? == [0]).then_some(())?;
+    let open = Public::new(numbers.natural()?, numbers.natural()?)?;
+    let mut secrets = SECRETS.map(|_| Vec::new());
+    for s in &mut secrets {
+        *s = numbers.natural()?.to_vec();
+    }
+    (all.is_empty() && key.is_empty() && numbers.is_empty()).then_some(())?;
+    Some(Stuff::RsaSecret(Rc::new(Private::new(open, secrets)?)))
+}
+fn rsa_to_pkcs8(k: &Private) -> Vec<u8> {
+    let zero = der::number(&[0]);
+    let mut numbers = [&zero[..], &der::number(&k.open.n), &der::number(&k.open.e)].concat();
+    k.secrets
+        .iter()
+        .for_each(|s| numbers.extend(der::number(s)));
+    let key = der::part(der::BYTES, &[&der::part(der::LIST, &[&numbers])]);
+    der::part(der::LIST, &[&zero, &rsa_name(), &key])
 }

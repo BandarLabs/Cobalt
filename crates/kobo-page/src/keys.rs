@@ -3,14 +3,13 @@
 //!
 //! Everything is done at once and told by a promise. The ciphers and curves are
 //! those of well-known libraries; what stands here is which key may be used
-//! for what, and how keys are written down. RSA is there with the keys of
-//! others only, which is what pages do with it that check who a visitor is or
-//! seal a password. A page that wants one of its own hears that there is none.
+//! for what, and how keys are written down. Only RSA is our own, see [`odd`].
 
 mod ciphers;
 mod curve;
 mod der;
 mod given;
+mod odd;
 mod rsa;
 #[cfg(test)]
 mod tests;
@@ -25,10 +24,11 @@ use crate::streams::as_promise;
 use curve::Curve;
 use given::*;
 use kobo_js::data::HostData;
-use kobo_js::{Call, Marker, Res, Value, Vm};
-use rsa::Public;
+use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
+use rsa::{Private, Public, Search};
 use std::any::Any;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use written::{Fault, Written};
 
 /// What a key is for.
@@ -56,6 +56,7 @@ enum Stuff {
     /// With the point that belongs to it.
     Secret(Vec<u8>, Vec<u8>),
     Rsa(Public),
+    RsaSecret(Rc<Private>),
 }
 #[derive(Clone)]
 struct Raw {
@@ -163,7 +164,7 @@ impl Raw {
     fn kind(&self) -> &'static str {
         match self.stuff {
             Stuff::Bytes(..) => "secret",
-            Stuff::Secret(..) => "private",
+            Stuff::Secret(..) | Stuff::RsaSecret(_) => "private",
             Stuff::Point(_) | Stuff::Rsa(_) => "public",
         }
     }
@@ -191,23 +192,28 @@ fn new_key(vm: &mut Vm, k: Raw) -> Res<Value> {
     if let Some(c) = k.alg.curve() {
         all.push(("namedCurve", named(vm, c.name())));
     }
+    let open = match &k.stuff {
+        Stuff::Rsa(p) => Some(p),
+        Stuff::RsaSecret(k) => Some(&k.open),
+        _ => None,
+    };
     match &k.stuff {
         Stuff::Bytes(_, bits) if !k.alg.only_derives() => {
             all.push(("length", Value::from_usize(*bits)));
         }
-        Stuff::Rsa(p) => {
-            all.push(("modulusLength", Value::from_usize(p.bits())));
-            let e = vm.new_buffer(p.e.clone());
-            vm.root(e.into());
-            let view = vm.intern("Uint8Array");
-            let view = vm.get(vm.global, view)?;
-            let e = match view.as_object() {
-                Some(view) => vm.construct(view, &[e.into()], view)?,
-                None => e.into(),
-            };
-            all.push(("publicExponent", vm.root(e)));
-        }
         _ => {}
+    }
+    if let Some(p) = open {
+        all.push(("modulusLength", Value::from_usize(p.bits())));
+        let e = vm.new_buffer(p.e.clone());
+        vm.root(e.into());
+        let view = vm.intern("Uint8Array");
+        let view = vm.get(vm.global, view)?;
+        let e = match view.as_object() {
+            Some(view) => vm.construct(view, &[e.into()], view)?,
+            None => e.into(),
+        };
+        all.push(("publicExponent", vm.root(e)));
     }
     let algorithm = conv::dict(vm, &all);
     vm.root(algorithm.into());
@@ -333,8 +339,99 @@ fn generate(vm: &mut Vm, c: &Call) -> Res<Value> {
     let extractable = vm.truthy(extractable);
     let uses = given::uses(vm, uses)?;
     let wanted = wanted(vm, &alg, To::Make)?;
+    if let Some((bits, e)) = &wanted.open {
+        let search = search(&wanted, *bits, e, uses);
+        let search = told(vm, search)?;
+        return Ok(begin(vm, search, wanted.alg, extractable, uses).into());
+    }
     let made = told(vm, make(&wanted, extractable, uses))?;
     to_script(vm, made)
+}
+
+/// A search for a key for RSA.
+fn search(w: &Wanted, bits: u32, e: &[u8], uses: u16) -> Result<Search, Fault> {
+    if uses & !(w.alg.uses(true) | w.alg.uses(false)) != 0 {
+        return Err(written::MISUSED);
+    }
+    let such = ("OperationError", "Such a key cannot be made here.");
+    let search = Search::new(bits as usize, e).ok_or(such)?;
+    if uses & w.alg.uses(false) == 0 {
+        return Err(written::USELESS);
+    }
+    Ok(search)
+}
+/// A search that is going on, and the promise for what it finds.
+struct Searching {
+    search: Search,
+    alg: Alg,
+    extractable: bool,
+    uses: u16,
+    promise: Obj,
+}
+impl HostData for Searching {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, m: &mut Marker) {
+        m.value(self.promise.into());
+    }
+}
+/// For how long a search goes on before the page may do something else. One
+/// step of it may take a slow machine longer than that.
+const TURN: Duration = Duration::from_millis(8);
+fn begin(vm: &mut Vm, search: Search, alg: Alg, extractable: bool, uses: u16) -> Obj {
+    let promise = vm.new_promise();
+    vm.root(promise.into());
+    let all = Searching {
+        search,
+        alg,
+        extractable,
+        uses,
+        promise,
+    };
+    let all = crate::streams::hold(vm, all);
+    crate::task::queue(vm, go_on, all.into());
+    promise
+}
+/// Goes on with a search as a task of the page, and leaves the rest to another.
+/// So the page can be used meanwhile, no turn is long enough to be ended for
+/// it, and when the page is left, the search ends with its tasks.
+fn go_on(vm: &mut Vm, v: Value) -> Res<()> {
+    let began = Instant::now();
+    let mut fill = |b: &mut [u8]| getrandom::getrandom(b).is_ok();
+    loop {
+        let Some(s) = vm.host_data_mut::<Searching>(v) else {
+            return Ok(());
+        };
+        let found = s.search.step(&mut fill);
+        let (alg, promise) = (s.alg, s.promise);
+        let (extractable, uses) = (s.extractable, s.uses);
+        match found {
+            Ok(None) if began.elapsed() < TURN => {}
+            Ok(None) => {
+                crate::task::queue(vm, go_on, v);
+                return Ok(());
+            }
+            Ok(Some(k)) => {
+                let open = Stuff::Rsa(k.open.clone());
+                let made = pair(alg, open, Stuff::RsaSecret(Rc::new(k)), extractable, uses);
+                let made = told(vm, made)?;
+                let made = to_script(vm, made)?;
+                vm.root(made);
+                vm.resolve_promise(promise, made);
+                return Ok(());
+            }
+            Err(()) => {
+                let why = "The system gives no random numbers.";
+                let e = crate::error::dom_error(vm, "OperationError", why);
+                vm.reject_promise(promise, e.value());
+                return Ok(());
+            }
+        }
+    }
 }
 
 // ---- Keys written down ----
@@ -403,6 +500,9 @@ fn cipher(how: &How, k: &Raw, data: &[u8], seals: bool) -> Result<Vec<u8>, Fault
             let seed = random(sha.sizes().0 / 8)?;
             p.seal(sha, label, data, &seed)
         }
+        (How::Oaep(label), Stuff::RsaSecret(k), Alg::Oaep(sha)) if !seals => {
+            k.open(sha, label, data)
+        }
         (How::Oaep(_), ..) => return Err(WRONG_KIND),
         _ => None,
     };
@@ -432,6 +532,13 @@ fn sign_with(how: &How, k: &Raw, data: &[u8]) -> Result<Vec<u8>, Fault> {
         (How::Hmac, Alg::Hmac(sha), Stuff::Bytes(b, _)) => ciphers::mac(sha, b, data),
         (How::Ecdsa(sha), Alg::Ecdsa(curve), Stuff::Secret(s, _)) => {
             curve.sign(s, &crate::digest::digest(*sha, data))
+        }
+        (How::Rsa, Alg::Rsa(sha), Stuff::RsaSecret(k)) => k.sign(sha, data),
+        (How::Pss(salt), Alg::Pss(sha), Stuff::RsaSecret(k)) => {
+            // The salt is only made once it is known to be short.
+            let size = Some(*salt as usize).filter(|&s| k.has_room(sha, s));
+            let salt = size.map(random).transpose()?;
+            salt.and_then(|s| k.sign_pss(sha, data, &s))
         }
         _ => return Err(WRONG_KIND),
     };

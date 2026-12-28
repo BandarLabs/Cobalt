@@ -263,3 +263,41 @@ fn a_key_for_hmac_may_end_within_a_byte() {
          { name: 'HMAC', hash: 'SHA-1' }, true, ['sign']).catch(e => say(e.name))";
     assert_eq!(told(script), "12fff0 DataError 0 DataError");
 }
+
+#[test]
+fn a_new_key_for_rsa_works_in_every_form() {
+    let script = "const a = { name: 'RSA-OAEP', hash: 'SHA-256', modulusLength: 1024, \
+         publicExponent: new Uint8Array([1, 0, 1]) }; const all = ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey']; \
+         const { publicKey: p, privateKey: k } = await s.generateKey(a, true, all); \
+         say(k.type + k.usages + k.algorithm.modulusLength + p.usages); \
+         const c = await s.encrypt('RSA-OAEP', p, data); \
+         for (const f of ['pkcs8', 'jwk']) { \
+         const again = await s.importKey(f, await s.exportKey(f, k), a, false, ['decrypt']); \
+         say(hex(await s.decrypt('RSA-OAEP', again, c)) == hex(data)); \
+         await s.exportKey(f, again).catch(e => say(e.name)) } \
+         new Uint8Array(c)[9] ^= 1; await s.decrypt('RSA-OAEP', k, c).catch(e => say(e.name)); \
+         for (const n of ['RSA-PSS', 'RSASSA-PKCS1-v1_5']) { \
+         const how = { name: n, hash: 'SHA-1', saltLength: 8 }, j = await s.exportKey('jwk', k); \
+         delete j.alg; delete j.key_ops; delete j.use; \
+         const own = await s.importKey('jwk', j, how, true, ['sign']); delete j.d; \
+         const open = await s.importKey('jwk', j, how, true, ['verify']); \
+         const g = await s.sign(how, own, data); say(await s.verify(how, open, g, data)); \
+         new Uint8Array(g)[9] ^= 1; say(await s.verify(how, open, g, data)) } \
+         await s.generateKey({ ...a, publicExponent: new Uint8Array([2]) }, true, all).catch(e => say(e.name)); \
+         await s.generateKey({ ...a, modulusLength: 1e6 }, true, all).catch(e => say(e.name)); \
+         await s.generateKey(a, true, ['sign']).catch(e => say(e.name))";
+    assert_eq!(
+        told(script),
+        "privatedecrypt,unwrapKey1024encrypt,wrapKey true InvalidAccessError true InvalidAccessError \
+         OperationError true false true false OperationError OperationError SyntaxError"
+    );
+}
+
+/// On a slow machine it takes seconds, for which nothing else must stand still.
+#[test]
+fn the_page_goes_on_while_a_key_for_rsa_is_looked_for() {
+    let script = "let ticks = 0; const t = setInterval(() => ++ticks, 1); \
+         await s.generateKey({ name: 'RSA-PSS', hash: 'SHA-256', modulusLength: 2048, \
+         publicExponent: new Uint8Array([1, 0, 1]) }, false, ['sign']); clearInterval(t); say(ticks > 1)";
+    assert_eq!(told(script), "true");
+}

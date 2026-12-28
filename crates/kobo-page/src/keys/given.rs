@@ -13,6 +13,7 @@ use crate::digest::Sha;
 use crate::encoding::source;
 use crate::error::dom_error;
 use crate::keys::curve::Curve;
+use kobo_js::data::{ElemKind, Kind};
 use kobo_js::{Res, Value, Vm};
 use std::collections::HashSet;
 
@@ -209,6 +210,17 @@ fn number(vm: &mut Vm, v: Value, name: &str, most: u32) -> Res<u32> {
     let n = must(vm, v, name)?;
     Ok(conv::enforce(vm, n, 0.0, f64::from(most))? as u32)
 }
+/// A number of any length, which is always given as an `Uint8Array`.
+fn big_number(vm: &mut Vm, v: Value, name: &str) -> Res<Vec<u8>> {
+    let n = must(vm, v, name)?;
+    let is = n
+        .as_object()
+        .is_some_and(|o| matches!(&vm.heap.head(o).kind, Kind::Typed(t) if t.kind == ElemKind::U8));
+    if !is {
+        return Err(vm.type_error(&format!("'{name}' is not an Uint8Array.")));
+    }
+    source(vm, n)
+}
 const OCTET: u32 = 0xff;
 const SHORT: u32 = 0xffff;
 
@@ -369,6 +381,8 @@ pub struct Wanted {
     pub alg: Alg,
     /// The length of the key in bits, where one is given.
     pub bits: Option<u32>,
+    /// The bits of a new key for RSA and its open exponent.
+    pub open: Option<(u32, Vec<u8>)>,
     /// False for a curve that is not here. That is told only after other
     /// things that may be wrong.
     pub is_known: bool,
@@ -386,6 +400,7 @@ pub fn wanted(vm: &mut Vm, alg: &Given, to: To) -> Res<Wanted> {
     let mut out = Wanted {
         alg: Alg::Cbc,
         bits: None,
+        open: None,
         is_known: true,
     };
     let makes = to == To::Make;
@@ -414,7 +429,11 @@ pub fn wanted(vm: &mut Vm, alg: &Given, to: To) -> Res<Wanted> {
             (out.alg, out.is_known) = curve(vm, of)?;
             out.alg
         }
-        "RSASSA-PKCS1-V1_5" | "RSA-PSS" | "RSA-OAEP" if to == To::Read => {
+        "RSASSA-PKCS1-V1_5" | "RSA-PSS" | "RSA-OAEP" if to != To::Measure => {
+            if makes {
+                let bits = number(vm, v, "modulusLength", u32::MAX)?;
+                out.open = Some((bits, big_number(vm, v, "publicExponent")?));
+            }
             let sha = hash_in(vm, v)?.read(vm)?;
             match &*name {
                 "RSA-PSS" => Alg::Pss(sha),

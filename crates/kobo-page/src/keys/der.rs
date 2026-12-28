@@ -38,6 +38,11 @@ impl<'a> Reader<'a> {
     pub fn list(&mut self) -> Option<Reader<'a>> {
         self.take(LIST).map(Reader)
     }
+    /// A number that is not negative.
+    pub fn natural(&mut self) -> Option<&'a [u8]> {
+        let n = self.take(NUMBER)?;
+        n.first().is_some_and(|b| b & 0x80 == 0).then_some(n)
+    }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
