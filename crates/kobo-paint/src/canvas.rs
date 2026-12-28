@@ -1201,7 +1201,7 @@ mod tests {
     #[test]
     fn one_that_is_too_large_is_kept_smaller_and_looks_the_same() {
         let mut c = Canvas::new([8000, 4000]).expect("it is made smaller");
-        assert!(c.bytes() < 7 << 20);
+        assert!(c.bytes() <= MOST_BYTES + MOST_BYTES / 8);
         let base = c.base();
         let path = rect(&base, [4000.0, 0.0, 4000.0, 4000.0]).expect("a rectangle");
         c.draw(
@@ -1213,7 +1213,8 @@ mod tests {
         let less = Canvas::within([1000, 500], 1_500_000).expect("a little smaller");
         assert_eq!((less.size(), less.bytes() / 10_000), ([1000, 500], 149));
         assert!(Canvas::within([1000, 500], 400_000).is_none());
-        assert!(Canvas::new([u32::MAX, u32::MAX]).is_some_and(|c| c.bytes() < 7 << 20));
+        assert!(Canvas::new([u32::MAX, u32::MAX])
+            .is_some_and(|c| c.bytes() <= MOST_BYTES + MOST_BYTES / 8));
     }
     #[test]
     fn a_line_is_as_wide_as_where_it_was_drawn_and_has_an_end_of_dashes() {

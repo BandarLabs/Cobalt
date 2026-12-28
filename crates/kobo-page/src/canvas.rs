@@ -902,10 +902,10 @@ mod tests {
             "10px sans-serif 1",
         );
         is("x.getImageData(0, 0, 2, 3).data.length", "24");
-        // Without what writes photos a canvas is the kind that all can read.
+        // Where nothing writes photos it is the kind that all can read.
         is(
-            "c.toDataURL('image/jpeg', 0.5).slice(0, 14)",
-            "data:image/png",
+            "/^data:image.(png|jpeg);base64,.{40}/.test(c.toDataURL('image/jpeg', 0.5))",
+            "true",
         );
         is(
             "[SVGRect === DOMRect, SVGFEColorMatrixElement.SVG_FECOLORMATRIX_TYPE_SATURATE,

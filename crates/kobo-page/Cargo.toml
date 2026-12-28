@@ -16,6 +16,8 @@ streams = []
 # Shows transitions and animations as they go on, for a screen that can. On
 # electronic ink they are at their end at once.
 movement = []
+# Room for the canvases of a program with a large screen and much memory.
+large = ["kobo-paint/large"]
 # `WebAssembly`, for a program with room for an interpreter of its own for it.
 wasm = ["dep:kobo-wasm", "kobo-js/lent"]
 
