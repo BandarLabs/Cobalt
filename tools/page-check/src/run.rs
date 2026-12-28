@@ -122,6 +122,9 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         slice: s.slice,
         headers,
         fonts: Some(std::rc::Rc::new(crate::fonts::Squares { scale: 1.0 })),
+        // What is drawn on a canvas has the letters of real fonts, and those
+        // that a page brings along are fetched.
+        book: Some(std::rc::Rc::new(kobo_paint::FontBook::new())),
         zone_data: crate::zones::data,
         frames: kobo_page::live::Frames::All,
         popups: true,
@@ -139,6 +142,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         .expect("no thread panics")
         .answered(&url, &options.headers, &Why::by_hand(&url));
     let mut p = LivePage::new(&url, options, Box::new(files));
+    p.set_decoder(Box::new(crate::pictures::Files));
     crate::driver::share_cookies(&mut p.vm, jar.clone());
     let mut lines = Lines::new(port(), jar);
     let global = p.vm.global;
