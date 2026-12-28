@@ -477,6 +477,7 @@ fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
     }
     crate::css::motion::in_frame(vm);
     crate::layout::in_frame(vm, now)?;
+    crate::boxes::look_at_scrolling(vm);
     crate::ui::after_frame(vm)
 }
 pub fn run_idle(vm: &mut Vm) -> Res<bool> {

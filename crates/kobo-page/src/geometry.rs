@@ -220,8 +220,14 @@ fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     let pane = scroll::pane_of(page(vm), n);
     let old = pane.map_or((0.0, 0.0), |x| scroll::position(page(vm), x));
     let to = scroll::wanted(vm, c, old, c.data == 1)?;
-    if let Some(pane) = pane {
-        scroll::go(vm, pane, to);
+    match pane {
+        Some(pane) if c.data == 1 => {
+            scroll::go_by(vm, pane, (to.0 - old.0, to.1 - old.1));
+        }
+        Some(pane) => {
+            scroll::go(vm, pane, to);
+        }
+        None => {}
     }
     Ok(())
 }

@@ -1,5 +1,6 @@
 //! Media queries, and the conditions of `@supports`.
 
+use super::decl::{keepable, verbatim};
 use super::grammar::{escaped, plain, resolve_one, sound};
 use super::props;
 use super::value::{self, Cur, Env, Kind};
@@ -46,8 +47,16 @@ pub enum Cond {
     Feature(Feature),
     /// Another condition in brackets.
     Group(Box<Cond>),
+    /// `style(…)` or `scroll-state(…)` with a condition in it.
+    Within(&'static str, Box<Cond>),
     /// What the custom property of a container is, or that it has it.
     Style(String, Option<String>),
+    /// Values that are compared: two, or three with the same sign.
+    Range(Vec<String>, Vec<Cmp>),
+    /// Something about how a container is scrolled, and to which side.
+    Scroll(&'static str, Option<&'static str>),
+    /// What `media()` or `supports()` in a value asks.
+    Asked(&'static str, String),
     /// Something later standards may give a meaning.
     Unknown(String),
 }
@@ -68,7 +77,7 @@ pub enum Cmp {
     MoreEq,
 }
 impl Cmp {
-    fn text(self) -> &'static str {
+    pub fn text(self) -> &'static str {
         match self {
             Cmp::Colon => ":",
             Cmp::Eq => "=",
@@ -76,6 +85,21 @@ impl Cmp {
             Cmp::LessEq => "<=",
             Cmp::More => ">",
             Cmp::MoreEq => ">=",
+        }
+    }
+    /// Whether two of them may stand in one comparison of three values.
+    fn goes_with(self, other: Cmp) -> bool {
+        let less = |c| matches!(c, Cmp::Less | Cmp::LessEq);
+        let more = |c| matches!(c, Cmp::More | Cmp::MoreEq);
+        less(self) && less(other) || more(self) && more(other)
+    }
+    pub fn holds(self, a: f64, b: f64) -> bool {
+        match self {
+            Cmp::Colon | Cmp::Eq => (a - b).abs() < 1e-6 || a == b,
+            Cmp::Less => a < b,
+            Cmp::LessEq => a <= b + 1e-6,
+            Cmp::More => a > b,
+            Cmp::MoreEq => a >= b - 1e-6,
         }
     }
 }
@@ -126,7 +150,7 @@ fn one(all: &[Tok]) -> Option<Query> {
     }
     let mut cur = Cur::new(&toks);
     let start = cur;
-    if let Some(c) = condition(&mut cur, true, &feature) {
+    if let Some(c) = condition(&mut cur, None, true, &feature) {
         if cur.done() {
             return Some(Query {
                 first: None,
@@ -144,7 +168,7 @@ fn one(all: &[Tok]) -> Option<Query> {
     cur.at += 1;
     let mut cond = None;
     if cur.take_word("and") {
-        cond = Some(condition(&mut cur, false, &feature)?);
+        cond = Some(condition(&mut cur, None, false, &feature)?);
     }
     cur.done().then_some(Query {
         first,
@@ -156,9 +180,13 @@ fn one(all: &[Tok]) -> Option<Query> {
 pub fn condition_alone(toks: &[Tok]) -> Option<Query> {
     one(toks).filter(|q| q.kind.is_none())
 }
+/// The same from its text.
+pub fn condition_of(text: &str) -> Option<Query> {
+    condition_alone(&kobo_dom::token::all(text))
+}
 /// What `@container` asks. Nothing to ask is a condition that always holds,
 /// and what cannot be read is one that never does.
-pub fn of_container(all: &[Tok]) -> Option<Cond> {
+pub fn of_container(src: &str, all: &[Tok]) -> Option<Cond> {
     let toks: Vec<Tok> = all
         .iter()
         .filter(|t| t.t != Token::White)
@@ -169,51 +197,152 @@ pub fn of_container(all: &[Tok]) -> Option<Cond> {
     }
     let mut cur = Cur::new(&toks);
     let c = match sound(&toks) {
-        true => condition(&mut cur, true, &of_box).filter(|_| cur.done()),
+        true => condition(&mut cur, Some(src), true, &|c| of_box(src, c)).filter(|_| cur.done()),
         false => None,
     };
-    Some(c.unwrap_or(Cond::Unknown(plain(&toks))))
+    Some(c.unwrap_or_else(|| Cond::Unknown(verbatim(src, &toks).into())))
 }
-fn of_box(cur: &mut Cur) -> Option<Cond> {
-    match cur.peek()? {
-        Token::Function(f) if f.eq_ignore_ascii_case("style") => {
-            let mut inner = cur.enter()?;
-            let c = of_style(&mut inner)?;
-            inner.done().then_some(c)
-        }
-        _ => feature(cur),
+fn of_box(src: &str, cur: &mut Cur) -> Option<Cond> {
+    let Token::Function(f) = cur.peek()? else {
+        return feature(cur);
+    };
+    let is = |w: &str| f.eq_ignore_ascii_case(w);
+    if is("style") {
+        return of_style(src, &mut cur.enter()?);
     }
+    if !is("scroll-state") {
+        return None;
+    }
+    let mut inner = cur.enter()?;
+    let c = declared(&mut inner, src, &of_scroll)?;
+    Some(Cond::Within("scroll-state", Box::new(c)))
 }
-/// A declaration, or a condition with some in brackets.
-fn of_style(cur: &mut Cur) -> Option<Cond> {
-    if let Some(Token::Ident(s)) = cur.peek().filter(|t| !t.is_ident("not")) {
-        let name = s.starts_with("--").then(|| s.to_string())?;
-        cur.at += 1;
-        if cur.done() {
-            return Some(Cond::Style(name, None));
-        }
-        cur.take(&Token::Colon).then_some(())?;
-        let from = std::mem::replace(&mut cur.at, cur.toks.len());
-        return Some(Cond::Style(name, Some(plain(&cur.toks[from..]))));
+/// What `if()` asks.
+pub fn of_if(src: &str, toks: &[Tok]) -> Option<Cond> {
+    if !sound(toks) {
+        return None;
     }
+    let leaf = |cur: &mut Cur| {
+        let f = cur.function()?;
+        if f == "style" {
+            return of_style(src, &mut cur.enter()?);
+        }
+        let what = ["media", "supports"].into_iter().find(|w| **w == f)?;
+        let text = verbatim(src, cur.enter()?.toks).into();
+        Some(Cond::Asked(what, text))
+    };
+    let mut cur = Cur::new(toks);
+    condition(&mut cur, Some(src), true, &leaf).filter(|_| cur.done())
+}
+/// What stands within `style()`.
+pub fn of_style(src: &str, cur: &mut Cur) -> Option<Cond> {
+    let c = declared(cur, src, &|c| of_custom(src, c))?;
+    Some(Cond::Within("style", Box::new(c)))
+}
+/// All that is left: one thing to ask without brackets, or a condition with
+/// some in brackets.
+fn declared(cur: &mut Cur, src: &str, one: Leaf) -> Option<Cond> {
+    let start = *cur;
+    if let Some(c) = one(cur).filter(|_| cur.done()) {
+        return Some(c);
+    }
+    *cur = start;
     let leaf = |cur: &mut Cur| {
         if cur.peek()? != &Token::Open('(') {
             return None;
         }
         let mut inner = cur.enter()?;
-        matches!(inner.peek()?, Token::Ident(s) if s.starts_with("--")).then_some(())?;
-        of_style(&mut inner).filter(|_| inner.done())
+        let c = one(&mut inner).filter(|_| inner.done())?;
+        Some(Cond::Group(Box::new(c)))
     };
-    condition(cur, true, &leaf)
+    condition(cur, Some(src), true, &leaf).filter(|_| cur.done())
+}
+/// A custom property, with or without a value, or values that are compared.
+fn of_custom(src: &str, cur: &mut Cur) -> Option<Cond> {
+    let toks = &cur.toks[cur.at..];
+    cur.at = cur.toks.len();
+    if let Some(Token::Ident(s)) = toks.first().map(|t| &t.t) {
+        if s.starts_with("--") && toks.get(1).is_none_or(|t| t.t == Token::Colon) {
+            let value = toks.get(2..).map(|v| super::decl::importance(v).0);
+            if !value.is_none_or(keepable) {
+                return None;
+            }
+            let value = toks
+                .get(1)
+                .map(|_| verbatim(src, value.unwrap_or(&[])).into());
+            return Some(Cond::Style(s.to_string(), value));
+        }
+    }
+    let (mut parts, mut signs) = (Vec::new(), Vec::new());
+    let mut c = Cur::new(toks);
+    let mut from = 0;
+    while !c.done() {
+        if toks[c.at].t.closer().is_some() {
+            c.enter()?;
+            continue;
+        }
+        let at = c.at;
+        match compare(&mut c) {
+            Some(sign) => {
+                parts.push(&toks[from..at]);
+                signs.push(sign);
+                from = c.at;
+            }
+            None => c.at = at + 1,
+        }
+    }
+    parts.push(&toks[from..]);
+    let fits = match signs[..] {
+        [_] => true,
+        [a, b] => a.goes_with(b),
+        _ => false,
+    };
+    if !fits || parts.iter().any(|p| p.is_empty() || !keepable(p)) {
+        return None;
+    }
+    let parts = parts.iter().map(|p| verbatim(src, p).into()).collect();
+    Some(Cond::Range(parts, signs))
+}
+const SIDES: &[&str] = &[
+    "none",
+    "top",
+    "right",
+    "bottom",
+    "left",
+    "block-start",
+    "inline-start",
+    "block-end",
+    "inline-end",
+];
+const WAYS: &[&str] = &["x", "y", "block", "inline"];
+fn of_scroll(cur: &mut Cur) -> Option<Cond> {
+    let name = cur.word()?;
+    let (name, all): (_, [&[&str]; 2]) = match &*name {
+        "stuck" => ("stuck", [SIDES, &[]]),
+        "snapped" => ("snapped", [&["none", "both"], WAYS]),
+        "scrollable" => ("scrollable", [SIDES, WAYS]),
+        "scrolled" => ("scrolled", [SIDES, WAYS]),
+        _ => return None,
+    };
+    cur.at += 1;
+    if cur.done() {
+        return Some(Cond::Scroll(name, None));
+    }
+    cur.take(&Token::Colon).then_some(())?;
+    let word = cur.word()?;
+    cur.at += 1;
+    let word = all.into_iter().flatten().find(|w| **w == word)?;
+    Some(Cond::Scroll(name, Some(word)))
 }
 type Leaf<'f> = &'f dyn Fn(&mut Cur) -> Option<Cond>;
 
 /// `not`, `and` and `or` between things in brackets.
-fn condition(cur: &mut Cur, or: bool, leaf: Leaf) -> Option<Cond> {
+/// `src` is what the tokens are of, for those that nobody can read.
+fn condition(cur: &mut Cur, src: Option<&str>, or: bool, leaf: Leaf) -> Option<Cond> {
     if cur.take_word("not") {
-        return Some(Cond::Not(Box::new(bracket(cur, leaf)?)));
+        return Some(Cond::Not(Box::new(bracket(cur, src, leaf)?)));
     }
-    let first = bracket(cur, leaf)?;
+    let first = bracket(cur, src, leaf)?;
     for (word, make) in [
         ("and", Cond::And as fn(Vec<Cond>) -> Cond),
         ("or", Cond::Or),
@@ -223,13 +352,13 @@ fn condition(cur: &mut Cur, or: bool, leaf: Leaf) -> Option<Cond> {
         }
         let mut all = vec![first];
         while cur.take_word(word) {
-            all.push(bracket(cur, leaf)?);
+            all.push(bracket(cur, src, leaf)?);
         }
         return Some(make(all));
     }
     Some(first)
 }
-fn bracket(cur: &mut Cur, leaf: Leaf) -> Option<Cond> {
+fn bracket(cur: &mut Cur, src: Option<&str>, leaf: Leaf) -> Option<Cond> {
     let from = cur.at;
     if let Some(c) = leaf(cur) {
         return Some(c);
@@ -237,7 +366,7 @@ fn bracket(cur: &mut Cur, leaf: Leaf) -> Option<Cond> {
     cur.at = from;
     if cur.peek()? == &Token::Open('(') {
         let mut inner = cur.enter()?;
-        if let Some(c) = condition(&mut inner, true, leaf) {
+        if let Some(c) = condition(&mut inner, src, true, leaf) {
             if inner.done() {
                 return Some(Cond::Group(Box::new(c)));
             }
@@ -249,7 +378,11 @@ fn bracket(cur: &mut Cur, leaf: Leaf) -> Option<Cond> {
         return None;
     }
     cur.enter()?;
-    Some(Cond::Unknown(plain(&cur.toks[from..cur.at])))
+    let toks = &cur.toks[from..cur.at];
+    Some(Cond::Unknown(match src {
+        Some(src) => verbatim(src, toks).into(),
+        None => plain(toks),
+    }))
 }
 
 fn feature(cur: &mut Cur) -> Option<Cond> {
@@ -297,12 +430,7 @@ fn feature(cur: &mut Cur) -> Option<Cond> {
     }
     let second = compare(&mut c)?;
     let w = operand(&mut c)?;
-    let same = matches!(
-        (op, second),
-        (Cmp::Less | Cmp::LessEq, Cmp::Less | Cmp::LessEq)
-            | (Cmp::More | Cmp::MoreEq, Cmp::More | Cmp::MoreEq)
-    );
-    (c.done() && same).then(|| done(Some((v, op)), n, Some((second, w))))?
+    (c.done() && op.goes_with(second)).then(|| done(Some((v, op)), n, Some((second, w))))?
 }
 fn compare(c: &mut Cur) -> Option<Cmp> {
     let Token::Delim(d) = c.peek()? else {
@@ -437,6 +565,7 @@ impl Screen {
             letters: Default::default(),
             root_letters: Default::default(),
             around: [self.width, self.height],
+            vertical: false,
         }
     }
     fn word(&self, name: &str) -> Option<&'static str> {
@@ -598,13 +727,6 @@ impl Feature {
             }
             return Some(word(&name) == Some(v));
         };
-        let test = |have: f64, op: Cmp, want: f64| match op {
-            Cmp::Colon | Cmp::Eq => (have - want).abs() < 1e-6 || have == want,
-            Cmp::Less => have < want,
-            Cmp::LessEq => have <= want + 1e-6,
-            Cmp::More => have > want,
-            Cmp::MoreEq => have >= want - 1e-6,
-        };
         let turned = |op| match op {
             Cmp::Less => Cmp::More,
             Cmp::LessEq => Cmp::MoreEq,
@@ -614,10 +736,10 @@ impl Feature {
         };
         let mut ok = true;
         if let Some((v, op)) = &self.left {
-            ok &= test(have, turned(*op), read(&name, v)?);
+            ok &= turned(*op).holds(have, read(&name, v)?);
         }
         if let Some((op, v)) = &self.right {
-            ok &= test(have, limit.unwrap_or(*op), read(&name, v)?);
+            ok &= limit.unwrap_or(*op).holds(have, read(&name, v)?);
         }
         Some(ok)
     }
@@ -625,6 +747,8 @@ impl Feature {
 /// The box that `@container` asks about.
 pub struct Extent {
     pub size: [f64; 2],
+    /// Which of the two can be asked for.
+    pub sized: [bool; 2],
     pub vertical: bool,
     /// Lengths are told in the letters of the container.
     pub env: Env,
@@ -632,27 +756,39 @@ pub struct Extent {
 impl Extent {
     fn number(&self, name: &str) -> Option<f64> {
         let [w, h] = self.size;
+        let along = usize::from(self.vertical);
+        let is_there = match name {
+            "width" => self.sized[0],
+            "height" => self.sized[1],
+            "inline-size" => self.sized[along],
+            "block-size" => self.sized[1 - along],
+            _ => self.sized == [true; 2],
+        };
+        if !is_there {
+            return None;
+        }
         Some(match name {
             "width" => w,
             "height" => h,
-            "inline-size" => self.size[usize::from(self.vertical)],
-            "block-size" => self.size[usize::from(!self.vertical)],
+            "inline-size" => self.size[along],
+            "block-size" => self.size[1 - along],
             "aspect-ratio" => w / h,
             _ => return None,
         })
     }
     fn word(&self, name: &str) -> Option<&'static str> {
         let [w, h] = self.size;
-        (name == "orientation").then_some(if h >= w { "portrait" } else { "landscape" })
+        (name == "orientation" && self.sized == [true; 2]).then_some(if h >= w {
+            "portrait"
+        } else {
+            "landscape"
+        })
     }
 }
-/// What a custom property is, or that there is one. `None` if there is none to
-/// compare with.
-pub type Styled<'a> = &'a dyn Fn(&str, Option<&str>) -> Option<bool>;
 impl Cond {
     fn any(&self, is: &dyn Fn(&Cond) -> bool) -> bool {
         match self {
-            Cond::Not(c) | Cond::Group(c) => c.any(is),
+            Cond::Not(c) | Cond::Group(c) | Cond::Within(_, c) => c.any(is),
             Cond::And(all) | Cond::Or(all) => all.iter().any(|c| c.any(is)),
             c => is(c),
         }
@@ -679,17 +815,49 @@ impl Cond {
         [w || has(&["width"]), h || has(&["height"])]
     }
     pub fn asks_styles(&self) -> bool {
-        self.any(&|c| matches!(c, Cond::Style(..)))
+        self.any(&|c| matches!(c, Cond::Style(..) | Cond::Range(..)))
     }
-    pub fn holds_in(&self, e: &Extent, style: Styled) -> bool {
+    pub fn asks_scrolling(&self) -> bool {
+        self.any(&|c| matches!(c, Cond::Scroll(..)))
+    }
+    /// Whether there is something in it that a container cannot be asked. The
+    /// whole does not hold then, whatever the rest says.
+    pub fn is_strange(&self) -> bool {
+        self.any(&|c| match c {
+            Cond::Unknown(_) => true,
+            Cond::Feature(f) => {
+                let name = f.name.strip_prefix("min-").unwrap_or(&f.name);
+                let name = name.strip_prefix("max-").unwrap_or(name);
+                !matches!(
+                    name,
+                    "width"
+                        | "height"
+                        | "inline-size"
+                        | "block-size"
+                        | "aspect-ratio"
+                        | "orientation"
+                )
+            }
+            _ => false,
+        })
+    }
+    /// All in it that is no condition itself.
+    pub fn leaves<'c>(&'c self, out: &mut Vec<&'c Cond>) {
+        match self {
+            Cond::Not(c) | Cond::Group(c) | Cond::Within(_, c) => c.leaves(out),
+            Cond::And(all) | Cond::Or(all) => all.iter().for_each(|c| c.leaves(out)),
+            c => out.push(c),
+        }
+    }
+    /// `other` answers all but what is asked about the size.
+    pub fn holds_in(&self, e: &Extent, other: &dyn Fn(&Cond) -> Option<bool>) -> bool {
         let leaf = |c: &Cond| match c {
             Cond::Feature(f) => f.compare(
                 &|name| e.number(name),
                 &|name| e.word(name),
                 &|name, text| read(name, text, &e.env),
             ),
-            Cond::Style(name, want) => style(name, want.as_deref()),
-            _ => None,
+            c => other(c),
         };
         self.holds(&leaf).unwrap_or(false)
     }
@@ -697,7 +865,7 @@ impl Cond {
     pub fn holds(&self, leaf: &dyn Fn(&Cond) -> Option<bool>) -> Option<bool> {
         match self {
             Cond::Not(c) => c.holds(leaf).map(|b| !b),
-            Cond::Group(c) => c.holds(leaf),
+            Cond::Group(c) | Cond::Within(_, c) => c.holds(leaf),
             Cond::And(all) => {
                 let all: Vec<_> = all.iter().map(|c| c.holds(leaf)).collect();
                 if all.contains(&Some(false)) {
@@ -715,7 +883,7 @@ impl Cond {
             c => leaf(c),
         }
     }
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         let join = |all: &[Cond], w: &str| {
             let all: Vec<String> = all.iter().map(Cond::text).collect();
             all.join(w)
@@ -726,8 +894,19 @@ impl Cond {
             Cond::And(all) => join(all, " and "),
             Cond::Or(all) => join(all, " or "),
             Cond::Unknown(s) => s.clone(),
-            Cond::Style(n, None) => format!("style({n})"),
-            Cond::Style(n, Some(v)) => format!("style({n}: {v})"),
+            Cond::Within(name, c) => format!("{name}({})", c.text()),
+            Cond::Style(n, None) => escaped(n),
+            Cond::Style(n, Some(v)) => format!("{}: {v}", escaped(n)),
+            Cond::Asked(what, t) => format!("{what}({t})"),
+            Cond::Scroll(n, None) => n.to_string(),
+            Cond::Scroll(n, Some(v)) => format!("{n}: {v}"),
+            Cond::Range(parts, signs) => {
+                let mut out = parts[0].clone();
+                for (sign, part) in signs.iter().zip(&parts[1..]) {
+                    out += &format!(" {} {part}", sign.text());
+                }
+                out
+            }
             Cond::Feature(f) => {
                 let mut out = String::from("(");
                 if let Some((v, op)) = &f.left {
@@ -871,7 +1050,7 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names) -> Option<bool> {
         yes(declaration(name, &text[a..b]))
     };
     let mut cur = Cur::new(&toks);
-    let c = condition(&mut cur, true, &leaf)?;
+    let c = condition(&mut cur, None, true, &leaf)?;
     if !cur.done() {
         return None;
     }

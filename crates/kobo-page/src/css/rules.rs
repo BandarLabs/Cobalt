@@ -5,7 +5,7 @@
 //! at it. Most of a page's sheets is never needed, and the reader is slow.
 
 use super::decl::{self, block_of, declaration, past_semicolon, Block, Holds};
-use super::grammar::{self, escaped, is_wide, plain};
+use super::grammar::{self, escaped, is_wide};
 use super::media::{self, Query};
 use super::value::{self, Cur, Nest};
 use kobo_dom::select::{self, Names, SelectorList};
@@ -639,7 +639,7 @@ impl Reader<'_> {
                 }
             }
             "container" => {
-                let (conditions, asks) = containers(&toks)?;
+                let (conditions, asks) = containers(src, &toks)?;
                 What::Container {
                     conditions,
                     asks,
@@ -793,7 +793,9 @@ impl Reader<'_> {
                     "false" => false,
                     _ => return None,
                 };
-                let initial = Some(b.value("initial-value")).filter(|v| !v.is_empty());
+                // One that holds nothing is not one that is not there.
+                let initial = b.find(&super::decl::Name::Custom("initial-value".into()));
+                let initial = initial.map(|d| d.val.shown().to_string());
                 super::registry::check(&syntax, initial.as_deref()).ok()?;
                 What::Property {
                     name,
@@ -980,14 +982,14 @@ fn layer_names(toks: &[Tok]) -> Option<Vec<String>> {
 }
 /// Name and query of each condition, to be read and to be asked.
 type Conditions = (Vec<(String, String)>, Vec<(String, Option<media::Cond>)>);
-fn containers(toks: &[Tok]) -> Option<Conditions> {
+fn containers(src: &str, toks: &[Tok]) -> Option<Conditions> {
     let mut out = Vec::new();
     let mut asks = Vec::new();
-    for part in toks.split(|t| t.t == Token::Comma) {
+    for part in super::fill::split(toks, &Token::Comma) {
         let mut rest = part;
         let (mut name, mut called) = (String::new(), String::new());
         if let Some(Token::Ident(s)) = part.first().map(|t| &t.t) {
-            if ["none", "and", "or", "not"]
+            if ["none", "and", "or", "not", "default"]
                 .iter()
                 .all(|w| !s.eq_ignore_ascii_case(w))
                 && !is_wide(s)
@@ -1000,15 +1002,17 @@ fn containers(toks: &[Tok]) -> Option<Conditions> {
         if name.is_empty() && rest.is_empty() {
             return None;
         }
-        let good = |t: &Tok| {
-            matches!(&t.t, Token::Open('(') | Token::Function(_))
-                || ["not", "and", "or"].iter().any(|w| t.t.is_ident(w))
-        };
+        let good =
+            |t: &Tok| matches!(&t.t, Token::Open('(') | Token::Function(_)) || t.t.is_ident("not");
         if rest.first().is_some_and(|t| !good(t)) {
             return None;
         }
-        asks.push((called, media::of_container(rest)));
-        out.push((name, plain(rest)));
+        let cond = media::of_container(src, rest);
+        if cond.is_none() && !rest.is_empty() {
+            return None;
+        }
+        out.push((name, cond.as_ref().map_or(String::new(), media::Cond::text)));
+        asks.push((called, cond));
     }
     Some((out, asks))
 }
