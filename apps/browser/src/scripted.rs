@@ -18,7 +18,7 @@ use crate::glass::{self, Glass};
 use crate::jar::{is_at_home, Answer, Cookies, Errand, Led, Sent};
 use crate::left::Left;
 use crate::left_out;
-use crate::room::{Room, Watch};
+use crate::room::{self, Room, Watch};
 use crate::shelved::Shelved;
 use crate::sites::Sites;
 use crate::sockets::{self, Lines};
@@ -57,6 +57,13 @@ const LONGEST: Duration = Duration::from_secs(30);
 /// this long, is ended when its reader touches the glass, turns a page or
 /// leaves. Nothing they do reaches Browse before that place is over.
 const GIVES_WAY: Duration = Duration::from_secs(1);
+/// To lay out a page is given up sooner than that when somebody wants
+/// something. Nothing is lost by it but the time, as it is done again.
+const LAYS_ASIDE: Duration = Duration::from_millis(250);
+/// So long after a key was tapped a page does nothing by itself. A reader has
+/// one processor, and whoever types looks at the letters and not at the page
+/// behind the keyboard.
+const TYPES: Duration = Duration::from_millis(1500);
 /// What somebody does to a page waits for a script that is half done, as it may
 /// be putting up the very thing they tapped. After this long it has to make way.
 const WAITS: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
@@ -97,7 +104,7 @@ const AWAKE: Duration = Duration::from_secs(60);
 /// Work after which a page that shows nothing new is let rest. Some keep the
 /// processor to themselves for a minute more, with nothing to be seen of it.
 const CALM: Duration = Duration::from_secs(4);
-/// What scripts may use. An app has 256 MB in all, and the page has to be laid
+/// What scripts may use. An app may have no more than 256 MB in all, and the page has to be laid
 /// out beside them.
 const HEAP: usize = 64 * 1024 * 1024;
 /// How many screens further down a page may fetch what it would only fetch
@@ -406,6 +413,10 @@ pub(crate) struct Scripted {
     woken: bool,
     /// When the page arrived or was last tapped.
     touched: Instant,
+    /// When a key was last tapped on a keyboard that is open over the page.
+    typed: Option<Instant>,
+    /// The page wanted to do something while somebody was typing.
+    held_up: bool,
     /// It has not come to rest since then.
     settling: bool,
     /// It was shown before it came to rest, which happens once each time.
@@ -499,7 +510,7 @@ impl Scripted {
             patience: LONGEST,
             slice: Some(SLICE),
             pulse: Some(Rc::new(move || {
-                since.get().elapsed() > GIVES_WAY && owner_is_waiting()
+                (since.get().elapsed() > GIVES_WAY && owner_is_waiting()) || room::is_tight()
             })),
             scripting,
             // A page made for a desk is shown whole, as phones do it.
@@ -558,6 +569,8 @@ impl Scripted {
             naps_long: false,
             woken: false,
             touched: now,
+            typed: None,
+            held_up: false,
             settling: true,
             early: false,
             held: false,
@@ -624,7 +637,7 @@ impl Scripted {
                 desk.came.push_back((id, arrival));
             }
         }
-        self.work(context)
+        self.work_behind(context)
     }
 
     /// Starts the page as soon as what is on the glass now has been drawn.
@@ -645,6 +658,29 @@ impl Scripted {
         if room == Room::None {
             self.live.stop_for_memory();
         }
+    }
+
+    /// A key was tapped on a keyboard over the page, or that was just opened.
+    pub(crate) fn hears_a_key(&mut self) {
+        self.typed = Some(Instant::now());
+    }
+    /// The keyboard is gone, and the page goes on with what it held back.
+    pub(crate) fn no_more_keys(&mut self, context: &mut Context) {
+        self.typed = None;
+        if std::mem::take(&mut self.held_up) {
+            self.nap_for(context, 0);
+        }
+    }
+    /// Gives the page time for what it does by itself, unless somebody is
+    /// typing just now.
+    fn work_behind(&mut self, context: &mut Context) -> News {
+        if self.typed.is_some_and(|at| at.elapsed() < TYPES) {
+            self.held_up = true;
+            self.nap_for(context, 1);
+            return News::Nothing;
+        }
+        self.held_up = false;
+        self.work(context)
     }
 
     /// Gives the page a slice of time.
@@ -681,6 +717,9 @@ impl Scripted {
             }
             self.see_to_room();
             status = self.live.step(Duration::ZERO);
+            if self.typed.is_some() && owner_is_waiting() {
+                break;
+            }
             // The rest of a long page takes many seconds more to be read.
             if self.shown == 0 {
                 self.owes_first |= self
@@ -876,7 +915,7 @@ impl Scripted {
         let told = self.lines.heard(&mut self.kept.cookies(), socket, news);
         let (id, news) = told?;
         self.tell_of_line(id, news);
-        Some(self.work(context))
+        Some(self.work_behind(context))
     }
 
     /// The site behind the last [`News::Go`] or [`News::Post`].
@@ -988,7 +1027,7 @@ impl Scripted {
     /// may have been the last answer to come.
     pub(crate) fn take_place(&mut self, context: &mut Context) -> News {
         if self.crowded {
-            self.work(context)
+            self.work_behind(context)
         } else {
             News::Nothing
         }
@@ -1028,7 +1067,7 @@ impl Scripted {
                 tests::BREAKS_OFF.set(left);
                 return true;
             }
-            since.elapsed() > GIVES_WAY && owner_is_waiting()
+            since.elapsed() > LAYS_ASIDE && owner_is_waiting()
         };
         self.live.unless(Rc::new(over), what)
     }
@@ -1097,9 +1136,10 @@ impl Scripted {
         !self.settling
     }
 
-    /// As if the page had been shown a while ago.
+    /// As if the page had been shown a while ago, and the last key been tapped.
     #[cfg(test)]
     pub(crate) fn let_time_pass(&mut self) {
+        self.typed = self.typed.and_then(|at| at.checked_sub(TYPES));
         self.handed_over -= UNASKED * 2;
     }
 
@@ -1318,7 +1358,7 @@ impl Scripted {
             return Some(if matches!(outcome, TaskOutcome::Cancelled) && !woken {
                 News::Nothing
             } else {
-                self.work(context)
+                self.work_behind(context)
             });
         }
         let Asked {
@@ -1341,7 +1381,7 @@ impl Scripted {
                     desk.wanted.push_front((id, request));
                 }
             }
-            return Some(self.work(context));
+            return Some(self.work_behind(context));
         }
         if let Way::With(errand) = way {
             let outcome = std::mem::replace(outcome, TaskOutcome::Cancelled);
@@ -1367,7 +1407,7 @@ impl Scripted {
                 desk.came.push_back((id, arrival));
             }
         }
-        Some(self.work(context))
+        Some(self.work_behind(context))
     }
 
     /// The same for a request that went out with cookies, whose answer says all
@@ -1390,14 +1430,14 @@ impl Scripted {
             Led::On(errand) => {
                 // For the page it is still the same request.
                 self.sent_on.push_back((id, sheet, *errand));
-                return self.work(context);
+                return self.work_behind(context);
             }
             Led::Older(request) => {
                 let mut desk = self.desk.borrow_mut();
                 desk.open -= 1;
                 desk.wanted.push_front((id, request));
                 drop(desk);
-                return self.work(context);
+                return self.work_behind(context);
             }
             Led::Failed(_) if sheet && self.from_shelf => {
                 // It stays open until the shelf has answered.
@@ -1421,7 +1461,7 @@ impl Scripted {
                         desk.open -= 1;
                         desk.wanted.push_front((id, request));
                         drop(desk);
-                        return self.work(context);
+                        return self.work_behind(context);
                     };
                     answer = same;
                 }
@@ -1432,7 +1472,7 @@ impl Scripted {
             }
         }
         self.desk.borrow_mut().open -= 1;
-        self.work(context)
+        self.work_behind(context)
     }
 
     /// Tells the page what its controls say by now, as if it had been typed
@@ -1508,6 +1548,8 @@ impl Scripted {
         self.calm.ease(Duration::ZERO);
         self.dozes = false;
         self.touched = Instant::now();
+        // Whatever they typed is for the page now.
+        self.typed = None;
         self.began.set(self.touched);
         self.settling = true;
         self.early = false;

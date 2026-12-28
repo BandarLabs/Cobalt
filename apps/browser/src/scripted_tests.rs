@@ -41,7 +41,11 @@ pub(super) struct Reader {
 
 impl Reader {
     pub(super) fn new(files: &[(&'static str, &str)]) -> Self {
-        let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+        Self::on(kobo_ui::CLARA_BW_METRICS, files)
+    }
+
+    pub(super) fn on(metrics: kobo_ui::DisplayMetrics, files: &[(&'static str, &str)]) -> Self {
+        let mut runner = AppRunner::with_metrics(Browser::default(), metrics);
         let started = runner.start().into_iter();
         let devices = started.filter_map(|command| match command {
             Command::Device(request) => Some(request),
@@ -218,6 +222,11 @@ impl Reader {
 
     /// The late file comes, and then some time goes by.
     pub(super) fn send_late(&mut self) {
+        self.come();
+        self.wait();
+    }
+    /// The late file comes.
+    fn come(&mut self) {
         let url = self.late.take().expect("a late file");
         let bytes = self.files.iter().find(|f| f.0 == url).expect("a file");
         let bytes = bytes.1.clone();
@@ -226,7 +235,6 @@ impl Reader {
             let commands = self.runner.task_outcome(task, outcome);
             self.serve(commands);
         }
-        self.wait();
     }
 
     /// Some time goes by, and the waits Browse has begun end.
@@ -708,6 +716,61 @@ fn what_is_typed_in_a_field_outside_any_form_reaches_the_script_with_return() {
         "{}",
         reader.text()
     );
+}
+
+/// A page with a file on its way that says something when it has come.
+fn with_a_late_file() -> Reader {
+    const LATE: &str = "https://example.com/late.js";
+    let mut reader = Reader::new(&[
+        (
+            HOME,
+            "<h1>List</h1><p id=out>Not yet.</p><script async src=/late.js></script>",
+        ),
+        (
+            LATE,
+            "document.getElementById('out').textContent = 'It has come.'",
+        ),
+    ]);
+    reader.late = Some(LATE);
+    reader.open(HOME);
+    assert!(reader.text().contains("Not yet."), "{}", reader.text());
+    reader
+}
+
+#[test]
+fn a_page_does_nothing_while_its_reader_types_and_goes_on_when_the_keyboard_goes() {
+    let mut reader = with_a_late_file();
+    let says = |reader: &mut Reader| {
+        let page = reader.runner.app_mut().scripted.as_mut();
+        page.expect("a page that runs").written()
+    };
+    reader.act("edit-address");
+    let was = reader.runner.app().address.text().len();
+    let first = std::time::Instant::now();
+    reader.act("kb.r0c0");
+    reader.come();
+    reader.act("kb.r0c1");
+    if first.elapsed() < std::time::Duration::from_secs(1) {
+        assert!(says(&mut reader).contains("Not yet."));
+    }
+    assert_eq!(reader.runner.app().address.text().len(), was + 2);
+    reader.act("back");
+    assert!(!reader.runner.app().address.is_open());
+    assert!(says(&mut reader).contains("It has come."));
+}
+
+#[test]
+fn a_page_goes_on_behind_a_keyboard_that_nobody_uses() {
+    let mut reader = with_a_late_file();
+    reader.act("edit-address");
+    reader.act("kb.r0c0");
+    reader.come();
+    // Longer than anybody takes from one letter to the next.
+    reader.wait();
+    let page = reader.runner.app_mut().scripted.as_mut();
+    let page = page.expect("a page that runs");
+    assert!(page.written().contains("It has come."));
+    assert!(reader.runner.app().address.is_open());
 }
 
 #[test]

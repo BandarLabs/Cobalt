@@ -975,7 +975,7 @@ mod tests {
         }
         assert!(Site::read(&[2, 3, 0]).is_none());
         let mut out = Out::default();
-        out.number(usize::MAX >> 33);
+        out.number(0x7fff_ffff);
         let mut bad = vec![VERSION];
         bad.extend(miniz_oxide::deflate::compress_to_vec(&out.0, 1));
         assert!(Site::read(&bad).is_none());

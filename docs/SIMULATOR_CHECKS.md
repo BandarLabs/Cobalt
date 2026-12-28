@@ -51,7 +51,8 @@ program. The simulator holds an application to the same rules as far as the
 computer allows, and is stricter in one way: where a reader refuses the call
 and lets the application go on, the simulator stops the application and says
 which rule it broke, so that a route fails instead of passing on work that
-never happens on a reader.
+never happens on a reader. A reader with swap allows 384 MB, but not every
+reader has it, so the simulator keeps to 256 MB.
 
 | Rule | Linux | macOS | Windows |
 | --- | --- | --- | --- |
