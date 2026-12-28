@@ -794,8 +794,11 @@ fn in_scopes(m: &mut Matcher, e: &index::Entry, n: NodeId) -> Option<u32> {
     let What::Scope { start, end, .. } = &last.what else {
         return None;
     };
-    // What is `:scope` is another element each time, so no answer is kept.
-    let memory = m.memory.take();
+    // Where an answer may be another one for each `:scope`, none is kept.
+    let memory = m.memory;
+    if !e.is_steady {
+        m.memory = None;
+    }
     let mut steps = 0;
     let mut at = Some(n);
     let mut found = None;
@@ -1433,7 +1436,7 @@ impl<'a> Catch<'a> {
         }
         let runs = self.runs();
         if runs.iter().any(|r| r.speaks.scoped) {
-            // Where a scope begins and ends may hang on anything.
+            // Somebody's rules may hang on anything.
             styles(self.vm).asks.clear();
             self.suspect_all();
             return self.look_again(states);
@@ -2019,6 +2022,14 @@ mod tests {
         .a:focus-within{margin-right:1px} input:focus+*{margin-right:2px} :focus-visible~.b{margin-right:3px}
         div:has(:focus) .c{padding-right:4px} .k:focus{height:21px} div:active,label:hover{color:red}
         @layer one{.c{color:rgb(4,0,0)}} @layer two{.b{color:rgb(5,0,0)}}";
+    /// The same for where scopes begin and end.
+    const SCOPES: &str = "
+        @scope (.a) to (.k){.c{border-top:3px solid} :scope{margin-top:10px} p:first-child{margin-right:9px}
+            :scope>.b{text-indent:11px} i:not(:scope .d){letter-spacing:7px}}
+        @scope (.d+*){i{padding-top:13px} .c{color:rgb(12,0,0)}} @scope (.b){@scope (.c){*{line-height:33px}}}
+        @scope (div:has(.c)) to (:empty+i,.b:focus-within){p{height:23px} .a::before{height:9px}}
+        @scope (p:nth-child(2 of .b)) to (.d){*{margin-left:12px}} @scope (#x) to ([title]>*){.k{margin-bottom:8px}}
+        @scope to (.a .a){.d{padding-right:9px}} @scope (.c,:not(.b)){p+p{margin-bottom:9px}}";
     /// One of many changes, by a number that came by chance.
     const CHANGE: &str = "
         var seed = 1;
@@ -2119,9 +2130,10 @@ mod tests {
             };
             let net = Box::new(crate::net::Offline::new());
             let mut p = LivePage::new("https://a.test/", options, net);
+            let scopes = if seed % 2 == 0 { SCOPES } else { "" };
             p.read(&format!(
                 "<!DOCTYPE html><head><style id=first>.a{{}} .b{{}} .c{{}}</style>
-                 <style>{SHEET}</style></head><body><div id=root><div class=a><p>one</p>
+                 <style>{SHEET}{scopes}</style></head><body><div id=root><div class=a><p>one</p>
                  <i class=c>two</i><p class=b>three</p></div><div class='b k'><input type=checkbox>
                  <p>four</p><div></div><bdi dir=auto>five</bdi></div></div></body>"
             ));
