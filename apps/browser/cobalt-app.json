@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
-  "version": "0.1.25",
-  "release_notes": "Browse runs page scripts on the reader. Sign in, save articles and listen to audio. Reader supports more languages. With Cobalt 0.3.90, AO3 work links open in Fanshelf when installed.",
+  "version": "0.1.27",
+  "release_notes": "Heavy pages open with much less work, and pages that stayed blank behind a loading screen now show. Pages fill the screen down to the bar and are sized for each Kobo. Files of a site are kept between visits.",
   "glyph": "reader",
   "capabilities": [
     "network",
