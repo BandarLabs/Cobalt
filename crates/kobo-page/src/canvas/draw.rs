@@ -368,7 +368,23 @@ pub fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
     let letters = Transform::from_scale(press, 1.0)
         .post_translate(x as f32 - w.width * press * part, y as f32 + down)
         .post_concat(place);
-    if let Some(p) = canvas::letters(&w.book, &w.runs, &letters) {
+    let by = letters
+        .sx
+        .hypot(letters.ky)
+        .max(letters.kx.hypot(letters.sy));
+    let (pictures, runs) = match c.data {
+        0 => w.book.apart(&w.runs, by),
+        _ => (Vec::new(), w.runs),
+    };
+    for (image, to) in &pictures {
+        let size = image.size.map(|n| n as f32);
+        if let Some(stamp) = Stamp::new(image, size) {
+            let to = [to.at[0], to.at[1], to.size[0], to.size[1]];
+            let drawn = Drawn::Stamp(&stamp, [0.0, 0.0, size[0], size[1]], to);
+            put(vm, node, &now, "fillStyle", letters, false, drawn)?;
+        }
+    }
+    if let Some(p) = canvas::letters(&w.book, &runs, &letters) {
         let (name, drawn) = match c.data {
             0 => ("fillStyle", Drawn::Fill(p, FillRule::Winding)),
             _ => ("strokeStyle", Drawn::Stroke(p, now.line(vm))),

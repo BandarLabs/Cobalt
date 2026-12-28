@@ -656,10 +656,23 @@ impl Painter<'_, '_> {
     /// Puts in the letters that are pictures with colors of their own, and
     /// gives back the others.
     fn colored(&mut self, runs: Vec<Run>) -> Vec<Run> {
+        let density = self.fonts.density();
         let mut rest = Vec::with_capacity(runs.len());
         for mut run in runs {
             let mut plain = Vec::new();
             for g in run.glyphs.iter() {
+                if let Some((image, to)) = self.fonts.picture(&run, g.id, density) {
+                    let at = [0, 1].map(|i| run.at[i] + g.at[i] + to.at[i]);
+                    let to = Rect { at, ..to };
+                    self.out().items.push(Item::Image {
+                        image,
+                        to,
+                        shown: super::boxes::plain(to),
+                        repeats: [false; 2],
+                        pixelated: false,
+                    });
+                    continue;
+                }
                 let Some((svg, to)) = self.fonts.colored(run.face, g.id, run.color) else {
                     plain.push(*g);
                     continue;

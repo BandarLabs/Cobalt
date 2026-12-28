@@ -18,6 +18,9 @@ use unicode_script::{Script as Of, UnicodeScript};
 /// A word as its faces draw it. Lengths are in units of the em.
 pub struct Word {
     pub width: f32,
+    /// So many pictures in it are somebody else's, which are wider than ours as
+    /// the text is smaller.
+    pub lent: u16,
     pub parts: Box<[Part]>,
 }
 /// Letters of a word that come from one face.
@@ -42,6 +45,8 @@ pub struct Mark {
     pub ends: u8,
     /// There is nothing to be seen of it.
     pub blank: bool,
+    /// It is a picture of somebody else, see [`super::pictures`].
+    pub is_lent: bool,
 }
 pub enum Piece {
     Space(f32),
@@ -451,7 +456,7 @@ impl Shelf {
     fn choose_for(&mut self, style: &Style, sign: &str) -> Choice {
         let c = sign.chars().next().unwrap_or(' ');
         if is_picture(sign) {
-            if let Some((candidate, hidden)) = self.choose_picture(style, c.into()) {
+            if let Some((candidate, hidden)) = self.choose_picture(style, c.into(), sign) {
                 return Choice {
                     candidate,
                     hidden,
@@ -486,7 +491,7 @@ impl Shelf {
         )
     }
     /// The face for a picture: one that the page brought for it, or ours.
-    fn choose_picture(&mut self, style: &Style, c: u32) -> Option<(usize, bool)> {
+    fn choose_picture(&mut self, style: &Style, c: u32, sign: &str) -> Option<(usize, bool)> {
         let mut hidden = false;
         for (n, x) in style.candidates.iter().enumerate() {
             let is_for = x.only.as_deref().is_none_or(|o| holds(o, c));
@@ -510,7 +515,14 @@ impl Shelf {
         }
         let file = style.candidates[style.pictures].file;
         self.wake(file);
-        holds(&self.files[file].letters, c).then_some((style.pictures, hidden))
+        let is_lent = || {
+            self.lent
+                .by
+                .as_ref()
+                .is_some_and(|p| p.number(sign).is_some())
+        };
+        let is_there = holds(&self.files[file].letters, c) || is_lent();
+        is_there.then_some((style.pictures, hidden))
     }
     /// The first face that has a letter, and whether it is not to be seen
     /// since one before it is still on its way, and whether no face has it.
@@ -607,7 +619,8 @@ impl Shelf {
                 items.reverse();
             }
             let mut parts: Vec<Part> = Vec::with_capacity(items.len());
-            let mut x = 0.0;
+            let (mut x, mut count) = (0.0, 0);
+            let word = text;
             for i in &items {
                 if i.missing {
                     let usual = self.box_width(&style, i.candidate);
@@ -623,6 +636,7 @@ impl Shelf {
                     continue;
                 }
                 let from = &style.candidates[i.candidate];
+                let scale = from.scale;
                 let id = usize::from(from.face.0);
                 let file = &self.files[from.file];
                 let face: &rustybuzz::Face = match (&bytes[i.candidate], &file.bytes) {
@@ -653,18 +667,37 @@ impl Shelf {
                 }
                 let plans = &mut self.shaper.plans;
                 let buffer = &mut self.shaper.buffer;
-                x = shape(
-                    face,
-                    plans,
-                    buffer,
-                    key,
-                    &style,
-                    &text,
-                    i,
-                    shrink,
-                    x,
-                    &mut glyphs,
-                );
+                let mut set = |text: &str, x, glyphs: &mut Vec<Mark>| {
+                    shape(face, plans, buffer, key, &style, text, i, shrink, x, glyphs)
+                };
+                let lent = self.lent.by.clone();
+                let lent =
+                    lent.filter(|_| i.kind == Kind::Picture && i.candidate == style.pictures);
+                match lent {
+                    None => x = set(&text, x, &mut glyphs),
+                    Some(from) => {
+                        for sign in signs(&word[i.from..i.to], leftward) {
+                            let (at, first) = (x, glyphs.len());
+                            x = set(&plain_pictures(sign), x, &mut glyphs);
+                            let own = glyphs.get(first).map_or(0, |g| g.id);
+                            let number = from.number(sign);
+                            let Some(id) = number.and_then(|n| self.lent.add(n, own)) else {
+                                continue;
+                            };
+                            glyphs.truncate(first);
+                            glyphs.push(Mark {
+                                id,
+                                at: [at, 0.0],
+                                ends: 1,
+                                blank: false,
+                                is_lent: true,
+                            });
+                            count += 1;
+                            // Ours are as wide as the text is high.
+                            x = at + scale / bundled::PICTURES;
+                        }
+                    }
+                }
                 parts.push(Part {
                     candidate: i.candidate,
                     shrink,
@@ -675,6 +708,7 @@ impl Shelf {
             }
             let word = Word {
                 width: x,
+                lent: count,
                 parts: parts.into(),
             };
             // Long ones count for several.
@@ -682,6 +716,20 @@ impl Shelf {
             self.words[n].insert((*text).into(), Rc::new(word));
         }
     }
+}
+/// The signs of a text in the order they stand.
+fn signs(text: &str, leftward: bool) -> Vec<&str> {
+    let mut all = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let end = at + clusters::end(&text[at..]);
+        all.push(&text[at..end]);
+        at = end;
+    }
+    if leftward {
+        all.reverse();
+    }
+    all
 }
 /// A box for each letter that no face has. Signs that are put together from
 /// several letters, as many pictures and all flags are, have one box.
@@ -703,6 +751,7 @@ fn boxes(text: &str, usual: f32, mut x: f32, out: &mut Vec<Mark>) -> f32 {
             at: [x, 0.0],
             ends: 1,
             blank: is_space(c) || is_wide_space(c),
+            is_lent: false,
         });
         x += width;
     }
@@ -801,6 +850,7 @@ fn shape(
             at: [x + before + p.x_offset as f32 * em, -p.y_offset as f32 * em],
             ends: u8::from(is_last && !first.is_some_and(follows)),
             blank: first.is_some_and(|c| is_space(c) || is_unseen(c)) || info.glyph_id == 0,
+            is_lent: false,
         });
         if !is_lost {
             x += advance;
