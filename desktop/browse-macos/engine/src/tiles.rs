@@ -587,9 +587,16 @@ impl Holes {
             let long = (h[2] - h[0]) as usize;
             for (y, row) in (h[1]..h[3]).zip(light.chunks_exact(long * 3)) {
                 let from = (y - part[1]) as usize * wide + (h[0] - part[0]) as usize;
-                let own = out[from * 4..].chunks_exact_mut(4);
-                own.zip(row.chunks_exact(3))
-                    .for_each(|(o, e)| see_through(o, e));
+                let from_dark = y as usize - part[1] as usize;
+                let dark = &dark[(from_dark * wide + (h[0] - part[0]) as usize) * 3..];
+                // Most of it hides both, and that is seen for many at once.
+                let all = out[from * 4..].chunks_mut(RUN * 4);
+                for ((o, d), e) in all.zip(dark.chunks(RUN * 3)).zip(row.chunks(RUN * 3)) {
+                    if d.get(..e.len()) != Some(e) {
+                        let each = o.chunks_exact_mut(4).zip(e.chunks_exact(3));
+                        each.for_each(|(o, e)| see_through(o, e));
+                    }
+                }
             }
         }
         ("rgba", out)
@@ -609,6 +616,8 @@ fn on_paper(p: &Plate, v: u8) -> Rc<Scene> {
     }
     scene
 }
+/// So many pixels are looked at together.
+const RUN: usize = 32;
 /// Makes a pixel that was painted on black one that can be seen through, by
 /// how it looks on white.
 fn see_through(o: &mut [u8], light: &[u8]) {
