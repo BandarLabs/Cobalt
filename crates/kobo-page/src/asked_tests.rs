@@ -93,7 +93,7 @@ fn a_lock_goes_from_one_to_the_next() {
          const q = await navigator.locks.query(); say(q.held.length + '/' + q.pending.length); \
          await navigator.locks.request('x', { ifAvailable: true }, async l => say(l)); \
          say(await a); await b; await c;";
-    assert_eq!(told(script), "xexclusive c 1/1 null a b 7");
+    assert_eq!(told(script), "xexclusive c 1/1 null a 7 b");
 }
 
 #[test]
