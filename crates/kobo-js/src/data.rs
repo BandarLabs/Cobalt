@@ -3,6 +3,11 @@
 //! Each structure says for itself what the collector must follow
 //! ([`Trace::trace`]) and roughly how much memory it holds ([`Trace::bytes`]).
 
+mod bytes;
+pub use bytes::Bytes;
+#[cfg(feature = "lent")]
+pub use bytes::Lender;
+
 use crate::atom::Atom;
 use crate::heap::Marker;
 use crate::value::{Big, Env, Obj, Str, Value};
@@ -177,7 +182,7 @@ pub struct FinalizationData {
 /// Bytes of an `ArrayBuffer` or `SharedArrayBuffer`.
 #[derive(Default)]
 pub struct BufferData {
-    pub bytes: Vec<u8>,
+    pub bytes: Bytes,
     /// Set for a resizable (or growable) buffer.
     pub max: Option<usize>,
     pub detached: bool,
