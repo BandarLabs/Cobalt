@@ -765,6 +765,8 @@ mod tests {
                 "two three\\n\\nFour\\nfive six\\n\\nk\\tv\\nm\\tn\\nlast",
             ),
             ("a.firstChild, 0, a.firstChild, 3", "One"),
+            ("q, 1, q, 1", ""),
+            ("q, 1, document.body, document.body.childNodes.length", ""),
             ("g.firstChild, 1, q.firstChild, 4", "k\\tv\\nm\\tn\\nlast"),
             (
                 "a, 0, g.firstChild, 2",
