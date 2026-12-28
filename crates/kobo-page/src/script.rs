@@ -554,7 +554,11 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     let base = crate::document::base_url(vm, doc);
     let Some(src) = src else {
         let text = source.to_str();
-        if !crate::csp::may_run(vm, Some(n), What::Script, &text) {
+        let allowed = match parsed {
+            Some(_) => crate::csp::may_run(vm, Some(n), What::Script, &text),
+            None => crate::csp::may_run_added(vm, n, &text),
+        };
+        if !allowed {
             return Ok(());
         }
         if sort == Sort::Module {

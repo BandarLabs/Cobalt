@@ -298,3 +298,18 @@ fn a_word_of_the_day_taken_by_a_tag_left_open_does_not_count() {
     p.run(Duration::from_millis(100));
     assert_eq!(told(&mut p), "own");
 }
+
+#[test]
+fn a_trusted_script_may_add_one_with_its_text_in_it() {
+    let body = format!(
+        "{START}<script nonce=n1>const add = t => {{ const s = document.createElement('script');
+        s.textContent = t; document.body.append(s) }}; add(\"told.push('added')\")</script>
+        <script>told.push('parsed')</script>"
+    );
+    for (rules, ran) in [
+        ("script-src 'nonce-n1' 'strict-dynamic'", "added"),
+        ("script-src 'nonce-n1'", ""),
+    ] {
+        assert_eq!(told(&mut page_with(rules, &body)), ran, "{rules}");
+    }
+}

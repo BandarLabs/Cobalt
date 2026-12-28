@@ -735,6 +735,14 @@ pub fn may_import(vm: &mut Vm, url: &str, kind: crate::modules::Type) -> bool {
 /// element, or for [`What::Handler`] and [`What::StyleHere`] one from an
 /// attribute or an address.
 pub fn may_run(vm: &mut Vm, n: Option<NodeId>, what: What, text: &str) -> bool {
+    may_do(vm, n, what, text, false)
+}
+/// The same for a script element that another script has put into the page.
+/// Where trusted scripts may bring others, that is as good as a file.
+pub fn may_run_added(vm: &mut Vm, n: NodeId, text: &str) -> bool {
+    may_do(vm, Some(n), What::Script, text, true)
+}
+fn may_do(vm: &mut Vm, n: Option<NodeId>, what: What, text: &str, added: bool) -> bool {
     let doc = n.map(|n| page(vm).dom.node(n).doc).or(page(vm).document);
     let Some((doc, all)) = doc.and_then(|d| Some((d, of(vm, d)?))) else {
         return true;
@@ -758,6 +766,7 @@ pub fn may_run(vm: &mut Vm, n: Option<NodeId>, what: What, text: &str) -> bool {
             .any(|s| matches!(s, Source::Nonce(_) | Source::Hash(_) | Source::Dynamic));
         let hashes = is_element || has(list, &Source::Hashes);
         has(list, &Source::Inline) && !picks
+            || added && has(list, &Source::Dynamic)
             || nonce_counts(list, &nonce)
             || hashes
                 && list.iter().any(|s| {
