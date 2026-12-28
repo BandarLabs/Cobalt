@@ -13,6 +13,7 @@ use crate::digest::Sha;
 use crate::encoding::source;
 use crate::error::dom_error;
 use crate::keys::curve::Curve;
+use crate::keys::twist::Twist;
 use kobo_js::data::{ElemKind, Kind};
 use kobo_js::{Res, Value, Vm};
 use std::collections::HashSet;
@@ -265,6 +266,8 @@ pub enum How {
     Ecdsa(Sha),
     /// With the key of the other one.
     Ecdh(Box<Raw>),
+    X25519(Box<Raw>),
+    Ed25519,
     Hkdf {
         sha: Sha,
         salt: Vec<u8>,
@@ -289,6 +292,8 @@ impl How {
             How::Pss(_) => matches!(alg, Alg::Pss(_)),
             How::Ecdsa(_) => matches!(alg, Alg::Ecdsa(_)),
             How::Ecdh(_) => matches!(alg, Alg::Ecdh(_)),
+            How::X25519(_) => alg == Alg::Twist(Twist::X),
+            How::Ed25519 => alg == Alg::Twist(Twist::Ed),
             How::Hkdf { .. } => alg == Alg::Hkdf,
             How::Pbkdf2 { .. } => alg == Alg::Pbkdf2,
         }
@@ -346,9 +351,14 @@ pub fn how(vm: &mut Vm, alg: &Given, what: For) -> Res<How> {
             let sha = hash_in(vm, v)?;
             How::Ecdsa(sha.read(vm)?)
         }
-        "ECDH" if derives => {
+        "ED25519" if signs => How::Ed25519,
+        "ECDH" | "X25519" if derives => {
             let other = must(vm, v, "public")?;
-            How::Ecdh(Box::new(key(vm, other)?))
+            let other = Box::new(key(vm, other)?);
+            match &*name {
+                "ECDH" => How::Ecdh(other),
+                _ => How::X25519(other),
+            }
         }
         "HKDF" if derives => {
             let sha = hash_in(vm, v)?;
@@ -421,6 +431,8 @@ pub fn wanted(vm: &mut Vm, alg: &Given, to: To) -> Res<Wanted> {
         }
         "PBKDF2" if !makes => Alg::Pbkdf2,
         "HKDF" if !makes => Alg::Hkdf,
+        "ED25519" if to != To::Measure => Alg::Twist(Twist::Ed),
+        "X25519" if to != To::Measure => Alg::Twist(Twist::X),
         "ECDSA" | "ECDH" if to != To::Measure => {
             let of = match &*name {
                 "ECDSA" => Alg::Ecdsa,

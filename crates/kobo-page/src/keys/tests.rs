@@ -301,3 +301,31 @@ fn the_page_goes_on_while_a_key_for_rsa_is_looked_for() {
          publicExponent: new Uint8Array([1, 0, 1]) }, false, ['sign']); clearInterval(t); say(ticks > 1)";
     assert_eq!(told(script), "true");
 }
+
+/// The second example of RFC 8032.
+#[test]
+fn keys_on_the_twisted_curve_sign_and_share_as_the_standards_say() {
+    let script = "const web = h => btoa(String.fromCharCode(...un(h))).replaceAll('+', '-')\
+         .replaceAll('/', '_').replace('=', ''); \
+         const get = (crv, d, x, ...uses) => s.importKey('jwk', { kty: 'OKP', crv, d: web(d), x: web(x) }, \
+         crv, true, uses); const open = '3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c'; \
+         const k = await get('Ed25519', '4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb', \
+         open, 'sign'); const p = await s.importKey('raw', un(open), 'Ed25519', true, ['verify']); \
+         const g = await s.sign('Ed25519', k, un('72')); say(hex(g).slice(0, 16)); \
+         say(await s.verify('Ed25519', p, g, un('72'))); say(await s.verify('Ed25519', p, g, un('73'))); \
+         const again = await s.importKey('pkcs8', await s.exportKey('pkcs8', k), 'Ed25519', false, ['sign']); \
+         say(hex(await s.sign('Ed25519', again, un('72'))) == hex(g)); \
+         const zero = await s.importKey('raw', new Uint8Array(32), 'Ed25519', true, ['verify']); \
+         say(await s.verify('Ed25519', zero, new Uint8Array(64), data)); \
+         const a = await get('X25519', open, open, 'deriveBits').catch(e => e.name); say(a); \
+         const { privateKey: m, publicKey: n } = await s.generateKey('X25519', false, ['deriveBits']); \
+         const { privateKey: t, publicKey: u } = await s.generateKey('X25519', false, ['deriveBits']); \
+         const one = await s.deriveBits({ name: 'X25519', public: u }, m, 256); \
+         const two = await s.deriveBits({ name: 'X25519', public: n }, t, null); \
+         say(hex(one) == hex(two)); const none = await s.importKey('raw', new Uint8Array(32), 'X25519', true, []); \
+         await s.deriveBits({ name: 'X25519', public: none }, m, 256).catch(e => say(e.name))";
+    assert_eq!(
+        told(script),
+        "92a009a9f0d4cab8 true false true false DataError true OperationError"
+    );
+}

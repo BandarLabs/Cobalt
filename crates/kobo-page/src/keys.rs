@@ -13,6 +13,7 @@ mod odd;
 mod rsa;
 #[cfg(test)]
 mod tests;
+mod twist;
 mod written;
 
 use crate::cloning::{Cloner, Packed};
@@ -29,6 +30,7 @@ use rsa::{Private, Public, Search};
 use std::any::Any;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use twist::Twist;
 use written::{Fault, Written};
 
 /// What a key is for.
@@ -43,6 +45,7 @@ enum Alg {
     Hkdf,
     Ecdsa(Curve),
     Ecdh(Curve),
+    Twist(Twist),
     /// RSASSA-PKCS1-v1_5
     Rsa(Sha),
     Pss(Sha),
@@ -130,6 +133,7 @@ impl Alg {
             Alg::Hkdf => "HKDF",
             Alg::Ecdsa(_) => "ECDSA",
             Alg::Ecdh(_) => "ECDH",
+            Alg::Twist(t) => t.name(),
             Alg::Rsa(_) => "RSASSA-PKCS1-v1_5",
             Alg::Pss(_) => "RSA-PSS",
             Alg::Oaep(_) => "RSA-OAEP",
@@ -151,10 +155,10 @@ impl Alg {
             (Alg::Wrap, _) => WRAP | UNWRAP,
             (Alg::Hmac(_), _) => SIGN | VERIFY,
             (Alg::Pbkdf2 | Alg::Hkdf, _) => DERIVE_KEY | DERIVE_BITS,
-            (Alg::Ecdsa(_) | Alg::Rsa(_) | Alg::Pss(_), true) => VERIFY,
-            (Alg::Ecdsa(_) | Alg::Rsa(_) | Alg::Pss(_), false) => SIGN,
-            (Alg::Ecdh(_), true) => 0,
-            (Alg::Ecdh(_), false) => DERIVE_KEY | DERIVE_BITS,
+            (Alg::Ecdsa(_) | Alg::Rsa(_) | Alg::Pss(_) | Alg::Twist(Twist::Ed), true) => VERIFY,
+            (Alg::Ecdsa(_) | Alg::Rsa(_) | Alg::Pss(_) | Alg::Twist(Twist::Ed), false) => SIGN,
+            (Alg::Ecdh(_) | Alg::Twist(Twist::X), true) => 0,
+            (Alg::Ecdh(_) | Alg::Twist(Twist::X), false) => DERIVE_KEY | DERIVE_BITS,
             (Alg::Oaep(_), true) => ENCRYPT | WRAP,
             (Alg::Oaep(_), false) => DECRYPT | UNWRAP,
         }
@@ -288,6 +292,12 @@ fn make(w: &Wanted, extractable: bool, uses: u16) -> Result<Made, Fault> {
     if let Some(curve) = alg.curve() {
         let secret = curve.new_secret();
         let point = curve.point_of(&secret).unwrap_or_default();
+        let secret = Stuff::Secret(secret, point.clone());
+        return pair(alg, Stuff::Point(point), secret, extractable, uses);
+    }
+    if let Alg::Twist(t) = alg {
+        let secret = random(twist::SIZE)?;
+        let point = t.point_of(&secret).unwrap_or_default();
         let secret = Stuff::Secret(secret, point.clone());
         return pair(alg, Stuff::Point(point), secret, extractable, uses);
     }
@@ -533,6 +543,7 @@ fn sign_with(how: &How, k: &Raw, data: &[u8]) -> Result<Vec<u8>, Fault> {
         (How::Ecdsa(sha), Alg::Ecdsa(curve), Stuff::Secret(s, _)) => {
             curve.sign(s, &crate::digest::digest(*sha, data))
         }
+        (How::Ed25519, _, Stuff::Secret(s, _)) => twist::sign(s, data),
         (How::Rsa, Alg::Rsa(sha), Stuff::RsaSecret(k)) => k.sign(sha, data),
         (How::Pss(salt), Alg::Pss(sha), Stuff::RsaSecret(k)) => {
             // The salt is only made once it is known to be short.
@@ -552,6 +563,7 @@ fn is_signed(how: &How, k: &Raw, given: &[u8], data: &[u8]) -> Result<bool, Faul
         (How::Ecdsa(sha), Alg::Ecdsa(curve), Stuff::Point(p)) => {
             curve.signed(p, &crate::digest::digest(*sha, data), given)
         }
+        (How::Ed25519, _, Stuff::Point(p)) => twist::signed(p, data, given),
         (How::Rsa, Alg::Rsa(sha), Stuff::Rsa(p)) => p.signed(sha, data, given),
         (How::Pss(salt), Alg::Pss(sha), Stuff::Rsa(p)) => {
             p.signed_pss(sha, *salt as usize, data, given)
@@ -592,23 +604,27 @@ fn derive(how: &How, k: &Raw, bits: Option<u32>) -> Result<Vec<u8>, Fault> {
     let odd = ("OperationError", "Only whole bytes can be made.");
     let whole = bits.filter(|b| b % 8 == 0).map(|b| b as usize / 8);
     match (how, &k.stuff) {
-        (How::Ecdh(other), stuff) => {
+        (How::Ecdh(other) | How::X25519(other), stuff) => {
             let unlike = ("InvalidAccessError", "The other key does not go with it.");
             let (Stuff::Point(point), true) = (&other.stuff, how.is_for(other.alg)) else {
                 return Err(unlike);
             };
-            let most = other.alg.curve().map_or(0, |c| c.size() * 8);
+            let most = other.alg.curve().map_or(twist::SIZE, Curve::size) * 8;
             let bits = bits.map_or(most, |b| b as usize);
             if bits > most {
                 return Err(TOO_MANY);
             }
-            let (Some(curve), Stuff::Secret(own, _)) = (k.alg.curve(), stuff) else {
+            let Stuff::Secret(own, _) = stuff else {
                 return Err(WRONG_KIND);
             };
             if other.alg != k.alg {
                 return Err(unlike);
             }
-            let mut out = curve.shared(own, point).ok_or(FAILED)?;
+            let out = match k.alg.curve() {
+                Some(curve) => curve.shared(own, point),
+                None => twist::shared(own, point),
+            };
+            let mut out = out.ok_or(FAILED)?;
             written::cut(&mut out, bits);
             Ok(out)
         }

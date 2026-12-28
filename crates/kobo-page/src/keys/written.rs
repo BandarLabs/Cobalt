@@ -3,7 +3,8 @@
 
 use super::given::{Wanted, WebKey, USES, WEB_KEY};
 use super::rsa::{Private, SECRETS};
-use super::{der, Alg, Curve, Public, Raw, Stuff};
+use super::twist::{self, Twist};
+use super::{der, Alg, Public, Raw, Stuff};
 use crate::conv;
 use crate::digest::Sha;
 use crate::encoding::base64;
@@ -29,6 +30,7 @@ impl Alg {
     fn web_name(self, size: usize) -> Option<String> {
         let of = |sha: Sha| sha.sizes().0;
         Some(match self {
+            Alg::Twist(Twist::Ed) => "Ed25519".into(),
             Alg::Cbc => format!("A{}CBC", size * 8),
             Alg::Ctr => format!("A{}CTR", size * 8),
             Alg::Gcm => format!("A{}GCM", size * 8),
@@ -48,6 +50,7 @@ impl Alg {
     fn is_called(self, name: &str, size: usize) -> bool {
         match self {
             Alg::Ecdsa(c) => name == c.signs_as(),
+            Alg::Twist(Twist::Ed) => matches!(name, "Ed25519" | "EdDSA"),
             _ => self.web_name(size).is_none_or(|own| own == name),
         }
     }
@@ -122,6 +125,14 @@ fn from_bytes(format: &str, bytes: &[u8], wanted: &Wanted) -> Option<Stuff> {
             let s = c.from_pkcs8(bytes)?;
             c.point_of(&s).map(|p| Stuff::Secret(s, p))
         }
+        (Alg::Twist(_), "raw") => {
+            (bytes.len() == twist::SIZE).then(|| Stuff::Point(bytes.to_vec()))
+        }
+        (Alg::Twist(t), "spki") => t.from_spki(bytes).map(Stuff::Point),
+        (Alg::Twist(t), "pkcs8") => {
+            let s = t.from_pkcs8(bytes)?;
+            t.point_of(&s).map(|p| Stuff::Secret(s, p))
+        }
         (Alg::Rsa(_) | Alg::Pss(_) | Alg::Oaep(_), "spki") => rsa_from_spki(bytes).map(Stuff::Rsa),
         (Alg::Rsa(_) | Alg::Pss(_) | Alg::Oaep(_), "pkcs8") => rsa_from_pkcs8(bytes),
         (_, "raw") => secret_of(wanted, bytes.to_vec()),
@@ -156,7 +167,7 @@ pub fn cut(bytes: &mut Vec<u8>, bits: usize) {
 fn from_web(key: &WebKey, wanted: &Wanted, extractable: bool, uses: u16) -> Option<Stuff> {
     let alg = wanted.alg;
     let meant = match alg {
-        Alg::Ecdsa(_) | Alg::Rsa(_) | Alg::Pss(_) | Alg::Hmac(_) => "sig",
+        Alg::Ecdsa(_) | Alg::Rsa(_) | Alg::Pss(_) | Alg::Hmac(_) | Alg::Twist(Twist::Ed) => "sig",
         _ => "enc",
     };
     let is_meant = uses == 0 || key.text("use").is_none_or(|u| u == meant);
@@ -175,6 +186,18 @@ fn from_web(key: &WebKey, wanted: &Wanted, extractable: bool, uses: u16) -> Opti
                     let d = key.bytes("d")?;
                     (d.len() == c.size() && c.point_of(&d)? == point).then_some(())?;
                     Stuff::Secret(d, point)
+                }
+            }
+        }
+        (Alg::Twist(t), "OKP") => {
+            let x = key.bytes("x")?;
+            (key.text("crv")? == t.name() && x.len() == twist::SIZE).then_some(())?;
+            match key.text("d") {
+                None => Stuff::Point(x),
+                Some(_) => {
+                    let d = key.bytes("d")?;
+                    (t.point_of(&d)? == x).then_some(())?;
+                    Stuff::Secret(d, x)
                 }
             }
         }
@@ -209,6 +232,13 @@ pub fn write(format: &str, k: &Raw) -> Result<Written, Fault> {
     if format == "jwk" {
         return Ok(Written::Web(to_web(k)));
     }
+    if let Alg::Twist(t) = k.alg {
+        match (&k.stuff, format) {
+            (Stuff::Point(p), "spki") => return Ok(Written::Bytes(t.to_spki(p))),
+            (Stuff::Secret(s, _), "pkcs8") => return Ok(Written::Bytes(t.to_pkcs8(s))),
+            _ => {}
+        }
+    }
     Ok(Written::Bytes(match (&k.stuff, format, k.alg.curve()) {
         (Stuff::Bytes(b, _), "raw", _) => b.clone(),
         (Stuff::Point(p), "raw", _) => p.clone(),
@@ -234,14 +264,22 @@ fn to_web(k: &Raw) -> WebKey {
             all.extend([("kty", "oct".into()), ("k", text(b))]);
         }
         Stuff::Point(p) | Stuff::Secret(_, p) => {
-            let (x, y) = p[1..].split_at(p.len() / 2);
-            let curve = k.alg.curve().map_or("", Curve::name);
-            all.extend([
-                ("kty", "EC".into()),
-                ("crv", curve.into()),
-                ("x", text(x)),
-                ("y", text(y)),
-            ]);
+            match k.alg.curve() {
+                Some(curve) => {
+                    let (x, y) = p[1..].split_at(p.len() / 2);
+                    all.extend([
+                        ("kty", "EC".into()),
+                        ("crv", curve.name().into()),
+                        ("x", text(x)),
+                        ("y", text(y)),
+                    ]);
+                }
+                None => all.extend([
+                    ("kty", "OKP".into()),
+                    ("crv", k.alg.name().into()),
+                    ("x", text(p)),
+                ]),
+            }
             if let Stuff::Secret(d, _) = &k.stuff {
                 all.push(("d", text(d)));
             }
