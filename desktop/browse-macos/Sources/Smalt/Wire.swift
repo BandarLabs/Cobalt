@@ -2,6 +2,9 @@ import Foundation
 
 /// One message between the window and the broker, as in engine/src/wire.rs.
 struct Msg: Equatable {
+    /// More fields than this are not read there, and whoever sends them is not
+    /// heard any more.
+    static let mostFields = 1 << 16
     var kind: Character
     var tab: UInt32
     var fields: [Data] = []

@@ -8,7 +8,8 @@ use std::io::{self, Read, Write};
 
 /// No message is longer. A frame of a large window has about 30 MB.
 const MOST: usize = 128 << 20;
-const MOST_FIELDS: usize = 4096;
+/// Four go to each of the files that somebody picks at once.
+pub const MOST_FIELDS: usize = 1 << 16;
 
 #[derive(Clone, Default)]
 pub struct Msg {
@@ -105,8 +106,22 @@ impl Msg {
 
 #[cfg(test)]
 mod tests {
-    use super::Msg;
+    use super::{Msg, MOST_FIELDS};
 
+    #[test]
+    fn as_many_files_as_the_window_lets_somebody_pick_are_read() {
+        let of = |files: usize| {
+            let mut m = Msg::new(b'j', 1).num(5);
+            m.fields.resize(1 + files * 4, b"x".to_vec());
+            let mut bytes = Vec::new();
+            m.send(&mut bytes).expect("there is room");
+            Msg::read(&mut &bytes[..]).map(|m| m.fields.len())
+        };
+        assert_eq!(of(1024).expect("they are few"), 4097);
+        let most = (MOST_FIELDS - 1) / 4;
+        assert_eq!(of(most).expect("as many as may be"), 1 + most * 4);
+        assert!(of(most + 1).is_err());
+    }
     #[test]
     fn a_message_comes_out_as_it_went_in() {
         let m = Msg::new(b'x', 7).with("one").num(2.5).with(vec![0, 255]);

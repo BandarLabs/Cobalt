@@ -22,6 +22,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     private let logins = LoginBar()
     /// Of the page itself, while its article is read instead.
     private var loginSite: LoginSite?
+    /// Not all of the page has come, and no more will.
+    private var isCut = false
     static func dismissPasswords() { open.forEach { $0.logins.dismiss() } }
     private let findBar = NSStackView(), findField = NSSearchField(), findCount = NSTextField(labelWithString: "")
     private let overBar = NSStackView(), overName = NSTextField(labelWithString: "")
@@ -300,7 +302,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         let way = trail.step(by)
         // Its own steps are made by the page itself, and not by its article.
         if case .within = way, isArticle { engine.send(Msg("|", tab)) }
-        page.films.stop()
+        // Films end when another page has come, and go on if this one stays.
         take(way)
     }
     @objc func goBack(_: Any?) { step(-1) }
@@ -359,12 +361,17 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             return
         case "N":
             logins.site = nil
+            isCut = false
             isLoading = true
             isWanted = isMeant || CACurrentMediaTime() - wentAt < 6
             trail.begins(m.text(0), replaces: m.text(1) == "1")
             say("Opening \(Library.host(m.text(0)))")
         case "D":
             arrivals += 1
+            isCut = false
+            // A file that was being printed is not there any more to ask for the
+            // rest of it.
+            sheet?(nil)
             if m.number(2) > 0 {
                 reads(m.text(2) == "1")
                 logins.site = isArticle ? nil : loginSite
@@ -386,7 +393,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             if !engine.isPrivate, let url = trail.here?.url { Library.named(url, m.text(0)) }
         case "L":
             isLoading = m.text(0) == "1"
-            if !isLoading { say("") }
+            // Nothing else came after all, so it is this page again.
+            if logins.site == nil { logins.site = isArticle ? nil : loginSite }
+            if !isLoading { say(isCut ? "The connection was lost before the whole page had come" : "") }
+        case "%": isCut = true
         case "I":
             guard m.fields.count == 3, let i = image(rgb: m.fields[2], Int(m.number(0)), Int(m.number(1)), alpha: true) else { return }
             icon = NSImage(cgImage: i, size: NSSize(width: 16, height: 16))
@@ -435,9 +445,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             return
         case "Z":
             logins.dismiss()
-            logins.site = nil
+            (logins.site, loginSite) = (nil, nil)
             isLoading = false
             page.films.stop()
+            arrivals += 1
+            sheet?(nil)
             stopped(m.text(0), byItself: m.text(1) == "1")
         default: return
         }
@@ -673,6 +685,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         p.beginSheetModal(for: window) { [weak self] in
             guard $0 == .OK, let self else { return }
             let urls = p.urls, tab = self.tab
+            guard urls.count <= Self.mostFiles else {
+                let a = NSAlert()
+                a.messageText = "These are too many files"
+                a.informativeText = "Smalt can hand a page up to \(Self.mostFiles.formatted()) files at once."
+                return a.asks(window)
+            }
             // Looked at before they are read, and not while the window waits.
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let size = urls.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
@@ -699,6 +717,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         }
     }
     private static let mostPicked = 40 << 20
+    /// Each takes four fields, after the one that says where they go.
+    private static let mostFiles = (Msg.mostFields - 1) / 4
 
     // ---- The right button ----
 

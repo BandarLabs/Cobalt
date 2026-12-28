@@ -68,6 +68,24 @@ impl View {
                 crate::haste::is_looked_at(!is_hidden);
                 self.on_page(move |vm| ui::set_hidden(vm, is_hidden));
             }
+            // Another page of a site has changed what the site keeps, or the
+            // reader has cleared all of it.
+            b'Y' if m.fields.len() < 2 => {
+                self.on_page(|vm| {
+                    kobo_page::storage::forget(vm);
+                    Ok(())
+                });
+            }
+            b'Y' => {
+                let text = |i: usize| m.fields.get(i).map(|b| crate::page::units(b));
+                let (key, value) = (text(2), text(3));
+                let (origin, url) = (m.text(0), m.text(1));
+                self.on_page(move |vm| {
+                    let (key, value) = (key.as_ref(), value.as_ref());
+                    kobo_page::storage::changed_elsewhere(vm, &origin, key, value, &url);
+                    Ok(())
+                });
+            }
             b'=' => {
                 self.p.close_window();
                 self.touched = true;

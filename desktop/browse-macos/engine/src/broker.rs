@@ -79,6 +79,8 @@ const OPENING: usize = 20;
 
 /// Files that pages may use again without asking for them, in bytes, and the
 /// largest picture among them.
+/// Before the address of a page whose source is to be read.
+const SOURCE: &str = "view-source:";
 const MOST_FRESH: usize = 256 << 20;
 const FRESH_PICTURE: usize = 8 << 20;
 
@@ -186,6 +188,8 @@ struct Page {
     origin: String,
     owner: Option<Owner>,
     url: kobo_web_document::Url,
+    /// The origins of whose `localStorage` it has been told.
+    reads: HashSet<String>,
 }
 #[derive(Default)]
 struct Tab {
@@ -455,7 +459,14 @@ fn reads(
         let _ = to.send(end);
     });
 }
+#[cfg(test)]
+thread_local! {
+    /// What a test has the window told.
+    static TOLD: std::cell::RefCell<Vec<Msg>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 fn tell(m: &Msg) {
+    #[cfg(test)]
+    TOLD.with(|t| t.borrow_mut().push(m.clone()));
     // The window is gone when this fails, and the end of its pipe says so too.
     let _ = m.send(&mut stdout().lock());
 }
@@ -677,7 +688,8 @@ impl Broker {
             // Whoever waits has had enough of it.
             b'X' => {
                 let t = self.tabs.entry(tab).or_default();
-                t.next = 0;
+                // The page that is there stays the one of this tab.
+                t.next = t.page.unwrap_or(0);
                 // Those that nobody has sent for yet are waited for as well.
                 let mut asked: Vec<_> = { t.wanted.drain(..) }.map(|w| (w.page, w.id)).collect();
                 let out = self.flights.values();
@@ -731,6 +743,7 @@ impl Broker {
                 for (page, (tab, p)) in &self.pages {
                     let _ =
                         p.to.send(Msg::new(b'@', *tab).with(self.cookies_for(*page)));
+                    let _ = p.to.send(Msg::new(b'Y', *tab));
                 }
             }
             _ => self.pass(m),
@@ -755,7 +768,7 @@ impl Broker {
     fn go(&mut self, tab: u32, mut request: Request, replaces: bool) {
         self.counter += 1;
         let page = self.counter;
-        if let Some(url) = request.url.strip_prefix("view-source:") {
+        if let Some(url) = request.url.strip_prefix(SOURCE) {
             request.url = url.into();
             self.as_text.insert(page);
         }
@@ -764,7 +777,7 @@ impl Broker {
         (t.asked, t.fresh, t.left_out, t.bytes) = (0, 0, 0, 0);
         let m = Msg::new(b'N', tab).with(&*request.url);
         tell(&m.num(u8::from(replaces)));
-        self.call_off(|f| f.tab == tab && f.id == DOCUMENT);
+        self.changes_its_mind(tab);
         let Some(url) = protected(&request.url) else {
             let why = "Smalt opens addresses that begin with https.";
             return self.fail(tab, page, &request.url.clone(), why);
@@ -787,6 +800,11 @@ impl Broker {
         });
     }
 
+    /// Another page is wanted than the one that was asked for. What is shown goes
+    /// on until that one has come, as it may turn out to be a file.
+    fn changes_its_mind(&mut self, tab: u32) {
+        self.call_off(|f| f.tab == tab && f.id == DOCUMENT && !f.is_shown);
+    }
     /// Forgets requests whose answers nobody wants any more, and has the
     /// network process end them. Left alone they went on to the end, in the
     /// places and over the connections of those for the next page.
@@ -1186,6 +1204,11 @@ impl Broker {
             let _ = p.to.send(Msg::new(m.kind, tab).with(m.bytes(1)));
         }
         if m.kind == END {
+            let is_front = self.tabs.get(&tab).is_some_and(|t| t.page == Some(page));
+            if is_front && !m.bytes(1).is_empty() {
+                // Half of a page looks like a whole one, so the window says it.
+                tell(&Msg::new(b'%', tab));
+            }
             self.flights.remove(&number);
             self.more();
         }
@@ -1195,7 +1218,11 @@ impl Broker {
     fn stays(&mut self, tab: u32, page: u64) {
         if let Some(t) = self.tabs.get_mut(&tab).filter(|t| t.next == page) {
             t.next = t.page.unwrap_or(0);
-            tell(&Msg::new(b'L', tab).num(0));
+            let goes_on = t.page.is_some_and(|page| {
+                let mut all = self.flights.values();
+                all.any(|f| f.page == page && f.is_shown)
+            });
+            tell(&Msg::new(b'L', tab).num(u8::from(goes_on)));
         }
     }
 
@@ -1224,12 +1251,17 @@ impl Broker {
         if self.tabs.get(&tab).is_none_or(|t| t.next != page) {
             return;
         }
+        let is_text = self.as_text.remove(&page);
+        // There is nothing to show instead of what somebody may have written
+        // into the page that is there.
+        if matches!(status, 204 | 205) {
+            return self.stays(tab, page);
+        }
         let kind = headers
             .iter()
             .find(|h| h.0.eq_ignore_ascii_case("content-type"));
         let kind = kind.map_or(String::new(), |k| k.1.to_ascii_lowercase());
         let kind = kind.split(';').next().unwrap_or("").trim().to_string();
-        let is_text = self.as_text.remove(&page);
         let kind = if is_text { "text/plain".into() } else { kind };
         let html = is_page(&kind, body);
         let of = |name: &str| headers.iter().find(|h| h.0.eq_ignore_ascii_case(name));
@@ -1262,10 +1294,15 @@ impl Broker {
             made = stand_in(&kind, url, body);
             made.as_bytes()
         };
+        // The way back to a source is by its own address.
+        let shown = match is_text {
+            true => format!("{SOURCE}{url}"),
+            false => url.to_string(),
+        };
         // What is no address at all is shown as one that leads nowhere.
-        let (url, shown) = match kobo_web_document::Url::parse(url) {
-            Ok(_) => (url, url),
-            Err(_) => (NOWHERE, url),
+        let url = match kobo_web_document::Url::parse(url) {
+            Ok(_) => url,
+            Err(_) => NOWHERE,
         };
         let Ok(document) = kobo_web_document::Url::parse(url) else {
             return;
@@ -1324,6 +1361,7 @@ impl Broker {
             origin: Url::parse(url, None).map_or(String::new(), |u| u.origin()),
             owner: Owner::at(url),
             url: document,
+            reads: HashSet::new(),
         };
         self.pages.insert(page, (tab, p));
         let cookies = self.cookies_for(page);
@@ -1668,11 +1706,17 @@ impl Broker {
                             break;
                         }
                     }
+                    if let (true, false, Some((_, p))) =
+                        (allowed, session, self.pages.get_mut(&page))
+                    {
+                        p.reads.insert(origin);
+                    }
                 } else if allowed {
                     if !session {
                         self.unwritten.insert(origin.clone());
                     }
-                    let of = kept.entry(origin).or_default();
+                    let of = kept.entry(origin.clone()).or_default();
+                    let mut is_done = true;
                     match m.fields.len() {
                         2 => of.clear(),
                         3 => _ = of.remove(m.bytes(2)),
@@ -1681,9 +1725,25 @@ impl Broker {
                             let old = old.unwrap_or(0);
                             let has: usize = of.iter().map(|(k, v)| k.len() + v.len()).sum();
                             let has = has - old;
-                            if has + m.bytes(2).len() + m.bytes(3).len() <= MOST_KEPT {
+                            is_done = has + m.bytes(2).len() + m.bytes(3).len() <= MOST_KEPT;
+                            if is_done {
                                 of.insert(m.bytes(2).into(), m.bytes(3).into());
                             }
+                        }
+                    }
+                    if is_done && !session {
+                        let mut news = Msg::new(b'Y', 0).with(&*origin).with(p.url.to_string());
+                        news.fields.extend(m.fields.into_iter().skip(2).take(2));
+                        // To nobody but those who may read it themselves.
+                        let others = self.pages.iter().filter(|(n, (_, p))| {
+                            **n != page && (p.origin == origin || p.reads.contains(&origin))
+                        });
+                        for (_, (tab, p)) in others {
+                            let news = Msg {
+                                tab: *tab,
+                                ..news.clone()
+                            };
+                            let _ = p.to.send(news);
                         }
                     }
                 }
@@ -1691,8 +1751,10 @@ impl Broker {
             // What the window shows of it. The number of the tab is ours.
             b'F' | b'f' | b'i' | b'g' | b'T' | b'L' | b'O' | b'A' | b'C' | b'V' | b'E' | b'B'
             | b'M' | b'n' | b'I' | b'z' | b'=' | b'!' | b'w' => {
-                let is_front = self.tabs.get(&tab).is_some_and(|t| t.page == Some(page));
-                if is_front {
+                let t = self.tabs.get(&tab).filter(|t| t.page == Some(page));
+                // While another page is on its way the window waits for that.
+                let waits = |t: &Tab| m.kind == b'L' && t.next != page;
+                if t.is_some_and(|t| !waits(t)) {
                     tell(&Msg { tab, ..m });
                 }
             }
@@ -1715,7 +1777,7 @@ impl Broker {
                     self.counter += 1;
                     let next = self.counter;
                     self.tabs.entry(tab).or_default().next = next;
-                    self.call_off(|f| f.tab == tab && f.id == DOCUMENT);
+                    self.changes_its_mind(tab);
                     let head = vec![
                         ("content-type".into(), "text/html; charset=utf-8".into()),
                         (READER.into(), "1".into()),
@@ -1872,7 +1934,7 @@ impl Broker {
         if let Some(article) = article {
             self.end(article);
         }
-        self.call_off(|f| f.tab == tab && f.id == DOCUMENT);
+        self.changes_its_mind(tab);
         let Some((_, p)) = self.pages.get(&page) else {
             return;
         };
@@ -2175,6 +2237,7 @@ mod tests {
                 origin: "https://front.example".into(),
                 owner: Owner::at(url),
                 url: kobo_web_document::Url::parse(url).unwrap(),
+                reads: HashSet::new(),
             };
             b.pages.insert(page, (tab, p));
             b.tabs.entry(tab).or_default().page = Some(page);
@@ -2649,5 +2712,118 @@ mod tests {
         b.page(1, Msg::new(b'~', 1).num(1).with("<p>text").with(url));
         b.close(1);
         assert_eq!(b.pages.len(), 1);
+    }
+
+    /// An answer to what was asked for first since the last look.
+    fn answers(b: &mut Broker, net: &std::sync::mpsc::Receiver<Msg>, status: u16, more: &[&str]) {
+        let number = sent(net).0[0].0;
+        let m = Msg::new(b'H', 0).num(number).num(0).num(status);
+        b.answer(more.iter().fold(m, |m, &f| m.with(f)));
+    }
+    /// What the window was told since this was asked last.
+    fn window_heard() -> Vec<Msg> {
+        super::TOLD.with(|t| std::mem::take(&mut *t.borrow_mut()))
+    }
+
+    #[test]
+    fn an_answer_without_content_leaves_the_page_as_it_is() {
+        for status in [204, 205] {
+            for head in [&[""][..], &["", "content-type", "text/html"]] {
+                let (mut b, net) = broker();
+                b.window(Msg::new(b'o', 1).with("https://front.example/kept"));
+                window_heard();
+                answers(&mut b, &net, status, head);
+                assert_eq!((b.tabs[&1].page, b.tabs[&1].next), (Some(1), 1));
+                let heard: Vec<_> = window_heard().iter().map(|m| (m.kind, m.text(0))).collect();
+                assert_eq!(heard, [(b'L', "0".to_string())]);
+            }
+        }
+    }
+    #[test]
+    fn a_page_goes_on_coming_while_a_link_in_it_turns_out_to_be_a_file() {
+        let (mut b, net) = broker();
+        let hears = comes(&mut b);
+        b.window(Msg::new(b'o', 1).with("https://front.example/file"));
+        let file = ["hello", "content-disposition", "attachment; filename=f.txt"];
+        let (requests, off) = sent(&net);
+        assert_eq!(off, []);
+        window_heard();
+        let m = Msg::new(b'H', 0).num(requests[0].0).num(0).num(200);
+        b.answer(file.iter().fold(m, |m, &f| m.with(f)));
+        // The window goes on waiting for the rest of the page.
+        let last = window_heard().pop().map(|m| (m.kind, m.text(0)));
+        assert_eq!(last, Some((b'L', "1".to_string())));
+        b.answer(Msg::new(MORE, 0).num(7).with("<p>rest"));
+        b.answer(Msg::new(END, 0).num(7));
+        let kinds: Vec<u8> = hears.try_iter().map(|m| m.kind).collect();
+        assert_eq!(kinds, [MORE, END]);
+    }
+    #[test]
+    fn a_page_that_comes_ends_what_was_still_coming_of_the_one_before() {
+        let (mut b, net) = broker();
+        let _hears = comes(&mut b);
+        b.window(Msg::new(b'o', 1).with("https://front.example/next"));
+        let number = sent(&net).0[0].0;
+        let m = Msg::new(b'H', 0).num(number).num(0).num(200);
+        b.answer(m.with("<p>next").with("content-type").with("text/html"));
+        assert_eq!(sent(&net).1, [7]);
+        assert_ne!(b.tabs[&1].page, Some(1));
+        b.close(1);
+    }
+    #[test]
+    fn the_window_is_told_when_a_page_breaks_off_but_not_when_it_ends() {
+        for (why, is_told) in [("connection reset", true), ("", false)] {
+            let (mut b, _net) = broker();
+            let _hears = comes(&mut b);
+            window_heard();
+            let end = Msg::new(END, 0).num(7);
+            b.answer(if is_told { end.with(why) } else { end });
+            assert_eq!(window_heard().iter().any(|m| m.kind == b'%'), is_told);
+        }
+    }
+    #[test]
+    fn a_page_may_still_be_offered_a_password_after_loading_was_stopped() {
+        let (mut b, _net) = broker();
+        b.tabs.get_mut(&1).unwrap().next = 1;
+        b.pages.get_mut(&1).unwrap().1.logins = true;
+        b.window(Msg::new(b'o', 1).with("https://front.example/next"));
+        assert!(b.login_page(1, 1).is_none(), "another page is on its way");
+        b.window(Msg::new(b'X', 1));
+        assert!(b.login_page(1, 1).is_some());
+    }
+    #[test]
+    fn what_a_site_keeps_is_told_to_its_other_pages_and_to_no_one_else() {
+        let (mut b, _net) = broker();
+        let hears = told(&mut b);
+        let origin = "https://front.example";
+        let put = Msg::new(b'Y', 0).num(0).with(origin);
+        b.page(2, put.clone().with([0, 65]).with([0, 66]));
+        b.page(2, put.clone().with([0, 65]));
+        b.page(2, put.clone());
+        // A session is that of its tab alone.
+        b.page(2, Msg::new(b'Y', 0).num(1).with(origin).with([0, 65]));
+        // What it changed itself it knows.
+        b.page(1, put.clone().with([0, 67]).with([0, 68]));
+        let all: Vec<_> = hears.try_iter().map(|m| (m.kind, m.fields.len())).collect();
+        assert_eq!(all, [(b'Y', 4), (b'Y', 3), (b'Y', 2)]);
+
+        b.pages.get_mut(&1).unwrap().1.origin = "https://else.example".into();
+        b.page(2, put.with([0, 65]).with([0, 66]));
+        assert_eq!(hears.try_iter().count(), 0);
+
+        b.window(Msg::new(b'c', 0));
+        let all: Vec<_> = hears.try_iter().map(|m| (m.kind, m.fields.len())).collect();
+        assert_eq!(all, [(b'@', 1), (b'Y', 0)]);
+    }
+    #[test]
+    fn the_source_of_a_page_keeps_its_own_address() {
+        let (mut b, net) = broker();
+        let url = "view-source:https://front.example/page";
+        b.window(Msg::new(b'o', 1).with(url));
+        window_heard();
+        answers(&mut b, &net, 200, &["<p>text", "content-type", "text/html"]);
+        b.close(1);
+        let shown = window_heard().into_iter().find(|m| m.kind == b'D');
+        assert_eq!(shown.map(|m| m.text(0)).as_deref(), Some(url));
     }
 }
