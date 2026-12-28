@@ -178,6 +178,8 @@ pub struct Pictures {
     jobs: u64,
     /// Pixels have come from a helper since the last screen was put together.
     is_ready: bool,
+    /// Those that the last screen went without because a helper has them.
+    awaited: Vec<Key>,
     /// See `Means`.
     room_files: usize,
     room_kept: usize,
@@ -215,6 +217,7 @@ impl Default for Pictures {
             under_way: HashMap::new(),
             jobs: 0,
             is_ready: false,
+            awaited: Vec::new(),
             room_files: FILES,
             room_kept: PIXELS,
             room_most: MOST,
@@ -657,12 +660,16 @@ impl Pictures {
         if self.helpers.is_none() || order.pixels < SMALL {
             return self.make(order);
         }
-        let bytes = self.is_to_begin(&order)?;
+        let Some(bytes) = self.is_to_begin(&order) else {
+            self.awaited.push(order.key);
+            return None;
+        };
         self.make_room(bytes)?;
-        match self.begin(&order, bytes, true) {
-            true => None,
-            false => self.make(order),
+        if !self.begin(&order, bytes, true) {
+            return self.make(order);
         }
+        self.awaited.push(order.key);
+        None
     }
     /// How many bytes a picture will have, unless a helper has it already.
     fn is_to_begin(&self, order: &Order) -> Option<usize> {
@@ -825,6 +832,7 @@ pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f
     let p = pictures(vm);
     p.take_done(false);
     p.is_ready = false;
+    p.awaited.clear();
     let mut wanted = Vec::new();
     for s in sources.iter().filter(|s| is_seen(s)) {
         let list = if s.fixed { &mut *fixed } else { &mut *items };
@@ -872,6 +880,13 @@ pub fn made(vm: &mut Vm) -> (bool, usize) {
     let all = (p.is_ready, p.under_way.len());
     tell_lost(vm);
     all
+}
+/// Whether helpers still make one that the last screen went without.
+pub fn is_awaited(vm: &mut Vm) -> bool {
+    let p = pictures(vm);
+    p.take_done(false);
+    let mut all = p.under_way.values();
+    all.any(|w| p.awaited.contains(&w.0))
 }
 /// Whether a scene that was just made is the one that was developed before,
 /// whatever pixels that one has got since.
@@ -1271,8 +1286,10 @@ mod tests {
         p.develop(&mut s, 0.0, 635.0);
         assert_eq!(numbers(&s), []);
         assert_eq!(p.developed().1, 3);
+        assert!(p.awaits_pictures());
         (0..3).for_each(|_| told.recv_timeout(LONG).expect("it is told"));
         assert_eq!(p.developed(), (true, 0));
+        assert!(!p.awaits_pictures());
         p.develop(&mut s, 0.0, 635.0);
         assert_eq!(numbers(&s), [1, 2, 3]);
         assert_eq!(p.developed(), (false, 0));

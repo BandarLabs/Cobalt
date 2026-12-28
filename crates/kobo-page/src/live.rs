@@ -1308,6 +1308,10 @@ impl LivePage {
     pub fn developed(&mut self) -> (bool, usize) {
         crate::scene::pictures::made(&mut self.vm)
     }
+    /// Whether one of those is seen on that screen. The others are made ahead.
+    pub fn awaits_pictures(&mut self) -> bool {
+        crate::scene::pictures::is_awaited(&mut self.vm)
+    }
     /// Whether pictures have come that the last scene does not have, and how
     /// many it still waits for.
     pub fn pictures(&mut self) -> (bool, usize) {
