@@ -78,7 +78,9 @@ impl Write for Stream {
 
 pub struct Call {
     pub server: String,
-    pub suite: PathBuf,
+    /// Where the public checks are. Without them the server is one that answers
+    /// for all addresses itself.
+    pub suite: Option<PathBuf>,
     pub id: u64,
     pub request: Request,
     pub jar: Arc<Mutex<Jar>>,
@@ -129,6 +131,11 @@ impl Call {
         Err("too many redirects".into())
     }
     fn connect(&self, url: &Url) -> Result<Stream, String> {
+        let Some(suite) = &self.suite else {
+            let c = TcpStream::connect(&self.server).map_err(|e| e.to_string())?;
+            *self.line.lock().expect("no thread panics") = c.try_clone().ok();
+            return Ok(Stream::Open(c));
+        };
         let is_safe = is_safe_port(url.port).ok_or("nobody listens there")?;
         if is_safe != (url.scheme == "https") {
             return Err("the server speaks otherwise at this port".into());
@@ -141,7 +148,7 @@ impl Call {
         }
         let name = url.hostname().trim_end_matches('.').to_string();
         let name = ServerName::try_from(name).map_err(|e| e.to_string())?;
-        let safe = ClientConnection::new(trust(&self.suite)?, name).map_err(|e| e.to_string())?;
+        let safe = ClientConnection::new(trust(suite)?, name).map_err(|e| e.to_string())?;
         Ok(Stream::Safe(Box::new(StreamOwned::new(safe, c))))
     }
     fn send(&self, url: &Url, why: &Why) -> Result<Stream, String> {
