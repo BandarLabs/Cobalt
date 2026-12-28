@@ -440,7 +440,9 @@ const FILL: &str = "var l = []; for (;;) l.push({ a: [1, 2, 3], b: 'x' + l.lengt
 fn a_worker_that_fills_the_heap_ends_with_an_error_and_the_page_goes_on() {
     let page = format!("{LISTEN} setTimeout(() => console.log('still here'), 50)");
     let (mut p, _) = start(small(), &page, &[("w.js", FILL)]);
-    let all = said(&mut p);
+    // Which of the two comes first depends on how fast the heap fills.
+    let mut all = said(&mut p);
+    all.sort_unstable();
     assert_eq!(
         all,
         [
