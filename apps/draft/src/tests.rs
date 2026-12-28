@@ -315,7 +315,7 @@ fn a_connected_keyboard_writes_on_the_page_and_puts_the_drawn_keys_away() {
     reader.keys("Nobody looked up");
     assert_eq!(reader.prose(), [format!("Nobody looked up{CARET}")]);
     assert!(!reader.has_keys(), "the keys gave their room to the page");
-    assert!(reader.says("0 words"), "the count waits for the paragraph");
+    assert!(reader.says("3 words"));
     reader.keys(".\n");
     assert!(reader.says("3 words"));
     reader.keys("She had meant to leave a note.");
@@ -341,6 +341,21 @@ fn a_connected_keyboard_writes_on_the_page_and_puts_the_drawn_keys_away() {
 }
 
 #[test]
+fn the_footer_counts_from_the_first_letter_until_the_word_is_erased() {
+    let mut reader = Reader::new();
+    reader.keys("One.\nT");
+    assert!(reader.says("2 words"));
+    reader.keys("wo  ");
+    assert!(reader.says("2 words"));
+    reader.key(KeyPress::plain(Key::Character('a')));
+    assert!(reader.says("3 words"));
+    reader.key(KeyPress::plain(Key::Backspace));
+    assert!(reader.says("2 words"));
+    reader.key(KeyPress::plain(Key::Backspace));
+    assert!(reader.says("2 words"));
+}
+
+#[test]
 fn the_keys_on_the_panel_write_the_same_page_and_stay_where_they_are() {
     let mut reader = Reader::new();
     // q, shift then w, space, the key that rubs out, and Enter.
@@ -356,6 +371,7 @@ fn the_keys_on_the_panel_write_the_same_page_and_stay_where_they_are() {
     reader.assert_fits("typed on the panel");
     reader.tap(KEYS);
     assert!(!reader.has_keys());
+    assert!(reader.says("1 word"));
     assert!(reader.says("Show keys"));
     reader.tap(KEYS);
     assert!(reader.has_keys());
@@ -516,6 +532,52 @@ fn every_word_typed_is_on_exactly_one_page() {
         read.split_whitespace().collect::<Vec<_>>(),
         written.split_whitespace().collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn an_arrow_turns_a_page_and_stops_at_either_end() {
+    for (back, on) in [(Key::Left, Key::Right), (Key::Up, Key::Down)] {
+        let mut reader = Reader::new();
+        while reader.pages() < 3 {
+            reader.write(SENTENCE);
+        }
+        let last = reader.prose();
+        reader.key(KeyPress::plain(on));
+        assert_eq!(reader.prose(), last, "{on:?} past the last page");
+
+        let mut pages = vec![last];
+        for _ in 1..3 {
+            reader.key(KeyPress::plain(back));
+            assert_ne!(Some(&reader.prose()), pages.last(), "{back:?}");
+            pages.push(reader.prose());
+        }
+        reader.key(KeyPress::plain(back));
+        assert_eq!(
+            Some(&reader.prose()),
+            pages.last(),
+            "{back:?} before the first"
+        );
+
+        // With another key held it is a shortcut, and the page stays.
+        let shortcut = KeyPress {
+            modifiers: KeyModifiers {
+                command: true,
+                ..KeyModifiers::NONE
+            },
+            ..KeyPress::plain(on)
+        };
+        reader.key(shortcut);
+        assert_eq!(
+            Some(&reader.prose()),
+            pages.last(),
+            "a shortcut with {on:?}"
+        );
+
+        while let Some(page) = pages.pop() {
+            assert_eq!(reader.prose(), page, "{on:?}");
+            reader.key(KeyPress::plain(on));
+        }
+    }
 }
 
 #[test]

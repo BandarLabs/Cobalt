@@ -197,7 +197,10 @@ pub fn candidates(path: &Path) -> Vec<Companion> {
             Some("apkg" | "colpkg") => &[Companion::Flashcards],
             // `.kepub.epub` ends in `.epub` too, and goes the same way: Books
             // lists it and the Kobo's own reader opens it.
-            Some("epub" | "txt" | "html" | "htm" | "xhtml") => &[Companion::Books],
+            Some(
+                "epub" | "txt" | "html" | "htm" | "xhtml" | "mp3" | "m4b" | "m4a" | "ogg" | "oga"
+                | "opus" | "flac" | "wav" | "mp3z",
+            ) => &[Companion::Books],
             Some("md" | "markdown") => &[Companion::Vault],
             Some("pdf") => &PDF,
             _ => &[],
@@ -410,6 +413,8 @@ mod tests {
     #[test]
     fn a_book_or_a_plain_document_goes_to_books_and_fanshelf_no_longer_claims_it() {
         for name in [
+            "Seaside.MP3",
+            "Story.m4b",
             "novel.epub",
             "Novel.EPUB",
             "purchase.kepub.epub",

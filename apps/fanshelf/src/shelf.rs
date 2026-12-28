@@ -134,43 +134,18 @@ impl Fanshelf {
             screen = screen.banner(BannerLevel::Info, message);
         }
         if let Some((index, page)) = self.resume() {
-            screen = screen
-                .section_with_value("Continue reading", format!("Page {page}"))
-                .primary_button(
-                    "resume",
-                    context.one_line_row(&self.works[index].title, false),
-                );
+            screen = screen.rows([(
+                "resume",
+                context.one_line_row(&self.works[index].title, false),
+                format!("Resume on page {page}"),
+                Glyph::Book,
+            )]);
         }
-        // Measure just the buttons. A two-part Continue reading section
-        // or a wrapped notification should never force another row.
-        let actions = [
+        screen = screen.action_bar([
             ("follow", "Tags"),
             ("updates", "Updates"),
             ("manage", "Manage"),
-        ];
-        let compact = |bar: ScreenBuilder| {
-            bar.band(
-                kobo_sdk::BandAlign::Middle,
-                actions.map(|(key, label)| {
-                    (kobo_sdk::SlotWidth::Fill, move |slot: ScreenBuilder| {
-                        slot.inline_action(key, label)
-                    })
-                }),
-            )
-        };
-        let wrap = compact(ScreenBuilder::new("fs-actions"))
-            .build()
-            .layout_for(&context.metrics())
-            .nodes
-            .iter()
-            .any(|node| node.text_lines.len() > 1);
-        screen = if wrap {
-            screen
-                .button("follow", "Tags")
-                .buttons([("updates", "Updates"), ("manage", "Manage")])
-        } else {
-            compact(screen)
-        };
+        ]);
         if let Some(offline) = self.offline_line().filter(|_| !self.filtered()) {
             screen = screen.secondary(offline);
         }

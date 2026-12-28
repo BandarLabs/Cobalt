@@ -26,6 +26,7 @@ mod browser;
 mod deck;
 mod hooks;
 mod http;
+mod mirror;
 mod server;
 mod state;
 
@@ -78,6 +79,11 @@ fn main() -> ExitCode {
             {
                 println!("{USAGE}");
                 Ok(())
+            }
+            // Not in the usage: `kobo clip` runs it to load a page in Chrome
+            // when Export to Reader in Browse asked this computer for a book.
+            ("--read-page", [address, flag, out]) if flag == "--out" => {
+                browser::read_page(address, std::path::Path::new(out))
             }
             ("init", extra) => state::init(extra),
             ("run", []) => server::run(),

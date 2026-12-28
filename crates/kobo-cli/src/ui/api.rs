@@ -23,6 +23,9 @@ use kobo_app_store::Ed25519PublicKey;
 use kobo_protocol::DeviceError;
 use serde_json::{json, Value};
 
+mod anki;
+mod panels;
+
 use super::arrival;
 use super::companions;
 use super::http::{Malformed, Response};
@@ -56,6 +59,71 @@ pub const GOODBYE: &str = "/api/goodbye";
 /// new one to the test.
 pub const ROUTES: &[Route] = &[
     Route {
+        method: "POST",
+        path: "/api/anki/downloads",
+        handle: anki::change,
+    },
+    Route {
+        method: "GET",
+        path: "/logo.svg",
+        handle: page::logo,
+    },
+    Route {
+        method: "GET",
+        path: "/literata.woff",
+        handle: page::literata,
+    },
+    Route {
+        method: "GET",
+        path: "/atkinson.woff",
+        handle: page::atkinson,
+    },
+    Route {
+        method: "GET",
+        path: "/atkinson-bold.woff",
+        handle: page::atkinson_bold,
+    },
+    Route {
+        method: "GET",
+        path: "/font-licenses.txt",
+        handle: page::font_licenses,
+    },
+    Route {
+        method: "GET",
+        path: "/api/commands",
+        handle: panels::commands,
+    },
+    Route {
+        method: "GET",
+        path: "/recording.mjs",
+        handle: page::recording,
+    },
+    Route {
+        method: "GET",
+        path: "/panels.mjs",
+        handle: page::panels,
+    },
+    Route {
+        method: "GET",
+        path: "/api/accounts",
+        handle: panels::accounts,
+    },
+    Route {
+        method: "POST",
+        path: "/api/deck",
+        handle: panels::deck,
+    },
+    Route {
+        method: "POST",
+        path: "/api/panels/file",
+        handle: panels::file,
+    },
+    Route {
+        method: "POST",
+        path: "/api/panels/run",
+        handle: panels::run,
+    },
+    Route {
         method: "GET",
         path: "/",
         handle: page::index,
@@ -79,6 +147,11 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/path.mjs",
         handle: page::path,
+    },
+    Route {
+        method: "POST",
+        path: "/api/service",
+        handle: super::daemon::control,
     },
     Route {
         method: "GET",
@@ -124,6 +197,16 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/api/reader/find",
         handle: find_reader,
+    },
+    Route {
+        method: "POST",
+        path: "/api/readers/pair",
+        handle: pair_reader,
+    },
+    Route {
+        method: "POST",
+        path: "/api/reader/restore",
+        handle: restore_reader,
     },
     Route {
         method: "POST",
@@ -287,6 +370,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/api/app/file",
+        handle: companions::file,
+    },
+    Route {
+        method: "POST",
         path: "/api/drop",
         handle: companions::new_drop,
     },
@@ -309,6 +397,11 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/api/job",
         handle: job,
+    },
+    Route {
+        method: "POST",
+        path: "/api/job/stop",
+        handle: stop_job,
     },
     Route {
         method: "POST",
@@ -395,6 +488,8 @@ pub struct Machine {
     pub host: Host,
     /// What `kobo report` writes, without paths.
     pub report: Report,
+    /// Optional suggestions for Anki packages downloaded since opt-in.
+    pub anki: Mutex<anki::Watch>,
     /// Files received and not yet sent.
     pub uploads: Mutex<Uploads>,
     /// Held while a file is arriving, so that one arrives at a time. Without
@@ -474,6 +569,9 @@ impl Machine {
         };
         let shopfront = Shopfront::bundled()?;
         let pictures = Pictures::open(Pictures::folder_here(), shopfront.pictures());
+        let home = kobo_abi::home_directory().unwrap_or_default();
+        let config = delivery::config_root();
+        let anki = Mutex::new(anki::Watch::start(&home, &config));
         Ok(Self {
             program,
             readers,
@@ -491,12 +589,13 @@ impl Machine {
             attached: Box::new(surroundings::kobos_attached),
             network: Box::new(|| crate::connect::local_subnet().is_some()),
             locate: Box::new(readers::find_all),
-            home: kobo_abi::home_directory().unwrap_or_default(),
-            config: delivery::config_root(),
+            home,
+            config,
             backups: crate::backup::root()?,
             agent: queue::Agent::here(),
             host: Box::new(crate::installed_host),
             report: Box::new(|| crate::report::build(false)),
+            anki,
             uploads: Mutex::default(),
             receiving: Mutex::default(),
             store: Mutex::default(),
@@ -536,7 +635,7 @@ fn release_here(named: Option<&Path>) -> Result<String, String> {
         .or_else(crate::managed_release_directory)
     else {
         return Err(if cfg!(windows) {
-            "Use the browser installer to set up your Kobo on Windows. https://bandarlabs.github.io/Cobalt/install/".to_owned()
+            "This Windows companion has no verified device release. Follow the Windows setup instructions to prepare the release and link this computer: https://github.com/BandarLabs/Cobalt/blob/main/docs/WINDOWS.md#link-a-kobo-installed-from-the-browser".to_owned()
         } else {
             "The Kobo installer is missing. Reinstall Cobalt from https://bandarlabs.github.io/Cobalt/ and reopen the app.".to_owned()
         });
@@ -952,6 +1051,7 @@ fn state(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
         .collect();
     Response::ok(&json!({
         "api": API,
+        "daemon": shared.daemon.load(std::sync::atomic::Ordering::SeqCst),
         "computer": {
             "kobo": env!("CARGO_PKG_VERSION"),
             "os": if cfg!(target_os = "macos") {
@@ -964,6 +1064,8 @@ fn state(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
             "release": machine.release.as_ref().ok(),
             "release_problem": machine.release.as_ref().err(),
             "ejects": cfg!(target_os = "macos"),
+            "convert_pdf": crate::pdf::extraction_helper(&machine.program).is_some(),
+            "mirror_ocr": cfg!(all(target_os = "macos", target_arch = "aarch64")),
             "upload_limit": shared.limits.upload,
             "network": (machine.network)(),
             "update": (machine.host)().map(|host| json!({
@@ -1128,6 +1230,94 @@ fn find_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         None,
         || {},
     )
+}
+
+/// Pair only the address the owner confirmed. Discovery belongs to Find Readers.
+fn pair_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let name = text(&body, "name").unwrap_or_default();
+    if let Some(problem) = arrival::name_problem(name) {
+        return bad(problem);
+    }
+    let Some(address) = text(&body, "address")
+        .and_then(|value| value.parse::<std::net::Ipv4Addr>().ok())
+        .filter(|ip| {
+            ip.is_private()
+                || ip.is_link_local()
+                || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]))
+        })
+    else {
+        return bad("Enter the Kobo’s local Wi-Fi or Tailscale IPv4 address.");
+    };
+    if body["confirmed"] != true {
+        return bad("Confirm the reader name and address first.");
+    }
+    start_command(
+        shared,
+        Kind::Reader,
+        "Saving a reader",
+        None,
+        vec![
+            "pair".into(),
+            name.into(),
+            "--device".into(),
+            address.to_string(),
+        ],
+        None,
+        || {},
+    )
+}
+
+/// The owner can preview a specific backup on either transport. Never
+/// accept the CLI's option to skip making a safety copy.
+fn restore_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let mut line = vec!["restore".to_owned(), "--non-interactive".into()];
+    let (option, title) = match text(&body, "action") {
+        Some("preview") => ("--dry-run", "Previewing restore"),
+        Some("restore") if body["confirmed"] == true => ("--yes", "Restoring backup"),
+        _ => return bad("Choose Preview or confirm the restore."),
+    };
+    line.push(option.to_owned());
+    if body.get("folder").is_some_and(|value| !value.is_string()) {
+        return bad("Choose a backup folder or leave it blank for the latest backup.");
+    }
+    if let Some(folder) = text(&body, "folder").filter(|value| !value.is_empty()) {
+        let path = match companions::owner_folder(folder) {
+            Ok(path) => path,
+            Err(refusal) => return refusal,
+        };
+        line.extend(["--from".into(), path.display().to_string()]);
+    }
+    let (kind, volume) = match (text(&body, "volume"), text(&body, "reader")) {
+        (Some(mount), None) => {
+            let reader = match named_reader(shared, Some(mount)) {
+                Ok(reader) => reader,
+                Err(refusal) => return refusal,
+            };
+            if let Err(refusal) = card_takes_writes(shared, &reader) {
+                return refusal;
+            }
+            line.extend(["--volume".into(), reader.volume.display().to_string()]);
+            (Kind::Reader, Some(reader.volume))
+        }
+        (None, Some(name)) if !name.is_empty() => {
+            let name = match reader_named(&shared.machine, Some(name), false) {
+                Ok(name) => name,
+                Err(refusal) => return refusal,
+            };
+            line.extend(["--reader".into(), name]);
+            (Kind::Send, None)
+        }
+        _ => return bad("Select one saved or mounted reader."),
+    };
+    start_command(shared, kind, title, volume.as_deref(), line, None, || {})
 }
 
 /// `POST /api/readers/find`: looks for every saved reader on this Wi-Fi.
@@ -1451,6 +1641,7 @@ fn install_each(
     ids: &[String],
     job: &jobs::Job,
 ) -> Finish {
+    job.identify("apps");
     let failed = Finish {
         ok: false,
         code: None,
@@ -1796,7 +1987,7 @@ fn set_background(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 /// a leading dot would hide the file, so neither survives. The extension is
 /// kept whole when the rest is shortened, because the extension is how the
 /// file is matched to the app that opens it.
-fn safe_name(offered: &str) -> String {
+pub(super) fn safe_name(offered: &str) -> String {
     let last = offered.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = last
         .chars()
@@ -1850,11 +2041,36 @@ fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(received) => received,
         Err(refusal) => return refusal,
     };
+    offer_upload(machine, upload, bytes)
+}
+
+fn can_convert_pdf(machine: &Machine, name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        && crate::pdf::extraction_helper(&machine.program).is_some()
+}
+
+fn offer_upload(machine: &Machine, upload: Upload, bytes: u64) -> Response {
     let mut answer = json!({ "upload": upload.id, "name": upload.name, "bytes": bytes });
     match detect::choose(&detect::candidates(&upload.folder.join(&upload.name)), None) {
-        Ok(companion) => answer["app"] = companion_json(companion),
+        Ok(companion) => {
+            answer["app"] = companion_json(companion);
+            if companion == Companion::Books
+                && kobo_policy::audio_library::Kind::from_name(&upload.name).is_some()
+            {
+                answer["app"]["title"] = json!("Audiobooks");
+                answer["app"]["purpose"] = json!("audio files to listen to");
+            }
+            if companion == Companion::Flashcards
+                && crate::flashcards::replaces_every_deck(&upload.name)
+            {
+                answer["app"]["replaces"] = json!("collection of decks");
+            }
+        }
         Err(detect::ChooseError::Ambiguous(offered)) => {
             answer["choices"] = offered.into_iter().map(companion_json).collect();
+            answer["can_convert"] = json!(can_convert_pdf(machine, &upload.name));
         }
         Err(detect::ChooseError::Message(why)) => {
             let _ = fs::remove_dir_all(&upload.folder);
@@ -1875,6 +2091,14 @@ fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 /// was. The caller holds `receiving`, so one file arrives at a time.
 fn receive(machine: &Machine, request: &mut Request<'_>) -> Result<(Upload, u64), Response> {
     let name = safe_name(&request.head.query("name").unwrap_or_default());
+    store_upload(machine, name, |file| request.save(file))
+}
+
+fn store_upload(
+    machine: &Machine,
+    name: String,
+    save: impl FnOnce(&mut fs::File) -> Result<u64, Malformed>,
+) -> Result<(Upload, u64), Response> {
     let id = {
         let Ok(mut uploads) = machine.uploads.lock() else {
             return Err(failed("the received files could not be listed"));
@@ -1886,7 +2110,7 @@ fn receive(machine: &Machine, request: &mut Request<'_>) -> Result<(Upload, u64)
     let received = fs::create_dir_all(&folder)
         .and_then(|()| fs::File::create(folder.join(&name)))
         .map_err(|_| Malformed::Incomplete)
-        .and_then(|mut file| request.save(&mut file));
+        .and_then(|mut file| save(&mut file));
     match received {
         Ok(bytes) => Ok((Upload { id, folder, name }, bytes)),
         Err(why) => {
@@ -1952,6 +2176,54 @@ fn reader_flags(machine: &Machine, body: &Value) -> Result<Vec<String>, Response
     Ok(vec!["--reader".to_owned(), name.to_owned()])
 }
 
+/// Optional file and article delivery flags default to immediate sending
+/// for existing clients. Refuse invalid options instead of silently sending now.
+fn send_flag(body: &Value, key: &str) -> Result<bool, Response> {
+    match body.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(bad("Choose whether to enable this sending option.")),
+    }
+}
+
+fn book_options(machine: &Machine, body: &Value, upload: &Upload) -> Result<Vec<String>, Response> {
+    let later = send_flag(body, "later")?;
+    let convert = send_flag(body, "as_epub")?;
+    let resend = send_flag(body, "resend")?;
+    if resend && later {
+        return Err(bad("Choose Send to check the reader again."));
+    }
+    if !later && !convert && !resend {
+        return Ok(Vec::new());
+    }
+
+    let choices = detect::candidates(&upload.folder.join(&upload.name));
+    if !choices.contains(&Companion::Books)
+        || text(body, "to").is_some_and(|app| app != "books")
+        || (choices.len() > 1 && text(body, "to").is_none())
+        || body["replace"] == true
+    {
+        return Err(bad("Choose Books to use these sending options."));
+    }
+
+    let mut flags = Vec::new();
+    if convert {
+        if !can_convert_pdf(machine, &upload.name) {
+            return Err(bad(
+                "Choose a PDF and install Cobalt for Mac to convert it.",
+            ));
+        }
+        flags.push("--as-epub".to_owned());
+    }
+    if later {
+        flags.push("--later".to_owned());
+    }
+    if resend {
+        flags.push("--resend".to_owned());
+    }
+    Ok(flags)
+}
+
 /// `POST /api/send/start`: sends a received file with `kobo send`.
 ///
 /// The command runs in the file's own folder and is given the bare name, so
@@ -1989,6 +2261,17 @@ fn send_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(upload) => upload,
         Err(refusal) => return refusal,
     };
+    match book_options(machine, &body, &upload) {
+        Ok(options) => arguments.extend(options),
+        Err(refusal) => {
+            keep(machine, upload);
+            return refusal;
+        }
+    }
+    if crate::flashcards::replaces_every_deck(&upload.name) && body["replace"] != true {
+        keep(machine, upload);
+        return bad("Confirm replacing every deck on the reader first.");
+    }
     // The name lost any leading dash when the file was received, so it
     // cannot be read as an option wherever on the line it stands.
     arguments.insert(1, upload.name.clone());
@@ -2039,6 +2322,18 @@ fn send_address(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         return bad("Enter a web address that starts with http:// or https://.");
     };
     let mut arguments = vec!["clip".to_owned(), address.to_owned()];
+    match body.get("pictures") {
+        None => {}
+        Some(value) if value == "grey" => {}
+        Some(value) if value == "colour" => arguments.push("--colour".to_owned()),
+        Some(value) if value == "none" => arguments.push("--no-pictures".to_owned()),
+        Some(_) => return bad("Choose grey, colour or no pictures."),
+    }
+    match send_flag(&body, "later") {
+        Ok(true) => arguments.push("--later".to_owned()),
+        Ok(false) => {}
+        Err(refusal) => return refusal,
+    }
     match reader_flags(&shared.machine, &body) {
         Ok(flags) => arguments.extend(flags),
         Err(refusal) => return refusal,
@@ -2566,6 +2861,9 @@ fn connect_account(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response 
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
+    if text(&body, "app") == Some("readlater") {
+        return panels::wallabag(shared, &body);
+    }
     let Some(account) = text(&body, "app").and_then(|app| {
         crate::account::ACCOUNTS
             .iter()
@@ -2614,10 +2912,24 @@ fn connect_account(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response 
         Ok(flags) => arguments.extend(flags),
         Err(refusal) => return refusal,
     }
-    let (program, input) = (shared.machine.program.clone(), token.to_owned());
+    with_input(
+        shared,
+        &format!("Connecting {}", account.title),
+        arguments,
+        token.to_owned(),
+    )
+}
+
+fn with_input(
+    shared: &Arc<Shared>,
+    title: &str,
+    arguments: Vec<String>,
+    input: String,
+) -> Response {
+    let program = shared.machine.program.clone();
     let started = shared.jobs.start(
         Kind::Send,
-        &format!("Connecting {}", account.title),
+        title,
         None,
         move |job| jobs::run_child_given(&program, &arguments, None, Some(&input), job),
         || {},
@@ -2647,6 +2959,25 @@ fn job(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
             "not_found",
             "That job is not remembered any more.",
         ),
+    }
+}
+
+/// Stop a test question or resumable OCR download by its current job id.
+fn stop_job(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(id) = body["id"].as_u64() else {
+        return bad("Choose a running job.");
+    };
+    if shared.jobs.find(id).is_some_and(|job| job.request_stop()) {
+        Response::ok(&json!({ "stopping": true }))
+    } else {
+        conflict(
+            "not_stoppable",
+            "That job can’t be stopped or has finished.",
+        )
     }
 }
 

@@ -130,7 +130,7 @@ impl Birds {
             } else if let Some(notice) = self.notice {
                 screen
                     .splash(Some(Glyph::App), notice.title(), notice.detail())
-                    .buttons([(REFRESH, "Refresh")])
+                    .compact_primary(REFRESH, "Refresh")
                     .build()
             } else {
                 screen
@@ -141,7 +141,7 @@ impl Birds {
                     )
                     .section("On your computer")
                     .command("kobo birds listen --source http://localhost:8080")
-                    .buttons([(REFRESH, "Refresh")])
+                    .compact_primary(REFRESH, "Refresh")
                     .build()
             };
         };
@@ -196,7 +196,7 @@ impl Birds {
                     ),
                     None => overlay,
                 };
-                overlay.button(REFRESH, "Refresh")
+                overlay.compact_primary(REFRESH, "Refresh")
             });
         }
         // Fugleramme renders the names into the plate, so a bar across the top

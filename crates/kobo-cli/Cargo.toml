@@ -43,6 +43,8 @@ kobo-frame-host = { path = "../kobo-frame-host" }
 kobo-music-host = { path = "../kobo-music-host" }
 kobo-vault-host = { path = "../kobo-vault-host" }
 kobo-html = { path = "../kobo-html" }
+kobo-mirror-format = { path = "../kobo-mirror-format" }
+kobo-screen = { path = "../kobo-screen" }
 pulldown-cmark = { version = "0.13.4", default-features = false, features = ["html"] }
 kobo-profile = { path = "../kobo-profile" }
 kobo-protocol = { path = "../kobo-protocol" }

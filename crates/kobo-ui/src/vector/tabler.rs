@@ -115,6 +115,7 @@ pub(super) fn outline(glyph: Glyph) -> &'static [&'static [Cmd]] {
         Glyph::Keyboard => KEYBOARD,
         Glyph::Sunrise => SUNRISE,
         Glyph::Bell => BELL,
+        Glyph::Screens => SCREENS,
         // Board pieces, the keyboard keys and the puzzle grids are drawn in
         // `vector::shapes` rather than imported, for the reasons on `HAND_DRAWN`.
         Glyph::BlackDisc
@@ -2203,4 +2204,30 @@ static BELL: &[&[Cmd]] = &[
         Cmd::Cubic(569, 875, 625, 819, 625, 750),
         Cmd::Line(625, 708),
     ],
+];
+
+/// `devices` from Tabler Icons.
+static SCREENS: &[&[Cmd]] = &[
+    &[
+        Cmd::Move(542, 375),
+        Cmd::Cubic(542, 352, 560, 333, 583, 333),
+        Cmd::Line(833, 333),
+        Cmd::Cubic(856, 333, 875, 352, 875, 375),
+        Cmd::Line(875, 792),
+        Cmd::Cubic(875, 815, 856, 833, 833, 833),
+        Cmd::Line(583, 833),
+        Cmd::Cubic(560, 833, 542, 815, 542, 792),
+        Cmd::Line(542, 375),
+    ],
+    &[
+        Cmd::Move(750, 333),
+        Cmd::Line(750, 208),
+        Cmd::Cubic(750, 185, 731, 167, 708, 167),
+        Cmd::Line(167, 167),
+        Cmd::Cubic(144, 167, 125, 185, 125, 208),
+        Cmd::Line(125, 708),
+        Cmd::Cubic(125, 731, 144, 750, 167, 750),
+        Cmd::Line(542, 750),
+    ],
+    &[Cmd::Move(667, 375), Cmd::Line(750, 375)],
 ];

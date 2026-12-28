@@ -464,9 +464,11 @@ public struct PushOptions: Equatable, Sendable {
 /// The apps that have a panel in the window, in the order the sidebar
 /// lists them, and what each panel is called there.
 public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
+    case mirror
     case frame
     case musicstand
     case vault
+    case stash
     case flashcards
     case birds
     case paperterm
@@ -487,9 +489,11 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
 
     public var title: String {
         switch self {
+        case .mirror: return "Mirror"
         case .frame: return "Frame"
         case .musicstand: return "Music Stand"
         case .vault: return "Vault"
+        case .stash: return "Stash"
         case .flashcards: return "Flashcards"
         case .birds: return "Birds"
         case .paperterm: return "Paperterm"
@@ -510,9 +514,11 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
 
     public var symbol: String {
         switch self {
+        case .mirror: return "macwindow.on.rectangle"
         case .frame: return "photo.on.rectangle"
         case .musicstand: return "music.note.list"
         case .vault: return "doc.text"
+        case .stash: return "text.book.closed.fill"
         case .flashcards: return "rectangle.on.rectangle"
         case .birds: return "bird"
         case .paperterm: return "terminal"
@@ -547,6 +553,10 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
     public static func setupTool(_ example: String) -> PanelApp? {
         let words = example.split(separator: " ")
         guard words.count >= 2, words[0] == "kobo" else { return nil }
+        if words[1] == "send", let file = words.dropFirst(2).first,
+           ["apkg", "colpkg"].contains(URL(fileURLWithPath: String(file)).pathExtension.lowercased()) {
+            return .flashcards
+        }
         if words[1] == "connect" { return words.dropFirst(2).first == "readlater" ? .readlater : nil }
         return tool(for: String(words[1]))
     }

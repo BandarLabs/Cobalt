@@ -3,7 +3,7 @@
 ## Using Cobalt
 
 <p>
-  <img src="media/site/apps/store.png" width="31%" alt="App Store catalog">
+  <img src="media/site/apps/store.png" width="31%" alt="Books and audiobooks in the App Store">
   <img src="media/site/apps/settings/update.png" width="31%" alt="Software update and update options">
   <img src="media/site/apps/settings/app-storage.png" width="31%" alt="Space used by Audiobooks and its downloads">
 </p>
@@ -13,7 +13,9 @@ use the most space. Tap an app to see how much space its downloads and other
 data take up. These Clara BW simulator screens use sample data.
 
 - [Installing Cobalt](INSTALL.md): browser, terminal and manual installs, updates, recovery and removal.
-- [Using Cobalt from your computer](companion-cli.md): sending files, sync folders, feed files, credentials, Sidekick and Deck setup.
+- [Use the Mac app or browser companion](companion-cli.md#the-companion-window)
+- [Edit Deck pages, import Anki decks and connect app accounts](companion-cli.md#deck-flashcards-and-app-accounts)
+- [Send files, sync folders and set up Sidekick from the command line](companion-cli.md)
 - [Offline dictionaries](DICTIONARIES.md)
 - [Flashcards package compatibility](FLASHCARDS_COMPATIBILITY.md)
 

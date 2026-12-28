@@ -1,0 +1,14 @@
+[package]
+name = "kobo-svg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+roxmltree = "0.20"
+simplecss = "0.2"
+
+[lints]
+workspace = true

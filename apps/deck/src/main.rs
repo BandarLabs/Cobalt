@@ -137,6 +137,7 @@ const STILL_TALKING: &str = "Deck is still waiting on your computer. Tap again i
 /// enough that a key somebody pressed on the computer shows up here while they
 /// are still looking at it.
 const BETWEEN_LOOKS: u32 = 5;
+const ACTIVE_PAGE: &str = "active-page";
 struct App {
     view: View,
     /// The helper's address this deck was paired with: the one typed, or the
@@ -151,6 +152,10 @@ struct App {
     entry: TextEntry,
     deck: Deck,
     page: usize,
+    active_page: Option<String>,
+    tools_menu: bool,
+    page_menu: bool,
+    menu_page: usize,
     notice: Option<String>,
     task: Option<TaskId>,
     pending: Option<Pending>,
@@ -209,6 +214,10 @@ impl Default for App {
             entry: TextEntry::new(),
             deck: Deck::fallback(),
             page: 0,
+            active_page: None,
+            tools_menu: false,
+            page_menu: false,
+            menu_page: 0,
             notice: None,
             task: None,
             pending: None,
@@ -260,6 +269,9 @@ impl App {
                     .top_bar("Deck")
                     .owns_back(self.previous.is_some())
                     .heading("Pair with your computer");
+                if let Some((address, _)) = &self.previous {
+                    screen = screen.secondary(format!("Current computer · {address}"));
+                }
                 if let Some(error) = self.entry_error {
                     screen = screen.banner(BannerLevel::Error, error);
                 }
@@ -286,9 +298,11 @@ impl App {
                     .heading("Now the pairing code");
                 if let Some(error) = self.entry_error {
                     screen = screen.banner(BannerLevel::Error, error);
+                } else {
+                    screen = screen
+                        .text("The six characters kobo sidekick init printed beside the address.");
                 }
                 screen
-                    .text("The six characters kobo sidekick init printed beside the address.")
                     .primary_button("enter-code", "Enter the code")
                     .build()
             }
@@ -296,67 +310,125 @@ impl App {
             View::Result => self.result_screen(context),
         }
     }
+    fn page_controls(&mut self, a: ActionId) -> bool {
+        if a == action_id("connection-tools") || (self.tools_menu && a == ActionId::BACK) {
+            self.tools_menu = !self.tools_menu;
+            self.page_menu = false;
+            return true;
+        }
+        self.tools_menu = false;
+        if self.page_menu && (a == action_id("pages-prev") || a == action_id("pages-next")) {
+            let last = self.deck.pages.len().saturating_sub(1) / 5;
+            self.menu_page = if a == action_id("pages-prev") {
+                self.menu_page.saturating_sub(1)
+            } else {
+                (self.menu_page + 1).min(last)
+            };
+            return true;
+        }
+        if a == action_id("page-settings") || (self.page_menu && a == ActionId::BACK) {
+            self.menu_page = self.page / 5;
+            self.page_menu = !self.page_menu;
+            return true;
+        }
+        self.page_menu = false;
+        false
+    }
+
+    fn page_picker(&self) -> Screen {
+        let total = self.deck.pages.len().div_ceil(5);
+        let current = self.menu_page.min(total - 1);
+        let mut picker = ScreenBuilder::new("deck-pages")
+            .top_bar("Choose page")
+            .owns_back(true)
+            .rows(
+                self.deck
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .skip(current * 5)
+                    .take(5)
+                    .map(|(i, p)| {
+                        (
+                            format!("switch-{i}"),
+                            p.name.clone(),
+                            String::new(),
+                            if i == self.page {
+                                Glyph::Check
+                            } else {
+                                Glyph::Stack
+                            },
+                        )
+                    }),
+            );
+        if total > 1 {
+            picker = picker.page_turns("pages-prev", "pages-next").page_position(
+                u16::try_from(current + 1).unwrap_or(u16::MAX),
+                u16::try_from(total).unwrap_or(u16::MAX),
+            );
+        }
+        picker.build()
+    }
+
     fn grid(&self) -> Screen {
         let page = self
             .deck
             .pages
             .get(self.page)
             .unwrap_or(&self.deck.pages[0]);
-        // The bar says which deck this is rather than that it is a deck. With
-        // one word on it, a reader with a Build page and a Home page had to
-        // read the keys to find out which one they were looking at.
+        let count = self.deck.pages.len();
         let mut screen = ScreenBuilder::new("deck-grid").top_bar(page.name.clone());
-        if self.deck.pages.len() > 1 {
-            let tabs = self
-                .deck
-                .pages
-                .iter()
-                .map(|p| (format!("page-{}", p.name), p.name.clone()))
-                .collect::<Vec<_>>();
-            screen = screen.tabs(self.page, tabs);
+        if count > 1 {
+            screen = screen.top_bar_action("page-settings", "Pages");
+            if self.page_menu {
+                if count > 5 || self.deck.pages.iter().any(|p| p.name.chars().count() > 20) {
+                    return self.page_picker();
+                }
+                screen = screen.popover("page-settings", |menu| {
+                    self.deck
+                        .pages
+                        .iter()
+                        .enumerate()
+                        .fold(menu, |menu, (index, page)| {
+                            menu.button(format!("switch-{index}"), page.name.clone())
+                        })
+                });
+            }
         }
         if self.address == "local" {
             screen = screen.top_bar_action("pair-preview", "Pair");
+        } else if count > 1 {
+            // The title bar holds two actions. Keep both connection tools reachable.
+            screen = screen.top_bar_glyph("connection-tools", "Settings", Glyph::Settings);
+            if self.tools_menu {
+                screen = screen.popover("connection-tools", |menu| {
+                    menu.button("retry", "Refresh").button("repair", "Pairing")
+                });
+            }
         } else {
-            // A pairing that has gone wrong needs a way out from the deck
-            // itself, not only from a fresh install.
-            screen = screen.top_bar_action("repair", "Pairing").top_bar_glyph(
-                "retry",
-                "Refresh",
-                Glyph::Refresh,
-            );
+            screen = screen
+                .top_bar_glyph("repair", "Pairing", Glyph::Settings)
+                .top_bar_glyph("retry", "Refresh", Glyph::Refresh);
         }
         if let Some(note) = &self.notice {
             screen = screen.banner(BannerLevel::Attention, note);
         }
-        // Who this deck is talking to, said once, above the keys. It is the
-        // difference between a key that did nothing and a computer that is no
-        // longer listening, which is not a difference a reader can see in a
-        // grid of squares.
-        //
-        // While the banner is saying what went wrong, the line only names the
-        // computer. Both used to state the cause, so an offline reader was
-        // told it was not on Wi-Fi twice, one line under the other.
-        let banner_says_why = self
-            .trouble
-            .zip(self.notice.as_deref())
-            .is_some_and(|(trouble, notice)| notice == trouble.advice());
-        // What a tap came to takes this line rather than a banner of its
-        // own, so the pads stay where the finger left them.
-        screen = screen.secondary(self.said.clone().unwrap_or_else(|| {
-            if banner_says_why {
+        if let Some(message) = &self.said {
+            screen = screen.secondary(message.clone());
+        } else if self.address == "local" || !self.confirmed || self.trouble.is_some() {
+            // Keep a stable place for a failed tap while reconnecting.
+            screen = screen.secondary(if self.notice.is_some() {
                 self.pairing()
             } else {
                 self.connection()
-            }
-        }));
-        // A five-column board rather than the pads shortcut: the shortcut
-        // backfills every unassigned place with a blank key, and a reader
-        // with three commands saw a wall of ruled boxes that do nothing.
+            });
+        }
         screen = screen.board_with_selection(PAD_COLUMNS, pad_cells(page));
-        if let Some(last) = &self.last {
-            // What the last key that finished did. The whole output is on the
-            // result screen; this is the line that says there is one.
+        if let Some(last) = self
+            .last
+            .as_ref()
+            .filter(|last| !last.ends_with(" finished."))
+        {
             screen = screen.secondary(last.clone());
         }
         if let Some((title, body)) = self.dialog {
@@ -597,7 +669,7 @@ impl App {
                     self.code
                 ),
                 offset: 0,
-                max_bytes: 64 * 1024,
+                max_bytes: 512 * 1024,
                 credential: None,
                 headers: vec![],
             });
@@ -823,11 +895,24 @@ impl App {
         self.poll(cx);
     }
 
+    fn restore_page(&mut self) {
+        self.page = self
+            .deck
+            .pages
+            .iter()
+            .position(|p| Some(&p.name) == self.active_page.as_ref())
+            .unwrap_or(0);
+        if self.deck.pages.len() < 2 {
+            self.tools_menu = false;
+            self.page_menu = false;
+        }
+    }
+
     fn poll_landed(&mut self, cx: &mut Context, raw: &str) {
         if let Some(deck) = decode(raw) {
             self.notice = deck.error.clone();
             self.deck = deck;
-            self.page = self.page.min(self.deck.pages.len().saturating_sub(1));
+            self.restore_page();
             cx.store().cache(CACHE, raw);
         }
         // A key this reader started has finished: read what it
@@ -936,6 +1021,7 @@ impl KoboApp for App {
     fn on_start(&mut self, cx: &mut Context) {
         // The hosts first, so they are in hand when the pairing arrives and
         // its first look goes out.
+        cx.store().load(ACTIVE_PAGE);
         cx.store().load(HOSTS);
         cx.store().load(CONFIRMED);
         cx.store().load(PAIRED);
@@ -944,6 +1030,14 @@ impl KoboApp for App {
     }
     fn on_store(&mut self, cx: &mut Context, result: StoreResult) {
         if let StoreResult::Loaded { key, value } = result {
+            if key == ACTIVE_PAGE {
+                self.active_page = value.and_then(|raw| String::from_utf8(raw).ok());
+                self.restore_page();
+                if self.view == View::Grid {
+                    self.show(cx);
+                }
+                return;
+            }
             if key == HOSTS {
                 self.hosts_record = value;
                 return;
@@ -986,6 +1080,7 @@ impl KoboApp for App {
                 if let Some(raw) = value.and_then(|v| String::from_utf8(v).ok()) {
                     if let Some(deck) = decode(&raw) {
                         self.deck = deck;
+                        self.restore_page();
                     }
                 }
             }
@@ -1101,7 +1196,28 @@ impl KoboApp for App {
         }
         self.show(cx);
     }
+    fn on_page_turn(&mut self, cx: &mut Context, forward: bool) {
+        if self.page_menu {
+            self.on_action(
+                cx,
+                action_id(if forward { "pages-next" } else { "pages-prev" }),
+            );
+        } else if self.view == View::Result {
+            self.on_action(
+                cx,
+                action_id(if forward {
+                    "result-next"
+                } else {
+                    "result-previous"
+                }),
+            );
+        }
+    }
     fn on_action(&mut self, cx: &mut Context, a: ActionId) {
+        if self.page_controls(a) {
+            self.show(cx);
+            return;
+        }
         if a == action_id("pair-preview") && self.address == "local" {
             self.view = View::Address;
             self.notice = None;
@@ -1158,8 +1274,14 @@ impl KoboApp for App {
             return;
         }
         for (index, page) in self.deck.pages.iter().enumerate() {
-            if a == action_id(&format!("page-{}", page.name)) {
+            if a == action_id(&format!("page-{}", page.name))
+                || a == action_id(&format!("switch-{index}"))
+            {
+                self.active_page = Some(page.name.clone());
+                cx.store().save(ACTIVE_PAGE, page.name.clone());
+                self.said = None;
                 self.page = index;
+                self.last = None;
                 self.show(cx);
                 return;
             }

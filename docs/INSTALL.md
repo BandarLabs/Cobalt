@@ -91,7 +91,19 @@ Open the menu at the **bottom right** of the Kobo home screen and choose
 **Cobalt**. The launcher opens with the built-in apps.
 
 To leave Cobalt, choose **Kobo reader** in the launcher. Restarting the Kobo
-also always returns to the stock reader.
+also returns to the stock reader.
+
+### Open the companion on your computer
+
+The browser installer puts Cobalt on your Kobo. The companion runs on your
+computer and comes with the `kobo` command. If you installed from the web,
+follow the [Mac or Linux setup](#option-2-install-from-a-terminal) or the
+[Windows instructions](WINDOWS.md#the-windows-build-is-not-signed) to use it.
+
+Run `kobo ui` to open the Mac app or your browser on Windows and Linux.
+On Mac, `kobo ui --browser` opens the browser version. In
+[Reader tools](companion-cli.md#deck-flashcards-and-app-accounts), you can
+edit Deck pages and import Anki decks.
 
 ## Installing apps
 
@@ -100,7 +112,7 @@ checks for updates over Wi-Fi. Apps install, update and uninstall one at a
 time, and appear in the launcher straight away.
 
 <p>
-  <img src="media/site/apps/store/catalog.png" width="36%" alt="App Store catalog with installed, updates and available filters">
+  <img src="media/site/apps/store/catalog.png" width="36%" alt="App Store with the Puzzles bundle and available updates">
   <img src="media/site/apps/store/installed.png" width="36%" alt="Sudoku after installation, with Open and Uninstall actions"><br>
   <sub>App Store in the Clara BW simulator, showing the catalog and an installed app.</sub>
 </p>
@@ -165,7 +177,7 @@ already trust, not from the release you are checking. Its SHA-256 fingerprint
 is `SHA256:ufJnWeLeZxeWlrY7KXb1MadhxMHYZdHSmk21Nmovgbo`.
 
 ```sh
-version=0.3.31   # the release to install
+version=0.3.81   # replace with the release you want to install
 tag=v$version
 base=https://github.com/BandarLabs/Cobalt/releases/download/$tag
 dir=cobalt-installer-$version
@@ -232,6 +244,9 @@ deleting anything, it moves your `secrets`, `trust`, `state`, `data`, `apps` and
 `store` folders to `.adds/cobalt.recovery.N` on the Kobo, and it reports any
 `.adds/cobalt.unusable` folders. Check those before deleting them. SSH is
 turned off again.
+
+Uninstalling Browse, or Cobalt, signs you out of the sites you signed in to
+with Browse.
 
 To remove the `kobo` command, delete the `binary` path listed in
 `~/.local/share/kobo/install-state`, then `~/.local/share/kobo`, then the

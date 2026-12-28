@@ -20,7 +20,8 @@ tap-id form-1
 wait-for note
 tap-id submit-field-1
 wait-for Review submission
-expect cannot send POST
+expect Send form data to https://
+wait-for-id send-post
 shot form-post-review
 tap-id cancel-post
 wait-for note

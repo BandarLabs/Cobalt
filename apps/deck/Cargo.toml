@@ -12,6 +12,7 @@ kobo-json = { path = "../../crates/kobo-json" }
 kobo-sdk = { path = "../../crates/kobo-sdk" }
 
 [dev-dependencies]
+kobo-text = { path = "../../crates/kobo-text" }
 kobo-ui = { path = "../../crates/kobo-ui" }
 kobo-image = { path = "../../crates/kobo-image" }
 

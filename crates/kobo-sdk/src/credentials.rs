@@ -418,9 +418,9 @@ impl CredentialSetup {
         // refused save and a missing account still fits a panel held
         // on its side at the larger text sizes.
         screen = match (self.key_page().is_some(), computer) {
-            (true, true) => screen.buttons([(PHONE, "Use phone"), (CLI, "Use computer")]),
-            (true, false) => screen.button(PHONE, "Use phone"),
-            (false, true) => screen.button(CLI, "Use computer"),
+            (true, true) => screen.choices([(PHONE, "Use phone"), (CLI, "Use computer")]),
+            (true, false) => screen.outlined_button(PHONE, "Use phone"),
+            (false, true) => screen.outlined_button(CLI, "Use computer"),
             (false, false) => screen,
         };
         screen.build()

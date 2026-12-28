@@ -1,0 +1,39 @@
+# Seeded path: run `kobo stash push scripts/fixtures/stash --sim` before
+# starting the simulator. Unseeded store shows the empty splash instead.
+wait 500
+expect Stash
+expect 4/5 unread
+expect Ten simple rules for structuring papers
+expect Good enough practices
+expect-missing Accuracy and Precision
+clean
+shot home
+# A note opens as a page of text with its tags under it.
+tap Ten simple rules for structuring papers
+wait-for Good scientific writing is essential
+expect #writing #science
+expect Back
+clean
+shot note
+# Marking it read takes it off the unread shelf.
+tap-id toggle-read
+wait-idle
+expect Unread
+tap-id 4294967295
+wait-for 3/5 unread
+expect-missing Ten simple rules for structuring papers
+# Filter: the read-state choices, then every tag a note carries, paged to fit.
+tap-id filter
+wait-for Read state
+expect #neuroscience
+expect Unread
+clean
+shot filter
+tap #neuroscience
+wait-idle
+tap-id 4294967295
+wait-for Unread · #neuroscience · Published date
+expect Could a Neuroscientist
+expect-missing Good enough practices
+clean
+shot filtered

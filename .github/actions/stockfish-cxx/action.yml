@@ -1,5 +1,9 @@
 name: Stockfish device C++ compiler
 description: Provide ARMv7 hard-float musl g++ and its static C++ runtime for Lichess
+inputs:
+  allow-ci-fallback:
+    description: Allow a pinned ARMv7 musl compiler for CI when Bootlin is unreachable
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -8,18 +12,38 @@ runs:
         path: ${{ runner.temp }}/stockfish-compiler.tar.xz
         key: armv7-musl-bootlin-2f3a34458c3a8b961bd09f89669130fcdc4c1dbc6e31ada720527e4ad3741c11
     - shell: bash
+      env:
+        ALLOW_CI_FALLBACK: ${{ inputs.allow-ci-fallback }}
       run: |
         set -euo pipefail
         cd "$RUNNER_TEMP"
         name=armv7-eabihf--musl--stable-2025.08-1
         sha=2f3a34458c3a8b961bd09f89669130fcdc4c1dbc6e31ada720527e4ad3741c11
         file=stockfish-compiler.tar.xz
-        if ! echo "$sha  $file" | sha256sum --check --status; then
-          curl -fL --retry 3 --connect-timeout 15 --max-time 600 -o "$file" \
-            "https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/$name.tar.xz"
+        if echo "$sha  $file" | sha256sum --check --status ||
+           curl -fL --retry 3 --connect-timeout 15 --max-time 600 -o "$file" \
+             "https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/$name.tar.xz"; then
+          echo "$sha  $file" | sha256sum --check
+          tar -xJf "$file"
+          prefix="$RUNNER_TEMP/$name/bin/arm-linux"
+        else
+          # Never cache a partial archive or substitute a compiler for publication.
+          rm -f "$file"
+          [[ "$ALLOW_CI_FALLBACK" == true ]] || exit 1
+          echo "::warning::Bootlin unavailable, checking Stockfish with rust-musl-cross GCC 12.4"
+          # Only the /usr/local/musl layer of rust-cross/rust-musl-cross:armv7-musleabihf
+          # (linux/amd64 manifest sha256:c2603200841eac1a6681d7beef44816c9954b0f59952ae7ae96652788287e16f).
+          repo=rust-cross/rust-musl-cross
+          layer=09136847ffef5ef5bbe39afcecd7f2693a7ddc4ce4e36850101f2e07de83a460
+          token=$(curl -fsS --retry 3 --max-time 30 \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull" | jq -er .token)
+          curl -fsSL --retry 3 --connect-timeout 15 --max-time 300 \
+            -H "Authorization: Bearer $token" "https://ghcr.io/v2/$repo/blobs/sha256:$layer" \
+            -o stockfish-cross.tar.gz
+          echo "$layer  stockfish-cross.tar.gz" | sha256sum --check
+          tar -xzf stockfish-cross.tar.gz usr/local/musl
+          prefix="$RUNNER_TEMP/usr/local/musl/bin/armv7-unknown-linux-musleabihf"
         fi
-        echo "$sha  $file" | sha256sum --check
-        tar -xJf "$file"
-        "$RUNNER_TEMP/$name/bin/arm-linux-g++" --version
-        echo "CXX_armv7_unknown_linux_musleabihf=$RUNNER_TEMP/$name/bin/arm-linux-g++" >> "$GITHUB_ENV"
-        echo "AR_armv7_unknown_linux_musleabihf=$RUNNER_TEMP/$name/bin/arm-linux-ar" >> "$GITHUB_ENV"
+        "$prefix-g++" --version
+        echo "CXX_armv7_unknown_linux_musleabihf=$prefix-g++" >> "$GITHUB_ENV"
+        echo "AR_armv7_unknown_linux_musleabihf=$prefix-ar" >> "$GITHUB_ENV"

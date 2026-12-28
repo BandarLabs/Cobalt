@@ -43,10 +43,10 @@ use kobo_read::Outcome;
 use kobo_sdk::clock::Clock as _;
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
-    action_id, document_preview, typographic_cover, ActionId, BandAlign, BannerLevel, Context,
-    DeviceRequest, DeviceResult, Glyph, KoboApp, LibraryEntry, PictureHandle, Position, Screen,
-    ScreenBuilder, SlotWidth, Space, StoreResult, Task, TaskId, TaskOutcome, Tile, TilePicture,
-    TileShape, MAX_STORE_VALUE,
+    action_id, document_preview, ActionId, BandAlign, BannerLevel, Context, DeviceRequest,
+    DeviceResult, Glyph, KoboApp, LibraryEntry, PictureHandle, Position, Screen, ScreenBuilder,
+    SlotWidth, Space, StoreResult, Task, TaskId, TaskOutcome, Tile, TilePicture, TileShape,
+    MAX_STORE_VALUE,
 };
 use ranges::{Arrival, Assembly, Fault};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -96,12 +96,6 @@ const FILTER: &str = "shelf-filter";
 const SORT: &str = "shelf-sort";
 /// How many recently opened books are remembered.
 const RECENT_LIMIT: usize = 24;
-/// How many covers are kept in the store.
-///
-/// An application's store holds 256 values. The rest are left for the
-/// reading record, the two records here, and whatever comes next; a book
-/// past this many has its cover read again when it is next on the panel.
-const KEPT_COVERS: usize = 200;
 /// How many decoded covers are held in memory at once.
 const HELD_COVERS: usize = 48;
 
@@ -470,7 +464,7 @@ impl Filter {
     const fn option(self) -> (&'static str, &'static str) {
         match self {
             Self::All => ("filter-all", "All"),
-            Self::Reading => ("filter-reading", "Reading"),
+            Self::Reading => ("filter-reading", "Recent reads"),
             Self::Epub => ("filter-epub", "EPUB"),
             Self::Documents => ("filter-documents", "Documents"),
             Self::Downloaded => ("filter-downloaded", "Downloaded"),
@@ -497,6 +491,10 @@ enum View {
     PrintedPage,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "separate facts about the shelf, not states of one thing"
+)]
 struct Books {
     view: View,
     stats_export: Option<kobo_sdk::exports::Export>,
@@ -550,6 +548,8 @@ struct Books {
     wanted: VecDeque<String>,
     /// The book being read for its cover, if one is.
     describing: Option<String>,
+    /// The reader is getting ready to sleep, so no further book is asked for.
+    going_to_sleep: bool,
     /// Kept covers asked of the store, by store key, with their books.
     loading: BTreeMap<String, String>,
     /// The books whose covers the panel showed last, so memory keeps those.
@@ -630,7 +630,7 @@ impl Books {
             // Books passes on the answers a copy of the reader's notes waits
             // for, in `on_save` and `on_shelf`, so the notes may offer one.
             pdf: None,
-            book: BookView::new().keeping_copies(),
+            book: BookView::new().keeping_copies().sweeping(),
             open_title: None,
             opening_header: None,
             opening_preview: None,
@@ -649,6 +649,7 @@ impl Books {
             lettered: BTreeMap::new(),
             wanted: VecDeque::new(),
             describing: None,
+            going_to_sleep: false,
             loading: BTreeMap::new(),
             on_panel: BTreeSet::new(),
             placed: BTreeMap::new(),
@@ -674,6 +675,21 @@ impl Books {
         documents.sort_by_key(|document| !document.belongs_here());
         for document in &mut documents {
             self.name(document);
+        }
+        // A replacement can have the same library ID. Drop both old pixels
+        // and any pending store replies before showing the new edition.
+        let valid = |id: &str| {
+            self.described.get(id).is_some_and(|known| {
+                documents
+                    .iter()
+                    .any(|doc| doc.id == id && known.is_of(doc.bytes, &doc.listed))
+            })
+        };
+        let before = self.covers.len();
+        self.covers.retain(|id, _| valid(id));
+        self.loading.retain(|_, id| valid(id));
+        if self.covers.len() != before {
+            self.placed.clear();
         }
         self.documents = documents;
     }
@@ -758,7 +774,11 @@ impl Books {
             },
             View::Printed => self.printed_or_home(context),
         };
-        context.set_screen(screen);
+        // Local cache reads arrive separately. Keep the previous page up
+        // until every visible hit is resolved. Never wait on EPUB reads.
+        if !matches!(self.view, View::Home | View::Shelf(_)) || !self.waiting_for_covers() {
+            context.set_screen(screen);
+        }
         self.read_next(context);
     }
 
@@ -970,6 +990,7 @@ impl Books {
                         "No books yet",
                         "Plug the reader into a computer and copy EPUB, Markdown, HTML or text files onto it. They appear here the next time you open Books.",
                     )
+                    .button("shelf-audio", "Audio")
                     .build(),
             );
         }
@@ -1100,18 +1121,25 @@ impl Books {
                 Some(author) => slot.secondary(author),
                 None => slot,
             };
+            let finished = place
+                .as_ref()
+                .is_some_and(|book| book.pages > 0 && book.page >= book.pages);
             let slot = match place {
                 Some(place) if place.page == 0 => slot.secondary("In progress"),
-                Some(place) if place.page >= place.pages && place.pages > 0 => {
-                    slot.secondary("Finished").progress(100)
-                }
+                Some(_) if finished => slot.secondary("Finished").progress(100),
                 Some(place) => slot
                     .secondary(format!("Page {} of {}", place.page, place.pages))
                     .progress(place.percent()),
                 None => slot,
             };
-            slot.spacer(Space::Medium)
-                .button(CONTINUE, "Continue reading")
+            slot.spacer(Space::Medium).outlined_button(
+                CONTINUE,
+                if finished {
+                    "Open book"
+                } else {
+                    "Continue reading"
+                },
+            )
         });
         let Some(picture) = picture else {
             return about(screen);
@@ -1144,7 +1172,7 @@ impl Books {
                         "No matching books",
                         "Try another filter or show all books.",
                     )
-                    .compact_primary("reset-shelf", "Show all books")
+                    .primary_button("reset-shelf", "Show all books")
             } else if matches!(pile, Shelf::Library | Shelf::KoboReader)
                 && !self.library.query.is_empty()
             {
@@ -1227,7 +1255,11 @@ impl Books {
                     Some(SORT),
                     format!("Sort: {}", self.order(pile).label()),
                 ),
-                (SlotWidth::Natural, None, total),
+                if pile == Shelf::Library && self.library.query.is_empty() {
+                    (SlotWidth::Natural, Some("shelf-audio"), "Audio".to_owned())
+                } else {
+                    (SlotWidth::Natural, None, total)
+                },
             ]
             .map(|(width, action, text)| {
                 (width, move |slot: ScreenBuilder| match action {
@@ -1271,7 +1303,7 @@ impl Books {
                 Filter::All => true,
                 Filter::Reading => self.percent_read(&doc.id).is_some_and(|p| p < 100),
                 Filter::Epub => doc.kind == Kind::Epub,
-                Filter::Documents => doc.kind != Kind::Epub,
+                Filter::Documents => matches!(doc.kind, Kind::Markdown | Kind::Text | Kind::Html),
                 Filter::Downloaded => doc.on_card,
                 Filter::Cloud => !doc.on_card,
                 Filter::Pdf => doc.kind == Kind::Pdf,
@@ -1818,6 +1850,9 @@ impl Books {
     /// it was on its way can have their places reset now.
     fn reading_loaded(&mut self, context: &mut Context, result: StoreResult) {
         self.progress.load(result);
+        if let Some(ends) = self.progress.line_ends() {
+            self.book.set_line_ends(ends);
+        }
         self.restart_renewed(context);
         self.show(context);
     }
@@ -1964,6 +1999,9 @@ impl Books {
         let document = self.documents.get(index)?.clone();
         self.on_panel.insert(document.id.clone());
         self.want(context, &document);
+        if self.waiting_for_covers() {
+            return None;
+        }
         let (width, height) = tile_pixels(context);
         if let Some(thumb) = self.covers.get(&document.id) {
             let key = format!("cover:{}", document.id);
@@ -1971,7 +2009,7 @@ impl Books {
             return self.place(context, handle, key, || thumb);
         }
         if document.kind.is_packaged() || !document.on_card {
-            let thumb = self.lettered(&document, width, height);
+            let thumb = self.lettered(&document, width, height, context.panel_shows_colour());
             let key = format!(
                 "lettered:{}:{}:{}",
                 document.id,
@@ -2004,24 +2042,48 @@ impl Books {
         let (width, height) = context.metrics().tile_body(TileShape::Square);
         let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
         let (cover_width, cover_height) = tile_pixels(context);
+        // Schedule the whole stack before drawing any temporary jackets.
+        for &index in members.iter().take(3) {
+            let document = self.documents[index].clone();
+            self.on_panel.insert(document.id.clone());
+            self.want(context, &document);
+        }
+        if self.waiting_for_covers() {
+            return None;
+        }
         let mut thumbs = Vec::new();
         let mut key = format!("pile:{width}x{height}");
         for (place, &index) in members.iter().take(3).enumerate() {
             let document = self.documents[index].clone();
-            self.on_panel.insert(document.id.clone());
-            self.want(context, &document);
             let thumb = match self.covers.get(&document.id) {
                 Some(thumb) => {
                     key.push_str(&format!(":c{}", document.id));
                     Some(thumb.clone())
+                }
+                None if place > 0
+                    && context.panel_shows_colour()
+                    && (document.kind.is_packaged() || !document.on_card) =>
+                {
+                    key.push_str(&format!(":b{}", document.id));
+                    Some(covers::board(&document.id))
                 }
                 None if place > 0 => {
                     key.push_str(":b");
                     None
                 }
                 None if document.kind.is_packaged() || !document.on_card => {
-                    key.push_str(&format!(":l{}:{}", document.id, document.title));
-                    Some(self.lettered(&document, cover_width, cover_height))
+                    key.push_str(&format!(
+                        ":l{}:{}:{}",
+                        document.id,
+                        document.title,
+                        document.author.as_deref().unwrap_or_default()
+                    ));
+                    Some(self.lettered(
+                        &document,
+                        cover_width,
+                        cover_height,
+                        context.panel_shows_colour(),
+                    ))
                 }
                 None => {
                     key.push_str(&format!(":p{}", document.id));
@@ -2050,7 +2112,7 @@ impl Books {
     ///
     /// Drawn again when the book's name changes, which it does once the book
     /// has been read: the first lettering is of the file's name.
-    fn lettered(&mut self, document: &Document, width: u32, height: u32) -> Thumb {
+    fn lettered(&mut self, document: &Document, width: u32, height: u32, colour: bool) -> Thumb {
         let name = format!(
             "{}\n{}",
             document.title,
@@ -2060,17 +2122,27 @@ impl Books {
             .lettered
             .get(&document.id)
             .is_none_or(|(lettered, thumb)| {
-                *lettered != name || thumb.width != width || thumb.height != height
+                *lettered != name
+                    || thumb.width != width
+                    || thumb.height != height
+                    || thumb.colour.is_some() != colour
             });
         if stale {
             if self.lettered.len() >= HELD_COVERS {
                 self.lettered.clear();
             }
+            let cover = kobo_ui::typographic_cover_on(
+                &document.title,
+                document.author.as_deref(),
+                width,
+                height,
+                colour.then(|| covers::paper(&document.id)),
+            );
             let thumb = Thumb {
                 width,
                 height,
-                colour: None,
-                grey: typographic_cover(&document.title, document.author.as_deref(), width, height),
+                colour: cover.chroma,
+                grey: cover.pixels,
             };
             self.lettered.insert(document.id.clone(), (name, thumb));
         }
@@ -2100,6 +2172,10 @@ impl Books {
         )?;
         self.placed.insert(handle, (key, reference));
         Some(reference)
+    }
+
+    fn waiting_for_covers(&self) -> bool {
+        self.loading.values().any(|id| self.on_panel.contains(id))
     }
 
     /// Queues a book on the panel to have its cover read or fetched.
@@ -2135,6 +2211,12 @@ impl Books {
     /// is open: reading a cover is the slowest thing Books does, and a page
     /// turn waiting behind it would be the owner's to notice.
     fn read_next(&mut self, context: &mut Context) {
+        // Each file read asks for the next, and the reader cannot sleep while
+        // an answer is owed: a folder of new articles held the power button
+        // off until the last of them was read.
+        if self.going_to_sleep {
+            return;
+        }
         if self.describing.is_some() || matches!(self.view, View::Reading | View::Opening(_)) {
             return;
         }
@@ -2201,16 +2283,11 @@ impl Books {
         let thumb = description.cover.as_deref().and_then(|cover| {
             covers::thumbnail(cover, width, height, context.panel_shows_colour())
         });
-        let kept = self
-            .described
-            .values()
-            .filter(|book| matches!(book.cover, Cover::Kept(_)))
-            .count();
+        // Keep reading positions and library state out of competition
+        // with regenerable artwork. The runtime evicts the oldest cache keys.
         let cover = match &thumb {
             None => Cover::Missing,
-            Some(thumb) => match covers::to_png(thumb)
-                .filter(|png| kept < KEPT_COVERS && png.len() <= MAX_STORE_VALUE)
-            {
+            Some(thumb) => match covers::to_png(thumb).filter(|png| png.len() <= MAX_STORE_VALUE) {
                 Some(png) => {
                     let key = covers::key(id, size, &listed);
                     context.store().save(key.clone(), png);
@@ -2247,10 +2324,12 @@ impl Books {
             HELD_COVERS
         };
         if self.covers.len() >= limit {
+            // Retain neighbouring pages when making room for one more book.
             let away: Vec<String> = self
                 .covers
                 .keys()
                 .filter(|held| !self.on_panel.contains(*held))
+                .take(self.covers.len() + 1 - limit)
                 .cloned()
                 .collect();
             for held in away {
@@ -2455,12 +2534,24 @@ impl Books {
         }
         let (page, pages) = self.book.reader_mut().map_or((1, 1), |reader| {
             if reader.layout_pending() {
-                // Preserve the last exact count. Zero of one is an
-                // opened book whose pagination has never completed.
+                // Until the pages are counted there is no page to name. The
+                // paragraph the reader is on was written here once, and home
+                // and the Reading sleep scene both print this pair as "Page
+                // 600 of 1000", which for a book of 300 pages is a number the
+                // owner never saw. The reading record keeps the true passage
+                // either way, so this only decides what the line says.
+                //
+                // The last counted page stands instead, so a quick look into
+                // a book does not wipe out where home said it was. A book
+                // that was never counted, or was last counted as finished and
+                // has been opened again, is kept at page zero: home already
+                // reads that as "In progress", and the place is put right the
+                // next time the pages are counted.
                 return self
                     .recent
                     .iter()
-                    .find(|place| place.id == id && place.opened())
+                    .find(|place| place.id == id)
+                    .filter(|place| place.page > 0 && place.page < place.pages)
                     .map_or((0, 1), |place| (place.page, place.pages));
             }
             (
@@ -2496,18 +2587,34 @@ impl Books {
         self.opening_preview = None;
         if document.kind == Kind::Pdf {
             self.stop_fetching();
-            let page = self
-                .recent
-                .iter()
-                .find(|r| r.id == document.id)
-                .map_or(0, |r| r.page.saturating_sub(1));
+            let id = position_id(&document.id);
+            // Fixed-layout documents use the page as the block and the
+            // column as the offset. Older versions only recorded Recents.
+            let place = if self.progress.has_read(&id) == Some(true) {
+                let memory = self.progress.memory(&id);
+                (
+                    memory.at,
+                    u8::try_from(memory.within)
+                        .ok()
+                        .filter(|p| *p <= 4)
+                        .unwrap_or(0),
+                )
+            } else {
+                let page = self
+                    .recent
+                    .iter()
+                    .find(|r| r.id == document.id)
+                    .map_or(0, |r| r.page.saturating_sub(1));
+                (page, 0)
+            };
             self.opened = Some(document.id.clone());
-            self.pdf = Some(kobo_bookview::pdf::Pdf::open(
+            self.reading_id = Some(id);
+            self.pdf = Some(kobo_bookview::pdf::Pdf::resume(
                 context,
                 document.id,
                 document.title,
                 false,
-                page,
+                place,
             ));
             self.view = View::Reading;
             self.show(context);
@@ -2706,12 +2813,15 @@ impl Books {
                     .title
                     .as_deref()
                     .map_or_else(|| document.title.clone(), drawable);
-                let first = kobo_read::Reader::open_incremental(
+                let mut first = kobo_read::Reader::open_incremental(
                     excerpt,
                     memory.clone(),
                     &context.metrics(),
                     pictures,
                 );
+                if let Some(ends) = self.progress.line_ends() {
+                    first.set_line_ends(ends);
+                }
                 // A partial last page could still pick up the next spine item.
                 if cover || first.page_count() > 1 {
                     let screen = first.screen(&title).with_own_back(true);
@@ -2752,6 +2862,11 @@ impl Books {
     }
 
     fn close_reader(&mut self, context: &mut Context) {
+        self.leave_reader(context);
+        self.show(context);
+    }
+
+    fn leave_reader(&mut self, context: &mut Context) {
         self.keep_position(context);
         self.note_reading(context);
         if let Some(pdf) = self.pdf.take() {
@@ -2764,7 +2879,6 @@ impl Books {
         self.opened = None;
         self.reading_id = None;
         self.view = self.came_from;
-        self.show(context);
     }
 
     /// Writes down where the open book is, at what size, with its marks.
@@ -2773,14 +2887,23 @@ impl Books {
     /// rather than given up on, because the usual cause is a write that
     /// collided with something else and will go through the next time.
     fn keep_position(&mut self, context: &mut Context) {
-        if self.pdf.is_some() {
-            self.note_place(context);
-            return;
-        }
-        let (Some(id), Some(memory)) = (&self.reading_id, self.book.memory()) else {
+        let Some(id) = &self.reading_id else { return };
+        let memory = if let Some(pdf) = &self.pdf {
+            let Some((at, pane)) = pdf.displayed_place() else {
+                return;
+            };
+            kobo_read::Memory {
+                at,
+                within: u32::from(pane),
+                scale: self.progress.text_scale(),
+                ..Default::default()
+            }
+        } else if let Some(memory) = self.book.memory() {
+            memory.clone()
+        } else {
             return;
         };
-        self.progress.keep(context, id.clone(), memory.clone());
+        self.progress.keep(context, id.clone(), memory);
         if self.progress.failed {
             self.progress.retry(context);
         }
@@ -2789,9 +2912,14 @@ impl Books {
 
     fn read_action(&mut self, context: &mut Context, action: ActionId) -> bool {
         if let Some(pdf) = &mut self.pdf {
+            let before = pdf.displayed_place();
             if pdf.act(context, action) {
                 self.close_reader(context);
             } else {
+                // A prefetched page is displayed without another task reply.
+                if pdf.displayed_place() != before {
+                    self.keep_position(context);
+                }
                 self.show(context);
             }
             return true;
@@ -2799,7 +2927,15 @@ impl Books {
         if !matches!(self.view, View::Reading) {
             return false;
         }
+        // Only a choice in the type panel overrides the format default.
+        // Opening a text file or turning a PDF page must not change EPUBs.
+        let before = self.book.line_ends();
         if let Some(outcome) = self.book.act(context, action) {
+            let ends = self.book.line_ends();
+            if ends != before {
+                self.book.set_line_ends(ends);
+                self.progress.choose_line_ends(ends);
+            }
             self.after_reader(context, outcome);
             return true;
         }
@@ -3099,6 +3235,18 @@ impl Books {
         if self.describing.as_deref() == Some(id) {
             self.describing = None;
             self.describe(context, id, bytes);
+            if matches!(self.view, View::Home | View::Shelf(_))
+                && self.wanted.iter().any(|next| self.on_panel.contains(next))
+            {
+                self.read_next(context);
+                if self
+                    .describing
+                    .as_ref()
+                    .is_some_and(|next| self.on_panel.contains(next))
+                {
+                    return;
+                }
+            }
         }
         if let View::Opening(index) = self.view {
             if let Some(document) = self.documents.get(index).cloned() {
@@ -3162,7 +3310,11 @@ impl Books {
                 return;
             }
         }
-        self.read_next(context);
+        if matches!(self.view, View::Home | View::Shelf(_)) && self.on_panel.contains(id) {
+            self.show(context);
+        } else {
+            self.read_next(context);
+        }
     }
 
     fn on_cover(&mut self, context: &mut Context, key: &str, result: StoreResult) {
@@ -3181,7 +3333,10 @@ impl Books {
             // Gone from the store, or unreadable: read the book again.
             known.cover = Cover::Unkept;
         }
-        if matches!(self.view, View::Home | View::Shelf(_)) {
+        if matches!(self.view, View::Home | View::Shelf(_))
+            && self.on_panel.contains(&id)
+            && !self.waiting_for_covers()
+        {
             self.show(context);
         }
     }
@@ -3191,6 +3346,11 @@ impl KoboApp for Books {
     /// The owner tapped a notice announcing this document. Listed afresh
     /// first, because the document arrived after any listing Books holds.
     fn on_open_document(&mut self, context: &mut Context, id: String) {
+        // A notice can arrive while another document is still on screen.
+        // Save its position before replacing the library or the reading id.
+        if self.pdf.is_some() || self.book.is_open() {
+            self.leave_reader(context);
+        }
         // Printed pages are not in the library the runtime lists. Their
         // notice names a file in the runtime's own folder, which the pile
         // reads through the shelf.
@@ -3385,7 +3545,7 @@ impl KoboApp for Books {
             }
             return;
         }
-        if key.starts_with("cover-") && !matches!(result, StoreResult::Saved { .. }) {
+        if key.starts_with("cache.cover-") && !matches!(result, StoreResult::Saved { .. }) {
             // The cover did not fit. It is read from the book again next time.
             for known in self.described.values_mut() {
                 if known.cover == Cover::Kept(key.to_owned()) {
@@ -3434,8 +3594,22 @@ impl KoboApp for Books {
     }
 
     fn on_suspend(&mut self, context: &mut Context) {
+        self.going_to_sleep = true;
+        // A large book on its way for its cover comes in many pieces. It is
+        // asked for again, from the start, once the reader is awake.
+        if self.fetching.as_ref().is_some_and(|fetch| !fetch.opening) {
+            self.fetching = None;
+            if let Some(id) = self.describing.take() {
+                self.wanted.push_front(id);
+            }
+        }
         self.keep_position(context);
         self.note_reading(context);
+    }
+
+    fn on_resume(&mut self, context: &mut Context) {
+        self.going_to_sleep = false;
+        self.read_next(context);
     }
 
     fn on_exit(&mut self, context: &mut Context) {
@@ -3449,9 +3623,7 @@ impl KoboApp for Books {
         }
     }
 
-    /// A finger held on a word of the open book looks the word up, and from
-    /// there it can be highlighted or given a note. The shared reader owns
-    /// all of that; Books only hands the hold over.
+    /// Pick out the word and offer the reader's selection menu.
     fn on_text_hold(&mut self, context: &mut Context, action: ActionId, hit: kobo_sdk::TextHit) {
         if matches!(self.view, View::Reading) {
             if let Some(outcome) = self.book.hold(context, action, hit) {
@@ -3462,7 +3634,31 @@ impl KoboApp for Books {
         self.on_action(context, action);
     }
 
+    /// A finger held on a word and drawn on across the page highlights the
+    /// words it was drawn over. The runtime washed them as the finger moved;
+    /// the shared reader keeps them.
+    fn on_text_sweep(
+        &mut self,
+        context: &mut Context,
+        action: ActionId,
+        sweep: kobo_sdk::TextSweep,
+    ) {
+        if matches!(self.view, View::Reading) {
+            if let Some(outcome) = self.book.sweep(context, action, sweep) {
+                self.after_reader(context, outcome);
+                return;
+            }
+        }
+        // Not the page it was drawn on any more: draw what is up now, which
+        // takes the wash off.
+        self.show(context);
+    }
+
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if action == action_id("shelf-audio") {
+            context.launch("audiobook");
+            return;
+        }
         if self.stats_action(context, action) {
             return;
         }
@@ -3566,8 +3762,12 @@ impl KoboApp for Books {
             .and_then(|pdf| pdf.woke(context, task, &outcome))
         {
             if paint {
+                self.keep_position(context);
                 self.show(context);
             }
+            return;
+        }
+        if self.printed.woke(context, task, &outcome) {
             return;
         }
         if let Some((syncing, quiet)) = self.articles.syncing {
@@ -3854,6 +4054,8 @@ fn tile_pixels(context: &Context) -> (u32, u32) {
 }
 
 fn main() -> ExitCode {
+    // Books in any language, cut into pages by the letters the runtime draws.
+    kobo_text::enable_every_script();
     match kobo_sdk::run("books", Books::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -4264,6 +4466,30 @@ mod tests {
     }
 
     #[test]
+    fn a_generated_jacket_keeps_its_paper_when_the_book_supplies_its_title() {
+        let mut books = Books::empty();
+        let mut doc = fixtures()
+            .into_iter()
+            .find(|doc| doc.kind == Kind::Epub)
+            .unwrap();
+        let first = books.lettered(&doc, 240, 360, true);
+        doc.title = "River".into();
+        let second = books.lettered(&doc, 240, 360, true);
+        assert_ne!(first.grey, second.grey);
+        for thumb in [first, second] {
+            let rgb = thumb.colour.unwrap();
+            assert_eq!(&rgb[..3], &covers::paper(&doc.id));
+            assert!(rgb.chunks_exact(3).any(|pixel| pixel == [0; 3]));
+        }
+        let mono = books.lettered(&doc, 240, 360, false);
+        assert!(mono.colour.is_none());
+        assert_eq!(
+            mono.grey,
+            kobo_sdk::typographic_cover(&doc.title, doc.author.as_deref(), 240, 360)
+        );
+    }
+
+    #[test]
     fn a_coverless_tile_is_the_first_lines_not_a_glyph() {
         let notes = fixtures()
             .into_iter()
@@ -4279,6 +4505,135 @@ mod tests {
             "the preview was not the document"
         );
         assert_eq!(notes.kind.badge(), "md");
+    }
+
+    #[test]
+    fn cached_covers_arrive_as_one_screen_and_survive_a_return_to_home() {
+        let mut described = std::collections::BTreeMap::new();
+        let mut entries = Vec::new();
+        for name in ["Alpha", "Beta", "Gamma", "Delta"] {
+            let id = format!("0/{name}.epub");
+            entries.push(entry(&id, name, 1, 4096, true));
+            described.insert(
+                id.clone(),
+                covers::Described {
+                    bytes: 4096,
+                    listed: name.to_owned(),
+                    title: Some(name.to_owned()),
+                    author: None,
+                    cover: covers::Cover::Kept(covers::key(&id, 4096, name)),
+                },
+            );
+        }
+        let mut runner = AppRunner::new(Books::empty());
+        runner.start();
+        answer_start(
+            &mut runner,
+            None,
+            covers::encode_described(&described, kobo_sdk::MAX_STORE_VALUE)
+                .map(|mut parts| parts.remove(0)),
+            None,
+        );
+        let commands = runner.device_result(DeviceResult::Library {
+            entries,
+            truncated: false,
+        });
+        let asked: Vec<_> = commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Command::Store(StoreRequest::Load { key }) if key.contains("cover-") => {
+                    Some(key.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(asked.len() >= 2);
+        let screens = |commands: &[Command]| {
+            commands
+                .iter()
+                .filter(|c| matches!(c, Command::SetScreen(_)))
+                .count()
+        };
+        assert_eq!(screens(&commands), 0);
+        let png = covers::to_png(&covers::board("Alpha")).unwrap();
+        for (idx, key) in asked.iter().rev().enumerate() {
+            let result = runner.store_result(StoreResult::Loaded {
+                key: key.clone(),
+                value: Some(png.clone()),
+            });
+            assert_eq!(screens(&result), usize::from(idx + 1 == asked.len()));
+        }
+        let mut docs = runner.app().documents.clone();
+        let first_id = runner.app().covers.keys().next().unwrap().clone();
+        runner.app_mut().take_documents(docs.clone());
+        assert!(runner.app().covers.contains_key(&first_id));
+        let book = docs.iter_mut().find(|doc| doc.id == first_id).unwrap();
+        book.bytes += 1;
+        runner.app_mut().take_documents(docs);
+        assert!(!runner.app().covers.contains_key(&first_id));
+    }
+    #[test]
+    fn a_shelf_of_unread_covers_does_not_hold_up_a_sleep() {
+        let book = a_book_with_a_cover();
+        let size = u32::try_from(book.len()).expect("a small book");
+        let ids = ["0/a.epub", "0/b.epub", "0/c.epub", "0/d.epub"];
+        let read = |commands: &[Command]| {
+            commands.iter().find_map(|command| match command {
+                Command::Device(DeviceRequest::ReadLibrary { id }) => Some(id.clone()),
+                _ => None,
+            })
+        };
+        let ready = |commands: &[Command]| {
+            commands
+                .iter()
+                .any(|command| matches!(command, Command::SuspendReady { ready: true, .. }))
+        };
+        let settle = |runner: &mut AppRunner<Books>, mut commands: Vec<Command>| {
+            let mut answered = ready(&commands);
+            for _ in 0..64 {
+                let saves: Vec<_> = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        Command::Store(StoreRequest::Save { key, .. }) => Some(key.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                if saves.is_empty() {
+                    break;
+                }
+                commands = saves
+                    .into_iter()
+                    .flat_map(|key| runner.store_result(StoreResult::Saved { key }))
+                    .collect();
+                answered |= ready(&commands);
+            }
+            answered
+        };
+        let mut runner = AppRunner::new(Books::empty());
+        runner.start();
+        answer_start(&mut runner, None, None, None);
+        let asked = runner.device_result(DeviceResult::Library {
+            entries: ids
+                .iter()
+                .map(|id| entry(id, "sea", 1, size, true))
+                .collect(),
+            truncated: false,
+        });
+        let first = read(&asked).expect("a cover to read");
+
+        // The power button, with one book on its way and three to come.
+        assert!(!ready(&runner.prepare_suspend(1)));
+        let commands = runner.device_result(DeviceResult::LibraryDocument {
+            id: first.clone(),
+            bytes: book,
+        });
+        assert_eq!(read(&commands), None, "another book was asked for");
+        assert!(settle(&mut runner, commands), "Books never got ready");
+
+        // Awake again, the rest of the shelf is read.
+        let woken = runner.resume();
+        let next = read(&woken).expect("the shelf was left without its covers");
+        assert_ne!(next, first);
     }
 
     #[test]
@@ -4477,6 +4832,37 @@ mod tests {
     }
 
     #[test]
+    fn epub_justification_is_the_default_until_the_reader_chooses_a_setting() {
+        use kobo_read::{action, LineEnds};
+        let mut runner = AppRunner::new(Books::seeded());
+        runner.start();
+        answer_start(&mut runner, None, None, None);
+        open(&mut runner, Kind::Text);
+        assert_eq!(runner.app().book.line_ends(), LineEnds::AsPublished);
+        runner.action(ActionId::BACK);
+        assert!(runner.app().progress.line_ends().is_none());
+        let screen = open(&mut runner, Kind::Epub);
+        assert!(screen.book_margins);
+        assert_eq!(runner.app().book.line_ends(), LineEnds::Justified);
+        for (choice, ends) in [
+            (action::LINES_PUBLISHED, LineEnds::AsPublished),
+            (action::LINES_RAGGED, LineEnds::Ragged),
+            (action::LINES_JUSTIFIED, LineEnds::Justified),
+        ] {
+            runner.action(action_id(action::CONTROLS));
+            runner.action(action_id(choice));
+            assert_eq!(runner.app().progress.line_ends(), Some(ends));
+            runner.action(ActionId::BACK);
+            if runner.app().book.is_open() {
+                runner.action(ActionId::BACK);
+            }
+            assert!(!runner.app().book.is_open());
+            open(&mut runner, Kind::Epub);
+            assert_eq!(runner.app().book.line_ends(), ends);
+        }
+    }
+
+    #[test]
     fn markdown_opens_in_the_shared_reader() {
         let mut runner = AppRunner::new(Books::seeded());
         runner.start();
@@ -4581,10 +4967,70 @@ mod tests {
     }
 
     #[test]
+    fn adjusting_a_passage_keeps_its_note_and_restores_the_menu_even_without_a_change() {
+        use kobo_read::action;
+        let mut runner = started_with(None, None);
+        let page = shown(runner.action(action_id("book-0")));
+        runner.device_result(DeviceResult::Frontlight { percent: 20 });
+        let layout = page.layout_with(&CLARA_BW_METRICS, &Chrome::with_back(true));
+        let run = layout.sweep_between(1, 4).unwrap();
+        let menu = shown(runner.text_sweep(action_id(action::HOLD), run));
+        let handles = menu
+            .layout_for(&CLARA_BW_METRICS)
+            .selection_handles
+            .unwrap();
+        assert_eq!(handles.action, action_id(action::SELECTED));
+        let restored = shown(runner.text_sweep(handles.action, run));
+        assert_eq!(menu, restored);
+        let passage = {
+            let reader = runner.app().book.reader().unwrap();
+            reader.text_in(reader.annotations()[0].range).unwrap()
+        };
+        let editing = runner.action(action_id(action::WORD_NOTE));
+        assert!(editing.iter().any(|command| matches!(command,
+            Command::Device(DeviceRequest::TypeText { hint, .. }) if hint.contains(&passage))));
+        runner.type_text("Revisit this passage");
+        let id = runner.app().book.reader().unwrap().annotations()[0].id;
+        let menu = shown(runner.text_hold(action_id(action::HOLD), layout.text_hits[2].1));
+        assert!(words(&menu).contains("Edit note"));
+        let longer = layout.sweep_between(1, 6).unwrap();
+        runner.text_sweep(handles.action, longer);
+        // The initial save is still in flight. Its acknowledgement releases
+        // the current range and note together.
+        let changed = runner.store_result(StoreResult::Saved {
+            key: READING.into(),
+        });
+        let record = saved(&changed, READING).expect("the latest selection was written");
+        let memory = runner.app().book.memory().unwrap();
+        assert_eq!(memory.annotations.len(), 1);
+        let mark = &memory.annotations[&id];
+        assert_eq!(mark.range.end.offset, longer.end.offset);
+        assert_eq!(mark.note.as_deref(), Some("Revisit this passage"));
+        let editing = runner.action(action_id(action::WORD_NOTE));
+        assert!(editing.iter().any(|command| matches!(command,
+            Command::Device(DeviceRequest::TypeText { initial, .. }) if initial == "Revisit this passage")));
+        runner.cancel_text();
+        assert_eq!(
+            runner.app().book.memory().unwrap().annotations[&id]
+                .note
+                .as_deref(),
+            Some("Revisit this passage")
+        );
+        let mut reopened = started_with(Some(record), None);
+        reopened.action(action_id("book-0"));
+        assert_eq!(
+            &reopened.app().book.memory().unwrap().annotations[&id],
+            &runner.app().book.memory().unwrap().annotations[&id]
+        );
+    }
+
+    #[test]
     fn holding_a_word_in_a_book_looks_it_up_and_a_highlight_made_there_is_kept_with_the_place() {
         let mut runner = started_with(None, None);
         let page = shown(runner.action(action_id("book-0")));
-        let commands = runner.text_hold(action_id(kobo_read::action::MARKING), a_word_on(&page));
+        let menu = shown(runner.text_hold(action_id(kobo_read::action::HOLD), a_word_on(&page)));
+        assert!(menu.validate(&CLARA_BW_METRICS).is_empty());
+        let commands = runner.action(action_id(kobo_read::action::SELECTED_LOOKUP));
         let asked = commands
             .iter()
             .find_map(|command| match command {
@@ -4611,9 +5057,15 @@ mod tests {
             }],
         });
         let definition = shown(defined);
+        assert!(definition.overlay.is_some());
         assert!(words(&definition).contains("What the word means."));
         assert!(definition.validate(&CLARA_BW_METRICS).is_empty());
 
+        let menu = shown(runner.action(action_id(kobo_read::action::WORD_MENU)));
+        assert!(menu
+            .layout_for(&CLARA_BW_METRICS)
+            .selection_handles
+            .is_some());
         let kept = runner.action(action_id(kobo_read::action::WORD_HIGHLIGHT));
         assert!(
             saved(&kept, READING).is_some(),
@@ -4892,6 +5344,89 @@ mod tests {
         assert!(words(&back).contains("Marked passages"));
         assert_eq!(runner.app().view, View::Reading);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_document_notice_closes_the_previous_pdf_before_opening_an_article() {
+        let mut runner = AppRunner::new(Books::seeded());
+        runner.start();
+        runner.action(action_id("shelf-library"));
+        open(&mut runner, Kind::Pdf);
+        assert!(runner.app().pdf.is_some());
+        runner.open_document("0/Articles/river.epub".to_owned());
+        assert!(runner.app().pdf.is_none());
+        assert!(runner.app().reading_id.is_none());
+        let opened = runner.device_result(DeviceResult::Library {
+            entries: vec![entry("0/Articles/river.epub", "river", 1, 100, true)],
+            truncated: false,
+        });
+        assert!(opened.iter().any(|command| matches!(command,
+            Command::Device(DeviceRequest::ReadLibrary { id }) if id == "0/Articles/river.epub"
+        )));
+    }
+
+    #[test]
+    fn a_pdf_resumes_its_column_without_a_recent_entry() {
+        let mut books = Books::seeded();
+        let index = books
+            .documents
+            .iter()
+            .position(|doc| doc.kind == Kind::Pdf)
+            .unwrap();
+        let id = super::position_id(&books.documents[index].id);
+        books.progress.load(StoreResult::Loaded {
+            key: READING.into(),
+            value: None,
+        });
+        books.progress.keep(
+            &mut Context::default(),
+            id.clone(),
+            kobo_read::Memory {
+                at: 9,
+                within: 2,
+                ..Default::default()
+            },
+        );
+        books.recent.clear();
+        let mut runner = AppRunner::new(books);
+        runner.start();
+        let commands = runner.action(action_id(&format!("book-{index}")));
+        let task = commands
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                Command::Spawn {
+                    task,
+                    work:
+                        kobo_sdk::Task::PdfPage {
+                            page: 9, pane: 2, ..
+                        },
+                } => Some(task),
+                _ => None,
+            })
+            .expect("the saved column");
+        let mut data: Vec<_> = [20_u32, 1, 1, 1]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect();
+        data.push(255);
+        let prefetch = runner.task_outcome(task, TaskOutcome::Completed(data.clone()));
+        let next = prefetch
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                Command::Spawn {
+                    task,
+                    work:
+                        kobo_sdk::Task::PdfPage {
+                            page: 9, pane: 3, ..
+                        },
+                } => Some(task),
+                _ => None,
+            })
+            .expect("next column");
+        runner.task_outcome(next, TaskOutcome::Completed(data));
+        assert_eq!(runner.app().progress.memory(&id).within, 2);
+        runner.action(action_id(kobo_read::action::FORWARD));
+        assert_eq!(runner.app().progress.memory(&id).within, 3);
     }
 
     #[test]
@@ -5315,6 +5850,68 @@ mod tests {
             at
         );
         assert!(run_tasks(&mut runner, commands).is_none());
+    }
+
+    /// Leaves the letter while its pages are still being counted, two pages
+    /// in, and answers with what Books then holds and shows.
+    fn closed_before_its_pages_are_counted(
+        runner: &mut AppRunner<Books>,
+    ) -> (super::Recent, String) {
+        runner.action(action_id("book-0"));
+        runner.device_result(DeviceResult::LibraryDocument {
+            id: "0/letter.txt".to_owned(),
+            bytes: b"The hill behind the house is still green.\n\n".repeat(1000),
+        });
+        assert!(runner.app().book.reader().unwrap().layout_pending());
+        runner.action(action_id(kobo_read::action::FORWARD));
+        runner.action(action_id(kobo_read::action::FORWARD));
+        assert!(runner.app().book.reader().unwrap().memory().at > 2);
+        runner.action(ActionId::BACK);
+        // Back from the book lands on the shelf it was opened from, and back
+        // again on home, where the place is written out in words.
+        let home = runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, View::Home);
+        let kept = covers::decode_recent(&runner.app().recent_record())[0].clone();
+        (kept, words(&shown(home)))
+    }
+
+    #[test]
+    fn a_book_closed_before_its_pages_are_counted_never_shows_paragraphs_as_pages() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        let (kept, home) = closed_before_its_pages_are_counted(&mut runner);
+        // The paragraph it was closed on is not a page, so none is named:
+        // page zero, which home reads as a book in progress and the Reading
+        // sleep scene reads as no page line at all.
+        assert_eq!(kept.page, 0);
+        assert!(kept.opened());
+        assert!(home.contains("In progress"), "{home}");
+        assert!(!home.contains("Page "), "{home}");
+    }
+
+    #[test]
+    fn a_book_closed_before_its_pages_are_counted_again_keeps_the_page_last_counted() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.app_mut().recent = vec![super::Recent {
+            id: "0/letter.txt".to_owned(),
+            page: 12,
+            pages: 40,
+        }];
+        let (kept, home) = closed_before_its_pages_are_counted(&mut runner);
+        assert_eq!((kept.page, kept.pages), (12, 40));
+        assert!(home.contains("Page 12 of 40"), "{home}");
+    }
+
+    #[test]
+    fn a_finished_book_opened_again_and_closed_before_its_pages_are_counted_is_in_progress() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.app_mut().recent = vec![super::Recent {
+            id: "0/letter.txt".to_owned(),
+            page: 40,
+            pages: 40,
+        }];
+        let (kept, home) = closed_before_its_pages_are_counted(&mut runner);
+        assert_eq!(kept.page, 0);
+        assert!(!home.contains("Finished"), "{home}");
     }
 
     #[test]
@@ -5827,6 +6424,15 @@ mod tests {
         assert_eq!(runner.app().described, described);
     }
 
+    #[test]
+    fn audio_launches_the_audiobook_library() {
+        let mut runner = on_a_named_shelf(None);
+        assert_eq!(
+            runner.action(action_id("shelf-audio")),
+            vec![kobo_sdk::Command::Launch("audiobook".into())]
+        );
+    }
+
     /// Books on a card of four books, three of them read for their names
     /// and authors on an earlier start, with the Library shelf open.
     fn on_a_named_shelf(order: Option<&[u8]>) -> AppRunner<Books> {
@@ -6213,6 +6819,11 @@ mod tests {
         runner.action(action_id(super::SEARCH));
         let empty = shown(runner.type_text("Cloud"));
         assert!(words(&empty).contains("No matching books"));
+        let reset = empty
+            .layout_with(&CLARA_BW_METRICS, &kobo_sdk::Chrome::measuring(true))
+            .rect_of_action(action_id("reset-shelf"))
+            .expect("Show all books");
+        assert_eq!(reset.width, CLARA_BW_METRICS.control_width());
         assert_eq!(
             titles(&shown(runner.action(action_id("reset-shelf")))).len(),
             2

@@ -9,7 +9,8 @@ pub const MAX_FEED_WORKS: usize = 24;
 
 const TITLE_MAX: usize = 180;
 const AUTHOR_MAX: usize = 140;
-const FANDOM_MAX: usize = 180;
+const FANDOM_MAX: usize = 8 * 1024;
+const FANDOM_PREVIEW: usize = 180;
 const RATING_MAX: usize = 80;
 const WARNINGS_MAX: usize = 360;
 // Keep the shared catalogue small enough for all 96 works. Longer prose
@@ -42,6 +43,8 @@ pub struct Work {
     pub total_chapters: Option<u16>,
     pub complete: bool,
     pub updated: String,
+    /// Where AO3 serves the work's file: its EPUB, or its HTML while AO3 makes
+    /// no EPUBs. See [`crate::download`].
     pub epub: String,
     pub download: DownloadState,
     pub adult: bool,
@@ -61,8 +64,18 @@ impl Work {
     }
 
     pub fn detail_bytes(&self) -> Option<Vec<u8>> {
-        (self.summary.len() > PREVIEW_MAX || !self.details.is_empty())
-            .then(|| format!("{}\t{}", escape(&self.summary), escape(&self.details)).into_bytes())
+        (self.summary.len() > PREVIEW_MAX
+            || !self.details.is_empty()
+            || self.fandom.len() > FANDOM_PREVIEW)
+            .then(|| {
+                format!(
+                    "{}\t{}\t{}",
+                    escape(&self.summary),
+                    escape(&self.details),
+                    escape(&self.fandom)
+                )
+                .into_bytes()
+            })
     }
 
     pub fn restore_details(&mut self, bytes: &[u8]) {
@@ -71,7 +84,12 @@ impl Work {
             .and_then(|s| s.split_once('\t'))
         {
             self.summary = unescape(summary);
-            self.details = unescape(details);
+            if let Some((details, fandom)) = details.split_once('\t') {
+                self.details = unescape(details);
+                self.fandom = unescape(fandom);
+            } else {
+                self.details = unescape(details);
+            }
         }
     }
 
@@ -142,9 +160,26 @@ pub fn feed_url(tag: &FollowedTag) -> Option<String> {
     Some(format!("{}/tags/{id}/feed.atom", ao3_base()))
 }
 
+/// The characters AO3 spells differently in a tag's address, with the code it
+/// uses for each. A pairing is found under `*s*`, never under `%2F`.
+const TAG_CODES: [(&str, &str); 5] = [
+    ("/", "*s*"),
+    ("&", "*a*"),
+    (".", "*d*"),
+    ("?", "*q*"),
+    ("#", "*h*"),
+];
+
 /// The tag's own page of works, which is where its feed's number is found.
+///
+/// The address is spelled here and not when the tag is followed, so a tag
+/// saved before AO3's codes were known opens as well.
 pub fn tag_page_url(tag: &FollowedTag) -> String {
-    format!("{}/tags/{}/works", ao3_base(), tag.slug)
+    let mut name = decode_percent(&tag.slug);
+    for (character, code) in TAG_CODES {
+        name = name.replace(character, code);
+    }
+    format!("{}/tags/{}/works", ao3_base(), encode_path(&name))
 }
 
 /// The number in a tag page's "Subscribe to the feed" link.
@@ -192,8 +227,12 @@ pub fn parse_work_page(id: &str, body: &str) -> ParsedWork {
         dd_class_text(body, "rating tags", RATING_MAX).unwrap_or_else(|| "Not Rated".into());
     let warnings = dd_list(body, "warning tags", WARNINGS_MAX, ", ")
         .unwrap_or_else(|| "Creator Chose Not To Use Archive Warnings".into());
+    // AO3 heads the summary with the word, and so does the work's screen.
+    let summary = class_text(body, "summary module", SUMMARY_MAX + 16).unwrap_or_default();
     let summary = excerpt(
-        &class_text(body, "summary module", SUMMARY_MAX + 4).unwrap_or_default(),
+        summary
+            .strip_prefix("Summary:")
+            .map_or(summary.as_str(), str::trim_start),
         SUMMARY_MAX,
     );
     let details = [
@@ -214,7 +253,9 @@ pub fn parse_work_page(id: &str, body: &str) -> ParsedWork {
     let chapter_text = dd_class_text(body, "chapters", 32).unwrap_or_else(|| "1/1".into());
     let (chapters, total_chapters) = parse_chapters(&chapter_text);
     let complete = total_chapters.is_some_and(|total| chapters >= total);
-    let epub = epub_url(body).unwrap_or_default();
+    let epub = download_url(body, ".epub")
+        .or_else(|| download_url(body, ".html"))
+        .unwrap_or_default();
 
     if title.trim().is_empty() || epub.is_empty() {
         return ParsedWork::Malformed;
@@ -255,7 +296,8 @@ fn number(text: &str) -> Option<u16> {
     digits.parse().ok()
 }
 
-fn epub_url(body: &str) -> Option<String> {
+/// The address of the work's file of one kind, from the page's download menu.
+fn download_url(body: &str, extension: &str) -> Option<String> {
     let mut rest = body;
     while let Some(at) = rest.find("href=") {
         rest = &rest[at + 5..];
@@ -267,7 +309,8 @@ fn epub_url(body: &str) -> Option<String> {
         let end = rest.find(quote)?;
         let href = decode_entities(&rest[..end]);
         rest = &rest[end + 1..];
-        if !href.contains("/downloads/") || !href.contains(".epub") {
+        let path = href.split(['?', '#']).next().unwrap_or_default();
+        if !path.contains("/downloads/") || !path.ends_with(extension) {
             continue;
         }
         let absolute = if href.starts_with("https://") || href.starts_with("http://") {
@@ -425,7 +468,7 @@ fn attribute_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     Some(&tail[..tail.find(quote)?])
 }
 
-fn plain(html: &str, limit: usize) -> String {
+pub(super) fn plain(html: &str, limit: usize) -> String {
     let mut text = String::with_capacity(html.len().min(limit));
     let mut in_tag = false;
     for character in html.chars() {
@@ -478,7 +521,11 @@ pub fn parse_tag(input: &str) -> Option<FollowedTag> {
             && !slug.is_empty()
             && slug.bytes().all(|byte| byte.is_ascii_digit()))
         .then(|| slug.to_owned());
-        (decode_percent(slug), slug.to_owned(), feed)
+        let mut name = decode_percent(slug);
+        for (character, code) in TAG_CODES {
+            name = name.replace(code, character);
+        }
+        (name, slug.to_owned(), feed)
     } else {
         (input.to_owned(), encode_path(input), None)
     };
@@ -493,7 +540,7 @@ fn encode_path(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'*' => {
                 out.push(char::from(byte));
             }
             _ => {
@@ -641,14 +688,57 @@ pub fn work_id(text: &str) -> Option<String> {
         .then(|| part.to_owned())
 }
 
+/// The work a tapped link names, and `None` for every other address.
+///
+/// Stricter than [`work_id`], which reads what an owner typed or pasted and
+/// may be only a number. This text was written by whoever made the page the
+/// link was on, so it has to be on AO3 itself and be a work's own address
+/// from end to end.
+pub fn linked_work(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let (authority, path) = rest.split_once('/')?;
+    let host = authority.strip_suffix(":443").unwrap_or(authority);
+    if !["archiveofourown.org", "www.archiveofourown.org"]
+        .iter()
+        .any(|ours| host.eq_ignore_ascii_case(ours))
+    {
+        return None;
+    }
+    let path = path.split(['?', '#']).next()?.trim_end_matches('/');
+    let pieces = path.split('/').collect::<Vec<_>>();
+    let work = match pieces.as_slice() {
+        ["collections", _, work @ ..] | work => work,
+    };
+    match work {
+        ["works", id] | ["works", id, "chapters", _]
+            if !id.is_empty() && id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            Some((*id).to_owned())
+        }
+        _ => None,
+    }
+}
+
 pub fn encode_works(works: &[Work]) -> Vec<u8> {
+    let full = catalogue(works, FANDOM_MAX);
+    if full.len() <= kobo_sdk::MAX_STORE_VALUE {
+        return full;
+    }
+    // Very large crossover shelves keep the full lists in each work's details.
+    catalogue(works, FANDOM_PREVIEW)
+}
+
+fn catalogue(works: &[Work], fandom_limit: usize) -> Vec<u8> {
     let mut lines = vec!["v3".to_owned()];
     lines.extend(works.iter().take(MAX_WORKS).map(|work| {
         [
             work.id.clone(),
             escape(&work.title),
             escape(&work.author),
-            escape(&work.fandom),
+            escape(&excerpt(&work.fandom, fandom_limit)),
             escape(&work.rating),
             escape(&work.warnings),
             escape(&excerpt(&work.summary, PREVIEW_MAX)),
@@ -850,6 +940,26 @@ mod tests {
     "#;
 
     #[test]
+    fn long_crossovers_survive_reopening_without_overflowing_the_catalogue() {
+        let mut names = String::new();
+        for i in 0..120 {
+            write!(names, "<li><a>世界 {i} crossover</a></li>").unwrap();
+        }
+        let body = WORK.replace("<li><a>Public Domain Fairy Tales</a></li>", &names);
+        let ParsedWork::Work(work) = parse_work_page("42", &body) else {
+            panic!()
+        };
+        assert_eq!(work.fandoms().count(), 121);
+        let bytes = encode_works(std::slice::from_ref(&work));
+        assert_eq!(decode_works(&bytes)[0].fandom, work.fandom);
+        let bytes = encode_works(&vec![(*work).clone(); MAX_WORKS]);
+        assert!(bytes.len() <= kobo_sdk::MAX_STORE_VALUE);
+        let mut restored = decode_works(&bytes).remove(0);
+        restored.restore_details(&work.detail_bytes().unwrap());
+        assert_eq!(restored.fandom, work.fandom);
+    }
+
+    #[test]
     fn long_summaries_and_tags_survive_reopening_with_a_bounded_catalogue() {
         let prose = format!("{}Final words.", "Mara turns the key. ".repeat(100));
         let body = WORK.replace("A synthetic fixture.", &prose).replace(
@@ -888,6 +998,33 @@ mod tests {
         assert_eq!(work.warnings, "No Archive Warnings Apply");
         assert_eq!(work.chapters_label(), "12/? WIP");
         assert!(work.epub.ends_with(".epub?updated_at=1"));
+    }
+
+    /// AO3 came back from its November 2026 outage offering HTML alone, and a
+    /// page with no EPUB in its menu was read as no work at all.
+    #[test]
+    fn a_work_offered_only_as_html_is_still_a_work_and_an_epub_is_taken_first() {
+        let html = WORK.replace(
+            r#"<a href="/downloads/4242/The_Lantern_Library.epub?updated_at=1">EPUB</a>"#,
+            r#"<a href="/downloads/4242/The_Lantern_Library.html?updated_at=1">HTML</a>"#,
+        );
+        let ParsedWork::Work(work) = parse_work_page("4242", &html) else {
+            panic!("work was not parsed");
+        };
+        assert!(work
+            .epub
+            .ends_with("/The_Lantern_Library.html?updated_at=1"));
+
+        let both = html.replace(
+            "</body>",
+            r#"<a href="/downloads/4242/The_Lantern_Library.epub?updated_at=1">EPUB</a></body>"#,
+        );
+        let ParsedWork::Work(work) = parse_work_page("4242", &both) else {
+            panic!("work was not parsed");
+        };
+        assert!(work
+            .epub
+            .ends_with("/The_Lantern_Library.epub?updated_at=1"));
     }
 
     #[test]
@@ -991,6 +1128,57 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_does_not_begin_with_ao3s_own_heading_for_it() {
+        let page = WORK.replace(
+            r#"<blockquote class="userstuff summary module"><p>A synthetic fixture.</p></blockquote>"#,
+            r#"<div class="summary module">
+                <h3 class="heading">Summary:</h3>
+                <blockquote class="userstuff"><p>A synthetic fixture.</p></blockquote>
+            </div>"#,
+        );
+        assert_ne!(page, WORK);
+        let ParsedWork::Work(work) = parse_work_page("4242", &page) else {
+            panic!("work was not parsed");
+        };
+        assert_eq!(work.summary, "A synthetic fixture.");
+    }
+
+    #[test]
+    fn a_tag_is_asked_for_in_the_spelling_ao3_uses_for_its_address() {
+        for (name, path) in [
+            (
+                "Elizabeth Bennet/Fitzwilliam Darcy",
+                "Elizabeth%20Bennet*s*Fitzwilliam%20Darcy",
+            ),
+            (
+                "Winnie-the-Pooh - A. A. Milne",
+                "Winnie-the-Pooh%20-%20A*d*%20A*d*%20Milne",
+            ),
+            ("Crowley & Aziraphale", "Crowley%20*a*%20Aziraphale"),
+            ("Who? #1", "Who*q*%20*h*1"),
+            ("\u{41b}\u{443}\u{43d}\u{430}", "%D0%9B%D1%83%D0%BD%D0%B0"),
+        ] {
+            let page = format!("{}/tags/{path}/works", ao3_base());
+            let typed = parse_tag(name).unwrap();
+            assert_eq!(typed.name, name);
+            assert_eq!(tag_page_url(&typed), page);
+            // Its own address leads to the same page, under the same name.
+            let pasted = parse_tag(&page).unwrap();
+            assert_eq!(pasted.name, name);
+            assert_eq!(tag_page_url(&pasted), page);
+        }
+        // A tag followed before the codes were known was saved like this.
+        let saved = FollowedTag {
+            name: "Elizabeth Bennet/Fitzwilliam Darcy".into(),
+            slug: "Elizabeth%20Bennet%2FFitzwilliam%20Darcy".into(),
+            feed: None,
+        };
+        assert!(
+            tag_page_url(&saved).ends_with("/tags/Elizabeth%20Bennet*s*Fitzwilliam%20Darcy/works")
+        );
+    }
+
+    #[test]
     fn v2_shelves_decode_as_never_checked() {
         let ParsedWork::Work(work) = parse_work_page("4242", WORK) else {
             panic!("work was not parsed");
@@ -1009,6 +1197,37 @@ mod tests {
         // v3 round-trips the stamp.
         let stamped = decode_works(v3.as_bytes());
         assert_eq!(stamped[0].last_checked, work.last_checked);
+    }
+
+    #[test]
+    fn a_tapped_link_has_to_be_a_works_own_address_on_ao3() {
+        for url in [
+            "https://archiveofourown.org/works/42",
+            "https://www.archiveofourown.org/works/42/",
+            "https://archiveofourown.org/works/42?view_adult=true",
+            "https://archiveofourown.org/works/42/chapters/7",
+            "https://archiveofourown.org/collections/summer/works/42",
+            "https://archiveofourown.org/collections/summer/works/42/chapters/7",
+        ] {
+            assert_eq!(linked_work(url).as_deref(), Some("42"), "{url}");
+        }
+        for url in [
+            "42",
+            "http://archiveofourown.org/works/42",
+            "https://archiveofourown.org:8443/works/42",
+            "https://archiveofourown.org:443.evil.test/works/42",
+            "https://archiveofourown.org/",
+            "https://archiveofourown.org/works/new",
+            "https://archiveofourown.org/works/42/bookmarks",
+            "https://archiveofourown.org/chapters/7",
+            "https://archiveofourown.org/users/works/works/42",
+            "https://archiveofourown.org.evil.test/works/42",
+            "https://archiveofourown.org@evil.test/works/42",
+            "https://notarchiveofourown.org/works/42",
+            "https://evil.test/https://archiveofourown.org/works/42",
+        ] {
+            assert_eq!(linked_work(url), None, "{url}");
+        }
     }
 
     #[test]

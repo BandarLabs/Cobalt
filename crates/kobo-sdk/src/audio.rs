@@ -161,6 +161,7 @@ enum LoadState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PlayIntent {
     Manual,
+    IfConnected,
     Autoplay,
 }
 
@@ -424,9 +425,30 @@ impl AudioPlayer {
         context.device().read_bluetooth();
     }
 
+    /// Open a local book immediately. Read its duration, chapters and cover
+    /// even without an output. Only start listening automatically if a
+    /// speaker or headphones are already connected.
+    pub fn open_book(&mut self, context: &mut Context) {
+        self.autoplay = PlayIntent::IfConnected;
+        self.playback = AudioPlaybackState::Loading;
+        context.device().load_audio(self.source.clone());
+        context.device().read_bluetooth();
+    }
+
     #[must_use]
     pub const fn is_playing(&self) -> bool {
         matches!(self.playback, AudioPlaybackState::Playing)
+    }
+
+    /// Whether a book is under way: heard, or about to be again as soon as
+    /// the network has brought more of it. The second is reported as loading,
+    /// and unlike the loading of a new book it can be paused.
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        matches!(self.playback, AudioPlaybackState::Playing)
+            || (matches!(self.playback, AudioPlaybackState::Loading)
+                && matches!(self.loaded, LoadState::Loaded)
+                && !self.pending_ready)
     }
 
     #[must_use]
@@ -499,7 +521,10 @@ impl AudioPlayer {
     /// Skips half a minute either way, which is what the reader's page keys
     /// mean on a player.
     pub fn skip(&mut self, context: &mut Context, forward: bool) {
-        if self.loaded != LoadState::Loaded {
+        // Half a minute on from nowhere is nowhere: a radio station has no
+        // other place to go to, and the end of a file that does not say how
+        // long it is cannot be kept to.
+        if self.loaded != LoadState::Loaded || self.duration_ms == 0 {
             return;
         }
         let target = if forward {
@@ -523,7 +548,7 @@ impl AudioPlayer {
 
     /// Pauses, for an application that is leaving the player behind.
     pub fn pause(&mut self, context: &mut Context) {
-        if self.playback == AudioPlaybackState::Playing {
+        if self.is_running() {
             context.device().pause_audio();
         }
     }
@@ -644,6 +669,11 @@ impl AudioPlayer {
         if let Some(chapter) = self.chapter_fact() {
             facts.push(("Chapter", chapter));
         }
+        if facts.is_empty() && shape.cover && !shape.one_row {
+            if let Some(detail) = self.detail().filter(|d| !d.format.is_empty()) {
+                facts.push(("Audio", detail.format.clone()));
+            }
+        }
         if let Some(sleep) = self.sleep_fact() {
             facts.push(("Sleep", sleep));
         }
@@ -680,6 +710,8 @@ impl AudioPlayer {
                     || self.playback == AudioPlaybackState::Finished
                 {
                     26
+                } else if !self.chapters().is_empty() && !shape.side_by_side {
+                    28
                 } else {
                     33
                 },
@@ -763,19 +795,23 @@ impl AudioPlayer {
         // going to change anyway: the control says what it does, and the
         // position says what is happening. This label is still the action's
         // name, which is what a reader would be told out loud.
-        let play_label = match self.playback {
-            AudioPlaybackState::Playing => "Pause",
-            _ => "Play",
-        };
+        let play_label = if self.is_running() { "Pause" } else { "Play" };
         // Loading keeps the play triangle rather than borrowing another
         // picture: the button is about to become Play, and swapping the icon
         // for a third shape mid-fetch reads as a different control.
-        let play_glyph = match self.playback {
-            AudioPlaybackState::Playing => Glyph::Pause,
-            _ => Glyph::Play,
+        let play_glyph = if self.is_running() {
+            Glyph::Pause
+        } else {
+            Glyph::Play
         };
         let position = if self.playback == AudioPlaybackState::Loading {
             "Loading\u{2026}".to_owned()
+        } else if self.duration_ms == 0 && self.position_ms > 0 {
+            // A station, or a file that does not say how long it is: how
+            // long it has been playing is all there is to tell.
+            clock(self.position_ms)
+        } else if self.duration_ms == 0 {
+            "Duration unavailable".to_owned()
         } else {
             format!("{} of {}", clock(self.position_ms), clock(self.duration_ms))
         };
@@ -839,7 +875,7 @@ impl AudioPlayer {
         // Three words rather than three rows: the chapter is a fact in the
         // hero, the speed is on its own button, and the sleep timer says
         // when it is set. What these open is where the details live.
-        screen.buttons([
+        screen.choices([
             (CHAPTERS, "Chapters".to_owned()),
             (SPEED, speed_label(self.speed_percent)),
             (SLEEP, "Sleep".to_owned()),
@@ -1162,6 +1198,10 @@ impl AudioPlayer {
     pub fn press(&mut self, context: &mut Context, action: ActionId) -> bool {
         self.slept = false;
         if action == ActionId::BACK && self.view != View::Player {
+            if self.view == View::Bluetooth {
+                self.pending_bluetooth = None;
+                self.autoplay = PlayIntent::Manual;
+            }
             self.view = View::Player;
             self.trouble = None;
             return true;
@@ -1195,7 +1235,7 @@ impl AudioPlayer {
             View::Player => {}
         }
         if action == action_id(PLAY) {
-            if self.playback == AudioPlaybackState::Playing {
+            if self.is_running() {
                 context.device().pause_audio();
             } else {
                 self.request_play(context);
@@ -1361,7 +1401,9 @@ impl AudioPlayer {
             Sleep::Off => return,
             Sleep::Minutes(minutes) => remaining.unwrap_or(u32::from(minutes) * 60),
             Sleep::EndOfChapter => {
-                if self.playback != AudioPlaybackState::Playing {
+                // Without a length there is no end to work out. Playing stops
+                // there by itself.
+                if self.playback != AudioPlaybackState::Playing || self.duration_ms == 0 {
                     // Scheduled once the book plays, from wherever it is then.
                     return;
                 }
@@ -1385,6 +1427,11 @@ impl AudioPlayer {
 
     fn press_bluetooth(&mut self, context: &mut Context, action: ActionId) -> bool {
         if action == action_id(BLUETOOTH_TOGGLE) {
+            if self.bluetooth_enabled == Switch::On {
+                self.pause(context);
+                self.pending_bluetooth = None;
+                self.autoplay = PlayIntent::Manual;
+            }
             context
                 .device()
                 .set_bluetooth(self.bluetooth_enabled == Switch::Off);
@@ -1428,6 +1475,7 @@ impl AudioPlayer {
                 self.view = View::Player;
                 self.begin_audio(context);
             } else {
+                self.pause(context);
                 context.device().disconnect_bluetooth(device.address);
             }
         } else if device.paired {
@@ -1460,12 +1508,15 @@ impl AudioPlayer {
 
     fn begin_audio(&mut self, context: &mut Context) {
         self.view = View::Player;
+        if self.playback == AudioPlaybackState::Loading {
+            return;
+        }
         if self.loaded == LoadState::Loaded {
             // Picking a paused book up again a little before where it
             // stopped is how a listener finds the thread. A short pause
             // needs nothing; an hour wants a sentence; a day wants a few.
             let rewind = rewind_after(self.paused_since.map(|since| since.elapsed()));
-            if rewind > 0 && self.playback == AudioPlaybackState::Paused {
+            if rewind > 0 && self.playback == AudioPlaybackState::Paused && self.duration_ms > 0 {
                 self.seek(context, self.position_ms.saturating_sub(rewind));
             }
             context.device().play_audio();
@@ -1506,6 +1557,33 @@ impl AudioPlayer {
             return true;
         }
         false
+    }
+
+    fn audio_failed(&mut self, request: &DeviceRequest, error: DeviceError) {
+        // A load is answered at once and may still fail later, which
+        // the next reading says. Either way nothing is loaded, and
+        // Play has to begin with the load again.
+        if matches!(request, DeviceRequest::LoadAudio { .. }) || self.pending_ready {
+            self.loaded = LoadState::Unloaded;
+            self.pending_ready = false;
+            self.playback = AudioPlaybackState::Idle;
+        }
+        // A sink that went away leaves the book paused where it
+        // was. The complaint is shown; the place is kept.
+        let lost =
+            error == DeviceError::Unreachable || matches!(self.source, AudioSource::Stream(_));
+        if lost && self.loaded == LoadState::Loaded {
+            if self.is_running() {
+                self.paused_since = Some(Instant::now());
+            }
+            self.playback = AudioPlaybackState::Paused;
+        }
+        let trouble = match &self.source {
+            AudioSource::Stream(_) => stream_error(error),
+            _ => audio_error(error),
+        };
+        self.trouble = Some(trouble.to_owned());
+        self.autoplay = PlayIntent::Manual;
     }
 
     fn audio_result(
@@ -1577,7 +1655,10 @@ impl AudioPlayer {
                         return;
                     }
                 }
-                if self.autoplay == PlayIntent::Autoplay && *state == AudioPlaybackState::Ready {
+                if self.autoplay == PlayIntent::Autoplay
+                    && self.view != View::Bluetooth
+                    && *state == AudioPlaybackState::Ready
+                {
                     context.device().play_audio();
                 } else if poll_worthy(*state) {
                     if *state == AudioPlaybackState::Playing {
@@ -1602,22 +1683,7 @@ impl AudioPlayer {
                 self.trouble = Some(format!("Audio was refused: {reason}."));
                 self.autoplay = PlayIntent::Manual;
             }
-            DeviceResult::Failed(error) => {
-                if matches!(request, DeviceRequest::LoadAudio { .. }) {
-                    self.loaded = LoadState::Unloaded;
-                    self.playback = AudioPlaybackState::Idle;
-                }
-                // A sink that went away leaves the book paused where it
-                // was. The complaint is shown; the place is kept.
-                if *error == DeviceError::Unreachable && self.loaded == LoadState::Loaded {
-                    if self.playback == AudioPlaybackState::Playing {
-                        self.paused_since = Some(Instant::now());
-                    }
-                    self.playback = AudioPlaybackState::Paused;
-                }
-                self.trouble = Some(audio_error(*error).to_owned());
-                self.autoplay = PlayIntent::Manual;
-            }
+            DeviceResult::Failed(error) => self.audio_failed(request, *error),
             _ => {}
         }
     }
@@ -1637,12 +1703,58 @@ impl AudioPlayer {
         }
     }
 
+    fn update_outputs(&mut self, devices: &[BluetoothDevice], active: bool) {
+        self.devices.clear();
+        self.devices.extend_from_slice(devices);
+        if !active {
+            for device in &mut self.devices {
+                device.connected = false;
+            }
+        }
+        self.devices
+            .sort_by_key(|device| (!device.connected, !device.paired));
+        if self.autoplay == PlayIntent::IfConnected {
+            self.autoplay = if self.connected_output().is_some() {
+                PlayIntent::Autoplay
+            } else {
+                PlayIntent::Manual
+            };
+        }
+    }
+
+    /// Ignore a late reply to a cancelled pairing. Some backends report
+    /// completion alone, others include a fresh device list.
+    fn pairing_handled(
+        &mut self,
+        context: &mut Context,
+        request: &DeviceRequest,
+        result: &DeviceResult,
+    ) -> bool {
+        if let DeviceRequest::PairBluetooth { address } = request {
+            if !matches!(&self.pending_bluetooth, Some(PendingBluetooth::Connect(wanted)) if wanted == address)
+            {
+                return true;
+            }
+            self.pending_bluetooth = None;
+            if matches!(result, DeviceResult::Done) {
+                context.device().connect_bluetooth(address.clone());
+                return true;
+            }
+        }
+        false
+    }
+
     fn bluetooth_result(
         &mut self,
         context: &mut Context,
         request: &DeviceRequest,
         result: &DeviceResult,
     ) {
+        if self.autoplay == PlayIntent::IfConnected
+            && !matches!(result, DeviceResult::Bluetooth { .. })
+        {
+            self.autoplay = PlayIntent::Manual;
+        }
         let first_reading = !self.bluetooth_known;
         self.bluetooth_known = true;
         // The reading after a scan's wait is what it found; a failure ends
@@ -1651,6 +1763,16 @@ impl AudioPlayer {
             || matches!(result, DeviceResult::Failed(_) | DeviceResult::Denied(_))
         {
             self.scanning = false;
+        }
+        if self.pairing_handled(context, request, result) {
+            return;
+        }
+        if matches!(
+            request,
+            DeviceRequest::PairBluetooth { .. } | DeviceRequest::ConnectBluetooth { .. }
+        ) && matches!(result, DeviceResult::Failed(_) | DeviceResult::Denied(_))
+        {
+            self.autoplay = PlayIntent::Manual;
         }
         match result {
             DeviceResult::Bluetooth {
@@ -1670,14 +1792,18 @@ impl AudioPlayer {
                 // later reading that happens to report false must not withdraw
                 // a warning the reader has already been given.
                 self.restart_on_exit |= *restart_on_exit;
-                self.devices.clone_from(devices);
+                self.update_outputs(devices, *enabled && *available);
                 self.page = self.page.min(self.device_pages(context).len() - 1);
                 self.trouble = None;
 
-                if matches!(request, DeviceRequest::PairBluetooth { .. }) {
-                    if let Some(PendingBluetooth::Connect(address)) = self.pending_bluetooth.take()
+                if let DeviceRequest::PairBluetooth { address } = request {
+                    if *enabled
+                        && *available
+                        && !self
+                            .audio_devices()
+                            .any(|d| d.address == *address && d.connected)
                     {
-                        context.device().connect_bluetooth(address);
+                        context.device().connect_bluetooth(address.clone());
                         return;
                     }
                 }
@@ -1695,12 +1821,7 @@ impl AudioPlayer {
                 }
             }
             DeviceResult::Done => {
-                if matches!(request, DeviceRequest::PairBluetooth { .. }) {
-                    if let Some(PendingBluetooth::Connect(address)) = self.pending_bluetooth.take()
-                    {
-                        context.device().connect_bluetooth(address);
-                    }
-                } else if matches!(
+                if matches!(
                     request,
                     DeviceRequest::ConnectBluetooth { .. }
                         | DeviceRequest::DisconnectBluetooth { .. }
@@ -1757,7 +1878,7 @@ impl AudioPlayer {
         if self.sleep_task == Some(task) {
             self.sleep_task = None;
             self.sleep_until = None;
-            if self.playback == AudioPlaybackState::Playing {
+            if self.is_running() {
                 context.device().pause_audio();
                 self.slept = true;
             }
@@ -1956,6 +2077,20 @@ fn audio_error(error: DeviceError) -> &'static str {
         // that the next device error added is routed here deliberately. An
         // audio load never verifies a digest, so this is unreachable today.
         DeviceError::Authentication | DeviceError::Integrity => "Audio playback failed",
+    }
+}
+
+/// What went wrong with sound that is played off the network, where the same
+/// error means the website and not this reader.
+fn stream_error(error: DeviceError) -> &'static str {
+    match error {
+        DeviceError::TimedOut => {
+            "The sound stopped arriving. Check the Wi-Fi, then press Play again"
+        }
+        DeviceError::NotFound => "The website no longer has this sound",
+        DeviceError::Authentication => "The website did not let this reader play the sound",
+        DeviceError::InvalidInput => "This reader cannot play this kind of sound",
+        other => audio_error(other),
     }
 }
 

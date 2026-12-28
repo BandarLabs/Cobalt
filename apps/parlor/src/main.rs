@@ -706,15 +706,12 @@ impl Parlor {
         // than a row that changes when tapped: a reader who has only ever
         // seen "Computer" there had no way of knowing there was anything else.
         let who = move |screen: ScreenBuilder| {
-            let screen = screen
-                .secondary(title.detail())
-                .section("Opponent")
-                .segmented(
-                    usize::from(choices.mode == Mode::PassAndPlay),
-                    [(PLAY_COMPUTER, "Computer"), (PLAY_PEOPLE, "Pass-and-play")],
-                );
+            let screen = screen.secondary(title.detail()).section("Opponent").tabs(
+                usize::from(choices.mode == Mode::PassAndPlay),
+                [(PLAY_COMPUTER, "Computer"), (PLAY_PEOPLE, "Pass-and-play")],
+            );
             match choices.mode {
-                Mode::Solo => screen.section("Your side").segmented(
+                Mode::Solo => screen.section("Your side").tabs(
                     usize::from(choices.human_side == -1),
                     [
                         (SIDE_FIRST, title.side_choice(1)),
@@ -729,14 +726,14 @@ impl Parlor {
         // would change it, let alone to what.
         let how = move |screen: ScreenBuilder| {
             let screen = match choices.mode {
-                Mode::Solo => screen.section("Computer strength").segmented(
+                Mode::Solo => screen.section("Computer strength").tabs(
                     STRENGTHS
                         .iter()
                         .position(|&(_, strength)| strength == choices.strength)
                         .unwrap_or(1),
                     STRENGTHS.map(|(name, strength)| (name, strength.name())),
                 ),
-                Mode::PassAndPlay => screen.section("Board").segmented(
+                Mode::PassAndPlay => screen.section("Board").tabs(
                     usize::from(!choices.rotate),
                     [
                         (ROTATE_ON, "Turns for each player"),

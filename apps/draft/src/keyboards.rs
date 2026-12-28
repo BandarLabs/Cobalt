@@ -5,19 +5,28 @@
 //! keyboard is what this application is used with, and it sleeps: picking it
 //! back up should be two taps from the draft rather than a trip out of it.
 //!
-//! Only things that might be a keyboard are listed. Headphones are somebody
-//! else's business, and a list with them in it asks the writer to know which
-//! of four names is the thing with keys on it.
+//! Keyboards are listed first, under their own heading, and whatever else is
+//! nearby comes after under another, so the thing with keys on it is never
+//! one name among a room's smart plugs. Headphones are somebody else's
+//! business and are not listed at all.
 
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, BluetoothDevice, BluetoothDeviceKind, Context, DenyReason,
-    DeviceError, DeviceRequest, DeviceResult, Glyph, Position, Screen, ScreenBuilder,
+    DeviceError, DeviceRequest, DeviceResult, Glyph, Position, Screen, ScreenBuilder, Task, TaskId,
+    TaskOutcome,
 };
 
 const TOGGLE: &str = "bluetooth";
 const RESCAN: &str = "rescan";
 const EARLIER: &str = "keyboards-earlier";
 const LATER: &str = "keyboards-later";
+
+/// How long a scan runs before what it found is read.
+///
+/// Starting a scan answers at once with nothing in it; what the radio finds
+/// is collected by the next reading, which also ends the scan. A keyboard in
+/// pairing mode takes a few seconds to be heard, so the reading waits.
+const LOOK_SECONDS: u32 = 8;
 
 /// What is known of the radio. A reader with no radio and a release that
 /// cannot drive the one it has are different answers, and neither is "still
@@ -47,6 +56,8 @@ pub struct Keyboards {
     restart_on_exit: bool,
     trouble: Option<String>,
     page: usize,
+    /// The wait before a scan's findings are read, while one runs.
+    looking: Option<TaskId>,
 }
 
 fn device_action(address: &str) -> String {
@@ -70,8 +81,14 @@ impl Keyboards {
             .map(|device| device.name.as_str())
     }
 
-    /// Everything that might be a keyboard, connected ones first, then the
-    /// ones that say they are keyboards.
+    /// Whether `device` goes under Keyboards: it says it is one, or the
+    /// reader already uses it.
+    fn is_keyboard(device: &BluetoothDevice) -> bool {
+        device.kind == BluetoothDeviceKind::Keyboard || device.connected || device.paired
+    }
+
+    /// Everything but headphones: keyboards first, connected ones at the
+    /// top, then whatever else is nearby.
     fn listed(&self) -> Vec<&BluetoothDevice> {
         let mut devices = self
             .devices
@@ -80,12 +97,37 @@ impl Keyboards {
             .collect::<Vec<_>>();
         devices.sort_by_key(|device| {
             (
+                !Self::is_keyboard(device),
                 !device.connected,
                 device.kind != BluetoothDeviceKind::Keyboard,
                 !device.paired,
             )
         });
         devices
+    }
+
+    /// Starts looking for what is nearby, and reads what was found once the
+    /// radio has had time to hear it.
+    fn scan(&mut self, context: &mut Context) {
+        context.device().scan_bluetooth();
+        self.looking = context.spawn(Task::Sleep {
+            seconds: LOOK_SECONDS,
+        });
+    }
+
+    /// Takes the end of the wait a scan started. Returns whether the task
+    /// was this screen's.
+    pub fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
+        if self.looking != Some(task) {
+            return false;
+        }
+        self.looking = None;
+        // A wait cancelled by the cover closing is not followed up: the
+        // screen asks again when it is opened.
+        if matches!(outcome, TaskOutcome::Completed(_)) {
+            context.device().read_bluetooth();
+        }
+        true
     }
 
     /// Applies a tap on this screen. Returns whether the tap was for it.
@@ -100,7 +142,7 @@ impl Keyboards {
         if action == action_id(RESCAN) {
             self.trouble = None;
             self.busy = None;
-            context.device().scan_bluetooth();
+            self.scan(context);
             return true;
         }
         if action == action_id(EARLIER) {
@@ -192,7 +234,7 @@ impl Keyboards {
                     // Turned on a moment ago, so look for what is nearby
                     // without being asked.
                     DeviceRequest::SetBluetooth { enabled: true } if enabled => {
-                        context.device().scan_bluetooth();
+                        self.scan(context);
                     }
                     DeviceRequest::PairBluetooth { address } => {
                         if self.connect_after_pair.take().as_ref() == Some(address) {
@@ -306,10 +348,20 @@ impl Keyboards {
         if self.radio != Radio::On || self.switching.is_some() {
             return screen.build();
         }
+        let listed = self.listed();
+        let keyboards = listed
+            .iter()
+            .filter(|device| Self::is_keyboard(device))
+            .count();
         let rows = self.rows(measuring);
+        let none_yet = if self.looking.is_some() {
+            "Looking for keyboards…"
+        } else {
+            "No keyboards found. Put your keyboard in pairing mode, then rescan."
+        };
         if rows.is_empty() {
             return screen
-                .text("No keyboards found. Put your keyboard in pairing mode, then rescan.")
+                .text(none_yet)
                 .bottom_action(RESCAN, "Rescan")
                 .build();
         }
@@ -317,17 +369,34 @@ impl Keyboards {
             .iter()
             .map(|(_, name, words, _)| (name.as_str(), *words))
             .collect::<Vec<_>>();
-        let placed = self.head().section("Keyboards").build();
+        // Measured with both headings, and the line said when no keyboard
+        // was found, on every page, so a page that has them all still fits.
+        let mut placed = self.head().section("Keyboards");
+        if keyboards == 0 {
+            placed = placed.text(none_yet);
+        }
+        let placed = placed.section("Other devices").build();
         let pages = measuring.paginate_rows_under(&measured, true, Position::AtTheFoot, &placed);
         let page = self.page.min(pages.len().saturating_sub(1));
-        screen = screen.section("Keyboards").rows(
-            pages
-                .get(page)
-                .into_iter()
-                .flatten()
-                .filter_map(|index| rows.get(*index))
-                .map(|(action, name, words, glyph)| (action.clone(), name.clone(), *words, *glyph)),
-        );
+        let shown = pages.get(page).cloned().unwrap_or_default();
+        let row = |index: &usize| {
+            rows.get(*index)
+                .map(|(action, name, words, glyph)| (action.clone(), name.clone(), *words, *glyph))
+        };
+        let (mine, others): (Vec<usize>, Vec<usize>) =
+            shown.iter().partition(|index| **index < keyboards);
+        if page == 0 || !mine.is_empty() {
+            screen = screen.section("Keyboards");
+            if keyboards == 0 {
+                screen = screen.text(none_yet);
+            }
+            screen = screen.rows(mine.iter().filter_map(row));
+        }
+        if !others.is_empty() {
+            screen = screen
+                .section("Other devices")
+                .rows(others.iter().filter_map(row));
+        }
         if pages.len() > 1 {
             screen = screen.page_turns(EARLIER, LATER).page_position(
                 u16::try_from(page + 1).unwrap_or(u16::MAX),
@@ -537,7 +606,9 @@ mod tests {
             radio(Vec::new()),
         );
         assert_eq!(requests(&mut context), [DeviceRequest::ScanBluetooth]);
-        assert!(words(&keyboards.screen(&Context::default())).contains("No keyboards found"));
+        // While the scan listens the screen says so, rather than that
+        // nothing was found before anything could have been.
+        assert!(words(&keyboards.screen(&Context::default())).contains("Looking for keyboards"));
     }
 
     #[test]
@@ -631,5 +702,104 @@ mod tests {
             requests(&mut context),
             [DeviceRequest::ConnectBluetooth { address }]
         );
+    }
+
+    /// A scan answers at once with nothing in it. What it heard is read a
+    /// few seconds later, or a keyboard in pairing mode is never listed.
+    #[test]
+    fn a_scan_reads_what_it_heard_once_the_radio_has_listened() {
+        let mut keyboards = Keyboards::default();
+        let mut context = Context::default();
+        keyboards.answered(
+            &mut context,
+            &DeviceRequest::ReadBluetooth,
+            radio(Vec::new()),
+        );
+        let _ = context.take_commands();
+        assert!(keyboards.act(&mut context, action_id(RESCAN)));
+        let commands = context.take_commands();
+        assert!(commands
+            .iter()
+            .any(|command| matches!(command, Command::Device(DeviceRequest::ScanBluetooth))));
+        let task = commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Spawn {
+                    task,
+                    work: Task::Sleep { seconds },
+                } if *seconds == LOOK_SECONDS => Some(*task),
+                _ => None,
+            })
+            .expect("a wait before reading");
+        assert!(words(&keyboards.screen(&Context::default())).contains("Looking for keyboards"));
+        keyboards.answered(
+            &mut context,
+            &DeviceRequest::ScanBluetooth,
+            radio(Vec::new()),
+        );
+        assert!(keyboards.on_task(&mut context, task, &TaskOutcome::Completed(Vec::new())));
+        assert_eq!(requests(&mut context), [DeviceRequest::ReadBluetooth]);
+        keyboards.answered(
+            &mut context,
+            &DeviceRequest::ReadBluetooth,
+            radio(vec![device(
+                "Magic Keyboard",
+                BluetoothDeviceKind::Keyboard,
+                false,
+                false,
+            )]),
+        );
+        assert!(words(&keyboards.screen(&Context::default())).contains("Magic Keyboard"));
+        assert!(!keyboards.on_task(&mut context, task, &TaskOutcome::Completed(Vec::new())));
+    }
+
+    /// Keyboards come first under their own heading, and the room's plugs,
+    /// fans and computers after them under another, so a fan is never
+    /// offered as a keyboard.
+    #[test]
+    fn keyboards_and_other_devices_are_listed_under_headings_of_their_own() {
+        let mut keyboards = Keyboards::default();
+        let mut context = Context::default();
+        let room = vec![
+            device("Smart plug", BluetoothDeviceKind::Other, false, false),
+            device("Laptop", BluetoothDeviceKind::Other, false, false),
+            device(
+                "Magic Keyboard",
+                BluetoothDeviceKind::Keyboard,
+                false,
+                false,
+            ),
+        ];
+        keyboards.answered(&mut context, &DeviceRequest::ReadBluetooth, radio(room));
+        let screen = words(&keyboards.screen(&Context::default()));
+        let at = |text: &str| {
+            screen
+                .find(text)
+                .unwrap_or_else(|| panic!("{text}: {screen}"))
+        };
+        assert!(at("Keyboards") < at("Magic Keyboard"));
+        assert!(at("Magic Keyboard") < at("Other devices"));
+        assert!(at("Other devices") < at("Smart plug"));
+        assert!(at("Other devices") < at("Laptop"));
+
+        keyboards.answered(
+            &mut context,
+            &DeviceRequest::ReadBluetooth,
+            radio(vec![device(
+                "Smart plug",
+                BluetoothDeviceKind::Other,
+                false,
+                false,
+            )]),
+        );
+        let screen = words(&keyboards.screen(&Context::default()));
+        let at = |text: &str| {
+            screen
+                .find(text)
+                .unwrap_or_else(|| panic!("{text}: {screen}"))
+        };
+        assert!(at("Keyboards") < at("No keyboards found"));
+        assert!(at("No keyboards found") < at("Other devices"));
+        assert!(at("Other devices") < at("Smart plug"));
     }
 }

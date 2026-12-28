@@ -378,8 +378,8 @@ impl Todo {
         let screen = if self.entry.is_open() {
             // The same keyboard for both jobs, saying which one it is doing.
             let (prompt, submit) = match self.renaming {
-                Some(_) => ("Change the words", "Save"),
-                None => ("New item", "Add"),
+                Some(_) => ("Edit task", "Save"),
+                None => ("New task", "Add"),
             };
             // What the last Add did stays under the prompt on the reader's
             // keyboard, so a run of adds can be followed without leaving it.

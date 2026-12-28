@@ -893,7 +893,7 @@ pub fn init(hosts: &[String]) -> Result<(), String> {
     let ca = directory.join("ca-cert.pem");
     let key = directory.join("ca-key.pem");
     if !ca.exists() || !key.exists() {
-        let output = Command::new("openssl")
+        let output = kobo_abi::programs::openssl_command()?
             .args([
                 "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", "3650", "-nodes",
                 "-keyout",
@@ -906,6 +906,10 @@ pub fn init(hosts: &[String]) -> Result<(), String> {
                 "/CN=kobo-stream authority",
                 "-addext",
                 "basicConstraints=critical,CA:TRUE",
+                "-addext",
+                "keyUsage=critical,keyCertSign",
+                "-addext",
+                "subjectKeyIdentifier=hash",
             ])
             .output()
             .map_err(|error| format!("run openssl: {error}"))?;
@@ -969,12 +973,12 @@ fn mint_leaf(directory: &std::path::Path, hosts: &[String]) -> Result<(), String
     std::fs::write(
         &extensions,
         format!(
-            "subjectAltName={}\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n",
+            "subjectAltName={}\nauthorityKeyIdentifier=keyid,issuer\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n",
             names.join(",")
         ),
     )
     .map_err(|error| format!("write leaf extensions: {error}"))?;
-    let request_output = Command::new("openssl")
+    let request_output = kobo_abi::programs::openssl_command()?
         .args(["req", "-newkey", "rsa:2048", "-nodes", "-keyout"])
         .arg(&leaf_key)
         .arg("-out")
@@ -988,7 +992,7 @@ fn mint_leaf(directory: &std::path::Path, hosts: &[String]) -> Result<(), String
             String::from_utf8_lossy(&request_output.stderr)
         ));
     }
-    let signed = Command::new("openssl")
+    let signed = kobo_abi::programs::openssl_command()?
         .args([
             "x509",
             "-req",

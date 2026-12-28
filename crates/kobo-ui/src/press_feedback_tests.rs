@@ -490,6 +490,7 @@ fn state_written_into_a_label_is_caught_where_a_state_field_exists() {
                 Tile::new(ActionId(1), "Moby-Dick", Glyph::Book).with_state(TileState::Held),
                 Tile::new(ActionId(2), "Ulysses (1922)", Glyph::Book),
                 Tile::new(ActionId(3), "Emma (annotated edition)", Glyph::Book),
+                Tile::new(ActionId(4), "Reference (AB-123)", Glyph::Book),
             ],
             shape: TileShape::Portrait,
         }],
@@ -557,6 +558,14 @@ fn a_second_primary_action_is_caught() {
             .iter()
             .any(|issue| issue.kind == LayoutIssueKind::MultiplePrimaryActions)
     };
+    let mut disabled = primary(Emphasis::Primary);
+    if let Node::Button { state, .. } = &mut disabled {
+        *state = ControlState::Disabled;
+    }
+    assert!(!Screen::new(1, vec![first.clone(), disabled])
+        .validate(&CLARA_BW_METRICS)
+        .iter()
+        .any(|issue| issue.kind == LayoutIssueKind::MultiplePrimaryActions));
     assert!(fired(Emphasis::Primary), "two primaries is no decision");
     assert!(!fired(Emphasis::Normal), "one primary is the whole point");
 }

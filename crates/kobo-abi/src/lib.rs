@@ -170,6 +170,29 @@ pub fn shared_udp_port(port: u16) -> io::Result<std::net::UdpSocket> {
     std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
 }
 
+/// Lets everything else on the processor go before the calling thread, as far
+/// as `by` steps of niceness do that.
+///
+/// For work nobody touches or hears. A reader has one core, and a dozen
+/// answers being unpacked at once would otherwise each count as much there as
+/// the thread that answers a finger, or the one that feeds the speaker.
+#[cfg(target_os = "linux")]
+pub fn give_way(by: i32) {
+    // SAFETY: Neither call takes a pointer. Linux keeps niceness for each
+    // thread, and 0 names the calling one. A priority of -1 is
+    // indistinguishable from an error here and is as good a start as any.
+    unsafe {
+        let now = libc::getpriority(libc::PRIO_PROCESS, 0);
+        // Failing leaves the thread as it was, which only costs smoothness.
+        let _ = libc::setpriority(libc::PRIO_PROCESS, 0, now.saturating_add(by));
+    }
+}
+
+/// Only a reader has a single core to share, and elsewhere this would slow the
+/// whole process down.
+#[cfg(not(target_os = "linux"))]
+pub fn give_way(_by: i32) {}
+
 /// Waits until this open file holds the exclusive advisory lock on what it
 /// names, and keeps it until the file is closed.
 ///
@@ -870,6 +893,7 @@ pub mod fb {
 pub mod input {
     use super::{ior, query_ioctl, query_ioctl_bytes, File};
     use std::io;
+    use std::time::Duration;
 
     /// The single-touch axes. Older controllers report only these, with
     /// `BTN_TOUCH` saying whether a finger is down.
@@ -1002,6 +1026,49 @@ pub mod input {
         query_ioctl_bytes(file, eviocgkey(size), &mut bitmap)?;
         let (byte, bit) = (usize::from(code) / 8, usize::from(code) % 8);
         Ok(bitmap.get(byte).is_some_and(|byte| byte & (1 << bit) != 0))
+    }
+
+    /// Whether the device has something to read, waiting for it at most
+    /// `limit`, or for as long as it takes without one.
+    ///
+    /// A device that has gone away counts as readable, so that the read that
+    /// follows says so.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel error from `poll`.
+    #[cfg(unix)]
+    pub fn readable(file: &File, limit: Option<Duration>) -> io::Result<bool> {
+        use std::os::fd::AsRawFd;
+
+        let wait = limit.map_or(-1, |limit| {
+            libc::c_int::try_from(limit.as_millis()).unwrap_or(libc::c_int::MAX)
+        });
+        loop {
+            let mut asked = libc::pollfd {
+                fd: file.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid `pollfd` is passed with a count of one, and
+            // the descriptor is open for as long as `file` is borrowed.
+            let answered = unsafe { libc::poll(&mut asked, 1, wait) };
+            if answered >= 0 {
+                return Ok(answered > 0);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    /// # Errors
+    ///
+    /// Always, as there is no evdev here.
+    #[cfg(not(unix))]
+    pub fn readable(_file: &File, _limit: Option<Duration>) -> io::Result<bool> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
     /// Current contact state used after an evdev queue overflow.
@@ -1426,8 +1493,25 @@ pub mod sandbox {
     /// the machine is generous: the largest picture an application decodes is
     /// a few tens of megabytes, and applications are single-threaded, so no
     /// thread stacks count against it.
-    #[cfg(target_os = "linux")]
-    const APPLICATION_ADDRESS_SPACE: libc::rlim_t = 256 * 1024 * 1024;
+    #[cfg(any(target_os = "linux", test))]
+    const APPLICATION_ADDRESS_SPACE: u64 = 256 * 1024 * 1024;
+
+    /// The same on a reader that has swap. A web page with many scripts and
+    /// pictures comes to more than the above, and what it has not touched for
+    /// a while is then kept at two fifths of its size, see [`crate::swap`].
+    /// Half as much again still leaves the runtime what it needs.
+    #[cfg(any(target_os = "linux", test))]
+    const WITH_SWAP: u64 = 384 * 1024 * 1024;
+
+    /// What an application may map on a reader whose `/proc/swaps` says this.
+    #[cfg(any(target_os = "linux", test))]
+    fn address_space(swaps: &str) -> u64 {
+        if crate::swap::swap_listed(swaps) {
+            WITH_SWAP
+        } else {
+            APPLICATION_ADDRESS_SPACE
+        }
+    }
 
     /// What the out-of-memory killer is told about an application: the
     /// highest preference there is. When memory runs out anyway it is an
@@ -1445,6 +1529,9 @@ pub mod sandbox {
         /// The user and group id the application runs as.
         #[cfg(target_os = "linux")]
         identity: libc::uid_t,
+        /// The most address space it may map.
+        #[cfg(target_os = "linux")]
+        room: libc::rlim_t,
         /// The seccomp program, assembled before the fork so that entering the
         /// sandbox allocates nothing.
         #[cfg(target_os = "linux")]
@@ -1485,13 +1572,20 @@ pub mod sandbox {
                 Ok(Self {
                     root,
                     identity: IDENTITY_BASE + slot,
+                    room: address_space(
+                        &std::fs::read_to_string("/proc/swaps").unwrap_or_default(),
+                    ) as libc::rlim_t,
                     program,
                     #[cfg(target_arch = "arm")]
                     // Kobo's 4.1 i.MX6SLL kernel exposes neither seccomp BPF
-                    // nor network namespaces. An absent net namespace is a
-                    // stable signal that the child needs the ptrace fallback;
-                    // newer kernels retain the cheaper in-kernel filter.
-                    trace_syscalls: !Path::new("/proc/self/ns/net").exists(),
+                    // nor network namespaces, and only there does the child
+                    // need the ptrace fallback. The MediaTek 4.9 kernel has
+                    // the filter without the namespaces. Tracing it as well
+                    // refused nothing more and stopped the application twice
+                    // for every call it made, which took 44 microseconds a
+                    // call on a Clara BW where the filter takes one.
+                    trace_syscalls: !filter_available()
+                        && !Path::new("/proc/self/ns/net").exists(),
                 })
             }
             #[cfg(not(target_os = "linux"))]
@@ -1499,6 +1593,17 @@ pub mod sandbox {
                 let _ = root;
                 Ok(Self {})
             }
+        }
+
+        /// The single PDF worker must never share an identity with a running app.
+        ///
+        /// # Errors
+        /// Returns an error if the jail path contains a NUL byte.
+        #[cfg(target_os = "linux")]
+        pub fn pdf_worker(root: &Path) -> io::Result<Self> {
+            let mut sandbox = Self::new(root, 0)?;
+            sandbox.identity = IDENTITY_BASE + IDENTITY_SLOTS;
+            Ok(sandbox)
         }
 
         /// Configures `command` to enter this sandbox after fork and before
@@ -1567,8 +1672,8 @@ pub mod sandbox {
                 return Err(io::Error::last_os_error());
             }
             let ceiling = libc::rlimit {
-                rlim_cur: APPLICATION_ADDRESS_SPACE,
-                rlim_max: APPLICATION_ADDRESS_SPACE,
+                rlim_cur: self.room,
+                rlim_max: self.room,
             };
             if libc::setrlimit(libc::RLIMIT_AS, &raw const ceiling) < 0 {
                 return Err(io::Error::last_os_error());
@@ -1827,6 +1932,17 @@ pub mod sandbox {
         }
     }
 
+    /// `getpid`, which runs in place of a refused call.
+    ///
+    /// Minus one would name no call at all, and a kernel that knows how to
+    /// skip a call returns from that one without the stop its result is
+    /// written at. The application then read whatever was left in the
+    /// register instead of an error, and could wait for good on a thread that
+    /// was never started. A call that runs is followed by its stop on every
+    /// kernel.
+    #[cfg(any(test, all(target_os = "linux", target_arch = "arm")))]
+    const HARMLESS_SYSCALL: i32 = 20;
+
     /// Inspects, rewrites and resumes one syscall stop as a single operation.
     /// An inspection or rewrite failure must leave the tracee stopped:
     /// resuming after a failed entry rewrite could execute a denied syscall.
@@ -1854,7 +1970,7 @@ pub mod sandbox {
                 // dispatches from that field afterward. PTRACE_SET_SYSCALL is
                 // the architecture's only operation for changing the pending
                 // call; writing r7 here changes merely the saved user register.
-                set_syscall(-1)?;
+                set_syscall(HARMLESS_SYSCALL)?;
             }
         } else if state.denied {
             let mut registers = get_registers()?;
@@ -2336,6 +2452,57 @@ pub mod sandbox {
         }
     }
 
+    /// Puts the boundary's list of refused calls on `command` without root,
+    /// for [`crate::rehearsal`]. Making one ends the process with `SIGSYS`,
+    /// where on a reader the call fails: nothing would say so on a computer.
+    ///
+    /// A kernel without the filter starts the command as it is.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn end_on_a_refused_call(command: &mut Command) {
+        const END: u32 = 0x8000_0000;
+        let program =
+            boundary_program(&denied_syscalls(), LOCAL_SOCKET_FAMILY).map(|instruction| {
+                libc::sock_filter {
+                    code: instruction.code,
+                    jt: instruction.jt,
+                    jf: instruction.jf,
+                    k: if instruction.code == RET_K && instruction.k == REFUSE {
+                        END
+                    } else {
+                        instruction.k
+                    },
+                }
+            });
+        // SAFETY: Command runs this only in the freshly forked child, and it
+        // makes two system calls on memory the closure owns.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 {
+                    let _ = install_filter(&program);
+                }
+                Ok(())
+            });
+        }
+    }
+
+    /// Whether this kernel takes a seccomp filter.
+    ///
+    /// Asked by offering it none: a kernel with filters goes to read the
+    /// program and finds a null pointer, and one without them says the mode
+    /// is not one it has. Nothing is installed either way.
+    #[cfg(all(target_os = "linux", target_arch = "arm"))]
+    fn filter_available() -> bool {
+        // SAFETY: the null program is refused before anything is changed.
+        let answer = unsafe {
+            libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::SECCOMP_MODE_FILTER,
+                std::ptr::null::<libc::sock_fprog>(),
+            )
+        };
+        answer < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EFAULT)
+    }
+
     /// Whether this kernel can put a network boundary around an application.
     ///
     /// True when either mechanism [`Sandbox::enter`] uses is available: a
@@ -2414,13 +2581,23 @@ pub mod sandbox {
     #[cfg(test)]
     mod tests {
         use super::{
-            advance_syscall_stop, boundary_program, refused, ArmRegisters, DeniedSyscalls,
-            Instruction, Sandbox, SyscallStopState, ALLOW, IDENTITY_SLOTS, LOCAL_SOCKET_FAMILY,
-            NO_SUCH_SYSCALL, PROGRAM_LEN, REFUSE,
+            address_space, advance_syscall_stop, boundary_program, refused, ArmRegisters,
+            DeniedSyscalls, Instruction, Sandbox, SyscallStopState, ALLOW, HARMLESS_SYSCALL,
+            IDENTITY_SLOTS, LOCAL_SOCKET_FAMILY, NO_SUCH_SYSCALL, PROGRAM_LEN, REFUSE,
         };
         use std::cell::Cell;
         use std::io;
         use std::path::Path;
+
+        #[test]
+        fn a_reader_with_swap_lets_an_application_have_more_memory() {
+            const HEADING: &str = "Filename\tType\tSize\tUsed\tPriority\n";
+            let with = format!("{HEADING}/dev/zram0  partition  229372  0  -1\n");
+            assert_eq!(address_space(&with), 384 << 20);
+            assert_eq!(address_space(HEADING), 256 << 20);
+            // A kernel that knows no swap has no such file.
+            assert_eq!(address_space(""), 256 << 20);
+        }
 
         /// The numbers 32-bit ARM EABI gives these calls, which is the machine
         /// the program is written for.
@@ -2639,7 +2816,7 @@ pub mod sandbox {
                 || Ok(ArmRegisters::default()),
                 |_| Ok(()),
                 |number| {
-                    assert_eq!(number, -1);
+                    assert_eq!(number, HARMLESS_SYSCALL);
                     Err(io::Error::other("PTRACE_SET_SYSCALL failed"))
                 },
                 |_, _| true,
@@ -2723,7 +2900,9 @@ pub mod sandbox {
             )
             .expect("report the denial at exit");
 
-            assert_eq!(selected.get(), Some(-1));
+            // A call that runs, so that the stop its result is written at
+            // always comes.
+            assert_eq!(selected.get(), Some(HARMLESS_SYSCALL));
             assert_eq!(result.get(), Some(-libc::EPERM));
             assert_eq!(resumes.get(), 2);
             assert!(state.entering);
@@ -2735,6 +2914,8 @@ pub mod sandbox {
 #[cfg(unix)]
 pub mod cable;
 pub mod entropy;
+pub mod programs;
+pub mod rehearsal;
 
 pub mod swap;
 
@@ -2748,6 +2929,43 @@ pub mod process_group {
 
     pub const SIGTERM: i32 = 15;
     pub const SIGKILL: i32 = 9;
+
+    /// Keep a detached service from holding the caller's pipes open. Redirecting
+    /// the child's standard streams alone still lets Windows pass the original
+    /// inheritable handles to the child. Call only in the short-lived launcher.
+    ///
+    /// # Errors
+    ///
+    /// Returns the system error if a pipe cannot be made private.
+    #[cfg(windows)]
+    pub fn keep_stdio_pipes_private() -> io::Result<()> {
+        use std::os::windows::io::{AsRawHandle as _, RawHandle};
+
+        const FILE_TYPE_PIPE: u32 = 3;
+        const HANDLE_FLAG_INHERIT: u32 = 1;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetFileType(handle: RawHandle) -> u32;
+            fn SetHandleInformation(handle: RawHandle, mask: u32, flags: u32) -> i32;
+        }
+
+        for handle in [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ] {
+            // SAFETY: These are process-owned standard handles. Neither call
+            // closes them or retains a pointer. Absent streams are not pipes.
+            unsafe {
+                if GetFileType(handle) == FILE_TYPE_PIPE
+                    && SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
+        Ok(())
+    }
 
     /// Makes `command` the leader of a new process group before exec.
     ///

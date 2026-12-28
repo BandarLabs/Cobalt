@@ -1198,7 +1198,7 @@ impl Feeds {
         if !waiting {
             return;
         }
-        let memory = self.progress.memory(&page.id);
+        let memory = self.kept_place(&page.id);
         if self.reader.open_html(context, cut, &page.link, memory) {
             self.reader.set_web_source(&page.link);
             self.keep_position(context);
@@ -1217,7 +1217,7 @@ impl Feeds {
                     && self.reading_id.as_deref() == Some(id.as_str())
                     && !self.reader.is_open()
                 {
-                    let memory = self.progress.memory(&id);
+                    let memory = self.kept_place(&id);
                     if !self.reader.open_kept(context, kept, memory) {
                         self.open_unkept(context);
                     }
@@ -1233,6 +1233,19 @@ impl Feeds {
         // page was waiting for exactly that.
         self.next_page(context);
         self.show(context);
+    }
+
+    /// Reads a kept place back without the light level kept beside it.
+    ///
+    /// Until this app could change the front light, its light button moved a
+    /// number and nothing else, and that number was saved. Obeying it now would
+    /// dim the lamp, or put it out, on opening an article. The page takes the
+    /// level the lamp is already at instead.
+    fn kept_place(&self, id: &str) -> kobo_read::Memory {
+        kobo_read::Memory {
+            light: None,
+            ..self.progress.memory(id)
+        }
     }
 
     fn keep_position(&mut self, context: &mut Context) {
@@ -1977,7 +1990,7 @@ impl Feeds {
             item.link.clone()
         };
         let id = article_id(&item, &origin);
-        let memory = self.progress.memory(&id);
+        let memory = self.kept_place(&id);
         self.reading_id = Some(id);
         if item.html.is_empty() {
             if self
@@ -2068,31 +2081,19 @@ impl Feeds {
         self.illustrations.failed && self.illustrated_feed.as_deref() == self.open_feed_url()
     }
 
-    fn article_notice(&self) -> Option<String> {
-        let unread = self
-            .items
-            .iter()
-            .filter_map(|item| self.article_was_read(item))
-            .filter(|read| !read)
-            .count();
-        let reading_count = format!(
-            "{unread} unread of {} {}.",
-            self.items.len(),
-            if self.items.len() == 1 {
-                "article"
-            } else {
-                "articles"
-            }
-        );
+    fn article_notice(&self, read: &[Option<bool>]) -> Option<String> {
+        let unread = read.iter().filter(|status| **status == Some(false)).count();
+        let noun = if read.len() == 1 {
+            "article"
+        } else {
+            "articles"
+        };
+        let reading_count = format!("{unread} unread of {} {noun}.", read.len());
         let mut notices = Vec::new();
         if self.feed_save_failed() {
             notices.push("Saved articles could not be read or updated. Try saving again.");
         }
-        if self
-            .items
-            .first()
-            .is_some_and(|item| self.article_was_read(item).is_some())
-        {
+        if read.first().is_some_and(Option::is_some) {
             notices.push(reading_count.as_str());
         }
         if self.subscription_save.failed {
@@ -2181,7 +2182,14 @@ impl Feeds {
     }
 
     fn articles(&self, context: &Context) -> Screen {
-        let notice = self.article_notice();
+        // Each lookup hashes the article body. Share it between the count and rows.
+        let read: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| self.article_was_read(item))
+            .collect();
+        let mixed = read.contains(&Some(true)) && read.contains(&Some(false));
+        let notice = self.article_notice(&read);
         let mut screen = self.article_header(context, notice.as_deref());
         if self.items.is_empty()
             && (self.awaiting(Awaiting::Feed)
@@ -2230,22 +2238,19 @@ impl Feeds {
         let now = status::now();
         let rows: Vec<(String, String)> = matches
             .iter()
-            .map(|index| &self.items[*index])
-            .map(|item| {
+            .map(|&index| {
+                let item = &self.items[index];
+                let mut summary = byline(item, now);
+                if mixed && read[index] == Some(false) {
+                    if summary.is_empty() {
+                        summary.push_str("Unread");
+                    } else {
+                        summary.insert_str(0, "Unread · ");
+                    }
+                }
                 (
                     context.clamped_row(&item.title, 2, true),
-                    context.one_line_row(
-                        &format!(
-                            "{}{}",
-                            if self.article_was_read(item) == Some(false) {
-                                "Unread · "
-                            } else {
-                                ""
-                            },
-                            byline(item, now)
-                        ),
-                        true,
-                    ),
+                    context.one_line_row(&summary, true),
                 )
             })
             .collect();
@@ -2511,7 +2516,20 @@ impl KoboApp for Feeds {
     /// The feed icon is orange, and has been since Firefox introduced it in
     /// 2004.
     fn accent(&self) -> Option<kobo_sdk::Accent> {
-        Some(kobo_sdk::Accent::Orange)
+        Some(kobo_sdk::Accent::Cobalt)
+    }
+
+    fn on_device_result(
+        &mut self,
+        context: &mut Context,
+        _request: kobo_sdk::DeviceRequest,
+        result: kobo_sdk::DeviceResult,
+    ) {
+        if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
+            if self.reader.took_light(percent) {
+                self.show(context);
+            }
+        }
     }
 
     fn on_start(&mut self, context: &mut Context) {
@@ -4528,13 +4546,13 @@ mod tests {
         // Progress is never answered here, and its notice would stand in
         // front of this one.
         runner.app_mut().progress.failed = false;
-        let notice = runner.app_mut().article_notice().unwrap_or_default();
+        let notice = runner.app_mut().article_notice(&[]).unwrap_or_default();
         assert!(notice.contains(FAILED), "the feed it failed in: {notice:?}");
 
         let app = runner.app_mut();
         app.open = Some(1);
         app.items.clear();
-        let notice = app.article_notice().unwrap_or_default();
+        let notice = app.article_notice(&[]).unwrap_or_default();
         assert!(!notice.contains(FAILED), "another feed said it: {notice:?}");
     }
 
@@ -4892,6 +4910,40 @@ mod tests {
     }
 
     #[test]
+    fn unread_labels_distinguish_articles_only_in_a_mixed_feed() {
+        let mut app = Feeds {
+            loaded: true,
+            view: View::Items,
+            open: Some(0),
+            subscriptions: following(),
+            items: ["First", "Second"]
+                .map(|title| super::feed::Item {
+                    title: title.into(),
+                    body: "Short article".into(),
+                    author: "Editor".into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+            ..Feeds::default()
+        };
+        app.progress.load(kobo_sdk::StoreResult::Loaded {
+            key: super::progress::KEY.into(),
+            value: None,
+        });
+        let mut runner = AppRunner::new(app);
+        let list = runner.app().articles(&runner.context());
+        assert!(format!("{list:?}").contains("2 unread of 2 articles."));
+        let rows = rows_of(&list);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.summary == "Editor"));
+        runner.action(action_id("item-0"));
+        runner.action(kobo_sdk::ActionId::BACK);
+        let rows = rows_of(&runner.app().articles(&runner.context()));
+        assert_eq!(rows[0].summary, "Editor");
+        assert_eq!(rows[1].summary, "Unread · Editor");
+    }
+
+    #[test]
     fn opening_an_article_persists_read_status_and_new_content_is_unread() {
         let mut items = super::feed::parse(ATOM.as_bytes()).unwrap().items;
         // With no link there is no page to wait for, so the item opens at
@@ -5111,6 +5163,48 @@ mod tests {
         for chrome in ["Archive", "Submissions", "Science", "Pictures"] {
             assert!(reader.search(chrome, 4).is_empty(), "{chrome} was kept");
         }
+    }
+
+    /// The light button moved a number and not the lamp before this app could
+    /// change the light, so an article may carry a level nobody ever saw.
+    #[test]
+    fn a_light_level_kept_before_the_button_worked_leaves_the_lamp_alone() {
+        let mut runner = AppRunner::new(Feeds {
+            loaded: true,
+            view: View::Items,
+            open: Some(0),
+            subscriptions: following(),
+            task: Some((TaskId(1), Awaiting::Feed)),
+            ..Feeds::default()
+        });
+        runner
+            .app_mut()
+            .progress
+            .load(kobo_sdk::StoreResult::Loaded {
+                key: super::progress::KEY.into(),
+                value: None,
+            });
+        let long = "Some prose about the state of the world, at length. ".repeat(80);
+        let source = format!(
+            "<rss><channel><title>A Journal</title><item><title>Long</title><description>{long}</description></item></channel></rss>"
+        );
+        runner.task_outcome(TaskId(1), TaskOutcome::Completed(source.into_bytes()));
+        runner.action(action_id("item-0"));
+        for _ in 0..5 {
+            runner.action(action_id(kobo_read::action::DIMMER));
+        }
+        assert_eq!(runner.app().reader.memory().unwrap().light, Some(0));
+        runner.action(kobo_sdk::ActionId::BACK);
+        let commands = runner.action(action_id("item-0"));
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                Command::Device(kobo_sdk::DeviceRequest::SetFrontlight { .. })
+            )),
+            "opening an article moved the lamp"
+        );
+        runner.device_result(kobo_sdk::DeviceResult::Frontlight { percent: 40 });
+        assert_eq!(runner.app().reader.memory().unwrap().light, Some(40));
     }
 
     #[test]

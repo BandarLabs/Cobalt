@@ -1,0 +1,35 @@
+{
+  "id": "mirror",
+  "display_name": "Mirror",
+  "short_label": "Mirror",
+  "summary": "Read what is open on your computer, set for the page. Needs your computer.",
+  "page_description": "Show the article, document or paper that is open on your computer as pages on your Kobo. Change tabs on the computer and the page changes with you.",
+  "version": "1.0.0",
+  "minimum_cobalt_version": "0.3.90",
+  "release_notes": "First release.",
+  "glyph": "screens",
+  "capabilities": [
+    "network",
+    "keep-awake"
+  ],
+  "setup": {
+    "steps": [
+      {
+        "text": "Set up the reader once over USB, if you have not already.",
+        "command": "kobo setup"
+      },
+      {
+        "text": "Pair the reader with this computer.",
+        "command": "kobo sidekick init"
+      },
+      {
+        "text": "Turn it on and open Mirror on the reader.",
+        "command": "kobo mirror on"
+      },
+      {
+        "text": "Or show one page or file.",
+        "command": "kobo mirror show https://en.wikipedia.org/wiki/Common_kingfisher"
+      }
+    ]
+  }
+}

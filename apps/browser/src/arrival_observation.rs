@@ -110,7 +110,7 @@ pub(crate) fn observe(
     input: ObservationInput,
     old_loaded_present: bool,
 ) -> (Document, ArrivalObservation) {
-    observe_with_colour(bytes, url, limits, input, old_loaded_present, false)
+    observe_with_colour(bytes, url, limits, input, old_loaded_present, false, None)
 }
 
 pub(crate) fn observe_with_colour(
@@ -120,13 +120,10 @@ pub(crate) fn observe_with_colour(
     input: ObservationInput,
     old_loaded_present: bool,
     coloured: bool,
+    media: Option<kobo_web_document::MediaContext>,
 ) -> (Document, ArrivalObservation) {
     let semantic_start = Instant::now();
-    let document = if coloured {
-        kobo_web_document::parse_coloured_document(bytes, url, limits)
-    } else {
-        kobo_web_document::parse_document(bytes, url, limits)
-    };
+    let document = kobo_web_document::parse_reader_document(bytes, url, limits, coloured, media);
     let semantic_parse = semantic_start.elapsed();
     let style_start = Instant::now();
     let tree = kobo_web_document::parse_style_tree(bytes, &[], limits);

@@ -78,7 +78,7 @@ fn columns_align_across_rows() {
 
 #[test]
 fn unsupported_cell_span_uses_counted_content_preserving_fallback() {
-    let html=br"<!doctype html><style>table{display:table}tbody{display:table-row-group}tr{display:table-row}td{display:table-cell;background:#123456}</style><table><tr><td rowspan=2>A</td></tr></table>";
+    let html=br"<!doctype html><style>table{display:table}tbody{display:table-row-group}tr{display:table-row}td{display:table-cell;background:#123456}</style><table><tr><td rowspan=2>A</td></tr><tr></tr></table>";
     let mut style = kobo_web_document::parse_style_tree_with_inline_sheets_and_selectors(
         html,
         &[],
@@ -180,7 +180,7 @@ fn cell_backgrounds_fill_the_shared_row_height_and_padding_is_reserved() {
 fn page_intake_retains_native_tables_and_stacks_unsupported_spans() {
     use kobo_web_document::basic_page::normalize_for_basic_full;
     let ((bytes, _), _, _) = normalize_for_basic_full(
-        br"<!doctype html><table><tr><td rowspan=2>A</td></tr></table><p>After</p>",
+        br"<!doctype html><table><tr><td rowspan=2>A</td></tr><tr></tr></table><p>After</p>",
         800,
     );
     assert!(String::from_utf8_lossy(&bytes).contains("<table>"));
@@ -548,15 +548,18 @@ fn row_group_background_spans_rows_and_internal_spacing_below_row_colors() {
 }
 
 #[test]
-fn row_group_borders_still_use_counted_readable_fallback() {
+fn separated_row_group_borders_do_not_force_a_stacked_table() {
     let style = kobo_web_document::parse_basic_style_tree(
         br"<!doctype html><style>tbody{border:2px solid #123456}</style><table><tbody><tr><td>A</td><td>B</td></tr></tbody></table>",
         &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL, None,
     );
-    let (_, stats, _) = paint_basic_page(&BoxTree::from_style(&style), 300, 500, &Face).unwrap();
+    let (commands, stats, _) =
+        paint_basic_page(&BoxTree::from_style(&style), 300, 500, &Face).unwrap();
     assert!(stats.skips.is_empty(), "{:?}", stats.skips);
-    assert_eq!(stats.approximations.get("table-group-decoration"), Some(&1));
-    assert_eq!(stats.approximations.get("table-stacked-fallback"), Some(&1));
+    assert!(!stats.approximations.contains_key("table-stacked-fallback"));
+    assert!(!commands
+        .iter()
+        .any(|cmd| matches!(cmd, Command::Fill {color, ..} if (color.0, color.1, color.2) == (0x12,0x34,0x56))));
     assert_eq!(stats.text_blocks_painted, 2);
 }
 
@@ -720,8 +723,22 @@ fn padded_solid_caption_keeps_grid_and_its_own_border_box_above_table() {
 }
 
 #[test]
+fn fixed_caption_edges_paint_above_the_grid() {
+    let style=kobo_web_document::parse_basic_style_tree(
+        br"<!doctype html><style>caption{width:100px;height:60px;border:2px solid;background:#abcdef}</style><table><caption>Caption</caption><tr><td>A</td><td>B</td></tr></table>",
+        &[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
+    let (commands, stats, _) =
+        paint_basic_page(&BoxTree::from_style(&style), 300, 500, &Face).unwrap();
+    assert!(!stats.approximations.contains_key("table-stacked-fallback"));
+    assert_eq!(stats.text_blocks_painted, 3);
+    assert!(commands.iter().any(
+        |command| matches!(command,Command::Fill{rect,..} if rect.width==104 && rect.height==64)
+    ));
+}
+
+#[test]
 fn unsupported_caption_edges_keep_counted_fallback() {
-    for declaration in ["border:2px dashed black", "width:100px", "height:100px"] {
+    for declaration in ["border:2px dashed black", "width:50%", "height:50%"] {
         let html = format!("<!doctype html><table><caption style='{declaration}'>Caption</caption><tr><td>A</td><td>B</td></tr></table>");
         let style = kobo_web_document::parse_basic_style_tree(
             html.as_bytes(),

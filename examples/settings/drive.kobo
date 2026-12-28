@@ -1,7 +1,7 @@
 # The home list names every page with where it stands now, and each page
 # opens from its row and comes back to the list. About says how a computer
 # finds this reader. An update check with no network says so in words, and
-# its banner offers Join Wi-Fi, which opens the Wi-Fi page. The channel and
+# the page offers Join Wi-Fi, which opens the Wi-Fi page. The channel and
 # the automatic updates are runtime controls on a screen of their own, and
 # changing the channel still asks first.
 # At the largest text size the list runs to a second page, so the route

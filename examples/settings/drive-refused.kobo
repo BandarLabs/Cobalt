@@ -1,5 +1,4 @@
-# A reading the runtime refuses is said where it was asked for, with Read
-# again on its banner, and Read again brings the page back once allowed.
+# Read again restores the page once the runtime allows the request.
 wait-for Settings
 scenario permission-denied
 tap-paged Battery & sleep

@@ -14,15 +14,39 @@ Run commands, open apps and open links on your computer from your Kobo.
 
 ## Features
 
-- Up to six pages of up to fifteen pads each.
+- Up to 32 pages of up to fifteen pads each.
 - A pad can run a shell command, open an app or open a link on the paired
   computer.
-- The top bar names the current page, and tabs switch between pages. A status
-  line says which computer the deck is talking to and whether it answered.
+- Tap **Pages** in the top bar to switch. Short lists open in a dropdown.
+  Longer lists show five names at a time. Deck remembers the last page by
+  name when the layout order changes. The gear gives you access to Pairing and Refresh.
 - Only assigned pads are drawn, so a page with three commands shows three
   pads.
 - After a command runs, Deck shows its result, whether it succeeded or not.
 - If the computer stops answering, the last working layout stays on screen.
+
+## Presets and icons
+
+On the Mac, open Deck and choose **Add Preset**. Each preset adds an
+editable page. Existing pages are left in place. Each name can be used once.
+
+| Page | Actions on Mac |
+| --- | --- |
+| Media | Play, pause, skip and adjust or mute volume |
+| Focus | Start a five-minute timer, pause music, mute or sleep the display |
+| Apps | Open Safari, Mail, Calendar, Notes, Finder or Music |
+| Home Controls | Media controls, timer and display sleep |
+| Build a Project | Test, format, lint, build, check status, pull and deploy from the chosen folder |
+
+Click a key to choose its icon. **Default** shows a grid. A running command
+or a result temporarily replaces the icon. The CLI keeps the existing icon
+when you omit the option and resets it with `--icon default`.
+
+```sh
+kobo deck add-page --preset media
+kobo deck icons
+kobo deck set 1 --page Apps --launch Notes --icon note
+```
 
 ## Setup
 
@@ -78,8 +102,8 @@ pads do not ask.
 
 If `kobo sidekick init` cannot reach the reader, it prints an address and a
 six-character code. Enter them in Deck; the port is filled in if you leave it
-off. **Pairing** in the top bar changes the pairing later, and Back returns to
-the deck you had.
+off. Use **Pairing** to change computers. On a multi-page deck it is under
+the settings gear. Back returns to your deck.
 
 The layout lives in `~/.config/kobo/sidekick/deck.toml` and can be edited by
 hand:

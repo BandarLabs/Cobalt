@@ -25,6 +25,18 @@ enum Retry {
     /// The list of downloaded books, or a reading position, was not written.
     Save,
 }
+/// Reads a kept place back without the light level kept beside it.
+///
+/// Until this app could change the front light, its light button moved a
+/// number and nothing else, and that number was saved. Obeying it now would
+/// dim the lamp, or put it out, on opening a book. The page takes the level
+/// the lamp is already at instead.
+fn kept_place(bytes: &[u8]) -> Memory {
+    let mut place = Memory::decode(bytes);
+    place.light = None;
+    place
+}
+
 impl Retry {
     fn action(self) -> (&'static str, &'static str) {
         match self {
@@ -93,6 +105,12 @@ enum SaveNews {
     Book,
 }
 impl Reading {
+    /// Takes what the lamp says it is at, and says whether the open book's
+    /// light panel changed.
+    pub fn took_light(&mut self, percent: u8) -> bool {
+        self.view.took_light(percent)
+    }
+
     pub fn start(&mut self, c: &mut Context) {
         self.load = LoadState::Loading;
         c.store().load(books::KEY);
@@ -621,7 +639,7 @@ impl Reading {
                                     c,
                                     &book.file,
                                     &bytes,
-                                    Memory::decode(book.memory.as_bytes()),
+                                    kept_place(book.memory.as_bytes()),
                                 )
                                 .is_ok()
                         {
@@ -1160,6 +1178,8 @@ mod tests {
         assert!(reading.opened);
         let memory = Memory {
             at: 20,
+            // A level saved while the light button moved nothing.
+            light: Some(0),
             ..Memory::default()
         };
         assert!(reading.view.restore(&c, memory));
@@ -1195,6 +1215,12 @@ mod tests {
             reading.view.memory().unwrap().at
         );
         assert!(reopened.view.memory().unwrap().at > 0);
+        assert_eq!(
+            reopened.view.memory().unwrap().light,
+            None,
+            "a level nobody ever saw would dim the lamp"
+        );
+        assert!(reopened.took_light(40), "the lamp's own level is not shown");
         assert!(reopened.download.is_none());
         reopened.action(&mut c, ActionId::BACK);
         assert!(

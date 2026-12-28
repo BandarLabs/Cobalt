@@ -556,6 +556,25 @@ impl TouchDecoder {
         }
     }
 
+    /// Lets go of every contact without waiting to be told it ended.
+    ///
+    /// For a reader that has just been asleep. The controller is switched off
+    /// for that, so a finger that lifted in the meantime is never reported,
+    /// and asking the kernel is no help: it was not told either, and goes on
+    /// saying the panel is touched. A finger that is still there is reported
+    /// again by a controller that lists its contacts in every frame, and is
+    /// left alone until it lifts by one that only reports changes.
+    ///
+    /// The slot being written to is kept, since the kernel does not repeat
+    /// it, and so is a recovery from lost reports, which has its own way of
+    /// ending.
+    pub fn forget_contacts(&mut self) {
+        let (slot, recovery) = (self.current_slot, self.recovery);
+        self.reset();
+        self.current_slot = slot;
+        self.recovery = recovery;
+    }
+
     #[must_use]
     pub fn is_quiescent(&self) -> bool {
         self.recovery == Recovery::Ready
@@ -1126,6 +1145,59 @@ mod tests {
             feed(&mut decoder, CAPTURED_PRESS).as_slice(),
             [TouchEvent::Down { .. }]
         ));
+    }
+
+    #[test]
+    fn a_forgotten_finger_is_reported_again_by_a_panel_that_lists_its_contacts() {
+        let mut decoder = TouchDecoder::default().with_pinches();
+        let press = [
+            (input::EV_ABS, input::ABS_MT_TRACKING_ID, 0),
+            (input::EV_ABS, input::ABS_MT_POSITION_X, 300),
+            (input::EV_ABS, input::ABS_MT_POSITION_Y, 400),
+            SEPARATOR,
+            REPORT,
+        ];
+        assert_eq!(feed(&mut decoder, &press), vec![down(300, 400)]);
+        decoder.forget_contacts();
+        assert!(decoder.is_quiescent());
+        // Still on the glass, so the next frame lists it and it is a press.
+        assert_eq!(feed(&mut decoder, &press), vec![down(300, 400)]);
+        assert!(!decoder.is_quiescent());
+        assert_eq!(feed(&mut decoder, &[SEPARATOR, REPORT]), vec![up(300, 400)]);
+        assert!(decoder.is_quiescent());
+    }
+
+    #[test]
+    fn a_forgotten_finger_on_a_panel_that_reports_changes_is_ignored_until_it_lifts() {
+        let mut decoder = TouchDecoder::default();
+        let slot = |id, x| {
+            [
+                (input::EV_ABS, input::ABS_MT_TRACKING_ID, id),
+                (input::EV_ABS, input::ABS_MT_POSITION_X, x),
+                (input::EV_ABS, input::ABS_MT_POSITION_Y, 400),
+                REPORT,
+            ]
+        };
+        feed(&mut decoder, &[(input::EV_ABS, input::ABS_MT_SLOT, 1)]);
+        assert_eq!(feed(&mut decoder, &slot(5, 300)), vec![down(300, 400)]);
+        decoder.forget_contacts();
+        // It moves, and the kernel repeats neither its slot nor its id.
+        let moved = [(input::EV_ABS, input::ABS_MT_POSITION_X, 310), REPORT];
+        assert!(feed(&mut decoder, &moved).is_empty());
+        assert!(decoder.is_quiescent());
+        let lift = [(input::EV_ABS, input::ABS_MT_TRACKING_ID, -1), REPORT];
+        assert!(feed(&mut decoder, &lift).is_empty());
+        assert_eq!(feed(&mut decoder, &slot(6, 500)), vec![down(500, 400)]);
+    }
+
+    #[test]
+    fn forgetting_a_finger_does_not_cut_a_recovery_from_lost_reports_short() {
+        let mut decoder = TouchDecoder::default();
+        feed(&mut decoder, &[(input::EV_SYN, input::SYN_DROPPED, 0)]);
+        decoder.forget_contacts();
+        assert!(!decoder.is_quiescent());
+        feed(&mut decoder, &[REPORT]);
+        assert!(decoder.needs_resynchronization());
     }
 
     #[test]

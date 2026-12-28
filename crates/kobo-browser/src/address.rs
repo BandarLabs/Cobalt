@@ -6,11 +6,8 @@
 
 use kobo_web_document::Url;
 
-/// The search used when nothing else is configured.
-///
-/// `DuckDuckGo`'s HTML endpoint answers a plain GET with a page of results
-/// that needs no script, which is the only kind this browser can read.
-pub const DEFAULT_SEARCH: &str = "https://html.duckduckgo.com/html/?q=";
+/// Send address-bar searches to the same provider as Browse’s default homepage.
+pub const DEFAULT_SEARCH: &str = "https://www.bing.com/search?q=";
 
 /// Where a typed entry leads.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -148,17 +145,14 @@ mod tests {
     fn words_are_searched_for() {
         assert_eq!(
             searched("e ink refresh"),
-            "https://html.duckduckgo.com/html/?q=e+ink+refresh"
+            "https://www.bing.com/search?q=e+ink+refresh"
         );
-        assert_eq!(searched("rust"), "https://html.duckduckgo.com/html/?q=rust");
+        assert_eq!(searched("rust"), "https://www.bing.com/search?q=rust");
         assert_eq!(
             searched("what is 2+2?"),
-            "https://html.duckduckgo.com/html/?q=what+is+2%2B2%3F"
+            "https://www.bing.com/search?q=what+is+2%2B2%3F"
         );
-        assert_eq!(
-            searched("café"),
-            "https://html.duckduckgo.com/html/?q=caf%C3%A9"
-        );
+        assert_eq!(searched("café"), "https://www.bing.com/search?q=caf%C3%A9");
     }
 
     #[test]

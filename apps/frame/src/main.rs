@@ -495,6 +495,21 @@ impl Frame {
         self.load_watch = None;
     }
 
+    /// After an aborted sleep, Resume can arrive before the old timers report
+    /// cancellation. Forget their IDs so those replies cannot stop the new
+    /// timers. Switching back from another app leaves running timers alone.
+    fn start_timers(&mut self, context: &mut Context, after_sleep: bool) {
+        for timer in [&mut self.clock, &mut self.load_watch]
+            .into_iter()
+            .flatten()
+        {
+            if after_sleep {
+                timer.stop(context);
+            }
+            timer.start(context);
+        }
+    }
+
     fn arm_load_watch(&mut self, context: &mut Context) {
         self.stop_load_watch(context);
         let mut watch = Heartbeat::every(LOAD_WATCH_SECS);
@@ -813,14 +828,14 @@ impl Frame {
             })
             .map_err(|_| "A photo could not be read and was skipped.".to_owned())?;
         let (width, height) = (picture.width(), picture.height());
-        let colour = picture.colour().map(<[u8]>::to_vec);
+        let (grey, colour) = picture.into_planes();
         Ok(Prepared {
             id: id.to_owned(),
             fit,
             digest,
             width,
             height,
-            grey: picture.into_grey(),
+            grey,
             colour,
         })
     }
@@ -1298,12 +1313,22 @@ impl KoboApp for Frame {
         self.show(context);
     }
 
+    /// A timer that comes back cancelled has not run out. The runtime cancels
+    /// every one when the reader is about to sleep, and refuses new ones until
+    /// it wakes. Taken for a photo that would not load, one cancelled timer
+    /// stepped on to the next photo, whose own timer was refused, and so on
+    /// through the album until Frame said that none of it could be read.
+    /// Both timers start again in [`Self::start_timers`].
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        let cancelled = matches!(outcome, TaskOutcome::Cancelled);
         if self
             .load_watch
             .as_mut()
             .is_some_and(|watch| watch.on_task(context, task, &outcome))
         {
+            if cancelled {
+                return;
+            }
             if let Some(id) = self.photo_load_id.clone() {
                 self.skip_unreadable(
                     context,
@@ -1321,6 +1346,9 @@ impl KoboApp for Frame {
             .as_mut()
             .is_some_and(|clock| clock.on_task(context, task, &outcome))
         {
+            if cancelled {
+                return;
+            }
             if !self.settings.slow {
                 self.advance(context, true);
                 self.apply_power_policy(context);
@@ -1334,6 +1362,7 @@ impl KoboApp for Frame {
         if self.startup.started {
             self.stay_awake(context);
         }
+        self.start_timers(context, true);
         self.reload_shelf(context);
         self.show(context);
     }
@@ -1342,6 +1371,7 @@ impl KoboApp for Frame {
         if self.startup.started {
             self.stay_awake(context);
         }
+        self.start_timers(context, false);
         self.reload_shelf(context);
         self.show(context);
     }
@@ -1459,6 +1489,25 @@ fn matted(
     (width, height): (u32, u32),
     mat: u32,
 ) -> Result<kobo_image::Picture, kobo_image::ImageError> {
+    // Full-size Libra Colour RGB exceeds the picture transfer limit.
+    // Fit the canvas before resampling so the photo is scaled only once.
+    let limit = (kobo_sdk::MAX_PICTURE_BYTES / 3) as u64;
+    let (width, height, mat) =
+        if picture.colour().is_some() && u64::from(width) * u64::from(height) > limit {
+            let w = (limit * u64::from(width) / u64::from(height))
+                .isqrt()
+                .max(1);
+            let h = (limit * u64::from(height) / u64::from(width))
+                .isqrt()
+                .max(1);
+            (
+                u32::try_from(w).unwrap_or(width),
+                u32::try_from(h).unwrap_or(height),
+                u32::try_from(u64::from(mat) * w / u64::from(width)).unwrap_or(mat),
+            )
+        } else {
+            (width, height, mat)
+        };
     let mat = mat.min(width / 4).min(height / 4);
     let (inner_width, inner_height) = (width - 2 * mat, height - 2 * mat);
     let inner = if fit == FitChoice::Pad {
@@ -1993,6 +2042,25 @@ mod tests {
     }
 
     #[test]
+    fn full_screen_photos_reach_both_colour_readers_in_rgb() {
+        let red = [204, 51, 17];
+        let png = kobo_image::encode_png_rgb(32, 24, &red.repeat(32 * 24)).unwrap();
+        for (width, height) in [(1072, 1448), (1264, 1680), (1680, 1264)] {
+            let mut runner = opened_on(&["photo-aaaaaaaaaaaaaaaa"]).showing_colour(true);
+            runner.app_mut().panel_width = width;
+            runner.app_mut().panel_height = height;
+            let commands = runner.store_result(shelf_read("photo-aaaaaaaaaaaaaaaa.png", &png));
+            assert!(runner.app().picture.is_some());
+            assert!(commands.iter().any(|command| matches!(command,
+                Command::PutPicture { format: kobo_sdk::PictureFormat::Rgb, pixels, width: w, height: h, .. }
+                if pixels.len() <= kobo_sdk::MAX_PICTURE_BYTES
+                    && *w >= width * 98 / 100 && *h >= height * 98 / 100
+                    && pixels.chunks_exact(3).any(|pixel| pixel == red)
+            )));
+        }
+    }
+
+    #[test]
     fn a_mismatched_panel_size_is_fitted_instead_of_skipped() {
         let mut frame = Frame {
             photos: vec![photo("photo-aaaaaaaaaaaaaaaa", 1)],
@@ -2186,6 +2254,117 @@ mod tests {
             panel_height: CLARA_BW_METRICS.height as u32,
             ..Frame::default()
         }
+    }
+
+    fn spawned(commands: &[Command]) -> Vec<TaskId> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Spawn { task, .. } => Some(*task),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Puts the reader to sleep under Frame, as the runtime does: every timer
+    /// that is running comes back cancelled, and so does every one asked for
+    /// until the reader wakes. Gives how many that were asked for.
+    fn sleep_under(runner: &mut kobo_sdk::AppRunner<Frame>, mut running: Vec<TaskId>) -> usize {
+        let mut refused = spawned(&runner.suspend());
+        let mut asked = refused.len();
+        running.append(&mut refused);
+        while let Some(task) = running.pop() {
+            let more = spawned(&runner.task_outcome(task, TaskOutcome::Cancelled));
+            asked += more.len();
+            assert!(asked < 100, "a refused timer is asked for again for ever");
+            running.extend(more);
+        }
+        asked
+    }
+
+    #[test]
+    fn a_sleep_leaves_the_photo_and_the_album_as_they_were() {
+        let ids = ["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"];
+        let mut runner = showing_first_of(&ids);
+        // The one after it is read ahead, so nothing is on its way.
+        runner.store_result(shelf_read(&format!("{}.png", ids[1]), &small_png()));
+        let clock = runner.app().clock.clone().expect("the slideshow runs");
+        assert!(clock.is_running());
+        let clock = (0..100)
+            .map(TaskId)
+            .find(|task| {
+                clock
+                    .clone()
+                    .on_task(&mut Context::default(), *task, &TaskOutcome::Cancelled)
+            })
+            .expect("the slideshow's own timer");
+
+        assert_eq!(sleep_under(&mut runner, vec![clock]), 0);
+        assert_eq!(runner.app().settings.position, 0, "nobody turned the page");
+        assert!(runner.app().unreadable.is_empty());
+
+        let running = spawned(&runner.resume());
+        assert_eq!(runner.app().shown_id.as_deref(), Some(ids[0]));
+        assert!(
+            !format!("{:?}", runner.app().home(&Context::default())).contains("could not be read")
+        );
+        assert_eq!(running.len(), 1, "the slideshow goes on");
+        runner.task_outcome(running[0], TaskOutcome::Completed(Vec::new()));
+        assert_eq!(runner.app().shown_id.as_deref(), Some(ids[1]));
+    }
+
+    #[test]
+    fn a_cancelled_sleep_can_resume_before_the_old_timers_answer() {
+        let ids = ["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"];
+        let mut runner = opened_on(&ids);
+        runner.app_mut().panel_width = CLARA_BW_METRICS.width as u32;
+        runner.app_mut().panel_height = CLARA_BW_METRICS.height as u32;
+        sleep_under(&mut runner, (0..100).map(TaskId).collect());
+        let old = spawned(&runner.resume());
+        assert_eq!(old.len(), 2);
+
+        // A busy reader can abandon the next sleep before draining cancellations.
+        runner.suspend();
+        let fresh = spawned(&runner.resume());
+        for task in old {
+            runner.task_outcome(task, TaskOutcome::Cancelled);
+        }
+        assert_eq!(fresh.len(), 2, "both timers start again");
+        assert!(runner
+            .app()
+            .load_watch
+            .as_ref()
+            .is_some_and(Heartbeat::is_running));
+        assert!(runner
+            .app()
+            .clock
+            .as_ref()
+            .is_some_and(Heartbeat::is_running));
+        assert!(spawned(&runner.lifecycle(kobo_sdk::Lifecycle::Foreground)).is_empty());
+        assert!(runner.app().unreadable.is_empty());
+    }
+
+    #[test]
+    fn a_photo_still_being_read_when_the_reader_sleeps_is_shown_all_the_same() {
+        let id = "photo-aaaaaaaaaaaaaaaa";
+        let mut runner = opened_on(&[id, "photo-bbbbbbbbbbbbbbbb"]);
+        runner.app_mut().panel_width = CLARA_BW_METRICS.width as u32;
+        runner.app_mut().panel_height = CLARA_BW_METRICS.height as u32;
+        assert!(runner.app().loading_selected());
+        let timers = (0..100).map(TaskId).collect();
+
+        assert_eq!(sleep_under(&mut runner, timers), 0);
+        assert!(runner.app().loading_selected(), "it is still on its way");
+        assert!(runner.app().unreadable.is_empty());
+
+        let running = spawned(&runner.resume());
+        assert_eq!(
+            running.len(),
+            2,
+            "the slideshow, and the watch on this photo"
+        );
+        runner.store_result(shelf_read(&format!("{id}.png"), &small_png()));
+        assert_eq!(runner.app().shown_id.as_deref(), Some(id));
     }
 
     #[test]

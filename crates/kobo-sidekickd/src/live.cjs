@@ -14,9 +14,7 @@ function validateStart(request) {
   const target = new URL(url);
   if (
     target.protocol !== "https:" ||
-    target.search ||
     target.hash ||
-    target.port ||
     target.username ||
     target.password ||
     !target.hostname.includes(".") ||
@@ -58,9 +56,10 @@ function inputRect(el, scale, view = window) {
   if (style.transform !== "none" || style.writingMode !== "horizontal-tb" ||
       style.direction !== "ltr" || r.x < 0 || r.y < 0 ||
       r.right > view.innerWidth || r.bottom > view.innerHeight) return null;
-  const x = Math.round((r.x + el.clientLeft) * scale);
-  const y = Math.round((r.y + el.clientTop) * scale);
-  return { x, y, width: el.clientWidth * scale, height: el.clientHeight * scale };
+  const zoom = el.currentCSSZoom || 1;
+  const x = Math.round((r.x + el.clientLeft * zoom) * scale);
+  const y = Math.round((r.y + el.clientTop * zoom) * scale);
+  return { x, y, width: Math.round(el.clientWidth * zoom * scale), height: Math.round(el.clientHeight * zoom * scale) };
 }
 
 // Maps draws a 48px search bar around a 24px input. A finger on
@@ -79,17 +78,39 @@ function mapSearchY(x, y, doc = document) {
   return y;
 }
 
+// Fit a desktop layout once, before Chrome hit-tests any input. Leave
+// responsive pages, authored zoom and subsequent reader zoom alone.
+function fitDocument(view = window) {
+  const { document: doc, innerWidth: width } = view;
+  const root = doc.documentElement;
+  const content = doc.scrollingElement?.scrollWidth;
+  const zoom = Number(view.getComputedStyle(root).zoom);
+  if (view.cobaltManualZoom || (!view.cobaltFit && (root.style.zoom || zoom !== 1))) return;
+  if (view.cobaltFit && Math.abs(zoom - view.cobaltFit) > 0.001) return;
+  if (content > width + 2 && content <= width * 3 * zoom) {
+    view.cobaltFit = zoom * width / content;
+    root.style.zoom = String(view.cobaltFit);
+  }
+}
+
+// Bing can paint a header over an empty page even after the results
+// are in the DOM. Check the captured pixels below the header.
+function emptyResults(pixels) {
+  return blankFrame(pixels.subarray(Math.floor(pixels.length / 3)));
+}
+
 // A wheel event zooms Maps but scrolls an ordinary document. Let Chrome
 // reflow those documents at the new scale, keeping the focus point in view.
-function zoomDocument(x, y, zoomIn) {
-  const root = document.documentElement;
-  const before = Number(getComputedStyle(root).zoom) || 1;
-  const after = Math.max(0.75, Math.min(2, before + (zoomIn ? 0.25 : -0.25)));
+function zoomDocument(x, y, zoomIn, view = window) {
+  const root = view.document.documentElement;
+  const before = Number(view.getComputedStyle(root).zoom) || 1;
+  const after = Math.max(view.cobaltFit || 0.75, Math.min(2, before + (zoomIn ? 0.25 : -0.25)));
   const ratio = after / before;
-  const left = (scrollX + x) * ratio - x;
-  const top = (scrollY + y) * ratio - y;
+  const left = (view.scrollX + x) * ratio - x;
+  const top = (view.scrollY + y) * ratio - y;
+  view.cobaltManualZoom = true;
   root.style.zoom = String(after);
-  scrollTo({ left, top, behavior: "instant" });
+  view.scrollTo({ left, top, behavior: "instant" });
 }
 
 // A direct file link goes to the reader's confirmation dialog. Chrome
@@ -310,7 +331,7 @@ async function liveTab(child, start, commands) {
           await mouse("mouseWheel", x, y, { deltaX: 0, deltaY: op === "in" ? -120 : 120 });
         }
       } else {
-        await current.evaluate(`(${zoomDocument.toString()})(${x}, ${y}, ${op === "in"})`);
+        await current.evaluate(`(${zoomDocument.toString()})(${anchored ? x : 0}, ${anchored ? y : 0}, ${op === "in"})`);
       }
     } else if (op === "back" || op === "forward") {
       const { currentIndex, entries } = await tab("Page.getNavigationHistory");
@@ -359,8 +380,18 @@ async function liveTab(child, start, commands) {
     if (!isMap && !pdf && !editing && !download && (op === "tap" || op === "start")) {
       await settleCanvas(() => doc.evaluate(`(${canvasSample})()`), pause);
     }
+    const arriving = !pdf && !isMap && !editing && !download &&
+      ["start", "submit", "tap", "back", "forward"].includes(op);
+    const url = new URL(doc.href);
+    const searchPage = arriving && url.hostname === "www.bing.com" && url.pathname === "/search";
+
+    // Recheck layout after late styles arrive. Never replay the input.
+    const deadline = Date.now() + (op === "submit" ? 5500 : 3500);
     let pixels;
     for (let attempt = 0; ; attempt++) {
+      if (arriving || (op === "refresh" && !pdf && !isMap)) {
+        await doc.evaluate(`(${fitDocument})()`);
+      }
       const { data } = await tab("Page.captureScreenshot", { format: "png", fromSurface: true });
       const encoded = await doc.evaluate(
         "(" + eink.toString() + ")(" + JSON.stringify(data) + "," + w + "," + h + ")",
@@ -368,8 +399,9 @@ async function liveTab(child, start, commands) {
       if (!encoded || (await doc.evaluate("location.origin")) !== target.origin)
         throw Error("frame changed");
       pixels = Buffer.from(encoded, "base64");
-      if (editing || attempt >= 4) break;
-      const waiting = isMap ? emptyTiles(pixels) : op === "start" && blankFrame(pixels);
+      if (editing || (searchPage ? Date.now() >= deadline : attempt >= 4)) break;
+      const waiting = isMap ? emptyTiles(pixels) :
+        searchPage ? emptyResults(pixels) : op === "start" && blankFrame(pixels);
       if (!waiting) break;
       await pause(350);
     }
@@ -422,7 +454,16 @@ async function liveTab(child, start, commands) {
     if (next.done) return;
     const r = JSON.parse(next.value);
     if (r.op === "close" || !(await command(r))) return;
-    await writeFrame(await frame(r.op));
+    let result;
+    try {
+      result = await frame(r.op);
+    } catch (error) {
+      // Navigation may replace the isolated world between Enter and
+      // capture. Retry only on a new same-origin document.
+      if (r.op !== "submit" || (await world()).contextId === previous.contextId) throw error;
+      result = await frame(r.op);
+    }
+    await writeFrame(result);
   }
 }
 
@@ -441,6 +482,9 @@ async function liveMain() {
   validateStart(first);
   await withBrowser((child) => liveTab(child, first, lines), 15 * 60 * 1000);
 }
+module.exports.zoomDocument = zoomDocument;
+module.exports.fitDocument = fitDocument;
+module.exports.emptyResults = emptyResults;
 module.exports.settleCanvas = settleCanvas;
 module.exports.editable = editable;
 module.exports.inputRect = inputRect;

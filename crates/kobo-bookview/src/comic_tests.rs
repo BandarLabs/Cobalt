@@ -367,3 +367,192 @@ fn the_page_list_offers_previous_only_where_there_is_a_page_before() {
         "Previous answers on the first set"
     );
 }
+
+/// Opens the shared fixture and hands each callback to a test.
+fn in_a_comic(run: impl FnOnce(&mut Context, &mut ComicView)) {
+    let mut context = Context::default();
+    let mut view = ComicView::open(&mut context, fixture(), "A walk in the rain").unwrap();
+    run(&mut context, &mut view);
+}
+
+fn fixture() -> Vec<u8> {
+    include_bytes!("../../../docs/quality/fixtures/original-pages.cbz").to_vec()
+}
+
+/// The page on the panel, worked out from nothing but the reading position.
+fn from_scratch(view: &ComicView) -> Picture {
+    let mut fresh = Reader::open(fixture()).unwrap();
+    *fresh.memory_mut() = view.reader().memory().clone();
+    fresh.render(view.target()).unwrap()
+}
+
+/// Lets up to `steps` of the wakes the view asked for arrive, as they do
+/// while a page is being read. Returns how many did.
+fn read_for(context: &mut Context, view: &mut ComicView, steps: usize) -> usize {
+    for taken in 0..steps {
+        let Some(Preparing::Decode(wake) | Preparing::Draw(wake)) =
+            view.coming.as_ref().map(|coming| &coming.step)
+        else {
+            return taken;
+        };
+        let wake = *wake;
+        assert!(view.woke(context, wake, &TaskOutcome::Completed(Vec::new())));
+        assert!(
+            !view.woke(context, wake, &TaskOutcome::Completed(Vec::new())),
+            "a wake is answered once"
+        );
+    }
+    steps
+}
+
+/// A page prepared while the one before it was read is the page a reader
+/// who had just opened the comic there would be given, whichever way they
+/// got to it.
+#[test]
+fn a_page_prepared_ahead_is_the_page_drawn_from_nothing() {
+    in_a_comic(|context, view| {
+        let first = from_scratch(view);
+        assert_eq!(view.kept[0].1, first);
+        view.reader.jump(1);
+        assert_ne!(from_scratch(view), first, "pages that can be told apart");
+        view.reader.jump(0);
+        view.paint(context);
+        // Turned to before anything was prepared, once it was decoded, and
+        // once it was drawn.
+        let mut seen = [false; 3];
+        for (steps, forward) in [
+            (2, true),
+            (1, true),
+            (0, false),
+            (2, false),
+            (0, true),
+            (2, true),
+            (1, false),
+            (2, true),
+        ] {
+            view.stop_preparing(context);
+            *context = Context::default();
+            view.paint(context);
+            let taken = read_for(context, view, steps);
+            seen[taken] = true;
+            assert_eq!(
+                taken == 2,
+                view.coming
+                    .as_ref()
+                    .is_some_and(|coming| matches!(coming.step, Preparing::Ready(_)))
+            );
+            if view.turn(context, forward) {
+                assert_eq!(view.kept[0].1, from_scratch(view), "page after a turn");
+            }
+            assert_eq!(view.kept[0].0, view.reader.drawn(view.target()));
+        }
+        assert_eq!(seen, [true; 3], "every way of arriving was tried");
+        view.reader.jump(0);
+        view.act(context, action_id("comic-zoom-in"));
+        assert_eq!(view.kept[0].1, from_scratch(view), "zoomed");
+        view.act(context, action_id("comic-pan"));
+        view.act(context, action_id("comic-down"));
+        assert_eq!(view.kept[0].1, from_scratch(view), "moved");
+        assert!(view.turn(context, true));
+        assert_eq!(view.kept[0].1, from_scratch(view), "turned while zoomed");
+    });
+}
+
+/// The page prepared is the one the next turn asks for, following the way
+/// the reader is going, and nothing is prepared past either end.
+#[test]
+fn the_next_page_is_prepared_the_way_the_reader_is_going() {
+    in_a_comic(|context, view| {
+        let last = view.reader.comic().pages.len() - 1;
+        assert!(last >= 3, "the fixture has pages to turn");
+        for page in 0..last {
+            *context = Context::default();
+            view.stop_preparing(context);
+            view.paint(context);
+            let next = view.reader.drawn_after(true, view.target()).unwrap();
+            assert_eq!(view.coming.as_ref().unwrap().drawn, next, "on page {page}");
+            assert_eq!(read_for(context, view, 9), 2, "decoded, then drawn");
+            assert_eq!(view.reader.cached_pages(), 2, "this page and the next");
+            assert_eq!(view.reader.memory().page, page, "nothing was turned");
+            assert!(view.turn(context, true));
+        }
+        assert!(view.coming.is_none(), "nothing after the last page");
+
+        // The page before is still here, so the one before that is prepared.
+        assert!(view.turn(context, false));
+        let before = view.reader.drawn_after(false, view.target()).unwrap();
+        assert_eq!(view.coming.as_ref().unwrap().drawn, before);
+
+        // Sleep and a closed comic both end the wait, and a late wake is
+        // somebody else's.
+        let Preparing::Decode(wake) = view.coming.as_ref().unwrap().step else {
+            panic!("not started yet");
+        };
+        assert!(view.woke(context, wake, &TaskOutcome::Cancelled));
+        assert!(view.coming.is_none());
+        view.paint(context);
+        view.close(context);
+        assert!(view.coming.is_none());
+    });
+}
+
+/// Pages turned one after another keep one wake waiting between them, so the
+/// application's few tasks are there for its other work.
+#[test]
+fn turning_quickly_gives_back_the_wake_each_page_asked_for() {
+    in_a_comic(|context, view| {
+        let _ = context.take_commands();
+        view.stop_preparing(context);
+        view.paint(context);
+        while view.turn(context, true) {}
+        let (mut waiting, mut cancelled) = (Vec::new(), Vec::new());
+        for command in context.take_commands() {
+            match command {
+                kobo_sdk::Command::Spawn { task, .. } => waiting.push(task),
+                kobo_sdk::Command::Cancel(task) => cancelled.push(task),
+                _ => {}
+            }
+        }
+        assert!(waiting.len() > 1, "each page asked");
+        waiting.retain(|task| !cancelled.contains(task));
+        assert!(waiting.len() <= 1, "still waiting: {waiting:?}");
+    });
+}
+
+/// Opening at a saved place draws that page and no other, with the direction
+/// and the colour already settled.
+#[test]
+fn opening_at_a_saved_place_draws_only_the_page_that_was_left() {
+    let mut reader = Reader::open(fixture()).unwrap();
+    reader.jump(2);
+    let saved = reader.memory().encode(reader.comic()).unwrap();
+    let mut context = Context::default();
+    let view = ComicView::open_at(
+        &mut context,
+        fixture(),
+        "A walk in the rain",
+        &Opening {
+            colour: true,
+            right_to_left: Some(true),
+            memory: Some(&saved),
+        },
+    )
+    .unwrap();
+    assert_eq!(view.reader().memory().page, 2);
+    assert_eq!(view.kept.len(), 1);
+    assert_eq!(view.reader().cached_pages(), 1, "one page was decoded");
+    assert!(view.notice.is_none());
+
+    let damaged = ComicView::open_at(
+        &mut context,
+        fixture(),
+        "A walk in the rain",
+        &Opening {
+            memory: Some(b"{}"),
+            ..Opening::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(damaged.reader().memory().page, 0);
+    assert!(damaged.notice.is_some(), "a lost place is still said");
+}

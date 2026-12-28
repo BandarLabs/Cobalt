@@ -4,6 +4,10 @@
 //! arena keeps DOM ancestry and computed values for a separate box renderer.
 //! It is not painted yet. Unsupported CSS does not become a guessed layout.
 
+mod fragments;
+mod generated;
+mod math_boxes;
+pub(crate) mod page_css;
 use crate::computed_style::{
     AlignItems, BorderColor, BoxSizing, Clear, Clip, Computed, Declaration, Direction, Display,
     Float, FontStyle, JustifyContent, Length, Margin, Origin, Position, Property, Shadow,
@@ -107,6 +111,8 @@ pub struct ImageFacts {
     /// host that fetched it can supply the bytes. The engine itself never fetches: without `external_dims` the image
     /// is the alt-text fallback, exactly as before.
     pub src_external: Option<String>,
+    /// Bounded width candidates for the host's image inventory.
+    pub srcset: Option<Box<str>>,
     /// Pixel size of a host-fetched external image, set by the host after it sized the bytes. This is the only way
     /// an external source becomes an image box.
     pub external_dims: Option<(u32, u32)>,
@@ -146,8 +152,12 @@ pub struct StyledNode {
     reason = "These CSS features vary independently."
 )]
 pub struct StyleTree {
+    pub(crate) open_details: std::collections::BTreeSet<usize>,
     pub diagnostics: StyleDiagnostics,
     pub nodes: Vec<StyledNode>,
+    /// Explicit ordered-list starts and item counter resets, by source node.
+    pub(crate) page_list_values: BTreeMap<usize, i32>,
+    pub page_first_line_colors: BTreeMap<usize, u32>,
     pub truncated: bool,
     /// True when the render cannot be trusted. Written only through [`StyleTree::refuse`], which
     /// can raise it and never clear it: an assignment that overwrote an earlier refusal was how a
@@ -177,6 +187,7 @@ pub struct StyleTree {
 }
 
 struct MatchedRule {
+    op: Option<Rc<generated::Op>>,
     selector: css::Selector,
     property: Property,
     value: Value,
@@ -205,7 +216,12 @@ enum Entry {
 /// Parse one declaration block. Blocks with neither a custom property nor a
 /// `var()` take the unchanged legacy path. Other blocks are parsed
 /// declaration by declaration, preserving order.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "Independent Page, decoration, family and relative font options."
+)]
 fn block_entries(
+    page_tables: bool,
     body: &str,
     deferred: &mut Vec<Deferred>,
     text_deco: bool,
@@ -215,7 +231,8 @@ fn block_entries(
 ) -> (Vec<Entry>, bool) {
     let stripped = css::strip_comments(body);
     if !stripped.contains("--") && !custom_props::has_var(&stripped) {
-        let (typed, unknown) = properties_with(body, text_deco, family_bind, em_font, 16, fam);
+        let (typed, unknown) =
+            properties_for(page_tables, body, text_deco, family_bind, em_font, 16, fam);
         return (
             typed
                 .into_iter()
@@ -278,7 +295,8 @@ fn block_entries(
             ));
         } else {
             let one = format!("{name}:{raw}");
-            let (typed, bad) = properties_with(&one, text_deco, family_bind, em_font, 16, fam);
+            let (typed, bad) =
+                properties_for(page_tables, &one, text_deco, family_bind, em_font, 16, fam);
             unknown |= bad;
             entries.extend(typed.into_iter().map(|(p, v, i)| Entry::Typed(p, v, i)));
         }
@@ -458,6 +476,7 @@ impl StyleTree {
             text_deco,
             family_bind,
             &mut fam,
+            page_tables,
             snapshot,
         );
         // Page-view-only sound negative filter. A mandatory compound key
@@ -569,7 +588,9 @@ impl StyleTree {
         // Stack placement (LIFO) decides child position: a pending entry pushed
         // BEFORE the real children pops AFTER them (LAST child, ::after); one
         // pushed AFTER the real children pops FIRST (FIRST child, ::before).
-        let mut pending: Vec<(bool, Computed)> = Vec::new();
+        let mut pending: Vec<(bool, Computed, generated::Winners)> = Vec::new();
+        let mut counters = generated::Counters::default();
+        let mut initials: Vec<(usize, Computed)> = Vec::new();
         // Per-DOM-parent visit counters: (children visited, ELEMENT children
         // visited). Children are pushed in reverse and popped in child order,
         // so when an element pops, its counters ARE its O(1) position: raw
@@ -581,9 +602,27 @@ impl StyleTree {
         // Memory: one entry per parent with visited children (<= node cap).
         let mut child_positions: std::collections::HashMap<Handle, (u32, u32)> =
             std::collections::HashMap::new();
+        let mut disclosures = Vec::new();
+        let mut svg_labels = BTreeMap::new();
+        let mut uses = 0;
+        if page_tables {
+            // Only reuse local, text-only definitions. Linking back to a
+            // group or another use could expand the tree recursively.
+            for (key, n) in nodes.iter().enumerate() {
+                if matches!(&n.data, Data::Element {name,..} if &*name.local == "text"
+                    && &*name.ns == "http://www.w3.org/2000/svg")
+                    && matches!(&n.children[..], [child] if matches!(&nodes[*child].data, Data::Text(t) if t.len() <= 1024))
+                {
+                    if let Some(id) = css::attribute(nodes, key, "id").filter(|v| !v.is_empty()) {
+                        svg_labels.entry(id).or_insert(key);
+                    }
+                }
+            }
+        }
+        let mut math_attributes = std::collections::BTreeMap::new();
         while let Some((handle, parent, inherited, inherited_vars)) = stack.pop() {
             if handle >= GENERATED {
-                let (is_before, style) = pending[handle - GENERATED];
+                let (is_before, style, effects) = pending[handle - GENERATED].clone();
                 // Generated boxes are bounded separately (MAX_GENERATED over BOTH
                 // families) and never spend the DOM node cap that real nodes are
                 // checked against.
@@ -595,6 +634,7 @@ impl StyleTree {
                 if let Some(sources) = sources.as_deref_mut() {
                     sources.push(None);
                 }
+                let text = counters.apply(effects, parent, index, &tree.nodes);
                 tree.nodes.push(StyledNode {
                     inline_phrase: false,
                     inline_attributes: false,
@@ -605,7 +645,7 @@ impl StyleTree {
                     image: None,
                     table_span: (1, 1),
                     table_cell_spacing: 2,
-                    text: None,
+                    text,
                     style,
                 });
                 if let Some(parent) = parent {
@@ -614,6 +654,9 @@ impl StyleTree {
                 continue;
             }
             if let Data::Text(text) = &nodes[handle].data {
+                if page_tables && parent.is_some_and(|id| tree.nodes[id].tag == "select") {
+                    continue;
+                }
                 if let Some(dom_parent) = nodes[handle].parent {
                     child_positions.entry(dom_parent).or_default().0 += 1;
                 }
@@ -635,7 +678,7 @@ impl StyleTree {
                     image: None,
                     table_span: (1, 1),
                     table_cell_spacing: 2,
-                    text: Some(text.clone()),
+                    text: Some(transformed_text(text, inherited.text_transform)),
                     style: inherited,
                 });
                 if let Some(parent) = parent {
@@ -671,6 +714,11 @@ impl StyleTree {
                 entry.1 += 1;
                 position
             });
+            let mut generated = [
+                generated::Winners::default(),
+                generated::Winners::default(),
+                generated::Winners::default(),
+            ];
             let mut declarations = Vec::new();
             let mut local_deferred: Vec<Deferred> = Vec::new();
             let mut inline_hits: Vec<Hit<u32>> = Vec::new();
@@ -773,6 +821,13 @@ impl StyleTree {
                     Ok(None) => false,
                 };
                 if selected {
+                    if let Some(op) = &rule.op {
+                        generated[0].add(
+                            op,
+                            (rule.important, rule.selector.specificity, rule.source_order),
+                        );
+                        continue;
+                    }
                     if let Some(index) = rule.deferred {
                         hits.push((
                             index,
@@ -808,6 +863,11 @@ impl StyleTree {
             // pseudo-elements: refuse.
             let mut pseudo_decls: Vec<Declaration> = Vec::new();
             let mut pseudo_decls_before: Vec<Declaration> = Vec::new();
+            let mut initial_decls = Vec::new();
+            let mut line_decls = Vec::new();
+            let mut detail_decls = Vec::new();
+            let mut detail_content: Option<Box<[generated::Winners; 2]>> = None;
+            let mut detail_styles: [Vec<Declaration>; 4] = Default::default();
             let mut pseudo_hit = false;
             let mut pseudo_hit_before = false;
             let mut pseudo_bad = false;
@@ -857,11 +917,108 @@ impl StyleTree {
                     }
                     Ok(None | Some(false)) => {}
                     Ok(Some(true)) => {
+                        if matches!(
+                            rule.selector.pseudo,
+                            css::Pseudo::DetailsContent
+                                | css::Pseudo::DetailsBefore
+                                | css::Pseudo::DetailsAfter
+                                | css::Pseudo::DetailsFirstLetter
+                                | css::Pseudo::DetailsFirstLine
+                        ) {
+                            if rule.selector.pseudo == css::Pseudo::DetailsContent {
+                                if rule.deferred.is_none()
+                                    && rule.op.is_none()
+                                    && detail_decls.len() < MAX_DECLARATIONS_PER_ELEMENT
+                                {
+                                    detail_decls.push(Declaration {
+                                        property: rule.property,
+                                        value: rule.value,
+                                        origin: Origin::Author,
+                                        important: rule.important,
+                                        specificity: rule.selector.specificity,
+                                        source_order: rule.source_order,
+                                    });
+                                }
+                            } else if let Some(op) = &rule.op {
+                                let after =
+                                    usize::from(rule.selector.pseudo == css::Pseudo::DetailsAfter);
+                                detail_content.get_or_insert_with(Default::default)[after].add(
+                                    op,
+                                    (rule.important, rule.selector.specificity, rule.source_order),
+                                );
+                            } else if rule.deferred.is_none() {
+                                let side = match rule.selector.pseudo {
+                                    css::Pseudo::DetailsAfter => 1,
+                                    css::Pseudo::DetailsFirstLetter => 2,
+                                    css::Pseudo::DetailsFirstLine => 3,
+                                    _ => 0,
+                                };
+                                if detail_styles[side].len() < MAX_DECLARATIONS_PER_ELEMENT {
+                                    detail_styles[side].push(Declaration {
+                                        property: rule.property,
+                                        value: rule.value,
+                                        origin: Origin::Author,
+                                        important: rule.important,
+                                        specificity: rule.selector.specificity,
+                                        source_order: rule.source_order,
+                                    });
+                                }
+                            }
+                            continue;
+                        }
+                        if rule.selector.pseudo == css::Pseudo::FirstLine {
+                            if rule.property == Property::Color
+                                && rule.deferred.is_none()
+                                && line_decls.len() < MAX_DECLARATIONS_PER_ELEMENT
+                            {
+                                line_decls.push(Declaration {
+                                    property: Property::Color,
+                                    value: rule.value,
+                                    origin: Origin::Author,
+                                    important: rule.important,
+                                    specificity: rule.selector.specificity,
+                                    source_order: rule.source_order,
+                                });
+                            }
+                            continue;
+                        }
+                        if rule.selector.pseudo == css::Pseudo::FirstLetter {
+                            if rule.deferred.is_none()
+                                && matches!(
+                                    rule.property,
+                                    Property::Color
+                                        | Property::BackgroundColor
+                                        | Property::FontFamily
+                                        | Property::FontSize
+                                        | Property::FontWeight
+                                        | Property::FontStyle
+                                        | Property::LineHeight
+                                        | Property::TextTransform
+                                )
+                            {
+                                initial_decls.push(Declaration {
+                                    property: rule.property,
+                                    value: rule.value,
+                                    origin: Origin::Author,
+                                    important: rule.important,
+                                    specificity: rule.selector.specificity,
+                                    source_order: rule.source_order,
+                                });
+                            }
+                            continue;
+                        }
                         let is_before = rule.selector.pseudo == crate::css::Pseudo::Before;
                         if is_before {
                             pseudo_hit_before = true;
                         } else {
                             pseudo_hit = true;
+                        }
+                        if let Some(op) = &rule.op {
+                            generated[if is_before { 1 } else { 2 }].add(
+                                op,
+                                (rule.important, rule.selector.specificity, rule.source_order),
+                            );
+                            continue;
                         }
                         // CONSERVATIVE LIMIT (not a Chrome claim): only
                         // block-container originating elements generate boxes
@@ -894,7 +1051,13 @@ impl StyleTree {
                                         | "nav" | "aside" | "blockquote" | "figure"
                                 )
                         );
-                        let via_span = allowed && !block_allowed;
+                        let allowed = allowed
+                            || (page_tables
+                                && matches!(
+                                    name.local.as_ref(),
+                                    "p" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                                ));
+                        let via_span = allowed && !block_allowed && !page_tables;
                         // Span-admitted rules enroll ONLY the tight
                         // generated-decoration allowlist; anything else
                         // (deferred var() included) is skipped and counted at
@@ -938,8 +1101,23 @@ impl StyleTree {
                 break;
             }
             if let Some(inline) = css::attribute(nodes, handle, "style") {
+                let normalized;
+
+                let stripped;
+                let inline = if page_tables {
+                    normalized = page_css::declarations(inline, media);
+                    let (body, ops) = generated::extract(&normalized);
+                    stripped = body;
+                    for (op, important) in ops {
+                        generated[0].add(&op, (important, INLINE_SPECIFICITY, u32::MAX));
+                    }
+                    stripped.as_ref()
+                } else {
+                    inline
+                };
                 let mut inline_table = Vec::new();
                 let (entries, unknown) = block_entries(
+                    page_tables,
                     inline,
                     &mut inline_table,
                     text_deco,
@@ -947,8 +1125,9 @@ impl StyleTree {
                     ext_selectors,
                     &mut fam,
                 );
+                let entries = entries.into_iter();
                 let mut parsed: Vec<(Property, Value, bool, u32)> = Vec::new();
-                for (offset, entry) in entries.iter().enumerate() {
+                for (offset, ref entry) in entries.enumerate() {
                     // ONE authored offset per entry, shared by typed and deferred
                     // inline declarations, so same-specificity ties follow source order.
                     match *entry {
@@ -1022,6 +1201,47 @@ impl StyleTree {
                 specificity: (0, 0, 0),
                 source_order: 0,
             });
+            // HTML direction hints precede author rules and inherit into runs.
+            if page_tables {
+                if let Some(dir) = css::attribute(nodes, handle, "dir").and_then(|value| {
+                    if value.eq_ignore_ascii_case("rtl") {
+                        Some(Direction::Rtl)
+                    } else if value.eq_ignore_ascii_case("ltr") {
+                        Some(Direction::Ltr)
+                    } else {
+                        None
+                    }
+                }) {
+                    declarations.push(Declaration {
+                        property: Property::Direction,
+                        value: Value::Direction(dir),
+                        origin: Origin::UserAgent,
+                        important: false,
+                        specificity: (0, 0, 0),
+                        source_order: 0,
+                    });
+                }
+            }
+            // CSS tables inherit zero spacing by default. Only the HTML table
+            // UA rule introduces a two-pixel gap (or a cellspacing hint).
+            if page_tables && (parent.is_none() || table_display == Some(Display::Table)) {
+                let gap = if table_display == Some(Display::Table) {
+                    css::attribute(nodes, handle, "cellspacing")
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                        .unwrap_or(2)
+                        .min(32)
+                } else {
+                    0
+                };
+                declarations.push(Declaration {
+                    property: Property::BorderSpacing,
+                    value: Value::BorderSpacing(gap),
+                    origin: Origin::UserAgent,
+                    important: false,
+                    specificity: (0, 0, 0),
+                    source_order: 0,
+                });
+            }
             // Page-only legacy table width hint. A hint must lose to every author
             // declaration, including responsive rules and unrelated inline padding.
             if page_tables && AsRef::<str>::as_ref(&name.local) == "table" {
@@ -1191,8 +1411,10 @@ impl StyleTree {
                     source_order: 0,
                 });
             }
-            if AsRef::<str>::as_ref(&name.local) == "p" {
-                // The HTML user-agent sheet gives paragraphs 1em vertical
+            if AsRef::<str>::as_ref(&name.local) == "p"
+                || (page_tables && AsRef::<str>::as_ref(&name.local) == "pre")
+            {
+                // The HTML user-agent sheet gives p and pre 1em vertical
                 // margins; the cascade resolves the em against each
                 // paragraph's own computed font size.
                 for property in [Property::MarginTop, Property::MarginBottom] {
@@ -1210,7 +1432,10 @@ impl StyleTree {
             // are bold, em/i are italic. Only weight 400/700 has a real
             // face pair downstream; italic is computed, then refused by the
             // restricted painter rather than rendered upright.
-            if matches!(AsRef::<str>::as_ref(&name.local), "strong" | "b") {
+            if matches!(AsRef::<str>::as_ref(&name.local), "strong" | "b")
+                || (page_tables
+                    && matches!(name.local.as_ref(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6"))
+            {
                 declarations.push(Declaration {
                     property: Property::FontWeight,
                     value: Value::FontWeight(700),
@@ -1400,7 +1625,8 @@ impl StyleTree {
                                 sub,
                                 if imp { " !important" } else { "" }
                             );
-                            let (typed, bad) = properties_with(
+                            let (typed, bad) = properties_for(
+                                page_tables,
                                 &text,
                                 text_deco,
                                 family_bind,
@@ -1426,7 +1652,8 @@ impl StyleTree {
                             // still wins the cascade, so a lower-priority declaration does NOT
                             // get to apply. That is why this pushes `unset` with the same
                             // specificity and order rather than dropping the declaration.
-                            let (typed, bad) = properties_with(
+                            let (typed, bad) = properties_for(
+                                page_tables,
                                 &format!("{}:unset", d.name),
                                 text_deco,
                                 family_bind,
@@ -1572,7 +1799,301 @@ impl StyleTree {
                     }
                 }
             }
-            let style = Computed::cascade(Some(inherited), &declarations);
+            let mut style = Computed::cascade(Some(inherited), &declarations);
+            if page_tables {
+                let tag = AsRef::<str>::as_ref(&name.local);
+                if matches!(tag, "select" | "table")
+                    && !declarations
+                        .iter()
+                        .any(|d| d.property == Property::BoxSizing && d.origin == Origin::Author)
+                {
+                    style.box_sizing = crate::computed_style::BoxSizing::BorderBox;
+                }
+                if &*name.ns == "http://www.w3.org/2000/svg" {
+                    let inside = nodes[handle].parent.is_some_and(|p| matches!(&nodes[p].data, Data::Element {name,..} if &*name.ns == "http://www.w3.org/2000/svg"));
+                    if matches!(tag, "defs" | "symbol" | "metadata" | "title" | "desc")
+                        || (style.display == Display::Contents && (tag == "text" || !inside))
+                    {
+                        style.display = Display::None;
+                    } else if style.display == Display::Contents {
+                        // The group's children survive without its opacity
+                        // or transform. A tspan contributes just its text.
+                        style.page.opacity = 255;
+                    }
+                }
+                if tag == "br" && style.display == Display::Contents {
+                    style.display = Display::None;
+                }
+                if tag == "select" && style.height == Length::Auto {
+                    if let Some(rows) = css::attribute(nodes, handle, "size")
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .filter(|v| *v > 1)
+                    {
+                        style.height = Length::Px(
+                            rows.min(128)
+                                .saturating_mul(style.font_size.saturating_add(4)),
+                        );
+                    }
+                }
+                // Flex and grid children are blockified before anonymous
+                // table boxes are constructed, including XHTML table parts.
+                if matches!(
+                    inherited.display,
+                    Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+                ) && matches!(
+                    style.display,
+                    Display::TableCell
+                        | Display::TableRow
+                        | Display::TableRowGroup
+                        | Display::TableHeaderGroup
+                        | Display::TableFooterGroup
+                        | Display::TableCaption
+                ) {
+                    style.display = Display::Block;
+                }
+                if tag == "legend"
+                    && parent.is_some_and(|p| tree.nodes[p].tag == "fieldset")
+                    && style.display == Display::Inline
+                {
+                    style.display = Display::Block;
+                }
+                if style.display == Display::ListItem && style.page.marker.is_none() {
+                    style.page.marker = inherited.page.marker;
+                }
+
+                style.page.legend = tag == "legend";
+                style.page.fieldset = tag == "fieldset";
+                if !declarations
+                    .iter()
+                    .any(|d| d.property == Property::MarkerPosition)
+                {
+                    style.page.outside_marker = inherited.page.outside_marker;
+                }
+                if matches!(tag, "li" | "ol" | "ul") {
+                    use crate::computed_style::ListMarker as M;
+                    let hint = css::attribute(nodes, handle, "type").unwrap_or_default();
+                    if !declarations.iter().any(|d| {
+                        d.origin == Origin::Author && d.property == Property::ListStyleType
+                    }) {
+                        let marker = match (tag, hint) {
+                            ("li" | "ol", "1") => Some(M::Decimal),
+                            ("li" | "ol", "a") => Some(M::LowerAlpha),
+                            ("li" | "ol", "A") => Some(M::UpperAlpha),
+                            ("li" | "ol", "i") => Some(M::LowerRoman),
+                            ("li" | "ol", "I") => Some(M::UpperRoman),
+                            ("li" | "ul", v) if v.eq_ignore_ascii_case("circle") => Some(M::Circle),
+                            ("li" | "ul", v) if v.eq_ignore_ascii_case("square") => Some(M::Square),
+                            ("li" | "ul", v) if v.eq_ignore_ascii_case("disc") => Some(M::Disc),
+                            ("li" | "ul", v) if v.eq_ignore_ascii_case("none") => {
+                                style.list_style_none = true;
+                                None
+                            }
+                            ("li", _) => inherited.page.marker,
+                            ("ol", _) => Some(M::Decimal),
+                            _ => Some(M::Disc),
+                        };
+                        style.page.marker = marker;
+                    }
+                }
+                if tag == "html" {
+                    if let Some(ctx) = media.filter(|_| {
+                        style.positioned.position == crate::computed_style::Position::Fixed
+                    }) {
+                        let [top, right, bottom, left] = style.positioned.offsets;
+                        let span = |outer: u32, a: i32, b: i32| {
+                            u32::try_from((i64::from(outer) - i64::from(a) - i64::from(b)).max(0))
+                                .unwrap_or(outer)
+                        };
+                        if let (Length::Auto, Margin::Px(l), Margin::Px(r)) =
+                            (style.width, left, right)
+                        {
+                            style.width = Length::Px(span(ctx.viewport_width_px(), l, r));
+                        }
+                        if let (Length::Auto, Some(h), Margin::Px(t), Margin::Px(b)) =
+                            (style.height, ctx.viewport_height_px, top, bottom)
+                        {
+                            style.height = Length::Px(span(h, t, b));
+                        }
+                    }
+                    if let Some(height) = media.and_then(|ctx| ctx.viewport_height_px) {
+                        for side in [0, 2] {
+                            if let Margin::Percent(p) = style.positioned.offsets[side] {
+                                if let Ok(px) =
+                                    i32::try_from(i64::from(height) * i64::from(p) / 10000)
+                                {
+                                    style.positioned.offsets[side] = Margin::Px(px);
+                                }
+                            }
+                        }
+                    }
+                }
+                if tag == "html" && style.display == Display::Contents {
+                    style.display = Display::Block;
+                }
+                if matches!(tag, "progress" | "meter") {
+                    let meter = tag == "meter";
+                    let number = |key| {
+                        css::attribute(nodes, handle, key)
+                            .and_then(|s| s.trim().parse::<f64>().ok())
+                            .filter(|v| v.is_finite())
+                    };
+                    let min = if meter {
+                        number("min").unwrap_or(0.)
+                    } else {
+                        0.
+                    };
+                    let max = number("max")
+                        .filter(|&n| meter || n > 0.)
+                        .unwrap_or(1.)
+                        .max(min);
+                    let value = number("value").unwrap_or(0.).clamp(min, max);
+                    let part = if max > min {
+                        (value - min) / (max - min)
+                    } else {
+                        0.
+                    };
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "A fraction clamped to the control range is between zero and one"
+                    )]
+                    let amount = (part.clamp(0., 1.) * 1000.).round() as u16;
+                    style.page.gauge = Some((amount, meter));
+                    if style.width == Length::Auto
+                        && !matches!(
+                            style.positioned.position,
+                            crate::computed_style::Position::Absolute
+                                | crate::computed_style::Position::Fixed
+                        )
+                    {
+                        style.width =
+                            Length::Px(style.font_size.saturating_mul(if meter { 5 } else { 10 }));
+                    }
+                    if style.height == Length::Auto
+                        && !matches!(
+                            style.positioned.position,
+                            crate::computed_style::Position::Absolute
+                                | crate::computed_style::Position::Fixed
+                        )
+                    {
+                        style.height = Length::Px(style.font_size);
+                    }
+                }
+                if matches!(tag, "button" | "fieldset" | "textarea" | "select") {
+                    use crate::computed_style::{BorderColor, BorderStyle};
+                    if !declarations.iter().any(|d| {
+                        matches!(
+                            d.property,
+                            Property::BorderTopStyle
+                                | Property::BorderLeftStyle
+                                | Property::BorderRightStyle
+                                | Property::BorderBottomStyle
+                        )
+                    }) {
+                        style.decor.border_style = [BorderStyle::Solid; 4];
+                        style.decor.border_width = [if tag == "fieldset" { 2 } else { 1 }; 4];
+                        style.decor.border_color = [BorderColor::Opaque(0xa6_a6_a6); 4];
+                    }
+                    if style.display == Display::Inline {
+                        style.display = Display::InlineBlock;
+                    }
+                }
+                if tag == "button" {
+                    if matches!(
+                        style.display,
+                        Display::TableCell | Display::TableRow | Display::Inline
+                    ) {
+                        style.display = Display::InlineBlock;
+                    }
+                    if !declarations
+                        .iter()
+                        .any(|d| d.property == Property::BackgroundColor)
+                    {
+                        style.background_color = Some(0xef_ef_ef);
+                    }
+                    if !declarations
+                        .iter()
+                        .any(|d| d.property == Property::TextAlign)
+                    {
+                        style.text_align = TextAlign::Center;
+                    }
+                }
+                if tag == "summary"
+                    && parent.is_some_and(|p| tree.nodes[p].tag == "details")
+                    && !declarations.iter().any(|d| {
+                        d.origin == Origin::Author
+                            && d.property == Property::Display
+                            && !matches!(d.value, Value::Revert)
+                    })
+                {
+                    style.display = Display::ListItem;
+                }
+                if tag == "details"
+                    && (!detail_decls.is_empty()
+                        || detail_content.is_some()
+                        || detail_styles.iter().any(|v| !v.is_empty()))
+                    && disclosures.len() < MAX_GENERATED
+                {
+                    let mut content = Computed::cascade(Some(style), &detail_decls);
+                    if !detail_decls.iter().any(|v| v.property == Property::Display) {
+                        content.display = Display::Block;
+                    }
+                    if let Some(effects) = detail_content.as_mut() {
+                        for winner in effects.iter_mut() {
+                            winner.bind(nodes, handle);
+                        }
+                    }
+                    disclosures.push((tree.nodes.len(), content, detail_content, detail_styles));
+                }
+                if tag == "details" && css::attribute(nodes, handle, "open").is_some() {
+                    tree.open_details.insert(tree.nodes.len());
+                }
+                if tag == "th"
+                    && css::attribute(nodes, handle, "colspan").is_none()
+                    && style.text_align == TextAlign::Initial
+                    && !declarations
+                        .iter()
+                        .any(|d| d.property == Property::TextAlign && d.origin == Origin::Author)
+                {
+                    style.text_align = TextAlign::Center;
+                }
+                if matches!(tag, "td" | "th")
+                    && css::attribute(nodes, handle, "align")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("center"))
+                    && !declarations
+                        .iter()
+                        .any(|d| d.property == Property::TextAlign && d.origin == Origin::Author)
+                {
+                    style.text_align = TextAlign::Center;
+                }
+                if tag == "math"
+                    && css::attribute(nodes, handle, "display") == Some("block")
+                    && !declarations
+                        .iter()
+                        .any(|d| d.origin == Origin::Author && d.property == Property::Display)
+                {
+                    style.display = Display::Block;
+                }
+                if matches!(tag, "mpadded" | "mspace" | "mo") {
+                    math_attributes.insert(
+                        tree.nodes.len(),
+                        math_boxes::Attributes::read(
+                            |key| css::attribute(nodes, handle, key),
+                            style.font_size,
+                        ),
+                    );
+                    if style.background_color.is_none() {
+                        style.background_color =
+                            css::attribute(nodes, handle, "mathbackground").and_then(opaque_color);
+                    }
+                }
+            }
+            if page_tables
+                && style.positioned.float != Float::None
+                && matches!(style.display, Display::Inline | Display::InlineBlock)
+            {
+                style.display = Display::Block;
+            }
             if dump_match {
                 println!(
                     "  -> computed display={:?} width={:?} mask_image={} font_size={:?}",
@@ -1621,7 +2142,10 @@ impl StyleTree {
                     .iter()
                     .any(|(attr, value)| match AsRef::<str>::as_ref(&attr) {
                         "hidden" => !value.trim().eq_ignore_ascii_case("until-found"),
-                        "dir" => !value.trim().eq_ignore_ascii_case("ltr"),
+                        "dir" => {
+                            !(value.trim().eq_ignore_ascii_case("ltr")
+                                || page_tables && value.eq_ignore_ascii_case("rtl"))
+                        }
                         // CANDIDATE (FL47, soundness): presentational hints. `align` maps to text-align (-webkit-center/right on a div centres or
                         // right-aligns BLOCK children too: ul1/bg66 b1,b2,b3,c5,c7 differed by 200 px); refused on every element (a few tags ignore
                         // it, e.g. section d1, but this build does not model which). On `body` the legacy colour/margin attributes set the canvas or
@@ -1691,6 +2215,9 @@ impl StyleTree {
                         src_external: attr("src").filter(|s| {
                             !s.starts_with("data:") && !s.is_empty() && s.len() <= MAX_EXTERNAL_SRC
                         }),
+                        srcset: attr("srcset")
+                            .filter(|v| v.len() <= MAX_EXTERNAL_SRC)
+                            .map(String::into_boxed_str),
                         external_dims: None,
                         alt: attr("alt"),
                         attr_width: dim("width"),
@@ -1707,7 +2234,16 @@ impl StyleTree {
                             .and_then(|(_, value)| value.parse::<u32>().ok())
                             .unwrap_or(1)
                     };
-                    (span("colspan"), span("rowspan"))
+                    (
+                        span(
+                            if page_tables && AsRef::<str>::as_ref(&name.local) == "mtd" {
+                                "columnspan"
+                            } else {
+                                "colspan"
+                            },
+                        ),
+                        span("rowspan"),
+                    )
                 },
                 table_cell_spacing: {
                     let declared = attrs
@@ -1716,11 +2252,58 @@ impl StyleTree {
                         .and_then(|(_, value)| value.trim().parse::<u32>().ok());
                     declared.map_or(2, |value| value.min(32))
                 },
-                text: None,
+                text: (page_tables
+                    && AsRef::<str>::as_ref(&name.local) == "br"
+                    && style.display != Display::None)
+                    .then(|| "\u{2028}".to_owned()),
                 style,
             });
             if let Some(parent) = parent {
                 tree.nodes[parent].children.push(index);
+            }
+            let counter = match tree.nodes[index].tag.as_str() {
+                "li" => css::attribute(nodes, handle, "value"),
+                "ol" => css::attribute(nodes, handle, "start"),
+                _ => None,
+            };
+            if let Some(value) = counter.and_then(|s| s.trim().parse::<i32>().ok()) {
+                tree.page_list_values.insert(index, value);
+            }
+            let block_container = matches!(
+                style.display,
+                Display::Block
+                    | Display::InlineBlock
+                    | Display::TableCell
+                    | Display::TableCaption
+                    | Display::ListItem
+            );
+            if block_container
+                && !line_decls.is_empty()
+                && tree.page_first_line_colors.len() < MAX_GENERATED
+            {
+                tree.page_first_line_colors
+                    .insert(index, Computed::cascade(Some(style), &line_decls).color);
+            }
+            if !initial_decls.is_empty()
+                && block_container
+                && !normalize_rem(&mut initial_decls, root_font_px)
+            {
+                if initials.len() < MAX_GENERATED {
+                    let initial = Computed::cascade(Some(style), &initial_decls);
+                    if initial.font_size != 0 && initial.line_height != Some(0) {
+                        initials.push((index, initial));
+                    }
+                } else {
+                    tree.generated_pseudo_skips += 1;
+                }
+            }
+            if style.display != Display::None {
+                counters.apply(
+                    std::mem::take(&mut generated[0]),
+                    parent,
+                    index,
+                    &tree.nodes,
+                );
             }
             let mut before_handle: Option<(usize, Computed)> = None;
             if pseudo_bad {
@@ -1733,7 +2316,7 @@ impl StyleTree {
                     (true, pseudo_hit_before, &mut pseudo_decls_before),
                     (false, pseudo_hit, &mut pseudo_decls),
                 ] {
-                    if !hit {
+                    if !hit || style.display == Display::None {
                         continue;
                     }
                     // Same normalisation and validation as an element's own cascade.
@@ -1756,14 +2339,16 @@ impl StyleTree {
                         tree.refuse();
                     }
                     // content normal/none: no box. content "": a box unless display:none.
-                    if pstyle.positioned.content == crate::computed_style::Content::Empty
+                    let mut effects = std::mem::take(&mut generated[if is_before { 1 } else { 2 }]);
+                    effects.bind(nodes, handle);
+                    if effects.generates(pstyle.positioned.content)
                         && pstyle.display != Display::None
                     {
                         if pending.len() >= MAX_GENERATED {
                             tree.diagnostics.record(RefusalReason::RetainedNodes);
                             break;
                         }
-                        pending.push((is_before, pstyle));
+                        pending.push((is_before, pstyle, effects));
                         // LIFO placement: the ::after entry goes on the stack NOW
                         // (below the real children pushed afterwards) so it pops
                         // LAST; the ::before entry is pushed after the children
@@ -1781,16 +2366,477 @@ impl StyleTree {
                     }
                 }
             }
+            if page_tables
+                && &*name.local == "optgroup"
+                && style.display != Display::None
+                && pending.len() < MAX_GENERATED
+            {
+                if let Some(label) = css::attribute(nodes, handle, "label")
+                    .filter(|v| !v.is_empty() && v.len() <= 2048)
+                {
+                    let mut label_style = Computed::cascade(Some(style), &[]);
+                    label_style.display = Display::Block;
+                    pending.push((true, label_style, generated::Winners::label(label)));
+                    stack.push((
+                        GENERATED + pending.len() - 1,
+                        Some(index),
+                        label_style,
+                        Rc::clone(&vars_now),
+                    ));
+                }
+            }
             if tree.truncated {
                 break;
             }
             for &child in nodes[handle].children.iter().rev() {
                 stack.push((child, Some(index), style, Rc::clone(&vars_now)));
             }
+            if page_tables
+                && &*name.local == "use"
+                && &*name.ns == "http://www.w3.org/2000/svg"
+                && uses < MAX_GENERATED
+                && style.display != Display::None
+            {
+                if let Some(&label) = css::attribute(nodes, handle, "href")
+                    .and_then(|v| v.strip_prefix('#'))
+                    .and_then(|id| svg_labels.get(id))
+                {
+                    stack.push((label, Some(index), style, Rc::clone(&vars_now)));
+                    uses += 1;
+                }
+            }
             // ::before pops FIRST: pushed after the real children.
             if let Some((gen, pstyle)) = before_handle {
                 stack.push((gen, Some(index), pstyle, Rc::clone(&vars_now)));
             }
+        }
+        if page_tables {
+            use crate::computed_style::BorderStyle;
+            math_boxes::layout(&mut tree.nodes, &math_attributes);
+            // Empty list boxes retain space for the scrollbar. Hidden
+            // options cannot contribute to the intrinsic inline size.
+            for id in 0..tree.nodes.len() {
+                let n = &tree.nodes[id];
+                if n.tag == "select"
+                    && n.style.width == Length::Auto
+                    && matches!(n.style.height, Length::Px(_))
+                    && n.children.iter().all(|&child| {
+                        let item = &tree.nodes[child];
+                        item.style.display == Display::None
+                            || (item.tag == "optgroup"
+                                && item
+                                    .children
+                                    .iter()
+                                    .all(|&c| tree.nodes[c].style.display == Display::None))
+                    })
+                {
+                    tree.nodes[id].style.width = Length::Px(n.style.font_size);
+                }
+            }
+            // Table-internal margins and row padding have no used size.
+            // Reset them after descendants have inherited computed values.
+            // In the separated model only cells and the table paint borders.
+            for id in 0..tree.nodes.len() {
+                let row = &tree.nodes[id];
+                if !matches!(
+                    row.style.display,
+                    Display::TableRow
+                        | Display::TableRowGroup
+                        | Display::TableHeaderGroup
+                        | Display::TableFooterGroup
+                ) {
+                    continue;
+                }
+                let Some(mut table) = row.parent else {
+                    continue;
+                };
+                if matches!(
+                    tree.nodes[table].style.display,
+                    Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup
+                ) {
+                    let Some(parent) = tree.nodes[table].parent else {
+                        continue;
+                    };
+                    table = parent;
+                }
+                if tree.nodes[table].style.display != Display::Table {
+                    continue;
+                }
+                let collapsed = tree.nodes[table].style.border_collapse;
+                // A matching cell edge wins a collapsed-border tie over
+                // its row. The same applies to a row and its row group.
+                let border = row.style.decor;
+                let mut descendants = row
+                    .children
+                    .iter()
+                    .map(|&k| &tree.nodes[k].style)
+                    .filter(|s| matches!(s.display, Display::TableRow | Display::TableCell))
+                    .peekable();
+                let covered = collapsed
+                    && border.has_painted_border()
+                    && descendants.peek().is_some()
+                    && descendants.all(|s| {
+                        s.decor.used_border() == border.used_border()
+                            && s.decor.border_style == border.border_style
+                            && s.decor.border_color == border.border_color
+                            && s.color == row.style.color
+                    });
+                // In a one-group or one-row table all four edges coincide
+                // with the table perimeter. Resolve wider solid edges once.
+                let outer = tree.nodes[table].style.decor;
+                let perimeter = collapsed
+                    && !covered
+                    && border.border_style == [BorderStyle::Solid; 4]
+                    && border
+                        .used_border()
+                        .iter()
+                        .zip(outer.used_border())
+                        .all(|(inner, outer)| *inner > outer)
+                    && row.parent.is_some_and(|parent| {
+                        let only_child = |id: usize| {
+                            tree.nodes[id]
+                                .children
+                                .iter()
+                                .filter(|&&child| {
+                                    matches!(
+                                        tree.nodes[child].style.display,
+                                        Display::TableRow
+                                            | Display::TableRowGroup
+                                            | Display::TableHeaderGroup
+                                            | Display::TableFooterGroup
+                                    )
+                                })
+                                .take(2)
+                                .count()
+                                == 1
+                        };
+                        only_child(table) && (parent == table || only_child(parent))
+                    });
+                if perimeter {
+                    let color = row.style.color;
+                    let edge = &mut tree.nodes[table].style.decor;
+                    edge.border_style = border.border_style;
+                    edge.border_width = border.border_width;
+                    edge.border_color = border.border_color.map(|c| match c {
+                        BorderColor::CurrentColor => BorderColor::Opaque(color),
+                        c => c,
+                    });
+                }
+                let style = &mut tree.nodes[id].style;
+                style.margin_left = Margin::Px(0);
+                style.margin_right = Margin::Px(0);
+                style.margin_top = Margin::Px(0);
+                style.margin_bottom = Margin::Px(0);
+                style.padding_top = 0;
+                style.padding_bottom = 0;
+                style.padding_left = 0;
+                style.padding_right = 0;
+                if !collapsed || covered || perimeter {
+                    style.decor.border_style = [BorderStyle::None; 4];
+                }
+            }
+            // Cache the first and last table children once per parent.
+            // Long runs of formatting whitespace must not cause a scan per cell.
+            let mut boundaries = std::collections::BTreeMap::new();
+            for cell in 0..tree.nodes.len() {
+                if tree.nodes[cell].style.display != Display::TableCell {
+                    continue;
+                }
+                let Some(row) = tree.nodes[cell].parent else {
+                    continue;
+                };
+                let Some(group) = tree.nodes[row].parent else {
+                    continue;
+                };
+                let table = if tree.nodes[group].style.display == Display::TableRowGroup {
+                    let Some(table) = tree.nodes[group].parent else {
+                        continue;
+                    };
+                    table
+                } else {
+                    group
+                };
+                let table_style = tree.nodes[table].style;
+                if !table_style.border_collapse || !table_style.decor.has_painted_border() {
+                    continue;
+                }
+                let outer = table_style.decor.used_border();
+                let inner = tree.nodes[cell].style.decor.used_border();
+                let mut boundary = |parent: usize, index: usize, kind: Display| {
+                    let (first, last) = *boundaries.entry(parent).or_insert_with(|| {
+                        let mut children = tree.nodes[parent]
+                            .children
+                            .iter()
+                            .copied()
+                            .filter(|&i| tree.nodes[i].style.display == kind);
+                        (children.clone().next(), children.next_back())
+                    });
+                    (first == Some(index), last == Some(index))
+                };
+                let (left, right) = boundary(row, cell, Display::TableCell);
+                let (mut top, mut bottom) = boundary(group, row, Display::TableRow);
+                if group != table {
+                    let (start, end) = boundary(table, group, Display::TableRowGroup);
+                    top &= start;
+                    bottom &= end;
+                }
+                for (side, edge) in [top, right, bottom, left].into_iter().enumerate() {
+                    if edge
+                        && outer[side] > inner[side]
+                        && table_style.decor.border_style[side] == BorderStyle::Solid
+                    {
+                        tree.nodes[cell].style.decor.border_style[side] = BorderStyle::None;
+                    }
+                }
+            }
+            // The first rendered legend stays outside a fieldset's column
+            // context. A span interrupts that context and starts a new row
+            // of independently balanced columns after the full-width box.
+            let mut wrapped = 0;
+            for host in 0..tree.nodes.len() {
+                let s = tree.nodes[host].style;
+                if s.page.column_count == 0 && s.page.column_width == 0 {
+                    continue;
+                }
+                let mut legend = false;
+                let mut splits = Vec::new();
+                for (n, &id) in tree.nodes[host].children.iter().enumerate() {
+                    let child = tree.nodes[id].style;
+                    if child.display == Display::None
+                        || matches!(
+                            child.positioned.position,
+                            crate::computed_style::Position::Absolute
+                                | crate::computed_style::Position::Fixed
+                        )
+                    {
+                        continue;
+                    }
+                    if s.page.fieldset && !legend && child.page.legend {
+                        legend = true;
+                        splits.push(n);
+                    } else if child.page.column_span && child.display == Display::Block {
+                        splits.push(n);
+                    }
+                }
+                if splits.is_empty() || wrapped + splits.len() + 1 > MAX_GENERATED {
+                    continue;
+                }
+                let kids = std::mem::take(&mut tree.nodes[host].children);
+                let mut first = 0;
+                for end in splits.into_iter().chain(std::iter::once(kids.len())) {
+                    if kids[first..end].iter().any(|&i| {
+                        tree.nodes[i]
+                            .text
+                            .as_ref()
+                            .is_none_or(|t| !t.trim().is_empty())
+                    }) {
+                        let mut content = tree.nodes[host].clone();
+                        content.tag = "#column-content".into();
+                        content.children = kids[first..end].to_vec();
+                        content.parent = Some(host);
+                        content.style = Computed::cascade(Some(s), &[]);
+                        content.style.display = Display::Block;
+                        content.style.page.column_width = s.page.column_width;
+                        content.style.page.column_count = s.page.column_count;
+                        content.style.page.column_row = true;
+                        content.style.page.column_fill_auto = s.page.column_fill_auto;
+                        content.style.page.column_rule = s.page.column_rule;
+                        content.style.column_gap = s.column_gap;
+                        let id = tree.nodes.len();
+                        for &child in &content.children {
+                            tree.nodes[child].parent = Some(id);
+                        }
+                        tree.nodes[host].children.push(id);
+                        tree.nodes.push(content);
+                        if let Some(map) = sources.as_deref_mut() {
+                            map.push(None);
+                        }
+                        wrapped += 1;
+                    }
+                    if let Some(&id) = kids.get(end) {
+                        tree.nodes[host].children.push(id);
+                    }
+                    first = end + 1;
+                }
+                tree.nodes[host].style.page.column_count = 0;
+                tree.nodes[host].style.page.column_width = 0;
+                tree.nodes[host].style.page.column_rule = None;
+            }
+            for i in 0..tree.nodes.len() {
+                if tree.nodes[i].tag == "details"
+                    && !tree.nodes[i]
+                        .children
+                        .iter()
+                        .any(|&id| tree.nodes[id].tag == "summary")
+                {
+                    let mut label = tree.nodes[i].clone();
+                    label.parent = Some(i);
+                    label.tag = "summary".into();
+                    label.children.clear();
+                    label.style = Computed::cascade(Some(label.style), &[]);
+                    label.style.display = Display::ListItem;
+                    let id = tree.nodes.len();
+                    label.children.push(id + 1);
+                    let mut text = label.clone();
+                    text.tag = "#text".into();
+                    text.text = Some("Details".into());
+                    text.parent = Some(id);
+                    text.children.clear();
+                    tree.nodes[i].children.insert(0, id);
+                    tree.nodes.extend([label, text]);
+                    if let Some(map) = sources.as_deref_mut() {
+                        map.extend([None, None]);
+                    }
+                }
+            }
+            for (host, style, effects, detail_styles) in disclosures {
+                let Some(index) = tree.nodes.get(host).and_then(|n| {
+                    n.children
+                        .iter()
+                        .position(|&id| tree.nodes[id].tag == "summary")
+                }) else {
+                    continue;
+                };
+                let mut content = tree.nodes[host].clone();
+                let summary = content.children.remove(index);
+                content.tag = "::details-content".into();
+                content.parent = Some(host);
+                content.style = style;
+                let id = tree.nodes.len();
+                tree.nodes[host].children = vec![summary, id];
+                let first = Computed::cascade(Some(style), &detail_styles[3]);
+                if !detail_styles[2].is_empty() && initials.len() < MAX_GENERATED {
+                    initials.push((id, Computed::cascade(Some(first), &detail_styles[2])));
+                }
+                if !detail_styles[3].is_empty() {
+                    for &child in &content.children {
+                        if tree.nodes[child].tag == "br" {
+                            break;
+                        }
+                        if tree.nodes[child].text.is_some() {
+                            tree.nodes[child].style = first;
+                        }
+                    }
+                }
+                for &child in &content.children {
+                    tree.nodes[child].parent = Some(id);
+                }
+                tree.nodes.push(content);
+                if let Some(map) = sources.as_deref_mut() {
+                    map.push(None);
+                }
+                if let Some(effects) = effects {
+                    for (side, winner) in (*effects).into_iter().enumerate() {
+                        let k = tree.nodes.len();
+                        if let Some(value) = counters.apply(winner, Some(id), k, &tree.nodes) {
+                            let mut text = tree.nodes[id].clone();
+                            text.tag = "#text".into();
+                            text.parent = Some(id);
+                            text.children.clear();
+                            text.text = Some(value);
+                            text.style = Computed::cascade(Some(style), &detail_styles[side]);
+                            tree.nodes.push(text);
+                            if let Some(map) = sources.as_deref_mut() {
+                                map.push(None);
+                            }
+                            if side == 0 {
+                                tree.nodes[id].children.insert(0, k);
+                            } else {
+                                tree.nodes[id].children.push(k);
+                            }
+                        }
+                    }
+                }
+            }
+            fragments::generated_blocks(&mut tree.nodes, sources.as_deref_mut());
+            fragments::tables(&mut tree.nodes, sources.as_deref_mut());
+            fragments::split(&mut tree.nodes, sources.as_deref_mut());
+        }
+        // Split only after selector matching, so these inline fragments never
+        // affect sibling indices or change the source document.
+        for (parent, initial) in initials {
+            let mut parent = parent;
+            let first_visible = |id: &usize| {
+                !tree.nodes[*id]
+                    .text
+                    .as_deref()
+                    .is_some_and(|s| s.trim().is_empty())
+            };
+            while let Some(&first) = tree.nodes[parent]
+                .children
+                .iter()
+                .find(|id| first_visible(id))
+            {
+                if tree.nodes[first].text.is_some()
+                    || !matches!(
+                        tree.nodes[first].style.display,
+                        Display::Inline | Display::Contents
+                    )
+                {
+                    break;
+                }
+                parent = first;
+            }
+            // An opening quote generated by ::before belongs to the
+            // first letter even when its glyph is in another text run.
+            let mut leading = tree.nodes[parent]
+                .children
+                .iter()
+                .position(first_visible)
+                .unwrap_or(0);
+            if let [before, following, ..] = tree.nodes[parent].children.as_slice() {
+                if tree.nodes[*before].tag == "::before"
+                    && tree.nodes[*before]
+                        .text
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty() && initial_end(s).is_none())
+                    && tree.nodes[*following]
+                        .text
+                        .as_deref()
+                        .and_then(initial_end)
+                        .is_some()
+                {
+                    let before = *before;
+                    tree.nodes[before].style = initial;
+                    leading = 1;
+                }
+            }
+            let Some(&child) = tree.nodes[parent].children.get(leading) else {
+                continue;
+            };
+            let Some(text) = tree.nodes[child].text.as_deref() else {
+                continue;
+            };
+            let Some(end) = initial_end(text) else {
+                continue;
+            };
+            let first = transformed_text(&text[..end], initial.text_transform);
+            let rest = text[end..].to_owned();
+            let mut span = tree.nodes[child].clone();
+            let index = tree.nodes.len();
+            span.tag = "::first-letter".into();
+            span.text = None;
+            span.style = initial;
+            span.inline_phrase = true;
+            span.inline_attributes = true;
+            span.children = vec![child];
+            tree.nodes.push(span);
+            if let Some(map) = sources.as_deref_mut() {
+                map.push(None);
+            }
+            if !rest.is_empty() {
+                let mut suffix = tree.nodes[child].clone();
+                suffix.text = Some(rest);
+                tree.nodes.push(suffix);
+                tree.nodes[parent].children.insert(leading + 1, index + 1);
+                if let Some(map) = sources.as_deref_mut() {
+                    map.push(map[child]);
+                }
+            }
+            tree.nodes[parent].children[leading] = index;
+            tree.nodes[child].parent = Some(index);
+            tree.nodes[child].text = Some(first);
+            tree.nodes[child].style = initial;
         }
         if std::env::var_os("KOBO_DUMP_VAR").is_some() {
             println!(
@@ -1908,6 +2954,8 @@ fn ua_display_ext(tag: &str) -> Display {
 
 fn basic_table_display(tag: &str) -> Option<Display> {
     Some(match tag {
+        "details" | "summary" | "legend" | "fieldset" | "form" => Display::Block,
+        "button" | "textarea" | "select" | "meter" | "progress" => Display::InlineBlock,
         "table" => Display::Table,
         "thead" | "tbody" | "tfoot" => Display::TableRowGroup,
         "tr" => Display::TableRow,
@@ -2130,7 +3178,40 @@ fn pseudo_basic_entry_admitted(property: Property, value: &Value, deferred: bool
     }
 }
 
-#[expect(clippy::too_many_arguments, clippy::too_many_lines)]
+// CSS first-letter includes the first typographic character and
+// adjacent opening, closing, quotation and other punctuation.
+fn initial_end(text: &str) -> Option<usize> {
+    use unicode_properties::{GeneralCategory as C, UnicodeGeneralCategory};
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut seen = false;
+    for (at, cluster) in text.grapheme_indices(true) {
+        let first = cluster.chars().next()?;
+        if !seen && first.is_ascii_whitespace() {
+            continue;
+        }
+        if matches!(
+            first.general_category(),
+            C::OpenPunctuation
+                | C::ClosePunctuation
+                | C::InitialPunctuation
+                | C::FinalPunctuation
+                | C::OtherPunctuation
+        ) {
+            continue;
+        }
+        if seen {
+            return Some(at);
+        }
+        seen = true;
+    }
+    seen.then_some(text.len())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::fn_params_excessive_bools
+)]
 fn matched_rules(
     nodes: &[Node],
     sheets: &[Vec<u8>],
@@ -2141,6 +3222,7 @@ fn matched_rules(
     text_deco: bool,
     family_bind: bool,
     fam: &mut crate::font_family::FamilyTable,
+    page_tables: bool,
     snapshot: Option<&crate::css::SnapshotState>,
 ) -> (Vec<MatchedRule>, Vec<Deferred>, bool, usize, usize) {
     let mut pseudo_skips: usize = 0;
@@ -2302,14 +3384,34 @@ fn matched_rules(
                         continue;
                     }
                 }
-                nodes[handle]
+                let source: String = nodes[handle]
                     .children
                     .iter()
                     .filter_map(|&child| match &nodes[child].data {
                         Data::Text(text) => Some(text.as_str()),
                         _ => None,
                     })
-                    .collect()
+                    .collect();
+                // XHTML styles arrive through the HTML tokenizer, which
+                // leaves a CDATA wrapper in the raw text.
+                if let Some(contents) = source
+                    .trim()
+                    .strip_prefix("<![CDATA[")
+                    .and_then(|s| s.strip_suffix("]]>"))
+                {
+                    contents.to_owned()
+                } else if page_tables
+                    && source.contains("&gt;")
+                    && nodes.iter().take(32).enumerate().any(|(i, _)| {
+                        css::attribute(nodes, i, "xmlns") == Some("http://www.w3.org/1999/xhtml")
+                    })
+                {
+                    // XHTML escapes child combinators in character data. Raw
+                    // HTML style elements and CDATA retain literal ampersands.
+                    source.replace("&gt;", ">")
+                } else {
+                    source
+                }
             }
             _ => continue,
         };
@@ -2339,6 +3441,25 @@ fn matched_rules(
                 style_syntax::MediaFit::Screen => {}
                 style_syntax::MediaFit::Skip | style_syntax::MediaFit::Unknown => continue,
             }
+            let prelude;
+            let body_decls;
+            let mut rule = rule;
+            if page_tables {
+                prelude = page_css::tokens(rule.prelude);
+                body_decls = page_css::declarations(rule.declarations, media);
+                rule.prelude = &prelude;
+                rule.declarations = &body_decls;
+            }
+            // A pseudo-element cannot be the ancestor of another subject.
+            // An invalid member invalidates the entire ordinary selector list.
+            if page_tables
+                && rule.prelude.contains(':')
+                && css::ExtSelectorMembers::new(rule.prelude).any(generated::nonterminal_pseudo)
+            {
+                diagnostics.record(RefusalReason::CssSelector);
+                unsupported = true;
+                continue;
+            }
             let mut selectors: Box<dyn Iterator<Item = &str> + '_> = if ext_selectors {
                 Box::new(css::ExtSelectorMembers::new(rule.prelude))
             } else {
@@ -2349,14 +3470,22 @@ fn matched_rules(
             // `content: ''` can enroll. The enrollment allowlist below keeps
             // this tight.
             let mentions_pseudo = !ext_selectors && rule.prelude.contains("::");
+
+            let (ordinary, ops) = if page_tables {
+                generated::extract(rule.declarations)
+            } else {
+                (std::borrow::Cow::Borrowed(rule.declarations), Vec::new())
+            };
             let (properties, unknown) = block_entries(
-                rule.declarations,
+                page_tables,
+                &ordinary,
                 &mut deferred_table,
                 text_deco,
                 family_bind,
                 ext_selectors || mentions_pseudo,
                 fam,
             );
+
             let decls_incomplete = !style_syntax::declarations_complete(rule.declarations);
             // A rule whose WHOLE selector group only parses through the
             // basic ::before/::after hook: declarations outside the
@@ -2379,7 +3508,9 @@ fn matched_rules(
             }
             unsupported |= refused;
             for selector in selectors.by_ref().take(16) {
-                let parsed_selector = if ext_selectors {
+                let parsed_selector = if page_tables {
+                    generated::selector(selector)
+                } else if ext_selectors {
                     css::selector_ext(selector)
                 } else {
                     css::selector(selector.trim())
@@ -2404,6 +3535,21 @@ fn matched_rules(
                     continue;
                 }
                 let pseudo_basic = !ext_selectors && selector.pseudo != crate::css::Pseudo::None;
+                for (op, important) in &ops {
+                    if rules.len() >= MAX_RULES {
+                        diagnostics.record(RefusalReason::ExpandedRules);
+                        return (rules, deferred_table, true, supplied, pseudo_skips);
+                    }
+                    rules.push(MatchedRule {
+                        op: Some(Rc::clone(op)),
+                        selector: selector.clone(),
+                        property: Property::Content,
+                        value: Value::Content(crate::computed_style::Content::Normal),
+                        important: *important,
+                        source_order: u32::try_from(rules.len()).unwrap_or(u32::MAX),
+                        deferred: None,
+                    });
+                }
                 for entry in &properties {
                     let (property, value, important, deferred) = match *entry {
                         Entry::Typed(p, v, i) => (p, v, i, None),
@@ -2423,6 +3569,7 @@ fn matched_rules(
                         continue;
                     }
                     rules.push(MatchedRule {
+                        op: None,
                         selector: selector.clone(),
                         property,
                         value,
@@ -2446,6 +3593,18 @@ fn matched_rules(
         }
     }
     (rules, deferred_table, unsupported, supplied, pseudo_skips)
+}
+
+fn divided_pixels(value: &str) -> Option<i32> {
+    let expr = value.strip_prefix("calc(")?.strip_suffix(')')?;
+    let (length, factor) = expr.split_once('/')?;
+    let px = length.trim().strip_suffix("px")?.parse::<i32>().ok()?;
+    let divisor = factor.trim().parse::<i32>().ok()?;
+    if divisor <= 0 || px < 0 {
+        return None;
+    }
+    let result = (i64::from(px) * 64 + i64::from(divisor) / 2) / i64::from(divisor);
+    i32::try_from(result).ok()
 }
 
 /// FL44: longhands that accept a folded px `calc()` (ext only).
@@ -2529,8 +3688,31 @@ pub(crate) fn properties(body: &str) -> (Vec<(Property, Value, bool)>, bool) {
 /// `em_font` (CANDIDATE, only the extended-CSS opt-in entry passes true) accepts `<number>em` for
 /// `font-size` as the exact parent-relative multiplier already used for percentages; every other
 /// entry, including the default, keeps `em` unrecognized there.
-#[expect(clippy::too_many_lines)]
 pub(crate) fn properties_with(
+    body: &str,
+    text_deco: bool,
+    family_bind: bool,
+    em_font: bool,
+    root_font_px: u32,
+    fam: &mut crate::font_family::FamilyTable,
+) -> (Vec<(Property, Value, bool)>, bool) {
+    properties_for(
+        false,
+        body,
+        text_deco,
+        family_bind,
+        em_font,
+        root_font_px,
+        fam,
+    )
+}
+#[expect(
+    clippy::too_many_lines,
+    clippy::fn_params_excessive_bools,
+    reason = "One declaration parser shared by independently gated CSS consumers."
+)]
+fn properties_for(
+    page_tables: bool,
     body: &str,
     text_deco: bool,
     family_bind: bool,
@@ -2546,7 +3728,54 @@ pub(crate) fn properties_with(
         let value = cleaned.trim().to_ascii_lowercase();
         let important = value.ends_with("!important");
         let value = value.strip_suffix("!important").unwrap_or(&value).trim();
-        let name = name.trim().to_ascii_lowercase();
+        let mut name = name.trim().to_ascii_lowercase();
+        if page_tables {
+            if let Some((kind, axis)) = name.split_once('-').filter(|(kind, axis)| {
+                matches!(*kind, "border" | "margin" | "padding")
+                    && matches!(*axis, "inline" | "block")
+            }) {
+                let sides = if axis == "inline" {
+                    ["left", "right"]
+                } else {
+                    ["top", "bottom"]
+                };
+                let mut values = value.split_ascii_whitespace();
+                let first = values.next().unwrap_or("");
+                let second = values.next().unwrap_or(first);
+                if kind == "border" || values.next().is_none() {
+                    for (side, v) in sides.into_iter().zip([first, second]) {
+                        let v = if kind == "border" { value } else { v };
+                        let (pairs, skipped) = properties_for(
+                            true,
+                            &format!("{kind}-{side}:{v}"),
+                            text_deco,
+                            family_bind,
+                            em_font,
+                            root_font_px,
+                            fam,
+                        );
+                        unsupported |= skipped;
+                        result.extend(pairs.into_iter().map(|(p, v, _)| (p, v, important)));
+                    }
+                    continue;
+                }
+            }
+            if let Some(extra) = page_layout::declarations(&name, value) {
+                result.extend(extra.into_iter().map(|(k, v)| (k, v, important)));
+                continue;
+            }
+            match name.as_str() {
+                "margin-block-start" => name = "margin-top".into(),
+                "margin-block-end" => name = "margin-bottom".into(),
+                "block-size" => name = "height".into(),
+                "inline-size" => name = "width".into(),
+                "min-block-size" => name = "min-height".into(),
+                "min-inline-size" => name = "min-width".into(),
+                "max-block-size" => name = "max-height".into(),
+                "max-inline-size" => name = "max-width".into(),
+                _ => {}
+            }
+        }
         // CANDIDATE (FL44, ext entry only): a WHOLE-value `calc()` over whole-px terms joined by `+`/`-` (space-delimited, no nesting,
         // no `*` `/`, no other unit, no var()) is folded to its constant `Npx` BEFORE the normal longhand parse, for width/height/
         // min-/max- size, margin and padding LONGHANDS only. A negative or overflowing result is NOT folded (calc clamps width/height
@@ -2554,7 +3783,12 @@ pub(crate) fn properties_with(
         // keep refusing calc.
         let folded_calc;
         let value = if em_font && is_px_calc_longhand(&name) {
-            if let Some(px) = fold_px_calc(value, root_font_px) {
+            if let Some(px) = fold_px_calc(value, root_font_px).or_else(|| {
+                (page_tables && !name.starts_with("margin-"))
+                    .then(|| divided_pixels(value))
+                    .flatten()
+                    .map(|n| format!("{}px", (i64::from(n) + 32) / 64))
+            }) {
                 folded_calc = px;
                 folded_calc.as_str()
             } else {
@@ -2895,7 +4129,7 @@ pub(crate) fn properties_with(
             }
             continue;
         }
-        match border_declarations(&name, value, em_font) {
+        match border_declarations(&name, value, em_font, page_tables) {
             BorderParse::NotBorder => {}
             BorderParse::Unsupported => {
                 unsupported = true;
@@ -3026,20 +4260,24 @@ pub(crate) fn properties_with(
                 continue;
             }
         }
-        // Explicit non-admission for inline glyph/visibility changes, including
-        // empty ancestors. Never classify these as harmless bare phrases. CROSS-REF (FL21): under the ext entry ONLY, the
-        // exact INITIAL values `visibility:visible`, `letter-spacing:normal`, `word-spacing:normal` and (FL24) `text-transform:none` are skipped earlier by
-        // INITIAL_NOOPS and never reach this gate; every other value of these properties, and every value on the default
-        // entry, still lands here and refuses.
-        if matches!(
-            name.as_str(),
-            "text-transform" | "letter-spacing" | "word-spacing"
-        ) || (name == "visibility" && !em_font)
+        // Case mapping needs a real inherited value, including explicit
+        // none, which resets an ancestor's transform.
+        if matches!(name.as_str(), "letter-spacing" | "word-spacing")
+            || (!em_font && matches!(name.as_str(), "visibility" | "text-transform"))
         {
             unsupported = true;
             continue;
         }
         let parsed = match name.as_str() {
+            "z-index" if page_tables => parse_keyword(value)
+                .or_else(|| {
+                    if value == "auto" {
+                        Some(Value::ZIndex(0))
+                    } else {
+                        value.parse().ok().map(Value::ZIndex)
+                    }
+                })
+                .map(|v| (Property::ZIndex, v)),
             "position" => parse_keyword(value)
                 .or(match value {
                     "static" => Some(Value::Position(Position::Static)),
@@ -3080,7 +4318,10 @@ pub(crate) fn properties_with(
             "top" | "right" | "bottom" | "left" => parse_keyword(value)
                 .or_else(|| {
                     parse_margin(value)
-                        .filter(|v| matches!(v, Margin::Auto | Margin::Px(_)))
+                        .filter(|v| {
+                            matches!(v, Margin::Auto | Margin::Px(_))
+                                || (page_tables && matches!(v, Margin::Em(_) | Margin::Percent(_)))
+                        })
                         .map(Value::Offset)
                 })
                 .map(|v| {
@@ -3103,8 +4344,23 @@ pub(crate) fn properties_with(
                     "list-item" => Some(Value::Display(Display::ListItem)),
                     "flex" => Some(Value::Display(Display::Flex)),
                     "inline-flex" => Some(Value::Display(Display::InlineFlex)),
-                    // Table roles are retained in the model, but author display
-                    // activation waits for anonymous-table fixup and grid paint.
+                    _ if page_tables => match value {
+                        "grid" => Some(Display::Grid),
+                        "inline-grid" => Some(Display::InlineGrid),
+                        "contents" => Some(Display::Contents),
+                        "flow-root" => Some(Display::Block),
+                        "table" => Some(Display::Table),
+                        "inline-table" => Some(Display::InlineTable),
+                        "table-caption" => Some(Display::TableCaption),
+                        "table-header-group" => Some(Display::TableHeaderGroup),
+                        "table-footer-group" => Some(Display::TableFooterGroup),
+                        "table-row-group" => Some(Display::TableRowGroup),
+                        "table-row" => Some(Display::TableRow),
+                        "table-cell" => Some(Display::TableCell),
+                        "table-column" | "table-column-group" => Some(Display::TableColumn),
+                        _ => None,
+                    }
+                    .map(Value::Display),
                     _ => None,
                 })
                 .map(|value| (Property::Display, value)),
@@ -3227,6 +4483,12 @@ pub(crate) fn properties_with(
                     return_family.or(produced)
                 }
             }
+            "font-size" if page_tables && matches!(value, "larger" | "smaller") => Some((
+                Property::FontSize,
+                Value::FontSizeRelative {
+                    larger: value == "larger",
+                },
+            )),
             "font-size" => parse_keyword(value)
                 .or_else(|| match parse_width(value) {
                     Some(Length::Px(px)) if px > 0 => Some(Value::FontSize(px)),
@@ -3356,11 +4618,12 @@ pub(crate) fn properties_with(
                     },
                 })
                 .map(|value| (Property::ColumnGap, value)),
-            // CANDIDATE (ext only, FL22): the SINGLE-value `overflow` shorthand, `visible` or `hidden`, as an explicit typed
-            // value (visible RESETS an earlier hidden through the normal cascade). `overflow-x`/`overflow-y`, two-value forms
-            // and every other keyword refuse (FL19's overflow-x/-y:visible skip is removed: it could combine with a hidden
-            // shorthand into a non-uniform pair). The box tree admits `hidden` only for a text-free, float-free block whose
-            // descendants provably stay inside its padding box; see BoxTree::stray_overflow_hidden.
+            // Page has no nested scrollbar UI, but scroll establishes the same
+            // formatting context and clipping state as auto, including through
+            // explicit inheritance. Exact painters still refuse scroll.
+            "overflow" | "overflow-x" | "overflow-y" if page_tables && value == "scroll" => {
+                Some((Property::OverflowHidden, Value::OverflowHidden(true)))
+            }
             "overflow" if em_font => parse_keyword(value)
                 .or(match value {
                     "visible" => Some(Value::OverflowHidden(false)),
@@ -3372,8 +4635,10 @@ pub(crate) fn properties_with(
                         let mut it = two.split_whitespace();
                         match (it.next(), it.next()) {
                             (Some(a), Some(b))
-                                if matches!(a, "hidden" | "auto")
-                                    && matches!(b, "hidden" | "auto") =>
+                                if [a, b].iter().all(|&axis| {
+                                    matches!(axis, "hidden" | "auto")
+                                        || (page_tables && axis == "scroll")
+                                }) =>
                             {
                                 Some(Value::OverflowHidden(true))
                             }
@@ -3501,6 +4766,7 @@ pub(crate) fn properties_with(
                 .map(|value| (Property::FlexBasis, value)),
             "justify-content" => parse_keyword(value)
                 .or(match value {
+                    "left" if page_tables => Some(Value::JustifyLeft),
                     "flex-start" => Some(Value::JustifyContent(JustifyContent::FlexStart)),
                     "flex-end" => Some(Value::JustifyContent(JustifyContent::FlexEnd)),
                     "center" => Some(Value::JustifyContent(JustifyContent::Center)),
@@ -3574,8 +4840,76 @@ pub(crate) fn properties_with(
                     _ => None,
                 })
                 .map(|v| (Property::VerticalAlign, v)),
+            "caption-side" if page_tables => parse_keyword(value)
+                .or(match value {
+                    "bottom" => Some(Value::CaptionBottom(true)),
+                    "top" => Some(Value::CaptionBottom(false)),
+                    _ => None,
+                })
+                .map(|v| (Property::CaptionSide, v)),
+            "table-layout" if page_tables => parse_keyword(value)
+                .or(match value {
+                    "fixed" => Some(Value::FixedTable(true)),
+                    "auto" => Some(Value::FixedTable(false)),
+                    _ => None,
+                })
+                .map(|v| (Property::TableLayout, v)),
+            // Separate must override an inherited collapse, even though it is the initial value.
+            "border-collapse" if em_font => parse_keyword(value)
+                .or(match value {
+                    "collapse" => Some(Value::BorderCollapse(true)),
+                    "separate" => Some(Value::BorderCollapse(false)),
+                    _ => None,
+                })
+                .map(|v| (Property::BorderCollapse, v)),
+            // One non-negative pixel length applies on both axes.
+            "border-spacing" if em_font => parse_keyword(value)
+                .or_else(|| {
+                    let px = if value == "0" {
+                        0
+                    } else {
+                        value.strip_suffix("px")?.parse::<u32>().ok()?
+                    };
+                    (px <= 32).then_some(Value::BorderSpacing(px))
+                })
+                .map(|v| (Property::BorderSpacing, v)),
+            "text-transform" if em_font => {
+                use crate::computed_style::TextTransform;
+                parse_keyword(value)
+                    .or_else(|| {
+                        Some(Value::TextTransform(match value {
+                            "capitalize" => TextTransform::Capitalize,
+                            "uppercase" => TextTransform::Uppercase,
+                            "lowercase" => TextTransform::Lowercase,
+                            "none" => TextTransform::None,
+                            _ => return None,
+                        }))
+                    })
+                    .map(|v| (Property::TextTransform, v))
+            }
+            "text-indent" if page_tables && value != "auto" => parse_keyword(value)
+                .or_else(|| parse_margin_value(value))
+                .map(|v| (Property::TextIndent, v)),
+            "font-variant-numeric" if page_tables => parse_keyword(value)
+                .or(match value {
+                    "tabular-nums" => Some(Value::TabularNumbers(Some(true))),
+                    "normal" | "proportional-nums" => Some(Value::TabularNumbers(Some(false))),
+                    _ => None,
+                })
+                .map(|v| (Property::FontVariantNumeric, v)),
+            "text-align-last" if page_tables => parse_keyword(value)
+                .or(match value {
+                    "auto" => Some(Value::TextAlign(TextAlign::Initial)),
+                    "left" => Some(Value::TextAlign(TextAlign::Left)),
+                    "right" => Some(Value::TextAlign(TextAlign::Right)),
+                    "center" => Some(Value::TextAlign(TextAlign::Center)),
+                    _ => None,
+                })
+                .map(|v| (Property::TextAlignLast, v)),
             "text-align" => parse_keyword(value)
                 .or(match value {
+                    "start" if page_tables => Some(Value::TextAlign(TextAlign::Initial)),
+                    "end" if page_tables => Some(Value::TextAlign(TextAlign::Right)),
                     "left" => Some(Value::TextAlign(TextAlign::Left)),
                     "right" => Some(Value::TextAlign(TextAlign::Right)),
                     "center" => Some(Value::TextAlign(TextAlign::Center)),
@@ -3617,15 +4951,39 @@ pub(crate) fn properties_with(
                 .map(|v| (Property::ListStyleType, v)),
             "margin-left" => parse_keyword(value)
                 .or_else(|| parse_margin_value(value))
+                .or_else(|| {
+                    page_tables
+                        .then(|| divided_pixels(value))
+                        .flatten()
+                        .map(|n| Value::Margin(Margin::Subpixel(n)))
+                })
                 .map(|value| (Property::MarginLeft, value)),
             "margin-right" => parse_keyword(value)
                 .or_else(|| parse_margin_value(value))
+                .or_else(|| {
+                    page_tables
+                        .then(|| divided_pixels(value))
+                        .flatten()
+                        .map(|n| Value::Margin(Margin::Subpixel(n)))
+                })
                 .map(|value| (Property::MarginRight, value)),
             "margin-top" => parse_keyword(value)
                 .or_else(|| parse_margin_value(value))
+                .or_else(|| {
+                    page_tables
+                        .then(|| divided_pixels(value))
+                        .flatten()
+                        .map(|n| Value::Margin(Margin::Subpixel(n)))
+                })
                 .map(|value| (Property::MarginTop, value)),
             "margin-bottom" => parse_keyword(value)
                 .or_else(|| parse_margin_value(value))
+                .or_else(|| {
+                    page_tables
+                        .then(|| divided_pixels(value))
+                        .flatten()
+                        .map(|n| Value::Margin(Margin::Subpixel(n)))
+                })
                 .map(|value| (Property::MarginBottom, value)),
             "unicode-bidi" => parse_keyword(value)
                 .or(match value {
@@ -3756,6 +5114,7 @@ fn unitless_number_3_to_5_decimals(value: &str) -> Option<u32> {
     (n > 0).then_some(n)
 }
 
+mod page_layout;
 fn parse_width(value: &str) -> Option<Length> {
     if value == "auto" {
         return Some(Length::Auto);
@@ -3967,7 +5326,7 @@ fn opaque_color(value: &str) -> Option<u32> {
         "navy" => Some(0x00_00_80),
         "blue" => Some(0x00_00_ff),
         "teal" => Some(0x00_80_80),
-        "aqua" => Some(0x00_ff_ff),
+        "aqua" | "cyan" => Some(0x00_ff_ff),
         _ => None,
     };
     named.or_else(|| hex_color(value)).or_else(|| {
@@ -5599,12 +6958,13 @@ fn fractional_border_px(token: &str) -> Option<u32> {
 }
 
 /// Retain supported line styles; painting independently proves their geometry.
-fn border_style(token: &str) -> Option<crate::computed_style::BorderStyle> {
+fn border_style(token: &str, page_tables: bool) -> Option<crate::computed_style::BorderStyle> {
     match token {
         "none" | "hidden" => Some(crate::computed_style::BorderStyle::None),
         "solid" => Some(crate::computed_style::BorderStyle::Solid),
         "dashed" => Some(crate::computed_style::BorderStyle::Dashed),
         "dotted" => Some(crate::computed_style::BorderStyle::Dotted),
+        "double" if page_tables => Some(crate::computed_style::BorderStyle::Double),
         _ => None,
     }
 }
@@ -5709,7 +7069,18 @@ fn split_top_level(value: &str) -> Option<Vec<&str>> {
     Some(tokens)
 }
 
-fn border_declarations(name: &str, value: &str, ext: bool) -> BorderParse {
+#[allow(
+    clippy::too_many_lines,
+    reason = "Expand border shorthand and each edge in one cascade step"
+)]
+fn border_declarations(name: &str, value: &str, ext: bool, page_tables: bool) -> BorderParse {
+    let border_width = |token: &str| {
+        border_width(token).or_else(|| {
+            let em = parse_em(token)?;
+            (page_tables && em < crate::computed_style::PADDING_EM_FLAG)
+                .then_some(crate::computed_style::PADDING_EM_FLAG | em)
+        })
+    };
     let Some(rest) = name.strip_prefix("border") else {
         return BorderParse::NotBorder;
     };
@@ -5728,7 +7099,8 @@ fn border_declarations(name: &str, value: &str, ext: bool) -> BorderParse {
         } else {
             match rest {
                 "width" => four_sides(&tokens, border_width).map(|w| w.map(Value::Padding)),
-                "style" => four_sides(&tokens, border_style).map(|v| v.map(Value::BorderStyle)),
+                "style" => four_sides(&tokens, |v| border_style(v, page_tables))
+                    .map(|v| v.map(Value::BorderStyle)),
                 _ => {
                     four_sides(&tokens, |t| border_color(t, ext)).map(|v| v.map(Value::BorderColor))
                 }
@@ -5760,7 +7132,7 @@ fn border_declarations(name: &str, value: &str, ext: bool) -> BorderParse {
     if matches!(kind, "width" | "style" | "color") {
         let v = global.or_else(|| match kind {
             "width" => border_width(value).map(Value::Padding),
-            "style" => border_style(value).map(Value::BorderStyle),
+            "style" => border_style(value, page_tables).map(Value::BorderStyle),
             _ => border_color(value, ext).map(Value::BorderColor),
         });
         return v
@@ -5792,7 +7164,7 @@ fn border_declarations(name: &str, value: &str, ext: bool) -> BorderParse {
         if let (false, Some(w)) = (seen_width, border_width(token)) {
             width = w;
             seen_width = true;
-        } else if let (false, Some(v)) = (seen_style, border_style(token)) {
+        } else if let (false, Some(v)) = (seen_style, border_style(token, page_tables)) {
             style = v;
             seen_style = true;
         } else if let (false, Some(c)) = (seen_colour, border_color(token, ext)) {
@@ -7150,7 +8522,6 @@ mod custom_property_tests {
 /// FL20 candidate: initial-value declarations accepted as no-ops under the extended entry only.
 const INITIAL_NOOPS: &[(&str, &str)] = &[
     ("opacity", "1"),
-    ("text-transform", "none"),
     ("overflow-anchor", "auto"),
     ("text-shadow", "none"),
     ("transform-origin", "50% 50%"),
@@ -7182,7 +8553,6 @@ const INITIAL_NOOPS: &[(&str, &str)] = &[
     ("letter-spacing", "normal"),
     ("vertical-align", "baseline"),
     ("table-layout", "auto"),
-    ("border-collapse", "separate"),
     ("empty-cells", "show"),
     ("orphans", "2"),
     ("widows", "2"),
@@ -8042,5 +9412,33 @@ mod before_after_tests {
         let d = parse_style_tree(h.as_bytes(), &[], &Limits::DEFAULT);
         assert!(!d.unsupported);
         assert!(d.generated_pseudo_skips >= 1);
+    }
+}
+
+/// Keep source byte offsets stable for selection and zoom anchors. Only
+/// ASCII letters change case. Preserve already-capitalized acronyms and
+/// do not let leading punctuation consume the start of a word.
+fn transformed_text(text: &str, transform: crate::computed_style::TextTransform) -> String {
+    use crate::computed_style::TextTransform;
+    match transform {
+        TextTransform::None => text.to_owned(),
+        TextTransform::Uppercase => text.to_ascii_uppercase(),
+        TextTransform::Lowercase => text.to_ascii_lowercase(),
+        TextTransform::Capitalize => {
+            let mut first = true;
+            text.chars()
+                .map(|c| {
+                    if c.is_whitespace() || c == '-' {
+                        first = true;
+                    }
+                    if first && c.is_alphanumeric() {
+                        first = false;
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        }
     }
 }

@@ -42,6 +42,7 @@ tap-at 942,543
 wait-idle
 expect-missing Taken
 wait-for-id next
+# Fixture modification dates vary by checkout. Check photo identity and count.
 # A second push while Frame is open is seen when the reader comes back to it.
 companion frame push scripts/fixtures/frame/lighthouse.jpg --album Coast --sim
 lifecycle background
@@ -49,7 +50,8 @@ lifecycle foreground
 wait-idle
 wait-for-id next
 tap-at 536,724
-wait-for Photo 1 of 2
+wait-for of 2
+expect sample-photo.jpg
 tap-at 942,543
 wait-idle
 # The right side turns to the next photo, the left side back again.
@@ -57,7 +59,7 @@ tap-id next
 wait-idle
 wait-for-id next
 tap-at 536,724
-wait-for Photo 2 of 2
+wait-for of 2
 expect lighthouse.jpg
 expect Coast
 clean
@@ -68,7 +70,7 @@ tap-id previous
 wait-idle
 wait-for-id next
 tap-at 536,724
-wait-for Photo 1 of 2
+wait-for of 2
 expect sample-photo.jpg
 tap-at 942,543
 wait-idle
@@ -77,7 +79,8 @@ tap-id previous
 wait-idle
 wait-for-id next
 tap-at 536,724
-wait-for Photo 2 of 2
+wait-for of 2
+expect lighthouse.jpg
 tap-at 942,543
 wait-idle
 # A photo removed from the computer leaves the frame, even the one showing.

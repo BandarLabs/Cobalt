@@ -111,6 +111,25 @@ fn an_m4b_with_only_a_chapter_track_still_has_chapters() {
 }
 
 #[test]
+fn an_mp3_without_a_tag_is_heard_to_its_end_whatever_its_length_was_guessed_to_be() {
+    let mut bytes = std::fs::read(fixture("chapters.mp3")).expect("a fixture");
+    let tag = bytes
+        .windows(4)
+        .position(|part| part == b"Info")
+        .expect("a tag");
+    let whole = Book::open_bytes(bytes.clone(), "whole.mp3").expect("opens");
+    bytes[tag..tag + 4].fill(0);
+    let mut book = Book::open_bytes(bytes, "untold.mp3").expect("opens");
+    assert!(
+        book.duration_ms() < whole.duration_ms(),
+        "guessed too short"
+    );
+    let (sound, rate) = decode_all(&mut book);
+    let heard_ms = sound.len() as u64 / 2 * 1_000 / u64::from(rate);
+    assert!(heard_ms >= u64::from(whole.duration_ms()), "{heard_ms}");
+}
+
+#[test]
 fn an_mp3_tells_its_id3_chapters_and_cover() {
     let book = Book::open(&fixture("chapters.mp3")).expect("opens");
     let description = book.description();

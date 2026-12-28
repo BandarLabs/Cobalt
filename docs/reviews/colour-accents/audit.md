@@ -1,4 +1,6 @@
-# Colour on every screen: the audit
+# Original colour audit
+
+See the [current review](current.md) for changes to the palette and screens.
 
 Every application in the catalog and every built-in screen, reviewed from the
 simulator sweep on `clara-colour-393` for where colour carries meaning and

@@ -45,6 +45,35 @@ impl Thumb {
     }
 }
 
+/// Bind a cover to the library ID, so loading metadata, sorting the shelf
+/// or moving the book to the front of a pile never changes its paper.
+pub fn paper(id: &str) -> [u8; 3] {
+    const PAPERS: [[u8; 3]; 8] = [
+        [0x88, 0xBB, 0xEE], // cornflower
+        [0xEE, 0x99, 0x77], // terracotta
+        [0x88, 0xCC, 0xAA], // sage
+        [0xEE, 0xBB, 0x66], // ochre
+        [0xBB, 0xAA, 0xDD], // lilac
+        [0x77, 0xCC, 0xCC], // teal
+        [0xEE, 0xAA, 0xBB], // rose
+        [0xCC, 0xCC, 0x88], // olive
+    ];
+    let hash = kobo_sdk::action_id(id).0;
+    PAPERS[hash as usize % PAPERS.len()]
+}
+
+/// A single swatch fills the exposed part of a book behind the front one.
+/// No text fragments show through and no full-sized thumbnail is needed.
+pub fn board(id: &str) -> Thumb {
+    let rgb = paper(id);
+    Thumb {
+        width: 1,
+        height: 1,
+        grey: vec![kobo_ui::luma(rgb)],
+        colour: Some(rgb.to_vec()),
+    }
+}
+
 /// The smallest picture taken for a cover.
 ///
 /// A publisher's mark or a spacer image is sometimes all a book names as its
@@ -55,7 +84,11 @@ const MIN_COVER_PX: u32 = 96;
 /// Draws a book's own cover picture to fill a tile.
 #[must_use]
 pub fn thumbnail(cover: &[u8], width: u32, height: u32, colour: bool) -> Option<Thumb> {
-    let picture = kobo_image::decode_for_panel(cover, colour).ok()?;
+    let picture = match kobo_bookview::shrunk_photo(cover, width, height) {
+        Some(picture) if colour => picture,
+        Some(picture) => picture.into_grey_picture(),
+        None => kobo_image::decode_for_panel(cover, colour).ok()?,
+    };
     if picture.width() < MIN_COVER_PX || picture.height() < MIN_COVER_PX {
         return None;
     }
@@ -98,7 +131,7 @@ pub fn from_png(bytes: &[u8], colour: bool) -> Option<Thumb> {
 #[must_use]
 pub fn key(id: &str, bytes: u32, listed: &str) -> String {
     let digest = kobo_bookview::positions::identity(&format!("cover:{id}:{bytes}:{listed}"));
-    format!("cover-{}", &digest[..32])
+    kobo_sdk::cache_key(format!("cover-{}", &digest[..32]))
 }
 
 /// A few covers stacked into one picture, the way a pile of books looks.
@@ -364,7 +397,9 @@ pub fn decode_described(bytes: &[u8]) -> BTreeMap<String, Described> {
             let cover = match fields.next()? {
                 "!" => Cover::Missing,
                 "?" => Cover::Unkept,
-                key if key.starts_with("cover-") => Cover::Kept(key.to_owned()),
+                key if key.starts_with("cover-") || key.starts_with("cache.cover-") => {
+                    Cover::Kept(key.to_owned())
+                }
                 _ => return None,
             };
             Some((
@@ -473,6 +508,40 @@ mod tests {
         Described, Recent, Thumb,
     };
     use std::collections::BTreeMap;
+
+    /// A photograph shrunk while it is decoded makes the cover the whole
+    /// photograph would have, to the eye, and is the size of its tile.
+    #[test]
+    fn a_large_photographic_cover_looks_the_same_shrunk_as_it_is_decoded() {
+        let photograph = include_bytes!("../../../assets/wallpapers/great-wave.jpg");
+        assert!(kobo_bookview::shrunk_photo(photograph, 240, 360).is_some());
+        for colour in [false, true] {
+            let whole = kobo_image::decode_for_panel(photograph, colour)
+                .unwrap()
+                .cover(240, 360)
+                .unwrap();
+            let shrunk = kobo_bookview::shrunk_photo(photograph, 240, 360)
+                .unwrap()
+                .cover(240, 360)
+                .unwrap();
+            let apart = |a: &[u8], b: &[u8]| {
+                let total: u64 = a
+                    .iter()
+                    .zip(b)
+                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                    .sum();
+                total / a.len() as u64
+            };
+            // Of 255, and the finest engraving there is to shrink.
+            assert!(apart(whole.grey(), shrunk.grey()) <= 4);
+            if let Some(colours) = whole.colour() {
+                assert!(apart(colours, shrunk.colour().unwrap()) <= 4);
+            }
+            let thumb = super::thumbnail(photograph, 240, 360, colour).unwrap();
+            assert_eq!((thumb.width, thumb.height), (240, 360));
+            assert_eq!(thumb.colour.is_some(), colour);
+        }
+    }
 
     #[test]
     fn trimming_counts_opened_and_arrived_books_apart_and_keeps_the_newest_of_each() {
@@ -588,6 +657,17 @@ mod tests {
         assert!(rgb.chunks_exact(3).any(|pixel| pixel == ink));
         assert!(rgb.chunks_exact(3).any(|pixel| pixel == [grey.grey[0]; 3]));
         assert!(rgb.chunks_exact(3).any(|pixel| pixel == [super::BOARD; 3]));
+    }
+
+    #[test]
+    fn books_behind_the_front_cover_keep_their_paper_without_title_fragments() {
+        let first = super::board("first.epub");
+        let second = super::board("second.epub");
+        let pile = stack(&[Some(&first), Some(&second)], 240, 160);
+        let rgb = pile.colour.unwrap();
+        for id in ["first.epub", "second.epub"] {
+            assert!(rgb.chunks_exact(3).any(|pixel| pixel == super::paper(id)));
+        }
     }
 
     #[test]

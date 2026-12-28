@@ -257,7 +257,13 @@ fn walk(
     // The folder's own files first: as one book when they read as parts,
     // else one book each.
     let mut single = archives;
-    if depth > 0 && reads_as_parts(&names) {
+    // Send puts standalone books here. Even numbered titles need to keep
+    // the file IDs in their arrival notifications as more books arrive.
+    let inbox = depth == 1
+        && directory
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("Audiobooks"));
+    if depth > 0 && !inbox && reads_as_parts(&names) {
         if let Some(entry) = folder_entry(root, directory, root_index, &tracks) {
             if listing.entries.len() >= MAX_ENTRIES {
                 listing.truncated = true;
@@ -496,6 +502,24 @@ mod tests {
             names,
             ["Part 1.mp3", "Part 2.mp3", "part 3.mp3", "Part 10.mp3"]
         );
+    }
+
+    #[test]
+    fn numbered_deliveries_keep_their_file_ids() {
+        let root = scratch("deliveries");
+        let folder = root.join("Audiobooks");
+        fs::create_dir_all(&folder).unwrap();
+        let roots = std::slice::from_ref(&root);
+        for name in ["01 - One.mp3", "02 - Two.m4b"] {
+            fs::write(folder.join(name), b"book").unwrap();
+            let id = format!("0/Audiobooks/{name}");
+            assert!(list_in(roots).entries.iter().any(|entry| entry.id == id));
+            assert_eq!(
+                resolve_in(roots, &id),
+                Some(Location::File(folder.join(name).canonicalize().unwrap()))
+            );
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

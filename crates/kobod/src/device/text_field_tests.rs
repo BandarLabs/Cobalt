@@ -28,6 +28,8 @@ pub(super) fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, Pat
         .spawn()
         .expect("a stand-in process");
     let hosted = Hosted {
+        visit: kobod::navigation::Visit::default(),
+        tap: kobod::navigation::Tap::default(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol: kobo_protocol::TEXT_ENTRY_VERSION,
@@ -36,7 +38,7 @@ pub(super) fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, Pat
         jail: None,
         identity_slot: None,
         child: super::ApplicationChild::ordinary(child),
-        stream: runtime,
+        outbox: super::outbox(runtime),
         store: kobo_policy::store::Store::new(root.join("state")),
         shelf: kobo_policy::shelf::Shelf::new(root.join("shelf")),
         tasks: TaskRunner::simulated(root.join("data")),

@@ -8,18 +8,28 @@
 //!
 //! Everything here is deliberately quiet. Checking is done from a background
 //! thread; applying is done by the panel loop when nobody has touched the
-//! screen for a while. A failure leaves a line in the trace and nothing on
+//! screen for a while. A failure leaves a line in the journal and nothing on
 //! the panel: a reader who wants to watch an update happen has the settings
 //! screen, which is exactly what it is for.
+//!
+//! A failure is also never the end of it. A release is looked for in two
+//! places before a check counts as failed, and a check or an install that did
+//! fail is tried again soon, on [`Schedule`]'s terms, not at the next
+//! ordinary check hours later.
 
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use kobo_protocol::{DeviceError, UpdateChannel};
+use kobo_app_store::published::{self, Published};
+use kobo_protocol::{DeviceError, TaskError, UpdateChannel};
 
-/// Where releases are published. The same address the settings screen asks,
-/// so the two paths cannot disagree about what "newest" means.
+/// The listing of releases, asked when the addresses in
+/// [`kobo_app_store::published`] did not lead to one. That module says why it
+/// is no longer the first or the only place to look. The settings screen
+/// looks in the same two places in the same order, so the two cannot disagree
+/// about what "newest" means.
 const STABLE_RELEASES: &str = "https://api.github.com/repos/BandarLabs/Cobalt/releases/latest";
 /// The newest releases, rather than all of them.
 ///
@@ -100,6 +110,24 @@ impl Plan {
     pub fn is_empty(&self) -> bool {
         self.apps.is_empty() && self.platform.is_none()
     }
+
+    /// Whether there is anything to do while the application `showing` is on
+    /// the panel, which is never replaced under whoever is using it.
+    #[must_use]
+    pub fn can_go_on(&self, showing: Option<&str>) -> bool {
+        self.platform.is_some() || self.apps.iter().any(|id| Some(id.as_str()) != showing)
+    }
+
+    /// Takes the next application to update, leaving the one `showing` in
+    /// the plan for when it has been left. Dropped from the plan, an
+    /// application its owner always has open was never updated at all.
+    pub fn next_app(&mut self, showing: Option<&str>) -> Option<String> {
+        let next = self
+            .apps
+            .iter()
+            .position(|id| Some(id.as_str()) != showing)?;
+        Some(self.apps.remove(next))
+    }
 }
 
 /// One installable platform release with the digest that vouches for it.
@@ -142,13 +170,101 @@ pub fn set_preferences(root: &Path, chosen: Preferences) -> Result<(), DeviceErr
     kobo_protocol::durability::sync_directory(parent).map_err(|_| DeviceError::Backend)
 }
 
-/// Asks the catalog and the release feed what is newer than what is running.
+/// When the next unasked check is due.
 ///
-/// Only the sections the owner left on are consulted. Network trouble yields
-/// an empty section rather than an error, because the checker will simply ask
-/// again later and there is nobody at the panel to tell.
+/// The ordinary wait is [`Schedule::EVERY`]. After a check that could not be
+/// made, or an install that failed, the next one comes much sooner, and later
+/// each time it goes on failing: a server having a bad minute is asked again
+/// in a minute, and a package that will never install is not downloaded all
+/// day on somebody's battery.
+///
+/// Times are counted from when the reader started and include the time it
+/// slept. Counted awake, six hours took a week on a reader used an hour a
+/// day.
+#[derive(Debug)]
+pub struct Schedule {
+    due: Duration,
+    /// Failures since the last time everything went through.
+    misses: usize,
+    /// Something found by the last check could not be installed.
+    install_failed: bool,
+}
+
+impl Schedule {
+    /// How long after a session starts the first check runs. Late enough that
+    /// bringing the network up and drawing the launcher are not competing
+    /// with it.
+    const FIRST: Duration = Duration::from_secs(120);
+    /// How long after a check that went through the next one runs.
+    const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+    /// How long after each failure in a row the next check runs.
+    const AGAIN: [Duration; 5] = [
+        Duration::from_secs(60),
+        Duration::from_secs(5 * 60),
+        Duration::from_secs(15 * 60),
+        Duration::from_secs(60 * 60),
+        Duration::from_secs(3 * 60 * 60),
+    ];
+    /// How long a due check waits for Wi-Fi before it is tried regardless. A
+    /// reader whose radio cannot be made out still gets its updates.
+    const WITHOUT_WIFI: Duration = Duration::from_secs(30 * 60);
+
+    #[must_use]
+    pub const fn starting(now: Duration) -> Self {
+        Self {
+            due: now.saturating_add(Self::FIRST),
+            misses: 0,
+            install_failed: false,
+        }
+    }
+
+    /// Whether to check now. A check that is due while Wi-Fi is off runs as
+    /// soon as it is back.
+    #[must_use]
+    pub fn is_due(&self, now: Duration, online: impl FnOnce() -> bool) -> bool {
+        now >= self.due && (now >= self.due.saturating_add(Self::WITHOUT_WIFI) || online())
+    }
+
+    /// A check has been made. `complete` is whether everything it looked for
+    /// could be read.
+    pub fn checked(&mut self, now: Duration, complete: bool) {
+        if !complete {
+            self.miss(now);
+            return;
+        }
+        // One check after a failed install finds the same thing again, which
+        // says nothing about whether it will install this time.
+        if !std::mem::take(&mut self.install_failed) {
+            self.misses = 0;
+        }
+        self.due = now.saturating_add(Self::EVERY);
+    }
+
+    /// Something the last check found could not be installed. The next check
+    /// finds it again and it is tried again.
+    pub fn could_not_install(&mut self, now: Duration) {
+        // Several packages of one check failing is one failure: they were
+        // tried within seconds, over the same network.
+        if !self.install_failed {
+            self.install_failed = true;
+            self.miss(now);
+        }
+    }
+
+    fn miss(&mut self, now: Duration) {
+        let wait = Self::AGAIN.get(self.misses).copied().unwrap_or(Self::EVERY);
+        self.misses = self.misses.saturating_add(1);
+        self.due = now.saturating_add(wait);
+    }
+}
+
+/// Asks the catalog and the release feed what is newer than what is running,
+/// and says whether both could be read.
+///
+/// Only the sections the owner left on are consulted. A section that could
+/// not be read is empty, and the other one goes ahead without it.
 #[must_use]
-pub fn plan(root: &Path, chosen: Preferences, installed: &str) -> Plan {
+pub fn plan(root: &Path, chosen: Preferences, installed: &str) -> (Plan, Vec<&'static str>) {
     plan_with(
         chosen,
         || stale_apps(root, chosen.channel),
@@ -158,17 +274,27 @@ pub fn plan(root: &Path, chosen: Preferences, installed: &str) -> Plan {
 
 fn plan_with(
     chosen: Preferences,
-    apps: impl FnOnce() -> Vec<String>,
-    platform: impl FnOnce() -> Option<PlatformUpdate>,
-) -> Plan {
-    let apps = if chosen.apps { apps() } else { Vec::new() };
-    let platform = if chosen.cobalt { platform() } else { None };
-    Plan {
+    apps: impl FnOnce() -> Result<Vec<String>, &'static str>,
+    platform: impl FnOnce() -> Result<Option<PlatformUpdate>, &'static str>,
+) -> (Plan, Vec<&'static str>) {
+    let mut unread = Vec::new();
+    let apps = if chosen.apps { apps() } else { Ok(Vec::new()) };
+    let apps = apps.unwrap_or_else(|why| {
+        unread.push(why);
+        Vec::new()
+    });
+    let platform = if chosen.cobalt { platform() } else { Ok(None) };
+    let platform = platform.unwrap_or_else(|why| {
+        unread.push(why);
+        None
+    });
+    let plan = Plan {
         channel: chosen.channel,
         apps,
         platform,
         asked: false,
-    }
+    };
+    (plan, unread)
 }
 
 /// The folder under `root/state` holding a file for each ask that the
@@ -343,7 +469,7 @@ pub fn answered(root: &Path, name: &str) -> Option<Answer> {
 /// [`plan`] for a check the owner asked for, with what to tell them.
 ///
 /// Unlike the unasked check, this one says when it could not be made. There
-/// a failure is an empty plan and another try in a few hours, with nobody
+/// a failure is an empty plan and another try a little later, with nobody
 /// to tell. Here somebody is waiting, and "nothing newer" said about a
 /// release list that could not be read is the wrong answer in the one case
 /// they asked to be sure. The platform is looked for whatever the standing
@@ -354,14 +480,14 @@ pub fn asked_plan(root: &Path, chosen: Preferences, installed: &str) -> (Plan, A
         chosen,
         installed,
         || stale_apps(root, chosen.channel),
-        || platform_update_checked(installed, chosen.channel),
+        || platform_update(installed, chosen.channel),
     )
 }
 
 fn asked_plan_with(
     chosen: Preferences,
     installed: &str,
-    apps: impl FnOnce() -> Vec<String>,
+    apps: impl FnOnce() -> Result<Vec<String>, &'static str>,
     platform: impl FnOnce() -> Result<Option<PlatformUpdate>, &'static str>,
 ) -> (Plan, Answer) {
     let (platform, answer) = match platform() {
@@ -374,7 +500,11 @@ fn asked_plan_with(
     };
     let plan = Plan {
         channel: chosen.channel,
-        apps: if chosen.apps { apps() } else { Vec::new() },
+        apps: if chosen.apps {
+            apps().unwrap_or_default()
+        } else {
+            Vec::new()
+        },
         platform,
         asked: true,
     };
@@ -418,49 +548,108 @@ fn render(chosen: Preferences) -> String {
 /// Catalog applications that are installed at one version while the catalog
 /// publishes another. The refresh both fetches and verifies the catalog, so
 /// an identity that cannot be vouched for never reaches the list.
-fn stale_apps(root: &Path, channel: UpdateChannel) -> Vec<String> {
-    crate::app_store::refresh(root, channel).map_or_else(
-        |_| Vec::new(),
-        |entries| {
+fn stale_apps(root: &Path, channel: UpdateChannel) -> Result<Vec<String>, &'static str> {
+    crate::app_store::refresh(root, channel)
+        .map(|entries| {
             entries
                 .into_iter()
                 .filter(kobo_protocol::AppInfo::has_update)
                 .map(|entry| entry.id)
                 .collect()
-        },
-    )
+        })
+        .map_err(|_| "the list of apps could not be read")
 }
 
-/// A strictly newer published release, with its signed manifest verified, or
-/// nothing. All-or-nothing on purpose: unsigned metadata is not an update.
-fn platform_update(installed: &str, channel: UpdateChannel) -> Option<PlatformUpdate> {
-    platform_update_checked(installed, channel).ok().flatten()
-}
+/// Why no release could be offered, for the journal and for an owner who
+/// asked.
+const UNREAD: &str = "the list of releases could not be read";
+const UNVOUCHED: &str = "the newest release could not be verified";
 
-/// The newest release on `channel` when it is newer than `installed`, and
-/// why not when that could not be found out.
-fn platform_update_checked(
+/// The newest release on `channel` when it is newer than `installed`, with
+/// its signed manifest verified, and why not when that could not be found
+/// out. All-or-nothing on purpose: unsigned metadata is not an update.
+fn platform_update(
     installed: &str,
     channel: UpdateChannel,
 ) -> Result<Option<PlatformUpdate>, &'static str> {
-    const UNREAD: &str = "the list of releases could not be read";
-    const UNVOUCHED: &str = "the newest release could not be verified";
+    platform_update_with(installed, channel, kobo_net::fetch)
+}
+
+/// [`platform_update`] over a given way of fetching.
+///
+/// Everything from finding the release to checking its signature is done
+/// again the second way when any of it fails the first, not only the finding:
+/// a feed can name a release whose files are not up yet, and the listing
+/// passes over a release without its files.
+fn platform_update_with(
+    installed: &str,
+    channel: UpdateChannel,
+    mut fetch: impl FnMut(&str, u32) -> Result<Vec<u8>, TaskError>,
+) -> Result<Option<PlatformUpdate>, &'static str> {
+    newest_published(channel, &mut fetch)
+        .and_then(|release| offered(release, installed, &mut fetch))
+        .or_else(|_| {
+            newest_listed(channel, &mut fetch)
+                .and_then(|release| offered(release, installed, &mut fetch))
+        })
+}
+
+/// The newest release, from the pages releases are downloaded from.
+fn newest_published(
+    channel: UpdateChannel,
+    fetch: &mut impl FnMut(&str, u32) -> Result<Vec<u8>, TaskError>,
+) -> Result<Published, &'static str> {
+    match channel {
+        // Read for its version alone. It is fetched again from the release's
+        // own folder and checked there with its signature: another release
+        // published between the two reads would otherwise leave a manifest
+        // and a signature that do not belong together.
+        UpdateChannel::Stable => {
+            let manifest =
+                fetch(published::NEWEST_STABLE_MANIFEST, MANIFEST_LIMIT).map_err(|_| UNREAD)?;
+            let manifest = kobo_app_store::ReleaseManifest::parse(&manifest).map_err(|_| UNREAD)?;
+            Published::at(published::STABLE_TAG, &manifest.version).ok_or(UNREAD)
+        }
+        UpdateChannel::Beta => {
+            let feed = fetch(published::RELEASE_FEED, published::RELEASE_FEED_LIMIT)
+                .map_err(|_| UNREAD)?;
+            published::newest_beta(&String::from_utf8_lossy(&feed))
+                .map(|(release, _)| release)
+                .ok_or(UNREAD)
+        }
+    }
+}
+
+/// The newest release, from the JSON listing.
+fn newest_listed(
+    channel: UpdateChannel,
+    fetch: &mut impl FnMut(&str, u32) -> Result<Vec<u8>, TaskError>,
+) -> Result<Published, &'static str> {
     let endpoint = match channel {
         UpdateChannel::Stable => STABLE_RELEASES,
         UpdateChannel::Beta => BETA_RELEASES,
     };
-    let body = kobo_net::fetch(endpoint, RELEASE_LIMIT).map_err(|_| UNREAD)?;
+    let body = fetch(endpoint, RELEASE_LIMIT).map_err(|_| UNREAD)?;
     let body = String::from_utf8(body).map_err(|_| UNREAD)?;
-    let release = match channel {
+    match channel {
         UpdateChannel::Stable => release_from(&body),
         UpdateChannel::Beta => beta_release_from(&body),
     }
-    .ok_or(UNREAD)?;
+    .ok_or(UNREAD)
+}
+
+/// `release` as an update to install, once its signature has been checked, or
+/// nothing when it is not newer than `installed`.
+fn offered(
+    release: Published,
+    installed: &str,
+    fetch: &mut impl FnMut(&str, u32) -> Result<Vec<u8>, TaskError>,
+) -> Result<Option<PlatformUpdate>, &'static str> {
     if !newer(&release.version, installed) {
         return Ok(None);
     }
-    let manifest = kobo_net::fetch(&release.manifest, MANIFEST_LIMIT).map_err(|_| UNVOUCHED)?;
-    let signature = kobo_net::fetch(&release.signature, SIGNATURE_LIMIT).map_err(|_| UNVOUCHED)?;
+    let manifest = fetch(&release.manifest, MANIFEST_LIMIT).map_err(|_| UNVOUCHED)?;
+    let signature = fetch(&release.signature, SIGNATURE_LIMIT).map_err(|_| UNVOUCHED)?;
     let signature = String::from_utf8(signature).map_err(|_| UNVOUCHED)?;
     let manifest =
         kobo_app_store::verify_release_manifest(&manifest, &signature).map_err(|_| UNVOUCHED)?;
@@ -470,7 +659,7 @@ fn platform_update_checked(
 }
 
 fn platform_from_manifest(
-    release: Release,
+    release: Published,
     manifest: &kobo_app_store::ReleaseManifest,
 ) -> Option<PlatformUpdate> {
     if manifest.version != release.version {
@@ -583,24 +772,16 @@ fn manifest_names(manifest: &kobo_app_store::ReleaseManifest, archive: &str, sha
     })
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct Release {
-    version: String,
-    archive: String,
-    manifest: String,
-    signature: String,
-}
-
 /// Reads the GitHub "latest release" reply down to the version, the archive
 /// URL and the digest URL this device needs.
-fn release_from(body: &str) -> Option<Release> {
+fn release_from(body: &str) -> Option<Published> {
     let value = kobo_json::parse(body).ok()?;
     release_value(&value, "v", false)
 }
 
 /// Selects the highest valid beta prerelease, independent of GitHub's reply
 /// order. Drafts, stable releases and malformed beta entries are skipped.
-fn beta_release_from(body: &str) -> Option<Release> {
+fn beta_release_from(body: &str) -> Option<Published> {
     let value = kobo_json::parse(body).ok()?;
     value
         .as_array()?
@@ -613,7 +794,7 @@ fn release_value(
     value: &kobo_json::Value,
     tag_prefix: &str,
     require_prerelease: bool,
-) -> Option<Release> {
+) -> Option<Published> {
     if value
         .get("draft")
         .and_then(kobo_json::Value::as_bool)
@@ -642,7 +823,7 @@ fn release_value(
     let archive = url_of(&archive_file(&version))?;
     let manifest = url_of("cobalt-host-manifest.txt")?;
     let signature = url_of("cobalt-host-manifest.txt.sig")?;
-    Some(Release {
+    Some(Published {
         version,
         archive,
         manifest,
@@ -679,11 +860,250 @@ fn numbers(version: &str) -> Option<(u64, u64, u64)> {
 mod tests {
     use super::{
         beta_release_from, manifest_names, newer, parse, plan_with, platform_from_manifest,
-        preferences, release_from, render, set_preferences, signed_metadata_beside, PlatformUpdate,
-        Preferences,
+        platform_update_with, preferences, release_from, render, set_preferences,
+        signed_metadata_beside, Plan, PlatformUpdate, Preferences, Schedule,
     };
-    use kobo_protocol::UpdateChannel;
+    use kobo_app_store::published::{NEWEST_STABLE_MANIFEST, RELEASE_FEED};
+    use kobo_protocol::{TaskError, UpdateChannel};
     use std::fs;
+    use std::time::Duration;
+
+    /// The feed and the signed manifest of the release it leads to, as they
+    /// were served on 25 December 2026.
+    const FEED: &[u8] = include_bytes!("../../kobo-app-store/tests/releases/releases.atom");
+    const MANIFEST: &[u8] =
+        include_bytes!("../../kobo-app-store/tests/releases/manifest-0.3.86.txt");
+    const SIGNATURE: &[u8] =
+        include_bytes!("../../kobo-app-store/tests/releases/manifest-0.3.86.txt.sig");
+    const BETA_FOLDER: &str = "https://github.com/BandarLabs/Cobalt/releases/download/beta-v0.3.86";
+    const STABLE_FOLDER: &str = "https://github.com/BandarLabs/Cobalt/releases/download/v0.3.86";
+
+    /// The JSON listing's entry for a release in `folder`.
+    fn listed(folder: &str, prerelease: bool) -> String {
+        let tag = folder.rsplit('/').next().expect("a tag");
+        let asset =
+            |name: &str| format!(r#"{{"name":"{name}","browser_download_url":"{folder}/{name}"}}"#);
+        format!(
+            r#"{{"tag_name":"{tag}","draft":false,"prerelease":{prerelease},"assets":[{},{},{}]}}"#,
+            asset("cobalt-0.3.86-KoboRoot.tgz"),
+            asset("cobalt-host-manifest.txt"),
+            asset("cobalt-host-manifest.txt.sig"),
+        )
+    }
+
+    /// What is served at `url` when everything works.
+    fn served(url: &str) -> Result<Vec<u8>, TaskError> {
+        match url {
+            RELEASE_FEED => Ok(FEED.to_vec()),
+            NEWEST_STABLE_MANIFEST => Ok(MANIFEST.to_vec()),
+            super::STABLE_RELEASES => Ok(listed(STABLE_FOLDER, false).into_bytes()),
+            super::BETA_RELEASES => Ok(format!("[{}]", listed(BETA_FOLDER, true)).into_bytes()),
+            _ => match url.rsplit_once('/') {
+                Some((STABLE_FOLDER | BETA_FOLDER, "cobalt-host-manifest.txt")) => {
+                    Ok(MANIFEST.to_vec())
+                }
+                Some((STABLE_FOLDER | BETA_FOLDER, "cobalt-host-manifest.txt.sig")) => {
+                    Ok(SIGNATURE.to_vec())
+                }
+                _ => Err(TaskError::NotFound),
+            },
+        }
+    }
+
+    /// Whether an address is on the listing, which allows only so many
+    /// requests an hour from one home.
+    fn on_the_listing(url: &str) -> bool {
+        url.starts_with("https://api.github.com/")
+    }
+
+    #[test]
+    fn an_update_is_found_without_the_listing_and_without_asking_it() {
+        for (channel, folder) in [
+            (UpdateChannel::Stable, STABLE_FOLDER),
+            (UpdateChannel::Beta, BETA_FOLDER),
+        ] {
+            let found = platform_update_with("0.3.85", channel, |url, _| {
+                assert!(!on_the_listing(url), "{url}");
+                served(url)
+            });
+            assert_eq!(
+                found,
+                Ok(Some(PlatformUpdate {
+                    version: "0.3.86".to_owned(),
+                    url: format!("{folder}/cobalt-0.3.86-KoboRoot.tgz"),
+                    sha256: "af3b650a69a0bd2dae52680d63fd04f3a1872b000d30142894eadfdebb5a9f90"
+                        .to_owned(),
+                }))
+            );
+            let current = platform_update_with("0.3.86", channel, |url, _| served(url));
+            assert_eq!(current, Ok(None));
+        }
+    }
+
+    #[test]
+    fn an_update_is_still_found_when_the_first_way_fails_at_any_point() {
+        for channel in [UpdateChannel::Stable, UpdateChannel::Beta] {
+            // The first three fetches are the first way's: where the release
+            // is, its manifest, its signature.
+            for failing in 0..3 {
+                for failure in [
+                    Err(TaskError::Unreachable),
+                    Err(TaskError::NotFound),
+                    Ok(b"<html>Sign in to Hotel Wi-Fi</html>".to_vec()),
+                ] {
+                    let mut fetches = 0;
+                    let found = platform_update_with("0.3.85", channel, |url, _| {
+                        fetches += 1;
+                        if fetches == failing + 1 {
+                            failure.clone()
+                        } else {
+                            served(url)
+                        }
+                    });
+                    let version = found.map(|update| update.map(|update| update.version));
+                    assert_eq!(
+                        version,
+                        Ok(Some("0.3.86".to_owned())),
+                        "{channel:?}, fetch {failing}, {failure:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_check_fails_only_when_neither_way_works_and_then_says_so() {
+        for channel in [UpdateChannel::Stable, UpdateChannel::Beta] {
+            let found =
+                platform_update_with("0.3.85", channel, |_, _| Err(TaskError::RateLimited(3600)));
+            assert_eq!(found, Err(super::UNREAD));
+            // Found both ways, and signed by nobody.
+            let found = platform_update_with("0.3.85", channel, |url, _| {
+                if url.ends_with("manifest.txt.sig") {
+                    Ok("0".repeat(128).into_bytes())
+                } else {
+                    served(url)
+                }
+            });
+            assert_eq!(found, Err(super::UNVOUCHED));
+        }
+    }
+
+    #[test]
+    fn a_section_that_cannot_be_read_does_not_hold_up_the_other() {
+        let (plan, unread) = plan_with(
+            Preferences::default(),
+            || Err("no list of apps"),
+            || Ok(Some(release("9.9.9"))),
+        );
+        assert_eq!(plan.platform, Some(release("9.9.9")));
+        assert_eq!(unread, ["no list of apps"]);
+        let (plan, unread) = plan_with(
+            Preferences::default(),
+            || Ok(vec!["todo".to_owned()]),
+            || Err("no list of releases"),
+        );
+        assert_eq!(plan.apps, ["todo"]);
+        assert_eq!(unread, ["no list of releases"]);
+    }
+
+    #[test]
+    fn an_application_on_the_panel_keeps_its_place_in_the_plan_until_it_is_left() {
+        let mut plan = Plan {
+            channel: UpdateChannel::Beta,
+            apps: vec!["draft".to_owned(), "hn".to_owned()],
+            platform: None,
+            asked: false,
+        };
+        assert_eq!(plan.next_app(Some("draft")), Some("hn".to_owned()));
+        assert_eq!(plan.next_app(Some("draft")), None);
+        assert!(!plan.is_empty());
+        assert!(!plan.can_go_on(Some("draft")), "nothing to begin yet");
+        assert!(plan.can_go_on(Some("launcher")));
+        assert_eq!(plan.next_app(Some("launcher")), Some("draft".to_owned()));
+        assert!(plan.is_empty());
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+
+    /// How long after `now` the next check runs, with Wi-Fi on.
+    fn next(schedule: &Schedule, now: Duration) -> Duration {
+        let mut wait = Duration::ZERO;
+        while !schedule.is_due(now + wait, || true) {
+            wait += Duration::from_secs(5);
+        }
+        wait
+    }
+
+    #[test]
+    fn a_failed_check_is_made_again_in_a_minute_and_then_less_and_less_often() {
+        let mut now = 9 * HOUR;
+        let mut schedule = Schedule::starting(now);
+        assert_eq!(next(&schedule, now), 2 * MINUTE);
+        for wait in [
+            MINUTE,
+            5 * MINUTE,
+            15 * MINUTE,
+            HOUR,
+            3 * HOUR,
+            6 * HOUR,
+            6 * HOUR,
+        ] {
+            schedule.checked(now, false);
+            assert_eq!(next(&schedule, now), wait);
+            now += wait;
+        }
+        schedule.checked(now, true);
+        assert_eq!(next(&schedule, now), 6 * HOUR);
+        schedule.checked(now, false);
+        assert_eq!(next(&schedule, now), MINUTE, "a new failure starts over");
+    }
+
+    #[test]
+    fn a_package_that_never_installs_is_not_downloaded_over_and_over() {
+        let mut now = HOUR;
+        let mut schedule = Schedule::starting(now);
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            // The check goes through every time and what it finds never
+            // installs.
+            schedule.checked(now, true);
+            now += MINUTE;
+            schedule.could_not_install(now);
+            schedule.could_not_install(now);
+            waits.push(next(&schedule, now));
+            now += waits[waits.len() - 1];
+        }
+        assert_eq!(
+            waits,
+            [
+                MINUTE,
+                5 * MINUTE,
+                15 * MINUTE,
+                HOUR,
+                3 * HOUR,
+                6 * HOUR,
+                6 * HOUR
+            ]
+        );
+        // It installs, and the check after that finds nothing wrong.
+        schedule.checked(now, true);
+        now += 6 * HOUR;
+        schedule.checked(now, true);
+        schedule.could_not_install(now);
+        assert_eq!(next(&schedule, now), MINUTE);
+    }
+
+    #[test]
+    fn a_check_due_without_wifi_runs_the_moment_it_is_back() {
+        let schedule = Schedule::starting(Duration::ZERO);
+        assert!(!schedule.is_due(MINUTE, || panic!("not due, so not asked")));
+        assert!(!schedule.is_due(20 * MINUTE, || false));
+        assert!(schedule.is_due(20 * MINUTE, || true));
+        // A radio that cannot be made out does not end updates.
+        assert!(schedule.is_due(32 * MINUTE, || false));
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let root =
@@ -790,7 +1210,7 @@ mod tests {
             "0.3.73",
             || {
                 app_checks += 1;
-                vec!["todo".to_owned()]
+                Ok(vec!["todo".to_owned()])
             },
             || Ok(Some(release("0.3.74"))),
         );
@@ -806,22 +1226,29 @@ mod tests {
     fn a_check_that_could_not_be_made_says_so_and_is_not_called_up_to_date() {
         use super::{asked_plan_with, Answer};
         let chosen = Preferences::default();
-        let (plan, answer) = asked_plan_with(chosen, "0.3.73", Vec::new, || {
-            Err("the list of releases could not be read")
-        });
+        let (plan, answer) = asked_plan_with(
+            chosen,
+            "0.3.73",
+            || Ok(Vec::new()),
+            || Err("the list of releases could not be read"),
+        );
         assert_eq!(
             answer,
             Answer::Failed("the list of releases could not be read".to_owned())
         );
         assert!(plan.is_empty());
-        let (plan, answer) = asked_plan_with(chosen, "0.3.73", Vec::new, || Ok(None));
+        let (plan, answer) = asked_plan_with(chosen, "0.3.73", || Ok(Vec::new()), || Ok(None));
         assert_eq!(answer, Answer::Current("0.3.73".to_owned()));
         assert!(plan.is_empty());
     }
 
     #[test]
     fn a_check_nobody_asked_for_is_never_marked_as_asked() {
-        let plan = plan_with(Preferences::default(), Vec::new, || Some(release("9.9.9")));
+        let (plan, _) = plan_with(
+            Preferences::default(),
+            || Ok(Vec::new()),
+            || Ok(Some(release("9.9.9"))),
+        );
         assert!(!plan.asked);
     }
 
@@ -1011,7 +1438,7 @@ mod tests {
 
     #[test]
     fn signed_metadata_binds_the_beta_platform_digest() {
-        let release = super::Release {
+        let release = super::Published {
             version: "0.4.0".to_owned(),
             archive: "https://example.test/0.4.0.tgz".to_owned(),
             manifest: "https://example.test/0.4.0.manifest".to_owned(),
@@ -1156,21 +1583,18 @@ mod tests {
                         apps,
                         channel,
                     };
-                    let plan = plan_with(
+                    let (plan, unread) = plan_with(
                         chosen,
                         || {
                             app_checks += 1;
-                            vec!["todo".to_owned()]
+                            Ok(vec!["todo".to_owned()])
                         },
                         || {
                             platform_checks += 1;
-                            Some(PlatformUpdate {
-                                version: "9.9.9".to_owned(),
-                                url: "https://example.test/cobalt.tgz".to_owned(),
-                                sha256: "a".repeat(64),
-                            })
+                            Ok(Some(release("9.9.9")))
                         },
                     );
+                    assert!(unread.is_empty());
                     assert_eq!(app_checks, usize::from(apps));
                     assert_eq!(platform_checks, usize::from(cobalt));
                     assert_eq!(plan.channel, channel);

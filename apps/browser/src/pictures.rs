@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use kobo_paint::careful::or_none;
 use kobo_sdk::{Context, Header, Task, TaskId, TaskOutcome};
 use kobo_web_layout::picture_handle;
 
@@ -22,22 +23,23 @@ pub const MAX_PER_SCREEN: usize = 6;
 /// Pictures asked for per page, however far the reader turns.
 pub const MAX_PER_PAGE: usize = 48;
 
-/// What the decoder reads. Asking for these only keeps a server that can
-/// convert (Wikipedia's can) from sending WebP or AVIF, which it cannot.
-const ACCEPT: &str = "image/jpeg,image/png;q=0.9,image/svg+xml;q=0.8";
+/// What the decoder reads quickly. Asking for these only keeps a server that
+/// can convert (Wikipedia's can) from sending AVIF, which takes three times as
+/// long as JPEG and is read for the sites that have nothing else.
+const ACCEPT: &str =
+    "image/jpeg,image/png;q=0.9,image/webp;q=0.9,image/svg+xml;q=0.8,image/gif;q=0.7";
 
-/// Endings that name formats the decoder does not read, so they are not
-/// fetched at all.
-const UNREADABLE: [&str; 4] = [".gif", ".webp", ".avif", ".ico"];
+/// The ending of a format the decoder does not read, so it is not fetched at
+/// all.
+const UNREADABLE: &str = ".ico";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
     Fetching(TaskId),
     /// Coming off the shelf, fitted and reduced when it was first shown.
     Reading,
-    Shown,
-    /// Refused, unreachable or undecodable. The room stays empty and the
-    /// description under it says what it was.
+    Shown(u32, u32),
+    /// Refused, unreachable or undecodable. Hide the frame and keep any caption.
     Failed,
 }
 
@@ -46,7 +48,10 @@ pub struct Pictures {
     /// Whether the panel shows colour. Until the reader says, pictures are
     /// grey, which every panel can show.
     colour: bool,
+    waiting_for_slot: bool,
     states: BTreeMap<usize, State>,
+    local: Vec<usize>,
+    formulae: BTreeMap<kobo_ui::PictureHandle, std::sync::Arc<[u8]>>,
     /// Shelf keys being read, and the image each is for.
     reading: BTreeMap<String, usize>,
 }
@@ -56,7 +61,8 @@ pub struct Pictures {
 #[must_use]
 pub fn shelf_key(url: &str, width: u32, height: u32, colour: bool) -> String {
     let kind = if colour { "rgb" } else { "grey" };
-    format!("picture:{kind}:{width}x{height}:{url}")
+    // Earlier fitted images baked white artwork onto white paper.
+    format!("picture:{kind}:v2:{width}x{height}:{url}")
 }
 
 impl Pictures {
@@ -75,20 +81,101 @@ impl Pictures {
     /// the runtime is holding. For a new page.
     /// Returns the shelf keys that were being read, to stop.
     pub fn clear(&mut self, context: &mut Context) -> Vec<String> {
+        self.draw_formulae(context, &[]);
+        self.waiting_for_slot = false;
+        self.local.clear();
         for (image, state) in std::mem::take(&mut self.states) {
             match state {
                 State::Fetching(task) => context.cancel(task),
-                State::Shown => context.drop_picture(picture_handle(image)),
+                State::Shown(..) => context.drop_picture(picture_handle(image)),
                 State::Reading | State::Failed => {}
             }
         }
         std::mem::take(&mut self.reading).into_keys().collect()
     }
 
-    #[cfg(test)]
     #[must_use]
     pub fn state(&self, image: usize) -> Option<State> {
         self.states.get(&image).copied()
+    }
+
+    /// Only publish ink needed on the visible screen. A reflow or new
+    /// document can reuse the same handle for a different expression.
+    pub fn draw_formulae(&mut self, context: &mut Context, pieces: &[kobo_web_layout::Piece]) {
+        let mut visible = BTreeMap::new();
+        for piece in pieces {
+            let kobo_web_layout::Piece::Prose(runs) = piece else {
+                continue;
+            };
+            for (tile, pixels) in runs.iter().filter_map(|r| r.formula.as_ref()?.ink.as_ref()) {
+                visible.insert(tile.handle, (tile.source, pixels));
+            }
+        }
+        self.formulae.retain(|handle, old| {
+            if visible
+                .get(handle)
+                .is_some_and(|(_, new)| std::sync::Arc::ptr_eq(old, new))
+            {
+                return true;
+            }
+            context.drop_picture(*handle);
+            false
+        });
+        for (handle, ((w, h), pixels)) in visible {
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.formulae.entry(handle) {
+                if context.put_picture(handle, w, h, pixels.to_vec()).is_some() {
+                    entry.insert(pixels.clone());
+                }
+            }
+        }
+    }
+
+    pub const fn waiting_for_slot(&self) -> bool {
+        self.waiting_for_slot
+    }
+
+    /// Keep decoded local pixels only while their page is visible.
+    pub fn draw_local(
+        &mut self,
+        context: &mut Context,
+        images: &[&kobo_web_document::ImageRef],
+        wanted: &[usize],
+        rooms: &BTreeMap<usize, (u32, u32)>,
+    ) {
+        self.local.retain(|image| {
+            if wanted.contains(image) {
+                return true;
+            }
+            if matches!(self.states.remove(image), Some(State::Shown(..))) {
+                context.drop_picture(picture_handle(*image));
+            }
+            false
+        });
+        for &i in wanted.iter().take(MAX_PER_SCREEN) {
+            let Some(image) = images.get(i).filter(|im| im.local.is_some()) else {
+                continue;
+            };
+            if self.states.contains_key(&i) {
+                continue;
+            }
+            let Some(&room) = rooms.get(&i) else { continue };
+            if matches!(
+                image.local,
+                Some(kobo_web_document::LocalPicture::Svg(_, Some(_)))
+            ) {
+                continue;
+            }
+            self.publish_local(context, i, crate::local_art::draw(image, room));
+        }
+    }
+
+    pub fn publish_local(&mut self, context: &mut Context, i: usize, art: Option<Prepared>) {
+        let tile = art.and_then(|p| put(context, i, p.width, p.height, p.colour, p.pixels));
+        self.states.insert(
+            i,
+            tile.map_or(State::Failed, |t| State::Shown(t.source.0, t.source.1)),
+        );
+        self.local.push(i);
     }
 
     /// Asks for the pictures `wanted` names that have not been asked for,
@@ -102,6 +189,7 @@ impl Pictures {
         source: impl Fn(usize) -> Option<String>,
         mut kept: impl FnMut(&mut Context, usize, &str) -> Option<String>,
     ) {
+        self.waiting_for_slot = false;
         for &image in wanted.iter().take(MAX_PER_SCREEN) {
             if self.states.len() >= MAX_PER_PAGE {
                 return;
@@ -117,7 +205,7 @@ impl Pictures {
                 .next()
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            if UNREADABLE.iter().any(|ending| path.ends_with(ending)) {
+            if path.ends_with(UNREADABLE) {
                 self.states.insert(image, State::Failed);
                 continue;
             }
@@ -125,6 +213,12 @@ impl Pictures {
                 self.reading.insert(key, image);
                 self.states.insert(image, State::Reading);
                 continue;
+            }
+            // A full task pool is temporary. Recompute the visible images
+            // when a slot opens, so a page turn also drops stale requests.
+            if context.tasks_in_flight() >= context.tasks_at_once() {
+                self.waiting_for_slot = true;
+                return;
             }
             let task = context.spawn(Task::Fetch {
                 url,
@@ -166,8 +260,9 @@ impl Pictures {
                 picture.pixels.to_vec(),
             )
         });
-        if shown.is_some() {
-            self.states.insert(image, State::Shown);
+        if let Some(tile) = shown {
+            self.states
+                .insert(image, State::Shown(tile.source.0, tile.source.1));
             true
         } else {
             // Asked for from the site next time it is wanted.
@@ -207,18 +302,18 @@ impl Pictures {
                         picture.colour,
                         picture.pixels,
                     )
-                    .map(|_| packed)
+                    .map(|tile| (packed, tile.source))
                 })
             }
             _ => None,
         };
-        let state = if packed.is_some() {
-            State::Shown
+        if let Some((bytes, (width, height))) = packed {
+            self.states.insert(image, State::Shown(width, height));
+            Some(bytes)
         } else {
-            State::Failed
-        };
-        self.states.insert(image, state);
-        packed
+            self.states.insert(image, State::Failed);
+            None
+        }
     }
 }
 
@@ -309,14 +404,15 @@ pub(crate) fn prepare_css_tile(
 /// panel still gets grey for a picture that has no colour in it, at a
 /// third of the bytes.
 pub(crate) fn prepare_for(bytes: &[u8], width: u32, height: u32, colour: bool) -> Option<Prepared> {
+    or_none(|| made_for(bytes, width, height, colour))
+}
+fn made_for(bytes: &[u8], width: u32, height: u32, colour: bool) -> Option<Prepared> {
     let decoded = if crate::svg_image::sniff(bytes) {
         crate::page_images::svg_picture(bytes)?
     } else if !crate::image_supply::supported_raster(bytes) {
         return None;
-    } else if colour {
-        kobo_image::decode_colour(bytes).ok()?
     } else {
-        kobo_image::decode(bytes).ok()?
+        kobo_image::decode_for_reader(bytes, colour).ok()?
     };
     let mut picture = decoded.fit_enlarging(width, height).ok()?;
     let (width, height) = (picture.width(), picture.height());

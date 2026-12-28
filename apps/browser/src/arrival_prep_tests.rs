@@ -698,6 +698,7 @@ fn the_retained_source_never_outlives_admission_or_navigation() {
         ObservationInput::Markup { len: FIXTURE.len() },
         false,
         false,
+        None,
     );
     let drops = std::rc::Rc::clone(&runner.app().frame_drops);
     let weak = {
@@ -759,6 +760,7 @@ fn real_preparation_is_a_preparation_but_production_installs_null() {
         ObservationInput::Markup { len: FIXTURE.len() },
         false,
         false,
+        None,
     );
     let _doc = stage.admit_parsed(parsed, &SYNTHETIC_METRICS, false);
     assert_eq!(

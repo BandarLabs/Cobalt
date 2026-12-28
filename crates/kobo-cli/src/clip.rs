@@ -99,6 +99,9 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         Some(("uninstall", rest)) => return super::clip_install::uninstall(rest),
         // Not in the usage: `kobo update` runs it with the new release.
         Some(("refresh", _)) => return super::clip_install::refresh_installed().map(|_| ()),
+        // Not in the usage: the Sidekick helper runs it when Export to
+        // Reader in Browse asks this computer for the book.
+        Some(("for-browse", rest)) => return for_browse(rest),
         _ => {}
     }
     let notify = arguments.iter().any(|word| word == "--notify");
@@ -220,6 +223,28 @@ fn clip(arguments: &[String]) -> Result<String, String> {
     Ok(said)
 }
 
+/// `kobo clip for-browse URL --out FILE [--colour]`: the book Export to
+/// Reader in Browse asked the Sidekick helper for, written where the helper
+/// reads it back.
+///
+/// Made exactly as a clip for the reader is, with the same size limit, so
+/// pictures past it are left out with a note rather than the whole book
+/// refused. Nothing is queued or noted in the history: the reader asked and
+/// is waiting for the answer, and makes the book itself if this fails.
+fn for_browse(arguments: &[String]) -> Result<(), String> {
+    let request = parse(arguments)?;
+    let (Source::Address(_), Some(out), false) = (&request.source, &request.out, request.later)
+    else {
+        return Err("kobo clip for-browse takes a web address and --out FILE".to_owned());
+    };
+    let options = kobo_article::Options {
+        max_book_bytes: READER_BOOK_BYTES,
+        ..request.options
+    };
+    let clipping = make_with(&request.source, &options, true)?;
+    fs::write(out, &clipping.epub).map_err(|error| format!("{}: {error}", out.display()))
+}
+
 /// The clipped book as the queue and the reader take it, with the page it
 /// came from.
 pub(crate) fn article_of(
@@ -266,37 +291,53 @@ pub(crate) fn make(
     source: &Source,
     options: &kobo_article::Options,
 ) -> Result<kobo_article::Clipping, String> {
-    let fetch = kobo_article::Web;
+    make_with(source, options, false)
+}
+
+fn make_with(
+    source: &Source,
+    options: &kobo_article::Options,
+    for_browse: bool,
+) -> Result<kobo_article::Clipping, String> {
+    let fetch: &dyn kobo_article::Fetch = if for_browse {
+        &kobo_article::PublicWeb
+    } else {
+        &kobo_article::Web
+    };
     match source {
         Source::File { path, url } => {
             let bytes = read_page(path)?;
             let html = kobo_article::page_text(&bytes).map_err(|refusal| refusal.to_string())?;
-            kobo_article::clip(&html, url, &fetch, options)
+            kobo_article::clip(&html, url, fetch, options)
         }
-        Source::Html { html, url } => kobo_article::clip_rendered(html, url, &fetch, options),
-        Source::Selection { html, url } => kobo_article::clip_selection(html, url, &fetch, options),
+        Source::Html { html, url } => kobo_article::clip_rendered(html, url, fetch, options),
+        Source::Selection { html, url } => kobo_article::clip_selection(html, url, fetch, options),
         Source::Address(address) => {
             eprintln!("Fetching {address}");
             // Read against wherever the address redirected to, so the page's
             // pictures and links resolve as they did in the browser.
-            match kobo_article::clip_address(address, &fetch, options) {
-                Err(refusal) if a_browser_may_help(&refusal) => match page_in_a_browser(address) {
-                    None => Err(refusal),
-                    Some(Err(why)) => {
-                        eprintln!("The page could not be loaded as a browser would: {why}");
-                        Err(refusal)
+            match kobo_article::clip_address(address, fetch, options) {
+                Err(refusal) if a_browser_may_help(&refusal) => {
+                    match page_in_a_browser(address, for_browse) {
+                        None => Err(refusal),
+                        Some(Err(why)) => {
+                            eprintln!("The page could not be loaded as a browser would: {why}");
+                            Err(refusal)
+                        }
+                        Some(Ok((html, page))) => {
+                            kobo_article::clip_rendered(&html, &page, fetch, options)
+                        }
                     }
-                    Some(Ok((html, page))) => {
-                        kobo_article::clip_rendered(&html, &page, &fetch, options)
+                }
+                Ok(downloaded) if is_thin(&downloaded) => {
+                    match page_in_a_browser(address, for_browse) {
+                        Some(Ok((html, page))) => Ok(fuller(
+                            downloaded,
+                            kobo_article::clip_rendered(&html, &page, fetch, options).ok(),
+                        )),
+                        _ => Ok(downloaded),
                     }
-                },
-                Ok(downloaded) if is_thin(&downloaded) => match page_in_a_browser(address) {
-                    Some(Ok((html, page))) => Ok(fuller(
-                        downloaded,
-                        kobo_article::clip_rendered(&html, &page, &fetch, options).ok(),
-                    )),
-                    _ => Ok(downloaded),
-                },
+                }
                 answer => answer,
             }
         }
@@ -367,8 +408,8 @@ const BROWSER_SECONDS: u64 = 45;
 /// On a Mac that is the Cobalt app installed beside this program, which
 /// loads the page in `WebKit` with nothing shown and nothing kept. Elsewhere,
 /// or with no app, there is none, and the download's own answer stands.
-fn page_in_a_browser(address: &str) -> Option<Result<(String, String), String>> {
-    let reader = page_reader()?;
+fn page_in_a_browser(address: &str, for_browse: bool) -> Option<Result<(String, String), String>> {
+    let reader = page_reader(for_browse)?;
     eprintln!("Loading it the way a browser would");
     let out = std::env::temp_dir().join(format!("kobo-page-{}.html", std::process::id()));
     let _ = fs::remove_file(&out);
@@ -419,11 +460,12 @@ fn is_missing(status: u16) -> bool {
 }
 
 /// The program that loads a page as a browser would, when there is one.
-fn page_reader() -> Option<PathBuf> {
+fn page_reader(for_browse: bool) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("KOBO_PAGE_READER") {
         return Some(PathBuf::from(path));
     }
-    if !cfg!(target_os = "macos") {
+    // Only Sidekick supplies a browser with a public-only proxy.
+    if for_browse || !cfg!(target_os = "macos") {
         return None;
     }
     let program = std::env::current_exe().ok()?.canonicalize().ok()?;
@@ -616,48 +658,15 @@ fn sync(arguments: &[String]) -> Result<(), String> {
             delivery::Reader::Device(super::targets::resolve_nickname(&name)?)
         }
     };
-    let queue = delivery::queue_folder();
-    // A book kept for one reader must not land on another. The reader is
-    // asked who it is only when something waiting is particular about that,
-    // so a queue of articles, which go to whichever reader is named, costs
-    // the same one connection it always has.
-    let serial = match &reader {
-        delivery::Reader::Device(host)
-            if saved_only
-                || delivery::waiting(&queue)
-                    .iter()
-                    .any(|entry| entry.reader.is_some()) =>
-        {
-            super::targets::probe_serial(host)
-        }
-        _ => None,
-    };
-    if saved_only {
-        if let delivery::Reader::Device(host) = &reader {
-            if let Err(problem) = saved_reader_proven(host, serial.as_deref()) {
-                let report = delivery::Report {
-                    waiting: delivery::waiting(&queue).len(),
-                    problem: Some(problem.clone()),
-                    ..delivery::Report::default()
-                };
-                if json {
-                    println!("{}", report.to_json());
-                    return Ok(());
-                }
-                return Err(problem);
-            }
-        }
-    }
-    let report = delivery::sync_for(
-        &queue,
-        &reader,
-        SYNC_PATIENCE,
-        delivery::Addressed {
-            serial: serial.as_deref(),
-            unnamed: true,
-            again: false,
+    let report = match sync_to(&reader, saved_only) {
+        Err(problem) if !json => return Err(problem),
+        Err(problem) => delivery::Report {
+            waiting: delivery::waiting(&delivery::queue_folder()).len(),
+            problem: Some(problem),
+            ..delivery::Report::default()
         },
-    );
+        Ok(report) => report,
+    };
     if json {
         println!("{}", report.to_json());
         return Ok(());
@@ -690,6 +699,49 @@ fn sync(arguments: &[String]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Sends what is waiting to `reader`, which with `saved_only` has to prove
+/// that it is one saved on this computer.
+///
+/// # Errors
+///
+/// When it does not, in words for the owner. Nothing was sent then.
+pub(crate) fn sync_to(
+    reader: &delivery::Reader,
+    saved_only: bool,
+) -> Result<delivery::Report, String> {
+    let queue = delivery::queue_folder();
+    // A book kept for one reader must not land on another. The reader is
+    // asked who it is only when something waiting is particular about that,
+    // so a queue of articles, which go to whichever reader is named, costs
+    // the same one connection it always has.
+    let serial = match reader {
+        delivery::Reader::Device(host)
+            if saved_only
+                || delivery::waiting(&queue)
+                    .iter()
+                    .any(|entry| entry.reader.is_some()) =>
+        {
+            super::targets::probe_serial(host)
+        }
+        _ => None,
+    };
+    if saved_only {
+        if let delivery::Reader::Device(host) = reader {
+            saved_reader_proven(host, serial.as_deref())?;
+        }
+    }
+    Ok(delivery::sync_for(
+        &queue,
+        reader,
+        SYNC_PATIENCE,
+        delivery::Addressed {
+            serial: serial.as_deref(),
+            unnamed: true,
+            again: false,
+        },
+    ))
 }
 
 /// Whether the reader at `host`, which said `serial` and proved it with its
@@ -1023,6 +1075,20 @@ mod tests {
         assert!(!request.options.pictures);
         assert!(matches!(request.source, Source::Address(_)));
         assert!(parse(&words("https://example.org/a --url https://example.org/b")).is_err());
+    }
+
+    #[test]
+    fn a_book_for_browse_is_made_only_from_an_address_into_a_named_file() {
+        for asked in [
+            "https://example.org/a",
+            "page.html --url https://example.org/a --out a.epub",
+            "https://example.org/a --later",
+        ] {
+            let Err(said) = for_browse(&words(asked)) else {
+                panic!("{asked} was accepted");
+            };
+            assert!(said.contains("for-browse"), "{said}");
+        }
     }
 
     #[test]

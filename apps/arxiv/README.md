@@ -4,6 +4,10 @@ Browse and search arXiv preprints, and read them on your Kobo.
 
 <table>
 <tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/subjects.png" alt="Browse papers by field"><br>Browse papers by field</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/group.png" alt="Choose a subject in Computer Science"><br>Choose a subject in Computer Science</td>
+</tr>
+<tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/listing.png" alt="A subject's newest preprints"><br>A subject's newest preprints</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/abstract.png" alt="A paper's abstract"><br>A paper's abstract</td>
 </tr>
@@ -27,7 +31,8 @@ Cobalt reflowed the text and scaled the plot for the screen.
 - Browse every arXiv category, newest first, under arXiv's own headings
   (Computer Science, Mathematics, Astrophysics and the rest), or search the
   whole archive.
-- Papers open on their abstract. **Full text** opens arXiv's HTML version,
+- Papers open on their abstract, with paragraph breaks preserved. **Full text**
+  opens the offline copy if you have one. Otherwise it opens arXiv's HTML version,
   available for papers submitted since December 2023. Older papers say that no
   full text is available.
 - Mathematics is typeset inline or on its own line. Repeated expressions
@@ -41,7 +46,8 @@ Cobalt reflowed the text and scaled the plot for the screen.
   Some HTML editions omit images that appear in the PDF. The reader marks
   missing image links and keeps their captions.
 - **Keep for offline** puts a paper and its figures in **Library**, where it
-  opens without a connection. A saved paper has an 8 MiB limit. Figures
+  opens without a connection. You can browse other papers while it downloads.
+  A saved paper has an 8 MiB limit. Figures
   that do not fit are left out and their captions stay in the text.
   **Remove from library** undoes it. Library shows how many papers are
   ready offline and how much room they take.
@@ -66,6 +72,7 @@ Cobalt reflowed the text and scaled the plot for the screen.
 ## Permissions
 
 - `network`: fetches listings, papers and figures from arXiv.
+- `frontlight-control`: the light button on a reading page.
 
 ## Development
 

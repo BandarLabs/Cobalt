@@ -9,18 +9,19 @@ expect Build
 expect-missing Todo
 clean
 shot pages-build
-# Each page has a tab, and the bar names the page showing.
+tap-id page-settings
 tap Home
 wait-for Lights
 expect-missing Deploy
 clean
 shot pages-home
+tap-id page-settings
 tap Build
 wait-for Deploy
 # A pad tapped in the preview says it is a preview instead of running.
 tap Test
 wait-for Preview only. Pair with your computer to use these pads.
-# Said in the line under the tabs, in place of what it said before, so the
+# Said in the line under the bar, in place of what it said before, so the
 # pads do not move under the finger.
 expect-missing Pair to run commands.
 clean

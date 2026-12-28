@@ -16,7 +16,7 @@
 
 use std::cell::RefCell;
 
-use crate::{luma, CellStyle, LayoutKind, LayoutNode, PicturePixels, Rect, Surface};
+use crate::{luma, CellStyle, LayoutKind, LayoutNode, Paint, PicturePixels, Rect, Surface};
 
 /// Whether a screen is ink on paper or paper on ink.
 ///
@@ -63,6 +63,25 @@ pub(crate) fn keep(rect: Rect) {
             kept.push(rect);
         }
     });
+}
+
+/// The grey under a highlight on a screen that is about to be reversed.
+///
+/// Reversed, the surface grey a highlight takes on paper lies a few steps off
+/// black, and on an e-ink panel a wash that close to the ground beside it is
+/// lost: the words read as unmarked. So a grey highlight is painted darker
+/// while a dark screen is drawn, and the reversal turns it into a mid grey that
+/// the light type still stands well clear of. A colour wash needs none of
+/// this, because its hue carries it.
+pub(crate) const REVERSED_WASH: u8 = 187;
+
+/// The paint for a highlight, given the paint a light screen would use.
+pub(crate) fn highlight(paint: Paint) -> Paint {
+    let reversing = KEPT.with(|kept| kept.borrow().is_some());
+    match paint {
+        Paint::Grey(_) if reversing => Paint::Grey(REVERSED_WASH),
+        other => other,
+    }
 }
 
 /// Keeps every game board on the screen as it is drawn.
@@ -181,16 +200,35 @@ impl Surface {
             // The rectangles kept on this row, as spans of it. A board is a
             // few hundred cells but only one row of them crosses any line of
             // pixels, so each pixel is tested against a handful.
-            let spans: Vec<(usize, usize)> = kept
+            let mut spans: Vec<(usize, usize)> = kept
                 .iter()
                 .filter(|rect| y >= rect.y && y < rect.y + rect.height)
                 .map(|rect| (to_index(rect.x), to_index(rect.x + rect.width)))
                 .collect();
-            for x in left..right {
-                if spans.iter().any(|&(from, to)| x >= from && x < to) {
-                    continue;
+            spans.sort_unstable();
+            let mut from = left;
+            for (kept_from, kept_to) in spans {
+                if kept_from > from {
+                    self.reverse_run(row + from, row + kept_from);
                 }
-                self.reverse_at(row + x);
+                from = from.max(kept_to);
+            }
+            if from < right {
+                self.reverse_run(row + from, row + right);
+            }
+        }
+    }
+
+    /// Reverses the pixels from `from` up to `to`, all of one row. Without a
+    /// colour plane that is one subtraction each, done many at a time.
+    fn reverse_run(&mut self, from: usize, to: usize) {
+        if self.chroma.is_some() {
+            for index in from..to {
+                self.reverse_at(index);
+            }
+        } else if let Some(run) = self.pixels.get_mut(from..to) {
+            for grey in run {
+                *grey = u8::MAX - *grey;
             }
         }
     }
@@ -398,6 +436,56 @@ mod tests {
             height: 60,
             grey,
             colour: None,
+        }
+    }
+
+    /// What is reversed is every pixel in the clip that no kept rectangle
+    /// covers, once each, however the rectangles overlap or stick out.
+    #[test]
+    fn a_row_reversed_in_runs_is_reversed_pixel_by_pixel() {
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let clip = rect(3, 2, 60, 30);
+        let kept = [
+            rect(20, 5, 10, 10),
+            rect(25, 8, 12, 4),
+            rect(22, 6, 2, 2),
+            rect(-5, 4, 12, 3),
+            rect(55, 20, 40, 40),
+            rect(30, 25, 0, 5),
+            rect(3, 28, 60, 1),
+        ];
+        for colour in [false, true] {
+            let mut surface = Surface::new(70, 40);
+            for (at, pixel) in surface.pixels.iter_mut().enumerate() {
+                *pixel = at.wrapping_mul(37).to_le_bytes()[0];
+            }
+            surface.chroma = colour.then(|| {
+                (0..70 * 40 * 3_usize)
+                    .map(|at| at.wrapping_mul(91).to_le_bytes()[0])
+                    .collect()
+            });
+            let mut one_by_one = surface.clone();
+            for y in 0..40 {
+                for x in 0..70 {
+                    let inside = |rect: &Rect| {
+                        x >= rect.x
+                            && x < rect.x + rect.width
+                            && y >= rect.y
+                            && y < rect.y + rect.height
+                    };
+                    if inside(&clip) && !kept.iter().any(inside) {
+                        one_by_one.reverse_at(to_index(y) * 70 + to_index(x));
+                    }
+                }
+            }
+            surface.reverse(clip, &kept);
+            assert!(surface.pixels == one_by_one.pixels);
+            assert!(surface.chroma == one_by_one.chroma);
         }
     }
 }

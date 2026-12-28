@@ -218,6 +218,7 @@ struct Audiobook {
     /// `None` until the runtime has answered, so the library can say it is
     /// looking rather than claiming to be empty before it knows.
     library: Option<Vec<Book>>,
+    pending_open: Option<String>,
     /// Whether the listing stopped short of the whole collection.
     truncated: bool,
     /// Archive name to title, oldest first, as it was last saved.
@@ -263,12 +264,17 @@ struct Audiobook {
 
 impl Audiobook {
     fn show(&self, context: &mut Context) {
-        context.set_screen(self.screen(context));
+        let screen = if self.stage == Stage::Library {
+            self.library_screen(Some(context))
+        } else {
+            self.screen(context)
+        };
+        context.set_screen(screen);
     }
 
     fn screen(&self, context: &Context) -> Screen {
         match self.stage {
-            Stage::Library => self.library_screen(),
+            Stage::Library => self.library_screen(None),
             Stage::Compose => {
                 let mut screen = ScreenBuilder::new("audiobook-compose")
                     .top_bar("Create an audiobook")
@@ -510,7 +516,7 @@ impl Audiobook {
     /// nothing reached from it, needs the network: a book copied over in
     /// March plays in September on a reader that has been in aeroplane mode
     /// since.
-    fn library_screen(&self) -> Screen {
+    fn library_screen(&self, mut context: Option<&mut Context>) -> Screen {
         let screen = ScreenBuilder::new("audiobook-library").top_bar("Audiobooks");
         let Some(books) = self.library.as_ref() else {
             return screen.activity("Looking for audiobooks", None).build();
@@ -520,7 +526,7 @@ impl Audiobook {
                 screen.error_state("The audiobooks on this reader could not be listed.")
             } else {
                 screen.empty_state(
-                    "No audiobooks yet. Over USB, copy MP3, M4B, OGG, FLAC or WAV files into \
+                    "No audiobooks yet. Send an audio file from your computer or copy MP3, M4B, OGG, FLAC or WAV files into \
                      a folder called Audiobooks, one folder per book. Or make one here.",
                 )
             };
@@ -534,42 +540,41 @@ impl Audiobook {
         let placed = self.library_head(screen.top_bar_glyph(NEW, "Create", Glyph::Plus));
         let showing = self.pages.get(self.page).map_or(&[][..], Vec::as_slice);
         let playing = self.playing_shown();
-        let rows = showing
-            .iter()
-            .filter_map(|index| books.get(*index).map(|book| (*index, book)))
-            .map(|(index, book)| {
-                if playing == Some(index) {
-                    if let Some(status) = self.player_status() {
-                        let status = match self
-                            .place_of(&book.id)
-                            .map(|place| place.author.as_str())
-                            .filter(|author| !author.is_empty())
-                        {
-                            Some(author) => format!("{author} · {status}"),
-                            None => status,
-                        };
-                        return (
-                            NOW_PLAYING.to_owned(),
-                            self.title_of(book),
-                            status,
-                            RowLead::from(Glyph::Headphones),
-                        );
-                    }
-                }
-                let place = self.place_of(&book.id);
-                (
-                    play_action(index),
-                    self.title_of(book),
-                    Self::status_of(book, place),
-                    RowLead::from(match place {
-                        Some(place) if place.finished => Glyph::Check,
-                        Some(place) if place.position_ms > 0 => Glyph::Headphones,
-                        _ => Glyph::Circle,
-                    }),
+        let tiles = showing.iter().enumerate().map(|(slot, &index)| {
+            let book = &books[index];
+            let book_title = self.title_of(book);
+            let place = self.place_of(&book.id);
+            let (action, status) = match self.player_status().filter(|_| playing == Some(index)) {
+                Some(status) => (NOW_PLAYING.to_owned(), status),
+                None => (play_action(index), Self::status_of(book, place)),
+            };
+            let author = place.map(|p| p.author.as_str()).filter(|a| !a.is_empty());
+            // Reuse the same picture handles across pages, independent of library size.
+            let cover = context.as_deref_mut().and_then(|ctx| {
+                ctx.put_picture(
+                    PictureHandle(100 + u32::try_from(slot).unwrap_or_default()),
+                    240,
+                    240,
+                    shelf_cover(&book_title, author),
                 )
-            })
-            .collect::<Vec<_>>();
-        let mut turning = placed.rows(rows).page_turns(LIBRARY_BACK, LIBRARY_NEXT);
+            });
+            (
+                action,
+                book_title,
+                Glyph::Headphones,
+                move |tile: kobo_sdk::Tile| {
+                    let tile = tile.with_subtitle(status);
+                    if let Some(cover) = cover {
+                        tile.with_picture(cover)
+                    } else {
+                        tile
+                    }
+                },
+            )
+        });
+        let mut turning = Self::shelf_heading(placed, books.len())
+            .tile_grid(kobo_sdk::TileShape::Square, tiles)
+            .page_turns(LIBRARY_BACK, LIBRARY_NEXT);
         if self.pages.len() > 1 {
             turning = turning.page_position(
                 u16::try_from(self.page + 1).unwrap_or(u16::MAX),
@@ -577,6 +582,17 @@ impl Audiobook {
             );
         }
         turning.build()
+    }
+
+    fn shelf_heading(screen: ScreenBuilder, count: usize) -> ScreenBuilder {
+        screen.section_with_value(
+            "Your library",
+            if count == 1 {
+                "1 title".to_owned()
+            } else {
+                format!("{count} titles")
+            },
+        )
     }
 
     /// Everything the library shows above its rows: a note when the listing
@@ -612,6 +628,25 @@ impl Audiobook {
     /// Where the player is in the book playing, as its row says it.
     fn player_status(&self) -> Option<String> {
         let player = self.player.as_ref()?;
+        if player.duration().is_zero() {
+            if let Some(saved) = self
+                .place_of(self.playing.as_deref()?)
+                .filter(|p| p.duration_ms > 0)
+            {
+                return Some(format!(
+                    "{} left",
+                    span(saved.duration_ms.saturating_sub(saved.position_ms))
+                ));
+            }
+            return Some(
+                if player.playback() == kobo_sdk::AudioPlaybackState::Loading {
+                    "Loading…"
+                } else {
+                    "Duration unavailable"
+                }
+                .into(),
+            );
+        }
         let left = player
             .duration()
             .saturating_sub(player.position())
@@ -677,6 +712,9 @@ impl Audiobook {
                     "{} left",
                     span(place.duration_ms.saturating_sub(place.position_ms))
                 )
+            }
+            Some(place) if place.duration_ms > 0 => {
+                format!("{} · {}", kind_badge(book.kind), span(place.duration_ms))
             }
             _ => {
                 let mut state = kind_badge(book.kind).to_owned();
@@ -775,20 +813,6 @@ impl Audiobook {
             }
         };
         order.sort_by_key(|index| rank(*index));
-        let rows = order
-            .iter()
-            .map(|index| {
-                let book = &books[*index];
-                (
-                    self.title_of(book),
-                    Self::status_of(book, self.place_of(&book.id)),
-                )
-            })
-            .collect::<Vec<_>>();
-        let measured = rows
-            .iter()
-            .map(|(title, status)| (title.as_str(), status.as_str()))
-            .collect::<Vec<_>>();
         // Measured with the Now playing row whenever a book plays. Whether
         // a page shows it depends on whether that page lists the book, which
         // is not known until the pages exist, and a page measured without it
@@ -799,9 +823,9 @@ impl Audiobook {
         if self.truncated {
             placed = placed.banner(BannerLevel::Info, TRUNCATED);
         }
-        let placed = self.now_playing(placed).build();
+        let placed = Self::shelf_heading(self.now_playing(placed), books.len()).build();
         let pages =
-            context.paginate_rows_under(&measured, false, kobo_sdk::Position::AtTheFoot, &placed);
+            context.paginate_tiles_under(order.len(), kobo_sdk::TileShape::Square, false, &placed);
         self.pages = pages
             .into_iter()
             .map(|page| page.into_iter().map(|row| order[row]).collect())
@@ -936,8 +960,7 @@ impl Audiobook {
             old.pause(context);
         }
         self.note_place(context, true);
-        player.start(context);
-        player.play(context);
+        player.open_book(context);
         self.saved_position_ms = 0;
         self.player = Some(player);
         self.playing = Some(id);
@@ -1582,6 +1605,11 @@ impl Audiobook {
 }
 
 impl KoboApp for Audiobook {
+    fn on_open_document(&mut self, context: &mut Context, id: String) {
+        self.pending_open = Some(id);
+        self.open_library(context);
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(LIBRARY_KEY);
         context.store().load(PLACES_KEY);
@@ -1707,6 +1735,12 @@ impl KoboApp for Audiobook {
                 player.skip(context, forward);
             }
             self.show(context);
+        }
+    }
+
+    fn on_foreground(&mut self, context: &mut Context) {
+        if self.stage == Stage::Library && self.library.is_some() {
+            context.device().list_audio();
         }
     }
 
@@ -1906,9 +1940,16 @@ impl KoboApp for Audiobook {
             return;
         }
         if request == DeviceRequest::ListAudio {
+            let pending = self.pending_open.take();
             match &result {
                 DeviceResult::AudioLibrary { entries, truncated } => {
                     self.listed(context, entries, *truncated);
+                    if let Some(index) =
+                        pending.and_then(|id| entries.iter().position(|entry| entry.id == id))
+                    {
+                        self.play(context, index);
+                        return;
+                    }
                 }
                 // A runtime that cannot list the reader's audiobooks, as a
                 // simulator without an audio backend cannot, can still list
@@ -2033,7 +2074,24 @@ fn service_name(secret: &str) -> &'static str {
     }
 }
 
-/// The name of the row that plays the `index`th audiobook.
+/// A square jacket for titles whose embedded art is only available after
+/// loading the audio. Keep the decorative waveform out of the text area.
+fn shelf_cover(title: &str, author: Option<&str>) -> Vec<u8> {
+    let mut pixels = typographic_cover(title, author, 240, 184);
+    let mut seed = title
+        .bytes()
+        .fold(1_u32, |n, b| n.wrapping_mul(31).wrapping_add(u32::from(b)));
+    pixels.resize(240 * 240, 32);
+    for x in (12..228).step_by(6) {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let height = 3 + (seed >> 28) as usize;
+        for y in 212 - height..=212 + height {
+            pixels[y * 240 + x..y * 240 + x + 3].fill(238);
+        }
+    }
+    pixels
+}
+
 fn play_action(index: usize) -> String {
     format!("play-{index}")
 }

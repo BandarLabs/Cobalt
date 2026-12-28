@@ -1,0 +1,141 @@
+%relative
+0=nyt;# sekunnin päästä;1# sekunti sitten|5# sekuntia sitten
+0=nyt;# s päästä;# s sitten
+0=nyt;# s päästä;# s sitten
+0=tämän minuutin aikana;# minuutin päästä;1# minuutti sitten|5# minuuttia sitten
+0=minuutin sisällä;# min päästä;# min sitten
+0=minuutin sisällä;# min päästä;# min sitten
+0=tämän tunnin aikana;# tunnin päästä;1# tunti sitten|5# tuntia sitten
+0=tunnin sisällä;# h päästä;# h sitten
+0=tunnin sisällä;# h päästä;# h sitten
+-2=toissa päivänä|-1=eilen|0=tänään|1=huomenna|2=ylihuomenna;# päivän päästä;1# päivä sitten|5# päivää sitten
+-2=toissap.|-1=eilen|0=tänään|1=huom.|2=ylihuom.;# pv päästä;# pv sitten
+-2=toissap.|-1=eilen|0=tänään|1=huom.|2=ylihuom.;# pv päästä;# pv sitten
+-1=viime viikolla|0=tällä viikolla|1=ensi viikolla;# viikon päästä;1# viikko sitten|5# viikkoa sitten
+-1=viime vk|0=tällä vk|1=ensi vk;# vk päästä;# vk sitten
+-1=viime vk|0=tällä vk|1=ensi vk;# vk päästä;# vk sitten
+-1=viime kuussa|0=tässä kuussa|1=ensi kuussa;# kuukauden päästä;1# kuukausi sitten|5# kuukautta sitten
+-1=viime kk|0=tässä kk|1=ensi kk;# kk päästä;# kk sitten
+-1=viime kk|0=tässä kk|1=ensi kk;# kk päästä;# kk sitten
+-1=viime neljännesvuonna|0=tänä neljännesvuonna|1=ensi neljännesvuonna;# neljännesvuoden päästä;1# neljännesvuosi sitten|5# neljännesvuotta sitten
+-1=viime neljänneksenä|0=tänä neljänneksenä|1=ensi neljänneksenä;# neljänneksen päästä;1# neljännes sitten|5# neljännestä sitten
+-1=viime nelj.|0=tänä nelj.|1=ensi nelj.;# nelj. päästä;# nelj. sitten
+-1=viime vuonna|0=tänä vuonna|1=ensi vuonna;# vuoden päästä;1# vuosi sitten|5# vuotta sitten
+-1=viime v|0=tänä v|1=ensi v;# v päästä;# v sitten
+-1=viime v|0=tänä v|1=ensi v;# v päästä;# v sitten
+%units
+1# eekkeri|5# eekkeriä;# ac;# ac
+1# bitti|5# bittiä;# b;# b
+1# tavu|5# tavua;# t;# t
+1# celsiusaste|5# celsiusastetta;# °C;#°
+1# senttimetri|5# senttimetriä;# cm;# cm
+1# päivä|5# päivää;# pv
+1# aste|5# astetta;#°
+1# fahrenheitaste|5# fahrenheitastetta;# °F;#°F
+1# nesteunssi|5# nesteunssia;# fl oz;# fl oz
+1# jalka|5# jalkaa;# ft;#′
+1# am. gallona|5# am. gallonaa;# am. gal;# am.gal
+1# gigabitti|5# gigabittiä;# Gb;# Gb
+1# gigatavu|5# gigatavua;# Gt;# Gt
+1# gramma|5# grammaa;# g;# g
+1# hehtaari|5# hehtaaria;# ha;# ha
+1# tunti|5# tuntia;# h
+1# tuuma|5# tuumaa;# in;#″
+1# kilobitti|5# kilobittiä;# kb;# kb
+1# kilotavu|5# kilotavua;# kt;# kt
+1# kilogramma|5# kilogrammaa;# kg;# kg
+1# kilometri|5# kilometriä;# km;# km
+1# litra|5# litraa;# l;# l
+1# megabitti|5# megabittiä;# Mb;# Mb
+1# megatavu|5# megatavua;# Mt;# Mt
+1# metri|5# metriä;# m;# m
+1# mikrosekunti|5# mikrosekuntia;# μs
+1# maili|5# mailia;# mi;# mi
+1# peninkulma|5# peninkulmaa;# pnk;# pnk
+1# millilitra|5# millilitraa;# ml;# ml
+1# millimetri|5# millimetriä;# mm;# mm
+1# millisekunti|5# millisekuntia;# ms
+1# minuutti|5# minuuttia;# min
+1# kuukausi|5# kuukautta;# kk
+1# nanosekunti|5# nanosekuntia;# ns
+1# unssi|5# unssia;# oz;# oz
+1# prosentti|5# prosenttia;# %
+1# petatavu|5# petatavua;# Pt;# Pt
+1# pauna|5# paunaa;# lb;# lb
+1# sekunti|5# sekuntia;# s
+1# stone|5# stonea;# st;# st
+1# terabitti|5# terabittiä;# Tb;# Tb
+1# teratavu|5# teratavua;# Tt;# Tt
+1# viikko|5# viikkoa;# vk
+1# jaardi|5# jaardia;# yd;# yd
+1# vuosi|5# vuotta;# v
+%per
+@/
+=
+=
+=
+=
+@ / senttimetri;=;=
+@ / päivä;=;=
+=
+=
+=
+@ / jalka;=;=
+@ / am. gallona;=;=
+=
+=
+@ / gramma;=;=
+=
+@ / tunti;=;=
+@ / tuuma;=;=
+=
+=
+@ / kilogramma;=;=
+@ / kilometri;=;=
+@ / litra;=;=
+=
+=
+@ / metri;=;=
+=
+=
+=
+=
+=
+=
+@ / minuutti;=;=
+@ / kuukausi;=;=
+=
+@ / unssi;=;=
+=
+=
+@ / pauna;=;=
+@ / sekunti;=;=
+=
+=
+=
+@ / viikko;=;=
+=
+@ / vuosi;=;=
+%speeds
+1# kilometri tunnissa|5# kilometriä tunnissa;# km/h;# km/h
+1# litra / kilometri|5# litraa / kilometri;# l/km;# l/km
+1# metri sekunnissa|5# metriä sekunnissa;# m/s;# m/s
+1# maili / am. gallona|5# mailia / am. gallona;# mpg-am;# mpg-am
+1# maili tunnissa|5# mailia tunnissa;# mi/h;# mi/h
+%dates
+ce=jälkeen Kristuksen syntymän/jKr./jKr
+bce=ennen Kristuksen syntymää/eKr./eKr
+be=buddhalainen aika/BE/BE
+cop=AM
+heb=Anno Mundi/AM/AM
+shaka=Saka-ajanlaskua/Śaka/Śaka
+ah=hidžran jälkeen/AH/AH
+ap=Anno Persico/AP/AP
+broc=ennen Kiinan tasavaltaa/e. Kiinan tasav./e. Kiinan tasav.
+islamic=muharram,safar,rabi’ al-awwal,rabi’ al-akhir,džumada-l-ula,džumada-l-akhira,radžab,ša’ban,ramadan,šawwal,dhu-l-qa’da,dhu-l-hiddža
+hebrew=tišríkuuta,hešvánkuuta,kislévkuuta,tevétkuuta,ševátkuuta,adárkuuta I,adárkuuta,nisánkuuta,ijjárkuuta,sivánkuuta,tammúzkuuta,abkuuta,elúlkuuta,adárkuuta II
+hebrew.short=tišrí,hešván,kislév,tevét,ševát,adár I,adár,nisán,ijjár,siván,tammúz,ab,elúl,adár II
+persian=farvardinkuuta,ordibeheštkuuta,khordadkuuta,tirkuuta,mordadkuuta,šahrivarkuuta,mehrkuuta,abankuuta,azarkuuta,deykuuta,bahmankuuta,esfandkuuta
+coptic=thoutkuuta,paopikuuta,hathorkuuta,koiakkuuta,tobikuuta,meshirkuuta,paremhatkuuta,paremoudekuuta,pashonskuuta,paonikuuta,epipkuuta,mesorikuuta,pi-kogi-enavotkuuta
+ethiopic=mäskärämkuuta,ṭəqəmtkuuta,ḫədarkuuta,taḫśaśkuuta,ṭərrkuuta,yäkatitkuuta,mägabitkuuta,miyazyakuuta,gənbotkuuta,sänekuuta,ḥamlekuuta,nähasekuuta,ṗagumenkuuta
+indian=chaitrakuuta,vaisakhakuuta,jyaisthakuuta,asadhakuuta,sravanakuuta,bhadrakuuta,asvinakuuta,kartikakuuta,agrahayanakuuta,pausakuuta,maghakuuta,phalgunakuuta

@@ -4,6 +4,8 @@
 # The home list can reflow between pages at the largest text size when a
 # summary gets shorter, so the route finds the home row by what it says.
 wait-for Settings
+# Let the first device readings settle before locating the update row.
+wait-idle
 tap-paged Software update
 wait-for Check now
 expect Stable · Automatic updates for Cobalt and apps
@@ -85,7 +87,7 @@ wait-idle
 tap-id 4294967295
 wait-for Stable · Automatic updates for Cobalt and apps
 # A server that does not answer is a different sentence from no Wi-Fi, and
-# Try again on its banner checks again.
+# Try again at the foot checks again.
 scenario host-down
 tap Check now
 wait-for The update server did not answer.

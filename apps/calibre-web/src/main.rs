@@ -447,7 +447,7 @@ impl Calibre {
                 .steps(1, 3, STEPS)
                 .text("Does this library require a username and password?")
                 .primary_button("sign-in", "Sign in")
-                .button("public-library", "Use public library")
+                .outlined_button("public-library", "Use public library")
                 .build(),
             View::Library => self.library_screen(c),
             View::Book => {
@@ -568,6 +568,12 @@ impl KoboApp for Calibre {
         request: kobo_sdk::DeviceRequest,
         result: kobo_sdk::DeviceResult,
     ) {
+        if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
+            if self.reading.took_light(percent) {
+                c.set_screen(self.screen(c));
+            }
+            return;
+        }
         if matches!(
             self.account.on_device_result(&request, &result),
             Some(

@@ -34,7 +34,38 @@ use super::clip_delivery::{
     self as delivery, Kept, KeptBook, Missed, Parcel, Reader, Saved, BOOKS,
 };
 use super::console;
-use kobo_policy::library::Kind;
+use kobo_policy::library::Kind as DocumentKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Document(DocumentKind),
+    Audio,
+}
+impl Kind {
+    fn from_name(name: &str) -> Option<Self> {
+        DocumentKind::from_name(name)
+            .map(Self::Document)
+            .or_else(|| kobo_policy::audio_library::Kind::from_name(name).map(|_| Self::Audio))
+    }
+    fn is_readable(self) -> bool {
+        match self {
+            Self::Document(kind) => kind.is_readable(),
+            Self::Audio => true,
+        }
+    }
+    fn folder(self) -> &'static str {
+        match self {
+            Self::Audio => "Audiobooks",
+            Self::Document(_) => BOOKS,
+        }
+    }
+    fn device_folder(self) -> &'static str {
+        match self {
+            Self::Audio => "/mnt/onboard/Audiobooks",
+            Self::Document(_) => DEVICE_BOOKS,
+        }
+    }
+}
 
 /// Where books are saved on the reader.
 const DEVICE_BOOKS: &str = "/mnt/onboard/Books";
@@ -81,7 +112,16 @@ const MAX_FOLDER_DEPTH: usize = kobo_policy::library::MAX_DEPTH;
 
 /// The suffixes Books lists a file by, longest first where one ends another,
 /// so `.kepub.epub` is never read as `.epub`.
-const SUFFIXES: [&str; 9] = [
+const SUFFIXES: [&str; 18] = [
+    ".mp3",
+    ".m4b",
+    ".m4a",
+    ".ogg",
+    ".oga",
+    ".opus",
+    ".flac",
+    ".wav",
+    ".mp3z",
     ".kepub.epub",
     ".epub",
     ".markdown",
@@ -189,8 +229,9 @@ impl Book {
     /// book, and a notice that called it one would read as a mistake.
     fn heading(&self) -> &'static str {
         match self.kind {
-            Kind::Epub | Kind::Kepub => "Book arrived",
-            Kind::Pdf | Kind::Text | Kind::Html | Kind::Markdown => "Document arrived",
+            Kind::Audio => "Audiobook arrived",
+            Kind::Document(DocumentKind::Epub | DocumentKind::Kepub) => "Book arrived",
+            Kind::Document(_) => "Document arrived",
         }
     }
 }
@@ -210,9 +251,9 @@ fn named<'a>(name: &'a str, bytes: &[u8]) -> Option<(&'a str, &'static str, Kind
         }
     }
     if super::detect::is_epub(bytes) {
-        Some((name, ".epub", Kind::Epub))
+        Some((name, ".epub", Kind::Document(DocumentKind::Epub)))
     } else if bytes.starts_with(b"%PDF-") {
-        Some((name, ".pdf", Kind::Pdf))
+        Some((name, ".pdf", Kind::Document(DocumentKind::Pdf)))
     } else {
         None
     }
@@ -312,9 +353,10 @@ impl Outcome {
         let Some(landed) = self.landed.first() else {
             return format!("Nothing in {file} was sent.");
         };
+        let folder = landed.kind.folder();
         match &landed.saved {
             Saved::Already(name) => format!(
-                "{file} is already in the Books folder on {reader}{}, so nothing was sent.",
+                "{file} is already in the {folder} folder on {reader}{}, so nothing was sent.",
                 if *name == landed.wanted {
                     String::new()
                 } else {
@@ -323,7 +365,7 @@ impl Outcome {
             ),
             Saved::Updated(name) => {
                 let mut said =
-                    format!("Sent {file} to Books on {reader}. It replaced the older {name}.");
+                    format!("Sent {file} to {folder} on {reader}. It replaced the older {name}.");
                 if let Some(note) = reading_note(landed.kind, landed.bytes) {
                     said.push('\n');
                     said.push_str(&note);
@@ -332,10 +374,10 @@ impl Outcome {
             }
             Saved::New(name) => {
                 let mut said = if *name == landed.wanted {
-                    format!("Sent {file} to Books on {reader}.")
+                    format!("Sent {file} to {folder} on {reader}.")
                 } else {
                     format!(
-                        "Sent {file} to Books on {reader} as {name}, because a different {} \
+                        "Sent {file} to {folder} on {reader} as {name}, because a different {} \
                          was already there.",
                         landed.wanted
                     )
@@ -391,6 +433,14 @@ impl Outcome {
     }
 
     fn said_of_a_folder(&self, file: &str, reader: &str) -> String {
+        let folder = match (
+            self.landed.iter().any(|x| x.kind == Kind::Audio),
+            self.landed.iter().any(|x| x.kind != Kind::Audio),
+        ) {
+            (true, true) => "Books and Audiobooks",
+            (true, false) => "Audiobooks",
+            _ => BOOKS,
+        };
         let new: Vec<&Landed> = self
             .landed
             .iter()
@@ -407,12 +457,12 @@ impl Outcome {
             // file: what is waiting is the whole of the answer.
         } else if new.is_empty() {
             lines.push(format!(
-                "Everything Books lists in {file} is already in the Books folder on {reader}, \
+                "Everything Books lists in {file} is already in the {folder} folder on {reader}, \
                  so nothing was sent."
             ));
         } else {
             lines.push(format!(
-                "Sent {} from {file} to Books on {reader}.",
+                "Sent {} from {file} to {folder} on {reader}.",
                 files_word(new.len())
             ));
             if already > 0 {
@@ -468,6 +518,9 @@ impl Outcome {
 /// Said after the send rather than instead of it: the file is wanted on the
 /// reader either way, and the Kobo's own reader finds it in the same folder.
 fn reading_note(kind: Kind, bytes: u64) -> Option<String> {
+    if kind == Kind::Audio {
+        return Some("Open Audiobooks to listen.".into());
+    }
     size_note(kind, bytes).or_else(|| {
         (!kind.is_readable())
             .then(|| "Books lists it, and the Kobo's own reader opens it.".to_owned())
@@ -478,6 +531,9 @@ fn reading_note(kind: Kind, bytes: u64) -> Option<String> {
 ///
 /// PDFs page from disk and do not use the reflowable document buffer.
 fn size_note(kind: Kind, bytes: u64) -> Option<String> {
+    if kind == Kind::Audio {
+        return None;
+    }
     if let Some(limit) = larger_than_books_lists(bytes) {
         return Some(format!(
             "It is {}, and Books lists files up to {}, so it will not appear in Books. It is \
@@ -486,8 +542,8 @@ fn size_note(kind: Kind, bytes: u64) -> Option<String> {
             size_words(limit)
         ));
     }
-    let limit =
-        larger_than_books_opens(bytes).filter(|_| kind.is_readable() && kind != Kind::Pdf)?;
+    let limit = larger_than_books_opens(bytes)
+        .filter(|_| kind.is_readable() && kind != Kind::Document(DocumentKind::Pdf))?;
     Some(format!(
         "It is {}, and Books opens files up to {}, so Books lists it and cannot open it.",
         size_words(bytes),
@@ -520,12 +576,13 @@ pub(crate) fn size_words(bytes: u64) -> String {
 /// What a file is, in the words a preview uses.
 fn kind_words(kind: Kind) -> &'static str {
     match kind {
-        Kind::Epub => "an EPUB book",
-        Kind::Kepub => "a Kobo EPUB book",
-        Kind::Pdf => "a PDF",
-        Kind::Text => "a text file",
-        Kind::Html => "an HTML page",
-        Kind::Markdown => "a Markdown file",
+        Kind::Audio => "an audiobook",
+        Kind::Document(DocumentKind::Epub) => "an EPUB book",
+        Kind::Document(DocumentKind::Kepub) => "a Kobo EPUB book",
+        Kind::Document(DocumentKind::Pdf) => "a PDF",
+        Kind::Document(DocumentKind::Text) => "a text file",
+        Kind::Document(DocumentKind::Html) => "an HTML page",
+        Kind::Document(DocumentKind::Markdown) => "a Markdown file",
     }
 }
 
@@ -800,7 +857,7 @@ fn deliver(reader: &Reader, book: &Book, patience: Duration) -> Result<Saved, Mi
 
 /// The simulator's half: the card and the inbox are folders here.
 fn shelve_in_folders(card: &Path, inbox: &Path, book: &Book) -> Result<Saved, String> {
-    let folder = card.join(BOOKS);
+    let folder = card.join(book.kind.folder());
     fs::create_dir_all(&folder)
         .and_then(|()| fs::create_dir_all(inbox))
         .map_err(|error| format!("could not make the books folder: {error}"))?;
@@ -952,7 +1009,7 @@ pub(crate) fn device_script(book: &Book, needed_kilobytes: u64) -> (String, Stri
          {announcing}\
          }}\n\
          : > \"$partial\"\n",
-        opening = delivery::opening_script(DEVICE_BOOKS, &book.stem),
+        opening = delivery::opening_script(book.kind.device_folder(), &book.stem),
         count = book.bytes.len(),
         digest = book.digest,
         room = super::room_script(needed_kilobytes),
@@ -994,9 +1051,16 @@ fn notice_halves(book: &Book) -> (String, String) {
         .set("kind", "book")
         .set("heading", book.heading())
         .set("title", book.stem.as_str())
-        .set("app", "books")
+        .set(
+            "app",
+            if book.kind == Kind::Audio {
+                "audiobook"
+            } else {
+                "books"
+            },
+        )
         .build();
-    delivery::around_the_name(&record, BOOKS)
+    delivery::around_the_name(&record, book.kind.folder())
 }
 
 #[cfg(test)]
@@ -1072,6 +1136,34 @@ mod tests {
         assert_eq!(field("app"), Some("books"));
         assert_eq!(field("path"), Some("Books/Bleak House.epub"));
         let _ = fs::remove_dir_all(&card);
+    }
+
+    #[test]
+    fn audio_arrives_once_and_opens_in_the_player() {
+        let card = scratch("audio");
+        let state = card.join("notices");
+        let inbox = state.join(kobod::notices::INBOX);
+        let audio = book("Seaside.MP3", b"ID3 example");
+        let name = new(shelve_in_folders(&card, &inbox, &audio));
+        assert!(matches!(
+            shelve_in_folders(&card, &inbox, &audio),
+            Ok(Saved::Already(_))
+        ));
+        assert_eq!(
+            fs::read(card.join("Audiobooks").join(&name)).unwrap(),
+            *audio.bytes
+        );
+        let listed = kobo_policy::audio_library::list_in(std::slice::from_ref(&card));
+        assert_eq!(listed.entries[0].id, format!("0/Audiobooks/{name}"));
+        let mut notices = kobod::notices::Notices::open(&state);
+        assert_eq!(notices.collect(1000), (1, 0));
+        let list = notices.list(&card, false, kobod::notices::builtin_mark);
+        assert_eq!(list.entries[0].heading, "Audiobook arrived");
+        assert_eq!(
+            notices.target(list.entries[0].id, &card),
+            Some(("audiobook".into(), format!("0/Audiobooks/{name}")))
+        );
+        let _ = fs::remove_dir_all(card);
     }
 
     #[test]
@@ -1348,7 +1440,7 @@ mod tests {
         }
         assert_eq!(
             named("Purchase.kepub.epub", b"").map(|(_, suffix, kind)| (suffix, kind)),
-            Some((".kepub.epub", Kind::Kepub))
+            Some((".kepub.epub", Kind::Document(DocumentKind::Kepub)))
         );
     }
 
@@ -1363,7 +1455,7 @@ mod tests {
         );
         assert_eq!(
             named("scan", b"%PDF-1.7").map(|(_, suffix, kind)| (suffix, kind)),
-            Some((".pdf", Kind::Pdf))
+            Some((".pdf", Kind::Document(DocumentKind::Pdf)))
         );
         assert!(named("letter.docx", b"PK\x03\x04 a word document").is_none());
     }
@@ -1394,21 +1486,24 @@ mod tests {
         let limit = u64::try_from(kobo_protocol::MAX_LIBRARY_OPENABLE_BYTES).expect("fits");
         assert_eq!(larger_than_books_opens(limit), None);
         assert_eq!(larger_than_books_opens(limit + 1), Some(limit));
-        assert_eq!(reading_note(Kind::Epub, limit), None);
+        assert_eq!(
+            reading_note(Kind::Document(DocumentKind::Epub), limit),
+            None
+        );
         let lists = kobo_policy::library::MAX_DOCUMENT_BYTES;
         if limit < lists {
-            let note = reading_note(Kind::Epub, limit + 1).expect("a note");
+            let note = reading_note(Kind::Document(DocumentKind::Epub), limit + 1).expect("a note");
             assert!(note.contains("lists it and cannot open it"), "{note}");
             assert!(note.contains(&size_words(limit)), "{note}");
         }
-        let note = reading_note(Kind::Text, lists + 1).expect("a note");
+        let note = reading_note(Kind::Document(DocumentKind::Text), lists + 1).expect("a note");
         assert!(note.contains("will not appear in Books"), "{note}");
     }
 
     #[test]
     fn pdfs_open_in_books() {
-        assert_eq!(reading_note(Kind::Pdf, 1_000), None);
-        assert!(reading_note(Kind::Kepub, 1_000).is_some());
+        assert_eq!(reading_note(Kind::Document(DocumentKind::Pdf), 1_000), None);
+        assert!(reading_note(Kind::Document(DocumentKind::Kepub), 1_000).is_some());
     }
 
     #[test]
@@ -1418,7 +1513,7 @@ mod tests {
             landed: vec![Landed {
                 wanted: "Tides.epub".to_owned(),
                 saved,
-                kind: Kind::Epub,
+                kind: Kind::Document(DocumentKind::Epub),
                 bytes: 1_000,
             }],
             ..Outcome::default()
@@ -1483,25 +1578,25 @@ mod tests {
                 Landed {
                     wanted: "One.epub".to_owned(),
                     saved: Saved::New("One.epub".to_owned()),
-                    kind: Kind::Epub,
+                    kind: Kind::Document(DocumentKind::Epub),
                     bytes: 1_000,
                 },
                 Landed {
                     wanted: "Two.epub".to_owned(),
                     saved: Saved::New("Two (2).epub".to_owned()),
-                    kind: Kind::Epub,
+                    kind: Kind::Document(DocumentKind::Epub),
                     bytes: 1_000,
                 },
                 Landed {
                     wanted: "Three.epub".to_owned(),
                     saved: Saved::Already("Three.epub".to_owned()),
-                    kind: Kind::Epub,
+                    kind: Kind::Document(DocumentKind::Epub),
                     bytes: 1_000,
                 },
                 Landed {
                     wanted: "Four.epub".to_owned(),
                     saved: Saved::Updated("Four.epub".to_owned()),
-                    kind: Kind::Epub,
+                    kind: Kind::Document(DocumentKind::Epub),
                     bytes: 1_000,
                 },
             ],

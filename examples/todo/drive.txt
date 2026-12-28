@@ -7,7 +7,7 @@
 wait-for Todo
 wait 900
 tap Add
-wait-for New item
+wait-for New task
 wait 700
 type buy milk
 wait 700

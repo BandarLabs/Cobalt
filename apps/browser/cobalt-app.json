@@ -3,11 +3,15 @@
   "display_name": "Browse",
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
-  "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can render JavaScript pages and optionally handle interactive maps and forms.",
-  "version": "0.1.3",
-  "release_notes": "Open a downloaded PDF in Browse. Turn pages or read a column at a time, and keep the original in your library.",
+  "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
+  "version": "0.1.29",
+  "release_notes": "Escape and Back close menus that pages draw themselves. More sites load as they were made, and pages that keep changing need less work. Large pages such as Reddit no longer close Browse, and the keyboard answers at once while a page loads.",
   "glyph": "reader",
   "capabilities": [
-    "network"
+    "network",
+    "frontlight-control",
+    "audio",
+    "bluetooth-audio",
+    "bluetooth-control"
   ]
 }

@@ -41,7 +41,7 @@ tap-id 4294967295
 wait-for Your books
 # What was opened is on the Recent shelf, newest first, and the last
 # readable book is offered to continue.
-expect Continue reading
+expect Open book
 expect Recent
 tap Recent
 wait-for Notes on a Rainy Afternoon

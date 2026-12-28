@@ -86,6 +86,10 @@ pub struct DeskData {
     pub image: Option<Vec<u8>>,
     pub caption: String,
     pub credit: String,
+    /// The licence `image` is shown under, for a scene that names it beside
+    /// `credit` because the licence asks for the author's name. Empty when
+    /// the source does not say, and then the scene credits only the source.
+    pub licence: String,
     pub sample: bool,
 }
 
@@ -180,7 +184,36 @@ impl DeskData {
             } else {
                 String::new()
             },
+            licence: String::new(),
         }
+    }
+}
+
+/// The source line under an illustrated anniversary. The excerpt is always
+/// Wikipedia's; the photograph is named with its author and licence, which
+/// CC BY and CC BY-SA require. A name too long for the line gives up its
+/// end to an ellipsis, so the licence and the type size never change.
+/// `fits` measures a candidate line as it will be drawn.
+fn history_credit(artist: &str, licence: &str, fits: impl Fn(&str) -> bool) -> String {
+    const TEXT: &str = "     Wikipedia CC BY-SA 4.0";
+    if licence.is_empty() {
+        return format!("Wikimedia Commons{TEXT}");
+    }
+    let mut name = artist.trim().to_owned();
+    let mut cut = false;
+    loop {
+        let line = match (name.is_empty(), cut) {
+            (true, false) => format!("Photo: {licence}{TEXT}"),
+            (true, true) => format!("Photo: …, {licence}{TEXT}"),
+            (false, false) => format!("Photo: {name}, {licence}{TEXT}"),
+            (false, true) => format!("Photo: {name}…, {licence}{TEXT}"),
+        };
+        if name.is_empty() || fits(&line) {
+            return line;
+        }
+        name.pop();
+        name.truncate(name.trim_end_matches([' ', ',', ';', '.', '-']).len());
+        cut = true;
     }
 }
 
@@ -978,15 +1011,22 @@ pub(super) fn draw(
                     p.headline(title, (297, 352, 406, 185), 42);
                 }
                 p.center(title, 990, 58, INK);
-                let percent = (u64::from(*page) * 100 / u64::from((*pages).max(1))).min(100);
-                p.rect(75, 1044, 850, 18, [204; 3]);
-                p.rect(75, 1044, (percent * 850 / 100) as i32, 18, TEAL);
-                p.label(
-                    &format!("Page {page} of {pages}     {percent}%"),
-                    1133,
-                    33,
-                    INK,
-                );
+                // Books keeps page zero for a book it has opened but not yet
+                // counted the pages of. There is no page to name then, and
+                // "Page 0 of 1" would be a number the reader never showed,
+                // so the bar and the page line are left out and the title
+                // and cover stand alone.
+                if *page > 0 {
+                    let percent = (u64::from(*page) * 100 / u64::from((*pages).max(1))).min(100);
+                    p.rect(75, 1044, 850, 18, [204; 3]);
+                    p.rect(75, 1044, (percent * 850 / 100) as i32, 18, TEAL);
+                    p.label(
+                        &format!("Page {page} of {pages}     {percent}%"),
+                        1133,
+                        33,
+                        INK,
+                    );
+                }
                 if !data.highlight.is_empty() {
                     p.paragraph(&format!("“{}”", data.highlight), 1211, 30, 2, TEAL);
                 }
@@ -1039,18 +1079,17 @@ pub(super) fn draw(
                     p.center(year, 620, 171, TEAL);
                     p.paragraph(event, 761, 43, 7, INK);
                 }
-                p.label(
-                    if data.sample {
-                        "Portrait by Cassandra Austen"
-                    } else if illustrated {
-                        "Wikimedia Commons     Wikipedia CC BY-SA 4.0"
-                    } else {
-                        "Wikipedia CC BY-SA 4.0"
-                    },
-                    1312,
-                    19,
-                    TEAL,
-                );
+                let credit = if data.sample {
+                    "Portrait by Cassandra Austen".to_owned()
+                } else if illustrated {
+                    let (cap, room) = (p.px(19).max(1), p.px(896));
+                    history_credit(&data.credit, &data.licence, |line| {
+                        text_width(&line.to_uppercase(), Face::Text, cap) <= room
+                    })
+                } else {
+                    "Wikipedia CC BY-SA 4.0".to_owned()
+                };
+                p.label(&credit, 1312, 19, TEAL);
             }
         }
         S::MoonsNight | S::MoonsPaper => scene.draw(p.surface, colour, at, None),
@@ -1065,6 +1104,35 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_history_credit_keeps_its_licence_and_shortens_only_a_long_author_to_fit() {
+        // One unit per letter, so where each cut falls can be read off the
+        // expected lines. The real face is measured in the drawing itself.
+        let fits = |line: &str| line.chars().count() <= 70;
+        assert_eq!(
+            history_credit("Djuradj Vujcic", "CC BY 2.0", fits),
+            "Photo: Djuradj Vujcic, CC BY 2.0     Wikipedia CC BY-SA 4.0"
+        );
+        assert_eq!(
+            history_credit("", "Public domain", fits),
+            "Photo: Public domain     Wikipedia CC BY-SA 4.0"
+        );
+        let author = "Tomoaki INABA from Brussels, Belgium";
+        assert_eq!(
+            history_credit(author, "CC BY-SA 3.0 nl", fits),
+            "Photo: Tomoaki INABA from…, CC BY-SA 3.0 nl     Wikipedia CC BY-SA 4.0"
+        );
+        // A cut that lands after a comma does not leave it dangling.
+        assert_eq!(
+            history_credit(author, "CC BY-SA 3.0 nl", |line| line.chars().count() <= 80),
+            "Photo: Tomoaki INABA from Brussels…, CC BY-SA 3.0 nl     Wikipedia CC BY-SA 4.0"
+        );
+        assert_eq!(
+            history_credit("Anyone", "", fits),
+            "Wikimedia Commons     Wikipedia CC BY-SA 4.0"
+        );
+    }
 
     #[test]
     fn incomplete_paper_uses_the_same_local_edition_without_moons_or_partial_news() {
@@ -1086,6 +1154,25 @@ mod tests {
             assert!(local != draw(SleepScene::MoonsPaper, &DeskData::default()));
             assert!(local != draw(scene, &DeskData::preview(scene)));
         }
+    }
+
+    #[test]
+    fn a_book_whose_pages_are_not_counted_yet_sleeps_without_a_page_line() {
+        let at = SleepMoment {
+            unix: 1_798_741_800,
+            offset_minutes: 330,
+        };
+        let draw = |page: u32, pages: u32| {
+            let mut data = DeskData::preview(SleepScene::Reading);
+            data.book = Some(("A Letter Home".into(), page, pages));
+            let mut panel = Surface::new(400, 540);
+            SleepScene::Reading.draw_with(&mut panel, false, at, None, &data);
+            panel.pixels
+        };
+        // With no line, a count that is not a page count changes nothing.
+        assert!(draw(0, 1) == draw(0, 1000));
+        assert!(draw(0, 1) != draw(12, 40));
+        assert!(draw(12, 40) != draw(12, 41));
     }
 
     #[test]

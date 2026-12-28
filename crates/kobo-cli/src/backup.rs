@@ -23,6 +23,11 @@
 //! keeps from before its last update is left out too. What was decided for
 //! each app is written beside the manifest, so a restore never has to guess.
 //!
+//! One kind of key is left out. What keeps somebody signed in to sites is
+//! sealed on the reader's own partition, and its key is on the card so that
+//! removing Cobalt removes it. A copy of that key would undo the point of
+//! keeping the two apart, and a restored reader asks to sign in again.
+//!
 //! A backup holds the keys and accounts the owner gave their apps, so every
 //! folder of it is readable by this computer's user alone, and every file.
 
@@ -743,7 +748,7 @@ pub(crate) fn from_volume_using(
             for item in listing {
                 let item = item.map_err(|error| format!("read {}: {error}", here.display()))?;
                 let inner = relative.join(item.file_name());
-                if skip.contains(&slashed(&inner)) {
+                if skip.contains(&slashed(&inner)) || kobo_policy::private::is_mark(&inner) {
                     continue;
                 }
                 let kind = item
@@ -788,7 +793,7 @@ fn owner_bytes(installation: &Path, skip: &BTreeSet<String>) -> u64 {
         };
         for item in listing.flatten() {
             let inner = relative.join(item.file_name());
-            if skip.contains(&slashed(&inner)) {
+            if skip.contains(&slashed(&inner)) || kobo_policy::private::is_mark(&inner) {
                 continue;
             }
             match item.file_type() {
@@ -1109,6 +1114,11 @@ fn links_note(links: &[String]) -> Vec<String> {
     )]
 }
 
+/// Only the backup shell and its children yield to foreground apps. Older
+/// readers may lack either utility, and stdout belongs to the archive.
+const BACKUP_PRIORITY: &str = "renice 10 -p \"$$\" >/dev/null 2>&1 || :\n\
+                               ionice -c 3 -p \"$$\" >/dev/null 2>&1 || :\n";
+
 /// The script that tells this computer what is under the reader's `apps`
 /// and what its Store has cached, so the copy can be decided here.
 ///
@@ -1118,7 +1128,7 @@ fn links_note(links: &[String]) -> Vec<String> {
 /// newline. Folders and what is in them are one line each.
 fn listing_script() -> String {
     format!(
-        "cd /mnt/onboard/{} 2>/dev/null || {{ echo 'kobo-backup: no-cobalt' >&2; exit 3; }}\n\
+        "{BACKUP_PRIORITY}cd /mnt/onboard/{} 2>/dev/null || {{ echo 'kobo-backup: no-cobalt' >&2; exit 3; }}\n\
          send() {{ printf 'file\\t%s\\t%s\\n' \"$1\" \"$(wc -c < \"$1\" | tr -d ' ')\"; cat \"$1\"; printf '\\n'; }}\n\
          if [ -d apps ] && [ ! -L apps ]; then\n\
          ls -A apps | while IFS= read -r entry; do\n\
@@ -1219,7 +1229,7 @@ pub(crate) fn shell_word(text: &str) -> String {
 fn copy_script(paths: &[String]) -> String {
     let words: Vec<String> = paths.iter().map(|path| shell_word(path)).collect();
     format!(
-        "cd /mnt/onboard/{} 2>/dev/null || {{ echo 'kobo-backup: no-cobalt' >&2; exit 3; }}\n\
+        "{BACKUP_PRIORITY}cd /mnt/onboard/{} 2>/dev/null || {{ echo 'kobo-backup: no-cobalt' >&2; exit 3; }}\n\
          set --\n\
          for path in {}; do [ -e \"$path\" ] && [ ! -L \"$path\" ] && set -- \"$@\" \"$path\"; done\n\
          [ $# -gt 0 ] || {{ echo 'kobo-backup: no-owner-data' >&2; exit 4; }}\n\
@@ -1322,6 +1332,7 @@ pub fn over_ssh(remote: &str, folder: &Path) -> Result<Backup, String> {
         entries,
         folders,
         links,
+        left_out,
     } = unpacked?;
     if !status.success() {
         return Err(format!(
@@ -1337,7 +1348,7 @@ pub fn over_ssh(remote: &str, folder: &Path) -> Result<Backup, String> {
         .find_map(|line| line.strip_prefix("kobo-backup: files="))
         .and_then(|count| count.trim().parse::<usize>().ok())
     {
-        if counted != entries.len() {
+        if counted != entries.len() + left_out {
             notes.push(format!(
                 "The reader had {counted} files when the copy began and {} arrived, so \
                  something on it was writing at the time. Run kobo backup again with Cobalt \
@@ -1350,11 +1361,12 @@ pub fn over_ssh(remote: &str, folder: &Path) -> Result<Backup, String> {
 }
 
 /// What a reader's tar stream held: the files written, the folders made,
-/// and the links skipped.
+/// the links skipped, and how many files are kept out of every backup.
 struct Unpacked {
     entries: Vec<Entry>,
     folders: Vec<String>,
     links: Vec<String>,
+    left_out: usize,
 }
 
 /// Unpacks a tar stream of owner folders into `folder`.
@@ -1371,6 +1383,7 @@ fn unpack(
     let mut entries = Vec::new();
     let mut folders = Vec::new();
     let mut links = Vec::new();
+    let mut left_out = 0;
     let mut long_name: Option<String> = None;
     let mut header = [0_u8; 512];
     loop {
@@ -1406,6 +1419,14 @@ fn unpack(
                 let relative = owner_path(&name).ok_or_else(|| {
                     format!("the reader sent {name}, which is not in an owner folder")
                 })?;
+                // Left out here and not on the reader, whose tar may not know
+                // how to leave a file out.
+                if kobo_policy::private::is_mark(&relative) {
+                    skip(&mut stream, size)?;
+                    skip_padding(&mut stream, size)?;
+                    left_out += 1;
+                    continue;
+                }
                 let mut body = (&mut stream).take(size);
                 let (written, sha256) = write_new(&folder.join(&relative), &mut body, progress)
                     .map_err(|error| format!("write {name}: {error}"))?;
@@ -1438,6 +1459,7 @@ fn unpack(
         entries,
         folders,
         links,
+        left_out,
     })
 }
 
@@ -1550,7 +1572,10 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             _ => return Err(crate::console::usage(USAGE)),
         }
     }
-    let source = reader_source(&target, volume.as_deref())?;
+    let source = connect(
+        select_reader(&target, volume.as_deref())?,
+        crate::targets::resolve_backup,
+    )?;
     let seconds = now();
     let (serial, place) = match &source {
         Source::Volume(reader) => (reader.serial.clone(), reader.volume.display().to_string()),
@@ -1685,8 +1710,6 @@ fn announce(source: &Source, backup: &Backup) -> Result<(), String> {
     }
 }
 
-/// Picks the reader from the command line: a volume, a target, the one
-/// plugged in, or the saved one, in that order. Repair picks the same way.
 /// `kobo backup last`: the newest backup of a reader, from this computer's
 /// backup folders. A saved reader is known by the serial saved with it, so
 /// nothing is asked of the reader.
@@ -1698,10 +1721,12 @@ fn last_command(arguments: &[String]) -> Result<(), String> {
         [flag, path] if flag == "--volume" => Some(PathBuf::from(path)),
         _ => return Err(crate::console::usage(USAGE)),
     };
-    let source = reader_source(&target, volume.as_deref())?;
-    let serial = match &source {
-        Source::Volume(reader) => reader.serial.clone(),
-        Source::Remote { serial, .. } => serial.clone(),
+    let serial = match select_reader(&target, volume.as_deref())? {
+        Selection::Remote(crate::targets::Target::Nickname(name)) => saved_serial(&name)?,
+        other => match connect(other, crate::targets::resolve_nickname)? {
+            Source::Volume(reader) => reader.serial,
+            Source::Remote { serial, .. } => serial,
+        },
     };
     let found = latest(&root()?, &serial);
     if as_json {
@@ -1727,10 +1752,24 @@ fn last_command(arguments: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn reader_source(
+enum Selection {
+    Volume(setup::Mounted),
+    Remote(crate::targets::Target),
+}
+
+fn saved_serial(name: &str) -> Result<String, String> {
+    crate::readers::Store::load(&crate::readers::store_path())?
+        .find(name)
+        .map(|reader| reader.serial.clone())
+        .ok_or_else(|| crate::console::target(format!("No reader is saved as \"{name}\".")))
+}
+
+/// Picks the reader from the command line: a volume, a target, the one
+/// plugged in, or the saved one, in that order. Repair picks the same way.
+fn select_reader(
     target: &crate::targets::TargetArgs,
     volume: Option<&Path>,
-) -> Result<Source, String> {
+) -> Result<Selection, String> {
     use crate::targets::{DefaultReader, Target};
     if let Some(volume) = volume {
         if !target.is_empty() {
@@ -1739,7 +1778,7 @@ pub(crate) fn reader_source(
             ));
         }
         return setup::read_reader(volume)
-            .map(Source::Volume)
+            .map(Selection::Volume)
             .ok_or_else(|| {
                 format!(
                     "{} is not a mounted reader: no {}/version naming a Kobo serial",
@@ -1751,7 +1790,7 @@ pub(crate) fn reader_source(
     let named = if target.is_empty() {
         let mut mounted = setup::mounted_readers();
         match mounted.len() {
-            1 => return Ok(Source::Volume(mounted.remove(0))),
+            1 => return Ok(Selection::Volume(mounted.remove(0))),
             0 => match crate::targets::configured()? {
                 DefaultReader::Address(address) => Target::Address(address),
                 DefaultReader::Nickname(name) => Target::Nickname(name),
@@ -1765,6 +1804,28 @@ pub(crate) fn reader_source(
     } else {
         target.resolve()?
     };
+    Ok(Selection::Remote(named))
+}
+
+pub(crate) fn reader_source(
+    target: &crate::targets::TargetArgs,
+    volume: Option<&Path>,
+) -> Result<Source, String> {
+    connect(
+        select_reader(target, volume)?,
+        crate::targets::resolve_nickname,
+    )
+}
+
+fn connect(
+    selection: Selection,
+    resolve: fn(&str) -> Result<String, String>,
+) -> Result<Source, String> {
+    use crate::targets::Target;
+    let named = match selection {
+        Selection::Volume(reader) => return Ok(Source::Volume(reader)),
+        Selection::Remote(named) => named,
+    };
     let (address, saved) = match named {
         Target::Simulator => {
             return Err(crate::console::usage(
@@ -1772,18 +1833,13 @@ pub(crate) fn reader_source(
             ))
         }
         Target::Address(address) => (address, None),
-        Target::Nickname(name) => (crate::targets::resolve_nickname(&name)?, Some(name)),
+        Target::Nickname(name) => (resolve(&name)?, Some(name)),
     };
     if !crate::valid_device_host(&address) {
         return Err("device host contains unsupported characters".to_owned());
     }
     let serial = saved
-        .and_then(|name| {
-            crate::readers::Store::load(&crate::readers::store_path())
-                .ok()?
-                .find(&name)
-                .map(|reader| reader.serial.clone())
-        })
+        .and_then(|name| saved_serial(&name).ok())
         .or_else(|| crate::identify_device(&address).map(|identity| identity.serial))
         .filter(|serial| !serial.is_empty())
         .unwrap_or_else(|| address.clone());
@@ -1924,6 +1980,7 @@ mod tests {
             entries,
             folders,
             links,
+            left_out: _,
         } = unpack(&archive[..], &folder, &mut quiet()).expect("unpacked");
         assert_eq!(entries.len(), 2);
         assert_eq!(folders, vec!["apps".to_owned()]);
@@ -2150,6 +2207,86 @@ mod tests {
         let super::Unpacked { entries, .. } =
             unpack(&output.stdout[..], &base.join("copy"), &mut quiet()).expect("archive");
         assert_eq!(entries.len(), 2);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A reader somebody is signed in to sites on: the sealed sign-ins on its
+    /// own partition and the key to them on the card.
+    fn signed_in(name: &str) -> PathBuf {
+        let base = scratch(name);
+        let state = base.join("mnt/onboard/.adds/cobalt/state/browser");
+        fs::create_dir_all(&state).expect("state");
+        fs::write(state.join("history"), b"pages").expect("history");
+        for mark in [".private-browser", ".private-browser-development"] {
+            fs::write(state.join(mark), b"needle").expect("mark");
+        }
+        let private = base.join("usr/local/cobalt/private/browser");
+        fs::create_dir_all(&private).expect("private");
+        fs::write(private.join("cookies"), b"needle").expect("cookies");
+        base
+    }
+
+    /// Neither half is in the backup: not the sign-ins, and not their key,
+    /// which would open them for whoever has the backup and the reader.
+    fn holds_only_the_history(folder: &Path, entries: &[super::Entry]) {
+        let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, ["state/browser/history"]);
+        let mut pending = vec![folder.to_owned()];
+        while let Some(here) = pending.pop() {
+            for entry in fs::read_dir(here).expect("folder").flatten() {
+                if entry.path().is_dir() {
+                    pending.push(entry.path());
+                    continue;
+                }
+                let name = entry.file_name().into_string().expect("name");
+                assert!(!name.contains("private"), "{name}");
+                let bytes = fs::read(entry.path()).expect("file");
+                assert!(!bytes.windows(6).any(|part| part == b"needle"), "{name}");
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(!text.contains("private"), "{name} names the key");
+            }
+        }
+    }
+
+    #[test]
+    fn a_backup_over_usb_leaves_out_what_keeps_somebody_signed_in() {
+        let base = signed_in("private-usb");
+        let folder = base.join("copy");
+        super::from_volume_using(&base.join("mnt/onboard"), &folder, &key()).expect("backup");
+        let manifest = fs::read_to_string(folder.join(MANIFEST)).expect("manifest");
+        holds_only_the_history(&folder, &parse_manifest(&manifest).expect("entries"));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_over_wifi_leaves_out_what_keeps_somebody_signed_in() {
+        let base = signed_in("private-wifi");
+        let folders: Vec<String> = crate::setup::OWNER_FOLDERS
+            .iter()
+            .map(|folder| (*folder).to_owned())
+            .collect();
+        let script = super::copy_script(&folders);
+        assert!(!script.contains("/usr/"), "{script}");
+        let output = std::process::Command::new("/bin/sh")
+            .env("COPYFILE_DISABLE", "1")
+            .arg("-c")
+            .arg(script.replace("/mnt/", &format!("{}/mnt/", base.to_string_lossy())))
+            .output()
+            .expect("sh");
+        assert!(output.status.success());
+        let folder = base.join("copy");
+        let super::Unpacked {
+            entries, left_out, ..
+        } = unpack(&output.stdout[..], &folder, &mut quiet()).expect("archive");
+        // Said by the reader too, or the owner is told the copy is short.
+        assert_eq!(left_out, 2);
+        let said = String::from_utf8_lossy(&output.stderr);
+        let counted = said
+            .lines()
+            .find_map(|line| line.strip_prefix("kobo-backup: files="));
+        assert_eq!(counted.map(str::trim), Some("3"));
+        holds_only_the_history(&folder, &entries);
         let _ = fs::remove_dir_all(base);
     }
 

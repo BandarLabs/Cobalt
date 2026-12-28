@@ -244,7 +244,7 @@ fn a_finger_on_a_card_asks_for_it_and_a_finger_elsewhere_puts_the_list_away() {
                 at,
             )
             .expect("a tap");
-        state.touched(events)
+        state.touched(events, at)
     };
     assert!(tap(&mut state, todo.x + 20, todo.y - 100).is_empty());
     assert_eq!(state.navigation, ["todo"]);
@@ -412,7 +412,7 @@ fn finger_down(state: &mut AppState, (x, y): (u32, u32)) -> Vec<Message> {
         .input
         .touch(&format!("3 47 0;3 57 1;3 53 {x};3 54 {y};0 0 0"), &POSE, at)
         .expect("a finger down");
-    state.touched(events)
+    state.touched(events, at)
 }
 
 /// That finger lifting where it landed. Returns how many events of it were
@@ -423,7 +423,7 @@ fn finger_up(state: &mut AppState) -> (usize, Vec<Message>) {
         .input
         .touch("3 57 -1;0 0 0", &POSE, at)
         .expect("a finger up");
-    (events.len(), state.touched(events))
+    (events.len(), state.touched(events, at))
 }
 
 fn raw_keys(state: &mut AppState, source: &str) -> Vec<KeyEvent> {

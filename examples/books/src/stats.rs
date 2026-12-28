@@ -129,15 +129,12 @@ impl Books {
         if places.len() > 5 {
             return None;
         }
+        if places.len() < 5 {
+            places.push(("shelf-audio", "Audio", Glyph::Headphones));
+        }
         let base = screen.nav_bar_marked(0, places);
         let attempt = |app: &mut Self, context: &mut Context, indices: &[usize]| {
             let mut page = base.clone();
-            let compact = indices.len() > columns && !more.is_empty();
-            let mut count_label = books_word(count);
-            if compact {
-                count_label.push_str("     ");
-                count_label.push_str(&more.join("     "));
-            }
             if !indices.is_empty() {
                 page = page
                     .section_with_value(
@@ -146,14 +143,24 @@ impl Books {
                         } else {
                             "Start reading"
                         },
-                        count_label,
+                        books_word(count),
                     )
                     .tile_grid(TileShape::Portrait, app.tiles(context, indices));
             }
-            if !compact && !more.is_empty() {
-                page = page
-                    .fill()
-                    .section_with_value("Also on this device", more.join("     "));
+            // With a single book, show the reader's actual place and marks
+            // instead of repeating its cover in a second shelf.
+            if indices.is_empty() && current.is_some() {
+                page = page.spacer(Space::Medium).rows([(
+                    "reading-summary",
+                    "Reading stats",
+                    app.marks_summary(),
+                    Glyph::Chart,
+                )]);
+            }
+            if !more.is_empty() {
+                // Secondary text can wrap. A section value is clipped to a
+                // fraction of the screen even when the rest of it is empty.
+                page = page.fill().secondary(more.join("     "));
             }
             let result = page.build();
             (!result
@@ -235,9 +242,24 @@ impl Books {
         summary.summary(base).build()
     }
 
+    fn marks_summary(&self) -> String {
+        let stats = self.stats();
+        let count = |n, label| format!("{n} {label}{}", if n == 1 { "" } else { "s" });
+        [
+            count(stats.bookmarks, "bookmark"),
+            count(stats.highlights, "highlight"),
+            count(stats.notes, "note"),
+        ]
+        .join(" · ")
+    }
+
     pub(super) fn stats_action(&mut self, context: &mut Context, action: ActionId) -> bool {
         match self.view {
-            View::Home if action == action_id("stats") => self.view = View::Stats,
+            View::Home
+                if action == action_id("stats") || action == action_id("reading-summary") =>
+            {
+                self.view = View::Stats;
+            }
             View::Stats if action == action_id("share-stats") => {
                 self.stats_export = self.stats().image();
                 self.view = View::Share;

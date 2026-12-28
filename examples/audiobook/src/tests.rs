@@ -1260,3 +1260,22 @@ fn player_artwork_keeps_its_colour_only_on_colour_panels() {
     assert!(bw.colour().is_none());
     assert_eq!(bw.grey(), colour.grey());
 }
+
+#[test]
+fn arrival_opens_only_the_requested_listed_book() {
+    let mut app = Audiobook::default();
+    let mut context = Context::default();
+    let book = entry("0/Audiobooks/Seaside.mp3", "Seaside", 1, 1, 1024);
+    for id in ["0/Other.mp3", &book.id] {
+        app.on_open_document(&mut context, id.to_owned());
+        app.on_device_result(
+            &mut context,
+            kobo_sdk::DeviceRequest::ListAudio,
+            kobo_sdk::DeviceResult::AudioLibrary {
+                entries: vec![book.clone()],
+                truncated: false,
+            },
+        );
+        assert_eq!(app.playing.as_deref(), (id == book.id).then_some(id));
+    }
+}

@@ -343,6 +343,13 @@ pub(crate) struct Selector {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Pseudo {
     None,
+    DetailsContent,
+    DetailsBefore,
+    DetailsAfter,
+    DetailsFirstLetter,
+    DetailsFirstLine,
+    FirstLetter,
+    FirstLine,
     Before,
     After,
 }
@@ -355,6 +362,7 @@ enum Relation {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Visibility {
+    Block,
     Hidden,
     Visible,
 }
@@ -373,15 +381,26 @@ pub(super) struct Styles {
     rules: Vec<Rule>,
 }
 impl Styles {
-    pub fn from_dom(nodes: &[Node]) -> Self {
+    pub fn from_dom(nodes: &[Node], media: Option<crate::MediaContext>) -> Self {
         let mut styles = Self::default();
         let mut bytes = 0;
         let mut sheets = 0;
-        for node in nodes {
+        for (handle, node) in nodes.iter().enumerate() {
             let Data::Element { name, .. } = &node.data else {
                 continue;
             };
             if &*name.local != "style" || sheets >= MAX_SHEETS || bytes >= MAX_BYTES {
+                continue;
+            }
+            // Reader is a screen. Do not apply a separate print stylesheet
+            // or a conditional sheet whose query we cannot evaluate here.
+            if attribute(nodes, handle, "media").is_some_and(|media| {
+                !media.trim().is_empty()
+                    && !media.split(',').any(|query| {
+                        let query = query.trim();
+                        query.eq_ignore_ascii_case("screen") || query.eq_ignore_ascii_case("all")
+                    })
+            }) {
                 continue;
             }
             sheets += 1;
@@ -397,11 +416,11 @@ impl Styles {
                 .find(|&n| text.is_char_boundary(n))
                 .unwrap_or(0);
             bytes += kept;
-            styles.add_sheet(&text[..kept]);
+            styles.add_sheet(&text[..kept], media, 0);
         }
         styles
     }
-    fn add_sheet(&mut self, text: &str) {
+    fn add_sheet(&mut self, text: &str, media: Option<crate::MediaContext>, nesting: u8) {
         let clean = strip_comments(text);
         let input = clean.as_bytes();
         let mut cursor = 0;
@@ -428,8 +447,20 @@ impl Styles {
             if depth != 0 {
                 break;
             }
-            // Skip whole @media/@supports/@font-face blocks. Their inner rules
-            // cannot leak into the unconditional cascade.
+            // Unknown screen conditions and unrelated at-rules stay out
+            // of the cascade. Bound recursion even for deeply nested CSS.
+            if let Some(query) = header.strip_prefix("@media") {
+                if media.is_some()
+                    && nesting < 4
+                    && matches!(
+                        crate::media_query::evaluate(query.trim(), media),
+                        crate::style_syntax::MediaFit::Screen
+                    )
+                {
+                    self.add_sheet(&clean[body_begin..cursor - 1], media, nesting + 1);
+                }
+                continue;
+            }
             if header.starts_with('@') || clean[body_begin..cursor - 1].contains(['{', '}']) {
                 continue;
             }
@@ -453,6 +484,14 @@ impl Styles {
         }
     }
     pub fn hidden(&self, nodes: &[Node], handle: Handle) -> bool {
+        self.visibility(nodes, handle) == Some(Visibility::Hidden)
+    }
+
+    pub fn is_block(&self, nodes: &[Node], handle: Handle) -> bool {
+        self.visibility(nodes, handle) == Some(Visibility::Block)
+    }
+
+    fn visibility(&self, nodes: &[Node], handle: Handle) -> Option<Visibility> {
         let inline = attribute(nodes, handle, "style").and_then(display);
         let mut chosen: Option<RankedVisibility> = None;
         for rule in &self.rules {
@@ -472,7 +511,7 @@ impl Styles {
                 chosen = Some((rank.0, rank.1, rank.2, value));
             }
         }
-        matches!(chosen, Some((_, _, _, Visibility::Hidden)))
+        chosen.map(|(_, _, _, v)| v)
     }
 }
 pub(crate) fn strip_comments(input: &str) -> String {
@@ -502,9 +541,8 @@ fn display(input: &str) -> Option<(Visibility, bool)> {
         let body = lower.strip_suffix("!important").unwrap_or(&lower).trim();
         let parsed = match body {
             "none" => Some(Visibility::Hidden),
-            "block" | "inline" | "inline-block" | "list-item" | "flex" | "grid" | "table" => {
-                Some(Visibility::Visible)
-            }
+            "block" | "list-item" | "flex" | "grid" | "table" => Some(Visibility::Block),
+            "inline" | "inline-block" => Some(Visibility::Visible),
             _ => None,
         };
         if let Some(parsed) = parsed {
@@ -522,7 +560,9 @@ pub(crate) fn referenced_attribute_names(css: &str) -> std::collections::BTreeSe
     // Selector-level references: every attribute selector the parser accepts. The text is folded
     // first because attribute names and selectors are ASCII case-insensitive in an HTML document,
     // and only names are read here.
-    let folded = css.to_ascii_lowercase();
+    // Use the same identifier decoding as Page. A dropped attribute
+    // referenced through a CSS escape cannot be treated as inert.
+    let folded = crate::style_tree::page_css::tokens(css).to_ascii_lowercase();
     // Preludes only: text at brace depth 0, from the last closing brace (or the start) to the next
     // opening brace. Anything inside a block is a declaration, not a selector.
     let bytes = folded.as_bytes();
@@ -575,12 +615,13 @@ pub(crate) fn referenced_attribute_names(css: &str) -> std::collections::BTreeSe
         }
     }
     // Value-level references: `content: attr(<name>)` reads the attribute too.
-    let lower = css.to_ascii_lowercase();
+    let lower = folded;
     let mut at = 0;
     while let Some(found) = lower[at..].find("attr(") {
         let start = at + found + 5;
         let end = lower[start..].find(')').map_or(lower.len(), |e| start + e);
         let name = lower[start..end]
+            .trim_start()
             .split(|c: char| c == ',' || c.is_ascii_whitespace())
             .next()
             .unwrap_or("")
@@ -972,7 +1013,7 @@ fn single_class_only(s: &Simple) -> bool {
     plain.classes.clone_from(&s.classes);
     *s == plain
 }
-fn self_class_selector(class: String) -> Option<Selector> {
+pub(crate) fn self_class_selector(class: String) -> Option<Selector> {
     let mut arg = simple(".x")?;
     arg.ext = true;
     arg.classes = vec![class];
@@ -3968,6 +4009,18 @@ mod tests {
         assert!(!text.contains("TOC"));
         assert!(text.contains("Visible"));
     }
+    #[test]
+    fn reader_does_not_apply_a_print_sheet_to_the_screen() {
+        let text = visible(
+            "<style media='print'>.normal{display:none}</style>\
+            <style media='print, SCREEN'>.paper{display:none!important}\
+            @media print{.paper{display:block!important}}</style>\
+            <p class='normal'>Story</p><p class='paper'>Duplicate</p>",
+        );
+        assert!(text.contains("Story"));
+        assert!(!text.contains("Duplicate"));
+    }
+
     #[test]
     fn at_rule_blocks_do_not_leak_declarations_outside_their_condition() {
         let text = visible("<style>@media print { .article {display:none} } @supports (display:grid) { .article {display:none} } .other {display:none}</style><p class=article>Article</p><p class=other>Other</p>");

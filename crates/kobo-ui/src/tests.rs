@@ -539,6 +539,9 @@ fn reading_margins_and_shelf_columns_fit_the_effective_panel_scale() {
     let clara = DisplayMetrics::for_panel(1072, 1448, 300, TextScale::Default);
     let libra = DisplayMetrics::for_panel(1264, 1680, 300, TextScale::Default);
     assert_eq!(clara.page_gutter(Face::Reading), 71);
+    assert_eq!(clara.epub_page_area(false).width, 1072 - 2 * 53);
+    let wide = DisplayMetrics::for_panel(1680, 1264, 300, TextScale::Default);
+    assert!((wide.epub_page_area(false).width - wide.readable_width()).abs() <= 1);
     assert_eq!(clara.book_page_area(false).width, 1072 - 2 * 71);
     assert_eq!(
         clara.prose_area_in(false, false, Face::Reading).width,
@@ -1050,6 +1053,30 @@ fn button_hit_testing_respects_touch_target() {
         Some(ActionId(2))
     );
     assert_eq!(screen.hit_test(0, 0), None);
+}
+
+#[test]
+fn outlining_preserves_the_target_and_disabled_state() {
+    let button = |state, emphasis| {
+        Screen::new(
+            7,
+            vec![Node::Button {
+                id: NodeId(1),
+                action: ActionId(2),
+                label: "Keep".into(),
+                state,
+                emphasis,
+            }],
+        )
+    };
+    let plain = button(ControlState::Enabled, Emphasis::Normal);
+    let outlined = button(ControlState::Enabled, Emphasis::Outlined);
+    let disabled = button(ControlState::Disabled, Emphasis::Outlined);
+    let rect = plain.layout().nodes[0].rect;
+    assert_eq!(outlined.layout().nodes[0].rect, rect);
+    assert_eq!(disabled.layout().nodes[0].rect, rect);
+    assert_eq!(outlined.hit_test(rect.x + 1, rect.y + 1), Some(ActionId(2)));
+    assert_eq!(disabled.hit_test(rect.x + 1, rect.y + 1), None);
 }
 
 #[test]

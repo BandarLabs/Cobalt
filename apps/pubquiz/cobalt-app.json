@@ -4,8 +4,8 @@
   "short_label": "Pub Quiz",
   "summary": "Play offline solo or pass-around trivia rounds.",
   "page_description": "Offline trivia rounds for one reader or a table passing one Kobo between players.",
-  "version": "0.1.23",
-  "release_notes": "A shorter New game heading leaves more room for the game choices.",
+  "version": "0.1.24",
+  "release_notes": "Choose solo play from an outlined control.",
   "glyph": "question",
   "capabilities": [
     "network"

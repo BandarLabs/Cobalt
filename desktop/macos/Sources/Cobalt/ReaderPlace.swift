@@ -470,10 +470,10 @@ struct SavedReaders: View {
     private func status(of link: SavedLink) -> String? {
         if link.volume != nil { return "Connected via USB" }
         switch store.reader.onWifi[link.name] {
-        case .looking: return "Scanning Wi-Fi…"
-        case .at(_, _, true): return "Connected via USB"
-        case .at(let address, _, false): return "On Wi-Fi at \(address)"
-        case .missing: return "Not found on this Wi-Fi"
+        case .looking: return "Looking for your Kobo…"
+        case .at(_, _, .cable): return "Connected via USB"
+        case .at(let address, _, let route): return "On \(route.name) at \(address)"
+        case .missing: return "Offline"
         case nil: return nil
         }
     }
@@ -596,9 +596,11 @@ extension Questions {
         let (alert, field) = renaming(name)
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         alert.beginSheetModal(for: window) { response in
-            let new = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard response == .alertFirstButtonReturn, !new.isEmpty, new != name else { return }
-            Task { await store.rename(saved: name, to: new) }
+            Task { @MainActor in
+                let new = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard response == .alertFirstButtonReturn, !new.isEmpty, new != name else { return }
+                await store.rename(saved: name, to: new)
+            }
         }
     }
 

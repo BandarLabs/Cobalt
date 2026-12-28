@@ -680,6 +680,41 @@ enum Scenarios {
         return panel("tool-" + name, app, reads: ["apps": ok(["cobalt_version": "0.3.74", "apps": apps])])
     }
 
+    private static func mirror(
+        _ name: String, _ state: MirrorState, never: [String] = [],
+        ocr: OcrModel = OcrModel(here: false, percent: 0, megabytes: 658), fetching: Bool = false
+    ) -> Scenario {
+        var scenario = tool("mirror-" + name, .mirror)
+        let before = scenario.act
+        scenario.act = { store, desk in
+            desk.mirroring.pretend(state, never: never, ocr: ocr, fetching: fetching)
+            await before?(store, desk)
+        }
+        return scenario
+    }
+
+    private static var reading: MirrorState {
+        var state = MirrorState()
+        state.on = true
+        state.open = true
+        state.title = "Common kingfisher"
+        state.source = "en.wikipedia.org"
+        return state
+    }
+
+    private static var waiting: MirrorState {
+        var state = MirrorState()
+        state.on = true
+        return state
+    }
+
+    private static var unpermitted: MirrorState {
+        var state = waiting
+        state.mayRead = false
+        state.mayPicture = false
+        return state
+    }
+
     private static func panel(_ name: String, _ app: PanelApp, reads more: [String: StandIn.Reply] = [:], routes extra: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
         Scenario(
             name: name,
@@ -830,9 +865,16 @@ enum Scenarios {
                 await store.openPaperterm()
                 await store.tick()
             },
+            mirror("off", MirrorState()),
+            mirror("reading", reading, never: ["com.apple.MobileSMS", "com.apple.mail"]),
+            mirror("waiting", waiting),
+            mirror("downloading", reading, ocr: OcrModel(here: false, percent: 43, megabytes: 658), fetching: true),
+            mirror("ocr", reading, ocr: OcrModel(here: true, percent: 100, megabytes: 658)),
+            mirror("permissions", unpermitted),
             tool("sidekick", .sidekick),
             tool("deck", .deck),
             tool("fieldbook", .fieldbook),
+            tool("stash", .stash),
             tool("nonograms", .nonograms),
             tool("needles", .needles),
             tool("feeds", .feeds),
@@ -1098,11 +1140,15 @@ enum Scenarios {
         )
     }
 
-    private static func savedClara(_ name: String, online: Bool?, cable: Bool = false) -> Scenario {
+    private static func savedClara(_ name: String, online: Bool?, route: ReaderRoute = .wifi) -> Scenario {
         let saved: [[String: Any]] = [["name": "Clara BW", "volume": NSNull()]]
         var found = onWifi("Clara BW", at: online == true ? "192.168.1.23" : nil,
-                           battery: online == true ? ["percent": 82, "charging": cable] : nil)
-        if cable { found["via"] = "cable"; found["address"] = "cable" }
+                           battery: online == true ? ["percent": 82, "charging": route == .cable] : nil)
+        if online == true {
+            found["via"] = route.rawValue
+            if route == .cable { found["address"] = "cable" }
+            if route == .tailscale { found["address"] = "100.88.1.4" }
+        }
         return Scenario(name: name, routes: [
             "GET /api/state": state(saved: saved),
             "POST /api/readers/find": online == nil ? .silence : ok(["found": [found], "saved": saved]),
@@ -1129,7 +1175,8 @@ enum Scenarios {
             Scenario(name: "path-link", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: [])]),
             Scenario(name: "path-link-plan", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: []), "GET /api/plan": installPlan], act: { store, _ in await store.openPlan(undo: false) }),
             savedClara("reader-clara-online", online: true),
-            savedClara("reader-clara-usb", online: true, cable: true),
+            savedClara("reader-clara-usb", online: true, route: .cable),
+            savedClara("reader-clara-tailscale", online: true, route: .tailscale),
             savedClara("reader-clara-offline", online: false),
             savedClara("reader-clara-scanning", online: nil),
             Scenario(name: "reader-none-with-saved", routes: ["GET /api/state": state(saved: twoSaved), "POST /api/readers/find": ok(["found": [onWifi("kobo"), onWifi("study")], "saved": twoSaved])], act: { store, _ in await store.lookForSavedReaders() }),

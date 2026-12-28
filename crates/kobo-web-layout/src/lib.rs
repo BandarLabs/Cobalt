@@ -13,6 +13,7 @@
 //! header repeated. A heading is never left alone at the foot of a page.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use kobo_sdk::{DisplayMetrics, Screen, ScreenBuilder};
 use kobo_ui::{
@@ -37,6 +38,13 @@ pub const PICTURE_MIN_SIDE: u32 = 48;
 /// packing loop run without end.
 pub const MAX_PAGES: usize = 2_000;
 
+/// The most buttons in one piece, so that a long bar of them can be cut
+/// between two pages.
+const MAX_BUTTONS_PER_PIECE: usize = 6;
+
+/// The most letters a button of a page has and still gets a line around it.
+const MAX_BUTTON_CHARS: usize = 40;
+
 /// Inline links one piece of prose may carry. The toolkit draws at most this
 /// many in a paragraph, so a paragraph with more is carried as several pieces
 /// rather than having its later links silently lose their targets.
@@ -57,9 +65,19 @@ pub fn link_of(action: &str) -> Option<usize> {
     action.strip_prefix("link-")?.parse().ok()
 }
 
+/// A formula occupies one indivisible text range. The browser can supply
+/// typeset ink before pagination, leaving the original text for fallback.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Formula {
+    pub tex: Arc<str>,
+    pub ink: Option<(TilePicture, Arc<[u8]>)>,
+}
+
 /// A stretch of prose in one style.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Run {
+    pub formula: Option<Arc<Formula>>,
+    pub quote_depth: u8,
     pub text: String,
     pub code: bool,
     pub foreground: Option<[u8; 3]>,
@@ -105,7 +123,10 @@ pub enum Piece {
     Form {
         index: usize,
         label: String,
+        look: Look,
     },
+    /// Buttons of the page that stand next to each other.
+    Buttons(Vec<PageButton>),
     /// Something in the page that is described rather than shown.
     Note(String),
     Rule,
@@ -114,10 +135,27 @@ pub enum Piece {
     /// arrives, so nothing on the page moves when it does; its description
     /// follows as its own piece.
     Picture {
+        framed: bool,
         image: usize,
+        link: Option<usize>,
         width: u32,
         height: u32,
     },
+}
+
+/// A button of the page: the link it is, and its words.
+pub type PageButton = (usize, String);
+
+/// How a form, or a field that stands alone, looks on the page.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum Look {
+    /// A button that opens the form's own screen.
+    #[default]
+    Button,
+    /// A box to write or choose in, with what is in it now.
+    Entry(String),
+    /// A box to tick beside its words.
+    Tick(bool),
 }
 
 /// The handle an image's picture is sent to the runtime under.
@@ -134,6 +172,15 @@ impl Piece {
     /// Links this piece makes tappable in the text, in reading order.
     #[must_use]
     pub fn links(&self) -> Vec<usize> {
+        if let Self::Picture {
+            link: Some(index), ..
+        } = self
+        {
+            return vec![*index];
+        }
+        if let Self::Buttons(buttons) = self {
+            return buttons.iter().map(|(link, _)| *link).collect();
+        }
         let mut out: Vec<usize> = Vec::new();
         if let Self::Prose(runs) = self {
             for link in runs.iter().filter_map(|run| run.link) {
@@ -437,17 +484,109 @@ fn append_at_reading_scale(
             ),
             Piece::Table { rows, .. } => browser_table(builder, rows, metrics),
             Piece::Note(text) => builder.secondary(text),
-            Piece::Form { index, label } => builder.button(format!("form-{index}"), label),
+            Piece::Form { index, label, look } => control(builder, *index, label, look),
+            Piece::Buttons(buttons) => page_buttons(builder, buttons, metrics),
             Piece::Rule => builder.divider(),
             Piece::Picture {
+                framed,
                 image,
+                link,
                 width,
                 height,
-            } => builder.picture(
-                TilePicture::new(picture_handle(*image), *width, *height),
-                PICTURE_MAX_MM,
-            ),
+            } => {
+                let tile = TilePicture::new(picture_handle(*image), *width, *height);
+                let photo = if *framed {
+                    builder.picture(tile, PICTURE_MAX_MM)
+                } else {
+                    builder.unframed_picture(tile, PICTURE_MAX_MM)
+                };
+                if let Some(index) = link {
+                    photo.picture_links(vec![kobo_sdk::PictureLink {
+                        action: kobo_sdk::action_id(&link_action(*index)),
+                        x: 0,
+                        y: 0,
+                        width: *width,
+                        height: *height,
+                    }])
+                } else {
+                    photo
+                }
+            }
         };
+    }
+    builder
+}
+
+/// A form or a field of the page, drawn as what it is.
+fn control(builder: ScreenBuilder, index: usize, label: &str, look: &Look) -> ScreenBuilder {
+    let name = format!("form-{index}");
+    match look {
+        Look::Button => builder.outlined_button(name, label),
+        // The box says what it is for until there is something in it, and
+        // from then on its name stands above it.
+        Look::Entry(value) if value.is_empty() => builder.field(name, "", label),
+        Look::Entry(value) => builder.field(name, value, label).field_label(label),
+        Look::Tick(on) => builder.checked_rows([(
+            name,
+            label,
+            "",
+            kobo_ui::RowLead::Icon(kobo_ui::Glyph::Check),
+            if *on {
+                kobo_ui::RowState::Checked
+            } else {
+                kobo_ui::RowState::Unchecked
+            },
+        )]),
+    }
+}
+
+/// Buttons as wide as their words, as many beside each other as fit.
+fn page_buttons(
+    mut builder: ScreenBuilder,
+    buttons: &[PageButton],
+    metrics: &DisplayMetrics,
+) -> ScreenBuilder {
+    let room = metrics.content_width().min(metrics.control_width());
+    let gap = metrics.space(Space::Small);
+    let padding = metrics.tenth_mm(kobo_ui::BUTTON_HORIZONTAL_PADDING_TENTH_MM);
+    let wide = |label: &str| {
+        kobo_ui::measure_text(label, FontSize::Body)
+            .0
+            .saturating_add(padding.saturating_mul(2))
+            .max(metrics.touch_target_default().saturating_mul(3) / 2)
+            .min(room)
+    };
+    let mut at = 0;
+    while at < buttons.len() {
+        let mut used = wide(&buttons[at].1);
+        let mut end = at + 1;
+        while end < buttons.len() && end - at < kobo_ui::MAX_BAND_SLOTS {
+            let with = used
+                .saturating_add(gap)
+                .saturating_add(wide(&buttons[end].1));
+            if with > room {
+                break;
+            }
+            used = with;
+            end += 1;
+        }
+        let row = &buttons[at..end];
+        builder = if row.len() == 1 && used == room {
+            builder.outlined_button(link_action(row[0].0), &row[0].1)
+        } else {
+            builder.band(
+                BandAlign::Middle,
+                row.iter().map(|(link, label)| {
+                    // Rounded up, or the last letter would go to a second line.
+                    let tenths = wide(label).saturating_mul(254) / metrics.pixels_per_inch + 1;
+                    let width = SlotWidth::Fixed(u16::try_from(tenths).unwrap_or(u16::MAX));
+                    (width, move |slot: ScreenBuilder| {
+                        slot.outlined_button(link_action(*link), label)
+                    })
+                }),
+            )
+        };
+        at = end;
     }
     builder
 }
@@ -510,12 +649,21 @@ fn prose(builder: ScreenBuilder, runs: &[Run]) -> ScreenBuilder {
     let mut text = String::new();
     let mut spans = Vec::new();
     let mut links: Vec<(String, usize, usize)> = Vec::new();
+    let mut formulae = Vec::new();
     for run in runs {
         let start = text.len();
         text.push_str(&run.text);
         let end = text.len();
         if start == end {
             continue;
+        }
+        if let Some((tile, _)) = run.formula.as_ref().and_then(|f| f.ink.as_ref()) {
+            formulae.push(kobo_ui::InlineFormula {
+                start,
+                end,
+                handle: tile.handle,
+                source: tile.source,
+            });
         }
         if run.code
             || run.strong
@@ -547,7 +695,16 @@ fn prose(builder: ScreenBuilder, runs: &[Run]) -> ScreenBuilder {
         }
     }
     spans.truncate(kobo_ui::MAX_RICH_TEXT_SPANS);
-    if spans.is_empty() && links.is_empty() {
+    let depth = runs.first().map_or(0, |r| r.quote_depth);
+    if !formulae.is_empty() || depth > 0 {
+        let presentation = ParagraphPresentation {
+            start_indent_em: u16::from(depth) * 100,
+            ..Default::default()
+        };
+        builder
+            .rich_text_linking(text, spans, presentation, links)
+            .with_formulae(formulae)
+    } else if spans.is_empty() && links.is_empty() {
         builder.text(text)
     } else if spans.is_empty() {
         builder.text_linking(text, links)
@@ -559,7 +716,10 @@ fn prose(builder: ScreenBuilder, runs: &[Run]) -> ScreenBuilder {
 /// Flattens a document into pieces, with each anchor's piece index.
 #[must_use]
 pub fn pieces(document: &Document) -> (Vec<Piece>, Vec<(String, usize)>) {
-    let mut flat = Flattener::default();
+    let mut flat = Flattener {
+        links: &document.links,
+        ..Flattener::default()
+    };
     if let Some(note) = warnings_note(&document.warnings) {
         flat.out.push(Piece::Note(note));
     }
@@ -635,7 +795,8 @@ fn warnings_note(warnings: &[Warning]) -> Option<String> {
 }
 
 #[derive(Default)]
-struct Flattener {
+struct Flattener<'a> {
+    links: &'a [kobo_web_document::Link],
     out: Vec<Piece>,
     anchors: Vec<(String, usize)>,
     /// Images met so far, which is the next image's index in
@@ -651,7 +812,7 @@ struct Style {
     link: Option<usize>,
 }
 
-impl Flattener {
+impl Flattener<'_> {
     fn anchor(&mut self, anchor: Option<&String>) {
         if let Some(anchor) = anchor {
             self.anchors.push((anchor.clone(), self.out.len()));
@@ -672,8 +833,21 @@ impl Flattener {
                 content,
                 anchor,
             } => {
-                self.anchor(anchor.as_ref());
                 let text = plain(content);
+                // Responsive and accessibility copies of the page title
+                // can become adjacent in Reader. Retain both destinations
+                // and never discard a heading with its own link.
+                if *level == 1
+                    && links_in(content).is_empty()
+                    && matches!(self.out.last(), Some(Piece::Heading { level: 1, text: prior, links, .. })
+                        if links.is_empty() && prior == text.trim())
+                {
+                    if let Some(id) = anchor {
+                        self.anchors.push((id.clone(), self.out.len() - 1));
+                    }
+                    return;
+                }
+                self.anchor(anchor.as_ref());
                 if !text.trim().is_empty() {
                     self.out.push(Piece::Heading {
                         level: (*level).clamp(1, 6),
@@ -739,17 +913,63 @@ impl Flattener {
             Block::Image(image) => {
                 let index = self.images;
                 self.images = self.images.saturating_add(1);
-                if let (Some(width), Some(height)) = (image.width, image.height) {
+                // Reserve space for content photos whose dimensions normally
+                // come from CSS. Keep icons, unknown endpoints and spacers out
+                // of the automatic picture fetch path.
+                let size = image.width.zip(image.height).or_else(|| {
+                    let path = image.src.path().to_ascii_lowercase();
+                    let photo = |path: &str| {
+                        [".jpeg", ".jpg", ".png", ".webp"]
+                            .iter()
+                            .any(|ext| path.ends_with(ext))
+                    };
+                    // An image linking to a larger copy is still content.
+                    // Do not enlarge unsized buttons leading to other pages.
+                    let button = image.link.is_some_and(|id| {
+                        self.links
+                            .get(id)
+                            .is_none_or(|link| !photo(&link.target.path().to_ascii_lowercase()))
+                    });
+                    if !photo(&path)
+                        || button
+                        || image.width.is_some_and(|x| x < 240)
+                        || image.height.is_some_and(|y| y < 135)
+                        || ["icon", "avatar", "logo", "badge", "sprite", "pixel"]
+                            .iter()
+                            .any(|word| path.contains(word))
+                    {
+                        return None;
+                    }
+                    let width = image.width.unwrap_or(800);
+                    Some((width, image.height.unwrap_or(width.saturating_mul(9) / 16)))
+                });
+                if let Some((width, height)) = size {
                     if width >= PICTURE_MIN_SIDE && height >= PICTURE_MIN_SIDE {
                         self.out.push(Piece::Picture {
+                            framed: !matches!(
+                                image.local,
+                                Some(kobo_web_document::LocalPicture::Formula(_))
+                            ),
                             image: index,
+                            link: image.link,
                             width,
                             height,
                         });
-                        if image.link.is_none() && image.alt.trim().is_empty() {
+                        if matches!(image.local, Some(kobo_web_document::LocalPicture::Strip(_)))
+                            || (image.link.is_none() && image.alt.trim().is_empty())
+                        {
                             return;
                         }
                     }
+                }
+                // Tiny inline favicons are decorative. Do not turn each
+                // one into a separate line between a title and its snippet.
+                if image.link.is_none()
+                    && image.alt.trim().is_empty()
+                    && (image.width.is_some_and(|v| v < PICTURE_MIN_SIDE)
+                        || image.height.is_some_and(|v| v < PICTURE_MIN_SIDE))
+                {
+                    return;
                 }
                 let alt = drawable(image.alt.trim());
                 let label = if alt.is_empty() {
@@ -771,10 +991,8 @@ impl Flattener {
             Block::Form(form) => {
                 let index = self.forms;
                 self.forms += 1;
-                self.out.push(Piece::Form {
-                    index,
-                    label: form_note(form),
-                });
+                let (label, look) = form_look(form);
+                self.out.push(Piece::Form { index, label, look });
             }
             Block::Rule => self.out.push(Piece::Rule),
         }
@@ -793,7 +1011,7 @@ impl Flattener {
         if runs.iter().all(|run| run.text.trim().is_empty()) {
             return;
         }
-        if quote > 0 {
+        if quote > 0 && !runs.iter().any(|run| run.formula.is_some()) {
             let text: String = runs.iter().map(|run| run.text.as_str()).collect();
             let mut links: Vec<usize> = Vec::new();
             for link in runs.iter().filter_map(|run| run.link) {
@@ -809,9 +1027,52 @@ impl Flattener {
             });
             return;
         }
-        for chunk in split_links(runs) {
-            self.out.push(Piece::Prose(chunk));
+        for (runs, buttons) in self.apart_from_buttons(runs) {
+            for mut chunk in split_links(tidy(runs)) {
+                for run in &mut chunk {
+                    run.quote_depth = quote;
+                }
+                self.out.push(Piece::Prose(chunk));
+            }
+            for row in buttons.chunks(MAX_BUTTONS_PER_PIECE) {
+                self.out.push(Piece::Buttons(row.to_vec()));
+            }
         }
+    }
+
+    /// Takes the buttons out of a paragraph: what is written before some of
+    /// them, and those that then stand next to each other.
+    fn apart_from_buttons(&self, runs: Vec<Run>) -> Vec<(Vec<Run>, Vec<PageButton>)> {
+        let mut parts: Vec<(Vec<Run>, Vec<PageButton>)> = vec![Default::default()];
+        for run in runs {
+            let button = run
+                .link
+                .filter(|&at| self.links.get(at).is_some_and(is_drawn_as_button));
+            let Some((words, buttons)) = parts.last_mut() else {
+                break;
+            };
+            match button {
+                Some(link) => match buttons.last_mut() {
+                    Some((last, label)) if *last == link => label.push_str(&run.text),
+                    _ => buttons.push((link, run.text)),
+                },
+                None if buttons.is_empty() => words.push(run),
+                // Space between two buttons is not a line of its own.
+                None if run.text.trim().is_empty() => {}
+                None => parts.push((vec![run], Vec::new())),
+            }
+        }
+        for (words, buttons) in &mut parts {
+            // The dot of a list item does not stand alone above its button.
+            if !buttons.is_empty() && words.iter().all(|run| run.text.trim() == "\u{2022}") {
+                words.clear();
+            }
+            for (_, label) in buttons.iter_mut() {
+                *label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            buttons.retain(|(_, label)| !label.is_empty());
+        }
+        parts
     }
 
     fn table(&mut self, table: &Table) {
@@ -870,6 +1131,68 @@ impl Flattener {
         if table.clipped {
             self.out.push(Piece::Note("Table cut short.".to_owned()));
         }
+    }
+}
+
+/// Whether a button of the page gets a line around it. One that holds a whole
+/// paragraph, as some pages have them, reads better as words.
+fn is_drawn_as_button(link: &kobo_web_document::Link) -> bool {
+    link.button && link.text.chars().count() <= MAX_BUTTON_CHARS
+}
+
+/// What a field is called and how it looks with what is in it now.
+fn field_look(field: &Field) -> (String, Look) {
+    let one_line = |value: &str| drawable(&value.split_whitespace().collect::<Vec<_>>().join(" "));
+    let (label, without, look) = match field {
+        Field::Text {
+            label,
+            value,
+            search,
+            ..
+        } => (
+            label,
+            if *search { "Search" } else { "Text" },
+            Look::Entry(one_line(value)),
+        ),
+        Field::TextArea { label, value, .. } => (label, "Text", Look::Entry(one_line(value))),
+        Field::Checkbox { label, checked, .. } => (label, "Checkbox", Look::Tick(*checked)),
+        Field::Select {
+            options,
+            chosen,
+            radio: true,
+            ..
+        } if options.len() == 1 => (&options[0].label, "Choose", Look::Tick(chosen.is_some())),
+        Field::Select {
+            label,
+            options,
+            chosen,
+            ..
+        } => {
+            let value = chosen
+                .and_then(|at| options.get(at))
+                .map_or("", |option| option.label.as_str());
+            (label, "Choose", Look::Entry(one_line(value)))
+        }
+        Field::Hidden { .. } | Field::Submit { .. } => return Default::default(),
+    };
+    let label = label.trim().trim_end_matches(':');
+    let label = if label.is_empty() { without } else { label };
+    (drawable(label), look)
+}
+
+/// What a form is called on the page and how it looks. One that asks for a
+/// single thing, as a search does, looks like the box it is.
+fn form_look(form: &Form) -> (String, Look) {
+    if form.stands_alone() {
+        return field_look(&form.fields[0]);
+    }
+    let mut asked = form
+        .fields
+        .iter()
+        .filter(|field| !matches!(field, Field::Hidden { .. } | Field::Submit { .. }));
+    match (asked.next(), asked.next()) {
+        (Some(field @ Field::Text { .. }), None) => field_look(field),
+        _ => (form_note(form), Look::Button),
     }
 }
 
@@ -933,6 +1256,17 @@ const REPLACEMENT: &str = "\u{fffd}";
 fn inline_runs(content: &[Inline], style: Style, out: &mut Vec<Run>) {
     for inline in content {
         match inline {
+            Inline::Formula { text, tex } => out.push(Run {
+                text: drawable(text),
+                formula: Some(Arc::new(Formula {
+                    tex: tex.clone(),
+                    ink: None,
+                })),
+                strong: style.strong,
+                emphasis: style.emphasis,
+                link: style.link,
+                ..Run::default()
+            }),
             Inline::Text(text) | Inline::Code(text) => out.push(Run {
                 text: drawable(text),
                 code: matches!(inline, Inline::Code(_)),
@@ -941,6 +1275,7 @@ fn inline_runs(content: &[Inline], style: Style, out: &mut Vec<Run>) {
                 strong: style.strong,
                 emphasis: style.emphasis,
                 link: style.link,
+                ..Run::default()
             }),
             Inline::ColouredText {
                 text,
@@ -955,6 +1290,7 @@ fn inline_runs(content: &[Inline], style: Style, out: &mut Vec<Run>) {
                 strong: style.strong,
                 emphasis: style.emphasis,
                 link: style.link,
+                ..Run::default()
             }),
             Inline::Emphasis(inner) => inline_runs(
                 inner,
@@ -1018,7 +1354,9 @@ fn tidy(runs: Vec<Run>) -> Vec<Run> {
         }
         match out.last_mut() {
             Some(last)
-                if last.code == run.code
+                if last.formula.is_none()
+                    && run.formula.is_none()
+                    && last.code == run.code
                     && last.strong == run.strong
                     && last.emphasis == run.emphasis
                     && last.link == run.link
@@ -1040,21 +1378,29 @@ fn tidy(runs: Vec<Run>) -> Vec<Run> {
     out
 }
 
-/// Cuts a paragraph so no piece carries more links than the toolkit draws.
+/// Split before exceeding the toolkit’s link or inline formula limits.
 fn split_links(runs: Vec<Run>) -> Vec<Vec<Run>> {
     let mut chunks = Vec::new();
     let mut chunk: Vec<Run> = Vec::new();
     let mut seen: Vec<usize> = Vec::new();
+    let mut formulae = 0;
     for run in runs {
+        if run.formula.is_some() && formulae == kobo_ui::MAX_INLINE_FORMULAE {
+            chunks.push(tidy(std::mem::take(&mut chunk)));
+            seen.clear();
+            formulae = 0;
+        }
         if let Some(link) = run.link {
             if seen.last() != Some(&link) {
                 if seen.len() == MAX_LINKS_PER_PIECE {
                     chunks.push(tidy(std::mem::take(&mut chunk)));
                     seen.clear();
+                    formulae = 0;
                 }
                 seen.push(link);
             }
         }
+        formulae += usize::from(run.formula.is_some());
         chunk.push(run);
     }
     if !chunk.is_empty() {
@@ -1180,6 +1526,40 @@ impl Paginator {
         &self.pages
     }
 
+    /// Begin a fresh layout near a distant target. Keep source indices so
+    /// history, headings and the scrollbar still refer to the whole document.
+    pub fn start_at(&mut self, place: usize) {
+        if self.pages.is_empty() {
+            let remove = place.min(self.queue.len().saturating_sub(1));
+            self.queue.drain(..remove);
+        }
+    }
+
+    #[must_use]
+    pub fn first_place(&self) -> usize {
+        self.starts
+            .first_key_value()
+            .map_or_else(|| self.queue.front().map_or(0, |(i, _)| *i), |(&i, _)| i)
+    }
+
+    #[must_use]
+    pub fn fragment_place(&self, fragment: &str) -> Option<usize> {
+        self.anchors
+            .iter()
+            .find(|(name, _)| name == fragment)
+            .map(|(_, place)| *place)
+    }
+
+    /// Last source piece, even before layout has reached the end. A
+    /// scrollbar can target the document without paginating it up front.
+    #[must_use]
+    pub fn last_place(&self) -> usize {
+        self.queue.back().map_or_else(
+            || self.starts.last_key_value().map_or(0, |(&i, _)| i),
+            |(i, _)| *i,
+        )
+    }
+
     /// Whether every page has been made.
     #[must_use]
     pub fn done(&self) -> bool {
@@ -1236,6 +1616,19 @@ impl Paginator {
             let Some((origin, piece)) = self.queue.pop_front() else {
                 break 'fill;
             };
+            // A picture's fallback text is hidden after a successful
+            // decode. Keep the pair on one page when possible so the
+            // description cannot reappear after the next page turn.
+            if page.len() > 1
+                && matches!(page.last(), Some(Piece::Picture { link: None, .. }))
+                && matches!(&piece, Piece::Note(text) if text.starts_with("Image: "))
+            {
+                if let (Some(picture), Some(from)) = (page.pop(), origins.pop()) {
+                    self.queue.push_front((origin, piece));
+                    self.queue.push_front((from, picture));
+                    break 'fill;
+                }
+            }
             // Does not fit whole. Take as much of it as fits here.
             if let Some((head, tail)) = cut(&page, &piece, fits) {
                 page.push(head);
@@ -1349,6 +1742,9 @@ fn probe_end(piece: &Piece) -> Option<usize> {
             let mut start = 0;
             for run in runs {
                 if start + run.text.len() > PROBE_BYTES {
+                    if run.formula.is_some() {
+                        return (start != 0).then_some(start);
+                    }
                     return Some(start + boundary(&run.text, PROBE_BYTES - start));
                 }
                 start += run.text.len();
@@ -1466,6 +1862,34 @@ fn text_of(piece: &Piece) -> Option<String> {
     }
 }
 
+// Both word and emergency character breaks must respect the same atomic
+// ranges as the toolkit. The sorted break candidates need just one pass.
+fn outside_formulae(piece: &Piece, mut points: Vec<usize>) -> Vec<usize> {
+    let Piece::Prose(runs) = piece else {
+        return points;
+    };
+    if !runs.iter().any(|r| r.formula.is_some()) {
+        return points;
+    }
+    let mut start = 0;
+    let mut ranges = runs
+        .iter()
+        .filter_map(|run| {
+            let end = start + run.text.len();
+            let range = start..end;
+            start = end;
+            run.formula.as_ref().map(|_| range)
+        })
+        .peekable();
+    points.retain(|&at| {
+        while ranges.peek().is_some_and(|range| range.end <= at) {
+            ranges.next();
+        }
+        ranges.peek().is_none_or(|range| at <= range.start)
+    });
+    points
+}
+
 /// Places a piece may be cut, as offsets that leave both halves non-empty.
 /// For tables, an offset is a row count.
 fn cut_points(piece: &Piece) -> Vec<usize> {
@@ -1490,21 +1914,22 @@ fn cut_points(piece: &Piece) -> Vec<usize> {
                 }
                 previous_space = space;
             }
-            points
+            outside_formulae(piece, points)
         }
         _ => Vec::new(),
     }
 }
 
 fn char_points(piece: &Piece) -> Vec<usize> {
-    text_of(piece)
+    let points = text_of(piece)
         .map(|text| {
             text.char_indices()
                 .map(|(at, _)| at)
                 .filter(|&at| at > 0)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    outside_formulae(piece, points)
 }
 
 fn slice_spans(spans: &[RichTextSpan], start: usize, end: usize) -> Vec<RichTextSpan> {

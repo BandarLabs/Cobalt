@@ -28,7 +28,7 @@ expect-missing Starting
 # way back if it never takes the panel.
 tap-id settings
 wait-for Starting
-expect Changes the device's Wi-Fi and Bluetooth radios.
+expect Manages Wi-Fi and Bluetooth.
 shot launcher-starting-settings
 tap Back
 wait-for Cobalt

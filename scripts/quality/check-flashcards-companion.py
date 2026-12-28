@@ -93,7 +93,8 @@ def main():
         with zipfile.ZipFile(package) as archive:
             database_path.write_bytes(archive.read('collection.anki2'))
         with sqlite3.connect(database_path) as database:
-            database.execute('UPDATE notes SET id = id + 100000')
+            # The importer recognizes the same note by GUID even when its numeric ID changes.
+            database.execute("UPDATE notes SET id = id + 100000, guid = 'alt' || guid")
             database.execute('UPDATE cards SET id = id + 100000, nid = nid + 100000')
             database.execute('UPDATE revlog SET id = id + 100000, cid = cid + 100000')
             database.execute("UPDATE notes SET flds = replace(flds, 'What does a compass point toward?', 'What does a compass point toward?<img src=\"sample.png\">')")

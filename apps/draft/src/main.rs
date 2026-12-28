@@ -26,7 +26,7 @@ use kobo_sdk::keyboard::{Keyboard, Pressed, TextEntry, Typing};
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, DeviceRequest, DeviceResult, Glyph, Key, KeyPress,
     KoboApp, LandscapeTurn, Orientation, ParagraphPresentation, Position, RichTextSpan, Screen,
-    ScreenBuilder, StoreResult, TextPresentation, TextScale,
+    ScreenBuilder, StoreResult, TaskId, TaskOutcome, TextPresentation, TextScale,
 };
 use kobo_state::record::{self, Schema};
 use manuscript::{Edit, Manuscript};
@@ -193,9 +193,6 @@ struct Writing {
     shown: usize,
     /// The last page as it was last set, so drawing it again costs nothing.
     last: Page,
-    /// The count at the foot of the page. It moves when a paragraph ends
-    /// and when a page is turned, never under a sentence being typed.
-    counted: usize,
     /// How many pieces of this draft the store has been given.
     staged: usize,
     /// Whether the list of drafts has been saved with this draft in it.
@@ -379,7 +376,6 @@ impl Draft {
         paragraphs.push(&last);
         writing.last = writing.pages.lay_out(&paragraphs, &setter);
         writing.shown = writing.pages.count() - 1;
-        writing.counted = writing.words.words();
     }
 
     /// Follows a key at the end of the draft: sets the last pages again,
@@ -399,9 +395,6 @@ impl Draft {
         // A key pressed while reading back is a key pressed to write, so
         // the page being written comes back.
         writing.shown = writing.pages.count() - 1;
-        if edit == Edit::Paragraph || reading_back {
-            writing.counted = writing.words.words();
-        }
         if edit == Edit::Paragraph || (edit == Edit::Typed && word_ended) {
             self.save_point(context, edit == Edit::Paragraph);
         }
@@ -494,7 +487,6 @@ impl Draft {
             pages: Pages::default(),
             shown: 0,
             last: Page::new(),
-            counted: 0,
             staged,
             listed,
         });
@@ -901,7 +893,7 @@ impl Draft {
             .map(|writing| self.called(id, writing.words.title()))
             .or_else(|| self.shelf.get(id).map(|entry| entry.shown().to_owned()))
             .unwrap_or_default();
-        screen.confirm(
+        screen.confirm_loss(
             "Delete this draft?",
             title,
             (DELETE_YES, "Delete"),
@@ -984,7 +976,7 @@ impl Draft {
             screen = screen.rich_text(hint, dimmed(hint), ParagraphPresentation::PLAIN);
         }
         let line = if at_the_end {
-            word_count(writing.counted)
+            word_count(writing.words.words())
         } else {
             format!("Page {} of {pages}", writing.shown + 1)
         };
@@ -1015,7 +1007,6 @@ impl Draft {
             return;
         }
         writing.shown = to;
-        writing.counted = writing.words.words();
         self.show(context);
     }
 
@@ -1360,8 +1351,15 @@ impl KoboApp for Draft {
                 self.edited(context, edit, true);
             }
             Key::Backspace => self.erase(context, press.modifiers.is_shortcut()),
-            Key::PageUp => self.turn_page(context, false),
-            Key::PageDown => self.turn_page(context, true),
+            // Words are only ever added at the end, so an arrow has no caret to
+            // move and turns the page, which small keyboards have no other key
+            // for. Held with another key it is a shortcut, and not this one.
+            Key::Left | Key::Up | Key::PageUp if !press.modifiers.is_shortcut() => {
+                self.turn_page(context, false);
+            }
+            Key::Right | Key::Down | Key::PageDown if !press.modifiers.is_shortcut() => {
+                self.turn_page(context, true);
+            }
             Key::Escape => {
                 self.close_page(context);
                 self.show(context);
@@ -1386,6 +1384,12 @@ impl KoboApp for Draft {
             self.show(context);
         } else {
             self.turn_to(context, sideways);
+        }
+    }
+
+    fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        if self.keyboards.on_task(context, task, &outcome) && self.view == View::Keyboards {
+            self.show(context);
         }
     }
 

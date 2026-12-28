@@ -127,29 +127,30 @@ impl Game {
         // A board that is whole on the panel has nowhere to move, and four
         // greyed buttons that never wake are only in the way. They come
         // back as soon as + makes the squares too large to show at once.
-        let rows = [
-            [
-                ("board.smaller", "−", view.can_resize(false)),
-                ("board.larger", "+", view.can_resize(true)),
-            ],
-            [
-                ("undo", "Undo", !self.undo.is_empty()),
-                ("more", "More", true),
-            ],
-        ];
-        let mut builder = builder;
-        for row in rows {
-            builder = builder.band(
+        builder
+            .stepper(
+                "Square size",
+                "board.smaller",
+                kobo_sdk::Glyph::Minus,
+                "board.larger",
+                kobo_sdk::Glyph::Plus,
+            )
+            .stepper_ends(view.can_resize(false), view.can_resize(true))
+            .band(
                 BandAlign::Middle,
-                row.into_iter().map(|(name, label, enabled)| {
+                [
+                    ("undo", "Undo", !self.undo.is_empty()),
+                    ("more", "More", true),
+                ]
+                .into_iter()
+                .map(|(name, label, enabled)| {
                     (SlotWidth::Fill, move |slot: ScreenBuilder| {
-                        slot.button_with_state(name, label, state(enabled))
+                        slot.outlined_button_with_state(name, label, state(enabled))
                     })
                 }),
-            );
-        }
-        builder
+            )
     }
+
     /// The pan buttons in a cross under an upright board, with the size
     /// buttons either side of Up.
     fn upright_pan_tools(&self, builder: ScreenBuilder, view: &BoardViewport) -> ScreenBuilder {
@@ -170,7 +171,7 @@ impl Game {
                 BandAlign::Middle,
                 row.map(|(name, label, enabled)| {
                     (SlotWidth::Fill, move |slot: ScreenBuilder| {
-                        slot.button_with_state(name, label, state(enabled))
+                        slot.outlined_button_with_state(name, label, state(enabled))
                     })
                 }),
             );
@@ -181,12 +182,16 @@ impl Game {
                 (
                     SlotWidth::Fill,
                     Box::new(|slot: ScreenBuilder| {
-                        slot.button_with_state("undo", "Undo", state(!self.undo.is_empty()))
+                        slot.outlined_button_with_state(
+                            "undo",
+                            "Undo",
+                            state(!self.undo.is_empty()),
+                        )
                     }) as Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder + '_>,
                 ),
                 (
                     SlotWidth::Fill,
-                    Box::new(|slot: ScreenBuilder| slot.button("more", "More"))
+                    Box::new(|slot: ScreenBuilder| slot.outlined_button("more", "More"))
                         as Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder + '_>,
                 ),
             ],
@@ -424,7 +429,7 @@ impl Game {
                 BandAlign::Middle,
                 row.into_iter().map(|(name, label, enabled)| {
                     (SlotWidth::Fill, move |slot: ScreenBuilder| {
-                        slot.button_with_state(name, label, state(enabled))
+                        slot.outlined_button_with_state(name, label, state(enabled))
                     })
                 }),
             );

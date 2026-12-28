@@ -3,6 +3,7 @@ pub struct Key {
     pub id: String,
     pub label: String,
     pub detail: String,
+    pub icon: String,
     pub confirm: bool,
     pub state: String,
 }
@@ -36,12 +37,13 @@ pub fn pad_cells(page: &Page) -> Vec<(String, String, Option<kobo_sdk::Glyph>, b
     page.keys
         .iter()
         .take(PAD_COUNT)
-        .map(|key| {
+        .enumerate()
+        .map(|(index, key)| {
             (
                 format!("press-{}", key.id),
                 pad_label(key),
                 Some(pad_glyph(key)),
-                false,
+                index == 0,
             )
         })
         .collect()
@@ -57,20 +59,13 @@ fn pad_label(key: &Key) -> String {
     key.label.chars().take(16).collect()
 }
 
-/// The picture above the word.
-///
-/// A key that is doing something says so (running, done, failed); an idle key
-/// says what pressing it reaches. Most deck keys run a command, and a prompt
-/// with a line waiting to be typed is how a command is drawn everywhere else
-/// on the panel, so that is the default rather than a bare grid of dots.
+/// Show the result until acknowledged, then restore the configured icon.
 fn pad_glyph(key: &Key) -> kobo_sdk::Glyph {
     match key.state.as_str() {
         "running" => kobo_sdk::Glyph::Refresh,
         "ok" => kobo_sdk::Glyph::Check,
         "failed" => kobo_sdk::Glyph::Close,
-        _ if key.detail.starts_with("launch ") => kobo_sdk::Glyph::App,
-        _ if key.detail.contains('.') => kobo_sdk::Glyph::Globe,
-        _ => kobo_sdk::Glyph::Terminal,
+        _ => kobo_sdk::Glyph::deck_icon(&key.icon).unwrap_or(kobo_sdk::Glyph::Grid),
     }
 }
 
@@ -115,6 +110,11 @@ pub fn decode(text: &str) -> Option<Deck> {
                     (!label.is_empty()).then(|| Key {
                         id,
                         label,
+                        icon: key
+                            .get("icon")
+                            .and_then(kobo_json::Value::as_str)
+                            .unwrap_or("default")
+                            .into(),
                         detail: key
                             .get("detail")
                             .and_then(kobo_json::Value::as_str)

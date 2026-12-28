@@ -4,8 +4,8 @@
   "short_label": "Deck",
   "summary": "Turn your Kobo into a remote control for your computer. Needs your computer.",
   "page_description": "Pair with your computer and run favorite actions from large, clear controls.",
-  "version": "0.2.18",
-  "release_notes": "If your computer rejects a pairing code, Deck shows its address and how to reconnect without saying it is paired.",
+  "version": "0.2.20",
+  "release_notes": "Choose a page from the toolbar. Keys grow to fit smaller layouts and display the icons you choose on your computer.",
   "glyph": "remote",
   "capabilities": [
     "network"
@@ -17,7 +17,7 @@
         "command": "kobo setup"
       },
       {
-        "text": "In your project folder on the computer, lay out your first pads. Change them later with kobo deck set.",
+        "text": "Run kobo ui --browser and open Reader tools → Deck to add a preset page and choose pad icons. To start with the Build preset from the command line, run this in your project folder.",
         "command": "kobo deck init --preset build"
       },
       {

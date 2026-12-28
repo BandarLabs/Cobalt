@@ -4,8 +4,8 @@
   "short_label": "Read Later",
   "summary": "Read your Wallabag articles anywhere. Needs an account.",
   "page_description": "Bring saved Wallabag articles to your Kobo, then archive or favorite them as you read.",
-  "version": "0.2.12",
-  "release_notes": "Tap web addresses in article text to open them in Browse.",
+  "version": "0.2.13",
+  "release_notes": "Choose phone setup from an outlined button.",
   "glyph": "bookmark",
   "capabilities": [
     "network"

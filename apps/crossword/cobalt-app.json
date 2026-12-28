@@ -5,8 +5,8 @@
   "summary": "Sixty-one offline crosswords with clue navigation and saved progress.",
   "page_description": "Solve sixty-one original 5 by 5 and 7 by 7 crosswords offline. Tap a square or a clue, type an answer, and check or reveal letters when you want help. Undo is always under the grid, and each puzzle keeps its own progress.",
   "minimum_cobalt_version": "0.3.44",
-  "version": "0.1.18",
-  "release_notes": "Check word now strikes through the wrong letters on the grid, and Undo brings their strokes back with them.",
+  "version": "0.1.19",
+  "release_notes": "Review the effect of revealing a square or restarting before confirming.",
   "glyph": "crossword-grid",
   "capabilities": []
 }

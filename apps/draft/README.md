@@ -24,10 +24,9 @@ Write on a quiet page with a Bluetooth keyboard or the keys on the panel.
 - A draft is written forwards: you add to the end and rub out from the end.
   There is no cursor to move back into a sentence.
 - When a page fills, the next word starts a new one. Tap the left or right of
-  the page, or press Page Up and Page Down, to read back. The next key you
+  the page, or press an arrow key, to read back. The next key you
   type returns to the page being written.
-- The word count at the foot of the page updates when a paragraph ends, not
-  while you type.
+- The word count at the foot of the page updates as you type and erase.
 - A draft is named by its first words, so there is nothing to name or save.
   **Rename** in a draft's menu on the list gives it a name of your own,
   which stays when the first line changes.
@@ -49,16 +48,25 @@ Write on a quiet page with a Bluetooth keyboard or the keys on the panel.
 
 ## Keyboards
 
-Any Bluetooth keyboard the reader can pair with works. **Bluetooth keyboard**
-in the menu turns Bluetooth on, finds keyboards, and pairs and connects one.
-A keyboard that has gone to sleep is reconnected from the same screen.
+Open **Bluetooth keyboard** in the menu. Put the keyboard in pairing mode,
+turn Bluetooth on and tap the keyboard’s name. If Bluetooth is already on,
+tap **Rescan** and give the reader a few seconds to find it.
+
+Follow the prompt on the reader. If it asks you to type a code, type every
+digit on the keyboard, including any leading zeros, then press Return. If
+it asks you to confirm, check the device name and any code on the other
+device before tapping **Pair**. Some keyboards connect without a code.
+
+Wait for **Connected** before returning to the page. If the keyboard goes
+to sleep, wake it and tap its name on the same screen to reconnect.
 
 | Key | What it does |
 | --- | --- |
 | Enter | Ends the paragraph |
 | Backspace | Rubs out one character |
 | Control, Alt or Command with Backspace | Rubs out one word |
-| Page Up, Page Down | Reads back and forward a page |
+| Left, Right, Up, Down | Reads back and forward a page |
+| Page Up, Page Down | The same |
 | Escape | Leaves the page for the list of drafts |
 
 Alt or Command with Tab moves between open apps and Command with H goes to

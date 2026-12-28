@@ -331,3 +331,29 @@ fn news_arriving_while_a_card_is_up_joins_that_card_rather_than_queueing_behind_
     assert_eq!(next.card.heading, "Article arrived");
     assert_eq!(next.card.line, "Fields");
 }
+
+#[test]
+fn flashcards_notice_opens_the_app_with_its_private_collection() {
+    let root = folder("flashcards");
+    drop_in(
+        &root,
+        "deck.json",
+        r#"{"kind":"flashcards","heading":"Flashcards updated","title":"Anatomy","app":"flashcards"}"#,
+    );
+    let mut notices = Notices::open(&root);
+    assert_eq!(notices.collect(NOW), (1, 0));
+    let shown = notices.announce(false, builtin_mark).unwrap();
+    let Opens::One(id) = shown.opens else {
+        panic!("expected one deck");
+    };
+    assert_eq!(shown.card.line, "Anatomy");
+    assert_eq!(
+        notices.target(id, &root),
+        Some(("flashcards".into(), "collection.cobfc".into()))
+    );
+    assert_eq!(
+        notices.list(&root, true, builtin_mark).entries[0].target,
+        NoticeTarget::Ready
+    );
+    fs::remove_dir_all(root).unwrap();
+}

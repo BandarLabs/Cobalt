@@ -5,8 +5,10 @@ and open it in the reader - through the actual simulator with real taps. Then
 post a chapter on the fixture and check that one tap both finds it and
 downloads it, and that Update all ends on one sentence.
 
-The fixture serves a synthetic work page and the repository's own synthetic
-EPUB (apps/calibre-web/fixtures/river.epub). No archive traffic leaves the
+The fixture serves a synthetic work page and one of two downloads: the
+repository's own synthetic EPUB (apps/calibre-web/fixtures/river.epub), or with
+`--kind html` a synthetic work in the shape of AO3's HTML file, which Fanshelf
+turns into an EPUB. No archive traffic leaves the
 machine; TLS is anchored in the trust roots `kobo stream init` creates, the
 same owner trust the device loads.
 """
@@ -45,9 +47,67 @@ WORK_PAGE = """
   <dd class="updated">{updated}</dd>
   <dt class="chapters">Chapters:</dt>
   <dd class="chapters">{chapters}/?</dd>
-  <a href="/downloads/4242/The_Lantern_Library.epub?updated_at={chapters}">EPUB</a>
+  <a href="/downloads/4242/The_Lantern_Library.{kind}?updated_at={chapters}">Download</a>
   </body></html>
 """
+
+
+# The shape of the HTML file AO3 makes, which is all it offers while EPUBs are
+# off: a preface, one block a chapter with its notes, and an afterword.
+CHAPTER = """<div class="meta group">
+  <h2 class="heading">Chapter {number}: The {ordinal} Room</h2>
+  <p>Chapter Summary</p><blockquote class="userstuff"><p>A lamp is lit.</p></blockquote>
+  <p>Chapter Notes</p>
+  <div class="endnote-link">See the end of the chapter for <a href="#endnotes{number}">notes</a></div>
+</div>
+<!--chapter content-->
+<div class="userstuff">{prose}</div>
+<!--/chapter content-->
+<div class="meta" id="endnotes{number}"><p>Chapter End Notes</p>
+  <blockquote class="userstuff"><p>Thank you for reading.</p></blockquote></div>
+"""
+HTML_WORK = """<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "">
+<html><head><meta charset="utf-8" /><title>The Lantern Library - River Quill</title>
+<style type="text/css">.toc-heading {{ display: none; }}</style></head><body>
+<div id="preface"><h2 class="toc-heading">Preface</h2>
+  <p class="message"><b>The Lantern Library</b><br />Posted originally on the
+  <a href="https://archiveofourown.org/">Archive of Our Own</a>.</p>
+  <div class="meta"><dl class="tags"><dt>Rating:</dt><dd><a>Teen And Up Audiences</a></dd>
+  <dt>Archive Warning:</dt><dd><a>No Archive Warnings Apply</a></dd>
+  <dt>Language:</dt><dd>English</dd>
+  <dt>Stats:</dt><dd>Published: 2026-09-01 Words: 4,000 Chapters: {count}/?</dd></dl>
+  <h1>The Lantern Library</h1><div class="byline">by <a rel="author">River Quill</a></div>
+  <p>Summary</p><blockquote class="userstuff"><p>A synthetic fixture.</p></blockquote>
+  <p>Notes</p><div class="endnote-link">See the end of the work for <a href="#endnotes">notes</a></div>
+  </div></div>
+<div id="chapters" class="userstuff">{chapters}</div>
+<div id="afterword"><h2 class="toc-heading">Afterword</h2>
+  <div class="meta"><div id="endnotes"><p>End Notes</p>
+  <blockquote class="userstuff"><p>The library closes at dusk.</p></blockquote></div></div>
+  <p class="message">Please <a href="#">drop by the Archive and comment</a> to let the creator
+  know if you enjoyed their work!</p></div>
+</body></html>
+"""
+
+
+PICTURE = ROOT / "apps/frame/sample-photo.jpg"
+
+
+def html_work(chapters, site):
+    """A made-up work of `chapters` chapters, as AO3's HTML download. Its first
+    chapter opens with a picture `site` has and one it has lost."""
+    prose = "".join(
+        f"<p>Mara turned the key and the {word} lamp answered. She read until the "
+        "window went grey, set the ribbon between the pages, and listened to the "
+        "shelves settle around her like a house at night.</p>"
+        for word in ("first", "second", "third", "green", "last") * 3)
+    prose += '<p align="center">* * *</p><p><em>The door was open.</em></p>'
+    names = "First Second Third Fourth Fifth Sixth Seventh Eighth Ninth Tenth Eleventh Twelfth Last"
+    pictures = "".join(f'<p><img src="{site}/pictures/{name}" alt="" /></p>'
+                       for name in ("window.jpg", "lost.jpg"))
+    parts = [CHAPTER.format(number=n + 1, ordinal=name, prose=prose if n else pictures + prose)
+             for n, name in enumerate(names.split()[:chapters])]
+    return HTML_WORK.format(count=chapters, chapters="".join(parts)).encode()
 
 
 class Archive:
@@ -55,11 +115,12 @@ class Archive:
 
     def __init__(self):
         self.pages = 0
-        self.epub_bytes = 0
+        self.downloads = 0
+        self.pictures = []
         self.chapters = 12
 
 
-def handler_for(archive, epub):
+def handler_for(archive, epub, kind):
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -80,10 +141,22 @@ def handler_for(archive, epub):
                 archive.pages += 1
                 updated = "2026-09-01" if archive.chapters == 12 else "2026-10-20"
                 page = WORK_PAGE.replace("{chapters}", str(archive.chapters)).replace(
-                    "{updated}", updated)
+                    "{updated}", updated).replace("{kind}", kind)
                 self._send(200, page.encode(), "text/html; charset=utf-8")
                 return
-            if re.fullmatch(r"/downloads/4242/The_Lantern_Library\.epub", path):
+            if kind == "html" and path == "/downloads/4242/The_Lantern_Library.html":
+                # AO3 makes the file as it is asked for and sends all of it,
+                # whatever range was asked for.
+                archive.downloads += 1
+                site = f"https://{self.headers['Host']}"
+                self._send(200, html_work(archive.chapters, site), "text/html; charset=utf-8")
+                return
+            if path.startswith("/pictures/"):
+                archive.pictures.append(path)
+                if path == "/pictures/window.jpg":
+                    self._send(200, PICTURE.read_bytes(), "image/jpeg")
+                    return
+            if kind == "epub" and path == "/downloads/4242/The_Lantern_Library.epub":
                 offset = 0
                 header = self.headers.get("Range")
                 if header:
@@ -91,7 +164,7 @@ def handler_for(archive, epub):
                     if match:
                         offset = int(match.group(1))
                 body = epub[offset:]
-                archive.epub_bytes += len(body)
+                archive.downloads += offset == 0
                 if offset:
                     self._send(206, body, "application/epub+zip",
                                [("Content-Range", f"bytes {offset}-{len(epub) - 1}/{len(epub)}")])
@@ -107,6 +180,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--scale", default="default")
+    parser.add_argument("--kind", choices=("epub", "html"), default="epub",
+                        help="the one file the fixture archive offers")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -133,9 +208,11 @@ def main():
                        stdin=subprocess.DEVNULL, timeout=60)
 
         archive = Archive()
+        # The first words on the page each kind of download opens at.
+        opened = "A Walk by the River" if args.kind == "epub" else "Preface"
         epub = EPUB.read_bytes()
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0),
-                                                 handler_for(archive, epub))
+                                                 handler_for(archive, epub, args.kind))
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(config / "stream/cert.pem", config / "stream/key.pem")
         server.socket = tls.wrap_socket(server.socket, server_side=True)
@@ -144,7 +221,7 @@ def main():
 
         process = None
         address = None
-        result = dict(provenance=provenance, scale=args.scale,
+        result = dict(provenance=provenance, scale=args.scale, kind=args.kind,
                       server="local TLS fixture", checks=[])
         with (out / "simulator.log").open("w") as log:
             def stop():
@@ -202,17 +279,20 @@ def main():
                 # The frozen evidence clock also paces the one-second request
                 # spacing; advance it so the download fetch fires. A download
                 # started from the work screen opens the reader when it lands.
-                drive("tap-id download", "clock advance 1500",
-                      "wait-for A Walk by the River", "wait-idle", timeout=300)
+                # The pictures in the HTML are two requests more, a second
+                # apart like the rest.
+                pictures = ["clock advance 1500", "wait-idle"] * 2 if args.kind == "html" else []
+                drive("tap-id download", "clock advance 1500", "wait-idle", *pictures,
+                      "wait-for " + opened, "wait-idle", timeout=300)
                 capture("fanshelf-epub-reading")
-                assert archive.epub_bytes == len(epub), \
-                    "the fixture delivered the whole EPUB exactly once"
+                assert archive.downloads == 1, "the work was downloaded once"
+                assert len(archive.pictures) == (2 if args.kind == "html" else 0), \
+                    "each picture was asked for once"
                 result["checks"].append(dict(
                     name="EPUB download opens in the reader", status="passed",
-                    detail="the relative EPUB link resolved against the archive "
-                           f"address, all {len(epub)} bytes saved to the shelf, and "
-                           "the book opened straight into BookView on its first "
-                           "page (A Walk by the River, page 1 of 12)"))
+                    detail="the relative download link resolved against the archive "
+                           "address, the work was saved to the shelf, and it "
+                           f"opened straight into the reader at {opened}"))
 
                 # Compare the rendered page, since the text at page three
                 # depends on the reader's text size.
@@ -229,15 +309,15 @@ def main():
                            "the downloaded copy persisted and the reading state "
                            "survived leaving the reader"))
 
-                drive("restart", "wait-for Continue reading", "wait-idle",
+                drive("restart", "wait-for Resume on page", "wait-idle",
                       "tap-id resume", "wait-idle", timeout=300)
                 capture("fanshelf-epub-resumed")
                 assert (out / "fanshelf-epub-page.png").read_bytes() == (
                     out / "fanshelf-epub-resumed.png").read_bytes(), "resume changed the page"
-                assert archive.epub_bytes == len(epub), "resume fetched another EPUB"
+                assert archive.downloads == 1, "resume fetched the work again"
                 result["checks"].append(dict(
                     name="resume after restart", status="passed",
-                    detail="Continue reading opened the same page offline"))
+                    detail="the shelf opened the same page offline"))
                 drive("tap Back", "wait-for Read", "tap Shelf", "wait-idle")
 
                 # A chapter is posted. Checking finds it and downloads it in
@@ -245,11 +325,11 @@ def main():
                 archive.chapters = 13
                 drive("tap-id work-0", "wait-for-id more", "tap-id more",
                       "tap Check for new chapters", "clock advance 1500", "wait-idle",
-                      "clock advance 1500", "wait-idle", "clock advance 1500",
+                      "clock advance 1500", "wait-idle", *pictures, "clock advance 1500",
                       "wait-for New chapters downloaded.", "wait-idle",
                       "expect-missing No new chapters as of", timeout=300)
                 capture("fanshelf-epub-check-downloads")
-                assert archive.epub_bytes == 2 * len(epub), \
+                assert archive.downloads == 2, \
                     "checking downloaded the new chapters exactly once"
                 drive("tap Shelf", "wait-for new chapters", "wait-idle", timeout=300)
                 capture("fanshelf-epub-shelf-new-chapters")
@@ -272,7 +352,7 @@ def main():
                 result["status"] = "passed"
             finally:
                 stop()
-                print(f"fixture served pages={archive.pages} epub_bytes={archive.epub_bytes}", flush=True)
+                print(f"fixture served pages={archive.pages} downloads={archive.downloads}", flush=True)
         (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result, indent=2))
 

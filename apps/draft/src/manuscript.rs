@@ -35,9 +35,9 @@ pub struct Manuscript {
     paragraphs: Vec<String>,
     /// The paragraph each saved piece starts at. The first is always zero.
     pieces: Vec<usize>,
-    /// Words in every paragraph but the last, counted once as each is
-    /// finished rather than on every key.
-    settled_words: usize,
+    /// Count a word on its first character so drawing the footer never
+    /// needs to scan the paragraph being written.
+    word_count: usize,
 }
 
 impl Default for Manuscript {
@@ -45,7 +45,7 @@ impl Default for Manuscript {
         Self {
             paragraphs: vec![String::new()],
             pieces: vec![0],
-            settled_words: 0,
+            word_count: 0,
         }
     }
 }
@@ -72,7 +72,7 @@ impl Manuscript {
         let mut draft = Self {
             paragraphs: Vec::new(),
             pieces: Vec::new(),
-            settled_words: 0,
+            word_count: 0,
         };
         for piece in pieces {
             draft.pieces.push(draft.paragraphs.len());
@@ -87,7 +87,8 @@ impl Manuscript {
         if draft.paragraphs.is_empty() {
             return Self::default();
         }
-        draft.settled_words = draft.paragraphs[..draft.paragraphs.len() - 1]
+        draft.word_count = draft
+            .paragraphs
             .iter()
             .map(|paragraph| words_in(paragraph))
             .sum();
@@ -138,7 +139,7 @@ impl Manuscript {
     /// How many words the draft holds.
     #[must_use]
     pub fn words(&self) -> usize {
-        self.settled_words + words_in(self.last())
+        self.word_count
     }
 
     /// What the draft is called: the start of its first line.
@@ -193,13 +194,19 @@ impl Manuscript {
             };
             self.finish_paragraph();
             self.last_mut().push_str(&word);
-            if !character.is_whitespace() {
-                self.last_mut().push(character);
+            if character.is_whitespace() {
+                return Edit::Paragraph;
             }
-            return Edit::Paragraph;
+        }
+        if !character.is_whitespace() && self.at_word_start() {
+            self.word_count += 1;
         }
         self.last_mut().push(character);
-        Edit::Typed
+        if over {
+            Edit::Paragraph
+        } else {
+            Edit::Typed
+        }
     }
 
     /// Ends the paragraph being written and starts the next.
@@ -218,7 +225,10 @@ impl Manuscript {
     /// Takes back the last character, or the paragraph break before an empty
     /// paragraph.
     pub fn erase(&mut self) -> Edit {
-        if self.last_mut().pop().is_some() {
+        if let Some(character) = self.last_mut().pop() {
+            if !character.is_whitespace() && self.at_word_start() {
+                self.word_count -= 1;
+            }
             return Edit::Typed;
         }
         self.reopen_previous()
@@ -230,11 +240,17 @@ impl Manuscript {
             return self.reopen_previous();
         }
         let kept = self.last().trim_end();
+        let removed_word = !kept.is_empty();
         let kept = kept.rfind(char::is_whitespace).map_or(0, |space| {
             space + kept[space..].chars().next().map_or(1, char::len_utf8)
         });
         self.last_mut().truncate(kept);
+        self.word_count -= usize::from(removed_word);
         Edit::Typed
+    }
+
+    fn at_word_start(&self) -> bool {
+        self.last().is_empty() || self.last().ends_with(char::is_whitespace)
     }
 
     fn last(&self) -> &str {
@@ -252,7 +268,6 @@ impl Manuscript {
     fn finish_paragraph(&mut self) {
         let finished = self.last().trim_end().len();
         self.last_mut().truncate(finished);
-        self.settled_words += words_in(self.last());
         self.paragraphs.push(String::new());
         // The piece is closed here, at the end of a paragraph, once it has
         // grown past its size. The new paragraph opens the next piece.
@@ -274,7 +289,6 @@ impl Manuscript {
             return Edit::Nothing;
         }
         self.paragraphs.pop();
-        self.settled_words = self.settled_words.saturating_sub(words_in(self.last()));
         // A piece that began with the paragraph just removed has nothing
         // left in it.
         if self.pieces.len() > 1 && self.pieces.last() == Some(&self.paragraphs.len()) {
@@ -408,6 +422,12 @@ mod tests {
         let mut accented = typed("café señor");
         accented.erase_word();
         assert_eq!(accented.paragraphs(), ["café "]);
+        assert_eq!(accented.words(), 1);
+        type_into(&mut accented, "élève\u{2003}été  ");
+        assert_eq!(accented.words(), 3);
+        accented.erase_word();
+        assert_eq!(accented.words(), 2);
+        assert_eq!(accented.words(), words_in(accented.last()));
 
         let mut second = typed("One.\n");
         assert_eq!(second.erase_word(), Edit::Paragraph);

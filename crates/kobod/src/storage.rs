@@ -3,22 +3,25 @@
 use kobo_policy::storage::{Report, Usage};
 use std::{collections::BTreeMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 
-fn allocated(path: &Path, budget: &mut usize, depth: u8, device: u64) -> io::Result<u64> {
+fn allocated(path: &Path, budget: &mut usize, depth: u8, device: u64) -> io::Result<Option<u64>> {
     if depth == 0 || *budget == 0 {
-        return Err(io::Error::other("storage scan limit"));
+        return Ok(None);
     }
     *budget -= 1;
     let meta = path.symlink_metadata()?;
     if meta.dev() != device || meta.is_symlink() {
-        return Ok(0);
+        return Ok(Some(0));
     }
     let mut bytes = meta.blocks().saturating_mul(512);
     if meta.is_dir() {
         for entry in fs::read_dir(path)? {
-            bytes = bytes.saturating_add(allocated(&entry?.path(), budget, depth - 1, device)?);
+            let Some(child) = allocated(&entry?.path(), budget, depth - 1, device)? else {
+                return Ok(None);
+            };
+            bytes = bytes.saturating_add(child);
         }
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 /// Count only app packages, their private shelves and saved state. Do not
@@ -27,11 +30,15 @@ fn allocated(path: &Path, budget: &mut usize, depth: u8, device: u64) -> io::Res
 /// # Errors
 /// A failed scan is unavailable, never a misleading partial total.
 pub fn measure(root: &Path) -> io::Result<Report> {
+    measure_with_limits(root, 100_000, 200_000)
+}
+
+fn measure_with_limits(root: &Path, per_tree: usize, mut remaining: usize) -> io::Result<Report> {
     let (total, free) =
         kobo_abi::volume_space(root).ok_or_else(|| io::Error::other("volume unavailable"))?;
     let device = root.symlink_metadata()?.dev();
-    let mut budget = 100_000;
-    let mut apps = BTreeMap::<String, Usage>::new();
+
+    let mut apps = BTreeMap::<String, Option<Usage>>::new();
     for area in ["apps", "bin", "data", "state"] {
         let dir = root.join(area);
         let meta = match dir.symlink_metadata() {
@@ -62,8 +69,20 @@ pub fn measure(root: &Path) -> io::Result<Report> {
             if apps.len() >= 512 && !apps.contains_key(id) {
                 return Err(io::Error::other("too many apps"));
             }
+            // An incomplete subtree invalidates the entire app, including
+            // any program or state counted earlier. Keep other apps usable.
+            let row = apps
+                .entry(id.to_owned())
+                .or_insert_with(|| Some(Usage::default()));
+            let Some(app) = row else { continue };
+            let allowance = per_tree.min(remaining);
+            let mut budget = allowance;
             let used = allocated(&entry.path(), &mut budget, 16, device)?;
-            let app = apps.entry(id.to_owned()).or_default();
+            remaining -= allowance - budget;
+            let Some(used) = used else {
+                *row = None;
+                continue;
+            };
             let field = match area {
                 "apps" if id != name => &mut app.previous,
                 "apps" | "bin" => &mut app.program,
@@ -78,7 +97,9 @@ pub fn measure(root: &Path) -> io::Result<Report> {
         .map(|a| (a.id, a.label))
         .collect();
     let mut rows = Vec::new();
-    for (id, mut usage) in apps {
+    let partial = apps.values().any(Option::is_none);
+    for (id, usage) in apps {
+        let Some(mut usage) = usage else { continue };
         usage.name = labels
             .get(&id)
             .filter(|s| !s.is_empty())
@@ -96,12 +117,33 @@ pub fn measure(root: &Path) -> io::Result<Report> {
         total,
         free,
         apps: rows,
+        partial,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_large_shelf_never_shows_as_just_its_program_size() {
+        let root = std::env::temp_dir().join(format!("cobalt-scan-{}", std::process::id()));
+        for path in ["apps/large", "data/large", "data/small"] {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        for n in 0..3 {
+            fs::write(root.join(format!("data/large/{n}")), [1; 512]).unwrap();
+        }
+        let report = measure_with_limits(&root, 2, 8).unwrap();
+        assert!(report.partial);
+        assert_eq!(report.apps.len(), 1);
+        assert_eq!(report.apps[0].name, "Small");
+        let limited = measure_with_limits(&root, 4, 1).unwrap();
+        assert!(limited.partial && limited.apps.is_empty());
+        assert_eq!(limited.total, report.total);
+        assert!(!measure_with_limits(&root, 4, 8).unwrap().partial);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn joins_app_directories_without_following_links() {
         let root = std::env::temp_dir().join(format!("cobalt-usage-{}", std::process::id()));

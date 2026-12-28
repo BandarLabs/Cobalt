@@ -84,6 +84,51 @@ fn the_bars_are_never_page_turns() {
 }
 
 #[test]
+fn the_blank_paper_at_the_foot_of_the_page_turns_it_too() {
+    // The thumb of the hand holding the reader rests there. It used to be
+    // no part of the page, so a tap on it did nothing at all.
+    for (name, metrics) in super::tests::PANELS {
+        let layout = paged().layout_for(&metrics);
+        let foot = metrics.height - 1;
+        assert!(foot > layout.content.y + layout.content.height, "{name}");
+        assert_eq!(
+            layout.hit_test(metrics.width - 1, foot),
+            Some(ActionId(20)),
+            "{name} did not go on"
+        );
+        assert_eq!(
+            layout.hit_test(0, foot),
+            Some(ActionId(10)),
+            "{name} did not go back"
+        );
+    }
+}
+
+#[test]
+fn the_foot_of_a_page_with_a_menu_has_the_same_three_columns_as_the_page() {
+    let mut screen = paged();
+    screen.page_turns = Some(PageTurns::new(ActionId(10), ActionId(20)).with_menu(ActionId(30)));
+    let layout = screen.layout_for(&CLARA_BW_METRICS);
+    let (width, foot) = (CLARA_BW_METRICS.width, CLARA_BW_METRICS.height - 1);
+    for (x, action) in [(width / 8, 10), (width / 2, 30), (width * 7 / 8, 20)] {
+        assert_eq!(layout.hit_test(x, foot), Some(ActionId(action)));
+    }
+}
+
+#[test]
+fn a_button_pinned_to_the_foot_keeps_the_foot_to_itself() {
+    let screen = paged().with_bottom_action(BottomAction::new(
+        NodeId(4),
+        BarAction::new(ActionId(99), "Continue"),
+    ));
+    let layout = screen.layout_for(&CLARA_BW_METRICS);
+    for x in [1, CLARA_BW_METRICS.width / 2, CLARA_BW_METRICS.width - 2] {
+        let hit = layout.hit_test(x, CLARA_BW_METRICS.height - 2);
+        assert!(hit.is_none() || hit == Some(ActionId(99)), "{hit:?}");
+    }
+}
+
+#[test]
 fn a_screen_that_did_not_ask_for_them_has_none() {
     let layout = Screen::new(1, vec![]).layout();
     assert_eq!(layout.hit_test(10, 500), None);

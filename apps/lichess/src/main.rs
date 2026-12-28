@@ -545,6 +545,7 @@ struct Lichess {
     selected_rated: bool,
     computer_side: ChallengeSide,
     computer_clock: ComputerClock,
+    computer_skill: u8,
     local_game: bool,
     tasks: BTreeMap<TaskId, Pending>,
     retired_tasks: BTreeMap<TaskId, Pending>,
@@ -623,6 +624,7 @@ impl Default for Lichess {
             selected_rated: true,
             computer_side: ChallengeSide::White,
             computer_clock: ComputerClock::Untimed,
+            computer_skill: 20,
             local_game: false,
             tasks: BTreeMap::new(),
             retired_tasks: BTreeMap::new(),
@@ -1359,6 +1361,15 @@ impl Lichess {
                     .into_iter()
                     .map(|clock| (clock.action(), clock.label())),
             )
+            .section("Strength")
+            .segmented(
+                position(&[0, 10, 20], &self.computer_skill),
+                [
+                    ("skill-easy", "Easy"),
+                    ("skill-club", "Club"),
+                    ("skill-strong", "Strong"),
+                ],
+            )
             .primary_button("start-computer", "Start game")
             .button("engine-source", "Licences and source")
             .build()
@@ -1458,7 +1469,9 @@ impl Lichess {
         {
             menu.push(("reconnect-board".to_owned(), "Reconnect".to_owned()));
         }
-        let turn = if !game.active() {
+        let turn = if game.state.status == "mate" {
+            "Checkmate"
+        } else if !game.active() {
             "Finished"
         } else if !live {
             "Reconnecting"
@@ -1466,13 +1479,19 @@ impl Lichess {
             "Move sent"
         } else if game.my_turn() {
             "Your move"
+        } else if self.local_game {
+            "Kobo is thinking"
         } else {
             "Opponent's move"
         };
         let your_active = live && game.active() && game.my_turn();
         let opponent_active = live && game.active() && !game.my_turn();
         let game_kind = if game.rated { "Rated" } else { "Casual" };
-        let check = if game.check { " · Check" } else { "" };
+        let check = if game.active() && game.check {
+            " · Check"
+        } else {
+            ""
+        };
         // A game without a clock shows none, rather than a chip that never
         // moves, and nothing on the screen changes between moves. The owner's
         // clock gives way to Undo instead of to nothing: the board is sized to
@@ -2684,7 +2703,7 @@ impl Lichess {
             game.timed = clock_ms.is_some();
             // Playing Black means the computer opens, before the board is
             // first drawn, so the owner never sees a board waiting on nobody.
-            if !game.my_turn() && !Self::play_computer_reply(game) {
+            if !game.my_turn() && !self.play_computer_reply(context, &mut |_| {}) {
                 self.notice = Some(Notice::error("Computer move failed"));
             }
         }
@@ -2783,10 +2802,27 @@ impl Lichess {
 
     /// Plays the computer's move, charging its thinking time to its clock.
     /// Returns false only when the move it chose could not be applied.
-    fn play_computer_reply(game: &mut Game) -> bool {
-        let started = Instant::now();
-        let Some(reply) = chess::computer_move(&game.initial_fen, &game.state.moves, &game.fen)
-        else {
+    fn play_computer_reply(&mut self, context: &Context, progress: &mut dyn FnMut(Screen)) -> bool {
+        let Some(game) = &self.game else {
+            return false;
+        };
+        let mut started = Instant::now();
+        let reply = chess::computer_move(
+            &game.initial_fen,
+            &game.state.moves,
+            &game.fen,
+            self.computer_skill,
+            || {
+                // Let the panel paint the owner's move while Stockfish searches.
+                // Book and forced replies need only the final refresh.
+                progress(self.game_screen(context).with_own_back(true));
+                started = Instant::now();
+            },
+        );
+        let Some(game) = &mut self.game else {
+            return false;
+        };
+        let Some(reply) = reply else {
             Self::finish_local_position(game);
             return !game.active();
         };
@@ -2815,37 +2851,40 @@ impl Lichess {
         });
     }
 
-    fn apply_local_move(&mut self, context: &mut Context, movement: String) {
-        let elapsed_ms = u64::try_from(self.clock.waited().as_millis()).unwrap_or(u64::MAX);
-        let active = {
-            let Some(game) = self.game.as_mut().filter(|game| game.active()) else {
-                return;
-            };
-            if game.commit_turn_time(elapsed_ms) {
-                false
-            } else {
-                let mut state = game.state.clone();
-                state.moves.push(movement);
-                if game.apply(state).is_none() {
-                    self.notice = Some(Notice::error("Move failed"));
-                    return;
-                }
-                Self::finish_local_position(game);
-                if game.active() && !Self::play_computer_reply(game) {
-                    self.notice = Some(Notice::error("Computer move failed"));
-                    return;
-                }
-                game.active()
-            }
+    fn apply_local_move(
+        &mut self,
+        context: &mut Context,
+        movement: String,
+        progress: &mut dyn FnMut(Screen),
+    ) {
+        let Some(game) = self.game.as_mut().filter(|game| game.active()) else {
+            return;
         };
+        let elapsed_ms = u64::try_from(self.clock.waited().as_millis()).unwrap_or(u64::MAX);
+        if !game.commit_turn_time(elapsed_ms) {
+            let mut state = game.state.clone();
+            state.moves.push(movement);
+            if game.apply(state).is_none() {
+                self.notice = Some(Notice::error("Move failed"));
+                return;
+            }
+            Self::finish_local_position(game);
+        }
         self.selected = None;
         self.promotion = None;
         self.pending_move = None;
         self.notice = None;
-        if !active {
-            self.result_dismissed = false;
+        // The elapsed time just committed belongs to the owner. The next
+        // board already shows the computer's clock as active.
+        self.clock.stop(context);
+        if game.active() && !self.play_computer_reply(context, progress) {
+            self.notice = Some(Notice::error("Computer move failed"));
         }
-        self.reset_clock(context, self.local_clock_runs());
+        if !self.computer_game_in_progress() {
+            self.result_dismissed = false;
+        } else if self.local_clock_runs() {
+            self.clock.start(context);
+        }
     }
 
     fn send_action(&mut self, context: &mut Context, action: GameAction, work: Option<Task>) {
@@ -2950,7 +2989,12 @@ impl Lichess {
         self.invalid_until_tick = self.total_ticks.saturating_add(2);
     }
 
-    fn choose_game_square(&mut self, context: &mut Context, square: String) {
+    fn choose_game_square(
+        &mut self,
+        context: &mut Context,
+        square: String,
+        progress: &mut dyn FnMut(Screen),
+    ) {
         if self.pending_action.is_some()
             || self.pending_move.is_some()
             || self.promotion.is_some()
@@ -3016,7 +3060,7 @@ impl Lichess {
         self.invalid_square = None;
         self.notice = None;
         if self.local_game {
-            self.apply_local_move(context, movement);
+            self.apply_local_move(context, movement, progress);
             return;
         }
         self.send_action(
@@ -3233,6 +3277,7 @@ impl Lichess {
             .set("seek_rated", self.seek_rated)
             .set("computer_side", self.computer_side.api_value())
             .set("computer_clock", self.computer_clock.stored())
+            .set("computer_skill", u32::from(self.computer_skill))
             .build()
             .to_json()
             .into_bytes()
@@ -3269,6 +3314,11 @@ impl Lichess {
         self.seek_rated = rated;
         self.computer_side = side;
         self.computer_clock = clock;
+        self.computer_skill = match value.get("computer_skill").and_then(Value::as_i64) {
+            Some(0) => 0,
+            Some(10) => 10,
+            _ => 20,
+        };
         true
     }
 
@@ -4840,11 +4890,20 @@ impl KoboApp for Lichess {
         }
     }
 
+    fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        self.on_action_with_progress(context, action, &mut |_| {});
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "action dispatch is a flat exhaustive mapping from stable UI identifiers to state transitions"
     )]
-    fn on_action(&mut self, context: &mut Context, action: ActionId) {
+    fn on_action_with_progress(
+        &mut self,
+        context: &mut Context,
+        action: ActionId,
+        progress: &mut dyn FnMut(Screen),
+    ) {
         if self.credential.is_open() {
             if self.credential.on_action(context, action).is_some() {
                 self.show(context);
@@ -4881,7 +4940,12 @@ impl KoboApp for Lichess {
                 self.route = match self.route {
                     Route::Solve | Route::PuzzleResult => Route::Puzzles,
                     Route::EngineSource => Route::ComputerSetup,
-                    Route::Game if self.local_game => Route::Home,
+                    Route::Game if self.local_game => {
+                        if matches!(self.account, AccountState::Ready(_)) {
+                            self.open_event_stream(context);
+                        }
+                        Route::Home
+                    }
                     Route::Pairing => Route::Online,
                     Route::Game
                     | Route::ChallengePlayer
@@ -4961,6 +5025,13 @@ impl KoboApp for Lichess {
             self.start_computer_game(context);
         } else if let Some(side) = computer_side_action(action) {
             self.computer_side = side;
+            self.save_preferences(context);
+        } else if let Some((_, skill)) =
+            [("skill-easy", 0), ("skill-club", 10), ("skill-strong", 20)]
+                .into_iter()
+                .find(|(name, _)| action_id(name) == action)
+        {
+            self.computer_skill = skill;
             self.save_preferences(context);
         } else if let Some(clock) = computer_clock_action(action) {
             self.computer_clock = clock;
@@ -5138,7 +5209,7 @@ impl KoboApp for Lichess {
                 if promotion.choices.contains(&choice) {
                     let movement = format!("{}{}{}", promotion.from, promotion.to, choice);
                     if self.local_game {
-                        self.apply_local_move(context, movement);
+                        self.apply_local_move(context, movement, progress);
                     } else if let Some(game) = self.game.as_ref() {
                         self.send_action(
                             context,
@@ -5192,7 +5263,7 @@ impl KoboApp for Lichess {
             context.store().save(PUZZLE_KEY, self.encode_puzzles());
         } else if let Some(square) = square_action(action) {
             match self.route {
-                Route::Game => self.choose_game_square(context, square),
+                Route::Game => self.choose_game_square(context, square, progress),
                 Route::Solve => {
                     self.choose_puzzle_square(square);
                     context.store().save(PUZZLE_KEY, self.encode_puzzles());
@@ -6103,6 +6174,7 @@ mod tests {
             seek_rated: false,
             computer_side: ChallengeSide::Black,
             computer_clock: ComputerClock::Thirty,
+            computer_skill: 10,
             ..Lichess::default()
         };
         let saved = app.encode_preferences();
@@ -6111,6 +6183,7 @@ mod tests {
         assert!(!restarted.seek_rated);
         assert_eq!(restarted.computer_side, ChallengeSide::Black);
         assert_eq!(restarted.computer_clock, ComputerClock::Thirty);
+        assert_eq!(restarted.computer_skill, 10);
 
         assert!(!app.decode_preferences(
             br#"{"version":1,"seek_rated":true,"computer_side":"purple","computer_clock":"none"}"#
@@ -6284,13 +6357,92 @@ mod tests {
     }
 
     #[test]
+    fn the_thinking_board_charges_the_time_already_spent_only_to_the_player() {
+        let mut app = Lichess {
+            computer_clock: ComputerClock::Ten,
+            ..Lichess::default()
+        };
+        let mut context = Context::default();
+        app.start_computer_game(&mut context);
+        let tick = context
+            .commands()
+            .iter()
+            .find_map(|cmd| match cmd {
+                Command::Spawn {
+                    task,
+                    work: kobo_sdk::Task::Sleep { seconds: 1 },
+                } => Some(*task),
+                _ => None,
+            })
+            .unwrap();
+        app.on_task(&mut context, tick, TaskOutcome::Completed(Vec::new()));
+        app.on_action(&mut context, action_id("square-f2"));
+        let mut thinking = None;
+        app.on_action_with_progress(&mut context, action_id("square-f4"), &mut |screen| {
+            thinking = Some(screen);
+        });
+        let shown = format!("{:?}", thinking.unwrap());
+        assert!(
+            shown.contains("09:59") && shown.contains("10:00"),
+            "{shown}"
+        );
+        assert_eq!(app.game.as_ref().unwrap().state.white_ms, 599_000);
+        assert!(app.clock.is_running());
+        assert!(app.clock.waited().is_zero());
+    }
+
+    #[test]
+    fn a_mating_move_goes_straight_to_the_result() {
+        let mut app = app_with_game(&["f2f3", "e7e5", "g2g4"], Color::Black);
+        app.local_game = true;
+        let mut runner = AppRunner::new(app);
+        runner.action(action_id("square-d8"));
+        let commands = runner.action_with_progress(action_id("square-h4"), &mut |_| {
+            panic!("checkmate needs no reply");
+        });
+        let result = painted(commands).expect("game over");
+        assert_eq!(result.overlay.unwrap().title, "Black won by checkmate");
+        assert!(!runner.app().clock.is_running());
+    }
+
+    #[test]
     fn an_off_book_reply_leaves_the_board_identical_in_both_schemes() {
         let mut runner = AppRunner::new(ready_app());
         runner.action(action_id("play-computer"));
         runner.action(action_id("start-computer"));
         runner.action(action_id("square-f2"));
         let before = std::time::Instant::now();
-        let screen = painted(runner.action(action_id("square-f4"))).expect("reply");
+        let mut intermediate = Vec::new();
+        let commands = runner.action_with_progress(action_id("square-f4"), &mut |screen| {
+            intermediate.push(screen);
+        });
+        let [moved] = intermediate.as_slice() else {
+            panic!("expected one board before search");
+        };
+        assert!(moved.overlay.is_none());
+        assert!(format!("{moved:?}").contains("White · Kobo is thinking · Casual · f4"));
+        let cells = moved
+            .nodes
+            .iter()
+            .find_map(|node| match node {
+                Node::Grid { cells, .. } => Some(cells),
+                _ => None,
+            })
+            .unwrap();
+        let marked = cells
+            .iter()
+            .filter(|cell| cell.selected)
+            .map(|cell| (cell.action, cell.glyph))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            marked,
+            [
+                (action_id("square-f4"), Some(Glyph::ChessWhitePawn)),
+                (action_id("square-f2"), None),
+            ]
+        );
+        let screen = painted(commands).expect("reply");
+        assert!(format!("{screen:?}").contains("White · Your move · Casual · "));
         let game = runner.app().game.as_ref().unwrap();
         assert_eq!(game.state.moves.len(), 2);
         assert!(game.my_turn());
@@ -6353,7 +6505,9 @@ mod tests {
         )));
 
         app.on_action(&mut context, action_id("square-e2"));
-        app.on_action(&mut context, action_id("square-e4"));
+        app.on_action_with_progress(&mut context, action_id("square-e4"), &mut |_| {
+            panic!("a book reply should need only one refresh");
+        });
         let game = app.game.as_ref().expect("game");
         assert_eq!(game.state.moves.first().map(String::as_str), Some("e2e4"));
         assert_eq!(game.state.moves.len(), 2);
@@ -6431,6 +6585,12 @@ mod tests {
         assert_eq!(moves.len(), 2);
         runner.action(ActionId::BACK);
         assert_eq!(runner.app().route, Route::Home);
+        assert!(
+            runner.app().deferred_event_open
+                || runner
+                    .app()
+                    .has_pending(|p| matches!(p, Pending::EventOpen))
+        );
         let commands = runner.action(action_id("play-computer"));
         assert_eq!(runner.app().route, Route::Game);
         assert_eq!(
@@ -7077,6 +7237,46 @@ mod tests {
     }
 
     #[test]
+    fn dismissing_checkmate_keeps_the_result_on_the_board() {
+        let mut app = ready_app();
+        let mut context = Context::default();
+        app.start_computer_game(&mut context);
+        let game = app.game.as_mut().unwrap();
+        let mut state = game.state.clone();
+        state.moves = ["f2f3", "e7e5", "g2g4", "d8h4"].map(str::to_owned).into();
+        game.apply(state).unwrap();
+        Lichess::finish_local_position(game);
+        assert_eq!(
+            app.game_screen(&context).overlay.unwrap().title,
+            "Black won by checkmate"
+        );
+
+        app.on_action(&mut context, action_id("dismiss-result"));
+        let screen = app.game_screen(&context);
+        assert!(screen.overlay.is_none());
+        for text_scale in TextScale::STEPS {
+            let metrics = DisplayMetrics {
+                text_scale,
+                ..CLARA_BW_METRICS
+            };
+            let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+            let lines: Vec<_> = layout.nodes.iter().flat_map(|n| &n.text_lines).collect();
+            assert!(
+                lines.iter().any(|line| line.contains("Checkmate")),
+                "{text_scale:?} {lines:?}"
+            );
+            assert!(!lines.iter().any(|line| line.ends_with(" · Check")));
+        }
+    }
+
+    #[test]
+    fn check_in_a_live_game_still_shows_whose_move_it_is() {
+        let app = app_with_game(&["e2e4", "d7d5", "f1b5"], Color::Black);
+        let board = format!("{:?}", app.game_screen(&Context::default()));
+        assert!(board.contains("Black · Your move · Rated · Bb5 · Check"));
+    }
+
+    #[test]
     fn closing_a_result_keeps_the_final_board_open() {
         let mut app = ready_app();
         let mut context = Context::default();
@@ -7086,7 +7286,9 @@ mod tests {
         app.on_action(&mut context, action_id("dismiss-result"));
         assert_eq!(app.route, Route::Game);
         assert!(app.game.is_some());
-        assert!(app.game_screen(&Context::default()).overlay.is_none());
+        let screen = app.game_screen(&context);
+        assert!(screen.overlay.is_none());
+        assert!(format!("{screen:?}").contains("White · Finished · Casual"));
     }
 
     #[test]

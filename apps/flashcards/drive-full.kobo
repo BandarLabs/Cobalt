@@ -3,10 +3,10 @@
 # review half way and coming back, the licences pages, the collection pushed
 # again from the computer with the grades kept, and the app restarting.
 wait-for No collection yet
-tap Start with the sample
-wait-for Choose a deck
+tap Try a sample deck
+wait-for Choose decks
 expect Getting started
-expect Not started today
+expect Due today
 # Detailed card details show the template and how often a card was seen.
 tap-id more
 tap Review settings
@@ -18,8 +18,9 @@ expect-state /layout#/nodes/11/kind "ChoiceOption(ActionId(3421518992), true)"
 clean
 shot flashcards-full-settings-detailed
 tap Done
-wait-for Choose a deck
+wait-for Choose decks
 tap Getting started
+tap-id start-review
 wait-for 1 of 6
 expect Recognition · 0 prior reviews
 expect Reveal answer
@@ -40,11 +41,12 @@ wait-for 3 of 6
 # Leaving half way goes back to the decks with the reviews counted, and the
 # deck picks up at the next card.
 tap-id 4294967295
-wait-for Choose a deck
+wait-for Choose decks
 expect 4 due
 clean
 shot flashcards-full-decks-part-done
 tap Getting started
+tap-id start-review
 wait-for How many sides does a hexagon have?
 tap-id answer
 tap-id good
@@ -68,7 +70,7 @@ wait-for Done for today
 expect You reviewed 6 cards today.
 expect Choose another deck
 tap Choose another deck
-wait-for Read collection again
+wait-for Reload decks
 # The licences: an index of documents, each one paged.
 tap-id more
 tap Licences & about
@@ -88,14 +90,16 @@ companion flashcards push scripts/fixtures/flashcards/getting-started.cobfc --si
 lifecycle background
 lifecycle foreground
 wait-idle
-tap Read collection again
+tap Reload decks
 wait-idle
 wait-for Done for today
 expect You reviewed 6 cards today.
 # The day's reviews survive a restart, and so should the Detailed choice.
 restart
+wait-idle
 wait-for Done for today
 expect You reviewed 6 cards today.
+wait-for-id more
 tap-id more
 tap Review settings
 wait-for Card details

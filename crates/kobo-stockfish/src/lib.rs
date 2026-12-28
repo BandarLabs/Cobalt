@@ -8,14 +8,21 @@ static ENGINE: Mutex<()> = Mutex::new(());
 /// Return the best UCI move and score in centipawns for the side to move.
 /// Stockfish has global tables. Serialize callers, including concurrent tests.
 #[must_use]
-#[allow(unsafe_code)]
 pub fn search(initial: &Chess, moves: &[String]) -> Option<(String, i32)> {
+    search_with_skill(initial, moves, 20)
+}
+
+/// Select a move at Stockfish skill 0–20. The evaluation remains full strength.
+#[must_use]
+#[allow(unsafe_code)]
+pub fn search_with_skill(initial: &Chess, moves: &[String], skill: u8) -> Option<(String, i32)> {
     unsafe extern "C" {
         fn cobalt_search(
             fen: *const c_char,
             moves: *const c_char,
             reply: *mut u8,
             score: *mut c_int,
+            skill: c_int,
         ) -> c_int;
     }
     let fen =
@@ -39,6 +46,7 @@ pub fn search(initial: &Chess, moves: &[String]) -> Option<(String, i32)> {
             history.as_ptr(),
             reply.as_mut_ptr(),
             &mut score,
+            i32::from(skill.min(20)),
         )
     };
     if !(4..=5).contains(&n) {

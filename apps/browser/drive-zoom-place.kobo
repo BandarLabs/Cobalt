@@ -2,7 +2,7 @@ wait-for Search the web
 tap-id samples
 tap-id link-0
 wait-for 1 of
-tap-id next-page
+page next
 wait-for 2 of
 shot-colour place-before
 tap-id browser-zoom

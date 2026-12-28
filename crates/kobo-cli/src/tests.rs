@@ -164,6 +164,7 @@ fn companion_help_exits_successfully() {
     super::needles::command(&["--help".into()]).expect("needles help");
     super::nonograms::command(&["--help".into()]).expect("nonograms help");
     super::vault::command(&["--help".into()]).expect("vault help");
+    super::stash::command(&["--help".into()]).expect("stash help");
 }
 
 #[test]
@@ -1208,6 +1209,21 @@ fn every_uploaded_artifact_is_built_from_this_workspace() {
             "kobo-doctor",
         ]
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn only_a_program_that_catches_a_panic_is_built_to_unwind() {
+    let unwinds = |package| {
+        let command = super::device_build_command(package, None).expect("build command");
+        let found = command
+            .get_args()
+            .any(|argument| argument == "profile.release.panic=\"unwind\"");
+        found
+    };
+    assert!(unwinds("kobo-browser"));
+    assert!(!unwinds("kobod"));
+    assert!(!unwinds("kobo-doctor"));
 }
 
 #[test]
@@ -3375,4 +3391,31 @@ fn piped_keys_keep_the_destination_and_never_mix_sources() {
     assert!(
         super::read_credential(&vec![b'x'; super::SECRET_MAXIMUM_BYTES + 1][..], path).is_err()
     );
+}
+
+#[test]
+fn a_book_retry_keeps_the_explicit_recheck_and_the_whole_reader_name() {
+    let pending = crate::receipts::Pending::parse(
+        "send = North.epub\napp = books\nresend = true\ntarget = --reader Clara BW\n",
+    )
+    .unwrap();
+    let args = crate::retry_arguments(&pending);
+    assert_eq!(
+        args,
+        [
+            "North.epub",
+            "--resend",
+            "--to",
+            "books",
+            "--reader",
+            "Clara BW"
+        ]
+    );
+    let (_, rest) = crate::targets::TargetArgs::parse(&args).unwrap();
+    assert!(crate::SendOptions::parse(&rest).unwrap().resend);
+    for flag in ["--later", "--preview", "--replace"] {
+        let mut bad = rest.clone();
+        bad.push(flag.to_owned());
+        assert!(crate::SendOptions::parse(&bad).is_err());
+    }
 }

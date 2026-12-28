@@ -104,8 +104,13 @@ fn normalized_svg(bytes: &[u8]) -> Result<String, FormatError> {
         text = strip_svg_doctype(text)?;
     }
     text = sanitize_metadata_names(&text);
-    let document =
-        roxmltree::Document::parse(&text).map_err(|_| invalid_svg("source is malformed"))?;
+    let document = kobo_svg::parse(&text, u32::MAX).map_err(|refusal| {
+        invalid_svg(match refusal {
+            kobo_svg::Refusal::Malformed => "source is malformed",
+            kobo_svg::Refusal::TooDeep => "elements or references are nested too deeply",
+            kobo_svg::Refusal::Ring => "references lead back to themselves",
+        })
+    })?;
     if document.root_element().tag_name().name() != "svg"
         || document.descendants().count() > MAX_SVG_NODES
     {
@@ -362,6 +367,7 @@ fn invalid_svg(message: &str) -> FormatError {
 #[cfg(test)]
 mod tests {
     use super::rasterize_svg;
+    use std::fmt::Write as _;
 
     #[test]
     fn namespace_words_in_visible_text_are_not_rewritten() {
@@ -386,5 +392,68 @@ mod tests {
         let image = kobo_image::decode(&png).expect("rendered PNG");
         assert_eq!((image.width(), image.height()), (360, 100));
         assert!(image.grey().iter().any(|pixel| *pixel < 240));
+    }
+
+    /// A card is refused by the importer as well as by the reader, so a deck
+    /// never carries a drawing that would end the app when its card comes up.
+    fn refused(svg: &str) {
+        assert!(rasterize_svg(svg.as_bytes()).is_err());
+        assert!(super::validate_svg_source(svg.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn three_masks_that_use_each_other_are_not_drawn() {
+        refused(include_str!("../../kobo-svg/drawings/three-masks.svg"));
+    }
+
+    #[test]
+    fn three_clip_paths_that_use_each_other_are_not_drawn() {
+        refused(include_str!("../../kobo-svg/drawings/three-clip-paths.svg"));
+    }
+
+    #[test]
+    fn a_pattern_inside_the_shape_it_fills_is_not_drawn() {
+        refused(include_str!(
+            "../../kobo-svg/drawings/pattern-in-its-own-fill.svg"
+        ));
+    }
+
+    #[test]
+    fn a_clip_path_and_a_mask_that_use_each_other_are_not_drawn() {
+        refused(include_str!(
+            "../../kobo-svg/drawings/clip-path-and-mask.svg"
+        ));
+    }
+
+    #[test]
+    fn a_ring_through_a_clip_path_a_mask_and_a_pattern_is_not_drawn() {
+        refused(include_str!(
+            "../../kobo-svg/drawings/clip-path-mask-and-pattern.svg"
+        ));
+    }
+
+    #[test]
+    fn nine_thousand_nested_groups_are_not_drawn() {
+        refused(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">{}<rect width="9" height="9"/>{}</svg>"#,
+            "<g>".repeat(9000),
+            "</g>".repeat(9000)
+        ));
+    }
+
+    #[test]
+    fn a_long_chain_of_masks_that_never_closes_is_not_drawn() {
+        let mut chain = String::new();
+        for at in 0..500 {
+            let next = at + 1;
+            write!(
+                chain,
+                r#"<mask id="{at}"><path d="M0 0h9v9z" mask="url(#{next})"/></mask>"#
+            )
+            .unwrap();
+        }
+        refused(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">{chain}<mask id="500"><path d="M0 0h9v9z"/></mask><rect width="9" height="9" mask="url(#0)"/></svg>"#
+        ));
     }
 }

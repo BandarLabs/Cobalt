@@ -250,10 +250,10 @@ fn a_shutdown_that_cannot_be_asked_for_is_forced_at_once_after_a_second_sync() {
 #[test]
 fn the_sleeping_picture_gets_the_battery_line_only_when_low_and_off_the_charger() {
     let battery = |percent, charging| Some(kobo_hal::battery::Battery { percent, charging });
-    let plain = sleeping_picture(CLARA, false, battery(50, false));
-    let low = sleeping_picture(CLARA, false, battery(8, false));
-    let charging = sleeping_picture(CLARA, false, battery(8, true));
-    let no_gauge = sleeping_picture(CLARA, false, None);
+    let plain = sleeping_picture(CLARA, false, battery(50, false), true);
+    let low = sleeping_picture(CLARA, false, battery(8, false), true);
+    let charging = sleeping_picture(CLARA, false, battery(8, true), true);
+    let no_gauge = sleeping_picture(CLARA, false, None, true);
     assert_ne!(plain.pixels, low.pixels, "the low line was not drawn");
     assert_eq!(
         plain.pixels, charging.pixels,
@@ -261,12 +261,12 @@ fn the_sleeping_picture_gets_the_battery_line_only_when_low_and_off_the_charger(
     );
     assert_eq!(plain.pixels, no_gauge.pixels);
     assert_ne!(
-        sleeping_picture(CLARA, false, battery(10, false)).pixels,
+        sleeping_picture(CLARA, false, battery(10, false), true).pixels,
         plain.pixels,
         "the line is missing at the threshold itself"
     );
     assert_eq!(
-        sleeping_picture(CLARA, false, battery(11, false)).pixels,
+        sleeping_picture(CLARA, false, battery(11, false), true).pixels,
         plain.pixels
     );
 }

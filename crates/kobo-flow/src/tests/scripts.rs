@@ -1,0 +1,147 @@
+//! Where lines end in the scripts of the world, compared with what is seen in
+//! the usual browser.
+
+use super::*;
+use crate::text;
+
+fn parts(text: &str, breaks: Breaks) -> String {
+    let style = Style { breaks, ..along() };
+    let all = text::split(&Square, &style, text, usize::MAX);
+    let mut out = String::new();
+    for p in all {
+        if p.splits {
+            out.push('|');
+        }
+        out += &text[p.from as usize..p.to as usize];
+    }
+    out
+}
+
+#[test]
+fn lines_end_between_words_of_languages_without_spaces() {
+    let usual = |t: &str| parts(&t.replace('|', ""), Breaks::Usual);
+    for text in [
+        "เรา|ทุก|คน|เกิด|มา|อย่าง|อิสระ",
+        "ມະນຸດ|ທຸກຄົນ abc",
+        "មនុស្ស|ទាំងអស់",
+        "လူ|တိုင်း|သည်",
+        "འགྲོ་|བ་|མིའི་|རིགས",
+        "የሰው፡|ልጅ",
+    ] {
+        assert_eq!(usual(text), text);
+    }
+    // A letter with its signs is never parted, however narrow the line is.
+    let all = parts("กำลังดี", Breaks::All);
+    assert_eq!(all, "กำ|ลั|ง|ดี");
+}
+
+#[test]
+fn korean_ends_at_any_syllable_or_only_at_spaces() {
+    let text = "모든인간은 자유 abc한글";
+    assert_eq!(parts(text, Breaks::Usual), "모|든|인|간|은 자|유 abc|한|글");
+    assert_eq!(parts(text, Breaks::Keep), text);
+    // Written in parts it is the same.
+    let apart = "\u{1106}\u{1169}\u{1103}\u{1173}\u{11ab}";
+    assert_eq!(
+        parts(apart, Breaks::Usual),
+        "\u{1106}\u{1169}|\u{1103}\u{1173}\u{11ab}"
+    );
+}
+
+#[test]
+fn the_end_of_a_line_of_markup_is_a_space_in_korean() {
+    assert_eq!(parts("모든\n인간", Breaks::Usual).matches('\n').count(), 1);
+}
+
+#[test]
+fn pictures_stand_alone_and_are_not_taken_apart() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let flags = "\u{1f1e9}\u{1f1ea}|\u{1f1eb}\u{1f1f7}";
+    let usual = |t: &str| parts(&t.replace('|', ""), Breaks::Usual);
+    for text in [
+        &format!("a|{family}|{family}|b"),
+        flags,
+        "a|\u{2764}\u{fe0f}|\u{2764}|b\u{2605}c|\u{1f44d}\u{1f3fd}.",
+    ] {
+        assert_eq!(usual(text), text);
+        let all = parts(&text.replace('|', ""), Breaks::All);
+        assert_eq!(all.matches(family).count(), text.matches(family).count());
+    }
+}
+
+#[test]
+fn a_word_that_is_cut_keeps_each_letter_with_its_marks() {
+    let font = Font {
+        size: 10.0,
+        ..Font::default()
+    };
+    let text = "e\u{301}".repeat(10);
+    // Here a mark is as wide as a letter.
+    let (at, wide) = text::cut(&Square, &font, &text, 55.0);
+    assert_eq!((at, wide), (6, 40.0));
+    let (at, _) = text::cut(&Square, &font, &text, 5.0);
+    assert_eq!(at, 3, "one letter is there at least");
+}
+
+#[test]
+fn lines_end_around_each_sign_where_they_do_elsewhere() {
+    // A line for each pair of letters that a sign was put between in the usual
+    // browser. 1: a line may end after it, 2: before it, 3: both.
+    let all = include_str!("breaks.txt");
+    let mut wrong = Vec::new();
+    for line in all.lines() {
+        let (around, signs) = line.split_once(' ').unwrap();
+        let (a, b) = around.split_at(around.chars().next().unwrap().len_utf8());
+        for sign in signs.split(' ') {
+            let (which, is) = sign.split_once(':').unwrap();
+            let (from, to) = which.split_once('-').unwrap_or((which, which));
+            let number = |s| u32::from_str_radix(s, 16).unwrap();
+            for c in (number(from)..=number(to)).filter_map(char::from_u32) {
+                // Marks, and signs that are not seen but tell something about
+                // the text, are no part of this.
+                let is_other = matches!(c, '\u{ad}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
+                    || matches!(
+                        c,
+                        '\u{201a}' | '\u{201e}' | '\u{2061}'..='\u{206f}' | '\u{3035}'
+                    )
+                    || matches!(c, '\u{fe20}'..='\u{fe2f}' | '\u{ff9e}'..='\u{ff9f}')
+                    // Newer than the table that is used, or only for columns.
+                    || matches!(c, '\u{2ffc}'..='\u{2fff}' | '\u{31e4}'..='\u{31e5}' | '\u{31ef}')
+                    || matches!(c, '\u{fe10}'..='\u{fe14}');
+                if is_other {
+                    continue;
+                }
+                let split = parts(&format!("{a}{c}{b}"), Breaks::Usual);
+                let before = split.starts_with(&format!("{a}|"));
+                let after = split.ends_with(&format!("|{b}"));
+                let ours = u8::from(before) * 2 + u8::from(after);
+                if ours.to_string() != is {
+                    wrong.push(format!("{a}{:x}{b}:{ours} for {is}", u32::from(c)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:?}", wrong.len());
+}
+
+#[test]
+fn phrases_with_brackets_quotations_and_small_kana_end_where_they_do_elsewhere() {
+    let all = "word–|word
+1–|2
+他|说|“你|好”|然|后
+他|说“iPhone”然|后
+他|说|‘你’。
+文|字|（か|っ|こ）|で|す
+［注］|｛表｝|〖一〗|〝引|用〟|で|す
+ﾊ|ﾝ|ｶ|ｸ|ｶ|ﾅ|ﾃﾞ|ｽ｡|ﾃ|ｽ|ﾄ
+き|ゃ|っ|と|ー
+100％|で|す
+￥100|で|す
+彼|は|「OK」|と|言|っ|た。
+字……|字
+日|本|語・|英|語
+東|京|～|大|阪";
+    for text in all.lines() {
+        assert_eq!(parts(&text.replace('|', ""), Breaks::Usual), text);
+    }
+}

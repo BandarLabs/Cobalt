@@ -8,7 +8,7 @@ wait-for Nothing to do
 expect-missing Edit
 expect-missing Select
 tap Add a task
-wait-for New item
+wait-for New task
 type call mum #home
 tap Add
 wait-for Added
@@ -91,7 +91,7 @@ clean
 shot todo-edit-item-moved
 # Rename keeps the item where it is.
 tap Rename
-wait-for Change the words
+wait-for Edit task
 tap-id kb.backspace
 tap-id kb.backspace
 tap-id kb.backspace
