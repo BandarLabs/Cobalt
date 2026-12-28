@@ -252,6 +252,24 @@ fn only_one_sound_is_heard_at_a_time() {
 }
 
 #[test]
+fn a_sound_that_is_moved_to_another_place_of_its_page_goes_on() {
+    let mut p =
+        open("<div id=small><audio id=a controls src=1.mp3></audio></div><div id=large></div>");
+    tap(&mut p, 0);
+    let (node, ..) = play_of(&sounds(&mut p));
+    tell(&mut p, node, Now::Playing, 1.0, Some(5.0));
+    does(
+        &mut p,
+        "window.it = watch(a); said(); small.remove(); large.append(it)",
+    );
+    assert!(sounds(&mut p).is_empty(), "it was told to do something");
+    says(&mut p, "said() + a.paused", "false");
+    does(&mut p, "large.remove()");
+    assert!(matches!(sounds(&mut p)[..], [Sound::Pause(_)]));
+    says(&mut p, "said() + it.paused", "pausetrue");
+}
+
+#[test]
 fn the_first_source_that_can_be_played_is_taken_and_the_next_when_it_is_no_sound_after_all() {
     let mut p = open(
         "<audio id=a controls>
