@@ -371,7 +371,9 @@ pub fn run() {
     kobo_page::sound::has_av1(has_av1);
     let (to, from) = channel();
     let ready = to.clone();
-    std::thread::spawn(move || {
+    // Both have names, as those are the threads without which there is no page.
+    let ear = std::thread::Builder::new().name("ear".into());
+    let ear = ear.spawn(move || {
         let mut pipe = BufReader::with_capacity(1 << 20, stdin());
         while let Ok(m) = Msg::read(&mut pipe) {
             if to.send(m).is_err() {
@@ -381,8 +383,12 @@ pub fn run() {
         // The helpers can still send, so it has to be said.
         let _ = to.send(Msg::new(OVER, 0));
     });
+    if ear.is_err() {
+        std::process::exit(1);
+    }
     // Deep pages need a deep stack, and that of a thread can be chosen.
-    let page = std::thread::Builder::new().stack_size(64 << 20);
+    let page = std::thread::Builder::new().name("page".into());
+    let page = page.stack_size(64 << 20);
     let page = page.spawn(move || live(from, ready));
     let done = page.map(std::thread::JoinHandle::join);
     std::process::exit(i32::from(!matches!(done, Ok(Ok(())))));

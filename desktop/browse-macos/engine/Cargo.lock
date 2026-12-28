@@ -187,6 +187,7 @@ dependencies = [
  "kobo-paint",
  "kobo-protocol",
  "kobo-web-document",
+ "libc",
  "nix",
  "resvg",
  "rustybuzz",

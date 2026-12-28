@@ -22,18 +22,21 @@ kobo-protocol = { path = "../../../crates/kobo-protocol" }
 kobo-web-document = { path = "../../../crates/kobo-web-document" }
 # The version that the painter has. It finds the pictures in the Mac's own font.
 rustybuzz = "0.20.1"
+# How much memory a page has.
+libc = "0.2.189"
 nix = { version = "0.31", default-features = false, features = ["fs", "resource", "time"] }
 
 [lints.rust]
-# Allowed in few places: `haste.rs`, `hand.rs` and `gpu`.
+# Allowed in few places: `haste.rs`, `hand.rs`, `memory.rs` and `gpu`.
 unsafe_code = "deny"
 
-# The repository's own release settings, so that what is measured here is what
-# a reader runs.
+# As Browse is built for a reader, so that what is measured here is what a
+# reader runs. A picture that breaks its decoder is only that; see `goes_on` for
+# all else.
 [profile.release]
 codegen-units = 1
 lto = "thin"
-panic = "abort"
+panic = "unwind"
 strip = "debuginfo"
 
 # For trying things out: almost as fast, and built in a fraction of the time.

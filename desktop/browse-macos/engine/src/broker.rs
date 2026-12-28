@@ -1865,51 +1865,18 @@ impl Broker {
     /// Ends pages that take more memory than one page should. Of one whose
     /// drawings do, only those are ended, and it hears of that.
     fn look(&mut self) {
-        if self.pages.is_empty() {
-            return;
-        }
-        let ids: Vec<String> = self
-            .pages
-            .values()
-            .flat_map(|(_, p)| {
-                let reader = p.paper.as_ref().map(|r| r.reader.0.id());
-                let drawer = p.drawer.as_ref().map(|d| d.0.id());
-                [Some(p.child.id()), drawer, reader]
-            })
-            .flatten()
-            .map(|id| id.to_string())
-            .collect();
-        let start = Instant::now();
-        let said = Command::new("/bin/ps")
-            .args(["-o", "pid=,rss=", "-p", &ids.join(",")])
-            .output();
-        let Ok(said) = said else { return };
-        for line in String::from_utf8_lossy(&said.stdout).lines() {
-            let mut parts = line
-                .split_whitespace()
-                .map(|n| n.parse::<u64>().unwrap_or(0));
-            let (id, rss) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-            if rss / 1024 < MOST_MEMORY {
-                continue;
+        let is_too_much = |c: &Child| crate::memory::of(c.id()).is_some_and(|mb| mb > MOST_MEMORY);
+        for (tab, p) in self.pages.values_mut() {
+            if p.drawer.as_ref().is_some_and(|d| is_too_much(&d.0)) {
+                p.drawer = None;
             }
-            for (tab, p) in self.pages.values_mut() {
-                let draws = |d: &mut Drawer| u64::from(d.0.id()) == id;
-                if p.drawer.as_mut().is_some_and(draws) {
-                    p.drawer = None;
+            if let Some(reader) = p.paper.as_mut().map(|r| &mut r.reader.0) {
+                if is_too_much(reader) {
+                    let _ = reader.kill();
                 }
-                if let Some(reader) = p.paper.as_mut().map(|r| &mut r.reader.0) {
-                    if u64::from(reader.id()) == id {
-                        let _ = reader.kill();
-                    }
-                }
-                if u64::from(p.child.id()) != id {
-                    continue;
-                }
-                eprintln!(
-                    "a page of tab {tab} took {} MB after {:?}",
-                    rss / 1024,
-                    start.elapsed()
-                );
+            }
+            if is_too_much(&p.child) {
+                eprintln!("a page of tab {tab} took more than {MOST_MEMORY} MB");
                 let _ = p.child.kill();
             }
         }
