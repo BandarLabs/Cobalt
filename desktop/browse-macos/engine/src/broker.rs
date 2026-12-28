@@ -37,6 +37,8 @@ const BESIDE_THE_FIRST: usize = 10;
 const FIRST_FOR: Duration = Duration::from_secs(3);
 const HOPS: u32 = 20;
 /// The number under which a page itself is fetched.
+/// Stands among the headers of a page that is only the article of another.
+const READER: &str = ":reader";
 /// Set to 1 by the window where films of that kind can be decoded.
 pub const AV1: &str = "SMALT_AV1";
 /// No server can send a header of this name. It tells a page that films with
@@ -1085,7 +1087,13 @@ impl Broker {
         if self.still {
             m = m.with(STILL).with("1");
         }
-        tell(&Msg::new(b'D', tab).with(url).num(status));
+        let is_article = headers.iter().any(|h| h.0 == READER);
+        tell(
+            &Msg::new(b'D', tab)
+                .with(url)
+                .num(status)
+                .num(u8::from(is_article)),
+        );
         if let Some((_, p)) = self.pages.get(&page) {
             let _ = p.to.send(m);
             if has_tiles {
@@ -1283,6 +1291,25 @@ impl Broker {
                 let is_front = self.tabs.get(&tab).is_some_and(|t| t.page == Some(page));
                 if is_front {
                     tell(&Msg { tab, ..m });
+                }
+            }
+            // Only its article. That is shown as a page in its place.
+            b'~' => {
+                let url = m.text(2);
+                let is_own = Url::parse(&url, None).is_some_and(|u| u.origin() == p.origin);
+                if m.get::<u8>(0) == 0 {
+                    tell(&Msg { tab, ..m });
+                } else if is_own {
+                    self.counter += 1;
+                    let next = self.counter;
+                    self.tabs.entry(tab).or_default().next = next;
+                    self.call_off(|f| f.tab == tab);
+                    tell(&Msg::new(b'N', tab).with(&*url).num(1));
+                    let head = vec![
+                        ("content-type".into(), "text/html; charset=utf-8".into()),
+                        (READER.into(), "1".into()),
+                    ];
+                    self.show(tab, next, &url, 200, m.bytes(1), head);
                 }
             }
             // It has another address, which has to be one of its own.

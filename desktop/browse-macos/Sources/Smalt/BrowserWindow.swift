@@ -23,6 +23,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     private var trail = Trail()
     private var icon: NSImage?
     private var isLoading = false
+    /// What is shown is only the article of the page.
+    private var isArticle = false
     /// A tab of an earlier window, which is loaded when it is looked at.
     private var isAsleep = false
     /// Who waits for the next picture of the page, or its next answer.
@@ -250,6 +252,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         let host = Library.host(trail.here?.url ?? "")
         if !engine.isPrivate, !host.isEmpty { Library.zooms.all[host] = page.zoom == 1 ? nil : page.zoom }
     }
+    /// Only the article of the page, as Browse on the Kobo finds it, or the whole page again.
+    @objc func readerMode(_: Any?) {
+        if isArticle { return reloadPage(nil) }
+        if let url = trail.here?.url { page.send("~", [url]) }
+    }
     @objc func bookmarkPage(_: Any?) {
         guard let here = trail.here else { return NSSound.beep() }
         Library.mark(here.url, here.title)
@@ -283,7 +290,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             isLoading = true
             trail.begins(m.text(0), replaces: m.text(1) == "1")
             say("Opening \(Library.host(m.text(0)))")
-        case "D": arrived(m.text(0), m.number(1))
+        case "D":
+            isArticle = m.text(2) == "1"
+            arrived(m.text(0), m.number(1))
+        case "~": say(m.text(1))
         case "U":
             trail.moved(m.text(0), at: Int(m.number(1)), of: Int(m.number(2)), top: page.top)
             showAddress()
@@ -623,6 +633,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             add("Forward", #selector(goForward))
             add("Reload", #selector(reloadPage))
             line()
+            add("Reader Mode", #selector(readerMode))
             add("Bookmark This Page", #selector(bookmarkPage))
             add("Print…", #selector(printPage))
             add("View Source", #selector(viewSource))
@@ -796,6 +807,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             return page.films.isMuted || !page.films.all.isEmpty
         case #selector(bookmarkPage):
             i.title = Library.isMarked(trail.here?.url ?? "") ? "Remove Bookmark" : "Bookmark This Page"
+            return trail.here != nil
+        case #selector(readerMode):
+            i.state = isArticle ? .on : .off
             return trail.here != nil
         case #selector(reloadPage), #selector(viewSource), #selector(printPage), #selector(reportProblem), #selector(copyAddress), #selector(find), #selector(duplicateTab):
             return trail.here != nil

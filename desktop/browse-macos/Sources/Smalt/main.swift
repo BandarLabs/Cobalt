@@ -126,6 +126,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         menu(NSMenu(title: "View"), [
             item("Reload", #selector(B.reloadPage), "r"), item("Stop", #selector(B.stopLoading), "."), .separator(),
             item("Zoom In", #selector(B.zoomIn), "+"), item("Zoom Out", #selector(B.zoomOut), "-"), item("Actual Size", #selector(B.zoomReset), "0"), .separator(),
+            item("Reader Mode", #selector(B.readerMode), "r", [.command, .shift]), .separator(),
             item("Downloads", #selector(B.showDownloads), "j", [.command, .shift]), item("Mute Tab", #selector(B.muteTab), "m", [.command, .option]), .separator(),
             item("View Source", #selector(B.viewSource), "u", [.command, .option]),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),

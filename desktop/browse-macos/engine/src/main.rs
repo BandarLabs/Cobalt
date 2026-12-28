@@ -37,6 +37,7 @@ mod names;
 mod page;
 #[path = "../../../../tools/page-check/src/pictures.rs"]
 mod pictures;
+mod reader;
 #[cfg(test)]
 mod walls;
 mod wire;
