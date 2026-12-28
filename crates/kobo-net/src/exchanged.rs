@@ -112,7 +112,6 @@ const OWNED: &[&str] = &[
     "content-length",
     "transfer-encoding",
     "accept-encoding",
-    "range",
     "authorization",
     "te",
     "trailer",
@@ -296,6 +295,11 @@ impl<'a> Asking<'a> {
             .any(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
     }
 
+    /// Whether it asks for a part of a file only.
+    pub(crate) fn wants_a_part(&self) -> bool {
+        self.headers.iter().any(|(name, _)| is_range(name))
+    }
+
     fn is_allowed(&self) -> bool {
         // A body behind a request that has none is how one request is made to
         // look like two.
@@ -303,7 +307,7 @@ impl<'a> Asking<'a> {
         self.headers.len() <= MAX_REQUEST_HEADERS
             && (self.body.is_empty() || !bodyless)
             && self.headers.iter().enumerate().all(|(at, (name, value))| {
-                is_theirs(name)
+                (is_theirs(name) && (!is_range(name) || self.verb == Verb::Get && is_plain(value)))
                     && value.len() <= MAX_REQUEST_VALUE
                     && value.parse::<http::HeaderValue>().is_ok()
                     // Two lines of one name are read as the first, the last or
@@ -564,6 +568,17 @@ impl<'a> Exchange<'a> {
     }
 }
 
+fn is_range(name: &str) -> bool {
+    name.eq_ignore_ascii_case("range")
+}
+/// Whether this asks for one stretch of a file: `bytes=0-99`, `bytes=100-` or
+/// the last ones with `bytes=-100`. Several at once come back in a form that
+/// nobody here reads.
+fn is_plain(range: &str) -> bool {
+    let digits = |s: &str| s.len() < 19 && s.bytes().all(|b| b.is_ascii_digit());
+    let stretch = range.strip_prefix("bytes=").and_then(|r| r.split_once('-'));
+    stretch.is_some_and(|(from, to)| digits(from) && digits(to) && from.len() + to.len() > 0)
+}
 /// Whether a framed request may set this header.
 fn is_theirs(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -1009,6 +1024,19 @@ mod tests {
     }
 
     #[test]
+    fn one_stretch_of_a_file_may_be_asked_for_and_nothing_else_of_the_kind() {
+        let is_let = |verb: &str, range: &str| {
+            Asking::parse(&asked(&format!("{verb}\nRange: {range}\n\n"))).is_some()
+        };
+        assert!(is_let("GET", "bytes=0-99") && is_let("GET", "bytes=100-"));
+        assert!(is_let("GET", "bytes=-5"));
+        assert!(!is_let("POST", "bytes=0-99"));
+        for bad in ["bytes=0-1,5-9", "bytes=-", "lines=0-1", "bytes=a-b", "1"] {
+            assert!(!is_let("GET", bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn headers_that_move_the_end_of_a_request_or_belong_to_the_runtime_are_refused() {
         for name in [
             "Host",
@@ -1016,7 +1044,6 @@ mod tests {
             "Content-Length",
             "Transfer-Encoding",
             "Accept-Encoding",
-            "Range",
             "Authorization",
             "TE",
             "Trailer",

@@ -1777,6 +1777,8 @@ fn request_head(
         | Method::Get {
             streaming: true, ..
         } => "identity",
+        // A part is one of the file as it lies there.
+        Method::Framed(exchange) if exchange.asking.wants_a_part() => "identity",
         Method::Get {
             offset: None,
             streaming: false,
