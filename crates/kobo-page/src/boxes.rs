@@ -16,6 +16,7 @@ pub mod lists;
 pub mod look;
 pub mod numerals;
 pub mod query;
+pub mod remembered;
 pub mod scroll;
 pub mod sizes;
 pub mod steps;
@@ -1890,7 +1891,14 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
         "select" if crate::choice::is_list(&p.dom, n) => Trade::List,
         "select" => Trade::Field,
         "fieldset" => Trade::Fieldset,
-        "legend" => Trade::Legend,
+        // Elsewhere it is a block like any other.
+        "legend"
+            if p.dom
+                .parent(n)
+                .is_some_and(|u| p.dom.is_html(u, &local_name!("fieldset"))) =>
+        {
+            Trade::Legend
+        }
         "audio" | "canvas" | "embed" | "iframe" | "img" | "meter" | "progress" | "textarea"
         | "video" => Trade::Thing,
         "br" | "wbr" => Trade::LineEnd,

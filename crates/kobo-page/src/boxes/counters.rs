@@ -175,6 +175,7 @@ impl Work<'_> {
         let resets = own("counter-reset", 0);
         let more = own("counter-increment", 1);
         let sets = own("counter-set", 0);
+        let is_list = resets.iter().any(|r| r.0 == "list-item");
         for (n, v) in resets {
             c.begin(&n, depth, v);
         }
@@ -182,7 +183,9 @@ impl Work<'_> {
             let e = page(self.vm).dom.element(k.0);
             let kind = e.filter(|e| e.name.ns == ns!(html)).map(|e| &*e.name.local);
             if matches!(kind, Some("ol" | "ul" | "menu")) {
-                c.begin("list-item", depth, 0);
+                if !is_list {
+                    c.begin("list-item", depth, 0);
+                }
             } else if kind == Some("li") && !more.iter().any(|m| m.0 == "list-item") {
                 let n = lists::number(self.vm, k.0);
                 c.change("list-item", depth, |_| n);

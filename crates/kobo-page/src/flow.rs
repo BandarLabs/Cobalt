@@ -467,7 +467,7 @@ pub(crate) mod tests {
         let script = "
             const high = [...document.querySelectorAll('p')].map(e => e.offsetHeight);
             const wide = e => document.querySelector(e).offsetWidth;
-            [high[1] / high[0], high[2] / high[0], wide('legend') == wide('div'),
+            [high[1] / high[0], high[2] / high[0], wide('legend') < wide('div'),
              wide('button') < wide('div')].join()";
         assert_eq!(p.eval(script).unwrap(), "3,3,true,true");
     }

@@ -87,6 +87,10 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
         return None;
     }
     let mut b = Block::new(Holds::Properties);
+    let by = match &*e.name.local {
+        "img" => crate::image::measured(p, n),
+        _ => n,
+    };
     if centers {
         // It moves the boxes within it and not only the text.
         b.set("text-align", "-webkit-center", false);
@@ -104,10 +108,6 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
         }
         sizes(&mut b, dom, n);
     } else if e.name.ns == ns!(html) {
-        let by = match &*e.name.local {
-            "img" => crate::image::measured(p, n),
-            _ => n,
-        };
         for a in &e.attrs {
             let is_size = matches!(&*a.name.local, "width" | "height");
             if a.name.ns == ns!() && !(is_size && by != n) {
@@ -121,6 +121,9 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
                 }
             }
         }
+    }
+    if e.name.ns == ns!(html) {
+        shape(&mut b, dom, n, by);
     }
     if is_math {
         for a in &e.attrs {
@@ -296,10 +299,8 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
     let Some(tag) = dom.local(n) else { return };
     let cell = matches!(*tag, local_name!("td") | local_name!("th"));
     let row = matches!(&**tag, "tr" | "thead" | "tbody" | "tfoot");
-    let framed = matches!(
-        &**tag,
-        "img" | "iframe" | "embed" | "object" | "video" | "table"
-    );
+    let is_picture = is_picture(dom, n);
+    let framed = is_picture || matches!(&**tag, "iframe" | "embed" | "object" | "video" | "table");
     let lower = v.to_ascii_lowercase();
     let mut set = |p: &str, v: &str| {
         b.set(p, v, false);
@@ -312,9 +313,6 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
                     "col" | "colgroup" | "hr" => name == "width",
                     "tr" | "thead" | "tbody" | "tfoot" => name == "height",
                     "marquee" => true,
-                    "input" => dom
-                        .attr(n, &local_name!("type"))
-                        .is_some_and(|t| t.eq_ignore_case("image")),
                     _ => false,
                 };
             if let (true, Some(len)) = (takes, dimension(v)) {
@@ -354,11 +352,13 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
                 set("margin-inline", "auto");
             }
         }
-        "align" if framed || **tag == *"input" => {
+        "align" if framed => {
             let to = match &*lower {
                 "top" => "top",
                 "texttop" => "text-top",
-                "middle" | "center" | "absmiddle" | "abscenter" => "middle",
+                // The middle of it stands on the line and not beside the letters.
+                "middle" | "center" => "-webkit-baseline-middle",
+                "absmiddle" | "abscenter" => "middle",
                 "absbottom" => "bottom",
                 _ => return,
             };
@@ -398,7 +398,9 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
         {
             set("text-align", &lower);
         }
-        "vspace" | "hspace" if (framed && **tag != *"table") || **tag == *"marquee" => {
+        "vspace" | "hspace"
+            if (framed && !matches!(&**tag, "table" | "iframe")) || **tag == *"marquee" =>
+        {
             if let Some(len) = dimension(v) {
                 let axis = if name == "vspace" { "block" } else { "inline" };
                 set(&format!("margin-{axis}"), &len);
@@ -435,11 +437,27 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
                 "i" => "lower-roman",
                 "I" => "upper-roman",
                 _ => match &*lower {
-                    "none" | "disc" | "circle" | "square" => &lower,
+                    "none" | "disc" | "circle" | "square" if **tag != *"ol" => &lower,
                     _ => return,
                 },
             };
             set("list-style-type", to);
+        }
+        "value" if **tag == *"li" => {
+            if let Some(n) = whole(v) {
+                set("counter-set", &format!("list-item {n}"));
+            }
+        }
+        "start" | "reversed" if **tag == *"ol" => {
+            let start = dom.attr(n, &local_name!("start"));
+            let start = start.and_then(|t| whole(&t.to_str()));
+            let to = match (dom.attr(n, &LocalName::from("reversed")).is_some(), start) {
+                (true, None) => "reversed(list-item)".into(),
+                (true, Some(n)) => format!("reversed(list-item) {}", n.saturating_add(1)),
+                (false, Some(n)) => format!("list-item {}", n.saturating_sub(1)),
+                (false, None) => return,
+            };
+            set("counter-reset", &to);
         }
         "color" if **tag == *"hr" => {
             set("color", &old_color(v));
@@ -466,7 +484,7 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
             set("vertical-align", &lower);
         }
         "nowrap" if cell => set("white-space", "nowrap"),
-        "border" if matches!(&**tag, "img" | "table" | "object") => {
+        "border" if is_picture || matches!(&**tag, "table" | "object") => {
             let table = **tag == *"table";
             let width = dimension(v).unwrap_or(if table { "1px" } else { "0px" }.into());
             if width != "0px" {
@@ -512,15 +530,63 @@ fn in_table(b: &mut Block, dom: &Dom, n: NodeId) {
 fn is_heading(tag: &str) -> bool {
     matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
 }
+/// An image or a button that is one.
+fn is_picture(dom: &Dom, n: NodeId) -> bool {
+    let is_image = || {
+        let kind = dom.attr(n, &local_name!("type"));
+        kind.is_some_and(|t| t.eq_ignore_case("image"))
+    };
+    dom.is_html(n, &local_name!("img")) || (dom.is_html(n, &local_name!("input")) && is_image())
+}
+/// What has a width and a height as attributes has its shape by them for as
+/// long as nobody knows it, so that a page does not jump when it comes.
+fn shape(b: &mut Block, dom: &Dom, n: NodeId, by: NodeId) {
+    let is_canvas = dom.is_html(n, &local_name!("canvas"));
+    if !(is_canvas || is_picture(dom, n) || dom.is_html(n, &local_name!("video"))) {
+        return;
+    }
+    let side = |name| {
+        let v = dom.attr(by, &name)?;
+        let v = v.to_str();
+        // The dots of a canvas are whole ones.
+        match is_canvas {
+            true => whole(&v).filter(|n| *n >= 0).map(f64::from),
+            false => amount(&v).filter(|a| !a.1).map(|a| a.0),
+        }
+    };
+    let Some(w) = side(local_name!("width")) else {
+        return;
+    };
+    if let Some(h) = side(local_name!("height")) {
+        let [w, h] = [w, h].map(super::value::number);
+        b.set("aspect-ratio", &format!("auto {w} / {h}"), false);
+    }
+}
+/// A whole number with anything behind it.
+fn whole(v: &str) -> Option<i32> {
+    let v = v.trim_start();
+    let digits = v.strip_prefix(['-', '+']).unwrap_or(v);
+    let end = digits.find(|c: char| !c.is_ascii_digit());
+    let end = v.len() - digits.len() + end.unwrap_or(digits.len());
+    v[..end].parse().ok()
+}
+/// A number with anything behind it, and whether that is `%`.
+pub(crate) fn amount(v: &str) -> Option<(f64, bool)> {
+    let v = v.trim_start();
+    let mut dots = 0;
+    let end = v.find(|c: char| {
+        dots += usize::from(c == '.');
+        !(c.is_ascii_digit() || c == '.' && dots == 1)
+    });
+    let end = end.unwrap_or(v.len());
+    let n: f64 = v[..end].parse().ok()?;
+    let is_number = v.starts_with(|c: char| c.is_ascii_digit()) && n.is_finite();
+    is_number.then(|| (n, v[end..].starts_with('%')))
+}
 /// `12`, `12.5` or `12%`, with anything behind it.
 fn dimension(v: &str) -> Option<String> {
-    let v = v.trim_start();
-    let end = v
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(v.len());
-    let n: f64 = v[..end].parse().ok()?;
-    let unit = if v[end..].starts_with('%') { "%" } else { "px" };
-    Some(super::value::number(n) + unit)
+    let (n, is_share) = amount(v)?;
+    Some(super::value::number(n) + if is_share { "%" } else { "px" })
 }
 /// Colors of old may leave out the `#`.
 fn old_color(v: &str) -> String {
@@ -543,6 +609,8 @@ mod tests {
     fn a_dimension_ends_where_the_number_does() {
         assert_eq!(super::dimension("12").as_deref(), Some("12px"));
         assert_eq!(super::dimension(" 12.5%").as_deref(), Some("12.5%"));
+        assert_eq!(super::dimension("1.5.2").as_deref(), Some("1.5px"));
         assert_eq!(super::dimension("auto"), None);
+        assert_eq!(super::dimension(".5"), None);
     }
 }

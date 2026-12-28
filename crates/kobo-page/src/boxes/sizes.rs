@@ -37,15 +37,8 @@ fn field(w: f32, h: f32) -> Kind {
 }
 fn number(p: &Page, n: NodeId, name: &str) -> Option<f32> {
     let t = p.dom.attr(n, &LocalName::from(name))?;
-    let t = t.to_str();
-    let t = t.trim();
-    let end = t
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(t.len());
-    if t[end..].starts_with('%') {
-        return None;
-    }
-    t[..end].parse().ok().filter(|x: &f32| x.is_finite())
+    let (x, is_share) = crate::css::hints::amount(&t.to_str())?;
+    Some(x as f32).filter(|x| x.is_finite() && !is_share)
 }
 /// What an attribute with a count says, if it is one.
 fn count(p: &Page, n: NodeId, name: &str, usual: u32, most: u32) -> u32 {
@@ -382,26 +375,19 @@ fn poster(vm: &mut Vm, n: NodeId, wait: &mut HashSet<NodeId>) -> Option<Kind> {
 }
 fn picture(vm: &mut Vm, n: NodeId) -> Kind {
     let p = page(vm);
-    // Before it has come, its attributes tell its shape.
-    let by = crate::image::measured(p, n);
-    let given = [number(p, by, "width"), number(p, by, "height")];
-    let by_words = match given {
-        [Some(w), Some(h)] if w > 0.0 && h > 0.0 => Some(w / h),
-        _ => None,
-    };
     match crate::image::natural_size(p, n) {
         Some((size, shaped)) => {
             let zoom = crate::css::cascade::base(vm, (n, 0)).zoom;
             let [w, h] = size.map(|x| (f64::from(x) * zoom) as f32);
             Kind::Replaced(Natural {
                 size: [Some(w), Some(h)],
-                ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h).or(by_words),
+                ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h),
                 is_field: false,
             })
         }
         None => Kind::Replaced(Natural {
             size: [Some(0.0), Some(0.0)],
-            ratio: by_words,
+            ratio: None,
             is_field: false,
         }),
     }

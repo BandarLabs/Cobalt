@@ -4,7 +4,9 @@ use crate::block::{shows_all, Ended, Run, Strut};
 use crate::ends::Limit;
 use crate::held::MARK;
 use crate::order::Levels;
-use crate::style::{Bidi, Breaks, Clear, Display, Justify, Stands, TextAlign, VerticalAlign};
+use crate::style::{
+    Baseline, Bidi, Breaks, Clear, Display, Justify, Stands, TextAlign, VerticalAlign,
+};
 use crate::text::{self, Kind as Piece_, Piece};
 use crate::{Ask, Edges, End, Flow, Fragment, Got, Id, Kind, Len, Room};
 use std::rc::Rc;
@@ -1314,6 +1316,7 @@ impl Flow {
                 VerticalAlign::Sub => outer_look.font.size / 5.0 + dot,
                 VerticalAlign::Super => -(outer_look.font.size / 3.0 + dot),
                 VerticalAlign::Middle => -om.x_height / 2.0 + (up - down) / 2.0,
+                VerticalAlign::MiddleOnLine => (up - down) / 2.0,
                 VerticalAlign::TextTop => up - om.ascent,
                 VerticalAlign::TextBottom => om.descent - down,
                 VerticalAlign::Raise(l) => {
@@ -1372,6 +1375,8 @@ impl Flow {
             // stand on the line with their lower edge.
             let last = match look.display {
                 _ if matches!(n.kind, Kind::Replaced(_)) => last,
+                _ if look.baseline == Baseline::First => first.or(last),
+                _ if look.baseline == Baseline::Last => last.or(first),
                 Display::InlineBlock if look.stands == Stands::Middle => {
                     // With nothing in it, it stands on the edge of its inside.
                     let p = &n.place;

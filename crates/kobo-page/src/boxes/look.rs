@@ -93,10 +93,11 @@ impl Trade {
             (Trade::Legend, Display::InlineGrid) => Display::Grid,
             (Trade::Legend, Display::InlineTable) => Display::Table,
             (Trade::Legend, d) if is_part || d.is_inline() => Display::Block,
-            (Trade::Button, Display::Inline) => Display::InlineBlock,
-            // It is no part of a table, whatever it is called: search fields
-            // often have the look of a cell.
-            (Trade::Button, _) if is_part => Display::InlineBlock,
+            (Trade::Button, Display::Inline | Display::InlineTable) => Display::InlineBlock,
+            // It is no table and no part of one, whatever it is called.
+            (Trade::Button, Display::Table | Display::ListItem) => Display::FlowRoot,
+            (Trade::Button, _) if is_part => Display::FlowRoot,
+            // Search fields often have the look of a cell.
             (t, _) if is_part && t.is_one_thing() => Display::InlineBlock,
             // With a title it can only be a block around that.
             (Trade::Fieldset, Display::InlineTable) => Display::InlineBlock,
@@ -226,6 +227,8 @@ pub struct Dress {
     pub shows: Shows,
     /// What is in it stands in a flexible box or a grid.
     items: bool,
+    /// Its width and its height are kept for when what is in it is left out.
+    pub remembers: [bool; 2],
     pub visible: bool,
     /// The pointer finds it.
     pub touched: bool,
@@ -371,6 +374,7 @@ pub fn dress(
         outer,
         rules.key(
             around
+                ^ super::remembered::mark(page(vm), k.0)
                 ^ (trade as u64 * 1000 + u64::from(k.1))
                 ^ language.as_ref().map_or(0, |l| {
                     let mut h = std::hash::DefaultHasher::new();
@@ -380,6 +384,9 @@ pub fn dress(
         ),
     );
     if let Some(d) = w.made.get(&key) {
+        if d.1.remembers != [false; 2] {
+            super::remembered::watch(page(vm), k.0);
+        }
         // The same looks, whoever they were made for.
         return match old {
             Some(o) if **o == *d.1 => o.clone(),
@@ -389,6 +396,9 @@ pub fn dress(
     let mut d = Rc::new(make(vm, w, flow, k, trade, rules, up, language));
     if let Some(o) = old.filter(|o| ***o == *d) {
         d = o.clone();
+    }
+    if d.remembers != [false; 2] {
+        super::remembered::watch(page(vm), k.0);
     }
     if w.made.len() > 4000 {
         w.made.clear();
@@ -538,6 +548,7 @@ fn make(
         text: Rc::default(),
         shows: Shows::Box,
         items: false,
+        remembers: [false; 2],
         visible: up.is_none_or(|u| u.visible),
         touched: up.is_none_or(|u| u.touched),
         faint: false,
@@ -707,7 +718,9 @@ fn make(
                 let t = c.text(name);
                 let own = t.rsplit(' ').next().and_then(|t| t.strip_suffix("px"));
                 let own = own.and_then(|t| t.parse().ok()).unwrap_or(0.0);
-                s.instead[usize::from(name.ends_with("height"))] = own;
+                let i = usize::from(name.ends_with("height"));
+                s.instead[i] = own;
+                d.remembers[i] = k.1 == 0 && t.starts_with("auto");
             }
             "overflow-x" | "overflow-y" => {
                 let i = usize::from(name == "overflow-y");
@@ -803,10 +816,6 @@ fn make(
             }
             "text-box-trim" | "text-box-edge" => {
                 let (trim, edge) = (c.text("text-box-trim"), c.text("text-box-edge"));
-                let edge = match &*edge {
-                    "alphabetic" => "text alphabetic",
-                    e => e,
-                };
                 let mut words = edge.split(' ').map(|w| match w {
                     "cap" => Edge::Capital,
                     "ex" => Edge::Small,
@@ -814,7 +823,12 @@ fn make(
                     _ => Edge::Letters,
                 });
                 let over = words.next().unwrap_or(Edge::Letters);
-                let under = words.next().unwrap_or(Edge::Letters);
+                let (over, under) = match (over, words.next()) {
+                    (over, Some(under)) => (over, under),
+                    // The lower edge alone.
+                    (Edge::Line, None) => (Edge::Letters, Edge::Line),
+                    (over, None) => (over, Edge::Letters),
+                };
                 let both = &*trim == "trim-both";
                 s.trim = [
                     (both || &*trim == "trim-start").then_some(over),
@@ -873,11 +887,19 @@ fn make(
                     "sub" => VerticalAlign::Sub,
                     "super" => VerticalAlign::Super,
                     "middle" => VerticalAlign::Middle,
+                    "-webkit-baseline-middle" => VerticalAlign::MiddleOnLine,
                     "text-top" => VerticalAlign::TextTop,
                     "text-bottom" => VerticalAlign::TextBottom,
                     "top" => VerticalAlign::Top,
                     "bottom" => VerticalAlign::Bottom,
                     t => VerticalAlign::Raise(c.read(t)),
+                };
+            }
+            "baseline-source" => {
+                s.baseline = match &*c.text(name) {
+                    "first" => Baseline::First,
+                    "last" => Baseline::Last,
+                    _ => Baseline::Usual,
                 };
             }
             "border-collapse" => s.collapse_borders = &*c.text(name) == "collapse",
@@ -1129,7 +1151,7 @@ fn make(
         }
         // Only the old way to put boxes below each other ends after so many
         // lines.
-        if t.starts_with("-webkit-")
+        if cascade::given(c.vm, c.k, props::id("display")).starts_with("-webkit-")
             && matches!(s.display, Display::FlowRoot | Display::InlineBlock)
         {
             s.clamp = clamp;
@@ -1166,6 +1188,10 @@ fn make(
     s.skips_contents &= skippable;
     if skips {
         s.ignores_contents = [true; 2];
+        let last = super::remembered::size(page(c.vm), k.0);
+        for i in (0..2).filter(|i| d.remembers[*i]) {
+            s.instead[i] = last[i].unwrap_or(s.instead[i]);
+        }
     }
     if !sizable {
         s.ignores_contents = [false; 2];

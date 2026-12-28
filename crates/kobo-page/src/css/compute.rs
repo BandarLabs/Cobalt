@@ -7,6 +7,7 @@ use super::grammar::{resolve_math, rewrite};
 use super::props;
 use super::value::{self as v, number, Env};
 use crate::page::page;
+use kobo_dom::ns;
 use kobo_dom::token::{write_string, Token};
 use kobo_js::Vm;
 use std::rc::Rc;
@@ -494,17 +495,47 @@ fn places(t: &str, name: &str) -> String {
         .collect();
     out.join(", ")
 }
-/// Boxes that float, are placed by hand or stand in a flexible box or a grid
-/// are blocks, and so is the outermost.
 /// Whether what is in such a box is laid out as its items.
 fn has_items(display: &str) -> bool {
     let all = ["flex", "grid", "grid-lanes"];
     all.contains(&display.strip_prefix("inline-").unwrap_or(display))
 }
+/// Boxes that float, are placed by hand or stand in a flexible box or a grid
+/// are blocks, and so is the outermost.
 fn display(vm: &mut Vm, k: Key, t: &str) -> String {
     if k.1 == 0 && cascade::is_form_in_table(&page(vm).dom, k.0) {
         return "none".into();
     }
+    if k.1 != 0 {
+        // Lines and letters are parts of a text, whatever a page calls them.
+        let which = cascade::pseudo_name(vm, k.1);
+        let floats = |vm: &mut Vm| &*sibling(vm, k, "float") != "none";
+        match which.as_deref().map(|w| &*w.name) {
+            Some("first-line") => return "inline".into(),
+            Some("first-letter") if floats(vm) => return "block".into(),
+            Some("first-letter") => return "inline".into(),
+            _ => {}
+        }
+    }
+    let is_math = |vm: &mut Vm| {
+        let e = page(vm).dom.element(k.0);
+        k.1 == 0 && e.is_some_and(|e| e.name.ns == ns!(mathml))
+    };
+    let t = match t {
+        // Elsewhere it is a word like `flow`.
+        "math" if !is_math(vm) => "inline",
+        "block math" if !is_math(vm) => "block",
+        "-webkit-box" | "-webkit-inline-box"
+            if &*given_word(vm, k, "-webkit-box-orient") == "vertical"
+                && &*given_word(vm, k, "line-clamp") != "none" =>
+        {
+            match t {
+                "-webkit-box" => "flow-root",
+                _ => "inline-block",
+            }
+        }
+        t => t,
+    };
     if matches!(t, "none" | "contents") {
         let is_root = k.1 == 0 && above(vm, k).is_none();
         return if is_root && t == "contents" {

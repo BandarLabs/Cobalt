@@ -448,10 +448,16 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
             None => String::new(),
         };
     }
+    let knew = super::value::has_shares_of_containers();
     match props::find(name) {
         None => String::new(),
         Some(Property::Long(i)) => {
             let v = cascade::value(vm, k, i).to_string();
+            if !knew && super::value::has_shares_of_containers() {
+                // The first share of a container there is, which nobody has
+                // measured yet.
+                return text_of(vm, t, name);
+            }
             used(vm, k, props::long(i).name, &v).unwrap_or(v)
         }
         Some(Property::Short(i)) => {

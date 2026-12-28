@@ -297,7 +297,9 @@ impl Flow {
         let sum = |l: &List| l.tracks.iter().map(size).sum::<f32>();
         let others = t.before.tracks.len() + t.after.tracks.len();
         let used = sum(&t.before) + sum(&t.after) + others as f32 * gap - gap;
-        let one = (sum(&a.list) + a.list.tracks.len() as f32 * gap).max(1.0);
+        // Each counts for a dot at least, so that they come to an end.
+        let one = a.list.tracks.iter().map(|t| size(t).max(1.0) + gap);
+        let one = one.sum::<f32>().max(1.0);
         let n = match room {
             Some(r) => ((r - used + 0.01) / one).floor(),
             None => ((least - used - 0.01) / one).ceil(),

@@ -1076,7 +1076,7 @@ pub fn hangs_on_boxes(vm: &mut Vm, n: NodeId) -> bool {
     fresh(vm);
     let root = page(vm).dom.root(n);
     rules_of(vm, root);
-    containers::matter(page(vm))
+    containers::matter(page(vm)) || super::value::has_shares_of_containers()
 }
 
 fn registered(vm: &mut Vm, k: Key) -> Rc<Known> {

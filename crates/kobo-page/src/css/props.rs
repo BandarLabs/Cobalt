@@ -359,7 +359,7 @@ const LONG: &[Long] = longs! {
     "text-align-last" "i" "auto" "auto | start | end | left | right | center | justify | match-parent";
     "text-anchor" "i" "start" "start | middle | end";
     "text-autospace" "i" "normal" "normal | auto | no-autospace | [ ideograph-alpha || ideograph-numeric || punctuation ] || [ insert | replace ]";
-    "text-box-edge" "i" "auto" "auto | alphabetic | ideographic | ideographic-ink | ideographic ideographic | ideographic-ink ideographic-ink | [ text | cap | ex ] [ text | alphabetic ]?";
+    "text-box-edge" "i" "auto" "auto | alphabetic | [ text | ideographic | ideographic-ink | cap | ex ] [ text | ideographic | ideographic-ink | alphabetic ]?";
     "text-box-trim" "" "none" "none | trim-start | trim-end | trim-both";
     "text-combine-upright" "i" "none" "none | all | [ digits <integer1>? ]";
     "text-decoration-color" "c" "currentcolor" "<color>";
@@ -398,7 +398,7 @@ const LONG: &[Long] = longs! {
     "unicode-bidi" "" "normal" "normal | embed | isolate | bidi-override | isolate-override | plaintext";
     "user-select" "" "auto" "auto | text | none | contain | all";
     "vector-effect" "" "none" "none | non-scaling-stroke | non-scaling-size | non-rotation | fixed-position";
-    "vertical-align" "" "baseline" "baseline | sub | super | text-top | text-bottom | middle | top | bottom | <lp>";
+    "vertical-align" "" "baseline" "baseline | sub | super | text-top | text-bottom | middle | top | bottom | -webkit-baseline-middle | <lp>";
     "view-timeline-axis" "" "block" "[ block | inline | x | y ]#";
     "view-timeline-inset" "" "auto" "[ [ auto | <lp> ]{1,2} ]#";
     "view-timeline-name" "" "none" "[ none | <dashed> ]#";
@@ -448,7 +448,6 @@ const EXTRA: &[(&str, &str)] = &[
 /// `resize`, though no box has a corner to pull at: the sign for one in a field
 /// goes by it.
 const IDLE: &[&str] = &[
-    "baseline-source",
     "column-height",
     "font-palette",
     "font-variant-emoji",

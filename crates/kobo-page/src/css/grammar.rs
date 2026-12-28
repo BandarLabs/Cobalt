@@ -142,7 +142,7 @@ const NAMED: &[(&str, &str)] = &[
     ("baseline", "baseline | first baseline | last baseline"),
     (
         "counter-style",
-        "<ident> | symbols( [ cyclic | symbolic | fixed ]? [ <string> | <image> ]+ ) | symbols( [ numeric | alphabetic ] [ <string> | <image> ] [ <string> | <image> ]+ )",
+        "<ident> | symbols( [ cyclic | symbolic | fixed ]? <string>+ ) | symbols( [ numeric | alphabetic ] <string> <string>+ )",
     ),
     (
         "content-item",
@@ -868,11 +868,11 @@ fn display(cur: &mut Cur) -> Option<String> {
         }
         cur.at += 1;
     }
-    let inside = inside.unwrap_or_else(|| "flow".into());
-    let default = if inside == "ruby" { "inline" } else { "block" };
-    if outside.is_none() && !item && inside == "flow" {
+    if outside.is_none() && inside.is_none() && !item {
         return None;
     }
+    let inside = inside.unwrap_or_else(|| "flow".into());
+    let default = if inside == "ruby" { "inline" } else { "block" };
     let outside = outside.unwrap_or_else(|| default.into());
     if item {
         if !matches!(&*inside, "flow" | "flow-root") {

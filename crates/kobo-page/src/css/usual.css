@@ -13,6 +13,7 @@ blockquote, figure { margin-inline: 40px; }
 dd { margin-inline-start: 40px; }
 menu, ol, ul, dir { padding-inline-start: 40px; }
 :is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-block: 0; }
+ol, ul, menu { counter-reset: list-item; }
 ol { list-style-type: decimal; }
 menu, ul, dir { list-style-type: disc; }
 :is(ol, ul, menu, dir) :is(ul, menu, dir) { list-style-type: circle; }
@@ -76,6 +77,7 @@ button, input:is([type=button i], [type=submit i], [type=reset i]) { text-align:
 input:is([type=checkbox i], [type=radio i]) { margin: 3px 3px 3px 4px; }
 input[type=radio i] { margin: 3px 3px 0 5px; }
 input[type=range i] { margin: 2px; }
+button, select, textarea, meter, progress, input:not([type=file i], [type=image i], [type=hidden i]) { appearance: auto; }
 button:disabled, select:disabled, input:is([type=button i], [type=submit i], [type=reset i]):disabled { color: rgba(16, 16, 16, 0.3); }
 img, video, audio, canvas, iframe, embed, object, svg { overflow: clip; }
 iframe { border: 2px inset; }
@@ -83,6 +85,7 @@ fieldset { margin-inline: 2px; border: 2px groove threedface; padding: 0.35em 0.
 legend { padding-inline: 2px; }
 dialog { position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 1em; background-color: canvas; color: canvastext; }
 dialog:modal { position: fixed; inset-block: 0; overflow: auto; visibility: visible; user-select: text; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); }
+::backdrop { position: fixed; inset: 0; }
 dialog:modal::backdrop { background-color: rgb(0 0 0 / 10%); }
 [popover] { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 0.25em; overflow: auto; color: canvastext; background-color: canvas; }
 center { text-align: center; }

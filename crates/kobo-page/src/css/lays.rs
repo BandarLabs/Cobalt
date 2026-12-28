@@ -20,6 +20,7 @@ const MOVING: &[&str] = &[
     "aspect-ratio",
     "backdrop-filter",
     "baseline-shift",
+    "baseline-source",
     "border-bottom-style",
     "border-bottom-width",
     "border-collapse",

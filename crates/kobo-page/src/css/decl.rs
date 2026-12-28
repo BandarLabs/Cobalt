@@ -299,8 +299,8 @@ fn tidy(i: u16, text: String) -> String {
         // The lower edge goes without saying where it is that of the text, and
         // so does the upper one.
         "text-box-edge" => match text.split_once(' ') {
-            Some((a, "text")) => a.into(),
-            Some(("text", b)) => b.into(),
+            Some((a @ ("text" | "cap" | "ex"), "text")) => a.into(),
+            Some(("text", "alphabetic")) => "alphabetic".into(),
             Some((a, b)) if a == b => a.into(),
             _ => text,
         },

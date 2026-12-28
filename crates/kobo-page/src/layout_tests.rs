@@ -193,3 +193,40 @@ fn lanes_come_as_often_as_what_is_in_them_has_room() {
     let tracks = "getComputedStyle(a).gridTemplateColumns";
     assert_eq!(told(html, tracks), "90px 90px 0px");
 }
+
+#[test]
+fn attributes_tell_the_shape_of_a_picture_until_it_is_there() {
+    let html = "<img id=a width=10 height=20 style='width:50px;height:auto'>
+        <input id=b type=image width=.5 height=20><canvas id=c width=2.5 height=1></canvas>";
+    let ask = "[a, b, c].map(x => getComputedStyle(x).aspectRatio).join() + a.offsetHeight";
+    assert_eq!(told(html, ask), "auto 10 / 20,auto,auto 2 / 1100");
+}
+
+#[test]
+fn a_list_tells_its_counter_and_a_button_is_never_part_of_a_table() {
+    let html = "<ol start=5 id=a><li value=8 id=b></ol><button id=c style='display:table-cell'>
+        x</button><i id=d>y</i>";
+    let ask = "[getComputedStyle(a).counterReset, getComputedStyle(b).counterSet,
+        d.offsetTop >= c.offsetTop + c.offsetHeight].join()";
+    assert_eq!(told(html, ask), "list-item 4,list-item 8,true");
+}
+
+#[test]
+fn a_box_in_a_line_stands_there_with_the_line_a_page_chooses() {
+    let html = "<div style='font:20px/20px monospace'><i id=a>x</i>
+        <div id=b style='display:inline-block;baseline-source:first'>x<br>x<br>x</div></div>";
+    assert_eq!(
+        told(html, "Math.abs(b.offsetTop - a.offsetTop) < 3"),
+        "true"
+    );
+}
+
+#[test]
+fn words_for_a_box_come_to_what_other_boxes_would_have_said() {
+    let html = "<style>#a::first-letter, #a::first-line { display: flex }</style>
+        <p id=a>x<p id=b style='display:-webkit-box;-webkit-box-orient:vertical;
+        -webkit-line-clamp:2'>x<p id=c style='display:math'>x<p id=d style='display:flow'>x";
+    let ask = "[[a, '::first-letter'], [a, '::first-line'], [b], [c], [d]]
+        .map(x => getComputedStyle(...x).display).join()";
+    assert_eq!(told(html, ask), "inline,inline,flow-root,inline,block");
+}

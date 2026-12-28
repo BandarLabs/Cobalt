@@ -249,6 +249,8 @@ pub enum VerticalAlign {
     Sub,
     Super,
     Middle,
+    /// The middle of it stands on the line.
+    MiddleOnLine,
     TextTop,
     TextBottom,
     Top,
@@ -554,6 +556,16 @@ pub struct Lanes {
     pub dense: bool,
 }
 
+/// Which of its lines counts for where a box stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Baseline {
+    /// The last one of a block, and the first one of anything else.
+    #[default]
+    Usual,
+    First,
+    Last,
+}
+
 /// What flexible boxes and grids ask for, about the box and what is in it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Tracks {
@@ -719,6 +731,8 @@ pub struct Style {
     pub skips_contents: bool,
     /// Where something with a size of its own stands in a line.
     pub stands: Stands,
+    /// Which of the lines in it stands on the one it is in.
+    pub baseline: Baseline,
     /// Its first title stands on its upper border, as in a `fieldset`.
     pub framed: bool,
     /// It is such a title.
@@ -881,6 +895,7 @@ impl Default for Style {
             instead: [0.0; 2],
             skips_contents: false,
             stands: Stands::Edge,
+            baseline: Baseline::Usual,
             framed: false,
             title: false,
             soft: [false; 2],

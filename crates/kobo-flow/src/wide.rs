@@ -220,7 +220,11 @@ impl Flow {
             Some(w) if is_shown && is_share(look.max[axis]) => [e.inner_along(axis).min(w), w],
             Some(w) => [w, w],
             None => {
+                // A shape by nature comes before one that is only for want of it.
+                let kind = &self.node(id).kind;
+                let has_shape = matches!(kind, Kind::Replaced(n) if n.ratio.is_some());
                 let ratio = look.ratio.filter(|_| look.size[axis].is_auto());
+                let ratio = ratio.filter(|r| !(r.1 && has_shape));
                 let other = 1 - axis;
                 let by_ratio = ratio.and_then(|r| {
                     let h = self.named(id, look.size[other], other, None, &e)?;
