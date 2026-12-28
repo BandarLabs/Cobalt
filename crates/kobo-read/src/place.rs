@@ -98,6 +98,27 @@ impl Reader {
         Some(next.saturating_sub(self.page).saturating_sub(1))
     }
 
+    pub(super) fn chapter_strip(&self, panel: ScreenBuilder) -> ScreenBuilder {
+        let Some((page, total)) = self.place_in_book() else {
+            return panel;
+        };
+        let percent = u8::try_from(100 * u32::from(page) / u32::from(total)).unwrap_or(100);
+        let chapter = self
+            .page()
+            .first()
+            .and_then(|piece| self.chapter_of(piece.block));
+        let name = chapter
+            .or(self.document.title.as_deref())
+            .unwrap_or("Reading");
+        let value = match chapter.and_then(|_| self.pages_left_in_chapter()) {
+            Some(0) => format!("Last page  ·  {percent}%"),
+            Some(1) => format!("1 page left  ·  {percent}%"),
+            Some(left) => format!("{left} pages left  ·  {percent}%"),
+            None => format!("{percent}%"),
+        };
+        panel.section_with_value(name, value).progress(percent)
+    }
+
     /// What the foot of this page says, if it says anything.
     ///
     /// The fuller wording when it fits on one line and the page and its count

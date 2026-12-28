@@ -2775,6 +2775,7 @@ impl Screen {
             Face::Text
         };
         let mut layout = Layout {
+            book_margins: self.book_margins,
             prose_face: prose,
             runs: self.runs.clone(),
             ..Layout::default()
@@ -7508,6 +7509,8 @@ pub struct PinchActions {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Layout {
+    /// In-book contents rows sit on the paper, inside the EPUB margins.
+    pub book_margins: bool,
     /// The leading address field, when the browser placed it in the title slot.
     pub address_bar: Option<NodeId>,
     pub nodes: Vec<LayoutNode>,
@@ -11746,8 +11749,10 @@ fn layout_node(
         }
         Node::Rows { id, rows } => {
             let padding = metrics.space(Space::Small);
-            let compact = landscape::compact(metrics);
-            let gap = if compact {
+            let compact = layout.book_margins || landscape::compact(metrics);
+            let gap = if layout.book_margins {
+                metrics.tenth_mm(2)
+            } else if compact {
                 metrics.tenth_mm(5)
             } else {
                 metrics.space(Space::Tight)
@@ -12000,7 +12005,14 @@ fn layout_node(
                                 .saturating_sub(button_column)
                                 .saturating_sub(badge_column)
                                 .saturating_sub(measured),
-                            y: text_y,
+                            y: if layout.book_margins {
+                                text_y
+                                    + (FontSize::Body.line_height_in(prose)
+                                        - FontSize::Caption.line_height())
+                                        / 2
+                            } else {
+                                text_y
+                            },
                             width: measured,
                             height: FontSize::Caption.line_height(),
                         },
@@ -20028,6 +20040,19 @@ fn paint_layout(
     // Book controls lie on the page. Separate them with the same quiet
     // rule as the top bar and leave the raised sheet for dialogs.
     let reading_popup = prose == Face::Reading && layout.popover_anchor.is_some();
+    // Centre each line of the opening title on an EPUB page. Keep the
+    // heading's measured box, so multi-line titles, overlays and selective
+    // repaints all use exactly the same positions as the paginator.
+    let opening = screen
+        .book_margins
+        .then(|| {
+            screen
+                .nodes
+                .iter()
+                .find(|node| !matches!(node, Node::Flex { .. } | Node::Spacer { .. }))
+                .map(Node::id)
+        })
+        .flatten();
     let mut browser_popup = false;
     for (index, node) in layout.nodes.into_iter().enumerate() {
         if node.kind == LayoutKind::Overlay {
@@ -21181,7 +21206,11 @@ fn paint_layout(
                 let size = FontSize::for_heading_level(level);
                 let mut y = node.rect.y;
                 for line in &node.text_lines {
-                    let x = from_right::heading_x(line, node.rect, size);
+                    let x = if opening == Some(node.id) {
+                        node.rect.x + (node.rect.width - measure_text(line, size).0).max(0) / 2
+                    } else {
+                        from_right::heading_x(line, node.rect, size)
+                    };
                     draw_text(surface, line, x, y, size, tone::INK, clip);
                     y = y.saturating_add(size.line_height());
                 }

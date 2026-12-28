@@ -1,0 +1,79 @@
+# EPUB support in Cobalt
+
+Cobalt reads reflowable books with a native block paginator. It parses the spine,
+resolves chapter links, and draws text, pictures and controls on the device.
+The conversion to blocks loses some of the original document structure. That
+limits what a later change to the page design can recover.
+
+This is a source review of the shared reader, including the front matter changes
+in this branch. It covers the reader side of [EPUB Reading Systems 3.3](https://www.w3.org/TR/epub-rs-33/).
+[EPUB 3.3](https://www.w3.org/TR/epub-33/) defines what the publication can
+contain. Requirements on authors, such as including particular metadata, are
+separate from obligations on the reader. A formal conformance claim would require a separate test run. Device-specific capabilities still need testing.
+
+## What matters most for a novel
+
+1. **Keep the publisher’s structure.** Retain section boundaries, semantic roles,
+   heading groups, local language, and the stylesheets linked from each file.
+   A single file can hold a dedication, a title page and several chapters.
+   Reading the first section's role alone cannot distinguish them.
+2. **Keep destinations even outside the normal reading order.** Resolve a tap to
+   the correct file and anchor, including a note in an auxiliary file. Keep the
+   return position, including the paragraph offset, across a font change.
+3. **Separate print references from screen pages.** An edition's printed page
+   87 stays the same when the reader changes type size. The calculated screen
+   page changes. Both numbers can be useful, with distinct labels.
+4. **Honor the type hierarchy.** Resolve each run's family, weight, style,
+   language and size before line breaking. Measure and paint with the same
+   face, including fallback. Keep the reader's size and contrast preferences.
+5. **Test layouts as books.** Test opening, jumping, going back, enlarging text,
+   rotating and reopening. A parser test alone cannot catch a clipped last
+   row or a link that takes a page turn instead of opening its destination.
+
+## Required or conditionally required behavior
+
+Section links go to the reading-system rules. “Partial” means the implementation
+handles common cases but leaves the listed behavior uncovered. “Missing” means
+the reader path reviewed has no implementation for that feature.
+
+| Area | Status and consequence | Where to look |
+| --- | --- | --- |
+| [Navigation](https://www.w3.org/TR/epub-rs-33/#sec-nav) | **Partial.** The EPUB 3 contents tree and legacy NCX feed a list of named destinations. Nested text and image labels work in common cases. Unlinked grouping headings are lost. A missing fragment can fall back to a file start, and multiple anchors in one block can land on the same page. | [read_nav, contents_of](../crates/kobo-doc/src/epub.rs), [Reader](../crates/kobo-read/src/lib.rs) |
+| [Nonlinear spine items](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-spine) | **Partial.** Linear items are read in order. Skipping auxiliary items during page turns is permitted. Dropping those items at parse time can also make explicitly linked endnotes, answers or plates inaccessible. | [Package::reading_order, parse_spine](../crates/kobo-doc/src/epub.rs) |
+| [Resource fallback](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-manifest) | **Missing.** Unsupported resource types can be skipped. The manifest's fallback chain is not traversed to find a supported version. An illustration's alt text alone cannot substitute for this. | [Item, Package::readable](../crates/kobo-doc/src/epub.rs) |
+| [XML](https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-conf-xml) and [container URLs](https://www.w3.org/TR/epub-rs-33/#sec-container-iri) | **Partial.** A forgiving tag scanner and path resolver handle common files. They do not implement namespace-aware XML processing or the full container URL model. Test arbitrary prefixes, escaped fragments, relative paths and duplicate IDs in separate files. | [for_each_element, resolve, fragment_of](../crates/kobo-doc/src/epub.rs) |
+| [Metadata](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-metadata) | **Partial.** The first title is primary even when a later title has a main-title refinement. The reader can use an explicitly refined subtitle. The first creator, language, publisher and modification date have consumers, but whitespace and direction handling are incomplete across fields. | [read_package, Titles, described](../crates/kobo-doc/src/epub.rs) |
+| [Language and direction](https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-i18n) and [spine](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-spine) | **Partial.** A package language helps choose hyphenation. The reader lacks an inherited language and direction model per element, including package metadata. Spine progression, vertical text and mixed-script layout need separate coverage. | [BlockStyle](../crates/kobo-doc/src/lib.rs), [hyphenation_for](../crates/kobo-read/src/lines.rs) |
+| [XHTML](https://www.w3.org/TR/epub-rs-33/#sec-xhtml) and [CSS](https://www.w3.org/TR/epub-rs-33/#sec-css) | **Partial.** Headings, emphasis, alignment, spacing, indents, some breaks, tables and lists survive. Manifest stylesheets are pooled. Rules can leak across chapters. The selector cascade, relative sizing, first-letter styling, floats, generated ornaments, ruby, writing modes and page fragmentation are incomplete. | [stylesheets_of](../crates/kobo-doc/src/epub.rs), [StyleSheet, block_style_inheriting](../crates/kobo-doc/src/html.rs) |
+| [Embedded fonts](https://www.w3.org/TR/epub-rs-33/#sec-css) | **Partial.** The loader recognizes several font containers. The reader selects one preferred publisher face. The SDK reader path accepts supported TrueType/OpenType faces. WOFF and WOFF2 registration, weight/style matching and distinct title and body families need end-to-end support. | [preferred_publisher_font](../crates/kobo-read/src/lib.rs), [put_font](../crates/kobo-sdk/src/lib.rs) |
+| [Images](https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-conf-cmt) and [SVG](https://www.w3.org/TR/epub-rs-33/#sec-svg) | **Partial.** The raster dependency enables PNG and JPEG. GIF and WebP need coverage. Local SVG pictures have a bounded renderer, but a standalone SVG spine document is skipped by the XHTML filter. SVG layout, text and links need testing independently of image decoding. | [image formats](../crates/kobo-image/Cargo.toml), [vectors](../crates/kobo-bookview/src/vectors.rs), [is_readable](../crates/kobo-doc/src/epub.rs) |
+| [Presentation MathML](https://www.w3.org/TR/epub-rs-33/#sec-xhtml-mathml) | **Partial.** Formula extraction, typesetting and text fallbacks exist. Full presentation-tree layout is unverified. Test fractions, matrices, stretchy operators and scripts without a TeX alternative. | [math](../crates/kobo-doc/src/html.rs), [formula drawing](../crates/kobo-bookview/src/lib.rs) |
+| [Fixed layout](https://www.w3.org/TR/epub-rs-33/#sec-fixed-layouts) | **Missing.** Pre-paginated books need a page per spine item with the authored viewport. Cobalt reflows text, skips empty files and can join short files. Mixed layouts, spreads, orientation and intentionally blank fixed pages need a separate path. | [parse_spine](../crates/kobo-doc/src/epub.rs), [paginate](../crates/kobo-read/src/lib.rs) |
+| [OCF ZIP](https://www.w3.org/TR/epub-rs-33/#sec-container-zip) | **Partial.** The archive reader supports stored and deflated members, with classic 16-bit counts and 32-bit offsets. ZIP64 v1 is missing. Check split and encrypted ZIP error handling separately from damaged-download recovery. | [Archive::open and read](../crates/kobo-doc/src/zip.rs) |
+| [Audio](https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-conf-cmt) | **Conditional.** On systems capable of prerecorded audio, check core audio formats in EPUB content. No general embedded audio playback path was identified in this reader. A separate audio app alone does not establish EPUB support. | [HTML conversion](../crates/kobo-doc/src/html.rs), [book view](../crates/kobo-bookview/src/lib.rs) |
+
+## Recommendations, optional features and product choices
+
+| Feature | Current limit and value |
+| --- | --- |
+| [Print page list and landmarks](https://www.w3.org/TR/epub-rs-33/#sec-nav) | Print-page navigation is recommended. Landmark shortcuts are optional. Neither is exposed as a dedicated index. Add Cover, Title page, Contents, Start reading, Notes and Bibliography when the book declares them. |
+| [Structural semantics](https://www.w3.org/TR/epub-rs-33/#sec-structural-semantics) | Optional. Some opening roles affect pagination. Nested title pages, half titles, acknowledgments, epigraphs, sidebars, footnotes and back matter need roles that travel with each section. Preserve intentional whitespace and artwork. |
+| [Richer metadata](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-metadata) | All creators are recommended where space permits. Contributor roles, alternate scripts, sort keys, edition, series order, subjects, descriptions, rights and accessibility metadata are candidates for Book details. Displaying every field on the title page is unnecessary. |
+| [Reflow preferences](https://www.w3.org/TR/epub-rs-33/#sec-reflowable-layouts) | Automatic pagination is allowed. Per-document scrolling preferences and other flow choices are absent. |
+| [Font obfuscation](https://www.w3.org/TR/epub-rs-33/#sec-container-fobfus) | Recommended. No standard embedded font restoration step was found. A valid book can therefore fall back to the system font. |
+| [Media overlays](https://www.w3.org/TR/epub-rs-33/#sec-media-overlays) | Recommended on audio-capable systems. Synchronized SMIL narration, phrase tracking, skipping and escape controls are absent. |
+| [Scripting](https://www.w3.org/TR/epub-rs-33/#sec-scripted-content), [network access](https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-network-access) and [forms](https://www.w3.org/TR/epub-rs-33/#sec-xhtml-forms) | Script support is recommended in specified contexts. Network access and form submission are optional. Keep offline reading predictable, preserve static alternatives and review privacy before enabling active content. |
+| [Accessibility](https://www.w3.org/TR/epub-rs-33/#sec-accessibility) | The reader guidance is advisory. Track reading order, usable alt text, accessible navigation, language changes and assistive-technology output. [EPUB Accessibility 1.1](https://www.w3.org/TR/epub-a11y-11/) primarily addresses publications. |
+| Reader experience | The shape of the bottom bar, highlight gestures, dictionary, drop-cap design and local saved positions are product choices. Use a stable source anchor plus text context for recovery if a parser update changes block numbering. |
+
+## How to verify the gaps
+
+Use [W3C EPUB tests](https://w3c.github.io/epub-tests/) alongside small,
+versioned book fixtures. Record parser output, rendered pages, tap targets and
+Back behavior separately. Run each fixture at normal and large type in both
+orientations. Repeat on a device before making claims about touch or E Ink.
+
+Start with a nested contents list, a print page list, a nonlinear note, two
+files with conflicting styles, a multilingual title, an embedded font family
+with italic and bold, a fallback chain, and a fixed-layout spread with a blank
+verso. Compare positions before and after a font change and after reopening.

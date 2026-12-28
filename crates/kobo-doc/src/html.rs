@@ -2558,6 +2558,16 @@ fn apply_inline_style(style: &mut InlineStyle, source: Option<&str>) {
     }
 }
 
+// Declarations arrive in cascade order. An explicit "avoid" on a byline
+// must be able to undo the general rule starting every h2 on a new page.
+fn apply_break(forced: &mut bool, value: &str) {
+    match value.to_ascii_lowercase().as_str() {
+        "always" | "page" | "left" | "right" | "recto" | "verso" => *forced = true,
+        "auto" | "avoid" | "avoid-page" => *forced = false,
+        _ => {}
+    }
+}
+
 fn block_style_inheriting(parent: &BlockStyle, source: &str) -> BlockStyle {
     let mut style = BlockStyle {
         alignment: parent.alignment,
@@ -2597,16 +2607,10 @@ fn block_style_inheriting(parent: &BlockStyle, source: &str) -> BlockStyle {
                     style.font_family = Some(family.to_owned());
                 }
             }
-            "page-break-before" | "break-before"
-                if value.eq_ignore_ascii_case("always") || value.eq_ignore_ascii_case("page") =>
-            {
-                style.page_break_before = true;
+            "page-break-before" | "break-before" => {
+                apply_break(&mut style.page_break_before, value);
             }
-            "page-break-after" | "break-after"
-                if value.eq_ignore_ascii_case("always") || value.eq_ignore_ascii_case("page") =>
-            {
-                style.page_break_after = true;
-            }
+            "page-break-after" | "break-after" => apply_break(&mut style.page_break_after, value),
             _ => {}
         }
     }

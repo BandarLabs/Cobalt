@@ -118,6 +118,7 @@ fn rename_formulae(
 /// the `<title>` of chapter four is "Chapter Four".
 fn name_the_book(builder: &mut Builder, package: &Package) {
     builder.document.is_epub = true;
+    builder.document.subtitle.clone_from(&package.subtitle);
     if let Some(title) = &package.title {
         builder.set_title(title);
     }
@@ -192,6 +193,9 @@ fn offer_opening(
         let mut preview = Builder::keeping_line_breaks();
         preview.document.is_epub = first.is_epub;
         preview.document.language.clone_from(&first.language);
+        preview.document.title_page.clone_from(&first.title_page);
+        preview.document.author.clone_from(&first.author);
+        preview.document.subtitle.clone_from(&first.subtitle);
         preview.document.blocks = blocks.to_vec();
         preview.document.rich = first
             .rich
@@ -288,20 +292,16 @@ fn parse_spine(
             truncated = true;
             break;
         }
-        let Some(item) = package.manifest.get(id) else {
-            // A spine entry naming nothing is a broken book, not a reason to
-            // refuse the chapters that are fine.
+        let Some(item) = package.readable(id) else {
             continue;
         };
-        if !is_readable(&item.media_type, &item.href) {
-            continue;
-        }
         let name = resolve(&base, &item.href);
         let Ok(bytes) = archive.read(&name) else {
             continue;
         };
-        let (part, _) = crate::html::parse_styled(
-            &strip_toc(&text_of(&bytes)),
+        let xml = strip_toc(&text_of(&bytes));
+        let (mut part, _) = crate::html::parse_styled(
+            &xml,
             &book_styles,
             crate::html::Allowance {
                 pictures: allowance.pictures.saturating_sub(formulae.len()),
@@ -325,7 +325,7 @@ fn parse_spine(
         // is rewritten to name the archive member instead. A picture the
         // archive does not hold becomes its own description, which is what a
         // book with a broken link should read as.
-        let mut part = part;
+        set_leaf(&mut builder.document, &mut part, &xml, start);
         let inside = directory_of(&name);
         let renamed = rename_formulae(&mut part, parts, &mut formulae, &mut presented_formulae);
         let positions = append_part(&mut builder, &mut part, &inside, &renamed);
@@ -371,7 +371,8 @@ fn parse_spine(
     if parts == 0 {
         return Err(Fault::NotABook);
     }
-    builder.set_contents(contents_of(&archive, &package, &base, &starts, &anchors));
+    let contents = contents_of(&archive, &package, &base, &starts, &anchors);
+    builder.set_contents(contents);
     name_the_files(&mut anchors, &mut links, &starts);
     builder.set_anchors(anchors);
     builder.set_links(links);
@@ -390,6 +391,160 @@ fn parse_spine(
     document.presented_formulae = presented_formulae;
     document.truncated |= truncated;
     Ok(document)
+}
+
+/// Use the book's structural vocabulary before guessing from a heading.
+/// Only the opening container can describe a whole spine item.
+fn leaf_type(xml: &str) -> Option<&str> {
+    let mut rest = xml;
+    while let Some((_, tail)) = rest.split_once('<') {
+        let (tag, after) = tail.split_once('>')?;
+        rest = after;
+        match element_name(tag).as_str() {
+            "body" | "section" | "article" | "div" | "main" if !tag.starts_with('/') => {
+                for value in [semantic_type(tag), attribute(tag, "role")]
+                    .into_iter()
+                    .flatten()
+                {
+                    for word in value.split_whitespace() {
+                        let role = word.strip_prefix("doc-").unwrap_or(word);
+                        if matches!(
+                            role,
+                            "titlepage"
+                                | "halftitlepage"
+                                | "dedication"
+                                | "acknowledgments"
+                                | "acknowledgements"
+                                | "copyright-page"
+                                | "epigraph"
+                                | "preface"
+                                | "foreword"
+                                | "chapter"
+                                | "part"
+                                | "introduction"
+                                | "afterword"
+                                | "colophon"
+                        ) {
+                            return Some(role);
+                        }
+                    }
+                }
+            }
+            "p" | "h1" | "h2" | "h3" | "table" | "img" => break,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn set_leaf(book: &mut Document, part: &mut Document, xml: &str, start: usize) {
+    let role = leaf_type(xml);
+    let count = part.blocks.len();
+    if role.is_some() {
+        part.rich.entry(0).or_default().style.page_break_before = true;
+    }
+    if matches!(
+        role,
+        Some(
+            "dedication"
+                | "acknowledgments"
+                | "acknowledgements"
+                | "copyright-page"
+                | "epigraph"
+                | "halftitlepage"
+                | "colophon"
+        )
+    ) {
+        part.rich
+            .entry(count - 1)
+            .or_default()
+            .style
+            .page_break_after = true;
+    }
+    if book.title_page.is_some() {
+        return;
+    }
+    let range = match role {
+        Some("titlepage") => 0..count,
+        None if start <= 12 => {
+            let Some(range) = inferred_title(book, part) else {
+                return;
+            };
+            range
+        }
+        _ => return,
+    };
+    if !(1..=6).contains(&range.len())
+        || part.links.iter().any(|link| range.contains(&link.block))
+        || !part.blocks[range.clone()].iter().all(|block| {
+            matches!(block, Block::Heading { .. } | Block::Paragraph(_))
+                && block.text().is_some_and(|text| text.len() <= 256)
+        })
+        || part
+            .rich
+            .range(range.clone())
+            .any(|(_, r)| r.spans.iter().any(|span| span.formula.is_some()))
+    {
+        return;
+    }
+    book.title_page = Some(start + range.start..start + range.end);
+    part.rich
+        .entry(range.start)
+        .or_default()
+        .style
+        .page_break_before = true;
+    // A horizontal rule already closes some title leaves. Leave it with
+    // the title, so it cannot be paginated on an otherwise empty page.
+    if !matches!(part.blocks.get(range.end), Some(Block::Rule)) {
+        part.rich
+            .entry(range.end - 1)
+            .or_default()
+            .style
+            .page_break_after = true;
+    }
+}
+
+/// An unmarked title must agree with the package and occupy a distinct
+/// group of headings. Punctuation differs between OPF and typeset text.
+fn inferred_title(book: &Document, part: &Document) -> Option<std::ops::Range<usize>> {
+    let key = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let title = key(book.title.as_deref()?);
+    let start = part
+        .blocks
+        .iter()
+        .take(4)
+        .position(|b| matches!(b, Block::Heading { level: 1, .. }))?;
+    let end = start
+        + part.blocks[start..]
+            .iter()
+            .take(7)
+            .take_while(|b| matches!(b, Block::Heading { .. }))
+            .count();
+    if title.is_empty()
+        || (end < part.blocks.len()
+            && !(matches!(part.blocks[end], Block::Rule)
+                && part
+                    .rich
+                    .get(&(end + 1))
+                    .is_some_and(|r| r.style.page_break_before)))
+    {
+        return None;
+    }
+    let first = key(part.blocks[start].text()?);
+    let second = part
+        .blocks
+        .get(start + 1)
+        .and_then(Block::text)
+        .unwrap_or_default();
+    if first != title && first + &key(second) != title {
+        return None;
+    }
+    Some(start..end)
 }
 
 fn chapter_link(
@@ -698,7 +853,12 @@ fn read_nav(xml: &str, base: &str) -> Vec<(String, String, Option<String>, u8)> 
     let mut depth: u8 = 0;
     let mut nav_depth = 0usize;
     let mut href: Option<String> = None;
+    let mut label = String::new();
+    let mut alternate = None;
     for_each_element(xml, |name, inside, closing, before| {
+        if href.is_some() {
+            label.push_str(before);
+        }
         match (closing, name) {
             (false, "nav") => {
                 nav_depth += 1;
@@ -721,11 +881,21 @@ fn read_nav(xml: &str, base: &str) -> Vec<(String, String, Option<String>, u8)> 
             (true, "ol") if in_toc => depth = depth.saturating_sub(1),
             (false, "a") if in_toc => {
                 href = attribute(inside, "href").map(decode_entities);
+                label.clear();
+                alternate = attribute(inside, "aria-label").map(decode_entities);
+            }
+            (false, "img") if href.is_some() => {
+                if let Some(alt) = attribute(inside, "alt").or_else(|| attribute(inside, "title")) {
+                    label.push_str(alt);
+                }
             }
             (true, "a") if in_toc => {
                 if let Some(target) = href.take() {
                     found.push((
-                        decode_entities(before),
+                        alternate
+                            .take()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| decode_entities(&label)),
                         resolve(base, &target),
                         fragment_of(&target),
                         depth.saturating_sub(1),
@@ -738,16 +908,26 @@ fn read_nav(xml: &str, base: &str) -> Vec<(String, String, Option<String>, u8)> 
     found
 }
 
+fn semantic_type(tag: &str) -> Option<&str> {
+    let key = tag.split_whitespace().find_map(|word| {
+        let key = word.split('=').next()?;
+        (key == "type" || key.ends_with(":type")).then_some(key)
+    })?;
+    attribute(tag, key)
+}
+
 /// Whether this `nav` is the one holding the table of contents.
 fn is_toc_nav(inside: &str) -> bool {
-    inside.split_whitespace().any(|word| {
-        let mut parts = word.splitn(2, '=');
-        let key = parts.next().unwrap_or_default();
-        let local = key.rsplit(':').next().unwrap_or(key);
-        local == "type"
-            && parts
-                .next()
-                .is_some_and(|value| value.trim_matches(['"', '\'']).eq_ignore_ascii_case("toc"))
+    [
+        (semantic_type(inside), "toc"),
+        (attribute(inside, "role"), "doc-toc"),
+    ]
+    .iter()
+    .any(|(value, token)| {
+        value.is_some_and(|v| {
+            v.split_whitespace()
+                .any(|word| word.eq_ignore_ascii_case(token))
+        })
     })
 }
 
@@ -849,7 +1029,7 @@ fn images_of(archive: &Archive<'_>, builder: &Builder) -> BTreeMap<String, Vec<u
     images
 }
 
-/// Removes a table of contents printed into the middle of the book.
+/// Skip flattened contents paragraphs, keeping structured navigation and tables.
 ///
 /// A book's contents is navigation, not prose, and the reader now has the real
 /// one on a screen of its own. Left in, it arrives as a wall of chapter
@@ -876,7 +1056,10 @@ fn strip_toc(xml: &str) -> String {
         };
         let inside = &tail[1..end];
         let name = element_name(inside);
-        if !inside.starts_with('/') && is_contents_element(inside) {
+        if !matches!(name.as_str(), "table" | "nav")
+            && !inside.starts_with('/')
+            && is_contents_element(inside)
+        {
             rest = skip_element(&tail[end + 1..], &name);
             continue;
         }
@@ -1108,8 +1291,10 @@ struct Item {
 }
 
 /// What the package document says.
+#[derive(Default)]
 struct Package {
     title: Option<String>,
+    subtitle: Option<String>,
     author: Option<String>,
     language: Option<String>,
     publisher: Option<String>,
@@ -1139,6 +1324,12 @@ struct Package {
 }
 
 impl Package {
+    fn readable(&self, id: &str) -> Option<&Item> {
+        self.manifest
+            .get(id)
+            .filter(|item| is_readable(&item.media_type, &item.href))
+    }
+
     /// The identifiers to read, in order.
     ///
     /// Entries marked `linear="no"` are outside the reading flow (a cover
@@ -1157,26 +1348,14 @@ impl Package {
 
 /// Reads the package document.
 fn read_package(xml: &str) -> Package {
-    let mut package = Package {
-        title: None,
-        author: None,
-        language: None,
-        publisher: None,
-        modified: None,
-        manifest: BTreeMap::new(),
-        spine: Vec::new(),
-        nav: None,
-        ncx: None,
-        cover_image: None,
-        cover_meta: None,
-        cover_page: None,
-    };
+    let mut package = Package::default();
     // The same element names appear in more than one place (`<title>` is in
     // the metadata and also in a `<guide>` reference) so the section matters.
     let mut in_metadata = false;
     // A `<meta>` names what it holds in its opening tag and holds it before
     // its closing one, so the name is kept until the value arrives.
     let mut meta_property = None;
+    let mut titles = Titles::default();
     for_each_element(xml, |name, inside, closing, before| {
         // A namespace prefix is chosen by whoever wrote the file. `dc:title`
         // and a `title` under a default Dublin Core namespace are the same
@@ -1186,9 +1365,8 @@ fn read_package(xml: &str) -> Package {
         match (closing, local) {
             (false, "metadata") => in_metadata = true,
             (true, "metadata") => in_metadata = false,
-            (true, "title") if in_metadata && package.title.is_none() => {
-                package.title = Some(decode_entities(before));
-            }
+            (false, "title") if in_metadata => titles.begin(inside),
+            (true, "title") if in_metadata => titles.finish(before),
             (true, "creator") if in_metadata && package.author.is_none() => {
                 package.author = Some(decode_entities(before));
             }
@@ -1200,11 +1378,19 @@ fn read_package(xml: &str) -> Package {
             }
             (false, "meta") if in_metadata => {
                 meta_property = attribute(inside, "property").map(decode_entities);
+                if meta_property.as_deref() == Some("title-type") {
+                    titles.refining = attribute(inside, "refines")
+                        .and_then(|s| s.strip_prefix('#'))
+                        .map(decode_entities);
+                }
                 if attribute(inside, "name").is_some_and(|name| name == "cover") {
                     package.cover_meta = attribute(inside, "content").map(decode_entities);
                 }
             }
             (true, "meta") => {
+                if meta_property.as_deref() == Some("title-type") {
+                    titles.refine(before.trim());
+                }
                 if meta_property.take().as_deref() == Some("dcterms:modified")
                     && package.modified.is_none()
                 {
@@ -1258,7 +1444,47 @@ fn read_package(xml: &str) -> Package {
             _ => {}
         }
     });
+    titles.apply(&mut package);
     package
+}
+
+/// Reading Systems 3.3 §5.3 gives the first dc:title priority. A
+/// refinement can name a later title as a subtitle in either XML order.
+#[derive(Default)]
+struct Titles {
+    id: Option<String>,
+    refining: Option<String>,
+    values: Vec<(Option<String>, String)>,
+    subtitle: Option<String>,
+}
+
+impl Titles {
+    fn begin(&mut self, tag: &str) {
+        self.id = attribute(tag, "id").map(decode_entities);
+    }
+
+    fn finish(&mut self, text: &str) {
+        if self.values.len() < 64 && !text.trim().is_empty() {
+            self.values
+                .push((self.id.take(), collapse(&decode_entities(text))));
+        }
+    }
+
+    fn refine(&mut self, kind: &str) {
+        if kind == "subtitle" {
+            self.subtitle = self.refining.take();
+        }
+    }
+
+    fn apply(self, book: &mut Package) {
+        let mut titles = self.values.into_iter();
+        book.title = titles.next().map(|(_, text)| text);
+        if let Some(wanted) = self.subtitle {
+            book.subtitle = titles
+                .find(|(id, _)| id.as_ref() == Some(&wanted))
+                .map(|(_, text)| text);
+        }
+    }
 }
 
 /// Whether a manifest entry is something with words in it.
@@ -2044,6 +2270,79 @@ mod tests {
   <spine>{spine}</spine>
 </package>"#
         )
+    }
+
+    #[test]
+    fn refined_titles_and_the_books_own_break_rules_survive_the_spine() {
+        let package = opf(
+            r#"<itemref idref="title"/><itemref idref="empty"/><itemref idref="thanks"/>"#,
+            r#"<item id="title" href="title.xhtml" media-type="application/xhtml+xml"/>
+               <item id="empty" href="empty.xhtml" media-type="application/xhtml+xml"/>
+               <item id="thanks" href="thanks.xhtml" media-type="application/xhtml+xml"/>
+               <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#,
+        ).replace("<dc:title>A Book</dc:title>", r##"
+            <dc:title id="name">A Book</dc:title>
+            <meta refines="#sub" property="title-type">subtitle</meta>
+            <meta refines="#name" property="title-type">main</meta>
+            <dc:title id="sub">A second line</dc:title>"##);
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            (
+                "OEBPS/title.xhtml",
+                br#"<style>h2 {page-break-before: always}
+                .no-break {page-break-before: avoid}</style>
+                <h1>A Book</h1><h3 id="sub">A second line</h3>
+                <h2 class="no-break">by A Person</h2>"#,
+            ),
+            ("OEBPS/empty.xhtml", b"<body><p> </p></body>"),
+            (
+                "OEBPS/thanks.xhtml",
+                br#"<body epub:type="frontmatter acknowledgments">
+                <p>With thanks</p><p>To my family.</p></body>"#,
+            ),
+            (
+                "OEBPS/nav.xhtml",
+                br#"<nav epub:type="frontmatter toc"><ol>
+                <li><a href="title.xhtml">Title</a></li>
+                <li><a href="title.xhtml#sub">Second line</a></li>
+                <li><a href="thanks.xhtml">With <span>thanks</span></a></li>
+                </ol></nav>"#,
+            ),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.title.as_deref(), Some("A Book"));
+        assert_eq!(doc.subtitle.as_deref(), Some("A second line"));
+        assert_eq!(doc.title_page, Some(0..3));
+        assert!(!doc.rich[&2].style.page_break_before);
+        assert!(doc.rich[&2].style.page_break_after);
+        assert_eq!(doc.contents.len(), 3);
+        assert_eq!(doc.contents[1].block, 1);
+        assert_eq!(doc.contents[2].title, "With thanks");
+        assert_eq!(doc.contents[2].block, 4);
+        assert!(doc.rich[&4].style.page_break_before);
+        assert!(doc.rich[&5].style.page_break_after);
+    }
+
+    #[test]
+    fn a_later_main_refinement_cannot_displace_the_first_title() {
+        let book = read_package(
+            r##"<metadata><dc:title>First</dc:title>
+            <dc:title id="second">Second</dc:title>
+            <meta refines="#second" property="title-type">main</meta></metadata>"##,
+        );
+        assert_eq!(book.title.as_deref(), Some("First"));
+    }
+
+    #[test]
+    fn a_label_can_name_a_navigation_entry_with_only_an_image() {
+        let entries = read_nav(
+            r#"<nav role="doc-toc"><ol><li>
+            <a href="one.xhtml" aria-label="Part One"><img src="one.png"/></a>
+            </li></ol></nav>"#,
+            "",
+        );
+        assert_eq!(entries[0].0, "Part One");
     }
 
     fn a_book() -> Vec<u8> {

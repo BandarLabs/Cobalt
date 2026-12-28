@@ -11,6 +11,7 @@ expect-missing Page 1 of
 shot books-place-whole-page
 tap-id reader-controls
 wait-for Page 1 of
+tap Layout
 tap-id reader-full-page
 wait-idle
 expect Page 1 of 8
@@ -35,6 +36,7 @@ shot books-place-notice
 # Larger type makes more pages of the same chapter, and the line under them
 # is the size it was.
 tap-id reader-controls
+tap Layout
 wait-for 100%
 tap-id reader-size-5
 wait-for 110%
@@ -49,7 +51,8 @@ expect 2 pages left in the chapter
 shot books-place-larger
 # Giving the page the whole panel takes the line away with the bar.
 tap-id reader-controls
+tap Layout
 tap-id reader-full-page
 wait-idle
 expect-missing left in the chapter
-expect-missing Aa
+expect-missing Menu

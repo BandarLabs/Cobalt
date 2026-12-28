@@ -1,0 +1,354 @@
+//! A title leaf has one display title, even when every line is an HTML heading.
+
+use crate::{action, fits_with, index_of, Kind, Locator, Piece, Reader};
+use kobo_doc::{Block, Document};
+use kobo_sdk::ScreenBuilder;
+use kobo_ui::{
+    BandAlign, Chrome, DisplayMetrics, FontSize, Glyph, ParagraphAlignment, ParagraphPresentation,
+    ProseArea, RichTextSpan, SlotWidth, Space, TextPresentation,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+impl Reader {
+    pub(super) fn title_leaf(
+        &self,
+        screen: &ScreenBuilder,
+        pieces: &[Piece],
+    ) -> Option<ScreenBuilder> {
+        let range = self.document.title_page.as_ref()?;
+        let pieces = match pieces {
+            [body @ .., rule] if rule.kind == Kind::Rule => body,
+            _ => pieces,
+        };
+        // Large type or a short landscape panel may already have split it.
+        // Use ordinary flow in that case, keeping every line and its place.
+        if self.problem.is_some()
+            || pieces.len() != range.len()
+            || !pieces.iter().zip(range.clone()).all(|(p, i)| {
+                index_of(p.block) == i
+                    && self.document.blocks.get(i).and_then(kobo_doc::Block::text)
+                        == Some(p.text.as_str())
+            })
+        {
+            return None;
+        }
+        let (title, rest) = pieces.split_first()?;
+        let mut leaf = screen.clone().fill().heading(&title.text);
+        let credit = |piece: &Piece| {
+            piece.text.to_ascii_lowercase().starts_with("by ")
+                || self
+                    .document
+                    .author
+                    .as_ref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(&piece.text))
+        };
+        let centered = ParagraphPresentation {
+            alignment: ParagraphAlignment::Center,
+            ..ParagraphPresentation::PLAIN
+        };
+        // Supplement an exact main title only when there is no other
+        // candidate for the subtitle in the published text.
+        if self.document.title.as_ref() == Some(&title.text) && rest.iter().all(credit) {
+            if let Some(subtitle) = &self.document.subtitle {
+                leaf = leaf.rich_text(subtitle, emphasis(subtitle), centered);
+            }
+        }
+        for (i, piece) in rest.iter().enumerate() {
+            let byline = credit(piece);
+            if byline {
+                type Slot = fn(ScreenBuilder) -> ScreenBuilder;
+                leaf = leaf
+                    .spacer(Space::Large)
+                    .band(
+                        BandAlign::Middle,
+                        [
+                            (SlotWidth::Fill, std::convert::identity as Slot),
+                            (SlotWidth::Fixed(140), ScreenBuilder::divider),
+                            (SlotWidth::Fill, std::convert::identity),
+                        ],
+                    )
+                    .spacer(Space::Medium);
+            }
+            let mut line = piece.clone();
+            line.presentation = centered;
+            if !byline && i == 0 {
+                line.spans = emphasis(&line.text);
+            }
+            leaf = self.prose(leaf, &line);
+        }
+        // Slightly above optical centre. A pinned footer already has a fill.
+        leaf = leaf.fill();
+        if self.memory.full_page {
+            leaf = leaf.fill();
+        }
+        let mut check = self
+            .with_place(leaf.clone())
+            .build()
+            .with_auto_hidden_top_bar(self.memory.full_page);
+        check.book_margins = true;
+        fits_with(&check, &self.panel, &Chrome::with_back(true)).then_some(leaf)
+    }
+}
+
+fn emphasis(text: &str) -> Vec<RichTextSpan> {
+    vec![RichTextSpan {
+        start: 0,
+        end: text.len(),
+        presentation: TextPresentation {
+            emphasis: true,
+            ..TextPresentation::default()
+        },
+    }]
+}
+
+/// Gutenberg sets many printed contents lists as one link per table row.
+/// Only convert a complete run of such rows. A linked value in an ordinary
+/// table still belongs under its column heading.
+pub(super) fn contents_rows(
+    document: &Document,
+    chapters: &BTreeSet<usize>,
+) -> BTreeMap<usize, Locator> {
+    if !document.is_epub || document.links.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut rows = BTreeMap::new();
+    let mut ambiguous = BTreeSet::new();
+
+    for link in &document.links {
+        let Some(block @ (Block::Item { .. } | Block::Row { .. })) =
+            document.blocks.get(link.block)
+        else {
+            continue;
+        };
+        let Some(at) = document.destination(link) else {
+            ambiguous.insert(link.block);
+            continue;
+        };
+
+        let chapter = chapters.contains(&at);
+        let full_label = match block {
+            Block::Row {
+                header: false,
+                cells,
+            } => {
+                (chapter || matches!(document.blocks.get(at), Some(Block::Heading { .. })))
+                    && (1..=2).contains(&cells.len())
+                    && cells.contains(&link.text)
+                    && (cells.len() == 1 || (chapter && cells[0].chars().count() <= 24))
+            }
+            // A nav list retains its original levels. Only accept whole
+            // labels pointing into the book's declared chapter tree.
+            Block::Item { text, .. } => chapter && text == &link.text,
+            _ => false,
+        };
+        if !full_label {
+            ambiguous.insert(link.block);
+            continue;
+        }
+        if let Ok(target) = Locator::try_from(at) {
+            if rows
+                .insert(link.block, target)
+                .is_some_and(|previous| previous != target)
+            {
+                ambiguous.insert(link.block);
+            }
+        }
+    }
+    for link in &document.outside {
+        rows.remove(&link.block);
+    }
+    rows.retain(|block, _| !ambiguous.contains(block));
+    let mut next = 0;
+    while let Some((&first, _)) = rows.range(next..).next() {
+        let same_kind = |b: &Block| {
+            std::mem::discriminant(b) == std::mem::discriminant(&document.blocks[first])
+        };
+        let mut start = first;
+        while start > 0 && same_kind(&document.blocks[start - 1]) {
+            start -= 1;
+        }
+        next = first
+            + document.blocks[first..]
+                .iter()
+                .take_while(|b| same_kind(b))
+                .count();
+        if next - start < 2 || rows.range(start..next).count() != next - start {
+            for i in start..next {
+                rows.remove(&i);
+            }
+        }
+    }
+    rows
+}
+
+pub(super) fn entry(
+    block: &Block,
+    metrics: &DisplayMetrics,
+    area: ProseArea,
+) -> Option<(String, i32)> {
+    let (title, depth) = match block {
+        Block::Row { cells, .. } => (cells.join("  "), 0),
+        Block::Item { text, depth, .. } => (text.clone(), depth.saturating_sub(1).min(3)),
+        _ => return None,
+    };
+    // Reserve the largest page number before the book has been counted.
+    // The label can appear when layout finishes without moving any chapter.
+    let width = kobo_ui::row_title_width(metrics, area, "88888", false);
+    let inset = (i32::from(depth) * FontSize::Body.line_height_in(area.face)).min(width / 3);
+    let lines = kobo_ui::wrap_text_in(&title, width - inset, FontSize::Body, area.face);
+    let height = i32::try_from(lines.len())
+        .unwrap_or(i32::MAX)
+        .saturating_mul(FontSize::Body.line_height_in(area.face))
+        .saturating_add(2 * metrics.tenth_mm(2));
+    let label = "\u{2003}".repeat(usize::from(depth)) + &title;
+    Some((label, height.max(metrics.touch_target_minimum())))
+}
+
+impl Reader {
+    pub(super) fn contents_on_paper(
+        &self,
+        screen: ScreenBuilder,
+        entries: &[Piece],
+    ) -> ScreenBuilder {
+        screen.rows_with_trailing(entries.iter().map_while(|piece| {
+            let Kind::Contents(target) = piece.kind else {
+                return None;
+            };
+            let page = if self.layout_pending() {
+                String::new()
+            } else {
+                (self.page_holding(target) + 1).to_string()
+            };
+            Some((
+                format!("{}{target}", action::LINK),
+                &piece.text,
+                "",
+                Glyph::Next,
+                page,
+            ))
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Memory, Outcome};
+    use kobo_ui::{ActionId, LayoutKind, CLARA_BW_METRICS};
+
+    fn linked_table() -> Document {
+        let mut doc = kobo_doc::html::parse(
+            r##"<h2>Contents</h2>
+            <table><tr><td><a href="#one">One</a></td></tr>
+            <tr><td><a href="#two">Two</a></td></tr></table>
+            <h2 id="one">One</h2><p>The first chapter.</p>
+            <h2 id="two">Two</h2><p>The second chapter.</p>"##,
+        );
+        doc.is_epub = true;
+        for link in &doc.links {
+            let block = if link.text == "One" { 3 } else { 5 };
+            doc.anchors.insert(link.target.clone(), block);
+            doc.contents.push(kobo_doc::Contents {
+                title: link.text.clone(),
+                block,
+                depth: 0,
+            });
+        }
+        doc
+    }
+
+    #[test]
+    fn the_whole_contents_row_jumps_and_back_returns_to_it() {
+        let panel = CLARA_BW_METRICS;
+        let mut reader = Reader::open(linked_table(), Memory::default(), &panel);
+        let screen = reader.screen("A Book");
+        let layout = screen.layout_with(&panel, &Chrome::with_back(true));
+        let mut reached = Vec::new();
+        for node in &layout.nodes {
+            if let LayoutKind::Row(action) = node.kind {
+                let hit = layout.hit_test(
+                    node.rect.x + node.rect.width / 2,
+                    node.rect.y + node.rect.height / 2,
+                );
+                assert_eq!(hit, Some(action));
+                assert_eq!(reader.act_on(action, &panel), Outcome::Save);
+                reached.push(reader.page()[0].text.clone());
+                assert_eq!(reader.act_on(ActionId::BACK, &panel), Outcome::Save);
+                assert_eq!(reader.page_number(), 1);
+            }
+        }
+        assert_eq!(reached, ["One", "Two"]);
+    }
+
+    #[test]
+    fn a_chapter_number_and_title_can_share_one_destination() {
+        let mut doc = linked_table();
+        if let Block::Row { cells, .. } = &mut doc.blocks[1] {
+            cells.insert(0, "I.".to_owned());
+        }
+        let chapters = crate::chapter_starts_of(&doc);
+        assert_eq!(contents_rows(&doc, &chapters).len(), 2);
+        let mut other = doc.links[1].clone();
+        other.block = 1;
+        other.text = "I.".to_owned();
+        doc.links.push(other);
+        assert!(contents_rows(&doc, &chapters).is_empty());
+    }
+
+    #[test]
+    fn an_unresolved_or_partial_table_stays_a_table() {
+        let mut doc = linked_table();
+        doc.links.pop();
+        assert!(contents_rows(&doc, &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn a_refined_subtitle_appears_once_on_the_title_page() {
+        for printed in [false, true] {
+            let panel = CLARA_BW_METRICS;
+            let mut doc = kobo_doc::html::parse(if printed {
+                "<h1>Waves</h1><h3>A Study</h3><h2>by J. Smith</h2>"
+            } else {
+                "<h1>Waves</h1><h2>by J. Smith</h2>"
+            });
+            doc.is_epub = true;
+            doc.title = Some("Waves".into());
+            doc.subtitle = Some("A Study".into());
+            doc.title_page = Some(0..doc.blocks.len());
+            let reader = Reader::open(doc, Memory::default(), &panel);
+            let layout = reader
+                .screen("Waves")
+                .layout_with(&panel, &Chrome::with_back(true));
+            assert_eq!(
+                layout
+                    .nodes
+                    .iter()
+                    .flat_map(|node| &node.text_lines)
+                    .filter(|s| s.as_str() == "A Study")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn layout_controls_leave_the_current_page_in_place() {
+        for (width, height, dpi) in [(758, 1024, 212), (1072, 1448, 300), (1448, 1072, 300)] {
+            for scale in kobo_ui::TextScale::STEPS {
+                let panel = DisplayMetrics::for_panel(width, height, dpi, scale);
+                let mut reader = Reader::open(linked_table(), Memory::default(), &panel);
+                reader.forward();
+                for action in [action::CONTROLS, action::APPEARANCE, action::APPEARANCE] {
+                    assert_eq!(
+                        reader.act_on(kobo_sdk::action_id(action), &panel),
+                        Outcome::Repaint
+                    );
+                    let screen = reader.screen("A Book");
+                    let issues = screen.diagnostics(&panel, &Chrome::with_back(true)).issues;
+                    assert!(issues.is_empty(), "{panel:?} {action} {issues:?}");
+                    assert_eq!(reader.page_number(), 2);
+                }
+            }
+        }
+    }
+}

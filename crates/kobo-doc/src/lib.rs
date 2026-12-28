@@ -522,6 +522,11 @@ impl Block {
 pub struct Document {
     /// Reflowable EPUB pages use book margins and default to justified prose.
     pub is_epub: bool,
+    /// A short, standalone title leaf in the spine. The original blocks and
+    /// their anchors stay addressable, including a separately named subtitle.
+    pub title_page: Option<std::ops::Range<usize>>,
+    /// EPUB 3 title explicitly refined as a subtitle.
+    pub subtitle: Option<String>,
     /// From the file itself, never from its name. A title guessed from a
     /// filename is wrong often enough to be worse than nothing.
     pub title: Option<String>,
@@ -1010,6 +1015,11 @@ impl Builder {
             self.document.blocks.pop();
         }
         let kept = self.document.blocks.len();
+        self.document.title_page = self.document.title_page.take().and_then(|range| {
+            let start = range.start.checked_sub(removed_from_front)?;
+            let end = range.end.checked_sub(removed_from_front)?;
+            (start < end && end <= kept).then_some(start..end)
+        });
         // An entry whose target was inside the licence, or past the end after
         // the trailing marks came off, no longer names anything in the book.
         // It is dropped rather than clamped to the nearest block, because a
