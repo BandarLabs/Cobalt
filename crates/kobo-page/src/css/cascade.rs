@@ -655,6 +655,21 @@ fn found_in(h: &Hit, d: &Decl, at: usize) -> Found {
     }
 }
 fn weight(h: &Hit, important: bool, at: u32) -> Weight {
+    // What a transition is at wins over everything, or nothing important would
+    // ever move.
+    if h.is_passing() {
+        return (
+            true,
+            u8::MAX,
+            0,
+            false,
+            0,
+            h.specificity(),
+            h.steps,
+            h.place(),
+            at,
+        );
+    }
     let (origin, depth, layer) = if important {
         // What is important counts the other way round between origins, trees
         // and layers.
@@ -1826,6 +1841,97 @@ fn value_now(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
         done(vm, t).keep(p, last.clone());
     }
     last
+}
+/// What a longhand would be if nothing moved. Transforms keep their functions,
+/// as those say which way a movement goes.
+pub(super) fn apart(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
+    fresh(vm);
+    let group = done(vm, k).group.clone();
+    let is_seen = |h: &&Hit| !(h.moved && matches!(h.source, Source::Inline(_)));
+    let is_moved = group.hits.iter().any(|h| !is_seen(&h));
+    let raw = match is_moved && group.names().has(p) {
+        true => {
+            let names = same_side(vm, k, p);
+            let hits: Vec<Hit> = group.hits.iter().filter(is_seen).cloned().collect();
+            let mut all = found(&hits, &names);
+            raw_of(vm, k, p, &names, &mut all)
+        }
+        false if props::long(p).name == "transform" => raw(vm, k, p),
+        false => return value_now(vm, k, p),
+    };
+    match raw {
+        Raw::Given(t, from) => work_out(vm, k, p, &t, &from),
+        Raw::Inherit => taken_over(vm, k, p),
+        Raw::Initial => work_out(vm, k, p, props::long(p).initial, ""),
+    }
+}
+fn taken_over(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
+    match above(vm, k) {
+        Some(u) => {
+            let v = value_now(vm, u, p);
+            compute::inherited(vm, k, p, v)
+        }
+        None => props::long(p).initial.into(),
+    }
+}
+/// What a declaration of a keyframe comes to on an element.
+pub(super) fn stated(vm: &mut Vm, k: Key, p: u16, val: &Val, from: &str) -> Option<Rc<str>> {
+    let text: Rc<str> = match val {
+        Val::Text(t) => t.clone(),
+        Val::Var(t) => {
+            let map = customs(vm, k);
+            first_text(put_in(vm, Prop::Long(p), t, &map)?.iter(), p)?
+        }
+        Val::Pending(short, t) => {
+            let map = customs(vm, k);
+            let set = put_in(vm, Prop::Short(*short), t, &map)?;
+            first_text(set.iter().filter(|x| x.0 == p), p)?
+        }
+    };
+    let is_inherited = props::long(p).inherited();
+    match &*text {
+        "inherit" => Some(taken_over(vm, k, p)),
+        "unset" if is_inherited => Some(taken_over(vm, k, p)),
+        "initial" | "unset" => Some(work_out(vm, k, p, props::long(p).initial, "")),
+        "revert" | "revert-layer" | "revert-rule" => Some(apart(vm, k, p)),
+        t => Some(work_out(vm, k, p, t, from)),
+    }
+}
+/// The same as [`compute::value`] for what may be moving itself, so that what
+/// it is now says nothing of it.
+fn work_out(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str) -> Rc<str> {
+    let b = base(vm, k);
+    match props::long(p).name {
+        "transform" => super::grammar::resolve_math(t, &b.env).into(),
+        "color" => {
+            let up = above(vm, k).map(|u| base(vm, u).color);
+            let around = Around {
+                current: up.unwrap_or(super::color::BLACK),
+                dark: b.dark,
+            };
+            compute::colors(t, &around).into()
+        }
+        "font-size" => {
+            let (_, outer) = outer_env(vm, k);
+            (super::value::number(compute::font_size(t, &outer)) + "px").into()
+        }
+        "font-weight" => super::value::number(compute::font_weight(t, b.weight)).into(),
+        _ => compute::value(vm, k, p, t, from, &b).into(),
+    }
+}
+/// How long the em of an element is, by which its keyframes may go.
+pub(super) fn em(vm: &mut Vm, k: Key) -> f64 {
+    fresh(vm);
+    base(vm, k).env.em
+}
+/// The marks of its custom properties.
+pub(super) fn marks(vm: &mut Vm, k: Key) -> [u128; 2] {
+    fresh(vm);
+    customs(vm, k).marks()
+}
+/// Whether a custom property of an element has values between two others.
+pub(super) fn is_registered(vm: &mut Vm, k: Key, name: &str) -> bool {
+    registered(vm, k).find(name).is_some()
 }
 /// A value as it was declared, where it takes nothing over any more.
 pub fn given(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {

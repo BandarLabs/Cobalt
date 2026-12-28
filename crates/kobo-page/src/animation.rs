@@ -5,7 +5,9 @@
 //! its end to go on.
 
 use crate::conv;
+use crate::css::between::Easing;
 use crate::css::decl::{block_of, Block, Decl, Holds};
+use crate::css::motion;
 use crate::css::objects::SharedBlock;
 use crate::error::exception;
 use crate::event::{dispatch, trusted, Target, EVENT_TARGET, QUIET};
@@ -34,6 +36,10 @@ struct Effect {
     direction: String,
     /// What the first and the last keyframe say.
     ends: [SharedBlock; 2],
+    /// How fast it goes, and all keyframes with their places, for a screen that
+    /// shows them.
+    easing: Easing,
+    steps: Rc<Vec<(f64, Easing, SharedBlock)>>,
 }
 impl HostData for Effect {
     fn as_any(&self) -> &dyn Any {
@@ -137,8 +143,9 @@ static KEYFRAME_EFFECT: Interface = Interface {
             let frames = read_frames(vm, v)?;
             vm.root(frames);
             let ends = ends_of(vm, frames)?;
+            let steps = steps_of(vm, frames)?;
             let e = effect(vm, c.this)?;
-            (e.frames, e.ends) = (frames, ends);
+            (e.frames, e.ends, e.steps) = (frames, ends, steps);
             show(vm);
             Ok(Value::UNDEFINED)
         }),
@@ -150,6 +157,7 @@ static KEYFRAME_EFFECT: Interface = Interface {
             let mut new = new_effect(vm, Value::NULL, Value::NULL, v)?;
             let e = effect(vm, c.this)?;
             (new.target, new.frames, new.ends) = (e.target, e.frames, e.ends.clone());
+            new.steps = e.steps.clone();
             *e = new;
             show(vm);
             Ok(Value::UNDEFINED)
@@ -414,6 +422,7 @@ fn new_effect(vm: &mut Vm, target: Value, frames: Value, options: Value) -> Res<
     let frames = read_frames(vm, frames)?;
     vm.root(frames);
     let ends = ends_of(vm, frames)?;
+    let steps = steps_of(vm, frames)?;
     if !target.is_nullish() {
         conv::element(vm, target)?;
     }
@@ -430,6 +439,8 @@ fn new_effect(vm: &mut Vm, target: Value, frames: Value, options: Value) -> Res<
         fill: "auto".into(),
         direction: "normal".into(),
         ends,
+        easing: Easing::Even,
+        steps,
     };
     if options.as_num().is_some() {
         e.duration = length(vm, options)?;
@@ -454,6 +465,9 @@ fn new_effect(vm: &mut Vm, target: Value, frames: Value, options: Value) -> Res<
     }
     if let Some(v) = conv::member(vm, options, "direction")? {
         e.direction = vm.to_text(v)?.to_string();
+    }
+    if let Some(v) = conv::member(vm, options, "easing")? {
+        e.easing = Easing::read(&vm.to_text(v)?);
     }
     Ok(e)
 }
@@ -545,12 +559,150 @@ fn ends_of(vm: &mut Vm, frames: Value) -> Res<[SharedBlock; 2]> {
     }
     Ok(out.map(|t| Rc::new(RefCell::new(block_of(&t, Holds::Keyframe)))))
 }
+/// All keyframes with the place of each from 0 to 1.
+fn steps_of(vm: &mut Vm, frames: Value) -> Res<Rc<Vec<(f64, Easing, SharedBlock)>>> {
+    if !motion::is_on(page(vm)) {
+        return Ok(Rc::default());
+    }
+    let mut out: Vec<(Option<f64>, Easing, SharedBlock)> = Vec::new();
+    for frame in vm.list_from(frames)? {
+        let Some(o) = frame.as_object() else { continue };
+        let offset = conv::member(vm, frame, "offset")?.filter(|v| !v.is_nullish());
+        let offset = offset.map(|v| vm.to_number(v)).transpose()?;
+        let easing = match conv::member(vm, frame, "easing")? {
+            Some(v) => Easing::read(&vm.to_text(v)?),
+            None => Easing::Even,
+        };
+        let mut text = String::new();
+        for key in vm.own_keys(o)? {
+            let name = vm.heap.atoms.text(key).to_string();
+            let name = match &*name {
+                "offset" | "easing" | "composite" => continue,
+                "cssOffset" => Some("offset".into()),
+                n => crate::css::style::sheet_name(n),
+            };
+            let (Some(name), v) = (name, vm.get(o, key)?) else {
+                continue;
+            };
+            if v.is_nullish() {
+                continue;
+            }
+            let v = vm.to_text(v)?.to_string();
+            if !v.contains([';', '{', '}']) {
+                text.push_str(&format!("{name}:{v};"));
+            }
+        }
+        let block = block_of(&text, Holds::Keyframe);
+        out.push((offset, easing, Rc::new(RefCell::new(block))));
+    }
+    // Those without a place are spread between the others.
+    if let Some(last) = out.len().checked_sub(1) {
+        out[last].0.get_or_insert(1.0);
+        out[0].0.get_or_insert(0.0);
+        let mut from = 0;
+        for i in 1..=last {
+            let (Some(to), begin) = (out[i].0, out[from].0.unwrap_or(0.0)) else {
+                continue;
+            };
+            for k in from + 1..i {
+                let part = (k - from) as f64 / (i - from) as f64;
+                out[k].0 = Some(begin + (to - begin) * part);
+            }
+            from = i;
+        }
+    }
+    let all = out.into_iter().map(|(at, e, b)| (at.unwrap_or(1.0), e, b));
+    Ok(Rc::new(all.collect()))
+}
+/// What scripts have given movement, with its keyframes, which part of the way
+/// each is at, and whether it goes on.
+pub fn at_now(vm: &mut Vm) -> Vec<(NodeId, motion::Stops, f64, bool)> {
+    let mut out = Vec::new();
+    let Some(all) = page(vm).part_ref::<Running>().map(|r| r.all.clone()) else {
+        return out;
+    };
+    for o in all {
+        let (state, time) = (state(vm, o.into()), current(vm, o.into()));
+        let (Some(a), Some(time)) = (vm.host_data::<Animation>(o.into()), time) else {
+            continue;
+        };
+        let (effect, rate) = (a.effect, a.rate);
+        let Some(e) = vm.host_data::<Effect>(effect) else {
+            continue;
+        };
+        let end = e.end();
+        let is_before = time < e.delay || state == "finished" && rate < 0.0 && time <= e.delay;
+        let is_after = !is_before && time >= end;
+        let fills = match &*e.fill {
+            "both" => true,
+            "backwards" => is_before,
+            "forwards" => is_after,
+            _ => false,
+        };
+        if state == "idle" || (is_before || is_after) && !fills {
+            continue;
+        }
+        let since = (time - e.delay).clamp(0.0, end - e.delay);
+        let whole = match e.duration > 0.0 {
+            true => since / e.duration,
+            false => e.iterations,
+        };
+        // The end of a round is not the beginning of the next.
+        let is_end = whole > 0.0 && whole.fract() == 0.0 && whole >= e.iterations;
+        let round = if is_end { whole - 1.0 } else { whole.floor() };
+        let round = if round.is_finite() { round } else { 0.0 };
+        let mut part = if whole.is_finite() {
+            whole - round
+        } else {
+            1.0
+        };
+        let back = match &*e.direction {
+            "reverse" => true,
+            "alternate" => round % 2.0 == 1.0,
+            "alternate-reverse" => round % 2.0 == 0.0,
+            _ => false,
+        };
+        if back {
+            part = 1.0 - part;
+        }
+        let part = e.easing.at(part);
+        let (target, steps) = (e.target, e.steps.clone());
+        let Some(n) = conv::as_node(vm, target) else {
+            continue;
+        };
+        if !crate::css::cascade::is_styled(vm, n) {
+            continue;
+        }
+        let doc = page(vm).dom.node(n).doc;
+        let base = crate::document::base_url(vm, doc);
+        let mut stops = motion::Stops::default();
+        let alone = steps.len() == 1;
+        for (at, easing, block) in steps.iter() {
+            let says = block.borrow().list.clone();
+            // One alone is where it goes, from what is there.
+            let at = if alone { 1.0 } else { *at };
+            stops.add(vm, (n, 0), at, easing.clone(), &says, &base);
+        }
+        out.push((
+            n,
+            stops,
+            part,
+            state == "running" && !is_before && !is_after,
+        ));
+    }
+    out
+}
 /// What an element looks like by the animations scripts have given it.
 pub fn shown(p: &Page, n: NodeId) -> Option<SharedBlock> {
     p.part_ref::<Running>()?.shown.get(&n).cloned()
 }
 /// Finds out what is to be seen of the animations now.
 fn show(vm: &mut Vm) {
+    if motion::is_on(page(vm)) {
+        motion::sample(vm);
+        page(vm).tasks.draw();
+        return;
+    }
     let mut now: HashMap<NodeId, Vec<Decl>> = HashMap::new();
     for o in page(vm).part::<Running>().all.clone() {
         let (state, time) = (state(vm, o.into()), current(vm, o.into()));

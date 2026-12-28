@@ -5,7 +5,7 @@
 //! that was handed over that is the element on the page, so that what a worker
 //! draws is seen without being carried anywhere.
 
-use super::{bitmap, draw, pixels, Context, OFF_CONTEXT};
+use super::{bitmap, pixels, Context, OFF_CONTEXT};
 use crate::blob::new_blob;
 use crate::cloning::{Mover, Packed};
 use crate::conv;

@@ -156,6 +156,7 @@ pub fn refresh_for_script(vm: &mut Vm) {
         None => crate::boxes::refresh(vm),
     }
     page(vm).part::<Boxes>().engine = engine;
+    crate::css::motion::remember(vm);
 }
 pub use crate::boxes::steps::{is_begun, step, wait_for, wait_no_more, What};
 /// Has the boxes brought up to date.

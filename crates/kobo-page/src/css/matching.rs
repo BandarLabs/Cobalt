@@ -52,6 +52,14 @@ pub enum Source {
     Frame(Rc<Rule>, u32),
     Inline(SharedBlock),
 }
+/// The place in line of what a transition is at.
+const PASSING: u32 = u32::MAX;
+impl Hit {
+    /// Whether it is what a transition is at.
+    pub fn is_passing(&self) -> bool {
+        self.moved && self.steps == PASSING
+    }
+}
 impl Source {
     pub fn with<R>(&self, f: impl FnOnce(&decl::Block) -> R) -> R {
         match self {
@@ -478,6 +486,11 @@ pub fn groups(vm: &mut Vm, n: NodeId) -> Groups {
         return k.groups.clone();
     }
     let groups = gather(vm, n);
+    if motion::is_on(page(vm)) {
+        for (which, _) in groups.iter().filter(|g| g.1.marks() & SLOW != 0) {
+            motion::met(vm, (n, *which));
+        }
+    }
     let kept = Kept {
         groups: groups.clone(),
         done: Vec::new(),
@@ -535,7 +548,7 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
     let mut groups = if found.late.is_empty() {
         let groups = sorted(vm, std::mem::take(&mut found.all));
         let moves = |g: &(u16, Rc<Group>)| g.1.marks() & MOVES != 0;
-        if crate::animation::shown(page(vm), n).is_none() && !groups.iter().any(moves) {
+        if motion::shown(page(vm), n).is_empty() && !groups.iter().any(moves) {
             return groups;
         }
         let hits = |g: &(u16, Rc<Group>)| {
@@ -560,9 +573,9 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
         }
         groups = sorted(vm, found.all.clone());
     }
-    let shown = crate::animation::shown(page(vm), n);
+    let shown = motion::shown(page(vm), n);
     let moves = |g: &(u16, Rc<Group>)| g.1.marks() & MOVES != 0;
-    if shown.is_none() && !groups.iter().any(moves) {
+    if shown.is_empty() && !groups.iter().any(moves) {
         return groups;
     }
     // Which animations it has, and which keyframe is seen, hangs on values it
@@ -584,14 +597,14 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
         }
     }
     let mut count = 0;
-    let mut add = |which: u16, source: Source| {
+    let mut add = |which: u16, source: Source, is_passing: bool| {
         let hit = Hit {
             source,
             author: true,
             depth: 0,
             inline: false,
             moved: true,
-            steps: count,
+            steps: if is_passing { PASSING } else { count },
         };
         count += 1;
         found.all.push((which, hit));
@@ -599,11 +612,11 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
     for (which, _) in groups.iter().filter(|g| moves(g)) {
         for r in motion::ends(vm, (n, *which)) {
             let stamp = r.stamp.get();
-            add(*which, Source::Frame(r, stamp));
+            add(*which, Source::Frame(r, stamp), false);
         }
     }
-    if let Some(b) = shown {
-        add(0, Source::Inline(b));
+    for (which, b, is_passing) in shown {
+        add(which, Source::Inline(b), is_passing);
     }
     sorted(vm, found.all)
 }

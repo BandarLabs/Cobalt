@@ -106,6 +106,9 @@ pub struct Options {
     /// for what scripts have yet to bring. On a slow panel they would only be
     /// in the way of the page.
     pub draws_often: bool,
+    /// Transitions and animations are seen as they go on, and not only their
+    /// end. The feature `movement` has to be there for it.
+    pub moves: bool,
     /// How long after `DOMContentLoaded` the `load` event waits for pictures
     /// and for scripts that other scripts have added, or for ever as the
     /// standard has it. Many a page takes its curtain away at `load`. On a slow
@@ -175,6 +178,7 @@ impl Default for Options {
             keeps_scripts: false,
             early: false,
             draws_often: false,
+            moves: false,
             load_waits: None,
             ahead: 0,
         }
@@ -256,6 +260,8 @@ const LIES: Duration = Duration::from_millis(100);
 /// are any. While it loads it changes all the time and nobody sees most of its
 /// frames, but each has to be laid out if a script watches where things are.
 const BETWEEN: u32 = 3;
+/// Between two frames of a page that is out of sight.
+const UNSEEN: Duration = Duration::from_secs(1);
 
 /// Something arrived for the window or worker that is running.
 pub fn take(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
@@ -932,6 +938,11 @@ impl LivePage {
             true => p.options.frame.max(took * (BETWEEN + 1)),
             false => p.options.frame,
         };
+        // Nobody sees them, but some pages wait for one to go on.
+        let every = match crate::ui::is_hidden(p) {
+            true => every.max(UNSEEN),
+            false => every,
+        };
         wants.then(|| p.tasks.last_frame.map_or(now, |t| t + every))
     }
     fn draws(&mut self, has_more: bool) -> bool {
@@ -944,6 +955,11 @@ impl LivePage {
             self.in_frame = self.is_aside();
         }
         is_due
+    }
+    /// Whether something in view is on its way, so that the next frame will look
+    /// otherwise.
+    pub fn is_moving(&mut self) -> bool {
+        crate::css::motion::is_moving(page(&mut self.vm))
     }
     /// Whether it is time to see what has come from the network.
     fn is_late(&mut self) -> bool {

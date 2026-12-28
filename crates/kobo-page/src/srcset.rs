@@ -337,6 +337,7 @@ mod tests {
         scripts: true,
         grey: 0,
         desk: false,
+        moves: false,
     };
 
     #[test]

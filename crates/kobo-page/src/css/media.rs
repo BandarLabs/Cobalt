@@ -23,6 +23,8 @@ pub struct Screen {
     pub whole: bool,
     /// There is a mouse, and what changes is seen at once.
     pub desk: bool,
+    /// Movement is seen, and nobody asked for less of it.
+    pub moves: bool,
 }
 /// Queries that a sheet gave a name.
 pub type Custom<'a> = &'a dyn Fn(&str) -> Option<Named>;
@@ -459,6 +461,7 @@ impl Screen {
             "inverted-colors" | "forced-colors" => "none",
             "prefers-color-scheme" if self.dark => "dark",
             "prefers-color-scheme" => "light",
+            "prefers-reduced-motion" if self.moves => "no-preference",
             "prefers-reduced-motion" => "reduce",
             "prefers-reduced-transparency"
             | "prefers-reduced-data"
@@ -905,6 +908,7 @@ mod tests {
         scripts: true,
         grey: 0,
         desk: false,
+        moves: false,
     };
     fn is(q: &str) -> bool {
         matches(&parse(q), &S, &|_| None)

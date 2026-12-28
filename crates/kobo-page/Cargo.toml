@@ -13,6 +13,9 @@ description = "Runs a web page's own scripts against a live document."
 helpers = []
 # `MediaSource`, for a program that shows films. A reader shows none.
 streams = []
+# Shows transitions and animations as they go on, for a screen that can. On
+# electronic ink they are at their end at once.
+movement = []
 
 [dependencies]
 kobo-avif = { path = "../kobo-avif" }

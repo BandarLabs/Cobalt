@@ -1,5 +1,6 @@
 //! Style sheets, `element.style` and `getComputedStyle`.
 
+pub(crate) mod between;
 pub mod cascade;
 pub mod color;
 pub mod compute;

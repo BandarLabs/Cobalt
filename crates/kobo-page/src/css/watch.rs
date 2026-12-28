@@ -32,6 +32,7 @@ pub fn install(vm: &mut Vm) {
 /// What queries are asked against.
 pub fn screen(vm: &mut Vm) -> Screen {
     let whole = crate::whole::is_on(page(vm));
+    let moves = super::motion::is_on(page(vm));
     let o = &page(vm).options;
     Screen {
         whole,
@@ -43,6 +44,7 @@ pub fn screen(vm: &mut Vm) -> Screen {
         scripts: o.scripting,
         grey: o.grey,
         desk: o.desk,
+        moves,
     }
 }
 /// The same for a document, which may be in a frame.

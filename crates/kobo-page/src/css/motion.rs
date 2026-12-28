@@ -5,10 +5,18 @@
 //! start, and a transition is at its new value. Scripts go on when they hear
 //! that a movement is over, so its events come at the times and in the order
 //! they would have with the movement.
+//!
+//! A program with a screen that shows movement has it seen: see [`moving`].
 
+mod moving;
+
+pub use moving::{is_moving, is_on, met, remember, sample, Stops};
+
+use super::between::Easing;
 use super::cascade::{self, Key};
 use super::decl::{Block, Name, Val};
 use super::matching;
+use super::objects::SharedBlock;
 use super::props::{self, Prop};
 use super::rules::{Rule, What};
 use crate::event::{dispatch, trusted, Target, BUBBLES};
@@ -30,6 +38,9 @@ struct Ids {
     name: u16,
     animation: Vec<u16>,
     transition: Vec<u16>,
+    /// How fast a transition and an animation go.
+    pace: u16,
+    own_pace: u16,
     opacity: u16,
     visibility: u16,
 }
@@ -45,6 +56,7 @@ fn ids<R>(f: impl FnOnce(&Ids) -> R) -> R {
                 "animation-fill-mode",
                 "animation-play-state",
                 "animation-timeline",
+                "animation-timing-function",
             ]),
             transition: longs(&[
                 "transition-property",
@@ -52,6 +64,8 @@ fn ids<R>(f: impl FnOnce(&Ids) -> R) -> R {
                 "transition-delay",
                 "transition-behavior",
             ]),
+            pace: props::id("transition-timing-function"),
+            own_pace: props::id("animation-timing-function"),
             opacity: props::id("opacity"),
             visibility: props::id("visibility"),
         };
@@ -127,6 +141,7 @@ struct Animation {
     fills: [bool; 2],
     is_paused: bool,
     timeline: String,
+    easing: Easing,
 }
 impl Animation {
     /// How far it is at the end, in hundredths, with the way it goes heeded.
@@ -226,6 +241,7 @@ fn read(names: &str, mut text: impl FnMut(u16) -> Rc<str>) -> Vec<Animation> {
             ],
             is_paused: of(5) == "paused",
             timeline: of(6).into(),
+            easing: Easing::read(of(7)),
         });
     }
     out
@@ -236,6 +252,11 @@ fn read(names: &str, mut text: impl FnMut(u16) -> Rc<str>) -> Vec<Animation> {
 pub(super) fn ends(vm: &mut Vm, k: Key) -> Vec<Rc<Rule>> {
     let name = ids(|i| i.name);
     if cascade::plain(vm, k, name).is_none() {
+        return Vec::new();
+    }
+    // One that is under way lies over the rules by itself.
+    if is_on(page(vm)) && motions(vm).animations.contains_key(&k) {
+        note(vm, k);
         return Vec::new();
     }
     // Lists that are still to come are shown as hundreds of boxes that move all
@@ -291,6 +312,9 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
         let at = if a.timeline != "auto" {
             // One that goes with scrolling shows the most when it is in view.
             clearest(&frames)
+        } else if is_on(page(vm)) {
+            // Until its first frame it is where it begins.
+            (a.delay <= 0.0 || a.fills[0]).then(|| a.turned(0.0, 0.0))
         } else if a.is_paused {
             (a.delay <= 0.0 || a.fills[0]).then(|| a.turned(0.0, 0.0))
         } else if a.count.is_finite() {
@@ -357,6 +381,16 @@ fn clearest(frames: &[Rc<Rule>]) -> Option<f64> {
     best.filter(|_| differs).map(|b| b.0)
 }
 
+/// What lies over the rules of an element and of its parts: which part, the
+/// declarations, and whether they are what transitions are at.
+pub fn shown(p: &Page, n: NodeId) -> Vec<(u16, SharedBlock, bool)> {
+    if is_on(p) {
+        return moving::shown(p, n);
+    }
+    let own = crate::animation::shown(p, n);
+    own.map(|b| (0, b, false)).into_iter().collect()
+}
+
 // ---- Telling scripts ----
 
 /// One event that is still to come.
@@ -373,6 +407,8 @@ struct Under {
     name: Rc<str>,
     timers: Vec<u32>,
     began: f64,
+    /// How long after that it was held, if it is.
+    held: Option<f64>,
     /// What an animation went by when its events were planned.
     by: Option<Animation>,
 }
@@ -407,7 +443,7 @@ struct Motions {
     /// What these were found with. As long as that is the same, so are they.
     found_with: QuickMap<Key, FoundWith>,
     ends: HashMap<cascade::Looks, Ends>,
-    transitions: HashMap<(NodeId, u16), Under>,
+    transitions: HashMap<(Key, u16), Under>,
     before: Vec<Before>,
     coming: HashMap<u32, Coming>,
     next: u32,
@@ -416,6 +452,7 @@ struct Motions {
     /// The state of the page those that had some were compared in last.
     looked: Option<(u64, u64, (u64, u32, u32))>,
     is_looking: bool,
+    moving: moving::Moving,
 }
 impl Part for Motions {
     fn as_any(&self) -> &dyn Any {
@@ -429,7 +466,8 @@ impl Part for Motions {
         self.animations.retain(|k, _| !gone(k.0));
         self.found_with.retain(|k, _| !gone(k.0));
         self.ends.retain(|k, _| !gone(k.2));
-        self.transitions.retain(|k, _| !gone(k.0));
+        self.transitions.retain(|k, _| !gone(k.0 .0));
+        self.moving.freed(gone);
         self.before.retain(|b| !gone(b.of));
         self.coming.retain(|_, c| !gone(c.target.0));
     }
@@ -524,6 +562,9 @@ pub fn listened(vm: &mut Vm, kind: &str) {
 }
 /// Whether frames have to come though nobody asked for one.
 pub fn is_waiting(p: &Page) -> bool {
+    if is_on(p) {
+        return moving::is_waiting(p);
+    }
     p.part_ref::<Motions>().is_some_and(|m| {
         m.heard[1].is_some() && !m.before.is_empty()
             || m.heard[0].is_some() && m.seen != p.dom.version
@@ -545,6 +586,9 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
         return Ok(());
     }
     let p = page(vm);
+    if is_on(p) {
+        return Ok(());
+    }
     let now = p.time();
     let known = |b: &Before| b.of == *target && matches!(b.was, Past::Attrs(_));
     if !p.part::<Motions>().has_room(known) {
@@ -580,7 +624,7 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
 /// Keeps whether a box was ticked before it is another way.
 pub fn ticked(p: &mut Page, n: NodeId, was: bool) {
     let at = p.time();
-    let is_there = p.dom.node(n).connected;
+    let is_there = p.dom.node(n).connected && !is_on(p);
     let m = p.part::<Motions>();
     if is_there && m.has_room(|b| b.of == n && matches!(b.was, Past::Ticked(_))) {
         let was = Past::Ticked(was);
@@ -591,6 +635,9 @@ pub fn ticked(p: &mut Page, n: NodeId, was: bool) {
 /// Finds the transitions that changes since the last time have begun. A script
 /// that asks for a box or a style between two changes has both of them seen.
 pub fn look(vm: &mut Vm) {
+    if is_on(page(vm)) {
+        return moving::look(vm);
+    }
     let Some(m) = page(vm).part_ref::<Motions>() else {
         return;
     };
@@ -627,14 +674,14 @@ pub fn look(vm: &mut Vm) {
 }
 /// What is not shown any more has no movement to go on with.
 fn leave_hidden(vm: &mut Vm) {
-    let mut all: Vec<(NodeId, u16)> = motions(vm).transitions.keys().copied().collect();
+    let mut all: Vec<(Key, u16)> = motions(vm).transitions.keys().copied().collect();
     all.sort_unstable();
     for k in all {
-        if page(vm).dom.node(k.0).connected && cascade::is_shown(vm, k.0) {
+        if page(vm).dom.node(k.0 .0).connected && cascade::is_shown(vm, k.0 .0) {
             continue;
         }
         if let Some(u) = motions(vm).transitions.remove(&k) {
-            call_off(vm, (k.0, 0), u, "transitioncancel");
+            call_off(vm, k.0, u, "transitioncancel");
         }
     }
 }
@@ -705,7 +752,7 @@ fn begin(vm: &mut Vm, before: Vec<Before>) {
         let Some(was) = was else { continue };
         for ((of, now), was) in m.of.iter().zip(&m.now).zip(&was) {
             if now.1 != was.1 {
-                start(vm, m.n, *of, &was.1, &now.1);
+                start(vm, (m.n, 0), *of, &was.1, &now.1);
             }
         }
     }
@@ -811,7 +858,9 @@ fn moves(p: u16) -> bool {
         }) || begins.iter().any(|b| name.starts_with(b))
             || others.contains(&name))
 }
-fn start(vm: &mut Vm, n: NodeId, (p, delay, long): (u16, f64, f64), from: &str, to: &str) {
+/// Plans the events of a transition. `false` when there is none, as there is no
+/// way from one value to the other.
+fn start(vm: &mut Vm, k: Key, (p, delay, long): (u16, f64, f64), from: &str, to: &str) -> bool {
     let name: Rc<str> = props::long(p).name.into();
     // From a word such as `auto` there is no way.
     let nowhere = |t: &str| {
@@ -832,18 +881,19 @@ fn start(vm: &mut Vm, n: NodeId, (p, delay, long): (u16, f64, f64), from: &str, 
             _ => false,
         }
     };
-    if let Some(old) = motions(vm).transitions.remove(&(n, p)) {
-        call_off(vm, (n, 0), old, "transitioncancel");
+    if let Some(old) = motions(vm).transitions.remove(&(k, p)) {
+        call_off(vm, k, old, "transitioncancel");
     }
     let is_word = !moves(p);
     if !is_word && (nowhere(from) || nowhere(to)) {
-        return;
+        return false;
     }
     let now = page(vm).time();
     let mut under = Under {
         name: name.clone(),
         timers: Vec::new(),
         began: now + delay,
+        held: None,
         by: None,
     };
     let skipped = (-delay).max(0.0).min(long) / 1e3;
@@ -852,11 +902,10 @@ fn start(vm: &mut Vm, n: NodeId, (p, delay, long): (u16, f64, f64), from: &str, 
         ("transitionstart", delay.max(0.0), skipped),
         ("transitionend", delay + long, long / 1e3),
     ] {
-        under
-            .timers
-            .push(plan(vm, (n, 0), kind, &name, elapsed, after));
+        under.timers.push(plan(vm, k, kind, &name, elapsed, after));
     }
-    motions(vm).transitions.insert((n, p), under);
+    motions(vm).transitions.insert((k, p), under);
+    true
 }
 /// Has an event sent in so many milliseconds.
 fn plan(
@@ -889,7 +938,12 @@ fn happen(vm: &mut Vm, id: Value) -> Res<()> {
     let n = c.target.0;
     if c.kind == "transitionend" {
         let p = props::id(&c.name);
-        motions(vm).transitions.remove(&(n, p));
+        motions(vm).transitions.remove(&(c.target, p));
+    }
+    if is_on(page(vm)) {
+        // What a script asks for now is at the end, or has begun.
+        sample(vm);
+        page(vm).tasks.draw();
     }
     if !page(vm).dom.node(n).connected {
         return Ok(());
@@ -926,6 +980,9 @@ fn call_off(vm: &mut Vm, of: Key, u: Under, kind: &'static str) {
 
 /// Finds out in a frame which animations have begun and which are gone.
 pub fn in_frame(vm: &mut Vm) {
+    if is_on(page(vm)) {
+        return moving::in_frame(vm);
+    }
     let p = page(vm);
     let Some(m) = p.part_ref::<Motions>() else {
         return;
@@ -1028,16 +1085,27 @@ fn follow(vm: &mut Vm, is_all: bool) {
         let mut new = Vec::new();
         for a in now {
             if let Some(i) = old.iter().position(|u| *u.name == *a.name) {
-                let u = old.remove(i);
+                let mut u = old.remove(i);
+                if is_on(page(vm)) && (a.is_paused || u.held.is_some()) {
+                    new.push(moving::renew(vm, k, u, a));
+                    continue;
+                }
                 new.push(match u.by.as_ref().is_some_and(|b| !b.keeps_time_of(&a)) {
                     true => go_on(vm, k, u, a),
-                    false => u,
+                    false => {
+                        u.by = u.by.map(|_| a);
+                        u
+                    }
                 });
             } else if a.timeline == "auto"
-                && !a.is_paused
+                && (!a.is_paused || is_on(page(vm)))
                 && matching::frames(vm, k.0, &a.name).is_some()
             {
-                new.push(begin_animation(vm, k, &a, since));
+                let u = begin_animation(vm, k, &a, since);
+                new.push(match a.is_paused {
+                    true => moving::renew(vm, k, u, a),
+                    false => u,
+                });
             }
         }
         for u in old {
@@ -1070,6 +1138,7 @@ fn begin_animation(vm: &mut Vm, k: Key, a: &Animation, since: f64) -> Under {
         name: (&*a.name).into(),
         timers,
         began,
+        held: None,
         by: Some(a.clone()),
     }
 }
@@ -1094,6 +1163,7 @@ fn go_on(vm: &mut Vm, k: Key, u: Under, a: Animation) -> Under {
         name: u.name,
         timers: plan_all(vm, k, &a, began, told),
         began,
+        held: None,
         by: Some(a),
     }
 }

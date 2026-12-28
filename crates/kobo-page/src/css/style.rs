@@ -414,6 +414,11 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
         return String::new();
     };
     super::motion::look(vm);
+    if super::motion::is_on(page(vm)) {
+        // Whoever asks for a style has seen the element as it is.
+        cascade::held(vm, (*n, which));
+        super::motion::remember(vm);
+    }
     // Styles that ask how large a box is are known once it is laid out.
     if cascade::hangs_on_boxes(vm, *n) && crate::layout::is_there(page(vm)) {
         crate::layout::refresh_for_script(vm);
