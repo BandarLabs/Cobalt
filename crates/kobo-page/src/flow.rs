@@ -221,6 +221,10 @@ impl<'a> Shown<'a> {
     pub fn text(self, id: Id, f: &Fragment) -> Cow<'a, str> {
         self.d.flow.shown(id, f)
     }
+    /// A piece of a text cut to some of the bytes of it.
+    pub fn cut_to(self, id: Id, f: &Fragment, from: u32, to: u32) -> Option<Fragment> {
+        self.d.flow.cut_to(id, f, from, to)
+    }
     /// How far a box that scrolls by itself is scrolled.
     pub fn scrolled(self, n: NodeId) -> [f32; 2] {
         self.boxes.scrolled_by(n)

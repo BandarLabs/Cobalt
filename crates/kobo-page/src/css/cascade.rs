@@ -1792,6 +1792,63 @@ pub fn value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
     value_now(vm, k, p)
 }
 fn value_now(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
+    if k.1 != 0 && is_painted_over(vm, k.1) {
+        if let Some(at) = says_of_highlight(vm, k, p) {
+            return own_value(vm, at, p);
+        }
+    }
+    own_value(vm, k, p)
+}
+/// Whether a pseudo-element is no box, but text of the element that is painted
+/// in another way.
+fn is_painted_over(vm: &mut Vm, which: u16) -> bool {
+    pseudo_name(vm, which).is_some_and(|w| {
+        matches!(
+            &*w.name,
+            "highlight"
+                | "selection"
+                | "target-text"
+                | "search-text"
+                | "spelling-error"
+                | "grammar-error"
+        )
+    })
+}
+/// The key of the look that a highlight with this name has on an element, or of
+/// that for all names. `None` where no sheet speaks of either.
+pub fn highlight(vm: &mut Vm, n: NodeId, name: &str) -> Option<Key> {
+    fresh(vm);
+    let mut place = |arg: Option<&str>| {
+        let is_it = |p: &Rc<PseudoElement>| &*p.name == "highlight" && p.arg.as_deref() == arg;
+        styles(vm).pseudos.iter().position(is_it)
+    };
+    let i = place(Some(name)).or_else(|| place(None))?;
+    Some((n, u16::try_from(i + 1).ok()?))
+}
+/// Which of the looks of a highlight has something to say of a property: that
+/// for the element, that for all names there, or the same of an element further
+/// out. All of them are taken over that way, also properties that otherwise
+/// are not.
+pub fn says_of_highlight(vm: &mut Vm, k: Key, p: u16) -> Option<Key> {
+    let name = pseudo_name(vm, k.1)?;
+    let any = name.arg.as_ref().and_then(|_| {
+        let all = &styles(vm).pseudos;
+        let is_it = |x: &Rc<PseudoElement>| x.arg.is_none() && x.name == name.name;
+        u16::try_from(all.iter().position(is_it)? + 1).ok()
+    });
+    let mut at = Some((k.0, 0));
+    while let Some((n, _)) = at {
+        for which in std::iter::once(k.1).chain(any) {
+            let k = (n, which);
+            if group(vm, k).names().has(p) && !matches!(raw(vm, k, p), Raw::Inherit) {
+                return Some(k);
+            }
+        }
+        at = above(vm, (n, 0));
+    }
+    None
+}
+fn own_value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
     if let Some(v) = styles(vm).done_of(k).and_then(|d| d.value(p)) {
         return v;
     }

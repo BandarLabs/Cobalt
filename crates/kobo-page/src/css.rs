@@ -47,6 +47,7 @@ pub fn install(vm: &mut Vm) {
     let css = vm.new_with(proto, Kind::PLAIN);
     vm.root(css.into());
     crate::idl::members(vm, css, &[], CSS);
+    crate::highlights::install(vm, css);
     vm.def_tag(css, "CSS");
     vm.def_value(global, "CSS", css.into(), attr::HIDDEN);
 }

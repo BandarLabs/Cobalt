@@ -261,6 +261,7 @@ fn set_end(vm: &mut Vm, c: &Call) -> Res<Value> {
     check_point(vm, p)?;
     move_end(&page(vm).dom, &r, c.data == 0, p);
     crate::selection::end_moved(vm, c.this, c.data == 0, p);
+    crate::highlights::range_moved(vm);
     Ok(Value::UNDEFINED)
 }
 /// The parent of a node and the node's place in it.
@@ -283,6 +284,7 @@ fn set_beside(vm: &mut Vm, c: &Call) -> Res<Value> {
     let p = (parent, at + (c.data & 1));
     move_end(&page(vm).dom, &r, c.data < 2, p);
     crate::selection::end_moved(vm, c.this, c.data < 2, p);
+    crate::highlights::range_moved(vm);
     Ok(Value::UNDEFINED)
 }
 fn collapse(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -310,9 +312,10 @@ fn select_contents(vm: &mut Vm, c: &Call) -> Res<Value> {
     r.set(((n, 0), (n, len)));
     moved(vm, c)
 }
-/// The range may be what is selected.
+/// The range may be what is selected, or in a highlight.
 fn moved(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::selection::range_moved(vm, c.this);
+    crate::highlights::range_moved(vm);
     Ok(Value::UNDEFINED)
 }
 fn clone_range(vm: &mut Vm, c: &Call) -> Res<Value> {

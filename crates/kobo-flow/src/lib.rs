@@ -1292,50 +1292,51 @@ impl Flow {
     }
     /// The lines of a text that show some of its bytes, cut to those.
     pub fn text_boxes(&self, id: Id, from: u32, to: u32) -> Vec<Fragment> {
+        let all = self.node(id).place.fragments.iter();
+        all.filter_map(|f| self.cut_to(id, f, from, to)).collect()
+    }
+    /// A piece of a text cut to those of its bytes that are among these. `None`
+    /// where it shows none of them.
+    pub fn cut_to(&self, id: Id, f: &Fragment, from: u32, to: u32) -> Option<Fragment> {
         let n = self.node(id);
         let Kind::Text(text) = &n.kind else {
-            return Vec::new();
+            return None;
         };
-        let mut out = Vec::new();
         let axis = n.look.mode.line();
         let width = |part: &str| {
             let shown = text::shown(part, n.look.space.collapse);
             text::width(&*self.fonts, &n.look.font, &shown)
         };
-        for f in &n.place.fragments {
-            let (a, b) = (from.max(f.from), to.min(f.to));
-            if a > b || (a == b && from != to) {
-                continue;
-            }
-            let upto = |x: u32| {
-                if x == f.to {
-                    return f.size[axis];
-                }
-                let part = text.get(f.from as usize..x as usize).unwrap_or("");
-                let whole = text.get(f.from as usize..f.to as usize).unwrap_or("");
-                // A hyphen at the end belongs to the letter that asks for it.
-                let own = match f.end {
-                    End::Hyphen => f.size[axis] - text::hyphen(&*self.fonts, &n.look),
-                    _ => f.size[axis],
-                };
-                // The spaces in it may be wider than usual, or gone.
-                match width(whole) {
-                    all if all > 0.0 => width(part) / all * own,
-                    _ => 0.0,
-                }
-            };
-            let (x, end) = (upto(a), upto(b));
-            let mut g = *f;
-            (g.from, g.to) = (a, b);
-            g.at[axis] += if n.look.mode.reversed {
-                f.size[axis] - end
-            } else {
-                x
-            };
-            g.size[axis] = end - x;
-            out.push(g);
+        let (a, b) = (from.max(f.from), to.min(f.to));
+        if a > b || (a == b && from != to) {
+            return None;
         }
-        out
+        let upto = |x: u32| {
+            if x == f.to {
+                return f.size[axis];
+            }
+            if x == f.from {
+                return 0.0;
+            }
+            let part = text.get(f.from as usize..x as usize).unwrap_or("");
+            let whole = text.get(f.from as usize..f.to as usize).unwrap_or("");
+            // A hyphen at the end belongs to the letter that asks for it.
+            let own = match f.end {
+                End::Hyphen => f.size[axis] - text::hyphen(&*self.fonts, &n.look),
+                _ => f.size[axis],
+            };
+            // The spaces in it may be wider than usual, or gone.
+            match width(whole) {
+                all if all > 0.0 => width(part) / all * own,
+                _ => 0.0,
+            }
+        };
+        let (x, end) = (upto(a), upto(b));
+        let mut g = *f;
+        (g.from, g.to) = (a, b);
+        g.at[axis] += if f.leftward { f.size[axis] - end } else { x };
+        g.size[axis] = end - x;
+        Some(g)
     }
 
     // ---- From lines and blocks to left and top ----
