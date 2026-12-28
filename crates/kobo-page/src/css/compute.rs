@@ -291,6 +291,15 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 (keeps || &*sibling(vm, k, "aspect-ratio") != "auto") && cascade::is_shown(vm, k.0);
             return if keeps { "auto" } else { "0px" }.into();
         }
+        // The short words for them all.
+        "contain" => {
+            return match t {
+                "layout style paint" => "content",
+                "size layout style paint" => "strict",
+                t => t,
+            }
+            .into()
+        }
         "transform" if t != "none" => {
             let t = resolve_math(t, &b.env);
             return super::matrix::of(&t).unwrap_or(t);
@@ -305,7 +314,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     {
         let style = format!("{}style", &name[..name.len() - "width".len()]);
         let style = sibling(vm, k, &style);
-        if matches!(&*style, "none" | "hidden") && !name.starts_with("outline") {
+        if matches!(&*style, "none" | "hidden") && name.starts_with("border-") {
             return "0px".into();
         }
         let t = match t {
@@ -557,7 +566,7 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
     };
     let t = match t {
         // Elsewhere it is a word like `flow`.
-        "math" if !is_math(vm) => "inline",
+        "math" | "inline math" if !is_math(vm) => "inline",
         "block math" if !is_math(vm) => "block",
         "-webkit-box" | "-webkit-inline-box"
             if &*given_word(vm, k, "-webkit-box-orient") == "vertical"

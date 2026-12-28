@@ -316,8 +316,10 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
                     _ => false,
                 };
             if let (true, Some(len)) = (takes, dimension(v)) {
-                // Cells and tables do not take nothing for an answer.
-                if !(len.starts_with("0px") && (cell || **tag == *"table")) {
+                // Cells and the width of a table do not take nothing for an
+                // answer.
+                let is_nothing = len.starts_with("0px") || len.starts_with("0%");
+                if !(is_nothing && (cell || **tag == *"table" && name == "width")) {
                     set(name, &len);
                 }
             }
@@ -431,6 +433,8 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
         },
         "type" if matches!(&**tag, "ol" | "ul" | "li") => {
             let to = match v {
+                // One without numbers has signs only.
+                "1" | "a" | "A" | "i" | "I" if **tag == *"ul" => return,
                 "1" => "decimal",
                 "a" => "lower-alpha",
                 "A" => "upper-alpha",

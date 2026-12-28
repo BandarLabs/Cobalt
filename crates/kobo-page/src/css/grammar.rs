@@ -891,8 +891,9 @@ fn display(cur: &mut Cur) -> Option<String> {
         (o, "flow") => o.into(),
         ("inline", "flow-root") => "inline-block".into(),
         ("inline", "ruby") => "ruby".into(),
+        ("inline", "math") => "math".into(),
         ("inline", i) => format!("inline-{i}"),
-        ("block", i) if i != "ruby" => i.into(),
+        ("block", i) if !matches!(i, "ruby" | "math") => i.into(),
         (o, i) => format!("{o} {i}"),
     })
 }
