@@ -152,6 +152,33 @@ fn nothing_is_shown_before_the_sheets_are_there() {
 }
 
 #[test]
+fn no_more_of_a_long_page_is_read_than_its_first_screen_needs_while_its_sheets_are_coming() {
+    let html = "<link rel=stylesheet href=a.css>".to_string() + &paragraphs(20_000);
+    let (mut p, line) = open(&html);
+    assert!(!shows(&mut p));
+    let read = p.page().dom.table_len();
+    assert!(read < super::ENOUGH * 2, "{read}");
+    line.answer("a.css", "text/css", b"p { margin: 9px }");
+    assert!(shows(&mut p));
+    assert!(p.page().dom.table_len() < super::ENOUGH * 3);
+    // The rest is read when somebody sees the top of it.
+    while p.step(Duration::ZERO) == Status::Busy {}
+    assert!(p.loading().read);
+}
+#[test]
+fn a_page_whose_sheet_stays_away_is_read_on_after_a_moment() {
+    let html = "<link rel=stylesheet href=a.css>".to_string() + &paragraphs(20_000);
+    let (mut p, _) = open(&html);
+    let start = Instant::now();
+    while !p.loading().read {
+        assert!(start.elapsed() < super::SHEETS * 5);
+        if p.step(Duration::ZERO) != Status::Busy {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    assert!(start.elapsed() > super::SHEETS / 2);
+}
+#[test]
 fn a_short_page_is_shown_when_it_has_been_read_to_its_end() {
     assert!(shows(&mut open("<p>Hello").0));
     assert!(!shows(&mut open("<img src=a.png>").0));
@@ -591,4 +618,24 @@ fn a_program_that_draws_at_little_cost_shows_shapes_as_soon_as_the_page_is_read(
     // There is nothing to see of this one yet.
     let html = "<body style='background: #ccc'><script>setInterval(() => 0, 50)</script>";
     assert!(!shows(&mut open_with(html, options()).0));
+}
+#[test]
+fn a_program_that_draws_at_little_cost_shows_the_beginning_of_a_page_that_still_comes() {
+    let begins = |draws_often| {
+        let options = Options {
+            width: 536,
+            height: 635,
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            early: true,
+            draws_often,
+            ..Options::default()
+        };
+        let line = Line::default();
+        let mut p = LivePage::new("https://example.com/a", options, Box::new(line));
+        p.read(&paragraphs(6));
+        shows(&mut p)
+    };
+    assert!(begins(true));
+    // Elsewhere it would only be drawn once more.
+    assert!(!begins(false));
 }

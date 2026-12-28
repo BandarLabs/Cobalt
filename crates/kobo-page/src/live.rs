@@ -762,7 +762,8 @@ impl LivePage {
         if self.is_aside() || !self.due.is_empty() {
             return false;
         }
-        if crate::first::waits_for_fonts(self.page()) {
+        let p = self.page();
+        if crate::first::waits_for_fonts(p) || crate::first::has_enough(p) {
             return false;
         }
         self.in_a_window(|vm| {
