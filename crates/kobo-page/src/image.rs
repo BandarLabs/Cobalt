@@ -247,6 +247,12 @@ pub fn natural_size(p: &Page, n: NodeId) -> Option<([u32; 2], bool)> {
     let (w, h) = size_of(p, n);
     Some(([w, h], size.shaped))
 }
+/// Which sides of a picture its file tells. A drawing may only have a shape, and
+/// then it is as wide as there is room.
+pub fn told_sides(p: &Page, n: NodeId) -> [bool; 2] {
+    let shown = image_of(p, n).and_then(Image::shown);
+    shown.map_or([true; 2], |(_, _, size)| size.from_file)
+}
 /// The elements that show this picture hear that it cannot be shown after all.
 /// False if there are none.
 pub fn lost(vm: &mut Vm, address: &str) -> bool {

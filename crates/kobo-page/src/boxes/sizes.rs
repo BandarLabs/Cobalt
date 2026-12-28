@@ -120,12 +120,17 @@ pub fn of(
         }
         "video" => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
         "audio" => fixed(300.0, 54.0),
-        "iframe" | "embed" => fixed(300.0, 150.0),
-        "object" => {
+        "iframe" => fixed(300.0, 150.0),
+        "embed" | "object" => {
             let has = |a: &str| p.dom.has_attr(n, &LocalName::from(a));
-            match has("data") && crate::frame::shown_in(p, n).is_some() {
-                true => fixed(300.0, 150.0),
-                false => return kids,
+            let shown = crate::frame::shown_in(p, n);
+            let root = shown.and_then(|doc| p.dom.document_element(doc));
+            match (shown, root) {
+                // It is as large as the drawing that it shows, like a picture.
+                (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r, 16.0),
+                (Some(_), _) if has("data") => fixed(300.0, 150.0),
+                _ if &*tag == "embed" => fixed(300.0, 150.0),
+                _ => return kids,
             }
         }
         "progress" => field(10.0 * em, em),
@@ -190,6 +195,9 @@ pub fn of(
         _ => return kids,
     };
     (kind, Inside::Nothing)
+}
+fn is_drawing(e: &kobo_dom::tree::Element) -> bool {
+    e.name.ns == ns!(svg) && &*e.name.local == "svg"
 }
 /// The words that a field shows: what was typed, or what it asks for.
 fn written_in(p: &Page, n: NodeId) -> String {
@@ -377,10 +385,11 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
     let p = page(vm);
     match crate::image::natural_size(p, n) {
         Some((size, shaped)) => {
+            let told = crate::image::told_sides(p, n);
             let zoom = crate::css::cascade::base(vm, (n, 0)).zoom;
             let [w, h] = size.map(|x| (f64::from(x) * zoom) as f32);
             Kind::Replaced(Natural {
-                size: [Some(w), Some(h)],
+                size: [told[0].then_some(w), told[1].then_some(h)],
                 ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h),
                 is_field: false,
             })
