@@ -185,6 +185,12 @@ pub fn base_href(vm: &mut Vm, n: NodeId) -> Res<Value> {
         None => conv::value(vm, &t.well_formed()),
     })
 }
+/// Whether a node belongs to a page that was written before the standards, by
+/// how it begins. Such a page keeps some of its old rules.
+pub fn is_old(dom: &kobo_dom::Dom, n: NodeId) -> bool {
+    dom.document(dom.node(n).doc)
+        .is_some_and(|d| d.quirks == Quirks::Quirks)
+}
 pub fn base_url(vm: &mut Vm, doc: NodeId) -> String {
     let dom = &page(vm).dom;
     let base = dom.base_of(doc).map(Text::to_str);

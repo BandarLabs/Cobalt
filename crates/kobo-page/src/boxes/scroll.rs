@@ -24,10 +24,7 @@ pub enum Pane {
 /// for the window, and in old pages the body does.
 pub fn pane_of(p: &Page, n: NodeId) -> Option<Pane> {
     let doc = p.dom.node(n).doc;
-    let is_old = p
-        .dom
-        .document(doc)
-        .is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks);
+    let is_old = crate::document::is_old(&p.dom, doc);
     if p.dom.document_element(doc) == Some(n) {
         return (!is_old).then_some(Pane::Window(doc));
     }

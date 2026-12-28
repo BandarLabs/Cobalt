@@ -425,9 +425,7 @@ fn in_view(vm: &mut Vm, c: &Call) -> Res<Value> {
 const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
     let doc = this_document(vm, c)?;
     let dom = &page(vm).dom;
-    let is_old = dom
-        .document(doc)
-        .is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks);
+    let is_old = crate::document::is_old(dom, doc);
     let n = match is_old {
         true => dom.body(doc),
         false => dom.document_element(doc),

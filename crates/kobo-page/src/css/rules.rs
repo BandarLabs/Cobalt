@@ -29,6 +29,8 @@ pub struct Sheet {
     pub disabled: Cell<bool>,
     /// For one that `new CSSStyleSheet()` made, its document.
     pub made_in: Option<NodeId>,
+    /// It belongs to a page from before the standards.
+    pub is_old: bool,
     /// It came from elsewhere, so scripts may not look at its rules.
     pub closed: bool,
     /// `replace()` is at work, and nothing else may change it.
@@ -252,7 +254,7 @@ impl<'a> Contents<'a> {
             }
             if let Some((name, toks, end)) = declaration(self.src, self.pos) {
                 let property = name.starts_with("--")
-                    || into.holds != Holds::Properties
+                    || !into.holds.is_plain()
                     || Block::new(into.holds).read(&name, self.src, &toks);
                 if property || !nested {
                     self.pos = end;
@@ -328,6 +330,8 @@ pub enum Place {
 struct Reader<'s> {
     src: Rc<str>,
     names: &'s RefCell<Names>,
+    /// What its blocks of properties are.
+    holds: Holds,
     /// How many rules there are around the one that is read.
     depth: Cell<usize>,
 }
@@ -516,7 +520,7 @@ impl Reader<'_> {
     fn contents(&self, range: (usize, usize), place: Place) -> (Body, Rules) {
         let text = &self.src[range.0..range.1];
         if !text.contains(['{', '@']) {
-            return (Body::later(&self.src, range, Holds::Properties), vec![]);
+            return (Body::later(&self.src, range, self.holds), vec![]);
         }
         let (first, rules) = self.mixed(range, place, true);
         (Body::ready(first), rules)
@@ -603,7 +607,7 @@ impl Reader<'_> {
             }
             return Some(new_rule(What::Margin {
                 name,
-                body: Body::later(&self.src, p.body?, Holds::Properties),
+                body: Body::later(&self.src, p.body?, self.holds),
             }));
         }
         let deep = matches!(place, Place::InStyle | Place::InScope);
@@ -622,7 +626,8 @@ impl Reader<'_> {
                 let body = p.body?;
                 let text = decl::usual(&p.prelude);
                 What::Supports {
-                    holds: media::supports(decl::verbatim(src, &p.prelude), &self.names.borrow())?,
+                    holds: media::supports(
+ decl::verbatim(src, &p.prelude), &self.names.borrow(), self.holds)?,
                     text,
                     rules: RefCell::new(self.group(body, inner)),
                 }
@@ -1134,6 +1139,7 @@ pub fn single_in(
     let r = Reader {
         src: src.clone(),
         names,
+        holds: Holds::Properties,
         depth: Cell::new(depth),
     };
     let mut c = Contents::new(&src);
@@ -1175,6 +1181,7 @@ impl Sheet {
             media: Media::default(),
             disabled: Cell::new(false),
             made_in: None,
+            is_old: false,
             closed: false,
             busy: Cell::new(false),
             changed: Cell::new(false),
@@ -1192,6 +1199,7 @@ impl Sheet {
             let r = Reader {
                 src,
                 names: &self.names,
+                holds: Holds::of_page(self.is_old),
                 depth: Cell::new(0),
             };
             let rules = r.sheet();
