@@ -5,6 +5,7 @@
 //! without any box for a hidden one then see what a person sees.
 
 use crate::boxes::scroll::{self, Pane};
+use crate::boxes::snap::Going;
 use crate::boxes::Boxes;
 use crate::conv::{self, this_document, this_element};
 use crate::idl::{
@@ -221,7 +222,7 @@ fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     let old = pane.map_or((0.0, 0.0), |x| scroll::position(page(vm), x));
     let to = scroll::wanted(vm, c, old, c.data == 1)?;
     if let Some(pane) = pane {
-        scroll::go(vm, pane, to);
+        scroll::go_as(vm, pane, to, Going::of(c.data == 1));
     }
     Ok(())
 }

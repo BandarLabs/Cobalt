@@ -18,6 +18,7 @@ pub mod numerals;
 pub mod query;
 pub mod scroll;
 pub mod sizes;
+pub mod snap;
 pub mod steps;
 pub mod stick;
 
@@ -108,6 +109,9 @@ pub struct Boxes {
     seen: Option<(u64, u64, (u64, u32, u32))>,
     /// How far elements are scrolled that are not the window.
     scrolls: HashMap<NodeId, (f64, f64)>,
+    /// Those that come to rest only at certain things, and at what each does.
+    snaps: HashSet<NodeId>,
+    rests: HashMap<NodeId, snap::Rests>,
     /// The elements that lie over the page.
     top: Vec<NodeId>,
     /// Texts put before and after elements that hold counters, with their
@@ -180,6 +184,9 @@ impl Part for Boxes {
         self.anchored.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(*n));
         self.scrolls.retain(|n, _| !gone(*n));
+        self.snaps.retain(|n| !gone(*n));
+        self.rests.retain(|n, _| !gone(*n));
+        self.rests.values_mut().for_each(|r| r.forget(&gone));
         let docs: Vec<NodeId> = self.docs.keys().copied().filter(|d| gone(*d)).collect();
         for d in docs {
             self.drop_doc(d);
@@ -725,6 +732,7 @@ pub fn refresh(vm: &mut Vm) {
     *page(vm).part::<Boxes>() = b;
     crate::fonts::fetch(vm);
     crate::keeping::after(vm);
+    snap::follow(vm);
 }
 
 /// Whom to ask whether the script that waits for some work is over, if one
@@ -1324,6 +1332,9 @@ impl Work<'_> {
         r.dress = Some(dress.clone());
         r.id = id;
         r.open = open;
+        if dress.snap.as_ref().is_some_and(|s| !s.kind.is_empty()) {
+            self.b.snaps.insert(n);
+        }
         if dress.anchored {
             self.b.anchored.insert((n, 0));
         }
