@@ -26,10 +26,15 @@ mod tests {
     #[test]
     fn memory_counts_once_it_is_used_and_not_for_one_who_is_gone() {
         let me = std::process::id();
-        let before = super::of(me).expect("this process is there");
-        let much = vec![7u8; 300 << 20];
-        let now = super::of(me).expect("it still is");
-        assert!(now >= before + 250, "{before} {now} {}", much[5]);
+        // Other tests of this process may give much back at the same moment.
+        let counts = (0..5).any(|_| {
+            let before = super::of(me).expect("this process is there");
+            let much = std::hint::black_box(vec![7u8; 300 << 20]);
+            let now = super::of(me).expect("it still is");
+            drop(much);
+            now >= before + 250
+        });
+        assert!(counts, "300 MB were not seen");
         let mut other = std::process::Command::new("/usr/bin/true")
             .spawn()
             .expect("it starts");
