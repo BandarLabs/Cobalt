@@ -397,6 +397,10 @@ pub fn is_shared(vm: &mut Vm) -> bool {
 }
 /// Whether an interface is for whoever runs now.
 pub fn shows(vm: &mut Vm, name: &str) -> bool {
+    #[cfg(feature = "gl")]
+    if name.starts_with("WebGL") && name != "WebGLContextEvent" {
+        return true;
+    }
     !is_worker(vm) || scope::NAMES.contains(&name)
 }
 /// In whose turns the scripts of a realm run: 0 for the page, whose windows

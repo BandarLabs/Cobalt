@@ -120,6 +120,15 @@ fn a_buffer_is_handed_over_and_not_copied() {
     }";
     assert_eq!(talk(&page, worker), ["here 0", "9,2,3", "{}", "there 0"]);
 }
+/// Libraries that draw look for the name before they ask for a context.
+#[cfg(feature = "gl")]
+#[test]
+fn a_worker_finds_the_names_of_what_draws_with_a_graphics_processor() {
+    let worker = "postMessage([typeof WebGL2RenderingContext, typeof WebGLRenderingContext,
+        typeof WebGLShader, WebGL2RenderingContext.TEXTURE_2D].join())";
+    let said = talk("w.onmessage = e => log(e.data)", worker);
+    assert_eq!(said, ["function,function,function,3553"]);
+}
 #[test]
 fn a_worker_finds_what_belongs_to_it_and_no_document() {
     let worker = "postMessage([
