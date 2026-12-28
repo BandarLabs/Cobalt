@@ -261,6 +261,11 @@ impl Flow {
         }
         least = least.min(high_least).max(low_least);
         most = most.min(high).max(low);
+        if look.display.is_table() && axis == 0 {
+            // It is never narrower than its columns can be.
+            let narrow = self.wide(id, axis)[0];
+            (least, most) = (least.max(narrow), most.max(narrow));
+        }
         [(least + margin).max(0.0), (most + margin).max(0.0)]
     }
     fn wide_kids(&mut self, id: Id, kids: &[Id], axis: usize) -> [f32; 2] {

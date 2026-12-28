@@ -124,3 +124,25 @@ fn what_is_shown_before_the_first_corner_of_a_box_makes_nothing_to_scroll_to() {
         "100 100"
     );
 }
+
+#[test]
+fn a_share_of_a_cell_fills_it_and_does_not_go_down_as_well() {
+    let html = "<table cellspacing=0><tr><td style='padding:0;height:50px'>
+        <div id=d style='height:100%'></div></table>";
+    assert_eq!(told(html, "d.offsetTop + ' ' + d.offsetHeight"), "0 50");
+}
+
+#[test]
+fn a_table_that_is_higher_than_its_rows_gives_that_to_those_nothing_is_said_about() {
+    let html = "<style>td{padding:0}</style><table id=t cellspacing=0 style='height:300px'>
+        <tr style='height:50px'><td><tr><td><tr style='height:20%'><td></table>";
+    let ask = "[...t.rows].map(r => r.offsetHeight).join(' ')";
+    assert_eq!(told(html, ask), "50 190 60");
+}
+
+#[test]
+fn a_cell_that_may_only_be_so_wide_does_not_grow_with_its_words() {
+    let html = "<table cellspacing=0 style='width:100px'><tr><td>a
+        <td id=d style='max-width:10px;padding:0;overflow:hidden;white-space:nowrap'>many words";
+    assert_eq!(told(html, "d.offsetWidth < 60"), "true");
+}

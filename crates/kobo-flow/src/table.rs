@@ -364,7 +364,7 @@ impl Flow {
     }
     fn columns_of(&mut self, id: Id, g: &Grid, space: f32) -> Vec<Column> {
         let look = self.node(id).look.clone();
-        let is_fixed = look.fixed_table && !look.size[0].is_auto();
+        let is_fixed = look.fixed_table && !matches!(look.size[0], Len::Auto | Len::MaxContent);
         let mut all = vec![Column::default(); g.columns];
         let mut at = 0;
         for &(t, n) in &g.tracks {
@@ -414,11 +414,13 @@ impl Flow {
             };
             let (low, high) = self.bounds(c.id, 0, None, &e);
             if !is_fixed {
-                least = least.max(low);
+                // One that may only be so wide does not ask for more, however
+                // long the words in it are.
+                least = least.min(high).max(low);
                 most = most.min(high).max(least);
             }
             if let Some(w) = named {
-                most = w.max(least);
+                most = w.min(high).max(least);
             }
             if c.columns > 1 {
                 wide.push((i, least, most, share));
@@ -516,7 +518,7 @@ impl Flow {
         for &c in &g.captions {
             width = width.max(self.wide_outside(c, 0)[0]);
         }
-        let is_fixed = look.fixed_table && !look.size[0].is_auto();
+        let is_fixed = look.fixed_table && !matches!(look.size[0], Len::Auto | Len::MaxContent);
         let columns = share_out(&all, (width - more).max(0.0), is_fixed);
         // What is put away has no width, and no room beside it either.
         let folded = [0, 1].map(|axis| self.folded(&g, axis));
@@ -659,7 +661,7 @@ impl Flow {
         let low = low.filter(|_| ask.own).unwrap_or(0.0);
         let named = named.unwrap_or(0.0).max(low);
         if named > height {
-            stretch(&mut heights, named - height);
+            self.fill_rows(&g, &mut heights, named - height);
             height = named;
         }
 
@@ -816,6 +818,68 @@ impl Flow {
         let (least, _) = self.bounds(id, 1, None, &e);
         contents.max(named).max(least)
     }
+    /// Shares out what a table is higher than its rows. Those that are to be a
+    /// share of it come first, then those that nothing was said about, and one
+    /// that is told its height only grows where there is no other.
+    fn fill_rows(&self, g: &Grid, heights: &mut [f32], mut by: f32) {
+        let room = heights.iter().sum::<f32>() + by;
+        let mut shares = vec![0.0f32; heights.len()];
+        let mut told = vec![false; heights.len()];
+        let cells = g.cells.iter().filter(|c| c.rows == 1);
+        let all = g.rows.iter().copied().enumerate();
+        for (row, id) in all.chain(cells.map(|c| (c.row, c.id))) {
+            match self.node(id).look.size[1] {
+                Len::Part(p) => shares[row] = shares[row].max(p),
+                l => told[row] |= !l.is_auto(),
+            }
+        }
+        let lacks = |h: f32, share: f32| (share * room - h).max(0.0);
+        let sum: f32 = heights
+            .iter()
+            .zip(&shares)
+            .map(|(h, s)| lacks(*h, *s))
+            .sum();
+        if sum > 0.0 {
+            let part = (by / sum).min(1.0);
+            for (h, s) in heights.iter_mut().zip(&shares) {
+                *h += lacks(*h, *s) * part;
+            }
+            by -= sum * part;
+        }
+        let is_free = |i: usize| !told[i] && shares[i] == 0.0;
+        let count = heights.len();
+        let mut rows: Vec<usize> = (0..count)
+            .filter(|&i| is_free(i) && heights[i] > 0.0)
+            .collect();
+        if rows.is_empty() {
+            rows = (0..count).filter(|&i| is_free(i)).collect();
+        }
+        if rows.is_empty() {
+            return stretch(heights, by);
+        }
+        let mut some: Vec<f32> = rows.iter().map(|&i| heights[i]).collect();
+        stretch(&mut some, by);
+        for (i, h) in rows.into_iter().zip(some) {
+            heights[i] = h;
+        }
+    }
+    /// How far down what is in a cell comes, from its upper edge.
+    fn end_in_cell(&self, id: Id, all: &[Id]) -> f32 {
+        let mut end = 0.0f32;
+        for &k in all {
+            let n = self.node(k);
+            if n.look.is_out() || n.place.holder != id {
+                continue;
+            }
+            if self.is_in_lines(k) {
+                let ends = n.place.fragments.iter().map(|f| f.at[1] + f.size[1]);
+                end = ends.fold(end, f32::max);
+                continue;
+            }
+            end = end.max(n.place.at[1] + n.place.size[1] + n.place.margin[2]);
+        }
+        end + room_below(&self.node(id).place)
+    }
     /// The boxes in a cell, with those that are in others along lines.
     fn of_cell(&self, id: Id) -> Vec<Id> {
         let of = |id: Id| self.node(id).boxes.as_ref().unwrap_or(&self.node(id).kids);
@@ -853,7 +917,18 @@ impl Flow {
             hangs(s.size[1]) || hangs(s.min[1]) || hangs(s.max[1])
         });
         if shares || look.mode.vertical || look.tracks.is_some() {
-            self.by_itself(id, ask);
+            let mut now = ask;
+            let free = size[1] - got.size[1];
+            if shares && lift > 0.0 && free > 0.0 {
+                // What is a share of its height may leave it less to go down.
+                now.lift = 0.0;
+                self.by_itself(id, now);
+                let still_free = (size[1] - self.end_in_cell(id, &all)).max(0.0);
+                now.lift = lift.min(still_free * lift / free);
+            }
+            if now.lift > 0.0 || ask.lift == 0.0 {
+                self.by_itself(id, now);
+            }
             // What it was before is asked for again. Were it forgotten, tables
             // in tables would take twice the time with each one more.
             if !self.cut {
@@ -893,6 +968,10 @@ impl Flow {
         n.place.size = size;
         n.is_done(Done::Stretched(ask, got));
     }
+}
+/// The room below what is in a box, within its edge.
+fn room_below(p: &Place) -> f32 {
+    p.padding[2] + p.border[2]
 }
 fn gaps(n: usize, space: f32) -> f32 {
     space * if n == 0 { 0.0 } else { (n + 1) as f32 }
