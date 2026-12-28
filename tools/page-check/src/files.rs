@@ -644,6 +644,8 @@ fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
             "ports[http][1]" => "8001".into(),
             "ports[https][0]" => "8443".into(),
             "ports[https][1]" => "8444".into(),
+            // Of a network that is not here. The server itself falls over it.
+            "ports[https-public][0]" => "8445".into(),
             "ports[ws][0]" => "8888".into(),
             "ports[wss][0]" => "8889".into(),
             "location[server]" => origin.into(),
