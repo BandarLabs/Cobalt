@@ -403,21 +403,28 @@ fn run_one(vm: &mut Vm, timer: Timer) -> Res<()> {
                 };
                 rest::script(vm, ours, |vm| vm.eval_part(script))
             };
-            let r = rest::then(vm, ours, &[], run, |vm, r, _| {
+            let r = rest::then(vm, ours, &[code], run, |vm, r, kept| {
                 tasks_nesting(vm, 0);
-                called(vm, r)
+                called(vm, kept[0], r)
             });
             r.map(|_| ())
         }
     }
 }
 /// What comes after a function that a script gave the page to call: whatever it
-/// has thrown is told, as nobody else will.
-fn called(vm: &mut Vm, r: Res<Value>) -> Res<Value> {
+/// has thrown is told, as nobody else will, to the window the function is of.
+fn called(vm: &mut Vm, f: Value, r: Res<Value>) -> Res<Value> {
     let ours = rest::takes(vm);
     match r {
         Err(t) if t.is_stopped() => return Err(t),
-        Err(t) => crate::script::report(vm, t.value())?,
+        Err(t) => {
+            let e = t.value();
+            vm.root(e);
+            let of = f.as_object().and_then(|f| vm.function_realm(f).ok());
+            let of = of.filter(|&r| crate::frame::is_live(page(vm), r));
+            let of = of.unwrap_or(vm.realm());
+            vm.in_realm(of, |vm| crate::script::report(vm, e))?;
+        }
         Ok(_) => {}
     }
     rest::nothing(rest::opened(vm, ours, crate::script::checkpoint))
@@ -578,7 +585,8 @@ pub fn call_back(vm: &mut Vm, f: Value, args: &[Value]) -> Res<()> {
     vm.root(f);
     let call = |vm: &mut Vm| vm.call(f, vm.global_this, args);
     let run = |vm: &mut Vm| rest::script(vm, ours, call);
-    rest::then(vm, ours, &[], run, |vm, r, _| called(vm, r)).map(|_| ())
+    let done = rest::then(vm, ours, &[f], run, |vm, r, kept| called(vm, kept[0], r));
+    done.map(|_| ())
 }
 
 // ---- What the window offers ----
