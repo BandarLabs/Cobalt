@@ -195,3 +195,11 @@ fn a_worker_has_it_too() {
     }
     assert_eq!(said(&mut p, "got"), "9");
 }
+
+#[test]
+fn a_table_that_may_not_grow_that_far_stays_as_it_was() {
+    let mut p = page();
+    let r = "var t = new WebAssembly.Table({ element: 'externref', initial: 2 }, 'a');
+        [tried(() => t.grow(10000000)).slice(0, 10), t.length, t.get(1), t.grow(3, 'b'), t.length, t.get(4)].join()";
+    assert_eq!(said(&mut p, r), "RangeError,2,a,2,5,b");
+}

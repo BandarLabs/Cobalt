@@ -142,8 +142,9 @@ pub static TABLE: Interface = Interface {
             let store = wasm(vm).store();
             let _ = store.set_fuel(u64::MAX / 2);
             let is_much = t.size(&*store) as f64 + by > PLACES;
-            let was = t.grow(&mut *store, by as u64, v).ok();
-            match was.filter(|_| !is_much) {
+            // Asked first, as a table that has grown stays as it is then.
+            let was = (!is_much).then(|| t.grow(&mut *store, by as u64, v).ok());
+            match was.flatten() {
                 Some(n) => Ok(Value::num(n as f64)),
                 None => Err(vm.range_error("The table cannot become that large")),
             }
