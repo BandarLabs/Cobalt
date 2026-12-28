@@ -21,6 +21,7 @@ pub mod scroll;
 pub mod sizes;
 pub mod steps;
 pub mod stick;
+pub mod unseen;
 
 use crate::css::cascade;
 use crate::css::containers;
@@ -1260,7 +1261,9 @@ impl Work<'_> {
             .filter(|_| dress.shows == Shows::Box);
         let deep = containers::meet(vm, n, kind) || deep;
         let display = Some(dress.look.display);
-        let nowhere = outer.is_some_and(|o| is_in_columns(&o, display));
+        let nowhere = outer.is_some_and(|o| is_in_columns(&o, display))
+            // What a page opens over itself is not seen where it is left out.
+            || trade == Trade::Top && unseen::is_left_out(page(vm), n);
         if dress.shows == Shows::None || nowhere {
             self.b.docs.insert(doc, d);
             self.drop_all(n);

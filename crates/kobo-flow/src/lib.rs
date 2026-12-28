@@ -635,6 +635,13 @@ impl Flow {
     pub fn kids(&self, id: Id) -> &[Id] {
         &self.node(id).kids
     }
+    /// Those of them that are painted and can be touched.
+    pub fn shown_kids(&self, id: Id) -> &[Id] {
+        match self.node(id).look.unseen {
+            true => &[],
+            false => self.kids(id),
+        }
+    }
     /// The boxes that were made for one because some of what it holds cannot
     /// stand there by itself, such as the table around rows in a block.
     pub fn made(&self, id: Id) -> &[Id] {

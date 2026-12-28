@@ -256,7 +256,8 @@ fn gather(p: &mut Page, above: u32) -> (Vec<News>, bool, u32) {
             for (at, t) in w.targets.iter().enumerate() {
                 let b = layout::element(p, t.node).unwrap_or_default();
                 let size = size_of(&b, t.which, scale);
-                if t.last == Some(size) {
+                // What is left out may have been laid out only for a script.
+                if t.last == Some(size) || crate::boxes::unseen::is_left_out(p, t.node) {
                     continue;
                 }
                 let deep = depth(p, t.node);

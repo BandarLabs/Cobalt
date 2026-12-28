@@ -267,6 +267,41 @@ fn paths_and_shapes_are_told_step_by_step() {
 }
 
 #[test]
+fn a_script_is_told_where_something_is_that_is_left_out() {
+    let html = "<div id=a style='width:200px;content-visibility:hidden'>
+        <div style='height:10px'></div><div id=b style='width:50%;height:20px'></div></div>
+        <p id=c>x</p>";
+    let ask = "let high = a.offsetHeight, below = c.offsetTop;
+        let r = b.getBoundingClientRect();
+        [high, r.width, r.top - a.getBoundingClientRect().top, a.offsetHeight,
+         c.offsetTop - below, document.elementFromPoint(r.x + 5, r.y + 5) == b,
+         getComputedStyle(b).width, a.innerText].join()";
+    assert_eq!(told(html, ask), "0,100,10,0,0,false,100px,");
+}
+
+#[test]
+fn a_box_keeps_the_size_it_had_when_its_contents_are_left_out() {
+    let html = "<style>.off { content-visibility: hidden }</style>
+        <div id=a style='contain-intrinsic-height:auto 7px'><p style='height:33px;margin:0'></div>";
+    let options = Options {
+        fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+        frame: std::time::Duration::ZERO,
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://a.test/", options, Box::new(Offline::new()));
+    p.read(html);
+    p.end();
+    p.eval("a.offsetHeight; requestAnimationFrame(() => {})")
+        .unwrap();
+    for _ in 0..50 {
+        p.step(std::time::Duration::ZERO);
+    }
+    let ask = "a.className = 'off'; let first = a.offsetHeight; a.style.containIntrinsicHeight =
+        '7px'; first + ' ' + a.offsetHeight";
+    assert_eq!(p.eval(ask).unwrap(), "33 7");
+}
+
+#[test]
 fn a_table_in_vertical_writing_has_its_rows_beside_each_other() {
     let html = "<table id=t cellspacing=0 style='writing-mode:vertical-rl;height:100px'>
         <caption style='width:7px'></caption>

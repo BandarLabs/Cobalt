@@ -65,7 +65,7 @@ pub fn look(vm: &mut Vm) {
         let Some(dress) = b.rec(n).and_then(|r| r.dress.as_ref()) else {
             return true;
         };
-        if dress.look.skips_contents {
+        if dress.skips {
             return true;
         }
         let Some(now) = b.element(p, n) else {

@@ -604,7 +604,7 @@ impl Boxes {
                     }
                 }
             }
-            for &k in d.flow.kids(id).iter().rev() {
+            for &k in d.flow.shown_kids(id).iter().rev() {
                 if !matches!(d.flow.kind(k), Kind::Text(_)) {
                     work.push((k, inner.clone(), holds.clone(), least));
                 }

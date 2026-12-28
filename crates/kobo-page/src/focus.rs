@@ -322,6 +322,7 @@ pub fn is_focusable(p: &Page, n: NodeId) -> bool {
         && !is_disabled(p, n)
         && !is_hidden_input(p, n)
         && is_shown(p, n)
+        && !crate::boxes::unseen::is_left_out(p, n)
         && !is_inert(p, n)
 }
 /// Whether the host of a shadow tree gives the focus to something inside.

@@ -14,7 +14,7 @@ use crate::css::props;
 use crate::css::rules::What;
 use crate::css::value::{single, tokens, Env};
 use crate::fonts::read::{mark_of, marked};
-use crate::page::page;
+use crate::page::{page, Page};
 use kobo_dom::select::States;
 use kobo_dom::token::Token;
 use kobo_dom::{local_name, ns};
@@ -229,6 +229,8 @@ pub struct Dress {
     items: bool,
     /// Its width and its height are kept for when what is in it is left out.
     pub remembers: [bool; 2],
+    /// What is in it is left out, unless a script asks where it is.
+    pub skips: bool,
     pub visible: bool,
     /// The pointer finds it.
     pub touched: bool,
@@ -375,6 +377,7 @@ pub fn dress(
         rules.key(
             around
                 ^ super::remembered::mark(page(vm), k.0)
+                ^ (u64::from(super::unseen::is_asked(page(vm), k.0)) << 40)
                 ^ (trade as u64 * 1000 + u64::from(k.1))
                 ^ language.as_ref().map_or(0, |l| {
                     let mut h = std::hash::DefaultHasher::new();
@@ -384,9 +387,7 @@ pub fn dress(
         ),
     );
     if let Some(d) = w.made.get(&key) {
-        if d.1.remembers != [false; 2] {
-            super::remembered::watch(page(vm), k.0);
-        }
+        note(page(vm), k, &d.1);
         // The same looks, whoever they were made for.
         return match old {
             Some(o) if **o == *d.1 => o.clone(),
@@ -397,9 +398,7 @@ pub fn dress(
     if let Some(o) = old.filter(|o| ***o == *d) {
         d = o.clone();
     }
-    if d.remembers != [false; 2] {
-        super::remembered::watch(page(vm), k.0);
-    }
+    note(page(vm), k, &d);
     if w.made.len() > 4000 {
         w.made.clear();
     }
@@ -519,6 +518,15 @@ fn language(vm: &mut Vm, k: Key) -> Option<(&'static str, Rc<str>)> {
     let own = own.to_str();
     Some((mark_of(&own), own.trim().to_ascii_lowercase().into()))
 }
+/// Keeps what others have to know of an element with these looks.
+fn note(p: &mut Page, k: Key, d: &Dress) {
+    if d.remembers != [false; 2] {
+        super::remembered::watch(p, k.0);
+    }
+    if k.1 == 0 {
+        super::unseen::note(p, k.0, d.skips);
+    }
+}
 
 fn make(
     vm: &mut Vm,
@@ -549,6 +557,7 @@ fn make(
         shows: Shows::Box,
         items: false,
         remembers: [false; 2],
+        skips: false,
         visible: up.is_none_or(|u| u.visible),
         touched: up.is_none_or(|u| u.touched),
         faint: false,
@@ -1200,7 +1209,9 @@ fn make(
         Display::Caption => (true, true),
         o => [!o.is_table_part() && !o.is_table(); 2].into(),
     };
-    s.skips_contents &= skippable;
+    d.skips = s.skips_contents && skippable && k.1 == 0;
+    s.unseen = d.skips && super::unseen::is_asked(page(c.vm), k.0);
+    s.skips_contents &= skippable && !s.unseen;
     if skips {
         s.ignores_contents = [true; 2];
         let last = super::remembered::size(page(c.vm), k.0);
