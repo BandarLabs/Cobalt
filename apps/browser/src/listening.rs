@@ -120,6 +120,8 @@ impl Listening {
             (Sound::Seek(_, to), Some(_)) => seek(context, to),
             (Sound::Stop(_), Some(_)) => self.stop(context),
             (Sound::Open(_), Some(_)) => self.open = true,
+            // Said only to a program that shows films.
+            (Sound::Load { .. } | Sound::Tone { .. }, _) => {}
             // About a sound that is gone.
             (_, None) => {}
         }
