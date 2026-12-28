@@ -443,7 +443,6 @@ const EXTRA: &[(&str, &str)] = &[
 /// `@property`, and gives those dozens of variables for each element.
 const IDLE: &[&str] = &[
     "baseline-source",
-    "field-sizing",
     "font-palette",
     "font-variant-emoji",
     "hanging-punctuation",

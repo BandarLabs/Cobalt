@@ -228,6 +228,8 @@ pub struct Dress {
     pub anchor_name: Rc<str>,
     /// A control without the looks it has by itself.
     pub bare: bool,
+    /// A control as large as what is in it, by `field-sizing`.
+    pub fits: bool,
     pub(super) env: Env,
     lines_fixed: bool,
     pub(super) customs: Rc<Customs>,
@@ -536,6 +538,7 @@ fn make(
         anchored: false,
         anchor_name: "".into(),
         bare: false,
+        fits: false,
         env: base.env,
         lines_fixed: up.is_some_and(|u| u.lines_fixed),
         customs: match (own_customs, up) {
@@ -930,6 +933,7 @@ fn make(
             "list-style-position" => d.list.inside = &*c.text(name) == "inside",
             "content" => d.content = c.text(name),
             "anchor-name" => d.anchor_name = c.text(name),
+            "field-sizing" => d.fits = &*c.text(name) == "content",
             "appearance" => d.bare = &*c.text(name) == "none",
             "position-area" => d.anchored |= speaks_of_it(name, &c.text(name)),
 

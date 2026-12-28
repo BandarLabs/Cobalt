@@ -145,6 +145,12 @@ impl Painter<'_, '_> {
         at
     }
     pub(super) fn text(&mut self, id: Id) {
+        if let Some(Source::Own(n)) = self.d.source(id) {
+            // It is there for the size of the field, which paints it.
+            if crate::forms::is_text_area(&crate::page::page(self.vm).dom, n) {
+                return;
+            }
+        }
         let owner = self.styled(id);
         let skin = self.skin(owner);
         if !skin.visible {

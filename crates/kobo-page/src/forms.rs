@@ -165,7 +165,7 @@ pub fn input_type(dom: &Dom, n: NodeId) -> Type {
 pub fn is_input(dom: &Dom, n: NodeId) -> bool {
     dom.is_html(n, &local_name!("input"))
 }
-fn is_text_area(dom: &Dom, n: NodeId) -> bool {
+pub fn is_text_area(dom: &Dom, n: NodeId) -> bool {
     dom.is_html(n, &local_name!("textarea"))
 }
 /// What the `value` of an input has to do with its attribute.
@@ -559,6 +559,7 @@ pub fn set_value(p: &mut Page, n: NodeId, t: &Text) {
     c.value = Some(new);
     // Lists and selectors may ask about values.
     p.dom.version += 1;
+    crate::boxes::refilled(p, n);
 }
 
 pub fn is_checked(p: &Page, n: NodeId) -> bool {
@@ -2035,6 +2036,7 @@ fn in_order(words: &[String], hidden: bool) -> bool {
 pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
     p.dom.version += 1;
+    crate::boxes::refilled(p, n);
     match p.dom.local(n).map(|l| &**l) {
         Some("input") => {
             let c = p.part::<Controls>();

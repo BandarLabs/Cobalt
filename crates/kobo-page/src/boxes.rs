@@ -519,6 +519,14 @@ pub fn resized(p: &mut Page, n: NodeId) {
         p.part::<Boxes>().seen_none();
     }
 }
+/// Other words are in a field, or something else is chosen. That matters to the
+/// few that are as large as what is in them.
+pub fn refilled(p: &mut Page, n: NodeId) {
+    let rec = p.part_ref::<Boxes>().and_then(|b| b.rec(n));
+    if rec.is_some_and(|r| r.dress.as_ref().is_some_and(|d| d.fits)) {
+        resized(p, n);
+    }
+}
 /// Something else stands in the slots of a shadow tree, or it is new.
 pub fn slotted(p: &mut Page, root: NodeId) {
     let host = p.dom.shadow(root).map(|s| s.host);
