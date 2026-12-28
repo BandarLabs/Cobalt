@@ -84,7 +84,7 @@ fn bitmap(b: &[u8]) -> Option<Best<'static>> {
             };
             let is_hidden = hidden
                 .get(y * row(1) + x / 8)
-                .is_some_and(|b| b >> (7 - x % 8) & 1 == 1);
+                .is_some_and(|b| (b >> (7 - x % 8)) & 1 == 1);
             let clear = match deep {
                 32 => bgr[3],
                 _ if is_hidden => 0,

@@ -436,7 +436,7 @@ fn mark(form: &str, b: &[u8]) -> u64 {
             add(h, u64::from_le_bytes(std::array::from_fn(|i| e[i])));
         }
     }
-    let mut h = b.len() as u64 ^ (form.len() as u64) << 40;
+    let mut h = b.len() as u64 ^ ((form.len() as u64) << 40);
     rest.iter().for_each(|v| add(&mut h, u64::from(*v)));
     four.iter().for_each(|v| add(&mut h, *v));
     h | 1

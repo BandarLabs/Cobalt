@@ -604,7 +604,7 @@ fn stream(m: Msg, what: Stream) -> Msg {
                 table.extend(s.size.to_be_bytes());
                 // How long is what says which parts of it are locked.
                 let lock = locks.get(i).map_or(0, Vec::len) as u32;
-                table.extend((lock << 1 | u32::from(s.key)).to_be_bytes());
+                table.extend(((lock << 1) | u32::from(s.key)).to_be_bytes());
             }
             let m = m.with("samples").num(lane).with(table).with(bytes);
             m.with(locks.concat())

@@ -359,9 +359,3 @@ pub static TWO: &[Method] = &[
     }),
     op("getFragDataLocation", 2, |_, _| Ok(Value::int(-1))),
 ];
-/// What a name stands for, for tests and for whoever looks for a mistake.
-#[cfg(test)]
-pub fn number(name: &str) -> u32 {
-    let all = super::numbers::ONE.iter().chain(super::numbers::TWO);
-    all.clone().find(|n| n.0 == name).map_or(0, |n| n.1)
-}
