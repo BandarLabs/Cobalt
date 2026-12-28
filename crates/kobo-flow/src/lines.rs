@@ -1352,29 +1352,41 @@ impl Flow {
             stands.push(s);
         }
         let b = run.mode.block();
+        // Lines may follow each other towards their upper sides.
+        let from_below = run.mode.vertical
+            && !run.mode.from_right
+            && owner.font.turned() != crate::style::Turned::Upward;
         let mut atoms: Vec<(usize, Stand, f32)> = Vec::new();
         for (i, p) in line.parts.iter().enumerate() {
             let What::Atom { got } = p.what else { continue };
             let n = self.node(p.id);
             let look = n.look.clone();
-            let m = run.mode.sides(n.place.margin);
+            let mut m = run.mode.sides(n.place.margin);
             let height = got.size[b];
+            let [mut first, mut last] = self.lines_from(p.id, &got, run.mode);
+            if from_below {
+                std::mem::swap(&mut m.before, &mut m.after);
+                [first, last] = [first, last].map(|y| y.map(|y| height - y));
+            }
             // An empty one, one that cuts off what is in it and a picture all
             // stand on the line with their lower edge.
             let last = match look.display {
-                _ if matches!(n.kind, Kind::Replaced(_)) => got.last,
+                _ if matches!(n.kind, Kind::Replaced(_)) => last,
                 Display::InlineBlock if look.stands == Stands::Middle => {
                     // With nothing in it, it stands on the edge of its inside.
                     let p = &n.place;
-                    got.last.or(Some(height - p.border[2] - p.padding[2]))
+                    last.or(Some(height - p.border[2] - p.padding[2]))
                 }
                 Display::InlineBlock if !shows_all(look.overflow) => None,
-                Display::InlineBlock => got.last,
-                _ => got.first.or(got.last),
+                Display::InlineBlock => last,
+                _ => first.or(last),
             };
             let (up, down) = match last {
                 Some(base) => (base + m.before, height - base + m.after),
-                None => (height + m.across(), 0.0),
+                None => {
+                    let below = (height + m.across()) * crate::tracks::made_below(&owner);
+                    (height + m.across() - below, below)
+                }
             };
             let inside = p.inside.map(|x| self.node(line.boxes[x].id).look.clone());
             let s = place(
@@ -1434,6 +1446,12 @@ impl Flow {
             }
         }
         let height = up + down;
+        // From how far below the upper side of the line something is to how far
+        // it is from where the line begins, which may be its lower side.
+        let across = |top: f32, size: f32| match from_below {
+            true => 2.0 * y + height - top - size,
+            false => top,
+        };
         let stand_y = |s: &Stand| {
             y + s.shift
                 + match s.loose {
@@ -1581,13 +1599,17 @@ impl Flow {
             }
             for &[start, end] in spans {
                 let (x0, x1) = (at(start, true), at(end, false));
-                let mut f = Fragment {
-                    at: [x0, stand_y(s) - m.ascent - inner.before],
-                    ..Fragment::default()
-                };
+                let mut f = Fragment::default();
                 f.size[run.mode.line()] = (x1 - x0).max(0.0);
                 f.size[b] = m.ascent + m.descent + inner.across();
-                f.base = stand_y(s);
+                let above = m.ascent
+                    + if from_below {
+                        inner.after
+                    } else {
+                        inner.before
+                    };
+                f.at = [x0, across(stand_y(s) - above, f.size[b])];
+                f.base = f.at[1] + above;
                 // One that only begins or ends here shows nothing of itself,
                 // unless what goes between that and the rest of it is a block,
                 // or a break.
@@ -1620,7 +1642,7 @@ impl Flow {
                 .inside
                 .map_or([0.0; 2], |i| self.node(line.boxes[i].id).place.moved);
             let (x0, x1) = (at(p.x, true), at(p.x + p.width, false));
-            let y = stand_y(&s) - m.ascent;
+            let y = across(stand_y(&s) - m.ascent, m.ascent + m.descent);
             let l = run.mode.line();
             let n = self.node_mut(p.id);
             n.place.moved = moved;
@@ -1682,7 +1704,9 @@ impl Flow {
             let p = line.parts[i];
             let m = run.mode.sides(self.node(p.id).place.margin);
             let x = at(p.x, true) + m.start;
-            let top = stand_y(&s) - above + m.before;
+            let high = self.node(p.id).place.size[b];
+            let before = if from_below { m.after } else { m.before };
+            let top = across(stand_y(&s) - above + before, high);
             let moved = p
                 .inside
                 .map_or([0.0; 2], |i| self.node(line.boxes[i].id).place.moved);
@@ -1691,7 +1715,7 @@ impl Flow {
             place.moved = [place.moved[0] + moved[0], place.moved[1] + moved[1]];
             run.placed.push(p.id);
         }
-        let stands_at = y + up;
+        let stands_at = y + if from_below { down } else { up };
         run.first = run.first.or(Some(stands_at));
         run.last = Some(stands_at);
         run.y = y + height;

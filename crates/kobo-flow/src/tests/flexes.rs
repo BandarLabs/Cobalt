@@ -217,3 +217,17 @@ fn a_box_around_a_picture_is_as_wide_as_the_limit_on_its_height_leaves_it() {
         assert_eq!(p.at(a), [0.0, 0.0, 40.0, 20.0], "{display:?}");
     }
 }
+
+#[test]
+fn items_stand_on_their_last_lines_at_the_end_of_the_row() {
+    let mut look = flex(Tracks {
+        align_items: Some(AlignItems::LastBaseline),
+        ..Tracks::default()
+    });
+    look.size[1] = Len::Px(50.0);
+    let (mut p, _, k) = page(look, &[block(), block()]);
+    p.text(k[0], "aa");
+    p.text(k[1], "aaaaaa bbbbbb");
+    let tops: Vec<f32> = all(&mut p, &k).iter().map(|a| a[1]).collect();
+    assert_eq!(tops, [40.0, 30.0]);
+}

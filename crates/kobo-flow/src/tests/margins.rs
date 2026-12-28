@@ -144,3 +144,29 @@ fn others_stand_on_the_lower_margin_of_a_block_that_scrolls() {
     assert_eq!(hidden, (0.0, 16.0));
     assert_eq!(alone, hidden);
 }
+
+#[test]
+fn shares_in_the_edges_of_a_narrow_block_are_of_the_lines_around_it() {
+    let mut p = Page::new(block());
+    let mut s = block();
+    s.size[0] = Len::Px(40.0);
+    s.padding = [Len::Part(0.1); 4];
+    let outer = p.add(p.root, s);
+    let mut s = block();
+    s.margin[0] = Len::Part(0.5);
+    let inner = p.add(outer, s);
+    p.text(inner, "a");
+    // Ten on each side, and half of forty above what is within.
+    assert_eq!(p.at(outer), [0.0, 0.0, 60.0, 50.0]);
+    assert_eq!(p.at(inner), [10.0, 30.0, 40.0, 10.0]);
+    // The margin goes out through a block without edges just the same.
+    let mut p = Page::new(block());
+    let mut s = block();
+    s.size[0] = Len::Px(40.0);
+    let outer = p.add(p.root, s);
+    let mut s = block();
+    s.margin[0] = Len::Part(0.5);
+    let inner = p.add(outer, s);
+    p.text(inner, "a");
+    assert_eq!(p.at(inner)[1], 20.0);
+}

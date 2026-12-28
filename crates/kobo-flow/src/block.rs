@@ -5,6 +5,7 @@ use crate::floats::Floats;
 use crate::style::{
     AlignContent, AlignItems, Clear, Display, Edge, Mode, Overflow, Stands, TextAlign,
 };
+use crate::tracks::Way;
 use crate::{Ask, Done, Edges, Flow, Got, Id, Kind, Len, Room, PAGE};
 
 /// For how many boxes a grid counts when it is asked how deep all may go.
@@ -84,6 +85,8 @@ fn grows_past_shape(look: &crate::Look, axis: usize) -> bool {
 pub(crate) struct Told {
     /// Of its border box, along lines.
     line: f32,
+    /// How long the lines are around it, which shares in its edges are of.
+    around: f32,
     /// Where others say how far it goes across lines.
     block: Option<f32>,
     /// What percentages are of, across lines.
@@ -194,6 +197,7 @@ impl Run<'_> {
 }
 
 /// Where margins that touch begin.
+#[derive(Clone, Copy)]
 struct Above<'a> {
     mode: Mode,
     /// Room along lines.
@@ -333,6 +337,12 @@ impl Flow {
             return false;
         }
         let kids = self.flow_boxes(id);
+        // Shares of the margins within are of how long its own lines are.
+        let own = self.line_size(id, around, line, None, &e).0;
+        let at = &Above {
+            line: (own - around.sides(e.inner()).along()).max(0.0),
+            ..*at
+        };
         self.deeper(1, |flow| {
             for &k in kids.iter() {
                 let look = &flow.node(k).look;
@@ -365,7 +375,7 @@ impl Flow {
                 if !flow.is_hollow(k, around) {
                     break;
                 }
-                let e = flow.edges(k, Some(line));
+                let e = flow.edges(k, Some(at.line));
                 let soft = flow.node(k).look.soft[1];
                 if !(sheds && soft) {
                     strut.add(around.sides(e.margin).after, soft);
@@ -550,11 +560,14 @@ impl Flow {
             let up = self.nodes.get(n.parent as usize)?;
             up.look.tracks.as_ref()?.justify_items
         };
-        match own.or_else(up)? {
-            A::Stretch | A::Baseline => None,
-            A::Start | A::FlexStart => Some(0.0),
+        let side = own.or_else(up)?;
+        let around = &self.nodes.get(n.parent as usize)?.look;
+        let way = Way::of(around, around.mode.line());
+        match way.stance(Some(side), false, Self::turned(&n.look)).side? {
             A::Center => Some(0.5),
-            A::End | A::FlexEnd => Some(1.0),
+            A::Start => Some(0.0),
+            A::End => Some(1.0),
+            _ => None,
         }
     }
     /// How far a block goes to the side since lines around it do.
@@ -656,6 +669,7 @@ impl Flow {
             (Len::Stretch, Some(base)) => Some(self.filled(run.owner, base, mode, &e)),
             _ => None,
         };
+        let display = look.display;
         let out = if self.is_closed(id, mode) {
             // It stands beside floats and not around them.
             run.high = run.high.min(y);
@@ -708,11 +722,17 @@ impl Flow {
                 loose: false,
             };
             let got = self.by_itself(id, ask);
+            let [first, mut last] = self.lines_from(id, &got, mode);
+            // Blocks that scroll have always stood on their lower margin.
+            let is_plain = !(display.is_flex() || display.is_grid() || display.is_table());
+            if is_plain && !shows_all(look.overflow) && !look.apart {
+                last = Some(got.size[b] + m.after);
+            }
             Out {
                 block: got.size[b],
                 trail: Strut::of(m.after, soft),
-                first: got.first,
-                last: got.last,
+                first,
+                last,
                 mixed: false,
                 high: 0.0,
                 settled: true,
@@ -722,6 +742,7 @@ impl Flow {
             let inner = mode.sides(e.inner());
             let told = Told {
                 line: size,
+                around: run.line,
                 block: filled,
                 base: run.base,
                 lead: inner.before == 0.0,
@@ -778,7 +799,7 @@ impl Flow {
             // agrees on whether they are vertical.
             let mode = look.mode;
             let (l, b) = (mode.line(), mode.block());
-            let e = flow.edges(id, Some(told.line));
+            let e = flow.edges(id, Some(told.around));
             let inner = mode.sides(e.inner());
             let mut named = told
                 .block
@@ -1020,7 +1041,7 @@ impl Flow {
                 + 2 * u32::from(self.is_formula(id));
             self.deeper(by, |flow| flow.closed_block(id, ask))
         };
-        let got = self.lines_seen(id, &ask, got);
+        let got = self.lines_seen(id, got);
         if !self.cut {
             self.node_mut(id).is_done(Done::ByItself(ask, got));
             self.gain();
@@ -1030,33 +1051,30 @@ impl Flow {
     /// Whether others can stand on the lines in a box depends on the box too:
     /// not on those of one that keeps to itself, and what is scrolled out of
     /// sight does not take them along.
-    fn lines_seen(&mut self, id: Id, ask: &Ask, mut got: Got) -> Got {
+    fn lines_seen(&mut self, id: Id, mut got: Got) -> Got {
         let look = &self.node(id).look;
         if look.apart {
             (got.first, got.last) = (None, None);
             return got;
         }
-        if shows_all(look.overflow) || look.mode.vertical {
+        if shows_all(look.overflow) || matches!(self.node(id).kind, Kind::Replaced(_)) {
             return got;
         }
-        if matches!(self.node(id).kind, Kind::Replaced(_)) {
-            return got;
-        }
-        let high = got.size[1];
+        let high = got.size[look.mode.block()];
         let within = |y: f32| y.min(high).max(0.0);
-        // Buttons never scroll, so they stand on their text all the same.
-        if look.stands == Stands::Middle {
-            (got.first, got.last) = (got.first.map(within), got.last.map(within));
-            return got;
-        }
-        let display = look.display;
-        got.first = got.first.map(within);
-        got.last = match display.is_flex() || display.is_grid() || display.is_table() {
-            true => got.last.map(within),
-            // Blocks that scroll have always stood on their lower margin.
-            false => Some(high + self.edges(id, ask.whole[0]).margin[2]),
-        };
+        (got.first, got.last) = (got.first.map(within), got.last.map(within));
         got
+    }
+    /// The first and the last line of a box as one sees them that lays out its
+    /// blocks this way, from where they begin.
+    pub(crate) fn lines_from(&self, id: Id, got: &Got, mode: Mode) -> [Option<f32>; 2] {
+        let own = self.node(id).look.mode;
+        if own.vertical != mode.vertical {
+            return [None; 2];
+        }
+        let high = got.size[mode.block()];
+        let turns = own.vertical && own.from_right != mode.from_right;
+        [got.first, got.last].map(|y| y.map(|y| if turns { high - y } else { y }))
     }
     /// Only the size, where what is within is laid out again later on.
     pub(crate) fn size_of(&mut self, id: Id, ask: Ask) -> Got {
@@ -1082,7 +1100,7 @@ impl Flow {
             self.by_itself(id, ask)
         };
         let got = match is_core {
-            true => self.lines_seen(id, &ask, got),
+            true => self.lines_seen(id, got),
             false => got,
         };
         if self.cut {
@@ -1159,11 +1177,11 @@ impl Flow {
         let look = self.node(id).look.clone();
         let mode = look.mode;
         let (l, b) = (mode.line(), mode.block());
-        let e = self.edges(id, ask.whole[0]);
+        let e = self.edges_in(id, ask.whole);
         let inner = mode.sides(e.inner());
         let line_size = self.first_size(id, &ask, l, &e);
         self.title(id, Some(line_size - inner.along()), &e);
-        let e = self.edges(id, ask.whole[0]);
+        let e = self.edges_in(id, ask.whole);
         let inner = mode.sides(e.inner());
         let mut named = ask.known[b];
         if named.is_none() && ask.own {
@@ -1250,7 +1268,9 @@ impl Flow {
         let free = size - inner.across() - content;
         let lift = ask.lift - up
             + match look.tracks.as_ref().and_then(|t| t.align_content) {
-                Some(AlignContent::Center) if free > 0.0 => free / 2.0,
+                Some(
+                    AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly,
+                ) if free > 0.0 => free / 2.0,
                 Some(AlignContent::End) if free > 0.0 => free,
                 _ => 0.0,
             };
@@ -1260,10 +1280,7 @@ impl Flow {
         whole[l] = line_size;
         whole[b] = size;
         self.node_mut(id).place.size = whole;
-        let base = |y: Option<f32>| {
-            y.filter(|_| !mode.vertical)
-                .map(|y| y + inner.before + lift)
-        };
+        let base = |y: Option<f32>| y.map(|y| y + inner.before + lift);
         Got {
             size: whole,
             first: base(first),
@@ -1320,7 +1337,7 @@ impl Flow {
                 natural.ratio = None;
             }
         }
-        let e = self.edges(id, ask.whole[0]);
+        let e = self.edges_in(id, ask.whole);
         self.store_edges(id, &e);
         let mut size: [Option<f32>; 2] = std::array::from_fn(|i| {
             ask.known[i].or_else(|| {
@@ -1433,6 +1450,7 @@ impl Flow {
             Stands::Middle => Some(text(room)),
             Stands::Top => Some(text(natural.size[1].unwrap_or(room))),
         };
+        let last = last.filter(|_| !look.mode.vertical);
         Got {
             size,
             first: last,
@@ -1474,7 +1492,9 @@ impl Flow {
         let start = match look.tracks.as_ref().and_then(|t| t.justify_self) {
             _ if ke.auto[1] || ke.auto[3] => start,
             Some(AlignItems::Center) => start + left / 2.0,
-            Some(AlignItems::End | AlignItems::FlexEnd) => start + left,
+            Some(
+                AlignItems::End | AlignItems::FlexEnd | AlignItems::SelfEnd | AlignItems::Right,
+            ) => start + left,
             _ => start,
         };
         let ask = Ask {

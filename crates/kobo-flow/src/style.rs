@@ -381,11 +381,18 @@ impl Default for Font {
 pub enum AlignItems {
     Start,
     End,
+    /// The side at which the lines or the blocks in the item itself begin.
+    SelfStart,
+    SelfEnd,
+    /// Sides of the page, which only count along the way from one to the other.
+    Left,
+    Right,
     /// The side its line begins at, whichever that is.
     FlexStart,
     FlexEnd,
     Center,
     Baseline,
+    LastBaseline,
     Stretch,
 }
 /// What is done with room that is left between and around things.
@@ -393,6 +400,8 @@ pub enum AlignItems {
 pub enum AlignContent {
     Start,
     End,
+    Left,
+    Right,
     FlexStart,
     FlexEnd,
     Center,
@@ -400,6 +409,15 @@ pub enum AlignContent {
     SpaceBetween,
     SpaceEvenly,
     SpaceAround,
+}
+/// Which of the ways to stand are `safe`: what is larger than its room begins
+/// where that does, and does not go out where nobody can scroll to. Along lines
+/// comes before across them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Safe {
+    pub items: [bool; 2],
+    pub own: [bool; 2],
+    pub content: [bool; 2],
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum FlexDirection {
@@ -515,6 +533,7 @@ pub struct Tracks {
     pub justify_self: Option<AlignItems>,
     pub align_content: Option<AlignContent>,
     pub justify_content: Option<AlignContent>,
+    pub safe: Safe,
     pub rows: Template,
     pub columns: Template,
     pub auto_rows: Vec<Track>,
@@ -542,6 +561,7 @@ impl Default for Tracks {
             justify_self: None,
             align_content: None,
             justify_content: None,
+            safe: Safe::default(),
             rows: Template::default(),
             columns: Template::default(),
             auto_rows: Vec::new(),

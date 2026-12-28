@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 /// Rows and columns beyond this are drawn in, so that no page can ask for more
 /// than there is memory for.
-const FAR: i32 = 5000;
+const FAR: i32 = 10_000;
 
 /// Neighboring tracks: the first of them, and how many.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -31,6 +31,9 @@ pub(crate) struct Given {
     pub sizes: Vec<f32>,
     pub count: usize,
     pub gap: f32,
+    /// Items that stand on one line with others outside, from which end of
+    /// their tracks that is counted, and how far they go in from there.
+    pub shims: Vec<(Id, (bool, f32))>,
 }
 /// The columns and the rows of a grid, in that order wherever there are two,
 /// and where its items are in them.
@@ -44,6 +47,8 @@ pub(crate) struct Plan {
     pub names: [Vec<Vec<Ident>>; 2],
     /// How many tracks were added before those.
     pub lead: [usize; 2],
+    /// How often those came that come as often as there is room.
+    pub times: [usize; 2],
 }
 
 /// Which cells are taken, a bit for each, line after line along the way the
@@ -321,6 +326,7 @@ impl Flow {
                 if let Some(a) = &asked[i].again {
                     let n = self.repeats(asked[i], a, rooms[i].0, rooms[i].1, gap[i]);
                     let at = list.tracks.len();
+                    plan.times[i] = n;
                     for _ in 0..n {
                         list.join(&a.list);
                     }
@@ -510,14 +516,14 @@ impl Flow {
     }
     /// The box a box placed by hand is measured from in a grid, by the lines
     /// its style names: the first and the last of each direction.
-    pub(crate) fn lines_of(&self, id: Id, plan: &Plan) -> [[Option<usize>; 2]; 2] {
+    pub(crate) fn lines_of(&self, id: Id, kept: &crate::grid::Lines) -> [[Option<usize>; 2]; 2] {
         let Some(own) = self.node(id).look.tracks.clone() else {
             return Default::default();
         };
         std::array::from_fn(|i| {
             let s = [&own.column, &own.row][i];
             let lines = Lines {
-                names: &plan.names[i],
+                names: &kept.names[i],
             };
             let (a, b) = (lines.find(&s[0], false), lines.find(&s[1], true));
             let (a, b) = match (a, b) {
@@ -529,17 +535,35 @@ impl Flow {
                     _ => return [None; 2],
                 },
             };
-            let count = plan.tracks[i].len();
+            let count = kept.sizes[i].len();
             let line = |l: i32| {
-                let l = usize::try_from(l + plan.lead[i] as i32).ok()?;
+                let l = usize::try_from(l + kept.lead[i] as i32).ok()?;
                 (l <= count).then_some(l)
             };
             [a.and_then(line), b.and_then(line)]
         })
     }
 }
+/// The names a page gave to the lines of a template, one list for each line,
+/// where some of its tracks came so many times.
+pub(crate) fn told_names(t: &Template, times: usize) -> Vec<Vec<Ident>> {
+    let mut names = t.before.names.clone();
+    let mut join = |more: &[Vec<Ident>]| {
+        if let (Some(last), Some((first, rest))) = (names.last_mut(), more.split_first()) {
+            last.extend(first.iter().cloned());
+            names.extend(rest.iter().cloned());
+        }
+    };
+    if let Some(a) = &t.again {
+        for _ in 0..times {
+            join(&a.list.names);
+        }
+        join(&t.after.names);
+    }
+    names
+}
 /// The names a grid gives to the lines it has from the one it is in.
-fn follow_names(t: &Template, count: usize) -> Vec<Vec<Ident>> {
+pub(crate) fn follow_names(t: &Template, count: usize) -> Vec<Vec<Ident>> {
     let mut names = t.before.names.clone();
     if let Some(a) = &t.again {
         let after = &t.after.names;

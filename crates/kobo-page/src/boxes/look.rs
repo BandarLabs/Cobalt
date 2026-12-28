@@ -983,20 +983,36 @@ fn make(
             }
             "order" => tracks!().order = c.text(name).parse().unwrap_or(0),
             "align-items" | "-webkit-box-align" => {
-                tracks!().align_items = align_items(&c.text(name));
+                let t = c.text(name);
+                let g = tracks!();
+                (g.align_items, g.safe.items[1]) = read_safe(&t, align_items);
             }
             "align-self" => {
-                d.anchored |= speaks_of_it(name, &c.text(name));
-                tracks!().align_self = align_items(&c.text(name));
+                let t = c.text(name);
+                d.anchored |= speaks_of_it(name, &t);
+                let g = tracks!();
+                (g.align_self, g.safe.own[1]) = read_safe(&t, align_items);
             }
-            "justify-items" => tracks!().justify_items = align_items(&c.text(name)),
+            "justify-items" => {
+                let t = c.text(name);
+                let g = tracks!();
+                (g.justify_items, g.safe.items[0]) = read_safe(&t, align_items);
+            }
             "justify-self" => {
-                d.anchored |= speaks_of_it(name, &c.text(name));
-                tracks!().justify_self = align_items(&c.text(name));
+                let t = c.text(name);
+                d.anchored |= speaks_of_it(name, &t);
+                let g = tracks!();
+                (g.justify_self, g.safe.own[0]) = read_safe(&t, align_items);
             }
-            "align-content" => tracks!().align_content = align_content(&c.text(name)),
+            "align-content" => {
+                let t = c.text(name);
+                let g = tracks!();
+                (g.align_content, g.safe.content[1]) = read_safe(&t, align_content);
+            }
             "justify-content" | "-webkit-box-pack" => {
-                tracks!().justify_content = align_content(&c.text(name));
+                let t = c.text(name);
+                let g = tracks!();
+                (g.justify_content, g.safe.content[0]) = read_safe(&t, align_content);
             }
             "grid-template-rows" | "grid-template-columns" => {
                 let t = c.text(name);
@@ -1304,13 +1320,23 @@ fn sized(c: &mut Maker, d: &mut Dress, name: &str) -> Len {
     d.anchored |= speaks_of_it(name, &c.text(name));
     c.len(name)
 }
+/// Where something is to stand, and whether it is to stay where one can scroll
+/// to it if it does not fit.
+fn read_safe<T>(t: &str, read: fn(&str) -> Option<T>) -> (Option<T>, bool) {
+    (read(t), t.starts_with("safe "))
+}
 pub(super) fn align_items(t: &str) -> Option<AlignItems> {
     Some(match t.rsplit(' ').next()? {
-        "start" | "self-start" | "left" => AlignItems::Start,
-        "end" | "self-end" | "right" => AlignItems::End,
+        "start" => AlignItems::Start,
+        "end" => AlignItems::End,
+        "self-start" => AlignItems::SelfStart,
+        "self-end" => AlignItems::SelfEnd,
+        "left" => AlignItems::Left,
+        "right" => AlignItems::Right,
         "flex-start" => AlignItems::FlexStart,
         "flex-end" => AlignItems::FlexEnd,
         "center" => AlignItems::Center,
+        "baseline" if t.starts_with("last") => AlignItems::LastBaseline,
         "baseline" => AlignItems::Baseline,
         "stretch" => AlignItems::Stretch,
         _ => return None,
@@ -1318,8 +1344,11 @@ pub(super) fn align_items(t: &str) -> Option<AlignItems> {
 }
 fn align_content(t: &str) -> Option<AlignContent> {
     Some(match t.rsplit(' ').next()? {
-        "start" | "left" | "baseline" => AlignContent::Start,
-        "end" | "right" => AlignContent::End,
+        "baseline" if t.starts_with("last") => AlignContent::End,
+        "start" | "baseline" => AlignContent::Start,
+        "end" => AlignContent::End,
+        "left" => AlignContent::Left,
+        "right" => AlignContent::Right,
         "flex-start" => AlignContent::FlexStart,
         "flex-end" => AlignContent::FlexEnd,
         "center" => AlignContent::Center,

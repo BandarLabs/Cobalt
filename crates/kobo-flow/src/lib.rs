@@ -776,6 +776,20 @@ impl Flow {
         }
         e
     }
+    /// The same for a box whose shares are of a room that is known on both
+    /// sides: those of its edges are all of how long lines are around it.
+    fn edges_in(&self, id: Id, whole: [Option<f32>; 2]) -> Edges {
+        let n = self.node(id);
+        let around = match n.look.is_out() {
+            true => self.holder(id),
+            false => n.parent,
+        };
+        let line = match around {
+            PAGE => 0,
+            up => self.node(up).look.mode.line(),
+        };
+        self.edges(id, whole[line])
+    }
     /// The size of the border box along an axis that the style names.
     fn named(&self, id: Id, l: Len, axis: usize, whole: Option<f32>, e: &Edges) -> Option<f32> {
         if l == Len::Stretch {

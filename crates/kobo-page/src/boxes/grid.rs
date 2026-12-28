@@ -7,7 +7,7 @@ use kobo_flow::Len;
 
 /// Lines and spans beyond this are drawn in: nobody can see that far, and a
 /// page must not be able to ask for more memory than there is.
-const FAR: f64 = 1000.0;
+const FAR: f64 = 10_000.0;
 
 type Read<'a> = &'a mut dyn FnMut(&str) -> Len;
 

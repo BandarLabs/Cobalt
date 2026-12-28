@@ -333,3 +333,140 @@ fn a_box_placed_by_hand_is_measured_from_the_area_it_names() {
     );
     assert_eq!(p.at(over), [20.0, 0.0, 80.0, 10.0]);
 }
+
+/// Lines from top to bottom that follow each other to the left or the right.
+fn down(from_right: bool) -> Mode {
+    Mode {
+        vertical: true,
+        from_right,
+        reversed: false,
+    }
+}
+fn aligned(style: Style, side: AlignItems) -> Style {
+    let mut t = style.tracks.as_deref().cloned().unwrap_or_default();
+    t.align_self = Some(side);
+    Style {
+        tracks: Some(Rc::new(t)),
+        ..style
+    }
+}
+
+#[test]
+fn an_item_stands_at_its_own_start_or_that_of_the_grid_as_it_asks_for() {
+    let mut look = columns(&[px(100.0)]);
+    look.rows = template(&[px(50.0)]);
+    let mut own = sized(20.0, 10.0);
+    own.mode.reversed = true;
+    let at = |side: AlignItems, is_safe: bool, wide: f32| {
+        let mut s = own.clone();
+        s.size[0] = Len::Px(wide);
+        let mut t = Tracks {
+            justify_self: Some(side),
+            ..Tracks::default()
+        };
+        t.safe.own[0] = is_safe;
+        s.tracks = Some(Rc::new(t));
+        let mut p = Page::new(block());
+        let g = p.add(p.root, grid(look.clone()));
+        let k = p.add(g, s);
+        p.at(k)[0]
+    };
+    assert_eq!(at(AlignItems::Start, false, 20.0), 0.0);
+    assert_eq!(at(AlignItems::SelfStart, false, 20.0), 80.0);
+    assert_eq!(at(AlignItems::SelfEnd, false, 20.0), 0.0);
+    assert_eq!(at(AlignItems::Right, false, 20.0), 80.0);
+    // One that is too wide goes out on both sides, unless it is to be safe.
+    assert_eq!(at(AlignItems::Center, false, 140.0), -20.0);
+    assert_eq!(at(AlignItems::Center, true, 140.0), 0.0);
+}
+
+#[test]
+fn items_of_a_row_stand_on_their_last_lines_as_well_as_on_their_first() {
+    for (side, tops) in [
+        (AlignItems::Baseline, [0.0, 0.0]),
+        (AlignItems::LastBaseline, [10.0, 0.0]),
+    ] {
+        let mut look = columns(&[px(50.0), px(50.0)]);
+        look.align_items = Some(side);
+        let (mut p, _, all) = page(grid(look), &["a", "aaaa bbbb"]);
+        assert_eq!(all.iter().map(|&k| p.at(k)[1]).collect::<Vec<_>>(), tops);
+    }
+}
+
+#[test]
+fn items_of_a_column_of_lines_that_run_down_stand_on_the_middle_of_their_letters() {
+    for from_right in [false, true] {
+        let mut look = columns(&[px(50.0), px(50.0)]);
+        look.align_items = Some(AlignItems::Baseline);
+        let mut look = grid(look);
+        look.mode = down(from_right);
+        look.size[0] = Len::Px(60.0);
+        let mut p = Page::new(block());
+        let g = p.add(p.root, look);
+        let all = [10.0, 30.0].map(|size| {
+            let mut s = block();
+            s.mode = down(from_right);
+            s.font = Rc::new(Font {
+                size,
+                ..Font::default()
+            });
+            let k = p.add(g, s.clone());
+            let mut t = s.anonymous(Display::Inline);
+            t.font = s.font;
+            p.put(k, Kind::Text("a".into()), t);
+            k
+        });
+        let middles = all.map(|k| {
+            let [x, _, w, _] = p.at(k);
+            x + w / 2.0
+        });
+        assert_eq!(middles, if from_right { [45.0; 2] } else { [15.0; 2] });
+    }
+}
+
+#[test]
+fn a_box_placed_by_hand_within_an_item_is_measured_from_the_area_it_names() {
+    let mut look = columns(&[px(20.0), px(30.0)]);
+    look.rows = template(&[px(10.0), px(40.0)]);
+    let mut look = grid(look);
+    look.position = Position::Relative;
+    let mut p = Page::new(block());
+    let g = p.add(p.root, look);
+    let k = p.add(g, block());
+    let line = |n: i32| [Spot::Line(n), Spot::Line(n + 1)];
+    let mut s = item(line(2), line(2));
+    s.position = Position::Absolute;
+    s.inset = [Len::ZERO; 4];
+    let out = p.add(k, s);
+    assert_eq!(p.at(out), [20.0, 10.0, 30.0, 40.0]);
+}
+
+#[test]
+fn a_box_placed_by_hand_without_a_place_stands_in_the_grid_as_an_item_would() {
+    let mut look = columns(&[px(50.0)]);
+    look.rows = template(&[px(50.0)]);
+    look.justify_items = Some(AlignItems::Center);
+    let mut look = grid(look);
+    look.size[1] = Len::Px(60.0);
+    let mut s = aligned(sized(20.0, 10.0), AlignItems::End);
+    s.position = Position::Absolute;
+    let mut p = Page::new(block());
+    let g = p.add(p.root, look);
+    let out = p.add(g, s);
+    assert_eq!(p.at(out), [40.0, 50.0, 20.0, 10.0]);
+}
+
+#[test]
+fn shares_of_margins_and_padding_are_of_how_long_the_lines_around_are() {
+    let mut look = columns(&[px(80.0)]);
+    look.rows = template(&[px(20.0)]);
+    let mut look = grid(look);
+    look.mode = down(false);
+    let mut s = block();
+    s.padding[3] = Len::Part(0.25);
+    let mut p = Page::new(block());
+    let g = p.add(p.root, look);
+    let k = p.add(g, s);
+    p.at(k);
+    assert_eq!(p.flow.place(k).padding[3], 20.0);
+}
