@@ -43,6 +43,7 @@ slots! {
     implementation, style_sheets, sheet, scripts, images, forms, links, anchors, embeds, all,
     validity, signal, search_params, headers, body, files, labels, tokens, rows, cells, bodies,
     t_bodies, applets, areas, track, tracks, drawing, context, slot_a, slot_b, slot_c, slot_d,
+    style_map, computed_map,
 }
 
 pub struct Listener {

@@ -39,6 +39,32 @@ pub static NAMES: &[&str] = &[
     "CountQueuingStrategy",
     "Crypto",
     "CryptoKey",
+    "CSSImageValue",
+    "CSSKeywordValue",
+    "CSSMathClamp",
+    "CSSMathInvert",
+    "CSSMathMax",
+    "CSSMathMin",
+    "CSSMathNegate",
+    "CSSMathProduct",
+    "CSSMathSum",
+    "CSSMathValue",
+    "CSSMatrixComponent",
+    "CSSNumericArray",
+    "CSSNumericValue",
+    "CSSPerspective",
+    "CSSRotate",
+    "CSSScale",
+    "CSSSkew",
+    "CSSSkewX",
+    "CSSSkewY",
+    "CSSStyleValue",
+    "CSSTransformComponent",
+    "CSSTransformValue",
+    "CSSTranslate",
+    "CSSUnitValue",
+    "CSSUnparsedValue",
+    "CSSVariableReferenceValue",
     "CustomEvent",
     "DOMException",
     "DOMMatrix",
@@ -225,6 +251,7 @@ pub fn install(vm: &mut Vm) {
     crate::xhr::install(vm);
     crate::rect::install(vm);
     crate::matrix::install(vm);
+    crate::css::typed::install(vm);
     crate::canvas::install_in_worker(vm);
     crate::idl::install(vm, &WORKER);
     crate::live::hide_shared_memory(vm);

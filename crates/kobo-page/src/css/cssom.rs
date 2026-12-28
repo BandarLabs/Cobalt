@@ -139,6 +139,10 @@ rules! {
     STYLE_RULE "CSSStyleRule": GROUPING, [
         rw("selectorText", fact, set_name).with(SELECTOR),
         rw("style", rule_style, set_rule_style),
+        ro("styleMap", |vm, c| {
+            let r = this_rule(vm, c)?;
+            super::typed::of_rule(vm, c, r)
+        }),
     ]
     NESTED "CSSNestedDeclarations": CSS_RULE, [rw("style", rule_style, set_rule_style)]
     IMPORT "CSSImportRule": CSS_RULE, [

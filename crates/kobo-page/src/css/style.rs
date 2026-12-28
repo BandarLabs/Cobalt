@@ -419,7 +419,7 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
     }
 }
 /// The value of any property, a computed one if that is what was asked for.
-fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
+pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     let Thing::Computed(n, which) = t else {
         return read(vm, t, |b| {
             let v = b.value(name);
@@ -436,24 +436,38 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     };
     super::motion::look(vm);
     // Styles that ask how large a box is are known once it is laid out.
-    if cascade::hangs_on_boxes(vm, *n) && crate::layout::is_there(page(vm)) {
-        crate::layout::refresh_for_script(vm);
-    }
+    let mut has_asked = false;
+    let mut ask = |vm: &mut Vm| {
+        let is_new = !has_asked && cascade::hangs_on_boxes(vm, *n);
+        has_asked |= is_new;
+        if is_new && crate::layout::is_there(page(vm)) {
+            crate::layout::refresh_for_script(vm);
+        }
+        is_new
+    };
+    ask(vm);
     let k = (*n, which);
     if name.starts_with("--") {
-        return match cascade::custom(vm, k, name) {
-            Some(v) if v.is_empty() => " ".into(),
-            Some(v) => v.to_string(),
-            None => String::new(),
-        };
+        return cascade::custom_shown(vm, k, name);
+    }
+    let mut v = computed(vm, k, name).unwrap_or_default();
+    // It may be the first value of the page that is a share of a container.
+    if ask(vm) {
+        v = computed(vm, k, name).unwrap_or_default();
     }
     match props::find(name) {
-        None => String::new(),
-        Some(Property::Long(i)) => {
-            let v = cascade::value(vm, k, i).to_string();
-            used(vm, k, props::long(i).name, &v).unwrap_or(v)
-        }
-        Some(Property::Short(i)) => {
+        Some(Property::Long(i)) => used(vm, k, props::long(i).name, &v).unwrap_or(v),
+        _ => v,
+    }
+}
+/// What the styles come to, whatever the layout made of it.
+pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<String> {
+    if name.starts_with("--") {
+        return cascade::custom(vm, k, name).map(|v| v.to_string());
+    }
+    Some(match props::find(name)? {
+        Property::Long(i) => cascade::value(vm, k, i).to_string(),
+        Property::Short(i) => {
             let longs = props::longs_of(i).iter();
             let vals: Vec<Val> = longs
                 .map(|l| Val::Text(cascade::value(vm, k, *l)))
@@ -461,7 +475,7 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
             let vals: Vec<&Val> = vals.iter().collect();
             put_together(i, &vals)
         }
-    }
+    })
 }
 /// What the layout made of a size: scripts have always been told that instead
 /// of what the styles ask for, where there is a box.
@@ -531,7 +545,7 @@ pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 /// Changes a block. `f` says whether it did, and only then does anybody hear
 /// of it.
-fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool) -> Res<()> {
+pub(super) fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool) -> Res<()> {
     if let Thing::Style(r) = t {
         if r.what.body().is_some_and(|b| f(&mut b.change())) {
             r.touched();
@@ -594,12 +608,15 @@ pub fn names(vm: &mut Vm, t: &Thing) -> Vec<Rc<str>> {
         let Some(which) = which.filter(|_| cascade::is_styled(vm, *n)) else {
             return Vec::new();
         };
-        let known = props::sorted().iter().map(|i| props::long(*i).name.into());
-        let mut all: Vec<Rc<str>> = known.collect();
-        all.extend(cascade::custom_names(vm, (*n, which)));
-        return all;
+        return computed_names(vm, (*n, which));
     }
     read(vm, t, |b| b.list.iter().map(name_of).collect())
+}
+pub(super) fn computed_names(vm: &mut Vm, k: cascade::Key) -> Vec<Rc<str>> {
+    let known = props::sorted().iter().map(|i| props::long(*i).name.into());
+    let mut all: Vec<Rc<str>> = known.collect();
+    all.extend(cascade::custom_names(vm, k));
+    all
 }
 
 fn inline(vm: &mut Vm, c: &Call) -> Res<Value> {

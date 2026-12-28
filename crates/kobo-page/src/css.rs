@@ -24,16 +24,18 @@ pub mod rules;
 pub mod sheets;
 pub mod speaks;
 pub mod style;
+#[cfg(test)]
+mod tests;
+pub mod typed;
 pub mod value;
 pub mod watch;
 
 use crate::conv;
 use crate::error::dom_error;
-use crate::idl::{need, op, Method};
+use crate::idl::{need, op, Interface, INTERFACE};
 use crate::page::page;
 use kobo_dom::select::Names;
 use kobo_dom::{NodeId, Text};
-use kobo_js::data::Kind;
 use kobo_js::shape::attr;
 use kobo_js::{Call, Res, Value, Vm};
 
@@ -41,24 +43,27 @@ pub fn install(vm: &mut Vm) {
     style::install(vm);
     watch::install(vm);
     cssom::install(vm);
+    typed::install(vm);
+    typed::install_on_elements(vm);
     let global = vm.global;
     let get = op("getComputedStyle", 1, style::get_computed);
     crate::idl::members(vm, global, &[], &[get]);
-    let proto = vm.intr.object_proto;
-    let css = vm.new_with(proto, Kind::PLAIN);
-    vm.root(css.into());
-    crate::idl::members(vm, css, &[], CSS);
+    let css = crate::idl::namespace(vm, &CSS);
     crate::highlights::install(vm, css);
-    vm.def_tag(css, "CSS");
     vm.def_value(global, "CSS", css.into(), attr::HIDDEN);
 }
 
 /// The functions of the `CSS` object.
-const CSS: &[Method] = &[
-    op("supports", 1, supports),
-    op("escape", 1, escape),
-    op("registerProperty", 1, register),
-];
+static CSS: Interface = Interface {
+    name: "CSS",
+    methods: &[
+        op("supports", 1, supports),
+        op("escape", 1, escape),
+        op("registerProperty", 1, register),
+    ],
+    later: Some(|vm, _, css| typed::factories(vm, css)),
+    ..INTERFACE
+};
 
 /// `CSS.registerProperty({name, syntax, inherits, initialValue})`
 fn register(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -205,7 +210,7 @@ pub fn value(vm: &mut Vm, n: NodeId, name: &str) -> String {
         return String::new();
     };
     if name.starts_with("--") {
-        return cascade::custom(vm, k, name).map_or(String::new(), |v| v.to_string());
+        return cascade::custom_shown(vm, k, name);
     }
     match props::find(name) {
         Some(props::Prop::Long(i)) => cascade::value(vm, k, i).to_string(),
