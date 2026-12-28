@@ -5018,9 +5018,10 @@ fn simulated_app_request(
     }
     let authorized = match request {
         DeviceRequest::ListInstalledApps
+        | DeviceRequest::ReadAppCatalog
         | DeviceRequest::RefreshAppCatalog
         | DeviceRequest::InstallApp { .. } => matches!(caller, "launcher" | "store"),
-        DeviceRequest::ReadAppCatalog | DeviceRequest::UninstallApp { .. } => caller == "store",
+        DeviceRequest::UninstallApp { .. } => caller == "store",
         _ => return Ok(None),
     };
     if !authorized || scenario == Scenario::PermissionDenied {
@@ -6285,6 +6286,15 @@ mod tests {
         use kobo_protocol::{DenyReason, DeviceError, DeviceRequest, DeviceResult};
 
         let state = Arc::new(Mutex::new(AppState::default()));
+        assert!(matches!(
+            app_result(
+                &state,
+                "launcher",
+                Scenario::Offline,
+                &DeviceRequest::ReadAppCatalog,
+            ),
+            DeviceResult::Apps { .. }
+        ));
         assert_eq!(
             app_result(
                 &state,

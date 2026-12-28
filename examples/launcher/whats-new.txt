@@ -8,9 +8,6 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.90
-Browse: more pages now run scripts and show their original layout.
-Links: tap a supported link in Browse to open it in an installed app.
-Reading: Books and Reader mode show more scripts, including Korean, Thai and Arabic.
-Swipes: turn a page without pressing a button under your finger.
-App Store: discover a changing selection of apps on the front page.
+0.3.91
+App Store: a number beside the icon shows how many apps have updates.
+Update all: the count includes apps you need to review individually.
