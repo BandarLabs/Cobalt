@@ -164,7 +164,7 @@ impl Files {
         let mut headers = kind(match name.rsplit('.').next().unwrap_or("") {
             "html" | "htm" => "text/html",
             "xhtml" | "xht" => "application/xhtml+xml",
-            "xml" => "text/xml",
+            "xml" => "application/xml",
             "js" | "mjs" => "text/javascript",
             "css" => "text/css",
             "json" => "application/json",
