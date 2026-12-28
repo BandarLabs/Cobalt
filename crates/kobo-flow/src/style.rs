@@ -394,6 +394,25 @@ pub enum AlignItems {
     Baseline,
     LastBaseline,
     Stretch,
+    /// As is usual for its kind, whatever the box around it says of all its
+    /// items.
+    Normal,
+}
+impl AlignItems {
+    /// What goes for an item of what it says itself and what is said of all of
+    /// them.
+    pub(crate) fn of(own: Option<Self>, all: Option<Self>) -> Option<Self> {
+        own.or(all).filter(|a| *a != AlignItems::Normal)
+    }
+    /// The same for one that has no others beside it which it could stand on a
+    /// line with.
+    pub(crate) fn alone(side: Option<Self>) -> Option<Self> {
+        side.map(|a| match a {
+            AlignItems::Baseline => AlignItems::Start,
+            AlignItems::LastBaseline => AlignItems::End,
+            a => a,
+        })
+    }
 }
 /// What is done with room that is left between and around things.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -418,6 +437,11 @@ pub struct Safe {
     pub items: [bool; 2],
     pub own: [bool; 2],
     pub content: [bool; 2],
+    /// Those that are said to go out wherever it takes them, for the item
+    /// itself and for its contents across lines. Where neither is said, some
+    /// boxes hold back.
+    pub own_unsafe: [bool; 2],
+    pub content_unsafe: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum FlexDirection {
@@ -648,6 +672,9 @@ pub struct Style {
     pub marks: [f32; 2],
     pub vertical_align: VerticalAlign,
     pub collapse_borders: bool,
+    /// A row or a column that is put away: it still counts for how large the
+    /// others are, and then takes no room.
+    pub folded: bool,
     /// Each piece of a box that goes over several lines has all its sides.
     pub clones: bool,
     pub spacing: [f32; 2],
@@ -822,6 +849,7 @@ impl Default for Style {
             marks: [0.0; 2],
             vertical_align: VerticalAlign::Baseline,
             collapse_borders: false,
+            folded: false,
             clones: false,
             spacing: [0.0; 2],
             fixed_table: false,

@@ -606,6 +606,8 @@ fn make(
     // Nothing in it is seen beyond its edge.
     let mut cuts = false;
     let mut clamp = None;
+    let mut on_line = false;
+    let mut folds = false;
     let mut lines = grew;
     let mut tracks: Option<Tracks> = None;
     macro_rules! tracks {
@@ -919,7 +921,10 @@ fn make(
                     _ => Case::AsIs,
                 }
             }
-            "visibility" => d.visible = &*c.text(name) == "visible",
+            "visibility" => {
+                let t = c.text(name);
+                (d.visible, folds) = (&*t == "visible", &*t == "collapse");
+            }
             "pointer-events" => d.touched = &*c.text(name) != "none",
             "opacity" => d.faint |= c.number(name) < 1.0,
             "z-index" => d.level = c.text(name).parse().ok(),
@@ -991,7 +996,8 @@ fn make(
                 let t = c.text(name);
                 d.anchored |= speaks_of_it(name, &t);
                 let g = tracks!();
-                (g.align_self, g.safe.own[1]) = read_safe(&t, align_items);
+                (g.align_self, g.safe.own[1]) = read_safe(&t, align_self);
+                g.safe.own_unsafe[1] = t.starts_with("unsafe ");
             }
             "justify-items" => {
                 let t = c.text(name);
@@ -1002,12 +1008,15 @@ fn make(
                 let t = c.text(name);
                 d.anchored |= speaks_of_it(name, &t);
                 let g = tracks!();
-                (g.justify_self, g.safe.own[0]) = read_safe(&t, align_items);
+                (g.justify_self, g.safe.own[0]) = read_safe(&t, align_self);
+                g.safe.own_unsafe[0] = t.starts_with("unsafe ");
             }
             "align-content" => {
                 let t = c.text(name);
                 let g = tracks!();
                 (g.align_content, g.safe.content[1]) = read_safe(&t, align_content);
+                g.safe.content_unsafe = t.starts_with("unsafe ");
+                on_line = &*t == "baseline";
             }
             "justify-content" | "-webkit-box-pack" => {
                 let t = c.text(name);
@@ -1120,6 +1129,21 @@ fn make(
             && matches!(s.display, Display::FlowRoot | Display::InlineBlock)
         {
             s.clamp = clamp;
+        }
+    }
+    s.folded = folds && s.display.is_table_part();
+    // Cells know this by an older name.
+    if s.display == Display::Cell {
+        if let Some(side) = tracks.as_ref().and_then(|t| t.align_content) {
+            s.vertical_align = match side {
+                _ if on_line => VerticalAlign::Baseline,
+                AlignContent::End | AlignContent::FlexEnd => VerticalAlign::Bottom,
+                AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly => {
+                    VerticalAlign::Middle
+                }
+                _ => VerticalAlign::Top,
+            };
+            tracks!().align_content = None;
         }
     }
     let contained = s.holds_fixed
@@ -1324,6 +1348,13 @@ fn sized(c: &mut Maker, d: &mut Dress, name: &str) -> Len {
 /// to it if it does not fit.
 fn read_safe<T>(t: &str, read: fn(&str) -> Option<T>) -> (Option<T>, bool) {
     (read(t), t.starts_with("safe "))
+}
+/// An item can also say that nothing said of all of them goes for it.
+fn align_self(t: &str) -> Option<AlignItems> {
+    match t.rsplit(' ').next() {
+        Some("normal") => Some(AlignItems::Normal),
+        _ => align_items(t),
+    }
 }
 pub(super) fn align_items(t: &str) -> Option<AlignItems> {
     Some(match t.rsplit(' ').next()? {
