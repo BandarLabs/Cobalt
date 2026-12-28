@@ -329,6 +329,7 @@ pub fn install(vm: &mut Vm) {
     crate::shadow::install(vm);
     crate::observer::install(vm);
     crate::permissions::install(vm);
+    crate::whole::install(vm);
     crate::closing::install(vm);
     crate::navigation::install(vm);
     crate::passing::install(vm);

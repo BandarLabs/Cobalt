@@ -99,6 +99,11 @@ pub struct Event {
     /// `returnValue` of a `BeforeUnloadEvent`.
     pub text: Value,
 }
+impl Event {
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+}
 impl HostData for Event {
     fn as_any(&self) -> &dyn Any {
         self
@@ -144,6 +149,9 @@ pub struct Events {
     pub start: Instant,
     /// `window.event`
     pub now: Value,
+    /// The listener that is being told is in the tree of a host, where there
+    /// is no `window.event`, and this is what it listens at.
+    pub inside: Option<NodeId>,
     on: Atom,
     /// The getter every event shares for `isTrusted`.
     trusted: Option<Obj>,
@@ -153,6 +161,7 @@ impl Events {
         Events {
             start: kobo_js::clock::now(),
             now: Value::UNDEFINED,
+            inside: None,
             on: vm.intern("handleEvent"),
             trusted: None,
         }
@@ -261,6 +270,31 @@ fn blank(vm: &mut Vm, interface: &'static Interface, kind: Atom) -> Event {
         fields: Vec::new(),
         text: Value::UNDEFINED,
     }
+}
+/// The moves that a `pointermove` stands for. The program tells of each by an
+/// event of its own, so it is one like this, which is made when a page asks.
+pub fn moves_of(vm: &mut Vm, o: Obj) -> Option<Value> {
+    let name = vm.intern("coalescedEvents");
+    let e = data(vm, o);
+    let kind = e.kind;
+    let at = e.fields.iter().position(|f| f.0 == name)?;
+    let list = e.fields[at].1;
+    let is_move = e.trusted && vm.heap.atoms.is_named(kind, "pointermove");
+    if !is_move || vm.list_from(list).map_or(true, |l| !l.is_empty()) {
+        return Some(list);
+    }
+    let proto = crate::idl::install(vm, &POINTER_EVENT);
+    let mut twin = blank(vm, &POINTER_EVENT, kind);
+    let e = data(vm, o);
+    (twin.composed, twin.trusted) = (e.composed, true);
+    (twin.time, twin.target, twin.related) = (e.time, e.target, e.related);
+    twin.fields = e.fields.clone();
+    // It stands for itself alone.
+    twin.fields.remove(at);
+    let twin = new_object(vm, proto, twin);
+    let list = vm.new_array(vec![twin.into()]).into();
+    data(vm, o).fields[at].1 = list;
+    Some(list)
 }
 pub fn new_object(vm: &mut Vm, proto: Obj, e: Event) -> Obj {
     let o = vm.new_with(proto, Kind::host(e));
@@ -786,6 +820,16 @@ fn dispatch_event(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 // ---- The journey ----
 
+/// The node that is told of an event just now, for what looks different to
+/// each of them.
+pub fn listener(vm: &mut Vm) -> Option<NodeId> {
+    let events = &page(vm).events;
+    let (inside, now) = (events.inside, events.now);
+    inside.or_else(|| {
+        let current = vm.host_data::<Event>(now)?.current;
+        conv::as_node(vm, current)
+    })
+}
 /// What a node looks like from inside another tree: itself, or the host of the
 /// shadow tree that hides it.
 pub fn retarget(dom: &Dom, mut a: Target, b: Option<NodeId>) -> Target {
@@ -985,6 +1029,8 @@ struct Journey {
     clear: bool,
     /// How many nodes were held before.
     keep: usize,
+    /// For an event of a person, as the page may ask how long it takes.
+    seen: Option<crate::performance::Seen>,
 }
 fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> Journey {
     let is_click = {
@@ -1028,6 +1074,7 @@ fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> J
     };
     let next = path.len();
     data(vm, e).path = path;
+    let seen = crate::performance::begins(vm, e);
     if next == 0 {
         // Nobody gets to see it, but the script that sent it does.
         let v = target.value(vm);
@@ -1041,6 +1088,7 @@ fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> J
         before,
         clear,
         keep,
+        seen,
     }
 }
 /// Brings an event to all who are to hear of it, and then to its end.
@@ -1112,7 +1160,10 @@ fn arrive(vm: &mut Vm, j: Journey, done: Res<()>) -> Res<bool> {
         event.target = Value::NULL;
         event.related = None;
     }
-    let canceled = event.canceled;
+    let (canceled, target) = (event.canceled, event.target);
+    if let Some(s) = j.seen {
+        crate::performance::ends(vm, j.e, s, target);
+    }
     let act = |vm: &mut Vm| {
         done?;
         if let Some(n) = j.activation {
@@ -1175,11 +1226,12 @@ fn invoke(vm: &mut Vm, e: Obj, i: usize, capturing: bool) -> Res<()> {
         return Ok(());
     }
     // Old names that some pages still listen for.
-    const OLD: [(&str, &str); 4] = [
+    const OLD: [(&str, &str); 5] = [
         ("animationend", "webkitAnimationEnd"),
         ("animationiteration", "webkitAnimationIteration"),
         ("animationstart", "webkitAnimationStart"),
         ("transitionend", "webkitTransitionEnd"),
+        ("wheel", "mousewheel"),
     ];
     let atoms = &vm.heap.atoms;
     let Some((_, old)) = OLD.iter().find(|x| atoms.is_named(kind, x.0)) else {
@@ -1232,6 +1284,17 @@ fn run_listeners(
     }
     tell(vm, ours, e, o, ready.into_iter(), in_shadow)
 }
+/// Whether the window that something belongs to is still shown. What is in a
+/// page that has gone hears of nothing any more.
+fn is_on(vm: &mut Vm, o: Obj) -> bool {
+    if crate::frame::windows(page(vm)).len() < 2 && vm.realm_of(o) == windows::MAIN {
+        return true;
+    }
+    let doc = conv::as_node(vm, o.into()).map(|n| page(vm).dom.node(n).doc);
+    let of = doc.and_then(|d| page(vm).wrapper(d)).unwrap_or(o);
+    let r = vm.realm_of(of);
+    crate::frame::is_live(page(vm), r)
+}
 fn tell(
     vm: &mut Vm,
     ours: bool,
@@ -1244,6 +1307,9 @@ fn tell(
         if l.removed.get() {
             continue;
         }
+        if !is_on(vm, o) {
+            break;
+        }
         if l.once {
             let gone = l.removed.clone();
             forget(vm, o, |x| Rc::ptr_eq(&x.removed, &gone));
@@ -1254,9 +1320,17 @@ fn tell(
             ours,
             &[],
             |vm| tell_one(vm, e, o, l, in_shadow),
-            |vm, r, _| {
+            move |vm, r, _| {
                 r?;
-                nothing(crate::script::checkpoint(vm))
+                if in_shadow {
+                    return nothing(crate::script::checkpoint(vm));
+                }
+                // It is still the event of the window for them.
+                let old = std::mem::replace(&mut page(vm).events.now, e.into());
+                vm.root(old);
+                let done = nothing(crate::script::checkpoint(vm));
+                page(vm).events.now = old;
+                done
             },
         );
         if vm.is_parked() {
@@ -1294,6 +1368,8 @@ fn tell_one(vm: &mut Vm, e: Obj, o: Obj, l: Ready, in_shadow: bool) -> Res<Value
     vm.in_realm(of, |vm| {
         let old = page(vm).events.now;
         vm.root(old);
+        let deep = conv::as_node(vm, shown).filter(|_| in_shadow);
+        let outer = std::mem::replace(&mut page(vm).events.inside, deep);
         if !in_shadow {
             page(vm).events.now = e.into();
         }
@@ -1303,6 +1379,7 @@ fn tell_one(vm: &mut Vm, e: Obj, o: Obj, l: Ready, in_shadow: bool) -> Res<Value
         };
         then(vm, ours, &[old, e.into()], run, move |vm, r, kept| {
             page(vm).events.now = kept[0];
+            page(vm).events.inside = outer;
             data(vm, e).passive = false;
             match r {
                 Err(t) if !t.is_stopped() => {
