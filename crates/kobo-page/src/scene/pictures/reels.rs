@@ -150,6 +150,10 @@ impl Pictures {
         out
     }
 }
+#[cfg(any(test, feature = "helpers"))]
+pub fn has_any(vm: &mut kobo_js::Vm) -> bool {
+    !super::pictures(vm).reels.is_empty()
+}
 /// Shows the next picture of those that move and are on the screen, where it is
 /// time for it. A scene has to be developed again after that.
 #[cfg(any(test, feature = "helpers"))]

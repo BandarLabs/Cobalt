@@ -1333,6 +1333,11 @@ impl LivePage {
     pub fn set_picture_means(&mut self, m: crate::scene::pictures::Means) {
         crate::scene::pictures::set_means(&mut self.vm, m);
     }
+    /// Whether there are any that may move.
+    #[cfg(any(test, feature = "helpers"))]
+    pub fn has_moving_pictures(&mut self) -> bool {
+        crate::scene::pictures::reels::has_any(&mut self.vm)
+    }
     /// Goes on with the pictures that move and are seen, where it is time for
     /// it. What shows them has to be developed and painted again.
     #[cfg(any(test, feature = "helpers"))]
