@@ -272,6 +272,12 @@ impl View {
         }
         let count = self.finding.all.len();
         if count == 0 {
+            // What was found before is not this.
+            self.p.act(|vm| {
+                selection::clear(vm);
+                Ok(())
+            });
+            self.moved = true;
             return say(&Msg::new(b'n', 0).num(0).num(0));
         }
         self.finding.at = if is_other || by == 0 {
@@ -674,9 +680,10 @@ fn is_within_line(name: &str) -> bool {
 /// Every place of some words in the text that a page shows.
 fn places_of(vm: &mut Vm, words: &str) -> Vec<[(NodeId, u32); 2]> {
     let doc = page(vm).main_doc();
-    // The text of all nodes, and for each letter where it is from.
+    // The text of all nodes, and for each letter where it is from and where
+    // it ends there.
     let mut text: Vec<char> = Vec::new();
-    let mut from: Vec<(NodeId, u32)> = Vec::new();
+    let mut from: Vec<(NodeId, u32, u32)> = Vec::new();
     let mut nodes = Vec::new();
     {
         let dom = &page(vm).dom;
@@ -710,7 +717,7 @@ fn places_of(vm: &mut Vm, words: &str) -> Vec<[(NodeId, u32); 2]> {
             // Nothing that is looked for has this in it.
             if text.last().is_some_and(|c| *c != '\n') {
                 text.push('\n');
-                from.push((doc, 0));
+                from.push((doc, 0, 0));
             }
             continue;
         };
@@ -718,18 +725,19 @@ fn places_of(vm: &mut Vm, words: &str) -> Vec<[(NodeId, u32); 2]> {
         let mut at = 0;
         for c in char::decode_utf16(t.units()) {
             let c = c.unwrap_or('\u{FFFD}');
+            let end = at + c.len_utf16() as u32;
             if c.is_whitespace() {
                 if text.last().is_some_and(|l| !matches!(l, ' ' | '\n')) {
                     text.push(' ');
-                    from.push((n, at));
+                    from.push((n, at, end));
                 }
             } else {
                 for l in c.to_lowercase() {
                     text.push(l);
-                    from.push((n, at));
+                    from.push((n, at, end));
                 }
             }
-            at += c.len_utf16() as u32;
+            at = end;
         }
     }
     let words: Vec<char> = words.chars().collect();
@@ -740,8 +748,8 @@ fn places_of(vm: &mut Vm, words: &str) -> Vec<[(NodeId, u32); 2]> {
             at += 1;
             continue;
         }
-        let last = from[at + words.len() - 1];
-        found.push([from[at], (last.0, last.1 + 1)]);
+        let (first, last) = (from[at], from[at + words.len() - 1]);
+        found.push([(first.0, first.1), (last.0, last.2)]);
         at += words.len();
     }
     found

@@ -6,12 +6,14 @@ final class Download {
     enum State: Equatable { case runs, done, failed(String) }
     let name: String
     let from: String
+    /// From a private window, so only those know of it.
+    let isPrivate: Bool
     var file: URL
     fileprivate(set) var have: Int64 = 0
     fileprivate(set) var all: Int64 = 0
     fileprivate(set) var state = State.runs
     fileprivate var task: URLSessionTask?
-    fileprivate init(_ file: URL, _ from: String) { (self.file, name, self.from) = (file, file.lastPathComponent, from) }
+    fileprivate init(_ file: URL, _ from: String, _ hidden: Bool) { (self.file, name, self.from, isPrivate) = (file, file.lastPathComponent, from, hidden) }
     var line: String {
         let count = ByteCountFormatter.string(fromByteCount: have, countStyle: .file)
         switch state {
@@ -27,7 +29,7 @@ final class Downloads: NSObject, URLSessionDownloadDelegate {
     static let shared = Downloads()
     static let changed = Notification.Name("smalt.downloads")
     private(set) var all: [Download] = []
-    private var running: [Int: (Download, (Data, String) -> Void)] = [:]
+    private var running: [Int: (Download, ((Data, String) -> Void)?)] = [:]
     private lazy var session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         // The page's own cookies go along by name, and none are kept here.
@@ -39,7 +41,10 @@ final class Downloads: NSObject, URLSessionDownloadDelegate {
         if let named = ProcessInfo.processInfo.environment["SMALT_DOWNLOADS"] { return URL(fileURLWithPath: named, isDirectory: true) }
         return FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
     }
-    var isBusy: Bool { !running.isEmpty }
+    /// A picture that is only copied is no file that could be lost.
+    var isBusy: Bool { running.values.contains { $0.1 == nil } }
+    func isBusy(private hidden: Bool) -> Bool { running.values.contains { $0.1 == nil && $0.0.isPrivate == hidden } }
+    func seen(private hidden: Bool) -> [Download] { all.filter { $0.isPrivate == hidden } }
 
     /// A name that stays within its folder and hides nothing of itself.
     static func safe(_ name: String) -> String {
@@ -70,45 +75,47 @@ final class Downloads: NSObject, URLSessionDownloadDelegate {
     }
     /// Marks a file as one from the web, so that the system looks at it before
     /// it is opened for the first time.
-    private static func mark(_ file: URL, _ from: String) {
-        var url = file
+    private static func mark(_ d: Download) {
+        var url = d.file
         var v = URLResourceValues()
-        v.quarantineProperties = [
+        var all: [String: Any] = [
             kLSQuarantineAgentNameKey as String: "Smalt",
             kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String,
-            kLSQuarantineDataURLKey as String: from,
         ]
+        // The system keeps a list of these.
+        if !d.isPrivate { all[kLSQuarantineDataURLKey as String] = d.from }
+        v.quarantineProperties = all
         try? url.setResourceValues(v)
     }
 
     /// Something that is already here.
-    func keep(_ body: Data, _ name: String, _ from: String) {
-        let d = Download(Self.place(name), from)
+    func keep(_ body: Data, _ name: String, _ from: String, private hidden: Bool) {
+        let d = Download(Self.place(name), from, hidden)
         do {
             try body.write(to: d.file, options: .withoutOverwriting)
-            Self.mark(d.file, from)
+            Self.mark(d)
             (d.have, d.state) = (Int64(body.count), .done)
         } catch { d.state = .failed(error.localizedDescription) }
         add(d)
     }
     /// Fetches something. With `into` it goes there instead of into a file.
-    func fetch(_ url: String, _ name: String, cookies: String, agent: String, into: ((Data, String) -> Void)? = nil) {
+    func fetch(_ url: String, _ name: String, cookies: String, agent: String, private hidden: Bool, into: ((Data, String) -> Void)? = nil) {
         guard let u = URL(string: url), u.scheme == "https" else { return }
         var r = URLRequest(url: u)
         if !cookies.isEmpty { r.setValue(cookies, forHTTPHeaderField: "Cookie") }
         r.setValue(agent, forHTTPHeaderField: "User-Agent")
         r.httpShouldHandleCookies = false
         let named = name.isEmpty ? u.lastPathComponent.removingPercentEncoding ?? "" : name
-        let d = Download(Self.folder.appendingPathComponent(Self.safe(named)), url)
+        let d = Download(Self.folder.appendingPathComponent(Self.safe(named)), url, hidden)
         let t = session.downloadTask(with: r)
         d.task = t
-        running[t.taskIdentifier] = (d, into ?? { _, _ in })
+        running[t.taskIdentifier] = (d, into)
         t.taskDescription = into == nil ? (name.isEmpty ? "file" : "named") : "piece"
         if into == nil { add(d) }
         t.resume()
     }
-    func forget() {
-        all.removeAll { $0.state != .runs }
+    func forget(private hidden: Bool, all isAll: Bool = false) {
+        all.removeAll { $0.isPrivate == hidden && (isAll || $0.state != .runs) }
         tell()
     }
     private func add(_ d: Download) {
@@ -137,13 +144,13 @@ final class Downloads: NSObject, URLSessionDownloadDelegate {
         }
         if t.taskDescription == "piece" {
             let size = (try? FileManager.default.attributesOfItem(atPath: temp.path)[.size] as? Int) ?? 0
-            if size < 64 << 20, let data = try? Data(contentsOf: temp) { into(data, t.response?.mimeType ?? "") }
+            if size < 64 << 20, let data = try? Data(contentsOf: temp) { into?(data, t.response?.mimeType ?? "") }
             return
         }
         d.file = Self.place(t.taskDescription == "named" ? d.name : t.response?.suggestedFilename ?? d.name)
         do {
             try FileManager.default.moveItem(at: temp, to: d.file)
-            Self.mark(d.file, d.from)
+            Self.mark(d)
             d.have = max(d.have, t.countOfBytesReceived)
             d.state = .done
         } catch { d.state = .failed(error.localizedDescription) }
@@ -160,6 +167,13 @@ final class Downloads: NSObject, URLSessionDownloadDelegate {
 final class DownloadsView: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private let table = NSTableView()
     private let none = NSTextField(labelWithString: "No downloads yet")
+    private let isPrivate: Bool
+    private var shown: [Download] = []
+    init(private hidden: Bool) {
+        isPrivate = hidden
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError() }
     override func loadView() {
         let v = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 260))
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 40, width: 340, height: 220))
@@ -182,24 +196,25 @@ final class DownloadsView: NSViewController, NSTableViewDataSource, NSTableViewD
         changed()
     }
     @objc private func changed() {
-        none.isHidden = !Downloads.shared.all.isEmpty
+        shown = Downloads.shared.seen(private: isPrivate)
+        none.isHidden = !shown.isEmpty
         table.reloadData()
     }
-    @objc private func forget() { Downloads.shared.forget() }
+    @objc private func forget() { Downloads.shared.forget(private: isPrivate) }
     @objc private func showFolder() { NSWorkspace.shared.open(Downloads.folder) }
     @objc private func open() {
-        guard Downloads.shared.all.indices.contains(table.clickedRow) else { return }
-        let d = Downloads.shared.all[table.clickedRow]
+        guard shown.indices.contains(table.clickedRow) else { return }
+        let d = shown[table.clickedRow]
         if d.state == .done { NSWorkspace.shared.open(d.file) }
     }
     @objc private func act(_ b: NSButton) {
-        guard Downloads.shared.all.indices.contains(b.tag) else { return }
-        let d = Downloads.shared.all[b.tag]
+        guard shown.indices.contains(b.tag) else { return }
+        let d = shown[b.tag]
         if d.state == .runs { d.stop() } else { NSWorkspace.shared.activateFileViewerSelecting([d.file]) }
     }
-    func numberOfRows(in _: NSTableView) -> Int { Downloads.shared.all.count }
+    func numberOfRows(in _: NSTableView) -> Int { shown.count }
     func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
-        let d = Downloads.shared.all[row]
+        let d = shown[row]
         let name = NSTextField(labelWithString: d.file.lastPathComponent)
         name.lineBreakMode = .byTruncatingMiddle
         let line = NSTextField(labelWithString: d.line)

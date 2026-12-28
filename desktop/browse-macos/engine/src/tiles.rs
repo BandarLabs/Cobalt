@@ -606,7 +606,21 @@ impl View {
     pub(super) fn hears_of_tiles(&mut self, m: &Msg) {
         match m.kind {
             b'h' => {
-                self.tiles.on = m.get::<u8>(0) == 1;
+                let on = m.get::<u8>(0) == 1;
+                if on && self.tiles.on {
+                    // Told again: it has shown something else since, and has
+                    // nothing of this page any more.
+                    self.tiles = Tiles {
+                        plan: self.tiles.plan,
+                        moves: self.tiles.moves,
+                        room: self.tiles.room,
+                        owes: true,
+                        ..Tiles::default()
+                    };
+                    self.tiles.goes_to(self.top);
+                    self.address.clear();
+                }
+                self.tiles.on = on;
                 self.moved |= self.shown;
             }
             // Where the window is by now.

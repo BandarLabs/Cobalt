@@ -27,15 +27,24 @@ enum Search: String, CaseIterable {
 
 /// Turns what was typed into an address: one as it is, the name of a site with
 /// https in front, or a search.
+///
+/// `nil` for what is neither: no name of a site after https, or the name of a
+/// file on this Mac, which is nobody's business and so is not searched for.
 func address(from typed: String) -> String? {
     let t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
     if t.isEmpty { return nil }
     let low = t.lowercased()
-    if low.hasPrefix("https://") || low.hasPrefix("http://") || low.hasPrefix("view-source:https://") { return t }
-    let name = t.split(whereSeparator: { "/?#:".contains($0) }).first.map(String.init) ?? ""
+    for start in ["https://", "http://", "view-source:https://"] where low.hasPrefix(start) {
+        return t.dropFirst(start.count).first.map { !"/?#:".contains($0) } == true ? t : nil
+    }
+    let isPath = t.hasPrefix("/") && t.dropFirst().contains("/")
+    if low.hasPrefix("file:") || t.hasPrefix("~/") || isPath { return nil }
+    // Whatever comes behind the name may have any letters in it.
+    let site = t.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { "/?#".contains($0) })[0]
+    let name = site.split(separator: ":").first.map(String.init) ?? ""
     let end = name.split(separator: ".").last ?? ""
     let isName = !t.contains(where: \.isWhitespace) && name.contains(".") && !name.hasPrefix(".") && !name.hasSuffix(".")
-        && !t.contains("://") && !t.contains("@") && end.count > 1 && !end.allSatisfy(\.isNumber)
+        && !site.contains("@") && end.count > 1 && !end.allSatisfy(\.isNumber)
     if isName, let u = URL(string: "https://" + t), u.host != nil { return u.absoluteString }
     return Search.chosen.url(for: t)
 }
@@ -74,6 +83,7 @@ final class AddressField: NSTextField, NSTableViewDataSource, NSTableViewDelegat
         let done = super.becomeFirstResponder()
         (superview as? AddressBox)?.isFocused = done
         typed = ""
+        Library.prepare()
         // All of it is chosen, so that typing begins anew.
         DispatchQueue.main.async { [weak self] in self?.currentEditor()?.selectAll(nil) }
         return done
@@ -102,7 +112,10 @@ final class AddressField: NSTextField, NSTableViewDataSource, NSTableViewDelegat
         case #selector(NSResponder.moveUp(_:)): move(-1)
         case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
             let isApart = NSApp.currentEvent?.modifierFlags.contains(.command) == true || what != #selector(NSResponder.insertNewline(_:))
-            guard let url = address(from: stringValue) else { return true }
+            guard let url = address(from: stringValue) else {
+                if !stringValue.isEmpty { NSSound.beep() }
+                return true
+            }
             hide()
             go(url, isApart)
         case #selector(NSResponder.cancelOperation(_:)):

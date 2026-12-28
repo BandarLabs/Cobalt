@@ -15,7 +15,25 @@ final class Films {
     init(_ page: PageView) { self.page = page }
     deinit { stop() }
 
+    /// Those of a page whose article is read instead. They wait for it.
+    private var aside: [UInt32: Film] = [:]
+    func setAside() {
+        for film in all.values {
+            film.pause()
+            film.box.removeFromSuperview()
+        }
+        aside = all
+        all = [:]
+    }
+    func takeBack() {
+        all = aside
+        aside = [:]
+        // The page has not heard of it, as it was not in front.
+        all.keys.forEach { tell($0, "paused") }
+    }
     func stop() {
+        aside.values.forEach { $0.end() }
+        aside = [:]
         all.values.forEach { $0.end() }
         all = [:]
     }

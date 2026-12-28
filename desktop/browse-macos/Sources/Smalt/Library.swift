@@ -13,10 +13,24 @@ struct Entry: Codable, Equatable {
 final class Kept<T: Codable> {
     private let file: URL
     private var waits = false
-    var all: T { didSet { later() } }
+    /// Counts how often it has changed.
+    private(set) var changes = 0
+    var all: T {
+        didSet {
+            changes += 1
+            later()
+        }
+    }
     init(_ name: String, _ empty: T) {
         file = Folder.named("Library").appendingPathComponent(name + ".json")
-        all = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(T.self, from: $0) } ?? empty
+        let data = try? Data(contentsOf: file), read = data.flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+        all = read ?? empty
+        // What cannot be read is put aside, or the next change would end it.
+        if data?.isEmpty == false, read == nil {
+            let aside = file.deletingPathExtension().appendingPathExtension("unreadable.json")
+            try? FileManager.default.removeItem(at: aside)
+            try? FileManager.default.moveItem(at: file, to: aside)
+        }
     }
     private func later() {
         guard !waits else { return }
@@ -49,6 +63,17 @@ enum Library {
     /// The small picture of each site.
     static var icons: [String: NSImage] = [:]
     static let changed = Notification.Name("smalt.library")
+    /// Somebody has been to a page, or its name is known now.
+    static let grew = Notification.Name("smalt.history")
+    private static var tells = false
+    private static func hasGrown() {
+        guard !tells else { return }
+        tells = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            tells = false
+            NotificationCenter.default.post(name: grew, object: nil)
+        }
+    }
     private static let most = 20_000
 
     static func write() {
@@ -75,10 +100,12 @@ enum Library {
         }
         all.insert(e, at: 0)
         history.all = Array(all.prefix(most))
+        hasGrown()
     }
     static func named(_ url: String, _ title: String) {
         guard !title.isEmpty, let at = history.all.prefix(50).firstIndex(where: { $0.url == url }), history.all[at].title != title else { return }
         history.all[at].title = title
+        hasGrown()
     }
     static func isMarked(_ url: String) -> Bool { bookmarks.all.contains { $0.url == url } }
     static func mark(_ url: String, _ title: String) {
@@ -104,48 +131,79 @@ enum Library {
         }
         return nil
     }
-    /// Whether a text has a word in it that is in small letters already. Every
-    /// letter that is typed asks this of all that was ever read, so it makes no
-    /// new texts.
-    private static func has(_ text: String, _ word: [UInt8]) -> Bool {
-        var text = text
-        return text.withUTF8 { all in
-            guard let first = word.first, all.count >= word.count else { return false }
-            func low(_ c: UInt8) -> UInt8 { c &- 65 < 26 ? c | 32 : c }
-            for i in 0...(all.count - word.count) where low(all[i]) == first {
-                var k = 1
-                while k < word.count, low(all[i + k]) == word[k] { k += 1 }
-                if k == word.count { return true }
-            }
-            return false
+    /// What can be offered, taken apart once and not at every letter.
+    struct Known {
+        let entry: Entry
+        /// The address and all names it has, in small letters.
+        fileprivate let url: [UInt8], names: [UInt8]
+        /// Where the name of the site begins.
+        fileprivate let start: Int
+        /// The likelier it is, the more, without what is typed.
+        fileprivate let worth: Double
+
+        fileprivate init(_ e: Entry, _ mark: Entry?, _ now: Date) {
+            (entry, url) = (e, Array(e.url.lowercased().utf8))
+            names = Array((mark.map { e.title + "\n" + $0.title } ?? e.title).lowercased().utf8)
+            var from = 0
+            let colon = UInt8(ascii: ":"), slash = UInt8(ascii: "/")
+            if let at = url.firstIndex(of: colon), url[(at + 1)...].starts(with: [slash, slash]) { from = at + 3 }
+            if url[from...].starts(with: Array("www.".utf8)) { from += 4 }
+            start = from
+            let end = url.count, way = url[from...].firstIndex(of: slash).map { end - $0 } ?? 0
+            let days = max(now.timeIntervalSince(e.at) / 86400, 0)
+            worth = log2(Double(e.count) + 1) * 4 - log2(days + 1) * 2 + (mark == nil ? 0 : 6) + (way <= 1 ? 3 : 0)
+        }
+        static func all(_ history: [Entry], _ bookmarks: [Entry], now: Date = Date()) -> [Known] {
+            var marks = Dictionary(bookmarks.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })
+            let been = history.map { Known($0, marks.removeValue(forKey: $0.url), now) }
+            return been + bookmarks.compactMap { b in marks.removeValue(forKey: b.url).map { Known($0, $0, now) } }
         }
     }
-    /// What somebody who types this may mean, the likeliest first.
-    static func meant(by typed: String, _ most: Int = 7) -> [Entry] {
-        let words = typed.lowercased().split(separator: " ").map { Array($0.utf8) }
-        guard let first = words.first.map({ String(decoding: $0, as: UTF8.self) }) else { return [] }
-        let marked = Set(bookmarks.all.map(\.url)), now = Date()
-        func worth(_ e: Entry, _ isMarked: Bool) -> Double? {
-            guard words.allSatisfy({ has(e.url, $0) || has(e.title, $0) }) else { return nil }
-            // The name and the way behind it, without taking all of it apart.
-            var rest = e.url[...]
-            if let at = rest.range(of: "://") { rest = rest[at.upperBound...] }
-            if rest.hasPrefix("www.") { rest = rest.dropFirst(4) }
-            let days = max(now.timeIntervalSince(e.at) / 86400, 0)
-            var w = log2(Double(e.count) + 1) * 4 - log2(days + 1) * 2 + (isMarked ? 6 : 0)
-            if rest.hasPrefix(first) { w += 12 }
-            let way = rest.firstIndex(of: "/").map { rest[$0...].utf8.count } ?? 0
-            if way <= 1 { w += 3 }
-            return w
+    private static var known: [Known]?
+    private static var isKnownOf = (changes: -1, at: Date.distantPast), isLearning = false
+    /// Takes apart what is new, beside whatever else goes on. Until that is
+    /// done the last page may be missing, which nobody has to wait for.
+    static func prepare() {
+        let now = Date(), changes = history.changes + bookmarks.changes
+        guard !isLearning, isKnownOf.changes != changes || now.timeIntervalSince(isKnownOf.at) > 3600 else { return }
+        isLearning = true
+        let (been, marks) = (history.all, bookmarks.all)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let all = Known.all(been, marks, now: now)
+            DispatchQueue.main.async { (known, isKnownOf, isLearning) = (all, (changes, now), false) }
         }
-        var found: [(Double, Entry)] = [], seen: Set<String> = []
-        for e in history.all {
-            if let w = worth(e, marked.contains(e.url)) {
-                found.append((w, e))
-                if marked.contains(e.url) { seen.insert(e.url) }
+    }
+    static func meant(by typed: String) -> [Entry] {
+        prepare()
+        if known == nil { known = Known.all(history.all, bookmarks.all) }
+        return meant(by: typed, in: known ?? [])
+    }
+    /// What somebody who types this may mean, the likeliest first.
+    static func meant(by typed: String, in all: [Known], _ most: Int = 7) -> [Entry] {
+        let words = typed.lowercased().split(separator: " ").map { Array($0.utf8) }
+        guard let first = words.first else { return [] }
+        func has(_ text: [UInt8], _ word: [UInt8]) -> Bool {
+            text.withUnsafeBufferPointer { t in
+                word.withUnsafeBufferPointer { w in
+                    guard t.count >= w.count else { return false }
+                    for i in 0...(t.count - w.count) where t[i] == w[0] {
+                        var k = 1
+                        while k < w.count, t[i + k] == w[k] { k += 1 }
+                        if k == w.count { return true }
+                    }
+                    return false
+                }
             }
         }
-        for e in bookmarks.all where !seen.contains(e.url) { if let w = worth(e, true) { found.append((w, e)) } }
-        return found.sorted { $0.0 > $1.0 }.prefix(most).map(\.1)
+        var best: [(worth: Double, at: Int)] = []
+        for (n, k) in all.enumerated() {
+            let worth = k.worth + (k.url[k.start...].starts(with: first) ? 12 : 0)
+            // Most are not looked into, as there are better ones already.
+            if best.count == most, worth <= best[most - 1].worth { continue }
+            guard words.allSatisfy({ has(k.url, $0) || has(k.names, $0) }) else { continue }
+            best.insert((worth, n), at: best.firstIndex { $0.worth < worth } ?? best.count)
+            if best.count > most { best.removeLast() }
+        }
+        return best.map { all[$0.at].entry }
     }
 }

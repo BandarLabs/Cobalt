@@ -80,8 +80,8 @@ final class WireTests: XCTestCase {
     func testWhatIsTypedBecomesAnAddressOrASearch() {
         XCTAssertEqual(address(from: " example.com/a "), "https://example.com/a")
         XCTAssertEqual(address(from: "http://example.com"), "http://example.com")
-        XCTAssertEqual(address(from: "e ink & paper"), "https://duckduckgo.com/?q=e%20ink%20%26%20paper")
-        XCTAssertEqual(address(from: "file:///etc/passwd"), "https://duckduckgo.com/?q=file:///etc/passwd")
+        XCTAssertEqual(address(from: "e ink & paper"), Search.chosen.url(for: "e ink & paper"))
+        XCTAssertEqual(Search.duckduckgo.url(for: "e ink & paper"), "https://duckduckgo.com/?q=e%20ink%20%26%20paper")
         XCTAssertNil(address(from: "  "))
         for words in ["3.14", "what is node.js", "me@example.com", "javascript:alert(1)", "e.g."] {
             XCTAssertTrue(address(from: words)?.hasPrefix(Search.chosen.start) == true, words)

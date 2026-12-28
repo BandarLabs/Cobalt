@@ -90,7 +90,8 @@ struct Trail {
         return restored
     }
     /// The page has another address, or has made or taken a step of its own.
-    mutating func moved(_ url: String, at now: Int, of all: Int, top: Double) {
+    /// `passed` are the addresses of the steps between the last one and this.
+    mutating func moved(_ url: String, at now: Int, of all: Int, top: Double, passed: [String] = []) {
         guard stops.indices.contains(at), now >= 0, now <= all, pages > 0 else { return }
         let to = base + now
         if now != inner.at { stops[at].top = top }
@@ -99,8 +100,12 @@ struct Trail {
         let isKnown = stops.indices.contains(to) && stops[to].page == pages
         let isNew = now == all && now > inner.at && !(isKnown && stops[to].url == url && all == inner.all)
         if isNew || to >= stops.count {
-            stops = Array(stops.prefix(min(to, stops.count)))
-            while stops.count <= to { stops.append(Stop(url: url, page: pages)) }
+            let from = base + inner.at + 1
+            stops = Array(stops.prefix(min(to, from, stops.count)))
+            while stops.count <= to {
+                let n = stops.count - from
+                stops.append(Stop(url: passed.indices.contains(n) ? passed[n] : url, page: pages))
+            }
         }
         at = to
         stops[at].url = url

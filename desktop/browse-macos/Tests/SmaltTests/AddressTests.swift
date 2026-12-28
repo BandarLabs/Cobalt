@@ -25,15 +25,54 @@ final class AddressTests: XCTestCase {
         XCTAssertEqual(address(from: "3.14"), Search.chosen.url(for: "3.14"))
         XCTAssertNil(address(from: "  "))
     }
+    func testANameMayHaveAnythingBehindIt() {
+        XCTAssertEqual(address(from: "example.org/a?ref=user@host"), "https://example.org/a?ref=user@host")
+        XCTAssertEqual(address(from: "example.org?to=https://a.b/"), "https://example.org?to=https://a.b/")
+        XCTAssertEqual(address(from: "user@example.org/a"), Search.chosen.url(for: "user@example.org/a"))
+    }
+    func testWhatIsNoAddressIsNotSentToASearch() {
+        for t in ["https://", "http:///a", "view-source:https://", "https://?q", "file:///Users/me/a.pdf", "~/a.pdf", "/Users/me/my letter.txt"] { XCTAssertNil(address(from: t), t) }
+        XCTAssertNotNil(address(from: "/shrug"))
+    }
+    private func found(_ typed: String, _ history: [Entry], _ bookmarks: [Entry] = []) -> [String] {
+        Library.meant(by: typed, in: Library.Known.all(history, bookmarks)).map(\.url)
+    }
+    func testTheLikeliestOnesAreOfferedFirst() {
+        let now = Date()
+        func e(_ url: String, _ title: String = "", _ count: Int = 1, days: Double = 0) -> Entry { Entry(url: url, title: title, at: now - days * 86400, count: count) }
+        let all = [e("https://a.example/news"), e("https://www.news.example/", "Daily", 9, days: 2), e("https://b.example/x", "Old NEWS", 1, days: 90), e("https://c.example/École", "ÉCOLE")]
+        XCTAssertEqual(found("news", all), ["https://www.news.example/", "https://a.example/news", "https://b.example/x"])
+        XCTAssertEqual(found("example news", all).count, 3)
+        XCTAssertEqual(found("école", all), ["https://c.example/École"])
+        XCTAssertEqual(found("nowhere", all), [])
+        XCTAssertEqual(found("  ", all), [])
+        // One that is marked too is there once, by either of its names.
+        let mark = [e("https://b.example/x", "My favourite"), e("https://d.example/", "Other")]
+        XCTAssertEqual(found("favourite", all, mark), ["https://b.example/x"])
+        XCTAssertEqual(found("example/x", all, mark), ["https://b.example/x"])
+        XCTAssertEqual(found("d.ex", all, mark), ["https://d.example/"])
+        XCTAssertEqual(found("e", (0..<50).map { e("https://e\($0).example/") }).count, 7)
+    }
     /// Every letter asks, so it must be done well before the next one.
     func testALongHistoryIsSearchedWhileOneTypes() {
-        Library.history.all = (0..<20_000).map { Entry(url: "https://site\($0 % 900).example.com/page/\($0)", title: "Page \($0) of many", at: Date(), count: $0 % 7) }
-        Library.bookmarks.all = (0..<300).map { Entry(url: "https://site\($0).example.com/", title: "Mark", at: Date()) }
-        let from = Date()
-        XCTAssertEqual(Library.meant(by: "site1").count, 7)
-        let took = Date().timeIntervalSince(from)
-        print("  \(Int(took * 1000)) ms for 20000 pages")
-        XCTAssertLessThan(took, 1)
-        (Library.history.all, Library.bookmarks.all) = ([], [])
+        let history = (0..<20_000).map { Entry(url: "https://site\($0 % 900).example.com/page/\($0)", title: "Page \($0) of many", at: Date(), count: $0 % 7) }
+        let marks = (0..<300).map { Entry(url: "https://site\($0).example.com/", title: "Mark", at: Date()) }
+        func ms(_ what: () -> Void) -> Double {
+            let from = DispatchTime.now().uptimeNanoseconds
+            what()
+            return Double(DispatchTime.now().uptimeNanoseconds - from) / 1e6
+        }
+        var all: [Library.Known] = []
+        var line = String(format: "  taken apart in %.1f ms", ms { all = Library.Known.all(history, marks) })
+        for t in ["a", "e", "site1", "site4 page 904", "noresult"] {
+            let took = ms { _ = Library.meant(by: t, in: all) }
+            line += String(format: ", %@ %.2f", t, took)
+            XCTAssertLessThan(took, 500)
+        }
+        print(line)
+    }
+    func testNothingThatATestDoesIsWrittenIntoSomebodysLibrary() {
+        let own = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].path
+        XCTAssertFalse(Folder.base.path.hasPrefix(own))
     }
 }

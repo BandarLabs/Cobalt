@@ -48,6 +48,7 @@ final class SettingsWindow: NSWindowController {
     @objc private func changed() {
         Search.chosen = Search(rawValue: search.titleOfSelectedItem ?? "") ?? .duckduckgo
         UserDefaults.standard.set(restores.state == .on, forKey: "restoresTabs")
+        BrowserWindow.note()
         if (ads.state == .on) != Engine.leavesOutAds { Engine.leavesOutAds = ads.state == .on }
     }
     private func ask(_ what: String, _ more: String, _ yes: String, _ then: @escaping () -> Void) {
@@ -62,6 +63,7 @@ final class SettingsWindow: NSWindowController {
     @objc private func clearHistory() {
         ask("Clear all history?", "Bookmarks are kept.", "Clear") {
             Library.history.all = []
+            BrowserWindow.forgetClosed()
             NotificationCenter.default.post(name: Library.changed, object: nil)
         }
     }

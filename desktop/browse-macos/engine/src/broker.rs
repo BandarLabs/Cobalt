@@ -48,11 +48,17 @@ pub const LOUD: &str = ":loud";
 pub const WITHOUT_ADS: &str = ":without-ads";
 /// Whoever sits here has asked for less movement.
 pub const STILL: &str = ":still";
+/// And that nobody sees it yet.
+pub const HIDDEN: &str = ":hidden";
+/// Pairs of what a site keeps in one message, of which each is two fields.
+const PAIRS: usize = 1000;
 const DOCUMENT: u64 = u64::MAX;
+/// Stands for what was typed and is no address. No site can have this name.
+const NOWHERE: &str = "https://nowhere.invalid/";
 /// A page that takes more memory than this is ended, in megabytes.
 const MOST_MEMORY: u64 = 1536;
 /// What the scripts of one site may have kept, in bytes.
-const MOST_KEPT: usize = 5 << 20;
+const MOST_KEPT: usize = 2 * kobo_page::storage::QUOTA;
 /// Bytes for cookies beyond what a reader has for them.
 const MORE_COOKIES: usize = 4 << 20;
 /// Connections that one page may keep open. Those of its frames are among them.
@@ -126,6 +132,11 @@ struct Tab {
     /// Which page is in it, and which will be once it has come.
     page: Option<u64>,
     next: u64,
+    /// The page whose article is shown in its place. It goes on as it was when
+    /// the reader comes back to it.
+    behind: Option<u64>,
+    /// Nobody sees the window of this tab.
+    is_hidden: bool,
     /// `sessionStorage` by origin.
     session: Kept,
     wanted: VecDeque<Wanted>,
@@ -168,6 +179,9 @@ struct Flight {
     key: Option<Key>,
     /// It asks whether the answer that is kept is still the same.
     whether: bool,
+    /// It went out before everything that sites had left was cleared, so
+    /// nothing that comes with its answer is kept.
+    is_past: bool,
 }
 
 struct Broker {
@@ -190,6 +204,8 @@ struct Broker {
     loud: HashSet<String>,
     /// Where all this outlives the window, if it does.
     folder: Option<Folder>,
+    /// The cookies are not written yet as they are now.
+    owes_cookies: bool,
     /// The origins whose store is not written yet as it is now.
     unwritten: HashSet<String>,
     /// By page and what the page calls it.
@@ -250,6 +266,7 @@ pub fn run() {
         still: false,
         loud: HashSet::new(),
         folder,
+        owes_cookies: false,
         unwritten: HashSet::new(),
         lines: HashMap::new(),
         lost: HashMap::new(),
@@ -473,6 +490,26 @@ fn can_wait(r: &Request) -> bool {
     matches!(r.rank, Rank::Later | Rank::Picture)
 }
 
+/// What kind of answer a request takes if it says nothing of that itself.
+fn accepted(r: &Request) -> &str {
+    let own = r
+        .headers
+        .iter()
+        .find(|h| h.0.eq_ignore_ascii_case("accept"));
+    let is_picture = matches!(r.initiator, "img" | "css") && r.rank != Rank::Font;
+    own.map_or(if is_picture { PICTURES } else { "*/*" }, |h| &h.1)
+}
+/// A server that has the same thing in several kinds gives each request the one
+/// it takes, so what it gave is kept for requests that take the same.
+fn of_kind(mut key: Key, r: &Request) -> Key {
+    key.headers.push((":accept".into(), accepted(r).into()));
+    key
+}
+fn varies_by_kind(headers: &[(String, String)]) -> bool {
+    let vary = headers.iter().filter(|h| h.0.eq_ignore_ascii_case("vary"));
+    { vary.flat_map(|h| h.1.split(',')) }.any(|v| v.trim().eq_ignore_ascii_case("accept"))
+}
+
 /// Goes over a protected way, as this browser knows no other.
 fn protected(url: &str) -> Option<Url> {
     let url = Url::parse(url, None)?;
@@ -508,6 +545,12 @@ impl Broker {
                 self.tabs.entry(tab).or_default().has_tiles = m.get::<u8>(0) == 1;
                 self.pass(m);
             }
+            b'Q' => {
+                self.tabs.entry(tab).or_default().is_hidden = m.get::<u8>(0) == 1;
+                self.pass(m);
+            }
+            // Back from its article to the page itself.
+            b'|' => self.leaves_article(tab),
             b'x' => {
                 self.close(tab);
                 self.tabs.remove(&tab);
@@ -518,13 +561,14 @@ impl Broker {
             b'X' => {
                 let t = self.tabs.entry(tab).or_default();
                 t.next = 0;
-                t.wanted.clear();
-                let page = t.page;
-                let asked = self.flights.values().filter(|f| f.tab == tab);
-                let asked: Vec<u64> = { asked.map(|f| f.id) }.filter(|i| *i != DOCUMENT).collect();
+                // Those that nobody has sent for yet are waited for as well.
+                let mut asked: Vec<_> = { t.wanted.drain(..) }.map(|w| (w.page, w.id)).collect();
+                let out = self.flights.values();
+                let out = out.filter(|f| f.tab == tab && f.id != DOCUMENT && !f.request.report);
+                asked.extend(out.map(|f| (f.page, f.id)));
                 self.call_off(|f| f.tab == tab && !f.request.report);
-                if let Some((_, p)) = page.and_then(|p| self.pages.get(&p)) {
-                    for id in asked {
+                for (page, id) in asked {
+                    if let Some((_, p)) = self.pages.get(&page) {
                         let _ = p.to.send(Msg::new(b'X', tab).num(id).with("stopped"));
                     }
                 }
@@ -555,6 +599,14 @@ impl Broker {
                 self.fresh.clear();
                 for t in self.tabs.values_mut() {
                     t.session.clear();
+                }
+                // What is on its way was asked for with all that.
+                for f in self.flights.values_mut() {
+                    (f.is_past, f.key) = (true, None);
+                }
+                for (page, (tab, p)) in &self.pages {
+                    let _ =
+                        p.to.send(Msg::new(b'@', *tab).with(self.cookies_for(*page)));
                 }
             }
             _ => self.pass(m),
@@ -598,6 +650,7 @@ impl Broker {
             since: Instant::now(),
             key: None,
             whether: false,
+            is_past: false,
         });
     }
 
@@ -653,9 +706,7 @@ impl Broker {
         for (name, value) in purpose(&f.request, f.far) {
             add(name, value);
         }
-        let is_picture =
-            matches!(f.request.initiator, "img" | "css") && f.request.rank != Rank::Font;
-        add("Accept", if is_picture { PICTURES } else { "*/*" });
+        add("Accept", accepted(&f.request));
         add("Accept-Language", "en-US,en;q=0.5");
         let to = f.url.without_fragment();
         let cookies = self.jar.for_request(&to, &f.why);
@@ -671,6 +722,8 @@ impl Broker {
         for (name, value) in headers {
             m = m.with(name).with(value);
         }
+        // It goes with the cookies of now.
+        f.is_past = false;
         self.flights.insert(self.counter, f);
         let _ = self.net.send(m);
     }
@@ -681,20 +734,26 @@ impl Broker {
             self.unwritten.clear();
             return;
         };
-        if self.jar.take_changed() {
-            if let Err(why) = folder.keep_cookies(&self.jar) {
+        // What cannot be written now, on a full disk say, is tried again.
+        self.owes_cookies |= self.jar.take_changed();
+        if self.owes_cookies {
+            let done = folder.keep_cookies(&self.jar);
+            self.owes_cookies = done.is_err();
+            if let Err(why) = done {
                 eprintln!("cookies could not be written: {why}");
             }
         }
-        for origin in self.unwritten.drain() {
-            let done = match self.kept.get(&origin) {
-                Some(all) => folder.keep_store(&origin, all),
+        let kept = &self.kept;
+        self.unwritten.retain(|origin| {
+            let done = match kept.get(origin) {
+                Some(all) => folder.keep_store(origin, all),
                 None => Ok(()),
             };
-            if let Err(why) = done {
+            if let Err(why) = &done {
                 eprintln!("what a site keeps could not be written: {why}");
             }
-        }
+            done.is_err()
+        });
     }
 
     // ---- Connections that stay open ----
@@ -843,7 +902,7 @@ impl Broker {
             if f.id == DOCUMENT && why == "TooLarge" && f.request.method == "GET" {
                 // Too much for a page, so it is something to keep.
                 self.stays(f.tab, f.page);
-                self.save(f.tab, &f.url.href(), "", "");
+                self.save(f.tab, &f.url.href(), "", "whole");
             } else if f.id == DOCUMENT {
                 let said = match &*why {
                     "NotFound" => "There is no such site.".into(),
@@ -862,7 +921,9 @@ impl Broker {
             return self.more();
         }
         let (mut status, mut headers) = (m.get::<u16>(2), m.pairs(4));
-        self.jar.answered(&f.url.href(), &headers, &f.why);
+        if !f.is_past {
+            self.jar.answered(&f.url.href(), &headers, &f.why);
+        }
         let mut body = m.bytes(3).to_vec();
         if std::mem::take(&mut f.whether) {
             // Only this server was asked, and only once.
@@ -904,34 +965,8 @@ impl Broker {
                 }
                 return self.more();
             };
-            let r = &mut f.request;
-            if status == 303 || (r.method == "POST" && status < 303) {
-                r.method = "GET".into();
-                r.body = Default::default();
-                r.headers
-                    .retain(|h| !h.0.to_ascii_lowercase().starts_with("content-"));
-            }
-            let is_new = next.origin() != f.url.origin();
-            if is_new {
-                // It was meant for the site before.
-                r.headers
-                    .retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
-            }
-            for (name, value) in &mut r.headers {
-                // Whoever is asked now hears of the page before only which site
-                // it is from, and what another site has sent on does not count
-                // as asked for by the first.
-                if name.eq_ignore_ascii_case("referer") {
-                    let from = kobo_page::url::origin(value);
-                    if from != next.origin() {
-                        *value = format!("{from}/");
-                    }
-                } else if name.eq_ignore_ascii_case("origin") && is_new && *value != f.url.origin()
-                {
-                    *value = "null".into();
-                }
-            }
-            f.why = f.why.through(&f.url.href(), &r.method);
+            f.request.is_sent_on(status, &f.url, &next);
+            f.why = f.why.through(&f.url.href(), &f.request.method);
             f.url = next;
             return self.send(f);
         }
@@ -942,7 +977,10 @@ impl Broker {
             self.show(f.tab, f.page, &f.url.href(), status, m.bytes(3), headers);
         } else {
             // Where a server leads on may be somewhere else the next time.
-            if let Some(key) = f.key.take().filter(|_| f.hops == 0) {
+            if let Some(mut key) = f.key.take().filter(|_| f.hops == 0) {
+                if varies_by_kind(&headers) {
+                    key = of_kind(key, &f.request);
+                }
                 let answer = Answer {
                     status,
                     url: f.url.href(),
@@ -958,7 +996,7 @@ impl Broker {
                     .iter()
                     .any(|h| h.0.eq_ignore_ascii_case("set-cookie"))
                 {
-                    let _ = p.to.send(Msg::new(b'j', f.tab).with(own));
+                    let _ = p.to.send(Msg::new(b'@', f.tab).with(own));
                 }
                 let mut out = Msg::new(b'H', f.tab)
                     .num(f.id)
@@ -1038,10 +1076,19 @@ impl Broker {
             made = stand_in(&kind, url, body);
             made.as_bytes()
         };
-        self.close(tab);
+        // What is no address at all is shown as one that leads nowhere.
+        let (url, shown) = match kobo_web_document::Url::parse(url) {
+            Ok(_) => (url, url),
+            Err(_) => (NOWHERE, url),
+        };
         let Ok(document) = kobo_web_document::Url::parse(url) else {
             return;
         };
+        let is_article = headers.iter().any(|h| h.0 == READER);
+        match is_article {
+            true => self.sets_aside(tab),
+            false => self.close(tab),
+        }
         let (child, i, o) = match start("page", PAGE_RULES) {
             Ok(all) => all,
             Err(why) => {
@@ -1067,7 +1114,7 @@ impl Broker {
         let t = self.tabs.entry(tab).or_default();
         t.page = Some(page);
         let [w, h, scale] = t.size.clone();
-        let has_tiles = t.has_tiles;
+        let (has_tiles, is_hidden) = (t.has_tiles, t.is_hidden);
         let mut m = Msg::new(b'I', tab)
             .with(w)
             .with(h)
@@ -1087,10 +1134,12 @@ impl Broker {
         if self.still {
             m = m.with(STILL).with("1");
         }
-        let is_article = headers.iter().any(|h| h.0 == READER);
+        if is_hidden {
+            m = m.with(HIDDEN).with("1");
+        }
         tell(
             &Msg::new(b'D', tab)
-                .with(url)
+                .with(shown)
                 .num(status)
                 .num(u8::from(is_article)),
         );
@@ -1124,6 +1173,11 @@ impl Broker {
         };
         let tab = *tab;
         let is_own = |url: &str| p.owner.is_some() && Owner::at(url) == p.owner;
+        // One whose article is read instead does nothing that is seen.
+        let is_behind = self.tabs.get(&tab).is_some_and(|t| t.behind == Some(page));
+        if is_behind && matches!(m.kind, b'U' | b'~' | b'G' | b'a' | b'S') {
+            return;
+        }
         match m.kind {
             b'(' => self.connects(tab, page, &m),
             b'>' | b')' if self.lines.contains_key(&(page, m.get(0))) => {
@@ -1153,7 +1207,11 @@ impl Broker {
                 if let Some(url) = url {
                     t.asked += 1;
                     let key = Key::of(&p.origin, &r);
-                    if let Some(a) = key.and_then(|key| self.fresh.find(&key)) {
+                    let kept = key.and_then(|key| {
+                        let kind = of_kind(key.clone(), &r);
+                        self.fresh.find(&kind).or_else(|| self.fresh.find(&key))
+                    });
+                    if let Some(a) = kept {
                         t.fresh += 1;
                         let mut out = Msg::new(b'H', tab)
                             .num(id)
@@ -1261,11 +1319,23 @@ impl Broker {
                     }
                 };
                 if m.kind == b'Q' {
-                    let mut out = Msg::new(b'l', tab);
-                    for (k, v) in kept.get(&origin).into_iter().flatten().filter(|_| allowed) {
-                        out = out.with(&k[..]).with(&v[..]);
+                    // A message has room for so many fields, and a site may
+                    // keep more. The first says whether another one follows.
+                    let all = kept.get(&origin).filter(|_| allowed);
+                    let all: Vec<_> = all.into_iter().flatten().collect();
+                    let mut left = all.len();
+                    loop {
+                        let from = all.len() - left;
+                        left = left.saturating_sub(PAIRS);
+                        let mut out = Msg::new(b'l', tab).num(u8::from(left > 0));
+                        for (k, v) in &all[from..all.len() - left] {
+                            out = out.with(&k[..]).with(&v[..]);
+                        }
+                        let _ = p.to.send(out);
+                        if left == 0 {
+                            break;
+                        }
                     }
-                    let _ = p.to.send(out);
                 } else if allowed {
                     if !session {
                         self.unwritten.insert(origin.clone());
@@ -1275,7 +1345,8 @@ impl Broker {
                         2 => of.clear(),
                         3 => _ = of.remove(m.bytes(2)),
                         _ => {
-                            let old = of.get(m.bytes(2)).map_or(0, Vec::len);
+                            let old = of.get(m.bytes(2)).map(|v| v.len() + m.bytes(2).len());
+                            let old = old.unwrap_or(0);
                             let has: usize = of.iter().map(|(k, v)| k.len() + v.len()).sum();
                             let has = has - old;
                             if has + m.bytes(2).len() + m.bytes(3).len() <= MOST_KEPT {
@@ -1303,8 +1374,7 @@ impl Broker {
                     self.counter += 1;
                     let next = self.counter;
                     self.tabs.entry(tab).or_default().next = next;
-                    self.call_off(|f| f.tab == tab);
-                    tell(&Msg::new(b'N', tab).with(&*url).num(1));
+                    self.call_off(|f| f.tab == tab && f.id == DOCUMENT);
                     let head = vec![
                         ("content-type".into(), "text/html; charset=utf-8".into()),
                         (READER.into(), "1".into()),
@@ -1350,9 +1420,16 @@ impl Broker {
             let Some(w) = wanted else { return };
             let why = w.request.why();
             let front = self.pages.get(&w.page).map(|p| &*p.1.origin);
-            let key = front.and_then(|front| Key::of(front, &w.request));
-            let questions = key.as_ref().map(|key| self.fresh.questions(key));
-            let questions = questions.unwrap_or_default();
+            let mut key = front.and_then(|front| Key::of(front, &w.request));
+            let kind = key.clone().map(|key| of_kind(key, &w.request));
+            let mut questions = Vec::new();
+            for one in [kind, key.clone()].into_iter().flatten() {
+                questions = self.fresh.questions(&one);
+                if !questions.is_empty() {
+                    key = Some(one);
+                    break;
+                }
+            }
             let mut request = w.request;
             let whether = !questions.is_empty();
             let asked = questions
@@ -1371,6 +1448,7 @@ impl Broker {
                 since: Instant::now(),
                 key,
                 whether,
+                is_past: false,
             });
         }
     }
@@ -1416,12 +1494,57 @@ impl Broker {
             return;
         };
         t.wanted.clear();
-        let Some(page) = t.page.take() else { return };
+        for page in [t.page.take(), t.behind.take()].into_iter().flatten() {
+            self.end(page);
+        }
+    }
+    fn end(&mut self, page: u64) {
         if let Some((_, mut p)) = self.pages.remove(&page) {
             let _ = p.child.kill();
             let _ = p.child.wait();
         }
         self.left(page);
+    }
+    /// The page makes room for its article. It has to be there as it was, with
+    /// all that was written into it, when somebody has read that.
+    fn sets_aside(&mut self, tab: u32) {
+        let Some(t) = self.tabs.get_mut(&tab) else {
+            return;
+        };
+        let Some(page) = t.page.take() else { return };
+        if t.behind.is_some() {
+            return self.end(page);
+        }
+        t.behind = Some(page);
+        if let Some((_, p)) = self.pages.get(&page) {
+            let _ = p.to.send(Msg::new(b'Q', tab).num(1));
+        }
+    }
+    fn leaves_article(&mut self, tab: u32) {
+        let t = self.tabs.entry(tab).or_default();
+        let Some((page, article)) = t.behind.take().map(|p| (p, t.page.replace(p))) else {
+            return tell(&Msg::new(b'V', tab).with("reload"));
+        };
+        t.next = page;
+        let (size, is_hidden) = (t.size.clone(), t.is_hidden);
+        if let Some(article) = article {
+            self.end(article);
+        }
+        self.call_off(|f| f.tab == tab && f.id == DOCUMENT);
+        let Some((_, p)) = self.pages.get(&page) else {
+            return;
+        };
+        tell(&Msg::new(b'D', tab).with("").num(200).num(2));
+        let mut m = Msg::new(b'r', tab);
+        m.fields.extend(size.map(String::into_bytes));
+        for m in [
+            m,
+            // The window has none of its tiles any more.
+            Msg::new(b'h', tab).num(1),
+            Msg::new(b'Q', tab).num(u8::from(is_hidden)),
+        ] {
+            let _ = p.to.send(m);
+        }
     }
     /// A page is over. What it sent to tell somebody something still goes out.
     fn left(&mut self, page: u64) {
@@ -1448,6 +1571,9 @@ impl Broker {
                     .with("It ended without being asked to.")
                     .with("1"),
             );
+        }
+        if let Some(t) = self.tabs.get_mut(&tab).filter(|t| t.behind == Some(page)) {
+            t.behind = None;
         }
         self.left(page);
         self.more();
@@ -1566,34 +1692,9 @@ fn unescaped(text: &str) -> String {
 /// Those trust whoever can reach them. The network process looks closer; this
 /// is for what the window fetches.
 fn is_at_home(url: &Url) -> bool {
-    use kobo_page::url::Host;
-    match &url.host {
-        Some(Host::V4(n)) => {
-            let ip = std::net::Ipv4Addr::from(*n);
-            let [a, b, ..] = ip.octets();
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_broadcast()
-                || ip.is_multicast()
-                || a == 0
-                || (a == 100 && (64..128).contains(&b))
-        }
-        Some(Host::Domain(name)) => {
-            let name = name.trim_end_matches('.').to_ascii_lowercase();
-            let ends = [
-                ".local",
-                ".localhost",
-                ".lan",
-                ".home",
-                ".internal",
-                ".arpa",
-            ];
-            !name.contains('.') || ends.iter().any(|e| name.ends_with(e))
-        }
-        // No site that anybody reads has only a number of this kind.
-        _ => true,
-    }
+    url.host
+        .as_ref()
+        .is_none_or(kobo_page::url::Host::is_nearby)
 }
 /// What is shown of a file that is no page.
 fn stand_in(kind: &str, url: &str, body: &[u8]) -> String {
@@ -1666,6 +1767,7 @@ mod tests {
             still: false,
             loud: HashSet::new(),
             folder: None,
+            owes_cookies: false,
             unwritten: HashSet::new(),
             lines: HashMap::new(),
             lost: HashMap::new(),
@@ -1922,5 +2024,132 @@ mod tests {
         assert!(!shown.contains("<script>"));
         let shown = stand_in("image/png", "https://e.com/\"onerror=\"x", b"");
         assert!(!shown.contains("\"onerror"));
+    }
+
+    /// What the page of the first tab is told from now on.
+    fn told(b: &mut Broker) -> std::sync::mpsc::Receiver<Msg> {
+        let (to, hears) = channel();
+        b.pages.get_mut(&1).unwrap().1.to = to;
+        hears
+    }
+
+    #[test]
+    fn what_is_no_address_is_shown_as_such_and_leaves_a_tab_that_works() {
+        let (mut b, _net) = broker();
+        b.window(Msg::new(b'o', 1).with("https://"));
+        let page = b.tabs[&1].page.expect("there is one");
+        assert!(page != 1 && b.pages.contains_key(&page));
+        b.close(1);
+    }
+
+    #[test]
+    fn who_stops_a_page_ends_what_was_not_sent_for_yet_too() {
+        let (mut b, _net) = broker();
+        let hears = told(&mut b);
+        for id in 0..WITH_ONE_HOST as u64 + 1 {
+            let url = format!("https://files.example/{id}");
+            ask(&mut b, 1, id, &url, Rank::Usual);
+        }
+        assert_eq!(b.tabs[&1].wanted.len(), 1);
+        b.window(Msg::new(b'X', 1));
+        let ended = hears.try_iter().filter(|m| m.kind == b'X').count();
+        assert_eq!(ended, WITH_ONE_HOST + 1);
+    }
+
+    #[test]
+    fn a_site_gets_back_all_that_it_kept_however_much_that_is() {
+        for count in [0, 1, 1000, 2048, 2049, 5000_u32] {
+            let (mut b, _net) = broker();
+            let hears = told(&mut b);
+            let of = |kind| Msg::new(kind, 1).num(0).with("https://front.example");
+            for i in 0..count {
+                b.page(1, of(b'Y').with(i.to_be_bytes().to_vec()).with("ok"));
+            }
+            b.page(1, of(b'Q'));
+            let mut found = 0;
+            loop {
+                let m = hears.try_recv().expect("the last one says so");
+                let mut bytes = Vec::new();
+                m.send(&mut bytes).unwrap();
+                let m = Msg::read(&mut bytes.as_slice()).unwrap();
+                found += (m.fields.len() - 1) / 2;
+                if m.get::<u8>(0) == 0 {
+                    break;
+                }
+            }
+            assert_eq!(found, count as usize);
+        }
+    }
+
+    #[test]
+    fn an_answer_to_something_from_before_all_was_cleared_is_not_kept() {
+        let (mut b, net) = broker();
+        let hears = told(&mut b);
+        let url = "https://front.example/a.png";
+        ask(&mut b, 1, 7, url, Rank::Picture);
+        let number = sent(&net).0[0].0;
+        b.window(Msg::new(b'c', 0));
+        let m = Msg::new(b'H', 0).num(number).num(1).num(200).with("old");
+        let m = m.with("cache-control").with("max-age=600");
+        b.answer(m.with("set-cookie").with("a=1; Path=/"));
+        assert_eq!(hears.try_iter().filter(|m| m.kind == b'H').count(), 1);
+        ask(&mut b, 1, 8, url, Rank::Picture);
+        let again = net
+            .try_iter()
+            .find(|m| m.kind == b'R')
+            .expect("it is asked for");
+        assert!(!again.pairs(4).iter().any(|h| h.0 == "Cookie"));
+        // And from then on as ever.
+        let m = Msg::new(b'H', 0).num(again.get::<u64>(0)).num(1).num(200);
+        b.answer(m.with("new").with("cache-control").with("max-age=600"));
+        ask(&mut b, 1, 9, url, Rank::Picture);
+        assert_eq!(sent(&net).0.len(), 0);
+    }
+
+    #[test]
+    fn a_picture_is_no_answer_to_a_script_where_a_server_has_both() {
+        let (mut b, net) = broker();
+        let _hears = told(&mut b);
+        let mut r = Request::by_hand("https://files.example/current");
+        r.step = Step::No;
+        let mut asks = |b: &mut Broker, id: u64, by| {
+            r.initiator = by;
+            b.page(1, write_request(Msg::new(b'R', 0).num(id), &r));
+            sent(&net).0.first().map(|s| s.0)
+        };
+        let answers = |b: &mut Broker, number: u64| {
+            let m = Msg::new(b'H', 0).num(number).num(1).num(200).with("x");
+            let m = m.with("cache-control").with("max-age=600");
+            b.answer(m.with("vary").with("Accept-Encoding, accept"));
+        };
+        let first = asks(&mut b, 1, "img").expect("it is not here yet");
+        answers(&mut b, first);
+        let other = asks(&mut b, 2, "fetch").expect("it is another one");
+        answers(&mut b, other);
+        assert_eq!(asks(&mut b, 3, "img"), None);
+        assert_eq!(asks(&mut b, 4, "fetch"), None);
+    }
+
+    #[test]
+    fn a_page_is_still_there_when_somebody_has_read_its_article() {
+        let (mut b, _net) = broker();
+        let hears = told(&mut b);
+        let url = "https://front.example/";
+        b.page(1, Msg::new(b'~', 1).num(1).with("<p>text").with(url));
+        let article = b.tabs[&1].page.unwrap();
+        assert_eq!((b.tabs[&1].behind, b.pages.len()), (Some(1), 3));
+        assert!(article != 1);
+        // Meanwhile it leads nobody away.
+        b.page(1, Msg::new(b'G', 1).with("").with(""));
+        assert_eq!(b.tabs[&1].page, Some(article));
+        b.window(Msg::new(b'|', 1));
+        assert_eq!((b.tabs[&1].page, b.tabs[&1].behind), (Some(1), None));
+        assert!(!b.pages.contains_key(&article));
+        let kinds: Vec<u8> = hears.try_iter().map(|m| m.kind).collect();
+        assert_eq!(kinds, b"QrhQ");
+        // Another page ends both.
+        b.page(1, Msg::new(b'~', 1).num(1).with("<p>text").with(url));
+        b.close(1);
+        assert_eq!(b.pages.len(), 1);
     }
 }

@@ -69,8 +69,10 @@ struct Desk {
     ui: VecDeque<Msg>,
     open: HashSet<u64>,
     jar: Jar,
-    /// The answer to what was asked of the broker last.
+    /// The answer to what was asked of the reader last.
     reply: Option<Msg>,
+    /// What the site keeps, as it comes from the broker.
+    parts: VecDeque<Msg>,
     asked: usize,
     failed: Vec<String>,
 }
@@ -112,8 +114,9 @@ impl Desk {
             OVER => std::process::exit(0),
             // It has done what it is for: nobody waits any more.
             READY => {}
-            b'j' => self.jar = Jar::read(&m.text(0)),
-            b'l' | b'z' => self.reply = Some(m),
+            b'@' => self.jar = Jar::read(&m.text(0)),
+            b'z' => self.reply = Some(m),
+            b'l' => self.parts.push_back(m),
             _ => self.ui.push_back(m),
         }
     }
@@ -210,16 +213,23 @@ impl Shell for Outside {
         say(&Msg::new(b'J', 0).with(url).with(line));
     }
     fn stored(&mut self, session: bool, origin: &str) -> Vec<(Text, Text)> {
-        say(&Msg::new(b'Q', 0).num(u8::from(session)).with(origin));
         let mut desk = self.0.borrow_mut();
-        desk.reply = None;
-        let start = Instant::now();
-        while desk.reply.is_none() && start.elapsed() < Duration::from_secs(5) {
-            desk.wait(Duration::from_millis(100));
+        desk.look();
+        desk.parts.clear();
+        say(&Msg::new(b'Q', 0).num(u8::from(session)).with(origin));
+        let (start, mut all) = (Instant::now(), Vec::new());
+        while start.elapsed() < Duration::from_secs(5) {
+            let Some(m) = desk.parts.pop_front() else {
+                desk.wait(Duration::from_millis(100));
+                continue;
+            };
+            let pairs = m.fields.get(1..).unwrap_or(&[]).chunks_exact(2);
+            all.extend(pairs.map(|p| (units(&p[0]), units(&p[1]))));
+            if m.get::<u8>(0) == 0 {
+                break;
+            }
         }
-        let m = desk.reply.take().unwrap_or_default();
-        let all = m.fields.chunks_exact(2);
-        all.map(|p| (units(&p[0]), units(&p[1]))).collect()
+        all
     }
     fn store(&mut self, session: bool, origin: &str, key: Option<&Text>, value: Option<&Text>) {
         let mut m = Msg::new(b'Y', 0).num(u8::from(session)).with(origin);
@@ -350,7 +360,8 @@ pub fn run() {
 fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
     let Ok(first) = from.recv() else { return };
     let begun = Instant::now();
-    crate::haste::is_looked_at(true);
+    let is_hidden = first.pairs(7).iter().any(|h| h.0 == crate::broker::HIDDEN);
+    crate::haste::is_looked_at(!is_hidden);
     let (w, h, scale): (u32, u32, f64) = (first.get(0), first.get(1), first.get(2));
     let (w, h) = (w.clamp(200, 6000), h.clamp(200, 6000));
     let scale = if scale > 0.2 { scale.min(4.0) } else { 2.0 };
@@ -361,6 +372,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         open: HashSet::new(),
         jar: Jar::read(&first.text(6)),
         reply: None,
+        parts: VecDeque::new(),
         asked: 0,
         failed: Vec::new(),
     }));
@@ -418,6 +430,10 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
     painter.set_room(SCALED);
     if headers.iter().any(|h| h.0 == crate::broker::LOUD) {
         kobo_page::sound::trust(&mut p.vm);
+    }
+    if is_hidden {
+        // Before its scripts begin, which may not play or move then.
+        let _ = kobo_page::ui::set_hidden(&mut p.vm, true);
     }
     if let Some((_, kind)) = headers
         .iter()
@@ -798,7 +814,15 @@ impl View {
         };
         let url = url.unwrap_or_else(|| self.address.clone());
         if url != self.address || (at, all) != self.steps {
-            say(&Msg::new(b'U', 0).with(&*url).num(at).num(all));
+            let mut m = Msg::new(b'U', 0).with(&*url).num(at).num(all);
+            // Several steps may have been made since the last look.
+            let from = self.steps.0 + 1;
+            if at > from {
+                let act = |vm: &mut kobo_js::Vm| Ok(kobo_page::location::passed(vm, from, at));
+                let passed = self.p.act(act).unwrap_or_default();
+                m = passed.into_iter().fold(m, Msg::with);
+            }
+            say(&m);
             (self.address, self.steps) = (url, (at, all));
         }
     }
@@ -1027,4 +1051,25 @@ fn mark_around(vm: &mut kobo_js::Vm, at: (f64, f64), all: bool) {
 fn under(vm: &mut kobo_js::Vm, at: (f64, f64)) -> Option<kobo_dom::NodeId> {
     let doc = kobo_page::page::page(vm).doc();
     kobo_page::geometry::under(vm, doc, at).first().copied()
+}
+
+#[cfg(test)]
+#[test]
+fn a_file_that_was_chosen_reaches_the_form_and_not_the_cookies() {
+    let mut desk = Desk {
+        from: std::sync::mpsc::channel().1,
+        came: VecDeque::new(),
+        ui: VecDeque::new(),
+        open: HashSet::new(),
+        jar: Jar::new(),
+        reply: None,
+        parts: VecDeque::new(),
+        asked: 0,
+        failed: Vec::new(),
+    };
+    let file = Msg::new(b'j', 1).num(3).with("a.txt").with("text/plain");
+    desk.take(file.num(0).with("hello"));
+    assert_eq!(desk.ui.len(), 1);
+    desk.take(Msg::new(b'@', 1).with(""));
+    assert_eq!(desk.ui.len(), 1);
 }

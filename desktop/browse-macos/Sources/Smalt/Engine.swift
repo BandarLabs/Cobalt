@@ -11,6 +11,10 @@ enum News {
 enum Folder {
     static let base: URL = {
         if let named = ProcessInfo.processInfo.environment["SMALT_DATA"] { return URL(fileURLWithPath: named, isDirectory: true) }
+        // Tests fill the history with nonsense, which is not to become anybody's.
+        if NSClassFromString("XCTestCase") != nil {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("smalt-tests-\(getpid())", isDirectory: true)
+        }
         let all = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return all.appendingPathComponent("Smalt", isDirectory: true)
     }()
@@ -36,6 +40,8 @@ final class Engine {
     }
 
     let isPrivate: Bool
+    /// Counts its processes. A new one knows nothing of the tabs there are.
+    private(set) var starts = 0
     private var process: Process?
     private var input: FileHandle?
     private var listeners: [UInt32: (News) -> Void] = [:]
@@ -76,8 +82,9 @@ final class Engine {
     static func forgetAll() { for e in [shared, hidden] where e?.process != nil || e === shared { e?.clearCookies() } }
     static func endAll() { for e in [shared, hidden] { e?.end() } }
 
+    func wakes() { if process == nil { start() } }
     func send(_ m: Msg) {
-        if process == nil { start() }
+        wakes()
         guard let input else { return }
         let bytes = m.bytes
         // Not on the main thread, which would stand still with the broker.
@@ -106,6 +113,7 @@ final class Engine {
             return tellAll("The page engine could not be started: \(error.localizedDescription)")
         }
         (process, input) = (p, i.fileHandleForWriting)
+        starts += 1
         if !isPrivate, !Library.loud.all.isEmpty { send(Msg("l", 0, Library.loud.all)) }
         if !Self.leavesOutAds { send(Msg("b", 0, ["0"])) }
         tellMovement()

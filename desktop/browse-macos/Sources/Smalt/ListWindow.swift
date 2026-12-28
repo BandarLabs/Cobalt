@@ -47,18 +47,25 @@ final class ListWindow: NSWindowController, NSTableViewDataSource, NSTableViewDe
             scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 10), scroll.bottomAnchor.constraint(equalTo: v.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: v.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: v.trailingAnchor),
         ])
-        NotificationCenter.default.addObserver(forName: Library.changed, object: nil, queue: .main) { [weak self] _ in self?.read() }
+        for name in [Library.changed, Library.grew] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                if self?.window?.isVisible == true { self?.read() }
+            }
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
     private func read() {
+        let chosen = Set(table.selectedRowIndexes.filter(shown.indices.contains).map { shown[$0].url })
         let all = what == .history ? Library.history.all : Library.bookmarks.all
         let words = search.stringValue.lowercased().split(separator: " ")
         shown = words.isEmpty ? all : all.filter { e in
             let text = (e.title + " " + e.url).lowercased()
             return words.allSatisfy { text.contains($0) }
         }
+        // The same ones stay chosen, wherever they are now.
         table.reloadData()
+        table.selectRowIndexes(IndexSet(shown.indices.filter { chosen.contains(shown[$0].url) }), byExtendingSelection: false)
     }
     func controlTextDidChange(_: Notification) { read() }
     @objc private func open() {

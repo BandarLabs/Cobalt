@@ -51,14 +51,16 @@ final class PageView: NSView, NSTextInputClient {
         scroll.documentView = sheet
         addSubview(scroll)
         for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: scroll.contentView, queue: nil) { [weak self] n in
+            watches.append(NotificationCenter.default.addObserver(forName: name, object: scroll.contentView, queue: nil) { [weak self] n in
                 n.name == NSView.boundsDidChangeNotification ? self?.moved() : self?.sized()
-            }
+            })
         }
         scroll.contentView.postsBoundsChangedNotifications = true
         scroll.contentView.postsFrameChangedNotifications = true
         registerForDraggedTypes([.fileURL, .URL])
     }
+    private var watches: [NSObjectProtocol] = []
+    deinit { watches.forEach(NotificationCenter.default.removeObserver) }
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
@@ -71,11 +73,13 @@ final class PageView: NSView, NSTextInputClient {
     // ---- What the page sends ----
 
     /// Another page has come. What is there stays until that one is painted.
-    func isOther(from top: Double? = nil) {
+    ///
+    /// The films of a page that comes back later are kept.
+    func isOther(from top: Double? = nil, keeps: Bool = false) {
         isPast = true
         back = top.flatMap { $0 > 0 ? ($0, CACurrentMediaTime() + 6) : nil }
         next = []
-        films.stop()
+        if !keeps { films.stop() }
         marked = ""
         tellSize()
     }

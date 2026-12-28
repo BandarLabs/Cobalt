@@ -29,6 +29,15 @@ final class TrailTests: XCTestCase {
         XCTAssertEqual([t.here?.url, t.canGoBack ? "back" : "", t.canGoForward ? "on" : ""], ["a", "", "on"])
         XCTAssertEqual(urls(t).count, 4)
     }
+    func testStepsThatWereMadeAtOnceEachHaveTheirOwnAddress() {
+        var t = trail("a")
+        t.moved("a3", at: 3, of: 3, top: 0, passed: ["a1", "a2"])
+        XCTAssertEqual(urls(t), ["a", "a1", "a2", "a3"])
+        t.moved("a1", at: 1, of: 3, top: 0)
+        // Three new ones from the first on end the two that lay ahead.
+        t.moved("c", at: 4, of: 4, top: 0, passed: ["x", "b"])
+        XCTAssertEqual(urls(t), ["a", "a1", "x", "b", "c"])
+    }
     func testAStepOfAPageEndsWhatLayAhead() {
         var t = trail("a", "b")
         _ = t.step(-1)

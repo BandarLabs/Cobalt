@@ -9,6 +9,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     /// What was closed last, the latest at the end.
     private static var closed: [String] = []
     static var canReopen: Bool { !closed.isEmpty }
+    static func forgetClosed() { closed = [] }
 
     let engine: Engine
     private var tab: UInt32 = 0
@@ -25,6 +26,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     private var isLoading = false
     /// What is shown is only the article of the page.
     private var isArticle = false
+    /// How far down the page itself is meanwhile.
+    private var pageTop = 0.0
+    /// Which process of the engine knows of this tab.
+    private var told = 0
+    /// Counts the pages, so that an answer goes only to the one that asked.
+    private var arrivals = 0
+    /// Somebody wanted the page that is on its way.
+    private var isWanted = false, wentAt = 0.0
+    private var watches: [NSObjectProtocol] = []
     /// A tab of an earlier window, which is loaded when it is looked at.
     private var isAsleep = false
     /// Who waits for the next picture of the page, or its next answer.
@@ -45,6 +55,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         if !behind {
             b.showWindow(nil)
             b.window?.makeKeyAndOrderFront(nil)
+        }
+        if behind {
+            b.page.isInFront = false
+            b.page.send("Q", ["1"])
         }
         if let url {
             b.go(url, ticket)
@@ -79,6 +93,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     }
     /// Notes which tabs there are, for the next start.
     static func note() {
+        guard SettingsWindow.restoresTabs else {
+            if !Library.windows.all.isEmpty { Library.windows.all = [] }
+            return
+        }
         var seen: Set<ObjectIdentifier> = [], all: [Tabs] = []
         for b in open where !b.engine.isPrivate {
             guard let w = b.window, !seen.contains(ObjectIdentifier(w)) else { continue }
@@ -105,7 +123,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             }
         }
         page.send = { [tab, engine] kind, fields in engine.send(Msg(kind, tab, fields)) }
-        page.send("h", ["1"])
+        tellsEngine()
         page.canStep = { [weak self] by in by < 0 ? self?.trail.canGoBack == true : self?.trail.canGoForward == true }
         page.step = { [weak self] in self?.step($0) }
         page.filmsChanged = { [weak self] in
@@ -206,7 +224,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             self.showAddress()
         }
         for name in [Library.changed, Downloads.changed] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.update() }
+            watches.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.update() })
         }
     }
     private func lay(_ bar: NSStackView, _ all: [NSView]) {
@@ -222,7 +240,19 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
 
     func go(_ url: String, _ ticket: String? = nil) {
         isAsleep = false
+        wentAt = CACurrentMediaTime()
+        tellsEngine()
         engine.send(Msg("o", tab, ticket.map { [url, $0] } ?? [url]))
+    }
+    /// What the engine has to know of this tab before it opens anything. It is
+    /// told again when it had to be started again.
+    private func tellsEngine() {
+        engine.wakes()
+        guard told != engine.starts else { return }
+        told = engine.starts
+        page.send("h", ["1"])
+        page.tellSize()
+        page.send("Q", [page.isInFront ? "0" : "1"])
     }
     private func take(_ way: Trail.Way?) {
         switch way {
@@ -232,8 +262,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         }
     }
     func step(_ by: Int) {
+        let way = trail.step(by)
+        // Its own steps are made by the page itself, and not by its article.
+        if case .within = way, isArticle { engine.send(Msg("|", tab)) }
         page.films.stop()
-        take(trail.step(by))
+        take(way)
     }
     @objc func goBack(_: Any?) { step(-1) }
     @objc func goForward(_: Any?) { step(1) }
@@ -254,7 +287,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     }
     /// Only the article of the page, as Browse on the Kobo finds it, or the whole page again.
     @objc func readerMode(_: Any?) {
-        if isArticle { return reloadPage(nil) }
+        if isArticle { return engine.send(Msg("|", tab)) }
         if let url = trail.here?.url { page.send("~", [url]) }
     }
     @objc func bookmarkPage(_: Any?) {
@@ -288,18 +321,20 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             return
         case "N":
             isLoading = true
+            isWanted = isMeant || CACurrentMediaTime() - wentAt < 6
             trail.begins(m.text(0), replaces: m.text(1) == "1")
             say("Opening \(Library.host(m.text(0)))")
         case "D":
-            isArticle = m.text(2) == "1"
-            arrived(m.text(0), m.number(1))
+            arrivals += 1
+            if m.number(2) > 0 { reads(m.text(2) == "1") } else { arrived(m.text(0), m.number(1)) }
         case "~": say(m.text(1))
         case "U":
-            trail.moved(m.text(0), at: Int(m.number(1)), of: Int(m.number(2)), top: page.top)
+            trail.moved(m.text(0), at: Int(m.number(1)), of: Int(m.number(2)), top: page.top, passed: (3..<max(3, m.fields.count)).map(m.text))
             showAddress()
             if !engine.isPrivate, let url = trail.here?.url { Library.visited(url) }
             Self.note()
         case "T":
+            if isArticle { return }
             trail.named(m.text(0))
             named(m.text(0))
             if !engine.isPrivate, let url = trail.here?.url { Library.named(url, m.text(0)) }
@@ -309,7 +344,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         case "I":
             guard m.fields.count == 3, let i = image(rgb: m.fields[2], Int(m.number(0)), Int(m.number(1)), alpha: true) else { return }
             icon = NSImage(cgImage: i, size: NSSize(width: 16, height: 16))
-            Library.icons[Library.host(trail.here?.url ?? "")] = icon
+            if !engine.isPrivate { Library.icons[Library.host(trail.here?.url ?? "")] = icon }
             showTab()
         case "O": choose(m)
         case "z": pick(m)
@@ -325,14 +360,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         case "!":
             guard isMeant else { return }
             if m.text(0) == "print" { printPage(nil) } else if trail.stops.count == 1 { window?.performClose(nil) }
-        case "F":
+        // A picture of the page has the same letter, and more in it.
+        case "F" where m.fields.count == 1:
             if m.text(0) != "1" { fill(false, byPage: true) } else if window?.isKeyWindow == true || isChecked { fill(true) } else { page.send("F", []) }
         case "P":
             guard isMeant else { return say("A window that this page wanted to open was held back") }
             BrowserWindow.show(m.text(1), beside: window, behind: m.text(2) == "behind", private: engine.isPrivate, ticket: m.text(0))
         case "W": fetch(m)
         case "w":
-            Downloads.shared.keep(m.fields.count > 3 ? m.fields[3] : Data(), Downloads.named(m.text(1), m.text(2)), m.text(0))
+            Downloads.shared.keep(m.fields.count > 3 ? m.fields[3] : Data(), Downloads.named(m.text(1), m.text(2)), m.text(0), private: engine.isPrivate)
             isLoading = false
             say("")
             showDownloads(nil)
@@ -400,9 +436,28 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             if !byPage { page.send("F", []) }
         }
     }
+    /// The article of the page takes its place, or the page is back as it was.
+    /// Either way it is the same stop.
+    private func reads(_ article: Bool) {
+        fill(false, byPage: true)
+        if article {
+            pageTop = page.top
+            page.films.setAside()
+        }
+        isArticle = article
+        if !findBar.isHidden { endFind(nil) }
+        page.isOther(from: article ? nil : pageTop, keeps: true)
+        if !article { page.films.takeBack() }
+        isLoading = article && isLoading
+        if !isLoading { say("") }
+    }
     private func arrived(_ url: String, _ status: Double) {
         fill(false, byPage: true)
-        let top = trail.arrived(url, leaving: page.top)
+        let top = trail.arrived(url, leaving: isArticle ? pageTop : page.top)
+        isArticle = false
+        // It was reloaded in another way than by its button.
+        if let hasStopped, window?.attachedSheet === hasStopped { window?.endSheet(hasStopped, returnCode: .alertSecondButtonReturn) }
+        hasStopped = nil
         icon = Library.icons[Library.host(url)]
         named("")
         if let z = Library.zooms.all[Library.host(url)], !engine.isPrivate { page.zoom = z } else if page.zoom != 1 { page.zoom = 1 }
@@ -443,6 +498,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         if field.currentEditor() == nil { field.stringValue = trail.here?.url ?? "" }
     }
     private var lastStop = Date.distantPast
+    private weak var hasStopped: NSWindow?
     private func say(_ what: String) {
         let what = isLoading && what.isEmpty ? status.stringValue.trimmingCharacters(in: .whitespaces) : what
         status.stringValue = what.isEmpty ? "" : " \(what) "
@@ -460,12 +516,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         (a.messageText, a.informativeText) = ("This page has stopped", String(why.prefix(600)))
         a.addButton(withTitle: "Reload")
         a.addButton(withTitle: "Close")
+        hasStopped = a.window
         a.asks(window) { [weak self] in if $0 == .alertFirstButtonReturn { self?.reloadPage(nil) } }
     }
     /// The page stands still until it has an answer.
     private func ask(_ m: Msg) {
         guard let window else { return }
-        let kind = m.text(0)
+        let kind = m.text(0), asked = arrivals
         let a = NSAlert()
         a.messageText = "\(Library.host(trail.here?.url ?? "")) says"
         a.informativeText = String(m.text(1).prefix(2000))
@@ -478,7 +535,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             a.window.initialFirstResponder = text
         }
         a.asks(window) { [weak self] in
-            if kind != "alert" { self?.page.send("z", [$0 == .alertFirstButtonReturn ? "1" : "0", text.stringValue]) }
+            if kind != "alert", self?.arrivals == asked { self?.page.send("z", [$0 == .alertFirstButtonReturn ? "1" : "0", text.stringValue]) }
         }
     }
     private func openElsewhere(_ url: String) {
@@ -513,8 +570,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     @objc private func chosen(_ item: NSMenuItem) { if let node = item.representedObject as? String { page.send("p", [node]) } }
 
     private func pick(_ m: Msg) {
-        let (node, what, value) = (m.text(0), m.text(1), m.text(2))
-        if what == "file" { return pickFiles(node, m.text(3) == "1") }
+        let (node, what, value) = (m.text(0), m.text(1), m.text(2)), asked = arrivals
+        if what == "file" { return pickFiles(node, m.text(3) == "1", asked) }
         guard let window else { return }
         let a = NSAlert()
         a.messageText = m.text(5).isEmpty ? (what == "color" ? "Choose a Color" : "Choose a Date") : m.text(5)
@@ -544,34 +601,45 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         }
         a.asks(window) { [weak self] in
             NSColorPanel.shared.orderOut(nil)
+            guard self?.arrivals == asked else { return }
             if $0 == .alertFirstButtonReturn { self?.page.send("J", [node, read()]) }
             if $0 == .alertThirdButtonReturn { self?.page.send("J", [node, ""]) }
         }
     }
-    private func pickFiles(_ node: String, _ several: Bool) {
+    private func pickFiles(_ node: String, _ several: Bool, _ asked: Int) {
         guard let window else { return }
         let p = NSOpenPanel()
         p.allowsMultipleSelection = several
         p.preventsApplicationTerminationWhenModal = false
         p.beginSheetModal(for: window) { [weak self] in
             guard $0 == .OK, let self else { return }
-            var m = Msg("j", self.tab, [node]), size = 0
-            for url in p.urls {
-                guard let data = try? Data(contentsOf: url) else { continue }
-                size += data.count
-                let kind = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                let at = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
-                m.fields += [Data(url.lastPathComponent.utf8), Data(kind.utf8), Data("\(Int(at.timeIntervalSince1970 * 1000))".utf8), data]
+            let urls = p.urls, tab = self.tab
+            // Looked at before they are read, and not while the window waits.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let size = urls.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+                var m = Msg("j", tab, [node])
+                if size <= Self.mostPicked {
+                    for url in urls {
+                        guard let data = try? Data(contentsOf: url) else { continue }
+                        let kind = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                        let at = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+                        m.fields += [Data(url.lastPathComponent.utf8), Data(kind.utf8), Data("\(Int(at.timeIntervalSince1970 * 1000))".utf8), data]
+                    }
+                }
+                DispatchQueue.main.async {
+                    guard let self, self.arrivals == asked else { return }
+                    guard size <= Self.mostPicked, m.fields.reduce(0, { $0 + $1.count }) <= Self.mostPicked + 1 << 20 else {
+                        let a = NSAlert()
+                        a.messageText = "These files are too large"
+                        a.informativeText = "Smalt can hand a page up to 40 MB at once."
+                        return a.asks(window)
+                    }
+                    self.engine.send(m)
+                }
             }
-            guard size < 40 << 20 else {
-                let a = NSAlert()
-                a.messageText = "These files are too large"
-                a.informativeText = "Smalt can hand a page up to 40 MB at once."
-                return a.asks(window)
-            }
-            self.engine.send(m)
         }
     }
+    private static let mostPicked = 40 << 20
 
     // ---- The right button ----
 
@@ -673,14 +741,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     private func fetch(_ m: Msg) {
         let how = m.text(4)
         if let into = pieces.removeValue(forKey: how) {
-            return Downloads.shared.fetch(m.text(0), m.text(1), cookies: m.text(2), agent: m.text(3), into: into)
+            return Downloads.shared.fetch(m.text(0), m.text(1), cookies: m.text(2), agent: m.text(3), private: engine.isPrivate, into: into)
         }
         // A page that saves one file after another has to be asked for it.
-        guard isMeant else { return say("A file that this page wanted to save was held back") }
-        Downloads.shared.fetch(m.text(0), m.text(1), cookies: m.text(2), agent: m.text(3))
+        // One that is too large for a page was asked for as a page.
+        guard isMeant || (how == "whole" && isWanted) else { return say("A file that this page wanted to save was held back") }
+        Downloads.shared.fetch(m.text(0), m.text(1), cookies: m.text(2), agent: m.text(3), private: engine.isPrivate)
         showDownloads(nil)
     }
-    private lazy var downloads: NSPopover = popover(DownloadsView())
+    private lazy var downloads: NSPopover = popover(DownloadsView(private: engine.isPrivate))
     private func popover(_ v: NSViewController) -> NSPopover {
         let p = NSPopover()
         (p.contentViewController, p.behavior) = (v, .transient)
@@ -795,7 +864,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         let isMarked = Library.isMarked(trail.here?.url ?? "")
         star.image = NSImage(systemSymbolName: isMarked ? "star.fill" : "star", accessibilityDescription: "Bookmark")
         (star.isEnabled, report.isEnabled) = (has, has)
-        saved.contentTintColor = Downloads.shared.isBusy ? .controlAccentColor : nil
+        saved.contentTintColor = Downloads.shared.isBusy(private: engine.isPrivate) ? .controlAccentColor : nil
     }
     func validateMenuItem(_ i: NSMenuItem) -> Bool {
         switch i.action {
@@ -828,6 +897,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         engine.close(tab)
         if !engine.isPrivate, let url = trail.here?.url { Self.closed = Self.closed.suffix(30) + [url] }
         Self.open.removeAll { $0 === self }
+        watches.forEach(NotificationCenter.default.removeObserver)
+        watches = []
+        // Nobody can see their list any more.
+        if engine.isPrivate, !Self.open.contains(where: \.engine.isPrivate) { Downloads.shared.forget(private: true, all: true) }
         if !App.isEnding { DispatchQueue.main.async { Self.note() } }
     }
     private static let all: [NSToolbarItem.Identifier] = ["steps", "reload", "address", "star", "saved", "report"].map { .init($0) }
