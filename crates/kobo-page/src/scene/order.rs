@@ -868,24 +868,74 @@ impl Painter<'_, '_> {
             }
         }
     }
+    /// Leaves a hole for a canvas that the window shows.
+    #[cfg(feature = "gl")]
+    fn is_put(&mut self, n: NodeId, room: Shape) -> bool {
+        let r = room.rect;
+        if !crate::webgl::is_here(self.vm, n) || self.is_coarse(n) {
+            return false;
+        }
+        // One that is seen through gets a sheet of its own, which has no hole
+        // that would give it a shape. So nothing can be around it that cuts
+        // some of it off, or does something else to what is in it.
+        let holds = |s: &Shape| {
+            let ends = |r: &Rect| [r.at[0] + r.size[0], r.at[1] + r.size[1]];
+            let ([l, t], [right, bottom], [x, y]) = (s.rect.at, ends(&s.rect), ends(&r));
+            let is_in = l <= r.at[0] && t <= r.at[1] && x <= right && y <= bottom;
+            is_in && s.radii == [[0.0; 2]; 4]
+        };
+        let mut open = vec![holds(&room)];
+        for i in &self.out().items {
+            match i {
+                Item::Push(l) => open.push(
+                    l.is_only_a_frame() && l.stick.is_none() && l.clip.as_ref().is_none_or(holds),
+                ),
+                Item::Pop => _ = open.pop(),
+                _ => {}
+            }
+        }
+        let is_free = self.depth == 0 && open.iter().all(|is| *is);
+        let Some(is_whole) = crate::webgl::puts(self.vm, n, is_free) else {
+            return false;
+        };
+        let color = if is_whole {
+            crate::film::DARK
+        } else {
+            kobo_paint::scene::Color([0; 4])
+        };
+        self.keep_whole(r);
+        self.push(Item::Fill {
+            shape: room,
+            brush: Brush::Film(n.raw(), color),
+        });
+        true
+    }
+    /// Whether a picture that is drawn larger is to have sharp edges.
+    fn is_coarse(&mut self, n: NodeId) -> bool {
+        let k = (n, 0);
+        cascade::names(self.vm, k).has(skin::id(P::ImageRendering))
+            && matches!(
+                &*get(self.vm, k, P::ImageRendering),
+                "pixelated" | "crisp-edges"
+            )
+    }
     /// What a script has drawn on a canvas.
     fn sketch(&mut self, n: NodeId, room: Shape) {
+        #[cfg(feature = "gl")]
+        if self.is_put(n, room) {
+            return;
+        }
         let Some(image) = crate::canvas::pixels::shown(self.vm, n) else {
             return;
         };
         self.keep_whole(room.rect);
-        let k = (n, 0);
-        let coarse = cascade::names(self.vm, k).has(skin::id(P::ImageRendering))
-            && matches!(
-                &*get(self.vm, k, P::ImageRendering),
-                "pixelated" | "crisp-edges"
-            );
+        let pixelated = self.is_coarse(n);
         self.push(Item::Image {
             image,
             to: room.rect,
             shown: room,
             repeats: [false; 2],
-            pixelated: coarse,
+            pixelated,
         });
     }
     /// A document in a frame of this one.

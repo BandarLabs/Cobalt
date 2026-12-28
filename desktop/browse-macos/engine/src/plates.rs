@@ -6,8 +6,8 @@
 //! What is painted over something that moves otherwise has to be on a sheet
 //! above it, so there may be more than one that moves with the page.
 
-use kobo_paint::raster::{Bands, Blend};
-use kobo_paint::scene::{Item, Layer, Letters, Rect, Run, Scene, Source, Stick};
+use kobo_paint::raster::Bands;
+use kobo_paint::scene::{Brush, Item, Layer, Letters, Rect, Run, Scene, Source, Stick};
 use std::rc::Rc;
 
 /// From the left, the top, the right and the bottom edge, in CSS pixels.
@@ -119,7 +119,7 @@ struct Split<'a> {
 
 /// `view` is the size of the window.
 pub fn split(scene: &Rc<Scene>, view: [f32; 2]) -> Vec<Plate> {
-    let sticks = |i: &Item| matches!(i, Item::Push(l) if l.stick.is_some());
+    let sticks = |i: &Item| matches!(i, Item::Push(l) if l.stick.is_some()) || is_clear(i);
     let page = [0.0, 0.0, view[0].max(scene.size[0]), scene.size[1]];
     if scene.fixed.is_empty() && !scene.items.iter().any(sticks) {
         return vec![Plate {
@@ -218,7 +218,7 @@ impl Split<'_> {
                 self.put(i, after, within);
             } else if let Some(s) = l.stick {
                 self.stick(i, after, s, clip);
-            } else if is_only_a_frame(l) {
+            } else if l.is_only_a_frame() {
                 let own = l.clip.map(|c| sides(&c.rect));
                 let clip = match (clip, own) {
                     (Some(a), Some(b)) => Some(within_both(a, b)),
@@ -233,10 +233,25 @@ impl Split<'_> {
             i = after;
         }
     }
+    /// The lowest that moves with the page and is above all that is here.
+    fn above(&mut self, s: Sides) -> usize {
+        let far = self.far;
+        let over = self.all.iter().skip(1).rposition(|m| m.meets(s, far));
+        let at = over.map_or(0, |n| n + 1);
+        let above = self.all.iter().skip(at).position(|m| m.way == Way::Page);
+        above.map_or_else(
+            || {
+                self.all.push(Making::new(Way::Page, None));
+                self.all.len() - 1
+            },
+            |n| at + n,
+        )
+    }
     /// Puts something that moves with the page above all that it may cover.
     fn put(&mut self, from: usize, to: usize, within: &[usize]) {
         let mut at = 0;
-        if self.all.len() > 1 {
+        let is_alone = from + 1 == to && is_clear(&self.scene.items[from]);
+        if self.all.len() > 1 || is_alone {
             let mut s = reach(&self.scene.items[from..to]);
             for w in within {
                 if let Item::Push(l) = &self.scene.items[*w] {
@@ -246,16 +261,13 @@ impl Split<'_> {
             if s[0] >= s[2] || s[1] >= s[3] {
                 return;
             }
-            let far = self.far;
-            let over = self.all.iter().skip(1).rposition(|m| m.meets(s, far));
-            at = over.map_or(0, |n| n + 1);
-            let above = self.all.iter().skip(at).position(|m| m.way == Way::Page);
-            at = match above {
-                Some(n) => at + n,
-                None => {
+            at = match is_alone {
+                // All that is there already is seen through it.
+                true => {
                     self.all.push(Making::new(Way::Page, None));
                     self.all.len() - 1
                 }
+                false => self.above(s),
             };
             if at > 0 {
                 self.all[at].touches(s);
@@ -391,20 +403,9 @@ fn as_it_is(items: Vec<Item>, mut pictures: Vec<Source>) -> (Vec<Item>, Vec<Sour
     }
     (out, pictures)
 }
-/// Nothing happens to what is in such a layer but that it is cut off, so each
-/// thing in it can be in one of its own.
-fn is_only_a_frame(l: &Layer) -> bool {
-    l.opacity.is_none_or(|o| o >= 1.0)
-        && l.matrix.is_none()
-        && l.lean.is_none()
-        && l.filter.is_none()
-        && l.tint.is_none()
-        && l.blur <= 0.0
-        && l.shadow.is_none()
-        && l.corners.is_none()
-        && l.mask.is_none()
-        && l.blend == Blend::Normal
-        && !l.apart
+/// The window shows something here that has other things behind it.
+fn is_clear(i: &Item) -> bool {
+    matches!(i, Item::Fill { brush: Brush::Film(_, c), .. } if c.0[3] == 0)
 }
 /// The place of the end of the layer that begins at each place, and of all
 /// other things their own.

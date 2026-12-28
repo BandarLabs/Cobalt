@@ -540,6 +540,7 @@ fn paint(
     // they are hides nothing.
     let was = p.scene.clone();
     let [black, white] = [0, 255].map(|v| {
+        p.scene = was.clone();
         Rc::make_mut(&mut p.scene).ground = Color([v, v, v, 255]);
         Rc::make_mut(&mut p.scene).items.iter_mut().for_each(|i| {
             if let Item::Fill { brush, .. } = i {
@@ -1088,4 +1089,62 @@ fn places(all: &[Place]) -> String {
         let _ = write!(out, "{id}:{row} ");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kobo_paint::scene::{Rect, Shape};
+
+    fn fill(at: [f32; 2], size: [f32; 2], brush: Brush) -> Item {
+        Item::Fill {
+            shape: Shape {
+                rect: Rect { at, size },
+                ..Shape::default()
+            },
+            brush,
+        }
+    }
+    /// What is painted for the first row of each sheet.
+    fn made(items: Vec<Item>) -> Vec<Made> {
+        let scene = Rc::new(Scene {
+            size: [8.0, 4.0],
+            ground: Color([200, 200, 200, 255]),
+            items,
+            ..Scene::default()
+        });
+        let (mut painter, fonts) = (Painter::new(), FontBook::new());
+        let all = split(&scene, [8.0, 4.0]).into_iter();
+        all.map(|mut p| paint(&mut painter, &fonts, &mut p, (0, 0), [0, 0, 8, 4], 1.0))
+            .collect()
+    }
+    const RED: Brush = Brush::Solid(Color([255, 0, 0, 255]));
+    fn film(alpha: u8) -> Item {
+        fill(
+            [2.0, 0.0],
+            [4.0, 4.0],
+            Brush::Film(7, Color([0, 0, 0, alpha])),
+        )
+    }
+
+    #[test]
+    fn a_film_covers_what_is_behind_it_on_its_own_sheet() {
+        let all = made(vec![fill([0.0, 0.0], [8.0, 4.0], RED), film(255)]);
+        assert_eq!((all.len(), all[0].form), (1, "rgba"));
+        assert_eq!(all[0].data[..4], [255, 0, 0, 255]);
+        assert_eq!(all[0].data[12..16], [0; 4]);
+    }
+    #[test]
+    fn what_is_seen_through_has_a_sheet_above_all_that_is_behind_it() {
+        let over = fill([3.0, 1.0], [1.0, 1.0], RED);
+        let behind = fill([0.0, 0.0], [8.0, 4.0], RED);
+        let all = made(vec![behind.clone(), film(0), over]);
+        assert_eq!(all.len(), 2);
+        // What is behind it is all there, and only what is over it above that.
+        assert_eq!((all[0].form, &all[0].data[..]), ("flat", &[255, 0, 0][..]));
+        assert_eq!((all[1].form, all[1].at), ("rgba", [3, 1, 1, 1]));
+        assert_eq!(all[1].data, [255, 0, 0, 255]);
+        // With nothing over it there is no tile in its way.
+        assert_eq!(made(vec![behind, film(0)])[1].form, "none");
+    }
 }

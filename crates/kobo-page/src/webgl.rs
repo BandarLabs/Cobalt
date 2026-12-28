@@ -56,6 +56,8 @@ struct Drawn {
     /// Scripts have drawn on it since the scene was made.
     is_told: bool,
     seen: Option<Image>,
+    /// The window shows it from where it was drawn.
+    is_put: bool,
 }
 impl Part for Drawings {
     fn as_any(&self) -> &dyn Any {
@@ -317,6 +319,7 @@ pub fn context(vm: &mut Vm, canvas: Value, node: NodeId, two: bool, options: Val
         is_new: false,
         is_told: false,
         seen: None,
+        is_put: false,
     };
     page(vm).part::<Drawings>().all.insert(node, drawn);
     Ok(x.into())
@@ -330,7 +333,7 @@ pub fn resized(vm: &mut Vm, n: NodeId) -> bool {
     let Some(d) = page(vm).part::<Drawings>().all.get_mut(&n) else {
         return false;
     };
-    (d.seen, d.is_new) = (None, true);
+    (d.seen, d.is_new, d.is_put) = (None, true, false);
     let (id, context) = (d.id, d.context);
     let size = crate::canvas::pixels::size(page(vm), n).map(|n| n.clamp(1, SIDE) as i32);
     if let Some(x) = vm.host_data_mut::<Context>(context.into()) {
@@ -347,12 +350,17 @@ fn picture(vm: &mut Vm, n: NodeId, is_shown: bool) -> Option<Image> {
     if is_shown {
         d.is_told = false;
     }
-    if !d.is_new {
+    // It has not been here if the window has it.
+    let is_last = !d.is_new && d.is_put;
+    if !d.is_new && (d.seen.is_some() || !is_last) {
         return d.seen.clone();
     }
-    d.is_new &= !is_shown;
+    if !is_last && is_shown {
+        (d.is_new, d.is_put) = (false, false);
+    }
     let (id, context) = (d.id, d.context);
-    writes(vm, id).op(say::PICTURE).u(is_shown.into());
+    let how = if is_last { 2 } else { is_shown.into() };
+    writes(vm, id).op(say::PICTURE).u(how);
     let answer = sends(vm, true);
     let mut r = Reader(&answer);
     let size = [r.u(), r.u()];
@@ -378,6 +386,66 @@ fn picture(vm: &mut Vm, n: NodeId, is_shown: bool) -> Option<Image> {
     let d = page(vm).part::<Drawings>().all.get_mut(&n)?;
     d.seen = Some(image.clone());
     Some(image)
+}
+/// Has the window show a canvas from where it was drawn, so that none of its
+/// points have to come here, and says whether it covers all that is behind it.
+/// `None` if it has to be painted with the page. `is_free` is for a place where
+/// what is behind it can be seen through it.
+pub fn puts(vm: &mut Vm, n: NodeId, is_free: bool) -> Option<bool> {
+    /// More than this are not seen at once.
+    const MOST: usize = 16;
+    if !shell(vm).shows_drawings() {
+        return None;
+    }
+    let all = &page(vm).part::<Drawings>().all;
+    let is_few = all.len() <= MOST;
+    let d = all.get(&n).filter(|_| is_few)?;
+    let (id, context) = (d.id, d.context);
+    let x = vm.host_data::<Context>(context.into())?;
+    let is_whole = !x.how.alpha;
+    if x.is_lost || !(is_whole || is_free && x.how.premultiplied) {
+        return None;
+    }
+    let d = page(vm).part::<Drawings>().all.get_mut(&n)?;
+    d.is_told = false;
+    if !d.is_new && d.is_put {
+        return Some(is_whole);
+    }
+    writes(vm, id).op(say::SURFACE).u(1);
+    let answer = sends(vm, true);
+    let mut r = Reader(&answer);
+    let (size, surface) = ([r.u(), r.u()], r.u());
+    if surface == 0 {
+        return None;
+    }
+    if let Some(d) = page(vm).part::<Drawings>().all.get_mut(&n) {
+        (d.is_new, d.is_put, d.seen) = (false, true, None);
+    }
+    shell(vm).shows_drawing(n.raw(), surface, size, is_whole);
+    Some(is_whole)
+}
+/// Puts what is drawn into the holes that were left for the window, for a
+/// picture of the page that has no window behind it.
+pub fn fill_holes(vm: &mut Vm, scene: &mut kobo_paint::Scene) {
+    use kobo_paint::scene::{Brush, Item};
+    for i in &mut scene.items {
+        let Item::Fill {
+            shape,
+            brush: Brush::Film(n, _),
+        } = *i
+        else {
+            continue;
+        };
+        if let Some(image) = NodeId::from_raw(n).and_then(|n| read(vm, n)) {
+            *i = Item::Image {
+                image,
+                to: shape.rect,
+                shown: shape,
+                repeats: [false; 2],
+                pixelated: false,
+            };
+        }
+    }
 }
 pub fn shown(vm: &mut Vm, n: NodeId) -> Option<Image> {
     picture(vm, n, true)

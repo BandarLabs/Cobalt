@@ -933,17 +933,22 @@ impl Drawing {
                 }
                 more::PIXELS => self.pixels(r, out),
                 more::PICTURE => {
-                    self.brings_out(Some(self.sheet.out));
+                    // 2 is for what the window shows, as it was drawn for it.
+                    let how = r.u();
+                    let last = self.surfaces.last().filter(|_| how == 2);
+                    if last.is_none() {
+                        self.brings_out(Some(self.sheet.out));
+                    }
                     let [w, h] = self.size;
                     let mut b = vec![0u8; w as usize * h as usize * 4];
-                    glBindFramebuffer(READ, self.sheet.out);
+                    glBindFramebuffer(READ, last.unwrap_or(self.sheet.out));
                     let pack = number(0x88ED) as u32;
                     glBindBuffer(0x88EB, 0);
                     glReadPixels(0, 0, w, h, 0x1908, 0x1401, b.as_mut_ptr().cast());
                     glBindBuffer(0x88EB, pack);
                     glBindFramebuffer(READ, self.bound[1]);
                     out.i(w).i(h).bytes(&b);
-                    self.is_shown(r.u() != 0);
+                    self.is_shown(how == 1);
                 }
                 more::SURFACE => {
                     let done = r.u() != 0;
@@ -956,7 +961,7 @@ impl Drawing {
                     out.i(self.size[0])
                         .i(self.size[1])
                         .u(made.map_or(0, |m| m.1));
-                    self.is_shown(done);
+                    self.is_shown(done && made.is_some());
                 }
                 _ => return false,
             }

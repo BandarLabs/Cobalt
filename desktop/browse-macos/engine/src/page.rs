@@ -212,6 +212,13 @@ impl Shell for Outside {
     fn draws_for_pages(&mut self) -> bool {
         self.mouth.is_some()
     }
+    fn shows_drawings(&mut self) -> bool {
+        true
+    }
+    fn shows_drawing(&mut self, node: u32, surface: u32, [w, h]: [u32; 2], is_whole: bool) {
+        let m = Msg::new(b'a', 0).num(node).with("surface").num(surface);
+        say(&m.num(w).num(h).num(u8::from(is_whole)));
+    }
     fn draws(&mut self, commands: &[u8], asks: bool) -> Option<Vec<u8>> {
         if !std::mem::replace(&mut self.is_heard, true) {
             say(&Msg::new(b'3', 0));

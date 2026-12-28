@@ -1,4 +1,5 @@
 import AVKit
+import IOSurface
 
 /// Plays the films and sounds of a page.
 ///
@@ -29,7 +30,7 @@ final class Films {
         all = aside
         aside = [:]
         // The page has not heard of it, as it was not in front.
-        all.keys.forEach { tell($0, "paused") }
+        all.values.filter { !($0 is Drawing) }.forEach { tell($0.node, "paused") }
     }
     func stop() {
         aside.values.forEach { $0.end() }
@@ -60,6 +61,17 @@ final class Films {
                 guard all.count < Self.most else { return tell(node, "unplayable") }
                 all[node] = FileFilm(node, url, cookies: m.text(5), agent: m.text(6), of: self)
             }
+        }
+        if verb == "surface" {
+            if all[node] == nil, all.count >= Self.most { all = all.filter { !($0.value is Drawing) || $0.value.box.superview != nil } }
+            if !(all[node] is Drawing) {
+                guard all.count < Self.most else { return }
+                all.removeValue(forKey: node)?.end()
+                all[node] = Drawing(node, of: self)
+            }
+            (all[node] as? Drawing)?.show(UInt32(m.text(2)) ?? 0, isWhole: m.text(5) == "1")
+            if all[node]?.box.superview == nil { page?.placeFilms() }
+            return
         }
         if verb == "stream" {
             all.removeValue(forKey: node)?.end()
@@ -139,6 +151,31 @@ class Film: NSObject {
             isLoud = loud
             owner?.changed()
         }
+    }
+}
+
+/// What a page draws on the graphics processor. It is shown from the memory that
+/// it was drawn into, and no point of it is copied on the way.
+final class Drawing: Film {
+    private let picture = CALayer()
+
+    init(_ node: UInt32, of owner: Films) {
+        let view = NSView()
+        view.layer = picture
+        view.wantsLayer = true
+        picture.contentsGravity = .resize
+        super.init(node, view, of: owner)
+    }
+    private static let colors = CGColorSpace(name: CGColorSpace.sRGB)?.copyPropertyList()
+    func show(_ id: UInt32, isWhole: Bool) {
+        guard let surface = IOSurfaceLookup(id) else { return }
+        // Pages mean these colors, and a screen may have others.
+        if let colors = Self.colors { IOSurfaceSetValue(surface, kIOSurfaceColorSpace, colors) }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        picture.isOpaque = isWhole
+        picture.contents = surface
+        CATransaction.commit()
     }
 }
 

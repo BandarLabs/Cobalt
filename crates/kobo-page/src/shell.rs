@@ -66,6 +66,15 @@ pub trait Shell {
     fn draws_for_pages(&mut self) -> bool {
         false
     }
+    /// Whether [`Shell::shows_drawing`] does anything.
+    #[cfg(feature = "gl")]
+    fn shows_drawings(&mut self) -> bool {
+        false
+    }
+    /// Shows this piece of shared memory in the hole that the page leaves for
+    /// this canvas. `is_whole` is for one that nothing is seen through.
+    #[cfg(feature = "gl")]
+    fn shows_drawing(&mut self, _node: u32, _surface: u32, _size: [u32; 2], _is_whole: bool) {}
     /// Has these commands done, which are written as [`crate::webgl::ops`]
     /// says. If something is asked in them, the answers come back, and nothing
     /// otherwise. `None` when nobody draws any more.

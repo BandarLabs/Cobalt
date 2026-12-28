@@ -115,6 +115,10 @@ impl Surfaces {
         let s = &self.all[self.next];
         Some((s.frame, unsafe { IOSurfaceGetID(s.surface) }))
     }
+    /// Where the last one was drawn.
+    pub fn last(&self) -> Option<u32> {
+        self.all.get(self.next).map(|s| s.frame)
+    }
     fn clear(&mut self) {
         for s in self.all.drain(..) {
             unsafe {

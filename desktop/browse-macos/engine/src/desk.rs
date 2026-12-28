@@ -515,7 +515,8 @@ impl View {
             let how = self.p.act(move |vm| {
                 let controls = page(vm).dom.has_attr(n, &local_name!("controls"));
                 let fit = kobo_page::css::value(vm, n, "object-fit");
-                Ok((controls, fit))
+                let is_canvas = page(vm).dom.is_html(n, &local_name!("canvas"));
+                Ok((controls, if is_canvas { "fill".into() } else { fit }))
             });
             let (controls, fit) = how.unwrap_or_default();
             let fit = if fit.is_empty() { "contain" } else { &fit };

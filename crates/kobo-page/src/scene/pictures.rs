@@ -883,9 +883,11 @@ pub fn develop_all(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, densit
     loop {
         develop(vm, scene, top, bottom, density);
         if pictures(vm).take_done(true).is_none() {
-            return;
+            break;
         }
     }
+    #[cfg(feature = "gl")]
+    crate::webgl::fill_holes(vm, scene);
 }
 /// Whether helpers have made pictures since the last screen was put together,
 /// and how many they still have to make.

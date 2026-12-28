@@ -515,6 +515,23 @@ pub struct Layer {
     /// Moves along when the page is scrolled past it.
     pub stick: Option<Stick>,
 }
+impl Layer {
+    /// Nothing happens to what is in such a layer but that it is cut off, so
+    /// each thing in it can be in one of its own.
+    pub fn is_only_a_frame(&self) -> bool {
+        self.opacity.is_none_or(|o| o >= 1.0)
+            && self.matrix.is_none()
+            && self.lean.is_none()
+            && self.filter.is_none()
+            && self.tint.is_none()
+            && self.blur <= 0.0
+            && self.shadow.is_none()
+            && self.corners.is_none()
+            && self.mask.is_none()
+            && self.blend == Blend::Normal
+            && !self.apart
+    }
+}
 
 /// What stands in space gets smaller the further away it is. A flat move is
 /// right at one point of it, and this is what is missing at all others.
