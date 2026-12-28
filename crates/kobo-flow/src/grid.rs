@@ -538,7 +538,10 @@ impl Flow {
         if let Some(b) = l.both {
             return b;
         }
-        let mut b = if is_rows {
+        let mut b = if is_rows && self.node(l.id).look.mode.line() == axis {
+            // Its lines may be as long as its longest word or as all of it.
+            self.wide_outside(l.id, axis)
+        } else if is_rows {
             let x = self.across_lines(l, axis);
             [x, x]
         } else if l.turned.is_some() {

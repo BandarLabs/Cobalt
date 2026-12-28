@@ -278,8 +278,13 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         }
         "min-width" | "min-height" | "min-block-size" | "min-inline-size" if t == "auto" => {
             // Only what is laid out by a flexible box or a grid keeps it.
-            let up = above(vm, k).map(|u| given_word(vm, u, "display"));
-            let keeps = up.is_some_and(|d| d.ends_with("flex") || d.ends_with("grid"));
+            let mut up = above(vm, k);
+            let mut display = up.map(|u| given_word(vm, u, "display"));
+            while display.as_deref() == Some("contents") {
+                up = up.and_then(|u| above(vm, u));
+                display = up.map(|u| given_word(vm, u, "display"));
+            }
+            let keeps = display.is_some_and(|d| d.ends_with("flex") || d.ends_with("grid"));
             let keeps =
                 (keeps || &*sibling(vm, k, "aspect-ratio") != "auto") && cascade::is_shown(vm, k.0);
             return if keeps { "auto" } else { "0px" }.into();
@@ -309,10 +314,21 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         };
         return resolve_math(t, &b.env);
     }
+    let given = t;
     let t = if t.bytes().any(|c| c.is_ascii_digit()) || t.contains("calc(") {
         resolve_math(t, &b.env)
     } else {
         t.to_string()
+    };
+    // Only what was worked out can be less than a property may be.
+    let is_low = t.contains('-') && given.contains('(') && !t.contains("calc(");
+    let t = match is_low && never_below_nothing(name) {
+        true => rewrite(&t, |c| match c.next()? {
+            Token::Dimension(n, unit) if n.value < 0.0 => Some(format!("0{unit}")),
+            Token::Percent(n) if n.value < 0.0 => Some("0%".into()),
+            _ => None,
+        }),
+        false => t,
     };
     let t = if long.colored() {
         colors(&t, &around)
@@ -338,6 +354,9 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         _ => t,
     };
     match name {
+        "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
+            super::decl::grid_line(t)
+        }
         "offset-anchor" | "offset-position" if t == "auto" || t == "normal" => t,
         "offset-anchor" | "offset-position" => places(&t, name),
         "offset-rotate" => match t.strip_prefix("reverse") {
@@ -367,6 +386,12 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         },
         _ => t,
     }
+}
+/// Whether all lengths in a property are the sizes of something.
+fn never_below_nothing(name: &str) -> bool {
+    let g = props::grammar_of(name).unwrap_or_default();
+    let sizes = ["<lp+>", "<length+>", "<size>", "<max-size>", "<track-size>"];
+    sizes.iter().any(|s| g.contains(s)) && !["<lp>", "<length>"].iter().any(|s| g.contains(s))
 }
 /// A word as it was given, without what it comes to because of another one.
 fn given_word(vm: &mut Vm, k: Key, name: &str) -> Rc<str> {

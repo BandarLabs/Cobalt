@@ -217,16 +217,19 @@ impl Lines<'_> {
         };
         Some(line.clamp(-FAR, FAR))
     }
-    /// The line a span goes to, from another one.
+    /// The line a span goes to, from another one. Beyond the tracks that were
+    /// asked for all lines count as named, but only on the side it goes to.
     fn reach(&self, from: i32, name: &str, n: i32, back: bool) -> i32 {
         let mut left = n;
         let mut at = from;
         while left > 0 && at.abs() < FAR {
             at += if back { -1 } else { 1 };
-            let named = usize::try_from(at).ok().and_then(|i| self.names.get(i));
-            if named.is_none_or(|l| l.iter().any(|x| **x == *name)) {
-                left -= 1;
-            }
+            let here = usize::try_from(at).ok().and_then(|i| self.names.get(i));
+            let is_named = match here {
+                Some(l) => l.iter().any(|x| **x == *name),
+                None => back == (at < 0),
+            };
+            left -= i32::from(is_named);
         }
         at
     }

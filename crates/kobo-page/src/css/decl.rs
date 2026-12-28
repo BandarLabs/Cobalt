@@ -287,8 +287,24 @@ fn tidy(i: u16, text: String) -> String {
         "contain-intrinsic-width" | "contain-intrinsic-height" => text,
         "clip-path" | "offset-path" | "shape-outside" => shape(&text),
         "overflow-x" | "overflow-y" if text == "overlay" => "auto".into(),
+        "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
+            grid_line(text)
+        }
         "scroll-snap-type" => text.trim_end_matches(" proximity").into(),
         _ if text == "first baseline" => "baseline".into(),
+        _ => text,
+    }
+}
+/// `span 1 a` without the number, and no span over less than one track, which
+/// only what is worked out can come to.
+pub(super) fn grid_line(text: String) -> String {
+    let Some(rest) = text.strip_prefix("span ") else {
+        return text;
+    };
+    let (number, name) = rest.split_once(' ').unwrap_or((rest, ""));
+    match number.parse::<f64>() {
+        Ok(n) if n <= 1.0 && name.is_empty() => "span 1".into(),
+        Ok(n) if n <= 1.0 => format!("span {name}"),
         _ => text,
     }
 }
@@ -697,7 +713,7 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
         How::GridLines => {
             let lines: Vec<String> = toks
                 .split(|t| t.t == Token::Delim('/'))
-                .map(|l| whole("<grid-line>", l).map(|o| o.text()))
+                .map(|l| whole("<grid-line>", l).map(|o| grid_line(o.text())))
                 .collect::<Option<_>>()?;
             if lines.len() > longs.len() {
                 return None;
@@ -969,21 +985,20 @@ fn grid_template(toks: &[Tok]) -> Option<Given> {
     let size = grammar::grammar("<track-size>");
     while !cur.done() {
         let mut c = cur;
-        if let Some(o) = grammar::read(&names, &mut c) {
+        let before = grammar::read(&names, &mut c);
+        if before.is_some() {
             cur = c;
-            // Names at the end of one row and the start of the next are one.
-            match heights.last_mut() {
-                Some(h) if h.starts_with('[') => {
-                    let more = o.text();
-                    *h = format!("{} {}", h.trim_end_matches(']'), &more[1..]);
-                }
-                _ => heights.push(o.text()),
+        }
+        // Names at the end of one row and the start of the next are one.
+        let before = before.map(|o| o.text()).unwrap_or_default();
+        match heights.last_mut() {
+            _ if before.is_empty() => {}
+            Some(h) if h.starts_with('[') => {
+                *h = format!("{} {}", h.trim_end_matches(']'), &before[1..]);
             }
+            _ => heights.push(before),
         }
         let Some(Token::Str(_)) = cur.peek() else {
-            if cur.done() {
-                break;
-            }
             return None;
         };
         let one = &cur.toks[cur.at..=cur.at];
@@ -1000,7 +1015,7 @@ fn grid_template(toks: &[Tok]) -> Option<Given> {
         let mut c = cur;
         if let Some(o) = grammar::read(&names, &mut c) {
             cur = c;
-            heights.push(o.text());
+            heights.extend(Some(o.text()).filter(|t| !t.is_empty()));
         }
     }
     let areas = areas.join(" ");
@@ -1008,10 +1023,7 @@ fn grid_template(toks: &[Tok]) -> Option<Given> {
     let columns = match slash {
         Some(i) => {
             let o = whole("<track-list>", &toks[i + 1..])?.text();
-            if o.contains("repeat(") {
-                return None;
-            }
-            o
+            (!o.contains("repeat(")).then_some(o)?
         }
         None => "none".into(),
     };

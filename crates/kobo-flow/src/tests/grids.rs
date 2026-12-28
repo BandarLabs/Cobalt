@@ -492,7 +492,7 @@ fn items_over_several_tracks_stand_on_the_room_that_was_put_between_those() {
     look.justify_content = Some(AlignContent::SpaceBetween);
     let mut p = Page::new(block());
     let g = p.add(p.root, grid(look));
-    let k = p.add(g, item([Spot::Line(1), Spot::Line(3)], [Spot::Auto; 2]));
+    let k = p.add(g, item([Spot::Line(1), Spot::Line(3)], Default::default()));
     p.text(k, "aaaaa b");
     assert_eq!(p.at(k), [0.0, 0.0, 60.0, 20.0]);
 }
