@@ -441,18 +441,19 @@ fn end_of_all(vm: &mut Vm, g: &Rc<Group>) -> Res<()> {
     }
     sheets(vm).telling.push(n);
     let v = crate::page::wrap(vm, n);
-    crate::task::queue(
-        vm,
-        |vm, v| {
-            crate::reader::hold_load(vm, false);
-            if let Some(Target::Node(n)) = Target::of(vm, v) {
-                sheets(vm).telling.retain(|x| *x != n);
-                fire(vm, Target::Node(n), "load", QUIET)?;
-            }
-            Ok(())
-        },
-        v,
-    );
+    let told = match g.failed.get() {
+        true => |vm: &mut Vm, v| tell_style(vm, v, "error"),
+        false => |vm: &mut Vm, v| tell_style(vm, v, "load"),
+    };
+    crate::task::queue(vm, told, v);
+    Ok(())
+}
+fn tell_style(vm: &mut Vm, v: Value, kind: &str) -> Res<()> {
+    crate::reader::hold_load(vm, false);
+    if let Some(Target::Node(n)) = Target::of(vm, v) {
+        sheets(vm).telling.retain(|x| *x != n);
+        fire(vm, Target::Node(n), kind, QUIET)?;
+    }
     Ok(())
 }
 
@@ -779,8 +780,10 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
     }
     match read(vm, n, &l).filter(|_| !failed) {
         None => {
+            // A sheet that one of its imports is missing from has failed too,
+            // though all that is there of it counts.
+            l.group.failed.set(true);
             if matches!(l.whose, Whose::Link) {
-                l.group.failed.set(true);
                 if let Some(s) = sheets(vm).of.remove(&n) {
                     s.owner.set(None);
                     sheets(vm).order.of = None;
@@ -821,9 +824,14 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
         .dom
         .document(doc)
         .is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks);
-    let essence = kind.as_deref().map(crate::script::essence);
+    // What names no type at all is as good as nothing, and old pages may be
+    // wrong about their own files. But a site that wants its word taken
+    // strictly has to have said that this is a sheet.
+    let essence = crate::fetch::mime::of_header(kind.as_deref()).map(|m| m.essence());
+    let is_css = essence.as_deref() == Some("text/css");
     let lenient = quirks && same && !l.head.url.starts_with("data:");
-    let good = essence.is_none_or(|k| k == "text/css" || k.is_empty() || lenient);
+    let strict = crate::script::says_nosniff(&l.head);
+    let good = is_css || (!strict && (essence.is_none() || lenient));
     if !good || !(200..300).contains(&l.head.status) {
         return None;
     }
