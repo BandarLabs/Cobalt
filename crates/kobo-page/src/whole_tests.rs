@@ -1,14 +1,23 @@
 //! Tests of elements that fill the whole screen.
 
 use crate::frame_tests::shown_with;
+use crate::shell::{set_shell, Shell};
 use crate::typing::{key_down, Key};
 use crate::{LivePage, Options};
 use std::time::Duration;
 
+/// A program that has a way back from the whole screen.
+struct WithAWayBack;
+impl Shell for WithAWayBack {
+    fn may_fill(&mut self) -> bool {
+        true
+    }
+}
 /// A page where a touch of the paragraph runs `script`, and what it says.
 fn touched(script: &str) -> LivePage {
     let html = "<div id=box><p id=p>text</p></div><div id=out></div>";
     let mut p = shown_with(Options::default(), html, "").0;
+    set_shell(&mut p.vm, Box::new(WithAWayBack));
     let whole = format!(
         "const said = []; const say = (...a) => said.push(...a); \
          const drawn = () => new Promise(done => requestAnimationFrame(() => done())); \
@@ -39,6 +48,16 @@ fn an_element_fills_the_screen_after_a_touch_and_goes_back() {
         said(&mut p),
         "box fullscreenchange:box true fixed  fullscreenchange:box static"
     );
+}
+#[test]
+fn players_that_know_the_older_names_hear_of_it_once() {
+    let mut p = touched(
+        "p.addEventListener('webkitfullscreenchange', () => say('own')); \
+         document.addEventListener('webkitfullscreenchange', () => say('twice')); \
+         await p.webkitRequestFullscreen(); await drawn(); \
+         say(document.webkitIsFullScreen, matchMedia('(display-mode: fullscreen)').matches)",
+    );
+    assert_eq!(said(&mut p), "own fullscreenchange:p true true");
 }
 #[test]
 fn one_touch_fills_the_screen_only_once() {

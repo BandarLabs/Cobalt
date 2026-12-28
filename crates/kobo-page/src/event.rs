@@ -1226,10 +1226,12 @@ fn invoke(vm: &mut Vm, e: Obj, i: usize, capturing: bool) -> Res<()> {
         return Ok(());
     }
     // Old names that some pages still listen for.
-    const OLD: [(&str, &str); 5] = [
+    const OLD: [(&str, &str); 7] = [
         ("animationend", "webkitAnimationEnd"),
         ("animationiteration", "webkitAnimationIteration"),
         ("animationstart", "webkitAnimationStart"),
+        ("fullscreenchange", "webkitfullscreenchange"),
+        ("fullscreenerror", "webkitfullscreenerror"),
         ("transitionend", "webkitTransitionEnd"),
         ("wheel", "mousewheel"),
     ];

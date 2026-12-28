@@ -58,6 +58,10 @@ fn whole(vm: &mut Vm) -> &mut Whole {
     p.dom.version += 1;
     p.part()
 }
+/// Whether anything of the page does.
+pub fn is_on(p: &Page) -> bool {
+    !all(p).is_empty()
+}
 /// Whether an element fills the screen.
 pub fn is_whole(p: &Page, n: NodeId) -> bool {
     all(p).iter().any(|a| a.n == n)
@@ -424,6 +428,7 @@ pub fn install(vm: &mut Vm) {
     members(vm, proto, &own, &LEAVE);
     let old = [
         ro("webkitFullscreenEnabled", enabled),
+        ro("webkitIsFullScreen", is_any),
         ro("webkitFullscreenElement", element),
     ];
     let new = [

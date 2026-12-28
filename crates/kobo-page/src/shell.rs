@@ -57,9 +57,10 @@ pub trait Shell {
     }
 
     /// Whether something of a page may fill the whole screen. That is refused
-    /// by whoever has no way back from it.
+    /// unless a program says that there is a way back from it, as a reader
+    /// without a keyboard has no key to leave it with.
     fn may_fill(&mut self) -> bool {
-        true
+        false
     }
     /// Something does so from now on, or no longer. It fills the view that the
     /// page has, so nothing has to be done for it. Who can give the page more

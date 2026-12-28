@@ -30,12 +30,12 @@ fn who_asks_for_a_permission_is_answered() {
 }
 
 #[test]
-fn a_page_that_wants_the_whole_screen_without_a_touch_is_told_that_it_cannot_have_it() {
+fn a_page_that_wants_the_whole_screen_is_told_that_it_cannot_have_it() {
     let script = "document.onfullscreenerror = () => say('told'); \
          say(document.fullscreenEnabled); say(document.fullscreenElement); \
          await p.requestFullscreen().catch(e => say(e.name)); \
          await new Promise(done => requestAnimationFrame(done));";
-    assert_eq!(told(script), "true null TypeError told");
+    assert_eq!(told(script), "false null TypeError told");
 }
 
 #[test]

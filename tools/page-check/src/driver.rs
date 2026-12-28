@@ -28,6 +28,9 @@ impl Shell for Cookies {
     fn sockets(&mut self) -> bool {
         true
     }
+    fn may_fill(&mut self) -> bool {
+        true
+    }
 }
 pub fn share_cookies(vm: &mut Vm, jar: Arc<Mutex<Jar>>) {
     set_shell(vm, Box::new(Cookies(jar)));
