@@ -924,7 +924,21 @@ fn make(
             "shape-outside" | "shape-margin" => {
                 let t = c.text("shape-outside");
                 let margin = c.px("shape-margin");
-                s.around = crate::scene::skin::around_of(&t, margin).map(Rc::new);
+                let mut corners = || {
+                    [
+                        "border-top-left-radius",
+                        "border-top-right-radius",
+                        "border-bottom-right-radius",
+                        "border-bottom-left-radius",
+                    ]
+                    .map(|name| c.text(name).to_string())
+                };
+                let around = crate::scene::skin::around_of(&t, margin, &mut corners);
+                s.around = around.map(Rc::new);
+            }
+            "break-before" | "break-after" => {
+                let parts = matches!(&*c.text(name), "always" | "all" | "column");
+                s.parts[usize::from(name == "break-after")] = parts;
             }
             "break-inside" => s.unbroken = c.text(name).starts_with("avoid"),
             "orphans" | "widows" => {

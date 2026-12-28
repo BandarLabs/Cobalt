@@ -76,7 +76,10 @@ const NAMED: &[(&str, &str)] = &[
         "none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset",
     ),
     ("line-width", "<length+> | thin | medium | thick"),
-    ("shape", "<basic-shape> | path( [ [ nonzero | evenodd ] , ]? <string> )"),
+    (
+        "shape",
+        "<basic-shape> | path( [ [ nonzero | evenodd ] , ]? <path-data> )",
+    ),
     (
         "basic-shape",
         "inset( <lp>{1,4} <corners>? ) | xywh( <lp>{2} <lp+>{2} <corners>? ) | rect( [ <lp> | auto ]{4} <corners>? ) | circle( [ <lp+> | <reach> ]? [ at <position> ]? ) | ellipse( [ [ <lp+> | <reach> ]{2} ]? [ at <position> ]? ) | polygon( [ [ nonzero | evenodd ] [ round <length+> ]? , | round <length+> , ]? [ <lp> <lp> ]# ) | shape( [ nonzero | evenodd ]? from <position> , <shape-step># )",

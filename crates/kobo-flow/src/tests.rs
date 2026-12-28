@@ -775,6 +775,7 @@ fn lines_go_along_the_edge_of_a_shape_at_the_side() {
         ]),
         within: 0,
         margin: 0.0,
+        round: None,
     }));
     p.add(p.root, s.clone());
     let t = p.text(p.root, "aaaaa bbbbb ccccc");
@@ -791,6 +792,7 @@ fn a_shape_higher_than_any_page_is_passed_in_a_few_steps() {
         shape: AroundShape::Box,
         within: 0,
         margin: 0.0,
+        round: None,
     }));
     p.add(p.root, tall);
     // Neither this nor the word has room beside it.

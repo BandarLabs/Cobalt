@@ -732,6 +732,8 @@ pub struct Style {
     pub around: Option<Rc<Around>>,
     /// It is not divided between columns.
     pub unbroken: bool,
+    /// A column ends before it, or after it, whatever there is room for.
+    pub parts: [bool; 2],
     /// So many lines of a paragraph are at least at the end of a column, and at
     /// the start of the next. 0 is for what is said around it, which is 2 if
     /// nothing is.
@@ -769,6 +771,10 @@ pub struct Around {
     /// nothing around it, from 0 to 3.
     pub within: usize,
     pub margin: f32,
+    /// How round the corners of a box are, from the upper left one on: across
+    /// and down, as shares of the box inside its border's outer edge or, of
+    /// one that is set in, as shares of that which it is set into.
+    pub round: Option<[[[f32; 2]; 2]; 4]>,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum AroundShape {
@@ -792,9 +798,62 @@ impl Around {
         let w = (whole[0] - inner[1] - inner[3]).max(0.0);
         let h = (whole[1] - inner[0] - inner[2]).max(0.0);
         let of = |l: &[f32; 2], whole: f32| l[0] + l[1] * whole;
+        let is_box = self.shape == AroundShape::Box;
         let square = |[t, r, b, l]: [f32; 4]| {
             let (r, b) = ((w - r).max(l), (h - b).max(t));
-            vec![[l, t], [r, t], [r, b], [l, b]]
+            let Some(round) = &self.round else {
+                return vec![[l, t], [r, t], [r, b], [l, b]];
+            };
+            let m = &edges[0];
+            let size = match is_box {
+                true => [whole[0] - m[1] - m[3], whole[1] - m[0] - m[2]],
+                false => [r - l, b - t],
+            };
+            let share = if is_box { size } else { [w, h] };
+            let mut radii = round.map(|c| [0, 1].map(|i| of(&c[i], share[i]).max(0.0)));
+            // Those that do not go beside each other all shrink alike.
+            let beside = [(0, 1, 0), (1, 2, 1), (2, 3, 0), (3, 0, 1)];
+            let fits = |(a, b, i): (usize, usize, usize)| {
+                size[i].max(0.0) / (radii[a][i] + radii[b][i]).max(size[i]).max(0.001)
+            };
+            let by = beside.map(fits).into_iter().fold(1.0, f32::min);
+            let sides = [[3, 0], [1, 0], [1, 2], [3, 2]];
+            for (r, sides) in radii.iter_mut().zip(sides) {
+                for i in 0..2 {
+                    r[i] *= by;
+                    if !is_box {
+                        continue;
+                    }
+                    let more = m[sides[i]];
+                    r[i] = match self.within {
+                        // Outside of a sharp corner stands a sharp one.
+                        0 if r[i] >= more => r[i] + more,
+                        0 => r[i] + more * (1.0 + (r[i] / more - 1.0).powi(3)),
+                        _ => {
+                            let less = edges[1..self.within.min(3)].iter();
+                            (r[i] - less.map(|e| e[sides[i]]).sum::<f32>()).max(0.0)
+                        }
+                    };
+                }
+            }
+            // So many parts of a corner look round to lines of text.
+            const PARTS: usize = 8;
+            let turns = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
+            let ends = [[l, t], [r, t], [r, b], [l, b]];
+            let mut out = Vec::with_capacity(4 * PARTS + 4);
+            for i in 0..4 {
+                for n in 0..=PARTS {
+                    let a = n as f32 / PARTS as f32 * std::f32::consts::FRAC_PI_2;
+                    let a = if i % 2 == 0 {
+                        a
+                    } else {
+                        std::f32::consts::FRAC_PI_2 - a
+                    };
+                    let from = [1.0 - a.cos(), 1.0 - a.sin()];
+                    out.push([0, 1].map(|k| ends[i][k] + turns[i][k] * radii[i][k] * from[k]));
+                }
+            }
+            out
         };
         let mut corners = match &self.shape {
             AroundShape::Box => square([0.0; 4]),
@@ -905,6 +964,7 @@ impl Default for Style {
             columns: None,
             column_span_all: false,
             unbroken: false,
+            parts: [false; 2],
             kept: [0; 2],
             fills: false,
             around: None,

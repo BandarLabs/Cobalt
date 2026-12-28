@@ -428,7 +428,12 @@ fn shape(t: &str, env: &Env) -> String {
                 let [a, b, c, d] = box_ else { return w };
                 let from_far = |t: &str| match t {
                     "auto" => "0%".into(),
+                    "0px" => "100%".into(),
                     t => resolve_math(&format!("calc(100% - ({t}))"), env),
+                };
+                let sum = |a: &String, b: &String| match (&**a, &**b) {
+                    ("0px", x) | (x, "0px") => x.to_string(),
+                    _ => format!("{a} + {b}"),
                 };
                 let near = |t: &str| match t {
                     "auto" => "0%".to_string(),
@@ -438,8 +443,8 @@ fn shape(t: &str, env: &Env) -> String {
                     "rect" => [near(a), from_far(b), from_far(c), near(d)],
                     _ => [
                         b.clone(),
-                        from_far(&format!("{a} + {c}")),
-                        from_far(&format!("{b} + {d}")),
+                        from_far(&sum(a, c)),
+                        from_far(&sum(b, d)),
                         a.clone(),
                     ],
                 };
@@ -450,10 +455,39 @@ fn shape(t: &str, env: &Env) -> String {
                 }
                 format!("inset({args})")
             }
+            "shape" => {
+                let steps = super::decl::commas(args).into_iter();
+                let steps: Vec<String> = steps.map(|s| points(&super::decl::words(&s))).collect();
+                format!("shape({})", steps.join(", "))
+            }
             _ => w,
         }
     });
     all.collect::<Vec<_>>().join(" ")
+}
+/// A step of a `shape()` with percentages for the names of places.
+fn points(words: &[String]) -> String {
+    let is_named = |w: &String| {
+        let sides = ["left", "right", "top", "bottom", "center"];
+        sides.contains(&&**w) || w.starts_with("x-") || w.starts_with("y-")
+    };
+    let is_line = words.first().is_some_and(|w| w == "hline" || w == "vline");
+    let name = if is_line { "-x" } else { "object-position" };
+    // A place goes from one of these words to the next.
+    let is_between = |w: &String| ["from", "to", "by", "with", "/", "of", "rotate"].contains(&&**w);
+    let mut out: Vec<String> = Vec::new();
+    for part in words.split_inclusive(is_between) {
+        let (place, end) = match part.split_last() {
+            Some((w, before)) if is_between(w) => (before, Some(w)),
+            _ => (part, None),
+        };
+        match place.iter().any(is_named) {
+            true => out.push(places(&place.join(" "), name)),
+            false => out.extend(place.iter().cloned()),
+        }
+        out.extend(end.cloned());
+    }
+    out.join(" ")
 }
 /// Words for places as percentages.
 fn places(t: &str, name: &str) -> String {

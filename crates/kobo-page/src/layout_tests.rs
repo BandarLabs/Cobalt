@@ -243,6 +243,30 @@ fn a_page_says_how_strictly_signs_are_kept_off_the_beginning_of_a_line() {
 }
 
 #[test]
+fn text_beside_a_round_box_follows_its_corners_and_the_room_around_them() {
+    let html = "<style>div { float: left; width: 100px; height: 100px; border-radius: 50px }
+        body { font: 10px/10px monospace } p { margin: 0; clear: both }</style>
+        <p><div style='shape-outside:border-box'></div><i id=a>x</i></p>
+        <p><div style='shape-outside:inset(0 0 0 0);shape-margin:10px;margin-right:10px'></div>
+        <br><i id=b>x</i></p>";
+    let ask = "[a.offsetLeft <= 80 && a.offsetLeft > 70, b.offsetLeft].join()";
+    assert_eq!(told(html, ask), "true,110");
+}
+
+#[test]
+fn paths_and_shapes_are_told_step_by_step() {
+    let ask = "let s = d.style, out = [];
+        for (let v of ['path(\"M0,0h5v5z\")', 'path(\"no\")', 'xywh(0 1px 2% 3px)',
+            'shape(from center, curve to left top with 1px 2px from origin, hline to right)']) {
+            s.clipPath = ''; s.clipPath = v; out.push(getComputedStyle(d).clipPath);
+        }
+        out.join(';')";
+    let said = "path(\"M 0 0 h 5 v 5 Z\");none;inset(1px 98% calc(100% - 4px) 0px);\
+        shape(from 50% 50%, curve to 0% 0% with 1px 2px, hline to 100%)";
+    assert_eq!(told("<div id=d></div>", ask), said);
+}
+
+#[test]
 fn a_table_in_vertical_writing_has_its_rows_beside_each_other() {
     let html = "<table id=t cellspacing=0 style='writing-mode:vertical-rl;height:100px'>
         <caption style='width:7px'></caption>

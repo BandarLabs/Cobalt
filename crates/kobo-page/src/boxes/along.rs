@@ -621,6 +621,43 @@ fn outline(t: &str, room: &Room, start: P) -> Option<Outline> {
         _ => None,
     }
 }
+/// What a `path()` or a `shape()` holds within a box of some size, as one line
+/// around all of its parts, with the ways between them there and back.
+pub fn ring(t: &str, size: P) -> Option<Vec<[f32; 2]>> {
+    let (name, args) = t.get(..=t.rfind(')')?)?.split_once('(')?;
+    let args = args.strip_suffix(')')?;
+    let env = &crate::scene::read::plain();
+    let line = match name {
+        "path" => Outline::of_path(&string(args.get(args.find('"')?..)?)?),
+        "shape" => steps(args, &Room { env, size })?,
+        _ => return None,
+    };
+    let mut parts = line.0;
+    parts.retain(|p| p.len() > 2);
+    // One part in another is a hole when they go the other way round.
+    const MANY: usize = 64;
+    if args.starts_with("evenodd") && parts.len() <= MANY {
+        let around = |p: &[(f64, f64)]| {
+            let sides = p.iter().zip(p.iter().cycle().skip(1));
+            sides.map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum::<f64>() > 0.0
+        };
+        let ways: Vec<bool> = (0..parts.len())
+            .map(|i| {
+                let (x, y) = parts[i][0];
+                let others = parts.iter().enumerate().filter(|(k, _)| *k != i);
+                let holds = |p: &Vec<(f64, f64)>| Outline(vec![p.clone()]).holds(x, y);
+                (others.filter(|(_, p)| holds(p)).count() % 2 == 1) == around(&parts[i])
+            })
+            .collect();
+        let turned = parts.iter_mut().zip(ways).filter(|(_, turns)| *turns);
+        turned.for_each(|(p, _)| p.reverse());
+    }
+    let start = *parts.first()?.first()?;
+    let all = parts
+        .iter()
+        .flat_map(|p| p.iter().chain(p.first()).chain([&start]));
+    Some(all.map(|p| [p.0 as f32, p.1 as f32]).collect())
+}
 /// `shape()`, whose steps are those of a path in words.
 fn steps(args: &str, room: &Room) -> Option<Outline> {
     let mut d = String::new();

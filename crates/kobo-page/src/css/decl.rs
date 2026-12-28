@@ -360,6 +360,15 @@ fn step(text: &str) -> String {
         }
         all.retain(|w| w != "ccw" && w != "small");
     }
+    // A point that leads a curve is told from where the curve ends or, of one
+    // that is told from where it begins, from there.
+    let usual = match all.get(1).map(|w| &**w) {
+        Some("to") => "origin",
+        _ => "start",
+    };
+    while let Some(i) = all.windows(2).position(|w| w[0] == "from" && w[1] == usual) {
+        all.drain(i..=i + 1);
+    }
     all.join(" ")
 }
 /// A shape without what goes without saying in it.
