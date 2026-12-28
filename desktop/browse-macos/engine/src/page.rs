@@ -255,6 +255,8 @@ struct View {
     /// What it was made from, and when it was looked at.
     version: u64,
     looked: Instant,
+    /// When what has changed is to be looked at.
+    due: Option<Instant>,
     painted: Instant,
     took: Duration,
     /// Since when scripts go before the painter.
@@ -403,6 +405,7 @@ fn live(from: Receiver<Msg>) {
         top: 0.0,
         version: 0,
         looked: begun,
+        due: None,
         painted: begun,
         held: None,
         took: Duration::ZERO,
@@ -479,13 +482,15 @@ fn live(from: Receiver<Msg>) {
         {
             continue;
         }
+        let due = v.due.map(|at| at.saturating_duration_since(Instant::now()));
+        let most = due.map_or(LOOKS, |left| left.min(LOOKS));
         match status {
             Status::Busy | Status::Waiting => {}
             Status::Until(at) => {
                 let left = at.saturating_duration_since(Instant::now());
-                desk.wait(left.min(LOOKS));
+                desk.wait(left.min(most));
             }
-            Status::Idle | Status::Stopped => desk.wait(LOOKS),
+            Status::Idle | Status::Stopped => desk.wait(most),
         }
     }
 }
@@ -763,7 +768,6 @@ impl View {
     }
     /// Paints when there is something new to see.
     fn shows(&mut self, status: Status) {
-        let since = self.painted.elapsed();
         if !self.shown {
             // Only the page knows. Until it has said so its scripts are held
             // back, so drawing it before would leave them waiting for ever.
@@ -780,12 +784,18 @@ impl View {
         } else {
             LOADING
         };
-        let is_due = asked || since > pause.max(self.took * 3);
+        let pause = pause.max(self.took * 3);
+        // From when it was last looked at: one that then looks as it did is not
+        // painted, and is not laid out again at once for that either.
+        let last = self.painted.max(self.looked);
+        let is_due = asked || last.elapsed() > pause;
         let version = self.p.page().dom.version;
         let is_new = version != self.version
             || self.p.pictures().0
             || (self.looked.elapsed() > LOOKS && !matches!(status, Status::Idle | Status::Stopped));
+        self.due = (is_new && !self.p.is_aside()).then(|| last + pause);
         if is_due && (asked || is_new) && !self.p.is_aside() {
+            self.due = None;
             let (start, before) = (Instant::now(), used());
             self.looked = start;
             self.version = version;
