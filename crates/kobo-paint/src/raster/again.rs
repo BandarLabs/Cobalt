@@ -14,9 +14,9 @@
 
 use super::area::{whole, Area, Space};
 use super::bands::places;
-use super::{blur, budget, order, shadow, Bands, Painter, Part, Pixels, Window, FINE};
+use super::{blur, border, budget, order, shadow, Bands, Painter, Part, Pixels, Window, FINE};
 use crate::fonts::FontBook;
-use crate::scene::{Brush, Image, Item, Layer, Letters, Scene};
+use crate::scene::{Brush, Glyph, Image, Item, Layer, Letters, Scene};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -37,13 +37,17 @@ pub struct Last {
 /// Rows that are looked at together.
 const STRIP: i32 = 16;
 
+/// Rows of which either all are painted or none, and how far to the sides that
+/// goes, if not as far as the thing itself.
+type Whole = (Range<i32>, Option<Range<i32>>);
+
 /// Where on the screen a thing is. `whole` are the rows of which either all are
 /// painted or none, and `wide` how far to the sides that goes.
 struct Shown {
     fixed: bool,
     item: u32,
     rows: Range<i32>,
-    whole: Vec<Range<i32>>,
+    whole: Vec<Whole>,
     wide: Range<i32>,
 }
 impl Shown {
@@ -157,11 +161,13 @@ pub fn parts_that_differ(
         return None;
     }
     let both = Both::of(&last, new.0, &parts);
+    let wide = window.width as i32;
     let part = |r: Range<i32>| {
-        let c = both.columns(&r, window.width as i32);
+        let c = both.columns(&r, wide);
         [c.start, r.start, c.end, r.end]
     };
-    let parts: Vec<_> = both.rows().into_iter().map(part).collect();
+    let parts = both.places(wide);
+    let parts = parts.unwrap_or_else(|| both.rows().into_iter().map(part).collect());
     let dots = |p: &[i32; 4]| i64::from(p[2] - p[0]) * i64::from(p[3] - p[1]);
     let count: i64 = parts.iter().map(dots).sum();
     (count * 4 < i64::from(window.width) * i64::from(window.height) * 3).then_some(parts)
@@ -226,10 +232,11 @@ fn shown(scene: &Scene, parts: &[Part], window: &Window) -> Vec<Shown> {
                         let is_cut = wide || rows.start < 0 || rows.end > high;
                         // Of one that is turned as much is made as the screen
                         // needs, which is not a part that is cut off straight.
-                        own.push(match is_turned(l) && is_cut {
+                        let all = match is_turned(l) && is_cut {
                             true => 0..high,
                             false => rows.clone(),
-                        });
+                        };
+                        own.push((all, None));
                         if is_turned(l) && is_cut {
                             cols = 0..window.width as i32;
                         }
@@ -283,25 +290,29 @@ fn is_turned(l: &Layer) -> bool {
     l.lean.is_some() || !l.matrix.as_ref().is_none_or(is_still)
 }
 /// The rows of a thing that depend on each other.
-fn indivisible(
-    item: &Item,
-    space: &Space,
-    rows: &Range<i32>,
-    high: i32,
-    out: &mut Vec<Range<i32>>,
-) {
+fn indivisible(item: &Item, space: &Space, rows: &Range<i32>, high: i32, out: &mut Vec<Whole>) {
     let near = |r: &Range<i32>| r.start < high && r.end > 0;
     // Letters are made to stand out from what is behind their lower half.
     let mut line = |l: &Letters| {
         let (base, size) = (space.y(l.at[1]), l.size * space.scale[1].abs());
         let mut r = whole(base - size * 0.4) - 2..whole(base) + 3;
+        let of = |g: &Glyph| space.x(l.at[0] + g.at[0]);
+        let ends = l
+            .glyphs
+            .iter()
+            .map(of)
+            .fold([f32::MAX, f32::MIN], |e, x| [e[0].min(x), e[1].max(x)]);
+        let wide = l.size * space.scale[0].abs();
+        let mut c = whole(ends[0]) - 2..whole(ends[1] + wide * 0.5) + 3;
         if l.blur > 0.0 {
             let far = shadow::reach(l.blur * space.even() / 2.0) + 2;
             let size = whole(size * 2.0 + 2.0);
             r = whole(base) - size - far..whole(base) + size + far;
+            let size = whole(wide * 2.0 + 2.0);
+            c = whole(ends[0]) - size - far..whole(ends[1]) + size + far;
         }
         if near(&r) {
-            out.push(r);
+            out.push((r, Some(c)));
         }
     };
     let is_fine = |w: f32| w <= FINE;
@@ -318,14 +329,32 @@ fn indivisible(
         Item::Fill { shape, brush } => {
             let [w, h] = shape.rect.size;
             if matches!(brush, Brush::Solid(_)) && is_fine(w.min(h)) {
-                out.push(rows.clone());
+                out.push((rows.clone(), None));
             }
         }
-        Item::Border { widths, .. } => {
-            if widths.iter().all(|w| is_fine(*w)) {
-                out.push(rows.clone());
+        Item::Border {
+            shape,
+            widths,
+            styles,
+            colors,
+        } if widths.iter().all(|w| is_fine(*w)) => {
+            match border::lines(shape, space, widths, styles, colors) {
+                // Each of them has a shade of its own, and nothing is painted
+                // in between.
+                Some(all) => {
+                    for a in all.iter().filter(|a| !a.is_empty()) {
+                        let rows = a.top - 2..a.bottom + 3;
+                        if near(&rows) {
+                            out.push((rows, Some(a.left - 2..a.right + 3)));
+                        }
+                    }
+                }
+                None => out.push((rows.clone(), None)),
             }
         }
+        Item::Border { .. } => {}
+        // One that is not soft is a box like any other.
+        Item::Shadow { blur, .. } if *blur <= 0.0 => {}
         Item::Image {
             image,
             to,
@@ -334,9 +363,9 @@ fn indivisible(
         } if is_as_large(image, to, space) => {}
         Item::Glass { blur, .. } => {
             let far = shadow::reach(blur * space.even()) + 2;
-            out.push(rows.start - far..rows.end + far);
+            out.push((rows.start - far..rows.end + far, None));
         }
-        _ => out.push(rows.clone()),
+        _ => out.push((rows.clone(), None)),
     }
 }
 /// Whether each pixel of a picture is one of the screen.
@@ -416,7 +445,7 @@ impl Both {
         let mut is_more = true;
         while is_more {
             is_more = false;
-            for r in self.shown.iter().flat_map(|s| &s.whole) {
+            for (r, _) in self.shown.iter().flat_map(|s| &s.whole) {
                 let own = r.start.clamp(0, high) as usize..r.end.clamp(0, high) as usize;
                 if new.get(own).is_some_and(|p| p.contains(&true)) {
                     is_more |= mark(&mut new, r);
@@ -431,6 +460,81 @@ impl Both {
             }
         }
         out
+    }
+    /// The places that are not what they were, for a screen on which few things
+    /// are other ones: from the left, the top, the right and the bottom edge.
+    ///
+    /// Whole rows would take in each line of text beside what has changed, and
+    /// with that a rule under it that goes from one side to the other.
+    fn places(&self, wide: i32) -> Option<Vec<[i32; 4]>> {
+        const FEW: usize = 24;
+        let high = self.high;
+        let mut is_gone = vec![true; self.old.len()];
+        for n in self.known.iter().flatten() {
+            is_gone[*n as usize] = false;
+        }
+        let new = self.shown.iter().zip(&self.known);
+        let new = new.filter(|(_, n)| n.is_none()).map(|(s, _)| s);
+        let gone = self.old.iter().zip(&is_gone);
+        let gone = gone.filter(|(_, is)| **is).map(|(s, _)| s);
+        let place = |rows: &Range<i32>, cols: &Range<i32>| {
+            let [l, r] = [cols.start, cols.end].map(|x| x.clamp(0, wide));
+            let [t, b] = [rows.start, rows.end].map(|y| y.clamp(0, high));
+            (l < r && t < b).then_some([l, t, r, b])
+        };
+        let places = new.chain(gone).filter_map(|s| place(&s.rows, &s.wide));
+        let mut out: Vec<_> = places.take(FEW + 1).collect();
+        // Those that stay may lie over each other the other way round now.
+        let [now, then] = self.strips();
+        for (y, (a, b)) in (0..).step_by(STRIP as usize).zip(now.iter().zip(&then)) {
+            let a = a.iter().filter(|n| **n != u32::MAX);
+            if !a.eq(b.iter().filter(|n| !is_gone[**n as usize])) {
+                out.extend(place(&(y..y + STRIP), &(0..wide)));
+            }
+        }
+        if out.len() > FEW {
+            return None;
+        }
+        let meets =
+            |a: &[i32; 4], b: &[i32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+        let both = |a: &[i32; 4], b: &[i32; 4]| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        };
+        // What is painted whole may bring others in which are.
+        let of = |s: &'_ Shown| -> Vec<[i32; 4]> {
+            { s.whole.iter() }
+                .filter_map(|(r, c)| place(r, c.as_ref().unwrap_or(&s.wide)))
+                .collect()
+        };
+        let whole: Vec<[i32; 4]> = self.shown.iter().flat_map(of).collect();
+        let mut is_more = true;
+        while is_more {
+            is_more = false;
+            for p in &mut out {
+                for w in &whole {
+                    if meets(w, p) && both(p, w) != *p {
+                        *p = both(p, w);
+                        is_more = true;
+                    }
+                }
+            }
+            let mut apart: Vec<[i32; 4]> = Vec::new();
+            for mut p in out {
+                while let Some(n) = apart.iter().position(|o| meets(o, &p)) {
+                    p = both(&p, &apart.swap_remove(n));
+                    is_more = true;
+                }
+                apart.push(p);
+            }
+            out = apart;
+        }
+        out.sort_unstable_by_key(|p| (p[1], p[0]));
+        Some(out)
     }
     /// How far to the sides these rows, which are some of [`Both::rows`], are
     /// not what they were.
@@ -463,7 +567,7 @@ impl Both {
             is_more = false;
             for s in &self.shown {
                 let is_in = s.wide.start >= out.start && s.wide.end <= out.end;
-                if !is_in && meets(&s.wide, &out) && s.whole.iter().any(|w| meets(w, rows)) {
+                if !is_in && meets(&s.wide, &out) && s.whole.iter().any(|w| meets(&w.0, rows)) {
                     out = out.start.min(s.wide.start)..out.end.max(s.wide.end);
                     is_more = true;
                 }
@@ -499,7 +603,7 @@ fn known((old, last): (&[Shown], &Scene), (shown, scene): (&[Shown], &Scene)) ->
 mod tests {
     use super::*;
     use crate::raster::Blend;
-    use crate::scene::{Color, DropShadow, Glyph, LineStyle, Rect, Run, Shape, Stick};
+    use crate::scene::{Color, DropShadow, LineStyle, Rect, Run, Shape, Stick};
 
     /// Any row of numbers does, as long as it is the same one each time.
     struct Dice(u64);
@@ -642,14 +746,22 @@ mod tests {
                         shape.rect.size = shape.rect.size.map(|n| n.max(8.0));
                         shape
                     },
-                    widths: [[1.0; 4], [4.0; 4], [0.0, 3.0, 1.0, 3.0]][self.next(3) as usize],
+                    widths: {
+                        let all = [
+                            [1.0; 4],
+                            [4.0; 4],
+                            [0.0, 3.0, 1.0, 3.0],
+                            [0.0, 1.0, 2.0, 0.0],
+                        ];
+                        all[self.next(4) as usize]
+                    },
                     styles: [[LineStyle::Solid, LineStyle::Dashed][self.next(2) as usize]; 4],
                     colors: [self.color(); 4],
                 },
                 5 => Item::Shadow {
                     shape: self.shape(),
                     offset: [0.0, self.upto(9)],
-                    blur: self.upto(20),
+                    blur: if self.is(3) { 0.0 } else { self.upto(20) },
                     spread: 1.0,
                     color: self.color(),
                     inset: self.is(3),
@@ -902,5 +1014,74 @@ mod tests {
         let part: f32 = (1..=most).map(|seed| try_from(seed * 7919, 30)).sum();
         let part = part / most as f32;
         assert!(part < 0.75, "{part}");
+    }
+    /// A line of text at the left would take in its whole height, and with that
+    /// the rule under it, from one side to the other.
+    #[test]
+    fn what_changes_beside_a_line_of_text_does_not_bring_in_the_rule_under_it() {
+        let fill = |at: [f32; 2], size: [f32; 2], color| Item::Fill {
+            shape: Shape {
+                rect: Rect { at, size },
+                radii: [[0.0; 2]; 4],
+            },
+            brush: Brush::Solid(Color(color)),
+        };
+        let text = Item::Text(Run {
+            at: [10.0, 40.0],
+            blur: 0.0,
+            ..Dice(1).run()
+        });
+        let scene = |dot: [u8; 4]| {
+            let items = vec![
+                text.clone(),
+                fill([0.0, 44.0], [600.0, 1.0], [200, 200, 200, 255]),
+                fill([500.0, 20.0], [12.0, 12.0], dot),
+            ];
+            Rc::new(Scene {
+                size: [600.0, 200.0],
+                ground: Color([255; 4]),
+                items,
+                ..Scene::default()
+            })
+        };
+        let [old, new] = [[0, 0, 200, 255], [0, 90, 200, 255]].map(scene);
+        let window = Window {
+            top: 0.0,
+            width: 600,
+            height: 200,
+            scale: 1.0,
+            fixed: true,
+            stuck: true,
+            color: true,
+        };
+        let [was, is] = [&old, &new].map(|s| Bands::of(s));
+        let parts = parts_that_differ((&old, &was), (&new, &is), window);
+        let parts = parts.expect("most of it is as it was");
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        let [l, t, r, b] = parts[0];
+        assert!(l >= 495 && r <= 520 && t >= 15 && b <= 40, "{parts:?}");
+    }
+    #[test]
+    fn what_is_kept_of_where_lines_are_is_where_each_of_them_is() {
+        let mut dice = Dice(7);
+        let mut items = Vec::new();
+        (0..40).for_each(|_| Item::add_text(&mut items, dice.run()));
+        let mut count = 0;
+        for i in &items {
+            let Item::Lines(all) = i else { continue };
+            let (mut sides, mut close) = ([super::super::NOWHERE; 2], 0);
+            all.each(
+                |_| true,
+                |l| {
+                    let [far, near] = &mut sides;
+                    *far = super::super::with_letters(*far, l);
+                    *near = super::super::both(*near, crate::scene::near(l));
+                    close += 1;
+                },
+            );
+            assert_eq!([all.sides(), all.near()], sides);
+            count += close;
+        }
+        assert!(count > 20, "{count}");
     }
 }

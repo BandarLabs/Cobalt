@@ -105,6 +105,8 @@ pub struct Boxes {
     all: bool,
     /// The tree, the states and the sheets that the boxes are for.
     seen: Option<(u64, u64, (u64, u32, u32))>,
+    /// What that is by now, if things have only moved since.
+    still: Option<Now>,
     /// How far elements are scrolled that are not the window.
     scrolls: HashMap<NodeId, (f64, f64)>,
     /// The elements that lie over the page.
@@ -552,6 +554,17 @@ pub fn restyled(p: &mut Page, all: &[NodeId]) {
     }
     all.iter().for_each(|n| p.dom.looks_otherwise(*n));
 }
+/// The same, but only how all of each of them is moved and faded is different
+/// from what it was at `was`.
+pub fn moved(p: &mut Page, all: &[NodeId], was: Now) {
+    let b = p.part::<Boxes>();
+    // What one says may have to be written again with its box.
+    let says = |n: &NodeId| (0..3).any(|i| b.counted.contains_key(&(*n, i)));
+    let is_all = (b.seen == Some(was) || b.still == Some(was)) && !all.iter().any(says);
+    restyled(p, all);
+    let now = (p.dom.version, was.1, was.2);
+    p.part::<Boxes>().still = is_all.then_some(now);
+}
 /// A picture has come that styles may have put before or after elements.
 pub fn picture_came(p: &mut Page) {
     if is_on(p) {
@@ -778,7 +791,7 @@ fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) {
 }
 
 /// The tree, the states and the sheets that boxes are for.
-type Now = (u64, u64, (u64, u32, u32));
+pub type Now = (u64, u64, (u64, u32, u32));
 /// The number that styles know `::before` by, or `::after`.
 fn beside(vm: &mut Vm, i: usize) -> u16 {
     let which = kobo_dom::select::PseudoElement {
@@ -860,7 +873,10 @@ impl Work<'_> {
         }
         let main = page(self.vm).main_doc();
         let walk = self.b.walk.take().filter(|_| !self.b.all);
-        if self.b.all || !self.b.marks.is_empty() || walk.is_some() {
+        // Nothing is counted otherwise for what only moves.
+        let is_still = self.b.still.take() == Some(now);
+        let is_still = is_still && self.b.marks.values().all(|m| *m == mark::OWN);
+        if self.b.all || !(is_still || self.b.marks.is_empty()) || walk.is_some() {
             self.b.counts.clear();
         }
         match walk {

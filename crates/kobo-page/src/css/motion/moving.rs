@@ -687,7 +687,10 @@ fn lay(vm: &mut Vm, mut next: HashMap<(Key, bool), Vec<Decl>>) {
     stirred.sort_unstable();
     stirred.dedup();
     if !stirred.is_empty() {
-        crate::boxes::restyled(page(vm), &stirred);
+        match layers {
+            Some(_) => crate::boxes::moved(page(vm), &stirred, was),
+            None => crate::boxes::restyled(page(vm), &stirred),
+        }
         let now = state(vm);
         let m = all(vm);
         match layers.filter(|_| m.painted == Some(was)) {

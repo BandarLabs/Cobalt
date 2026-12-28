@@ -7,7 +7,7 @@
 //! above it, so there may be more than one that moves with the page.
 
 use kobo_paint::raster::Bands;
-use kobo_paint::scene::{Brush, Item, Layer, Letters, Rect, Run, Scene, Source, Stick};
+use kobo_paint::scene::{near, Brush, Item, Layer, Rect, Run, Scene, Source, Stick};
 use std::rc::Rc;
 
 /// From the left, the top, the right and the bottom edge, in CSS pixels.
@@ -516,26 +516,6 @@ fn seen(l: &Layer, mut s: Sides) -> Sides {
     }
     out
 }
-fn letters(l: &Letters) -> Sides {
-    let mut s = NOWHERE;
-    for g in l.glyphs {
-        s = both(s, [g.at[0], g.at[1], g.at[0], g.at[1]]);
-    }
-    if l.glyphs.is_empty() {
-        return NOWHERE;
-    }
-    // Some letters reach further, but then one line of text would count as
-    // being in the next column.
-    let more = l.blur * 1.6 + l.stroke * 2.0 + 1.0;
-    let size = l.size.abs();
-    s = [
-        s[0] - size * 0.1,
-        s[1] - size * 1.2,
-        s[2] + size * 1.1,
-        s[3] + size * 0.5,
-    ];
-    moved(grown(s, more), l.at)
-}
 fn place(item: &Item) -> Sides {
     match item {
         Item::Fill { shape, .. } | Item::Border { shape, .. } | Item::Glass { shape, .. } => {
@@ -554,12 +534,8 @@ fn place(item: &Item) -> Sides {
             grown(sides(&shape.rect), spread + blur * 1.6 + 2.0),
             *offset,
         ),
-        Item::Text(run) => letters(&run.letters()),
-        Item::Lines(all) => {
-            let mut s = NOWHERE;
-            all.each(|_| true, |l| s = both(s, letters(l)));
-            s
-        }
+        Item::Text(run) => near(&run.letters()),
+        Item::Lines(all) => all.near(),
         Item::Line {
             from,
             length,

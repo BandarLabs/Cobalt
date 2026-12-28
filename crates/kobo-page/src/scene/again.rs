@@ -237,4 +237,20 @@ mod tests {
         ));
         frames(&mut p, 6);
     }
+    #[test]
+    fn what_is_counted_is_still_right_after_something_has_moved() {
+        let mut p = page(&format!(
+            "{STYLE}<style>p {{ counter-increment: n }} p::before {{ content: counter(n) '. ' }}
+             #c {{ animation: slide 2s infinite }}</style>
+             <div id=a>x</div><p>one<p id=c>two<p>three"
+        ));
+        // Each frame is just what one is that was made from the start.
+        frames(&mut p, 4);
+        let numbered = p.scene().expect("a scene");
+        p.eval("a.insertAdjacentHTML('afterend', '<p>new'); 0")
+            .expect("it runs");
+        p.run(Duration::from_millis(17));
+        assert!(p.scene_after(&numbered).is_none());
+        frames(&mut p, 4);
+    }
 }
