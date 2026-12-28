@@ -44,7 +44,7 @@ struct Tile {
         self.plan = plan
         place = Place(sheet: sheet, row: row)
         rect = CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
-        isPart = m.text(7) == "part"
+        isPart = m.text(7).hasPrefix("part")
         switch m.text(7) {
         case "none" where data.isEmpty:
             (isOpaque, surface, color) = (false, nil, nil)
@@ -54,18 +54,19 @@ struct Tile {
         case "rgb" where data.count == n[2] * n[3] * 3, "part" where data.count == n[2] * n[3] * 3:
             guard let s = Self.surface(n[2], n[3], data, 3) else { return nil }
             (isOpaque, surface, color) = (true, s, nil)
-        case "rgba" where data.count == n[2] * n[3] * 4:
+        case "rgba" where data.count == n[2] * n[3] * 4, "part with holes" where data.count == n[2] * n[3] * 4:
             guard let s = Self.surface(n[2], n[3], data, 4) else { return nil }
             (isOpaque, surface, color) = (false, s, nil)
         default: return nil
         }
     }
 
-    /// Puts newer rows in. The system may still show what is there, so they
-    /// are written on another surface that takes its place.
+    /// Puts a newer part in. The system may still show what is there, so it is
+    /// written on another surface that takes its place.
     mutating func takes(_ rows: Tile) {
-        guard let now = surface, let new = rows.surface, isOpaque, !isPart,
-              rows.rect.minX == rect.minX, new.width == now.width else { return }
+        guard let now = surface, let new = rows.surface, !isPart else { return }
+        let left = Int(rows.rect.minX - rect.minX)
+        guard left >= 0, left + new.width <= now.width else { return }
         let from = Int(rows.rect.minY - rect.minY)
         let changed = from..<from + new.height
         guard from >= 0, changed.upperBound <= now.height else { return }
@@ -88,7 +89,7 @@ struct Tile {
             memcpy(to.baseAddress + old.lowerBound * row, now.baseAddress + old.lowerBound * row, old.count * row)
         }
         for y in 0..<new.height {
-            memcpy(to.baseAddress + (from + y) * row, new.baseAddress + y * new.bytesPerRow, now.width * 4)
+            memcpy(to.baseAddress + (from + y) * row + left * 4, new.baseAddress + y * new.bytesPerRow, new.width * 4)
         }
         surface = to
         spare = (now, changed)

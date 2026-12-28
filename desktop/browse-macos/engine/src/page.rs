@@ -274,6 +274,8 @@ struct View {
     due: Option<Instant>,
     painted: Instant,
     took: Duration,
+    /// And how long the last picture of it took to paint.
+    laid: Duration,
     /// Since when scripts go before the painter.
     held: Option<Instant>,
     /// Something somebody did wants a new picture.
@@ -438,6 +440,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         painted: begun,
         held: None,
         took: Duration::ZERO,
+        laid: Duration::ZERO,
         touched: false,
         moved: false,
         shown: false,
@@ -822,8 +825,12 @@ impl View {
         } else {
             LOADING
         };
-        // What moves is worth more of the time, as each frame left out is seen.
-        let pause = pause.max(self.took * if moves { 1 } else { 3 });
+        // What moves is worth more of the time, as each frame left out is seen,
+        // but no more than half of it.
+        let pause = pause.max(match moves {
+            true => self.took + self.laid,
+            false => self.took * 3,
+        });
         // From when it was last looked at: one that then looks as it did is not
         // painted, and is not laid out again at once for that either.
         let last = self.painted.max(self.looked);
@@ -858,7 +865,9 @@ impl View {
         if (self.moved || !self.shown) && self.tiles.on {
             if !self.waits_for_pictures() {
                 let news = std::mem::take(&mut self.news);
+                let start = Instant::now();
                 self.lays(news);
+                self.laid = start.elapsed();
             }
         } else if self.moved || !self.shown {
             self.paint();
