@@ -289,6 +289,10 @@ impl Scripts {
             },
         );
     }
+    /// Whether the script of an element is still to run.
+    pub fn waits_for(&self, n: NodeId) -> bool {
+        self.jobs().any(|j| j.node == n)
+    }
     /// Whether any script is still to come before the page counts as loaded.
     pub fn waiting(&self) -> bool {
         // Nobody knows whether a stream ever ends.

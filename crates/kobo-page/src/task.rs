@@ -456,8 +456,26 @@ fn draw_frame(vm: &mut Vm) -> Res<()> {
     // All of a frame happens at one time.
     let now = page(vm).time();
     crate::ui::before_frame(vm)?;
+    let mut all = std::mem::take(&mut page(vm).tasks.frames);
+    // Those of a page that is not to be drawn yet wait for another frame.
+    let mut held: Vec<(RealmId, bool)> = Vec::new();
+    let mut waiting = Vec::new();
+    all.retain(|f| {
+        let r = f.2;
+        let known = held.iter().find(|h| h.0 == r).map(|h| h.1);
+        let holds = known.unwrap_or_else(|| {
+            let holds = vm.in_realm(r, crate::held::holds);
+            held.push((r, holds));
+            holds
+        });
+        if holds {
+            waiting.push(*f);
+        }
+        !holds
+    });
     let tasks = &mut page(vm).tasks;
-    tasks.drawing = std::mem::take(&mut tasks.frames).into();
+    tasks.frames = waiting;
+    tasks.drawing = all.into();
     draw_on(vm, ours, now)
 }
 /// Runs the functions that are left of the frame.
@@ -477,6 +495,7 @@ fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
     }
     crate::css::motion::in_frame(vm);
     crate::layout::in_frame(vm, now)?;
+    crate::performance::drew(vm);
     crate::ui::after_frame(vm)
 }
 pub fn run_idle(vm: &mut Vm) -> Res<bool> {

@@ -324,6 +324,11 @@ pub fn holds_end(vm: &mut Vm) -> bool {
     };
     all.iter().any(|n| p.dom.ancestors(*n).any(|a| a == body))
 }
+/// Whether an element waits for its sheet, and if so, whether that is one the
+/// parser has come to.
+pub fn waits_for(vm: &mut Vm, n: NodeId) -> Option<bool> {
+    sheets(vm).groups.get(&n).map(|g| g.blocks.get())
+}
 /// Whether a document waits for sheets.
 pub fn is_waiting(vm: &mut Vm, doc: NodeId) -> bool {
     let all: Vec<NodeId> = sheets(vm).groups.keys().copied().collect();

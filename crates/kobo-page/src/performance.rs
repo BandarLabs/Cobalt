@@ -11,9 +11,9 @@ use crate::idl::{
 };
 use crate::net::Trip;
 use crate::page::{page, Part};
-use kobo_dom::Text;
+use kobo_dom::{local_name, Data, NodeId, Text};
 use kobo_js::data::HostData;
-use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
+use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
 
 struct Entry {
@@ -97,6 +97,9 @@ struct Timeline {
     most: Option<usize>,
     /// Whether the observers are about to be told.
     telling: bool,
+    /// How many frames were looked at for something to see, or [`LOOKS`] when
+    /// there was something.
+    looks: u8,
     /// `performance`, its `timing` and `navigation`, and the kinds of entries.
     singles: Vec<Value>,
 }
@@ -128,11 +131,75 @@ pub fn note(vm: &mut Vm, what: Moment) {
     }
 }
 
-const KINDS: &[&str] = &["mark", "measure", "navigation", "resource"];
+const KINDS: &[&str] = &["mark", "measure", "navigation", "paint", "resource"];
 /// So many things that were loaded are kept for a page that has not said how
 /// many it wants.
 const TRIPS: usize = 250;
 
+/// A frame was drawn. The first one with anything of a window in it is noted
+/// for whoever asks how long the reader had to wait.
+pub fn drew(vm: &mut Vm) {
+    let p = page(vm);
+    if !crate::layout::is_there(p) {
+        // Without boxes nothing is drawn, and nobody has asked for styles.
+        return;
+    }
+    let waits = |r: &RealmId| p.part_of::<Timeline>(*r).is_some_and(|t| t.looks < LOOKS);
+    let mut all = crate::frame::windows(p);
+    all.retain(waits);
+    for r in all {
+        vm.in_realm(r, note_drawn);
+    }
+}
+fn note_drawn(vm: &mut Vm) {
+    if crate::held::holds(vm) {
+        return;
+    }
+    part(vm).looks += 1;
+    if !shows_something(vm) {
+        return;
+    }
+    part(vm).looks = LOOKS;
+    let start = page(vm).time();
+    for name in ["first-paint", "first-contentful-paint"] {
+        let e = Entry {
+            kind: "paint",
+            name: name.into(),
+            start,
+            duration: 0.0,
+            detail: Value::NULL,
+            trip: None,
+        };
+        let o = new_object(vm, &PERFORMANCE_PAINT_TIMING, e);
+        _ = add(vm, o);
+    }
+}
+/// So many nodes are looked through for one that can be seen, and so many
+/// times. A page that shows nothing by then is hardly one to be read.
+const SEEN: usize = 400;
+const LOOKS: u8 = 100;
+/// Whether there is text or a picture on the page.
+fn shows_something(vm: &mut Vm) -> bool {
+    let p = page(vm);
+    let Some(body) = { p.document }.and_then(|d| p.dom.root_child(d, &local_name!("body"))) else {
+        return false;
+    };
+    let is_content = |n: &NodeId| match &p.dom.node(*n).data {
+        Data::Text(t) => !t.is_blank(),
+        Data::Element(e) => matches!(&*e.name.local, "img" | "svg" | "canvas" | "video"),
+        _ => false,
+    };
+    let all: Vec<NodeId> = { p.dom.descendants(body).take(SEEN) }
+        .filter(is_content)
+        .collect();
+    all.into_iter().any(|n| {
+        let holder = match page(vm).dom.node(n).data {
+            Data::Text(_) => page(vm).dom.parent(n),
+            _ => Some(n),
+        };
+        holder.is_some_and(|n| crate::css::cascade::is_shown(vm, n))
+    })
+}
 /// Something that the page asked for is there.
 pub fn went(vm: &mut Vm, t: Trip) {
     vm.in_realm(t.realm, |vm| {
@@ -439,6 +506,13 @@ pub static PERFORMANCE_MEASURE: Interface = Interface {
     name: "PerformanceMeasure",
     parent: Some(&PERFORMANCE_ENTRY),
     attrs: &[ro("detail", entry).with(4)],
+    methods: &[op("toJSON", 0, entry_json)],
+    ..INTERFACE
+};
+/// When there was something to see for the first time.
+pub static PERFORMANCE_PAINT_TIMING: Interface = Interface {
+    name: "PerformancePaintTiming",
+    parent: Some(&PERFORMANCE_ENTRY),
     methods: &[op("toJSON", 0, entry_json)],
     ..INTERFACE
 };
@@ -1056,7 +1130,8 @@ pub fn install(vm: &mut Vm) {
             false => single(vm, i).into(),
         });
     }
-    let kinds = KINDS.iter().map(|k| vm.new_str(k)).collect();
+    let kinds = KINDS.iter().filter(|k| !of_worker || **k != "paint");
+    let kinds = kinds.map(|k| vm.new_str(k)).collect();
     singles.push(conv::frozen(vm, kinds).unwrap_or(Value::UNDEFINED));
     part(vm).singles = singles;
     let g = vm.global;
@@ -1065,6 +1140,7 @@ pub fn install(vm: &mut Vm) {
     if of_worker {
         return;
     }
+    crate::idl::install(vm, &PERFORMANCE_PAINT_TIMING);
     let url = crate::handler::page_url(vm);
     let name = conv::from_utf8(url.as_bytes());
     let e = Entry {

@@ -430,7 +430,11 @@ fn script(vm: &mut Vm, doc: NodeId, done: Res<()>, n: NodeId, line: u32) -> Res<
             return done;
         }
         let id = r.id;
-        let run = |vm: &mut Vm| crate::script::from_parser(vm, n, before);
+        let run = |vm: &mut Vm| {
+            let done = crate::script::from_parser(vm, n, before);
+            crate::held::look(vm, n);
+            done
+        };
         rest::nothing(rest::opened(vm, ours, |vm| around_script(vm, id, run)))
     });
     done.map(|_| ())
