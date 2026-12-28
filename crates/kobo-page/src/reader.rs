@@ -75,6 +75,9 @@ pub struct Readers {
     /// Constructors of custom elements that run on behalf of the parser,
     /// which must not write.
     pub no_writing: Vec<NodeId>,
+    /// Documents that are just being told that their page is being left. They
+    /// cannot be begun anew then.
+    pub leaving: Vec<NodeId>,
     /// The page's scripts are off, so whatever is one is passed over.
     is_silent: bool,
 }
@@ -585,7 +588,22 @@ fn may_write(vm: &mut Vm, doc: NodeId) -> Res<()> {
 /// written.
 pub fn open(vm: &mut Vm, doc: NodeId) -> Res<()> {
     may_write(vm, doc)?;
-    if depth(vm, doc) > 0 {
+    // Whoever may look into another page by `document.domain` may still not put
+    // another one in its place.
+    let by = crate::windows::caller(vm);
+    let p = page(vm);
+    let of = p.realm_of_doc(doc);
+    if by != of
+        && p.dom.document(doc).is_some_and(|d| d.has_window)
+        && p.origin_of(by) != p.origin_of(of)
+    {
+        return Err(dom_error(
+            vm,
+            "SecurityError",
+            "The document belongs to another site.",
+        ));
+    }
+    if depth(vm, doc) > 0 || readers(vm).leaving.contains(&doc) {
         return Ok(());
     }
     crate::frame::stop_going(vm, doc);
@@ -607,9 +625,10 @@ pub fn open(vm: &mut Vm, doc: NodeId) -> Res<()> {
         d.quirks = Quirks::No;
     }
     begin(vm, doc, true);
-    // It has the address of whoever writes it from now on.
-    let by = crate::windows::caller(vm);
-    let by = page(vm).doc_of(by).filter(|&by| by != doc);
+    // It has the address of whoever writes it from now on, if it is to be seen
+    // at all.
+    let shown = page(vm).is_shown(doc);
+    let by = page(vm).doc_of(by).filter(|&by| by != doc && shown);
     let url = by.and_then(|by| page(vm).dom.document(by));
     let url = url.map(|d| d.url.split('#').next().unwrap_or("").to_string());
     if let (Some(url), Some(d)) = (url, page(vm).dom.document_mut(doc)) {
@@ -623,6 +642,9 @@ pub fn write(vm: &mut Vm, doc: NodeId, text: &str) -> Res<()> {
     may_write(vm, doc)?;
     let has_place = reader(vm, doc).is_some_and(|r| r.by_script) || depth(vm, doc) > 0;
     if !has_place {
+        if readers(vm).leaving.contains(&doc) {
+            return Ok(());
+        }
         // The script that must not replace a page is one of that page.
         let p = page(vm);
         if p.scripts.quiet > 0 && p.document == Some(doc) {

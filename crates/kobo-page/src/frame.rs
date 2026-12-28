@@ -812,7 +812,9 @@ fn leave(vm: &mut Vm, r: RealmId) {
     frames(vm).goodbyes += 1;
     vm.in_realm(r, |vm| {
         let window = Target::Obj(vm.global);
-        let doc = Target::Node(page(vm).doc());
+        let own = page(vm).doc();
+        let doc = Target::Node(own);
+        page(vm).part::<reader::Readers>().leaving.push(own);
         let e = crate::event::trusted(
             vm,
             &crate::event::PAGE_TRANSITION_EVENT,
@@ -825,6 +827,7 @@ fn leave(vm: &mut Vm, r: RealmId) {
             let e = crate::event::trusted(vm, &crate::event::EVENT, "unload", QUIET, &[]);
             let _ = crate::event::dispatch_shown(vm, window, doc, e);
         }
+        page(vm).part::<reader::Readers>().leaving.pop();
     });
     frames(vm).goodbyes -= 1;
 }
@@ -863,8 +866,11 @@ fn ask_to_leave(vm: &mut Vm, n: NodeId) {
             let e = &crate::event::BEFORE_UNLOAD_EVENT;
             let how = crate::event::CANCELABLE;
             let e = crate::event::trusted(vm, e, "beforeunload", how, &[]);
-            let doc = Target::Node(page(vm).doc());
-            let _ = crate::event::dispatch_shown(vm, Target::Obj(vm.global), doc, e);
+            let own = page(vm).doc();
+            page(vm).part::<reader::Readers>().leaving.push(own);
+            let window = Target::Obj(vm.global);
+            let _ = crate::event::dispatch_shown(vm, window, Target::Node(own), e);
+            page(vm).part::<reader::Readers>().leaving.pop();
         });
     }
     frames(vm).goodbyes -= 1;
