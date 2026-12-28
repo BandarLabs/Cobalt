@@ -656,8 +656,7 @@ pub fn create(vm: &mut Vm, doc: NodeId, name: QualName, wanted: Wanted) -> Res<V
             Ok(v) => Ok(v),
             Err(t) if t.is_stopped() => Err(t),
             Err(t) => {
-                vm.root(t.value());
-                crate::script::report(vm, t.value())?;
+                tell_of(vm, i, t.value())?;
                 Ok(failed(vm, doc, name, registry))
             }
         };
@@ -677,8 +676,7 @@ pub fn create(vm: &mut Vm, doc: NodeId, name: QualName, wanted: Wanted) -> Res<V
             if t.is_stopped() {
                 return Err(t);
             }
-            vm.root(t.value());
-            crate::script::report(vm, t.value())?;
+            tell_of(vm, i, t.value())?;
         }
         react(vm, vec![n])?;
     }
@@ -697,6 +695,16 @@ fn failed(vm: &mut Vm, doc: NodeId, name: QualName, registry: Registry) -> Value
     wrap_with(vm, n, proto)
 }
 /// Calls a constructor that is to know for which registry it is called.
+/// The window that has defined an element hears of what went wrong in making
+/// one.
+fn tell_of(vm: &mut Vm, at: usize, error: Value) -> Res<()> {
+    let ctor = custom(vm).defined[at].ctor;
+    let ctor = match ctor.is_none() {
+        true => Value::UNDEFINED,
+        false => ctor.into(),
+    };
+    crate::script::report_of(vm, ctor, error)
+}
 fn call_constructor(vm: &mut Vm, at: usize, registry: Registry) -> Res<Value> {
     let Defined { ctor, home, .. } = custom(vm).defined[at];
     if ctor.is_none() {
@@ -1090,8 +1098,10 @@ pub fn react(vm: &mut Vm, elements: Vec<NodeId>) -> Res<()> {
                     put_off(vm, &elements[i..]);
                     return Err(t);
                 }
-                vm.root(t.value());
-                crate::script::report(vm, t.value())?;
+                match page(vm).dom.definition_of(n) {
+                    Some(at) => tell_of(vm, at, t.value())?,
+                    None => crate::script::report(vm, t.value())?,
+                }
             }
             vm.release(mark);
         }
@@ -1143,7 +1153,10 @@ fn call(vm: &mut Vm, n: NodeId, what: On, with: With) -> Res<()> {
     for &a in &args {
         vm.root(a);
     }
-    vm.call(f, this, &args)?;
+    match vm.call(f, this, &args) {
+        Err(t) if !t.is_stopped() => crate::script::report_of(vm, f, t.value())?,
+        r => _ = r?,
+    }
     crate::script::checkpoint(vm)
 }
 
@@ -1218,8 +1231,7 @@ fn construct_parsed(vm: &mut Vm, n: NodeId) -> Res<()> {
             if t.is_stopped() {
                 return Err(t);
             }
-            vm.root(t.value());
-            crate::script::report(vm, t.value())?;
+            tell_of(vm, at, t.value())?;
         }
         return react(vm, vec![n]);
     }
@@ -1230,11 +1242,11 @@ fn construct_parsed(vm: &mut Vm, n: NodeId) -> Res<()> {
     let v = match made {
         Ok(v) => v,
         Err(t) => {
-            vm.root(t.value());
             done = match t.is_stopped() {
                 true => Err(t),
-                false => crate::script::report(vm, t.value()),
+                false => tell_of(vm, at, t.value()),
             };
+            vm.root(t.value());
             failed(vm, doc, name, registry)
         }
     };
