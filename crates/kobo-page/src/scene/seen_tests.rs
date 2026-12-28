@@ -34,7 +34,9 @@ impl Seen {
     }
     /// With the page moved up by so much.
     fn at(html: &str, top: f32) -> Seen {
-        let s = page_of(html).scene().expect("a page");
+        Seen::drawn(&page_of(html).scene().expect("a page"), top)
+    }
+    fn drawn(s: &kobo_paint::Scene, top: f32) -> Seen {
         let window = Window {
             top,
             width: SIZE[0],
@@ -44,7 +46,7 @@ impl Seen {
             stuck: true,
             color: false,
         };
-        Seen(BOOK.with(|b| raster(&s, b, window)).data)
+        Seen(BOOK.with(|b| raster(s, b, window)).data)
     }
     fn grey(&self, x: usize, y: usize) -> u8 {
         self.0[y * SIZE[0] as usize + x]
@@ -153,17 +155,6 @@ fn boxes_and_backgrounds_are_mixed_with_what_is_below_them() {
         );
     }
 }
-#[test]
-fn a_box_is_on_top_with_a_number_of_any_length() {
-    for z in ["999999999999", "calc(999999999999)", "2147483647", "5"] {
-        let s = Seen::of(&format!(
-            "<style>div{{position:absolute;width:40px;height:40px}}</style>
-             <div style='background:#000;z-index:{z}'></div>
-             <div style='background:#fff;z-index:4'></div>"
-        ));
-        assert_eq!(s.grey(20, 20), 0, "{z}");
-    }
-}
 /// The pieces of many maps are added to each other, in a box of their own. On
 /// white paper there would be nothing left of them.
 #[test]
@@ -184,6 +175,28 @@ fn nothing_mixes_with_what_is_behind_the_box_that_keeps_it() {
         "opacity:0.999",
     ] {
         assert!(near(of(around), 64), "{around}: {}", of(around));
+    }
+}
+#[test]
+fn what_lies_beyond_a_contained_box_is_not_seen() {
+    for (css, is_cut) in [("contain:paint", true), ("contain:layout", false)] {
+        let s = Seen::of(&format!(
+            "<div style='width:40px;height:20px;{css}'>
+             <div style='width:40px;height:60px;background:#000'></div></div>"
+        ));
+        assert_eq!(s.grey(20, 10), 0, "{css}");
+        assert_eq!(s.grey(20, 40) == 255, is_cut, "{css}");
+    }
+}
+#[test]
+fn a_box_is_on_top_with_a_number_of_any_length() {
+    for z in ["999999999999", "calc(999999999999)", "2147483647", "5"] {
+        let s = Seen::of(&format!(
+            "<style>div{{position:absolute;width:40px;height:40px}}</style>
+             <div style='background:#000;z-index:{z}'></div>
+             <div style='background:#fff;z-index:4'></div>"
+        ));
+        assert_eq!(s.grey(20, 20), 0, "{z}");
     }
 }
 #[test]
