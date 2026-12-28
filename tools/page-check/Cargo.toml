@@ -6,6 +6,10 @@ rust-version = "1.85"
 publish = false
 description = "Runs web pages and the web-platform-tests in the page engine behind Browse."
 
+# What a program with a large screen has beside what a reader has.
+[features]
+large = ["kobo-page/wasm", "kobo-page/movement", "kobo-page/large", "kobo-page/gl", "kobo-page/streams"]
+
 [dependencies]
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 # The processor's clock and the memory of a process, for `speed`.
