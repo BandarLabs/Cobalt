@@ -18,9 +18,10 @@ use kobo_page::{caret_at, selection};
 use kobo_paint::raster::{Bands, Painter, Window};
 use kobo_paint::scene::TargetKind;
 use kobo_paint::{FontBook, Scene};
+use mouth::say;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
-use std::io::{stdin, stdout, BufReader};
+use std::io::{stdin, BufReader};
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -29,6 +30,8 @@ use std::time::{Duration, Instant};
 
 #[path = "desk.rs"]
 mod desk;
+#[path = "mouth.rs"]
+mod mouth;
 #[path = "photos.rs"]
 mod photos;
 #[path = "plates.rs"]
@@ -135,11 +138,6 @@ impl Desk {
             Err(Disconnected) => std::process::exit(0),
             Err(_) => {}
         }
-    }
-}
-fn say(m: &Msg) {
-    if m.send(&mut stdout().lock()).is_err() {
-        std::process::exit(0);
     }
 }
 
@@ -391,6 +389,7 @@ pub fn run() {
     let page = page.stack_size(64 << 20);
     let page = page.spawn(move || live(from, ready));
     let done = page.map(std::thread::JoinHandle::join);
+    mouth::is_heard();
     std::process::exit(i32::from(!matches!(done, Ok(Ok(())))));
 }
 
