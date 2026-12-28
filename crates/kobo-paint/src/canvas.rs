@@ -16,10 +16,11 @@ use tiny_skia::{
 
 /// A canvas with more pixels than this is kept smaller than the page thinks
 /// it is: these are all that most readers have on their screen.
+const READER: f32 = (1072 * 1448) as f32;
 const MOST: f32 = if cfg!(feature = "large") {
     (8192 * 4096) as f32
 } else {
-    (1072 * 1448) as f32
+    READER
 };
 /// For the shapes that things are cut to, of one canvas.
 const CUTS: usize = if cfg!(feature = "large") {
@@ -184,8 +185,17 @@ impl Canvas {
     /// page thinks it is for that, and `None` if hardly anything would be left.
     pub fn within(size: [u32; 2], bytes: usize) -> Option<Canvas> {
         let all = size[0] as f32 * size[1] as f32;
-        let most = MOST.min((bytes / 4) as f32);
-        if most < MOST.min(all) / 4.0 {
+        let room = (bytes / 4) as f32;
+        // Even on a computer, a page can have a reader's drawing budget.
+        // If the larger backing store would be refused, try the reader size
+        // before giving up. Leave room for the page's other canvases.
+        let limit = if room < MOST.min(all) / 4.0 {
+            READER
+        } else {
+            MOST
+        };
+        let most = limit.min(room);
+        if most < limit.min(all) / 4.0 {
             return None;
         }
         let shrink = (most / all.max(1.0)).sqrt().min(1.0);
@@ -1211,8 +1221,8 @@ mod tests {
     }
     #[test]
     fn one_that_is_too_large_is_kept_smaller_and_looks_the_same() {
-        let mut c = Canvas::new([8000, 4000]).expect("it is made smaller");
-        assert!(c.bytes() <= MOST_BYTES + MOST_BYTES / 8);
+        let mut c = Canvas::within([8000, 4000], 12 << 20).expect("it is made smaller");
+        assert!(c.bytes() < 7 << 20);
         let base = c.base();
         let path = rect(&base, [4000.0, 0.0, 4000.0, 4000.0]).expect("a rectangle");
         c.draw(
@@ -1224,8 +1234,10 @@ mod tests {
         let less = Canvas::within([1000, 500], 1_500_000).expect("a little smaller");
         assert_eq!((less.size(), less.bytes() / 10_000), ([1000, 500], 149));
         assert!(Canvas::within([1000, 500], 400_000).is_none());
-        assert!(Canvas::new([u32::MAX, u32::MAX])
-            .is_some_and(|c| c.bytes() <= MOST_BYTES + MOST_BYTES / 8));
+        // A square rounds each side independently at the configured limit.
+        let side = MOST.sqrt().round() as usize;
+        let square = Canvas::new([u32::MAX, u32::MAX]).expect("a bounded square");
+        assert_eq!(square.drawn(), 4 * side * side);
     }
     #[test]
     fn a_line_is_as_wide_as_where_it_was_drawn_and_has_an_end_of_dashes() {
