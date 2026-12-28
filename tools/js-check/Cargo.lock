@@ -17,7 +17,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-js"
-version = "0.3.90"
+version = "0.3.91"
 dependencies = [
  "miniz_oxide",
  "regex-syntax",
