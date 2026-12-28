@@ -37,6 +37,7 @@ mod kept;
 #[allow(dead_code)]
 mod left_out;
 mod lines;
+mod logins;
 mod names;
 mod page;
 #[path = "../../../../tools/page-check/src/pictures.rs"]

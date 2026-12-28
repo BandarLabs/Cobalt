@@ -186,18 +186,18 @@ fn is_visible(vm: &mut Vm, c: &Call) -> Res<Value> {
     if visible && crate::css::value(vm, n, "visibility") != "visible" {
         return Ok(Value::FALSE);
     }
-    if opacity {
-        let p = page(vm);
-        let all: Vec<NodeId> = crate::focus::flat_ancestors(p, n)
-            .filter(|&a| p.dom.is_element(a))
-            .collect();
-        for a in std::iter::once(n).chain(all) {
-            if crate::css::value(vm, a, "opacity") == "0" {
-                return Ok(Value::FALSE);
-            }
-        }
+    if opacity && is_see_through(vm, n) {
+        return Ok(Value::FALSE);
     }
     Ok(Value::TRUE)
+}
+/// Whether an element, or something that it is in, has no opacity at all.
+pub fn is_see_through(vm: &mut Vm, n: NodeId) -> bool {
+    let p = page(vm);
+    let all: Vec<NodeId> = crate::focus::flat_ancestors(p, n)
+        .filter(|&a| p.dom.is_element(a))
+        .collect();
+    { all.into_iter() }.any(|a| crate::css::value(vm, a, "opacity") == "0")
 }
 /// Without a layout only the page itself is ever scrolled.
 fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {

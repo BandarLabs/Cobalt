@@ -166,6 +166,15 @@ enum Checks {
         case "js": b.asks(w.dropFirst().joined(separator: " "), then)
         case "state": then(b.checked)
         case "tabs": then(BrowserWindow.open.map { ($0.window?.title ?? "") + ($0 === b ? " *" : "") }.joined(separator: " | "))
+        case "draw":
+            // The windows as they draw themselves, wherever they are.
+            let file = w[1]
+            for (i, w) in NSApp.windows.filter(\.isVisible).enumerated() {
+                guard let v = w.contentView?.superview, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: file + "\(i).png"))
+            }
+            then("drawn")
         case "shot":
             let file = w[1]
             Task {

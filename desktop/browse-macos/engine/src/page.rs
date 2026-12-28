@@ -339,6 +339,8 @@ struct View {
     /// Address and title of a window that the page has opened over itself.
     over: Option<(String, String)>,
     has_icon: bool,
+    logins: bool,
+    login: Login,
     /// Pictures have come since the window was told of any.
     news: bool,
     numbers: Numbers,
@@ -509,6 +511,8 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         place: None,
         over: None,
         has_icon: false,
+        logins: headers.iter().any(|h| h.0 == ":logins"),
+        login: Login::default(),
         news: false,
         numbers: Numbers {
             begun: Some(begun),
@@ -547,6 +551,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
             v.shows(status);
             v.held = None;
         }
+        v.looks_for_logins();
         v.paints_ahead();
         let stood = now.elapsed().as_secs_f64() - (v.numbers.layout - laid);
         v.numbers.stood = v.numbers.stood.max(stood);
@@ -653,6 +658,10 @@ impl View {
                     self.moved |= from.is_some();
                     self.points(at);
                 }
+                crate::logins::KIND if self.logins && self.over.is_none() => {
+                    self.on_page(move |vm| crate::logins::fill(vm, &m).map(|_| ()));
+                    self.touched = true;
+                }
                 b'd' | b'u' => {
                     let down = m.kind == b'd';
                     let times: u32 = m.get(2);
@@ -664,6 +673,13 @@ impl View {
                     let goes_on = held.contains('s');
                     self.drag = (down && is_text).then_some(at);
                     let keys = desk::held_keys(&held);
+                    let login = self.logins
+                        && m.bytes(5) == b"1"
+                        && self.over.is_none()
+                        && !down
+                        && is_first
+                        && held.is_empty();
+                    let since = self.login.tried.clone();
                     self.on_page(move |vm| {
                         for k in &keys {
                             ui::key_down(vm, k, false)?;
@@ -681,7 +697,15 @@ impl View {
                                 mark_around(vm, at, times > 2);
                             }
                         } else {
+                            if let Some(n) = n.filter(|_| login) {
+                                tried(&since, crate::logins::attempt(vm, Some(n)));
+                            }
                             ui::pointer_up(vm, id, button)?;
+                            if login {
+                                if let Some(m) = crate::logins::offer(vm) {
+                                    say(&m);
+                                }
+                            }
                         }
                         for k in keys.iter().rev() {
                             ui::key_up(vm, k)?;
@@ -700,6 +724,9 @@ impl View {
                     };
                     let held = m.text(1);
                     let with = desk::held_keys(&held);
+                    let login = self.logins && m.bytes(2) == b"1" && self.over.is_none();
+                    let enter = login && name == "Enter" && held.is_empty();
+                    let since = self.login.tried.clone();
                     let is_left = Rc::new(Cell::new(false));
                     let told = is_left.clone();
                     let (page, all) = (f64::from(self.size[1]) * 0.875, 1e9);
@@ -715,6 +742,9 @@ impl View {
                     self.on_page(move |vm| {
                         for w in &with {
                             ui::key_down(vm, w, false)?;
+                        }
+                        if enter {
+                            tried(&since, crate::logins::attempt(vm, None));
                         }
                         told.set(kobo_page::typing::press(vm, &key, false)?);
                         ui::key_up(vm, &key)?;
@@ -761,6 +791,53 @@ impl View {
         self.p.later(move |p| {
             p.act(what);
         });
+    }
+    /// Whether the page asks for a password, now that somebody has sent one or
+    /// that it has just come, and whether another field has the focus.
+    fn looks_for_logins(&mut self) {
+        if !self.logins || self.over.is_some() || !self.shown {
+            return;
+        }
+        if self.login.looked.is_some_and(|l| l.elapsed() < LOGINS) {
+            return;
+        }
+        self.login.looked = Some(Instant::now());
+        let begun = self.numbers.begun.map_or(LOGIN_STAYS, |b| b.elapsed());
+        let tried = self.login.tried.get().map(|t| t.elapsed());
+        if tried.is_some_and(|t| t > LOGIN_STAYS) {
+            self.login.tried.set(None);
+        }
+        // Many hide the form while they ask their server, and show it again if
+        // that said no.
+        let since = self.login.gone.map_or(begun, |g| g.elapsed());
+        let is_new = !self.login.is_known && since < LOGIN_STAYS / 4;
+        if tried.is_some() || is_new {
+            let asks = self.p.act(|vm| Ok(crate::logins::asks(vm)));
+            match (asks.unwrap_or(true), tried) {
+                (false, Some(_)) => {
+                    self.login.tried.set(None);
+                    self.login.gone = Some(Instant::now());
+                    self.login.is_known = false;
+                    say(&Msg::new(crate::logins::KIND, 0)
+                        .with("gone")
+                        .with("")
+                        .with(""));
+                }
+                (true, None) => say(&Msg::new(crate::logins::KIND, 0)
+                    .with("again")
+                    .with("")
+                    .with("")),
+                _ => {}
+            }
+            self.login.is_known |= asks == Some(true);
+        }
+        let focused = self.p.act(|vm| Ok(crate::logins::focused(vm)));
+        let focused = focused.unwrap_or(0);
+        if std::mem::replace(&mut self.login.focused, focused) != focused && focused != 0 {
+            if let Some(m) = self.p.act(|vm| Ok(crate::logins::offer(vm))).flatten() {
+                say(&m);
+            }
+        }
     }
     fn go_to(&mut self, to: f32) {
         let high = self.scene.as_ref().map_or(0.0, |s| s.size[1]);
@@ -1077,6 +1154,29 @@ impl View {
     }
 }
 
+/// How often it is looked whether a page asks for a password, and for how long
+/// after one was sent.
+const LOGINS: Duration = Duration::from_millis(300);
+const LOGIN_STAYS: Duration = Duration::from_secs(60);
+/// What is known of signing in on this page.
+#[derive(Default)]
+struct Login {
+    /// When somebody has last sent a password.
+    tried: Rc<Cell<Option<Instant>>>,
+    /// The window knows that this page asks for one.
+    is_known: bool,
+    /// When it has last stopped asking.
+    gone: Option<Instant>,
+    focused: u32,
+    looked: Option<Instant>,
+}
+fn tried(since: &Cell<Option<Instant>>, said: Option<Msg>) {
+    let Some(m) = said else { return };
+    if m.bytes(0) == b"save" {
+        since.set(Some(Instant::now()));
+    }
+    say(&m);
+}
 /// Marks the word at a place, or all of the text it is in.
 fn mark_around(vm: &mut kobo_js::Vm, at: (f64, f64), all: bool) {
     let Some((n, i)) = caret_at::at(vm, at) else {
@@ -1103,7 +1203,7 @@ fn under(vm: &mut kobo_js::Vm, at: (f64, f64)) -> Option<kobo_dom::NodeId> {
 
 #[cfg(test)]
 #[test]
-fn a_file_that_was_chosen_reaches_the_form_and_not_the_cookies() {
+fn what_the_window_hands_a_form_reaches_it_and_not_the_cookies() {
     let mut desk = Desk {
         from: std::sync::mpsc::channel().1,
         came: VecDeque::new(),
@@ -1118,6 +1218,11 @@ fn a_file_that_was_chosen_reaches_the_form_and_not_the_cookies() {
     let file = Msg::new(b'j', 1).num(3).with("a.txt").with("text/plain");
     desk.take(file.num(0).with("hello"));
     assert_eq!(desk.ui.len(), 1);
+    let login = Msg::new(crate::logins::KIND, 1)
+        .num(9)
+        .with("https://a.example");
+    desk.take(login.num(4).num(5).with("reader").with("dummy"));
+    assert_eq!(desk.ui.len(), 2);
     desk.take(Msg::new(b'@', 1).with(""));
-    assert_eq!(desk.ui.len(), 1);
+    assert_eq!(desk.ui.len(), 2);
 }

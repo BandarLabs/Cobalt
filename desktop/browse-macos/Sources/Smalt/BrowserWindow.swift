@@ -19,6 +19,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     private let steps = NSSegmentedControl()
     private let reload = NSButton(), star = NSButton(), saved = NSButton(), report = NSButton()
     private let bars = NSStackView()
+    private let logins = LoginBar()
+    /// Of the page itself, while its article is read instead.
+    private var loginSite: LoginSite?
+    static func dismissPasswords() { open.forEach { $0.logins.dismiss() } }
     private let findBar = NSStackView(), findField = NSSearchField(), findCount = NSTextField(labelWithString: "")
     private let overBar = NSStackView(), overName = NSTextField(labelWithString: "")
     private let paperBar = NSStackView(), paperName = NSTextField(labelWithString: "")
@@ -127,7 +131,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             case .tile(let t): self?.page.take(t)
             }
         }
-        page.send = { [tab, engine] kind, fields in engine.send(Msg(kind, tab, fields)) }
+        page.send = { [tab, engine, weak logins] kind, fields in
+            var m = Msg(kind, tab, fields)
+            // What is typed is looked at only where it may be offered to be kept.
+            if (kind == "u" || kind == "k"), logins?.site != nil, LoginBar.enabled { m.fields.append(Data("1".utf8)) }
+            engine.send(m)
+        }
         tellsEngine()
         page.canStep = { [weak self] by in by < 0 ? self?.trail.canGoBack == true : self?.trail.canGoForward == true }
         page.step = { [weak self] in self?.step($0) }
@@ -200,6 +209,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: what) ?? NSImage(), target: self, action: action)
             (b.bezelStyle, b.toolTip) = (.accessoryBarAction, what)
             return b
+        }
+        if !engine.isPrivate {
+            logins.window = w
+            lay(logins.bar, logins.controls())
+            logins.notice = { [weak self] message in self?.say(message) }
+            logins.send = { [weak self] site, fields, account, password in
+                guard let self, logins.site == site, wide == nil else { return }
+                engine.send(site.fill(tab: tab, fields: fields, account: account, password: password))
+            }
         }
         findField.placeholderString = "Find in page"
         findField.delegate = self
@@ -331,14 +349,25 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             page.point(Int(m.number(0)))
             if !isLoading || !m.text(1).isEmpty { say(m.text(1)) }
             return
+        case "$":
+            if wide == nil, !engine.isPrivate { logins.hear(m) }
+            return
         case "N":
+            logins.site = nil
             isLoading = true
             isWanted = isMeant || CACurrentMediaTime() - wentAt < 6
             trail.begins(m.text(0), replaces: m.text(1) == "1")
             say("Opening \(Library.host(m.text(0)))")
         case "D":
             arrivals += 1
-            if m.number(2) > 0 { reads(m.text(2) == "1") } else { arrived(m.text(0), m.number(1)) }
+            if m.number(2) > 0 {
+                reads(m.text(2) == "1")
+                logins.site = isArticle ? nil : loginSite
+            } else {
+                loginSite = LoginSite(m, isPrivate: engine.isPrivate)
+                arrived(m.text(0), m.number(1))
+                logins.arrived(at: loginSite, status: m.number(1))
+            }
         case "~": say(m.text(1))
         case "U":
             trail.moved(m.text(0), at: Int(m.number(1)), of: Int(m.number(2)), top: page.top, passed: (3..<max(3, m.fields.count)).map(m.text))
@@ -400,6 +429,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             asked.removeValue(forKey: Int(m.number(0)))?(m)
             return
         case "Z":
+            logins.dismiss()
+            logins.site = nil
             isLoading = false
             page.films.stop()
             stopped(m.text(0), byItself: m.text(1) == "1")
@@ -967,6 +998,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     }
     func windowDidBecomeMain(_: Notification) { Self.note() }
     func windowWillClose(_: Notification) {
+        logins.dismiss()
         page.films.stop()
         engine.close(tab)
         if !engine.isPrivate, let url = trail.here?.url { Self.closed = Self.closed.suffix(30) + [url] }
@@ -1031,7 +1063,7 @@ extension BrowserWindow {
     }
     var checked: String {
         let films = page.films.all.values.map { "\($0.state) \($0.box.superview == nil ? "unseen" : "\($0.box.frame)")" }
-        return "\(trail.at + 1)/\(trail.stops.count) \(trail.here?.url ?? "-") top=\(Int(page.top)) loading=\(isLoading) title=\(window?.title ?? "") status=\(status.stringValue) sheet=\(window?.attachedSheet != nil) films=\(films)"
+        return "\(trail.at + 1)/\(trail.stops.count) \(trail.here?.url ?? "-") top=\(Int(page.top)) loading=\(isLoading) title=\(window?.title ?? "") status=\(status.stringValue) sheet=\(window?.attachedSheet != nil) films=\(films)" + (logins.heard.isEmpty ? "" : " logins:\(logins.heard)\(logins.bar.isHidden ? "" : " (bar)")")
     }
 }
 #endif

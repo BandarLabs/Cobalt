@@ -177,6 +177,7 @@ struct Page {
     ear: Option<UnixStream>,
     drawer: Option<Drawer>,
     paper: Option<Paper>,
+    logins: bool,
     to: Sender<Msg>,
     origin: String,
     owner: Option<Owner>,
@@ -627,6 +628,13 @@ impl Broker {
     fn window(&mut self, m: Msg) {
         let tab = m.tab;
         match m.kind {
+            crate::logins::KIND => {
+                if let Some(p) = self.login_page(tab, m.get(0)) {
+                    if m.fields.len() == 6 && m.bytes(1) == p.origin.as_bytes() {
+                        let _ = p.to.send(m);
+                    }
+                }
+            }
             b'o' => {
                 let ticket: u64 = m.get(1);
                 let waits = self.opening.iter().position(|o| o.0 == ticket);
@@ -716,6 +724,14 @@ impl Broker {
             _ => self.pass(m),
         }
     }
+    /// Bind both directions to the same committed document. A navigation in
+    /// flight, including a reload at the same origin, invalidates the offer.
+    fn login_page(&self, tab: u32, document: u64) -> Option<&Page> {
+        let t = self.tabs.get(&tab)?;
+        let (owner, p) = self.pages.get(&document)?;
+        (p.logins && *owner == tab && t.page == Some(document) && t.next == document).then_some(p)
+    }
+
     /// On to the page of its tab.
     fn pass(&mut self, m: Msg) {
         let page = self.tabs.get(&m.tab).and_then(|t| t.page);
@@ -1233,7 +1249,16 @@ impl Broker {
             }
         });
         let name = paper.as_ref().map(|p| p.name.clone());
+        let logins = !is_article
+            && self.folder.is_some()
+            && html
+            && !is_text
+            && (200..300).contains(&status)
+            && Url::parse(url, None)
+                .as_ref()
+                .is_some_and(crate::logins::secure);
         let p = Page {
+            logins,
             child,
             ear: Some(ear),
             drawer: None,
@@ -1271,12 +1296,16 @@ impl Broker {
         if is_hidden {
             m = m.with(HIDDEN).with("1");
         }
-        tell(
-            &Msg::new(b'D', tab)
-                .with(shown)
-                .num(status)
-                .num(u8::from(is_article)),
-        );
+        let mut arrival = Msg::new(b'D', tab)
+            .with(shown)
+            .num(status)
+            .num(u8::from(is_article));
+        if logins {
+            let origin = Url::parse(url, None).map_or(String::new(), |u| u.origin());
+            arrival = arrival.num(page).with(origin);
+            m = m.with(":logins").with("1");
+        }
+        tell(&arrival);
         if let Some(name) = name {
             tell(&Msg::new(b'j', tab).with(&*name));
             tell(&Msg::new(b'T', tab).with(name));
@@ -1396,10 +1425,31 @@ impl Broker {
         let is_own = |url: &str| p.owner.is_some() && Owner::at(url) == p.owner;
         // One whose article is read instead does nothing that is seen.
         let is_behind = self.tabs.get(&tab).is_some_and(|t| t.behind == Some(page));
-        if is_behind && matches!(m.kind, b'U' | b'~' | b'G' | b'a' | b'S') {
+        if is_behind
+            && matches!(
+                m.kind,
+                b'U' | b'~' | b'G' | b'a' | b'S' | crate::logins::KIND
+            )
+        {
             return;
         }
         match m.kind {
+            crate::logins::KIND => {
+                if let Some(p) = self.login_page(tab, page) {
+                    if (3..=4).contains(&m.fields.len())
+                        && m.bytes(0).len() <= 5
+                        && m.bytes(1).len() <= 512
+                        && m.bytes(2).len() <= 16384
+                        && m.bytes(3).len() <= 512
+                    {
+                        let mut out = Msg::new(crate::logins::KIND, tab)
+                            .num(page)
+                            .with(&*p.origin);
+                        out.fields.extend(m.fields);
+                        tell(&out);
+                    }
+                }
+            }
             b'(' => self.connects(tab, page, &m),
             b'>' | b')' if self.lines.contains_key(&(page, m.get(0))) => {
                 let mut out = Msg::new(m.kind, 0).num(page);
@@ -2012,6 +2062,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn login_fill_is_bound_to_a_normal_committed_tab_and_its_origin() {
+        let (mut b, _) = broker();
+        let (tx, rx) = channel();
+        let p = &mut b.pages.get_mut(&1).unwrap().1;
+        p.to = tx;
+        b.tabs.get_mut(&1).unwrap().next = 1;
+        let fill = |tab, doc: u64, origin: &str| {
+            Msg::new(crate::logins::KIND, tab)
+                .num(doc)
+                .with(origin)
+                .num(4)
+                .num(5)
+                .with("test")
+                .with("dummy")
+        };
+        let origin = "https://front.example";
+        b.window(fill(1, 1, origin)); // private / ineligible
+        b.pages.get_mut(&1).unwrap().1.logins = true;
+        b.window(fill(1, 1, "https://front.example:8443"));
+        b.window(fill(2, 1, origin));
+        b.window(fill(1, 2, origin));
+        b.tabs.get_mut(&1).unwrap().next = 3;
+        b.window(fill(1, 1, origin));
+        assert!(rx.try_recv().is_err());
+        b.tabs.get_mut(&1).unwrap().next = 1;
+        b.window(fill(1, 1, origin));
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
     fn a_request_reads_back_as_it_was_written() {
         let mut r = Request::by_hand("https://example.com/a");
         r.method = "POST".into();
@@ -2060,6 +2140,7 @@ mod tests {
                 drawer: None,
                 ear: None,
                 paper: None,
+                logins: false,
                 // Any program will do that ends with its input.
                 child: Command::new("/bin/cat")
                     .stdin(Stdio::piped())

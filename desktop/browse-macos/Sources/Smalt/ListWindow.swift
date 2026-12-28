@@ -93,7 +93,7 @@ final class ListWindow: NSWindowController, NSTableViewDataSource, NSTableViewDe
         return l
     }
 }
-private final class Table: NSTableView {
+final class Table: NSTableView {
     var open: () -> Void = {}, remove: () -> Void = {}
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {

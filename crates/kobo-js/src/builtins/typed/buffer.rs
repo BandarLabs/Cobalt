@@ -377,7 +377,7 @@ fn transfer(vm: &mut Vm, c: &Call) -> Res<Value> {
     detach_buffer(vm, o);
     let proto = vm.intr.buffer_proto;
     let data = BufferData {
-        bytes: bytes.into(),
+        bytes,
         max,
         immutable: c.data == IMMUTABLE,
         ..BufferData::default()

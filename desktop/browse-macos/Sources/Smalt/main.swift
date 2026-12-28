@@ -59,6 +59,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     @objc func showHistory(_: Any?) { ListWindow.show(.history) }
     @objc func showBookmarks(_: Any?) { ListWindow.show(.bookmarks) }
     @objc func showSettings(_: Any?) { SettingsWindow.show() }
+    @objc func showPasswords(_: Any?) { PasswordsWindow.show() }
     @objc func showReports(_: Any?) { NSWorkspace.shared.open(Report.folder) }
     @objc func openEntry(_ i: NSMenuItem) {
         guard let url = i.representedObject as? String else { return }
@@ -103,7 +104,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         NSApp.servicesMenu = services.submenu
         menu(NSMenu(title: "Smalt"), [
             item("About Smalt", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), .separator(),
-            item("Settings…", #selector(showSettings), ",", to: self), .separator(), services, .separator(),
+            item("Settings…", #selector(showSettings), ",", to: self), item("Passwords…", #selector(showPasswords), to: self), .separator(), services, .separator(),
             item("Hide Smalt", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]), .separator(),
             item("Quit Smalt", #selector(NSApplication.terminate(_:)), "q"),
