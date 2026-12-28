@@ -1795,7 +1795,8 @@ impl Work<'_> {
                     let p = page(self.vm);
                     let v = p.part::<Views>();
                     v.of.insert(doc, view);
-                    if old.is_some() && !v.new.contains(&doc) {
+                    // A window of its own hears of it from whoever sizes it.
+                    if old.is_some() && own.is_none() && !v.new.contains(&doc) {
                         v.new.push(doc);
                         p.tasks.draw();
                     }

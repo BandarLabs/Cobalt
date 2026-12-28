@@ -381,6 +381,8 @@ pub(super) struct Under {
     pub name: Rc<str>,
     pub timers: Vec<u32>,
     pub began: f64,
+    /// How long after that the style held it, if it does.
+    pub held: Option<f64>,
     /// What it went by when its events were planned.
     pub by: Option<Animation>,
     /// The values that a transition goes from and to.
@@ -394,6 +396,12 @@ pub(super) struct Under {
     /// Whether its beginning and its end are still to be told, while it is
     /// held.
     pub owes: [bool; 2],
+}
+impl Under {
+    /// When it would have begun without its delay, and without being held.
+    pub fn start(&self, a: &Animation, now: f64) -> f64 {
+        self.held.map_or(self.began, |held| now - held) - a.delay
+    }
 }
 /// What an element had before a script changed it.
 struct Before {
@@ -426,7 +434,7 @@ pub(super) struct Motions {
     /// What these were found with. As long as that is the same, so are they.
     found_with: QuickMap<Key, FoundWith>,
     ends: HashMap<cascade::Looks, Ends>,
-    pub transitions: HashMap<(NodeId, u16), Under>,
+    pub transitions: HashMap<(Key, u16), Under>,
     /// Animations that a script has put an end to while a style names them.
     pub off: Vec<(Key, Rc<str>)>,
     before: Vec<Before>,
@@ -460,7 +468,7 @@ impl Part for Motions {
         self.animations.retain(|k, _| !gone(k.0));
         self.found_with.retain(|k, _| !gone(k.0));
         self.ends.retain(|k, _| !gone(k.2));
-        self.transitions.retain(|k, _| !gone(k.0));
+        self.transitions.retain(|k, _| !gone(k.0 .0));
         self.before.retain(|b| !gone(b.of));
         self.coming.retain(|_, c| !gone(c.target.0));
     }
@@ -658,14 +666,14 @@ pub fn look(vm: &mut Vm) {
 }
 /// What is not shown any more has no movement to go on with.
 fn leave_hidden(vm: &mut Vm) {
-    let mut all: Vec<(NodeId, u16)> = motions(vm).transitions.keys().copied().collect();
+    let mut all: Vec<(Key, u16)> = motions(vm).transitions.keys().copied().collect();
     all.sort_unstable();
     for k in all {
-        if page(vm).dom.node(k.0).connected && cascade::is_shown(vm, k.0) {
+        if page(vm).dom.node(k.0 .0).connected && cascade::is_shown(vm, k.0 .0) {
             continue;
         }
         if let Some(u) = motions(vm).transitions.remove(&k) {
-            call_off(vm, (k.0, 0), u, "transitioncancel");
+            call_off(vm, k.0, u, "transitioncancel");
         }
     }
 }
@@ -736,7 +744,7 @@ fn begin(vm: &mut Vm, before: Vec<Before>) {
         let Some(was) = was else { continue };
         for ((of, now), was) in m.of.iter().zip(&m.now).zip(&was) {
             if now.1 != was.1 {
-                start(vm, m.n, *of, &was.1, &now.1);
+                start(vm, (m.n, 0), *of, &was.1, &now.1);
             }
         }
     }
@@ -845,7 +853,7 @@ fn moves(p: u16) -> bool {
         }) || begins.iter().any(|b| name.starts_with(b))
             || others.contains(&name))
 }
-fn start(vm: &mut Vm, n: NodeId, (p, delay, long): (u16, f64, f64), from: &str, to: &str) {
+fn start(vm: &mut Vm, k: Key, (p, delay, long): (u16, f64, f64), from: &str, to: &str) {
     let name: Rc<str> = props::long(p).name.into();
     // From a word such as `auto` there is no way.
     let nowhere = |t: &str| {
@@ -866,8 +874,8 @@ fn start(vm: &mut Vm, n: NodeId, (p, delay, long): (u16, f64, f64), from: &str, 
             _ => false,
         }
     };
-    if let Some(old) = motions(vm).transitions.remove(&(n, p)) {
-        call_off(vm, (n, 0), old, "transitioncancel");
+    if let Some(old) = motions(vm).transitions.remove(&(k, p)) {
+        call_off(vm, k, old, "transitioncancel");
     }
     let is_word = !moves(p);
     if !is_word && (nowhere(from) || nowhere(to)) {
@@ -878,6 +886,7 @@ fn start(vm: &mut Vm, n: NodeId, (p, delay, long): (u16, f64, f64), from: &str, 
         name: name.clone(),
         timers: Vec::new(),
         began: now + delay,
+        held: None,
         by: Some(Animation {
             name: name.to_string(),
             delay,
@@ -900,11 +909,9 @@ fn start(vm: &mut Vm, n: NodeId, (p, delay, long): (u16, f64, f64), from: &str, 
         ("transitionstart", delay.max(0.0), skipped),
         ("transitionend", delay + long, long / 1e3),
     ] {
-        under
-            .timers
-            .push(plan(vm, (n, 0), kind, &name, elapsed, after));
+        under.timers.push(plan(vm, k, kind, &name, elapsed, after));
     }
-    motions(vm).transitions.insert((n, p), under);
+    motions(vm).transitions.insert((k, p), under);
 }
 /// Has an event sent in so many milliseconds.
 pub(super) fn plan(
@@ -937,7 +944,7 @@ fn happen(vm: &mut Vm, id: Value) -> Res<()> {
     let n = c.target.0;
     if c.kind == "transitionend" {
         let p = props::id(&c.name);
-        if let Some(u) = motions(vm).transitions.remove(&(n, p)) {
+        if let Some(u) = motions(vm).transitions.remove(&(c.target, p)) {
             if let Some(o) = u.object {
                 crate::animation::is_done(vm, o);
             }
@@ -1086,15 +1093,9 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
                     new.push(u);
                     continue;
                 }
-                let of =
-                    |f: fn(&Animation, &Animation) -> bool| u.by.as_ref().is_some_and(|b| f(b, &a));
-                let is_let_go = of(|b, a| b.is_paused && !a.is_paused);
-                let has_other_times = of(|b, a| !b.keeps_time_of(a));
-                let u = if is_let_go && u.timers.is_empty() && !u.is_steered {
-                    Under {
-                        object: u.object,
-                        ..begin_animation(vm, k, &a, since)
-                    }
+                let has_other_times = u.by.as_ref().is_some_and(|b| !b.keeps_time_of(&a));
+                let u = if !u.is_steered && (a.is_paused || u.held.is_some()) {
+                    hold(vm, k, u, a)
                 } else if has_other_times {
                     go_on(vm, k, u, a)
                 } else {
@@ -1135,6 +1136,7 @@ fn begin_animation(vm: &mut Vm, k: Key, a: &Animation, since: f64) -> Under {
         name: (&*a.name).into(),
         timers,
         began,
+        held: a.is_paused.then_some(now - began),
         by: Some(a.clone()),
         between: None,
         batch: 0,
@@ -1169,6 +1171,7 @@ fn go_on(vm: &mut Vm, k: Key, u: Under, a: Animation) -> Under {
     Under {
         timers,
         began,
+        held: None,
         by: Some(a),
         name: u.name,
         between: u.between,
@@ -1177,6 +1180,25 @@ fn go_on(vm: &mut Vm, k: Key, u: Under, a: Animation) -> Under {
         is_steered: u.is_steered,
         owes: u.owes,
     }
+}
+/// A style holds an animation, or lets it go on from where it was held.
+fn hold(vm: &mut Vm, k: Key, mut u: Under, a: Animation) -> Under {
+    let now = page(vm).time();
+    if a.is_paused {
+        u.held = u.held.or(Some(now - u.began));
+        for t in std::mem::take(&mut u.timers) {
+            crate::task::cancel(vm, t);
+        }
+        let name = u.name.clone();
+        let coming = &mut motions(vm).coming;
+        coming.retain(|_, c| !(c.target == k && c.name == name));
+    } else if let Some(held) = u.held.take() {
+        u.began = now - held;
+        let told = (held > 0.0).then(|| a.round(held));
+        u.timers = plan_all(vm, k, &a, u.began, told);
+    }
+    u.by = Some(a);
+    u
 }
 /// Plans the events of an animation that are still to come. `told` is the round
 /// that scripts know it to be in, if they know of it.
@@ -1243,6 +1265,38 @@ mod tests {
     }
     fn said(p: &mut LivePage, code: &str) -> String {
         p.eval(code).expect("the page answers")
+    }
+
+    #[test]
+    fn an_animation_that_a_style_holds_waits_where_it_is_and_ends_later() {
+        let mut p = page(
+            "<style>@keyframes in { to { height: 30px } } p { animation: in 200ms linear }</style>
+             <p id=a style='animation-play-state: paused'></p>
+             <script>var log = [], at = () => Math.round(a.getAnimations()[0].currentTime);
+             a.onanimationstart = a.onanimationend = e => log.push(e.type)</script>",
+        );
+        // The clock stands still where nothing is to come.
+        let pass = |p: &mut LivePage, long: u64| {
+            said(p, &format!("setTimeout(() => 0, {long}); 0"));
+            p.run(Duration::from_millis(long + 50));
+        };
+        assert_eq!(said(&mut p, "at()"), "0");
+        pass(&mut p, 400);
+        assert_eq!(said(&mut p, "at() + log.join()"), "0");
+        said(&mut p, "a.style.animationPlayState = 'running'");
+        pass(&mut p, 100);
+        said(&mut p, "a.style.animationPlayState = 'paused'; a.offsetTop");
+        pass(&mut p, 20);
+        let there: f64 = said(&mut p, "at()").parse().expect("a time");
+        assert!((60.0..200.0).contains(&there), "{there}");
+        pass(&mut p, 400);
+        assert_eq!(
+            said(&mut p, "at() + log.join()"),
+            format!("{there}animationstart")
+        );
+        said(&mut p, "a.style.animationPlayState = 'running'");
+        pass(&mut p, 400);
+        assert_eq!(said(&mut p, "log.join()"), "animationstart,animationend");
     }
 
     #[test]
