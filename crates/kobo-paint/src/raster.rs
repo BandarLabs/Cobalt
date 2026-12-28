@@ -33,6 +33,7 @@ use crate::scene::{
 };
 use area::{whole, Space};
 use bands::{around, bounds};
+pub(crate) use bands::{both, with_letters, NOWHERE};
 use blur::blurred;
 use border::{broken, Ends, What};
 use cover::{of, Cover, Spans};

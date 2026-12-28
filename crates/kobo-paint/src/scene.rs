@@ -1,7 +1,7 @@
 //! What is to be painted. Lengths are CSS pixels, measured from the top left
 //! corner of the page.
 
-use crate::raster::Blend;
+use crate::raster::{both, Blend, NOWHERE};
 use std::rc::Rc;
 
 /// Red, green, blue and how much of it covers what is behind.
@@ -232,6 +232,27 @@ pub struct Letters<'a> {
     pub edged: bool,
 }
 
+/// What the letters of most faces touch, from the left, the top, the right and
+/// the bottom edge.
+///
+/// Some letters reach further, but then one line of text would count as being
+/// in the next column.
+pub fn near(l: &Letters) -> [f32; 4] {
+    if l.glyphs.is_empty() {
+        return NOWHERE;
+    }
+    let of = |all, g: &Glyph| both(all, [g.at[0], g.at[1], g.at[0], g.at[1]]);
+    let s = l.glyphs.iter().fold(NOWHERE, of);
+    let more = l.blur * 1.6 + l.stroke * 2.0 + 1.0;
+    let (size, [x, y]) = (l.size.abs(), l.at);
+    [
+        s[0] - size * 0.1 - more + x,
+        s[1] - size * 1.2 - more + y,
+        s[2] + size * 1.1 + more + x,
+        s[3] + size * 0.5 + more + y,
+    ]
+}
+
 /// Text on lines one after another. A page may have hundreds of thousands of
 /// lines with a letter or two on each, and an item for each would take ten
 /// times the room of what is written there.
@@ -248,6 +269,12 @@ pub struct Lines {
     glyphs: Vec<(f32, u16, u16)>,
     /// Most letters stand on the line. The first of these is 0.
     heights: Vec<f32>,
+    /// All that they may touch, from the left, the top, the right and the
+    /// bottom edge. A page is asked for it with each frame, and a long one has
+    /// far too many letters to go over then.
+    sides: [f32; 4],
+    /// The same for letters as they are in most faces.
+    near: [f32; 4],
 }
 impl Lines {
     /// So high they may be, that a screen does not look at far more of them
@@ -261,6 +288,8 @@ impl Lines {
             lines: Vec::new(),
             glyphs: Vec::new(),
             heights: vec![0.0],
+            sides: NOWHERE,
+            near: NOWHERE,
         };
         all.add(first);
         all
@@ -299,6 +328,18 @@ impl Lines {
         });
         let end = self.glyphs.len() as u32;
         self.lines.push((r.at, end, look as u8));
+        let letters = &r.letters();
+        self.sides = crate::raster::with_letters(self.sides, letters);
+        self.near = both(self.near, near(letters));
+    }
+    /// All that they may touch, from the left, the top, the right and the
+    /// bottom edge.
+    pub fn sides(&self) -> [f32; 4] {
+        self.sides
+    }
+    /// The same for letters as they are in most faces, see [`near`].
+    pub fn near(&self) -> [f32; 4] {
+        self.near
     }
     /// How far from their lines letters may reach. Those of odd faces go far
     /// beyond them.
