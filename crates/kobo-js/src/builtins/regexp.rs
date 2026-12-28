@@ -532,6 +532,30 @@ fn run(vm: &mut Vm, program: &Program, s: Str, start: usize, sticky: bool) -> Re
         Err(Stop::TooDeep) => Err(vm.range_error("Regular expression too complex for this text")),
     }
 }
+/// Looks for the first match in a text that is no string of a script, for what
+/// the page around it matches by such an expression. The answer has the places
+/// of the groups, without the whole match, and the search counts against the
+/// time of the script that asked.
+pub fn find(vm: &mut Vm, program: &Program, text: &[u16]) -> Res<Option<Vec<Group>>> {
+    let mut scratch = regexp::Scratch::default();
+    let watch = &mut vm.watch;
+    let mut tick = || watch.is_over();
+    let found = regexp::exec(program, View::Wide(text), 0, false, &mut scratch, &mut tick);
+    vm.heap.work(text.len() >> 2);
+    match found {
+        Ok(false) => return Ok(None),
+        Ok(true) => {}
+        Err(Stop::Interrupted) => return Err(vm.end(Ended::Time)),
+        Err(Stop::TooDeep) => {
+            return Err(vm.range_error("Regular expression too complex for this text"))
+        }
+    }
+    let groups = scratch.caps[2..program.captures * 2].chunks_exact(2);
+    let place = |p: &[u32]| (p[0] != UNSET).then_some((p[0] as usize, p[1] as usize));
+    Ok(Some(groups.map(place).collect()))
+}
+/// Where a group matched, if it took part.
+pub type Group = Option<(usize, usize)>;
 /// Start and end of the match just made.
 #[inline]
 fn whole(vm: &Vm) -> (usize, usize) {

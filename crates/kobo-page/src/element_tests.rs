@@ -309,3 +309,32 @@ fn very_many_tracks_come_in_the_order_of_the_page_and_go_again_soon() {
         assert_eq!(says(&mut p, script), "10004,1,y,z,10004,0");
     });
 }
+
+#[test]
+fn a_pattern_of_addresses_finds_those_that_have_its_shape_and_what_is_in_its_place() {
+    let mut p = page_with("<script>
+        var p = new URLPattern('/books/:id{/:part}?', 'https://example.com');
+        var find = u => { const r = p.exec(u); return r && JSON.stringify(r.pathname.groups) };</script>");
+    for (address, found) in [
+        ("https://example.com/books/12", r#"{"id":"12"}"#),
+        (
+            "https://example.com/books/12/b",
+            r#"{"id":"12","part":"b"}"#,
+        ),
+        ("https://example.com/books/", "null"),
+        ("https://example.org/books/12", "null"),
+        ("no address", "null"),
+    ] {
+        assert_eq!(
+            says(&mut p, &format!("find('{address}')")),
+            found,
+            "{address}"
+        );
+    }
+    let wrong = "try { new URLPattern({ pathname: '/(' }) } catch (e) { e.name }";
+    assert_eq!(says(&mut p, wrong), "TypeError");
+    // An expression that tries everything ends with the time of the script.
+    let long =
+        "new URLPattern({ pathname: '/((?:a+)+)b' }).test({ pathname: '/' + 'a'.repeat(50) + 'cb' })";
+    assert!(p.eval(long).is_err());
+}

@@ -125,6 +125,7 @@ pub mod ui;
 pub mod undo;
 pub mod url;
 pub mod url_class;
+mod url_pattern;
 #[cfg(test)]
 mod use_tests;
 pub mod viewport;

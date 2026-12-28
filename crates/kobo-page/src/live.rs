@@ -304,6 +304,7 @@ pub fn install(vm: &mut Vm) {
     crate::css::install(vm);
     crate::select::install(vm);
     crate::url_class::install(vm);
+    crate::url_pattern::install(vm);
     crate::encoding::install(vm);
     crate::blob::install(vm);
     crate::cloning::install(vm);
