@@ -8,6 +8,7 @@
 
 use super::plates::{Plate, Way};
 use super::View;
+use kobo_page::ui;
 use kobo_paint::raster::pixels;
 use kobo_paint::scene::{Image, Item, Scene};
 use std::collections::HashMap;
@@ -42,6 +43,8 @@ pub struct Photos {
     holds: bool,
     /// Where the screen was when tiles that lack some were looked at.
     looked: Option<f32>,
+    /// When one that moves shows its next picture.
+    pub next: Option<Instant>,
 }
 impl Photos {
     /// A new picture of the page has to wait a moment.
@@ -199,6 +202,35 @@ impl View {
     }
     pub(super) fn awaits_pictures(&mut self) -> bool {
         self.p.awaits_pictures()
+    }
+    /// Goes on with the pictures that move, and has the parts of the tiles
+    /// painted again that show them.
+    pub(super) fn plays_pictures(&mut self) {
+        self.photos.next = None;
+        let is_seen = self.tiles.on && self.shown && !ui::is_hidden(self.p.page());
+        if !is_seen || !self.p.has_moving_pictures() {
+            return;
+        }
+        let screen = self.screen();
+        if !self.photos.is_screen || self.photos.range.is_none() {
+            // They stand still while it is something else that was asked for.
+            self.photos.range = None;
+            self.develop(screen, screen, true);
+        }
+        let played = self.p.play_pictures(Instant::now());
+        self.photos.next = played.next;
+        if played.others.is_empty() && played.over.is_empty() {
+            return;
+        }
+        self.photos.range = None;
+        self.develop(screen, screen, true);
+        let is_on = |all: &[Rc<str>], name: &str| all.iter().any(|a| **a == *name);
+        self.tiles
+            .shows_others(&|n| is_on(&played.others, n), Some(self.top));
+        // What nobody sees is as it was until the last one is there.
+        self.tiles.shows_others(&|n| is_on(&played.over, n), None);
+        self.tiles.is_asked();
+        self.moved = true;
     }
     /// Has tiles painted again whose pictures have come.
     pub(super) fn hears_of_pictures(&mut self) {

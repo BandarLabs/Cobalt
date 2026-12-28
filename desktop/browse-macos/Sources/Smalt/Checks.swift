@@ -189,7 +189,7 @@ enum Checks {
                         let i = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: x), configuration: c)
                         try png(i)?.write(to: URL(fileURLWithPath: k == 0 ? file : file.replacingOccurrences(of: ".png", with: "-\(k).png")))
                     }
-                    if mine.isEmpty { said = "no window on screen" }
+                    if mine.isEmpty { said = await MainActor.run { put(win, together: file) ? "saved from its layers" : "no window on screen" } }
                 } catch {
                     // With the display asleep the system gives no pictures.
                     said = await MainActor.run { put(win, together: file) ? "saved without the system" : "\(error)" }

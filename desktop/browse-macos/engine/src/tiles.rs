@@ -157,6 +157,43 @@ impl Tiles {
             }
         }
     }
+    /// Has the parts painted again where pictures of these names are: of all
+    /// tiles, or of those that are seen on a screen from its top on.
+    pub fn shows_others(&mut self, is_other: &dyn Fn(&str) -> bool, screen: Option<f32>) {
+        let scale = self.scale;
+        let mut have = std::mem::take(&mut self.have);
+        for p in &self.plates {
+            let mut scene = p.scene.clone();
+            for s in p.scene.pictures.iter().filter(|s| is_other(&s.address)) {
+                let items = &mut Rc::make_mut(&mut scene).items;
+                if let Some(Item::Image { image, .. }) = items.get_mut(s.item) {
+                    // Any pixels are others than those that a sheet has.
+                    image.rgba = Rc::new([1]);
+                }
+            }
+            if Rc::ptr_eq(&scene, &p.scene) {
+                continue;
+            }
+            let seen = screen.map(|top| self.rows(p, top, 0.0, 0.0));
+            for ((_, row), h) in have.iter_mut().filter(|h| h.0 .0 == p.id) {
+                let waits = h.old && h.news.is_none();
+                if waits || seen.as_ref().is_some_and(|s| !s.contains(row)) {
+                    continue;
+                }
+                let (old, new) = ((&p.scene, &p.bands), (&scene, &p.bands));
+                let parts = parts_that_differ(old, new, window(h.at, scale));
+                if parts.as_ref().is_some_and(Vec::is_empty) {
+                    continue;
+                }
+                let is_known = h.is_whole && h.lacks == 0;
+                h.news = { parts.filter(|_| is_known) }
+                    .map(|n| all_of(h.news.take().unwrap_or_default(), n));
+                h.old = true;
+                self.rests = false;
+            }
+        }
+        self.have = have;
+    }
     pub fn goes_to(&mut self, y: f32) {
         self.go = Some(Go::To(y));
     }
@@ -1149,6 +1186,60 @@ mod tests {
         assert_eq!((all.len(), all[0].form), (1, "rgba"));
         assert_eq!(all[0].data[..4], [255, 0, 0, 255]);
         assert_eq!(all[0].data[12..16], [0; 4]);
+    }
+    #[test]
+    fn a_picture_that_moves_has_only_its_own_place_painted_again() {
+        let to = Rect {
+            at: [4.0, 10.0],
+            size: [2.0, 20.0],
+        };
+        let picture = Item::Image {
+            image: kobo_paint::scene::Image {
+                size: [0; 2],
+                rgba: Rc::new([]),
+            },
+            to,
+            shown: Shape {
+                rect: to,
+                ..Shape::default()
+            },
+            repeats: [false; 2],
+            pixelated: false,
+        };
+        let scene = Rc::new(Scene {
+            size: [80.0, HIGH as f32 * 2.0],
+            items: vec![fill([0.0, 0.0], [80.0, 40.0], RED), picture],
+            pictures: vec![kobo_paint::scene::Source {
+                item: 1,
+                fixed: false,
+                address: "/a".into(),
+            }],
+            ..Scene::default()
+        });
+        let mut t = Tiles::default();
+        t.takes(&scene, [80, HIGH as u32 * 2], 1.0, false);
+        for row in 0..2 {
+            let have = Have {
+                at: [0, row * HIGH, 80, HIGH],
+                mark: 1,
+                lacks: 0,
+                old: false,
+                news: None,
+                is_whole: true,
+            };
+            t.have.insert((0, row), have);
+        }
+        t.shows_others(&|n| n == "/b", Some(0.0));
+        assert!(t.have.values().all(|h| !h.old));
+        t.shows_others(&|n| n == "/a", Some(0.0));
+        let of = |row| &t.have[&(0, row)];
+        assert!(of(0).old && !of(1).old);
+        let [l, top, r, b] = of(0).news.as_ref().expect("a part")[0];
+        assert!((1..=4).contains(&l) && (6..=10).contains(&r), "{l} {r}");
+        assert!(
+            (6..=10).contains(&top) && (30..=34).contains(&b),
+            "{top} {b}"
+        );
     }
     #[test]
     fn a_sheet_that_gets_shorter_says_which_of_its_tiles_are_gone() {

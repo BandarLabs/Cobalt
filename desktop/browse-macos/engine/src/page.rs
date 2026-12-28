@@ -478,6 +478,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
             crate::haste::is_as_the_page();
             kobo_paint::files::decode_loose(file, need, greys)
         },
+        moves: kobo_paint::files::frames,
         wake: Arc::new(move || _ = ready.send(Msg::new(READY, 0))),
         files: FILES,
         kept: KEPT,
@@ -577,6 +578,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         let first = v.shown && !v.touched && !v.moved && v.p.has_due();
         let held = first.then(|| *v.held.get_or_insert(now));
         let laid = v.numbers.layout;
+        v.plays_pictures();
         if held.is_none_or(|h| now - h > HOLDS) {
             v.shows(status);
             v.held = None;
@@ -608,7 +610,8 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         {
             continue;
         }
-        let due = v.due.map(|at| at.saturating_duration_since(Instant::now()));
+        let due = v.due.into_iter().chain(v.photos.next).min();
+        let due = due.map(|at| at.saturating_duration_since(Instant::now()));
         let most = due.map_or(LOOKS, |left| left.min(LOOKS));
         match status {
             Status::Busy | Status::Waiting => {}

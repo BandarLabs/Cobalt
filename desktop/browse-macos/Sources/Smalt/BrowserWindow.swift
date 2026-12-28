@@ -991,7 +991,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         }
     }
     func windowDidChangeOcclusionState(_: Notification) {
+        #if CHECKS
+        // Whoever checks it has other windows in front of it.
+        let seen = true
+        #else
         let seen = window?.occlusionState.contains(.visible) ?? true
+        #endif
         page.isInFront = seen
         page.send("Q", [seen ? "0" : "1"])
         if seen, isAsleep, let url = trail.reload() { go(url) }
