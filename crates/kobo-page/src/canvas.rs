@@ -902,10 +902,17 @@ mod tests {
             "10px sans-serif 1",
         );
         is("x.getImageData(0, 0, 2, 3).data.length", "24");
-        // Without what writes photos a canvas is the kind that all can read.
+        // An unsupported format always falls back to PNG. The browser
+        // enables the JPEG encoder when both packages build together.
         is(
-            "c.toDataURL('image/jpeg', 0.5).slice(0, 14)",
+            "c.toDataURL('image/unknown', 0.5).split(';')[0]",
             "data:image/png",
+        );
+        let canvas = kobo_paint::canvas::Canvas::new([1, 1]).unwrap();
+        let (_, kind) = canvas.file("image/jpeg", Some(0.5));
+        is(
+            "c.toDataURL('image/jpeg', 0.5).split(';')[0]",
+            &format!("data:{kind}"),
         );
         is(
             "[SVGRect === DOMRect, SVGFEColorMatrixElement.SVG_FECOLORMATRIX_TYPE_SATURATE,

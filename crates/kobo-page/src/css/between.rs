@@ -115,9 +115,9 @@ fn points(all: &[&str]) -> Option<Vec<[f64; 2]>> {
         let begin = out[from].0.unwrap_or(0.0);
         let to = to.max(begin);
         out[i].0 = Some(to);
-        for k in from + 1..i {
-            let part = (k - from) as f64 / (i - from) as f64;
-            out[k].0 = Some(begin + (to - begin) * part);
+        for (k, stop) in out[from + 1..i].iter_mut().enumerate() {
+            let part = (k + 1) as f64 / (i - from) as f64;
+            stop.0 = Some(begin + (to - begin) * part);
         }
         from = i;
     }

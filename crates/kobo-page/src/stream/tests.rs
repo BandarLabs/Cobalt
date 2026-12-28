@@ -129,8 +129,8 @@ fn a_film_goes_on_where_somebody_wants_it_once_that_is_there() {
         p.asks().into_iter().find_map(|a| match a {
             Ask::Sound(Sound::Stream {
                 node,
-                what: Stream::Play(at),
-            }) if at == 0.0 => Some(node.raw()),
+                what: Stream::Play(0.0),
+            }) => Some(node.raw()),
             _ => None,
         })
     });
