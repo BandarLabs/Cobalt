@@ -246,6 +246,15 @@ pub fn forget(vm: &mut Vm, doc: NodeId) {
     let left = told.into_iter().filter(|&n| dom.node(n).doc != doc);
     sheets(vm).telling = left.collect();
 }
+/// Something has another place now. Where a sheet stands decides which rules
+/// have the last word.
+pub fn moved(vm: &mut Vm, top: NodeId) {
+    let all: Vec<NodeId> = sheets(vm).of.keys().copied().collect();
+    if all.iter().any(|&n| page(vm).dom.contains(top, n)) {
+        sheets(vm).order.of = None;
+        changed(vm);
+    }
+}
 /// Elements left the document, and their sheets with them.
 pub fn removed(vm: &mut Vm) {
     let s = sheets(vm);

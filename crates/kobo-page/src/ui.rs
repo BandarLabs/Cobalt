@@ -8,7 +8,8 @@ use crate::boxes::scroll::Pane;
 use crate::conv::{self, this_element};
 use crate::error::dom_error;
 use crate::event::{dispatch, field_of, fire, trusted, How, Target};
-use crate::event::{BUBBLES, MOUSE_EVENT, POINTER_EVENT, TOGGLE_EVENT, TOUCH_EVENT, WHEEL_EVENT};
+use crate::event::{BUBBLES, DRAG_EVENT, MOUSE_EVENT, POINTER_EVENT};
+use crate::event::{TOGGLE_EVENT, TOUCH_EVENT, WHEEL_EVENT};
 use crate::focus::{self, flat_ancestors, is_disabled};
 use crate::idl::{need, op, ro, Interface, Method};
 use crate::page::{page, wrap_or_null, Page, Part};
@@ -53,8 +54,14 @@ struct Pointer {
     id: i32,
     kind: PointerKind,
     primary: bool,
-    /// Where it is on the page area.
+    /// Where it is on the page area, or in the frame that is there.
     at: (f64, f64),
+    /// Where it is on the page area, and how far it has come since it was last
+    /// told of.
+    place: (f64, f64),
+    came: (f64, f64),
+    /// The state of the page when what is under it was looked up.
+    version: u64,
     /// What is under it.
     under: Option<NodeId>,
     /// What the last `pointerover` and the last `mouseover` were sent to.
@@ -68,6 +75,8 @@ struct Pointer {
     mouse_over_gone: bool,
     /// Where the button went down, for the click.
     pressed: Option<NodeId>,
+    /// The host on the page itself of what is in a tree of its own there.
+    host: Option<NodeId>,
     /// `pointerdown` was canceled, which keeps the mouse events away.
     quiet: bool,
     /// `touchstart` or `touchend` was canceled, so no click follows.
@@ -86,15 +95,22 @@ pub struct Ui {
     scroll_told: bool,
     size_told: bool,
     hidden: bool,
-    /// The page and the windows over it that have been touched, and when they
-    /// were last.
-    touched: HashMap<Option<NodeId>, Instant>,
+    /// The documents that have been touched, and when they were last, unless
+    /// that is used up.
+    touched: HashMap<NodeId, Option<Instant>>,
     /// Elements whose `click()` is running.
     clicking: HashSet<NodeId>,
     /// The element that Space went down on, which is clicked when it comes up.
     pub space_on: Option<NodeId>,
-    /// The touch that a page has kept something open by. It does so once.
-    asked: HashMap<Option<NodeId>, Instant>,
+    /// What the wheel turned over last, where and when.
+    turning: Option<(NodeId, (f64, f64), Instant)>,
+    /// The focus went on while the mouse was held down.
+    gone_on: bool,
+    /// The click that the page is being told of, for a label to pass on.
+    click: Option<Shot>,
+    /// Those of them that have not kept anything open since. Each touch lets
+    /// them do so once.
+    unasked: HashSet<NodeId>,
     /// How large all of the page is, as far as the program said.
     pub page_size: (f64, f64),
     /// The page changed under a pointer that did not move.
@@ -123,7 +139,10 @@ impl Default for Ui {
             touched: HashMap::new(),
             clicking: HashSet::new(),
             space_on: None,
-            asked: HashMap::new(),
+            turning: None,
+            gone_on: false,
+            click: None,
+            unasked: HashSet::new(),
             page_size: (0.0, 0.0),
             stirred: false,
             clipboard: Default::default(),
@@ -142,6 +161,8 @@ impl Part for Ui {
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.settled.retain(|&n| !gone(n));
+        self.touched.retain(|&n, _| !gone(n));
+        self.unasked.retain(|&n| !gone(n));
     }
     fn nodes(&self) -> Vec<NodeId> {
         self.pointers
@@ -152,12 +173,14 @@ impl Part for Ui {
                     p.over,
                     p.mouse_over,
                     p.pressed,
+                    p.host,
                     p.capture,
                     p.wants_capture,
                 ]
             })
             .flatten()
             .chain(self.last.map(|l| l.0))
+            .chain(self.turning.map(|t| t.0))
             .chain(self.space_on)
             .chain(self.toggled.iter().map(|t| t.0))
             .collect()
@@ -179,52 +202,71 @@ pub fn scrolled(p: &mut Page) -> (f64, f64) {
 pub fn is_hidden(p: &mut Page) -> bool {
     p.part::<Ui>().hidden
 }
-/// The running window, or the one that it is in: a touch counts for all that
-/// is in it, but not for what else is open.
-fn top(p: &Page) -> Option<NodeId> {
-    crate::frame::popup::top_of(p, crate::frame::frame_at(p, p.realm))
-}
-/// Whether the person has touched the window at all, and whether just now.
+/// Whether the person has touched the page of the running window at all, and
+/// whether just now.
 pub fn activation(p: &mut Page) -> (bool, bool) {
-    let (now, top) = (p.tasks.now(), top(p));
-    let at = p.part::<Ui>().touched.get(&top).copied();
-    (
-        at.is_some(),
-        at.is_some_and(|t| now.saturating_duration_since(t) < ACTIVE),
-    )
+    let (now, doc) = (p.tasks.now(), p.doc());
+    let at = p.part::<Ui>().touched.get(&doc).copied();
+    let is_new = |t: Instant| now.saturating_duration_since(t) < ACTIVE;
+    (at.is_some(), at.flatten().is_some_and(is_new))
 }
-/// Whether the person has touched the window in the last while.
+/// Whether the person has touched the window, or one that it is in, in the last
+/// while.
 pub fn touched_within(p: &mut Page, long: Duration) -> bool {
-    let (now, top) = (p.tasks.now(), top(p));
-    let at = p.part::<Ui>().touched.get(&top).copied();
-    at.is_some_and(|t| now.saturating_duration_since(t) < long)
+    let now = p.tasks.now();
+    let all = crate::frame::docs_around(p, p.doc());
+    let touched = &p.part::<Ui>().touched;
+    let mut all = all.iter().filter_map(|d| *touched.get(d)?);
+    all.any(|t| now.saturating_duration_since(t) < long)
 }
-/// Uses up the recent touch, as opening a window does.
+/// Uses up the recent touch, as opening a window does. It is gone for all that
+/// is in the same window.
 pub fn consume_activation(p: &mut Page) {
-    let (now, top) = (p.tasks.now(), top(p));
-    if let Some(t) = p.part::<Ui>().touched.get_mut(&top) {
-        *t = now.checked_sub(ACTIVE).unwrap_or(*t);
+    let around = crate::frame::docs_around(p, p.doc());
+    let top = around.last().copied();
+    let mut all = std::mem::take(&mut p.part::<Ui>().touched);
+    for (doc, at) in &mut all {
+        if crate::frame::docs_around(p, *doc).last().copied() == top {
+            *at = None;
+        }
     }
+    p.part::<Ui>().touched = all;
 }
+/// The person has touched the page of the running window. That counts for the
+/// pages around it and for those of the same origin within it, but not for what
+/// a stranger shows there, nor for what else is open.
 pub fn touch_now(vm: &mut Vm) {
     let p = page(vm);
-    let (now, top) = (p.tasks.now(), top(p));
-    p.part::<Ui>().touched.insert(top, now);
-    crate::closing::touched(vm);
+    let now = p.tasks.now();
+    let own = p.doc();
+    let mut all = crate::frame::docs_around(p, own);
+    all.extend(crate::frame::own_docs_in(p, own));
+    let ui = p.part::<Ui>();
+    for &doc in &all {
+        ui.touched.insert(doc, Some(now));
+        ui.unasked.insert(doc);
+    }
+    for doc in all {
+        crate::windows::in_realm_of(vm, doc, crate::closing::touched);
+    }
+}
+/// One page takes the place of another that is of the same site and led there
+/// itself. The new one counts as touched if the old one was, but not just now.
+pub fn carry_touch(p: &mut Page, from: NodeId, to: NodeId) {
+    let ui = p.part::<Ui>();
+    if ui.touched.contains_key(&from) {
+        ui.touched.insert(to, None);
+    }
 }
 /// Whether there was a touch since the page last kept something open that the
 /// person wanted closed.
 pub fn is_unasked(p: &mut Page) -> bool {
-    let top = top(p);
-    let ui = p.part::<Ui>();
-    ui.touched.contains_key(&top) && ui.touched.get(&top) != ui.asked.get(&top)
+    let doc = p.doc();
+    p.part::<Ui>().unasked.contains(&doc)
 }
 pub fn asked(p: &mut Page) {
-    let top = top(p);
-    let ui = p.part::<Ui>();
-    if let Some(&t) = ui.touched.get(&top) {
-        ui.asked.insert(top, t);
-    }
+    let doc = p.doc();
+    p.part::<Ui>().unasked.remove(&doc);
 }
 /// What is under a mouse, for `:hover`, and what is being pressed, for
 /// `:active`. All around them count too.
@@ -236,23 +278,34 @@ pub fn pressed(p: &Page) -> Option<NodeId> {
     let ui = p.part_ref::<Ui>()?;
     ui.pointers
         .iter()
-        .filter(|x| x.buttons != 0)
+        .filter(|x| x.buttons != 0 && !ui.gone_on)
         .find_map(|x| x.pressed)
+        .or(ui
+            .space_on
+            .filter(|&n| !crate::forms::is_disabled(&p.dom, n)))
+}
+/// The person goes on with the keyboard, and what the mouse still holds down
+/// is not used any more.
+pub fn gone_on(p: &mut Page) {
+    p.part::<Ui>().gone_on = true;
+    p.states += 1;
 }
 
 // ---- Events of the pointer ----
 
 /// The fields a mouse event has, for `trusted`.
 #[derive(Clone, Copy)]
-struct Shot {
-    at: (f64, f64),
-    button: i32,
-    buttons: u16,
-    detail: i32,
-    related: Option<NodeId>,
-    pointer: i32,
-    kind: Option<PointerKind>,
-    primary: bool,
+pub(crate) struct Shot {
+    pub at: (f64, f64),
+    pub button: i32,
+    pub buttons: u16,
+    pub detail: i32,
+    pub related: Option<NodeId>,
+    pub pointer: i32,
+    pub kind: Option<PointerKind>,
+    pub primary: bool,
+    /// Where that is on the page area, whatever frame it is in.
+    pub place: (f64, f64),
 }
 impl Shot {
     fn of(p: &Pointer) -> Shot {
@@ -265,7 +318,19 @@ impl Shot {
             pointer: p.id,
             kind: Some(p.kind),
             primary: p.primary,
+            place: p.place,
         }
+    }
+}
+impl Shot {
+    /// The same for the events of what it came to and left. A finger is only
+    /// anywhere while it presses.
+    fn crossing(self) -> Shot {
+        let button = match self.kind {
+            Some(PointerKind::Touch) => 0,
+            _ => -1,
+        };
+        Shot { button, ..self }
     }
 }
 fn mouse_event(
@@ -279,11 +344,14 @@ fn mouse_event(
     let m = ui(vm).mods;
     let related = wrap_or_null(vm, s.related);
     let whole = !std::ptr::eq(interface, &POINTER_EVENT) || kind == "click" || kind == "auxclick";
-    let (x, y) = if whole {
-        (s.at.0.floor(), s.at.1.floor())
-    } else {
-        s.at
+    let even = |(x, y): (f64, f64)| {
+        if whole {
+            (x.floor(), y.floor())
+        } else {
+            (x, y)
+        }
     };
+    let ((x, y), (left, top)) = (even(s.at), even(s.place));
     let (x, y) = (Value::num(x), Value::num(y));
     let mut fields = vec![
         ("view", crate::windows::this(vm)),
@@ -292,8 +360,8 @@ fn mouse_event(
             "which",
             Value::int(if s.button >= 0 { s.button + 1 } else { 0 }),
         ),
-        ("screenX", x),
-        ("screenY", y),
+        ("screenX", Value::num(left)),
+        ("screenY", Value::num(top)),
         ("clientX", x),
         ("clientY", y),
         ("ctrlKey", Value::bool(m.ctrl)),
@@ -338,8 +406,15 @@ fn send(vm: &mut Vm, interface: &'static Interface, kind: &str, n: NodeId, s: Sh
     // Nobody is told of an element in another document.
     s.related = s.related.filter(|&r| dom.node(r).doc == dom.node(n).doc);
     let mark = vm.mark();
+    let came = match kind {
+        "pointermove" | "mousemove" if s.button <= 0 => find(vm, s.pointer).map(|p| p.came),
+        _ => None,
+    };
+    let (x, y) = came.unwrap_or_default();
+    let more = [("movementX", Value::num(x)), ("movementY", Value::num(y))];
+    let more: &[_] = if came.is_some() { &more } else { &[] };
     let sent = crate::windows::in_realm_of(vm, n, |vm| {
-        let e = mouse_event(vm, interface, kind, how, s, &[]);
+        let e = mouse_event(vm, interface, kind, how, s, more);
         dispatch(vm, Target::Node(n), e)
     });
     // One of these goes to each element that the pointer came into.
@@ -349,6 +424,30 @@ fn send(vm: &mut Vm, interface: &'static Interface, kind: &str, n: NodeId, s: Sh
     sent
 }
 
+/// Sends an event of something that is carried, with its data.
+pub(crate) fn send_drag(vm: &mut Vm, kind: &str, n: NodeId, s: Shot, data: Value) -> Res<bool> {
+    let how = How {
+        bubbles: true,
+        cancelable: !matches!(kind, "dragleave" | "dragend"),
+        composed: true,
+    };
+    let dom = &page(vm).dom;
+    let related = s.related.filter(|&r| dom.node(r).doc == dom.node(n).doc);
+    let s = Shot { related, ..s };
+    let e = mouse_event(vm, &DRAG_EVENT, kind, how, s, &[("dataTransfer", data)]);
+    dispatch(vm, Target::Node(n), e)
+}
+/// The mouse carries something from now on, and is no pointer until that has
+/// come to an end.
+pub(crate) fn hand_over(vm: &mut Vm, s: Shot) -> Res<()> {
+    let buttons = s.buttons;
+    no_longer(vm, s.pointer)?;
+    if let Some(p) = find(vm, s.pointer) {
+        p.buttons = buttons;
+        p.quiet = true;
+    }
+    Ok(())
+}
 fn find(vm: &mut Vm, id: i32) -> Option<&mut Pointer> {
     ui(vm).pointers.iter_mut().find(|p| p.id == id)
 }
@@ -429,6 +528,7 @@ const MOUSE_NAMES: [&str; 4] = ["mouseout", "mouseleave", "mouseover", "mouseent
 fn settle_capture(vm: &mut Vm, id: i32) -> Res<()> {
     let Some(p) = find(vm, id) else { return Ok(()) };
     let (had, wants, shot) = (p.capture, p.wants_capture, Shot::of(p));
+    let wants = connected(vm, wants);
     if had == wants {
         return Ok(());
     }
@@ -447,7 +547,7 @@ fn settle_capture(vm: &mut Vm, id: i32) -> Res<()> {
         let (over, s) = match find(vm, id) {
             Some(p) => (
                 (p.over.replace(n), std::mem::take(&mut p.over_gone)),
-                Shot { button: -1, ..shot },
+                shot.crossing(),
             ),
             None => return Ok(()),
         };
@@ -471,9 +571,12 @@ fn arrive(vm: &mut Vm, id: i32) -> Res<Option<NodeId>> {
         p.over = to;
         page(vm).states += 1;
     }
-    let shot = Shot { button: -1, ..shot };
+    let shot = shot.crossing();
     cross(vm, &POINTER_EVENT, POINTER_NAMES, over, to, shot)?;
-    Ok(connected(vm, to))
+    // What was crossed may have been taken away by that, and it is over what
+    // was around it then.
+    let over = find(vm, id).and_then(|p| p.over);
+    Ok(connected(vm, to.and(over)))
 }
 fn arrive_mouse(vm: &mut Vm, id: i32) -> Res<Option<NodeId>> {
     let Some(p) = find(vm, id) else {
@@ -486,7 +589,8 @@ fn arrive_mouse(vm: &mut Vm, id: i32) -> Res<Option<NodeId>> {
         p.mouse_over = to;
     }
     cross(vm, &MOUSE_EVENT, MOUSE_NAMES, over, to, shot)?;
-    Ok(connected(vm, to))
+    let over = find(vm, id).and_then(|p| p.mouse_over);
+    Ok(connected(vm, to.and(over)))
 }
 
 /// Announces a pointer. The mouse is always there and has the number 1.
@@ -507,6 +611,9 @@ pub fn new_pointer(vm: &mut Vm, kind: PointerKind) -> i32 {
         kind,
         primary,
         at: (0.0, 0.0),
+        place: (0.0, 0.0),
+        came: (0.0, 0.0),
+        version: 0,
         under: None,
         over: None,
         mouse_over: None,
@@ -514,6 +621,7 @@ pub fn new_pointer(vm: &mut Vm, kind: PointerKind) -> i32 {
         mouse_over_gone: false,
         buttons: 0,
         pressed: None,
+        host: None,
         quiet: false,
         no_click: false,
         capture: None,
@@ -535,11 +643,22 @@ pub fn drop_pointer(vm: &mut Vm, id: i32) -> Res<()> {
 
 /// The pointer is over `under` now, at a place on the page area.
 pub fn pointer_move(vm: &mut Vm, id: i32, under: Option<NodeId>, at: (f64, f64)) -> Res<()> {
+    let place = at;
     let (under, at) = into_frames(vm, under, at);
+    let version = page(vm).dom.version;
     let Some(p) = find(vm, id) else { return Ok(()) };
-    p.under = under;
-    p.at = at;
+    let is_new = p.over.is_none() && p.place == (0.0, 0.0);
+    p.came = match is_new {
+        true => (0.0, 0.0),
+        false => (place.0 - p.place.0, place.1 - p.place.1),
+    };
+    (p.under, p.at, p.place, p.version) = (under, at, place, version);
     let (kind, down) = (p.kind, p.buttons != 0);
+    if kind == PointerKind::Mouse && crate::mouse::is_carrying(vm) {
+        let Some(p) = find(vm, id) else { return Ok(()) };
+        let s = Shot::of(p);
+        return crate::mouse::moved(vm, under, s).map(|_| ());
+    }
     if kind == PointerKind::Touch && !down {
         // A finger in the air is nowhere.
         return Ok(());
@@ -560,10 +679,20 @@ pub fn pointer_move(vm: &mut Vm, id: i32, under: Option<NodeId>, at: (f64, f64))
         return Ok(());
     }
     let target = arrive_mouse(vm, id)?;
+    // Presses only count as one after the other while the mouse stays.
+    let ui = ui(vm);
+    ui.last = ui
+        .last
+        .filter(|l| kind != PointerKind::Mouse || Some(l.0) == under);
     let Some(p) = find(vm, id) else { return Ok(()) };
     let (quiet, s) = (p.quiet, Shot::of(p));
     if let (Some(n), false) = (target, quiet) {
         send(vm, &MOUSE_EVENT, "mousemove", n, s)?;
+    }
+    if s.buttons & 1 != 0 && kind == PointerKind::Mouse {
+        if let Some(n) = find(vm, id).and_then(|p| p.pressed) {
+            crate::windows::in_realm_of(vm, n, |vm| crate::mouse::moved(vm, under, s))?;
+        }
     }
     Ok(())
 }
@@ -585,6 +714,24 @@ fn into_frames(
         (under, at) = (Some(first), there);
     }
     (under, at)
+}
+/// Looks up again what is under a pointer that stands still, if the page has
+/// changed since. True when it is something else.
+fn look_again(vm: &mut Vm, id: i32) -> bool {
+    let now = page(vm).dom.version;
+    let Some(p) = find(vm, id) else { return false };
+    // Whoever has no place to tell knows best what was touched.
+    if p.place == (0.0, 0.0) || p.version == now {
+        return false;
+    }
+    let (place, was) = (p.place, p.under);
+    let Some(n) = crate::geometry::hit(vm, was, place) else {
+        return false;
+    };
+    let (under, at) = into_frames(vm, Some(n), place);
+    let Some(p) = find(vm, id) else { return false };
+    (p.under, p.at, p.version) = (under, at, now);
+    under != was
 }
 fn bit(button: i32) -> u16 {
     match button {
@@ -610,21 +757,32 @@ fn count_press(vm: &mut Vm, n: NodeId, button: i32) -> i32 {
     count
 }
 
+fn touch_at(vm: &mut Vm, under: Option<NodeId>) {
+    match under {
+        Some(n) => crate::windows::in_realm_of(vm, n, touch_now),
+        None => touch_now(vm),
+    }
+}
+
 /// A button goes down, or a finger touches the glass (button 0).
 pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     if page(vm).part::<Ui>().pointers.iter().all(|p| p.id != id) {
         return Ok(());
     }
+    look_again(vm, id);
     let Some(p) = find(vm, id) else { return Ok(()) };
     let under = p.under;
-    match under {
-        Some(n) => crate::windows::in_realm_of(vm, n, touch_now),
-        None => touch_now(vm),
+    let kind = p.kind;
+    // A finger may still be about to scroll, and has touched something only
+    // when it leaves.
+    if kind == PointerKind::Mouse {
+        touch_at(vm, under);
     }
     let Some(p) = find(vm, id) else { return Ok(()) };
-    let kind = p.kind;
     let first = p.buttons == 0;
     p.buttons |= bit(button);
+    ui(vm).gone_on = false;
+    let Some(p) = find(vm, id) else { return Ok(()) };
     if first {
         p.quiet = false;
         p.no_click = false;
@@ -636,6 +794,10 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     let target = arrive(vm, id)?;
     let Some(p) = find(vm, id) else { return Ok(()) };
     p.pressed = target;
+    let host = target.map(|n| outermost(&page(vm).dom, n));
+    if let Some(p) = find(vm, id) {
+        p.host = host.filter(|_| host != target);
+    }
     page(vm).states += 1;
     let Some(p) = find(vm, id) else { return Ok(()) };
     let s = Shot {
@@ -669,11 +831,13 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     if find(vm, id).is_some_and(|p| p.quiet) {
         // Without its mouse event a press still moves the focus nowhere.
         count_press(vm, n, button);
-        return Ok(());
+        return ask_for_menu(vm, id, button, n);
     }
-    mouse_down(vm, id, button)
+    mouse_down(vm, id, button, kind == PointerKind::Mouse)
 }
-fn mouse_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
+/// `by_hand` when it is a mouse that is known to be at its place, and not a
+/// finger that a page is told of in this way too.
+fn mouse_down(vm: &mut Vm, id: i32, button: i32, by_hand: bool) -> Res<()> {
     let Some(n) = arrive_mouse(vm, id)? else {
         return Ok(());
     };
@@ -688,25 +852,37 @@ fn mouse_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
         ..Shot::of(p)
     };
     if send(vm, &MOUSE_EVENT, "mousedown", n, s)? && connected(vm, Some(n)).is_some() {
-        crate::windows::in_realm_of(vm, n, |vm| press(vm, n))?;
+        let hand = (by_hand && button == 0).then_some(s);
+        crate::windows::in_realm_of(vm, n, |vm| press(vm, n, hand))?;
     }
-    if button == 2 {
-        if let Some(n) = connected(vm, Some(n)) {
-            let s = Shot { detail: 0, ..s };
-            send(vm, &POINTER_EVENT, "contextmenu", n, s)?;
-        }
+    ask_for_menu(vm, id, button, n)
+}
+/// The second button asks for the menu of what it is pressed on.
+fn ask_for_menu(vm: &mut Vm, id: i32, button: i32, n: NodeId) -> Res<()> {
+    let Some(p) = find(vm, id) else { return Ok(()) };
+    let s = Shot {
+        button,
+        ..Shot::of(p)
+    };
+    if let Some(n) = connected(vm, Some(n)).filter(|_| button == 2) {
+        send(vm, &POINTER_EVENT, "contextmenu", n, s)?;
     }
     Ok(())
 }
 
 /// The focus and the caret go to where the person pressed.
-fn press(vm: &mut Vm, n: NodeId) -> Res<()> {
+fn press(vm: &mut Vm, n: NodeId, hand: Option<Shot>) -> Res<()> {
     let here = crate::editing::place(vm)
         .is_some_and(|(_, a, _)| a.0 == n || page(vm).dom.contains(n, a.0));
     let had = focus::focused(page(vm));
     focus::follow_press(vm, n)?;
-    // Without a layout the letter under the finger is not known; whoever has
-    // one moves the caret on.
+    if let Some(s) = hand.filter(|_| page(vm).dom.node(n).connected) {
+        if crate::mouse::pressed(vm, n, s.at, s.detail)? {
+            return Ok(());
+        }
+    }
+    // Which letter is under the finger is not known; whoever does moves the
+    // caret on.
     let p = page(vm);
     if !here && p.dom.node(n).connected && focus::editing_host(p, n).is_some() {
         crate::editing::put_caret(vm, n, None);
@@ -724,9 +900,27 @@ pub fn pointer_up(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     if p.buttons & bit(button) == 0 {
         return Ok(());
     }
-    let kind = p.kind;
+    look_again(vm, id);
+    let Some(p) = find(vm, id) else { return Ok(()) };
+    let (kind, under) = (p.kind, p.under);
+    if kind != PointerKind::Mouse {
+        touch_at(vm, under);
+    }
+    let Some(p) = find(vm, id) else { return Ok(()) };
     p.buttons &= !bit(button);
     let last = p.buttons == 0;
+    if kind == PointerKind::Mouse && button == 0 {
+        let (under, s) = (p.under, Shot::of(p));
+        if crate::mouse::let_go(vm, under, s)? {
+            if let Some(p) = find(vm, id) {
+                (p.quiet, p.pressed) = (false, None);
+            }
+            // The page sees the mouse again where it is now.
+            arrive(vm, id)?;
+            arrive_mouse(vm, id)?;
+            return Ok(());
+        }
+    }
     let target = arrive(vm, id)?;
     let Some(p) = find(vm, id) else { return Ok(()) };
     let captured = p.capture;
@@ -748,7 +942,7 @@ pub fn pointer_up(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
         settle_capture(vm, id)?;
     }
     if kind == PointerKind::Touch {
-        return rest::opened(vm, ours, |vm| finger_up(vm, id));
+        return rest::opened(vm, ours, |vm| finger_up(vm, id, captured));
     }
     // The mouse events of a press go to what had it when it ended.
     let to = match captured {
@@ -807,7 +1001,12 @@ fn mouse_up(
         send(vm, &POINTER_EVENT, "auxclick", n, s)?;
         return Ok(());
     }
-    let click = |vm: &mut Vm| send(vm, &POINTER_EVENT, "click", n, s).map(Value::bool);
+    let click = |vm: &mut Vm| {
+        ui(vm).click = Some(s);
+        let went = send(vm, &POINTER_EVENT, "click", n, s);
+        ui(vm).click = None;
+        went.map(Value::bool)
+    };
     let done = rest::then(vm, ours, &[], click, move |vm, done, _| {
         done?;
         match connected(vm, Some(n)) {
@@ -823,12 +1022,11 @@ fn disabled_around(p: &Page, n: NodeId) -> bool {
 }
 /// After a finger has left the glass come the events of a mouse, for pages
 /// that know of nothing else.
-fn finger_up(vm: &mut Vm, id: i32) -> Res<()> {
+fn finger_up(vm: &mut Vm, id: i32, captured: Option<NodeId>) -> Res<()> {
     let ours = rest::takes(vm);
     let Some(p) = find(vm, id) else { return Ok(()) };
     let (over, s) = (p.over.take(), Shot::of(p));
-    let shot = Shot { button: -1, ..s };
-    cross(vm, &POINTER_EVENT, POINTER_NAMES, (over, false), None, shot)?;
+    cross(vm, &POINTER_EVENT, POINTER_NAMES, (over, false), None, s)?;
     let Some(p) = find(vm, id) else { return Ok(()) };
     let pressed = p.pressed;
     let under = p.under;
@@ -837,14 +1035,15 @@ fn finger_up(vm: &mut Vm, id: i32) -> Res<()> {
         go &= touch(vm, id, "touchend", n)?;
     }
     // A finger that went elsewhere before it left did not tap anything.
-    let tapped = under.is_some() && under == pressed;
+    // One that touched what is gone since tapped what that lay on.
+    let is_gone = pressed.is_some() && connected(vm, pressed).is_none();
+    let tapped = under.is_some() && (under == pressed || is_gone);
     let quiet = find(vm, id).is_some_and(|p| p.quiet);
     if go && tapped {
         // The mouse events come from the one mouse there is.
         let mouse = new_pointer(vm, PointerKind::Mouse);
         if let Some(p) = find(vm, mouse) {
-            p.under = under;
-            p.at = s.at;
+            (p.under, p.at, p.place) = (under, s.at, s.place);
         }
         let mut pressed = connected(vm, under);
         if quiet {
@@ -856,14 +1055,15 @@ fn finger_up(vm: &mut Vm, id: i32) -> Res<()> {
             if let Some(p) = find(vm, mouse) {
                 p.buttons = 1;
             }
-            mouse_down(vm, mouse, 0)?;
+            mouse_down(vm, mouse, 0, false)?;
             if let Some(p) = find(vm, mouse) {
                 p.buttons = 0;
                 pressed = p.pressed.take();
             }
         }
-        // The click still says which finger it came from.
-        let to = connected(vm, under);
+        // The click still says which finger it came from. It goes to whoever
+        // had the finger to itself.
+        let to = connected(vm, captured.or(under));
         let up = |vm: &mut Vm| rest::nothing(mouse_up(vm, pressed, to, quiet, s));
         let done = rest::then(vm, ours, &[], up, move |vm, done, _| {
             done?;
@@ -886,6 +1086,18 @@ fn left(vm: &mut Vm, id: i32) {
 /// The system took the pointer away, to scroll for instance.
 pub fn pointer_cancel(vm: &mut Vm, id: i32) -> Res<()> {
     let Some(p) = find(vm, id) else { return Ok(()) };
+    if p.kind == PointerKind::Mouse {
+        let s = Shot::of(p);
+        crate::mouse::canceled(vm, s)?;
+        if let Some(p) = find(vm, id) {
+            p.quiet = false;
+        }
+    }
+    no_longer(vm, id)
+}
+/// The page hears that it will see no more of a pointer that was down.
+fn no_longer(vm: &mut Vm, id: i32) -> Res<()> {
+    let Some(p) = find(vm, id) else { return Ok(()) };
     let kind = p.kind;
     let pressed = p.pressed.take();
     p.buttons = 0;
@@ -907,33 +1119,40 @@ pub fn pointer_cancel(vm: &mut Vm, id: i32) -> Res<()> {
     }
     Ok(())
 }
+/// The host that is in no tree of a host itself.
+fn outermost(dom: &Dom, mut n: NodeId) -> NodeId {
+    while let Some(s) = dom.shadow(dom.root(n)) {
+        n = s.host;
+    }
+    n
+}
 /// Sends an event of a finger. False when it was canceled.
 fn touch(vm: &mut Vm, id: i32, kind: &str, n: NodeId) -> Res<bool> {
     let Some(p) = find(vm, id) else {
         return Ok(true);
     };
-    let at = p.at;
+    let (at, host) = (p.at, p.host);
     let scroll = ui(vm).scroll;
     let m = ui(vm).mods;
     let on_page = (at.0 + scroll.0, at.1 + scroll.1);
     // Fingers are counted from zero, whatever their number as pointers.
-    let fingers: Vec<(i32, NodeId, (f64, f64))> = ui(vm)
+    let fingers: Vec<(i32, (NodeId, Option<NodeId>), (f64, f64))> = ui(vm)
         .pointers
         .iter()
         .filter(|p| p.kind == PointerKind::Touch && p.buttons != 0)
-        .filter_map(|p| Some((p.id, p.pressed?, p.at)))
+        .filter_map(|p| Some((p.id, (p.pressed?, p.host), p.at)))
         .collect();
     let mut all = Vec::new();
     let mut here = Vec::new();
     for (other, on, at) in fingers {
         let at_page = (at.0 + scroll.0, at.1 + scroll.1);
-        let t = crate::transfer::new_touch(vm, Target::Node(on), other, at, at_page);
+        let t = crate::transfer::new_touch(vm, on, other, at, at_page);
         all.push(t.into());
-        if on == n {
+        if on.0 == n {
             here.push(t.into());
         }
     }
-    let mine = crate::transfer::new_touch(vm, Target::Node(n), id, at, on_page);
+    let mine = crate::transfer::new_touch(vm, (n, host), id, at, on_page);
     let lists = [all, here, vec![mine.into()]].map(|l| crate::transfer::touch_list(vm, l));
     let how = How {
         bubbles: true,
@@ -956,9 +1175,38 @@ fn touch(vm: &mut Vm, id: i32, kind: &str, n: NodeId) -> Res<bool> {
 
 /// The wheel turns over `n`. True when the page may scroll.
 pub fn wheel(vm: &mut Vm, n: NodeId, at: (f64, f64), by: (f64, f64)) -> Res<bool> {
+    // What comes under the wheel while it turns gets nothing of it, or a map
+    // that a page is scrolled past would be zoomed by that.
+    let goes_on = turning(vm, Some(at));
+    let place = at;
+    let (inner, at) = into_frames(vm, Some(n), at);
+    let Some(n) = goes_on.or(inner) else {
+        return Ok(true);
+    };
+    let now = page(vm).tasks.now();
+    ui(vm).turning = Some((n, place, now));
+    crate::windows::in_realm_of(vm, n, |vm| wheel_over(vm, n, (at, place), by))
+}
+/// What the wheel is turning over, as long as it goes on at the same place.
+pub fn turning(vm: &mut Vm, at: Option<(f64, f64)>) -> Option<NodeId> {
+    const A_STOP: std::time::Duration = std::time::Duration::from_millis(500);
+    let now = page(vm).tasks.now();
+    let (n, was, when) = ui(vm).turning?;
+    let goes_on = at.is_none_or(|at| at == was) && now.saturating_duration_since(when) < A_STOP;
+    let is_there = goes_on && page(vm).dom.node(n).connected && crate::css::is_shown(vm, n);
+    is_there.then_some(n)
+}
+fn wheel_over(
+    vm: &mut Vm,
+    n: NodeId,
+    (at, place): ((f64, f64), (f64, f64)),
+    by: (f64, f64),
+) -> Res<bool> {
     let how = How {
         bubbles: true,
-        cancelable: crate::event::may_be_canceled(vm, n, "wheel"),
+        cancelable: ["wheel", "mousewheel"]
+            .iter()
+            .any(|k| crate::event::may_be_canceled(vm, n, k)),
         composed: true,
     };
     let s = Shot {
@@ -970,6 +1218,7 @@ pub fn wheel(vm: &mut Vm, n: NodeId, at: (f64, f64), by: (f64, f64)) -> Res<bool
         pointer: 1,
         kind: Some(PointerKind::Mouse),
         primary: true,
+        place,
     };
     let more = [("deltaX", Value::num(by.0)), ("deltaY", Value::num(by.1))];
     let e = mouse_event(vm, &WHEEL_EVENT, "wheel", how, s, &more);
@@ -1000,11 +1249,6 @@ pub fn tap(vm: &mut Vm, n: NodeId, at: (f64, f64)) -> Res<()> {
 
 /// The click that a key, a label or `click()` makes.
 pub fn synthetic_click(vm: &mut Vm, n: NodeId, by_person: bool) -> Res<bool> {
-    let how = How {
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-    };
     let s = Shot {
         at: (0.0, 0.0),
         button: 0,
@@ -1014,6 +1258,15 @@ pub fn synthetic_click(vm: &mut Vm, n: NodeId, by_person: bool) -> Res<bool> {
         pointer: -1,
         kind: None,
         primary: false,
+        place: (0.0, 0.0),
+    };
+    made_click(vm, n, by_person, s)
+}
+fn made_click(vm: &mut Vm, n: NodeId, by_person: bool, s: Shot) -> Res<bool> {
+    let how = How {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
     };
     let e = mouse_event(vm, &POINTER_EVENT, "click", how, s, &[]);
     crate::event::data(vm, e).trusted = by_person;
@@ -1109,10 +1362,24 @@ pub fn before_frame(vm: &mut Vm) -> Res<()> {
         fire(vm, Target::Node(doc), "scroll", BUBBLES)?;
         fire(vm, Target::Node(doc), "scrollend", BUBBLES)?;
     }
+    crate::whole::tell(vm)?;
     crate::boxes::scroll::tell(vm)
 }
 /// And what it ends with.
 pub fn after_frame(vm: &mut Vm) -> Res<()> {
+    let hovers = |p: &&Pointer| p.kind != PointerKind::Touch && p.place != (0.0, 0.0);
+    let ids: Vec<i32> = ui(vm)
+        .pointers
+        .iter()
+        .filter(hovers)
+        .map(|p| p.id)
+        .collect();
+    for id in ids {
+        if look_again(vm, id) {
+            arrive(vm, id)?;
+            arrive_mouse(vm, id)?;
+        }
+    }
     each_window(vm, focus::fix_up)
 }
 fn each_window(vm: &mut Vm, what: fn(&mut Vm) -> Res<()>) -> Res<()> {
@@ -1297,7 +1564,11 @@ fn through_label(vm: &mut Vm, label: NodeId, e: kobo_js::Obj) -> Res<()> {
     if by_person {
         focus::focus(vm, control, false)?;
     }
-    synthetic_click(vm, control, by_person)?;
+    let s = ui(vm).click.filter(|_| by_person);
+    match s {
+        Some(s) => made_click(vm, control, true, s)?,
+        None => synthetic_click(vm, control, by_person)?,
+    };
     Ok(())
 }
 /// Nodes that came into the document: those that wish for the focus, and
@@ -1338,7 +1609,7 @@ pub fn changed(vm: &mut Vm, change: &Change) -> Res<()> {
                 settled.retain(|&n| p.dom.node(n).connected);
                 p.part::<Ui>().settled = settled;
             }
-            pointers_removed(vm, *parent);
+            pointers_removed(vm, *top, *parent);
         }
         Change::Attribute {
             target,
@@ -1366,8 +1637,9 @@ pub fn changed(vm: &mut Vm, change: &Change) -> Res<()> {
 }
 
 /// Something went from `parent` that a pointer may have been over. It has to
-/// be somewhere, and is over what was around it then.
-fn pointers_removed(vm: &mut Vm, parent: NodeId) {
+/// be somewhere, and is over what was around it then, even when the page put
+/// it back at once.
+fn pointers_removed(vm: &mut Vm, top: NodeId, parent: NodeId) {
     let p = page(vm);
     if p.part::<Ui>().pointers.is_empty() {
         return;
@@ -1381,12 +1653,16 @@ fn pointers_removed(vm: &mut Vm, parent: NodeId) {
     };
     let mut all = std::mem::take(&mut p.part::<Ui>().pointers);
     let gone = |n: Option<NodeId>| n.is_some_and(|n| !p.dom.node(n).connected);
+    let is_back = p.dom.node(top).connected;
+    let left = |n: Option<NodeId>| {
+        gone(n) || (is_back && n.is_some_and(|n| flat_ancestors(p, n).any(|a| a == top)))
+    };
     let mut stir = false;
     for x in &mut all {
-        if gone(x.over) {
+        if left(x.over) {
             (x.over, x.over_gone) = (around, true);
         }
-        if gone(x.mouse_over) {
+        if left(x.mouse_over) {
             (x.mouse_over, x.mouse_over_gone) = (around, true);
         }
         if gone(x.under) {

@@ -1059,6 +1059,15 @@ pub fn checkpoint(vm: &mut Vm) -> Res<()> {
 
 // ---- Errors ----
 
+/// Tells the window that a function is from about what the function has thrown.
+pub fn report_of(vm: &mut Vm, f: Value, error: Value) -> Res<()> {
+    let of = f.as_object().filter(|_| f.is_object());
+    let of = of.map(|f| vm.function_realm(f).unwrap_or(vm.realm_of(f)));
+    match of.filter(|&r| crate::frame::is_live(page(vm), r)) {
+        Some(r) => vm.in_realm(r, |vm| report(vm, error)),
+        None => report(vm, error),
+    }
+}
 /// Tells the page about an error nobody caught.
 pub fn report(vm: &mut Vm, error: Value) -> Res<()> {
     vm.root(error);

@@ -495,6 +495,7 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
             match &**name {
                 "style" => bits = mark::OWN,
                 // Each language has fonts of its own.
+                "contenteditable" => bits = mark::OWN,
                 "dir" | "lang" | "popover" | "multiple" => bits = mark::DEEP,
                 "open" if p.dom.is_html(n, &local_name!("details")) => bits = mark::DEEP,
                 "slot" => marks.extend(parent(n).map(|u| (u, mark::DEEP))),
@@ -1893,6 +1894,7 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
         "audio" | "canvas" | "embed" | "iframe" | "img" | "meter" | "progress" | "textarea"
         | "video" => Trade::Thing,
         "br" | "wbr" => Trade::LineEnd,
+        _ if crate::global::own_editable(&p.dom, n).is_some_and(|w| w != "false") => Trade::Written,
         _ => Trade::Plain,
     }
 }

@@ -220,9 +220,15 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
     if key.key != "Escape" {
         crate::ui::touch_now(vm);
     }
+    // No page may keep this from anybody.
+    if key.key == "Escape" && crate::whole::leave_all(vm) {
+        return Ok(false);
+    }
     let n = listener(page(vm));
     let first = n;
-    page(vm).part::<Ui>().space_on = None;
+    if page(vm).part::<Ui>().space_on.take().is_some() {
+        page(vm).states += 1;
+    }
     if !send(vm, "keydown", n, key, key.number(), repeat)? {
         return Ok(false);
     }
@@ -279,6 +285,7 @@ fn up(vm: &mut Vm, key: &Key) -> Res<()> {
     let n = listener(page(vm));
     let go = send(vm, "keyup", n, key, key.number(), false)?;
     let space = page(vm).part::<Ui>().space_on.take();
+    page(vm).states += u64::from(space.is_some());
     if go && key.key == " " && space == Some(n) {
         synthetic_click(vm, n, true)?;
     }
@@ -388,7 +395,10 @@ fn default(vm: &mut Vm, key: &Key, first: NodeId) -> Res<()> {
     let n = listener(page(vm));
     let shift = mods(vm).shift;
     match &*key.key {
-        "Tab" => focus::tab(vm, shift).map(|_| ()),
+        "Tab" => {
+            crate::ui::gone_on(page(vm));
+            focus::tab(vm, shift).map(|_| ())
+        }
         "Escape" => crate::closing::close_last(vm).map(|_| ()),
         "Enter" if clicks(page(vm), n, false) => synthetic_click(vm, n, true).map(|_| ()),
         // The button must have had the key from the beginning.
@@ -397,6 +407,7 @@ fn default(vm: &mut Vm, key: &Key, first: NodeId) -> Res<()> {
                 return Ok(());
             }
             page(vm).part::<Ui>().space_on = Some(n);
+            page(vm).states += 1;
             Ok(())
         }
         "Enter" if is_html_of(page(vm), n, &[local_name!("input")]) => {
