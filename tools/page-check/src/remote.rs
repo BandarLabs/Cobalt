@@ -6,10 +6,13 @@ use kobo_page::cookies::{Jar, Why};
 use kobo_page::live::Options;
 use kobo_page::net::{Arrival, Head, Request};
 use kobo_page::url::Url;
-use std::io::{BufRead, BufReader, Read, Write};
+use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The connection of a request that is going on, so that it can be cut.
 pub type Line = Arc<Mutex<Option<TcpStream>>>;
@@ -19,8 +22,63 @@ pub fn cut(line: &Line) {
     }
 }
 
+/// Whether somebody listens at this port of the test server, and whether it is
+/// one of its safe ones.
+pub fn is_safe_port(port: Option<u16>) -> Option<bool> {
+    match port? {
+        8000 | 8001 => Some(false),
+        8443 | 8444 => Some(true),
+        _ => None,
+    }
+}
+/// Whom to believe that they are the test server: whoever the suite vouches for.
+fn trust(suite: &Path) -> Result<Arc<ClientConfig>, String> {
+    static ALL: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
+    let read = || {
+        let of = suite.join("tools/certs/cacert.pem");
+        let own = CertificateDer::from_pem_file(of).map_err(|e| e.to_string())?;
+        let mut roots = RootCertStore::empty();
+        roots.add(own).map_err(|e| e.to_string())?;
+        let all = ClientConfig::builder().with_root_certificates(roots);
+        Ok(Arc::new(all.with_no_client_auth()))
+    };
+    ALL.get_or_init(read).clone()
+}
+/// A connection as the address wants it.
+enum Stream {
+    Open(TcpStream),
+    Safe(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+impl Read for Stream {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Stream::Open(s) => s.read(to),
+            // The server hangs up without a word when it is done.
+            Stream::Safe(s) => match s.read(to) {
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
+                other => other,
+            },
+        }
+    }
+}
+impl Write for Stream {
+    fn write(&mut self, from: &[u8]) -> io::Result<usize> {
+        match self {
+            Stream::Open(s) => s.write(from),
+            Stream::Safe(s) => s.write(from),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Stream::Open(s) => s.flush(),
+            Stream::Safe(s) => s.flush(),
+        }
+    }
+}
+
 pub struct Call {
     pub server: String,
+    pub suite: PathBuf,
     pub id: u64,
     pub request: Request,
     pub jar: Arc<Mutex<Jar>>,
@@ -70,17 +128,26 @@ impl Call {
         }
         Err("too many redirects".into())
     }
-    fn send(&self, url: &Url, why: &Why) -> Result<TcpStream, String> {
+    fn connect(&self, url: &Url) -> Result<Stream, String> {
+        let is_safe = is_safe_port(url.port).ok_or("nobody listens there")?;
+        if is_safe != (url.scheme == "https") {
+            return Err("the server speaks otherwise at this port".into());
+        }
+        let host = self.server.rsplit_once(':').map_or(&*self.server, |s| s.0);
+        let c = TcpStream::connect((host, url.port.unwrap_or(0))).map_err(|e| e.to_string())?;
+        *self.line.lock().expect("no thread panics") = c.try_clone().ok();
+        if !is_safe {
+            return Ok(Stream::Open(c));
+        }
+        let name = url.hostname().trim_end_matches('.').to_string();
+        let name = ServerName::try_from(name).map_err(|e| e.to_string())?;
+        let safe = ClientConnection::new(trust(&self.suite)?, name).map_err(|e| e.to_string())?;
+        Ok(Stream::Safe(Box::new(StreamOwned::new(safe, c))))
+    }
+    fn send(&self, url: &Url, why: &Why) -> Result<Stream, String> {
         let text = |e: std::io::Error| e.to_string();
         let r = &self.request;
-        // The server's second port is the one after its first, as in the names.
-        let mut server = self.server.clone();
-        if let (Some(8001), Some((host, port))) = (url.port, self.server.rsplit_once(':')) {
-            let port: u16 = port.parse().map_err(|_| "a server without a port")?;
-            server = format!("{host}:{}", port + 1);
-        }
-        let mut c = TcpStream::connect(server).map_err(text)?;
-        *self.line.lock().expect("no thread panics") = c.try_clone().ok();
+        let mut c = self.connect(url)?;
         let mut list = r.headers.clone();
         let mut add = |k: &str, v: String| {
             if !list.iter().any(|h| h.0.eq_ignore_ascii_case(k)) {
@@ -123,9 +190,10 @@ impl Call {
             sent += part.len();
             self.tell(Arrival::Sent(sent));
         }
+        let _ = c.flush();
         Ok(c)
     }
-    fn body(&self, head: &Head, mut c: BufReader<TcpStream>) -> Result<(), String> {
+    fn body(&self, head: &Head, mut c: BufReader<Stream>) -> Result<(), String> {
         let find = |n| head.header(n).unwrap_or("").to_ascii_lowercase();
         let mut packed = Vec::new();
         let encoding = find("content-encoding");
@@ -172,7 +240,7 @@ impl Call {
         Ok(())
     }
 }
-fn read_head(c: &mut BufReader<TcpStream>) -> Result<Head, String> {
+fn read_head(c: &mut BufReader<Stream>) -> Result<Head, String> {
     let mut lines = Vec::new();
     loop {
         let mut line = Vec::new();
