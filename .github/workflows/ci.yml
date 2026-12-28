@@ -149,7 +149,7 @@ jobs:
       - run: node --test tools/*.test.mjs
       - name: Test the web companion in Chromium
         run: |
-          npm install --prefix "$RUNNER_TEMP/kobo-ui" --ignore-scripts --no-audit --no-fund --no-save playwright@1.58.2
+          npm install --prefix "$RUNNER_TEMP/kobo-ui" --ignore-scripts --no-audit --no-fund --no-save playwright@1.66.1
           "$RUNNER_TEMP/kobo-ui/node_modules/.bin/playwright" install --only-shell chromium
           NODE_PATH="$RUNNER_TEMP/kobo-ui/node_modules" node tools/kobo-ui-browser.cjs
       - name: Require current generated app pages
