@@ -649,24 +649,24 @@ impl Welcome {
     /// Emily Dickinson, “Hope”, Poems, Second Series (1891).
     fn poem(&mut self, context: &Context, page: usize) -> Screen {
         const LINES: [&str; 12] = [
-            "“Hope” is the thing with feathers –",
-            "That perches in the soul –",
-            "And sings the tune without the words –",
-            "And never stops – at all –",
-            "And sweetest – in the Gale – is heard –",
-            "And sore must be the storm –",
-            "That could abash the little Bird",
-            "That kept so many warm –",
-            "I’ve heard it in the chillest land –",
-            "And on the strangest Sea –",
-            "Yet – never – in Extremity,",
-            "It asked a crumb – of me.",
+            "Hope is the thing with feathers",
+            "That perches in the soul,",
+            "And sings the tune without the words,",
+            "And never stops at all,",
+            "And sweetest in the gale is heard;",
+            "And sore must be the storm",
+            "That could abash the little bird",
+            "That kept so many warm.",
+            "I’ve heard it in the chillest land,",
+            "And on the strangest sea;",
+            "Yet, never, in extremity,",
+            "It asked a crumb of me.",
         ];
         let build = |from: usize, to: usize, page: usize, of: usize| {
             let mut screen = ScreenBuilder::new("welcome-poem")
                 .top_bar("Verses")
                 .owns_back(true)
-                .heading("“Hope” is the thing with feathers")
+                .heading("Hope is the thing with feathers")
                 .secondary("Emily Dickinson");
             let mut line = from;
             while line < to {
