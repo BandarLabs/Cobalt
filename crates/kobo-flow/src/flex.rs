@@ -61,7 +61,7 @@ impl Bar {
     }
     fn side(&self, look: &Look) -> Option<AlignItems> {
         let own = look.tracks.as_ref().and_then(|t| t.align_self);
-        own.or(self.tracks.align_items)
+        AlignItems::of(own, self.tracks.align_items)
     }
 }
 /// The margins before and after a box along a side of the page.
@@ -481,6 +481,11 @@ impl Flow {
                 true => 0.0,
                 false => own,
             };
+            // So may a field, but for what its style adds to the share.
+            let own = match self.is_field(id) && is_share(look.size[main]) {
+                true => (self.named(id, look.size[main], main, Some(0.0), &e)).unwrap_or(0.0),
+                false => own,
+            };
             let own = size.map_or(own, |s| own.min(s));
             least = least.max(own.min(most));
         }
@@ -710,7 +715,7 @@ impl Flow {
             AlignItems::LastBaseline => true,
             _ => return None,
         };
-        (bar.is_row && !i.edges.auto[a] && !i.edges.auto[b]).then_some(is_last)
+        (!i.edges.auto[a] && !i.edges.auto[b]).then_some(is_last)
     }
     /// Where that is: whether it is counted from the end across, and how far it
     /// is from there with the margin.

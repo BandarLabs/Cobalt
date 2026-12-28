@@ -31,8 +31,8 @@ macro_rules! longs {
 const LONG: &[Long] = longs! {
     "accent-color" "ic" "auto" "auto | <color>";
     "align-content" "" "normal" "normal | <baseline> | [ [ safe | unsafe ]? <content-position> ] | space-between | space-around | space-evenly | stretch";
-    "align-items" "" "normal" "normal | stretch | <baseline> | [ [ safe | unsafe ]? <self-position> ]";
-    "align-self" "" "auto" "auto | normal | stretch | <baseline> | [ [ safe | unsafe ]? <self-position> ]";
+    "align-items" "" "normal" "stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-place> ] ]";
+    "align-self" "" "auto" "auto | stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-position> ] ]";
     "alignment-baseline" "" "baseline" "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | text-top";
     "anchor-name" "" "none" "none | <dashed>#";
     "anchor-scope" "" "none" "none | all | <dashed>#";
@@ -211,8 +211,8 @@ const LONG: &[Long] = longs! {
     "interpolate-size" "i" "numeric-only" "numeric-only | allow-keywords";
     "isolation" "" "auto" "auto | isolate";
     "justify-content" "" "normal" "normal | space-between | space-around | space-evenly | stretch | [ [ safe | unsafe ]? [ <content-position> | left | right ] ]";
-    "justify-items" "" "legacy" "normal | stretch | <baseline> | [ [ safe | unsafe ]? [ <self-position> | left | right ] ] | legacy | [ legacy && [ left | right | center ] ]";
-    "justify-self" "" "auto" "auto | normal | stretch | <baseline> | [ [ safe | unsafe ]? [ <self-position> | left | right ] ]";
+    "justify-items" "" "legacy" "stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-place> | left | right ] ] | legacy | [ legacy && [ left | right | center ] ]";
+    "justify-self" "" "auto" "auto | stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-position> | left | right ] ]";
     "left" "" "auto" "<inset>";
     "letter-spacing" "i" "normal" "normal | <lp>";
     "lighting-color" "c" "rgb(255, 255, 255)" "<color>";

@@ -245,7 +245,8 @@ impl Flow {
                 } else {
                     t.safe.items[i]
                 };
-                way.stance(own[i].or(all[i]), is_safe, Self::turned(kid))
+                let side = AlignItems::alone(AlignItems::of(own[i], all[i]));
+                way.stance(side, is_safe, Self::turned(kid))
             };
             if way.back {
                 s = s.from_the_left();

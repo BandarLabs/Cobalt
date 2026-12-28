@@ -1210,10 +1210,7 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 on.join(" ")
             }
         }
-        How::Flex => match v[..] {
-            ["0", "0", "auto"] => "none".into(),
-            _ => v.join(" "),
-        },
+        How::Flex => v.join(" "),
         How::GridLines => {
             let named = |s: &str| {
                 s != "auto"
@@ -2161,7 +2158,7 @@ mod tests {
             ("font", "italic bold 12px / 1.5 Arial, sans-serif"),
             ("border-radius", "1px 2px / 3px"),
             ("flex", "1 1 0%"),
-            ("flex", "none"),
+            ("flex", "0 0 auto"),
             ("grid-area", "1 / 2 / span 3"),
             ("grid-area", "main"),
             ("grid-template", "[a] \"x y\" 10px [b] \"z z\" / 1fr 2fr"),

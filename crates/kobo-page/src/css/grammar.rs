@@ -132,8 +132,12 @@ const NAMED: &[(&str, &str)] = &[
         "center | start | end | flex-start | flex-end",
     ),
     (
+        "self-place",
+        "center | start | end | self-start | self-end | flex-start | flex-end",
+    ),
+    (
         "self-position",
-        "center | start | end | self-start | self-end | flex-start | flex-end | anchor-center",
+        "<self-place> | anchor-center",
     ),
     ("baseline", "baseline | first baseline | last baseline"),
     (

@@ -200,7 +200,7 @@ impl Flow {
             && up.mode.line() != axis
             && wrap == FlexWrap::NoWrap
             && matches!(direction, FlexDirection::Row | FlexDirection::RowReverse)
-            && matches!(own.or(items), None | Some(AlignItems::Stretch))
+            && matches!(AlignItems::of(own, items), None | Some(AlignItems::Stretch))
             && !n.look.margin[0].is_auto()
             && !n.look.margin[2].is_auto()
     }

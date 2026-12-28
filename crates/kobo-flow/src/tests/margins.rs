@@ -170,3 +170,45 @@ fn shares_in_the_edges_of_a_narrow_block_are_of_the_lines_around_it() {
     p.text(inner, "a");
     assert_eq!(p.at(inner)[1], 20.0);
 }
+
+#[test]
+fn a_box_placed_by_hand_that_is_too_large_for_its_room_stays_within_that_of_the_box_around_it() {
+    let stands = |high: f32, is_unsafe: bool| {
+        let mut p = Page::new(block());
+        let mut around = sized(100.0, 100.0);
+        around.position = Position::Relative;
+        let around = p.add(p.root, around);
+        let mut s = sized(10.0, high);
+        s.position = Position::Absolute;
+        s.inset = [Len::Px(20.0), Len::Auto, Len::Px(10.0), Len::ZERO];
+        let mut t = Tracks::default();
+        t.align_self = Some(AlignItems::Center);
+        t.safe.own_unsafe[1] = is_unsafe;
+        s.tracks = Some(Rc::new(t));
+        let k = p.add(around, s);
+        p.at(k)[1]
+    };
+    assert_eq!(stands(20.0, false), 45.0);
+    assert_eq!(stands(80.0, false), 15.0);
+    assert_eq!(stands(95.0, false), 5.0);
+    assert_eq!(stands(120.0, false), 0.0);
+    assert_eq!(stands(120.0, true), -5.0);
+}
+
+#[test]
+fn items_below_each_other_stand_on_a_line_that_runs_down_the_page() {
+    let mut p = Page::new(block());
+    let mut s = block();
+    s.display = Display::Flex;
+    s.tracks = Some(Rc::new(Tracks {
+        direction: FlexDirection::Column,
+        align_items: Some(AlignItems::Baseline),
+        ..Tracks::default()
+    }));
+    let f = p.add(p.root, s);
+    let a = p.add(f, sized(10.0, 10.0));
+    let mut s = sized(10.0, 10.0);
+    s.margin[3] = Len::Px(7.0);
+    let b = p.add(f, s);
+    assert_eq!((p.at(a)[0], p.at(b)[0]), (7.0, 7.0));
+}

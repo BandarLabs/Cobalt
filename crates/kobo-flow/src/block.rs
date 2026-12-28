@@ -561,7 +561,7 @@ impl Flow {
             let up = self.nodes.get(n.parent as usize)?;
             up.look.tracks.as_ref()?.justify_items
         };
-        let side = own.or_else(up)?;
+        let side = A::of(own, up())?;
         let around = &self.nodes.get(n.parent as usize)?.look;
         let way = Way::of(around, around.mode.line());
         match way.stance(Some(side), false, Self::turned(&n.look)).side? {
@@ -768,6 +768,13 @@ impl Flow {
         p.at = at;
         p.moved = moved;
         p.margin = e.margin;
+        // Those that take what is left are told as wide as that made them.
+        let sides = mode.sides([0, 1, 2, 3]);
+        for (i, room) in [(sides.start, start), (sides.end, run.line - start - size)] {
+            if e.auto[i] {
+                p.margin[i] = room;
+            }
+        }
         run.placed.push(id);
         if hollow && !out.settled {
             run.strut = strut;
@@ -1268,12 +1275,16 @@ impl Flow {
         };
         let size = size.min(most).max(least);
         let free = size - inner.across() - content;
+        // What does not fit goes out at the end, unless it is said not to care.
+        let free = match &look.tracks {
+            Some(t) if t.safe.content_unsafe => free,
+            _ => free.max(0.0),
+        };
         let lift = ask.lift - up
             + match look.tracks.as_ref().and_then(|t| t.align_content) {
-                Some(
-                    AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly,
-                ) if free > 0.0 => free / 2.0,
-                Some(AlignContent::End) if free > 0.0 => free,
+                Some(AlignContent::Center) => free / 2.0,
+                Some(AlignContent::SpaceAround | AlignContent::SpaceEvenly) => free.max(0.0) / 2.0,
+                Some(AlignContent::End | AlignContent::FlexEnd) => free,
                 _ => 0.0,
             };
         self.settle(id, &placed, mode, line, size - inner.across(), lift);

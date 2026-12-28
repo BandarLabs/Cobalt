@@ -580,7 +580,7 @@ impl Flow {
     }
     /// What an item is told in an area, given as columns and rows. `axis` is
     /// the side of the page the rows are counted along.
-    fn is_field(&self, id: Id) -> bool {
+    pub(crate) fn is_field(&self, id: Id) -> bool {
         matches!(self.node(id).kind, Kind::Replaced(n) if n.is_field)
     }
     fn item_ask(&mut self, id: Id, area: [Option<f32>; 2], axis: usize) -> Ask {
@@ -601,7 +601,7 @@ impl Flow {
         let up = up.and_then(|n| n.look.tracks.as_ref());
         let sides = up.map_or([None; 2], |t| [t.justify_items, t.align_items]);
         let own = look.stands_at();
-        let sides = [own[0].or(sides[0]), own[1].or(sides[1])];
+        let sides = [0, 1].map(|i| AlignItems::of(own[i], sides[i]));
         let is_shown = matches!(self.node(id).kind, Kind::Replaced(_));
         let follows = self.follows(id);
         // What has a shape is stretched one way only, unless its style insists.
@@ -878,7 +878,7 @@ impl Flow {
             let t = up.look.tracks.as_ref()?;
             [t.justify_items, t.align_items][i]
         };
-        let is_last = match own.or_else(all)? {
+        let is_last = match AlignItems::of(own, all())? {
             AlignItems::Baseline => false,
             AlignItems::LastBaseline => true,
             _ => return None,
@@ -1216,7 +1216,7 @@ impl Flow {
                 }
                 let way = Way::of(&look, axis);
                 let (side, is_safe) = match own[i] {
-                    Some(s) => (Some(s), safe[i]),
+                    Some(s) => (AlignItems::of(Some(s), None), safe[i]),
                     None => ([t.justify_items, t.align_items][i], t.safe.items[i]),
                 };
                 let by = match shims[i][n] {
@@ -1344,7 +1344,7 @@ impl Flow {
             let own = look.tracks.as_ref().and_then(|t| t.align_self);
             let up = f.look.tracks.as_ref().and_then(|t| t.align_items);
             let stretches = look.size[across].is_auto()
-                && match own.or(up) {
+                && match AlignItems::of(own, up) {
                     Some(AlignItems::Stretch) => true,
                     None => !matches!(node.kind, Kind::Replaced(n) if !n.is_field),
                     _ => false,

@@ -173,15 +173,18 @@ impl Flow {
             !look.display.is_table() && !matches!(self.node(id).kind, Kind::Replaced(_));
         // Between two sides it may stand at one of them, or in the middle.
         let mut align = [None; 2];
+        let mut keeps = [false; 2];
         if let Some(t) = &look.tracks {
             for i in 0..2 {
                 let n = usize::from(i != lines);
                 let own = [t.justify_self, t.align_self][n];
                 let is_between = near[i].is_some() && far[i].is_some();
                 let way = Way::new(&around, i, false);
+                let own = AlignItems::alone(AlignItems::of(own, None));
                 align[i] = own
                     .filter(|a| is_between && *a != AlignItems::Stretch)
                     .map(|a| way.stance(Some(a), t.safe.own[n], Self::turned(&look)));
+                keeps[i] = !t.safe.own[n] && !t.safe.own_unsafe[n];
             }
         }
         let mut known = [None; 2];
@@ -244,6 +247,7 @@ impl Flow {
             }
         }
         let mut at = [0.0; 2];
+        let mut margin = e.margin;
         for i in 0..2 {
             let (m0, m1, a0, a1) = match i {
                 0 => (e.margin[3], e.margin[1], e.auto[3], e.auto[1]),
@@ -260,7 +264,15 @@ impl Flow {
                             at.min(left).max(0.0)
                         }
                         (false, false) if align[i].is_some() => {
-                            align[i].map_or(0.0, |a: Stance| a.by(left))
+                            let by = align[i].map_or(0.0, |a: Stance| a.by(left));
+                            // Where its room is too small, it stays within that
+                            // of all there is, and at least where that begins.
+                            let (first, last) = (-n.max(0.0), left + f.max(0.0));
+                            match keeps[i] && left < 0.0 {
+                                true if back[i] => by.max(first).min(last),
+                                true => by.min(last).max(first),
+                                false => by,
+                            }
                         }
                         // Along lines it does not go out where they begin.
                         (true, true) if left > 0.0 || i != lines => left / 2.0,
@@ -269,6 +281,13 @@ impl Flow {
                         _ if back[i] => left,
                         _ => 0.0,
                     };
+                    let [first, last] = if i == 0 { [3, 1] } else { [0, 2] };
+                    if a0 {
+                        margin[first] = more;
+                    }
+                    if a1 {
+                        margin[last] = left - more;
+                    }
                     n + m0 + more
                 }
                 (Some(n), None) => n + m0,
@@ -281,7 +300,7 @@ impl Flow {
         }
         let p = &mut self.node_mut(id).place;
         p.holder = from;
-        p.margin = e.margin;
+        p.margin = margin;
         p.at = [at[0] + corner[0], at[1] + corner[1]];
     }
 }
