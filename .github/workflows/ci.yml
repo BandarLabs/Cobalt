@@ -786,6 +786,12 @@ jobs:
           # windows and does its field arithmetic in p256's own limb code.
           # ECDSA there verifies public values. The fix needs p256 0.14 and
           # rustc 1.87, newer than the device toolchain.
+          # kobo-page reaches it through p256, p384 and p521 for the keys that a
+          # page makes with crypto.subtle. P-256 adds and subtracts its scalars
+          # with crypto-bigint; the other two do their arithmetic in code of
+          # their own. Only a script of the site that owns such a key can time
+          # it, and that script can sign with the key anyway. RSA is not in
+          # crypto-bigint here.
           # Re-check when the device toolchain reaches 1.87.
           #
           # slice-ring-buffer has RUSTSEC-2025-0044, with no fixed release: four
