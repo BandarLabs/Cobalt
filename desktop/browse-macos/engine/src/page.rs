@@ -10,6 +10,7 @@ use kobo_page::fill::Entry;
 use kobo_page::live::{Cut, Frames, LivePage, Options, Status};
 use kobo_page::net::{Arrival, Head, Net, Rank, Request};
 use kobo_page::rect::Rect;
+use kobo_page::scene::pictures::Means;
 use kobo_page::shell::{set_shell, Shell};
 use kobo_page::ui::{self, Key, PointerKind};
 use kobo_page::Text;
@@ -22,6 +23,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::{stdin, stdout, BufReader};
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[path = "desk.rs"]
@@ -33,6 +35,13 @@ mod tiles;
 
 /// Bytes for the scripts of a page, and for all else they make.
 const HEAP: usize = 512 << 20;
+/// Bytes of files of pictures, of decoded ones that are not in sight, of all
+/// decoded ones, and of those that were made to fit. A screen with four dots
+/// for each of its pixels has 25 MB on it when it is full of photos.
+const FILES: usize = 64 << 20;
+const KEPT: usize = 64 << 20;
+const DECODED: usize = 128 << 20;
+const SCALED: usize = 32 << 20;
 const BESIDE: usize = 512 << 20;
 /// A script that runs for so long is ended.
 const LONGEST: Duration = Duration::from_secs(10);
@@ -351,6 +360,7 @@ fn live(from: Receiver<Msg>) {
         book: Some(Rc::new(FontBook::new())),
         frames: Frames::Seen,
         early: true,
+        draws_often: true,
         ahead: 1,
         // So that one can sign in with another site.
         popups: true,
@@ -363,6 +373,16 @@ fn live(from: Receiver<Msg>) {
     let mut p = LivePage::new(&url, options, Box::new(Pipe(desk.clone())));
     set_shell(&mut p.vm, Box::new(Outside(desk.clone())));
     p.set_decoder(Box::new(crate::pictures::Files));
+    p.set_picture_means(Means {
+        helpers: 0,
+        decode: kobo_paint::files::decode_loose,
+        wake: Arc::new(|| {}),
+        files: FILES,
+        kept: KEPT,
+        most: DECODED,
+    });
+    let mut painter = Painter::with_drawings(Box::new(crate::pictures::Pens::new()));
+    painter.set_room(SCALED);
     if headers.iter().any(|h| h.0 == crate::broker::LOUD) {
         kobo_page::sound::trust(&mut p.vm);
     }
@@ -375,7 +395,7 @@ fn live(from: Receiver<Msg>) {
     let mut v = View {
         p,
         desk,
-        painter: Painter::with_drawings(Box::new(crate::pictures::Pens::new())),
+        painter,
         scene: None,
         bands: Bands::default(),
         size: [w, h],

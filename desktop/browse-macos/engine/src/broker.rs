@@ -162,6 +162,8 @@ struct Flight {
     since: Instant,
     /// Under which its answer is kept for the next page of the site.
     key: Option<Key>,
+    /// It asks whether the answer that is kept is still the same.
+    whether: bool,
 }
 
 struct Broker {
@@ -365,6 +367,10 @@ const STARTS: [&str; 10] = [
     "beacon",
     "other",
 ];
+/// Headers that ask whether a file has changed.
+fn asks_whether(name: &str) -> bool {
+    ["if-none-match", "if-modified-since"].contains(&&*name.to_ascii_lowercase())
+}
 /// How far away the one that asks is from the server: 0 for the same origin, 1
 /// for the same site, 2 for another one.
 fn distance(from: &str, to: &Url) -> u8 {
@@ -583,6 +589,7 @@ impl Broker {
             far: 0,
             since: Instant::now(),
             key: None,
+            whether: false,
         });
     }
 
@@ -846,8 +853,28 @@ impl Broker {
             }
             return self.more();
         }
-        let (status, headers) = (m.get::<u16>(2), m.pairs(4));
+        let (mut status, mut headers) = (m.get::<u16>(2), m.pairs(4));
         self.jar.answered(&f.url.href(), &headers, &f.why);
+        let mut body = m.bytes(3).to_vec();
+        if std::mem::take(&mut f.whether) {
+            // Only this server was asked, and only once.
+            f.request.headers.retain(|h| !asks_whether(&h.0));
+            if status == 304 {
+                let said = Answer {
+                    status,
+                    url: f.url.href(),
+                    headers,
+                    body: Vec::new(),
+                };
+                let same = f.key.as_ref();
+                let Some(same) = same.and_then(|k| self.fresh.is_the_same(k, &said)) else {
+                    // It has been thrown out since, so it has to come after all.
+                    return self.send(f);
+                };
+                f.key = None;
+                (status, headers, body) = (same.status, same.headers, same.body);
+            }
+        }
         let to = headers
             .iter()
             .find(|h| h.0.eq_ignore_ascii_case("location"));
@@ -912,10 +939,10 @@ impl Broker {
                     status,
                     url: f.url.href(),
                     headers: headers.clone(),
-                    body: m.bytes(3).to_vec(),
+                    body: body.clone(),
                 };
                 let is_picture = f.request.rank == Rank::Picture;
-                self.fresh.keep(key, &answer, is_picture);
+                self.fresh.keep(key, &answer, is_picture, f.request.rank);
             }
             let own = self.cookies_for(f.page);
             if let Some((_, p)) = self.pages.get(&f.page) {
@@ -929,7 +956,7 @@ impl Broker {
                     .num(f.id)
                     .num(status)
                     .with(f.url.href())
-                    .with(m.bytes(3));
+                    .with(body);
                 for (name, value) in headers.iter().filter(|h| is_for_pages(&h.0)) {
                     out = out.with(&**name).with(&**value);
                 }
@@ -1288,17 +1315,26 @@ impl Broker {
             let why = w.request.why();
             let front = self.pages.get(&w.page).map(|p| &*p.1.origin);
             let key = front.and_then(|front| Key::of(front, &w.request));
+            let questions = key.as_ref().map(|key| self.fresh.questions(key));
+            let questions = questions.unwrap_or_default();
+            let mut request = w.request;
+            let whether = !questions.is_empty();
+            let asked = questions
+                .into_iter()
+                .map(|(name, mark)| (name.into(), mark));
+            request.headers.extend(asked);
             self.send(Flight {
                 tab,
                 page: w.page,
                 id: w.id,
-                request: w.request,
+                request,
                 url: w.url,
                 why,
                 hops: 0,
                 far: 0,
                 since: Instant::now(),
                 key,
+                whether,
             });
         }
     }
@@ -1686,6 +1722,50 @@ mod tests {
         b.window(Msg::new(b'c', 2));
         ask(&mut b, 2, 10, file, Rank::First);
         assert_eq!(sent(&said).0.len(), 1);
+    }
+
+    #[test]
+    fn a_server_is_asked_whether_a_kept_file_has_changed() {
+        let (mut b, said) = broker();
+        let (to, gets) = channel();
+        b.pages.get_mut(&1).unwrap().1.to = to;
+        let file = "https://files.example/a.js";
+        let mark = |b: &Broker, number: u64| {
+            let mut all = b.flights[&number].request.headers.iter();
+            all.find(|h| asks_whether(&h.0)).map(|h| h.1.clone())
+        };
+        let kept = |b: &mut Broker, number: u64| {
+            let m = Msg::new(b'H', 0).num(number).num(1).num(200).with("body");
+            let m = m.with("cache-control").with("no-cache");
+            b.answer(m.with("etag").with("one"));
+        };
+        let same = |number: u64| Msg::new(b'H', 0).num(number).num(1).num(304).with("");
+        ask(&mut b, 1, 7, file, Rank::First);
+        let first = sent(&said).0[0].0;
+        assert_eq!(mark(&b, first), None);
+        kept(&mut b, first);
+        ask(&mut b, 1, 8, file, Rank::First);
+        let second = sent(&said).0[0].0;
+        assert_eq!(mark(&b, second).as_deref(), Some("one"));
+        b.answer(same(second));
+        let got = |m: Msg| (m.get::<u64>(0), m.get::<u16>(1), m.text(3));
+        let all: Vec<_> = gets
+            .try_iter()
+            .filter(|m| m.kind == b'H')
+            .map(got)
+            .collect();
+        assert_eq!(all, [(7, 200, "body".into()), (8, 200, "body".into())]);
+        // It is thrown out while the question is on its way, so it is sent for
+        // once more, without one.
+        ask(&mut b, 1, 9, file, Rank::First);
+        let third = sent(&said).0[0].0;
+        b.fresh.clear();
+        b.answer(same(third));
+        let again = sent(&said).0[0].0;
+        assert_eq!(mark(&b, again), None);
+        assert!(gets.try_iter().all(|m| m.kind != b'H'));
+        kept(&mut b, again);
+        assert_eq!(got(gets.try_iter().find(|m| m.kind == b'H').unwrap()).0, 9);
     }
 
     #[test]
