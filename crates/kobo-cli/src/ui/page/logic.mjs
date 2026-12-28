@@ -618,6 +618,15 @@ export function lastReached(reached, readers, now) {
   return readers > 1 && reached.reader ? `Last queued delivery to “${reached.reader}” ${when}` : `Last queued delivery ${when}`;
 }
 
+// A local receipt and a content match on the device are different results.
+// Only the first can hide a book the owner has removed since the last send.
+export function skippedSend(text) {
+  const last = String(text ?? "").trimEnd().split("\n").at(-1);
+  if (/ is unchanged since it was sent to .+ on .+, so there is nothing to send\.$/.test(last)) return "receipt";
+  if (/ is already in the (Books|Audiobooks) folder on .+, so nothing was sent\.$/.test(last)) return "present";
+  return null;
+}
+
 // What a finished send says when it ended with the thing kept and not gone,
 // or nothing when it ended any other way. The command ends with how to send
 // the queue from a terminal, which is no use to somebody looking at a

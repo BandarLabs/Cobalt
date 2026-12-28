@@ -166,14 +166,18 @@ const url = "http://127.0.0.1:7800/";
       "/api/reader/check": { job: 1 },
       "/api/job": (q) => ({
         title: "Checking your reader",
-        text: "Success",
+        text: q.get("id") === "15"
+          ? 'Example.epub is unchanged since it was sent to Books on "Libra Colour", so there is nothing to send.'
+          : q.get("id") === "17"
+            ? 'Example.epub is already in the Books folder on "Libra Colour", so nothing was sent.'
+            : "Success",
         running: q.get("id") === "44",
         ok: true,
         next: 7,
       }),
       "/api/send/address": { job: 14 },
       "/api/send/file": { name: "Example.epub", upload: 7, app: { name: "books", title: "Books" } },
-      "/api/send/start": { job: 15 },
+      "/api/send/start": (_, body) => ({ job: body.resend ? 17 : 15 }),
       "/api/reader/restore": { job: 12 },
       "/api/panels/run": { job: 13 },
       "/api/repair": { found: ["Missing menu entry"], lines: ["Back up data", "Restore menu entry"] },
@@ -361,6 +365,21 @@ const url = "http://127.0.0.1:7800/";
         ([p, v]) => p === "/api/send/start" && v.reader === other.name && v.to === "books" && v.later,
       ),
     );
+    const send = page.locator("#place-send");
+    await send.getByText("Previously sent.", { exact: true }).waitFor();
+    assert.equal(await send.getByText("Sent.", { exact: true }).count(), 0);
+    await page.selectOption("#send-to", clara.name);
+    assert.equal(await send.getByRole("button", { name: "Check and resend…" }).count(), 0);
+    await page.selectOption("#send-to", other.name);
+    page.once("dialog", (d) => d.dismiss());
+    await click("Check and resend…");
+    assert.equal(calls.filter(([p]) => p === "/api/send/file").length, 1);
+    page.once("dialog", (d) => d.accept());
+    await click("Check and resend…");
+    await send.getByText("Already on the reader.", { exact: true }).waitFor();
+    assert.equal(calls.filter(([p]) => p === "/api/send/file").length, 2);
+    assert(calls.some(([p, v]) => p === "/api/send/start" && v.resend && v.reader === other.name && !v.later));
+    assert.equal(await send.getByRole("button", { name: "Check and resend…" }).count(), 0);
     await click("Send another file");
     for (const width of [390, 760, 820, 1140]) {
       await page.setViewportSize({ width, height: 820 });

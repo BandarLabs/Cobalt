@@ -2179,7 +2179,11 @@ fn send_flag(body: &Value, key: &str) -> Result<bool, Response> {
 fn book_options(machine: &Machine, body: &Value, upload: &Upload) -> Result<Vec<String>, Response> {
     let later = send_flag(body, "later")?;
     let convert = send_flag(body, "as_epub")?;
-    if !later && !convert {
+    let resend = send_flag(body, "resend")?;
+    if resend && later {
+        return Err(bad("Choose Send to check the reader again."));
+    }
+    if !later && !convert && !resend {
         return Ok(Vec::new());
     }
 
@@ -2203,6 +2207,9 @@ fn book_options(machine: &Machine, body: &Value, upload: &Upload) -> Result<Vec<
     }
     if later {
         flags.push("--later".to_owned());
+    }
+    if resend {
+        flags.push("--resend".to_owned());
     }
     Ok(flags)
 }

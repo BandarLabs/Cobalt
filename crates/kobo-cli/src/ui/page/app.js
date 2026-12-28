@@ -24,6 +24,7 @@ import {
   galleryStep,
   installingNeeds,
   keptWaiting,
+  skippedSend,
   lastReached,
   localZone,
   zoneLabel,
@@ -2542,7 +2543,25 @@ function sendStatus(job) {
 
 function fileView(file, job, busy) {
   const again = () => { view.send.file = { stage: "idle" }; if (!view.send.job?.running) { view.send.job = null; } drawSend(); };
-  if (job) return [!(job.ok && keptWaiting(job.text)) && h("p", null, h("strong", null, job.running ? job.title : job.ok ? "Sent." : `${job.title} did not finish.`)), sendStatus(job), !job.running && h("div", { class: "actions" }, button("Send another file", again))];
+  if (job) {
+    const skipped = job.ok && skippedSend(job.text);
+    const retry = skipped === "receipt" && job.book;
+    const heading = skipped === "receipt" ? "Previously sent." : skipped === "present" ? "Already on the reader." : "Sent.";
+    return [
+      !(job.ok && keptWaiting(job.text)) && h("p", null, h("strong", null,
+        job.running ? job.title : job.ok ? heading : `${job.title} did not finish.`)),
+      skipped === "receipt" ? h("p", { class: "reading" },
+        "This computer has a record of sending the same file. The reader was not checked.") : sendStatus(job),
+      !job.running && h("div", { class: "actions" },
+        retry && retry.reader === selected() && primary("Check and resend…", () => {
+          if (selected() !== retry.reader) return;
+          if (confirm(`Check ${retry.reader} for ${retry.file.name}? An identical copy will be left alone. A different file with the same name may be replaced.`)) {
+            receive(retry.file, retry.reader, false, retry.convert);
+          }
+        }),
+        button("Send another file", again)),
+    ];
+  }
   if (file.stage === "uploading") {
     if (!file.size) return [h("p",null,"Preparing "+file.name+"…"), h("progress",null)];
     return [h("p", null, `Handing over ${file.name}, ${fileSize(file.size)}.`), h("progress", { max: file.size, value: file.sent })];
@@ -2595,7 +2614,7 @@ function fileView(file, job, busy) {
       primary("Choose File…", () => picker.click(), { disabled: busy || !selected() })))];
 }
 
-async function receive(chosen, reader = selected(), fromDownloads = false) {
+async function receive(chosen, reader = selected(), fromDownloads = false, resendAsEpub = null) {
   if (!reader) return;
   dropProblem.replaceChildren();
   const local = view.send;
@@ -2608,8 +2627,11 @@ async function receive(chosen, reader = selected(), fromDownloads = false) {
   try {
     const got = fromDownloads ? await change("/api/anki/downloads",{action:"import",name:chosen.name}) :
       await upload(`/api/send/file?name=${encodeURIComponent(chosen.name)}`, chosen, sent => { local.file.sent = sent; drawSend(); });
+    if (resendAsEpub !== null) {
+      return startSend("file", "/api/send/start", { upload: got.upload, reader, to: "books", as_epub: resendAsEpub, resend: true });
+    }
     if (!got.choices && !got.app?.replaces && got.app?.name !== "books") return startSend("file", "/api/send/start", { upload: got.upload, reader });
-    local.file = { stage: "asking", reader, name: got.name, upload: got.upload, app: got.app,
+    local.file = { stage: "asking", reader, source: chosen, name: got.name, upload: got.upload, app: got.app,
       choices: got.choices, canConvert: got.can_convert, to: got.app?.name ?? null };
   } catch (error) {
     local.file = { stage: "idle", name:chosen.name, problem: error.message };
@@ -2640,9 +2662,17 @@ async function startSend(part, path, body) {
     const { job } = await change(path, { reader: selected(), ...body });
     local.starting = false;
     local.jobFor = part;
-    local.job = follow(job, drawSend, loadSend);
+    local.job = follow(job, drawSend, done => {
+      if (!done.ok || skippedSend(done.text) !== "receipt") delete done.book;
+      loadSend();
+    });
     if (part === "file") {
       local.job.fileName = local.file.name;
+      // The service deletes its single-use upload after every attempt. Keep
+      // the browser File for a confirmed second check on this reader only.
+      if (body.to === "books" && local.file.source) {
+        local.job.book = { file: local.file.source, reader: body.reader, convert: Boolean(body.as_epub) };
+      }
       local.file = { stage:"idle" };
     }
     drawSend();

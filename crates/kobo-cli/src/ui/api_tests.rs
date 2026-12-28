@@ -2940,6 +2940,9 @@ fn unsupported_send_options_refuse_before_consuming_the_upload() {
         json!({"upload":pdf["upload"], "to":"books", "as_epub":true}),
         json!({"upload":pdf["upload"], "to":"books", "later":"true"}),
         json!({"upload":pdf["upload"], "to":"musicstand", "later":true}),
+        json!({"upload":pdf["upload"], "to":"musicstand", "resend":true}),
+        json!({"upload":pdf["upload"], "to":"books", "resend":true,"later":true}),
+        json!({"upload":pdf["upload"], "to":"books", "resend":"true"}),
         json!({"upload":pdf["upload"], "later":true}),
         json!({"upload":note["upload"], "to":"books", "as_epub":true}),
     ] {
@@ -2950,6 +2953,10 @@ fn unsupported_send_options_refuse_before_consuming_the_upload() {
         );
     }
     assert!(desk.commands().is_empty());
+    let body = json!({"upload":pdf["upload"], "to":"books", "resend":true});
+    let reply = page.post("/api/send/start", &body.to_string());
+    page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(desk.commands(), ["send Score.pdf --to books --resend"]);
 }
 
 #[cfg(unix)]

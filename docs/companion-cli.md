@@ -74,7 +74,10 @@ processes alone.
 - **Send to Kobo** accepts dropped files and article links. You can queue a
   book for later, review recent transfers and set up browser shortcuts.
   When the Mac PDF helper is available, you can send a PDF as an EPUB.
-  Sending the original PDF keeps the page layout.
+  Sending the original PDF keeps the page layout. If a book says
+  **Previously sent** after you removed it from the Kobo, use **Check and
+  resend** or run `kobo send FILE --to books --resend`. An identical copy is
+  left alone. A different file with the same name can be replaced.
 - **Reader Settings** has display, sleep, wallpaper, Wi-Fi, time zone,
   dictionary, update and backup controls. Check release notes before
   requesting an update. With a Kobo mounted over USB you can also manage

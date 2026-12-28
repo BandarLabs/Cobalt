@@ -23,6 +23,7 @@ import {
   galleryStep,
   installingNeeds,
   keptWaiting,
+  skippedSend,
   lastReached,
   localZone,
   zoneLabel,
@@ -825,4 +826,12 @@ test("city matching respects aliases, fractional offsets and unavailable time zo
   assert.equal(zoneLabel(zone), "Kolkata (UTC+05:30)");
   assert.equal(zoneLabel({ city: "St. John’s", offset_minutes: -210 }), "St. John’s (UTC−03:30)");
   assert.equal(zoneLabel({ id: "UTC", offset_minutes: null }), "UTC");
+});
+
+test("a local receipt is different from a copy verified on the reader", () => {
+  assert.equal(skippedSend('preparing Book 1.epub for Books\nBook 1.epub is unchanged since it was sent to Books on "Clara BW", so there is nothing to send.\n'), "receipt");
+  assert.equal(skippedSend('Book 1.epub is already in the Books folder on "Clara BW" as Book.epub, so nothing was sent.'), "present");
+  assert.equal(skippedSend("Song.mp3 is already in the Audiobooks folder on the simulator, so nothing was sent."), "present");
+  assert.equal(skippedSend('Sent Book.epub to Books on "Clara BW".'), null);
+  assert.equal(skippedSend("There is nothing to send."), null);
 });
