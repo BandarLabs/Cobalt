@@ -580,6 +580,9 @@ impl Flow {
     }
     /// What an item is told in an area, given as columns and rows. `axis` is
     /// the side of the page the rows are counted along.
+    fn is_field(&self, id: Id) -> bool {
+        matches!(self.node(id).kind, Kind::Replaced(n) if n.is_field)
+    }
     fn item_ask(&mut self, id: Id, area: [Option<f32>; 2], axis: usize) -> Ask {
         let along = 1 - axis;
         let look = self.node(id).look.clone();
@@ -625,7 +628,7 @@ impl Flow {
                 }
                 Some(AlignItems::Stretch) => true,
                 // A picture keeps its size.
-                None => !is_shown,
+                None => !is_shown || self.is_field(id),
                 _ => false,
             };
             let stretches = stretches && look.size[axis].is_auto() && !a && !b;
@@ -637,8 +640,10 @@ impl Flow {
                 ask.known[axis] = Some(left.min(most).max(least));
             }
         }
-        if ask.known[along].is_none() && !is_shown && area[0].is_some() {
-            ask.known[along] = Some(self.first_size(id, &ask, along, &e));
+        // Its lines are no longer than its area.
+        let line = look.mode.line();
+        if ask.known[line].is_none() && !is_shown && whole[line].is_some() {
+            ask.known[line] = Some(self.first_size(id, &ask, line, &e));
         }
         ask
     }
@@ -1341,7 +1346,7 @@ impl Flow {
             let stretches = look.size[across].is_auto()
                 && match own.or(up) {
                     Some(AlignItems::Stretch) => true,
-                    None => !matches!(node.kind, Kind::Replaced(_)),
+                    None => !matches!(node.kind, Kind::Replaced(n) if !n.is_field),
                     _ => false,
                 };
             if (natural || look.ratio.is_some())

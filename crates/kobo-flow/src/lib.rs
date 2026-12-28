@@ -80,6 +80,9 @@ pub struct Natural {
     pub size: [Option<f32>; 2],
     /// Width by height.
     pub ratio: Option<f32>,
+    /// A field that something is typed or chosen in fills its area of a grid
+    /// as a box does, where a picture keeps its size.
+    pub is_field: bool,
 }
 
 /// One rectangle of a box in lines, or of a piece of text.

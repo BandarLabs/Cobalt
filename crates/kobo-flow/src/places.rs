@@ -343,7 +343,7 @@ impl Flow {
             count[i] = t.areas.iter().map(end).max().unwrap_or(0);
             count[i] = count[i].max(list.tracks.len());
             list.names.resize(count[i] + 1, Vec::new());
-            for a in &t.areas {
+            for a in t.areas.iter().filter(|a| *a.name != *".") {
                 let [from, to] = [a.columns, a.rows][i].map(usize::from);
                 list.names[from].push(format!("{}-start", a.name).into());
                 list.names[to].push(format!("{}-end", a.name).into());

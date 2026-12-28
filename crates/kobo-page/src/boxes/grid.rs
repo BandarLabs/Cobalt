@@ -187,19 +187,24 @@ pub fn list(t: &str, read: Read) -> Vec<Track> {
     }
     words(t).into_iter().map(|w| track(w, read)).collect()
 }
-/// `grid-template-areas`.
+/// `grid-template-areas`. Cells without a name count too: where they are more
+/// than those with one, an area that is called `.` says how many there are.
 pub fn areas(t: &str) -> Vec<Area> {
     let mut out: Vec<Area> = Vec::new();
-    let mut row = 0;
+    let (mut row, mut wide) = (0, 0);
     for tok in tokens(t) {
         let Token::Str(s) = &tok.t else {
             continue;
         };
         for (i, name) in s.split_whitespace().enumerate() {
-            if name.starts_with('.') || i as f64 >= FAR {
-                continue;
+            if i as f64 >= FAR {
+                break;
             }
             let i = i as u16;
+            wide = wide.max(i + 1);
+            if name.starts_with('.') {
+                continue;
+            }
             match out.iter_mut().find(|a| *a.name == *name) {
                 Some(a) => {
                     a.rows[1] = a.rows[1].max(row + 1);
@@ -216,6 +221,14 @@ pub fn areas(t: &str) -> Vec<Area> {
         if f64::from(row) >= FAR {
             break;
         }
+    }
+    let has = |f: fn(&Area) -> u16, n: u16| out.iter().any(|a| f(a) == n);
+    if !has(|a| a.rows[1], row) || !has(|a| a.columns[1], wide) {
+        out.push(Area {
+            name: ident("."),
+            rows: [0, row],
+            columns: [0, wide],
+        });
     }
     out
 }
@@ -281,6 +294,9 @@ mod tests {
     fn an_area_goes_from_its_first_cell_to_its_last() {
         let a = areas("\"a a .\" \"b b c\" \"b b c\"");
         assert_eq!(a.len(), 3);
+        // Cells at the edge that have no name are there all the same.
+        let a = areas("\"a .\"");
+        assert_eq!((a.len(), a[1].columns), (2, [0, 2]));
         assert_eq!(a[1].rows, [1, 3]);
         assert_eq!(a[1].columns, [0, 2]);
     }

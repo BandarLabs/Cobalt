@@ -882,6 +882,7 @@ fn fields_stand_on_the_line_with_their_text_and_tick_boxes_with_their_edge() {
         let natural = Natural {
             size: [Some(10.0), Some(high)],
             ratio: None,
+            is_field: false,
         };
         let line = p.text(p.root, "a");
         let f = p.put(p.root, Kind::Replaced(natural), field(stands));
@@ -1049,6 +1050,7 @@ fn a_share_of_a_grid_area_does_not_make_the_track_wider() {
     let natural = Natural {
         size: [Some(300.0), Some(150.0)],
         ratio: Some(2.0),
+        is_field: false,
     };
     let picture = Style {
         max: [Len::Part(1.0), Len::Auto],
@@ -1297,6 +1299,7 @@ fn a_drawing_with_a_shape_and_no_size_is_as_wide_as_its_row() {
     let shape = Kind::Replaced(Natural {
         size: [None; 2],
         ratio: Some(2.0),
+        is_field: false,
     });
     let mut p = Page::new(block());
     let row = Style {
@@ -1545,6 +1548,7 @@ fn a_picture_that_is_called_a_part_of_a_table_is_not_wrapped_without_an_end() {
             let picture = Kind::Replaced(crate::Natural {
                 size: [Some(20.0), Some(10.0)],
                 ratio: None,
+                is_field: false,
             });
             let style = Style {
                 display: called,
@@ -1635,6 +1639,7 @@ fn a_picture_held_to_its_contents_keeps_its_shape() {
         let kind = Kind::Replaced(crate::Natural {
             size: [Some(80.0), Some(40.0)],
             ratio: Some(2.0),
+            is_field: false,
         });
         let mut s = block();
         change(&mut s);

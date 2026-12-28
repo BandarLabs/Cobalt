@@ -170,6 +170,7 @@ fn picture(most: [Len; 2]) -> (Kind, Style) {
     let natural = Natural {
         size: [Some(200.0), Some(100.0)],
         ratio: Some(2.0),
+        is_field: false,
     };
     (
         Kind::Replaced(natural),
