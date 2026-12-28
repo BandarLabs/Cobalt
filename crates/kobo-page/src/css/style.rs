@@ -335,6 +335,18 @@ fn this_style(vm: &mut Vm, c: &Call) -> Res<Thing> {
         _ => illegal_this(vm),
     }
 }
+/// Reads all `style` attributes of a document there are so far: a rule that
+/// comes in with the page goes only for what stands after it.
+pub fn read_all_inline(vm: &mut Vm, doc: NodeId) {
+    let dom = &page(vm).dom;
+    let all: Vec<NodeId> = dom
+        .descendants(doc)
+        .filter(|&n| dom.is_element(n) && dom.has_attr(n, &local_name!("style")))
+        .collect();
+    for n in all {
+        inline_block(vm, n);
+    }
+}
 /// The declarations of an element's `style` attribute. They are read once for
 /// each text it has.
 pub fn inline_block(vm: &mut Vm, n: NodeId) -> Option<SharedBlock> {
@@ -344,6 +356,14 @@ pub fn inline_block(vm: &mut Vm, n: NodeId) -> Option<SharedBlock> {
         if *t == text {
             return Some(b.clone());
         }
+    }
+    // What a script has set one by one has its block already and is not asked
+    // about, as the page's rules want it.
+    let what = crate::csp::What::StyleHere;
+    if crate::csp::has_rules(vm, n) && !crate::csp::may_run(vm, Some(n), what, &text.to_str()) {
+        let none = SharedBlock::default();
+        css(vm).inline.insert(n, (text, none.clone()));
+        return Some(none);
     }
     let block = match css(vm).alike.get(&text) {
         Some(b) => b,

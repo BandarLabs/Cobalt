@@ -302,7 +302,18 @@ impl Load {
             return Err("the port is not allowed".into());
         }
         let sent_on = self.urls.len() > 1;
-        if !crate::csp::may_use_here(vm, crate::csp::What::Connect, &url.href(), sent_on) {
+        let what = match self.ask.initiator {
+            "css" => crate::csp::What::Font,
+            _ => crate::csp::What::Connect,
+        };
+        let allowed = match self.urls.first().filter(|_| sent_on) {
+            Some(first) => {
+                let first = first.href();
+                crate::csp::may_go_on(vm, None, what, (&url.href(), &first))
+            }
+            None => crate::csp::may_use_here(vm, what, &url.href()),
+        };
+        if !allowed {
             return Err("the page's own rules do not allow the address".into());
         }
         if self.secure && !is_trustworthy(&url) {

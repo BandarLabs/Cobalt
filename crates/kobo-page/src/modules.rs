@@ -260,7 +260,7 @@ fn root_of(vm: &mut Vm, g: u32) -> Vec<ModuleId> {
 /// Notes that a graph needs what is behind `key`, and asks for it if nobody
 /// has.
 fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
-    let allowed = modules(vm).map.contains_key(&key) || crate::csp::may_import(vm, &key.0);
+    let allowed = modules(vm).map.contains_key(&key) || crate::csp::may_import(vm, &key.0, key.1);
     match modules(vm).map.get(&key) {
         Some(&Entry::Ready(m)) => next.push(m),
         Some(Entry::Wrong(_)) => graph(vm, g).wrong = true,

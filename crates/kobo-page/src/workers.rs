@@ -591,7 +591,7 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
         false => site.clone(),
     };
     let elsewhere = !opaque && crate::url::origin(&url) != site.text();
-    let against = !crate::csp::may_use_here(vm, crate::csp::What::Worker, &url, false);
+    let against = !crate::csp::may_use_here(vm, crate::csp::What::Worker, &url);
     let p = page(vm);
     let owner = p.realm;
     let request = Request::get(&url);
@@ -1258,7 +1258,8 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
     w.state = State::First;
     w.console = lines;
     w.answered = 0;
-    let (url, origin) = (w.url.clone(), w.origin.clone());
+    let (url, origin, owner) = (w.url.clone(), w.origin.clone(), w.owner);
+    let head = w.source.as_ref().map(|s| s.0.clone()).unwrap_or_default();
     let scope = Scope {
         worker: id,
         secure: w.secure,
@@ -1267,6 +1268,9 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
     };
     let data = crate::document::blank_html(&url);
     let doc = page(vm).dom.make_document(data);
+    if let Some(maker) = page(vm).doc_of(owner) {
+        crate::csp::worker(page(vm), doc, &url, &head, maker);
+    }
     let (r, natives) = vm.new_realm(|vm| {
         let (global, r) = (vm.global, vm.realm());
         let p = page(vm);
@@ -1613,6 +1617,11 @@ fn import_scripts(vm: &mut Vm, c: &Call) -> Res<Value> {
         match crate::url::resolve(&base, name) {
             Some(url) => *name = url,
             None => return crate::url_class::refuse(vm),
+        }
+    }
+    for name in &names {
+        if !crate::csp::may_use_here(vm, crate::csp::What::Script, name) {
+            return Err(not_loaded(vm));
         }
     }
     if names.is_empty() {

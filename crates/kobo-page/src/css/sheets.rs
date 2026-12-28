@@ -330,6 +330,12 @@ pub fn is_waiting(vm: &mut Vm, doc: NodeId) -> bool {
     all.iter().any(|n| page(vm).dom.node(*n).doc == doc)
 }
 
+fn tell(vm: &mut Vm, v: Value, kind: &str) -> Res<()> {
+    match Target::of(vm, v) {
+        Some(t) => fire(vm, t, kind, QUIET).map(|_| ()),
+        None => Ok(()),
+    }
+}
 /// Reads a `style` element that came into a document or has other text now.
 pub fn style(vm: &mut Vm, n: NodeId) -> Res<()> {
     let dom = &page(vm).dom;
@@ -348,6 +354,11 @@ pub fn style(vm: &mut Vm, n: NodeId) -> Res<()> {
         }
     }
     drop_sheet(vm, n);
+    if !crate::csp::may_run(vm, Some(n), crate::csp::What::Style, &text) {
+        let v = crate::page::wrap(vm, n);
+        crate::task::queue(vm, |vm, v| tell(vm, v, "error"), v);
+        return Ok(());
+    }
     let doc = page(vm).dom.node(n).doc;
     let base = crate::document::base_url(vm, doc);
     let title = attr(vm, n, "title").unwrap_or_default();
@@ -520,7 +531,24 @@ fn start(vm: &mut Vm, g: &Rc<Group>, whose: Whose, mut request: Request) {
         Whose::Ahead { .. } => None,
         _ => sheets(vm).ahead.remove(&load.url),
     };
-    load.refused = !crate::csp::may_use_here(vm, crate::csp::What::Sheet, &load.url, false);
+    let sheet = crate::csp::What::Sheet;
+    load.refused = !match load.whose {
+        Whose::Link => crate::csp::may_show(vm, g.owner, sheet, &load.url),
+        Whose::Ahead { .. } => {
+            // It is asked about as what it is going to be.
+            use crate::csp::What;
+            let what = match attr(vm, g.owner, "as").map(|a| a.to_ascii_lowercase()) {
+                Some(a) if a == "font" => What::Font,
+                Some(a) if a == "image" => What::Picture,
+                Some(a) if a == "script" => What::Script,
+                Some(a) if a == "track" => What::Media,
+                Some(a) if a == "style" => What::Sheet,
+                _ => What::Connect,
+            };
+            crate::csp::may_show(vm, g.owner, what, &load.url)
+        }
+        _ => crate::csp::may_use_here(vm, sheet, &load.url),
+    };
     if there.is_some() || load.refused {
         (load.head, load.body) = there.unwrap_or_default();
         sheets(vm).ready.push(load);
@@ -613,14 +641,7 @@ pub fn link(vm: &mut Vm, n: NodeId) -> Res<()> {
     let base = crate::document::base_url(vm, doc);
     let Some(url) = crate::url::resolve(&base, &href) else {
         let v = crate::page::wrap(vm, n);
-        crate::task::queue(
-            vm,
-            |vm, v| match Target::of(vm, v) {
-                Some(t) => fire(vm, t, "error", QUIET).map(|_| ()),
-                None => Ok(()),
-            },
-            v,
-        );
+        crate::task::queue(vm, |vm, v| tell(vm, v, "error"), v);
         return Ok(());
     };
     // Only its media matter here.
@@ -735,7 +756,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
     Ok(true)
 }
 /// The file is there as a whole, or will not come.
-fn finish(vm: &mut Vm, mut l: Load, failed: bool) -> Res<()> {
+fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
     if l.group.dead.get() {
         return Ok(());
     }
@@ -743,6 +764,10 @@ fn finish(vm: &mut Vm, mut l: Load, failed: bool) -> Res<()> {
         l.head.url = l.url.clone();
     }
     let n = l.group.owner;
+    if !failed && crate::csp::went_on(&l.url, &l.head.url) {
+        let what = crate::csp::What::Sheet;
+        failed = !crate::csp::may_go_on(vm, Some(n), what, (&l.head.url, &l.url));
+    }
     if let Whose::Ahead { is_sheet } = l.whose {
         let closed =
             attr(vm, n, "crossorigin").is_some() && !crate::script::may_read(vm, &l.url, &l.head);
