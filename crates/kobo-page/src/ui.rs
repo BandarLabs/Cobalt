@@ -1089,6 +1089,21 @@ pub fn before_frame(vm: &mut Vm) -> Res<()> {
             fire(vm, Target::Obj(view), "resize", crate::event::QUIET)?;
         }
     }
+    let views = crate::boxes::resized_views(page(vm));
+    if !views.is_empty() {
+        // They may be as they were by now.
+        crate::layout::refresh_for_script(vm);
+    }
+    for doc in &views {
+        if let Some(r) = crate::frame::showing(page(vm), *doc) {
+            vm.in_realm(r, |vm| {
+                fire(vm, Target::Obj(vm.global), "resize", crate::event::QUIET).map(|_| ())
+            })?;
+        }
+    }
+    if !views.is_empty() {
+        crate::css::resized(vm)?;
+    }
     if !std::mem::replace(&mut ui(vm).scroll_told, true) {
         let doc = page(vm).doc();
         fire(vm, Target::Node(doc), "scroll", BUBBLES)?;
@@ -1603,24 +1618,7 @@ pub fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 pub fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     let old = window_scroll(vm);
-    let from = if c.data == 1 { old } else { (0.0, 0.0) };
-    let mut to = old;
-    let read = |vm: &mut Vm, v: Value| -> Res<f64> {
-        let x = vm.to_number(v)?;
-        Ok(if x.is_finite() { x } else { 0.0 })
-    };
-    if c.argc >= 2 {
-        let (x, y) = (c.arg(vm, 0), c.arg(vm, 1));
-        to = (from.0 + read(vm, x)?, from.1 + read(vm, y)?);
-    } else {
-        let options = c.arg(vm, 0);
-        if let Some(v) = conv::member(vm, options, "left")? {
-            to.0 = from.0 + read(vm, v)?;
-        }
-        if let Some(v) = conv::member(vm, options, "top")? {
-            to.1 = from.1 + read(vm, v)?;
-        }
-    }
+    let to = crate::boxes::scroll::wanted(vm, c, old, c.data == 1)?;
     scroll_by_script(vm, to);
     Ok(())
 }

@@ -282,6 +282,10 @@ pub fn refresh_of(p: &Page, n: NodeId) -> Option<String> {
     frame(p, n)?.refresh.clone()
 }
 /// The realms of all windows that are shown, that of the page first.
+/// The window that shows a document.
+pub fn showing(p: &Page, doc: NodeId) -> Option<RealmId> {
+    windows(p).into_iter().find(|r| p.doc_of(*r) == Some(doc))
+}
 pub fn windows(p: &Page) -> Vec<RealmId> {
     let mut all = vec![MAIN];
     if let Some(f) = p.part_ref::<Frames>() {

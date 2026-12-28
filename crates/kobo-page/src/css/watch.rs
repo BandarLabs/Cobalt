@@ -7,7 +7,7 @@ use crate::event::{Target, QUIET};
 use crate::idl::{illegal_this, op, ro, Interface, INTERFACE};
 use crate::page::page;
 use kobo_dom::NodeId;
-use kobo_js::{Call, Res, Value, Vm};
+use kobo_js::{Call, Obj, Res, Value, Vm};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -82,12 +82,18 @@ fn named(_: &str) -> Option<Named> {
     None
 }
 
+fn is_framed(vm: &mut Vm, doc: NodeId) -> bool {
+    crate::frame::frame_of(page(vm), doc).is_some()
+}
 fn match_media(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::need(vm, c, 1)?;
     let v = c.arg(vm, 0);
     let text = conv::text(vm, v)?.to_str();
     let list = media::parse(&text);
     let doc = page(vm).doc();
+    if is_framed(vm, doc) {
+        crate::boxes::watch_views(page(vm));
+    }
     let told = media::matches(&list, &screen_of(vm, doc), &named);
     let w = Watch {
         doc,
@@ -109,12 +115,17 @@ fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn matches(vm: &mut Vm, c: &Call) -> Res<Value> {
     let w = watch(vm, c)?;
+    if is_framed(vm, w.doc) {
+        // How large the frame is hangs on the page around it.
+        crate::layout::refresh_for_script(vm);
+    }
     let s = screen_of(vm, w.doc);
     Ok(media::matches(&w.list, &s, &named).into())
 }
 /// The old way to listen, which leads to the usual one.
 fn listen(vm: &mut Vm, c: &Call) -> Res<Value> {
     watch(vm, c)?;
+    crate::idl::need(vm, c, 1)?;
     let f = c.arg(vm, 0);
     if f.is_nullish() {
         return Ok(Value::UNDEFINED);
@@ -140,12 +151,18 @@ pub fn look(vm: &mut Vm) -> Res<()> {
             continue;
         }
         vm.root(o.into());
-        let text = vm.new_str(&media::text(&w.list));
-        vm.root(text);
-        let fields = [("media", text), ("matches", now.into())];
-        let kind = &crate::kinds::MEDIA_QUERY_LIST_EVENT;
-        let e = crate::event::trusted(vm, kind, "change", QUIET, &fields);
-        crate::event::dispatch(vm, Target::Obj(o), e)?;
+        let Some(r) = crate::frame::showing(page(vm), w.doc) else {
+            continue;
+        };
+        vm.in_realm(r, |vm| tell(vm, &w, o, now))?;
     }
     Ok(())
+}
+fn tell(vm: &mut Vm, w: &Watch, o: Obj, now: bool) -> Res<()> {
+    let text = vm.new_str(&media::text(&w.list));
+    vm.root(text);
+    let fields = [("media", text), ("matches", now.into())];
+    let kind = &crate::kinds::MEDIA_QUERY_LIST_EVENT;
+    let e = crate::event::trusted(vm, kind, "change", QUIET, &fields);
+    crate::event::dispatch(vm, Target::Obj(o), e).map(|_| ())
 }
