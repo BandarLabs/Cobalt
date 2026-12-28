@@ -6,6 +6,7 @@
 
 mod lists;
 pub(crate) mod shape;
+pub mod touch;
 
 pub use lists::matrix_changed;
 pub use shape::{dots, number};
