@@ -106,10 +106,7 @@ pub fn of(
             None => picture(vm, n),
         },
         "canvas" => {
-            let size = [
-                number(p, n, "width").unwrap_or(300.0),
-                number(p, n, "height").unwrap_or(150.0),
-            ];
+            let size = crate::canvas::pixels::size(p, n).map(|x| x as f32);
             Kind::Replaced(Natural {
                 size: size.map(Some),
                 ratio: (size[0] > 0.0 && size[1] > 0.0).then(|| size[0] / size[1]),
