@@ -46,26 +46,39 @@ impl Passing {
         now >= self.began + self.long
     }
     fn at(&self, now: f64) -> Rc<str> {
-        self.at_with(now, &mut HashMap::new())
-    }
-    /// The same for one of many: rows of a list often begin together to become
-    /// the same thing, and what is between is worked out for one of them.
-    fn at_with(&self, now: f64, known: &mut Between) -> Rc<str> {
         if now < self.began {
             return self.from.clone();
         }
         if self.is_over(now) {
             return self.to.clone();
         }
-        let (from, to, part) = (&self.from, &self.to, self.part(now));
-        let way = (self.p, from.clone(), to.clone(), part.to_bits());
-        let value = known.entry(way);
-        let value = value.or_insert_with(|| between_or_one(self.p, from, to, part));
-        value.clone()
+        between_or_one(self.p, &self.from, &self.to, self.part(now))
+    }
+    /// Whether this one is at the same place at any time.
+    fn goes_with(&self, o: &Passing) -> bool {
+        let same = |a: &Rc<str>, b: &Rc<str>| Rc::ptr_eq(a, b) || a == b;
+        (self.p, self.began, self.long) == (o.p, o.began, o.long)
+            && same(&self.from, &o.from)
+            && same(&self.to, &o.to)
+            && self.easing == o.easing
     }
 }
-/// What is between two values of a property at some part of the way.
-type Between = HashMap<(u16, Rc<str>, Rc<str>, u64), Rc<str>>;
+/// Rows of a list often begin together to become the same thing, and what lies
+/// between is worked out for one of them. Only the last few are looked through,
+/// as those that go together come one after another.
+#[derive(Default)]
+struct Together<'a>(Vec<(&'a Passing, Rc<str>)>);
+impl<'a> Together<'a> {
+    fn at(&mut self, o: &'a Passing, now: f64) -> Rc<str> {
+        let known = self.0.iter().rev().take(8).find(|k| k.0.goes_with(o));
+        if let Some((_, value)) = known {
+            return value.clone();
+        }
+        let value = o.at(now);
+        self.0.push((o, value.clone()));
+        value
+    }
+}
 fn between_or_one(p: u16, a: &Rc<str>, b: &Rc<str>, t: f64) -> Rc<str> {
     match between::at(p, a, b, t) {
         Some(v) => v.into(),
@@ -108,7 +121,7 @@ pub(super) struct Moving {
     /// Those of them nobody has looked at yet.
     new: Vec<Key>,
     passing: QuickMap<Key, Vec<Passing>>,
-    shown: HashMap<NodeId, Shown>,
+    shown: QuickMap<NodeId, Shown>,
     stops: QuickMap<Key, Vec<(Rc<str>, Made, Rc<Stops>)>>,
     /// The state of the page that changes were looked for in last.
     compared: Option<(u64, u64, (u64, u32, u32))>,
@@ -563,7 +576,7 @@ fn is_near(vm: &mut Vm, n: NodeId) -> bool {
 /// Lays over each element what it is at now.
 pub fn sample(vm: &mut Vm) {
     let now = page(vm).time();
-    let mut next: HashMap<(Key, bool), Vec<Decl>> = HashMap::new();
+    let mut next: Laid = Laid::default();
     let (mut is_active, mut has_far) = (false, false);
 
     let mut keys: Vec<Key> = motions(vm).animations.keys().copied().collect();
@@ -615,23 +628,20 @@ pub fn sample(vm: &mut Vm) {
         stops.at(vm, k, part, out);
     }
 
-    let mut known = Between::new();
-    let mut keys: Vec<Key> = all(vm).passing.keys().copied().collect();
-    keys.sort_unstable();
-    for k in keys {
-        let m = all(vm);
-        let Some(own) = m.passing.get_mut(&k) else {
-            continue;
-        };
+    let passing = &mut all(vm).passing;
+    passing.retain(|_, own| {
         own.retain(|o| !o.is_over(now));
-        if own.is_empty() {
-            m.passing.remove(&k);
-            continue;
-        }
+        !own.is_empty()
+    });
+    let mut keys: Vec<Key> = passing.keys().copied().collect();
+    keys.sort_unstable();
+    let mut together = Together::default();
+    for k in keys {
+        let own = &passing[&k];
         is_active |= own.iter().any(|o| now >= o.began);
         let out = own.iter().map(|o| Decl {
             name: Name::Long(o.p),
-            val: Val::Text(o.at_with(now, &mut known)),
+            val: Val::Text(together.at(o, now)),
             important: true,
         });
         next.insert((k, true), out.collect());
@@ -659,8 +669,10 @@ fn shared(list: Vec<Decl>) -> SharedBlock {
     let holds = Holds::Keyframe;
     Rc::new(RefCell::new(Block { list, holds }))
 }
+/// What is laid over which element, and whether by a transition.
+type Laid = QuickMap<(Key, bool), Vec<Decl>>;
 /// Puts new blocks in the place of the old ones.
-fn lay(vm: &mut Vm, mut next: HashMap<(Key, bool), Vec<Decl>>) {
+fn lay(vm: &mut Vm, mut next: Laid) {
     let mut stirred: Vec<NodeId> = Vec::new();
     let was = state(vm);
     // Those of which only the layer is another one, as long as that is all.
