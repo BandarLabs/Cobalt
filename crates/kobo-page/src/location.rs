@@ -1032,6 +1032,10 @@ fn word(vm: &mut Vm, c: &Call) -> Res<Value> {
             .into(),
         3 => o.platform.clone(),
         6 => o.user_agent.clone(),
+        // It has to fit the name, as scripts for films look at both.
+        7 if o.user_agent.contains(" Version/") && !o.user_agent.contains("Chrome/") => {
+            "Apple Computer, Inc.".into()
+        }
         9 => o.languages.first().cloned().unwrap_or_default(),
         _ => String::new(),
     };
