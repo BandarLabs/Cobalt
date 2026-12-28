@@ -161,16 +161,26 @@ enum Library {
     }
     private static var known: [Known]?
     private static var isKnownOf = (changes: -1, at: Date.distantPast), isLearning = false
+    /// How often something was cleared. What is being learned then still has it.
+    private static var clears = 0
+    /// What is gone from the history is not proposed any more, from now on.
+    static func forgets() {
+        clears += 1
+        (known, isKnownOf) = (nil, (-1, .distantPast))
+    }
     /// Takes apart what is new, beside whatever else goes on. Until that is
     /// done the last page may be missing, which nobody has to wait for.
     static func prepare() {
         let now = Date(), changes = history.changes + bookmarks.changes
         guard !isLearning, isKnownOf.changes != changes || now.timeIntervalSince(isKnownOf.at) > 3600 else { return }
         isLearning = true
-        let (been, marks) = (history.all, bookmarks.all)
+        let (been, marks, before) = (history.all, bookmarks.all, clears)
         DispatchQueue.global(qos: .userInitiated).async {
             let all = Known.all(been, marks, now: now)
-            DispatchQueue.main.async { (known, isKnownOf, isLearning) = (all, (changes, now), false) }
+            DispatchQueue.main.async {
+                isLearning = false
+                if before == clears { (known, isKnownOf) = (all, (changes, now)) }
+            }
         }
     }
     static func meant(by typed: String) -> [Entry] {

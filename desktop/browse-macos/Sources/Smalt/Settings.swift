@@ -71,6 +71,7 @@ final class SettingsWindow: NSWindowController {
     @objc private func clearHistory() {
         ask("Clear all history?", "Bookmarks are kept.", "Clear") {
             Library.history.all = []
+            Library.forgets()
             BrowserWindow.forgetClosed()
             NotificationCenter.default.post(name: Library.changed, object: nil)
         }
