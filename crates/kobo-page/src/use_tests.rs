@@ -503,3 +503,27 @@ fn a_page_hears_whether_it_is_touched_or_pointed_at_with_a_mouse() {
     );
     assert_eq!(on(true, "Desk"), "false,true,true,false,false,true,0,Desk");
 }
+
+#[test]
+fn going_back_within_a_page_leads_to_where_the_reader_was() {
+    let mut p = page(
+        "<div style='height:3000px'>a</div><h2 id=far>b</h2><div style='height:3000px'>c</div>
+         <script>onpopstate = () => window.heard = scrollY</script>",
+    );
+    says(&mut p, "scrollTo(0, 700)");
+    says(&mut p, "history.pushState(null, '', '#far')");
+    says(&mut p, "far.scrollIntoView()");
+    let far: f64 = says(&mut p, "scrollY").parse().unwrap();
+    assert!(far > 2900.0, "{far}");
+    says(&mut p, "scrollBy(0, 200)");
+    p.act(|vm| crate::location::travel(vm, -1));
+    assert_eq!(says(&mut p, "[scrollY, location.hash].join()"), "700,");
+    // A listener hears of it first, and can still see where the reader was.
+    assert_eq!(says(&mut p, "heard"), (far + 200.0).to_string());
+    p.act(|vm| crate::location::travel(vm, 1));
+    assert_eq!(says(&mut p, "scrollY"), (far + 200.0).to_string());
+    // A page may see to it by itself.
+    says(&mut p, "history.scrollRestoration = 'manual'");
+    p.act(|vm| crate::location::travel(vm, -1));
+    assert_eq!(says(&mut p, "scrollY"), (far + 200.0).to_string());
+}

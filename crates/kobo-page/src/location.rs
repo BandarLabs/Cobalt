@@ -4,7 +4,7 @@ mod passage;
 
 use crate::as_owner;
 use crate::ask::{ask, Ask, Navigation};
-use crate::boxes::scroll::Rest;
+use crate::boxes::scroll::{Pane, Rest};
 use crate::cloning::Message;
 use crate::conv;
 use crate::error::dom_error;
@@ -148,6 +148,8 @@ struct Place {
     by: u32,
     /// For an empty page in a frame.
     stand: Option<Stand>,
+    /// How far the window was scrolled when it left this place.
+    scroll: Option<(f64, f64)>,
 }
 type SharedPlace = Rc<RefCell<Place>>;
 fn weigh_place(p: &SharedPlace) -> usize {
@@ -249,6 +251,7 @@ fn place(vm: &mut Vm) -> SharedPlace {
         state: None,
         by: number(vm),
         stand: who.and_then(|n| crate::frame::stands(page(vm), n)),
+        scroll: None,
     }));
     histories(vm).now.insert(who, place.clone());
     place
@@ -328,9 +331,14 @@ pub fn travel(vm: &mut Vm, by: i32) -> Res<i32> {
                 None => continue,
             },
         };
-        histories(vm).now.insert(who, goal.clone());
+        let left = histories(vm).now.insert(who, goal.clone());
         vm.in_realm(r, |vm| {
             let old = crate::handler::page_url(vm);
+            if let Some(p) = left.filter(|p| !Rc::ptr_eq(p, &goal)) {
+                let at = scrolled(vm);
+                p.borrow_mut().scroll = at;
+            }
+            let scroll = goal.borrow().scroll;
             let (new, by) = (goal.borrow().url.clone(), goal.borrow().by);
             let stand = goal.borrow().stand.clone();
             if by != number(vm) {
@@ -340,7 +348,7 @@ pub fn travel(vm: &mut Vm, by: i32) -> Res<i32> {
                 return Ok(());
             }
             set_url(vm, &new);
-            arrived(vm, &old, &new)
+            arrived(vm, &old, &new, scroll)
         })?;
     }
     Ok(0)
@@ -362,6 +370,7 @@ pub fn document_came(vm: &mut Vm, n: NodeId, r: Option<RealmId>, url: &str, step
         state: None,
         by,
         stand: stand.clone(),
+        scroll: None,
     }));
     match s.now.get(&Some(n)).cloned() {
         Some(old) if step => add(vm, Some(n), old, new),
@@ -374,6 +383,7 @@ pub fn document_came(vm: &mut Vm, n: NodeId, r: Option<RealmId>, url: &str, step
                 state,
                 by,
                 stand,
+                scroll: None,
             };
         }
         None => {
@@ -405,8 +415,9 @@ fn add(vm: &mut Vm, who: Who, old: SharedPlace, new: SharedPlace) {
     }
     s.at = s.list.len();
 }
-/// Sends what a page is told when its address has changed under it.
-fn arrived(vm: &mut Vm, old: &str, new: &str) -> Res<()> {
+/// Sends what a page is told when its address has changed under it, and takes
+/// the reader to where they were, unless the page sees to that itself.
+fn arrived(vm: &mut Vm, old: &str, new: &str, scroll: Option<(f64, f64)>) -> Res<()> {
     history(vm).state = None;
     let state = current_state(vm)?;
     let e = crate::event::trusted(
@@ -417,6 +428,10 @@ fn arrived(vm: &mut Vm, old: &str, new: &str) -> Res<()> {
         &[("state", state), ("hasUAVisualTransition", Value::FALSE)],
     );
     crate::event::dispatch(vm, Target::Obj(vm.global), e)?;
+    if let Some(to) = scroll.filter(|_| !history(vm).manual_scroll) {
+        let pane = pane(vm);
+        crate::boxes::scroll::go(vm, pane, to);
+    }
     let fragment = |s: &str| s.split_once('#').map(|x| x.1.to_string());
     if fragment(old) != fragment(new) {
         let (old, new) = (vm.new_str(old), vm.new_str(new));
@@ -523,13 +538,23 @@ fn put_entry(vm: &mut Vm, url: String, state: Option<Message>, replace: bool) {
         state,
         by: number(vm),
         stand,
+        scroll: None,
     };
     if replace {
         *old.borrow_mut() = new;
         return;
     }
     let who = who(vm);
+    old.borrow_mut().scroll = scrolled(vm);
     add(vm, who, old, Rc::new(RefCell::new(new)));
+}
+/// The window that is running, as something that scrolls, and how far it has.
+fn pane(vm: &mut Vm) -> Pane {
+    Pane::Window(page(vm).doc())
+}
+fn scrolled(vm: &mut Vm) -> Option<(f64, f64)> {
+    let pane = pane(vm);
+    Some(crate::boxes::scroll::position(page(vm), pane))
 }
 
 /// Goes where a script in the window of the realm `from` sends this one.
@@ -606,7 +631,7 @@ pub fn to_fragment(vm: &mut Vm, new: &str, replace: bool) -> Res<()> {
     let here = crate::handler::page_url(vm);
     put_entry(vm, new.into(), None, replace || new == here);
     set_url(vm, new);
-    arrived(vm, &here, new)?;
+    arrived(vm, &here, new, None)?;
     show_fragment(vm, new)
 }
 /// Runs the script in a `javascript:` address. When it gives a text, that is

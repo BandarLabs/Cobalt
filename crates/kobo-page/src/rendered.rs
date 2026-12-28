@@ -9,6 +9,9 @@ use crate::page::page;
 use kobo_dom::text::is_space;
 use kobo_dom::{local_name, ns, Data, Dom, NodeId, Text};
 use kobo_js::{Call, Res, Value, Vm};
+use std::collections::HashSet;
+
+type Point = (NodeId, u32);
 
 /// How an element takes part in the flow of text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -295,11 +298,93 @@ fn has_row(vm: &mut Vm, section: NodeId) -> bool {
     false
 }
 
+/// A part of a page from one place in it to another.
+struct Cut {
+    ends: (Point, Point),
+    /// The first node that is in it and the first that is behind it.
+    first: Option<NodeId>,
+    behind: Option<NodeId>,
+    /// What the ends are in, with those nodes themselves.
+    to_first: HashSet<NodeId>,
+    to_last: HashSet<NodeId>,
+    begun: bool,
+    /// The last element that was asked about, and whether it keeps its text
+    /// from being marked.
+    kept: Option<(NodeId, bool)>,
+}
+enum Part {
+    Out,
+    /// It may hold a part that is in it.
+    Around,
+    In,
+    Behind,
+}
+impl Cut {
+    fn new(dom: &Dom, ends: (Point, Point), root: NodeId) -> Self {
+        let first = match dom.is_text(ends.0 .0) {
+            true => Some(ends.0 .0),
+            false => dom.first_after(ends.0, root),
+        };
+        let behind = dom.first_after(ends.1, root);
+        let way = |n: NodeId| std::iter::once(n).chain(dom.ancestors(n));
+        Cut {
+            ends,
+            first,
+            behind,
+            to_first: first.into_iter().flat_map(way).collect(),
+            to_last: { way(ends.1 .0).chain(behind.into_iter().flat_map(|n| dom.ancestors(n))) }
+                .collect(),
+            begun: first.is_none(),
+            kept: None,
+        }
+    }
+    fn part(&mut self, n: NodeId) -> Part {
+        if Some(n) == self.behind {
+            return Part::Behind;
+        }
+        self.begun |= Some(n) == self.first;
+        match self.begun {
+            true => Part::In,
+            false if self.to_first.contains(&n) => Part::Around,
+            false => Part::Out,
+        }
+    }
+    /// An element is not shown, with all that is in it. True if the end is too.
+    fn skips(&mut self, n: NodeId) -> bool {
+        self.begun |= self.to_first.contains(&n);
+        self.to_last.contains(&n)
+    }
+}
+
 pub fn text(vm: &mut Vm, top: NodeId) -> Text {
+    text_of(vm, top, None)
+}
+/// The text between two places, without what pages keep out of what is marked.
+pub fn text_between(vm: &mut Vm, ends: (Point, Point)) -> Text {
+    let dom = &page(vm).dom;
+    let root = dom.root(ends.0 .0);
+    if root != dom.root(ends.1 .0) {
+        return Text::new();
+    }
+    let up = |n: NodeId| std::iter::once(n).chain(dom.ancestors(n));
+    let to_end: HashSet<NodeId> = up(ends.1 .0).collect();
+    let Some(top) = up(ends.0 .0).find(|n| to_end.contains(n) && !dom.is_text(*n)) else {
+        return Text::new();
+    };
+    let cut = Cut::new(dom, ends, root);
+    text_of(vm, top, Some(cut))
+}
+
+fn text_of(vm: &mut Vm, top: NodeId, mut cut: Option<Cut>) -> Text {
     let p = page(vm);
+    // The document has no style, and nor has the root of what a host shows.
+    let is_root = cut.is_some() && !p.dom.is_element(top);
     let unseen = !p.dom.node(top).connected || !is_drawn_text(&p.dom, top);
-    if unseen || !crate::css::is_shown(vm, top) {
-        return page(vm).dom.text_of(top);
+    if !is_root && (unseen || !crate::css::is_shown(vm, top)) {
+        return match cut {
+            Some(_) => Text::new(),
+            None => page(vm).dom.text_of(top),
+        };
     }
     if skips_inside(&page(vm).dom, top) {
         return Text::new();
@@ -310,10 +395,20 @@ pub fn text(vm: &mut Vm, top: NodeId) -> Text {
     let near = std::iter::successors(dom.parent(top), |&n| dom.parent(n))
         .find(|&n| choice.iter().any(|c| dom.is_html(n, c)));
     let loose = near.is_some_and(|n| dom.is_html(n, &choice[0]));
-    let own = style_of(vm, top, loose);
+    let own = match is_root {
+        true => Style {
+            display: Display::Block,
+            visible: true,
+            spaces: false,
+            lines: false,
+            case: Case::AsIs,
+            loose,
+        },
+        false => style_of(vm, top, loose),
+    };
     // The elements being read, with their styles and what follows them.
     let mut open: Vec<(NodeId, Style, After)> = vec![(top, own, After::Nothing)];
-    let mut at = if is_shut_inside(vm, top) {
+    let mut at = if !is_root && is_shut_inside(vm, top) {
         None
     } else {
         page(vm).dom.first(top)
@@ -342,14 +437,40 @@ pub fn text(vm: &mut Vm, top: NodeId) -> Text {
         let (parent, up) = (*parent, *up);
         let dom = &page(vm).dom;
         at = dom.next(n);
+        match cut.as_mut().map(|c| c.part(n)) {
+            Some(Part::Behind) => break,
+            Some(Part::Out) => continue,
+            _ => {}
+        }
         match &dom.node(n).data {
             Data::Text(t) => {
+                let mut part = None;
+                if let Some(c) = &mut cut {
+                    let (from, to) = c.ends;
+                    let start = if n == from.0 { from.1 as usize } else { 0 };
+                    let end = if n == to.0 { to.1 as usize } else { t.len() };
+                    part = Some(t.slice(start, end.max(start)));
+                    if c.kept.is_none_or(|k| k.0 != parent) {
+                        c.kept = Some((parent, crate::selection::is_kept_out(vm, parent)));
+                    }
+                    if c.kept.is_some_and(|k| k.1) {
+                        part = Some(Text::new());
+                    }
+                }
+                let dom = &page(vm).dom;
+                let Data::Text(t) = &dom.node(n).data else {
+                    continue;
+                };
+                let t = part.as_ref().unwrap_or(t);
                 let in_table = matches!(
                     up.display,
                     Display::Table | Display::Row | Display::InlineTable
                 ) && t.units().all(is_space);
                 if up.visible && !in_table && !up.loose && !keeps_text(dom, parent) {
                     out.write(t, up);
+                }
+                if cut.as_ref().is_some_and(|c| c.ends.1 .0 == n) {
+                    break;
                 }
             }
             Data::Element(e) => {
@@ -359,6 +480,9 @@ pub fn text(vm: &mut Vm, top: NodeId) -> Text {
                 let skips = skips_inside(dom, n);
                 let s = style_of(vm, n, up.loose);
                 if s.display == Display::None {
+                    if cut.as_mut().is_some_and(|c| c.skips(n)) {
+                        break;
+                    }
                     continue;
                 }
                 if is_break {
@@ -392,6 +516,9 @@ pub fn text(vm: &mut Vm, top: NodeId) -> Text {
                         After::Breaks(b) => out.want(b),
                         After::End(s) => out.exact(s),
                         After::Nothing => {}
+                    }
+                    if cut.as_mut().is_some_and(|c| c.skips(n)) {
+                        break;
                     }
                     continue;
                 }
