@@ -858,8 +858,9 @@ impl Lane {
         let decoded = first.0.decoded;
         let begins = run.iter().map(|r| r.0.from).min().unwrap_or(0);
         let from = self.end.filter(|&e| e <= begins).unwrap_or(begins);
-        // Rounded times may touch, which is no overlap.
-        news.extend(self.cut(from + 1000, to - 1000));
+        // Times are rounded. What begins together with it goes, and what begins
+        // where it ends stays.
+        news.extend(self.cut(from - 1000, to - 1000));
         self.end = self.end.max(Some(to));
         if std::mem::take(&mut self.is_new) {
             news.push(Stream::Track {

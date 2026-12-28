@@ -241,10 +241,11 @@ fn what_is_removed_or_replaced_goes_from_the_program_too() {
     // The same time again, and then one that begins elsewhere.
     does(&mut p, "b.appendBuffer(two)");
     let all = asked(&mut p);
-    assert!(
-        matches!(all[..], [Stream::Cut { .. }, Stream::Samples { .. }]),
-        "{all:?}"
-    );
+    // The very first picture is replaced as well, or it would be there twice.
+    let [Stream::Cut { from, .. }, Stream::Samples { samples, .. }] = &all[..] else {
+        panic!("{all:?}");
+    };
+    assert_eq!((*from, samples[0].decoded), (4_000_000_000, 4_000_000_000));
     does(&mut p, "b.timestampOffset = 10; b.appendBuffer(one)");
     assert_eq!(
         does(&mut p, "ranges(b.buffered)"),
