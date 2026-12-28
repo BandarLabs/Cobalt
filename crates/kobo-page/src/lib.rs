@@ -171,6 +171,8 @@ pub mod svg;
 pub mod tables;
 pub mod tracks;
 pub mod validity;
+#[cfg(feature = "wasm")]
+mod wasm;
 pub mod whole;
 #[cfg(test)]
 mod whole_tests;

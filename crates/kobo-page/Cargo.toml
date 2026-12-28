@@ -16,6 +16,8 @@ streams = []
 # Shows transitions and animations as they go on, for a screen that can. On
 # electronic ink they are at their end at once.
 movement = []
+# `WebAssembly`, for a program with room for an interpreter of its own for it.
+wasm = ["dep:kobo-wasm", "kobo-js/lent"]
 
 [dependencies]
 kobo-avif = { path = "../kobo-avif" }
@@ -24,6 +26,7 @@ kobo-paint = { path = "../kobo-paint" }
 encoding_rs = "=0.8.35"
 kobo-dom = { path = "../kobo-dom" }
 kobo-js = { path = "../kobo-js" }
+kobo-wasm = { path = "../kobo-wasm", optional = true }
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 unicode-normalization = "0.1"
 # What `crypto.subtle` needs, all pure Rust and with no more of each than is

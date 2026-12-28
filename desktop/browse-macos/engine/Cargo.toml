@@ -14,7 +14,7 @@ kobo-dom = { path = "../../../crates/kobo-dom" }
 kobo-flow = { path = "../../../crates/kobo-flow" }
 kobo-js = { path = "../../../crates/kobo-js" }
 kobo-net = { path = "../../../crates/kobo-net" }
-kobo-page = { path = "../../../crates/kobo-page", features = ["streams", "helpers", "movement"] }
+kobo-page = { path = "../../../crates/kobo-page", features = ["streams", "helpers", "movement", "wasm"] }
 kobo-paint = { path = "../../../crates/kobo-paint", features = ["drawings", "files", "large"] }
 kobo-protocol = { path = "../../../crates/kobo-protocol" }
 kobo-web-document = { path = "../../../crates/kobo-web-document" }
@@ -39,6 +39,10 @@ strip = "debuginfo"
 inherits = "release"
 codegen-units = 16
 lto = false
+
+# The loop that runs WebAssembly is slower in pieces.
+[profile.quick.package.wasmi]
+codegen-units = 1
 
 [patch.crates-io]
 tiny-skia-path = { path = "../../../vendor/tiny-skia-path" }

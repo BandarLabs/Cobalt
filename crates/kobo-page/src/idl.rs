@@ -144,7 +144,9 @@ pub fn install(vm: &mut Vm, i: &'static Interface) -> Obj {
     };
     let proto = vm.new_unfilled(parent);
     let (needs, make) = i.make.unwrap_or((0, illegal));
-    let ctor = vm.new_class(i.name, needs, make, Obj::NONE);
+    // Some are not on the global object but on one that is there.
+    let name = i.name.rsplit('.').next().unwrap_or(i.name);
+    let ctor = vm.new_class(name, needs, make, Obj::NONE);
     vm.put_new(ctor, Atom::PROTOTYPE, proto.into(), 0);
     if let Some(p) = i.parent {
         let parent = page(vm).ctor(p);
@@ -162,7 +164,7 @@ pub fn install(vm: &mut Vm, i: &'static Interface) -> Obj {
     };
     page(vm).unfilled.insert(proto, wait);
     let global = vm.global;
-    if crate::workers::shows(vm, i.name) {
+    if name == i.name && crate::workers::shows(vm, i.name) {
         vm.def_value(global, i.name, ctor.into(), attr::HIDDEN);
     }
     if let Some(setup) = i.setup {

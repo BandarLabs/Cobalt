@@ -223,6 +223,8 @@ pub fn install(vm: &mut Vm) {
     crate::streams::install(vm);
     crate::fetch::install(vm);
     crate::xhr::install(vm);
+    #[cfg(feature = "wasm")]
+    crate::wasm::install(vm);
     crate::rect::install(vm);
     crate::matrix::install(vm);
     crate::canvas::install_in_worker(vm);

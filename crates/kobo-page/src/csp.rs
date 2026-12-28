@@ -63,6 +63,8 @@ enum Source {
     Hash(String),
     Inline,
     Eval,
+    /// Only for WebAssembly.
+    WasmEval,
     /// Hashes count for what stands in attributes too.
     Hashes,
     /// Scripts that are trusted may bring others.
@@ -193,6 +195,7 @@ fn source(word: &str) -> Option<Source> {
             "self" => Source::Own,
             "unsafe-inline" => Source::Inline,
             "unsafe-eval" => Source::Eval,
+            "wasm-unsafe-eval" => Source::WasmEval,
             "unsafe-hashes" => Source::Hashes,
             "strict-dynamic" => Source::Dynamic,
             _ if small.starts_with("nonce-") => Source::Nonce(quoted[6..].into()),
@@ -482,6 +485,20 @@ pub fn may_make(vm: &mut Vm) -> bool {
     let ok = all.iter().all(says);
     if !ok {
         refused(vm, What::Script, "to make a script of a text");
+    }
+    ok
+}
+/// Whether a page may have WebAssembly.
+#[cfg(feature = "wasm")]
+pub fn may_compile(vm: &mut Vm) -> bool {
+    let Some((_, all)) = here(vm) else {
+        return true;
+    };
+    let names = ["script-src", "default-src"];
+    let has = |l| has(l, &Source::Eval) || has(l, &Source::WasmEval);
+    let ok = all.iter().all(|p| p.list(&names).is_none_or(has));
+    if !ok {
+        refused(vm, What::Script, "WebAssembly");
     }
     ok
 }
