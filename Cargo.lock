@@ -2183,6 +2183,7 @@ dependencies = [
  "aes",
  "aes-gcm",
  "aes-kw",
+ "brotli-decompressor",
  "cbc",
  "curve25519-dalek",
  "ed25519-dalek",
