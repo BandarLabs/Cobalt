@@ -1249,6 +1249,31 @@ pub struct Draft {
     lead: Option<picture::Prepared>,
 }
 
+/// What stands over an article, beside its title.
+struct Head {
+    language: String,
+    site: Option<String>,
+    byline: Option<String>,
+    date: Option<String>,
+}
+
+impl Head {
+    fn of(article: &extract::Article, body: &body::Body, page: &str) -> Self {
+        let language = article.language.clone().unwrap_or_else(|| "en".to_owned());
+        let site = article.site.clone().or_else(|| address::host_of(page));
+        Self {
+            byline: byline_of(article, body, site.as_deref()),
+            date: article
+                .published
+                .as_deref()
+                .map(|date| book::spoken_date(date, &language))
+                .or_else(|| body.dateline.clone()),
+            language,
+            site,
+        }
+    }
+}
+
 /// Finds the article in `html`, which came from `page`, for a book whose
 /// pictures are still to come.
 ///
@@ -1338,6 +1363,45 @@ impl Draft {
         self.bind(options, Vec::new())
     }
 
+    /// The article as a page of its own, for a browser that shows it instead
+    /// of the page it is from. It has the words of the book and is set by the
+    /// style of the book, and its pictures stay where they are.
+    #[must_use]
+    pub fn as_page(self) -> String {
+        let Self {
+            article,
+            mut body,
+            title,
+            page,
+            ..
+        } = self;
+        let head = Head::of(&article, &body, &page);
+        let names: Vec<Option<String>> = body
+            .pictures
+            .iter()
+            .map(|picture| Some(picture.address.clone()))
+            .collect();
+        body::settle(&mut body.nodes, &names);
+        let lead = lead_address(&article).filter(|_| names.is_empty());
+        let mut text = format!(
+            "<!DOCTYPE html>\n<html lang=\"{}\"><head><meta charset=\"utf-8\"/><title>{}</title>\n<style>{}</style></head><body>\n",
+            body::escape(&head.language),
+            body::escape(&title),
+            book::STYLESHEET
+        );
+        text.push_str(&book::opening(&book::Opening {
+            title: &title,
+            site: head.site.as_deref(),
+            dek: article.dek.as_deref(),
+            byline: head.byline.as_deref(),
+            date: head.date.as_deref(),
+            lead,
+        }));
+        body::render_body(&body, &names, &mut text);
+        text.push_str("</body></html>\n");
+        text
+    }
+
     fn bind(self, options: &Options, mut notes: Vec<String>) -> Result<Clipping, Refusal> {
         let Self {
             article,
@@ -1348,15 +1412,13 @@ impl Draft {
             mut prepared,
             mut lead,
         } = self;
-        let language = article.language.clone().unwrap_or_else(|| "en".to_owned());
-        let site = article.site.clone().or_else(|| address::host_of(&page));
+        let Head {
+            language,
+            site,
+            byline,
+            date,
+        } = Head::of(&article, &body, &page);
         let source = article.canonical.as_deref().unwrap_or(&page);
-        let byline = byline_of(&article, &body, site.as_deref());
-        let date = article
-            .published
-            .as_deref()
-            .map(|date| book::spoken_date(date, &language))
-            .or_else(|| body.dateline.clone());
         let opening = |lead: Option<&str>| {
             book::opening(&book::Opening {
                 title: &title,

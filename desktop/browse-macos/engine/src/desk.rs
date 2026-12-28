@@ -54,6 +54,14 @@ impl View {
             b'n' => self.finds(&m.text(0), m.get(1)),
             b'a' => self.film_news(m),
             b'<' => self.line_news(m),
+            b'~' => {
+                let url = m.text(0);
+                let (is_there, what) = match crate::reader::article(&self.p.html(), &url) {
+                    Ok(page) => (1, page),
+                    Err(why) => (0, why),
+                };
+                say(&Msg::new(b'~', 0).num(is_there).with(&*what).with(&*url));
+            }
             b'Q' => {
                 let is_hidden = m.get::<u8>(0) == 1;
                 crate::haste::is_looked_at(!is_hidden);

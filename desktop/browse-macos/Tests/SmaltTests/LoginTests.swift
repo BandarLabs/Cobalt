@@ -3,11 +3,14 @@ import XCTest
 
 final class LoginTests: XCTestCase {
     private func arrival(_ origin: String = "https://example.org", status: String = "200") -> Msg {
-        Msg("D", 1, [origin + "/login", status, "9", origin])
+        Msg("D", 1, [origin + "/login", status, "0", "9", origin])
     }
 
     func testOnlyCommittedHTTPSDocumentsInOrdinaryWindows() throws {
         XCTAssertNil(LoginSite(arrival(), isPrivate: true))
+        var article = arrival()
+        article.fields[2] = Data("1".utf8)
+        XCTAssertNil(LoginSite(article, isPrivate: false))
         XCTAssertNil(LoginSite(arrival(status: "0"), isPrivate: false))
         XCTAssertNil(LoginSite(arrival(status: "404"), isPrivate: false))
         XCTAssertNil(LoginSite(Msg("D", 1, ["https://example.org/", "200"]), isPrivate: false))

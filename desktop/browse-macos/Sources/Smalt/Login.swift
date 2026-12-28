@@ -8,13 +8,13 @@ struct LoginSite: Equatable {
     let origin: String
 
     init?(_ arrival: Msg, isPrivate: Bool) {
-        guard !isPrivate, arrival.kind == "D", arrival.fields.count == 4,
-              (200..<300).contains(arrival.number(1)), (UInt64(arrival.text(2)) ?? 0) > 0 else { return nil }
-        let origin = arrival.text(3)
+        guard !isPrivate, arrival.kind == "D", arrival.fields.count == 5, arrival.text(2) == "0",
+              (200..<300).contains(arrival.number(1)), (UInt64(arrival.text(3)) ?? 0) > 0 else { return nil }
+        let origin = arrival.text(4)
         guard let url = URLComponents(string: origin), url.scheme == "https",
               let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
               url.path.isEmpty, url.query == nil, url.fragment == nil else { return nil }
-        self.document = arrival.text(2)
+        self.document = arrival.text(3)
         self.origin = origin
     }
 
