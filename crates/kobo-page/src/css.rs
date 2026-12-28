@@ -21,6 +21,7 @@ pub mod objects;
 pub mod props;
 pub mod registry;
 pub mod rules;
+pub mod scheme;
 pub mod sheets;
 pub mod speaks;
 pub mod style;

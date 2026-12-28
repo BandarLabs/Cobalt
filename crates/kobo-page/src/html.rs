@@ -347,6 +347,7 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
     }
     if p.dom.is_html(n, &local_name!("meta")) {
         crate::csp::meta(vm, n);
+        crate::css::scheme::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }
     crate::forms::placed(p, n);
@@ -363,6 +364,7 @@ pub fn read(vm: &mut Vm, n: NodeId) -> Res<()> {
 }
 pub fn disconnected(vm: &mut Vm, top: NodeId) -> Res<()> {
     crate::css::sheets::removed(vm);
+    crate::css::scheme::removed(vm, top);
     crate::forms::taken(page(vm), top);
     crate::frame::disconnected(vm, top);
     crate::dialog::removed(vm, top);
@@ -416,6 +418,9 @@ pub fn attribute_changed(
             if old != new {
                 crate::css::sheets::attribute_changed(vm, n, name)?;
             }
+        }
+        "name" | "content" if p.dom.is_html(n, &local_name!("meta")) => {
+            crate::css::scheme::meta(vm, n);
         }
         _ => {}
     }
