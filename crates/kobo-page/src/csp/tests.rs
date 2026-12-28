@@ -355,6 +355,42 @@ fn what_makes_functions_of_texts_asks_the_policies_of_the_page() {
     assert_eq!(told(&mut p), "EvalError EvalError 3 TypeError 6 EvalError");
 }
 
+#[test]
+fn where_a_page_lets_servers_lead_is_the_same_after_it_was_written_and_read() {
+    let own = Url::parse("https://news.example/a", None);
+    let of = |list: &str| {
+        let policy = Policy {
+            own: own.clone(),
+            ..Policy::default()
+        };
+        let list = list.split(' ').filter_map(super::source).collect();
+        super::Ways(Some(std::sync::Arc::new(vec![(policy, list)])))
+    };
+    let to = [
+        "https://news.example/b",
+        "https://a.pictures.example/b",
+        "https://pictures.example:8443/b",
+        "http://other.example/b",
+        "wss://other.example/b",
+    ];
+    for list in [
+        "'self' https://*.pictures.example/a/",
+        "pictures.example:8443 'nonce-n1'",
+        "https://pictures.example:* http://*",
+        "wss:",
+        "*",
+        "'none'",
+    ] {
+        let ways = of(list);
+        let again = super::Ways::read(ways.written());
+        let lead = |ways: &super::Ways| to.map(|u| ways.lead_to(&Url::parse(u, None).unwrap()));
+        assert_eq!(lead(&again), lead(&ways), "{list}");
+    }
+    assert!(super::Ways::default().written().is_empty());
+    assert!(super::Ways::read(Vec::new()).lead_to(&own.unwrap()));
+    assert!(!super::Ways::read(vec![Default::default()]).lead_to(&Url::parse(to[0], None).unwrap()));
+}
+
 /// A server that leads whoever asks it to an open line of another.
 #[derive(Default)]
 struct Leads(Vec<(u64, Arrival)>);

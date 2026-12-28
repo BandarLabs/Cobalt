@@ -299,6 +299,26 @@ fn source(word: &str) -> Option<Source> {
         path: path.into(),
     }))
 }
+impl Source {
+    /// The word for it in a policy, if it names an address. The path is left
+    /// out, as it does not count where a server has led to.
+    fn written(&self) -> Option<String> {
+        match self {
+            Source::Any => Some("*".into()),
+            Source::Own => Some("'self'".into()),
+            Source::Scheme(s) => Some(format!("{s}:")),
+            Source::Place(p) => {
+                let scheme = p.scheme.as_ref().map(|s| format!("{s}://"));
+                let below = if p.below { "*." } else { "" };
+                let host = if p.host.is_empty() { "*" } else { &p.host };
+                let port = p.port.as_ref().map(|n| format!(":{n}"));
+                let (scheme, port) = (scheme.unwrap_or_default(), port.unwrap_or_default());
+                Some(format!("{scheme}{below}{host}{port}"))
+            }
+            _ => None,
+        }
+    }
+}
 /// What a server says of its own page: what holds, and what only tells.
 fn of_answer(headers: &[(String, String)], own: Option<&Url>) -> Vec<Policy> {
     let named = |name: &'static str| {
@@ -781,6 +801,31 @@ impl Ways {
                 };
                 (bare, list.to_vec())
             })
+        });
+        let all: Vec<_> = all.collect();
+        Ways((!all.is_empty()).then(|| Arc::new(all)))
+    }
+    /// As text, for a host that sends requests from another process: the page
+    /// that each list came with, and what the list names.
+    pub fn written(&self) -> Vec<(String, String)> {
+        let all = self.0.iter().flat_map(|all| all.iter());
+        let all = all.map(|(p, list)| {
+            let words: Vec<String> = list.iter().filter_map(Source::written).collect();
+            let own = p.own.as_ref().map_or(String::new(), Url::href);
+            (own, words.join(" "))
+        });
+        all.collect()
+    }
+    /// What [`Ways::written`] has written. A list that says nothing that is
+    /// understood lets nothing through.
+    pub fn read(all: impl IntoIterator<Item = (String, String)>) -> Ways {
+        let all = all.into_iter().map(|(own, words)| {
+            let bare = Policy {
+                own: Url::parse(&own, None),
+                ..Policy::default()
+            };
+            let list = words.split_ascii_whitespace().filter_map(source);
+            (bare, list.collect())
         });
         let all: Vec<_> = all.collect();
         Ways((!all.is_empty()).then(|| Arc::new(all)))
