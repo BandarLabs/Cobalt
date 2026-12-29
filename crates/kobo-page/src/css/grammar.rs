@@ -806,6 +806,7 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
         }
         // Ways to turn a place over, each once.
         "turns" => {
+            super::areas::hear_of_tries();
             let mut all: Vec<String> = Vec::new();
             while let Some(w) = cur.word().filter(|w| TURNS.contains(&&**w)) {
                 if all.contains(&w) {

@@ -12,6 +12,7 @@ use crate::css::compute;
 use crate::css::containers::Taken;
 use crate::css::customs::Customs;
 use crate::css::decl::{self, Holds, Name, Val};
+use crate::css::matching;
 use crate::css::props::{self, Prop};
 use crate::css::rules::What;
 use crate::css::value::{number, Env};
@@ -51,8 +52,8 @@ const MOST_TRIES: usize = 32;
 pub fn speaks_of_it(name: &str, value: &str) -> bool {
     match name {
         AREA | TRIES => value != "none",
-        "align-self" | "justify-self" => value == "anchor-center",
         ANCHOR => value.starts_with("--") || value == "match-parent",
+        "align-self" | "justify-self" => value == "anchor-center",
         _ => value.contains("anchor(") || value.contains("anchor-size("),
     }
 }
@@ -65,8 +66,8 @@ fn ways(mode: Mode) -> Ways {
         far,
     }
 }
-/// Who goes by which name.
-type Names = HashMap<Rc<str>, Vec<One>>;
+/// Who goes by which name, and the tree in whose sheets that is said.
+type Names = HashMap<Rc<str>, Vec<(One, NodeId)>>;
 /// Changes the words of a value, one by one. A dashed name is one word.
 fn each_word(t: &str, change: impl Fn(&str) -> Option<&'static str>) -> String {
     let is_part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii();
@@ -159,12 +160,13 @@ fn from_the_other_side(t: &str) -> String {
             Some(i) => inside.split_at(i),
             None => (inside, ""),
         };
-        let words: Vec<String> = head
-            .split_whitespace()
+        let words: Vec<String> = decl::words(head)
+            .into_iter()
             .map(
                 |w| match w.strip_suffix('%').and_then(|n| n.parse::<f64>().ok()) {
                     Some(n) => number(100.0 - n) + "%",
-                    None => w.to_string(),
+                    None if w.ends_with(')') => format!("calc(100% - {w})"),
+                    None => w,
                 },
             )
             .collect();
@@ -180,7 +182,7 @@ fn align_of(axis: usize, around: Ways) -> &'static str {
     ALIGN[usize::from((axis == 1) != around.upright)]
 }
 /// Which way the text goes in a box and in the one around it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Both {
     around: Ways,
     own: Ways,
@@ -231,6 +233,14 @@ fn turned(s: &mut Says, both: Both) {
     for (&w, &h) in SIZES[0].iter().zip(&SIZES[1]) {
         exchange(s, w, h);
     }
+    // Nothing is to the left or the right of what goes across the lines.
+    let from_far = !both.around.upright && both.around.far[0];
+    change(s, ALIGN[0], |t| match (t, from_far) {
+        ("left", false) | ("right", true) => "start".into(),
+        ("right", false) | ("left", true) if !both.around.upright => "end".into(),
+        ("left" | "right", _) => "start".into(),
+        _ => t.into(),
+    });
     exchange(s, ALIGN[0], ALIGN[1]);
     for name in SIDES.iter().chain(&MARGINS).chain(SIZES.iter().flatten()) {
         change(s, name, |t| swapped(t, &words));
@@ -254,6 +264,9 @@ struct Around<'a> {
     env: &'a Env,
     /// Width and height of the box it is measured from.
     whole: [f64; 2],
+    /// How far what is in that reaches, if it can be scrolled there: left, top,
+    /// width and height. This is the room for a box that goes by another one.
+    all: [f64; 4],
     ways: Both,
     /// Where the box with this name is within that, or the usual one.
     find: &'a dyn Fn(Option<&str>) -> Option<[f64; 4]>,
@@ -277,6 +290,10 @@ impl Around<'_> {
             while let Some((at, inside, end)) = call(&t, function) {
                 let (head, other) = match comma(inside) {
                     Some(i) => (&inside[..i], Some(inside[i + 1..].trim().to_string())),
+                    // `anchor-size(10px)` is that long if there is none.
+                    None if size && compute::share(inside, self.env, 1.0).is_some() => {
+                        ("", Some(inside.trim().to_string()))
+                    }
                     None => (inside, None),
                 };
                 let mut whose = None;
@@ -397,6 +414,11 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
         .get(AREA)
         .and_then(|t| areas::parts(t, ways, a.ways.own));
     let by = (a.find)(None);
+    let within = match by {
+        Some(_) => a.all,
+        None => [0.0, 0.0, a.whole[0], a.whole[1]],
+    };
+    let mut room = within;
     let mut usual = [None; 2];
     if let (Some(area), Some(by)) = (area, by) {
         for i in 0..2 {
@@ -415,11 +437,6 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
                 _ => AlignItems::Center,
             });
         }
-    let within = match by {
-        Some(_) => a.all,
-        None => [0.0, 0.0, a.whole[0], a.whole[1]],
-    };
-    let mut room = within;
     }
     let says: Says = says
         .iter()
@@ -510,8 +527,13 @@ fn says_of(block: &decl::Block, customs: &Rc<Customs>, mode: cascade::Mode) -> S
 
 /// How a box was placed.
 pub(super) struct Placed {
-    /// All that was tried, in that order.
+    /// All that was tried, in that order, and the list that names it.
     tries: Vec<Says>,
+    list: Rc<str>,
+    /// What each is called there, nothing for the first, and which way the
+    /// text goes that this may hang on.
+    called: Vec<Rc<str>>,
+    both: Both,
     /// Which of them it is now, whether it fits, and which it was when that
     /// was drawn. It stays with that one for as long as it can.
     now: usize,
@@ -539,14 +561,10 @@ impl Boxes {
             i => r.made()[usize::from(i) - 1],
         }
     }
-    list: Rc<str>,
-    /// What each is called there, nothing for the first, and which way the
-    /// text goes that this may hang on.
-    called: Vec<Rc<str>>,
-    both: Both,
-    /// Whether an element has its place before a box is placed by it. What is
-    /// taken out of the flow has that in the order of the page, together with
-    /// all that is in it, and what lies over the page comes last.
+    /// Whether an element has its place before a box is placed by it. It has to
+    /// be in what that is measured from. What is taken out of the flow has its
+    /// place in the order of the page, together with all that is in it, and
+    /// what lies over the page comes last.
     fn stands_before(&self, p: &Page, a: One, one: One) -> bool {
         if crate::popover::in_top_layer(p, one.0) {
             return true;
@@ -583,13 +601,22 @@ impl Boxes {
     }
     /// The one that goes by a name for whoever is placed by it: of several the
     /// last, but none inside of the box itself.
-    fn anchor(&self, p: &Page, (n, i): One, name: &str, all: &[One]) -> Option<One> {
+    fn anchor(
+        &self,
+        p: &Page,
+        (n, i): One,
+        name: &str,
+        all: &[(One, NodeId)],
+        trees: &[NodeId],
+    ) -> Option<One> {
         let doc = p.dom.node(n).doc;
         let root = p.dom.root(n);
         let mut fits = all
             .iter()
             .rev()
-            .copied()
+            // A tree does not tell those around it of its names.
+            .filter(|a| trees.contains(&a.1))
+            .map(|a| a.0)
             .filter(|&a| p.dom.node(a.0).doc == doc && self.own_id(a).is_some())
             // What stands before or after the contents has none of them in it.
             .filter(|&a| i != 0 || !p.dom.contains(n, a.0))
@@ -616,25 +643,38 @@ impl Boxes {
         }
     }
     /// Everything that has a name, by its names and in the order of the page.
-    fn by_name(&self, p: &Page) -> Names {
+    fn by_name(&self, p: &Page, trees: &HashMap<One, NodeId>) -> Names {
         let mut out = Names::new();
         for &one in &self.named {
+            let tree = trees.get(&one).copied();
+            let tree = tree.unwrap_or_else(|| p.dom.root(one.0));
             let Some((_, d)) = self.own_dress(p, one) else {
                 continue;
             };
             for name in d.anchor_name.split(',') {
-                out.entry(name.trim().into()).or_default().push(one);
+                out.entry(name.trim().into()).or_default().push((one, tree));
             }
         }
         for all in out.values_mut() {
-            p.dom.sort(all, |a| a.0);
+            p.dom.sort(all, |a| a.0 .0);
             // What stands after the contents of an element is in the wrong
             // place now, and all else is right.
-            if all.iter().any(|a| a.1 != 0) {
-                all.sort_by(|a, b| in_order(p, *a, *b));
+            if all.iter().any(|a| a.0 .1 != 0) {
+                all.sort_by(|a, b| in_order(p, a.0, b.0));
             }
         }
         out
+    }
+    /// Which of the places its styles name an element has got.
+    pub(super) fn taken(&self, n: NodeId) -> Taken {
+        let Some(x) = self.placed.get(&(n, 0)) else {
+            return Taken::default();
+        };
+        Taken {
+            name: x.called[x.now].clone(),
+            around: x.both.around,
+            own: x.both.own,
+        }
     }
     /// Where a box is seen, or one made beside the contents of an element.
     fn seen_at(&self, p: &Page, one: One) -> Option<Rect> {
@@ -644,10 +684,11 @@ impl Boxes {
         }
     }
 }
-/// Whether some box may stay where it was when it was drawn last.
-pub fn is_any(p: &Page) -> bool {
-    let is_choice = |b: &Boxes| b.placed.values().any(|x| x.tries.len() > 1);
-    p.part_ref::<Boxes>().is_some_and(is_choice)
+/// Whether some box may stay where it was when it was drawn last. A page that
+/// names no other places for its boxes has none, and else a frame has to know
+/// where they are even if nobody has asked.
+pub fn is_any(_: &Page) -> bool {
+    areas::has_tries()
 }
 /// A frame is drawn with every box where it is now.
 pub fn drawn(p: &mut Page) {
@@ -684,23 +725,20 @@ pub fn is_centered(vm: &mut Vm, k: Key) -> bool {
         .iter()
         .any(|a| &*cascade::named(vm, k, a) == "anchor-center")
 }
+/// How wide or high an element that is placed by another one is told to be, once
+/// that is known.
+pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
+    let placed = &p.part_ref::<Boxes>()?.placed;
+    let is_size = SIZES.iter().any(|s| s[0] == name);
+    let says = &placed.get(&(n, 0)).filter(|_| is_size)?.says;
+    says.get(name).map(|t| t.to_string())
+}
 /// The value of a property of a box that is placed by another one, where that
 /// is not what its own styles say. The layout is up to date.
 pub fn told(vm: &mut Vm, k: Key, name: &str) -> Option<String> {
     let i = match k.1 {
         0 => 0,
         of => (0..2).find(|&i| super::beside(vm, i) == of)? as u8 + 1,
-    /// Which of the places its styles name an element has got.
-    pub(super) fn taken(&self, n: NodeId) -> Taken {
-        let Some(x) = self.placed.get(&(n, 0)) else {
-            return Taken::default();
-        };
-        Taken {
-            name: x.called[x.now].clone(),
-            around: x.both.around,
-            own: x.both.own,
-        }
-    }
     };
     let p = page(vm);
     let b = p.part_ref::<Boxes>()?;
@@ -735,7 +773,12 @@ pub fn told(vm: &mut Vm, k: Key, name: &str) -> Option<String> {
     let own = says
         .get(name)
         .filter(|_| !SIZES.iter().any(|s| s[0] == name));
-    own.map(|t| t.to_string())
+    // The least it may be is nothing at all if nobody says more.
+    let is_least = name.starts_with("min-");
+    own.map(|t| match &**t {
+        "auto" if is_least => "0px".into(),
+        t => t.to_string(),
+    })
 }
 
 impl Work<'_> {
@@ -744,20 +787,13 @@ impl Work<'_> {
         let p = page(self.vm);
         let main = p.main_doc();
         self.b.stood = (self.b.window_scroll(p, main), self.b.scrolls.clone());
+        self.filled.clear();
         if self.b.anchored.is_empty() {
             return;
         }
         let mut all: Vec<One> = self.b.anchored.iter().copied().collect();
         {
             let p = page(self.vm);
-/// How wide or high an element that is placed by another one is told to be, once
-/// that is known.
-pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
-    let placed = &p.part_ref::<Boxes>()?.placed;
-    let is_size = SIZES.iter().any(|s| s[0] == name);
-    let says = &placed.get(&(n, 0)).filter(|_| is_size)?.says;
-    says.get(name).map(|t| t.to_string())
-}
             let b = &self.b;
             all.retain(|&o| {
                 p.dom.node(o.0).connected && b.own_dress(p, o).is_some_and(|d| d.1.anchored)
@@ -765,7 +801,21 @@ pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
             all.sort_unstable_by_key(|o| o.1);
             p.dom.sort(&mut all, |o| o.0);
         }
-        let names = self.b.by_name(page(self.vm));
+        // Most elements are spoken of by the sheets of their own tree only.
+        let p = page(self.vm);
+        let is_apart = |n: NodeId| {
+            let has = p.dom.element(n).is_some_and(|e| e.shadow.is_some());
+            has || p.dom.shadow(p.dom.root(n)).is_some() || p.dom.assigned_slot(n).is_some()
+        };
+        let named = self.b.named.iter().copied();
+        let apart: Vec<One> = named.filter(|a| is_apart(a.0)).collect();
+        let mut trees = HashMap::new();
+        for a in apart {
+            let k = self.key_of(a);
+            let all = cascade::said_in(self.vm, k, "anchor-name");
+            trees.insert(a, all[0]);
+        }
+        let names = self.b.by_name(page(self.vm), &trees);
         let mut moved = 0;
         for &n in &all {
             // Each takes along what is in it. Where very many are in each other
@@ -784,33 +834,44 @@ pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
     }
     /// All that the styles of a box name for its place: its own first, and then
     /// what is tried when it does not fit there.
-    fn tries(&mut self, k: Key, doc: NodeId, dress: &super::Dress, both: Both) -> Vec<Says> {
+    fn tries(&mut self, k: Key, dress: &super::Dress, both: Both) -> (Vec<Says>, Vec<Rc<str>>) {
         let mode = cascade::base(self.vm, k).mode;
         let mut says = Says::new();
-        self.filled.clear();
         let sides = SIDES.iter().chain(&MARGINS).chain(SIZES.iter().flatten());
         for &name in sides.chain(&ALIGN).chain(&[AREA, ANCHOR]) {
             says.insert(name, cascade::named(self.vm, k, name));
         }
+        // Whatever box goes for the parent goes for this one too.
+        let mut up = Some(k);
+        while says.get(ANCHOR).is_some_and(|t| **t == *"match-parent") {
+            up = up.and_then(|u| cascade::above(self.vm, u));
+            let own = up.map_or("normal".into(), |u| cascade::named(self.vm, u, ANCHOR));
+            says.insert(ANCHOR, own);
+        }
         let list = cascade::named(self.vm, k, TRIES);
         let mut tries = vec![says.clone()];
+        let mut called: Vec<Rc<str>> = vec!["".into()];
         if &*list == "none" {
             return (tries, called);
         }
+        let trees = cascade::said_in(self.vm, k, TRIES);
         for one in decl::commas(&list) {
             if tries.len() > MOST_TRIES {
                 break;
             }
             let mut s = says.clone();
-            let mut words = decl::words(&one).into_iter().peekable();
+            let mut words = decl::words(one).into_iter().peekable();
             if let Some(name) = words.next_if(|w| w.starts_with("--")) {
-                let Some(r) = cascade::position_try(self.vm, doc, &name) else {
+                let Some(r) = cascade::position_try(self.vm, &trees, &name) else {
                     continue;
                 };
                 let What::PositionTry { body, .. } = &r.what else {
                     continue;
                 };
                 for (name, t) in says_of(&body.get(), &dress.customs, mode) {
+                    if cascade::is_held(self.vm, k, name) {
+                        continue;
+                    }
                     let t = match &*t {
                         "revert-layer" => continue,
                         "initial" | "unset" | "revert" => {
@@ -841,15 +902,19 @@ pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
                 s.insert(AREA, area.join(" ").into());
             }
             tries.push(s);
+            called.push(one.into());
         }
         (tries, called)
     }
-    fn place_by_other(&mut self, one: One, names: &Names) {
-        let n = one.0;
-        let k: Key = match one.1 {
+    fn key_of(&mut self, (n, i): One) -> Key {
+        match i {
             0 => (n, 0),
             i => (n, super::beside(self.vm, usize::from(i) - 1)),
-        };
+        }
+    }
+    fn place_by_other(&mut self, one: One, names: &Names) {
+        let n = one.0;
+        let k = self.key_of(one);
         let p = page(self.vm);
         let doc = p.dom.node(n).doc;
         let Some((id, dress)) = self.b.own_dress(p, one) else {
@@ -878,13 +943,28 @@ pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
         if let Some([x, y, w, h]) = area {
             around = Rect::new(around.x + x, around.y + y, w, h);
         }
+        // What is fixed to the window is not scrolled with the page.
+        let is_scrolled = match holder {
+            PAGE => dress.look.position != Position::Fixed,
+            h if d.flow.is_in_lines(h) => false,
+            h => d.flow.look(h).overflow.iter().any(|o| o.scrolls()),
+        };
+        let all = match is_scrolled && area.is_none() {
+            true => {
+                let filled = self.filled.entry((doc, holder));
+                let [l, t, r, b] = filled
+                    .or_insert_with(|| d.flow.room_within(holder))
+                    .map(f64::from);
+                [l, t, r - l, b - t]
+            }
+            false => [0.0, 0.0, around.width, around.height],
+        };
         let outer = match holder {
             PAGE => d.flow.root(),
             h => Some(h),
         };
         let both = Both {
             around: outer.map_or(Ways::default(), |h| ways(d.flow.look(h).mode)),
-        let mut called: Vec<Rc<str>> = vec!["".into()];
             own: ways(dress.look.mode),
         };
         // Which of them it goes by when no name is given: for a box made beside
@@ -907,7 +987,7 @@ pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
             let is_none = s.get(ANCHOR).is_some_and(|t| **t == *"none");
             let find = |name: Option<&str>| -> Option<[f64; 4]> {
                 let a = match name.or(own) {
-                    Some(name) => b.anchor(p, one, name, names.get(name)?)?,
+                    Some(name) => b.anchor(p, one, name, names.get(name)?, &trees)?,
                     None => (source.filter(|_| !is_none)?, 0),
                 };
                 let r = b.seen_at(p, a)?;
@@ -916,6 +996,7 @@ pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
             let a = Around {
                 env: &env,
                 whole: [around.width, around.height],
+                all,
                 ways: both,
                 find: &find,
             };
@@ -943,25 +1024,8 @@ pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
         }
         let Some(d) = self.b.docs.get_mut(&doc) else {
             return;
-        // What is fixed to the window is not scrolled with the page.
-        let is_scrolled = match holder {
-            PAGE => dress.look.position != Position::Fixed,
-            h if d.flow.is_in_lines(h) => false,
-            h => d.flow.look(h).overflow.iter().any(|o| o.scrolls()),
-        };
-        let all = match is_scrolled && area.is_none() {
-            true => {
-                let filled = self.filled.entry((doc, holder));
-                let [l, t, r, b] = filled
-                    .or_insert_with(|| d.flow.room_within(holder))
-                    .map(f64::from);
-                [l, t, r - l, b - t]
-            }
-            false => [0.0, 0.0, around.width, around.height],
-        };
         };
         let from = area.map_or([0.0; 2], |a| [a[0] as f32, a[1] as f32]);
-            called.push(one.into());
         let mut fits = |i: usize| {
             let a = &made[i];
             d.flow.stand(id, a.look.clone(), a.stand);
@@ -971,7 +1035,9 @@ pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
             let near = 1.0 / 16.0;
             x >= l - near && y >= t - near && x + w <= l + r + near && y + h <= t + b + near
         };
-        let old = self.b.placed.remove(&one).filter(|o| o.tries == tries);
+        let list = cascade::named(self.vm, k, TRIES);
+        let old = self.b.placed.remove(&one);
+        let old = old.filter(|o| o.list == list && o.tries == tries);
         let drawn = old.and_then(|o| o.drawn);
         let is_single = made.len() == 1;
         let found = match is_single {
@@ -985,6 +1051,9 @@ pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
         }
         let placed = Placed {
             tries,
+            list,
+            called,
+            both,
             now,
             fits: found.is_some(),
             drawn,
@@ -1001,8 +1070,8 @@ mod tests {
     use super::*;
     use crate::{LivePage, Options};
 
-    /// A page of 500 by 400 with its answer to a script.
-    fn asked(html: &str, js: &str) -> String {
+    /// A page of 500 by 400.
+    fn page_of(html: &str) -> LivePage {
         let options = Options {
             width: 500,
             height: 400,
@@ -1014,7 +1083,11 @@ mod tests {
         p.read(html);
         p.end();
         p.run(std::time::Duration::from_millis(300));
-        p.eval(js).expect("the page answers")
+        p
+    }
+    /// Its answer to a script.
+    fn asked(html: &str, js: &str) -> String {
+        page_of(html).eval(js).expect("the page answers")
     }
     const PAGE: &str = "<!DOCTYPE html><style>
         body { margin: 0; height: 2000px }
@@ -1101,9 +1174,6 @@ mod tests {
         assert_eq!(at(below), "200,320,80,90");
         assert_eq!(
             at(&format!("{below}; position-try-fallbacks: flip-block")),
-            list,
-            called,
-            both,
             "200,210,80,90"
         );
         assert_eq!(
@@ -1137,22 +1207,6 @@ mod tests {
     }
 
     #[test]
-    fn an_area_is_told_by_one_word_or_two_in_any_order() {
-        let read = |t: &str| Area::read(t, false).map(|a| a.0);
-        assert_eq!(read("top"), Some([7, 1]));
-        assert_eq!(read("bottom span-right"), Some([6, 4]));
-        assert_eq!(read("span-left top"), Some([3, 1]));
-        assert_eq!(read("center"), Some([2, 2]));
-        assert_eq!(read("end start"), Some([1, 4]));
-        assert_eq!(read("block-end span-inline-end"), Some([6, 4]));
-        assert_eq!(
-            Area::read("block-end span-inline-end", true),
-            Some(Area([3, 4]))
-        );
-        assert_eq!(read("top bottom"), None);
-    }
-
-    #[test]
     fn a_place_can_be_turned_upside_down() {
         let mut s = Says::new();
         s.insert("top", "calc(anchor(--top bottom) + 4px)".into());
@@ -1160,15 +1214,14 @@ mod tests {
         s.insert("left", "anchor(20%, 3px)".into());
         s.insert("right", "auto".into());
         s.insert(AREA, "span-left bottom".into());
-        flipped(&mut s, 1);
+        flipped(&mut s, 1, Both::default());
         assert_eq!(&*s["bottom"], "calc(anchor(--top top) + 4px)");
         assert_eq!(&*s["top"], "auto");
         assert_eq!(&*s[AREA], "span-left top");
-        flipped(&mut s, 0);
+        flipped(&mut s, 0, Both::default());
         assert_eq!(&*s["right"], "anchor(80%, 3px)");
         assert_eq!(&*s[AREA], "span-right top");
     }
-}
 
     #[test]
     fn a_box_turned_on_its_corner_swaps_its_sides_and_its_sizes() {
@@ -1330,3 +1383,4 @@ mod tests {
         let js = "[m.computedStyleMap().get('width'), getComputedStyle(m).width].join()";
         assert_eq!(asked(page, js), "40px,40px");
     }
+}

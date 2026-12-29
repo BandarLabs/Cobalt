@@ -949,18 +949,24 @@ fn far_off(name: &str, inner: &mut Cur) -> Option<Calc> {
                 which = Some((*known).to_string());
                 inner.at += 1;
             }
+            _ if is_size && whose.is_none() && which.is_none() => break,
             _ if which.is_none() && !is_size => {
                 which = Some(numeric(inner, &[Kind::Percent], None, false)?);
             }
             _ => return None,
         }
     }
-    if which.is_none() && (!is_size || whose.is_none() && !inner.done()) {
+    if which.is_none() && !is_size {
         return None;
     }
     let mut out: Vec<String> = whose.into_iter().chain(which).collect();
     out = vec![out.join(" ")];
-    if inner.take(&Token::Comma) {
+    // What it is without such a box may stand alone.
+    let is_alone = is_size && out[0].is_empty() && !inner.done();
+    if is_alone {
+        out.clear();
+    }
+    if is_alone || inner.take(&Token::Comma) {
         out.push(numeric(inner, &[Kind::Length, Kind::Percent], None, false)?);
     }
     let text = format!("{name}({})", out.join(", "));

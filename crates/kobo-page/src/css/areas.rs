@@ -26,6 +26,16 @@ struct Word {
     /// These are counted from the left or the top, whatever the text does.
     fixed: bool,
 }
+thread_local! {
+    /// Whether a style ever named another place for a box that does not fit.
+    static TRIES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub fn hear_of_tries() {
+    TRIES.with(|t| t.set(true));
+}
+pub fn has_tries() -> bool {
+    TRIES.with(std::cell::Cell::get)
+}
 const ALL: u8 = 7;
 const MIDDLE: u8 = 2;
 
@@ -174,16 +184,6 @@ pub fn parts(text: &str, around: Ways, own: Ways) -> Option<[u8; 2]> {
     out[j] = bits(b, j);
     (i != j).then_some(out)
 }
-/// The words for parts across and down, counted from the left and the top.
-pub fn text(parts: [u8; 2]) -> String {
-    const ACROSS: [&str; 8] = [
-        "",
-        "left",
-        "center",
-        "span-left",
-        "right",
-        "",
-        "span-right",
 /// Whether the words of a question mean these parts. `any` stands for whatever
 /// it is along one axis, and so does nothing beside a word that names the other.
 pub fn meets(question: &str, taken: [u8; 2], around: Ways, own: Ways) -> bool {
@@ -199,6 +199,16 @@ pub fn meets(question: &str, taken: [u8; 2], around: Ways, own: Ways) -> bool {
         _ => false,
     }
 }
+/// The words for parts across and down, counted from the left and the top.
+pub fn text(parts: [u8; 2]) -> String {
+    const ACROSS: [&str; 8] = [
+        "",
+        "left",
+        "center",
+        "span-left",
+        "right",
+        "",
+        "span-right",
         "span-all",
     ];
     const DOWN: [&str; 8] = [
@@ -260,16 +270,6 @@ mod tests {
         assert_eq!(computed("left span-top"), "left span-top");
     }
     #[test]
-    fn an_area_turns_with_the_text_only_as_far_as_its_words_say_so() {
-        let usual = Ways::default();
-        let back = Ways {
-            upright: false,
-            far: [true, false],
-        };
-        let upright = Ways {
-            upright: true,
-            far: [true, false],
-        };
     fn a_question_about_an_area_may_leave_an_axis_open() {
         let usual = Ways::default();
         let asks = |q: &str, taken: [u8; 2]| meets(q, taken, usual, usual);
@@ -280,6 +280,16 @@ mod tests {
         assert!(asks("center", [2, 2]) && !asks("center", [2, 6]));
     }
     #[test]
+    fn an_area_turns_with_the_text_only_as_far_as_its_words_say_so() {
+        let usual = Ways::default();
+        let back = Ways {
+            upright: false,
+            far: [true, false],
+        };
+        let upright = Ways {
+            upright: true,
+            far: [true, false],
+        };
         let read = |t: &str, around: Ways| parts(t, around, usual);
         assert_eq!(read("top", usual), Some([7, 1]));
         assert_eq!(read("right span-bottom", back), Some([4, 6]));
