@@ -131,6 +131,18 @@ pub fn of_document(vm: &mut Vm, c: &Call) -> Res<Value> {
         Value::NULL
     })
 }
+/// The same as a shadow tree asks for it.
+pub fn of_root(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let root = conv::this_node(vm, c)?;
+    let p = page(vm);
+    if p.dom.shadow(root).is_none() {
+        return crate::idl::illegal_this(vm);
+    }
+    Ok(match p.document == Some(p.dom.node(root).doc) {
+        true => object(vm),
+        false => Value::NULL,
+    })
+}
 fn this(vm: &mut Vm, c: &Call) -> Res<()> {
     match vm.page_thing(c.this) {
         Some((CLASS, _)) => Ok(()),

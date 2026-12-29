@@ -349,10 +349,13 @@ pub fn commit(vm: &mut Vm, n: NodeId) -> Res<()> {
     let Some((_, before)) = p.part::<Fields>().before.take_if(|b| b.0 == n) else {
         return Ok(());
     };
-    if value_of(p, n) == before {
+    // Somebody was here, even if they left it as it was.
+    let is_same = value_of(p, n) == before;
+    control(p, n).touched = true;
+    p.states += 1;
+    if is_same {
         return Ok(());
     }
-    control(page(vm), n).touched = true;
     fire(vm, Target::Node(n), "change", BUBBLES).map(|_| ())
 }
 

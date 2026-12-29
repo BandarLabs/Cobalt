@@ -139,10 +139,15 @@ pub fn is_candidate(p: &Page, n: NodeId) -> bool {
         Some("object" | "output" | "fieldset") => false,
         _ => crate::forms::is_form_associated(dom, n),
     };
-    takes
-        && !is_disabled(dom, n)
-        && !(is_read_only(dom, n) || is_input(dom, n) && dom.has_attr(n, &local_name!("readonly")))
-        && dom.nearest(Near::DataList, n).is_none()
+    let is_kept = || {
+        // Elements of a page's own are left alone for the attribute as well.
+        let is_known = matches!(
+            dom.local(n).map(|l| &**l),
+            Some("button" | "select" | "textarea")
+        );
+        is_read_only(dom, n) || !is_known && dom.has_attr(n, &local_name!("readonly"))
+    };
+    takes && !is_disabled(dom, n) && !is_kept() && dom.nearest(Near::DataList, n).is_none()
 }
 
 /// Everything that is wrong with a control, as bits.

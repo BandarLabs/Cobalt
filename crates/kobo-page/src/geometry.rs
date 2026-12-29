@@ -354,9 +354,13 @@ fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
             }
         }
     };
+    // What a script may not look into can still fix it to the window, and then
+    // its place is told from there.
     crate::focus::flat_ancestors(p, n)
         .skip(1)
-        .filter(|&a| p.dom.is_element(a) && open_to(a))
+        .filter(|&a| p.dom.is_element(a))
+        .take_while(|&a| open_to(a) || !own.is_some_and(|b| b.is_fixed(p, a)))
+        .filter(|&a| open_to(a))
         .find(|&a| {
             Some(a) == body
                 || own.is_some_and(|b| b.is_positioned(a))

@@ -2617,6 +2617,10 @@ fn in_range(range: &str, lang: &str) -> bool {
     if range.is_empty() || lang.is_empty() {
         return range.is_empty() && lang.is_empty();
     }
+    // No part of the name of a language is longer than that, so this is none.
+    if lang.split('-').skip(1).any(|s| s.len() > 8) {
+        return false;
+    }
     let range = range.to_ascii_lowercase();
     let mut want = range.split('-');
     let mut have = lang.split('-');

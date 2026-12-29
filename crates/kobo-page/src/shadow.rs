@@ -46,6 +46,8 @@ static ROOT_ATTRS: &[Attr] = &[
     rw("referenceTarget", reference_target, set_reference_target),
     crate::handler::on("onslotchange"),
 ];
+/// There is one selection for the page and all the trees in it.
+static ROOT_METHODS: &[Method] = &[op("getSelection", 0, crate::selection::of_root)];
 static SLOT_ATTRS: &[Attr] = &[rw("name", slot_name, set_slot_name)];
 static SLOT_METHODS: &[Method] = &[
     op("assignedNodes", 0, assigned).with(0),
@@ -113,7 +115,7 @@ pub fn install(vm: &mut Vm) {
     let element = crate::idl::install(vm, &ELEMENT);
     crate::idl::more_members(vm, element, ELEMENT_ATTRS, ELEMENT_METHODS);
     let root = crate::idl::install(vm, &SHADOW_ROOT);
-    crate::idl::more_members(vm, root, ROOT_ATTRS, &[]);
+    crate::idl::more_members(vm, root, ROOT_ATTRS, ROOT_METHODS);
     let slot = crate::idl::install(vm, &crate::html::SLOT);
     crate::idl::more_members(vm, slot, SLOT_ATTRS, SLOT_METHODS);
 }

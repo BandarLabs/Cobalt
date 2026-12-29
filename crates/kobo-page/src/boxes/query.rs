@@ -1057,6 +1057,33 @@ impl Boxes {
                 }
             }
             for &k in d.flow.shown_kids(id).iter().rev() {
+                // Words that stand in a slot for want of anything else are in
+                // no box of their own element: a slot has none.
+                let slot = match d.flow.kind(k) {
+                    Kind::Text(_) if p.dom.shadows && is_seen && !around.is_away => d.owner(k),
+                    _ => None,
+                };
+                let slot = slot.and_then(|t| p.dom.parent(t));
+                if let Some(slot) = slot.filter(|&s| p.dom.is_slot(s)) {
+                    let (from, inside, parts) = Boxes::parts(d, k);
+                    let way = self.way(p, d, doc, from, inside);
+                    let is_in = way.back(point).is_some_and(|(x, y)| {
+                        let holds = |r: &[f64; 4]| {
+                            x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
+                        };
+                        parts.iter().any(holds)
+                    });
+                    if is_in && self.is_shown_at(p, d, doc, k, point) {
+                        turn += 1;
+                        let mut key = Key::clone(&inner);
+                        key.push((3, turn));
+                        let found_there = Found {
+                            node: slot,
+                            is_touched: true,
+                        };
+                        found.push((key, found_there));
+                    }
+                }
                 if !matches!(d.flow.kind(k), Kind::Text(_)) {
                     let mut around = around;
                     around.space = around.space.filter(|_| keeps_space);
