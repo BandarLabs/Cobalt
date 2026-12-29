@@ -8,7 +8,7 @@
 use super::boxes::{self, Frame};
 use super::depth::Moved;
 use super::pictures::{Art, For, Gallery, Of};
-use super::read::{self, Size};
+use super::read::{self, Picture, Size};
 use super::skin::{self, get, Area, Fit, Skin, P};
 use super::Painter;
 use crate::css::cascade;
@@ -935,6 +935,14 @@ impl Painter<'_, '_> {
         let Some(tag) = page(self.vm).dom.local(n).map(|l| l.to_string()) else {
             return;
         };
+        let content = cascade::named(self.vm, (n, 0), "content");
+        match crate::boxes::shown::of_element(self.vm, n, &content) {
+            Some(Picture::Gradient(g)) => return self.fill_with(&g, room),
+            Some(Picture::Address(a)) if super::pictures::is_on(self.vm) => {
+                return self.picture_at(n, room, Some(a.to_string()));
+            }
+            _ => {}
+        }
         match &*tag {
             "svg" => {
                 let mut room = room;
@@ -972,14 +980,26 @@ impl Painter<'_, '_> {
             _ => self.control(id, n, skin, f),
         }
     }
+    fn fill_with(&mut self, g: &read::Gradient, room: Shape) {
+        self.keep_whole(room.rect);
+        self.push(Item::Fill {
+            shape: room,
+            brush: g.brush(room.rect),
+        });
+    }
     /// A picture that styles put before or after an element.
     fn put_there(&mut self, id: Id, skin: &Skin, f: &Frame) {
         let Some(k) = self.d.key(self.vm, id) else {
             return;
         };
-        let address = crate::boxes::picture_in(&get(self.vm, k, P::Content));
-        let Some(address) = address else { return };
+        let content = get(self.vm, k, P::Content);
         let room = f.shape(skin, Area::Content);
+        let Some(address) = crate::boxes::picture_in(&content) else {
+            if let Some(Picture::Gradient(g)) = crate::boxes::shown::picture(&content) {
+                self.fill_with(&g, room);
+            }
+            return;
+        };
         match Of(self.vm).art(&address) {
             Some(Art::Pixels(s)) => self.out().picture(address, s, room.rect, room),
             art => {

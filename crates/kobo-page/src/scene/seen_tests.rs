@@ -1106,7 +1106,7 @@ fn a_shadow_is_not_seen_where_a_box_goes_on_in_another_column() {
 fn a_contained_body_keeps_its_background_to_itself() {
     let of = |style: &str| Seen::of(&format!("<style>{style}</style><p style='height:20px'>"));
     let page = of("body { background: black }");
-    assert_eq!(page.grey(300, 300), 0);
+    assert_eq!(page.grey(250, 150), 0);
     let page = of("body { background: black; contain: paint }");
-    assert_eq!(page.grey(300, 300), 255);
+    assert_eq!(page.grey(250, 150), 255);
 }

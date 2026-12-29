@@ -24,6 +24,7 @@ pub mod remembered;
 pub mod resized;
 pub mod scroll;
 pub mod shapes;
+pub mod shown;
 mod signs;
 pub mod sizes;
 pub mod snap;
@@ -36,6 +37,7 @@ use crate::css::cascade;
 use crate::css::containers;
 use crate::css::matching;
 use crate::page::{page, Page, Part};
+use crate::scene::read::Picture;
 use kobo_dom::{local_name, ns, Change, Data, Dom, LocalName, NodeId, SlotAssignment};
 use kobo_flow::style::Display;
 use kobo_flow::text::Fonts;
@@ -1650,6 +1652,8 @@ impl Work<'_> {
                 let kind = sizes::picture_at(self.vm, &address);
                 return Some((dress, Some(String::new()), kind));
             }
+        } else if let Some(Picture::Gradient(_)) = shown::picture(&dress.content) {
+            return Some((dress, Some(String::new()), sizes::any_size()));
         }
         if counters::is_counted(&dress.content) {
             // It is written once all that is before it is there.
