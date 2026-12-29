@@ -186,12 +186,14 @@ impl Tasks {
     pub fn draw(&mut self) {
         self.draw = true;
     }
-    /// From when on a callback for idle moments may be run.
-    pub fn next_idle(&self) -> Option<Instant> {
+    /// From when on a callback for idle moments may be run, given what time it
+    /// is. Whoever compares the answer with the time has to do so with the same
+    /// one: a clock that is read twice has gone on in between, and nothing
+    /// would ever be due.
+    pub fn next_idle(&self, now: Instant) -> Option<Instant> {
         if self.resting.is_empty() && self.idle.is_empty() {
             return None;
         }
-        let now = self.now();
         let waits = self.rest_ends.filter(|_| self.resting.is_empty());
         Some(waits.map_or(now, |t| t.max(now)))
     }
@@ -530,7 +532,7 @@ pub fn run_idle(vm: &mut Vm) -> Res<bool> {
     let ours = rest::takes(vm);
     let p = page(vm);
     let now = p.tasks.now();
-    if p.tasks.next_idle().is_none_or(|t| t > now) {
+    if p.tasks.next_idle(now).is_none_or(|t| t > now) {
         return Ok(false);
     }
     if p.tasks.rest_ends.is_none_or(|t| t <= now) {

@@ -923,8 +923,9 @@ impl LivePage {
             return Status::Busy;
         }
         let busy = self.page().wire.borrow().busy();
-        let idle = self.page().tasks.next_idle().filter(|_| !busy);
-        if idle.is_some_and(|t| t <= self.now()) {
+        let now = self.now();
+        let idle = self.page().tasks.next_idle(now).filter(|_| !busy);
+        if idle.is_some_and(|t| t <= now) {
             self.long_turn(crate::task::run_idle);
             return Status::Busy;
         }
