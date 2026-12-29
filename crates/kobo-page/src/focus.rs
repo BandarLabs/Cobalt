@@ -988,42 +988,18 @@ pub fn come_into_sight(vm: &mut Vm, n: NodeId) {
     crate::boxes::scroll::into_view(vm, n, [rest; 2], false, crate::boxes::glide::Pace::Auto);
     crate::ui::want_shown(vm, n);
 }
-/// `focus()`, `blur()`, `tabIndex` and `autofocus`, which HTML, SVG and MathML
-/// elements share.
-pub static ATTRS: &[Attr] = &[
-    rw("tabIndex", tab_index_of, |vm, c| {
-        let n = this_element(vm, c)?;
-        let v = c.arg(vm, 0);
-        let i = vm.to_int32(v)?;
-        page(vm)
-            .dom
-            .set_attr(n, local_name!("tabindex"), i.to_string().into());
-        crate::changes::settle(vm)?;
-        Ok(Value::UNDEFINED)
-    }),
-    rw(
-        "autofocus",
-        |vm, c| {
-            let n = this_element(vm, c)?;
-            Ok(Value::bool(
-                page(vm).dom.has_attr(n, &local_name!("autofocus")),
-            ))
-        },
-        |vm, c| {
-            let n = this_element(vm, c)?;
-            let v = c.arg(vm, 0);
-            if vm.truthy(v) {
-                page(vm)
-                    .dom
-                    .set_attr(n, local_name!("autofocus"), Text::new());
-            } else {
-                page(vm).dom.remove_attr(n, &local_name!("autofocus"));
-            }
-            crate::changes::settle(vm)?;
-            Ok(Value::UNDEFINED)
-        },
-    ),
-];
+/// `focus()`, `blur()` and `tabIndex`, which HTML, SVG and MathML elements
+/// share.
+pub static ATTRS: &[Attr] = &[rw("tabIndex", tab_index_of, |vm, c| {
+    let n = this_element(vm, c)?;
+    let v = c.arg(vm, 0);
+    let i = vm.to_int32(v)?;
+    page(vm)
+        .dom
+        .set_attr(n, local_name!("tabindex"), i.to_string().into());
+    crate::changes::settle(vm)?;
+    Ok(Value::UNDEFINED)
+})];
 pub static METHODS: &[Method] = &[
     op("focus", 0, |vm, c| {
         let mut n = this_element(vm, c)?;

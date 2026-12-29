@@ -438,15 +438,18 @@ fn set_outer_html(vm: &mut Vm, c: &Call) -> Res<Value> {
     let v = c.arg(vm, 0);
     let html = Markup::read_or_null(vm, v)?;
     let Some(parent) = page(vm).dom.parent(n) else {
+        comply_text(vm, c.this, html, "Element outerHTML")?;
         return Ok(Value::UNDEFINED);
     };
     let context = match page(vm).dom.node(parent).data {
         Data::Document(_) => {
+            // The page is told of it even though nothing comes of it.
+            comply_text(vm, c.this, html, "Element outerHTML")?;
             return Err(dom_error(
                 vm,
                 "NoModificationAllowedError",
                 "The root element cannot be replaced this way.",
-            ))
+            ));
         }
         Data::Fragment(_) => body_like(vm, parent),
         _ => parent,
@@ -646,12 +649,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
             ));
         }
         let args = c.args(vm);
-        return in_realm_of(vm, doc, |vm| {
-            let key = vm.intern("open");
-            let global = vm.global;
-            let f = vm.get(global, key)?;
-            vm.call(f, global.into(), &args)
-        });
+        return in_realm_of(vm, doc, |vm| crate::window::open_member(vm, "open", &args));
     }
     crate::reader::open(vm, doc)?;
     Ok(c.this)

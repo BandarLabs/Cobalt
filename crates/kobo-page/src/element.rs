@@ -991,7 +991,12 @@ fn insert_adjacent(vm: &mut Vm, c: &Call) -> Res<Value> {
         _ => html = Some(Markup::read(vm, what)?),
     }
     let outside = matches!(&*place, "beforebegin" | "afterend");
+    let sink = "Element insertAdjacentHTML";
     if !outside && !matches!(&*place, "afterbegin" | "beforeend") {
+        // Whether the page allows the markup comes before that.
+        if let Some(html) = html {
+            crate::trusted::comply_text(vm, c.this, html, sink)?;
+        }
         return Err(dom_error(
             vm,
             "SyntaxError",
@@ -1024,7 +1029,7 @@ fn insert_adjacent(vm: &mut Vm, c: &Call) -> Res<Value> {
             {
                 context = crate::parsing::body_like(vm, context);
             }
-            let to = (c.this, "Element insertAdjacentHTML");
+            let to = (c.this, sink);
             crate::parsing::old_fragment(vm, context, html, to, false)?
         }
     };

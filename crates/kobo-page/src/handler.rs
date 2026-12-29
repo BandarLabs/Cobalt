@@ -201,7 +201,11 @@ fn owner(vm: &mut Vm, c: &Call, kind: Atom) -> Res<Option<Obj>> {
         c.this
     };
     let Some(target) = Target::of(vm, this) else {
-        return crate::idl::illegal_this(vm);
+        // Old pages ask for these on objects that have no such thing.
+        return match &*vm.heap.atoms.text(kind) {
+            "mouseenter" | "mouseleave" | "readystatechange" => Ok(None),
+            _ => crate::idl::illegal_this(vm),
+        };
     };
     if let Target::Node(n) = target {
         if passes_on(vm, n, kind) {
