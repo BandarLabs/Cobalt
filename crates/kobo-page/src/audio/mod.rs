@@ -289,6 +289,15 @@ fn tidy(vm: &mut Vm) {
     }
 }
 
+/// What a method answers that gives a promise: the one it has made, or one of
+/// what went wrong. Another promise for the first would ask what it is given
+/// for its `then` once more.
+fn promised(vm: &mut Vm, r: Res<Value>) -> Res<Value> {
+    match r {
+        Ok(p) => Ok(p),
+        r => crate::streams::as_promise(vm, r).map(Value::from),
+    }
+}
 fn not_supported(vm: &mut Vm, why: &str) -> Throw {
     dom_error(vm, "NotSupportedError", why)
 }

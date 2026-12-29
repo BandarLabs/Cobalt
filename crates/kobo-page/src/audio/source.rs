@@ -133,12 +133,13 @@ impl Player {
             // A buffer that came late plays from where it would have begun.
             let late = h.late.unwrap_or(0.0) * at.rate;
             self.place = near(offset.min(len), 1e-6) + late * step;
+            self.heard = late * step.abs();
         }
         let most = self.long.map_or(f64::INFINITY, |l| l * sound.rate);
         let (mut lo, mut hi) = (0.0, len);
         let looped = self.looped && len > 0.0;
-        if looped && self.loop_start >= 0.0 && self.loop_end > 0.0 {
-            let start = self.loop_start * sound.rate;
+        if looped && self.loop_end > 0.0 {
+            let start = self.loop_start.max(0.0) * sound.rate;
             let end = (self.loop_end * sound.rate).min(len);
             if start < end {
                 (lo, hi) = (near(start, 1e-6), near(end, 1e-6));
@@ -167,7 +168,12 @@ impl Player {
             // So many samples can be read in one go.
             let room = (h.to - k) as f64;
             let end = if looped { hi } else { len };
-            let begin = if looped && self.in_loop { lo } else { 0.0 };
+            let begin = match looped {
+                true if self.in_loop => lo,
+                // From behind the loop it goes back as far as its end.
+                true => hi,
+                false => 0.0,
+            };
             let mut n = if step > 0.0 {
                 ((end - self.place) / step).ceil()
             } else if step < 0.0 {

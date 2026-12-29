@@ -262,7 +262,7 @@ impl Graph {
             work: 0,
             panners: 0,
         };
-        g.add(Kind::Destination, 1, 0, Vec::new());
+        g.add(Kind::Destination, 1, 1, Vec::new());
         g.add(Kind::Listener, 0, 0, listener);
         if let Some(d) = g.node_mut(DESTINATION) {
             (d.count, d.mode) = (channels, Mode::Explicit);
@@ -814,7 +814,7 @@ impl Node {
                 4 * count
             }
             Kind::Convolver(c) => {
-                one(&mut |from, out| c.render(from, out));
+                one(&mut |from, out| c.render(from, *fit, out));
                 60 + c.weigh() as u64 / 40_000
             }
             Kind::Compressor(c) => {

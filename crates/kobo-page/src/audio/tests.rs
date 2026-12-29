@@ -105,7 +105,7 @@ fn nothing_is_computed_while_nothing_plays() {
     let mut p = with_speaker(true);
     let script = "window.c = new AudioContext();
         window.all = Array.from({length: 500}, () => new GainNode(c));
-        all.forEach((g, i) => g.connect(all[i + 1] ?? c.destination)); say(c.state)";
+        all.forEach((g, i) => g.connect(all[i + 1] ?? c.destination)); await c.resume(); say(c.state)";
     assert_eq!(heard(&mut p, script), "running");
     assert!(!p.plays_sound());
     // Its page has nothing to do either, but its clock goes on.
@@ -162,25 +162,24 @@ fn a_window_that_was_left_is_silent() {
 #[test]
 fn a_page_that_is_too_much_for_a_device_skips_and_goes_on() {
     let mut p = with_speaker(true);
-    let script = "window.c = new AudioContext(); const room = c.createBuffer(1, 480000, 48000);
-        room.getChannelData(0).fill(0.001);
-        for (let i = 0; i < 200; i++) {
-            const o = new OscillatorNode(c); const r = new ConvolverNode(c, {buffer: room});
-            o.connect(r).connect(c.destination); o.start();
+    let script = "window.c = new AudioContext(); const o = new OscillatorNode(c); o.start();
+        for (let i = 0; i < 3000; i++) {
+            const n = new PannerNode(c, {panningModel: 'HRTF'}); o.connect(n).connect(c.destination);
         }";
     heard(&mut p, script);
     let from = std::time::Instant::now();
     let mut out = vec![0.0; 9600];
     let before: f64 = p.eval("c.currentTime").unwrap().parse().unwrap();
-    for _ in 0..200 {
+    for _ in 0..40 {
         p.pull_sound(RATE, 2, &mut out);
     }
     let to: f64 = p.eval("c.currentTime").unwrap().parse().unwrap();
-    assert!((to - before - 20.0).abs() < 0.1, "{before} {to}");
+    assert!((to - before - 4.0).abs() < 0.1, "{before} {to}");
     let missed = "c.playbackStats ? c.playbackStats.underrunEvents > 0 : 'none'";
     assert_ne!(p.eval(missed).unwrap(), "false");
     assert!(from.elapsed() < Duration::from_secs(120));
 }
+
 
 // ---- What a script can do ----
 
@@ -193,7 +192,16 @@ fn an_offline_context_gives_what_its_graph_makes() {
         c.oncomplete = e => say('event', e.renderedBuffer.length);
         const d = (await c.startRendering()).getChannelData(0);
         say(d[0], d[127], d[128], d[255], c.state)";
-    assert_eq!(heard(&mut p, script), "0 0 0.25 0.25 running; event 256");
+    assert_eq!(heard(&mut p, script), "0 0 0.25 0.25 closed; event 256");
+}
+#[test]
+fn a_page_that_looks_at_what_it_is_given_is_asked_once() {
+    let mut p = open("");
+    let script = "const c = new OfflineAudioContext(1, 128, 8000); let n = 0;
+        Object.defineProperty(AudioBuffer.prototype, 'then', {get() { n++; }});
+        const b = c.startRendering(); await b; say(n);
+        await Promise.all([b]); say(n)";
+    assert_eq!(heard(&mut p, script), "1; 1");
 }
 #[test]
 fn a_context_and_its_nodes_go_when_nobody_has_them() {
@@ -212,7 +220,7 @@ fn a_page_gets_so_many_nodes_and_connections_and_no_more() {
         say(name(() => { for (const a of all) for (const b of all) a.connect(b); }));
         await c.startRendering(); say('alive')";
     let got = heard(&mut p, script);
-    assert_eq!(got, "NotSupportedError true; NotSupportedError; alive");
+    assert_eq!(got, "RangeError true; RangeError; alive");
 }
 #[test]
 fn a_page_gets_so_many_contexts_and_no_more() {
@@ -231,14 +239,14 @@ fn sound_cannot_take_all_the_memory_there_is() {
             b.getChannelData(0)[0] = i; const s = new AudioBufferSourceNode(c, {buffer: b});
             s.start(); all.push(s);
         } }));
-        say(name(() => c.createBuffer(32, 2 ** 31, 48000)));
-        say(name(() => new OfflineAudioContext(32, 2 ** 30, 48000)) != 'fine');
+        say(name(() => c.createBuffer(32, 2 ** 31, 48000).getChannelData(0)));
+        say(await late(new OfflineAudioContext(32, 2 ** 30, 48000).startRendering()));
         const d = Array.from({length: 2000}, () => new DelayNode(c, {maxDelayTime: 179}));
         const n = new ConstantSourceNode(c, {channelCount: 2}); n.start();
         d.forEach(d => { d.delayTime.value = 170; n.connect(d).connect(c.destination); });
         await c.startRendering(); say('alive')";
     let got = heard(&mut p, script);
-    assert_eq!(got, "RangeError; RangeError; true; alive");
+    assert_eq!(got, "RangeError; RangeError; RangeError; alive");
 }
 #[test]
 fn files_of_plain_waves_are_read_and_others_by_the_program() {
@@ -309,6 +317,8 @@ fn a_script_that_fails_is_silent_and_its_node_is_told() {
     assert_eq!(play(&mut p, 4800), 0.25);
     p.eval("n.port.postMessage(-1)").unwrap();
     p.run(Duration::from_secs(1));
+    // A part of a block was there already.
+    play(&mut p, 480);
     assert_eq!(play(&mut p, 4800), 0.0);
     assert_eq!(
         p.eval("log.join()").unwrap(),
@@ -342,4 +352,23 @@ fn a_script_that_never_ends_is_ended_with_the_page_s_scripts() {
     let mut out = vec![1.0; 9600];
     assert!(!p.pull_sound(RATE, 2, &mut out));
     assert!(out.iter().all(|v| *v == 0.0));
+}
+#[test]
+fn a_context_does_what_it_is_told_in_that_order() {
+    let mut p = with_speaker(true);
+    let script = "const c = new AudioContext(); c.onstatechange = () => say(c.state);
+        const all = [c.resume(), c.suspend(), c.resume(), c.close()];
+        await Promise.all(all); await new Promise(r => setTimeout(r)); say('over');
+        say(c.destination.numberOfOutputs, name(() => c.createGain()));
+        const s = c.playbackStats; say(!s || s.totalDuration === s.totalDuration)";
+    let got = heard(&mut p, script);
+    assert!(got.contains("closed; over; 1 fine; true"), "{got}");
+}
+#[test]
+fn a_parameter_shows_no_value_that_it_cannot_have() {
+    let mut p = open("");
+    let script = "const c = new OfflineAudioContext(1, 128, 8000);
+        const d = c.createDelay(2).delayTime; d.value = -1; const low = d.value; d.value = 9;
+        say(low, d.value); const f = c.createBiquadFilter().frequency; f.value = 1e6; say(f.value)";
+    assert_eq!(heard(&mut p, script), "0 2; 4000");
 }

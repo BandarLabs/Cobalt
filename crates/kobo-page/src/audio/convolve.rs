@@ -5,7 +5,7 @@
 //! ones near the beginning and in large ones further on: a long answer costs
 //! little more than a short one that way.
 
-use super::block::Block;
+use super::block::{Block, Fit};
 use super::fft::{Fft, Parts};
 use super::source::Sound;
 use std::rc::Rc;
@@ -208,7 +208,7 @@ impl Convolver {
     pub fn rings(&self) -> bool {
         self.count > 0
     }
-    pub fn render(&mut self, from: &Block, out: &mut Block) {
+    pub fn render(&mut self, from: &Block, fit: Fit, out: &mut Block) {
         if self.kernels.is_empty() {
             return match from.active {
                 true => out.be_silent(1),
@@ -218,7 +218,8 @@ impl Convolver {
         let answers = self.kernels.len();
         let need = from.count().min(2);
         if from.active && need > self.count {
-            // What one channel has left behind is heard from both.
+            // What one channel has left behind is heard from both, if it stood
+            // for both.
             let old = std::mem::take(&mut self.lines);
             // From which channel, by which kernel.
             let ways: &[(usize, usize)] = match (need, answers) {
@@ -228,9 +229,10 @@ impl Convolver {
                 (_, 2) => &[(0, 0), (1, 1)],
                 _ => &[(0, 0), (0, 1), (1, 2), (1, 3)],
             };
-            for &(_, k) in ways {
+            for &(from, k) in ways {
                 let same = |l: &&Line| Rc::ptr_eq(&l.kernel, &self.kernels[k]);
-                let line = old.iter().find(same).cloned();
+                let is_new = fit == Fit::Discrete && from > 0 && answers != 2;
+                let line = old.iter().find(same).filter(|_| !is_new).cloned();
                 let line = line.unwrap_or_else(|| Line::new(self.kernels[k].clone()));
                 self.lines.push(line);
             }
@@ -248,8 +250,11 @@ impl Convolver {
                 true => (i / 2, i % 2),
                 false => (if self.count == 1 { 0 } else { i }, i),
             };
-            // One channel stands for both.
-            let input = input.min(from.count() - 1);
+            // One channel stands for both, or nothing comes in from the other.
+            let input = match fit {
+                Fit::Speakers => input.min(from.count() - 1),
+                Fit::Discrete => input,
+            };
             let input = match from.silent {
                 true => &[][..],
                 false => from.channel(input),

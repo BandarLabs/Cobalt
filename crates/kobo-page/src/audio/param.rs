@@ -78,6 +78,21 @@ pub struct Param {
     len: usize,
 }
 
+/// The first frame whose time is not before this one, to the last digit.
+fn first_from(time: f64, rate: f64) -> u64 {
+    let f = (time * rate).ceil();
+    if f <= 0.0 {
+        return u64::from(time > 0.0);
+    }
+    if f >= 9e15 {
+        return u64::MAX;
+    }
+    match (f - 1.0) / rate >= time {
+        true => f as u64 - 1,
+        false if f / rate < time => f as u64 + 1,
+        false => f as u64,
+    }
+}
 /// The first frame that is not before a time.
 pub fn frame_at(time: f64, rate: f64) -> u64 {
     let f = time * rate;
@@ -142,11 +157,11 @@ impl Param {
     pub fn shown(&mut self, frame: u64, block: usize, rate: f64) -> f32 {
         if let Some((v, at)) = self.written {
             if at == frame {
-                return v;
+                return v.clamp(self.spec.min, self.spec.max);
             }
         }
         let last = frame.saturating_sub(block as u64);
-        self.at(last as f64 / rate) as f32
+        (self.at(last as f64 / rate) as f32).clamp(self.spec.min, self.spec.max)
     }
     /// The value before anything is added to it and before its limits.
     pub fn at(&mut self, time: f64) -> f64 {
@@ -257,14 +272,17 @@ impl Param {
                 _ => {}
             }
         }
-        let same = |a: &What| std::mem::discriminant(a) == std::mem::discriminant(&what);
-        let old = (0..at)
-            .rev()
-            .take_while(|&i| self.events[i].time == time)
-            .find(|&i| same(&self.events[i].what));
-        match old {
-            Some(i) => self.events[i] = event(time, what),
-            None => self.events.insert(at, event(time, what)),
+        // Of several at one time each counts for what is before or after them:
+        // a ramp goes to the first, and it goes on from the last. Those that are
+        // set in between do not, and a page may do so again and again.
+        let is_set = |i: Option<usize>| {
+            let e = i.and_then(|i| self.events.get(i));
+            e.is_some_and(|e| e.time == time && matches!(e.what, What::Set(_)))
+        };
+        let is_between = is_set(at.checked_sub(1)) && is_set(at.checked_sub(2));
+        match matches!(what, What::Set(_)) && is_between {
+            true => self.events[at - 1] = event(time, what),
+            false => self.events.insert(at, event(time, what)),
         }
         self.stale = true;
         Ok(())
@@ -305,6 +323,8 @@ impl Param {
                     self.events.push_back(event(time, What::Set(v as f32)));
                     keep += 1;
                 }
+                // One that was about to begin does not.
+                What::Curve { .. } if time <= since => keep -= 1,
                 What::Curve { long, held, .. } if time < since + *long => {
                     *held = Some(time - since);
                 }
@@ -378,7 +398,7 @@ impl Param {
         while k < frames {
             // Up to the next event nothing changes in how it goes.
             let until =
-                |t: f64| frame_at(t, rate).saturating_sub(first).min(frames as u64) as usize;
+                |t: f64| first_from(t, rate).saturating_sub(first).min(frames as u64) as usize;
             let next = self.events.get(i);
             let mut end = next.map_or(frames, |e| until(e.time));
             if end <= k {
@@ -484,7 +504,12 @@ fn on_ramp(e: &Event, time: f64) -> f64 {
         1.0
     };
     match e.what {
-        What::Line(to) => from + (f64::from(to) - from) * part,
+        // In the precision of a sample, so that a ramp is the same as one that
+        // begins at zero and is added to something.
+        What::Line(to) => {
+            let way = (f64::from(to) - from) * part;
+            f64::from((from + f64::from(way as f32)) as f32)
+        }
         What::Exp(to) => {
             let to = f64::from(to);
             // It cannot get past zero, so it waits for its end.

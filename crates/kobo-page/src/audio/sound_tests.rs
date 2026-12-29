@@ -216,7 +216,7 @@ fn a_room_answers_as_if_every_sample_had_been_added_one_by_one() {
     for part in x.chunks_exact(BLOCK) {
         from.open(1);
         from.channel_mut(0).copy_from_slice(part);
-        c.render(&from, &mut out);
+        c.render(&from, Fit::Speakers, &mut out);
         heard.extend_from_slice(out.channel(0));
     }
     for i in (0..x.len()).step_by(97) {
@@ -232,12 +232,12 @@ fn a_room_is_heard_after_its_source_and_then_no_more() {
     let (mut from, mut out) = (Block::new(BLOCK), Block::new(BLOCK));
     from.begin(1);
     from.channel_mut(0)[0] = 1.0;
-    c.render(&from, &mut out);
+    c.render(&from, Fit::Speakers, &mut out);
     let mut sum: f32 = out.channel(0).iter().sum();
     from.rest();
     let mut blocks = 0;
     while c.rings() {
-        c.render(&from, &mut out);
+        c.render(&from, Fit::Speakers, &mut out);
         sum += out.channel(0).iter().sum::<f32>();
         blocks += 1;
     }
@@ -384,4 +384,82 @@ fn a_sound_keeps_its_pitch_at_another_rate() {
             assert!(at < 1.0 || (one[0] - want).abs() < 0.02, "{from} {i}");
         }
     }
+}
+
+fn start(g: &mut Graph, id: u32, set: impl Fn(&mut Player), step: f32) {
+    let n = g.node_mut(id).unwrap();
+    n.params[0] = knob(step);
+    if let Kind::Buffer(p) = &mut n.kind {
+        set(p);
+    }
+}
+#[test]
+fn a_loop_that_is_played_backwards_is_entered_from_behind() {
+    let of = |first: f64, last: f64, start_at: f64| {
+        let mut g = graph();
+        let p = player(&mut g, sound(&[1.0, 2.0, 3.0, 4.0]));
+        let set = |p: &mut Player| {
+            (p.looped, p.offset) = (true, start_at / RATE);
+            (p.loop_start, p.loop_end) = (first / RATE, last / RATE);
+        };
+        start(&mut g, p, set, -1.0);
+        wire(&mut g, p, DESTINATION);
+        render(&mut g, 1)[..8].to_vec()
+    };
+    assert_eq!(of(1.0, 3.0, 3.0), [4.0, 3.0, 2.0, 3.0, 2.0, 3.0, 2.0, 3.0]);
+    // One that begins before the sound does begins with it.
+    assert_eq!(of(-1.0, 2.0, 3.0), [4.0, 3.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0]);
+}
+#[test]
+fn a_ramp_goes_to_the_first_value_of_a_time_and_on_from_the_last() {
+    let mut p = knob(0.0);
+    let mut add = |frame: f64, what: What| assert!(p.add(frame / RATE, what, 0, RATE).is_ok());
+    add(0.0, What::Set(0.0));
+    add(64.0, What::Line(1.0));
+    for v in 0..1000 {
+        add(64.0, What::Set(v as f32));
+    }
+    add(64.0, What::Set(3.0));
+    add(128.0, What::Line(4.0));
+    p.render(0, RATE, None);
+    let all = p.values();
+    assert!((all[32] - 0.5).abs() < 1e-4 && (all[63] - 0.984).abs() < 1e-3);
+    assert!((all[64] - 3.0).abs() < 1e-4 && (all[96] - 3.5).abs() < 1e-4);
+    assert!(p.weigh() < 4000, "{}", p.weigh());
+}
+#[test]
+fn a_room_hears_two_channels_apart_when_they_are_no_loudspeakers() {
+    let of = |fit: Fit| {
+        let mut c = Convolver::default();
+        let mut room = vec![0.0; 300];
+        (room[0], room[299]) = (1.0, 1.0);
+        c.set(Some(&sound(&room)));
+        let (mut from, mut out) = (Block::new(BLOCK), Block::new(BLOCK));
+        from.begin(1);
+        from.channel_mut(0)[0] = 1.0;
+        c.render(&from, fit, &mut out);
+        from.be_silent(2);
+        c.render(&from, fit, &mut out);
+        c.render(&from, fit, &mut out);
+        [0, 1].map(|i| (out.channel(i)[299 - 256] * 100.0).round() / 100.0)
+    };
+    assert_eq!(of(Fit::Speakers), [1.0, 1.0]);
+    assert_eq!(of(Fit::Discrete), [1.0, 0.0]);
+}
+#[test]
+fn a_wave_keeps_the_last_of_its_partials() {
+    let mut imag = vec![0.0; 100];
+    imag[99] = 1.0;
+    let w = wave::Wave::new(vec![0.0; 100], imag, false);
+    let mut g = graph();
+    let mut t = wave::Player::default();
+    t.tone = wave::Tone::Wave(Rc::new(w));
+    let id = g.add(Kind::Tone(Box::new(t)), 0, 1, vec![knob(10.0), knob(0.0)]);
+    let id = id.unwrap();
+    g.node_mut(id).unwrap().span.start = Some(0.0);
+    wire(&mut g, id, DESTINATION);
+    let loud = render(&mut g, 4)
+        .iter()
+        .fold(0.0_f32, |a, v| a.max(v.abs()));
+    assert!((loud - 1.0).abs() < 0.01, "{loud}");
 }

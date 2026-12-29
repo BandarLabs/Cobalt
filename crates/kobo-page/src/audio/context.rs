@@ -5,7 +5,7 @@ use super::node::{self, Tag};
 use super::offline::{self, Offline};
 use super::param::Param;
 use super::play::{self, Live};
-use super::{audio, bad_state, buffer, ctx, dom_error, not_supported, Ctx, State};
+use super::{audio, bad_state, buffer, ctx, dom_error, not_supported, promised, Ctx, State};
 use crate::conv;
 use crate::event::EVENT_TARGET;
 use crate::handler::on;
@@ -13,7 +13,7 @@ use crate::idl::{
     construct, illegal_this, members, need, new_object, op, ro, Interface, Method, INTERFACE,
 };
 use crate::page::page;
-use crate::streams::{as_promise, host_data};
+use crate::streams::host_data;
 use crate::task;
 use kobo_js::{Call, Obj, Res, Value, Vm};
 
@@ -224,7 +224,7 @@ static BASE: Interface = Interface {
         }),
         op("decodeAudioData", 1, |vm, c| {
             let r = super::decode::start(vm, c);
-            as_promise(vm, r).map(Value::from)
+            promised(vm, r)
         }),
     ],
     ..INTERFACE
@@ -377,7 +377,11 @@ static CONTEXT: Interface = Interface {
                 c,
                 |h| &mut h.stats,
                 |vm, id, context| {
-                    let s = Stats { id, context };
+                    let s = Stats {
+                        id,
+                        context,
+                        seen: None,
+                    };
                     new_object(vm, &STATS, s)
                 },
             )
@@ -400,15 +404,15 @@ static CONTEXT: Interface = Interface {
         }),
         op("resume", 0, |vm, c| {
             let r = resume(vm, c);
-            as_promise(vm, r).map(Value::from)
+            promised(vm, r)
         }),
         op("suspend", 0, |vm, c| {
             let r = suspend(vm, c);
-            as_promise(vm, r).map(Value::from)
+            promised(vm, r)
         }),
         op("close", 0, |vm, c| {
             let r = close(vm, c);
-            as_promise(vm, r).map(Value::from)
+            promised(vm, r)
         }),
         op("createMediaElementSource", 1, |vm, c| {
             let (_, o) = of_kind(vm, c, false)?;
@@ -473,6 +477,8 @@ fn close(vm: &mut Vm, c: &Call) -> Res<Value> {
 struct Stats {
     id: u32,
     context: Obj,
+    /// What was read first, which is so until the script is done.
+    seen: Option<[f64; 6]>,
 }
 host_data!(Stats, |s, m| {
     m.object(s.context);
@@ -509,17 +515,32 @@ static STATS: Interface = Interface {
     ],
     ..INTERFACE
 };
+fn forget(vm: &mut Vm, stats: Value) -> Res<()> {
+    if let Some(s) = vm.host_data_mut::<Stats>(stats) {
+        s.seen = None;
+    }
+    Ok(())
+}
 fn stats(vm: &mut Vm, c: &Call) -> Res<[Value; 6]> {
     let Some(s) = vm.host_data::<Stats>(c.this) else {
         return illegal_this(vm);
     };
+    if let Some(all) = s.seen {
+        return Ok(all.map(Value::num));
+    }
     let id = s.id;
-    let now = play::clock(vm, id)?;
-    let c = ctx(vm, id)?;
-    let (time, rate) = (c.time(now), c.rate);
-    let (missed, times) = (c.live.skipped as f64 / rate, c.live.skips);
+    // This is not the time of the page, which stands still all through a task.
+    let r = ctx(vm, id)?.realm;
+    let now = vm.in_realm(r, |vm| page(vm).time());
+    let own = ctx(vm, id)?;
+    let (time, rate) = (own.time(now), own.rate);
+    let (missed, times) = (own.live.skipped as f64 / rate, own.live.skips);
     let delay = if time > 0.0 { play::delay(vm) } else { 0.0 };
     let all = [missed, f64::from(times), time, delay, delay, delay];
+    if let Some(s) = vm.host_data_mut::<Stats>(c.this) {
+        s.seen = Some(all);
+    }
+    task::microtask(vm, forget, c.this);
     Ok(all.map(Value::num))
 }
 fn stat(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -637,7 +658,7 @@ static OFFLINE: Interface = Interface {
                 };
                 offline::start(vm, id, n)
             });
-            as_promise(vm, r).map(Value::from)
+            promised(vm, r)
         }),
         op("suspend", 1, |vm, c| {
             let r = of_kind(vm, c, true).and_then(|(id, _)| {
@@ -647,21 +668,21 @@ static OFFLINE: Interface = Interface {
                 is_open(vm, id)?;
                 offline::suspend(vm, id, t)
             });
-            as_promise(vm, r).map(Value::from)
+            promised(vm, r)
         }),
         op("resume", 0, |vm, c| {
             let r = of_kind(vm, c, true).and_then(|(id, _)| {
                 is_open(vm, id)?;
                 offline::resume(vm, id)
             });
-            as_promise(vm, r).map(Value::from)
+            promised(vm, r)
         }),
         op("close", 0, |vm, c| {
             let r = of_kind(vm, c, true).and_then(|(id, _)| {
                 is_open(vm, id)?;
                 offline::close(vm, id)
             });
-            as_promise(vm, r).map(Value::from)
+            promised(vm, r)
         }),
     ],
     ..INTERFACE
@@ -735,7 +756,7 @@ pub(super) fn install(vm: &mut Vm) {
     });
     let set = op("setSinkId", 1, |vm, c| {
         let r = set_sink(vm, c);
-        as_promise(vm, r).map(Value::from)
+        promised(vm, r)
     });
     members(vm, own, &[sink, on("onsinkchange")], &[set]);
 }

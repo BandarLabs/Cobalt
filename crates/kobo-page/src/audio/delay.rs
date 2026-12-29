@@ -124,6 +124,12 @@ impl Delay {
         if !fed && self.quiet as f64 > shortest + at.frames as f64 {
             return out.rest();
         }
+        // Until the first of it comes out nothing tells how many channels it has.
+        let nearest = time.each().take(at.frames).map(long);
+        let nearest = nearest.fold(f64::INFINITY, f64::min);
+        if ((first + at.frames as i64 - 1) as f64) < nearest.floor() {
+            return out.be_silent(1);
+        }
         out.open(self.lines.len());
         let mask = size - 1;
         let oldest = (self.at as i64 - size as i64).max(0);

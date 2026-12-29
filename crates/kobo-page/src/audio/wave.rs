@@ -88,7 +88,7 @@ impl Wave {
         let room = room.min(self.partials());
         // High tones have few, and each of those counts. Of many a few may be
         // missing that nobody can hear.
-        let n = if room <= 32 {
+        let n = if room <= 32 || room == self.partials() {
             room
         } else {
             let step = 1 << (usize::BITS - room.leading_zeros() - 5);

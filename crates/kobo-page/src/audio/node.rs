@@ -767,7 +767,7 @@ pub(super) fn create_script(vm: &mut Vm, context: Obj, args: [Option<u32>; 3]) -
         return Err(dom_error(vm, "IndexSizeError", why));
     }
     let size = match size {
-        0 => 1024_usize.max(block.next_power_of_two()),
+        0 => 2048_usize.max(block.next_power_of_two()),
         n => n as usize,
     };
     if size % block != 0 {

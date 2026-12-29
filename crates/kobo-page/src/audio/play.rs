@@ -163,7 +163,9 @@ pub(super) fn clock(vm: &mut Vm, id: u32) -> Res<f64> {
 pub(super) fn start(vm: &mut Vm, o: Value) -> Res<()> {
     let id = super::context::id_of(vm, o)?;
     let c = ctx(vm, id)?;
-    if c.ended || c.live.by_script {
+    // One that was to run and then to stop does the one after the other.
+    // Told to close, it still does first what it was told before.
+    if c.state == State::Closed || (c.live.by_script && c.live.wanted.is_empty()) {
         return Ok(());
     }
     for p in std::mem::take(&mut c.live.wanted) {
@@ -175,7 +177,7 @@ pub(super) fn suspend(vm: &mut Vm, o: Value) -> Res<()> {
     let id = super::context::id_of(vm, o)?;
     let c = ctx(vm, id)?;
     let (all, stays) = (std::mem::take(&mut c.live.waits), c.live.by_script);
-    let is_over = c.ended;
+    let is_over = c.state == State::Closed;
     for p in all {
         vm.resolve_promise(p, Value::UNDEFINED);
     }
