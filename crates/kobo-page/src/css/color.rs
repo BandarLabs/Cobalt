@@ -825,7 +825,7 @@ fn from_other(name: &str, mut cur: Cur) -> Option<Color> {
             t.t = Token::Ident(format!("{PART}{p}").into());
         }
     }
-    let rest = super::grammar::plain(&rest).replace(PART, "");
+    let rest = super::grammar::plain(&rest);
     Some(Color::From(name, Box::new(base), rest))
 }
 /// The names of the parts are replaced by what the color has there, and then
@@ -1608,7 +1608,7 @@ mod tests {
         }
         assert_eq!(
             shown("RGB(from Red r g calc(b*2) / alpha)"),
-            "rgb(from red r g calc(b*2) / alpha)"
+            "rgb(from red r g calc(2 * b) / alpha)"
         );
     }
 

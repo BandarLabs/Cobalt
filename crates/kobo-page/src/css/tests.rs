@@ -639,3 +639,145 @@ fn a_held_transition_of_a_variable_is_where_it_is_held() {
         [all.length, before, a.currentTime, cs.getPropertyValue('--n')].join()";
     assert_eq!(says("<p id=t></p>", look), "1,150,0,150");
 }
+#[test]
+fn a_sum_too_large_for_a_whole_number_is_the_largest_there_is() {
+    let look = "t.style.zIndex = 'calc(999999999999)'; cs.zIndex";
+    all_say("<p id=t style='position: relative'></p>", &[(look, "2147483647")]);
+}
+#[test]
+fn how_far_a_box_is_from_its_sides_is_told_in_pixels() {
+    let page = "<div style='position: relative; width: 200px; height: 100px'>
+        <p id=t style='margin: 0; width: 50px; height: 20px'></p></div>";
+    for (style, want) in [
+        ("position: absolute; left: 10%; top: 5px", "20px 130px 5px 75px"),
+        ("position: absolute; right: 25%", "100px 50px 0px 80px"),
+        ("position: relative; left: 10%", "20px -20px 0px 0px"),
+        ("position: static; left: 10%", "10% auto auto auto"),
+    ] {
+        let look = format!(
+            "t.style.cssText += '{style}'; [cs.left, cs.right, cs.top, cs.bottom].join(' ')"
+        );
+        assert_eq!(says(page, &look), want, "{style}");
+    }
+}
+#[test]
+fn a_style_of_counters_refuses_what_does_not_go_together() {
+    let page = "<style>@counter-style a { system: cyclic; symbols: x y; range: 5 1, 2 3 }
+        @counter-style b { system: fixed; symbols: x; range: 1 5, infinite 0 }</style>";
+    let rule = |i: usize| format!("document.styleSheets[0].cssRules[{i}].range");
+    all_say(
+        page,
+        &[(&rule(0), ""), (&rule(1), "1 5, infinite 0")],
+    );
+}
+#[test]
+fn a_question_for_elements_knows_where_it_was_asked() {
+    let page = "<div id=t><i><b></b></i><b></b></div><b></b>";
+    all_say(
+        page,
+        &[
+            ("t.querySelectorAll('& > b').length", "1"),
+            ("t.matches('&') + ' ' + t.matches('& &')", "true false"),
+            (
+                "const r = t.attachShadow({mode: 'open'}); r.innerHTML = '<u><slot></slot></u>';
+                 [r.querySelectorAll(':host u').length, r.querySelectorAll('::slotted(b)').length,
+                  document.querySelectorAll(':host').length].join()",
+                "1,0,0",
+            ),
+        ],
+    );
+}
+#[test]
+fn a_rule_that_looks_for_the_one_around_it_finds_it_further_in() {
+    let page = "<style>.a .b { .t:has(&) { color: red } .t:has(> &) { width: 1px } }</style>
+        <div class=a><div id=t class=t><i class=b></i></div></div>";
+    all_say(page, &[("cs.color + cs.width", "rgb(255, 0, 0)1px")]);
+}
+#[test]
+fn a_style_holds_only_rules_that_make_sense_in_it() {
+    let page = "<style>p { @layer a, b; @page { margin: 0 } color: red }</style><p id=t></p>";
+    let rule = "document.styleSheets[0].cssRules[0]";
+    let insert = |text: &str| format!("error(() => {rule}.insertRule('{text}', 0))");
+    all_say(
+        page,
+        &[
+            (&format!("{rule}.cssRules.length + cs.color"), "0rgb(255, 0, 0)"),
+            (&insert("@page { }"), "HierarchyRequestError"),
+            (&insert("@keyframes a { }"), "HierarchyRequestError"),
+            (&insert("@media all { }"), "none"),
+        ],
+    );
+}
+#[test]
+fn what_is_in_a_slot_moves_by_the_keyframes_around_the_slot() {
+    let look = "const r = t.attachShadow({mode: 'open'});
+        r.innerHTML = '<style>@keyframes in { from, to { opacity: 0.5 } }'
+            + '::slotted(i) { animation: in 9s }</style><slot></slot>';
+        getComputedStyle(t.firstChild).opacity";
+    all_say("<p id=t><i></i></p>", &[(look, "0.5")]);
+}
+#[test]
+fn a_keyframe_says_how_it_joins_what_is_there() {
+    let page = "<style>@keyframes in { from, to { left: 10px; animation-composition: add } }
+        #t { left: 5px; animation: in 9s }</style><p id=t></p>";
+    all_say(page, &[("cs.left", "15px")]);
+}
+#[test]
+fn colors_keep_what_is_missing_and_the_sums_they_are_told_in() {
+    let set = |value: &str| format!("t.style.color = '{value}'; t.style.color");
+    for (value, want) in [
+        ("hsl(none 50% 50%)", "hsl(none 50% 50%)"),
+        ("hsl(120 100% 50%)", "rgb(0, 255, 0)"),
+        ("lab(calc(50 * 2) 0 0)", "lab(calc(100) 0 0)"),
+        ("rgb(calc(1 + 1) 2 3)", "rgb(2, 2, 3)"),
+        ("color(xyz 0 0 0)", "color(xyz-d65 0 0 0)"),
+        ("rgb(1 2)", ""),
+    ] {
+        assert_eq!(says("<p id=t></p>", &set(value)), want, "{value}");
+    }
+    let computed = |value: &str| format!("t.style.color = '{value}'; cs.color");
+    for (value, want) in [
+        ("lab(calc(50 * 2) 0 0)", "lab(100 0 0)"),
+        ("rgb(from red calc(r / 5) g b)", "color(srgb 0.2 0 0)"),
+        ("color-mix(in srgb, red 0%, red 0%)", "color(srgb 1 0 0 / 0)"),
+        (
+            "rgb(calc(50% + sign(1em - 10px) * 10%), 0%, 0%)",
+            "rgb(153, 0, 0)",
+        ),
+    ] {
+        assert_eq!(says("<p id=t></p>", &computed(value)), want, "{value}");
+    }
+}
+/// The program of a reader has a few megabytes of stack, and lines of a debug
+/// build on a machine with long addresses take several times what they take
+/// there.
+#[test]
+fn rules_as_deep_in_each_other_as_they_may_be_need_less_than_a_megabyte() {
+    let run = || {
+        let many = 100;
+        for (open, class) in [
+            ("@scope (.a) {", "a"),
+            (".a & {", "a"),
+            (":is(&, .b) & {", "a"),
+            ("@media all { @supports (color: red) {", "a"),
+            ("@container (width > 1px) {", "a"),
+        ] {
+            let many = many / open.matches('{').count();
+            let shut = "}".repeat(open.matches('{').count());
+            // The last of them is the rule for the element itself.
+            let sheet = open.repeat(many - 1) + "#t { color: red }" + &shut.repeat(many - 1);
+            let page = format!(
+                "<style>div {{ container-type: inline-size }} {sheet}</style>{}<i id=t></i>",
+                format!("<div class={class}>").repeat(many)
+            );
+            let look = "const r = document.styleSheets[0].cssRules, l = r[r.length - 1];
+                let n = 0; for (let x = l; x; x = x.cssRules && x.cssRules[0]) n++;
+                n + ',' + (l.cssText.length > 500) + ',' + (cs.color !== '')";
+            let want = format!("{},true,true", (many - 1) * shut.len() + 1);
+            assert_eq!(says(&page, look), want, "{open}");
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(1000 << 10);
+    let done = thread.spawn(run).expect("it starts").join();
+    done.expect("it ends");
+}

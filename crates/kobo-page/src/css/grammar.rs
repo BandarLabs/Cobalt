@@ -1062,6 +1062,8 @@ pub fn plain(toks: &[Tok]) -> String {
 }
 fn write_token(out: &mut String, t: &Token) {
     match t {
+        // The part of a color goes back to the name that a page gave it.
+        Token::Ident(s) if s.starts_with(value::PART) => out.push_str(&s[1..]),
         Token::Ident(s) => write_ident(out, s),
         Token::Function(s) => {
             write_ident(out, s);

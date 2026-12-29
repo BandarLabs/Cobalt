@@ -163,7 +163,12 @@ fn time_of(
         return crate::animation::time_of(vm, o);
     }
     let since = held.unwrap_or(moment(vm) - began);
-    Some(since + a.delay)
+    Some(whole_steps(since + a.delay))
+}
+/// Times on a clock leave tiny rests behind when they are taken from each
+/// other, and one that is a hair before its beginning would not have begun.
+pub fn whole_steps(time: f64) -> f64 {
+    (time * 1e6).round() / 1e6
 }
 /// The animations that the styles of an element name, in their order.
 fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {

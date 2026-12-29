@@ -1041,7 +1041,8 @@ fn end_of(vm: &mut Vm, a: Value) -> f64 {
 fn current(vm: &mut Vm, a: Value) -> Option<f64> {
     let time = moment(vm);
     let a = vm.host_data::<Animation>(a)?;
-    a.held.or_else(|| Some((time - a.start?) * a.rate))
+    let on = a.held.or_else(|| Some((time - a.start?) * a.rate));
+    on.map(crate::css::moving::whole_steps)
 }
 fn state(vm: &mut Vm, a: Value) -> &'static str {
     let Some(time) = current(vm, a) else {

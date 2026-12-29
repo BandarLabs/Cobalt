@@ -110,7 +110,11 @@ pub fn number(n: f64) -> String {
     if n.is_infinite() {
         return if n > 0.0 { "infinity" } else { "-infinity" }.into();
     }
-    let r = (n * 1e6).round() / 1e6;
+    // One that is larger has no such small parts, and would only lose of its own.
+    let r = match n.abs() < 1e9 {
+        true => (n * 1e6).round() / 1e6,
+        false => n,
+    };
     if r == 0.0 {
         return "0".into();
     }

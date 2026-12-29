@@ -231,6 +231,9 @@ pub struct Selector {
     /// compound the parts are as written.
     pub parts: Vec<Part>,
     specificity: u32,
+    /// How many parts there are, those of lists within it counted as often as
+    /// somebody comes by them.
+    size: u32,
     /// In a list that forgives, one that made no sense, as it was written.
     invalid: Option<Rc<str>>,
 }
@@ -245,6 +248,10 @@ impl SelectorList {
     }
 }
 
+/// A selector with more parts than this finds nothing. Rules in one another that
+/// name the one around them twice have twice as many with each level, so a few
+/// lines would keep a page busy forever.
+const MOST_PARTS: u32 = 1 << 16;
 const ID: u32 = 1 << 20;
 const CLASS: u32 = 1 << 10;
 const TYPE: u32 = 1;
@@ -277,6 +284,10 @@ impl Selector {
         })
     }
     fn weigh(&mut self) {
+        self.size = self.parts.iter().fold(0, |sum, p| {
+            let within = p.lists().map_or(0, SelectorList::size);
+            sum.saturating_add(within).saturating_add(1)
+        });
         self.specificity = self.parts.iter().fold(0, |sum, p| {
             let more = match p {
                 Part::Id(_) => ID,
@@ -317,6 +328,10 @@ impl Part {
     }
 }
 impl SelectorList {
+    fn size(&self) -> u32 {
+        let all = self.all.iter().map(|s| s.size);
+        all.fold(0, u32::saturating_add)
+    }
     pub fn specificity(&self) -> u32 {
         self.all.iter().map(|s| s.specificity).max().unwrap_or(0)
     }
@@ -408,10 +423,14 @@ impl SelectorList {
             });
             let mut out = Selector {
                 parts: parts.collect(),
-                specificity: 0,
                 invalid: s.invalid.clone(),
+                ..Selector::default()
             };
             out.weigh();
+            if out.size > MOST_PARTS {
+                out.parts = vec![Part::Never("")];
+                out.weigh();
+            }
             out
         });
         SelectorList { all: all.collect() }
@@ -2753,6 +2772,21 @@ mod tests {
         );
         assert_eq!(ids(&html, "li:nth-child(20 of .e)"), "l40");
         assert_eq!(ids(&html, "li:nth-child(-n + 2 of .o)"), "l1 l3");
+    }
+
+    #[test]
+    fn a_selector_that_doubles_with_every_rule_around_it_ends_somewhere() {
+        let read = |s: &str| parse_nested(s, &Names::default()).expect("good");
+        let mut all = Rc::new(parse("a", &Names::default()).expect("good"));
+        for _ in 0..100 {
+            all = Rc::new(read(":is(&, .b) &").nested_in(Some(&all)));
+        }
+        assert!(all.uses(&|p| matches!(p, Part::Never(_))));
+        let mut all = Rc::new(parse("a", &Names::default()).expect("good"));
+        for _ in 0..100 {
+            all = Rc::new(read(".b &").nested_in(Some(&all)));
+        }
+        assert!(!all.uses(&|p| matches!(p, Part::Never(_))));
     }
 
     #[test]
