@@ -637,9 +637,58 @@ fn settle_capture(vm: &mut Vm, id: i32) -> Res<()> {
     }
     Ok(())
 }
+/// What has the mouse to itself, if this pointer is the mouse.
+fn locked(vm: &mut Vm, id: i32) -> Option<NodeId> {
+    let n = crate::pointer_lock::target(page(vm))?;
+    let is_mouse = find(vm, id).is_some_and(|p| p.kind == PointerKind::Mouse);
+    connected(vm, Some(n).filter(|_| is_mouse))
+}
+/// Something asks to have the mouse to itself, which ends any capture.
+pub(crate) fn end_capture_of_mouse(vm: &mut Vm) {
+    for p in &mut ui(vm).pointers {
+        if p.kind == PointerKind::Mouse {
+            p.wants_capture = None;
+        }
+    }
+}
+/// The mouse is free again. It is where it really went, if that is known.
+pub(crate) fn mouse_is_free(vm: &mut Vm, at: Option<(f64, f64)>) {
+    for p in &mut ui(vm).pointers {
+        if let (PointerKind::Mouse, Some(at)) = (p.kind, at) {
+            p.place = at;
+            p.version = 0;
+        }
+    }
+}
+/// The mouse went on while something has it to itself. It stays where it is for
+/// the page, which hears only how far it went.
+fn move_locked(vm: &mut Vm, id: i32, to: (f64, f64)) -> Res<()> {
+    let was = crate::pointer_lock::went_to(vm, to);
+    let Some(p) = find(vm, id) else { return Ok(()) };
+    let was = was.unwrap_or(p.place);
+    p.came = (to.0 - was.0, to.1 - was.1);
+    if let Some(n) = arrive(vm, id)? {
+        let Some(p) = find(vm, id) else { return Ok(()) };
+        let s = Shot {
+            button: -1,
+            ..Shot::of(p)
+        };
+        send_move(vm, n, s)?;
+    }
+    let target = arrive_mouse(vm, id)?;
+    let Some(p) = find(vm, id) else { return Ok(()) };
+    let (quiet, s) = (p.quiet, Shot::of(p));
+    if let (Some(n), false) = (target, quiet) {
+        send(vm, &MOUSE_EVENT, "mousemove", n, s)?;
+    }
+    Ok(())
+}
 /// Where the next event of a pointer goes, after telling what it crossed.
 fn arrive(vm: &mut Vm, id: i32) -> Res<Option<NodeId>> {
     settle_capture(vm, id)?;
+    if let Some(n) = locked(vm, id) {
+        return Ok(Some(n));
+    }
     // What was just told that it has the pointer to itself may be gone by now.
     let has = find(vm, id).and_then(|p| p.capture);
     if has.is_some() && connected(vm, has).is_none() {
@@ -663,6 +712,9 @@ fn arrive(vm: &mut Vm, id: i32) -> Res<Option<NodeId>> {
     Ok(connected(vm, to).or(connected(vm, to.and(over))))
 }
 fn arrive_mouse(vm: &mut Vm, id: i32) -> Res<Option<NodeId>> {
+    if let Some(n) = locked(vm, id) {
+        return Ok(Some(n));
+    }
     let Some(p) = find(vm, id) else {
         return Ok(None);
     };
@@ -742,6 +794,9 @@ pub fn drop_pointer(vm: &mut Vm, id: i32) -> Res<()> {
 
 /// The pointer is over `under` now, at a place on the page area.
 pub fn pointer_move(vm: &mut Vm, id: i32, under: Option<NodeId>, at: (f64, f64)) -> Res<()> {
+    if locked(vm, id).is_some() && !crate::mouse::is_carrying(vm) {
+        return move_locked(vm, id, at);
+    }
     let place = at;
     let (under, at) = into_frames(vm, under, at);
     let version = page(vm).dom.version;
@@ -876,6 +931,9 @@ pub(crate) fn look_at(
 /// Looks up again what is under a pointer that stands still, if the page has
 /// changed since. True when it is something else.
 fn look_again(vm: &mut Vm, id: i32) -> bool {
+    if locked(vm, id).is_some() {
+        return false;
+    }
     let now = page(vm).dom.version;
     let Some(p) = find(vm, id) else { return false };
     // Whoever has no place to tell knows best what was touched.
@@ -935,7 +993,8 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     // A finger may still be about to scroll, and has touched something only
     // when it leaves.
     if kind == PointerKind::Mouse {
-        touch_at(vm, under);
+        let to = locked(vm, id).or(under);
+        touch_at(vm, to);
     }
     let Some(p) = find(vm, id) else { return Ok(()) };
     let first = p.buttons == 0;
@@ -998,7 +1057,8 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
         count_press(vm, n, button);
         return ask_for_menu(vm, id, button, n);
     }
-    mouse_down(vm, id, button, kind == PointerKind::Mouse)
+    let by_hand = kind == PointerKind::Mouse && locked(vm, id).is_none();
+    mouse_down(vm, id, button, by_hand)
 }
 /// `by_hand` when it is a mouse that is known to be at its place, and not a
 /// finger that a page is told of in this way too.
@@ -1361,6 +1421,13 @@ fn touch(vm: &mut Vm, id: i32, kind: &str, n: NodeId) -> Res<bool> {
 
 /// The wheel turns over `n`. True when the page may scroll.
 pub fn wheel(vm: &mut Vm, n: NodeId, at: (f64, f64), by: (f64, f64)) -> Res<bool> {
+    if let Some(n) = locked(vm, 1) {
+        let place = find(vm, 1).map_or(at, |p| p.place);
+        let at = place_in(vm, n, place);
+        let now = page(vm).tasks.now();
+        ui(vm).turning = Some((n, place, now));
+        return crate::windows::in_realm_of(vm, n, |vm| wheel_over(vm, n, (at, place), by));
+    }
     // What comes under the wheel while it turns gets nothing of it, or a map
     // that a page is scrolled past would be zoomed by that.
     let goes_on = turning(vm, Some(at));
@@ -1981,6 +2048,7 @@ fn capture(vm: &mut Vm, c: &Call) -> Res<Value> {
     let id = c.arg(vm, 0);
     let id = vm.to_int32(id)?;
     let there = connected(vm, Some(n)).is_some();
+    let is_taken = crate::pointer_lock::target(page(vm)).is_some();
     let Some(p) = find(vm, id) else {
         if c.data == 2 {
             return Ok(Value::FALSE);
@@ -1998,6 +2066,13 @@ fn capture(vm: &mut Vm, c: &Call) -> Res<Value> {
                     vm,
                     "InvalidStateError",
                     "The element is not in the document.",
+                ));
+            }
+            if is_taken && p.kind == PointerKind::Mouse {
+                return Err(dom_error(
+                    vm,
+                    "InvalidStateError",
+                    "An element has the mouse to itself.",
                 ));
             }
             // Only the document that the pointer is in may have it.

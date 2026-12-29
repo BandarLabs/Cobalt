@@ -228,7 +228,7 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool, query: Option<NodeId>) -> Res<bool
         crate::ui::touch_now(vm);
     }
     // No page may keep this from anybody.
-    if key.key == "Escape" && crate::whole::leave_all(vm) {
+    if key.key == "Escape" && (crate::pointer_lock::leave(vm) || crate::whole::leave_all(vm)) {
         return Ok(false);
     }
     let n = listener(page(vm));

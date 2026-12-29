@@ -68,6 +68,19 @@ pub trait Shell {
     /// room does so here. [`crate::whole::leave_all`] is the way back.
     fn fill(&mut self, _on: bool) {}
 
+    /// Whether something of a page may have the mouse to itself, so that nothing
+    /// else can be pointed at. That is refused unless a program says that there
+    /// is a way out of it. With `unadjusted` the page wants to hear how far the
+    /// mouse went and not what the system makes of that for its arrow.
+    fn may_lock(&mut self, _unadjusted: bool) -> bool {
+        false
+    }
+    /// Something does so from now on, or no longer. The program hides the arrow
+    /// and keeps it where it is, and tells of each move with a place that is as
+    /// far from the last one as the mouse went. [`crate::pointer_lock::leave`]
+    /// is the way out.
+    fn lock(&mut self, _on: bool) {}
+
     /// The databases of an origin with their plans, which are bytes that mean
     /// something only to the page. Asked for once, and nothing else before it.
     fn databases(&mut self, _origin: &str) -> Vec<(Text, Vec<u8>)> {

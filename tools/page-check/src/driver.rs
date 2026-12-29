@@ -46,6 +46,10 @@ impl Shell for Around {
     fn may_fill(&mut self) -> bool {
         true
     }
+    // What a test says of the mouse is how far it went.
+    fn may_lock(&mut self, _unadjusted: bool) -> bool {
+        true
+    }
 }
 /// The same, for the driver itself.
 struct Cookies(Arc<Mutex<Jar>>);
