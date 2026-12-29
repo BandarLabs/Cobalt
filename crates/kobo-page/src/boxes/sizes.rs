@@ -170,9 +170,15 @@ fn with_level_lines(
             let several = p.dom.has_attr(n, &local_name!("multiple"));
             let mut rows = count(p, n, "size", if several { 4 } else { 1 }, 10_000);
             let is_list = rows > 1 || several;
-            let mut shown = &options[..options.len().min(500)];
+            // One that is kept from growing with its contents is as large as
+            // if it had none, and only that side of it.
+            let is_shut = style.ignores_contents[0];
+            let most = if is_shut { 0 } else { options.len().min(500) };
+            let mut shown = &options[..most];
             let chosen;
-            if d.fits && is_list {
+            if is_shut {
+                // As many rows as it asks for, whatever there is.
+            } else if d.fits && is_list {
                 rows = options.len().clamp(1, 10_000) as u32;
             } else if d.fits {
                 chosen = crate::choice::chosen(p, n);

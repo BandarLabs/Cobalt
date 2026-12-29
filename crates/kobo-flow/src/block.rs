@@ -1455,7 +1455,10 @@ impl Flow {
         let look = self.node(id).look.clone();
         for i in 0..2 {
             // One that is not to go by its contents has no size of its own.
-            if look.ignores_contents[i] {
+            // A field is as large as an empty one, which whoever measured it
+            // has seen to.
+            let is_kept = natural.is_field && look.instead[i] == 0.0;
+            if look.ignores_contents[i] && !is_kept {
                 natural.size[i] = Some(look.instead[i]);
                 natural.ratio = None;
             }

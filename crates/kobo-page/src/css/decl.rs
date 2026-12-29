@@ -2216,7 +2216,7 @@ impl Holds {
                 let is_held = ["animation", "container"]
                     .iter()
                     .any(|h| name.starts_with(h));
-                !is_held || own.contains(&name)
+                !(is_held || name == "contain") || own.contains(&name)
             }
             Holds::Page => [
                 "margin",
