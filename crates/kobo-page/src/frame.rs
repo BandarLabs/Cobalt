@@ -549,7 +549,9 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) {
     for n in gone {
         // Its scripts may want to keep something, as when it goes elsewhere. One
         // that takes out more of them on that is not asked without end.
-        if frames(vm).goodbyes < DEEPEST_GOODBYE {
+        // Nor one that never had a page in it.
+        let had_page = frame(page(vm), n).is_some_and(|f| !f.first);
+        if had_page && frames(vm).goodbyes < DEEPEST_GOODBYE {
             leave_marked(vm, n, true);
         }
         release(vm, n);

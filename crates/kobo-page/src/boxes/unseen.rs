@@ -39,6 +39,10 @@ pub(super) fn note(p: &mut Page, n: NodeId, skips: bool) {
 pub(super) fn is_asked(p: &Page, n: NodeId) -> bool {
     all(p).is_some_and(|a| a.get(&n) == Some(&true))
 }
+/// Whether an element leaves out its contents, and nobody has asked for them.
+pub(super) fn leaves_out(p: &Page, n: NodeId) -> bool {
+    all(p).is_some_and(|a| a.get(&n) == Some(&false))
+}
 /// Whether an element is left out with others by one that it is in.
 pub fn is_left_out(p: &Page, n: NodeId) -> bool {
     all(p).is_some_and(|a| crate::focus::flat_ancestors(p, n).any(|u| u != n && a.contains_key(&u)))

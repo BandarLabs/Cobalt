@@ -1655,6 +1655,11 @@ fn all_of(vm: &mut Vm, c: &Call) -> Res<Value> {
     if crate::css::cascade::hangs_on_boxes(vm, n) {
         crate::boxes::steps::wait_for(vm, crate::boxes::steps::What::Boxes)?;
     }
+    let doc = page(vm).dom.node(n).doc;
+    if crate::frame::frame_of(page(vm), doc).is_some() {
+        // Which rules count hangs on how large the page around makes the frame.
+        crate::layout::refresh_for_script(vm);
+    }
     crate::css::motion::meet(vm, n, below || part.is_some());
     let mut out: Vec<(Obj, NodeId, Option<Rc<str>>)> = Vec::new();
     for o in page(vm).part::<Running>().all.clone() {

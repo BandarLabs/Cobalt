@@ -835,12 +835,16 @@ fn a_frame_that_is_taken_out_may_still_send_what_somebody_has_to_know() {
         "{asked:?}"
     );
     // One that takes out its like for each that is taken out comes to an end.
-    let script = "let n = 0; const more = () => {
+    let script = "n = 0; more = () => {
             const f = document.body.appendChild(document.createElement('iframe'));
-            f.contentWindow.onunload = () => { n++; more() };
-            f.remove() };
-        more(); n > 0 && n < 100";
-    assert_eq!(ask(&mut p, script), "true");
+            f.onload = () => {
+                f.contentWindow.onunload = () => { n++; more(); more() };
+                f.remove() };
+            f.src = '/near' };
+        more()";
+    ask(&mut p, script);
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "n > 0"), "true");
 }
 
 #[test]
@@ -885,4 +889,22 @@ fn a_frame_that_asked_about_its_size_or_for_a_file_early_is_given_back() {
         left.push(ask(&mut p, "typeof old.deref()"));
     }
     assert_eq!(left, ["undefined"; 3]);
+}
+
+#[test]
+fn what_moves_in_a_frame_hangs_on_the_size_that_it_has_by_now() {
+    let inner = "<style>@keyframes k { to { color: green } }
+        @media (min-width: 300px) { p { animation: k 1s } }</style><p id=t>text</p>";
+    let body = "<iframe id=a src=/near style='width: 200px'></iframe>";
+    let (mut p, _) = shown(Frames::All, body, inner);
+    let script = "const t = a.contentDocument.getElementById('t'), before = t.getAnimations();
+        a.style.width = '400px'; [before.length, t.getAnimations().length].join()";
+    assert_eq!(ask(&mut p, script), "0,1");
+}
+#[test]
+fn a_frame_that_never_had_a_page_hears_nothing_when_it_is_taken_out() {
+    let (mut p, _) = shown(Frames::All, "<iframe id=a></iframe>", "");
+    let script = "said = []; a.contentWindow.onpagehide = () => said.push('left');
+        a.contentWindow.onunload = () => said.push('left'); a.remove(); said.length";
+    assert_eq!(ask(&mut p, script), "0");
 }

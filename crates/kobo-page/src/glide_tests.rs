@@ -261,3 +261,15 @@ fn a_box_that_does_not_scroll_for_a_while_is_where_it_was_afterwards() {
         out.push(s.scrollTop); s.style.overflow = 'auto'; out.push(s.scrollTop); out.join()";
     assert_eq!(say(&mut p, script), "120,0,120");
 }
+#[test]
+fn a_box_whose_contents_are_left_out_for_a_while_is_where_it_was_afterwards() {
+    let mut p = page_of(BOX, true);
+    say(
+        &mut p,
+        "s.scrollTop = 120; s.style.contentVisibility = 'hidden'",
+    );
+    settle(&mut p);
+    say(&mut p, "s.style.contentVisibility = ''");
+    settle(&mut p);
+    assert_eq!(say(&mut p, "s.scrollTop"), "120");
+}

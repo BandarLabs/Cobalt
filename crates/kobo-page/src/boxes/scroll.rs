@@ -120,7 +120,9 @@ impl Boxes {
             }
             let pane = match is_root {
                 true => Pane::Window(p.dom.node(n).doc),
-                // A list that is closed for a while is to open where it was.
+                // A list that is closed for a while is to open where it was, and so
+                // is one whose contents are left out.
+                false if super::unseen::leaves_out(p, n) => continue,
                 false if p.dom.node(n).connected && !self.has_box(n) => continue,
                 false => Pane::Element(n),
             };
