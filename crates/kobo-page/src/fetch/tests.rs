@@ -242,7 +242,7 @@ fn cached_fetches_do_not_cross_header_range_or_origin_boundaries() {
         const original = { 'X-Variant': 'first' };
         await (await fetch('item', {headers:original})).text();
         for (const [url, headers] of [['item', {'X-Variant':'second'}],
-            ['item', { ...original, Range: 'bytes=0-1' }],
+            ['item', { ...original, Range: 'bytes=7-' }],
             ['https://b.test/dir/item', original]]) {
             try {
                 await fetch(url, {mode:'same-origin', cache:'only-if-cached', headers});
@@ -253,8 +253,40 @@ fn cached_fetches_do_not_cross_header_range_or_origin_boundaries() {
         out.push(await hit.text());
     })()";
     let (out, asked) = after(script, |r| {
-        head(200, &r.url, &[("Cache-Control", "max-age=600")])
+        let says = [("Cache-Control", "max-age=600"), ("Vary", "x-variant")];
+        head(200, &r.url, &says)
     });
     assert_eq!(out, "TypeError TypeError TypeError body");
     assert_eq!(asked.len(), 1);
+}
+
+#[test]
+fn a_kept_answer_goes_only_by_the_headers_that_its_server_names() {
+    let script = "(async () => {
+        for (const n of ['1', '2']) {
+            const r = await fetch('item', {headers: {'X-Number': n}});
+            out.push(await r.text());
+        }
+        const part = await fetch('item', {headers: {Range: 'bytes=1-2'}});
+        out.push(part.status, part.headers.get('content-range'), await part.text());
+    })()";
+    let (out, asked) = after(script, |r| {
+        head(200, &r.url, &[("Cache-Control", "max-age=600")])
+    });
+    assert_eq!(out, "body body 206 bytes 1-2/4 od");
+    assert_eq!(asked.len(), 1);
+}
+
+#[test]
+fn an_answer_that_is_a_little_old_is_shown_while_a_new_one_is_asked_for() {
+    let script = "(async () => {
+        await (await fetch('item')).text();
+        for (let i = 0; i < 2; i++) out.push(await (await fetch('item')).text());
+    })()";
+    let (out, asked) = after(script, |r| {
+        let says = "max-age=0, stale-while-revalidate=60";
+        head(200, &r.url, &[("Cache-Control", says)])
+    });
+    assert_eq!(out, "body body");
+    assert!(asked.len() >= 2);
 }

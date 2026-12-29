@@ -130,11 +130,18 @@ impl Call {
     fn ask(&mut self, mut key: Option<Key>) -> Result<(), String> {
         let mut why = self.request.why();
         let mut url = Url::parse(&self.request.url, None).ok_or("not an address")?;
+        let mut is_again = false;
         for _ in 0..20 {
             let mut c = BufReader::new(self.send(&url, &why)?);
             let mut head = read_head(&mut c)?;
             while head.status < 200 {
                 head = read_head(&mut c)?;
+            }
+            // This server is not the one for it, but the next line may lead to
+            // the one that is. It is tried once.
+            if head.status == 421 && !is_again {
+                is_again = true;
+                continue;
             }
             head.url = url.href();
             {
@@ -234,7 +241,7 @@ impl Call {
             add("Cookie", all);
         }
         let mut head = format!(
-            "{} {}{} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+            "{} {}{} HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n",
             r.method,
             url.pathname(),
             url.search(),
@@ -257,6 +264,11 @@ impl Call {
             self.tell(Arrival::Sent(sent));
         }
         let _ = c.flush();
+        // Nothing more is asked over this line, which the server would wait for
+        // and keep it open.
+        if let Stream::Open(line) = &c {
+            let _ = line.shutdown(std::net::Shutdown::Write);
+        }
         Ok(c)
     }
     /// Tells the body as it comes, and gives it as a whole.

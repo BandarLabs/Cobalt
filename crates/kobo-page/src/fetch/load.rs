@@ -1263,8 +1263,8 @@ pub fn arrived(vm: &mut Vm, wire: u64, what: &Arrival) -> Res<bool> {
         Arrival::Head(head) => {
             let mut r = loads.running.remove(&id).expect("just seen");
             let steps = r.load.urls.len();
-            let verdict = if let Some(next) = r.load.revalidated(vm, head) {
-                r.known = Some(Ok(next));
+            let verdict = if let Some(known) = r.load.revalidated(vm, head) {
+                r.known = Some(known.map(|(answer, body)| Next::Have(answer, body)));
                 Ok(Verdict::Again)
             } else {
                 r.load.heard(vm, head.clone())
@@ -1354,12 +1354,18 @@ impl Awaited {
         }
     }
     pub fn go_on(&mut self, vm: &mut Vm, got: Result<(Head, Vec<u8>), String>) -> Stage {
+        if let Ok((head, _)) = &got {
+            if let Some(known) = self.0.revalidated(vm, head) {
+                return Stage::Over(known);
+            }
+        }
         let heard = got.and_then(|(head, body)| Ok((self.0.heard(vm, head)?, body)));
         match heard {
             Err(why) => Stage::Over(Err(why)),
             Ok((Verdict::Again, _)) => self.next(vm),
             Ok((Verdict::Take(answer), body)) => {
                 let expected = self.0.body_expected(&answer);
+                self.0.keep_whole(vm, &body);
                 Stage::Over(Ok((answer, if expected { body } else { Vec::new() })))
             }
         }
@@ -1390,6 +1396,12 @@ pub fn now(vm: &mut Vm, ask: Ask, limit: Option<Duration>) -> Result<(Answer, Ve
                 let before = if load.asking { None } else { led.take() };
                 let (head, body, trip) = wire.borrow_mut().fetch_now(x, left, before)?;
                 let steps = load.urls.len();
+                if let Some(known) = load.revalidated(vm, &head) {
+                    if let Some(trip) = trip {
+                        crate::performance::went(vm, trip);
+                    }
+                    return known;
+                }
                 let verdict = load.heard(vm, head)?;
                 if load.urls.len() > steps {
                     led = trip;
@@ -1398,6 +1410,7 @@ pub fn now(vm: &mut Vm, ask: Ask, limit: Option<Duration>) -> Result<(Answer, Ve
                 }
                 if let Verdict::Take(answer) = verdict {
                     let expected = load.body_expected(&answer);
+                    load.keep_whole(vm, &body);
                     return Ok((answer, if expected { body } else { Vec::new() }));
                 }
             }

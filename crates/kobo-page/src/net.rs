@@ -1118,6 +1118,20 @@ impl Wire {
             _ => None,
         }
     }
+    /// The trip of a request that needed no network, as its answer had been
+    /// kept.
+    pub fn was_at_hand(&mut self, request: &Request, head: &Head, size: usize) -> Option<Trip> {
+        self.last += 1;
+        let id = self.last;
+        self.set_out(id, request, kobo_js::clock::now());
+        self.went(id, &Arrival::Head(head.clone()));
+        if let Some(t) = self.trips.get_mut(&id) {
+            t.size = size;
+        }
+        let trip = self.went(id, &Arrival::Done);
+        self.over(id);
+        trip
+    }
     /// A server has led on to another address: what is known of the way so far.
     pub fn leads_on(&mut self, id: u64) -> Option<Trip> {
         self.trips.remove(&id)
