@@ -13,6 +13,7 @@ use super::matching::{self, Source};
 use super::motion::{self, list, motions, Animation, Under};
 use super::props;
 use super::rules::{Rule, What};
+use super::sized;
 use crate::page::{moment, page};
 use crate::timelines::Place;
 use kobo_js::Vm;
@@ -605,6 +606,14 @@ pub(super) fn kind(vm: &mut Vm, k: Key, p: &Name) -> Option<&'static str> {
 /// What lies between two values of a property.
 pub(super) fn between(vm: &mut Vm, k: Key, p: &Name, a: &str, b: &str, op: Op) -> Option<String> {
     let name = kind(vm, k, p)?;
+    if sized::may_be(name) {
+        // What moves in the element has no say in this.
+        let asks = Name::Long(props::id("interpolate-size"));
+        let words = || &*cascade::as_if(vm, k, &asks, None) == "allow-keywords";
+        if sized::is_for(a, b, words) {
+            return sized::both(a, b, op);
+        }
+    }
     if name == "outline-color" && [a, b].contains(&"auto") {
         // This is the color of the letters, which is not said.
         let letters = cascade::named(vm, k, "color");

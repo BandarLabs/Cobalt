@@ -8,6 +8,7 @@
 //! reads furthest wins, so their order does not matter.
 
 use super::color::Color;
+use super::sized::Resized;
 use super::value::{self, is_math, numeric, Calc, Cur, Env, Kind};
 use kobo_dom::token::{write_ident, write_string, Tok, Token};
 use std::cell::RefCell;
@@ -180,11 +181,11 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "size",
-        "auto | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain",
+        "auto | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain | <calc-size>",
     ),
     (
         "max-size",
-        "none | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain",
+        "none | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain | <calc-size-max>",
     ),
     ("inset", "auto | <lp>"),
     ("margin", "auto | <lp>"),
@@ -673,6 +674,9 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
         "length+" => numeric(cur, &[Length], zero, false),
         "lp" => numeric(cur, &[Length, Percent], None, false),
         "lp+" => numeric(cur, &[Length, Percent], zero, false),
+        "calc-size" => Resized::read(cur, &["auto"]).map(|r| r.write()),
+        "calc-size-max" => Resized::read(cur, &[]).map(|r| r.write()),
+        "calc-size-basis" => Resized::read(cur, &["auto", "content"]).map(|r| r.write()),
         "number" => numeric(cur, &[Number], None, false),
         "number+" => numeric(cur, &[Number], zero, false),
         "number1" => numeric(cur, &[Number], Some(1.0), false),
@@ -1361,6 +1365,10 @@ pub fn resolve_one(cur: &mut Cur, env: &Env, percent: Option<Kind>) -> Option<St
             Calc::Num(n.value, u)
         }
         Token::Function(f) if is_math(&f.to_ascii_lowercase()) => Calc::read(cur, percent)?.0,
+        Token::Function(f) if f.eq_ignore_ascii_case("calc-size") => {
+            let r = Resized::read(cur, &["auto", "content"])?;
+            return Some(r.resolve(env).write());
+        }
         _ => return None,
     };
     Some(match c.resolve(env) {

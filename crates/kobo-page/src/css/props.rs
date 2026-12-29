@@ -170,7 +170,7 @@ const LONG: &[Long] = longs! {
     "fill-rule" "i" "nonzero" "nonzero | evenodd";
     "filter" "c" "none" "none | <filter>+";
     "fit-tolerance" "" "normal" "normal | infinite | <lp+>";
-    "flex-basis" "" "auto" "content | <size>";
+    "flex-basis" "" "auto" "content | <size> | <calc-size-basis>";
     "flex-direction" "" "row" "row | row-reverse | column | column-reverse";
     "flex-grow" "" "0" "<number+>";
     "flex-shrink" "" "1" "<number+>";
@@ -479,7 +479,6 @@ const IDLE: &[&str] = &[
     "font-variant-emoji",
     "hanging-punctuation",
     "image-orientation",
-    "interpolate-size",
     "mask-mode",
     "overflow-clip-margin",
     "position-visibility",
