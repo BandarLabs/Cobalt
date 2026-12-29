@@ -1098,8 +1098,8 @@ impl Flow {
         let kids = self.node(id).kids.clone();
         for &k in kids.iter() {
             if self.node(k).look.is_out() {
-                // Static positioning uses the grid area on each explicitly
-                // placed axis. An entirely auto axis keeps the content box.
+                // Use the grid's content box except on axes where this
+                // grid supplies a containing block with explicit lines.
                 let mut inner = e.inner();
                 if let Some(area) = self.area_of(k, id) {
                     let lines = self.lines_of(k, &f.plan);
@@ -1245,7 +1245,11 @@ impl Flow {
                 continue;
             }
             let lines = self.lines_of(k, &f.plan);
-            if lines == [[None; 2]; 2] {
+            // A child positioned against another ancestor still gets its
+            // static position from this grid, but ignores its grid lines.
+            // In particular, a relative grid can hold absolute children
+            // without holding fixed ones.
+            if lines == [[None; 2]; 2] || self.holder(k) != f.id {
                 continue;
             }
             let mut area = [0.0; 4];

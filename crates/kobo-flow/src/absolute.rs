@@ -231,7 +231,11 @@ impl Flow {
         p.holder = from;
         p.margin = e.margin;
         p.at = [at[0] + corner[0], at[1] + corner[1]];
-        if from != PAGE && near[1].is_some() {
+        // At the containing block's origin the static position is still
+        // in its first fragment. Elsewhere it may already include a
+        // column offset, which must not be applied a second time.
+        let at_origin = far[1].is_none() && still == [0.0; 2];
+        if from != PAGE && (near[1].is_some() || at_origin) {
             self.split_positioned(id, from);
         }
     }

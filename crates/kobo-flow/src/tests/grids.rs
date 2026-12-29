@@ -351,3 +351,70 @@ fn auto_insets_use_the_named_grid_area() {
     );
     assert_eq!(p.at(over), [20.0, 0.0, 10.0, 10.0]);
 }
+
+#[test]
+fn only_a_containing_grid_supplies_lines_to_an_absolute_child() {
+    let vertical = Mode {
+        vertical: true,
+        from_right: true,
+        reversed: false,
+    };
+    for mode in [vertical, Mode::default()] {
+        for (position, start) in [
+            (Position::Static, [2.0, 3.0]),
+            (Position::Relative, [10.0, 6.0]),
+        ] {
+            let mut tracks = columns(&[px(3.0), px(14.0), px(3.0)]);
+            tracks.rows = template(&[px(2.0), px(20.0), px(2.0)]);
+            let look = Style {
+                mode: vertical,
+                position,
+                border: [1.0; 4],
+                padding: [2.0, 1.0, 2.0, 1.0].map(Len::Px),
+                size: [Len::Px(30.0), Len::Px(22.0)],
+                ..grid(tracks)
+            };
+            let (mut p, g, _) = page(look, &[]);
+            let child = p.add(
+                g,
+                Style {
+                    position: Position::Absolute,
+                    mode,
+                    tracks: Some(Rc::new(Tracks {
+                        column: [Spot::Line(2), Spot::Line(3)],
+                        row: [Spot::Line(2), Spot::Line(3)],
+                        align_self: Some(AlignItems::LastBaseline),
+                        ..Tracks::default()
+                    })),
+                    ..sized(6.0, 8.0)
+                },
+            );
+            assert_eq!(p.at(child), [start[0], start[1], 6.0, 8.0]);
+        }
+    }
+}
+
+#[test]
+fn a_relative_grid_holds_fixed_children_only_when_it_establishes_a_fixed_containing_block() {
+    for (holds_fixed, start) in [(false, 6.0), (true, 26.0)] {
+        let mut tracks = columns(&[px(20.0), px(20.0)]);
+        tracks.rows = template(&[px(20.0), px(20.0)]);
+        let look = Style {
+            position: Position::Relative,
+            holds_fixed,
+            border: [2.0; 4],
+            padding: [Len::Px(4.0); 4],
+            ..grid(tracks)
+        };
+        let (mut p, g, _) = page(look, &[]);
+        let child = p.add(
+            g,
+            Style {
+                position: Position::Fixed,
+                size: [Len::Px(10.0); 2],
+                ..item([Spot::Line(2), Spot::Auto], [Spot::Line(2), Spot::Auto])
+            },
+        );
+        assert_eq!(p.at(child), [start, start, 10.0, 10.0]);
+    }
+}

@@ -1634,6 +1634,52 @@ fn positioned_child_uses_the_same_breaks_as_its_parent() {
 }
 
 #[test]
+fn auto_insets_at_a_split_holders_origin_follow_its_fragments() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        ..block()
+    });
+    let parent = p.add(
+        p.root,
+        Style {
+            position: Position::Relative,
+            ..sized(50.0, 200.0)
+        },
+    );
+    let wrapper = p.add(
+        parent,
+        Style {
+            overflow: [Overflow::Hidden; 2],
+            ..block()
+        },
+    );
+    let first = p.add(
+        wrapper,
+        Style {
+            position: Position::Absolute,
+            size: [Len::Part(1.0), Len::Px(200.0)],
+            ..block()
+        },
+    );
+    p.add(parent, sized(50.0, 120.0));
+    let later = p.add(
+        parent,
+        Style {
+            position: Position::Absolute,
+            ..sized(50.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(first), [0.0, 0.0, 50.0, 200.0]);
+    assert_eq!(
+        p.flow.column_pieces(first),
+        [[0.0, 0.0, 100.0], [50.0, 0.0, 100.0]]
+    );
+    assert_eq!(p.at(later), [50.0, 20.0, 50.0, 20.0]);
+    assert!(p.flow.column_pieces(later).is_empty());
+}
+
+#[test]
 fn nested_block_columns_ignore_collapsed_inter_element_space() {
     let mut p = Page::new(Style {
         columns: Some((Some(2), None)),
@@ -1663,6 +1709,54 @@ fn nested_block_columns_ignore_collapsed_inter_element_space() {
     );
     assert_eq!(p.at(first), [0.0, 50.0, 50.0, 50.0]);
     assert_eq!(p.at(last), [50.0, 0.0, 50.0, 100.0]);
+}
+
+#[test]
+fn a_trailing_float_starts_the_next_column_at_a_fractional_gap() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO, Len::Px(10.5)],
+        fills: true,
+        ..sized(50.0, 50.0)
+    });
+    p.add(p.root, sized(19.75, 50.0));
+    let float = p.add(
+        p.root,
+        Style {
+            float: Float::Right,
+            position: Position::Relative,
+            ..sized(20.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(float), [30.0, 0.0, 20.0, 20.0]);
+}
+
+#[test]
+fn nested_size_containment_keeps_the_block_whole_across_columns() {
+    for (before, height, x) in [(0.0, 50.0, 0.0), (100.0, 120.0, 50.0)] {
+        let columns = |w, h| Style {
+            columns: Some((Some(2), None)),
+            gap: [Len::ZERO; 2],
+            fills: true,
+            ..sized(w, h)
+        };
+        let mut p = Page::new(columns(100.0, height));
+        if before > 0.0 {
+            p.add(p.root, sized(50.0, before));
+        }
+        let nested = p.add(p.root, columns(50.0, 100.0));
+        let contained = |block| Style {
+            ignores_contents: [true, block],
+            ..sized(50.0, 100.0)
+        };
+        let child = p.add(nested, contained(true));
+        assert_eq!(p.at(child), [x, 0.0, 50.0, 100.0]);
+        assert!(p.flow.column_pieces(child).is_empty());
+
+        p.flow.set_look(child, Look::new(contained(false)));
+        assert_eq!(p.at(child), [0.0, before, 50.0, 100.0]);
+        assert_eq!(p.flow.column_pieces(child).len(), 2);
+    }
 }
 
 #[test]

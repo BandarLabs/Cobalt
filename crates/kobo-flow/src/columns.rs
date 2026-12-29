@@ -120,7 +120,13 @@ impl Flow {
         run.strut = Default::default();
         let (top, before) = (run.y, run.placed.len());
         self.flow(run, kids);
-        let bottom = run.next_y();
+        // A trailing float may begin at a column boundary without
+        // advancing the in-flow cursor. Include its margin box when
+        // finding breaks, using the same origin as the placed blocks.
+        let mut bottom = run.next_y();
+        if let Some(y) = run.floats.bottom() {
+            bottom = bottom.max(y - run.top);
+        }
         run.line = whole;
         if self.cut {
             // The next time goes on with the lines there are, from where they
@@ -469,6 +475,9 @@ impl Flow {
             && look.mode == run.mode
             && !(look.mode.vertical || look.mode.reversed)
             && !look.unbroken
+            // Size containment makes a box monolithic in its block axis.
+            // Inline-size containment alone still permits fragmentation.
+            && !look.ignores_contents[run.mode.block()]
             && !look.floats()
             && !n.kids.iter().any(|&k| self.node(k).look.floats())
     }
