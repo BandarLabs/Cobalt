@@ -601,11 +601,46 @@ pub fn font_features(vm: &mut Vm, doc: NodeId) -> Vec<Rc<Rule>> {
         .flat_map(|r| r.features.iter().cloned())
         .collect()
 }
-/// The `@position-try` rule with a name that is in force in a document.
-pub fn position_try(vm: &mut Vm, doc: NodeId, name: &str) -> Option<Rc<Rule>> {
+/// The `@position-try` rule with a name that is in force in the first of some
+/// trees that has one.
+pub fn position_try(vm: &mut Vm, trees: &[NodeId], name: &str) -> Option<Rc<Rule>> {
     fresh(vm);
-    let all = rules_of(vm, doc);
-    index::ruling(&all, |r| r.tries.get(name))
+    trees.iter().find_map(|tree| {
+        let all = rules_of(vm, *tree);
+        index::ruling(&all, |r| r.tries.get(name))
+    })
+}
+/// The tree in which the last word on a property was said, and those around it:
+/// a name in its value is looked for there.
+pub fn said_in(vm: &mut Vm, k: Key, name: &str) -> Vec<NodeId> {
+    let own = page(vm).dom.root(k.0);
+    let said = match page(vm).dom.shadow(own).is_some()
+        || page(vm)
+            .dom
+            .element(k.0)
+            .is_some_and(|e| e.shadow.is_some())
+        || page(vm).dom.assigned_slot(k.0).is_some()
+    {
+        true => {
+            fresh(vm);
+            let names = same_side(vm, k, props::id(name));
+            found(&group(vm, k).hits, &names).pop()
+        }
+        false => None,
+    };
+    let tree = match said.map(|f| f.source) {
+        Some(Source::Rule(run, _)) => super::matching::tree_with(vm, k.0, &run),
+        _ => None,
+    };
+    super::matching::outward(vm, tree.unwrap_or(own))
+}
+/// Whether what a longhand is told from outside of all rules is not heard: it is
+/// said to be important, or something moves it.
+pub fn is_held(vm: &mut Vm, k: Key, name: &str) -> bool {
+    fresh(vm);
+    let names = same_side(vm, k, props::id(name));
+    let all = found(&group(vm, k).hits, &names);
+    all.last().is_some_and(|f| f.weight.0 || f.weight.1 > 1)
 }
 /// The `@counter-style` rule with a name that is in force in a document.
 pub fn counter_style(vm: &mut Vm, doc: NodeId, name: &str) -> Option<Rc<Rule>> {

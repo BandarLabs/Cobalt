@@ -132,6 +132,13 @@ pub fn check(s: &str, initial: Option<&str>) -> Result<(), ()> {
 type Items = (Vec<String>, Is, &'static str);
 fn read_by(parts: &[Part], text: &str) -> Option<Items> {
     let toks = value::tokens(text);
+    // Where another box is hangs on the property that says it.
+    if toks
+        .iter()
+        .any(|t| matches!(&t.t, Token::Function(f) if value::is_far(f)))
+    {
+        return None;
+    }
     for p in parts {
         let mut cur = Cur::new(&toks);
         let mut all: Vec<Out> = Vec::new();

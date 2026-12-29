@@ -675,13 +675,9 @@ fn for_now(vm: &mut Vm, n: NodeId, groups: &Groups) {
 /// the one it holds and of those around it.
 pub fn frames(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<Rule>> {
     let shadow = page(vm).dom.element(n).and_then(|e| e.shadow);
-    let mut next = Some(page(vm).dom.root(n));
     let mut trees: Vec<NodeId> = shadow.into_iter().collect();
-    while let Some(tree) = next {
-        trees.push(tree);
-        let host = host_of(vm, tree);
-        next = host.map(|h| page(vm).dom.root(h));
-    }
+    let own = page(vm).dom.root(n);
+    trees.extend(outward(vm, own));
     let of = |vm: &mut Vm, tree: NodeId| {
         let runs = rules_of(vm, tree);
         index::ruling(&runs, |r| r.frames.get(name))
@@ -711,15 +707,36 @@ pub fn frames(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<Rule>> {
     }
     None
 }
+/// A tree and those around it, the nearest first.
+pub fn outward(vm: &mut Vm, tree: NodeId) -> Vec<NodeId> {
+    let mut trees = vec![tree];
+    while let Some(host) = host_of(vm, trees[trees.len() - 1]) {
+        trees.push(page(vm).dom.root(host));
+    }
+    trees
+}
+/// The tree whose sheets have this run of rules, of all that may speak of an
+/// element.
+pub fn tree_with(vm: &mut Vm, n: NodeId, run: &Rc<Index>) -> Option<NodeId> {
+    let own = page(vm).dom.root(n);
+    let mut trees = outward(vm, own);
+    trees.extend(page(vm).dom.element(n).and_then(|e| e.shadow));
+    let mut at = n;
+    for _ in 1..32 {
+        let Some(slot) = page(vm).dom.assigned_slot(at) else {
+            break;
+        };
+        at = slot;
+        trees.push(page(vm).dom.root(at));
+    }
+    let has = |vm: &mut Vm, tree: NodeId| rules_of(vm, tree).iter().any(|r| Rc::ptr_eq(r, run));
+    trees.into_iter().find(|tree| has(vm, *tree))
+}
 /// The function of a name for an element: that of its own tree or else of one
 /// around it. The one in the layer that counts most does, and there the last.
 pub fn function(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<Function>> {
-    let mut next = Some(page(vm).dom.root(n));
-    let mut trees: Vec<NodeId> = Vec::new();
-    while let Some(tree) = next {
-        trees.push(tree);
-        next = host_of(vm, tree).map(|h| page(vm).dom.root(h));
-    }
+    let own = page(vm).dom.root(n);
+    let mut trees = outward(vm, own);
     // What is said of a host from within has its functions there.
     trees.extend(page(vm).dom.element(n).and_then(|e| e.shadow));
     trees.into_iter().find_map(|tree| {

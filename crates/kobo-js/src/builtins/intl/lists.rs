@@ -3,7 +3,7 @@
 use super::data::Locale;
 use super::{
     alloc, instance, join, pieces_to_array, proto_for_new, put, read_locales, resolve,
-    strict_options, Pieces, Report,
+    strict_options, words, Pieces, Report,
 };
 use crate::value::{Res, Value};
 use crate::vm::{Call, Vm};
@@ -50,65 +50,26 @@ impl ListFormat {
     /// between all the others.
     #[inline(never)]
     fn marks(&self, last: &str) -> [String; 3] {
-        let same = |s: &str| [s.to_owned(), s.to_owned(), s.to_owned()];
-        let language = self.data.language;
-        if self.kind == "unit" {
-            return match (language, self.style) {
-                ("ja" | "zh" | "ko", "narrow") => same(""),
-                ("ja" | "zh" | "ko", _) => same(" "),
-                (_, "narrow") => same(" "),
-                ("es", "long") => [" y ".into(), " y ".into(), ", ".into()],
-                ("es", _) => [" y ".into(), ", ".into(), ", ".into()],
-                _ => same(", "),
-            };
-        }
-        let both = self.kind == "conjunction";
-        let words = self.data.words;
-        let word = if both { words.and } else { words.or };
-        match language {
-            "en" => {
-                let word = match (both, self.style) {
-                    (true, "short") if self.data.regions.starts_with("US") => "&",
-                    (true, "narrow") => return same(", "),
-                    _ => word,
-                };
-                // American English puts a comma before the last one too.
-                let comma = if self.data.regions.starts_with("US") {
-                    ","
-                } else {
-                    ""
-                };
-                [format!(" {word} "), format!("{comma} {word} "), ", ".into()]
+        let kind = ["conjunction", "disjunction", "unit"]
+            .iter()
+            .position(|k| *k == self.kind);
+        let mut marks = words::list(self.data, kind.unwrap_or(0), self.style);
+        let next = last.trim_start().to_lowercase();
+        // `y` and `o` give way before their own sound, and the Hebrew letter
+        // for "and" is not put right before letters of other scripts.
+        let i = next.starts_with(['i', 'í']) || next.starts_with("hi");
+        let i = i && !next.starts_with("hie") && !next.starts_with("hia");
+        let o = next.starts_with(['o', 'ó', '8']) || next.starts_with("ho");
+        let hebrew = next.starts_with(|c| matches!(c, 'א'..='ת'));
+        for mark in &mut marks[..2] {
+            match (self.data.language, mark.as_str()) {
+                ("es", " y ") if i => " e ".clone_into(mark),
+                ("es", " o ") if o => " u ".clone_into(mark),
+                ("he", " ו") if !hebrew => mark.push('-'),
+                _ => {}
             }
-            "ja" if both => same("、"),
-            "ja" => ["または".into(), "、または".into(), "、".into()],
-            "zh" => [word.into(), word.into(), "、".into()],
-            "he" if both => [" ו".into(), " ו".into(), ", ".into()],
-            "ar" if both => same(" و"),
-            "ar" => same(" أو "),
-            "fa" => [
-                format!(" {word} "),
-                format!("، {word} "),
-                "،\u{200f} ".into(),
-            ],
-            "es" => {
-                // `y` and `o` give way before their own sound.
-                let next = last.trim_start().to_lowercase();
-                let word = match word {
-                    "y" if next.starts_with(['i', 'í']) || next.starts_with("hi") => {
-                        if next.starts_with("hie") || next.starts_with("hia") {
-                            "y"
-                        } else {
-                            "e"
-                        }
-                    }
-                    "o" if next.starts_with(['o', 'ó', '8']) || next.starts_with("ho") => "u",
-                    word => word,
-                };
-                [format!(" {word} "), format!(" {word} "), ", ".into()]
-            }
-            _ => [format!(" {word} "), format!(" {word} "), ", ".into()],
         }
+        marks
     }
 
     #[inline(never)]

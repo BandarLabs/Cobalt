@@ -34,6 +34,8 @@ pub struct Popup {
     /// The frame that it was opened from, which a sandbox lets send it
     /// somewhere. No other one that finds it later may.
     pub(super) maker: Option<NodeId>,
+    /// What its page wants of those who know the window.
+    pub(super) contact: super::contact::Contact,
     pub place: Place,
     /// It has gone as far as its scripts know, though its page is still there.
     closing: bool,
@@ -256,6 +258,7 @@ pub fn open(
         place.width = p.options.width as i32;
         place.height = p.options.height as i32;
     }
+    let (contact, _) = super::contact::at_first(p, own, &origin);
     let origin = if alone { super::new_origin(vm) } else { origin };
     let group = match alone {
         true => super::new_group(vm),
@@ -268,6 +271,7 @@ pub fn open(
         rules,
         group,
         maker: own.filter(|_| !alone),
+        contact,
         place,
         closing: false,
     };

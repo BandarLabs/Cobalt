@@ -1,37 +1,72 @@
+cs||CZ|
+%locale
+decimal ,
+group  
+percent # %
+money # ¤
+signs USD=US$ INR=INR JPY=JP¥ AUD=AU$ ILS=ILS VND=VND PHP=PHP CZK=Kč
+compact 3=~tis. 6=~mil. 9=~mld. 12=~bil.
+compact-long 3=3_tisíce|4_tisíce|5_tisíc 6=1_milion|3_miliony|4_milionu|5_milionů 9=1_miliarda|3_miliardy|4_miliardy|5_miliard 12=1_bilion|3_biliony|4_bilionu|5_bilionů
+time H:mm:ss
+hour H
+am dop.
+pm odp.
+single y|L|d.
+dates d. M. y|M/y|d. M.|d. M. y|LLLL y|d. M.|d. MMMM y|LLLL y|d. MMMM|EEEE d. MMMM y|d. M. y|dd.MM.yy
+weekday E @^s3L=E d. LLL y
+join _
+join-long _v_
+months ledna,února,března,dubna,května,června,července,srpna,září,října,listopadu,prosince
+short-months led,úno,bře,dub,kvě,čvn,čvc,srp,zář,říj,lis,pro
+months-alone leden,únor,březen,duben,květen,červen,červenec,srpen,září,říjen,listopad,prosinec
+narrow-months 1,2,3,4,5,6,7,8,9,10,11,12
+days neděle,pondělí,úterý,středa,čtvrtek,pátek,sobota
+short-days ne,po,út,st,čt,pá,so
+narrow-days N,P,Ú,S,Č,P,S
+%lists
+_a ;_a ;,_
+=
+,_;,_;,_
+_nebo_;_nebo_;,_
+=
+=
+_a ;_a ;,_
+,_;_a ;,_
+_;_;_
 %relative
-0=nyní;1za # sekundu|3za # sekundy|4za # sekundy|5za # sekund;1před # sekundou|3před # sekundami|4před # sekundy|5před # sekundami
+0=nyní;1za # sekundu|3za # sekundy|4za # sekundy|5za # sekund;1před # sekundou|4před # sekundy|5před # sekundami
 0=nyní;za # s;před # s
 0=nyní;za # s;před # s
-0=tuto minutu;1za # minutu|3za # minuty|4za # minuty|5za # minut;1před # minutou|3před # minutami|4před # minuty|5před # minutami
+0=tuto minutu;1za # minutu|3za # minuty|4za # minuty|5za # minut;1před # minutou|4před # minuty|5před # minutami
 0=tuto minutu;za # min;před # min
 0=tuto minutu;za # min;před # min
-0=tuto hodinu;1za # hodinu|3za # hodiny|4za # hodiny|5za # hodin;1před # hodinou|3před # hodinami|4před # hodiny|5před # hodinami
+0=tuto hodinu;1za # hodinu|3za # hodiny|4za # hodiny|5za # hodin;1před # hodinou|4před # hodiny|5před # hodinami
 0=tuto hodinu;za # h;před # h
 0=tuto hodinu;za # h;před # h
--2=předevčírem|-1=včera|0=dnes|1=zítra|2=pozítří;1za # den|3za # dny|4za # dne|5za # dní;1před # dnem|3před # dny|4před # dne|5před # dny
--2=předevčírem|-1=včera|0=dnes|1=zítra|2=pozítří;1za # den|3za # dny|4za # dne|5za # dní;1před # dnem|3před # dny|4před # dne|5před # dny
--2=předevčírem|-1=včera|0=dnes|1=zítra|2=pozítří;1za # den|3za # dny|4za # dne|5za # dní;1před # dnem|3před # dny|4před # dne|5před # dny
--1=minulý týden|0=tento týden|1=příští týden;1za # týden|3za # týdny|4za # týdne|5za # týdnů;1před # týdnem|3před # týdny|4před # týdne|5před # týdny
+-2=předevčírem|-1=včera|0=dnes|1=zítra|2=pozítří;1za # den|3za # dny|4za # dne|5za # dní;1před # dnem|4před # dne|5před # dny
+-2=předevčírem|-1=včera|0=dnes|1=zítra|2=pozítří;1za # den|3za # dny|4za # dne|5za # dní;1před # dnem|4před # dne|5před # dny
+-2=předevčírem|-1=včera|0=dnes|1=zítra|2=pozítří;1za # den|3za # dny|4za # dne|5za # dní;1před # dnem|4před # dne|5před # dny
+-1=minulý týden|0=tento týden|1=příští týden;1za # týden|3za # týdny|4za # týdne|5za # týdnů;1před # týdnem|4před # týdne|5před # týdny
 -1=minulý týd.|0=tento týd.|1=příští týd.;za # týd.;před # týd.
 -1=minulý týd.|0=tento týd.|1=příští týd.;za # týd.;před # týd.
--1=minulý měsíc|0=tento měsíc|1=příští měsíc;1za # měsíc|3za # měsíce|4za # měsíce|5za # měsíců;1před # měsícem|3před # měsíci|4před # měsíce|5před # měsíci
+-1=minulý měsíc|0=tento měsíc|1=příští měsíc;1za # měsíc|3za # měsíce|4za # měsíce|5za # měsíců;1před # měsícem|4před # měsíce|5před # měsíci
 -1=minulý měs.|0=tento měs.|1=příští měs.;za # měs.;před # měs.
 -1=minulý měs.|0=tento měs.|1=příští měs.;za # měs.;před # měs.
--1=minulé čtvrtletí|0=toto čtvrtletí|1=příští čtvrtletí;za # čtvrtletí;1před # čtvrtletím|3před # čtvrtletími|4před # čtvrtletí|5před # čtvrtletími
+-1=minulé čtvrtletí|0=toto čtvrtletí|1=příští čtvrtletí;za # čtvrtletí;1před # čtvrtletím|4před # čtvrtletí|5před # čtvrtletími
 -1=minulé čtvrtletí|0=toto čtvrtletí|1=příští čtvrtletí;+# Q;-# Q
 -1=minulé čtvrtletí|0=toto čtvrtletí|1=příští čtvrtletí;+# Q;-# Q
--1=minulý rok|0=tento rok|1=příští rok;1za # rok|3za # roky|4za # roku|5za # let;1před # rokem|3před # lety|4před # roku|5před # lety
+-1=minulý rok|0=tento rok|1=příští rok;1za # rok|3za # roky|4za # roku|5za # let;1před # rokem|4před # roku|5před # lety
 -1=minulý rok|0=tento rok|1=příští rok;1za # r.|3za # r.|4za # r.|5za # l.;1před # r.|3před # r.|4před # r.|5před # l.
 -1=minulý rok|0=tento rok|1=příští rok;1za # r.|3za # r.|4za # r.|5za # l.;1před # r.|3před # r.|4před # r.|5před # l.
 %units
 1# akr|3# akry|4# akru|5# akrů;# ac
 1# bit|3# bity|4# bitu|5# bitů;# b
 1# bajt|3# bajty|4# bajtu|5# bajtů;# B
-1# stupeň Celsia|3# stupně Celsia|4# stupně Celsia|5# stupňů Celsia;# °C
+1# stupeň Celsia|3# stupně Celsia|4# stupně Celsia|5# stupňů Celsia;# °C
 1# centimetr|3# centimetry|4# centimetru|5# centimetrů;# cm
-1# den|3# dny|4# dne|5# dnů;1# den|3# dny|4# dne|5# dnů;# d.
+1# den|3# dny|4# dne|5# dnů;;# d.
 1# stupeň|3# stupně|4# stupně|5# stupňů;#°
-1# stupeň Fahrenheita|3# stupně Fahrenheita|4# stupně Fahrenheita|5# stupňů Fahrenheita;# °F
+1# stupeň Fahrenheita|3# stupně Fahrenheita|4# stupně Fahrenheita|5# stupňů Fahrenheita;# °F
 1# dutá unce|3# duté unce|4# duté unce|5# dutých uncí;# fl oz
 1# stopa|3# stopy|4# stopy|5# stop;# ft;#′
 1# galon|3# galony|4# galonu|5# galonů;# gal
@@ -39,7 +74,7 @@
 1# gigabajt|3# gigabajty|4# gigabajtu|5# gigabajtů;# GB
 1# gram|3# gramy|4# gramu|5# gramů;# g
 1# hektar|3# hektary|4# hektaru|5# hektarů;# ha
-1# hodina|3# hodiny|4# hodiny|5# hodin;# h
+1# hodina|3# hodiny|4# hodiny|5# hodin;# h
 1# palec|3# palce|4# palce|5# palců;# in;#″
 1# kilobit|3# kilobity|4# kilobitu|5# kilobitů;# kb
 1# kilobajt|3# kilobajty|4# kilobajtu|5# kilobajtů;# kB
@@ -55,20 +90,20 @@
 1# mililitr|3# mililitry|4# mililitru|5# mililitrů;# ml
 1# milimetr|3# milimetry|4# milimetru|5# milimetrů;# mm
 1# milisekunda|3# milisekundy|4# milisekundy|5# milisekund;# ms
-1# minuta|3# minuty|4# minuty|5# minut;# min;# m
+1# minuta|3# minuty|4# minuty|5# minut;# min;# m
 1# měsíc|3# měsíce|4# měsíce|5# měsíců;# měs.;# m.
 1# nanosekunda|3# nanosekundy|4# nanosekundy|5# nanosekund;# ns
 1# unce|3# unce|4# unce|5# uncí;# oz
 1# procento|3# procenta|4# procenta|5# procent;# %
 1# petabajt|3# petabajty|4# petabajtu|5# petabajtů;# PB
 1# libra|3# libry|4# libry|5# liber;# lb
-1# sekunda|3# sekundy|4# sekundy|5# sekund;# s
+1# sekunda|3# sekundy|4# sekundy|5# sekund;# s
 1# kámen|3# kameny|4# kamene|5# kamenů;# st
 1# terabit|3# terabity|4# terabitu|5# terabitů;# Tb
 1# terabajt|3# terabajty|4# terabajtu|5# terabajtů;# TB
 1# týden|3# týdny|4# týdne|5# týdnů;# týd.;# t.
 1# yard|3# yardy|4# yardu|5# yardů;# yd
-1# rok|3# roky|4# roku|5# let;1# rok|3# roky|4# roku|5# let;1# r.|3# r.|4# r.|5# l.
+1# rok|3# roky|4# roku|5# let;;1# r.|3# r.|4# r.|5# l.
 %per
 @/
 =
@@ -142,3 +177,7 @@ ethiopic=meskerem,tikemet,hidar,tahesas,tir,yekatit,megabit,miyaza,ginbot,sene,h
 ethiopic.short=1,2,3,4,5,6,7,8,9,10,11,12,13
 indian=čaitra,vaišákh,džjéšth,ášádh,šrávana,bhádrapad,ášvin,kártik,agrahajana,pauš,mágh,phálgun
 indian.short=1,2,3,4,5,6,7,8,9,10,11,12
+%names
+Spojené arabské emiráty;Argentina;Rakousko;Austrálie;Bosna a Hercegovina;Bangladéš;Belgie;Bulharsko;Brazílie;Kanada;Švýcarsko;Chile;Čína;Kolumbie;Kypr;Česko;Německo;Dánsko;Alžírsko;Estonsko;Egypt;Španělsko;Etiopie;Finsko;Francie;Spojené království;Řecko;Hongkong – ZAO Číny;Chorvatsko;Maďarsko;Indonésie;Irsko;Izrael;Indie;Irák;Írán;Island;Itálie;Japonsko;Keňa;Jižní Korea;Srí Lanka;Litva;Lucembursko;Lotyšsko;Maroko;Mexiko;Malajsie;Nigérie;Nizozemsko;Norsko;Nepál;Nový Zéland;Peru;Filipíny;Pákistán;Polsko;Portugalsko;Rumunsko;Srbsko;Rusko;Saúdská Arábie;Švédsko;Singapur;Slovinsko;Slovensko;Thajsko;Tunisko;Turecko;Tchaj-wan;Tanzanie;Ukrajina;Spojené státy;Venezuela;Vietnam;Jihoafrická republika
+afrikánština;amharština;arabština;bulharština;bengálština;katalánština;čeština;dánština;němčina;řečtina;angličtina;angličtina (Velká Británie);angličtina (USA);španělština;estonština;perština;finština;filipínština;francouzština;gudžarátština;hebrejština;hindština;chorvatština;maďarština;indonéština;italština;japonština;kannadština;korejština;litevština;lotyština;malajálamština;maráthština;malajština;norština (bokmål);nizozemština;paňdžábština;polština;portugalština;;portugalština (Evropa);rumunština;ruština;slovenština;slovinština;srbština;švédština;svahilština;tamilština;telugština;thajština;turečtina;ukrajinština;urdština;vietnamština;čínština;čínština (zjednodušená);čínština (tradiční)
+1australský dolar|3australské dolary|4australského dolaru|5australských dolarů;1brazilský real|3brazilské realy|4brazilského realu|5brazilských realů;1kanadský dolar|3kanadské dolary|4kanadského dolaru|5kanadských dolarů;1švýcarský frank|3švýcarské franky|4švýcarského franku|5švýcarských franků;1čínský jüan|3čínské jüany|4čínského jüanu|5čínských jüanů;1euro|3eura|4eura|5eur;1britská libra|3britské libry|4britské libry|5britských liber;1indická rupie|3indické rupie|4indické rupie|5indických rupií;1japonský jen|3japonské jeny|4japonského jenu|5japonských jenů;1jihokorejský won|3jihokorejské wony|4jihokorejského wonu|5jihokorejských wonů;1ruský rubl|3ruské rubly|4ruského rublu|5ruských rublů;1švédská koruna|3švédské koruny|4švédské koruny|5švédských korun;1turecká lira|3turecké liry|4turecké liry|5tureckých lir;1americký dolar|3americké dolary|4amerického dolaru|5amerických dolarů

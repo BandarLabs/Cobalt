@@ -1215,10 +1215,8 @@ impl Flow {
         }
     }
     /// The same for the page as a whole.
-    pub fn page_reach(&self, turns: Turns) -> [f32; 2] {
-        let i = self.nodes.len() as Id;
-        let r = self.reach(i, turns);
-        [r[2], r[3]]
+    pub fn page_reach(&self, turns: Turns) -> [f32; 4] {
+        self.reach(self.nodes.len() as Id, turns)
     }
     fn all_reaches(&self, turns: Turns) -> Vec<[f32; 4]> {
         let count = self.nodes.len();
