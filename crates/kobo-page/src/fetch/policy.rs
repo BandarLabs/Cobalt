@@ -22,20 +22,37 @@ pub fn known(s: &str) -> Option<&'static str> {
     NAMES.iter().copied().find(|n| s.eq_ignore_ascii_case(n))
 }
 /// The last policy in a `Referrer-Policy` header that is known here.
-pub fn of_header(value: &str) -> Option<&'static str> {
+fn of_header(value: &str) -> Option<&'static str> {
     value
         .split(',')
         .filter_map(|p| known(p.trim()))
         .filter(|p| !p.is_empty())
         .last()
 }
-/// What the headers of an answer say, if they say anything.
+/// What the headers of an answer say, if they say anything. They are one list,
+/// and one with something in it that cannot be a name is none at all.
 pub fn of_answer(headers: &[(String, String)]) -> Option<&'static str> {
-    let mut all = headers.iter().rev();
-    all.find_map(|h| {
-        let ours = h.0.eq_ignore_ascii_case("referrer-policy");
-        ours.then(|| of_header(&h.1)).flatten()
-    })
+    let ours = headers.iter();
+    let ours = ours.filter(|h| h.0.eq_ignore_ascii_case("referrer-policy"));
+    let mut last = None;
+    for (_, value) in ours {
+        let is_name = |b: u8| b.is_ascii_alphabetic() || b == b'-';
+        if !value.split(',').all(|p| p.trim().bytes().all(is_name)) {
+            return None;
+        }
+        last = of_header(value).or(last);
+    }
+    last
+}
+/// Whether a server is not told by a policy where something comes from that it
+/// is sent. `from` is the origin and whether that is a safe one.
+pub fn hides_origin(policy: &str, (from, is_safe): (&str, bool), to: &Url) -> bool {
+    match policy {
+        "no-referrer" => true,
+        "same-origin" => to.origin() != from,
+        "origin" | "origin-when-cross-origin" | "unsafe-url" => false,
+        _ => is_safe && !super::load::is_trustworthy(to),
+    }
 }
 /// The policy of the running window's page.
 pub fn of_page(vm: &mut Vm) -> &'static str {

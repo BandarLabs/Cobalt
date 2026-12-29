@@ -15,6 +15,7 @@ const INDEX: &str = include_str!("page/index.html");
 const STYLE: &str = include_str!("page/app.css");
 const SCRIPT: &str = include_str!("page/app.js");
 const LOGIC: &str = include_str!("page/logic.mjs");
+const RECORDING: &str = include_str!("page/recording.mjs");
 const PANELS: &str = include_str!("page/panels.mjs");
 const PATH: &str = include_str!("page/path.mjs");
 
@@ -88,6 +89,10 @@ pub fn logic(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
     Response::file("text/javascript; charset=utf-8", LOGIC.as_bytes())
 }
 
+pub fn recording(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
+    Response::file("text/javascript; charset=utf-8", RECORDING.as_bytes())
+}
+
 pub fn panels(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
     Response::file("text/javascript; charset=utf-8", PANELS.as_bytes())
 }
@@ -118,6 +123,7 @@ mod tests {
             ("app.js", SCRIPT),
             ("logic.mjs", LOGIC),
             ("panels.mjs", PANELS),
+            ("recording.mjs", RECORDING),
             ("path.mjs", PATH),
         ] {
             let lowered = text.to_ascii_lowercase();

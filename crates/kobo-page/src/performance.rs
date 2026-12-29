@@ -1,6 +1,8 @@
 //! `performance`: the page's clock, and the marks and measures scripts make
 //! with it.
 
+mod inputs;
+
 use crate::as_owner;
 use crate::conv;
 use crate::error::dom_error;
@@ -11,6 +13,7 @@ use crate::idl::{
 };
 use crate::net::Trip;
 use crate::page::{page, Part};
+pub use inputs::{begins, ends, Seen};
 use kobo_dom::{local_name, Data, NodeId, Text};
 use kobo_js::data::HostData;
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
@@ -23,6 +26,8 @@ struct Entry {
     duration: f64,
     detail: Value,
     trip: Option<Box<Trip>>,
+    /// For an event that a person has brought about.
+    timed: Option<Box<inputs::Timed>>,
 }
 impl HostData for Entry {
     fn as_any(&self) -> &dyn Any {
@@ -59,6 +64,8 @@ struct Observer {
     /// Whether it has yet to hear how many entries were not kept. None ever
     /// are.
     first: bool,
+    /// How many milliseconds an event takes at least that it hears of.
+    least: f64,
 }
 impl HostData for Observer {
     fn as_any(&self) -> &dyn Any {
@@ -131,7 +138,17 @@ pub fn note(vm: &mut Vm, what: Moment) {
     }
 }
 
-const KINDS: &[&str] = &["mark", "measure", "navigation", "paint", "resource"];
+const KINDS: &[&str] = &[
+    "event",
+    "first-input",
+    "mark",
+    "measure",
+    "navigation",
+    "paint",
+    "resource",
+];
+/// Those of windows alone.
+const OF_WINDOWS: &[&str] = &["event", "first-input", "paint"];
 /// So many things that were loaded are kept for a page that has not said how
 /// many it wants.
 const TRIPS: usize = 250;
@@ -169,6 +186,7 @@ fn note_drawn(vm: &mut Vm) {
             duration: 0.0,
             detail: Value::NULL,
             trip: None,
+            timed: None,
         };
         let o = new_object(vm, &PERFORMANCE_PAINT_TIMING, e);
         _ = add(vm, o);
@@ -237,6 +255,7 @@ fn make_trips(vm: &mut Vm) {
             duration: end - start,
             detail: Value::NULL,
             trip: Some(Box::new(t)),
+            timed: None,
         };
         let o = new_object(vm, &PERFORMANCE_RESOURCE_TIMING, e);
         _ = add(vm, o);
@@ -863,6 +882,7 @@ fn read_mark(vm: &mut Vm, c: &Call) -> Res<Entry> {
         duration: 0.0,
         detail,
         trip: None,
+        timed: None,
     })
 }
 /// The start or end of a measure: a time, or the name of a mark or of one of
@@ -991,6 +1011,7 @@ fn measure(vm: &mut Vm, c: &Call) -> Res<Value> {
         duration: to - from,
         detail,
         trip: None,
+        timed: None,
     };
     let o = new_object(vm, &PERFORMANCE_MEASURE, e);
     add(vm, o)?;
@@ -1012,6 +1033,10 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Err(vm.type_error("The options are not an object."));
     }
     let buffered = conv::member(vm, options, "buffered")?;
+    let least = match conv::member(vm, options, "durationThreshold")? {
+        Some(v) => Some(conv::double(vm, v)?),
+        None => None,
+    };
     let mut many = None;
     if let Some(v) = conv::member(vm, options, "entryTypes")? {
         let mut list = Vec::new();
@@ -1041,7 +1066,12 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     o.first = true;
     let mut kinds = many.into_iter().flatten().chain(one).collect::<Vec<_>>();
-    kinds.retain(|k| KINDS.contains(&&**k));
+    let known = if crate::workers::is_worker(vm) {
+        &KINDS[2..]
+    } else {
+        KINDS
+    };
+    kinds.retain(|k| known.contains(&&**k));
     if kinds.is_empty() {
         return Ok(Value::UNDEFINED);
     }
@@ -1057,13 +1087,20 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
     } else {
         o.kinds = kinds.clone();
     }
+    if kinds.iter().any(|k| k == "event") {
+        o.least = inputs::least(least);
+    }
     let this = c.this.as_object().expect("just looked");
     let list = &mut part(vm).observers;
     if !list.contains(&this) {
         list.push(this);
     }
     if buffered.is_some_and(|v| vm.truthy(v)) {
-        for o in part(vm).entries.clone() {
+        let list = match &*kinds[0] {
+            "event" => inputs::kept(vm),
+            _ => part(vm).entries.clone(),
+        };
+        for o in list {
             if entry_of(vm, o.into())?.kind == kinds[0] {
                 observer(vm, c.this)?.waiting.push(o);
                 tell_soon(vm);
@@ -1100,7 +1137,7 @@ fn tell_all(vm: &mut Vm) -> Res<()> {
         vm.root(options.into());
         match vm.call(f, o.into(), &[list.into(), o.into(), options.into()]) {
             Err(t) if t.is_stopped() => return Err(t),
-            Err(t) => crate::script::report(vm, t.value())?,
+            Err(t) => crate::script::report_of(vm, f, t.value())?,
             Ok(_) => {}
         }
         crate::script::checkpoint(vm)?;
@@ -1130,7 +1167,8 @@ pub fn install(vm: &mut Vm) {
             false => single(vm, i).into(),
         });
     }
-    let kinds = KINDS.iter().filter(|k| !of_worker || **k != "paint");
+    let kinds = KINDS.iter();
+    let kinds = kinds.filter(|k| !of_worker || !OF_WINDOWS.contains(k));
     let kinds = kinds.map(|k| vm.new_str(k)).collect();
     singles.push(conv::frozen(vm, kinds).unwrap_or(Value::UNDEFINED));
     part(vm).singles = singles;
@@ -1141,6 +1179,7 @@ pub fn install(vm: &mut Vm) {
         return;
     }
     crate::idl::install(vm, &PERFORMANCE_PAINT_TIMING);
+    inputs::install(vm);
     let url = crate::handler::page_url(vm);
     let name = conv::from_utf8(url.as_bytes());
     let e = Entry {
@@ -1150,6 +1189,7 @@ pub fn install(vm: &mut Vm) {
         duration: 0.0,
         detail: Value::NULL,
         trip: None,
+        timed: None,
     };
     let e = new_object(vm, &PERFORMANCE_NAVIGATION_TIMING, e);
     part(vm).entries.push(e);

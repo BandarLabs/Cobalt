@@ -20,6 +20,8 @@ pub struct Screen {
     pub scripts: bool,
     /// Bits of grey of a panel without colours, or 0.
     pub grey: u32,
+    /// One element of the page fills all of the screen.
+    pub whole: bool,
     /// There is a mouse, and what changes is seen at once.
     pub desk: bool,
 }
@@ -465,6 +467,7 @@ impl Screen {
             | "prefers-bold-text" => "no-preference",
             "scripting" if self.scripts => "enabled",
             "scripting" => "none",
+            "display-mode" if self.whole => "fullscreen",
             "display-mode" => "browser",
             _ => return None,
         })
@@ -897,6 +900,7 @@ mod tests {
     use super::*;
 
     const S: Screen = Screen {
+        whole: false,
         device: (600.0, 800.0),
         width: 600.0,
         height: 800.0,

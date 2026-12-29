@@ -2,6 +2,9 @@
 
 Connections, display, sleep, time zone, software updates and storage.
 Open **About** in the top bar for details about this reader.
+With Developer mode on, **Preview onboarding** lets you try the welcome
+screens from About. It uses sample choices, saves nothing and never
+installs apps. Finish or skip the preview to return to About.
 
 <table>
 <tr>

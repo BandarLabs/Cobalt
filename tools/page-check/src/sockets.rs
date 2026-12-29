@@ -194,6 +194,7 @@ fn answer(stream: TcpStream) -> io::Result<()> {
         }
         "simple_handshake" => more = "Set-Cookie: ws_test=test\r\n".into(),
         "echo"
+        | "stash_responder"
         | "echo-cookie"
         | "echo-query"
         | "echo-query_v13"
@@ -241,6 +242,18 @@ fn answer(stream: TcpStream) -> io::Result<()> {
         }
         "echo-cookie" => say(&mut to, &header("cookie").unwrap_or("(none)".into()))?,
         "echo-query" | "echo-query_v13" => say(&mut to, query)?,
+        // Whether it was asked is kept by the server of files.
+        "stash_responder" => {
+            while from.next()?.1 != b"echo" {}
+            let mut stash = TcpStream::connect(("127.0.0.1", 8000))?;
+            write!(
+                stash,
+                "GET /common/security-features/subresource/xhr.py?{query} HTTP/1.1\r\n\
+                Host: web-platform.test:8000\r\nConnection: close\r\n\r\n"
+            )?;
+            std::io::copy(&mut stash, &mut std::io::sink())?;
+            say(&mut to, "{\"status\": \"success\", \"result\": null}")?;
+        }
         "origin" => say(&mut to, &header("origin").unwrap_or_default())?,
         "referrer" => {
             let from = header("referer").unwrap_or("MISSING AS PER FETCH".into());

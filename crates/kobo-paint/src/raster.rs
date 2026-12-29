@@ -33,6 +33,7 @@ use crate::scene::{
 };
 use area::{whole, Space};
 use bands::{around, bounds};
+pub(crate) use bands::{both, with_letters, NOWHERE};
 use blur::blurred;
 use border::{broken, Ends, What};
 use cover::{of, Cover, Spans};
@@ -55,7 +56,7 @@ pub fn pixels(to: &Rect, density: f32) -> [u32; 2] {
     let area = space.snap(to);
     [area.width(), area.height()].map(|n| n.max(1) as u32)
 }
-use surface::{light, tone, Amount, Clip, Ink, Paint, Surface, ROOM};
+use surface::{is_all, light, tone, Amount, Clip, Ink, Paint, Surface, ROOM};
 
 /// Which part of a page is painted.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,6 +111,11 @@ impl Painter {
     /// place of what a reader has room for.
     pub fn set_room(&mut self, bytes: usize) {
         self.kept.set_room(bytes);
+    }
+    /// Lets them stay for so many screens or parts of one that have no use for
+    /// them, for whoever paints a window in many parts.
+    pub fn set_stay(&mut self, screens: u32) {
+        self.kept.set_stay(screens);
     }
     /// Paints what is hidden and what would be too much for a screen too, so
     /// that somebody can see whether that makes a difference.
@@ -213,6 +219,7 @@ impl Painter {
         };
         let clip = Clip {
             area,
+            all: Area::new(0, 0, window.width as i32, window.height as i32),
             shapes: Vec::new(),
         };
         let still = Space {
@@ -512,6 +519,7 @@ impl<const N: usize> Job<'_, N> {
                 (next, turn) = (s, Some((t, lean)));
                 inner = Clip {
                     area,
+                    all: area,
                     shapes: Vec::new(),
                 };
             }
@@ -534,12 +542,14 @@ impl<const N: usize> Job<'_, N> {
         if far > 0 {
             inner = Clip {
                 area: inner.area.grown(far),
+                all: inner.all.grown(far),
                 shapes: Vec::new(),
             };
         }
         if let Some(shape) = &layer.clip {
             let round = Round::new(shape, &next);
             inner.area = inner.area.and(&round.area);
+            inner.all = inner.all.and(&round.area);
             if !round.is_square_in(&inner.area) {
                 let c = round.cover(inner.area);
                 inner.cut(c.spans());
@@ -561,6 +571,7 @@ impl<const N: usize> Job<'_, N> {
             if let Some(area) = extent(within.iter().copied(), &next, is_enough) {
                 let area = area.grown(far);
                 inner.area = inner.area.and(&area);
+                inner.all = inner.all.and(&area);
                 if inner.area.is_empty() {
                     return None;
                 }
@@ -608,6 +619,7 @@ impl<const N: usize> Job<'_, N> {
         if let Some(mask) = masked {
             let all = Clip {
                 area: top.area,
+                all: top.area,
                 shapes: Vec::new(),
             };
             self.inner(mask, *space, all);
@@ -665,12 +677,22 @@ impl<const N: usize> Job<'_, N> {
                 // Most pixels are as the one before them, and the sums are long.
                 let mut last = ([0; N], 0, [0; N], 0);
                 let mut mixed = last.0;
-                for (i, c) in color.iter_mut().enumerate() {
-                    let x = left + i as i32;
-                    if x < under.area.left || x >= under.area.right {
-                        continue;
-                    }
-                    let n = under.at(x, y);
+                // Where nothing is behind it, it stays as it is, and that is
+                // so for all of a picture that is the first in its layer.
+                let from = (under.area.left - left).clamp(0, count as i32);
+                let to = (under.area.right - left).clamp(from, count as i32);
+                let row = if from < to {
+                    under.at(left + from, y)
+                } else {
+                    0
+                };
+                let (from, to) = (from as usize, to as usize);
+                let behind = under.alpha.as_ref();
+                let is_alone = behind.is_some_and(|b| is_all(&b[row..row + to - from], 0));
+                let all = if is_alone { from..from } else { from..to };
+                for i in all {
+                    let c = &mut color[i];
+                    let n = row + i - from;
                     let back = under.alpha.as_ref().map_or(255, |b| b[n]);
                     let own = alpha.map_or(255, |a| a[i]);
                     let now = (*c, own, under.color[n], back);
@@ -939,7 +961,7 @@ impl<const N: usize> Job<'_, N> {
         let ink: Ink<N> = s.color.into();
         // Nothing of it is seen through the box itself.
         let hole = own.cover(clip.area).spans();
-        let soft = Soft::new(&round, s.blur * k / 2.0, &clip.area);
+        let soft = Soft::new(&round, s.blur * k / 2.0, &clip.all);
         let seen = soft.area.and(&clip.area);
         self.looked_at(&seen, SHADED);
         let mut row = vec![0; seen.width()];
@@ -991,7 +1013,7 @@ impl<const N: usize> Job<'_, N> {
         let ink: Ink<N> = s.color.into();
         let within = inside_of(&own, clip);
         let soft =
-            (!round.area.is_empty()).then(|| Soft::new(&round, s.blur * k / 2.0, &within.area));
+            (!round.area.is_empty()).then(|| Soft::new(&round, s.blur * k / 2.0, &within.all));
         let seen = within.area;
         self.looked_at(&seen, SHADED);
         let mut row = vec![0; seen.width()];
@@ -1243,9 +1265,13 @@ impl<const N: usize> Job<'_, N> {
         clip: &Clip,
     ) {
         let step = [0, 1].map(|i| if repeats[i] { to.size[i] } else { 0.0 });
-        self.repeated(to, step, shown, space, clip, |job, area, seen| {
-            let kept = &mut job.painter.kept;
-            let Some(key) = kept::Key::new::<N>(image, area, seen, pixelated) else {
+        self.repeated(to, step, shown, space, clip, |job, area, [all, seen]| {
+            // Its pixels are those of the screen, whatever is around them.
+            if image.size == [area.width() as u32, area.height() as u32] {
+                return Patch::scaled(image, area, seen, pixelated);
+            }
+            let (kept, seen) = (&mut job.painter.kept, all);
+            let Some(key) = kept.key::<N>(image, area, seen, pixelated) else {
                 return Patch::scaled(image, area, seen, pixelated);
             };
             if let Some(p) = kept.find(&key, seen) {
@@ -1257,7 +1283,7 @@ impl<const N: usize> Job<'_, N> {
         });
     }
     fn drawing(&mut self, svg: &Rc<str>, to: &Rect, shown: &Shape, space: &Space, clip: &Clip) {
-        self.repeated(to, [0.0; 2], shown, space, clip, |job, area, seen| {
+        self.repeated(to, [0.0; 2], shown, space, clip, |job, area, [seen, _]| {
             let size = [area.width() as u32, area.height() as u32];
             let part = seen.moved(-area.left, -area.top);
             let key = kept::Key::of_drawing::<N>(svg, area, seen);
@@ -1282,7 +1308,7 @@ impl<const N: usize> Job<'_, N> {
         space: &Space,
         clip: &Clip,
     ) {
-        self.repeated(tile, step, shown, space, clip, |job, area, seen| {
+        self.repeated(tile, step, shown, space, clip, |job, area, [seen, _]| {
             if !job.begin(seen) {
                 return None;
             }
@@ -1292,19 +1318,17 @@ impl<const N: usize> Job<'_, N> {
             inner.moved[1] += area.top as f32 - space.y(tile.at[1]);
             let all = Clip {
                 area: seen,
+                all: seen,
                 shapes: Vec::new(),
             };
             job.inner(items, inner, all);
             let s = job.finish()?;
-            Some(Patch {
-                area: seen,
-                color: s.color,
-                alpha: s.alpha,
-            })
+            Some(Patch::new(seen, s.color, s.alpha))
         });
     }
     /// Paints the same pixels again at every step within a shape. `make` is
-    /// told where a tile goes and which part of that is needed.
+    /// told where a tile goes and which part of that is in the window, and which
+    /// is needed. It may give either of them.
     fn repeated(
         &mut self,
         tile: &Rect,
@@ -1312,7 +1336,7 @@ impl<const N: usize> Job<'_, N> {
         shown: &Shape,
         space: &Space,
         clip: &Clip,
-        mut make: impl FnMut(&mut Self, Area, Area) -> Option<Patch<N>>,
+        mut make: impl FnMut(&mut Self, Area, [Area; 2]) -> Option<Patch<N>>,
     ) {
         let within = inside_of(&Round::new(shown, space), clip);
         let seen = within.area.and(&self.sheet().area);
@@ -1332,23 +1356,32 @@ impl<const N: usize> Job<'_, N> {
             let b = ((high - from) as f32 / step).ceil() as i32;
             a..b + 1
         };
-        let across = numbers(steps[0], first.left, first.right, seen.left, seen.right);
-        let down = numbers(steps[1], first.top, first.bottom, seen.top, seen.bottom);
-        let small = first.width() <= seen.width() && first.height() <= seen.height();
+        // How it is done goes by all of the window, or a part of it would not
+        // look the same.
+        let all = within.all;
+        let of = |a: &Area| {
+            [
+                numbers(steps[0], first.left, first.right, a.left, a.right),
+                numbers(steps[1], first.top, first.bottom, a.top, a.bottom),
+            ]
+        };
+        let [across, down] = of(&all);
+        let small = first.width() <= all.width() && first.height() <= all.height();
         let count = across.len().saturating_mul(down.len());
         // Tiles that lie on each other would be more than there are pixels, or
         // paint each of those again and again.
-        let each = first.width().min(seen.width()) * first.height().min(seen.height());
-        let all = seen.pixels();
+        let each = first.width().min(all.width()) * first.height().min(all.height());
+        let pixels = all.pixels();
         // A few are never too many, and the count has some at the edges that
         // are not seen.
-        let is_much =
-            count > all.saturating_mul(4) || count.saturating_mul(each) > all.saturating_mul(16);
+        let is_much = count > pixels.saturating_mul(4)
+            || count.saturating_mul(each) > pixels.saturating_mul(16);
         if count > 36 && is_much {
             return;
         }
         let many = count > 1;
         let mut kept: Option<Patch<N>> = None;
+        let [across, down] = of(&seen);
         for j in down {
             for i in across.clone() {
                 let by = [
@@ -1363,11 +1396,11 @@ impl<const N: usize> Job<'_, N> {
                 if many && small {
                     // All of a small tile is made once.
                     if kept.is_none() {
-                        kept = make(self, first, first);
+                        kept = make(self, first, [first; 2]);
                     }
                     let Some(p) = &kept else { return };
                     self.sheet().patch(&within, p, by);
-                } else if let Some(p) = make(self, area, part) {
+                } else if let Some(p) = make(self, area, [area.and(&all), part]) {
                     self.sheet().patch(&within, &p, [0; 2]);
                 }
             }
@@ -1434,14 +1467,12 @@ fn is_grey<const N: usize>(c: [u8; N]) -> bool {
 
 /// A clip with a box in it.
 fn inside_of(round: &Round, clip: &Clip) -> Clip {
-    let area = clip.area.and(&round.area);
-    let shapes = clip.shapes.clone();
-    if !area.is_empty() && !round.is_square_in(&area) {
-        let mut clip = Clip { area, shapes };
-        clip.cut(round.cover(area).spans());
-        return clip;
+    let mut inner = clip.within(&round.area);
+    inner.all = clip.all.and(&round.area);
+    if !inner.area.is_empty() && !round.is_square_in(&inner.area) {
+        inner.cut(round.cover(inner.area).spans());
     }
-    Clip { area, shapes }
+    inner
 }
 
 impl Clip {
@@ -1449,6 +1480,7 @@ impl Clip {
     fn within(&self, near: &Area) -> Clip {
         Clip {
             area: self.area.and(near),
+            all: self.all,
             shapes: self.shapes.clone(),
         }
     }

@@ -50,6 +50,7 @@ pub mod watch;
 pub use heap::Marker;
 pub use module::{ModuleId, ModuleRun};
 pub use park::Parked;
+pub use program::Making;
 pub use realm::RealmId;
 pub use value::{Obj, Res, Throw, Value};
 pub use vm::{

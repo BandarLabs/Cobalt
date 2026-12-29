@@ -52,9 +52,11 @@ pub fn is_modal(p: &Page, n: NodeId) -> bool {
 pub fn modals(p: &Page) -> &[NodeId] {
     p.part_ref::<Dialogs>().map_or(&[], |d| &d.modal)
 }
-/// The dialog that everything outside of is out of reach because of.
-pub fn top_modal(p: &Page) -> Option<NodeId> {
-    p.part_ref::<Dialogs>()?.modal.last().copied()
+/// The dialog of a document that everything outside of is out of reach because
+/// of.
+pub fn top_modal(p: &Page, doc: NodeId) -> Option<NodeId> {
+    let all = modals(p).iter().rev().copied();
+    all.into_iter().find(|&n| p.dom.node(n).doc == doc)
 }
 fn is_open(dom: &Dom, n: NodeId) -> bool {
     dom.has_attr(n, &local_name!("open"))
@@ -169,6 +171,7 @@ pub fn show_modal(vm: &mut Vm, n: NodeId, source: Option<NodeId>) -> Res<()> {
         return Ok(());
     }
     state(vm).modal.push(n);
+    crate::popover::raise(page(vm), n);
     open(vm, n, true, source)
 }
 fn open(vm: &mut Vm, n: NodeId, modal: bool, source: Option<NodeId>) -> Res<()> {
@@ -269,7 +272,9 @@ pub fn pressed(vm: &mut Vm, n: NodeId, at: (f64, f64), began: bool) -> Res<()> {
     request_close(vm, last, None, None)
 }
 fn pressed_dialog(vm: &mut Vm, n: NodeId, at: (f64, f64)) -> Option<NodeId> {
-    if is_modal(page(vm), n) && !crate::geometry::is_over(vm, n, at) {
+    // Some fingers only say what they touched.
+    let is_known = at != (0.0, 0.0);
+    if is_known && is_modal(page(vm), n) && !crate::geometry::is_over(vm, n, at) {
         // What is under the finger is the shade around the dialog.
         return None;
     }

@@ -29,6 +29,7 @@ use crate::data::{ErrorData, HostData, Kind, PromiseStatus, WeakKey};
 use crate::heap::{flag, Heap, Object};
 use crate::module::Module;
 use crate::number;
+use crate::program::Making;
 use crate::realm::{Realm, RealmId};
 use crate::room::Room;
 use crate::shape::{attr, QuickMap, ShapeId};
@@ -545,7 +546,12 @@ pub struct Vm {
     pub on_import: Option<fn(&mut Vm, Import) -> Res<()>>,
     /// Asked before `eval`, `Function` and the like make a script of a text.
     /// Without one they always may.
-    pub on_text: Option<fn(&mut Vm) -> bool>,
+    pub on_text: Option<fn(&mut Vm, &Making) -> Res<bool>>,
+    /// The text of an object that vouches for it, which such a function takes
+    /// as it would take the text.
+    pub vouched: Option<fn(&mut Vm, Value) -> Option<Value>>,
+    /// What an object gives for a property that can only be written.
+    pub unread: Option<fn(&mut Vm, Value) -> Res<Value>>,
     /// Given a module's `import.meta` when it is first asked for, with what
     /// the module's imports are resolved against.
     pub on_meta: Option<fn(&mut Vm, Obj, &str) -> Res<()>>,
@@ -563,9 +569,6 @@ pub struct Vm {
     /// many there are. They are asked for a global object that is marked with
     /// [`crate::heap::flag::OPEN_ENDED`], which nobody else can give numbers to.
     pub places: Option<Places>,
-    /// Asked when a property of a host's object is read that can only be
-    /// written: some must refuse rather than give nothing.
-    pub unread: Option<fn(&mut Vm, Obj) -> Res<Value>>,
     /// Called when a promise is rejected with nobody listening (`false`) and
     /// when somebody listens after all (`true`).
     pub on_rejection: Option<fn(&mut Vm, Obj, bool)>,
@@ -689,6 +692,7 @@ impl Vm {
             late_exports: false,
             on_import: None,
             on_text: None,
+            vouched: None,
             on_meta: None,
             thrown: None,
             registry: std::collections::HashMap::new(),

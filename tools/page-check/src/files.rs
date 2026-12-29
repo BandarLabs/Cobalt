@@ -10,11 +10,12 @@ use kobo_page::net::{Arrival, Head, Net, Request};
 use kobo_page::url::Url;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const ORIGIN: &str = "http://web-platform.test:8000";
 /// Where tests are that have to be on a safe address. What is asked for there
@@ -57,7 +58,8 @@ struct Pipe {
     /// Seconds before the answer.
     delay: f64,
     status: Option<u16>,
-    headers: Vec<(String, String)>,
+    /// The last says that one stands beside others of its name.
+    headers: Vec<(String, String, bool)>,
 }
 /// `None` when it asks for something only the real server does.
 fn pipe(query: &str) -> Option<Pipe> {
@@ -81,7 +83,11 @@ fn pipe(query: &str) -> Option<Pipe> {
             "status" => all.status = Some(args.parse().ok()?),
             "header" => {
                 let (k, v) = args.split_once(',')?;
-                all.headers.push((k.trim().into(), v.trim().into()));
+                let words = [",True", ",true", ",1"];
+                let more = words.iter().find_map(|w| v.trim().strip_suffix(w));
+                let value = more.unwrap_or(v).trim();
+                all.headers
+                    .push((k.trim().into(), value.into(), more.is_some()));
             }
             _ => return None,
         }
@@ -156,7 +162,16 @@ impl Files {
             } else {
                 "text/html;charset=utf-8"
             });
-            return Some((page.into(), kind));
+            // A page that is made around a script has the headers of that script.
+            let script = [".any", ".window", ".worker"].iter().find_map(|kind| {
+                let (base, _) = path.rsplit_once(&format!("{kind}."))?;
+                Some(self.file(&format!("{base}{kind}.js")))
+            });
+            let headers = match script {
+                Some(js) => self.own_headers(&js, kind, (origin, path, query)),
+                None => kind,
+            };
+            return Some((page.into(), headers));
         }
         let file = self.file(path);
         let mut body = std::fs::read(&file).ok()?;
@@ -164,7 +179,7 @@ impl Files {
         let mut headers = kind(match name.rsplit('.').next().unwrap_or("") {
             "html" | "htm" => "text/html",
             "xhtml" | "xht" => "application/xhtml+xml",
-            "xml" => "text/xml",
+            "xml" => "application/xml",
             "js" | "mjs" => "text/javascript",
             "css" => "text/css",
             "json" => "application/json",
@@ -176,34 +191,46 @@ impl Files {
             "txt" => "text/plain",
             _ => "application/octet-stream",
         });
-        // Those of all files in the folder go before those of the file itself.
-        let of = |file: &std::path::Path, end: &str| {
-            let mut s = file.as_os_str().to_owned();
-            s.push(end);
-            s
-        };
-        let folder = file.with_file_name("__dir__");
-        let all = [&folder, &file].map(|f| [of(f, ".headers"), of(f, ".sub.headers")]);
-        for f in all.into_iter().flatten() {
-            let is_filled_in = f.to_string_lossy().ends_with(".sub.headers");
-            if let Ok(mut text) = std::fs::read_to_string(f) {
-                if is_filled_in {
-                    text = substitute(&text, origin, path, query, false);
-                }
-                for line in text.lines() {
-                    if let Some((k, v)) = line.split_once(':') {
-                        let is_cookie = k.trim().eq_ignore_ascii_case("set-cookie");
-                        headers.retain(|h| is_cookie || !h.0.eq_ignore_ascii_case(k.trim()));
-                        headers.push((k.trim().into(), v.trim().into()));
-                    }
-                }
-            }
-        }
+        headers = self.own_headers(&file, headers, (origin, path, query));
         if name.contains(".sub.") || query.contains("pipe=sub") {
             let text = String::from_utf8_lossy(&body);
             body = substitute(&text, origin, path, query, is_text(&name, query)).into();
         }
+        let mut packed = headers.iter();
+        if let Some(h) = packed.find(|h| h.0.eq_ignore_ascii_case("content-encoding")) {
+            body = remote::unpack(&h.1, &body).unwrap_or(body);
+        }
         Some((body, headers))
+    }
+    /// The headers that are written down for a file, with those of its folder and
+    /// of `usual` that it does not name itself. One that is written twice is
+    /// sent twice.
+    fn own_headers(
+        &self,
+        file: &Path,
+        usual: Heads,
+        (o, path, query): (&str, &str, &str),
+    ) -> Heads {
+        let folder = file.with_file_name("__dir__");
+        [&*folder, file].into_iter().fold(usual, |usual, file| {
+            let mut own = Heads::new();
+            for end in [".headers", ".sub.headers"] {
+                let mut name = file.as_os_str().to_owned();
+                name.push(end);
+                let Ok(mut text) = std::fs::read_to_string(name) else {
+                    continue;
+                };
+                if end == ".sub.headers" {
+                    text = substitute(&text, o, path, query, false);
+                }
+                let lines = text.lines().filter_map(|l| l.split_once(':'));
+                own.extend(lines.map(|(k, v)| (k.trim().into(), v.trim().into())));
+            }
+            let is_named = |k: &str| own.iter().any(|h| h.0.eq_ignore_ascii_case(k));
+            let mut all: Heads = usual.into_iter().filter(|h| !is_named(&h.0)).collect();
+            all.append(&mut own);
+            all
+        })
     }
     /// What the suite's server makes around a test that is only a script: a
     /// page, or a script for a worker. The second says which.
@@ -377,8 +404,8 @@ impl Files {
         }
         let pipe = pipe(query).unwrap_or_default();
         status = pipe.status.unwrap_or(status);
-        for (k, v) in pipe.headers {
-            headers.retain(|h| !h.0.eq_ignore_ascii_case(&k));
+        for (k, v, is_more) in pipe.headers {
+            headers.retain(|h| is_more || !h.0.eq_ignore_ascii_case(&k));
             headers.push((k, v));
         }
         let head = Head {
@@ -499,9 +526,13 @@ impl Net for Files {
                 path.split_at(path.find('?').unwrap_or(path.len()))
             });
             let origin = &request.url[..request.url.len() - after.len() + host.len()];
-            // What stands in the file for something only the server knows.
+            // What stands in the file for something only the server knows. It has
+            // no ports but those that are filled in here, and fails for others.
             let is_sub = path.contains(".sub.") || query.contains("pipe=sub");
-            let is_left = |b: &[u8]| is_sub && b.windows(2).any(|w| w == b"{{");
+            let is_left = |b: &[u8]| {
+                let mut all = b.windows(2).enumerate().filter(|w| w.1 == b"{{");
+                is_sub && all.any(|(i, _)| !b[i + 2..].starts_with(b"ports["))
+            };
             let here = || {
                 self.get(origin, path, query)
                     .is_some_and(|b| !is_left(&b.0))
@@ -659,10 +690,23 @@ fn substitute(text: &str, origin: &str, path: &str, query: &str, is_text: bool) 
             }
             "ports[http][0]" => "8000".into(),
             "location[port]" => port.into(),
+            // Another one wherever it stands.
+            "uuid()" => {
+                static COUNT: AtomicU64 = AtomicU64::new(0);
+                let n = COUNT.fetch_add(1, Ordering::Relaxed);
+                let time = SystemTime::now().duration_since(UNIX_EPOCH);
+                let time = time.map_or(0, |t| t.as_nanos() as u64);
+                let who = (u64::from(std::process::id()) & 0xffff) << 32 | n;
+                format!(
+                    "{:08x}-{:04x}-4000-8000-{who:012x}",
+                    time as u32,
+                    time >> 32 & 0xffff
+                )
+            }
             "ports[http][1]" => "8001".into(),
             "ports[https][0]" => "8443".into(),
             "ports[https][1]" => "8444".into(),
-            // Of a network that is not here. The server itself falls over it.
+            // Nobody listens there, and the server itself has no such port.
             "ports[https-public][0]" => "8445".into(),
             "ports[ws][0]" => "8888".into(),
             "ports[wss][0]" => "8889".into(),

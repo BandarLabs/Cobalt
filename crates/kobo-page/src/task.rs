@@ -4,6 +4,7 @@ use crate::conv;
 use crate::idl::{need, op, ro, Interface, Method, INTERFACE};
 use crate::page::page;
 use crate::rest;
+use crate::trusted;
 use crate::windows::MAIN;
 use kobo_js::data::{HostData, Kind};
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
@@ -610,7 +611,17 @@ fn set_timeout(vm: &mut Vm, c: &Call) -> Res<Value> {
     need(vm, c, 1)?;
     let mut code = c.arg(vm, 0);
     if !vm.is_callable(code) {
-        code = Value::string(vm.to_string(code)?);
+        let whose = match crate::workers::is_worker(vm) {
+            true => "WorkerGlobalScope",
+            false => "Window",
+        };
+        let name = ["setTimeout", "setInterval"][c.data as usize];
+        let (sink, of) = (format!("{whose} {name}"), vm.global.into());
+        let text = crate::trusted::comply_as(vm, of, code, trusted::Kind::Script, &sink)?;
+        if !crate::csp::may_make(vm, &text.to_str()) {
+            return Ok(Value::from_u32(0));
+        }
+        code = conv::value(vm, &text);
         vm.root(code);
     }
     let ms = c.arg(vm, 1);
@@ -620,9 +631,6 @@ fn set_timeout(vm: &mut Vm, c: &Call) -> Res<Value> {
     let base = (!vm.is_callable(code))
         .then(|| vm.running_script())
         .flatten();
-    if !vm.is_callable(code) && !crate::csp::may_make(vm) {
-        return Ok(Value::from_u32(0));
-    }
     let id = set_timer(
         vm,
         ms,

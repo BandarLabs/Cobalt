@@ -367,10 +367,12 @@ pub fn in_realm_of<T>(vm: &mut Vm, n: NodeId, run: impl FnOnce(&mut Vm) -> T) ->
 /// The address that a window acts for: that of its document, or for an empty
 /// one that of the page around it.
 pub fn address(vm: &mut Vm) -> String {
-    address_in(page(vm))
+    let p = page(vm);
+    p.document.map_or(String::new(), |doc| address_of(p, doc))
 }
-pub fn address_in(p: &crate::page::Page) -> String {
-    let mut doc = p.document;
+/// The same for a document, whichever window is running.
+pub fn address_of(p: &Page, doc: NodeId) -> String {
+    let mut doc = Some(doc);
     while let Some(d) = doc {
         let url = p.dom.document(d).map_or("", |d| &d.url);
         if !url.starts_with("about:") {
@@ -385,6 +387,17 @@ pub fn address_in(p: &crate::page::Page) -> String {
         doc = Some(p.dom.node(n).doc);
     }
     String::new()
+}
+
+/// The address by which a document speaks of itself to servers. An empty page
+/// has none, while one that is written in an attribute speaks as the page
+/// around it.
+pub fn spoken_of(p: &Page, doc: NodeId) -> String {
+    let url = p.dom.document(doc).map_or("", |d| &d.url);
+    match url.starts_with("about:blank") {
+        true => String::new(),
+        false => address_of(p, doc),
+    }
 }
 
 /// What scripts get for the running window: the object in front of its global

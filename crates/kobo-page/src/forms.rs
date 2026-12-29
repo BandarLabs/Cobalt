@@ -670,6 +670,29 @@ pub struct Limits {
     pub step: Option<f64>,
     base: f64,
 }
+/// How many digits a number has behind the point.
+fn places(x: f64) -> i64 {
+    let s = number::to_text(x);
+    let (digits, power) = s.split_once('e').unwrap_or((&s, "0"));
+    let behind = digits.split_once('.').map_or(0, |d| d.1.len()) as i64;
+    (behind - power.parse::<i64>().unwrap_or(0)).max(0)
+}
+/// A number as so many units of a certain digit behind the point, if it is
+/// neither too large nor too fine for that.
+fn in_digits(x: f64, behind: i64) -> Option<i128> {
+    if !x.is_finite() {
+        return None;
+    }
+    let s = number::to_text(x);
+    let (digits, power) = s.split_once('e').unwrap_or((&s, "0"));
+    let more = behind - digits.split_once('.').map_or(0, |d| d.1.len()) as i64;
+    let more = u32::try_from(more + power.parse::<i64>().ok()?).ok()?;
+    let n: i128 = digits.replacen('.', "", 1).parse().ok()?;
+    // Half the room, so that the difference of two fits.
+    let n = n.checked_mul(10_i128.checked_pow(more)?)?;
+    (n.unsigned_abs() < 1 << 126).then_some(n)
+}
+
 impl Limits {
     pub fn of(dom: &Dom, n: NodeId, ty: Type) -> Limits {
         let read = |name: LocalName| dom.attr(n, &name).and_then(|t| to_number(ty, t));
@@ -707,6 +730,12 @@ impl Limits {
     /// Whether a value is between two steps.
     pub fn is_off(&self, x: f64) -> bool {
         let Some(step) = self.step else { return false };
+        // Counted in the last digit that any of them has, nothing is lost.
+        let last = [x, self.base, step].into_iter().map(places).max();
+        let whole = |x: f64| in_digits(x, last?);
+        if let (Some(x), Some(base), Some(step)) = (whole(x), whole(self.base), whole(step)) {
+            return step != 0 && (x - base) % step != 0;
+        }
         let gone = ((x - self.base) / step).abs();
         // Beyond this there is nothing between two whole numbers.
         if gone >= 9_007_199_254_740_992.0 {
@@ -720,12 +749,6 @@ impl Limits {
         let step = self.step.unwrap_or(1.0);
         let x = self.base + k * step;
         // As many digits as went in, or 0.1 three times would not be 0.3.
-        let places = |x: f64| {
-            let s = number::to_text(x);
-            let (digits, power) = s.split_once('e').unwrap_or((&s, "0"));
-            let behind = digits.split_once('.').map_or(0, |d| d.1.len()) as i64;
-            (behind - power.parse::<i64>().unwrap_or(0)).max(0)
-        };
         let n = places(step).max(places(self.base));
         if n > 17 || x.abs() > 1e15 {
             return x;
@@ -1516,11 +1539,22 @@ fn show_picker(vm: &mut Vm, c: &Call) -> Res<Value> {
             "The control cannot be changed.",
         ));
     }
-    if p.dom.is_html(n, &local_name!("select")) && !crate::focus::is_shown(p, n) {
+    let is_select = p.dom.is_html(n, &local_name!("select"));
+    let is_seen = crate::focus::is_shown(p, n) && crate::css::is_shown(vm, n);
+    let p = page(vm);
+    if is_select && !is_seen {
         return Err(dom_error(
             vm,
             "NotSupportedError",
             "The control is not shown.",
+        ));
+    }
+    let is_free = matches!(input_type(&p.dom, n), Type::File | Type::Color);
+    if !(is_input(&p.dom, n) && is_free) && crate::frame::is_strange(p) {
+        return Err(dom_error(
+            vm,
+            "SecurityError",
+            "The page around the frame is from elsewhere.",
         ));
     }
     if !crate::ui::activation(p).1 {
@@ -1653,6 +1687,20 @@ fn set_area_default(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 
 // ---- The cursor ----
+
+/// The text that a field begins with has changed. Where some of it went, the
+/// cursor stays within what was left before anything new came.
+pub fn children_changed(p: &mut Page, n: NodeId, added: &[NodeId], removed: &[NodeId]) {
+    let has_cursor = |c: &Control| !c.dirty && (c.start, c.end) != (0, 0);
+    if removed.is_empty() || !is_text_area(&p.dom, n) || !state(p, n).is_some_and(has_cursor) {
+        return;
+    }
+    let new = |n: &NodeId| p.dom.is_text(*n).then(|| p.dom.length(*n));
+    let new: u32 = added.iter().filter_map(new).sum();
+    let left = (value_of(p, n).len() as u32).saturating_sub(new);
+    let c = control(p, n);
+    (c.start, c.end) = (c.start.min(left), c.end.min(left));
+}
 
 /// Start, end and direction, within the value as it is now.
 pub fn selection_of(p: &Page, n: NodeId) -> (u32, u32, Way) {

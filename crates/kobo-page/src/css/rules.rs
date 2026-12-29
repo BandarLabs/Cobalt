@@ -1129,12 +1129,14 @@ pub enum Refused {
 
 /// Reads a text that is one rule and nothing else.
 pub fn single(text: &str, names: &RefCell<Names>, place: Place) -> Result<Rc<Rule>, Refused> {
-    single_in(text, names, place, 0)
+    single_in(text, names, Holds::Properties, place, 0)
 }
-/// The same for a rule that goes into others, so many of them.
+/// The same for a rule that goes into others, so many of them, or that is read
+/// as its sheet was.
 pub fn single_in(
     text: &str,
     names: &RefCell<Names>,
+    holds: Holds,
     place: Place,
     depth: usize,
 ) -> Result<Rc<Rule>, Refused> {
@@ -1142,7 +1144,7 @@ pub fn single_in(
     let r = Reader {
         src: src.clone(),
         names,
-        holds: Holds::Properties,
+        holds,
         depth: Cell::new(depth),
     };
     let mut c = Contents::new(&src);
@@ -1167,8 +1169,8 @@ pub fn single_in(
     r.rule(p, place).ok_or(Refused::Syntax)
 }
 /// Declarations alone, as may be put into a nested group.
-pub fn loose(text: &str) -> Option<Rc<Rule>> {
-    let block = block_of(&kobo_dom::token::preprocess(text), Holds::Properties);
+pub fn loose(text: &str, holds: Holds) -> Option<Rc<Rule>> {
+    let block = block_of(&kobo_dom::token::preprocess(text), holds);
     (!block.list.is_empty()).then(|| new_rule(What::Nested(Body::ready(block))))
 }
 

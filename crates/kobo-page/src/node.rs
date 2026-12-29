@@ -231,7 +231,7 @@ fn child_nodes(vm: &mut Vm, c: &Call) -> Res<Value> {
         Ok(new_list(vm, &NODE_LIST, Query::Children(n)))
     })
 }
-fn node_value(vm: &mut Vm, c: &Call) -> Res<Value> {
+pub fn node_value(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_node(vm, c)?;
     let dom = &page(vm).dom;
     let text = match &dom.node(n).data {

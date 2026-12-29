@@ -508,14 +508,7 @@ impl Vm {
             let shape = ob.shape;
             if ob.flags & odd != 0 {
                 match self.own(at, key)? {
-                    Own::Here(f) => {
-                        if f.attrs & attr::ACCESSOR != 0 && self.pair_of(f.value).0.is_undefined() {
-                            if let Some(ask) = self.unread {
-                                return ask(self, at);
-                            }
-                        }
-                        return self.read(f.value, f.attrs, receiver);
-                    }
+                    Own::Here(f) => return self.read(f.value, f.attrs, receiver),
                     Own::Never => return Ok(Value::UNDEFINED),
                     Own::Proxy => return self.proxy_get(at, key, receiver),
                     Own::Absent => {}
@@ -555,7 +548,10 @@ impl Vm {
         }
         let (get, _) = self.pair_of(value);
         if get.is_undefined() {
-            return Ok(Value::UNDEFINED);
+            return match self.unread {
+                Some(ask) => ask(self, receiver),
+                None => Ok(Value::UNDEFINED),
+            };
         }
         self.call(get, receiver, &[])
     }

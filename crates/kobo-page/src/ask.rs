@@ -6,7 +6,7 @@
 
 use crate::cookies::{Step, Why};
 use crate::frame::Goal;
-use crate::net::{Rank, Request};
+use crate::net::{Mode, Rank, Request};
 use crate::page::{page, Page, Part};
 use crate::windows::MAIN;
 use kobo_dom::NodeId;
@@ -72,6 +72,8 @@ impl Navigation {
             from: self.from.clone(),
             step: Step::Page,
             rank: Rank::First,
+            dest: "document",
+            mode: Mode::Navigate,
             ..Request::get(&self.url)
         }
     }
@@ -210,6 +212,8 @@ pub fn ask(vm: &mut Vm, what: Ask) {
             Goal::Frame(n) if to.download.is_none() => {
                 return crate::frame::go(vm, n, to, Some(MAIN))
             }
+            // Such an address is a script for a page that is there, and no page.
+            _ if to.url.starts_with("javascript:") => return,
             _ => Ask::Go(to),
         },
         other => other,

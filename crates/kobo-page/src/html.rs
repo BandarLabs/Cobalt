@@ -314,6 +314,17 @@ pub fn address(vm: &mut Vm, n: NodeId, t: &Text) -> Option<String> {
 pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
     // Most of a page is text and elements that do nothing of their own.
+    let Some(e) = p.dom.element(n) else {
+        return Ok(());
+    };
+    let asks = |a: &kobo_dom::Attribute| {
+        a.name.local == local_name!("nonce") || a.name.local == local_name!("style")
+    };
+    if e.attrs.iter().any(asks) {
+        crate::global::hide_nonce(vm, n);
+        crate::css::style::ask_about_inline(vm, n);
+    }
+    let p = page(vm);
     let Some(name) = p.dom.element(n).map(|e| &e.name) else {
         return Ok(());
     };
@@ -377,6 +388,7 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) -> Res<()> {
     crate::frame::disconnected(vm, top);
     crate::dialog::removed(vm, top);
     crate::media::disconnected(vm, top);
+    crate::whole::removed(vm, top);
     crate::popover::removed(vm, top)
 }
 pub fn attribute_changed(
@@ -386,6 +398,9 @@ pub fn attribute_changed(
     old: Option<&Text>,
     new: Option<&Text>,
 ) -> Res<()> {
+    if *name == local_name!("style") {
+        crate::css::style::ask_about_inline(vm, n);
+    }
     let p = page(vm);
     if !p.dom.element(n).is_some_and(|e| e.name.ns == ns!(html)) {
         crate::global::attribute_changed(vm, n, name);

@@ -513,6 +513,7 @@ impl Boxes {
         let Some(root) = d.flow.root() else {
             return Vec::new();
         };
+        let tops = crate::popover::top_layer(p);
         let mut turn = 0;
         // Each with the key of what it is painted with, that of the box that
         // what is placed by hand in it belongs to, and the rank of the box it
@@ -535,13 +536,13 @@ impl Boxes {
             };
             let level = dress.and_then(|x| x.level);
             let level = level.filter(|_| is_placed || is_item);
-            let on_top = d
-                .owner(id)
-                .is_some_and(|n| crate::popover::in_top_layer(p, n));
+            let over = d.owner(id).filter(|_| !tops.is_empty());
+            let over = over.and_then(|n| tops.iter().position(|&t| t == n));
+            let on_top = over.is_some();
             let apart = look.holds_fixed || dress.is_some_and(|x| x.faint) || on_top;
             let is_lifted = is_placed || apart || level.is_some();
             let rank = match level.unwrap_or(0) {
-                _ if on_top => i32::MAX,
+                _ if on_top => i32::MAX - (tops.len() - over.unwrap_or(0)) as i32,
                 z if z < 0 => z,
                 z if is_lifted => z.saturating_add(4),
                 _ if look.floats() => least.max(2),

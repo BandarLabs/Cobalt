@@ -100,8 +100,8 @@ impl Call {
     }
     fn exchange(&mut self) -> Result<(), String> {
         let mut why = self.request.why();
+        let mut url = Url::parse(&self.request.url, None).ok_or("not an address")?;
         for _ in 0..20 {
-            let url = Url::parse(&self.request.url, None).ok_or("not an address")?;
             let mut c = BufReader::new(self.send(&url, &why)?);
             let mut head = read_head(&mut c)?;
             while head.status < 200 {
@@ -116,12 +116,21 @@ impl Call {
             let moved = matches!(head.status, 301 | 302 | 303 | 307 | 308);
             if let (true, true, Some(to)) = (self.request.follow, moved, to) {
                 let r = &mut self.request;
-                r.url = Url::parse(to, Some(&url)).ok_or("bad redirect")?.href();
-                if head.status == 303 || (r.method == "POST" && head.status < 303) {
-                    r.method = "GET".into();
-                    r.body = Default::default();
+                if let Some(why) = r.refuses(&head) {
+                    return Err(why.into());
                 }
+                let mut next = Url::parse(to, Some(&url)).ok_or("bad redirect")?;
+                if next.fragment.is_none() {
+                    next.fragment.clone_from(&url.fragment);
+                }
+                let next = r.led_to(next);
+                if let Some(head) = r.is_stopped_at(&next) {
+                    self.tell(Arrival::Head(head));
+                    return Ok(());
+                }
+                r.is_sent_on(head.status, &url, &next);
                 why = why.through(&url.href(), &r.method);
+                url = next;
                 continue;
             }
             let none = self.request.method == "HEAD" || matches!(head.status, 204 | 304);
@@ -242,7 +251,8 @@ impl Call {
             }
         }
         if !packed.is_empty() {
-            self.tell(Arrival::Data(unpack(&packed).ok_or("cannot be unpacked")?));
+            let whole = unpack(&encoding, &packed).ok_or("cannot be unpacked")?;
+            self.tell(Arrival::Data(whole));
         }
         Ok(())
     }
@@ -288,8 +298,25 @@ fn read_head(c: &mut BufReader<Stream>) -> Result<Head, String> {
             .collect(),
     })
 }
-/// Undoes gzip or deflate, whichever it is.
-fn unpack(d: &[u8]) -> Option<Vec<u8>> {
+fn unpack_brotli(mut d: &[u8]) -> Option<Vec<u8>> {
+    use kobo_page::streams::compress::{Decompressor, Format};
+    let (mut with, mut all) = (Decompressor::new(Format::Brotli), Vec::new());
+    while !with.is_done() {
+        let mut out = Vec::new();
+        let more = with.push(&mut d, &mut out).ok()?;
+        all.append(&mut out);
+        if !more {
+            return None;
+        }
+    }
+    Some(all)
+}
+/// Undoes what a server has packed with. Of gzip and deflate it looks which it
+/// is.
+pub fn unpack(encoding: &str, d: &[u8]) -> Option<Vec<u8>> {
+    if encoding == "br" {
+        return unpack_brotli(d);
+    }
     use miniz_oxide::inflate::{decompress_to_vec, decompress_to_vec_zlib};
     if !d.starts_with(&[0x1f, 0x8b]) {
         return decompress_to_vec_zlib(d)

@@ -438,6 +438,16 @@ pub fn new_file_list(vm: &mut Vm, files: Vec<Obj>) -> Obj {
     o
 }
 
+/// Shows other files in a list that a script holds.
+pub fn fill_list(vm: &mut Vm, list: Obj, files: Vec<Obj>) {
+    if let Kind::Page { class, id } = vm.heap.head(list).kind {
+        let part = page(vm).part::<Files>();
+        if let (true, Some(l)) = (part.class == class, part.lists.get_mut(&id)) {
+            l.1 = files;
+        }
+    }
+}
+
 pub static CLONER: Cloner = Cloner {
     pack: |vm, o| {
         let b = contents(vm, o.into());
@@ -501,6 +511,10 @@ pub const URL_REVOKE: Method = op("revokeObjectURL", 1, |vm, c| {
     need(vm, c, 1)?;
     let v = c.arg(vm, 0);
     let url = vm.to_text(v)?;
+    if crate::url::origin(&url) != crate::handler::page_origin(vm) {
+        // It is another site's.
+        return Ok(Value::UNDEFINED);
+    }
     let wire = page(vm).wire.clone();
     wire.borrow_mut().blobs.remove(&*url);
     crate::frame::note_blob(vm, &url, false);

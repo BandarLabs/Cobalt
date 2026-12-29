@@ -4,23 +4,32 @@ use super::area::Area;
 use super::cover::of;
 use super::surface::{grey, tone};
 use crate::scene::Image;
+use std::rc::Rc;
 
 /// The pixels of an area. Colors are multiplied with the alpha if there is
-/// one.
+/// one. Whoever keeps them for later has them in common with whoever paints.
+#[derive(Clone)]
 pub struct Patch<const N: usize> {
     pub area: Area,
-    pub color: Vec<[u8; N]>,
-    pub alpha: Option<Vec<u8>>,
+    pub color: Rc<Vec<[u8; N]>>,
+    pub alpha: Option<Rc<Vec<u8>>>,
 }
 
 /// Paints drawings, which only the program around this crate can read.
 pub trait Drawings {
     /// The pixels of `part` of a drawing that is `size` large, four bytes for
     /// each, colors multiplied with the alpha.
-    fn draw(&self, svg: &std::rc::Rc<str>, size: [u32; 2], part: Area) -> Option<Vec<u8>>;
+    fn draw(&self, svg: &Rc<str>, size: [u32; 2], part: Area) -> Option<Vec<u8>>;
 }
 
 impl<const N: usize> Patch<N> {
+    pub fn new(area: Area, color: Vec<[u8; N]>, alpha: Option<Vec<u8>>) -> Self {
+        Patch {
+            area,
+            color: Rc::new(color),
+            alpha: alpha.map(Rc::new),
+        }
+    }
     /// From four bytes a pixel, multiplied with their alpha.
     pub fn from_rgba(area: Area, rgba: &[u8]) -> Option<Self> {
         if area.pixels().checked_mul(4) != Some(rgba.len()) {
@@ -28,11 +37,9 @@ impl<const N: usize> Patch<N> {
         }
         let pixels = rgba.chunks_exact(4);
         let clear = pixels.clone().any(|p| p[3] < 255);
-        Some(Patch {
-            area,
-            color: pixels.clone().map(|p| tone([p[0], p[1], p[2]])).collect(),
-            alpha: clear.then(|| pixels.map(|p| p[3]).collect()),
-        })
+        let color = pixels.clone().map(|p| tone([p[0], p[1], p[2]])).collect();
+        let alpha = clear.then(|| pixels.map(|p| p[3]).collect());
+        Some(Self::new(area, color, alpha))
     }
     /// The part `seen` of a picture that fills `to`.
     pub fn scaled(image: &Image, to: Area, seen: Area, pixelated: bool) -> Option<Self> {
@@ -93,13 +100,9 @@ impl<const N: usize> Patch<N> {
                 p.iter_mut().zip(a).for_each(|(c, &a)| *c = (*c).min(a));
             }
         }
-        Some(Patch {
-            area: seen,
-            color: (0..count[0] * count[1])
-                .map(|i| std::array::from_fn(|k| planes[k][i]))
-                .collect(),
-            alpha,
-        })
+        let pixels = 0..count[0] * count[1];
+        let color = pixels.map(|i| std::array::from_fn(|k| planes[k][i]));
+        Some(Self::new(seen, color.collect(), alpha))
     }
     /// The same for one that has the size it is shown at already.
     fn as_it_is<const S: usize>(image: &Image, to: Area, seen: Area) -> Self {
@@ -124,11 +127,7 @@ impl<const N: usize> Patch<N> {
             }
         }
         let clear = alphas.iter().any(|a| *a < 255);
-        Patch {
-            area: seen,
-            color,
-            alpha: clear.then_some(alphas),
-        }
+        Self::new(seen, color, clear.then_some(alphas))
     }
     pub fn row(&self, y: i32) -> (&[[u8; N]], Option<&[u8]>) {
         let w = self.area.width();

@@ -298,6 +298,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         from: crate::asker::origin(page(vm), from),
         ..Navigation::get(url)
     };
+    crate::safe::lead(page(vm), from, None, &mut nav.url);
     let alone = features.is_alone();
     // A program that shows windows has nothing but the reader's own wish to go
     // by: a page that opens one by itself wants to show something nobody asked
@@ -323,7 +324,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         Goal::Page | Goal::Frame(_) if empty => {}
         Goal::Page if !frame::may_send(page(vm), from, None) => {}
         Goal::Other if !frame::may_open(page(vm), from) => {}
-        Goal::Page => vm.in_realm(MAIN, |vm| crate::location::follow(vm, nav, None))?,
+        Goal::Page => vm.in_realm(MAIN, |vm| crate::location::follow_by(vm, nav, None, from))?,
         Goal::Frame(n) => {
             let named = !is_known(&target);
             if !alone && named {
@@ -554,7 +555,6 @@ pub fn install(vm: &mut Vm) {
     }
     // Its numbers are its frames, and it stays open for whatever else comes.
     vm.places = Some(PLACES);
-    vm.unread = Some(crate::across::unread);
     vm.heap.obj_mut(g).flags |= flag::OPEN_ENDED | flag::FROZEN_ELEMS;
     // The chain behind the global object can never be changed.
     let mut at = Some(g);
