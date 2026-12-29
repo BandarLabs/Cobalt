@@ -80,6 +80,8 @@ mod steps;
 mod texts;
 mod words;
 mod zones;
+#[path = "../../../crates/kobo-net/src/zstd.rs"]
+mod zstd;
 
 use std::path::PathBuf;
 use std::time::Duration;

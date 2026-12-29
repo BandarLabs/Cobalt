@@ -385,6 +385,8 @@ fn read_head(c: &mut BufReader<Stream>) -> Result<Head, String> {
             .collect(),
     })
 }
+/// More than this no body unpacks to.
+const UNPACKED: usize = 256 << 20;
 fn unpack_brotli(mut d: &[u8]) -> Option<Vec<u8>> {
     use kobo_page::streams::compress::{Decompressor, Format};
     let (mut with, mut all) = (Decompressor::new(Format::Brotli), Vec::new());
@@ -403,6 +405,9 @@ fn unpack_brotli(mut d: &[u8]) -> Option<Vec<u8>> {
 pub fn unpack(encoding: &str, d: &[u8]) -> Option<Vec<u8>> {
     if encoding == "br" {
         return unpack_brotli(d);
+    }
+    if crate::zstd::is_zstd(encoding) {
+        return crate::zstd::expand(d, UNPACKED).ok();
     }
     use miniz_oxide::inflate::{decompress_to_vec, decompress_to_vec_zlib};
     if !d.starts_with(&[0x1f, 0x8b]) {
