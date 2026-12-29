@@ -1586,6 +1586,8 @@ fn read_safe<T>(t: &str, read: fn(&str) -> Option<T>) -> (Option<T>, bool) {
 fn align_self(t: &str) -> Option<AlignItems> {
     match t.rsplit(' ').next() {
         Some("normal") => Some(AlignItems::Normal),
+        // Without an anchor it stands in the middle of the room it has.
+        Some("anchor-center") => Some(AlignItems::Center),
         _ => align_items(t),
     }
 }
@@ -1600,8 +1602,8 @@ pub(super) fn align_items(t: &str) -> Option<AlignItems> {
         "self-end" => AlignItems::SelfEnd,
         "left" => AlignItems::Left,
         "right" => AlignItems::Right,
-        "flex-start" => AlignItems::FlexStart,
-        "flex-end" => AlignItems::FlexEnd,
+        "flow-start" | "flex-start" => AlignItems::FlexStart,
+        "flow-end" | "flex-end" => AlignItems::FlexEnd,
         "center" => AlignItems::Center,
         "baseline" if t.starts_with("last") => AlignItems::LastBaseline,
         "baseline" => AlignItems::Baseline,
@@ -1616,8 +1618,8 @@ fn align_content(t: &str) -> Option<AlignContent> {
         "end" => AlignContent::End,
         "left" => AlignContent::Left,
         "right" => AlignContent::Right,
-        "flex-start" => AlignContent::FlexStart,
-        "flex-end" => AlignContent::FlexEnd,
+        "flow-start" | "flex-start" => AlignContent::FlexStart,
+        "flow-end" | "flex-end" => AlignContent::FlexEnd,
         "center" => AlignContent::Center,
         "stretch" => AlignContent::Stretch,
         "space-between" | "justify" => AlignContent::SpaceBetween,

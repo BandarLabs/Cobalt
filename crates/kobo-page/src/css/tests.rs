@@ -931,6 +931,32 @@ fn a_corner_may_be_bent_in_another_way_than_round() {
     );
 }
 #[test]
+fn the_ends_of_flexible_boxes_are_told_as_those_of_any_flow() {
+    all_say(
+        "<div style='justify-items: legacy center'><p id=t></p></div>",
+        &[
+            (
+                "t.style.alignSelf = 'safe flex-end'; t.style.alignSelf + '|' + cs.alignSelf",
+                "safe flex-end|safe flow-end",
+            ),
+            (
+                "t.style.placeContent = 'flex-start'; cs.placeContent",
+                "flow-start",
+            ),
+            (
+                "t.style.justifyItems = 'flow-end'; cs.justifyItems",
+                "flow-end",
+            ),
+            // What a parent says for all in it goes further in, all else stays.
+            ("cs.justifyItems", "legacy center"),
+            (
+                "cs.justifyItems; t.parentNode.style.justifyItems = 'left'; cs.justifyItems",
+                "normal",
+            ),
+        ],
+    );
+}
+#[test]
 fn a_computed_value_says_what_was_meant_in_its_shortest_way() {
     let page = "<p id=t style='color: rgb(0, 0, 255)'>x</p>";
     let of = |name: &str, given: &str| format!("t.style.{name} = '{given}'; cs.{name}");

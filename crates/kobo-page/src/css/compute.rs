@@ -262,6 +262,20 @@ pub(super) fn addresses(t: &str, base: &str) -> String {
     })
 }
 
+/// What `justify-items` comes to where only `legacy` is said of it: what the
+/// element around it says, if that is for all in it as `<center>` is.
+fn outer_legacy(vm: &mut Vm, k: Key) -> String {
+    let mut up = above(vm, k);
+    while let Some(u) = up {
+        let t = given_word(vm, u, "justify-items");
+        match &*t {
+            "legacy" => up = above(vm, u),
+            t if t.starts_with("legacy ") => return t.into(),
+            _ => break,
+        }
+    }
+    "normal".into()
+}
 fn sibling(vm: &mut Vm, k: Key, name: &str) -> Rc<str> {
     cascade::value(vm, k, props::id(name))
 }
@@ -435,6 +449,15 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 ("start" | "end", _) => "left".into(),
                 (a, _) => a.into(),
             };
+        }
+        "justify-items" if t == "legacy" => return outer_legacy(vm, k),
+        // The newer words for the same two sides, which say that these are not
+        // only for flexible boxes.
+        "align-content" | "align-items" | "align-self" | "justify-content" | "justify-items"
+        | "justify-self"
+            if t.contains("flex-") =>
+        {
+            return t.replace("flex-", "flow-");
         }
         "word-spacing" if t == "normal" => return "0px".into(),
         _ if name.starts_with("corner-") => {
