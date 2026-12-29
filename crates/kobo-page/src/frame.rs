@@ -65,6 +65,8 @@ enum Fills {
     Never,
     /// While its page is from where the one around it is.
     Own,
+    /// While its page is from where its element says.
+    Source,
     Any,
 }
 impl Rules {
@@ -162,6 +164,9 @@ pub struct Frame {
     referrer: Option<String>,
     /// What `referrerpolicy` said when it was last sent somewhere.
     wish: &'static str,
+    /// What its element said about filling the screen by then, and the origin
+    /// that `src` led to if that matters.
+    fills: (Fills, String),
     /// Whose pages it is in, the nearest first, as far as it may know.
     above: Rc<[Origin]>,
     /// What the server said about going elsewhere after a while.
@@ -517,6 +522,7 @@ fn begin_empty(
         opener,
         referrer,
         wish,
+        fills: (rules.fills, String::new()),
         above,
         refresh: None,
         asks: false,
@@ -643,7 +649,8 @@ fn rules_for(p: &Page, n: NodeId) -> Rules {
         return w.rules;
     }
     let mut out = rules_of(p, frame_of(p, p.dom.node(n).doc));
-    out.fills = fills(p, n);
+    // What its element says once it is on its way is for the next page.
+    out.fills = frame(p, n).map_or_else(|| fills(p, n), |f| f.fills.0);
     if let Some(t) = p.dom.attr(n, &local_name!("sandbox")) {
         let words = t.words();
         out.within(|w| words.iter().any(|x| x.eq_ignore_case(w)));
@@ -665,8 +672,8 @@ fn fills(p: &Page, n: NodeId) -> Fills {
             }
             let words: Vec<&str> = words.collect();
             return match &words[..] {
-                [] => Fills::Any,
-                w if w.contains(&"*") || w.contains(&"'src'") => Fills::Any,
+                w if w.contains(&"*") => Fills::Any,
+                w if w.is_empty() || w.contains(&"'src'") => Fills::Source,
                 ["'none'"] => Fills::Never,
                 _ => Fills::Own,
             };
@@ -681,8 +688,21 @@ fn fills(p: &Page, n: NodeId) -> Fills {
 pub fn may_fill(p: &Page, mut doc: NodeId) -> bool {
     while let Some(n) = around(p, doc) {
         let Some(f) = frame(p, n) else { return false };
-        let is_own = origin_at(p, n).is_some_and(|o| *o == f.origin);
-        if f.rules.fills == Fills::Never || (f.rules.fills == Fills::Own && !is_own) {
+        let around = origin_at(p, n);
+        let is_own = around == Some(&f.origin);
+        let may = match (f.rules.fills, &*f.fills.1) {
+            (Fills::Never, _) => false,
+            (Fills::Any, _) => true,
+            // Nobody can say where a page in a sandbox or in its own address is
+            // from, but whether it was sent there from outside or has gone on
+            // by itself.
+            (Fills::Source, _) if matches!(f.origin, Origin::Opaque(_)) => {
+                is_own || f.led_by.as_ref() == around
+            }
+            (Fills::Own, _) | (Fills::Source, "" | "null") => is_own,
+            (Fills::Source, from) => f.origin.text() == from,
+        };
+        if !may {
             return false;
         }
         doc = p.dom.node(n).doc;
@@ -1034,10 +1054,16 @@ fn text_due(vm: &mut Vm, job: Value) -> Res<()> {
 fn begin(vm: &mut Vm, n: NodeId) -> u32 {
     hold(vm, n);
     let wish = wish_of(page(vm), n);
+    let fills = fills(page(vm), n);
+    let from = page(vm).dom.attr(n, &local_name!("src")).cloned();
+    let from = from.filter(|_| fills == Fills::Source);
+    let from = from.and_then(|t| crate::html::address(vm, n, &t));
+    let from = from.map_or(String::new(), |u| crate::url::origin(&u));
     let Some(f) = frames(vm).of.get_mut(&n) else {
         return 0;
     };
     f.wish = wish;
+    f.fills = (fills, from);
     f.turn += 1;
     f.goes = true;
     f.turn
@@ -1441,8 +1467,15 @@ fn go_as(
         let referrer = vm.in_realm(by_whom, |vm| says_from(vm, &to, &url));
         let terms = (origin, rules, referrer.unwrap_or_default());
         if own {
-            // Whoever opened it listens to the window.
+            // Whoever opened it listens to the window, and expects to find the
+            // empty page at once.
             show_text(vm, n, doc, terms, "");
+            if let Some(r) = frame(page(vm), n).and_then(|f| f.realm) {
+                vm.in_realm(
+                    r,
+                    |vm| while matches!(reader::advance(vm, doc), Ok(true)) {},
+                );
+            }
             return;
         }
         put(vm, n, doc, terms);
@@ -1716,6 +1749,12 @@ fn address_due(vm: &mut Vm, job: Value) -> Res<()> {
     };
     let by = v[3].as_num().map_or(r, |by| by as RealmId);
     let given = vm.in_realm(r, |vm| crate::location::run_address(vm, &address, by))?;
+    // Setting an address gives that address as text. Where it leads counts, and
+    // not the text.
+    let has_gone = |f: &Frame| f.goes && Some(f64::from(f.turn)) != turn;
+    if frame(page(vm), n).is_some_and(has_gone) {
+        return Ok(());
+    }
     if let (Some(text), Some(f)) = (given, frame(page(vm), n)) {
         let (origin, old) = (f.origin.clone(), f.doc);
         begin(vm, n);
@@ -1938,8 +1977,7 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     if plain && !is_text && medium.is_none() {
         // What cannot be shown here, such as the pages of a book, is nobody's
         // to look into.
-        frames(vm).coming.remove(&id);
-        page(vm).wire.borrow_mut().cancel(id);
+        enough(vm, id);
         show_nothing(vm, n, &url, rules.of_nobody());
         return;
     }
@@ -1969,8 +2007,7 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         // What a site allows its pages to bring in is not about this one page
         // that shows nothing but what was asked for.
         crate::csp::lift(page(vm), doc);
-        frames(vm).coming.remove(&id);
-        page(vm).wire.borrow_mut().cancel(id);
+        enough(vm, id);
         show_text(vm, n, doc, terms, &html);
         return;
     }
@@ -1987,6 +2024,16 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     }
     if plain {
         give(vm, id, "<pre>");
+    }
+}
+/// The kind of an answer says all that is to be known of it. For the page it has
+/// arrived all the same.
+fn enough(vm: &mut Vm, id: u64) {
+    frames(vm).coming.remove(&id);
+    let trip = page(vm).wire.borrow_mut().went(id, &Arrival::Done);
+    page(vm).wire.borrow_mut().cancel(id);
+    if let Some(trip) = trip {
+        crate::performance::went(vm, trip);
     }
 }
 /// The page around a picture or a film that a frame was sent to: nothing but

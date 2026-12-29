@@ -1091,8 +1091,18 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
     // A page may have hundreds that nothing has happened to, and asks for one
     // size after the other. The values of an element are forgotten as soon as
     // it, or whatever is around it, may look otherwise.
+    // It may still be hidden or shown together with something around it.
     let sheets = cascade::sheets_now(vm);
     all.retain(|(k, since)| {
+        if !cascade::is_shown(vm, k.0) {
+            let m = motions(vm);
+            if m.animations.contains_key(k) {
+                return true;
+            }
+            // What it has begins when it is shown.
+            m.met.insert(*k, f64::INFINITY);
+            return false;
+        }
         let there = cascade::held_already(vm, *k);
         let old = motions(vm).found_with.get(k);
         let old = old.filter(|f| f.sheets == sheets && since.is_infinite());
@@ -1143,7 +1153,8 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
             rules: rules.flatten(),
         };
         motions(vm).found_with.insert(k, found);
-        if now.is_empty() {
+        // One that is hidden begins anew once it is shown again.
+        if now.is_empty() && is_there {
             motions(vm).met.remove(&k);
         }
         let mut old = motions(vm).animations.remove(&k).unwrap_or_default();
@@ -1707,6 +1718,35 @@ mod tests {
         assert_eq!(said(&mut p, "log.join()"), "start,iteration,end");
     }
 
+    #[test]
+    fn what_goes_on_for_ever_ends_with_whatever_hides_it_and_begins_anew_with_it() {
+        let mut p = page(
+            "<style>.h { display: none }</style><div id=a></div><div id=b class=h></div>
+             <script>var log = [];
+             for (const [n, e] of Object.entries({a, b})) {
+                 const s = e.attachShadow({mode: 'open'});
+                 s.innerHTML = '<style>@keyframes t { to { opacity: 0 } }' +
+                     'i { animation: t 1s linear infinite }</style><p><i>x</i></p>';
+                 const i = s.querySelector('i');
+                 i.onanimationstart = () => log.push(n + ' begins');
+                 i.onanimationcancel = () => log.push(n + ' ends');
+             }
+             var run = e => e.shadowRoot.querySelector('i').getAnimations().length;
+             </script>",
+        );
+        let mut now = |code: &str| {
+            said(&mut p, &format!("{code}; setTimeout(() => 0, 60); 0"));
+            p.run(Duration::from_millis(90));
+            said(&mut p, "log.splice(0).join() + ' ' + run(a) + run(b)")
+        };
+        assert_eq!(now("0"), "a begins 10");
+        assert_eq!(now("a.className = 'h'"), "a ends 00");
+        assert_eq!(
+            now("a.className = b.className = ''"),
+            "a begins,b begins 11"
+        );
+        assert_eq!(now("b.style.display = 'none'"), "b ends 10");
+    }
     #[test]
     fn what_is_hidden_on_the_way_is_heard_to_stop() {
         let mut p = page(

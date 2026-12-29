@@ -663,3 +663,78 @@ fn a_page_reads_the_subtitles_of_another_site_only_when_both_agree() {
     // Without a word from the player the site is not even asked.
     assert_eq!(of("", free), ("nothing".into(), 0));
 }
+
+#[test]
+fn a_script_in_an_address_that_goes_elsewhere_is_followed_rather_than_shown() {
+    // What it sets is also the text that it gives.
+    let body = "<iframe id=a name=inner></iframe>
+        <a id=go target=inner href=\"javascript:location.href='/near'\">go</a>";
+    let (mut p, _) = shown(Frames::SameOrigin, body, INNER);
+    ask(&mut p, "go.click()");
+    settle(&mut p);
+    let script = "[a.contentWindow.location.href, a.contentDocument.body.innerText.trim()].join()";
+    assert_eq!(ask(&mut p, script), "https://example.com/near,inside");
+}
+
+#[test]
+fn an_opened_window_sent_to_the_empty_page_has_a_body_as_soon_as_it_is_there() {
+    let mut p = opening(
+        "seen = ''; w = open('/other', 'more');
+        w.onload = () => { open('about:blank', 'more'); look() };
+        look = () => { if (w.location.href !== 'about:blank') return setTimeout(look);
+            seen = String(w.document.head && w.document.body.outerHTML) }",
+    );
+    assert_eq!(ask(&mut p, "seen"), "<body></body>");
+}
+
+#[test]
+fn a_page_hears_how_long_a_picture_in_a_frame_took() {
+    let kind: &[_] = &[("Content-Type", "image/png")];
+    let body = "<iframe src=/near></iframe>";
+    let (mut p, _) = shown_saying(Options::default(), body, "", kind);
+    let script = "performance.getEntriesByType('resource')
+        .map(e => e.initiatorType + ' ' + e.name).join()";
+    assert_eq!(ask(&mut p, script), "iframe https://example.com/near");
+}
+
+#[test]
+fn a_frame_may_fill_the_screen_as_its_element_said_when_it_was_sent_there() {
+    struct Free;
+    impl crate::shell::Shell for Free {
+        fn may_fill(&mut self) -> bool {
+            true
+        }
+    }
+    let may = |attrs: &str, then: &str| {
+        // The first of two addresses counts.
+        let body = format!("<iframe id=a {attrs} src=https://a.example/></iframe>");
+        let inner = "<script>onmessage = e => {
+            if (e.data) location.href = e.data;
+            else parent.postMessage(document.fullscreenEnabled, '*') }</script>";
+        let (mut p, _) = shown(Frames::All, &body, inner);
+        crate::shell::set_shell(&mut p.vm, Box::new(Free));
+        ask(&mut p, "onmessage = e => said = e.data; said = 'nothing'");
+        ask(&mut p, then);
+        settle(&mut p);
+        ask(&mut p, "a.contentWindow.postMessage('', '*')");
+        settle(&mut p);
+        ask(&mut p, "String(said)")
+    };
+    assert_eq!(may("", ""), "false");
+    assert_eq!(may("allowfullscreen", ""), "true");
+    // It counts from the next page on.
+    assert_eq!(may("", "a.allowFullscreen = true"), "false");
+    let again = "a.allowFullscreen = true; a.src = 'https://a.example/2'";
+    assert_eq!(may("", again), "true");
+    // Only for where the element leads, not for where that goes on to.
+    let on = "a.contentWindow.postMessage('https://b.example/', '*')";
+    assert_eq!(may("allow=fullscreen", ""), "true");
+    assert_eq!(may("allow=fullscreen", on), "false");
+    let sandbox = "allow=fullscreen sandbox=allow-scripts";
+    let near = "a.contentWindow.postMessage('https://a.example/2', '*')";
+    assert_eq!(may(sandbox, ""), "true");
+    assert_eq!(may(sandbox, near), "false");
+    let itself = "allow=fullscreen src=\"data:text/html,<script>onmessage = () => \
+        parent.postMessage(document.fullscreenEnabled, '*')</script>\"";
+    assert_eq!(may(itself, ""), "true");
+}
