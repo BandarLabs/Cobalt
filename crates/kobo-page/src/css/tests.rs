@@ -1110,3 +1110,44 @@ fn how_something_moves_is_not_itself_moved() {
         color: 'red' }], { duration: 9, fill: 'both' }); cs.transitionDuration + cs.color";
     all_say("<p id=t>x</p>", &[(look, "0srgb(255, 0, 0)")]);
 }
+#[test]
+fn what_an_animation_takes_from_further_out_is_not_what_it_has_come_to() {
+    let page = "<style>
+        @keyframes a { from { line-height: inherit; border-left-width: inherit } to { line-height: 20px; border-left-width: 10px } }
+        div { line-height: 100px; border: 30px solid }
+        p { border: 2px solid; animation: a 4s linear -2s paused }
+        </style><div><p id=t>x</p></div>";
+    all_say(page, &[("cs.lineHeight + cs.borderLeftWidth", "60px20px")]);
+}
+#[test]
+fn a_frame_whose_sheets_come_to_ask_for_its_size_is_told_it() {
+    let page = "<iframe id=t width=500 srcdoc='<style>p { color: rgb(1, 1, 1) }</style>
+        <style id=s media=print>p { color: rgb(2, 2, 2) }</style><p>x</p>'></iframe>";
+    let look = "const w = t.contentWindow, d = w.document, p = d.querySelector('p');
+        const was = [w.getComputedStyle(p).color, w.innerWidth > 450];
+        t.width = 400; d.getElementById('s').media = '(max-width: 450px)';
+        [...was, w.getComputedStyle(p).color].join()";
+    all_say(page, &[(look, "rgb(1, 1, 1),true,rgb(2, 2, 2)")]);
+}
+#[test]
+fn a_marker_goes_back_to_what_is_usual_for_it() {
+    let page =
+        "<style>li::marker { font-variant-numeric: revert; text-transform: unset; color: red }
+        ul { text-transform: uppercase }</style><ul><li id=t>x</ul>";
+    let of = |name: &str| format!("getComputedStyle(t, '::marker').{name}");
+    let numbers = of("fontVariantNumeric");
+    all_say(
+        page,
+        &[
+            (&numbers, "tabular-nums"),
+            (&of("textTransform"), "uppercase"),
+        ],
+    );
+}
+#[test]
+fn an_animation_is_held_between_what_functions_of_the_page_say() {
+    let page = "<style>@function --a() { result: 0px } @function --b() { result: 100px }
+        @keyframes k { from { width: --a() } to { width: --b() } }
+        p { animation: k 10s linear -4s paused }</style><p id=t>x</p>";
+    all_say(page, &[("cs.width", "40px")]);
+}

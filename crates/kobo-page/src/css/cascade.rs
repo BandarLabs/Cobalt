@@ -1164,6 +1164,11 @@ fn put_in(vm: &mut Vm, k: Key, of: u16, p: Prop, text: &Rc<str>) -> Option<Rc<de
             return a.1.clone();
         }
     }
+    // The rules of the element are not marked where a keyframe says this that
+    // is only looked at to see how far an animation has come.
+    if goes_by_more(text) {
+        return put_in_here(vm, k, of, p, text, map);
+    }
     let mut asked: Vec<(Rc<str>, Option<Rc<str>>)> = Vec::new();
     let mut look = |n: &str| {
         let v = map.get(n);
@@ -1249,22 +1254,20 @@ fn place(vm: &mut Vm, n: NodeId) -> [u32; 2] {
 }
 /// Whether something in a block hangs on more than custom properties.
 pub(super) fn is_personal(b: &decl::Block) -> bool {
-    let is = |t: &str| {
-        t.contains('(') && {
-            let toks = super::value::tokens(t);
-            let is = |t: &kobo_dom::token::Tok| match &t.t {
-                kobo_dom::token::Token::Function(f) => fill::is_personal(f),
-                _ => false,
-            };
-            toks.iter().any(is)
-        }
-    };
+    let is = goes_by_more;
     b.list.iter().any(|d| match (&d.name, &d.val) {
         (_, Val::Var(t) | Val::Pending(_, t)) => is(t),
         // One with a type is a number, and so is worked out here.
         (Name::Custom(_), Val::Text(t)) => t.contains("sibling-"),
         _ => false,
     })
+}
+fn goes_by_more(t: &str) -> bool {
+    let is = |t: &kobo_dom::token::Tok| match &t.t {
+        kobo_dom::token::Token::Function(f) => fill::is_personal(f),
+        _ => false,
+    };
+    t.contains('(') && super::value::tokens(t).iter().any(is)
 }
 /// Whom the lengths in a value go by.
 enum By<'a> {
