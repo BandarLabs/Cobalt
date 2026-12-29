@@ -5,8 +5,8 @@ use super::decimal::{Class, Decimal, Digits, Shown};
 use super::plural::{cardinal, Operands};
 use super::{
     add, alloc, bound, coerce_options, construct_old, currency, held, instance, join,
-    known_numbering, pieces_to_array, put, ranged, read_locales, resolve, units, unwrap_old, Key,
-    Options, Pieces, Range, Report,
+    known_numbering, pieces_to_array, put, ranged, read_locales, resolve, units, unwrap_old, words,
+    Key, Options, Pieces, Range, Report,
 };
 use crate::value::{Res, Value};
 use crate::vm::{Call, Vm};
@@ -48,12 +48,12 @@ pub(crate) struct NumberFormat {
 
 /// The words beside a number, with the space between as a piece of its own.
 #[inline(never)]
-fn spaced(out: &mut Pieces, text: &str) {
+fn spaced(out: &mut Pieces, text: &str, kind: &'static str) {
     let body = text.trim_start();
     let word = body.trim_end();
     for (kind, piece) in [
         ("literal", &text[..text.len() - body.len()]),
-        ("unit", word),
+        (kind, word),
         ("literal", &body[word.len()..]),
     ] {
         if !piece.is_empty() {
@@ -235,13 +235,7 @@ impl NumberFormat {
         let mut number = Pieces::new();
         match x.class {
             Class::NotANumber => {
-                let word = match (self.data.language, self.data.script) {
-                    ("zh", "Hant") => "非數值",
-                    ("ru", _) => "не\u{a0}число",
-                    ("fi", _) => "epäluku",
-                    _ => "NaN",
-                };
-                add(&mut number, "nan", word);
+                add(&mut number, "nan", self.data.nan);
             }
             Class::Infinite => add(&mut number, "infinity", "∞"),
             Class::Finite => self.number(&mut number, &shown),
@@ -255,7 +249,7 @@ impl NumberFormat {
                 power.max(0) as u32
             },
         );
-        let portugal = self.data.regions.starts_with("PT");
+        let portugal = self.data.is_portugal();
         let kind = match x.class {
             Class::Finite => cardinal(self.data.language, portugal, &count),
             _ => "other",
@@ -273,8 +267,10 @@ impl NumberFormat {
                 Notation::Compact if power > 0 => {
                     // The word is chosen by the number in front of it.
                     let near = Operands::of(&shown, 0);
-                    let one = cardinal(self.data.language, portugal, &near) == "one";
-                    self.compact_word(&mut number, power, one);
+                    let near = cardinal(self.data.language, portugal, &near);
+                    let whole = shown.whole.trim_start_matches('0').len() as i32;
+                    let forms = self.compact_entry(power + whole - 1).1;
+                    self.compact_word(&mut number, forms, near);
                 }
                 _ => {}
             }
@@ -289,50 +285,46 @@ impl NumberFormat {
             Notation::Standard => 0,
             Notation::Scientific => magnitude,
             Notation::Engineering => magnitude.div_euclid(3) * 3,
-            Notation::Compact => {
-                let powers = self.compact_words().split(' ').filter_map(|w| {
-                    let zeros: i32 = w.split_once('=')?.0.parse().ok()?;
-                    (zeros <= magnitude).then_some(zeros)
-                });
-                powers.max().unwrap_or(0)
-            }
+            Notation::Compact => self.compact_entry(magnitude).0,
         }
     }
+    /// The power of ten a word stands for and its forms, for numbers of some
+    /// magnitude. The table holds `3=K`, or `4:3=K` where the word for the
+    /// third power changes from the fourth on.
     #[inline(never)]
-    fn compact_words(&self) -> &'static str {
-        // Long words that are not in the table are there in short.
-        if self.compact_long && !self.data.compact_long.is_empty() {
+    fn compact_entry(&self, magnitude: i32) -> (i32, &'static str) {
+        let words = if self.compact_long {
             self.data.compact_long
         } else {
             self.data.compact
-        }
+        };
+        let entries = words.split(' ').filter_map(|entry| {
+            let (zeros, word) = entry.split_once('=')?;
+            let (from, power) = zeros.split_once(':').unwrap_or((zeros, zeros));
+            let from: i32 = from.parse().ok()?;
+            (from <= magnitude).then_some((power.parse().ok()?, word))
+        });
+        entries.last().unwrap_or((0, ""))
     }
-    fn compact_word(&self, out: &mut Pieces, power: i32, one: bool) {
-        let key = power.to_string();
-        let word = self
-            .compact_words()
-            .split(' ')
-            .find_map(|w| w.split_once('=').filter(|(k, _)| *k == key))
-            .map_or("", |(_, word)| word);
-        let word = match word.split_once('/') {
-            Some((single, _)) if one => single,
-            Some((_, many)) => many,
-            None => word,
-        };
-        let long = self.compact_long && self.data.language == "de";
-        let space = if self.data.is_english() || long {
-            " "
-        } else {
-            "\u{a0}"
-        };
-        let word = match word.strip_prefix('~') {
-            Some(rest) => {
-                add(out, "literal", space);
-                rest
-            }
-            None => word,
-        };
-        put(out, "compact", word.replace('~', space));
+    /// Puts the word of a compact number beside it. In the table `~` is a
+    /// space that holds and `_` one that does not; `#` is the number where it
+    /// does not come first.
+    fn compact_word(&self, number: &mut Pieces, forms: &'static str, category: &str) {
+        let is_one = matches!(number.as_slice(), [("integer", _)])
+            && number[0].1 == self.digits_of("1".to_owned());
+        // A thousand is `mille` in French, and not `1 mille`.
+        if let Some(alone) = forms.strip_prefix("9!").filter(|_| is_one) {
+            let word = alone.split('|').next().unwrap_or_default();
+            *number = vec![("compact", word.to_owned())];
+            return;
+        }
+        let word = data::spaces(words::form(forms, category)).replace('~', "\u{a0}");
+        let (before, behind) = word.split_once('#').unwrap_or(("", &word));
+        let mut out = Pieces::new();
+        spaced(&mut out, before, "compact");
+        out.append(number);
+        spaced(&mut out, behind, "compact");
+        *number = out;
     }
 
     #[inline(never)]
@@ -354,6 +346,7 @@ impl NumberFormat {
         match (self.numbering.as_str(), self.data.numbering) {
             ("arab", _) => ("\u{66b}", "\u{66c}"),
             (_, "arab") => (".", ","),
+            _ if self.style == Style::Currency => (self.data.money_decimal, self.data.money_group),
             _ => (self.data.decimal, self.data.group),
         }
     }
@@ -364,13 +357,19 @@ impl NumberFormat {
         let whole = &shown.whole;
         let least = match self.grouping {
             "min2" => 2,
-            "auto" => usize::from(self.data.least_group),
+            "auto" => {
+                if self.data.least_group == "1" {
+                    1
+                } else {
+                    2
+                }
+            }
             "always" => 1,
             _ => usize::MAX - 3,
         };
         if whole.len() >= 3 + least {
             let head = whole.len() - 3;
-            let size = if self.data.pairs { 2 } else { 3 };
+            let size = if self.data.pairs == "yes" { 2 } else { 3 };
             let first = (head - 1) % size + 1;
             let mut at = 0;
             let mut end = first;
@@ -392,39 +391,46 @@ impl NumberFormat {
     /// Puts the sign and the currency, percent or unit around a number.
     fn dress(&self, number: Pieces, sign: Option<bool>, kind: &str) -> Pieces {
         let mut out = Pieces::with_capacity(number.len() + 3);
-        let brackets = self.style == Style::Currency
-            && self.accounting
-            && self.data.brackets
-            && self.currency_display != "name"
-            && sign == Some(true);
-        let sign = match sign {
-            _ if brackets => None,
-            Some(true) => Some(("minusSign", self.minus().to_owned())),
-            Some(false) => Some(("plusSign", "+".to_owned())),
-            None => None,
-        };
         let by_name = self.currency_display == "name";
-        let pattern = match self.style {
+        let patterns = match self.style {
             Style::Percent => self.data.percent,
-            Style::Currency if !by_name => self.data.currency,
+            Style::Currency if by_name => self.data.named_money,
+            Style::Currency if self.accounting => self.data.accounts,
+            Style::Currency => self.data.currency,
             _ => "#",
         };
-        if brackets {
-            add(&mut out, "literal", "(");
-        }
+        let (plain, signed) = patterns.split_once(';').unwrap_or((patterns, ""));
+        // Accounts put negative amounts in brackets and need no sign then.
+        let brackets = signed.contains('(');
+        let (pattern, sign) = match sign {
+            Some(true) if brackets => (signed, None),
+            Some(_) if !brackets && !signed.is_empty() => (signed, sign),
+            _ => (plain, sign),
+        };
+        let mut sign = sign.map(|negative| match negative {
+            true => ("minusSign", self.minus().to_owned()),
+            // The mark of direction in front of a minus belongs to any sign.
+            false => {
+                let mark = self
+                    .minus()
+                    .chars()
+                    .next()
+                    .filter(|c| matches!(c, '\u{200e}' | '\u{61c}'));
+                ("plusSign", mark.into_iter().chain(['+']).collect())
+            }
+        });
         let mut behind = None;
         let mut number = Some(number);
         if self.style == Style::Unit {
             let (before, after) = units::around(self.data, &self.unit, self.unit_display, kind);
             if !before.is_empty() {
-                spaced(&mut out, &before);
+                spaced(&mut out, &before, "unit");
             }
             if after.is_none() {
                 number = None;
             }
             behind = after;
         }
-        let mut sign = sign;
         if !pattern.contains('-') {
             out.extend(sign.take());
         }
@@ -442,21 +448,27 @@ impl NumberFormat {
                 '-' => out.extend(sign.take()),
                 '¤' => {
                     let symbol = match self.currency_display {
+                        "name" => currency::words(self.data, &self.currency, kind),
                         "code" => self.currency.clone(),
                         display => {
                             currency::symbol(self.data, &self.currency, display == "narrowSymbol")
                         }
                     };
                     // Letters need a space where a sign does not.
-                    let tight = pattern[i + c.len_utf8()..].starts_with('#');
-                    let letter = symbol.ends_with(char::is_alphabetic);
+                    let after = !by_name
+                        && pattern[i + c.len_utf8()..].starts_with('#')
+                        && symbol.ends_with(char::is_alphabetic);
+                    let before = !by_name && pattern[..i].ends_with('#');
+                    if before && symbol.starts_with(char::is_alphabetic) {
+                        add(&mut out, "literal", "\u{a0}");
+                    }
                     put(&mut out, "currency", symbol);
-                    if tight && letter {
+                    if after {
                         add(&mut out, "literal", "\u{a0}");
                     }
                 }
                 c => {
-                    let latin = self.numbering != "arab" && c == '\u{66a}';
+                    let latin = !self.numbering.starts_with("arab") && c == '\u{66a}';
                     put(
                         &mut out,
                         "percentSign",
@@ -468,20 +480,8 @@ impl NumberFormat {
         if !literal.is_empty() {
             put(&mut out, "literal", literal);
         }
-        match self.style {
-            Style::Currency if by_name => {
-                add(&mut out, "literal", " ");
-                put(
-                    &mut out,
-                    "currency",
-                    currency::words(&self.currency, kind == "one"),
-                );
-            }
-            Style::Unit => spaced(&mut out, &behind.unwrap_or_default()),
-            _ => {}
-        }
-        if brackets {
-            add(&mut out, "literal", ")");
+        if let Some(behind) = behind {
+            spaced(&mut out, &behind, "unit");
         }
         out
     }
@@ -696,7 +696,7 @@ pub(crate) fn to_locale_string(
     let f = if locales.is_undefined() && options.is_undefined() {
         // By far the most common call needs nothing to be looked up.
         let data = match &*vm.locale {
-            "en-US" => &data::LOCALES[0],
+            "en-US" => data::english(),
             _ => super::usual(vm).0,
         };
         NumberFormat::plain(data, data.numbering, Digits::fraction(0, 3))

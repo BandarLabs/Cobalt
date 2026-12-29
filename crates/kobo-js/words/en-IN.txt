@@ -1,0 +1,26 @@
+en||IN|en-001
+%locale
+pairs yes
+accounts ¤#;(¤#)
+signs JPY=JP¥
+compact 3=K 5=L 7=Cr 10=KCr 12=LCr
+compact-long 3=_thousand 5= lakh 7= crore 12= lakh crore
+twelve yes
+dates d/M/y|MM/y|dd/MM|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, d MMMM y|d MMM y|dd/MM/yy
+weekday E, @^s3S=E, d MMM, y^d=E d
+%lists
+_and_;_and_;,_
+=
+,_;,_and_;,_
+_or_;_or_;,_
+=
+=
+,_;,_;,_
+=
+_;_;_
+%speeds
+1# kilometre per hour|5# kilometres per hour;# kph;#kph
+
+
+
+

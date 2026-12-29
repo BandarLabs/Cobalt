@@ -1,3 +1,38 @@
+hu||HU|
+%locale
+decimal ,
+group  
+least 2
+money # ¤
+signs * JPY=¥ XAF=FCFA XOF=F CFA XPF=CFPF HUF=Ft
+compact 3=~E 6=~M 9=~Mrd 12=~B
+compact-long 3=_ezer 6=_millió 9=_milliárd 12=_billió
+time H:mm:ss
+time12 a h:mm:ss
+hour H
+hour12 a h
+am de.
+pm du.
+single y.|L|d
+dates y. MM. dd.|y. M.|M. d.|y. MMM d.|y. MMM|MMM d.|y. MMMM d.|y. MMMM|MMMM d.|y. MMMM d., EEEE|y. MMM d.|y. MM. dd.
+weekday @, E^d=d., E
+join _
+months január,február,március,április,május,június,július,augusztus,szeptember,október,november,december
+short-months jan.,febr.,márc.,ápr.,máj.,jún.,júl.,aug.,szept.,okt.,nov.,dec.
+narrow-months J,F,M,Á,M,J,J,A,Sz,O,N,D
+days vasárnap,hétfő,kedd,szerda,csütörtök,péntek,szombat
+short-days V,H,K,Sze,Cs,P,Szo
+narrow-days V,H,K,Sz,Cs,P,Sz
+%lists
+_és_;_és_;,_
+=
+=
+_vagy_;_vagy_;,_
+=
+=
+_és_;_és_;,_
+=
+=
 %relative
 0=most;# másodperc múlva;# másodperccel ezelőtt
 0=most;# másodperc múlva;# másodperccel ezelőtt
@@ -26,12 +61,12 @@
 %units
 # hold;# kh;# ac
 # bit
-# bájt;# bájt;# B
-# Celsius-fok;# °C
+# bájt;;# B
+# Celsius-fok;# °C
 # centiméter;# cm
 # nap
-# fok;# fok;#°
-# Fahrenheit-fok;# °F
+# fok;;#°
+# Fahrenheit-fok;# °F
 # folyadékuncia;# fl oz
 # láb
 # gallon;# gal
@@ -56,12 +91,12 @@
 # milliméter;# mm
 # ezredmásodperc;# ms
 # perc;# p
-# hónap;# hónap;# h.
+# hónap;;# h.
 # nanoszekundum;# ns
-# uncia;# oz;# uncia
+# uncia;# oz;1# oz|5# uncia
 # százalék;#%
 # petabájt;# PB
-# font;# lb;# font
+# font;# lb;1# lb|5# font
 # másodperc;# mp
 # stone;# st
 # terabit;# Tb
@@ -87,7 +122,7 @@
 @/gramm;=;=
 =
 @/óra;=;=
-@/hüvelyk;@/in;=
+@/hüvelyk;@/in;@/in
 =
 =
 @/kilogramm;=;=
@@ -105,10 +140,10 @@
 @/perc;=;=
 @/hónap;@/hó;@/hó
 =
-@/uncia;=;=
+@/uncia;=;@/oz
 =
 =
-@/font;=;=
+@/font;=;@/lb
 @/másodperc;=;=
 =
 =
@@ -136,3 +171,7 @@ islamic.short=Moh.,Safr.,Réb. 1,Réb. 2,Dsem. I,Dsem. II,Red.,Sab.,Rmdn.,Sev.,D
 hebrew=Tisri,Hesván,Kiszlév,Tévész,Svát,Ádár I,Ádár,Niszán,Ijár,Sziván,Tamuz,Áv,Elul,Ádár II
 persian=farvardin,ordibehesht,khordad,tir,mordad,shahrivar,mehr,aban,azar,dey,bahman,esfand
 coptic=Thot,Paophi,Athür,Koiak,Tübi,Mehir,Phamenóth,Pharmuthi,Pakhónsz,Pauni,Epip,Meszoré,Pi Kogi Enavot
+%names
+Egyesült Arab Emírségek;Argentína;Ausztria;Ausztrália;Bosznia-Hercegovina;Banglades;Belgium;Bulgária;Brazília;Kanada;Svájc;Chile;Kína;Kolumbia;Ciprus;Csehország;Németország;Dánia;Algéria;Észtország;Egyiptom;Spanyolország;Etiópia;Finnország;Franciaország;Egyesült Királyság;Görögország;Hongkong KKT;Horvátország;Magyarország;Indonézia;Írország;Izrael;India;Irak;Irán;Izland;Olaszország;Japán;Kenya;Dél-Korea;Srí Lanka;Litvánia;Luxemburg;Lettország;Marokkó;Mexikó;Malajzia;Nigéria;Hollandia;Norvégia;Nepál;Új-Zéland;Peru;Fülöp-szigetek;Pakisztán;Lengyelország;Portugália;Románia;Szerbia;Oroszország;Szaúd-Arábia;Svédország;Szingapúr;Szlovénia;Szlovákia;Thaiföld;Tunézia;Törökország;Tajvan;Tanzánia;Ukrajna;Egyesült Államok;Venezuela;Vietnám;Dél-afrikai Köztársaság
+afrikaans;amhara;arab;bolgár;bangla;katalán;cseh;dán;német;görög;angol;brit angol;amerikai angol;spanyol;észt;perzsa;finn;filippínó;francia;gudzsaráti;héber;hindi;horvát;magyar;indonéz;olasz;japán;kannada;koreai;litván;lett;malajálam;maráthi;maláj;norvég (bokmål);holland;pandzsábi;lengyel;portugál;brazíliai portugál;európai portugál;román;orosz;szlovák;szlovén;szerb;svéd;szuahéli;tamil;telugu;thai;török;ukrán;urdu;vietnámi;kínai;egyszerűsített kínai;hagyományos kínai
+ausztrál dollár;brazil real;kanadai dollár;svájci frank;kínai jüan;euró;angol font;indiai rúpia;japán jen;dél-koreai won;orosz rubel;svéd korona;török líra;USA-dollár

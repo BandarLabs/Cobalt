@@ -1,0 +1,3 @@
+nl||BE|nl
+%locale
+dates d/M/y|M/y|d/M|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE d MMMM y|d MMM y|d/MM/y

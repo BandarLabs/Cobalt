@@ -1,3 +1,26 @@
+en||US AS GU PH PR UM VI|
+%locale
+accounts ¤#;(¤#)
+compact 3=K 6=M 9=B 12=T
+compact-long 3=_thousand 6=_million 9=_billion 12=_trillion
+twelve yes
+dates M/d/y|M/y|M/d|MMM d, y|MMM y|MMM d|MMMM d, y|MMMM y|MMMM d|EEEE, MMMM d, y|MMM d, y|M/d/yy
+weekday E, @^d=d E
+join-long _at_
+months January,February,March,April,May,June,July,August,September,October,November,December
+short-months Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec
+days Sunday,Monday,Tuesday,Wednesday,Thursday,Friday,Saturday
+short-days Sun,Mon,Tue,Wed,Thu,Fri,Sat
+%lists
+_and_;,_and_;,_
+_&_;,_&_;,_
+,_;,_;,_
+_or_;,_or_;,_
+=
+=
+,_;,_;,_
+=
+_;_;_
 %relative
 0=now;1in # second|5in # seconds;1# second ago|5# seconds ago
 0=now;in # sec.;# sec. ago
@@ -29,7 +52,7 @@
 1# byte|5# bytes;# byte;#B
 1# degree Celsius|5# degrees Celsius;#°C
 1# centimeter|5# centimeters;# cm;#cm
-1# day|5# days;1# day|5# days;#d
+1# day|5# days;;#d
 1# degree|5# degrees;# deg;#°
 1# degree Fahrenheit|5# degrees Fahrenheit;#°F;#°
 1# fluid ounce|5# fluid ounces;# fl oz;#fl oz
@@ -56,7 +79,7 @@
 1# millimeter|5# millimeters;# mm;#mm
 1# millisecond|5# milliseconds;# ms;#ms
 1# minute|5# minutes;# min;#m
-1# month|5# months;1# mth|5# mths;#mo
+1# month|5# months;1# mth|5# mths;#m
 1# nanosecond|5# nanoseconds;# ns;#ns
 1# ounce|5# ounces;# oz;#oz
 # percent;#%
@@ -103,7 +126,7 @@
 =
 =
 =;=;@/min
-=;@/mth;=
+=;@/m;=
 =
 =
 =
