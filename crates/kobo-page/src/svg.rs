@@ -624,10 +624,9 @@ fn base(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
         Frame => {
             let all = shape::whole_list(said).unwrap_or_default();
-            // A frame that is not there is no object at all.
-            let r = match (text.as_deref(), &all[..]) {
-                (Some("none") | None, _) => return Ok(Value::NULL),
-                (_, &[x, y, w, h]) if w >= 0.0 && h >= 0.0 => Rect::new(x, y, w, h),
+            // One that is not there is an empty one at the corner.
+            let r = match all[..] {
+                [x, y, w, h] if w >= 0.0 && h >= 0.0 => Rect::new(x, y, w, h),
                 _ => Rect::default(),
             };
             if !base.is_undefined() {
@@ -741,8 +740,15 @@ static MORE: &[More] = &[
             op("getBBox", 0, |vm, c| {
                 crate::layout::wait_for(vm, crate::layout::What::Boxes)?;
                 let n = this(vm, c)?;
-                let r = shape::bounds(vm, n);
-                Ok(rect::object(vm, r.unwrap_or_default()))
+                // What is left out itself has no box, though what is in it has
+                // the one that it would have.
+                let r = match page(vm).dom.node(n).connected
+                    && &*crate::css::cascade::named(vm, (n, 0), "display") == "none"
+                {
+                    true => None,
+                    false => shape::bounds(vm, n),
+                };
+                Ok(rect::drawn(vm, r.unwrap_or_default()))
             }),
             op("getCTM", 0, |vm, c| {
                 let n = this(vm, c)?;
@@ -847,7 +853,7 @@ static MORE: &[More] = &[
             }),
             op("createSVGPoint", 0, |vm, c| {
                 this(vm, c)?;
-                Ok(matrix::point(vm, [0.0, 0.0, 0.0, 1.0]))
+                Ok(matrix::drawn_point(vm, [0.0, 0.0, 0.0, 1.0]))
             }),
             op("createSVGMatrix", 0, |vm, c| {
                 this(vm, c)?;
@@ -855,7 +861,7 @@ static MORE: &[More] = &[
             }),
             op("createSVGRect", 0, |vm, c| {
                 this(vm, c)?;
-                Ok(rect::object(vm, Rect::default()))
+                Ok(rect::drawn(vm, Rect::default()))
             }),
             op("createSVGTransform", 0, |vm, c| {
                 this(vm, c)?;
@@ -1097,9 +1103,6 @@ fn nothing(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 /// The matrix from an element to the drawing it is in, or to what is in view.
 fn place(vm: &mut Vm, n: NodeId, screen: bool) -> Value {
-    if !page(vm).dom.node(n).connected {
-        return Value::NULL;
-    }
     let m = to_screen(vm, n, screen);
     matrix::object(vm, m, Value::UNDEFINED)
 }

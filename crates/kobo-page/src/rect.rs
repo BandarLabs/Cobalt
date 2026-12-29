@@ -50,7 +50,8 @@ impl Rect {
 }
 
 /// The rectangle, which of the two it is, and the attribute of a drawing that
-/// it stands for, which changes along.
+/// it stands for, which changes along. That is `false` for one that drawings are
+/// asked for and that stands for nothing.
 struct RectObject(Rect, &'static Interface, Value);
 impl HostData for RectObject {
     fn trace(&self, m: &mut Marker) {
@@ -122,6 +123,11 @@ pub fn object_of(vm: &mut Vm, r: Rect, of: Value) -> Value {
     let proto = crate::idl::install(vm, &DOM_RECT);
     vm.new_with(proto, Kind::host(RectObject(r, &DOM_RECT, of)))
         .into()
+}
+/// The same for one that a script asks a drawing for. Its numbers are never
+/// without end.
+pub fn drawn(vm: &mut Vm, r: Rect) -> Value {
+    object_of(vm, r, Value::FALSE)
 }
 /// Gives it other numbers without anybody being told.
 pub fn renew(vm: &mut Vm, v: Value, r: Rect) {
@@ -214,7 +220,11 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c)?;
     let v = c.arg(vm, 0);
-    let n = vm.to_number(v)?;
+    let of = vm.host_data::<RectObject>(c.this).map(|r| r.2);
+    let n = match of.is_some_and(|of| !of.is_undefined()) {
+        true => conv::double(vm, v)?,
+        false => vm.to_number(v)?,
+    };
     if let Some(&RectObject(mut r, _, of)) = vm.host_data::<RectObject>(c.this) {
         match c.data {
             0 => r.x = n,
@@ -222,7 +232,7 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
             2 => r.width = n,
             _ => r.height = n,
         }
-        if !of.is_undefined() {
+        if !of.is_undefined() && of != Value::FALSE {
             crate::svg::frame_changed(vm, of, r)?;
         }
         renew(vm, c.this, r);

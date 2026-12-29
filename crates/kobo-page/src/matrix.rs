@@ -106,6 +106,8 @@ struct Point {
     is: &'static Interface,
     /// The list of a drawing's points that this is in.
     of: Value,
+    /// It is one of a drawing, whose numbers are never without end.
+    is_drawn: bool,
 }
 impl HostData for Point {
     fn as_any(&self) -> &dyn Any {
@@ -120,7 +122,12 @@ impl HostData for Point {
 }
 fn alone(p: [f64; 4], is: &'static Interface) -> Point {
     let of = Value::UNDEFINED;
-    Point { p, is, of }
+    Point {
+        p,
+        is,
+        of,
+        is_drawn: false,
+    }
 }
 
 pub static DOM_POINT_READ_ONLY: Interface = Interface {
@@ -169,6 +176,14 @@ pub static DOM_POINT: Interface = Interface {
 pub fn point(vm: &mut Vm, p: [f64; 4]) -> Value {
     new_object(vm, &DOM_POINT, alone(p, &DOM_POINT)).into()
 }
+/// The same for one that drawings are asked for.
+pub fn drawn_point(vm: &mut Vm, p: [f64; 4]) -> Value {
+    let one = Point {
+        is_drawn: true,
+        ..alone(p, &DOM_POINT)
+    };
+    new_object(vm, &DOM_POINT, one).into()
+}
 /// The same for one in a list, which is told when it is changed.
 pub fn point_of(vm: &mut Vm, p: [f64; 4], of: Value) -> Value {
     new_object(
@@ -178,6 +193,7 @@ pub fn point_of(vm: &mut Vm, p: [f64; 4], of: Value) -> Value {
             p,
             is: &DOM_POINT,
             of,
+            is_drawn: true,
         },
     )
     .into()
@@ -245,7 +261,11 @@ fn point_get(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn point_set(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_point(vm, c)?;
     let v = c.arg(vm, 0);
-    let n = vm.to_number(v)?;
+    let is_drawn = vm.host_data::<Point>(c.this).is_some_and(|p| p.is_drawn);
+    let n = match is_drawn {
+        true => conv::double(vm, v)?,
+        false => vm.to_number(v)?,
+    };
     let of = list_of(vm, c.this).filter(|of| !of.is_undefined());
     if let Some(of) = of {
         crate::svg::may_change(vm, of)?;

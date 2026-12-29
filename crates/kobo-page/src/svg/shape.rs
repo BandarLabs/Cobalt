@@ -365,9 +365,15 @@ impl Outline {
     }
     /// The box around all points, moved by a matrix.
     pub fn around(&self, m: &M, into: &mut Option<[f64; 4]>) {
-        for p in self.0.iter().flatten() {
-            let [x, y, ..] = moved(m, [p.0, p.1, 0.0, 1.0]);
-            grow(into, x, y);
+        for (i, part) in self.0.iter().enumerate() {
+            // A move right after a move is as if the first had not been.
+            if part.len() == 1 && i + 1 < self.0.len() {
+                continue;
+            }
+            for p in part {
+                let [x, y, ..] = moved(m, [p.0, p.1, 0.0, 1.0]);
+                grow(into, x, y);
+            }
         }
     }
 
@@ -713,9 +719,35 @@ fn length_at(vm: &mut Vm, n: NodeId, attr: &str, depth: u32) -> Option<f64> {
     }
     let text = shown(vm, n, attr)?;
     let v = read_at(vm, n, attr, &text, depth)?;
-    // How large something is cannot be below nothing.
-    let is_size = matches!(attr, "r" | "rx" | "ry" | "width" | "height");
-    (v >= 0.0 || !is_size).then_some(v)
+    (v >= 0.0 || !is_size(attr)).then_some(v)
+}
+/// How long the side of a shape with sides is that a style leaves open or says
+/// as a share. `None` for any other element and for one that is not shown.
+pub fn used_side(vm: &mut Vm, n: NodeId, name: &str, said: &str) -> Option<f64> {
+    let e = page(vm).dom.element(n).filter(|e| e.name.ns == ns!(svg))?;
+    let is_image = &*e.name.local == "image";
+    if !is_image && !matches!(&*e.name.local, "rect" | "foreignObject") {
+        return None;
+    }
+    if !cascade::is_shown(vm, n) {
+        return None;
+    }
+    if said != "auto" {
+        return read(vm, n, name, said).map(|v| v.max(0.0));
+    }
+    if !is_image {
+        return Some(0.0);
+    }
+    let [_, _, w, h] = super::picture_at(vm, n);
+    Some(if name == "width" { w } else { h })
+}
+/// Whether an attribute says how large something is, which cannot be below
+/// nothing.
+pub fn is_size(attr: &str) -> bool {
+    matches!(
+        attr,
+        "r" | "rx" | "ry" | "width" | "height" | "markerWidth" | "markerHeight" | "textLength"
+    )
 }
 /// The width and height within a drawing. Without a layout, and without a word
 /// on it, it is as wide as the page and in proportion to its frame.
@@ -1038,12 +1070,18 @@ fn around_all(vm: &mut Vm, top: NodeId, with_lines: bool) -> Option<Rect> {
             "text" | "tspan" | "textPath" => super::text::cells(vm, n).around(&m, &mut all),
             "image" => {
                 let [x, y, w, h] = super::picture_at(vm, n);
+                if w <= 0.0 || h <= 0.0 {
+                    continue;
+                }
                 let corners = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
                 Outline(vec![corners]).around(&m, &mut all);
             }
             "foreignObject" => {
                 let mut at = |name: &str| length(vm, n, name).unwrap_or(0.0);
                 let (x, y, w, h) = (at("x"), at("y"), at("width"), at("height"));
+                if w <= 0.0 || h <= 0.0 {
+                    continue;
+                }
                 let corners = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
                 Outline(vec![corners]).around(&m, &mut all);
             }
