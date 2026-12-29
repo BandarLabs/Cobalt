@@ -173,7 +173,7 @@ impl Turn {
     }
 }
 /// Puts in what the shares in `translate()` and its like come to.
-fn with_shares(text: &str, whole: &dyn Fn(&str, usize) -> Option<f64>) -> String {
+pub fn with_shares(text: &str, whole: &dyn Fn(&str, usize) -> Option<f64>) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find('(') {
@@ -233,6 +233,7 @@ pub struct Dress {
     pub faint: bool,
     pub level: Option<i32>,
     pub turn: Option<Rc<Turn>>,
+    pub shaped: Option<Rc<Shaped>>,
     /// `overflow` as it was before the window took it over.
     pub overflow: [Overflow; 2],
     pub list: ListStyle,
@@ -252,6 +253,20 @@ pub struct Dress {
     pub(super) env: Env,
     lines_fixed: bool,
     pub(super) customs: Rc<Customs>,
+}
+/// What few boxes say of where they are touched.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Shaped {
+    /// How far away `perspective` puts the eye, and the place in front of it.
+    pub seen_from: Option<(f64, [String; 2])>,
+    /// What is in it stands in one space with it.
+    pub keeps_space: bool,
+    /// It is not there from behind.
+    pub has_no_back: bool,
+    /// `clip-path`, and what a path in it is enlarged by.
+    pub clip: Option<(Rc<str>, f64)>,
+    /// How round the corners are, from the upper left one on.
+    pub round: Option<[Rc<str>; 4]>,
 }
 /// `text-transform`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -543,6 +558,7 @@ fn make(
         faint: false,
         level: None,
         turn: None,
+        shaped: None,
         overflow: [Overflow::Visible; 2],
         list: up.map_or_else(
             || ListStyle {
@@ -598,6 +614,7 @@ fn make(
     font.size = base.env.em as f32;
     font.weight = base.weight as f32;
     let mut turns = false;
+    let mut is_shaped = false;
     let mut emphasized = false;
     let mut more = false;
     let mut display = false;
@@ -922,6 +939,23 @@ fn make(
             "visibility" => d.visible = &*c.text(name) == "visible",
             "pointer-events" => d.touched = &*c.text(name) != "none",
             "opacity" => d.faint |= c.number(name) < 1.0,
+            "clip-path" => {
+                is_shaped = true;
+                d.faint |= &*c.text(name) != "none";
+            }
+            "mix-blend-mode" => d.faint |= &*c.text(name) != "normal",
+            "isolation" => d.faint |= &*c.text(name) == "isolate",
+            "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius"
+            | "backface-visibility" => is_shaped = true,
+            "transform-style" => {
+                is_shaped = true;
+                if &*c.text(name) == "preserve-3d" {
+                    (s.holds, s.holds_fixed) = (true, true);
+                }
+            }
             "z-index" => d.level = c.text(name).parse().ok(),
             "filter" | "backdrop-filter" => {
                 if &*c.text(name) != "none" {
@@ -930,6 +964,7 @@ fn make(
                 }
             }
             "perspective" => {
+                is_shaped = true;
                 if &*c.text(name) != "none" {
                     (s.holds, s.holds_fixed) = (true, true);
                 }
@@ -1073,6 +1108,10 @@ fn make(
         if d.turn.is_some() {
             (s.holds, s.holds_fixed) = (true, true);
         }
+    }
+    if is_shaped {
+        let s = shaped(&mut c, base.zoom);
+        d.shaped = (s != Shaped::default()).then(|| Rc::new(s));
     }
     if contains && k.1 == 0 {
         let names = c.text("container-name");
@@ -1329,6 +1368,28 @@ fn align_content(t: &str) -> Option<AlignContent> {
         "space-evenly" => AlignContent::SpaceEvenly,
         _ => return None,
     })
+}
+fn shaped(c: &mut Maker, zoom: f64) -> Shaped {
+    let clip = c.text("clip-path");
+    let far = compute::pixels(&c.text("perspective"));
+    let round = [
+        "border-top-left-radius",
+        "border-top-right-radius",
+        "border-bottom-right-radius",
+        "border-bottom-left-radius",
+    ];
+    let round = round.map(|name| c.text(name));
+    Shaped {
+        seen_from: far.map(|far| {
+            let origin = crate::css::decl::words(&c.text("perspective-origin"));
+            let word = |i: usize| origin.get(i).cloned().unwrap_or("50%".into());
+            (far.max(1.0), [word(0), word(1)])
+        }),
+        keeps_space: crate::scene::depth::keeps_space(c.vm, c.k),
+        has_no_back: &*c.text("backface-visibility") == "hidden",
+        clip: (&*clip != "none").then_some((clip, zoom)),
+        round: round.iter().any(|r| &**r != "0px").then_some(round),
+    }
 }
 fn turn(c: &mut Maker) -> Option<Turn> {
     let mut text = String::new();

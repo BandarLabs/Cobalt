@@ -499,9 +499,19 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
         return Vec::new();
     }
     if layout::own(p).is_some() {
-        let found = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
+        let (found, cuts) = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
         let mut all = Vec::with_capacity(found.len());
-        for n in found {
+        // Each is asked once, and what is in it goes by the answer.
+        let mut open: Vec<bool> = Vec::with_capacity(cuts.len());
+        for c in &cuts {
+            let around = c.up.is_none_or(|u| open.get(u).copied().unwrap_or(true));
+            open.push(around && crate::svg::hit::is_in_clip_of_box(vm, c));
+        }
+        for f in found {
+            let (n, is_touched) = (f.node, f.is_touched);
+            if f.cut.is_some_and(|c| !open.get(c).copied().unwrap_or(true)) {
+                continue;
+            }
             // A drawing knows best which of its shapes is there.
             if page(vm)
                 .dom
@@ -510,7 +520,7 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
             {
                 all.extend(crate::svg::hit::under(vm, n, (x, y)));
             }
-            all.push(n);
+            all.extend(is_touched.then_some(n));
         }
         let root = page(vm).dom.document_element(doc);
         if root.is_some_and(|r| !all.contains(&r)) {

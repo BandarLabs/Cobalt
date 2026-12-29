@@ -392,6 +392,14 @@ fn is_in_shape(vm: &mut Vm, n: NodeId, clip: &str, at: P) -> bool {
     let at = [at.0 - r.x, at.1 - r.y];
     crate::boxes::along::is_within(clip, 1.0, &base.env, &own, [0.0; 4], at)
 }
+/// Whether the clip path that a box names leaves the place that is touched.
+pub fn is_in_clip_of_box(vm: &mut Vm, c: &crate::boxes::query::Cut) -> bool {
+    let Some(by) = named_by(vm, c.node, &c.clip) else {
+        return true;
+    };
+    let r = crate::rect::Rect::new(0.0, 0.0, c.size[0], c.size[1]);
+    is_in_path(vm, by, &crate::css::matrix::ONE, c.at, Some(r), 0)
+}
 /// Whether a place is in a clip path, for what has these bounds.
 fn is_in_path(
     vm: &mut Vm,

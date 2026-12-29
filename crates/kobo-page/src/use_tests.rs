@@ -170,6 +170,40 @@ fn a_touch_finds_the_shape_of_a_drawing_that_is_there() {
     assert_eq!(says(&mut p, at), "o,s,s,l,s,s");
 }
 #[test]
+fn a_touch_goes_past_what_is_cut_off_a_box() {
+    let mut p = page(
+        "<style>div { position: absolute; width: 100px; height: 100px }</style>
+         <div id=under style='width:400px'></div>
+         <div id=round style='border-radius:50%'></div>
+         <div id=cut style='left:100px;clip-path:polygon(0 0, 100% 0, 0 100%)'></div>
+         <div style='left:200px;border-radius:50%;overflow:hidden'>
+         <div id=inner></div></div>",
+    );
+    let at = "[[50, 50], [5, 5], [110, 10], [190, 90], [250, 50], [205, 5]]
+        .map(p => document.elementFromPoint(...p).id).join()";
+    assert_eq!(says(&mut p, at), "round,under,cut,under,inner,under");
+}
+#[test]
+fn a_card_that_is_turned_around_is_touched_on_its_back() {
+    let mut p = page(
+        "<style>body { perspective: 500px } div { position: absolute; width: 100px;
+         height: 100px } .side { backface-visibility: hidden }</style>
+         <div id=card style='transform-style:preserve-3d;transform:rotateY(180deg)'>
+         <div class=side id=back style='transform:rotateY(180deg)'></div>
+         <div class=side id=front></div></div>
+         <div id=far style='left:200px;transform:translateZ(-500px)'></div>",
+    );
+    assert_eq!(says(&mut p, "document.elementFromPoint(50, 50).id"), "back");
+    says(&mut p, "card.style.transform = 'none'");
+    assert_eq!(
+        says(&mut p, "document.elementFromPoint(50, 50).id"),
+        "front"
+    );
+    // Twice as far away it is half as large, and nearer to the middle.
+    let wide = "far.getBoundingClientRect().width + ''";
+    assert_eq!(says(&mut p, wide), "50");
+}
+#[test]
 fn a_text_that_is_entered_at_once_comes_with_a_key() {
     let mut p = page(
         "<input id=a><script>var log = [];
