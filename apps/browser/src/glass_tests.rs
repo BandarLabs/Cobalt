@@ -286,6 +286,20 @@ fn a_page_that_asks_for_a_wide_window_but_fits_without_one_keeps_its_text_large(
     assert!((width - 536.0).abs() < 1.0, "{width}");
 }
 
+#[test]
+fn a_page_at_rest_still_has_the_picture_that_it_is_drawn_with() {
+    // Its scripts change it, so that its text is made anew once it is quiet.
+    let page = "<!doctype html><title>P</title><p id=p>Before</p>
+        <script>document.getElementById('p').textContent = 'After'</script>";
+    let mut reader = painted(&[(HOME, page)]);
+    for _ in 0..3 {
+        assert!(glass(&reader).scene().size[1] > 0.0);
+        assert!(reader.text().contains("After"));
+        assert!(reader.pictures.contains(&page_mode::HANDLE), "it is white");
+        reader.wait();
+    }
+}
+
 const KEPT: &str = "<!doctype html><title>Kept</title><link rel=stylesheet href=/s.css>\
                     <body style='display:flex'><h1>Hello</h1>";
 

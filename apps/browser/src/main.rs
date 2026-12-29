@@ -2206,7 +2206,12 @@ impl Browser {
         if let Some(task) = self.pager.take() {
             context.cancel(task);
         }
-        glass::let_go(context, self.glass.as_ref());
+        // The text of a painted page is made while that page is being read.
+        // Its picture stays, or the page is white the next time the reader
+        // draws its screen, after a sleep for one.
+        if !self.on_glass() {
+            glass::let_go(context, self.glass.as_ref());
+        }
         // A new document replaces any staged frame before it is parsed.
         self.css.clear();
         self.sheets.clear(context);

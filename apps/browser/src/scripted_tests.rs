@@ -35,6 +35,8 @@ pub(super) struct Reader {
     pub(super) devices: Vec<kobo_sdk::DeviceRequest>,
     /// What was shown last.
     pub(super) screen: Option<kobo_sdk::Screen>,
+    /// The pictures that Cobalt has to draw it with.
+    pub(super) pictures: std::collections::HashSet<kobo_ui::PictureHandle>,
     /// How long each thing took that Browse was told, if a test wants to know.
     steps: Option<Vec<(std::time::Duration, String)>>,
 }
@@ -76,6 +78,7 @@ impl Reader {
             interrupts: false,
             devices,
             screen: None,
+            pictures: std::collections::HashSet::new(),
             steps: None,
         }
     }
@@ -125,6 +128,7 @@ impl Reader {
             let Some(command) = queue.pop_front() else {
                 return Vec::new();
             };
+            self.see_to_pictures(&command);
             let (task, work) = match (command, &mut self.store) {
                 (Command::Launch(url), _) => {
                     queue.extend(self.runner.open_url(&url));
@@ -218,6 +222,14 @@ impl Reader {
             }
         }
         panic!("the page never came to rest");
+    }
+
+    fn see_to_pictures(&mut self, command: &Command) {
+        match command {
+            Command::PutPicture { handle, .. } => _ = self.pictures.insert(*handle),
+            Command::DropPicture(handle) => _ = self.pictures.remove(handle),
+            _ => {}
+        }
     }
 
     /// The late file comes, and then some time goes by.
