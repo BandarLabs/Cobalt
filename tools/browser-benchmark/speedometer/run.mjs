@@ -1,3 +1,4 @@
+import audit from "./validate.cjs";
 // macOS page + GPU driver. No GUI, external requests or browser profile.
 import { spawn, execFileSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
@@ -31,7 +32,7 @@ const hook = '<script>' + (mode === 'audit' ? read('audit.js') : '') + read('rep
 const html = mode === 'style' ? read('style.html') : files.get(home)[0].toString().replace('</body>',hook+'</body>');
 const page = spawn(resolve(binary), ['page','3'], {stdio:['pipe','pipe','ignore','pipe'], env:{}});
 const gpu = spawn(resolve(binary), ['gpu'], {stdio:[page.stdio[3],page.stdio[3],'ignore']});
-let failure, result, input = Buffer.alloc(0);
+let failure, result, lastStats, input = Buffer.alloc(0);
 for (const stream of [page, gpu, page.stdin, page.stdio[3]]) stream.on('error', e => failure = e);
 function send(kind,...fields) {
     const args = fields.map(v => Buffer.isBuffer(v) ? v : Buffer.from(String(v)));
@@ -66,9 +67,17 @@ function receive(msg) {
         if (!data) throw Error('Resource outside manifest ' + request);
         send('H', id, 200, request, data[0], 'content-type', data[1]);
     } else {
+        // The existing status poll already includes page-thread counters.
+        // No extra messages or script instrumentation in scored iterations.
+        const stats = lastStats = {};
         for (let i=1; i<args.length; i+=2) {
-            if (args[i] === 'title' && args[i+1].startsWith('RESULT '))
-                result = JSON.parse(args[i+1].slice(7));
+            const key = args[i], value = args[i+1];
+            if (key === 'title' && value.startsWith('RESULT '))
+                result = JSON.parse(value.slice(7));
+            if (['frames','processor','scripts','layout','paint','longest','heap','peak','open'].includes(key))
+                stats[key] = Number(value);
+            if (['failed','cuts','console'].includes(key) && value)
+                stats[key] = value.slice(0, 2000);
         }
     }
 }
@@ -96,6 +105,9 @@ try {
         send('q',1);
     }
     meta.elapsedMs = Date.now() - start;
+    meta.stats = lastStats;
+    assert(!lastStats.failed, 'Resource failures: ' + lastStats.failed);
+    assert(!lastStats.cuts, 'Engine stopped work: ' + lastStats.cuts);
     if (mode === 'timing') {
         assert.equal(result.length,rounds);
         for (const row of result) {
@@ -105,9 +117,7 @@ try {
         }
         meta.score = result.reduce((s,r) => s+r.score,0)/rounds;
     } else if (mode === 'audit') {
-        assert.equal(Object.keys(result).length,12);
-        for (const [name, steps] of Object.entries(result))
-            assert.deepEqual(steps,[['Adding100Items',100,0],['CompletingAllItems',100,100],['DeletingAllItems',0,0]],name);
+        audit(result);
     } else {
         assert.equal(result.errors,0);
         assert(result.ms > 0);
@@ -116,7 +126,7 @@ try {
     if (ins > 0) meta.millionInstructionsPerRound = ins / rounds / 1e6;
     console.log(JSON.stringify({...meta,result}));
 } catch(e) {
-    console.log(JSON.stringify({...meta,error:String(e),result}));
+    console.log(JSON.stringify({...meta,stats:lastStats,error:String(e),result}));
     process.exitCode = 1;
 } finally {
     page.kill('SIGKILL');

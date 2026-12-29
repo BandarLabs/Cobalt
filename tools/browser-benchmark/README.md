@@ -234,6 +234,6 @@ visual fidelity nor a working interactive app.
 ## Speedometer on macOS
 
 Use the [paired Speedometer driver](speedometer/README.md) for two release
-builds of Smalt and an optional stable Chrome control. It checks TodoMVC
-outcomes separately from timing. Keep these instrumented page results
+builds of Smalt and an optional stable Chrome control. It checks 58 outcomes
+across all 20 workloads separately from timing. Keep these instrumented page results
 separate from native window journeys and measurements on the reader.

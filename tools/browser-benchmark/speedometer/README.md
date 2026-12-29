@@ -2,9 +2,23 @@
 
 Use this to profile the Rust page process of Smalt. It runs the 20 default
 [Speedometer 3.1 workloads](https://browserbench.org/Speedometer3.1/about.html)
-with the companion GPU process. A separate run checks the actual number of
-items and checked boxes after each step in all 12 TodoMVC suites, including
-items inside open shadow roots. The small style workload toggles 500 checkboxes
+with the companion GPU process. A separate, untimed run checks 58 steps in all 20 workloads.
+
+| Workload | Evidence collected after each action |
+| --- | --- |
+| 12 TodoMVC apps | Item and completion counts, including open shadow roots |
+| Next and Nuxt | Route, leading article text and article count |
+| CodeMirror and TipTap | Substantial text, preserved length and added highlighting |
+| Observable Plot | Expected rectangle and circle counts |
+| React Stockcharts | SVG marks after rendering, panning and zooming |
+| Chart.js and Perf Dashboard | Nonblank, changing canvas samples during interactions |
+
+Canvas checks sample every seventeenth pixel. A change can pass even if the
+tooltip, selection or shape looks wrong. Use screenshot comparisons to check
+appearance. Pixel readback happens only during the separate audit.
+Run `node --test tools/speedometer.test.mjs` to test the audit itself.
+
+The small style workload toggles 500 checkboxes
 twice each and checks two computed styles after every change.
 
 This is an instrumented offline diagnostic. Public benchmark claims should use
@@ -53,7 +67,28 @@ and after each four-run block. Preserve every JSON line. The score is the
 median of four launch means. Workload times are medians of 12 iteration
 totals. Lower times and higher scores are better. The macOS page instruction
 count includes setup, polling and teardown up to sampling, divided by
-iterations. It excludes GPU and driver work. Small changes within run-to-run
+iterations. It excludes GPU and driver work. The existing status poll also
+reports frames, process CPU time, page step, layout and paint CPU time, the
+longest step, peak sampled JS heap and page RSS. These counters cover a
+whole launch. Steps include work besides JavaScript, and CPU buckets can
+overlap. Frames describe page output, not display refresh. Inspect the raw
+status for console output and outstanding requests. Small changes within run-to-run
 variation are inconclusive. Failures in the audit, a missing resource, an
 incomplete run or a timeout stop the comparison. The suite does not run on a
 Kobo and does not estimate e-ink responsiveness.
+
+## Compare repetitions
+
+After each comparison passes its own audits, run
+`python3 "$kit/paired.py" target/run1 target/run2` on one or more saved runs
+from the same machine and conditions. This timing-only report checks build
+identities, the manifest and launch order. It pairs adjacent launches within
+ABBA and BAAB. Each launch contributes one mean score and the median of three
+times per workload. Changes are B/A minus one, expressed as a percentage.
+
+Read the median alongside the median absolute deviation (MAD, percentage
+points), observed range and count of faster B launches. These describe the
+sample and cannot establish significance. With Chrome, workloads are ranked
+by median excess milliseconds over the two controls bracketing each block.
+Without Chrome they are ranked by candidate time. Use the ranking to choose
+what to profile. It cannot predict how much the overall score would change.

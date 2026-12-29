@@ -1,3 +1,4 @@
+const audit = require("./validate.cjs");
 // Same 169 response bodies and dimensions in headless stable Chrome.
 const { chromium } = require('playwright');
 const fs = require('node:fs');
@@ -20,7 +21,8 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
     try {
         const ctx = await browser.newContext({viewport:{width:1280,height:900},deviceScaleFactor:2,serviceWorkers:'block'});
         const page = await ctx.newPage();
-        const absent = new Set();
+        const absent = new Set(), errors = [];
+        page.on('pageerror', error => errors.push(error.message));
         const home = 'https://browserbench.org/Speedometer3.1/';
         await ctx.route('**/*', async route => {
             const key = route.request().url().split(/[?#]/)[0];
@@ -37,7 +39,7 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
         await page.goto(home+'?iterationCount='+rounds+'&startAutomatically=true');
         await page.waitForFunction(() => document.title.startsWith('RESULT '),null,{timeout:90000});
         const result = JSON.parse((await page.title()).slice(7));
-        const row = {date,engine:browser.version(),manifest:hash(manifest),mode,rounds,absent:[...absent],result};
+        const row = {date,engine:browser.version(),manifest:hash(manifest),mode,rounds,absent:[...absent],errors,result};
         if (mode === 'timing') row.score=result.reduce((s,r) => s+r.score,0)/rounds;
         console.log(JSON.stringify(row));
         if (mode === 'timing') {
@@ -47,10 +49,9 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
                 assert(r.score > 0 && Object.values(r.suites).every(t => t>0));
             }
         } else {
-            assert.equal(Object.keys(result).length,12);
-            for (const [name,steps] of Object.entries(result))
-                assert.deepEqual(steps,[['Adding100Items',100,0],['CompletingAllItems',100,100],['DeletingAllItems',0,0]],name);
+            audit(result);
         }
         assert.equal(absent.size,0,'Missing requests');
+        assert.deepEqual(errors, [], 'Uncaught errors');
     } finally { await browser.close(); }
 })().catch(err=>{ console.error(err); process.exitCode=1; });
