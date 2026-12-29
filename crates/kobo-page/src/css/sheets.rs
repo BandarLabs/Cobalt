@@ -807,6 +807,9 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
     }
     if let Whose::Ahead { is_sheet } = l.whose {
         l.group.failed.set(failed);
+        // What a worker of one site says is not for the frames of another.
+        #[cfg(feature = "offline")]
+        let is_sheet = is_sheet && l.head.made().is_none();
         if is_sheet && !failed {
             sheets(vm).ahead.insert(l.url, (l.head, l.body));
         }
