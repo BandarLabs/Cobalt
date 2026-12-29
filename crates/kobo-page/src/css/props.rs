@@ -120,7 +120,7 @@ const LONG: &[Long] = longs! {
     "color" "ic" "canvastext" "<color>";
     "color-interpolation" "i" "srgb" "auto | srgb | linearrgb";
     "color-interpolation-filters" "i" "linearrgb" "auto | srgb | linearrgb";
-    "color-scheme" "i" "normal" "normal | [ [ light | dark | <ident> ]+ && only? ]";
+    "color-scheme" "i" "normal" "normal | [ <scheme>+ && only? ]";
     "column-count" "" "auto" "auto | <integer1>";
     "column-fill" "" "balance" "auto | balance | balance-all";
     "column-gap" "" "normal" "normal | <lp+>";

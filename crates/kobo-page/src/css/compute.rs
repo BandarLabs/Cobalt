@@ -319,7 +319,6 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     match name {
         "font-size" => return number(b.env.em) + "px",
         "color" => return b.color.write(),
-        "caret-color" if t == "auto" => return b.color.write(),
         "font-weight" => return number(b.weight),
         "line-height" => {
             return match v::single(&resolve_math(t, &b.env)) {
@@ -459,7 +458,11 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         if !name.starts_with("outline") && !is_drawn(vm, k, name) {
             return "0px".into();
         }
-        return in_range(p, line_width(t, b.zoom, &b.env));
+        let t = in_range(p, line_width(t, b.zoom, &b.env));
+        return match name.starts_with("outline") {
+            true => whole_lines(&t),
+            false => t,
+        };
     }
     let t = if t.bytes().any(|c| c.is_ascii_digit()) || t.contains("calc(") {
         let worked_out = resolve_math(t, &b.env);
@@ -519,6 +522,33 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             t.replace("from-font", &number(share))
         }
         "letter-spacing" if t == "0px" => "normal".into(),
+        "font-size-adjust" => match t.rsplit_once(' ') {
+            Some((of, n)) if n.starts_with('-') => format!("{of} 0"),
+            None if t.starts_with('-') => "0".into(),
+            _ => t,
+        },
+        // Which shape is usual goes by the way of the lines.
+        "text-emphasis-style" if matches!(&*t, "filled" | "open") => {
+            let usual = match b.env.vertical {
+                true => "sesame",
+                false => "circle",
+            };
+            match &*t {
+                "open" => format!("open {usual}"),
+                _ => usual.into(),
+            }
+        }
+        "text-decoration-thickness" | "text-underline-offset" => {
+            let share = t
+                .strip_prefix("calc(")
+                .and_then(|t| t.strip_suffix("% + 0px)"));
+            share.map_or(t.clone(), |n| format!("{n}%"))
+        }
+        "animation-timing-function" | "transition-timing-function" if t.contains('(') => {
+            let one = |t: &str| super::easing::Easing::written(t).unwrap_or(t.into());
+            let all: Vec<String> = super::decl::commas(&t).into_iter().map(one).collect();
+            all.join(", ")
+        }
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             super::decl::grid_line(t)
         }
@@ -580,6 +610,10 @@ fn shadows(t: &str, name: &str, around: &Around) -> String {
             super::decl::words(part).into_iter().partition(is_length);
         while lengths.len() < least {
             lengths.push("0px".into());
+        }
+        // Nothing is less blurred than not at all.
+        if v::single(&lengths[2]).is_some_and(|n| n.0 < 0.0) {
+            lengths[2] = "0px".into();
         }
         let (inset, color): (Vec<_>, Vec<_>) = rest.into_iter().partition(|w| w == "inset");
         let color = color.into_iter().next();

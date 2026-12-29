@@ -822,6 +822,11 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             }
             _ => kind("name", cur),
         },
+        // Any word but those that mean something of their own.
+        "scheme" => kind("ident", cur).filter(|w| {
+            let is = |x: &&str| w.eq_ignore_ascii_case(x);
+            !["normal", "only", "default"].iter().any(is) && !is_wide(w)
+        }),
         "share" => kind("percent+", cur).filter(|t| {
             let n = value::single(t);
             n.is_none_or(|n| n.0 <= 100.0)

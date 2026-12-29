@@ -559,6 +559,13 @@ pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Strin
                 };
                 let v = now.unwrap_or_else(|| cascade::value(vm, k, l));
                 let name = props::long(l).name;
+                if name == "text-decoration-color" {
+                    // The color of the letters goes without saying.
+                    let said = cascade::given(vm, k, l);
+                    if said.eq_ignore_ascii_case("currentcolor") {
+                        return said;
+                    }
+                }
                 let as_laid = is_edge.then(|| used(vm, k, name, &v)).flatten();
                 let v = as_laid.map_or(v, |v| v.into());
                 match by == 1.0 {
@@ -615,6 +622,9 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
 fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     if is_inset(name) {
         return used_inset(vm, k, name, v);
+    }
+    if name == "caret-color" && v == "auto" {
+        return Some(cascade::named(vm, k, "color").to_string());
     }
     let across = matches!(name, "width" | "inline-size");
     let size = across || matches!(name, "height" | "block-size");

@@ -218,7 +218,10 @@ mod tests {
             let closest = |p: &[f32; 2]| (p[0] - p[1]).abs();
             let mid = all.iter().min_by(|a, b| closest(a).total_cmp(&closest(b)));
             let mid = mid.expect("there are some");
-            assert!((mid[0] + mid[1] - 2.0 * middle).abs() < 1.5, "{power} {mid:?}");
+            assert!(
+                (mid[0] + mid[1] - 2.0 * middle).abs() < 1.5,
+                "{power} {mid:?}"
+            );
         }
     }
 }

@@ -930,3 +930,57 @@ fn a_corner_may_be_bent_in_another_way_than_round() {
         ],
     );
 }
+#[test]
+fn a_computed_value_says_what_was_meant_in_its_shortest_way() {
+    let page = "<p id=t style='color: rgb(0, 0, 255)'>x</p>";
+    let of = |name: &str, given: &str| format!("t.style.{name} = '{given}'; cs.{name}");
+    for (name, given, want) in [
+        ("colorScheme", "only light dark", "light dark only"),
+        ("textEmphasis", "currentcolor", "none rgb(0, 0, 255)"),
+        ("textEmphasisStyle", "open", "open circle"),
+        ("textDecoration", "currentcolor", "none"),
+        ("textDecoration", "underline red", "underline rgb(255, 0, 0)"),
+        ("textDecorationThickness", "calc(200% - 0px)", "200%"),
+        ("caretColor", "auto", "rgb(0, 0, 255)"),
+        ("outlineWidth", "2.5px", "2px"),
+        ("fontSizeAdjust", "cap-height calc(-0.5)", "cap-height 0"),
+        ("textShadow", "1px 1px calc(-5em)", "rgb(0, 0, 255) 1px 1px 0px"),
+        (
+            "animationTimingFunction",
+            "linear(0, 0.5 25% 75%, 1), steps(calc(1), jump-none)",
+            "linear(0 0%, 0.5 25%, 0.5 75%, 1 100%), steps(2, jump-none)",
+        ),
+        (
+            "transitionTimingFunction",
+            "cubic-bezier(calc(-2), 0.5, 1, 2)",
+            "cubic-bezier(0, 0.5, 1, 2)",
+        ),
+    ] {
+        all_say(page, &[(&of(name, given), want)]);
+    }
+}
+#[test]
+fn what_makes_no_sense_is_left_out_of_a_style() {
+    for (name, given) in [
+        ("colorScheme", "only normal"),
+        ("colorScheme", "light only dark"),
+        ("animationTimingFunction", "linear(0)"),
+        ("animationTimingFunction", "steps(1, jump-none)"),
+        ("backgroundImage", "radial-gradient(circle 10%, red, blue)"),
+        ("backgroundImage", "radial-gradient(ellipse 10px, red, blue)"),
+        ("backgroundImage", "cross-fade(101% red, green)"),
+        ("transitionDelay", "calc(sign(50%) * 1s)"),
+        ("transform", "rotate(calc(sign(50%) * 1deg))"),
+    ] {
+        let look = format!("t.style.{name} = '{given}'; t.style.{name}");
+        all_say("<p id=t></p>", &[(&look, "")]);
+    }
+    let good = "radial-gradient(closest-side circle at 0% 0%, red, blue)";
+    let look = format!("t.style.backgroundImage = '{good}'; t.style.backgroundImage != ''");
+    all_say("<p id=t></p>", &[(&look, "true")]);
+}
+#[test]
+fn a_question_about_what_is_not_there_is_answered_with_no() {
+    let page = "<style>#t { --a: if(style(--no: var(--no)): 1; else: 2) }</style><p id=t></p>";
+    all_say(page, &[("cs.getPropertyValue('--a')", "2")]);
+}

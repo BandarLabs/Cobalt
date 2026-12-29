@@ -328,6 +328,10 @@ fn tidy(i: u16, text: String) -> String {
                 None => text,
             }
         }
+        "color-scheme" => match text.strip_prefix("only ") {
+            Some(t) => format!("{t} only"),
+            None => text,
+        },
         "text-emphasis-position" => text.trim_end_matches(" right").into(),
         "grid-auto-flow" => match &*text {
             "row dense" => "dense".into(),
@@ -1393,6 +1397,8 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
             }
         }
         How::By(_) => match props::short(s).name {
+            // It has always said both.
+            "text-emphasis" if v[1] != start(1) => v.join(" "),
             "marker" if v.iter().any(|x| *x != v[0]) => String::new(),
             "marker" => v[0].into(),
             "container" => match v[1] {
