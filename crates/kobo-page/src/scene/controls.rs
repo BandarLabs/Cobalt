@@ -597,45 +597,7 @@ impl Painter<'_, '_> {
     }
     /// The lines of a text that keeps its spaces and breaks.
     pub(super) fn wrapped(&self, font: &Font, text: &str, room: f32) -> Vec<(usize, usize)> {
-        let mut out = Vec::new();
-        let mut start = 0;
-        for part in text.split_inclusive('\n') {
-            let end = start + part.trim_end_matches(['\n', '\r']).len();
-            let mut from = start;
-            let mut x = 0.0;
-            let mut at = start;
-            for word in text[start..end].split_inclusive([' ', '\t', '-']) {
-                let bare = word.trim_end();
-                if x + self.fonts.width(font, bare) > room + 0.5 && at > from {
-                    out.push((from, at));
-                    (from, x) = (at, 0.0);
-                }
-                // One word that is wider than all of the room.
-                if self.fonts.width(font, bare) > room + 0.5 {
-                    let mut w = 0.0;
-                    let mut buf = [0; 4];
-                    for (i, c) in word.char_indices() {
-                        let one = self.fonts.width(font, c.encode_utf8(&mut buf));
-                        if w + one > room && at + i > from {
-                            out.push((from, at + i));
-                            from = at + i;
-                            w = 0.0;
-                        }
-                        w += one;
-                    }
-                    x = w;
-                } else {
-                    x += self.fonts.width(font, word);
-                }
-                at += word.len();
-            }
-            out.push((from, end));
-            start += part.len();
-        }
-        if text.ends_with('\n') {
-            out.push((text.len(), text.len()));
-        }
-        out
+        crate::boxes::typed::wrapped(self.fonts, font, text, room)
     }
 
     // ---- Choices ----

@@ -742,6 +742,7 @@ impl XmlParser {
             }
         }
         crate::parse::registry_for(&mut self.dom, n, into);
+        self.dom.note_handlers(n);
         self.dom.append(n, into);
         if !self.inert && self.dom.definition_of(n).is_some() {
             self.made = Some(n);

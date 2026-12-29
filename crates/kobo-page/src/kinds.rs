@@ -127,6 +127,7 @@ events! {
             ro("x", place).with(2), ro("y", place).with(3),
             ro("offsetX", place).with(4), ro("offsetY", place).with(5),
             ro("layerX", place).with(0), ro("layerY", place).with(1),
+            ro("fromElement", side).with(0), ro("toElement", side).with(1),
         ],
         methods: &[MODIFIER_STATE, op("initMouseEvent", 1, init).with(2)],
     }
@@ -335,6 +336,24 @@ fn fractional_pointer(vm: &Vm, e: &Event) -> bool {
             .any(|name| vm.heap.atoms.is_named(e.kind, name))
 }
 
+/// The old names for what a mouse left and what it came to. The events of a
+/// pointer never had them.
+fn side(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let Some(e) = vm.host_data::<Event>(c.this) else {
+        return crate::idl::illegal_this(vm);
+    };
+    if e.is(&POINTER_EVENT) {
+        return Ok(Value::NULL);
+    }
+    let mut leaves = ["mouseout", "mouseleave"].iter();
+    let leaves = leaves.any(|name| vm.heap.atoms.is_named(e.kind, name));
+    // The target is on one side, and what the event also tells of on the other.
+    if leaves == (c.data == 0) {
+        return Ok(e.target);
+    }
+    let related = e.related;
+    Ok(related.map_or(Value::NULL, |t| t.value(vm)))
+}
 fn field(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(e) = vm.host_data::<Event>(c.this) else {
         return crate::idl::illegal_this(vm);

@@ -196,7 +196,7 @@ impl<'a> Shown<'a> {
                 Source::Before(_) => "before",
                 Source::After(_) => "after",
                 Source::Initial(_) => "first-letter",
-                Source::Part(_, i) => boxes::MADE[usize::from(i).saturating_sub(2).min(4)],
+                Source::Part(_, i) => boxes::EXTRAS[usize::from(i).saturating_sub(2).min(4)],
                 Source::Text(_) | Source::Marker(_) | Source::Own(_) => continue,
             };
             let which = kobo_dom::select::PseudoElement {

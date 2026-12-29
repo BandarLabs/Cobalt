@@ -274,7 +274,7 @@ fn blank(vm: &mut Vm, interface: &'static Interface, kind: Atom) -> Event {
         text: Value::UNDEFINED,
     }
 }
-/// The moves that a `pointermove` stands for. The program tells of each by an
+/// The moves that a `pointermove`, or what came just before it, stands for. The program tells of each by an
 /// event of its own, so it is one like this, which is made when a page asks.
 pub fn moves_of(vm: &mut Vm, o: Obj) -> Option<Value> {
     let name = vm.intern("coalescedEvents");
@@ -282,7 +282,8 @@ pub fn moves_of(vm: &mut Vm, o: Obj) -> Option<Value> {
     let kind = e.kind;
     let at = e.fields.iter().position(|f| f.0 == name)?;
     let list = e.fields[at].1;
-    let is_move = e.trusted && vm.heap.atoms.is_named(kind, "pointermove");
+    let mut moves = ["pointermove", "pointerrawupdate"].iter();
+    let is_move = e.trusted && moves.any(|name| vm.heap.atoms.is_named(kind, name));
     if !is_move || vm.list_from(list).map_or(true, |l| !l.is_empty()) {
         return Some(list);
     }

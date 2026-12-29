@@ -27,6 +27,7 @@ pub mod sizes;
 pub mod snap;
 pub mod steps;
 pub mod stick;
+pub mod typed;
 pub mod unseen;
 
 use crate::css::cascade;
@@ -73,7 +74,7 @@ struct Rec {
 /// The boxes that styles ask for around what is in an element: before and after
 /// it, the mark of an item of a list, the tick of an option and the arrow of a
 /// control to choose by.
-pub(crate) const MADE: [&str; 5] = ["before", "after", "marker", "checkmark", "picker-icon"];
+pub(crate) const EXTRAS: [&str; 5] = ["before", "after", "marker", "checkmark", "picker-icon"];
 type Made = [Option<Id>; 5];
 /// How the owner of such a box is told which of them it is. The numbers in
 /// between are for a first letter and for the texts of controls.
@@ -86,7 +87,7 @@ fn code_of(i: usize) -> u8 {
 /// What only few elements have, as there is a record for every node.
 #[derive(Default)]
 struct More {
-    /// By their places in [`MADE`].
+    /// By their places in [`EXTRAS`].
     made: Made,
 }
 impl Rec {
@@ -911,7 +912,7 @@ type Now = (u64, u64, (u64, u32, u32));
 /// The number that styles know `::before` by, or `::after`.
 fn beside(vm: &mut Vm, i: usize) -> u16 {
     let which = kobo_dom::select::PseudoElement {
-        name: MADE[i].into(),
+        name: EXTRAS[i].into(),
         arg: None,
     };
     cascade::pseudo(vm, &Rc::new(which))

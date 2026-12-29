@@ -124,7 +124,7 @@ impl Work<'_> {
             Some(Count::Begun(c, work)) => (c, work),
             None => (Counters::default(), vec![Step::Enter(root, 0)]),
         };
-        let named = super::MADE.map(|name| {
+        let named = super::EXTRAS.map(|name| {
             let which = kobo_dom::select::PseudoElement {
                 name: name.into(),
                 arg: None,

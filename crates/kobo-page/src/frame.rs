@@ -62,6 +62,8 @@ struct Rules {
     escapes: bool,
     /// `document.domain` can be changed.
     domain: bool,
+    /// Something in it may have the mouse to itself.
+    locks: bool,
     /// Something in it may fill the whole screen.
     fills: Fills,
 }
@@ -84,6 +86,7 @@ impl Rules {
         opens: true,
         escapes: true,
         domain: true,
+        locks: true,
         fills: Fills::Any,
     };
     /// The same for a page that nobody around it is to know anything of.
@@ -103,6 +106,7 @@ impl Rules {
         self.opens &= has("allow-popups");
         self.escapes &= has("allow-popups-to-escape-sandbox");
         self.domain = false;
+        self.locks &= has("allow-pointer-lock");
     }
     /// What is left of them for a page whose server asks for a sandbox itself.
     fn within_own(mut self, headers: &[(String, String)]) -> Rules {
@@ -740,6 +744,11 @@ fn fills(p: &Page, n: NodeId) -> Fills {
         false => Fills::Own,
     }
 }
+/// Whether the sandbox of a document lets something in it have the mouse to
+/// itself.
+pub fn may_lock(p: &Page, doc: NodeId) -> bool {
+    rules_of(p, around(p, doc)).locks
+}
 /// Whether every frame that a document is in lets it fill the screen.
 pub fn may_fill(p: &Page, mut doc: NodeId) -> bool {
     while let Some(n) = around(p, doc) {
@@ -1168,6 +1177,7 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     crate::image::forget(vm, old_doc);
     crate::windows::in_realm_of(vm, n, |vm| crate::preload::forget(vm, old_doc));
     crate::whole::page_left(vm, old_doc);
+    crate::pointer_lock::page_left(vm, old_doc);
     let f = frame(page(vm), n)?;
     let wish = f.wish;
     let is_own = f.led_by.as_ref().is_none_or(|o| *o == origin);
