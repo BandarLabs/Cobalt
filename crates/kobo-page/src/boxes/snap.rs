@@ -378,7 +378,24 @@ impl Sight {
                 };
             }
         }
+        if let ([None, None], Some(all)) = (found, self.out_of_sight(to)) {
+            return all;
+        }
         [at(found[0], 0), at(found[1], 1)]
+    }
+    /// The nearest thing to rest at where none is in sight across or down, for
+    /// a pane that always has to rest at one. Going there both ways at once
+    /// brings it into sight.
+    fn out_of_sight(&self, to: [f64; 2]) -> Option<[f64; 2]> {
+        if !self.must || self.on != [true; 2] {
+            return None;
+        }
+        let places = self.areas.iter().filter_map(|a| {
+            let at = [0, 1].map(|i| a.stops[i].unwrap_or(to[i]));
+            (a.stops != [None; 2]).then_some(at)
+        });
+        let far = |at: &[f64; 2]| (at[0] - to[0]).hypot(at[1] - to[1]);
+        places.min_by(|a, b| far(a).total_cmp(&far(b)))
     }
     /// Where to go after a layout, for one that rested at something: it goes
     /// after that as long as it is there, across and down on its own.
