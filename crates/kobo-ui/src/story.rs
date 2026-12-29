@@ -637,8 +637,11 @@ fn arrange(
         set.lines.len() <= measure.title && tall(&set) + spare <= most
     };
     let last = TITLES[TITLES.len() - 1];
+    // At the largest text sizes those two lines pushed the title below the
+    // size of the words under it, and it stopped looking like one.
+    let leads = |size: i32| title(size).cap * 10 >= body.cap * 13;
     let size = sizes()
-        .find(|&size| fits(size, kept))
+        .find(|&size| leads(size) && fits(size, kept))
         .or_else(|| sizes().find(|&size| fits(size, 0)))
         .unwrap_or(last);
     let style = title(size);
@@ -792,6 +795,31 @@ mod tests {
             (800..1099).all(|y| at(y) >= at(y + 1)),
             "no edge on the way"
         );
+    }
+
+    #[test]
+    fn a_title_is_set_larger_than_the_words_under_it_even_where_the_reader_likes_large_text() {
+        let body = Style::new(Face::Reading, Cut::Regular, 25);
+        let story = Story {
+            site: "",
+            title: "Under the cypresses",
+            opening: "The wind in the picture is real. It blows for two days at a time.",
+            when: "",
+        };
+        let measure = Measure {
+            largest: 33,
+            title: 5,
+            opening: 9,
+        };
+        let tall = |set: &Set| block(&set.lines, set.title, 16) + block(&set.opening, body, 22);
+        let mut led = 0;
+        for most in 120..260 {
+            let set = arrange(story, 1072, 400, most, measure, body, tall);
+            if tall(&set) <= most && set.title.cap * 10 >= body.cap * 13 {
+                led += 1;
+            }
+        }
+        assert_eq!(led, 140, "a title gave way to the opening");
     }
 
     #[test]
