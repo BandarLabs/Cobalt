@@ -612,6 +612,10 @@ pub fn sample(vm: &mut Vm) {
                 is_active = true;
             } else {
                 has_far = true;
+                if let Some(old) = laid(page(vm), k, false) {
+                    next.insert((k, false), old);
+                    continue;
+                }
             }
         }
         let out = next.entry((k, false)).or_default();
@@ -849,6 +853,21 @@ mod tests {
         assert_eq!(number(&mut p, WIDTH), 200.0);
         said(&mut p, "m.finish(); 0");
         assert_eq!(number(&mut p, WIDTH), 100.0);
+    }
+    #[test]
+    fn what_a_script_moves_where_nobody_sees_it_leaves_the_page_as_it_is() {
+        let mut p = page(
+            "<div style='height: 5000px'></div><div id=a>a</div>
+             <div style='display: none'><p id=b></p></div>
+             <script>for (const e of [a, b])
+                 e.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 400, iterations: 1/0 })
+             </script>",
+        );
+        p.run(Duration::from_millis(300));
+        let before = p.page().dom.version;
+        p.run(Duration::from_millis(700));
+        assert_eq!(p.page().dom.version, before);
+        assert!(!p.is_moving());
     }
     #[test]
     fn a_movement_of_the_styles_is_seen_where_a_script_puts_it() {

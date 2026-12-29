@@ -997,9 +997,12 @@ impl View {
         let last = self.painted.max(self.looked);
         let is_due = asked || last.elapsed() > pause;
         let version = self.p.page().dom.version;
+        // One that only has a timer ticking looks as it did nearly always, and
+        // a long page takes long to be put together.
+        let looks = LOOKS.max(self.took * 25);
         let is_new = version != self.version
             || self.p.pictures().0
-            || (self.looked.elapsed() > LOOKS && !matches!(status, Status::Idle | Status::Stopped));
+            || (self.looked.elapsed() > looks && !matches!(status, Status::Idle | Status::Stopped));
         self.due = (is_new && !self.p.is_aside()).then(|| last + pause);
         if is_due && (asked || is_new) && !self.p.is_aside() {
             self.due = None;
