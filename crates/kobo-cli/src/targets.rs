@@ -383,6 +383,12 @@ enum Network {
     Tried,
 }
 
+pub(crate) fn usb_only(name: &str) -> Result<String, String> {
+    on_the_cable(name, Network::Tried)
+        .map(|answer| answer.address)
+        .ok_or_else(|| "Connect the saved reader with a USB data cable and open Cobalt.".to_owned())
+}
+
 /// A saved reader that is plugged into this computer and is not answering
 /// on a network, at its host on the cable.
 ///

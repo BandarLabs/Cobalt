@@ -99,6 +99,12 @@ pub struct Quiescence {
 }
 
 impl Quiescence {
+    /// Display coordinates while a two-finger gesture owns the contacts.
+    #[must_use]
+    pub fn pair(&self) -> [Option<(u32, u32)>; 2] {
+        self.contacts().decoder.pair
+    }
+
     /// Let the foreground picture follow a spread before both fingers lift.
     pub fn set_pinch_steps(&self, enabled: bool) {
         self.contacts().decoder.set_pinch_steps(enabled);
