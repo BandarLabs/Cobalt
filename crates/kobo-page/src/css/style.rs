@@ -830,7 +830,13 @@ pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
     if !which.is_nullish() {
         let t = conv::text(vm, which)?.to_str();
         if t.starts_with(':') {
-            number = part_named(&t).map(|e| cascade::pseudo(vm, &e));
+            number = part_named(&t).map(|e| {
+                let e = match e.steers() {
+                    true => super::steers::physical(&e, &cascade::base(vm, (n, 0)).mode),
+                    false => e,
+                };
+                cascade::pseudo(vm, &e)
+            });
         }
     }
     let owner = c.arg(vm, 0);

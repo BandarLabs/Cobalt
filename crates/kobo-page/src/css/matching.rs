@@ -14,6 +14,7 @@ use super::objects::SharedBlock;
 use super::rules::Rule;
 use super::sheets;
 use super::speaks::{self, kind_name, names_of, Felt, Name};
+use super::steers;
 use super::style::inline_block;
 use crate::boxes::Over;
 use crate::global::Way;
@@ -650,7 +651,40 @@ fn gather(vm: &mut Vm, n: NodeId) -> Groups {
         };
         out.all.push((0, hit));
     }
+    if steers::is_any() {
+        steer(vm, n, &mut out);
+    }
     settled(vm, n, out)
+}
+/// Goes through the rules for the buttons and marks that scroll something, if
+/// there are any among those that were found.
+fn steer(vm: &mut Vm, n: NodeId, out: &mut Found) {
+    let Some(is_logical) = steers::spoken(page(vm), &out.all, &out.late) else {
+        return;
+    };
+    let mut mode = cascade::Mode::default();
+    if is_logical {
+        // Its own rules say which way its lines go.
+        let own = out.all.iter().filter(|h| h.0 == 0).cloned().collect();
+        let own = sorted(vm, own);
+        for_now(vm, n, &own);
+        mode = cascade::base(vm, (n, 0)).mode;
+    }
+    let usual = steering(vm);
+    collect(vm, &usual, n, None, 0, false, out);
+    steers::sort_out(vm, n, &mode, &mut out.all, &mut out.late);
+}
+/// What is usual for the buttons and marks that scroll something.
+fn steering(vm: &mut Vm) -> Rc<Index> {
+    if let Some(i) = &styles(vm).steering {
+        return i.clone();
+    }
+    let screen = super::watch::screen(vm);
+    let s = styles(vm);
+    let i = index::fixed(include_str!("markers.css"), 1, &screen, &mut s.pseudos);
+    s.steering = Some(i.clone());
+    s.questions = None;
+    i
 }
 /// Makes groups of what was found, once those that came late are asked, and
 /// adds what animations come to.
@@ -1306,6 +1340,19 @@ pub fn fresh(vm: &mut Vm) {
     }
 }
 
+/// Looks for the rules of some elements again: what scrolls beside them stands
+/// otherwise now, and no selector of an element can ask for that.
+pub fn look_at(vm: &mut Vm, all: &[NodeId]) {
+    fresh(vm);
+    if styles(vm).owed.is_some() {
+        // Whoever goes on with that finds them out of date as well.
+        return;
+    }
+    let mut c = Catch::new(vm);
+    all.iter().for_each(|n| c.suspect(*n));
+    c.look_again(false);
+}
+
 /// The same when it may be broken off: whether nothing is left to do.
 pub fn is_fresh(vm: &mut Vm) -> bool {
     fresh(vm);
@@ -1505,7 +1552,7 @@ impl<'a> Catch<'a> {
     /// All runs of rules that are in use.
     fn runs(&mut self) -> Vec<Rc<Index>> {
         let s = styles(self.vm);
-        let own = s.usual.iter().chain(&s.in_quirks);
+        let own = s.usual.iter().chain(&s.in_quirks).chain(&s.steering);
         let own = own.chain(s.mended.iter().map(|m| &m.1));
         let all = own.chain(s.trees.values().flat_map(|t| &t.runs));
         all.cloned().collect()

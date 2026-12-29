@@ -6,8 +6,10 @@ use super::pictures::Of;
 use super::read::Shadow;
 use super::skin::{id as number_of, Area, Skin, P};
 use super::Painter;
+use crate::boxes::markers;
 use crate::boxes::sizes::file_button;
 use crate::css::{cascade, compute, props};
+use crate::flow::Source;
 use crate::forms::{self, Type};
 use crate::page::page;
 use kobo_dom::select::PseudoElement;
@@ -138,7 +140,9 @@ impl Painter<'_, '_> {
     /// Whether a control looks as it does by itself. One whose edges or ground
     /// a page has styled is a box like any other.
     fn is_plain(&mut self, n: NodeId, kind: Kind) -> bool {
-        let k = (n, 0);
+        self.is_plain_one((n, 0), kind)
+    }
+    fn is_plain_one(&mut self, k: cascade::Key, kind: Kind) -> bool {
         let how = super::skin::get(self.vm, k, P::Appearance);
         let own = matches!(
             kind,
@@ -172,16 +176,29 @@ impl Painter<'_, '_> {
     }
     /// The ground and edge of a control. False when it is a box like others.
     pub(super) fn control_back(&mut self, id: Id, skin: &Skin) -> bool {
-        let Some(n) = self.element(id) else {
-            return false;
+        let (kind, off) = match self.d.source(id) {
+            Some(Source::Element(n)) => {
+                let Some(kind) = kind(page(self.vm), n) else {
+                    return false;
+                };
+                if !self.is_plain(n, kind) {
+                    return false;
+                }
+                (kind, forms::is_disabled(&page(self.vm).dom, n))
+            }
+            // A button that scrolls something looks like any other one.
+            Some(Source::Part(n, i)) => {
+                let Some(off) = markers::is_shut(page(self.vm), n, i) else {
+                    return false;
+                };
+                let k = self.d.key(self.vm, id);
+                if !k.is_some_and(|k| self.is_plain_one(k, Kind::Button)) {
+                    return false;
+                }
+                (Kind::Button, off)
+            }
+            _ => return false,
         };
-        let Some(kind) = kind(page(self.vm), n) else {
-            return false;
-        };
-        if !self.is_plain(n, kind) {
-            return false;
-        }
-        let off = forms::is_disabled(&page(self.vm).dom, n);
         let edge = if off { FAINT } else { EDGE };
         let f = self.frame(id);
         let r = f.border;

@@ -49,6 +49,11 @@ pub enum State {
     Seeking,
     Stalled,
     Target,
+    /// The marker or the link that stands for what is seen of what it leads
+    /// into, and those before and after that one.
+    TargetAfter,
+    TargetBefore,
+    TargetCurrent,
     UserInvalid,
     UserValid,
     Valid,
@@ -160,8 +165,21 @@ pub struct PseudoElement {
     pub name: Rc<str>,
     pub arg: Option<Rc<str>>,
 }
+impl PseudoElement {
+    /// Whether it is one of the buttons and marks that scroll something. Each
+    /// has states of its own, which nobody can tell from its element.
+    pub fn steers(&self) -> bool {
+        matches!(
+            &*self.name,
+            "scroll-button" | "scroll-marker" | "scroll-marker-group"
+        )
+    }
+}
 impl std::fmt::Display for PseudoElement {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if &*self.name == "scroll-marker" && self.arg.is_some() {
+            return f.write_str("::column::scroll-marker");
+        }
         write!(f, "::{}", crate::token::ident(&self.name))?;
         match &self.arg {
             Some(a) => write!(f, "({a})"),
@@ -307,6 +325,15 @@ impl Selector {
             _ => None,
         })
     }
+    /// Whether what is written after a [button or mark that
+    /// scrolls](PseudoElement::steers) is so. The matcher leaves that open, as
+    /// it knows of the element only.
+    pub fn fits_part(&self, is: &dyn Fn(State) -> bool) -> bool {
+        let all = self.subject();
+        let at = all.iter().position(Part::steers);
+        let rest = at.and_then(|i| all.get(i + 1..)).unwrap_or(&[]);
+        rest.iter().all(|p| p.is_so(is))
+    }
     fn weigh(&mut self) {
         self.size = self.parts.iter().fold(0, |sum, p| {
             let within = p.lists().map_or(0, SelectorList::size);
@@ -336,6 +363,25 @@ impl Selector {
     }
 }
 impl Part {
+    /// See [`PseudoElement::steers`].
+    fn steers(&self) -> bool {
+        matches!(self, Part::Element(e) if e.steers())
+    }
+    /// Whether one of the parts after a [button or mark that
+    /// scrolls](PseudoElement::steers) is so, where `is` knows its states.
+    fn is_so(&self, is: &dyn Fn(State) -> bool) -> bool {
+        let any = |l: &SelectorList| {
+            let mut all = l.all.iter().filter(|s| !s.is_invalid());
+            all.any(|s| s.parts.iter().all(|p| p.is_so(is)))
+        };
+        match self {
+            Part::State(s, _) => is(*s),
+            Part::Is(l) | Part::Where(l) => any(l),
+            Part::Not(l) => !any(l),
+            Part::Any(_) => true,
+            _ => false,
+        }
+    }
     fn lists(&self) -> Option<&SelectorList> {
         match self {
             Part::Is(l)
@@ -500,6 +546,9 @@ struct Rules {
     after_part: bool,
     /// What may follow other pseudo-elements: only what the reader does to it.
     after_element: bool,
+    /// What may follow the buttons and marks that scroll something: their own
+    /// states too.
+    steers: bool,
     depth: u8,
 }
 
@@ -1019,6 +1068,19 @@ impl<'a, 'b> Parser<'a, 'b> {
             }
             None
         };
+        // Each column of an element may have a mark that leads to it.
+        if name == "scroll-marker" && !function {
+            let is_column = |p: &Part| matches!(p, Part::Element(e) if &*e.name == "column");
+            if parts.last().is_some_and(is_column) {
+                parts.pop();
+                parts.push(Part::Element(Rc::new(PseudoElement {
+                    name: name.into(),
+                    arg: Some("column".into()),
+                })));
+                rules.steers = true;
+                return Ok(());
+            }
+        }
         // Only a marker can be in another generated box, and only in these.
         if after_element {
             let inside = parts.iter().rev().find_map(|p| match p {
@@ -1039,6 +1101,7 @@ impl<'a, 'b> Parser<'a, 'b> {
         })));
         rules.after_part = false;
         rules.after_element = true;
+        rules.steers = parts.last().is_some_and(Part::steers);
         Ok(())
     }
     /// What is in the parentheses of a pseudo-element.
@@ -1051,6 +1114,27 @@ impl<'a, 'b> Parser<'a, 'b> {
                     self.at += 1;
                     self.done()?;
                     return Ok(None);
+                }
+                _ => return Err(Invalid),
+            },
+            "scroll-button" => match self.peek() {
+                Some(Token::Delim('*')) => "*".into(),
+                Some(Token::Ident(s)) => {
+                    let side = s.to_ascii_lowercase();
+                    let known = [
+                        "up",
+                        "down",
+                        "left",
+                        "right",
+                        "block-start",
+                        "block-end",
+                        "inline-start",
+                        "inline-end",
+                    ];
+                    match known.iter().find(|k| **k == side) {
+                        Some(k) => (*k).into(),
+                        None => return Err(Invalid),
+                    }
                 }
                 _ => return Err(Invalid),
             },
@@ -1095,6 +1179,7 @@ impl<'a, 'b> Parser<'a, 'b> {
     }
 
     fn pseudo_class(&mut self, rules: Rules) -> Parsed<Part> {
+        let steers = rules.steers;
         let t = self.peek().ok_or(Invalid)?;
         self.at += 1;
         match t {
@@ -1124,7 +1209,21 @@ impl<'a, 'b> Parser<'a, 'b> {
                         | Part::Scope
                         | Part::Host(_)
                 );
-                if (rules.after_element && !by_reader) || (rules.after_part && by_place) {
+                // A button that scrolls can be off, and a mark that does can be
+                // the one for what is seen.
+                let of_its_own = matches!(
+                    part,
+                    Part::State(
+                        State::Disabled
+                            | State::Enabled
+                            | State::TargetCurrent
+                            | State::TargetBefore
+                            | State::TargetAfter,
+                        _
+                    )
+                );
+                let fits = by_reader || (steers && of_its_own);
+                if (rules.after_element && !fits) || (rules.after_part && by_place) {
                     return Err(Invalid);
                 }
                 Ok(part)
@@ -1471,6 +1570,9 @@ fn plain_pseudo(name: &str) -> Option<Part> {
         ("seeking", State::Seeking),
         ("stalled", State::Stalled),
         ("target", State::Target),
+        ("target-after", State::TargetAfter),
+        ("target-before", State::TargetBefore),
+        ("target-current", State::TargetCurrent),
         ("user-invalid", State::UserInvalid),
         ("user-valid", State::UserValid),
         ("valid", State::Valid),
@@ -1483,7 +1585,6 @@ fn plain_pseudo(name: &str) -> Option<Part> {
         "future",
         "local-link",
         "past",
-        "target-current",
         "target-within",
         "xr-overlay",
     ];
@@ -2042,6 +2143,13 @@ impl<'a> Matcher<'a> {
                 loop {
                     match parts.get(end) {
                         None | Some(Part::Comb(_)) => break true,
+                        // What follows is for whoever knows of that one.
+                        Some(p) if p.steers() && !self.query => {
+                            let rest = parts[end..].iter();
+                            let len = rest.take_while(|p| !matches!(p, Part::Comb(_)));
+                            end += len.count();
+                            break true;
+                        }
                         Some(p) if !self.part(p, n) => break false,
                         Some(_) => end += 1,
                     }
@@ -2147,6 +2255,8 @@ impl<'a> Matcher<'a> {
         if self.host == Some(n) {
             return self.host_compound(parts, n) == Host::Yes;
         }
+        let own = parts.iter().position(Part::steers).filter(|_| !self.query);
+        let parts = &parts[..own.unwrap_or(parts.len())];
         self.dom.is_element(n) && parts.iter().all(|p| self.part(p, n))
     }
     fn host_compound(&self, parts: &[Part], n: NodeId) -> Host {
@@ -2199,6 +2309,8 @@ impl<'a> Matcher<'a> {
                     has.push(l);
                     continue;
                 }
+                // What follows is for whoever knows of that one.
+                p if p.steers() => break,
                 Part::Element(_) => {
                     element = true;
                     continue;

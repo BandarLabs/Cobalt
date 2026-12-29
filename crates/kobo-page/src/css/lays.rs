@@ -157,6 +157,8 @@ const MOVING: &[&str] = &[
     "line-clamp",
     "orphans",
     "shape-margin",
+    "scroll-marker-group",
+    "scroll-target-group",
     "scroll-snap-align",
     "scroll-snap-stop",
     "scroll-snap-type",
@@ -200,6 +202,9 @@ const MOVING: &[&str] = &[
     "-webkit-box-flex",
 ];
 
+/// What [`made_by`] says of the buttons and marks that scroll something.
+pub const STEERS: u8 = 16;
+
 /// Whether a longhand is one of them.
 pub fn moves(long: u16) -> bool {
     thread_local! {
@@ -230,9 +235,11 @@ pub fn is_moving(b: &Block) -> bool {
 }
 
 /// `::before` is 1 and `::after` 2; those made of parts of a box have the bits
-/// after these, and any other one has none.
+/// after these, then come those that scroll something, and any other one has
+/// none.
 pub fn made_by(p: Option<&std::rc::Rc<PseudoElement>>) -> u8 {
     match p {
+        Some(p) if p.steers() => STEERS,
         Some(p) if p.arg.is_none() => match &*p.name {
             "before" => 1,
             "after" => 2,

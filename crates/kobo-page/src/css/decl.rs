@@ -407,6 +407,12 @@ fn tidy(i: u16, text: String) -> String {
             grid_line(text)
         }
         "scroll-snap-type" => text.trim_end_matches(" proximity").into(),
+        "scroll-marker-group" | "scroll-target-group" => {
+            if text != "none" {
+                super::steers::begin();
+            }
+            text
+        }
         _ if text == "first baseline" => "baseline".into(),
         _ => text,
     }

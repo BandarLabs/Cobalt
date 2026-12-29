@@ -30,6 +30,9 @@ pub enum Source {
     /// The text that a control or a pseudo-element shows, which is no part of
     /// the tree. It is in the box of whatever shows it.
     Own(NodeId),
+    /// A button or a mark that scrolls something, or the group of the marks,
+    /// with its number among the boxes of the element.
+    Part(NodeId, u8),
 }
 
 /// The mark beside an item of a list. It takes no room, so it is no box.
@@ -175,6 +178,7 @@ impl<'a> Shown<'a> {
             3 => Source::Marker(n),
             4 => Source::Initial(n),
             9 => Source::Own(n),
+            boxes::markers::GROUP.. => Source::Part(n, which),
             _ if matches!(self.d.flow.kind(id), Kind::Text(_)) => Source::Text(n),
             _ => Source::Element(n),
         })
@@ -193,6 +197,11 @@ impl<'a> Shown<'a> {
                 Source::After(_) => "after",
                 Source::Initial(_) => "first-letter",
                 Source::Text(_) | Source::Marker(_) | Source::Own(_) => continue,
+                Source::Part(n, i) => {
+                    let which = self.boxes.which_of(n, i)?;
+                    let name = crate::css::steers::name_of(which);
+                    return Some((n, cascade::pseudo(vm, &Rc::new(name))));
+                }
             };
             let which = kobo_dom::select::PseudoElement {
                 name: which.into(),

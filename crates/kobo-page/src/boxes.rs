@@ -16,6 +16,7 @@ pub mod grid;
 mod initials;
 pub mod lists;
 pub mod look;
+pub mod markers;
 pub mod numerals;
 pub mod query;
 pub mod remembered;
@@ -77,6 +78,11 @@ struct More {
     made: [Option<Id>; 3],
 }
 impl Rec {
+    /// The way its lines go.
+    fn mode(&self) -> kobo_flow::style::Mode {
+        let dress = self.dress.as_ref();
+        dress.map_or(kobo_flow::style::Mode::default(), |d| d.look.mode)
+    }
     fn made(&self) -> [Option<Id>; 3] {
         self.more.as_ref().map_or([None; 3], |m| m.made)
     }
@@ -157,6 +163,10 @@ pub struct Boxes {
     walk: Option<Box<Walk>>,
     /// How far the texts with counters in them are written.
     counts: QuickMap<NodeId, counters::Count>,
+    /// Elements with buttons or marks that scroll something.
+    parts: QuickMap<NodeId, markers::Own>,
+    /// Elements whose links tell which of the places they lead to is seen.
+    leads: QuickSet<NodeId>,
     /// How often containers were asked for their size since all was last done.
     rounds: u32,
     /// For tests: breaks the work off after so many questions.
@@ -209,6 +219,7 @@ impl Part for Boxes {
         self.unscrolled.retain(|n, _| !gone(*n));
         self.went.retain(|n, _| !gone(*n));
         self.snaps.retain(|n| !gone(*n));
+        self.leads.retain(|n| !gone(*n));
         self.rests.retain(|n, _| !gone(*n));
         self.rests.values_mut().for_each(|r| r.forget(&gone));
         self.turn.take_if(|t| gone(t.holder));
@@ -329,6 +340,11 @@ impl Boxes {
         let r = std::mem::take(r);
         // Its document may not be the one it is in now.
         let ids = r.id.into_iter().chain(r.made().into_iter().flatten());
+        let own = match self.parts.is_empty() {
+            true => None,
+            false => self.parts.remove(&n),
+        };
+        let ids = ids.chain(own.into_iter().flat_map(|o| o.boxes()));
         for id in ids {
             let owns = |d: &&mut Doc| {
                 let o = d.owners.get(id as usize);
@@ -347,6 +363,7 @@ impl Boxes {
             return;
         };
         for (n, _) in d.owners.into_iter().flatten() {
+            self.parts.remove(&n);
             if let Some(r) = self.recs.get_mut(n.raw() as usize) {
                 *r = Rec::default();
             }
@@ -410,7 +427,7 @@ impl Doc {
     /// box before or after its contents was made for.
     pub fn touched(&self, id: Id) -> Option<NodeId> {
         match self.owners.get(id as usize)? {
-            Some((n, 0..=2)) => Some(*n),
+            Some((n, 0..=2 | markers::GROUP..)) => Some(*n),
             _ => None,
         }
     }
@@ -626,6 +643,7 @@ pub fn fonts_changed(p: &mut Page) {
         // The looks keep what they have been told of their fonts.
         b.docs.clear();
         b.recs.clear();
+        b.parts.clear();
         b.all = true;
         // Who shows the page goes by this number, and a page that rests would
         // stay as it was painted before the font came.
@@ -772,6 +790,7 @@ pub fn refresh(vm: &mut Vm) {
     crate::fonts::laid_out(vm);
     crate::keeping::after(vm);
     snap::follow(vm);
+    markers::settle(vm);
 }
 
 /// Whom to ask whether the script that waits for some work is over, if one
@@ -1359,6 +1378,9 @@ impl Work<'_> {
             // Its own look is kept, so that it can be told that it has none.
             return;
         }
+        if crate::css::steers::is_any() {
+            markers::meet(vm, &mut self.b, n, rules.made);
+        }
         if same && !deep {
             let has_initial = d.initials.contains_key(&n);
             self.b.docs.insert(doc, d);
@@ -1620,24 +1642,30 @@ impl Work<'_> {
         if !matches!(&*dress.anchor_name, "" | "none") {
             self.b.named.insert((n, i as u8 + 1));
         }
-        let at = (n, i as u8);
+        let (text, kind) = self.said((n, i as u8), &dress)?;
+        Some((dress, text, kind))
+    }
+    /// What a pseudo-element says by its `content`, and what kind of box that
+    /// makes. The number is the one that its counters are noted by.
+    fn said(&mut self, at: (NodeId, u8), dress: &Rc<Dress>) -> Option<(Option<String>, Kind)> {
+        let n = at.0;
         self.b.counted.remove(&at);
         if let Some(address) = picture_in(&dress.content) {
             if crate::scene::pictures::is_on(self.vm) {
                 self.b.pictured.insert(n);
                 let kind = sizes::picture_at(self.vm, &address);
-                return Some((dress, Some(String::new()), kind));
+                return Some((Some(String::new()), kind));
             }
         }
         if counters::is_counted(&dress.content) {
             // It is written once all that is before it is there.
             self.b.counted.insert(at, dress.clone());
-            return Some((dress, None, Kind::Box));
+            return Some((None, Kind::Box));
         }
         let dom = &page(self.vm).dom;
         let text = content(dom, n, within(dom, &dress.content))?;
         let text = bounded(dom, text);
-        Some((dress, Some(text), Kind::Box))
+        Some((Some(text), Kind::Box))
     }
     /// The boxes that go right into that of an element, with those of what is
     /// in it but has none itself. Such a one keeps no list: many may be in each
@@ -1648,6 +1676,7 @@ impl Work<'_> {
             Of(NodeId),
         }
         let dom = &page(self.vm).dom;
+        let is_root = |n: NodeId| dom.document_element(dom.node(n).doc) == Some(n);
         let mut out = Vec::new();
         let mut work = vec![One::Of(top)];
         while let Some(one) = work.pop() {
@@ -1659,9 +1688,20 @@ impl Work<'_> {
                 One::Of(n) => n,
             };
             let Some(r) = self.b.rec(n) else { continue };
+            // What scrolls an element stands beside it, and for the outermost
+            // one there is no room but in it.
+            let own = self.b.parts.get(&n).filter(|_| !self.b.parts.is_empty());
+            let own = own.filter(|_| r.id.is_none() || n != top || is_root(n));
+            let (before, after) = own.map_or((None, Vec::new()), |o| o.around(r.mode()));
             match r.id {
-                Some(id) if n != top => out.push(id),
+                Some(id) if n != top => {
+                    out.extend(before);
+                    out.push(id);
+                    out.extend(after);
+                }
                 _ if r.open => {
+                    out.extend(before);
+                    work.extend(after.into_iter().rev().map(|i| One::Made(Some(i))));
                     let made = r.made();
                     work.push(One::Made(made[1]));
                     work.extend(flat_kids(dom, n).into_iter().rev().map(One::Of));
@@ -1845,6 +1885,7 @@ impl Work<'_> {
         let p = page(self.vm);
         let main = p.main_doc();
         let size = [p.options.width as f32, p.options.height as f32];
+        self.steer(main);
         self.count(main);
         if self.cut {
             return;
@@ -1912,6 +1953,7 @@ impl Work<'_> {
                 } else {
                     self.document(doc, waits || is_new);
                 }
+                self.steer(doc);
                 self.count(doc);
                 if self.cut {
                     return;

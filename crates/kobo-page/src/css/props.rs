@@ -341,6 +341,7 @@ const LONG: &[Long] = longs! {
     "ry" "" "auto" "auto | <lp+>";
     "scale" "" "none" "none | <np>{1,3}";
     "scroll-behavior" "" "auto" "auto | smooth";
+    "scroll-initial-target" "" "none" "none | nearest";
     "scroll-margin-block-end" "" "0px" "<length>";
     "scroll-margin-block-start" "" "0px" "<length>";
     "scroll-margin-bottom" "" "0px" "<length>";
@@ -349,6 +350,7 @@ const LONG: &[Long] = longs! {
     "scroll-margin-left" "" "0px" "<length>";
     "scroll-margin-right" "" "0px" "<length>";
     "scroll-margin-top" "" "0px" "<length>";
+    "scroll-marker-group" "" "none" "none | [ [ before | after ] [ links | tabs ]? ]";
     "scroll-padding-block-end" "" "auto" "auto | <lp+>";
     "scroll-padding-block-start" "" "auto" "auto | <lp+>";
     "scroll-padding-bottom" "" "auto" "auto | <lp+>";
@@ -360,6 +362,7 @@ const LONG: &[Long] = longs! {
     "scroll-snap-align" "" "none" "[ none | start | end | center ]{1,2}";
     "scroll-snap-stop" "" "normal" "normal | always";
     "scroll-snap-type" "" "none" "none | [ [ x | y | block | inline | both ] [ mandatory | proximity ]? ]";
+    "scroll-target-group" "" "none" "none | auto";
     "scroll-timeline-axis" "" "block" "[ block | inline | x | y ]#";
     "scroll-timeline-name" "" "none" "[ none | <dashed> ]#";
     "scrollbar-color" "ic" "auto" "auto | <color>{2}";

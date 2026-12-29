@@ -155,6 +155,8 @@ pub struct Found {
     pub node: NodeId,
     /// One that is not is a drawing, and what is in it may be all the same.
     pub is_touched: bool,
+    /// Which box of the element it is, if it is one that scrolls something.
+    pub part: Option<u8>,
 }
 /// A box as it is without what moves it, and a place in it.
 pub struct Spot {
@@ -1035,9 +1037,11 @@ impl Boxes {
                         .iter()
                         .any(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
                     if is_in && self.is_shown_at(p, d, doc, id, point) {
+                        let part = d.of(id).map(|o| o.1);
                         let one = |node| Found {
                             node,
                             is_touched: is_seen,
+                            part: part.filter(|i| *i >= super::markers::GROUP),
                         };
                         found.extend(owner.map(|n| (key, one(n))));
                     }

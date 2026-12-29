@@ -113,6 +113,11 @@ impl Painter<'_, '_> {
                     found = Some((n, k));
                 }
             }
+            if let Some(Source::Part(n, i)) = self.d.source(i) {
+                if i != crate::boxes::markers::GROUP {
+                    found = Some((n, TargetKind::Press));
+                }
+            }
             self.taps.insert(i, found);
         }
         found

@@ -67,6 +67,13 @@ pub enum Trade {
     /// Shown over the page.
     Top,
     Pseudo,
+    /// A mark that leads somewhere in what is scrolled, or the group of them.
+    Mark,
+    /// The same in a box whose children are items.
+    MarkItem,
+    /// A button that scrolls what is beside it, and one that is an item.
+    Pusher,
+    PusherItem,
     /// In a document that is read as in old times: its body, a cell, and what
     /// has margins by itself that those do not show at their start, or neither
     /// at their start nor at their end.
@@ -102,11 +109,19 @@ impl Trade {
             (Trade::Legend, Display::InlineGrid) => Display::Grid,
             (Trade::Legend, Display::InlineTable) => Display::Table,
             (Trade::Legend, d) if is_part || d.is_inline() => Display::Block,
-            (Trade::Button, Display::Inline | Display::InlineTable) => Display::InlineBlock,
-            (Trade::Button, Display::Table | Display::ListItem) => Display::FlowRoot,
+            (
+                Trade::Button | Trade::Pusher | Trade::PusherItem,
+                Display::Inline | Display::InlineTable,
+            ) => Display::InlineBlock,
+            (
+                Trade::Button | Trade::Pusher | Trade::PusherItem,
+                Display::Table | Display::ListItem,
+            ) => Display::FlowRoot,
             // It is no part of a table, whatever it is called: search fields
             // often have the look of a cell.
-            (Trade::Button, _) if is_part => Display::InlineBlock,
+            (Trade::Button | Trade::Pusher | Trade::PusherItem, _) if is_part => {
+                Display::InlineBlock
+            }
             (t, _) if is_part && t.is_one_thing() => Display::InlineBlock,
             // With a title it can only be a block around that.
             (Trade::Fieldset, Display::InlineTable) => Display::InlineBlock,
@@ -1291,9 +1306,17 @@ fn make(
         d.container = Kind::of(&names, &t, &m, is_free).map(Rc::new);
     }
     // What it is in may make a block of it.
-    let is_item = up.is_some_and(|u| u.items);
-    if display || is_item || trade == Trade::Root {
-        let t = c.text("display");
+    let is_item = match trade {
+        // These are not in the box that they take their styles from.
+        Trade::Mark | Trade::Pusher => false,
+        Trade::MarkItem | Trade::PusherItem => true,
+        _ => up.is_some_and(|u| u.items),
+    };
+    if display || is_item || matches!(trade, Trade::Root | Trade::Pusher) {
+        let mut t = c.text("display");
+        if matches!(trade, Trade::MarkItem | Trade::PusherItem) {
+            t = crate::css::compute::as_block(&t).into();
+        }
         show(&t, &mut c, &mut s, &mut d);
         s.display = trade.fit(s.display);
         if s.is_out() {
@@ -1413,7 +1436,7 @@ fn make(
         {
             s.overflow = [Overflow::Visible; 2];
         }
-        Trade::Button => {
+        Trade::Button | Trade::Pusher | Trade::PusherItem => {
             let t = tracks!();
             t.align_content = t.align_content.or(Some(AlignContent::Center));
             s.stands = Stands::Middle;
