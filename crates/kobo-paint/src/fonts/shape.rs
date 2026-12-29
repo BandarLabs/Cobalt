@@ -237,6 +237,24 @@ fn is_leftward_script(s: Script) -> bool {
     ]
     .contains(&s)
 }
+/// Scripts whose letters are written in one stroke, which no room parts.
+fn is_joined(s: Script) -> bool {
+    use rustybuzz::script::{
+        ADLAM, ARABIC, HANIFI_ROHINGYA, MANDAIC, MANICHAEAN, MONGOLIAN, NKO, PHAGS_PA, SYRIAC,
+    };
+    [
+        ADLAM,
+        ARABIC,
+        HANIFI_ROHINGYA,
+        MANDAIC,
+        MANICHAEAN,
+        MONGOLIAN,
+        NKO,
+        PHAGS_PA,
+        SYRIAC,
+    ]
+    .contains(&s)
+}
 fn script_of(c: char) -> Option<Script> {
     let s = c.script();
     if matches!(s, Of::Common | Of::Inherited | Of::Unknown) {
@@ -825,7 +843,7 @@ fn shape(
         out.push(Mark {
             id: info.glyph_id as u16,
             at: [x + before + p.x_offset as f32 * em, -p.y_offset as f32 * em],
-            ends: u8::from(is_last && !first.is_some_and(follows)),
+            ends: u8::from(is_last && !first.is_some_and(follows) && !is_joined(item.script)),
             blank: first.is_some_and(|c| is_space(c) || is_unseen(c)) || info.glyph_id == 0,
         });
         if !is_lost {

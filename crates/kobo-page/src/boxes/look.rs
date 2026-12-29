@@ -256,6 +256,9 @@ pub struct Dress {
     pub case: Case,
     /// Small kana are shown as large as the others.
     pub kana: bool,
+    /// The room between letters and between words as shares of the font, which
+    /// is added to what is said of them in pixels.
+    spacings: [f32; 2],
     /// Styles in it may ask how large it is.
     pub container: Option<Rc<Kind>>,
     /// What a pseudo-element says.
@@ -497,6 +500,17 @@ impl Maker<'_> {
         let t = self.text(name);
         compute::pixels(&t).unwrap_or(0.0).clamp(-FAR, FAR) as f32
     }
+    /// So many pixels, and a share of what the property is measured by.
+    fn px_and_share(&mut self, name: &str) -> (f32, f32) {
+        let t = self.text(name);
+        if !t.contains('%') {
+            return (self.px(name), 0.0);
+        }
+        let of = |whole| compute::share(&t, &self.env, whole).unwrap_or(0.0);
+        let px = of(0.0);
+        let share = (of(100.0) - px) / 100.0;
+        (px.clamp(-FAR, FAR) as f32, share.clamp(-FAR, FAR) as f32)
+    }
     fn number(&mut self, name: &str) -> f32 {
         let t = self.text(name);
         t.parse::<f32>()
@@ -622,6 +636,7 @@ fn make(
         ),
         case: up.map_or(Case::AsIs, |u| u.case),
         kana: up.is_some_and(|u| u.kana),
+        spacings: up.map_or([0.0; 2], |u| u.spacings),
         container: None,
         content: "".into(),
         snap: None,
@@ -668,6 +683,11 @@ fn make(
         }
     }
     let grew = up.is_none_or(|u| u.env.em != base.env.em);
+    // Room that is a share of the letters goes by those of each element.
+    if d.spacings != [0.0; 2] {
+        font.letter -= d.spacings[0] * font.size;
+        font.word -= d.spacings[1] * font.size;
+    }
     font.size = base.env.em as f32;
     font.weight = base.weight as f32;
     let mut turns = false;
@@ -814,8 +834,8 @@ fn make(
             }
             "font-style" => font.italic = &*c.text(name) != "normal",
             _ if crate::fonts::read::MORE.contains(&name) => more = true,
-            "letter-spacing" => font.letter = c.px(name),
-            "word-spacing" => font.word = c.px(name),
+            "letter-spacing" => (font.letter, d.spacings[0]) = c.px_and_share(name),
+            "word-spacing" => (font.word, d.spacings[1]) = c.px_and_share(name),
             "line-height" => lines = true,
             "text-align" => {
                 let t = c.text(name);
@@ -915,7 +935,17 @@ fn make(
             "line-clamp" => clamp = c.text(name).parse().ok().filter(|n| *n > 0),
             "text-indent" => {
                 let t = c.text(name);
-                s.indent = c.read(t.split(' ').next().unwrap_or(""));
+                // The words may come before the length and after it.
+                let mut said = t.trim();
+                let mut told = [false; 2];
+                for n in [0, 1, 0] {
+                    let word = ["hanging", "each-line"][n];
+                    if let Some(rest) = said.strip_suffix(word).or(said.strip_prefix(word)) {
+                        (said, told[n]) = (rest.trim(), true);
+                    }
+                }
+                [s.indent_hangs, s.indent_each] = told;
+                s.indent = c.read(said);
             }
             "white-space-collapse" => {
                 let t = c.text(name);
@@ -969,6 +999,7 @@ fn make(
                 s.breaks = match &*t {
                     "break-all" => Breaks::All,
                     "keep-all" => Breaks::Keep,
+                    "auto-phrase" => Breaks::Phrases,
                     _ => Breaks::Usual,
                 };
                 if &*t == "break-word" {
@@ -976,7 +1007,7 @@ fn make(
                 }
             }
             "line-break" => match &*c.text(name) {
-                "anywhere" => s.breaks = Breaks::All,
+                "anywhere" => s.breaks = Breaks::Anywhere,
                 "strict" => s.strict = Strict::Yes,
                 "loose" => s.strict = Strict::No,
                 _ => s.strict = Strict::Usual,

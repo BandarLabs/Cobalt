@@ -107,6 +107,9 @@ pub struct Fragment {
     pub leftward: bool,
     /// What it shows after its text.
     pub end: End,
+    /// How much of its end is white space beyond the end of the line, which
+    /// nobody has to scroll to.
+    pub hangs: f32,
 }
 /// What a piece of text shows that is not in the text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1489,7 +1492,18 @@ impl Flow {
             };
             if self.is_in_lines(i) {
                 for f in &p.fragments {
-                    let r = [f.at[0], f.at[1], f.at[0] + f.size[0], f.at[1] + f.size[1]];
+                    let mut r = [f.at[0], f.at[1], f.at[0] + f.size[0], f.at[1] + f.size[1]];
+                    if f.hangs > 0.0 {
+                        let mode = match p.holder {
+                            PAGE => n.look.mode,
+                            h => self.node(h).look.mode,
+                        };
+                        let axis = mode.line();
+                        match mode.reversed {
+                            true => r[axis] = (r[axis] + f.hangs).min(r[axis + 2]),
+                            false => r[axis + 2] = (r[axis + 2] - f.hangs).max(r[axis]),
+                        }
+                    }
                     join(&mut all[to], r);
                     fill(r);
                 }

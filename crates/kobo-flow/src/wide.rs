@@ -361,14 +361,26 @@ impl Flow {
             return 0.0;
         };
         let part = text.get(from as usize..to as usize).unwrap_or("");
-        let mut room = [0; 4];
-        part.chars()
-            .map(|c| text::width(&*self.fonts, &n.look.font, c.encode_utf8(&mut room)))
-            .fold(0.0, f32::max)
+        let (mut at, mut widest) = (0, 0.0f32);
+        // A letter goes with its marks.
+        while let Some(rest) = part.get(at..).filter(|r| !r.is_empty()) {
+            let end = crate::clusters::end(rest).max(1);
+            let Some(one) = rest.get(..end) else { break };
+            widest = widest.max(text::width(&*self.fonts, &n.look.font, one));
+            at += end;
+        }
+        widest
     }
     fn wide_lines(&mut self, id: Id, kids: &[Id], axis: usize, mut floats: f32) -> [f32; 2] {
         let owner = self.node(id).look.clone();
         let indent = self.len(owner.indent, None).unwrap_or(0.0);
+        // That of the first line, of one after a break and of the others.
+        let [indent, broken, others] = [
+            owner.indents(true, false),
+            owner.indents(false, true),
+            owner.indents(false, false),
+        ]
+        .map(|is| if is { indent } else { 0.0 });
         let mut most = 0.0f32;
         // What cannot be parted so far, and the line as a whole.
         let mut word = Unparted::new(indent);
@@ -389,8 +401,14 @@ impl Flow {
             }
             match item {
                 Item::Open(k) | Item::Close(k) => {
-                    if matches!(item, Item::Close(_)) {
+                    let is_end = matches!(item, Item::Close(_));
+                    if is_end {
                         wraps = self.wraps_after(k);
+                    }
+                    // Words may be parted there that may be parted anywhere.
+                    let parts = last[1].is_some() && self.cuts_around(k)[1];
+                    if parts && !is_end {
+                        word.may_part(false, 0.0);
                     }
                     let mode = self.node(k).look.mode;
                     let e = self.edges(k, None);
@@ -404,6 +422,9 @@ impl Flow {
                     if w != 0.0 {
                         beside = None;
                     }
+                    if parts && is_end {
+                        word.may_part(false, 0.0);
+                    }
                 }
                 Item::Text(k, at) => {
                     let all = self.pieces(k);
@@ -411,7 +432,7 @@ impl Flow {
                     let is_within = at > 0 && at as usize + 1 < all.len();
                     if self.is_tab(k, p.from) {
                         let x = line + space + over_blanks;
-                        p.width = text::tab(&*self.fonts, &self.node(k).look, x);
+                        p.width = text::tab(&*self.fonts, &self.node(k).look, &owner, x);
                         tabs.push((index, p.width));
                     } else if over_blanks > 0.0 && !self.is_blank_piece(k, p) {
                         over_blanks = 0.0;
@@ -440,7 +461,7 @@ impl Flow {
                         Piece_::Break => {
                             word.next_line();
                             most = most.max(line + floats);
-                            (line, space, held) = (0.0, 0.0, 0.0);
+                            (line, space, held) = (broken, 0.0, 0.0);
                             starts = true;
                         }
                         Piece_::Space => {
@@ -485,8 +506,8 @@ impl Flow {
                                 }
                                 word.may_part(at > 0, 0.0);
                             }
-                            let cuts =
-                                look.space.wrap && (look.cut_words.1 || look.breaks == Breaks::All);
+                            let cuts = look.space.wrap
+                                && (look.cut_words.1 || look.breaks == Breaks::Anywhere);
                             if cuts {
                                 let letter = self.widest_letter(k, p.from, p.to);
                                 word.add_letters(p.width, letter.min(p.width));
@@ -559,7 +580,7 @@ impl Flow {
                 Item::Break(_) => {
                     word.next_line();
                     most = most.max(line + floats);
-                    (line, space, held) = (0.0, 0.0, 0.0);
+                    (line, space, held) = (broken, 0.0, 0.0);
                     starts = true;
                 }
                 Item::MayBreak => word.may_part(false, 0.0),
@@ -575,7 +596,13 @@ impl Flow {
             }
         }
         word.next_line();
-        [word.least, most.max(line + floats)]
+        most = most.max(line + floats);
+        if others > 0.0 && word.least > 0.0 {
+            // The longest word may be on any line.
+            word.least += others;
+            most = most.max(word.least);
+        }
+        [word.least, most]
     }
 }
 

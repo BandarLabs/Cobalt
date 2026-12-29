@@ -16,14 +16,26 @@ pub(crate) struct Levels {
     starts: Vec<u32>,
     all: Vec<Level>,
     base: Level,
+    /// Where paragraphs begin that go by their own letters, and which way each
+    /// of them goes.
+    each: Vec<(u32, Level)>,
 }
 impl Levels {
     pub fn start(&self, item: usize) -> u32 {
         self.starts[item]
     }
-    /// Whether the paragraph as a whole goes to the left.
-    pub fn is_leftward(&self) -> bool {
-        self.base.is_rtl()
+    /// Whether the paragraph of a line goes to the left as a whole.
+    pub fn is_leftward(&self, line: &Line) -> bool {
+        self.base_of(line).is_rtl()
+    }
+    fn base_of(&self, line: &Line) -> Level {
+        if self.each.len() < 2 {
+            return self.base;
+        }
+        let first = line.parts.iter().map(|p| p.at).min().unwrap_or(0);
+        let after = self.each.partition_point(|e| e.0 <= first);
+        let own = after.checked_sub(1).and_then(|i| self.each.get(i));
+        own.map_or(self.base, |e| e.1)
     }
     fn at(&self, at: u32) -> Level {
         self.all.get(at as usize).copied().unwrap_or(self.base)
@@ -132,11 +144,23 @@ impl Flow {
         if by_text {
             let info = BidiInfo::new(&text, None);
             let base = info.paragraphs.first().map_or(base, |p| p.level);
+            let each = info.paragraphs.iter();
+            let each = each.map(|p| (p.range.start as u32, p.level)).collect();
             let all = info.levels;
-            return Some(Levels { starts, all, base });
+            return Some(Levels {
+                starts,
+                all,
+                base,
+                each,
+            });
         }
         let all = BidiInfo::new(&text, Some(base)).levels;
-        Some(Levels { starts, all, base })
+        Some(Levels {
+            starts,
+            all,
+            base,
+            each: Vec::new(),
+        })
     }
 
     /// Puts the parts of a line where they are seen, counted from the side
@@ -148,6 +172,7 @@ impl Flow {
         mode: Mode,
         whole: f32,
     ) -> Vec<Vec<[f32; 2]>> {
+        let base = levels.base_of(line);
         self.part_by_direction(line, levels);
         add_empty(line);
         // White space at the end stands where the line ends.
@@ -155,9 +180,9 @@ impl Flow {
             if !matches!(p.what, What::Space { .. } | What::Mark) {
                 break;
             }
-            p.level = levels.base.number();
+            p.level = base.number();
         }
-        let number = |p: &Part| Level::new(p.level).unwrap_or(levels.base);
+        let number = |p: &Part| Level::new(p.level).unwrap_or(base);
         let given: Vec<Level> = line.parts.iter().map(number).collect();
         let mut order = BidiInfo::reorder_visual(&given);
         if mode.reversed {

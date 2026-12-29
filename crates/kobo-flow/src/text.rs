@@ -306,22 +306,40 @@ pub(crate) fn keeps(last: Option<char>) -> bool {
         )
     })
 }
-/// How wide a tab is that begins so far from where lines begin.
-pub(crate) fn tab(fonts: &dyn Fonts, look: &Look, x: f32) -> f32 {
-    let step = look.tab[0] + look.tab[1] * width(fonts, &look.font, " ");
+/// Where the white space of other widths than usual begins that a text ends
+/// with. It stands beyond the end of a line and does not count.
+pub(crate) fn blank_tail(text: &str) -> usize {
+    let is_it = |c: char| {
+        matches!(c, '\u{1680}' | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200a}'
+            | '\u{205f}' | '\u{3000}')
+    };
+    text.trim_end_matches(is_it).len()
+}
+/// How wide a tab is that begins so far from where lines begin. The stops are
+/// those of the block that the lines are in, whatever font the tab is in.
+pub(crate) fn tab(fonts: &dyn Fonts, look: &Look, block: &Look, x: f32) -> f32 {
+    let step = look.tab[0] + look.tab[1] * width(fonts, &block.font, " ");
     if step <= 0.0 {
         return 0.0;
     }
     let stop = ((x / step + 0.001).floor() + 1.0) * step;
     // One that nobody would see goes on to the next stop.
-    match stop - x < fonts.width(&look.font, " ") / 2.0 {
+    let font = &block.font;
+    let zero = match font.turned() {
+        Turned::Upright => font.size,
+        _ => fonts
+            .letters(font)
+            .map_or_else(|| fonts.width(font, " "), |l| l[1] * font.size),
+    };
+    match stop - x < zero / 2.0 {
         true => stop + step - x,
         false => stop - x,
     }
 }
 /// The width of the hyphen that a line ends with within a word.
 pub(crate) fn hyphen(fonts: &dyn Fonts, look: &Look) -> f32 {
-    fonts.width(&look.font, look.hyphen())
+    standing(fonts, &look.font, look.hyphen())
+        .unwrap_or_else(|| fonts.width(&look.font, look.hyphen()))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -573,7 +591,8 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
                 break;
             }
             if at > from {
-                let is_within = at < unspaced && style.breaks != Breaks::All;
+                let is_within =
+                    at < unspaced && !matches!(style.breaks, Breaks::All | Breaks::Anywhere);
                 let splits = match is_within {
                     true => ends.binary_search(&at).is_ok(),
                     false => {
@@ -599,16 +618,22 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
             while let Some((_, mark)) = chars.next_if(|x| x.0 < to) {
                 end = mark;
             }
-            // What joins to the next letter counts, and other marks do not.
-            if end == '\u{200d}' {
+            // What joins to the next letter counts, and what a line may end
+            // after. Other marks do not.
+            if matches!(end, '\u{200d}' | '\u{1b44}' | '\u{a9c0}')
+                || end != c && kind(end) == Some(Class::After)
+            {
                 last = Some(end);
             }
         }
         let mut w = width(fonts, font, &text[from..to]);
         if let (Some(a), Some(&(_, b))) = (last, chars.peek()) {
             // Two signs that draw nearer to each other, or stand apart, may be
-            // in two pieces.
-            if (!keeps_halves && draw_near(a, b)) || stand_apart(apart, a, b) {
+            // in two pieces, and so may two letters of one word.
+            let is_soft = a == '\u{ad}';
+            let a = first.filter(|_| is_soft).unwrap_or(a);
+            let is_one = is_soft && a.is_alphabetic() && b.is_alphabetic();
+            if (!keeps_halves && draw_near(a, b)) || stand_apart(apart, a, b) || is_one {
                 let both: String = [a, b].iter().collect();
                 let (a, b) = both.split_at(a.len_utf8());
                 let one = |t: &str| fonts.width(font, t);
@@ -659,7 +684,7 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
     };
     let breaks = style.breaks;
     if last == '\u{ad}' {
-        return style.parting.as_ref().is_none_or(|p| p.at_soft);
+        return breaks != Breaks::Phrases && style.parting.as_ref().is_none_or(|p| p.at_soft);
     }
     if last == '\u{200b}' {
         return true;
@@ -672,7 +697,7 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
     if style.space.break_spaces && last == '\u{3000}' {
         return true;
     }
-    if breaks == Breaks::All {
+    if breaks == Breaks::Anywhere || is_syllable(last, next) {
         return true;
     }
     if words::is_unspaced(last) && words::is_unspaced(next) {
@@ -703,6 +728,17 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
         || style.strict == Strict::Yes && kind(next) == Some(Class::ConditionalJapaneseStarter)
     {
         return false;
+    }
+    if breaks == Breaks::All {
+        return next != '-';
+    }
+    if breaks == Breaks::Phrases && is_in(style, &["ja"]) {
+        // A phrase is a word with the endings after it, which are written in
+        // round letters where the next word seldom begins with one.
+        let is_round = |c| matches!(c, '\u{3041}'..='\u{309f}');
+        if is_ideograph(last) && is_ideograph(next) {
+            return is_round(last) && !is_round(next);
+        }
     }
     if stands_alone(last) || stands_alone(next) {
         let is_sum = matches!(last, '$' | '+' | '\\')
@@ -744,9 +780,33 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
         ),
     }
 }
+/// Whether two letters of a script are parted that has no spaces and whose
+/// lines may end after any syllable. A sign that joins the next letter to the
+/// one before it stands for that one here.
+fn is_syllable(last: char, next: char) -> bool {
+    let script = |c| match c {
+        '\u{1b05}'..='\u{1b33}' | '\u{1b45}'..='\u{1b4c}' => 1,
+        '\u{1bc0}'..='\u{1be5}' => 2,
+        '\u{a984}'..='\u{a9b2}' => 3,
+        '\u{aa00}'..='\u{aa28}' => 4,
+        _ => 0,
+    };
+    script(last) != 0 && script(last) == script(next)
+}
+/// Whether the page says that a text is in one of these languages.
+fn is_in(style: &Style, all: &[&str]) -> bool {
+    let first = style
+        .parting
+        .as_ref()
+        .and_then(|p| p.language.split('-').next());
+    first.is_some_and(|l| all.contains(&l))
+}
 /// Whether a sign that usually stands with what is before it may come first in
-/// a line, since the page wants no more than the least of those rules.
+/// a line, since the page does not want the strictest of those rules.
 fn may_begin(style: &Style, next: char) -> bool {
+    if matches!(next, '\u{301c}' | '\u{30a0}') && style.strict != Strict::Yes {
+        return is_in(style, &["ja", "zh"]);
+    }
     if style.strict != Strict::No {
         return false;
     }
@@ -754,17 +814,11 @@ fn may_begin(style: &Style, next: char) -> bool {
         next,
         '\u{3005}' | '\u{303b}' | '\u{309d}' | '\u{309e}' | '\u{30fd}' | '\u{30fe}'
     );
-    let is_said = |p: &std::rc::Rc<crate::style::Parting>| {
-        let first = p.language.split('-').next();
-        matches!(first, Some("ja" | "zh"))
-    };
     let is_other = matches!(
         next,
         // Dashes, dots and colons between words, and marks that end a sentence.
         '\u{2010}'
             | '\u{2013}'
-            | '\u{301c}'
-            | '\u{30a0}'
             | '\u{30fb}'
             | '\u{ff1a}'
             | '\u{ff1b}'
@@ -776,7 +830,7 @@ fn may_begin(style: &Style, next: char) -> bool {
             | '\u{b0}' | '\u{2030}' | '\u{2032}' | '\u{2033}' | '\u{2035}' | '\u{2103}'
             | '\u{2109}' | '\u{fe6a}' | '\u{ff05}' | '\u{ffe0}'
     );
-    is_repeated || is_other && style.parting.as_ref().is_some_and(is_said)
+    is_repeated || is_other && is_in(style, &["ja", "zh"])
 }
 /// Pieces of a text from its start on, each twice as long as the one before,
 /// and at last all of it. What a line takes of a very long word is found with

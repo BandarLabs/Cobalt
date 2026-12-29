@@ -145,6 +145,8 @@ pub(crate) struct Run<'a> {
 pub(crate) struct Ended {
     pub width: f32,
     pub has_words: bool,
+    /// How much room there was for it.
+    pub room: f32,
 }
 impl Run<'_> {
     /// Where the next thing goes.

@@ -313,8 +313,12 @@ pub enum Strict {
 pub enum Breaks {
     #[default]
     Usual,
-    /// Between any two letters.
+    /// Between any two letters, but not where signs hold on to them.
     All,
+    /// Between any two letters and signs.
+    Anywhere,
+    /// Only between phrases, in the languages whose phrases can be told.
+    Phrases,
     /// Not even between letters that usually allow it.
     Keep,
 }
@@ -736,6 +740,10 @@ pub struct Style {
     /// The same for lines that a paragraph or a break ends, if it is another.
     pub align_last: Option<TextAlign>,
     pub indent: Len,
+    /// It is for all lines but those it is for otherwise.
+    pub indent_hangs: bool,
+    /// Lines after a break count as first ones for it.
+    pub indent_each: bool,
     pub space: Space,
     pub ruby_overhang: RubyOverhang,
     /// Where small text stands above words that are wider, and those under
@@ -1004,6 +1012,8 @@ impl Default for Style {
             align: TextAlign::Start,
             align_blocks: false,
             indent: Len::ZERO,
+            indent_hangs: false,
+            indent_each: false,
             align_last: None,
             space: Space::default(),
             ruby_overhang: RubyOverhang::default(),
@@ -1143,6 +1153,8 @@ impl Style {
             align_last: self.align_last,
             align_blocks: self.align_blocks,
             indent: self.indent,
+            indent_hangs: self.indent_hangs,
+            indent_each: self.indent_each,
             space: self.space,
             ruby_overhang: self.ruby_overhang,
             ruby_align: self.ruby_align,
@@ -1160,6 +1172,11 @@ impl Style {
             spacing: self.spacing,
             ..Style::default()
         }
+    }
+    /// Whether a line begins further in: the first one of a block, or one that
+    /// comes after a break.
+    pub(crate) fn indents(&self, is_first: bool, is_broken: bool) -> bool {
+        (is_first || self.indent_each && is_broken) != self.indent_hangs
     }
     pub fn is_positioned(&self) -> bool {
         self.position != Position::Static
