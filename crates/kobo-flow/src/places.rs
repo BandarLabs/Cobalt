@@ -407,12 +407,17 @@ impl Flow {
                 list.join(&asked[i].after);
             }
             // Areas name the lines around them, and may go beyond the tracks.
-            let end = |a: &Area| usize::from([a.columns, a.rows][i][1]);
+            // In a grid that has its tracks from another one they end with those.
+            let last = match (asked[i].follows, &given[i]) {
+                (true, Some(g)) => g.count,
+                _ => usize::MAX,
+            };
+            let end = |a: &Area| usize::from([a.columns, a.rows][i][1]).min(last);
             count[i] = t.areas.iter().map(end).max().unwrap_or(0);
             count[i] = count[i].max(list.tracks.len());
             list.names.resize(count[i] + 1, Vec::new());
             for a in t.areas.iter().filter(|a| *a.name != *".") {
-                let [from, to] = [a.columns, a.rows][i].map(usize::from);
+                let [from, to] = [a.columns, a.rows][i].map(|l| usize::from(l).min(last));
                 list.names[from].push(format!("{}-start", a.name).into());
                 list.names[to].push(format!("{}-end", a.name).into());
             }

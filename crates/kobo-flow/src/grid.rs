@@ -148,6 +148,9 @@ impl Frame {
 pub struct Lines {
     pub at: [Vec<f32>; 2],
     pub sizes: [Vec<f32>; 2],
+    /// How much sooner a track ends than it begins, for those that have more
+    /// taken away than there is of them.
+    short: [Vec<f32>; 2],
     /// Where the first track would begin, from the edge of the padding at the
     /// start.
     from: [f32; 2],
@@ -607,6 +610,10 @@ impl Flow {
                 if k == 1 && sub.sizes[0].is_empty() {
                     let goal = room.map_or(Goal::Open, Goal::Is);
                     sub.sizes[0] = flow.size_tracks(&sub, 0, goal, [0.0, f32::INFINITY], &mut []);
+                    // Grids in this one that have its columns go on from there.
+                    for n in 0..sub.plan.items.len() {
+                        flow.hand_down(&sub, n);
+                    }
                 }
                 let half = match flow.node(id).look.gap[1 - k].is_auto() {
                     true => 0.0,
@@ -1729,6 +1736,10 @@ impl Flow {
         let lines = Lines {
             at,
             sizes: std::mem::take(&mut f.sizes),
+            short: [0, 1].map(|i| {
+                let given = f.given[i].as_ref();
+                given.map_or(Vec::new(), |g| g.short.clone())
+            }),
             from: [0, 1].map(|i| {
                 let axis = ways[i];
                 from[i] - if turned[axis] { far } else { near }[axis]
@@ -1763,7 +1774,8 @@ impl Flow {
                     0 => p.border[1] + p.border[3],
                     _ => p.border[0] + p.border[2] + p.sunk,
                 };
-            let end = |t: usize| kept.at[i][t] + kept.sizes[i][t];
+            let short = |t: usize| kept.short[i].get(t).copied().unwrap_or(0.0);
+            let end = |t: usize| kept.at[i][t] + kept.sizes[i][t] - short(t);
             let line = |l: usize, is_end: bool| {
                 kept.from[i]
                     + match (l.checked_sub(1), is_end) {
