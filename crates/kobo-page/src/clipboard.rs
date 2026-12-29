@@ -23,6 +23,11 @@ pub static CLIPBOARD: Interface = Interface {
     ..INTERFACE
 };
 
+/// Whether the pages around this one let it write there.
+fn is_lent(vm: &mut Vm) -> bool {
+    let doc = page(vm).document;
+    doc.is_none_or(|doc| crate::allow::may(vm, doc, "clipboard-write"))
+}
 fn not_allowed(vm: &mut Vm) -> Res<Value> {
     let why = "This page may not use the clipboard now.";
     Err(dom_error(vm, "NotAllowedError", why))
@@ -45,7 +50,7 @@ fn copy(vm: &mut Vm, c: &Call) -> Res<Value> {
     need(vm, c, 1)?;
     let text = c.arg(vm, 0);
     let text = conv::text(vm, text)?;
-    if !crate::ui::activation(page(vm)).0 {
+    if !crate::ui::activation(page(vm)).0 || !is_lent(vm) {
         return not_allowed(vm);
     }
     ask(vm, Ask::Copy(text.to_str()));
@@ -207,7 +212,7 @@ fn write(vm: &mut Vm, c: &Call) -> Res<Value> {
         let Some(text) = text.filter(|_| all.len() == 1) else {
             return not_allowed(vm);
         };
-        if !crate::ui::activation(page(vm)).0 {
+        if !crate::ui::activation(page(vm)).0 || !is_lent(vm) {
             return not_allowed(vm);
         }
         let put = |vm: &mut Vm, c: &Call| {

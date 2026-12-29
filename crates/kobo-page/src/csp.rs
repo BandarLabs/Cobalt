@@ -503,6 +503,7 @@ pub fn given(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head) {
         policies(p).told.insert(doc, told);
     }
     reporting::given(p, doc, url, &head.headers);
+    crate::allow::given(p, doc, &head.headers);
     let embeds = Embeds::read(url, &head.headers);
     if embeds != Embeds::Anything {
         policies(p).embeds.insert(doc, embeds);

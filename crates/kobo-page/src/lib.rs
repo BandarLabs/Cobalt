@@ -11,6 +11,7 @@
 pub mod abort;
 mod across;
 pub mod ahead;
+mod allow;
 pub mod aloud;
 pub mod ask;
 #[cfg(test)]

@@ -563,6 +563,13 @@ fn send(vm: &mut Vm, c: &Call) -> Res<Value> {
         ..Ask::get(url)
     };
     if x.sync {
+        if !may_wait(vm) {
+            let x = of::<Xhr>(vm, o);
+            (x.sent, x.state) = (false, DONE);
+            forget(x);
+            let why = "The page's own rules do not allow it to wait for an answer.";
+            return Err(crate::error::dom_error(vm, "NetworkError", why));
+        }
         return send_now(vm, o, ask).map(|()| Value::UNDEFINED);
     }
     let size = x.upload_size;
@@ -579,6 +586,15 @@ fn send(vm: &mut Vm, c: &Call) -> Res<Value> {
     of::<Xhr>(vm, o).load = id;
     set_timer(vm, o);
     Ok(Value::UNDEFINED)
+}
+/// Whether the document whose scripts run now may stand still for a request.
+/// A worker keeps nobody waiting.
+fn may_wait(vm: &mut Vm) -> bool {
+    let doc = page(vm).document;
+    let Some(doc) = doc.filter(|_| !crate::workers::is_worker(vm)) else {
+        return true;
+    };
+    crate::allow::may(vm, doc, "sync-xhr")
 }
 fn send_now(vm: &mut Vm, o: Obj, ask: Ask) -> Res<()> {
     let ms = of::<Xhr>(vm, o).timeout;
