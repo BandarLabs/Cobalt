@@ -863,7 +863,9 @@ impl Ways {
 /// The word for what a request is for, by what it is going to be.
 pub fn what_for(dest: &str) -> What {
     match dest {
-        "script" | "audioworklet" => What::Script,
+        "script" => What::Script,
+        #[cfg(feature = "sound")]
+        "audioworklet" => What::Script,
         "style" => What::Sheet,
         "image" => What::Picture,
         "font" => What::Font,

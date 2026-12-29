@@ -119,6 +119,9 @@ pub struct Modules {
     pub import_map: ImportMap,
     /// What the files under way should be, for those where somebody said so.
     sums: HashMap<Key, String>,
+    /// Said just before a module is asked for that a worklet wishes for.
+    #[cfg(feature = "sound")]
+    for_worklet: Option<Known>,
 }
 impl Part for Modules {
     fn per_window() -> bool {
@@ -270,8 +273,12 @@ fn root_of(vm: &mut Vm, g: u32) -> Vec<ModuleId> {
 /// has.
 fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
     let is_there = modules(vm).map.contains_key(&key);
-    let whose = graph(vm, g).whose;
-    let of_worker = matches!(whose, For::Worker);
+    let of_worker = matches!(graph(vm, g).whose, For::Worker);
+    #[cfg(feature = "sound")]
+    let for_worklet = match graph(vm, g).whose {
+        For::Worklet(_, known) => Some(known),
+        _ => None,
+    };
     let allowed = is_there || may_import(vm, (&key.0, None), key.1, of_worker);
     match modules(vm).map.get(&key) {
         Some(&Entry::Ready(m)) => next.push(m),
@@ -281,14 +288,18 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
         }
         // To a worklet it is one that did not come.
         #[cfg(feature = "sound")]
-        None if !allowed && matches!(whose, For::Worklet(..)) => graph(vm, g).failed = true,
+        None if !allowed && for_worklet.is_some() => graph(vm, g).failed = true,
         None if !allowed => {
             let e = vm.type_error("The page's own rules do not allow this module");
             modules(vm).map.insert(key, Entry::Wrong(e.value()));
             graph(vm, g).wrong = true;
         }
         None => {
-            ask_for(vm, &key, whose);
+            #[cfg(feature = "sound")]
+            {
+                modules(vm).for_worklet = for_worklet;
+            }
+            ask_for(vm, &key, of_worker);
             graph(vm, g).waiting.insert(key);
         }
     }
@@ -304,15 +315,16 @@ fn from_kept(vm: &mut Vm, job: Value) -> Res<()> {
     let got = crate::workers::kept_module(vm, &url).ok_or_else(|| "it is gone".to_string());
     arrived(vm, (url, kind), got)
 }
-fn ask_for(vm: &mut Vm, key: &Key, whose: For) {
-    let of_worker = matches!(whose, For::Worker);
+fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
     let mut request = Request::get(&key.0);
     request.initiator = "script";
     request.rank = Rank::Later;
     request.headers.push(("Accept".into(), "*/*".into()));
     request.across("");
     #[cfg(feature = "sound")]
-    if let For::Worklet(_, known) = whose {
+    let for_worklet = modules(vm).for_worklet.take();
+    #[cfg(feature = "sound")]
+    if let Some(known) = for_worklet {
         request.credentials = known != Known::None;
         request.includes = known == Known::All;
     }
@@ -330,7 +342,7 @@ fn ask_for(vm: &mut Vm, key: &Key, whose: For) {
     }
     request.dest = match key.1 {
         #[cfg(feature = "sound")]
-        Type::JavaScript if matches!(whose, For::Worklet(..)) => "audioworklet",
+        Type::JavaScript if for_worklet.is_some() => "audioworklet",
         Type::JavaScript => "script",
         Type::Css => "style",
         Type::Json => "json",
@@ -359,7 +371,7 @@ pub fn early(vm: &mut Vm, url: &str, kind: Type, integrity: &str) -> Option<bool
             if !integrity.is_empty() {
                 modules(vm).sums.insert(key.clone(), integrity.into());
             }
-            ask_for(vm, &key, For::Script(0));
+            ask_for(vm, &key, false);
             None
         }
     }
@@ -520,21 +532,24 @@ fn finish(vm: &mut Vm, touched: &[u32]) {
 /// Hands somebody what they wished for. `id` tells the wishes of imports apart.
 fn give(vm: &mut Vm, whose: For, id: u32, found: Found) {
     match whose {
-        For::Import(..) => {
-            modules(vm).done.push((id, whose, found));
-            vm.enqueue_host(answer, vec![Value::num(id.into())], false);
+        #[cfg(feature = "sound")]
+        For::Worklet(job, _) => {
+            let found = found.map(|f| f.and_then(|m| link(vm, m)));
+            crate::audio::module_ready(vm, job, found);
         }
-        _ => {
+        For::Script(_) | For::Worker => {
             let found = match found {
                 Some(Ok(m)) => Some(link(vm, m)),
                 f => f,
             };
             match whose {
                 For::Script(job) => crate::script::module_ready(vm, job, found),
-                #[cfg(feature = "sound")]
-                For::Worklet(job, _) => crate::audio::module_ready(vm, job, found),
                 _ => crate::workers::module_ready(vm, found),
             }
+        }
+        For::Import(..) => {
+            modules(vm).done.push((id, whose, found));
+            vm.enqueue_host(answer, vec![Value::num(id.into())], false);
         }
     }
 }
