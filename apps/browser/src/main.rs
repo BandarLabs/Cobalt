@@ -5983,7 +5983,6 @@ impl KoboApp for Browser {
         self.show(context);
     }
 
-    #[expect(clippy::too_many_lines, reason = "one question for each that asked")]
     fn on_held(&mut self, context: &mut Context, orientation: Option<kobo_sdk::Orientation>) {
         if self
             .downloads
@@ -5995,6 +5994,7 @@ impl KoboApp for Browser {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one question for each that asked")]
     fn on_task(&mut self, context: &mut Context, task: TaskId, mut outcome: TaskOutcome) {
         self.keep_cookies(context);
         if let Some((url, by)) = self.handoff.unanswered(task, &outcome) {
