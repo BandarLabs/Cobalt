@@ -1,5 +1,7 @@
 //! Keep an authored canvas as a single plate. Emit static SVG, leaving
 //! rasterisation to the same bounded, on-demand path as other illustrations.
+mod geometry;
+
 use super::{
     directory_of, escape, for_each_element, resolve, Archive, MAX_IMAGE_BYTES, MAX_ONE_IMAGE_BYTES,
 };
@@ -208,6 +210,9 @@ struct Frame {
     weight: u16,
     hidden: bool,
     positioned: bool,
+    padding: [f32; 4],
+    transform: String,
+    z: i32,
 }
 
 fn paint(value: &str) -> bool {
@@ -236,25 +241,25 @@ impl Frame {
             weight: 400,
             hidden: false,
             positioned: false,
+            padding: [0.; 4],
+            transform: String::new(),
+            z: 0,
         }
     }
 
-    fn child(mut self, css: &str) -> Self {
-        let (width, height) = (self.width, self.height);
-        let origin = (self.x, self.y);
+    fn child(mut self, css: &str, view: (f32, f32)) -> Self {
         self.positioned = false;
-        let (mut right, mut bottom) = (None, None);
-        let (mut left, mut top) = (None, None);
         for (prop, value) in css.split(';').filter_map(|d| d.split_once(':')) {
             let value = value.trim();
             match prop.trim() {
-                "left" => left = length(value, width),
-                "right" => right = length(value, width),
-                "bottom" => bottom = length(value, height),
-                "position" => self.positioned = matches!(value, "absolute" | "fixed"),
-                "top" => top = length(value, height),
-                "width" => self.width = length(value, width).unwrap_or(width),
-                "height" => self.height = length(value, height).unwrap_or(height),
+                "position" => {
+                    self.positioned = matches!(value, "absolute" | "fixed");
+                    if value == "fixed" {
+                        self.x = 0.;
+                        self.y = 0.;
+                        (self.width, self.height) = view;
+                    }
+                }
                 "font-size" => {
                     self.size = length(value, self.size)
                         .unwrap_or(self.size)
@@ -300,15 +305,7 @@ impl Frame {
                 _ => {}
             }
         }
-        self.x = origin.0
-            + left
-                .or_else(|| right.map(|r| width - self.width - r))
-                .unwrap_or_default();
-        self.y = origin.1
-            + top
-                .or_else(|| bottom.map(|b| height - self.height - b))
-                .unwrap_or_default();
-        self.positioned |= top.is_some() || bottom.is_some();
+        self.place(css, view);
         self
     }
 
@@ -732,6 +729,44 @@ fn background_url(css: &str) -> Option<&str> {
     Some(url.split_once(')')?.0.trim().trim_matches(['\'', '"']))
 }
 
+/// Reorder complete sibling subtrees, including images, without ever
+/// copying the parent background or changing the child flow positions.
+#[derive(Default)]
+struct Layer {
+    start: usize,
+    children: Vec<(i32, usize, usize)>,
+}
+
+impl Layer {
+    fn finish(mut self, svg: &mut String, frame: &Frame, parent: Option<&mut Self>) {
+        if self.children.windows(2).any(|p| p[0].0 > p[1].0) {
+            let first = self.children[0].1;
+            let mut cursor = first;
+            let mut out = String::new();
+            // Text interspersed with elements stays in source order.
+            if self.children.iter().all(|&(_, from, to)| {
+                let adjacent = from == cursor;
+                cursor = to;
+                adjacent
+            }) {
+                self.children.sort_by_key(|c| c.0);
+                for (_, from, to) in self.children {
+                    out.push_str(&svg[from..to]);
+                }
+                svg.replace_range(first..cursor, &out);
+            }
+        }
+        if !frame.transform.is_empty() && !frame.hidden {
+            svg.push_str("</g>");
+        }
+        if let Some(parent) = parent.filter(|_| svg.len() > self.start) {
+            parent.children.push((frame.z, self.start, svg.len()));
+        }
+    }
+}
+
+// Text, layers and the ancestor stack must advance together in the scanner.
+#[allow(clippy::too_many_lines)]
 fn canvas(
     archive: &Archive<'_>,
     base: &str,
@@ -754,6 +789,7 @@ fn canvas(
     let root = Frame::root(width, height);
     let mut stack = Vec::<(String, Frame, f32)>::new();
     let mut ancestors = Vec::new();
+    let mut layers = Vec::<Layer>::new();
     let mut images = 0;
     let mut vector_depth = 0usize;
     let inline_vectors = !xml.contains("<image");
@@ -766,11 +802,11 @@ fn canvas(
                 copy_vector(&mut svg, tag, text, closing, budget);
             }
             if name == "svg" {
-                if closing {
-                    vector_depth -= 1;
+                vector_depth = if closing {
+                    vector_depth - 1
                 } else {
-                    vector_depth += 1;
-                }
+                    vector_depth + 1
+                };
             }
             return;
         }
@@ -792,6 +828,9 @@ fn canvas(
             if stack.last().is_some_and(|(key, _, _)| key == name) {
                 ancestors.pop();
                 if let Some((_, frame, used)) = stack.pop() {
+                    if let Some(layer) = layers.pop() {
+                        layer.finish(&mut svg, &frame, layers.last_mut());
+                    }
                     if let Some((_, _, line)) = stack.last_mut() {
                         if !frame.positioned {
                             *line = used;
@@ -806,21 +845,31 @@ fn canvas(
             .cloned()
             .unwrap_or_else(|| (String::new(), root.clone(), 0.));
         let (css, scope) = styles.element_css(name, tag, &ancestors);
-        let mut frame = parent.clone().child(&css);
-        if !css.contains("width") {
-            frame.width = (parent.width - (frame.x - parent.x)).max(1.);
+        if stack.len() >= 64 {
+            return;
         }
+        let layer = Layer {
+            start: svg.len(),
+            ..Layer::default()
+        };
+        let mut frame = parent.child(&css, (width, height));
         frame.hidden |= matches!(name, "style" | "script" | "title" | "desc");
+        if !frame.hidden && !frame.transform.is_empty() {
+            let _ = write!(svg, r#"<g transform="{}">"#, frame.transform);
+        }
         if !frame.hidden && css.contains("background") {
             frame.background(&css, &mut svg);
             art.backdrop(archive, base, &css, &frame, &mut svg, &mut images);
         }
+        frame.inset();
         if matches!(name, "img" | "image") {
             if !frame.hidden && images < 32 {
                 images += 1;
                 picture(archive, base, tag, &frame, &mut svg, art);
             }
-        } else if stack.len() < 64 {
+            layer.finish(&mut svg, &frame, layers.last_mut());
+        } else {
+            layers.push(layer);
             let cursor = if frame.positioned { 0. } else { line };
             ancestors.push(scope);
             stack.push((name.to_owned(), frame, cursor));

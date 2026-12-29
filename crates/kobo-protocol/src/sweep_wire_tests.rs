@@ -349,11 +349,21 @@ fn vertical_readings_are_bounded_and_optional_on_older_readers() {
             axis: Axis::Rl,
             under: true,
             lane: true,
-            ruby: vec![Ruby {
-                start: 0,
-                end: 2,
-                reading: "いと".into(),
-            }],
+            duplex: true,
+            ruby: vec![
+                Ruby {
+                    start: 0,
+                    end: 2,
+                    reading: "yarn".into(),
+                    under: false,
+                },
+                Ruby {
+                    start: 0,
+                    end: 2,
+                    reading: "いと".into(),
+                    under: true,
+                },
+            ],
             ..Default::default()
         },
     );

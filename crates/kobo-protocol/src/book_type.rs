@@ -5,6 +5,9 @@ use super::{
 };
 use kobo_ui::book::{Axis, Format, Ruby};
 
+// Ruby bases may overlap across two rows, but starts stay in text order.
+// The high bits of the bounded byte offset and line height carry the side
+// and the second lane without changing the size of a protocol 22 record.
 fn check(text: &str, previous: usize, r: &Ruby) -> Result<(), ProtocolError> {
     if r.start < previous
         || r.end <= r.start
@@ -31,14 +34,14 @@ pub(super) fn length(node: &Node, screen: &Screen) -> Result<usize, ProtocolErro
         return Ok(1);
     }
     if let Node::RichText { text, .. } = node {
-        if format.axis.plate() || format.ruby.len() > 512 {
+        if format.axis.plate() || format.ruby.len() > 512 || format.leading > 0x7fff {
             return Err(ProtocolError::InvalidValue("book text"));
         }
         let mut n = 5;
-        let mut end = 0;
+        let mut previous = 0;
         for r in &format.ruby {
-            check(text, end, r)?;
-            end = r.end;
+            check(text, previous, r)?;
+            previous = r.start;
             add_encoded_len(&mut n, 8 + encoded_string_len(&r.reading)?)?;
         }
         Ok(n)
@@ -73,7 +76,7 @@ pub(super) fn encode(out: &mut Vec<u8>, node: &Node, screen: &Screen) -> Result<
                     | (u8::from(format.lane) << 4)
                     | (u8::from(format.heading) << 5),
             );
-            push_u16(out, format.leading);
+            push_u16(out, format.leading | (u16::from(format.duplex) << 15));
             push_u16(
                 out,
                 u16::try_from(format.ruby.len()).map_err(|_| ProtocolError::TooManyNodes)?,
@@ -81,7 +84,8 @@ pub(super) fn encode(out: &mut Vec<u8>, node: &Node, screen: &Screen) -> Result<
             for r in &format.ruby {
                 push_u32(
                     out,
-                    u32::try_from(r.start).map_err(|_| ProtocolError::InvalidValue("ruby"))?,
+                    u32::try_from(r.start).map_err(|_| ProtocolError::InvalidValue("ruby"))?
+                        | (u32::from(r.under) << 31),
                 );
                 push_u32(
                     out,
@@ -134,15 +138,17 @@ pub(super) fn decode(
         return Err(ProtocolError::InvalidValue("ruby count"));
     }
     let mut ruby = Vec::new();
-    let mut end = 0;
+    let mut previous = 0;
     for _ in 0..count {
+        let start = reader.u32()?;
         let r = Ruby {
-            start: reader.u32()? as usize,
+            start: (start & 0x7fff_ffff) as usize,
+            under: start >> 31 != 0,
             end: reader.u32()? as usize,
             reading: reader.string()?,
         };
-        check(text, end, &r)?;
-        end = r.end;
+        check(text, previous, &r)?;
+        previous = r.start;
         ruby.push(r);
     }
     Ok(Some(Format {
@@ -151,7 +157,8 @@ pub(super) fn decode(
         under: flags & 8 != 0,
         lane: flags & 16 != 0,
         heading: flags & 32 != 0,
-        leading,
+        duplex: leading >> 15 != 0,
+        leading: leading & 0x7fff,
         ruby,
     }))
 }

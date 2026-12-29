@@ -48,6 +48,7 @@ pub mod bundled_face_pair;
 pub mod diagnostic_font_session;
 
 pub mod page_font_session;
+mod vertical;
 mod world;
 
 use fontdue::{Font, FontSettings};
@@ -1020,6 +1021,7 @@ pub struct SystemFonts {
 /// it under an application-local handle in `kobo-ui`.
 pub struct BookFont {
     face: Typeface,
+    vertical: std::collections::BTreeMap<u16, vertical::Alternate>,
 }
 
 impl BookFont {
@@ -1032,11 +1034,49 @@ impl BookFont {
     pub fn from_bytes(bytes: &[u8], name: &str, metrics: DisplayMetrics) -> Result<Self, Error> {
         let mut face = Typeface::from_bytes(bytes, name, metrics)?;
         face.is_of_a_book = true;
-        Ok(Self { face })
+        Ok(Self {
+            face,
+            vertical: vertical::alternates(bytes),
+        })
     }
 }
 
 impl Typesetter for BookFont {
+    fn draw_vertical(
+        &self,
+        character: char,
+        size: FontSize,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) -> bool {
+        let font = &self.face.font;
+        let Some(form) = self.vertical.get(&font.lookup_glyph_index(character)) else {
+            return false;
+        };
+        let pixels = self.face.pixels(size, Face::Reading);
+        let (metrics, ink) = font.rasterize_indexed(form.id, pixels);
+        if ink.is_empty() {
+            return false;
+        }
+        let origin = form.origin.map_or_else(
+            || self.face.ascent(pixels),
+            |y| (f32::from(y) * font.scale_factor(pixels)).round() as i32,
+        );
+        let left = metrics.xmin + ((pixels - metrics.advance_width) * 0.5).round() as i32;
+        let top = origin - metrics.ymin - i32::try_from(metrics.height).unwrap_or(0);
+        for (y, row) in ink.chunks(metrics.width.max(1)).enumerate() {
+            for (x, &coverage) in row.iter().enumerate() {
+                if coverage != 0 {
+                    plot(
+                        left + i32::try_from(x).unwrap_or(0),
+                        top + i32::try_from(y).unwrap_or(0),
+                        coverage,
+                    );
+                }
+            }
+        }
+        true
+    }
+
     fn measure(&self, text: &str, size: FontSize, _face: Face) -> (i32, i32) {
         self.face.measure_run(text, size, Face::Reading, None, None)
     }

@@ -1178,13 +1178,10 @@ impl Reader {
         limit: usize,
     ) -> bool {
         let first = batch.pages.len();
-        let mut area = area;
-        let facing = *batch
+        let facing = !batch
             .facing
-            .get_or_insert_with(|| columns::facing(&self.document, metrics, area));
-        if facing {
-            area.width = kobo_ui::book::column_width(area.width, area.gap);
-        }
+            .get_or_insert_with(|| columns::facing(&self.document, metrics, area))
+            .is_empty();
         batch.stop = first.saturating_add(if facing {
             limit.saturating_mul(2)
         } else {
@@ -5854,7 +5851,7 @@ struct Batch {
     flow: Option<Flow>,
     offsets: BTreeMap<Locator, usize>,
     stop: usize,
-    facing: Option<bool>,
+    facing: Option<Vec<bool>>,
     pending_leaf: Vec<Piece>,
 }
 
@@ -5993,7 +5990,7 @@ fn paginate(
                     break;
                 }
                 let mut leaves = vec![columns::plate(index, alt)];
-                if batch.facing != Some(true)
+                if !batch.paired(index_of(index))
                     && !late
                     && columns::pair(document, index_of(index), metrics.width > metrics.height)
                 {
@@ -6006,6 +6003,17 @@ fn paginate(
                 file_has_words = false;
                 continue;
             }
+        }
+        let paired = batch.paired(index_of(index));
+        if page
+            .last()
+            .is_some_and(|p| batch.paired(index_of(p.block)) != paired)
+        {
+            force_page_break(&mut pages, &mut page, &mut used);
+        }
+        let mut area = area;
+        if paired {
+            area.width = kobo_ui::book::column_width(area.width, area.gap);
         }
         let vertical = columns::vertical(document, index_of(index));
         if page
@@ -6023,7 +6031,7 @@ fn paginate(
             let next = index_of(index) + 1;
             if !file_has_words
                 || seam_starts_a_page(document, &chapter_starts, next)
-                || (batch.facing == Some(true) && document.spine_sides.contains_key(&next))
+                || (batch.paired(next) && document.spine_sides.contains_key(&next))
             {
                 force_page_break(&mut pages, &mut page, &mut used);
             }

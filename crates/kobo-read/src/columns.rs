@@ -40,76 +40,113 @@ pub(super) fn format(doc: &Document, at: usize, from: usize, length: usize) -> O
         Some(true) => Axis::Rl,
         Some(false) => Axis::Lr,
     };
-    let mut ruby: Vec<Ruby> = Vec::new();
+    let mut positions = std::collections::BTreeMap::new();
     let mut pos = 0;
-    let mut previous = None;
     for span in &rich.spans {
         let start = pos;
         pos += span.text.len();
-        let Some(key) = span.style.ruby else {
-            previous = None;
-            continue;
-        };
-        let Some(note) = style.readings.get(usize::from(key)) else {
-            continue;
-        };
-        if start < from || pos > from.saturating_add(length) {
-            continue;
-        }
-        if let Some(last) = ruby.last_mut().filter(|_| previous == Some(key)) {
-            last.end = pos - from;
-        } else {
+        if let Some(key) = span.style.ruby {
             let skip = span.text.len() - span.text.trim_start().len();
-            if skip < span.text.len() {
-                ruby.push(Ruby {
-                    start: start + skip - from,
-                    end: pos - from,
-                    reading: note.clone(),
-                });
-            }
+            positions.insert(key, (start + skip, pos));
         }
-        previous = Some(key);
     }
+    let mut ruby = Vec::new();
+    let mut over = false;
+    let mut under = false;
+    for (anchor, note) in style.ruby_anchors.iter().zip(&style.readings) {
+        under |= anchor.under;
+        over |= !anchor.under;
+        let (Some(&(start, _)), Some(&(_, end))) =
+            (positions.get(&anchor.first), positions.get(&anchor.last))
+        else {
+            continue;
+        };
+        if start >= from && end <= from.saturating_add(length) && start < end {
+            ruby.push(Ruby {
+                start: start - from,
+                end: end - from,
+                reading: note.clone(),
+                under: anchor.under,
+            });
+        }
+    }
+    ruby.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
     Some(Format {
         axis,
         ruby,
         lane: !style.readings.is_empty(),
-        under: style.ruby_under,
+        under: under && !over,
+        duplex: under && over,
         upright: style.upright,
         leading: style.line_height_percent,
         heading: matches!(doc.blocks.get(at), Some(Block::Heading { .. })),
     })
 }
 
-/// Use the existing paragraph typesetter in each half. A page with
-/// tables, figures or a separate writing axis needs the full measure.
+/// Choose the measure once per spine item. Unsupported content on one
+/// plate must not turn off facing pages for the rest of the publication.
 pub(super) fn facing(
     doc: &Document,
     metrics: &kobo_ui::DisplayMetrics,
     area: kobo_ui::ProseArea,
-) -> bool {
-    let Some(policy) = doc.reflow_spread else {
-        return false;
+) -> Vec<bool> {
+    let Some(default) = doc.reflow_spread else {
+        return Vec::new();
     };
-    policy.enabled(metrics.width > metrics.height)
-        && (policy != kobo_doc::epub::SpreadPolicy::Auto
+    let landscape = metrics.width > metrics.height;
+    let mut flags = vec![false; doc.blocks.len()];
+    let mut start = 0;
+    let mut prose = false;
+    for end in doc
+        .spine_policies
+        .keys()
+        .copied()
+        .filter(|&i| i > 0 && i < doc.blocks.len())
+        .chain(std::iter::once(doc.blocks.len()))
+    {
+        let policy = doc.spine_policies.get(&start).copied().unwrap_or(default);
+        let fixed = doc.spreads.get(&start);
+        let enabled =
+            policy.enabled(landscape) && doc.spine_sides.get(&start) != Some(&PageSide::Center);
+        let fits = policy != kobo_doc::epub::SpreadPolicy::Auto
             || area.width >= metrics.tenth_mm(1000)
-            || !doc.spine_sides.is_empty())
-        && doc.blocks.iter().any(|b| b.text().is_some())
-        && doc.blocks.iter().enumerate().all(|(i, b)| {
-            doc.spreads.contains_key(&i) || {
-                matches!(
-                    b,
-                    Block::Paragraph(_) | Block::Heading { .. } | Block::Break
-                )
-            }
-        })
-        && doc.rich.values().all(|r| {
-            r.style.vertical.is_none()
-                && r.style.readings.is_empty()
-                && !r.style.contents_entry
-                && !r.style.small_print
-        })
+            || !doc.spine_sides.is_empty();
+        if enabled
+            && (fixed.is_some()
+                || fits
+                    && (start..end).all(|i| {
+                        matches!(
+                            doc.blocks[i],
+                            Block::Paragraph(_) | Block::Heading { .. } | Block::Break
+                        ) && doc.rich.get(&i).is_none_or(|r| {
+                            r.style.vertical.is_none()
+                                && r.style.readings.is_empty()
+                                && !r.style.contents_entry
+                                && !r.style.small_print
+                        })
+                    }))
+        {
+            flags[start..end].fill(true);
+            prose |= fixed.is_none();
+        }
+        start = end;
+    }
+    // A fixed-only publication already has precomputed leaf pairs.
+    if prose {
+        flags
+    } else {
+        Vec::new()
+    }
+}
+
+impl super::Batch {
+    pub(super) fn paired(&self, at: usize) -> bool {
+        self.facing
+            .as_ref()
+            .and_then(|flags| flags.get(at))
+            .copied()
+            .unwrap_or(false)
+    }
 }
 
 /// Hold a trailing leaf until its partner is known. Incremental layout
@@ -120,6 +157,13 @@ pub(super) fn bind(batch: &mut super::Batch, first: usize, doc: &Document) {
     for mut leaf in batch.pages.split_off(first) {
         let Some(start) = leaf.first() else { continue };
         let at = index_of(start.block);
+        if !batch.paired(at) {
+            if !waiting.is_empty() {
+                batch.pages.push(std::mem::take(&mut waiting));
+            }
+            batch.pages.push(leaf);
+            continue;
+        }
         let specified = doc
             .spine_sides
             .get(&at)
@@ -363,6 +407,63 @@ mod tests {
             );
             assert!(pair(&leaves(rtl, SpreadPolicy::Both), 2, false));
         }
+    }
+
+    #[test]
+    fn mixed_layout_only_suppresses_the_requested_spine_item() {
+        let mut doc = Document {
+            is_epub: true,
+            reflow_spread: Some(SpreadPolicy::Both),
+            ..Document::default()
+        };
+        for i in 0..7 {
+            if i > 0 {
+                doc.blocks.push(Block::Break);
+            }
+            let at = doc.blocks.len();
+            let policy = if i == 2 {
+                SpreadPolicy::None
+            } else {
+                SpreadPolicy::Both
+            };
+            doc.spine_policies.insert(at, policy);
+            let side = match i {
+                0 | 3 | 5 => PageSide::Left,
+                4 => PageSide::Center,
+                _ => PageSide::Right,
+            };
+            doc.spine_sides.insert(at, side);
+            if i == 1 || i == 5 {
+                doc.spreads.insert(at, Spread { policy, side });
+                doc.blocks.push(Block::Picture {
+                    name: format!("epub-fixed:{at}"),
+                    alt: String::new(),
+                    illustration: true,
+                });
+            } else {
+                doc.blocks.push(Block::Paragraph(format!("Passage {i}")));
+            }
+        }
+        let reader = Reader::open(doc, Memory::default(), &CLARA_BW_METRICS);
+        let pages = reader
+            .pages
+            .iter()
+            .map(|page| {
+                page.iter()
+                    .map(|p| (p.block, p.right_leaf))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pages,
+            [
+                vec![(0, Some(false)), (2, Some(true))],
+                vec![(4, None)],
+                vec![(6, Some(false))],
+                vec![(8, None)],
+                vec![(10, Some(false)), (12, Some(true))],
+            ]
+        );
     }
 
     #[test]

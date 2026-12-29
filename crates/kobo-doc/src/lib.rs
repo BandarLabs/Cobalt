@@ -460,6 +460,14 @@ pub enum Hyphens {
     None,
 }
 
+/// The first and last base markers survive whitespace folding and inline styling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RubyAnchor {
+    pub first: u16,
+    pub last: u16,
+    pub under: bool,
+}
+
 /// Safe publisher styling that affects one reflowable block.
 // Four independent facts about a block, any of which may be true with any
 // other: where the page breaks round it, and how it is set.
@@ -471,6 +479,7 @@ pub struct BlockStyle {
     pub upright: bool,
     pub ruby_under: bool,
     pub readings: Vec<String>,
+    pub ruby_anchors: Vec<RubyAnchor>,
     /// The language named by a fenced code block.
     pub code_language: Option<String>,
     /// Closest language tag, falling back to publication metadata.
@@ -516,6 +525,7 @@ impl Default for BlockStyle {
             upright: false,
             ruby_under: false,
             readings: Vec::new(),
+            ruby_anchors: Vec::new(),
             alignment: TextAlignment::Start,
             language: None,
             right_to_left: None,
@@ -606,6 +616,8 @@ pub struct Document {
     pub spreads: BTreeMap<usize, epub::Spread>,
     /// The default when a continuous prose book can use facing columns.
     pub reflow_spread: Option<epub::SpreadPolicy>,
+    /// Effective policy at each spine boundary, including item overrides.
+    pub spine_policies: BTreeMap<usize, epub::SpreadPolicy>,
     /// Explicit placement at an item boundary, before pagination.
     pub spine_sides: BTreeMap<usize, epub::PageSide>,
     /// Reflowable EPUB pages use book margins and default to justified prose.

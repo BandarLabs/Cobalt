@@ -590,8 +590,7 @@ pub(crate) struct BlockScope {
 #[allow(clippy::struct_excessive_bools)]
 struct State {
     counters: counters::Counters,
-    ruby_from: Option<usize>,
-    readings: Vec<String>,
+    ruby: ruby::Annotations,
     builder: Builder,
     text: String,
     spans: Vec<InlineSpan>,
@@ -847,8 +846,7 @@ impl State {
     fn new(stylesheet: Rc<StyleSheet>, allowance: Allowance) -> Self {
         Self {
             counters: counters::Counters::default(),
-            ruby_from: None,
-            readings: Vec::new(),
+            ruby: ruby::Annotations::default(),
             builder: Builder::keeping_line_breaks(),
             equation: None,
             formulae: BTreeMap::new(),
@@ -950,7 +948,7 @@ impl State {
         // stayed behind when the body was lifted out, the runs stopped
         // spelling out the paragraph, and the paragraph lost every emphasis
         // and every typeset formula it had.
-        let begins_a_note = self.ruby_from == Some(self.spans.len())
+        let begins_a_note = self.ruby.starts(self.spans.len())
             || self
                 .note
                 .as_ref()
@@ -1067,36 +1065,9 @@ impl State {
                 skip_element(rest, name)
             });
         }
-        if epub && name == "ruby" {
-            self.ruby_from = (!closing).then_some(self.spans.len());
-            return Some(rest);
-        }
-        // Bind each rt to the preceding group of bases. Leave the source
-        // text and its offsets alone for links, search and selection.
-        if epub && name == "rt" && !closing && !tag.ends_with('/') {
-            if let Some(from) = self.ruby_from {
-                let after = skip_element(rest, name);
-                let taken = &rest[..rest.len() - after.len()];
-                if let Some((body, _)) = taken.rsplit_once("</") {
-                    let words: String = body
-                        .split('<')
-                        .map(|part| part.split_once('>').map_or(part, |(_, t)| t))
-                        .collect();
-                    let words = decode_entities(words.trim());
-                    if from < self.spans.len()
-                        && !words.is_empty()
-                        && words.len() <= 256
-                        && self.readings.len() < 512
-                    {
-                        let key = u16::try_from(self.readings.len()).ok();
-                        for base in &mut self.spans[from..] {
-                            base.style.ruby = key;
-                        }
-                        self.readings.push(words);
-                        self.ruby_from = Some(self.spans.len());
-                        return Some(after);
-                    }
-                }
+        if epub && matches!(name, "ruby" | "rb" | "rt" | "rtc") {
+            if let Some(after) = self.annotation(name, tag, rest) {
+                return Some(after);
             }
         }
         // Plain HTML and unsupported ruby structures keep their fallback.
@@ -2114,8 +2085,9 @@ impl State {
         let text = std::mem::take(&mut self.text);
         let spans = normalise_spans(std::mem::take(&mut self.spans));
         let mut style = self.block_style.clone();
-        style.readings = std::mem::take(&mut self.readings);
-        self.ruby_from = None;
+        let ruby = std::mem::take(&mut self.ruby);
+        style.readings = ruby.readings;
+        style.ruby_anchors = ruby.anchors;
         // Both are taken, whichever is set: a mark left standing would be
         // read as belonging to the next block.
         let said_small = std::mem::take(&mut self.said_small);
@@ -2692,6 +2664,7 @@ impl StyleSheet {
 }
 
 mod counters;
+mod ruby;
 
 /// Evaluate the device capabilities known at import time.
 pub(crate) fn screen_media(media: &str) -> bool {
@@ -5034,6 +5007,32 @@ mod fixed_pitch_tests {
             titles,
             ["Part 01 · East", "Part 02 · West", "Part 01 · North"]
         );
+    }
+
+    #[test]
+    fn ruby_containers_pair_each_base_and_span_both_sides() {
+        let styles = super::BookStyles::complete(".meaning {ruby-position:under}");
+        let (doc, _) = super::parse_styled(
+            r#"<p><ruby><rb>東</rb><rb>京</rb><rtc><rt>とう</rt><rt>きょう</rt></rtc><rtc class="meaning"><rt rbspan="2">Tokyo</rt></rtc></ruby>駅</p>
+            <p><ruby><ruby>日<rt>に</rt>本<rt>ほん</rt></ruby><rt>Japan</rt></ruby></p>"#,
+            &styles,
+            super::Allowance::whole(),
+        );
+        assert_eq!(doc.blocks[0].text(), Some("東京駅"));
+        let style = &doc.rich[&0].style;
+        assert_eq!(style.readings, ["とう", "きょう", "Tokyo"]);
+        assert_eq!(
+            style
+                .ruby_anchors
+                .iter()
+                .map(|a| (a.first, a.last, a.under))
+                .collect::<Vec<_>>(),
+            [(0, 0, false), (1, 1, false), (0, 1, true)]
+        );
+        assert_eq!(doc.blocks[1].text(), Some("日本"));
+        let nested = &doc.rich[&1].style;
+        assert_eq!(nested.readings, ["に", "ほん", "Japan"]);
+        assert!(nested.ruby_anchors[0].under && !nested.ruby_anchors[2].under);
     }
 
     #[test]

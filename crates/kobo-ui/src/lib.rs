@@ -14423,6 +14423,17 @@ pub trait Typesetter: Send + Sync {
         });
     }
 
+    /// Paint a publisher's vertical alternate relative to the em square.
+    /// Return false to use the reading system's orientation fallback.
+    fn draw_vertical(
+        &self,
+        _character: char,
+        _size: FontSize,
+        _plot: &mut dyn FnMut(i32, i32, u8),
+    ) -> bool {
+        false
+    }
+
     /// Whether this face can actually draw `character`.
     ///
     /// The default is `true`, meaning "cannot tell": a typesetter that does not

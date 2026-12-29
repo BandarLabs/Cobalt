@@ -167,11 +167,7 @@ fn rename_formulae(
 /// the `<title>` of chapter four is "Chapter Four".
 fn name_the_book(builder: &mut Builder, package: &Package) {
     builder.document.is_epub = true;
-    if package.spread_overrides.is_empty()
-        && !package.sides.values().any(|side| *side == PageSide::Center)
-    {
-        builder.document.reflow_spread = Some(package.spread);
-    }
+    builder.document.reflow_spread = Some(package.spread);
     builder.document.right_to_left = package.rtl;
     builder.document.subtitle.clone_from(&package.subtitle);
     if let Some(title) = &package.title {
@@ -1740,6 +1736,12 @@ impl Package {
         index: usize,
         side: PageSide,
     ) -> PageSide {
+        let policy = self
+            .spread_overrides
+            .get(&index)
+            .copied()
+            .unwrap_or(self.spread);
+        doc.spine_policies.insert(start, policy);
         if let Some(side) = self.sides.get(&index) {
             doc.spine_sides.insert(start, *side);
         }
@@ -1747,11 +1749,6 @@ impl Package {
         {
             return self.recto();
         }
-        let policy = self
-            .spread_overrides
-            .get(&index)
-            .copied()
-            .unwrap_or(self.spread);
         let side = self.sides.get(&index).copied().unwrap_or(side);
         doc.spreads.insert(start, Spread { policy, side });
         match side {
@@ -2917,6 +2914,35 @@ mod tests {
         assert!(svg.contains("font-size:20px"));
         assert!(svg.contains("letter-spacing:2px"));
         assert!(!svg.contains("<style") && !svg.contains("<filter"));
+    }
+
+    #[test]
+    fn fixed_position_resolves_insets_padding_and_stacking_before_paint() {
+        let package = opf(
+            r#"<itemref idref="one" properties="rendition:layout-pre-paginated"/>"#,
+            r#"<item id="one" media-type="application/xhtml+xml" href="one.xhtml"/>"#,
+        );
+        let bytes=archive(&[
+            ("META-INF/container.xml",CONTAINER_XML.as_bytes()),("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/one.xhtml",br#"<meta name="viewport" content="width=400,height=600"/>
+            <body><div style="position:absolute; top:calc(10vh + 10px); left:10vw; right:10%; height:120px; padding:10px; box-sizing:border-box; z-index:2; background-color:silver; transform:rotate(5deg)">
+            <p style="position:absolute; inset-inline-start:10%; inset-block-start:1em; font-size:20px">Front</p></div>
+            <div style="position:absolute;inset:10% 5%;background-color:white">Back</div></body>"#),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        let svg = std::str::from_utf8(&doc.images["epub-fixed:0"]).unwrap();
+        assert!(
+            svg.contains(r#"x="40" y="70" width="320" height="120""#),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r#"x="80" y="120""#) && svg.contains("rotate(5)"),
+            "{svg}"
+        );
+        assert!(
+            svg.find(">Back<").unwrap() < svg.find(">Front<").unwrap(),
+            "{svg}"
+        );
     }
 
     #[test]

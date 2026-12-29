@@ -36,6 +36,7 @@ pub struct Ruby {
     pub start: usize,
     pub end: usize,
     pub reading: String,
+    pub under: bool,
 }
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -44,6 +45,7 @@ pub struct Format {
     pub upright: bool,
     pub under: bool,
     pub lane: bool,
+    pub duplex: bool,
     pub heading: bool,
     pub leading: u16,
     pub ruby: Vec<Ruby>,
@@ -55,7 +57,7 @@ struct Unit<'a> {
     end: usize,
     advance: i32,
     base: i32,
-    note: Option<&'a str>,
+    notes: &'a [Ruby],
 }
 struct Line<'a> {
     cells: Vec<Unit<'a>>,
@@ -76,12 +78,20 @@ impl Format {
         let size = self.size();
         let em = size.em_in(face).clamp(1, 512);
         let minimum = if self.lane {
-            em + FontSize::Caption.em_in(face).clamp(1, 512)
+            em + (1 + i32::from(self.duplex)) * FontSize::Caption.em_in(face).clamp(1, 512)
         } else {
             em
         };
         let leading = i32::from(self.leading).clamp(145, 300);
-        minimum.max(em * leading / 100)
+        (minimum + self.gutter(face)).max(em * leading / 100)
+    }
+
+    fn gutter(&self, face: Face) -> i32 {
+        if self.duplex {
+            self.size().em_in(face).clamp(1, 512) / 4
+        } else {
+            0
+        }
     }
 
     fn sideways(&self, s: &str) -> bool {
@@ -111,13 +121,13 @@ impl Format {
         let mut cells: Vec<Unit<'_>> = Vec::new();
         let mut length = 0i32;
         let mut skip = 0;
-        let mut notes = self.ruby.iter().peekable();
+        let mut notes = self.ruby.as_slice();
         for (at, g) in text.grapheme_indices(true) {
             if at < skip {
                 continue;
             }
-            while notes.peek().is_some_and(|r| r.start < at) {
-                notes.next();
+            while notes.first().is_some_and(|r| r.start < at) {
+                notes = &notes[1..];
             }
             let style = rich_run_at(at, text.len(), spans).1;
             let mut unit = Unit {
@@ -125,21 +135,33 @@ impl Format {
                 end: at + g.len(),
                 advance: 0,
                 base: self.advance(g, face, style, self.size()),
-                note: None,
+                notes: &[],
             };
-            if let Some(r) = notes.next_if(|r| r.start == at) {
-                if let Some(group) = text.get(at..r.end) {
+            if let Some(r) = notes.first().filter(|r| r.start == at) {
+                let mut end = r.end;
+                let mut count = 1;
+                while let Some(other) = notes.get(count).filter(|n| n.start < end) {
+                    end = end.max(other.end);
+                    count += 1;
+                }
+                let (group_notes, rest) = notes.split_at(count);
+                notes = rest;
+                if let Some(group) = text.get(at..end) {
                     let base = group.graphemes(true).fold(0i32, |n, c| {
                         n.saturating_add(self.advance(c, face, style, self.size()))
                     });
-                    let note = r.reading.graphemes(true).fold(0i32, |n, c| {
-                        n.saturating_add(self.advance(c, face, style, FontSize::Caption))
-                    });
+                    let mut widths = [0i32; 2];
+                    for note in group_notes {
+                        let width = &mut widths[usize::from(note.under)];
+                        *width = note.reading.graphemes(true).fold(*width, |n, c| {
+                            n.saturating_add(self.advance(c, face, style, FontSize::Caption))
+                        });
+                    }
                     if base <= extent {
-                        unit.end = r.end;
+                        unit.end = end;
                         unit.base = base;
-                        unit.advance = note.min(extent);
-                        unit.note = Some(&r.reading);
+                        unit.advance = widths[0].max(widths[1]).min(extent);
+                        unit.notes = group_notes;
                     }
                 }
             }
@@ -264,7 +286,10 @@ impl Format {
                 Axis::Lr => rect.x + step,
                 _ => rect.y + step,
             };
-            let before = vertical == self.under;
+            let before = self.duplex || vertical == self.under;
+            let gap = self.gutter(face);
+            let cross = cross + gap / 2;
+            let body = pitch - lane * (1 + i32::from(self.duplex)) - gap;
             let across = cross + if before { lane } else { 0 };
             let mut along = first
                 + match presentation.alignment {
@@ -275,28 +300,56 @@ impl Format {
                 .max(0);
             for u in line.cells {
                 let style = rich_run_at(u.start, text.len(), spans).1;
-                let mut pos = along + (u.advance - u.base) / 2;
-                for (rel, c) in text[u.start..u.end].grapheme_indices(true) {
+                let base = &text[u.start..u.end];
+                let count = if u.notes.len() > 1 {
+                    i32::try_from(base.graphemes(true).count())
+                        .unwrap_or(1)
+                        .max(1)
+                } else {
+                    1
+                };
+                let gap = (u.advance - u.base) / count;
+                let mut pos = along + gap / 2;
+                for (rel, c) in base.grapheme_indices(true) {
                     let n = self.advance(c, face, style, self.size());
                     let start = u.start + rel;
                     emit(
                         c,
-                        slot(vertical, pos, across, n, pitch - lane),
+                        slot(vertical, pos, across, n, body),
                         style,
                         self.size(),
                         Some((start, start + c.len())),
                     );
-                    pos += n;
+                    pos += n + gap;
                 }
-                if let Some(note) = u.note {
+                for reading in u.notes {
+                    let annotation = &reading.reading;
+                    let cells = i32::try_from(base.chars().count()).unwrap_or(1).max(1);
+                    let boundary = |at| {
+                        let n = i32::try_from(text[u.start..at].chars().count()).unwrap_or(0);
+                        along + u.advance.saturating_mul(n) / cells
+                    };
+                    let start = boundary(reading.start);
+                    let room = boundary(reading.end) - start;
                     let size = FontSize::Caption;
-                    let count = i32::try_from(note.graphemes(true).count())
-                        .unwrap_or(1)
+                    let natural = annotation
+                        .graphemes(true)
+                        .fold(0i32, |total, c| {
+                            total.saturating_add(self.advance(c, face, style, size))
+                        })
                         .max(1);
-                    let advance = (u.advance / count).min(size.em_in(face)).max(1);
-                    let mut pos = along + (u.advance - count * advance) / 2;
-                    let cross = if before { cross } else { across + pitch - lane };
-                    for c in note.graphemes(true) {
+                    let mut pos = start + (room - natural).max(0) / 2;
+                    let cross = if vertical == reading.under {
+                        cross
+                    } else {
+                        across + body
+                    };
+                    for c in annotation.graphemes(true) {
+                        let advance = self
+                            .advance(c, face, style, size)
+                            .saturating_mul(room.min(natural))
+                            .div_euclid(natural)
+                            .max(1);
                         emit(
                             c,
                             slot(vertical, pos, cross, advance, lane),
@@ -424,6 +477,84 @@ pub(super) fn layout(
     rect.height
 }
 
+/// Keep the underlying character in the book and in copied text. Only the
+/// raster sees a vertical presentation form when a publisher has no alternate.
+fn vertical_form(c: &str) -> Option<char> {
+    let ch = c.chars().next()?;
+    if c.len() != ch.len_utf8() {
+        return None;
+    }
+    let i = "，、。．：；！？…—（）｛｝〔〕【】《》〈〉「」『』［］"
+        .chars()
+        .position(|x| x == ch)?;
+    "︐︑︒︒︓︔︕︖︙︱︵︶︷︸︹︺︻︼︽︾︿﹀﹁﹂﹃﹄﹇﹈"
+        .chars()
+        .nth(i)
+}
+
+fn alternate(
+    surface: &mut Surface,
+    cell: Rect,
+    clip: Rect,
+    c: &str,
+    size: FontSize,
+    face: Face,
+    style: TextPresentation,
+) -> bool {
+    let Some(ch) = c.chars().next().filter(|ch| ch.len_utf8() == c.len()) else {
+        return false;
+    };
+    let em = size.em_in(face);
+    let x = cell.x + (cell.width - em) / 2;
+    let y = cell.y + (cell.height - em) / 2;
+    let mut draw = || {
+        super::with_typesetter(face, |t| {
+            t.draw_vertical(ch, size, &mut |dx, dy, a| {
+                if clip.contains(x + dx, y + dy) {
+                    surface.blend(x + dx, y + dy, tone::INK, a);
+                }
+            })
+        })
+        .unwrap_or(false)
+    };
+
+    if match style.book_font {
+        Some(font) => super::with_reading_font(Some(font), &mut draw),
+        None => draw(),
+    } {
+        return true;
+    }
+    let Some(form) = vertical_form(c) else {
+        return false;
+    };
+    super::with_reading_font(None, || {
+        if !super::with_typesetter(face, |t| t.has_glyph(form, face)).unwrap_or(false) {
+            return false;
+        }
+        let height = size.line_height_in(face);
+        let rect = Rect {
+            x,
+            y: cell.y + (cell.height - height) / 2,
+            width: em,
+            height,
+        };
+        draw_rich_text(
+            surface,
+            form.encode_utf8(&mut [0; 4]),
+            rect,
+            size,
+            face,
+            TextPresentation {
+                book_font: None,
+                ..style
+            },
+            tone::INK,
+            clip,
+        );
+        true
+    })
+}
+
 pub(super) fn paint(
     screen: &Screen,
     node: &LayoutNode,
@@ -446,6 +577,9 @@ pub(super) fn paint(
         };
         if style.highlighted {
             fill_clipped(surface, cell, 200, clip);
+        }
+        if format.axis.vertical() && alternate(surface, cell, clip, c, size, face, style) {
+            return;
         }
         let width = measure_run_in(c, size, face, style).clamp(1, 512);
         // Align the raster with the metrics of the face that will draw
