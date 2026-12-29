@@ -97,7 +97,7 @@ pub(super) struct Sheet {
     width: u16,
     height: u16,
     ink: [u16; 4],
-    blank: bool,
+    printed_rows: Option<[u16; 2]>,
     gutter: u16,
 }
 
@@ -158,11 +158,17 @@ impl Sheet {
                 gutter = u16::try_from(u32::from(x) * u32::from(UNIT) / u32::from(width)).ok()?;
             }
         }
+        // Width may spend the trim padding to avoid an extra turn, but
+        // leave at least one proof pixel on each side of the print.
+        let spare = |rows: u16| {
+            u16::try_from(u32::from(rows.saturating_sub(1)) * u32::from(UNIT) / u32::from(height))
+                .unwrap_or(0)
+        };
         Some(Self {
             width,
             height,
             ink,
-            blank: right == 0,
+            printed_rows: (right != 0).then(|| [spare(top), UNIT - spare(height - bottom)]),
             gutter,
         })
     }
@@ -194,18 +200,17 @@ impl Sheet {
         let mut travel = bottom - top - window;
         let mut start = top;
         if place.view == View::Width && !place.trim {
-            if self.blank {
+            let Some([first, last]) = self.printed_rows else {
                 return Part::PAGE;
-            }
+            };
             // Keep the requested scale and the full horizontal span. Only
             // give up blank vertical space if doing so saves a whole turn.
             // Prefer keeping the top edge, shifting down for a low footer.
-            let [_, first, _, last] = self.ink;
             let needed = (last - first).saturating_sub(window);
             let turns = needed.div_ceil(stride);
             if turns < travel.div_ceil(stride) {
                 travel = turns * stride;
-                start = last.saturating_sub(window + travel);
+                start = self.ink[3].saturating_sub(window + travel).min(first);
             }
         }
         let rows = 1 + travel.div_ceil(stride);
@@ -305,6 +310,21 @@ mod tests {
             ..Place::restore((0, 0))
         };
         assert_eq!(sheet.part(trimmed, (100, 135)).edges[3], UNIT);
+    }
+
+    #[test]
+    fn width_does_not_add_a_turn_for_padding_around_faint_print() {
+        let mut pixels = vec![255; 272 * 384];
+        pixels[10 * 272] = 253;
+        pixels[357 * 272] = 0;
+        let sheet = Sheet::measure(272, 384, &pixels).unwrap();
+        let width = Place {
+            view: View::Width,
+            ..Place::restore((0, 0))
+        };
+        let part = sheet.part(width, (1072, 1448));
+        assert_eq!(part.count, 1);
+        assert!(part.edges[1] <= 260 && part.edges[3] >= 9323);
     }
 
     #[test]
