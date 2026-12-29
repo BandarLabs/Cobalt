@@ -132,7 +132,11 @@ fn each_side(path: &Path, mut side: impl FnMut([f64; 2], [f64; 2])) {
     for s in path.segments() {
         match s {
             PathSegment::MoveTo(p) => {
-                curve(&[last, first], last);
+                // One that is closed, or none yet, has no side to add. The
+                // corner of everything would be on it.
+                if last != first {
+                    curve(&[last, first], last);
+                }
                 first = at(p);
                 last = first;
                 continue;
@@ -148,7 +152,9 @@ fn each_side(path: &Path, mut side: impl FnMut([f64; 2], [f64; 2])) {
         }
         last = end_of(s).map_or(last, at);
     }
-    curve(&[last, first], last);
+    if last != first {
+        curve(&[last, first], last);
+    }
 }
 fn far(a: [f64; 2], b: [f64; 2]) -> f64 {
     (b[0] - a[0]).hypot(b[1] - a[1])
@@ -209,6 +215,7 @@ mod tests {
             assert!(!holds(&p, FillRule::EvenOdd, outside), "{outside:?}");
         }
         let round = PathBuilder::from_circle(50.0, 50.0, 40.0).expect("a circle");
+        assert!(!holds(&round, FillRule::Winding, [0.0, 0.0]));
         assert!(holds(&round, FillRule::Winding, [50.0, 10.05]));
         assert!(!holds(&round, FillRule::Winding, [50.0, 9.95]));
     }
