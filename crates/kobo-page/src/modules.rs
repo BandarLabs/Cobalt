@@ -280,6 +280,19 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
             request.rank = Rank::Later;
             request.headers.push(("Accept".into(), "*/*".into()));
             request.across("");
+            #[cfg(feature = "offline")]
+            if crate::workers::is_service(vm) {
+                // What it has had before is there without the network.
+                if crate::workers::has_module(vm, &key.0) {
+                    let job = vec![vm.new_str(&key.0), Value::from_u32(key.1 as u32)];
+                    let job = vm.new_array(job);
+                    crate::task::queue(vm, from_kept, job.into());
+                    modules(vm).map.insert(key.clone(), Entry::Fetching);
+                    graph(vm, g).waiting.insert(key);
+                    return;
+                }
+                request.credentials = false;
+            }
             request.dest = match key.1 {
                 Type::JavaScript => "script",
                 Type::Css => "style",
@@ -298,6 +311,17 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
             graph(vm, g).waiting.insert(key);
         }
     }
+}
+/// A module that a service worker was installed with, as if it had just come.
+#[cfg(feature = "offline")]
+fn from_kept(vm: &mut Vm, job: Value) -> Res<()> {
+    let job = vm.collect(job)?;
+    let url = vm.to_text(job[0])?.to_string();
+    let kinds = [Type::JavaScript, Type::Json, Type::Css, Type::Text];
+    let kind = vm.to_uint32(job[1])? as usize;
+    let kind = *kinds.get(kind).unwrap_or(&Type::JavaScript);
+    let got = crate::workers::kept_module(vm, &url).ok_or_else(|| "it is gone".to_string());
+    arrived(vm, (url, kind), got)
 }
 /// Whether the page's rules let a module be imported. `of_worker` says that it
 /// is the script of a worker that wants to have it before it runs.
@@ -338,6 +362,11 @@ pub fn arrived(vm: &mut Vm, key: Key, mut got: Result<(Head, Vec<u8>), String>) 
     let all = modules(vm);
     let given = all.sums.remove(&key);
     let sums = given.or_else(|| all.import_map.integrity.get(&key.0).cloned());
+    #[cfg(feature = "offline")]
+    let kept = match crate::workers::is_service(vm) {
+        true => got.as_ref().ok().cloned(),
+        false => None,
+    };
     let mut cut = Ok(());
     let entry = match got {
         Ok((head, body)) => {
@@ -369,6 +398,10 @@ pub fn arrived(vm: &mut Vm, key: Key, mut got: Result<(Head, Vec<u8>), String>) 
         }
         Err(_) => None,
     };
+    #[cfg(feature = "offline")]
+    if let (Some(Entry::Ready(_)), Some((head, text))) = (&entry, kept) {
+        crate::workers::keep_module(vm, &key.0, &head, &text);
+    }
     let failed = entry.is_none();
     let wrong = matches!(entry, Some(Entry::Wrong(_)));
     let all = modules(vm);
@@ -519,6 +552,11 @@ fn link(vm: &mut Vm, m: ModuleId) -> Result<ModuleId, Value> {
 /// Set as the engine's `on_import`.
 pub fn on_import(vm: &mut Vm, import: Import) -> Res<()> {
     let wish = |vm: &mut Vm| {
+        // All that it consists of has to be known when it is installed.
+        #[cfg(feature = "offline")]
+        if crate::workers::is_service(vm) {
+            return Err(vm.type_error("A service worker cannot import anything while it runs"));
+        }
         if let Some((key, _)) = import.attributes.iter().find(|a| a.0 != "type") {
             return Err(vm.type_error(&format!("Import attribute '{key}' is not supported")));
         }

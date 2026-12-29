@@ -56,6 +56,9 @@ struct Under {
     left: usize,
     /// One of them is another now.
     changed: bool,
+    /// What has come of them, which a new worker need not ask for again.
+    files: Vec<Import>,
+    missing: Vec<String>,
     /// The worker that is being tried.
     version: Option<u32>,
     settled: bool,
@@ -92,10 +95,17 @@ pub fn add(vm: &mut Vm, key: &str, scope: &str, job: Job) {
     let p = page(vm);
     p.charge(300);
     let all = registry(p);
-    let there = all.queues.iter_mut().find(|q| q.key == key && q.scope == scope);
+    let there = all
+        .queues
+        .iter_mut()
+        .find(|q| q.key == key && q.scope == scope);
     if let Some(q) = there {
         let is_settled = q.jobs.len() == 1 && q.under.settled;
-        match q.jobs.back_mut().filter(|j| j.kind == job.kind && !is_settled) {
+        match q
+            .jobs
+            .back_mut()
+            .filter(|j| j.kind == job.kind && !is_settled)
+        {
             Some(last) => last.waiting.extend(job.waiting),
             None => q.jobs.push_back(job),
         }
@@ -160,7 +170,9 @@ fn run(vm: &mut Vm, id: Value) -> Res<()> {
         Kind::Register { url, module, via } => register(vm, id, (key, scope), (url, module, via)),
         Kind::Update => {
             let all = registry(page(vm));
-            let at = all.at(&key, &scope).and_then(|r| Some((r.newest()?, r.via)));
+            let at = all
+                .at(&key, &scope)
+                .and_then(|r| Some((r.newest()?, r.via)));
             let newest = at.and_then(|(v, via)| {
                 let v = all.see(v)?;
                 Some((v.url.clone(), v.module, via))
@@ -197,7 +209,12 @@ fn register(
         }
     } else {
         if all.all.iter().filter(|r| r.key == key).count() >= MOST {
-            return fail(vm, id, "QuotaExceededError", "The site has too many workers.");
+            return fail(
+                vm,
+                id,
+                "QuotaExceededError",
+                "The site has too many workers.",
+            );
         }
         let of = all.next();
         all.all.push(Registration {
@@ -230,6 +247,7 @@ fn ask(vm: &mut Vm, id: u32, url: &str, file: Option<usize>) {
     let Some(q) = queue(page(vm), id) else { return };
     let from = q.jobs.front().map_or(String::new(), |j| j.from.clone());
     let (key, via, own) = (q.key.clone(), q.under.via, q.under.url.clone());
+    let is_module = q.under.module;
     let mut request = Request::get(url);
     request.rank = Rank::Later;
     match file {
@@ -242,10 +260,16 @@ fn ask(vm: &mut Vm, id: u32, url: &str, file: Option<usize>) {
             request.headers.push(header);
             request.follow = false;
             request.told = from;
+            // Modules are fetched without anybody being known.
+            request.credentials &= !is_module;
         }
         Some(_) => {
             request.dest = "script";
             request.told = own;
+            if is_module {
+                request.across("");
+                request.credentials = false;
+            }
         }
     }
     let is_kept = match file {
@@ -354,7 +378,14 @@ fn own_came(vm: &mut Vm, id: u32, got: Got) {
     let (url, module) = (q.under.url.clone(), q.under.module);
     let got = match check(&url, &scope, got) {
         Ok(got) => got,
-        Err((name, why)) => return fail(vm, id, name, &why),
+        Err((name, why)) => {
+            let is_update = { queue(page(vm), id) }
+                .and_then(|q| q.jobs.front())
+                .is_some_and(|j| j.kind == Kind::Update);
+            // The page has done nothing wrong that only wants a newer one.
+            let name = if is_update { "TypeError" } else { name };
+            return fail(vm, id, name, &why);
+        }
     };
     let all = registry(page(vm));
     let Some(newest) = all.at(&key, &scope).map(|r| r.newest()) else {
@@ -384,17 +415,34 @@ fn file_came(vm: &mut Vm, id: u32, at: usize, got: Got) {
     let (key, scope) = (q.key.clone(), q.scope.clone());
     let newest = registry(page(vm)).at(&key, &scope).and_then(|r| r.newest());
     let old = newest.and_then(|v| registry::script(vm, v));
-    // One that cannot be had now is no reason to take away a worker that has it.
-    let is_other = match (got, old.as_ref().and_then(|s| s.files.get(at))) {
-        (Ok((head, body)), Some(f)) => {
-            let fine = (200..300).contains(&head.status) && crate::script::is_script_file(&head);
-            let (text, _) = encoding_rs::UTF_8.decode_with_bom_removal(&body);
-            fine && *text != *f.text
-        }
-        _ => false,
+    let Some(old) = old.as_ref().and_then(|s| s.files.get(at)) else {
+        return fail(vm, id, "TypeError", "It was unregistered meanwhile.");
     };
+    let is_kind =
+        |h: &Head| crate::script::is_script_file(h) || h.kind().as_ref() == Some(&old.kind);
+    let good = got
+        .ok()
+        .filter(|(h, _)| (200..300).contains(&h.status) && is_kind(h));
+    let new = good.map(|(head, body)| {
+        let (text, _) = encoding_rs::UTF_8.decode_with_bom_removal(&body);
+        Import {
+            kind: head.kind().unwrap_or_default(),
+            muted: old.muted || crate::url::origin(&head.url) != crate::url::origin(&old.from),
+            from: head.url,
+            text: text.into(),
+            url: old.url.clone(),
+        }
+    });
     let Some(q) = queue(page(vm), id) else { return };
-    q.under.changed |= is_other;
+    match new {
+        Some(f) => {
+            q.under.changed |= f.text != old.text;
+            q.under.files.push(f);
+        }
+        // One that cannot be had now is no reason to take away a worker that
+        // has it.
+        None => q.under.missing.push(old.url.clone()),
+    }
     q.under.left = q.under.left.saturating_sub(1);
     if q.under.left > 0 {
         return;
@@ -427,6 +475,8 @@ fn try_new(vm: &mut Vm, id: u32) {
     let Some((head, body)) = q.under.got.take() else {
         return;
     };
+    let files = std::mem::take(&mut q.under.files);
+    let missing = std::mem::take(&mut q.under.missing);
     let (key, scope) = (q.key.clone(), q.scope.clone());
     let (url, module) = (q.under.url.clone(), q.under.module);
     let all = registry(page(vm));
@@ -437,7 +487,8 @@ fn try_new(vm: &mut Vm, id: u32) {
     let script = Script {
         head,
         body,
-        files: Vec::new(),
+        files,
+        missing,
     };
     let size = script.size();
     all.versions.push(Version {
@@ -463,7 +514,9 @@ fn try_new(vm: &mut Vm, id: u32) {
 pub fn start(vm: &mut Vm, version: u32) {
     let script = registry::script(vm, version);
     let all = registry(page(vm));
-    let Some(v) = all.version(version) else { return };
+    let Some(v) = all.version(version) else {
+        return;
+    };
     if v.worker.is_some() {
         return;
     }
@@ -540,8 +593,9 @@ pub fn installed(vm: &mut Vm, version: u32, mut fine: bool) {
         fine = used <= crate::idb::QUOTA;
     }
     if !fine {
-        objects::set_state(vm, version, State::Redundant);
+        // Whoever hears that it has failed does not find it any more.
         objects::set_slot(vm, of, Slot::Installing, None);
+        objects::set_state(vm, version, State::Redundant);
         drop_version(vm, version);
         let all = registry(page(vm));
         if all.get(of).is_some_and(|r| r.newest().is_none()) {
@@ -584,6 +638,7 @@ fn keep_files(vm: &mut Vm, version: u32) {
         head: old.head.clone(),
         body: old.body.clone(),
         files,
+        missing: Vec::new(),
     };
     v.size = script.size();
     v.script = Some(Rc::new(script));
@@ -596,6 +651,14 @@ fn drop_version(vm: &mut Vm, version: u32) {
         v.script = None;
         v.size = 0;
     }
+}
+/// Whether a worker has nothing to do that anybody waits for.
+pub fn is_idle(p: &mut Page, version: u32) -> bool {
+    let all = registry(p);
+    let is_ready = all
+        .see(version)
+        .is_some_and(|v| v.state >= State::Installed);
+    is_ready && !all.events.iter().any(|e| e.version == version)
 }
 pub fn end(p: &mut Page, version: u32) {
     let worker = registry(p).version(version).and_then(|v| v.worker);
@@ -695,7 +758,10 @@ fn activate(vm: &mut Vm, of: u32, old: Option<u32>, new: u32) {
 }
 pub fn activated(vm: &mut Vm, version: u32) {
     let all = registry(page(vm));
-    if all.see(version).is_none_or(|v| v.state != State::Activating) {
+    if all
+        .see(version)
+        .is_none_or(|v| v.state != State::Activating)
+    {
         return;
     }
     objects::set_state(vm, version, State::Activated);
@@ -708,7 +774,10 @@ fn unregister(vm: &mut Vm, key: &str, of: u32) {
     let Some(r) = registry(page(vm)).get(of) else {
         return;
     };
-    let workers: Vec<u32> = [r.installing, r.waiting, r.active].into_iter().flatten().collect();
+    let workers: Vec<u32> = [r.installing, r.waiting, r.active]
+        .into_iter()
+        .flatten()
+        .collect();
     // Those it still serves go on with what is here.
     for &v in &workers {
         registry::script(vm, v);
@@ -725,8 +794,8 @@ fn clear(vm: &mut Vm, of: u32) {
     for slot in registry::SLOTS {
         let v = registry(page(vm)).get(of).and_then(|r| *r.slot(slot));
         if let Some(v) = v {
-            objects::set_state(vm, v, State::Redundant);
             objects::set_slot(vm, of, slot, None);
+            objects::set_state(vm, v, State::Redundant);
             drop_version(vm, v);
         }
     }

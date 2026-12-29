@@ -69,6 +69,10 @@ pub static BROADCAST_CHANNEL: Interface = Interface {
     ],
     ..INTERFACE
 };
+#[cfg(feature = "offline")]
+pub fn is_port(vm: &mut Vm, v: Value) -> bool {
+    vm.host_data::<PortObject>(v).is_some()
+}
 
 /// A port, whichever object stands for it now.
 #[derive(Default)]

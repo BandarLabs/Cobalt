@@ -974,6 +974,10 @@ impl LivePage {
             self.heard = Some(self.now());
         }
         let Some((id, what)) = got else { return false };
+        #[cfg(feature = "offline")]
+        if crate::offline::serving::sent_on(&mut self.vm, id, &what) {
+            return true;
+        }
         let whose = wire.borrow().whose(id);
         let trip = wire.borrow_mut().went(id, &what);
         if let Some(t) = trip {

@@ -6,7 +6,7 @@
 #[cfg(feature = "offline")]
 mod served;
 #[cfg(feature = "offline")]
-pub use served::{mismatch, By, Caught, Made};
+pub use served::{leads_on, mismatch, By, Caught, Made, Next, Way};
 
 use crate::asker::Signed;
 pub use crate::cookies::Step;
@@ -704,7 +704,7 @@ impl Wire {
         // A worker hears of what the page itself asks for.
         #[cfg(feature = "offline")]
         let request = match request.into_parts() {
-            (request, None) => request,
+            (request, None, _) => request,
             _ => return,
         };
         #[cfg(not(feature = "offline"))]
@@ -748,8 +748,19 @@ impl Wire {
     pub fn start(&mut self, request: Signed) -> u64 {
         #[cfg(feature = "offline")]
         let request = match request.into_parts() {
-            (request, None) => request,
-            (request, Some(by)) => return self.start_with(request, |w, id, r| w.catch(id, r, by)),
+            (request, None, None) => request,
+            (request, by, way) => {
+                return self.start_with(request, |w, id, r| {
+                    let r = way.as_ref().map_or(r, Way::begin);
+                    if let Some(way) = way {
+                        w.sets_out(id, way);
+                    }
+                    match by {
+                        Some(by) => w.catch(id, r, by),
+                        None => Some(r),
+                    }
+                })
+            }
         };
         #[cfg(not(feature = "offline"))]
         let request = request.into_request();
@@ -798,6 +809,8 @@ impl Wire {
     }
     /// What arrives, unless it is something the page must not have.
     fn looked_at(&mut self, id: u64, what: Arrival) -> Arrival {
+        #[cfg(feature = "offline")]
+        let what = self.with_place(id, what);
         let Arrival::Head(head) = &what else {
             return what;
         };

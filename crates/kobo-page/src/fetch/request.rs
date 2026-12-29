@@ -33,11 +33,22 @@ pub struct Request {
 /// What a request is for, as a service worker is told it. One that a script
 /// makes is for nothing in particular.
 #[cfg(feature = "offline")]
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Cause {
     pub dest: &'static str,
     pub reload: bool,
     pub history: bool,
+    /// Another site leads to the page that it is for. A worker of the page's
+    /// own that hands it on changes nothing about that, so that cookies which
+    /// are for its own pages only stay where they are.
+    pub crossed: bool,
+    pub step: crate::cookies::Step,
+    /// The same goes for what servers are told of those who have a hand in it:
+    /// how near they are, and the origin that has sent a form.
+    pub site: crate::net::Site,
+    pub origin: Option<std::rc::Rc<str>>,
+    /// Nobody hands it on: it is the page itself, asked for ahead.
+    pub is_ahead: bool,
 }
 host_data!(
     Request,
@@ -279,6 +290,8 @@ pub fn read(vm: &mut Vm, input: Value, init: Value) -> Res<Request> {
                 signal: old.signal,
                 referrer: old.referrer.clone(),
                 integrity: old.integrity.clone(),
+                #[cfg(feature = "offline")]
+                cause: old.cause.clone(),
                 ..*old
             }
         }
@@ -320,7 +333,10 @@ pub fn read(vm: &mut Vm, input: Value, init: Value) -> Res<Request> {
         r.policy = "";
         #[cfg(feature = "offline")]
         {
-            (r.cause.reload, r.cause.history) = (false, false);
+            r.cause = Cause {
+                dest: r.cause.dest,
+                ..Cause::default()
+            };
         }
     }
     if let Some(text) = &init.referrer {
@@ -476,6 +492,8 @@ fn clone(vm: &mut Vm, c: &Call) -> Res<Value> {
         body: two,
         referrer: r.referrer.clone(),
         integrity: r.integrity.clone(),
+        #[cfg(feature = "offline")]
+        cause: r.cause.clone(),
         ..*r
     };
     if let Some(s) = new.body.stream {
@@ -513,5 +531,7 @@ pub fn ask(vm: &mut Vm, r: &Request) -> Ask {
         rank: Rank::Usual,
         #[cfg(feature = "offline")]
         integrity: r.integrity.clone(),
+        #[cfg(feature = "offline")]
+        cause: r.cause.clone(),
     }
 }

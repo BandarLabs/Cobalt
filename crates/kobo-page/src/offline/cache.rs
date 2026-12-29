@@ -22,19 +22,19 @@ crate::idl::plain_data!(Cache);
 pub static CACHE_STORAGE: Interface = Interface {
     name: "CacheStorage",
     methods: &[
-        op("match", 0, match_any),
-        op("has", 0, |vm, c| {
+        op("match", 1, match_any),
+        op("has", 1, |vm, c| {
             by_name(vm, c, |vm, origin, name| {
                 Ok(shelf::find(vm, origin, name).is_some().into())
             })
         }),
-        op("open", 0, |vm, c| {
+        op("open", 1, |vm, c| {
             by_name(vm, c, |vm, origin, name| {
                 let c = shelf::open(vm, origin, name.clone())?;
                 Ok(new_object(vm, &CACHE, Cache(c)).into())
             })
         }),
-        op("delete", 0, |vm, c| {
+        op("delete", 1, |vm, c| {
             by_name(vm, c, |vm, origin, name| {
                 Ok(shelf::delete(vm, origin, name).into())
             })
@@ -57,7 +57,7 @@ pub static CACHE_STORAGE: Interface = Interface {
 pub static CACHE: Interface = Interface {
     name: "Cache",
     methods: &[
-        op("match", 0, |vm, c| {
+        op("match", 1, |vm, c| {
             answered(vm, |vm| {
                 let s = this(vm, c.this)?;
                 need(vm, c, 1)?;
@@ -82,7 +82,7 @@ pub static CACHE: Interface = Interface {
                 Ok(vm.new_array(out).into())
             })
         }),
-        op("add", 0, |vm, c| {
+        op("add", 1, |vm, c| {
             promised(vm, |vm| {
                 let s = this(vm, c.this)?;
                 need(vm, c, 1)?;
@@ -90,7 +90,7 @@ pub static CACHE: Interface = Interface {
                 add(vm, s, vec![r])
             })
         }),
-        op("addAll", 0, |vm, c| {
+        op("addAll", 1, |vm, c| {
             promised(vm, |vm| {
                 let s = this(vm, c.this)?;
                 need(vm, c, 1)?;
@@ -107,14 +107,14 @@ pub static CACHE: Interface = Interface {
                 add(vm, s, list)
             })
         }),
-        op("put", 0, |vm, c| {
+        op("put", 2, |vm, c| {
             promised(vm, |vm| {
                 let s = this(vm, c.this)?;
                 need(vm, c, 2)?;
                 put(vm, c, s)
             })
         }),
-        op("delete", 0, |vm, c| {
+        op("delete", 1, |vm, c| {
             answered(vm, |vm| {
                 let s = this(vm, c.this)?;
                 need(vm, c, 1)?;
@@ -283,7 +283,7 @@ pub fn asked_of(vm: &mut Vm, o: Obj) -> Asked {
         policy: r.policy,
         integrity: r.integrity.clone(),
         keepalive: r.keepalive,
-        cause: r.cause,
+        cause: r.cause.clone(),
     };
     let headers = of::<Headers>(vm, headers).list.clone();
     Asked { headers, ..a }
@@ -313,7 +313,7 @@ pub fn request_with(vm: &mut Vm, a: &Asked, method: String, body: Body) -> Res<O
         integrity: a.integrity.clone(),
         keepalive: a.keepalive,
         signal,
-        cause: a.cause,
+        cause: a.cause.clone(),
     };
     Ok(new_object(vm, &REQUEST, r))
 }

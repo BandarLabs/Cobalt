@@ -10,7 +10,8 @@ use super::jobs::Queue;
 use super::shelf;
 use crate::asker;
 use crate::cloning::bytes::{In, Out};
-use crate::net::{By, Head, Request};
+use crate::fetch::request::Cause;
+use crate::net::{By, Head, Request, Way};
 use crate::page::{page, Page, Part};
 use crate::shell::{shell, Change, Kept};
 use crate::windows::{Origin, MAIN};
@@ -101,6 +102,8 @@ pub struct Import {
     pub url: String,
     pub from: String,
     pub muted: bool,
+    /// The type that its server gave it.
+    pub kind: String,
     pub text: Rc<str>,
 }
 /// All that a worker consists of.
@@ -108,6 +111,8 @@ pub struct Script {
     pub head: Head,
     pub body: Vec<u8>,
     pub files: Vec<Import>,
+    /// Those that could not be had when it was looked for new ones.
+    pub missing: Vec<String>,
 }
 impl Script {
     pub fn size(&self) -> usize {
@@ -150,6 +155,19 @@ pub struct Client {
     pub by: Option<u32>,
 }
 
+/// A window or worker that will be there when its page or script has come. The
+/// worker that is asked for that can send it messages already.
+#[derive(Clone)]
+pub struct Reserved {
+    pub id: String,
+    pub key: String,
+    /// Who was asked last.
+    pub by: u32,
+    pub sort: Sort,
+    pub url: String,
+    pub letters: Vec<u32>,
+}
+
 #[derive(Default)]
 pub struct Registry {
     last: u32,
@@ -172,12 +190,14 @@ pub struct Registry {
     pub running: HashMap<RealmId, u32>,
     /// The numbers by which the page in a window or a worker will be known
     /// that is being fetched, by that request.
-    pub reserved: HashMap<u64, String>,
+    pub reserved: HashMap<u64, Reserved>,
     /// The same for a worker whose script is there, by its number.
-    pub named: HashMap<u32, String>,
+    pub named: HashMap<u32, Reserved>,
     /// What workers still have to give of their answers: for which request, in
     /// which realm, and what knows the rest.
     pub feeds: Vec<(u64, RealmId, kobo_js::Obj)>,
+    /// Pages that workers have sent somewhere.
+    pub travels: Vec<super::clients::Travel>,
 }
 impl Part for Registry {
     fn as_any(&self) -> &dyn Any {
@@ -190,6 +210,7 @@ impl Part for Registry {
         self.queues.iter().for_each(|q| q.trace(m));
         self.events.iter().for_each(|e| e.trace(m));
         self.feeds.iter().for_each(|f| m.object(f.2));
+        self.travels.iter().for_each(|t| t.trace(m));
     }
     fn weigh(&self) -> usize {
         let scripts = self.versions.iter().map(|v| match &v.script {
@@ -201,8 +222,12 @@ impl Part for Registry {
             + self.clients.len() * 300
             + self.events.iter().map(Event::weigh).sum::<usize>()
             + self.queues.iter().map(Queue::weigh).sum::<usize>()
-            + { self.coming.values() }.map(|c| 500 + c.body.len()).sum::<usize>()
-            + { self.letters.values() }.map(|l| l.message.weigh()).sum::<usize>()
+            + { self.coming.values() }
+                .map(|c| 500 + c.body.len())
+                .sum::<usize>()
+            + { self.letters.values() }
+                .map(|l| l.message.weigh())
+                .sum::<usize>()
     }
 }
 impl Registry {
@@ -281,10 +306,23 @@ pub fn key_in(p: &Page, around: Option<RealmId>, url: &str) -> Option<String> {
         None => origin,
     })
 }
-/// The address of a window or worker, without its fragment.
-fn address(p: &Page, r: RealmId) -> Option<String> {
-    let url = &p.dom.document(p.doc_of(r)?)?.url;
-    Some(url.split('#').next().unwrap_or("").to_string())
+pub fn address(p: &Page, r: RealmId) -> Option<String> {
+    Some(p.dom.document(p.doc_of(r)?)?.url.clone())
+}
+/// The address that counts for who serves a window or worker: its own, or that
+/// of whoever has made it out of nothing.
+pub fn served_as(p: &Page, r: RealmId) -> Option<String> {
+    for next in asker::realms_around(p, r) {
+        if p.origin_of(next) != p.origin_of(r) {
+            return None;
+        }
+        let known = known(p)?.client(next).map(|c| c.url.clone());
+        let url = known.or_else(|| address(p, next))?;
+        if url.starts_with("http") {
+            return Some(url);
+        }
+    }
+    None
 }
 /// The worker that serves a window or worker. One that has no address of its
 /// own is served like the one that has made it, if they are of one site.
@@ -302,6 +340,19 @@ pub fn server_of(p: &Page, r: RealmId) -> Option<u32> {
         true => server_of(p, next),
         false => None,
     }
+}
+/// A window that a worker serves.
+pub fn served_by(p: &Page, version: u32) -> Option<RealmId> {
+    let all = known(p)?.clients.iter();
+    let own = |c: &&Client| c.by == Some(version) && c.sort == Sort::Window;
+    all.filter(own).map(|c| c.realm).next()
+}
+/// The origin of the site that a worker belongs to.
+pub fn site_of(p: &Page, version: u32) -> Option<String> {
+    let all = known(p)?;
+    let of = all.see(version)?.of;
+    let r = all.all.iter().find(|r| r.id == of)?;
+    Some(crate::url::origin(&r.scope))
 }
 /// Whether a worker is to be asked for something, or is known not to listen.
 pub fn answers(p: &Page, version: u32) -> bool {
@@ -329,21 +380,33 @@ pub fn asked_first(p: &Page, r: RealmId, request: &Request) -> Option<By> {
         is_other,
         about: None,
         hash: String::new(),
+        cause: Cause {
+            dest: request.dest,
+            ..Cause::default()
+        },
+        hops: 0,
     })
 }
-/// The same for the page that a frame or another window is to show.
-pub fn asked_for_page(p: &Page, around: Option<RealmId>, from: RealmId, url: &str) -> Option<By> {
+/// Whether there is any worker that could be asked.
+pub fn has_any(p: &Page) -> bool {
+    known(p).is_some_and(|a| !a.versions.is_empty())
+}
+/// The same for the page that a frame or another window is to show, where it
+/// has come on its way.
+pub fn asked_for_page(p: &Page, way: &Way) -> Option<By> {
     let all = known(p).filter(|a| !a.versions.is_empty())?;
-    if !around.is_none_or(|r| is_safe(p, r)) {
+    if !way.around.is_none_or(|r| is_safe(p, r)) {
         return None;
     }
-    let version = all.serves(&key_in(p, around, url)?, url)?;
+    let version = all.serves(&key_in(p, way.around, way.url())?, way.url())?;
     answers(p, version).then(|| By {
         version,
-        realm: from,
+        realm: way.from,
         is_other: true,
         about: None,
-        hash: String::new(),
+        hash: way.hash.clone(),
+        cause: way.cause.clone(),
+        hops: 0,
     })
 }
 
@@ -368,25 +431,88 @@ pub fn client(p: &mut Page, r: RealmId) -> Option<&Client> {
     }
     registry(p).client(r)
 }
-/// A window has a new page, or a worker begins. `id` is what it was announced
-/// as when it was fetched.
-pub fn came(p: &mut Page, r: RealmId, id: Option<String>) {
+/// So many are looked through for those that are of no use any more.
+const MANY: usize = 100;
+/// Announces whoever the answer to a request on the wire will be.
+pub fn reserve(p: &mut Page, wire: u64) -> String {
+    let found = p.wire.borrow().caught(wire).map(|c| {
+        let sort = match c.request.dest {
+            "worker" => Sort::Worker,
+            "sharedworker" => Sort::Shared,
+            _ => Sort::Window,
+        };
+        (c.by.version, c.request.url.clone() + &c.by.hash, sort)
+    });
+    let (by, url, sort) = found.unwrap_or((0, String::new(), Sort::Window));
+    if registry(p).reserved.len() > MANY {
+        // Pages that were given up on their way.
+        let all: Vec<u64> = registry(p).reserved.keys().copied().collect();
+        for id in all {
+            if !p.wire.borrow().is_known(id) {
+                nobody_came(p, id);
+            }
+        }
+    }
+    let all = registry(p);
+    let key = all.owner(by).map(|r| r.key.clone()).unwrap_or_default();
+    let new = || Reserved {
+        id: crate::misc::random_uuid(),
+        key,
+        by,
+        sort,
+        url: String::new(),
+        letters: Vec::new(),
+    };
+    let r = all.reserved.entry(wire).or_insert_with(new);
+    (r.by, r.url) = (by, url);
+    r.id.clone()
+}
+/// Nobody comes who was announced.
+pub fn nobody_came(p: &mut Page, wire: u64) {
+    if known(p).is_none() {
+        return;
+    }
+    let all = registry(p);
+    if let Some(r) = all.reserved.remove(&wire) {
+        r.letters.iter().for_each(|l| {
+            all.letters.remove(l);
+        });
+    }
+}
+/// A window has a new page, or a worker begins, and what it was announced as
+/// when it was fetched.
+pub fn came(vm: &mut Vm, r: RealmId, as_: Option<Reserved>) {
+    let p = page(vm);
     if known(p).is_none_or(|a| a.versions.is_empty() && a.clients.is_empty()) {
         return;
     }
     registry(p).clients.retain(|c| c.realm != r);
-    let by = match (key_of(p, r), address(p, r)) {
-        (Some(key), Some(url)) if url.starts_with("http") && is_safe(p, r) => {
-            registry(p).serves(&key, &url)
+    let own = key_of(p, r).zip(address(p, r));
+    let as_ = as_.filter(|a| own.as_ref().is_some_and(|o| o.0 == a.key));
+    let by = match &own {
+        // A worker belongs to whoever was asked for its script last.
+        _ if as_.as_ref().is_some_and(|a| a.sort != Sort::Window) => as_.as_ref().map(|a| a.by),
+        Some((key, url)) if url.starts_with("http") && is_safe(p, r) => {
+            registry(p).serves(key, url)
         }
-        (Some(_), Some(_)) => server_of(p, r),
-        _ => return,
+        Some(_) => server_of(p, r),
+        None => return,
     };
-    if client(p, r).is_some() {
-        let all = &mut registry(p).clients;
-        if let Some(c) = all.iter_mut().find(|c| c.realm == r) {
-            c.by = by;
-            c.id = id.unwrap_or(std::mem::take(&mut c.id));
+    if client(p, r).is_none() {
+        return;
+    }
+    let all = registry(p);
+    let by = by.filter(|&v| all.see(v).is_some_and(|v| v.state != State::Redundant));
+    let Some(c) = all.clients.iter_mut().find(|c| c.realm == r) else {
+        return;
+    };
+    c.by = by;
+    let Some(a) = as_ else { return };
+    c.id = a.id;
+    for id in a.letters {
+        if let Some(l) = registry(page(vm)).letters.get_mut(&id) {
+            l.to = Some(r);
+            super::clients::bring(vm, r, id);
         }
     }
 }
@@ -397,7 +523,10 @@ pub fn page_came(vm: &mut Vm, r: RealmId, wire: u64) {
         return;
     }
     let id = registry(p).reserved.remove(&wire);
-    came(p, r, id);
+    came(vm, r, id);
+    let p = page(vm);
+    let n = crate::frame::frame_at(p, r);
+    super::clients::arrived(vm, n, Some(r));
     super::jobs::check_age(vm, r);
 }
 /// The script of a worker is there, which was fetched by this request.
@@ -405,6 +534,9 @@ pub fn script_came(p: &mut Page, wire: u64, worker: u32) {
     if known(p).is_some() {
         let all = registry(p);
         if let Some(id) = all.reserved.remove(&wire) {
+            if all.named.len() > MANY {
+                all.named.clear();
+            }
             all.named.insert(worker, id);
         }
     }
@@ -432,6 +564,29 @@ pub fn is_safe(p: &Page, r: RealmId) -> bool {
         url.is_some_and(|u| crate::fetch::load::is_trustworthy(&u))
     })
 }
+/// The same for the running window or worker while it is still being made: what
+/// is around it is safe. One that has no address of its own is as safe as
+/// whoever has made it, who is around it as well.
+pub fn stands_safe(vm: &mut Vm) -> bool {
+    let maker = crate::workers::maker_doc(vm);
+    let p = page(vm);
+    let around = match maker {
+        Some(doc) => p.realm_of_doc(doc),
+        None => match crate::frame::frame_of(p, p.doc()) {
+            Some(n) if crate::frame::popup::of(p, n).is_none() => {
+                crate::windows::realm_around(p, n)
+            }
+            _ => return true,
+        },
+    };
+    asker::realms_around(p, around).into_iter().all(|r| {
+        let url = address(p, r).unwrap_or_default();
+        !url.starts_with("http:") || {
+            let url = crate::url::Url::parse(&url, None);
+            url.is_some_and(|u| crate::fetch::load::is_trustworthy(&u))
+        }
+    })
+}
 /// Every window and worker of a site that could be served.
 pub fn all_clients(p: &mut Page, key: &str) -> Vec<RealmId> {
     let mut all = crate::frame::windows(p);
@@ -455,7 +610,8 @@ pub fn left(p: &mut Page, r: RealmId) {
     all.running.remove(&r);
     all.homes.retain(|&h| h != r);
     super::serving::realm_gone(all, r);
-    all.letters.retain(|_, l| l.to != r);
+    all.letters.retain(|_, l| l.to != Some(r));
+    all.travels.retain(|t| t.worker != r);
     let by = all.client(r).and_then(|c| c.by);
     all.clients.retain(|c| c.realm != r);
     if let Some(of) = by.and_then(|v| all.see(v)).map(|v| v.of) {
@@ -554,9 +710,7 @@ fn read(all: &mut Registry, key: &str, plan: &[u8]) -> Option<()> {
 fn plan(all: &Registry, key: &str) -> (Vec<u8>, bool) {
     let mut o = Out::default();
     let own = all.all.iter().filter(|r| !r.gone && r.key == key);
-    let own: Vec<_> = own
-        .filter(|r| r.active.or(r.waiting).is_some())
-        .collect();
+    let own: Vec<_> = own.filter(|r| r.active.or(r.waiting).is_some()).collect();
     o.count(all.last as usize);
     o.count(own.len());
     for r in &own {
@@ -602,7 +756,10 @@ fn place(version: u32, at: u32) -> [u8; 8] {
 /// Has the program keep the scripts of a worker. False when there is no room
 /// for them. `count` of them were kept before.
 pub fn save_script(vm: &mut Vm, key: &str, version: u32) -> bool {
-    let Some(s) = registry(page(vm)).version(version).and_then(|v| v.script.clone()) else {
+    let Some(s) = registry(page(vm))
+        .version(version)
+        .and_then(|v| v.script.clone())
+    else {
         return true;
     };
     let mut head = Out::default();
@@ -622,10 +779,13 @@ pub fn save_script(vm: &mut Vm, key: &str, version: u32) -> bool {
         o.byte(u8::from(f.muted));
         o.bytes(f.url.as_bytes());
         o.bytes(f.from.as_bytes());
+        o.bytes(f.kind.as_bytes());
         o.0
     });
     let heads: Vec<_> = heads.collect();
-    let keys: Vec<_> = (0..s.files.len()).map(|i| place(version, i as u32)).collect();
+    let keys: Vec<_> = (0..s.files.len())
+        .map(|i| place(version, i as u32))
+        .collect();
     let (plan, _) = plan(registry(page(vm)), key);
     let mut changes = vec![
         Change::Plan(&plan),
@@ -695,11 +855,13 @@ pub fn script(vm: &mut Vm, version: u32) -> Option<Rc<Script>> {
         let at = i.count()? as u32;
         let muted = i.byte()? != 0;
         let (url, from) = (string(&mut i)?, string(&mut i)?);
+        let kind = string(&mut i)?;
         let text = shell(vm).record(&key, &name, FILES, &place(version, at))?;
         files.push(Import {
             url,
             from,
             muted,
+            kind,
             text: String::from_utf8_lossy(&text).into(),
         });
     }
@@ -710,6 +872,7 @@ pub fn script(vm: &mut Vm, version: u32) -> Option<Rc<Script>> {
         head,
         body: own,
         files,
+        missing: Vec::new(),
     });
     page(vm).charge(script.size());
     registry(page(vm)).version(version)?.script = Some(script.clone());

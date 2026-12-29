@@ -113,8 +113,13 @@ pub static SERVICE_WORKER: Interface = Interface {
         need(vm, c, 1)?;
         let transfer = crate::messaging::transfer_of(vm, c)?;
         let v = c.arg(vm, 0);
+        check_live(vm)?;
         let m = write(vm, v, &transfer)?;
         let r = vm.realm();
+        if !crate::frame::is_live(page(vm), r) {
+            // What was sent has a getter that has taken the frame away.
+            return Ok(Value::UNDEFINED);
+        }
         let from = match super::version_at(page(vm), r) {
             Some(own) => Some(Sender::Worker(own)),
             None => clients::seen(page(vm), r).map(|s| Sender::Client(Box::new(s))),
@@ -131,6 +136,9 @@ fn this_worker<'a>(vm: &'a mut Vm, c: &Call) -> Res<&'a mut Worker> {
         return illegal_this(vm);
     }
     Ok(vm.host_data_mut(c.this).expect("just looked"))
+}
+pub fn is_worker(vm: &mut Vm, v: Value) -> bool {
+    vm.host_data::<Worker>(v).is_some()
 }
 /// The object of the running window for a worker.
 pub fn worker(vm: &mut Vm, id: u32) -> Obj {
@@ -336,7 +344,9 @@ fn update(vm: &mut Vm, c: &Call) -> Res<Value> {
     let own = super::version_at(page(vm), r);
     let all = registry(page(vm));
     // A worker that is not there yet cannot be followed by another one.
-    let is_early = own.and_then(|v| all.see(v)).is_some_and(|v| v.state <= State::Installing);
+    let is_early = own
+        .and_then(|v| all.see(v))
+        .is_some_and(|v| v.state <= State::Installing);
     let found = all.get(id).filter(|r| r.newest().is_some());
     let found = found.map(|r| (r.key.clone(), r.scope.clone()));
     match found.filter(|_| !is_early) {
@@ -352,7 +362,9 @@ pub static PRELOAD: Interface = Interface {
     name: "NavigationPreloadManager",
     methods: &[
         op("enable", 0, |vm, c| preload(vm, c, |r, _| r.preload = true)),
-        op("disable", 0, |vm, c| preload(vm, c, |r, _| r.preload = false)),
+        op("disable", 0, |vm, c| {
+            preload(vm, c, |r, _| r.preload = false)
+        }),
         op("setHeaderValue", 1, |vm, c| {
             promised(vm, |vm| {
                 need(vm, c, 1)?;
@@ -488,6 +500,13 @@ pub static CONTAINER: Interface = Interface {
 };
 /// Under which name the running window keeps things. One in a sandbox has
 /// nothing here at all.
+fn check_live(vm: &mut Vm) -> Res<()> {
+    let r = vm.realm();
+    if crate::frame::is_live(page(vm), r) {
+        return Ok(());
+    }
+    Err(dom_error(vm, "InvalidStateError", "The window is gone."))
+}
 fn own_key(vm: &mut Vm) -> Res<String> {
     let r = vm.realm();
     let key = key_of(page(vm), r);
@@ -513,6 +532,7 @@ fn resolve(vm: &mut Vm, address: &str, base: Option<&Url>) -> Option<Url> {
 }
 fn register(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_single(vm, c, &CONTAINER)?;
+    check_live(vm)?;
     need(vm, c, 1)?;
     let v = c.arg(vm, 0);
     let sink = "ServiceWorkerContainer register";

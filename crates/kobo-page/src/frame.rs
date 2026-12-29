@@ -582,16 +582,25 @@ fn stop(vm: &mut Vm, r: RealmId) {
     #[cfg(feature = "offline")]
     crate::offline::registry::left(p, r);
 }
-/// The service worker that is asked for the page of a frame, or of a window of
-/// its own, before the network is. One in a sandbox is of no site, and has
-/// none.
+/// How the page of a frame, or of a window of its own, gets here where there
+/// are service workers that may be asked for it. One in a sandbox is of no
+/// site, and has none.
 #[cfg(feature = "offline")]
-pub fn served_by(p: &Page, n: NodeId, from: RealmId, url: &str) -> Option<crate::net::By> {
-    if is_object(&p.dom, n) || !rules_for(p, n).own_origin {
+pub fn way_of(p: &Page, n: NodeId, from: RealmId, request: &Request) -> Option<crate::net::Way> {
+    if !crate::offline::registry::has_any(p) || is_object(&p.dom, n) || !rules_for(p, n).own_origin
+    {
         return None;
     }
     let around = popup::of(p, n).is_none().then(|| realm_around(p, n));
-    crate::offline::registry::asked_for_page(p, around, from, url)
+    let how = crate::location::coming(p, n);
+    let cause = crate::fetch::request::Cause {
+        dest: request.dest,
+        reload: how == Some(crate::navigation::Kind::Reload)
+            || frame(p, n).is_some_and(|f| f.again),
+        history: how == Some(crate::navigation::Kind::Traverse),
+        ..Default::default()
+    };
+    Some(crate::net::Way::new(request, (around, from), cause))
 }
 /// Where a window stands, in the words that service workers are told it in.
 #[cfg(feature = "offline")]
@@ -1616,6 +1625,11 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
         f.led_by = led_by;
     }
     let mut request = Request::get(&url.without_fragment());
+    #[cfg(feature = "offline")]
+    if let Some(hash) = url.fragment.as_ref() {
+        // It is taken off again before anybody is asked.
+        request.url = format!("{}#{hash}", request.url);
+    }
     request.rank = Rank::Later;
     request.initiator = "iframe";
     request.method = to.method;
@@ -1677,6 +1691,8 @@ fn fall_back(vm: &mut Vm, n: NodeId) {
 }
 /// An empty page in place of one that is not fetched.
 fn show_nothing(vm: &mut Vm, n: NodeId, url: &str, rules: Rules) {
+    #[cfg(feature = "offline")]
+    crate::offline::clients::arrived(vm, Some(n), None);
     show_made(vm, n, url, rules, "");
 }
 /// A page of our own in place of the one at an address. It has no scripts, and
@@ -1990,6 +2006,12 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         }
         .unwrap_or_default()
     });
+    #[cfg(feature = "offline")]
+    let from = {
+        let wire = page(vm).wire.borrow();
+        let told = wire.way(id).and_then(|w| w.referrer().map(String::from));
+        told.or(from)
+    };
     let terms = (origin, rules, from.unwrap_or_default());
     if let Some(html) = medium {
         // What a site allows its pages to bring in is not about this one page

@@ -594,6 +594,7 @@ impl Asked {
                 dest: word(DESTS, i.byte())?,
                 reload: i.byte()? != 0,
                 history: i.byte()? != 0,
+                ..Cause::default()
             },
         })
     }

@@ -3,6 +3,7 @@
 
 use super::{end, fail, has_room, kill, next_id, own_id, remove, Kind, State, Worker, Workers};
 use super::{known, page, workers, File};
+use crate::net::Head;
 use crate::offline::registry::{Import, Script, Sort};
 use crate::offline::{jobs, registry};
 use crate::page::Page;
@@ -24,16 +25,23 @@ pub struct Service {
 }
 /// Begins to run a service worker. `None` when there is no room for one more.
 pub fn begin_service(vm: &mut Vm, plan: Service) -> Option<u32> {
-    if !has_room(vm) {
-        page(vm)
-            .console
-            .push(format!("There is no room for the service worker {}.", plan.url));
+    if !has_room(vm) || !has_place(vm) {
+        page(vm).console.push(format!(
+            "There is no room for the service worker {}.",
+            plan.url
+        ));
         return None;
     }
     let id = next_id(vm);
     let origin = plan.key.split('^').next().unwrap_or("").to_string();
     let origin = Origin::known(origin);
-    let mut w = Worker::new(id, Kind::Service(plan.version), MAIN, origin.clone(), origin);
+    let mut w = Worker::new(
+        id,
+        Kind::Service(plan.version),
+        MAIN,
+        origin.clone(),
+        origin,
+    );
     w.url.clone_from(&plan.url);
     w.asked_for = plan.url;
     w.module = plan.module;
@@ -41,20 +49,77 @@ pub fn begin_service(vm: &mut Vm, plan: Service) -> Option<u32> {
     // What its script names is fetched when it asks for it, by its own rules.
     w.ruled = true;
     w.is_new = plan.is_new;
-    w.unseen = false;
     w.source = Some((plan.script.head.clone(), plan.script.body.clone()));
     for f in &plan.script.files {
         let file = File::Here {
             text: f.text.clone(),
             from: f.from.clone(),
             muted: f.muted,
+            kind: f.kind.clone(),
         };
         w.files.insert(f.url.clone(), file);
+    }
+    for url in &plan.script.missing {
+        w.files.insert(url.clone(), File::Missing);
     }
     let p = page(vm);
     workers(p).all.push(w);
     p.charge(1000 + plan.script.size());
     Some(id)
+}
+/// Whether one more service worker can run, for which one is ended that has
+/// nothing to do. It can begin again whenever it is needed.
+fn has_place(vm: &mut Vm) -> bool {
+    let all = workers(page(vm)).all.iter().filter_map(Worker::version);
+    let all: Vec<u32> = all.collect();
+    if all.len() < super::MOST {
+        return true;
+    }
+    match all.into_iter().find(|&v| jobs::is_idle(page(vm), v)) {
+        Some(v) => {
+            jobs::end(page(vm), v);
+            true
+        }
+        None => false,
+    }
+}
+/// Whether the running service worker has a module already.
+pub fn has_module(vm: &mut Vm, url: &str) -> bool {
+    let w = super::running(vm);
+    w.is_some_and(|w| matches!(w.files.get(url), Some(File::Here { .. })))
+}
+pub fn kept_module(vm: &mut Vm, url: &str) -> Option<(Head, Vec<u8>)> {
+    let w = super::running(vm)?;
+    let Some(File::Here {
+        text, from, kind, ..
+    }) = w.files.get(url)
+    else {
+        return None;
+    };
+    let head = Head {
+        status: 200,
+        url: from.clone(),
+        headers: vec![("Content-Type".into(), kind.clone())],
+        ..Head::default()
+    };
+    Some((head, text.as_bytes().to_vec()))
+}
+/// Has the running service worker keep a module that it has got, so that it can
+/// begin again when there is no network.
+pub fn keep_module(vm: &mut Vm, url: &str, head: &Head, body: &[u8]) {
+    let is_own = |w: &&mut Worker| w.files.len() < super::FILES && w.url != url;
+    let Some(w) = super::running(vm).filter(is_own) else {
+        return;
+    };
+    w.used.insert(url.into());
+    let (text, _) = encoding_rs::UTF_8.decode_with_bom_removal(body);
+    let file = File::Here {
+        text: text.into(),
+        from: head.url.clone(),
+        muted: false,
+        kind: head.kind().unwrap_or_default(),
+    };
+    w.files.insert(url.into(), file);
 }
 /// Ends a service worker, and tells nobody.
 pub fn end_service(p: &mut Page, id: u32) {
@@ -71,8 +136,15 @@ pub fn imported(p: &mut Page, id: u32) -> Vec<Import> {
     let Some(w) = workers(p).get(id) else {
         return Vec::new();
     };
-    let all = w.files.iter().filter_map(|(url, f)| match f {
-        File::Here { text, from, muted } => Some(Import {
+    let all = w.files.iter().filter(|f| w.used.contains(f.0));
+    let all = all.filter_map(|(url, f)| match f {
+        File::Here {
+            text,
+            from,
+            muted,
+            kind,
+        } => Some(Import {
+            kind: kind.clone(),
             url: url.clone(),
             from: from.clone(),
             muted: *muted,
@@ -127,7 +199,7 @@ pub(super) fn begins(vm: &mut Vm, id: u32, r: RealmId) {
     let Some(version) = w.version() else {
         if registry::known(p).is_some() {
             let name = registry::registry(p).named.remove(&id);
-            registry::came(p, r, name);
+            registry::came(vm, r, name);
         }
         return;
     };

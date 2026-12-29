@@ -224,8 +224,10 @@ fn caches_and_databases_share_what_an_origin_may_keep() {
 }
 #[test]
 fn caches_last_from_one_page_to_the_next_and_are_no_databases() {
-    let mut w = World::default();
-    w.disk = Some(Disk::default());
+    let w = World {
+        disk: Some(Disk::default()),
+        ..World::default()
+    };
     let mut p = w.open(SITE);
     let script = "for (const n of ['b', 'a', 'c']) await caches.open(n);
         const c = await caches.open('a');

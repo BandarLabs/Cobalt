@@ -65,6 +65,8 @@ pub struct Ask {
     /// worker is told of.
     #[cfg(feature = "offline")]
     pub integrity: String,
+    #[cfg(feature = "offline")]
+    pub cause: super::request::Cause,
 }
 impl Ask {
     pub fn get(url: Url) -> Ask {
@@ -85,6 +87,8 @@ impl Ask {
             initiator: "fetch",
             #[cfg(feature = "offline")]
             integrity: String::new(),
+            #[cfg(feature = "offline")]
+            cause: super::request::Cause::default(),
         }
     }
     /// What an element asks for, going by its `crossorigin`. Without that it
@@ -302,7 +306,10 @@ impl Load {
     /// The exchange that goes to the page's service worker, if it has one.
     #[cfg(feature = "offline")]
     fn for_worker(&mut self, vm: &mut Vm) -> Option<Exchange> {
-        if !matches!(std::mem::replace(&mut self.worker, Turn::Over), Turn::Before) {
+        if !matches!(
+            std::mem::replace(&mut self.worker, Turn::Over),
+            Turn::Before
+        ) {
             return None;
         }
         let r = vm.realm();
@@ -320,7 +327,10 @@ impl Load {
             cache: self.ask.cache,
             redirect: self.ask.redirect,
             referrer: self.ask.referrer.clone(),
-            policy: self.ask.policy,
+            policy: match self.ask.policy {
+                "" => "strict-origin-when-cross-origin",
+                policy => policy,
+            },
             integrity: self.ask.integrity.clone(),
             keepalive: self.ask.keepalive,
             cause: super::request::Cause {
@@ -339,6 +349,35 @@ impl Load {
             return Ok(Verdict::Again);
         }
         let mut answer = head.whole().ok_or("the worker's answer cannot be read")?;
+        if answer.kind != Kind::OpaqueRedirect {
+            let real = answer.behind.as_deref();
+            let (status, list) =
+                real.map_or((answer.status, &answer.headers), |b| (b.status, &b.headers));
+            if crate::net::leads_on(status, list) {
+                let head = Head {
+                    status,
+                    headers: list.clone(),
+                    ..Head::default()
+                };
+                return match self.ask.redirect {
+                    Redirect::Error => Err("the address leads to another".into()),
+                    Redirect::Manual => Ok(Verdict::Take(self.conceal(Kind::OpaqueRedirect, head))),
+                    Redirect::Follow => {
+                        // One that is made up has no address that another could
+                        // start from.
+                        let to = headers::get(&head.headers, "location").unwrap_or_default();
+                        if answer.urls.is_empty() && Url::parse(&to, None).is_none() {
+                            return Err("the redirect leads nowhere".into());
+                        }
+                        self.follow(&head)?;
+                        // One that a worker sends on is still for a worker,
+                        // while the way that a server leads is its own.
+                        self.worker = Turn::Before;
+                        Ok(Verdict::Again)
+                    }
+                };
+            }
+        }
         let real = answer.behind.as_ref().map_or(&answer.urls, |b| &b.urls);
         // The page's rules go for where it came from as well.
         if let (Some(first), Some(last)) = (self.urls.first(), real.last()) {
@@ -469,9 +508,6 @@ impl Load {
                 return Err("the bodies are too long to outlive the page".into());
             }
         }
-        if self.ask.cache == "only-if-cached" {
-            return Err("nothing is stored for the address".into());
-        }
         if !(self.is_own() && self.kind == Kind::Basic) {
             self.kind = self.kind_across()?;
         }
@@ -486,6 +522,9 @@ impl Load {
         #[cfg(feature = "offline")]
         if let Some(x) = self.for_worker(vm) {
             return Ok(Next::Send(x));
+        }
+        if self.ask.cache == "only-if-cached" {
+            return Err("nothing is stored for the address".into());
         }
         if self.kind == Kind::Cors && !self.allowed && self.needs_leave(vm) {
             self.asking = true;
@@ -570,6 +609,11 @@ impl Load {
             follow: false,
             credentials,
             rank: self.ask.rank,
+            #[cfg(feature = "offline")]
+            step: self.ask.cause.step,
+            #[cfg(feature = "offline")]
+            sent_on: self.was_elsewhere() || self.ask.cause.crossed,
+            #[cfg(not(feature = "offline"))]
             sent_on: self.was_elsewhere(),
             report: self.ask.keepalive,
             initiator: self.ask.initiator,
@@ -577,8 +621,13 @@ impl Load {
             dest: match self.ask.initiator {
                 "css" => "font",
                 "track" => "track",
+                #[cfg(feature = "offline")]
+                _ if self.ask.cause.is_ahead => self.ask.cause.dest,
                 _ => "",
             },
+            #[cfg(feature = "offline")]
+            site: self.farthest().max(self.ask.cause.site),
+            #[cfg(not(feature = "offline"))]
             site: self.farthest(),
             is_own_affair: true,
             ..Exchange::default()
@@ -612,9 +661,20 @@ impl Load {
         if let Referrer::Url(r) = &self.ask.referrer {
             list.push(("Referer".into(), r.clone()));
         }
+        // A part of something packed could not be unpacked.
+        if headers::get(&self.ask.headers, "range").is_some() {
+            list.push(("Accept-Encoding".into(), "identity".into()));
+        }
         if self.kind == Kind::Cors {
             list.push(("Origin".into(), self.origin_text()));
-        } else if !matches!(method, "GET" | "HEAD") {
+            return;
+        }
+        #[cfg(feature = "offline")]
+        if let Some(o) = &self.ask.cause.origin {
+            list.push(("Origin".into(), o.to_string()));
+            return;
+        }
+        if !matches!(method, "GET" | "HEAD") {
             let hide = self.ask.mode != Mode::Cors
                 && policy::hides_origin(self.ask.policy, (&self.origin, self.secure), self.here());
             let origin = if hide {
@@ -623,10 +683,6 @@ impl Load {
                 self.origin_text()
             };
             list.push(("Origin".into(), origin));
-        }
-        // A part of something packed could not be unpacked.
-        if headers::get(&self.ask.headers, "range").is_some() {
-            list.push(("Accept-Encoding".into(), "identity".into()));
         }
     }
 
@@ -869,12 +925,15 @@ impl Load {
         #[cfg(feature = "offline")]
         {
             let none = self.ask.method == "HEAD" || matches!(_head.status, 204 | 205 | 304);
+            // One that leads nowhere is a page like others.
+            let is_page =
+                kind == Kind::Opaque || !crate::net::leads_on(_head.status, &_head.headers);
             answer.behind = Some(Box::new(Behind {
                 urls: self.addresses(),
                 status: _head.status,
                 reason: _head.reason,
                 headers: _head.headers,
-                some: kind == Kind::Opaque && !none,
+                some: is_page && !none,
             }));
         }
         answer

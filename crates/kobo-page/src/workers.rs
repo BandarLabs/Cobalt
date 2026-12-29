@@ -14,7 +14,10 @@ mod scope;
 #[cfg(feature = "offline")]
 mod service;
 #[cfg(feature = "offline")]
-pub use service::{begin_service, end_service, imported, open_realm, realms, sort_at, Service};
+pub use service::{
+    begin_service, end_service, has_module, imported, keep_module, kept_module, open_realm, realms,
+    sort_at, Service,
+};
 
 use crate::budget::TASK;
 use crate::cloning::{write, Message};
@@ -138,6 +141,9 @@ enum File {
         /// It is another site's, which nobody may learn anything of by its
         /// errors.
         muted: bool,
+        /// The type that its server gave it.
+        #[cfg(feature = "offline")]
+        kind: String,
     },
 }
 /// What a script that was put aside waits for.
@@ -232,6 +238,9 @@ struct Worker {
     /// Its script has never run before, see [`service`].
     #[cfg(feature = "offline")]
     is_new: bool,
+    /// Those of its files that it has asked for, and not only been given.
+    #[cfg(feature = "offline")]
+    used: std::collections::HashSet<String>,
 }
 impl Worker {
     fn new(id: u32, kind: Kind, owner: RealmId, site: Origin, origin: Origin) -> Worker {
@@ -270,6 +279,8 @@ impl Worker {
             idle: false,
             #[cfg(feature = "offline")]
             is_new: false,
+            #[cfg(feature = "offline")]
+            used: Default::default(),
         }
     }
     fn is_alive(&self) -> bool {
@@ -643,6 +654,9 @@ fn has_room(vm: &mut Vm) -> bool {
     let full = |vm: &mut Vm| {
         let alive = |w: &&Worker| w.is_alive() && !w.closing;
         let heap = page(vm).options.heap;
+        // Those of the site itself do not take the place of the page's own.
+        #[cfg(feature = "offline")]
+        let alive = |w: &&Worker| alive(w) && w.version().is_none();
         let count = workers(page(vm)).all.iter().filter(alive).count();
         count >= MOST || vm.heap.bytes > heap / 4 * 3
     };
@@ -909,7 +923,8 @@ fn send_out(p: &mut Page, id: u32, m: Outbound) {
         // Nobody has it who would want to know.
         if let Outbound::Error { message, .. } | Outbound::Failed(message) = m {
             let url = workers(p).get(id).map_or(String::new(), |w| w.url.clone());
-            p.console.push(format!("The service worker {url}: {message}"));
+            p.console
+                .push(format!("The service worker {url}: {message}"));
         }
         return;
     }
@@ -1084,6 +1099,9 @@ fn script_came(p: &mut Page, id: u32, got: Got) {
     let owner = w.owner;
     let has_own = head.header(crate::csp::HEADER).is_some();
     let ruled = has_own || p.doc_of(owner).is_some_and(|d| crate::csp::any_for(p, d));
+    // Another service worker may be asked for its files than for its maker's.
+    #[cfg(feature = "offline")]
+    let ruled = ruled || crate::offline::registry::has_any(p);
     let Some(w) = workers(p).get(id) else { return };
     w.ruled = ruled;
     let names = match w.module || ruled {
@@ -1114,6 +1132,8 @@ fn file_came(p: &mut Page, id: u32, url: String, got: Got) {
                 text: text.into(),
                 from,
                 muted: !own,
+                #[cfg(feature = "offline")]
+                kind: head.kind().unwrap_or_default(),
             }
         }
         _ => File::Missing,
@@ -1760,7 +1780,10 @@ fn import_scripts(vm: &mut Vm, c: &Call) -> Res<Value> {
     #[cfg(feature = "offline")]
     if service::has_all(vm) {
         let files = workers(page(vm)).get(id).map(|w| &w.files);
-        if names.iter().any(|n| !files.as_ref().is_some_and(|f| f.contains_key(n))) {
+        if names
+            .iter()
+            .any(|n| !files.as_ref().is_some_and(|f| f.contains_key(n)))
+        {
             return Err(not_loaded(vm));
         }
     }
@@ -1808,12 +1831,19 @@ fn import_scripts(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn run_file(vm: &mut Vm, url: &str) -> Res<Value> {
     let file = running(vm).and_then(|w| w.files.get(url));
-    let Some(File::Here { text, from, muted }) = file else {
+    let Some(File::Here {
+        text, from, muted, ..
+    }) = file
+    else {
         let line = format!("The script at {url} could not be loaded.");
         page(vm).console.push(line);
         return Err(not_loaded(vm));
     };
     let (text, from, muted) = (text.clone(), from.clone(), *muted);
+    #[cfg(feature = "offline")]
+    if let Some(w) = running(vm).filter(|w| w.version().is_some()) {
+        w.used.insert(url.into());
+    }
     let rule = crate::csp::What::Script;
     if crate::csp::went_on(url, &from) && !crate::csp::may_go_on(vm, None, rule, (&from, url)) {
         return Err(not_loaded(vm));

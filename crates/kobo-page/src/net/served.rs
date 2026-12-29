@@ -7,9 +7,11 @@
 //! lets the page read it, for the worker could only have it if so.
 
 use super::{Arrival, Head, Request, Wire};
-use crate::fetch::load::{Answer, Behind, Kind};
-use crate::offline::shelf::{read_answer, write_answer, Asked};
 use crate::cloning::bytes::{In, Out};
+use crate::cookies::Owner;
+use crate::fetch::load::{Answer, Behind, Kind};
+use crate::fetch::request::Cause;
+use crate::offline::shelf::{read_answer, write_answer, Asked};
 use crate::url::Url;
 use kobo_js::RealmId;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -28,14 +30,70 @@ pub struct By {
     pub about: Option<Box<Asked>>,
     /// The place in a page that is meant, which is not sent anywhere else.
     pub hash: String,
+    pub cause: Cause,
+    /// How many answers have sent it on already.
+    pub hops: u8,
 }
 pub struct Caught {
     pub request: Request,
     pub by: By,
 }
+/// The page of a frame on its way. Each address that it is sent on to may have
+/// a worker of its own, so this one is not left to follow by itself.
+pub struct Way {
+    request: Request,
+    /// The window that the frame stands in, if it does in one.
+    pub around: Option<RealmId>,
+    /// The window that sends it there.
+    pub from: RealmId,
+    pub hash: String,
+    pub cause: Cause,
+    hops: u8,
+    /// The answer that sends it on, until its end has come.
+    said: Option<Head>,
+}
+impl Way {
+    pub fn new(request: &Request, ends: (Option<RealmId>, RealmId), cause: Cause) -> Way {
+        Way {
+            request: Request {
+                follow: false,
+                ..request.clone()
+            },
+            around: ends.0,
+            from: ends.1,
+            hash: String::new(),
+            cause,
+            hops: 0,
+            said: None,
+        }
+    }
+    pub fn referrer(&self) -> Option<&str> {
+        self.request.referrer().filter(|_| self.hops > 0)
+    }
+    pub fn url(&self) -> &str {
+        &self.request.url
+    }
+    pub fn begin(&self) -> Request {
+        self.request.clone()
+    }
+}
+/// What goes on elsewhere that may have another worker there.
+pub enum Next<'a> {
+    Page(&'a Way),
+    /// The script of a worker, who was asked for it, and where it is now.
+    Worker(By, &'a str),
+}
+/// Nobody goes on for ever.
+const MOST_HOPS: u8 = 20;
+/// Whether an answer sends whoever gets it elsewhere.
+pub fn leads_on(status: u16, headers: &[(String, String)]) -> bool {
+    let is_to = |h: &(String, String)| h.0.eq_ignore_ascii_case("location");
+    matches!(status, 301 | 302 | 303 | 307 | 308) && headers.iter().any(is_to)
+}
 #[derive(Default)]
 pub(super) struct Served {
     caught: HashMap<u64, Caught>,
+    ways: HashMap<u64, Way>,
     /// Those that no worker has been told of yet.
     new: VecDeque<u64>,
     /// The same for a window whose requests do not go out yet.
@@ -121,6 +179,7 @@ impl Wire {
         let s = &mut self.served;
         s.new.retain(|&n| n != id);
         s.held.retain(|&n| n != id);
+        s.ways.remove(&id);
         let was_fed = s.fed.remove(&id);
         if was_fed {
             s.gone.push(id);
@@ -140,6 +199,10 @@ impl Wire {
     pub fn newly_caught(&mut self) -> (Vec<u64>, Vec<u64>) {
         let s = &mut self.served;
         (s.new.drain(..).collect(), std::mem::take(&mut s.gone))
+    }
+    /// Whether anybody still waits for a request at all.
+    pub fn is_known(&self, id: u64) -> bool {
+        self.whose.contains_key(&id)
     }
     pub fn caught(&self, id: u64) -> Option<&Caught> {
         self.served.caught.get(&id)
@@ -211,7 +274,10 @@ impl Wire {
         let real = answer.behind.as_deref().unwrap_or(&shown);
         // A page is at the address that it was asked for, whatever a worker
         // has looked up for that. Otherwise it could pass for another site's.
-        let came = real.urls.last().filter(|_| c.request.step == super::Step::No);
+        let came = real
+            .urls
+            .last()
+            .filter(|_| c.request.step == super::Step::No);
         let mut head = Head::of_worker(made, came.unwrap_or(&c.request.url));
         head.status = real.status;
         head.reason.clone_from(&real.reason);
@@ -230,41 +296,97 @@ impl Wire {
             self.early.push_back((id, what));
         }
     }
-    /// Goes on where a server has sent a page to, which the worker was given as
-    /// an answer that it could not look into.
-    pub fn lead_on(&mut self, id: u64, answer: &Behind) {
-        let Some(c) = self.served.caught.remove(&id) else {
-            return;
+    /// Goes on where an answer sends a request to. A page may find another
+    /// worker there, which `next` tells.
+    pub fn lead_on(&mut self, id: u64, head: &Head, next: impl FnOnce(Next) -> Option<By>) {
+        let s = &mut self.served;
+        let (mut request, by) = match (s.caught.remove(&id), s.ways.get(&id)) {
+            (_, Some(way)) => (way.begin(), None),
+            (Some(c), None) => (c.request, Some(c.by)),
+            (None, None) => return,
         };
-        let mut request = c.request;
-        let last = answer.urls.last().unwrap_or(&request.url);
-        let last = Url::parse(last, None);
-        let to = crate::fetch::headers::get(&answer.headers, "location");
-        let next = last.as_ref().zip(to).and_then(|(l, to)| {
-            Url::parse(&to, Some(l)).filter(|u| u.scheme.starts_with("http"))
+        let hops = s.ways.get(&id).map(|w| w.hops);
+        let hops = hops.or(by.as_ref().map(|by| by.hops)).unwrap_or(0) + 1;
+        let last = Url::parse(&head.url, None);
+        let to = crate::fetch::headers::get(&head.headers, "location");
+        let to = last.as_ref().zip(to).and_then(|(last, to)| {
+            Url::parse(&to, Some(last)).filter(|u| u.scheme.starts_with("http"))
         });
-        let (Some(last), Some(next)) = (last, next) else {
+        let (Some(last), Some(to), true) = (last, to, hops <= MOST_HOPS) else {
             let why = "the address leads nowhere";
             self.early.push_back((id, Arrival::Failed(why.into())));
             return;
         };
-        let next = request.led_to(next);
-        if let Some(head) = request.is_stopped_at(&next) {
+        let to = request.led_to(to);
+        if let Some(head) = request.is_stopped_at(&to) {
             self.early.push_back((id, Arrival::Head(head)));
             self.early.push_back((id, Arrival::Done));
             return;
         }
-        let head = Head {
-            status: answer.status,
-            url: last.href(),
-            headers: answer.headers.clone(),
-            ..Head::default()
-        };
-        request.is_sent_on(&head, &last, &next);
-        request.sent_on |= last.origin() != next.origin();
-        request.url = next.href();
+        request.is_sent_on(head, &last, &to);
+        request.sent_on |= Owner::of(&last) != Owner::of(&to);
+        request.url = to.without_fragment();
         self.asked.insert(id, request.without_load());
-        self.net.start(id, request);
+        let by = match self.served.ways.get_mut(&id) {
+            Some(way) => {
+                if let Some(hash) = &to.fragment {
+                    way.hash = format!("#{hash}");
+                }
+                way.request = request.clone();
+                way.hops = hops;
+                next(Next::Page(way))
+            }
+            None => by.and_then(|by| {
+                let by = match by.is_other {
+                    true => next(Next::Worker(by, &request.url))?,
+                    false => by,
+                };
+                Some(By { hops, ..by })
+            }),
+        };
+        let request = match by {
+            Some(by) => self.catch(id, request, by),
+            None => Some(request),
+        };
+        if let Some(request) = request {
+            self.net.start(id, request);
+        }
+    }
+    pub fn way(&self, id: u64) -> Option<&Way> {
+        self.served.ways.get(&id)
+    }
+    /// Remembers how the page of a frame goes on.
+    pub(super) fn sets_out(&mut self, id: u64, way: Way) {
+        self.served.ways.insert(id, way);
+    }
+    /// The address in an answer, with the place in the page that one on the way
+    /// has named.
+    pub(super) fn with_place(&self, id: u64, mut what: Arrival) -> Arrival {
+        if let (Arrival::Head(h), Some(way)) = (&mut what, self.way(id)) {
+            if way.hops > 0 && !h.url.contains('#') {
+                h.url.push_str(&way.hash);
+            }
+        }
+        what
+    }
+    /// Takes an answer of a server that only sends a page of a frame on. True
+    /// when nobody else has to see it, and an address when the page is to go
+    /// there now.
+    pub fn turns(&mut self, id: u64, what: &Arrival) -> (bool, Option<Head>) {
+        let Some(way) = self.served.ways.get_mut(&id) else {
+            return (false, None);
+        };
+        match what {
+            Arrival::Head(h) if h.made().is_none() && leads_on(h.status, &h.headers) => {
+                way.said = Some(h.clone());
+                (true, None)
+            }
+            Arrival::Done | Arrival::Failed(_) => {
+                let said = way.said.take();
+                (said.is_some(), said)
+            }
+            _ => (way.said.is_some(), None),
+        }
     }
 }
 const LOST: &str = "the site's worker was ended";

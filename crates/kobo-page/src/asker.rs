@@ -17,6 +17,8 @@ pub struct Signed {
     /// The service worker that is asked before the network is.
     #[cfg(feature = "offline")]
     by: Option<crate::net::By>,
+    #[cfg(feature = "offline")]
+    way: Option<crate::net::Way>,
 }
 impl Signed {
     fn new(request: Request) -> Signed {
@@ -24,6 +26,8 @@ impl Signed {
             request,
             #[cfg(feature = "offline")]
             by: None,
+            #[cfg(feature = "offline")]
+            way: None,
         }
     }
     /// Which of the pages here asks is not known. So it goes without cookies,
@@ -46,8 +50,8 @@ impl Signed {
         self
     }
     #[cfg(feature = "offline")]
-    pub fn into_parts(self) -> (Request, Option<crate::net::By>) {
-        (self.request, self.by)
+    pub fn into_parts(self) -> (Request, Option<crate::net::By>, Option<crate::net::Way>) {
+        (self.request, self.by, self.way)
     }
 }
 
@@ -235,6 +239,12 @@ impl Page {
     /// Signs a request for the page in a frame, or in a window of its own,
     /// where the window `from` sends it.
     pub fn sign_step(&self, n: NodeId, from: RealmId, mut request: Request) -> Signed {
+        // Only the site's own worker hears of the place in the page.
+        #[cfg(feature = "offline")]
+        let hash = match request.url.find('#') {
+            Some(at) => request.url.split_off(at),
+            None => String::new(),
+        };
         let own = crate::frame::popup::of(self, n).is_some();
         request.step = if own { Step::Page } else { Step::Frame };
         request.mode = Mode::Navigate;
@@ -256,11 +266,22 @@ impl Page {
             request.ways = Ways::of(self, doc, what_for(request.dest));
         }
         request.introduce();
-        Signed {
-            #[cfg(feature = "offline")]
-            by: crate::frame::served_by(self, n, from, &request.url),
-            ..Signed::new(request)
+        #[cfg(feature = "offline")]
+        {
+            let mut way = crate::frame::way_of(self, n, from, &request);
+            if let Some(way) = &mut way {
+                way.hash = hash;
+            }
+            Signed {
+                by: way
+                    .as_ref()
+                    .and_then(|w| crate::offline::registry::asked_for_page(self, w)),
+                way,
+                request,
+            }
         }
+        #[cfg(not(feature = "offline"))]
+        Signed::new(request)
     }
 }
 

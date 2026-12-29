@@ -307,8 +307,7 @@ fn own_fields(i: &'static Interface) -> &'static [(&'static str, Ty)] {
     let mut all = all.chain(crate::offline::events::FIELDS);
     #[cfg(not(feature = "offline"))]
     let mut all = all;
-    all.find(|k| std::ptr::eq(k.0, i))
-        .map_or(&[], |k| k.1)
+    all.find(|k| std::ptr::eq(k.0, i)).map_or(&[], |k| k.1)
 }
 fn is_modifier(name: &str) -> bool {
     name.starts_with("modifier") || matches!(name, "ctrlKey" | "shiftKey" | "altKey" | "metaKey")

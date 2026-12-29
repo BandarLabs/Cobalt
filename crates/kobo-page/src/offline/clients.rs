@@ -6,12 +6,15 @@ use super::registry::{self, key_at, registry, Sort, State};
 use crate::cloning::{write, Message};
 use crate::conv;
 use crate::error::dom_error;
-use crate::idl::{illegal_this, need, new_object, op, promised, ro, this_single, Interface, INTERFACE};
+use crate::idl::{
+    illegal_this, need, new_object, op, promised, ro, this_single, Interface, INTERFACE,
+};
 use crate::kept::the_one;
 use crate::page::{page, Page};
 use crate::streams::resolved;
 use crate::task;
-use kobo_js::{Call, Obj, RealmId, Res, Value, Vm};
+use kobo_dom::NodeId;
+use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
 
 /// A client as it was when a worker asked for it.
 #[derive(Clone)]
@@ -26,7 +29,8 @@ pub struct Seen {
 crate::idl::plain_data!(Seen);
 /// Something that a worker sends to a client.
 pub struct Letter {
-    pub to: RealmId,
+    /// `None` while nobody but the request for it is there.
+    pub to: Option<RealmId>,
     from: u32,
     pub message: Message,
 }
@@ -78,10 +82,12 @@ pub static WINDOW_CLIENT: Interface = Interface {
         }),
         op("navigate", 1, |vm, c| {
             promised(vm, |vm| {
-                this(vm, c)?;
+                let id = this(vm, c)?.id;
                 need(vm, c, 1)?;
-                let message = "A worker cannot lead a page elsewhere here.";
-                Err(dom_error(vm, "NotSupportedError", message))
+                let v = c.arg(vm, 0);
+                let address = conv::usv(vm, v)?;
+                let url = goal(vm, &address.to_str())?;
+                navigate(vm, &id, &url)
             })
         }),
     ],
@@ -98,6 +104,7 @@ pub static CLIENTS: Interface = Interface {
                 let id = vm.to_text(id)?.to_string();
                 let all = own(vm);
                 let found = all.into_iter().find(|s| s.id == id);
+                let found = found.or_else(|| announced(vm, &id));
                 let v = found.map_or(Value::UNDEFINED, |s| object(vm, s).into());
                 Ok(resolved(vm, v).into())
             })
@@ -114,10 +121,7 @@ pub static CLIENTS: Interface = Interface {
                 need(vm, c, 1)?;
                 let v = c.arg(vm, 0);
                 let address = conv::usv(vm, v)?;
-                let base = crate::windows::address(vm);
-                if crate::url::resolve(&base, &address.to_str()).is_none() {
-                    return Err(vm.type_error("The text is not an address."));
-                }
+                goal(vm, &address.to_str())?;
                 Err(not_touched(vm))
             })
         }),
@@ -133,6 +137,100 @@ pub static CLIENTS: Interface = Interface {
 fn not_touched(vm: &mut Vm) -> kobo_js::Throw {
     let message = "Only a touch of the reader allows this.";
     dom_error(vm, "InvalidAccessError", message)
+}
+/// The address of a page that a worker wants to see in a window.
+fn goal(vm: &mut Vm, address: &str) -> Res<String> {
+    let base = crate::windows::address(vm);
+    let url = crate::url::resolve(&base, address);
+    match url.filter(|u| u.starts_with("http:") || u.starts_with("https:")) {
+        Some(url) => Ok(url),
+        None => Err(vm.type_error("The text is not the address of a page.")),
+    }
+}
+/// A page on its way that a worker has sent there.
+pub struct Travel {
+    /// `None` for the window in front.
+    frame: Option<NodeId>,
+    pub worker: RealmId,
+    key: String,
+    promise: Obj,
+}
+impl Travel {
+    pub fn trace(&self, m: &mut Marker) {
+        m.object(self.promise);
+    }
+}
+/// Leads a client elsewhere, as a script in it could do itself. Only the worker
+/// that serves it may do so.
+fn navigate(vm: &mut Vm, id: &str, url: &str) -> Res<Value> {
+    let r = vm.realm();
+    let p = page(vm);
+    let own = super::version_at(p, r);
+    let key = key_at(p, r).map(String::from).unwrap_or_default();
+    let all = registry(p);
+    let found = all.clients.iter().find(|c| c.id == id);
+    let found = found.filter(|c| c.by.is_some() && c.by == own && c.sort == Sort::Window);
+    let Some(to) = found.map(|c| c.realm).filter(|_| all.travels.len() < MOST) else {
+        return Err(vm.type_error("The page is not one that this worker serves."));
+    };
+    let promise = vm.new_promise();
+    vm.root(promise.into());
+    let p = page(vm);
+    let frame = crate::frame::frame_at(p, to);
+    let is_here = { registry::address(p, to) }.is_some_and(|here| {
+        let plain = |u: &str| u.split('#').next().unwrap_or("").to_string();
+        url.contains('#') && plain(&here) == plain(url)
+    });
+    registry(p).travels.push(Travel {
+        frame,
+        worker: r,
+        key,
+        promise,
+    });
+    vm.in_realm(to, |vm| crate::location::navigate(vm, url, false, to))?;
+    if is_here {
+        arrived(vm, frame, Some(to));
+    }
+    Ok(promise.into())
+}
+/// A window has its next page, or did not get one. Whoever has sent it there is
+/// told, but not of a page of another site.
+pub fn arrived(vm: &mut Vm, frame: Option<NodeId>, came: Option<RealmId>) {
+    let Some(all) = registry::known(page(vm)).filter(|a| !a.travels.is_empty()) else {
+        return;
+    };
+    let mut done = Vec::new();
+    for (at, t) in all.travels.iter().enumerate() {
+        if t.frame == frame {
+            done.push((at, t.worker, t.key.clone(), t.promise));
+        }
+    }
+    for &(at, ..) in done.iter().rev() {
+        registry(page(vm)).travels.remove(at);
+    }
+    for (_, r, key, promise) in done {
+        vm.root(promise.into());
+        let seen = came.and_then(|c| {
+            let p = page(vm);
+            let is_own = registry::key_of(p, c).as_deref() == Some(&*key);
+            is_own.then(|| seen(p, c)).flatten()
+        });
+        vm.in_realm(r, |vm| match came {
+            Some(_) => {
+                let v = seen.map_or(Value::NULL, |s| object(vm, s).into());
+                vm.root(v);
+                vm.resolve_promise(promise, v);
+            }
+            None => {
+                let e = vm.type_error("The page could not be loaded.").value();
+                vm.root(e);
+                vm.reject_promise(promise, e);
+            }
+        });
+    }
+}
+pub fn is_one(vm: &mut Vm, v: Value) -> bool {
+    vm.host_data::<Seen>(v).is_some()
 }
 fn word(sort: Sort) -> &'static str {
     match sort {
@@ -169,6 +267,26 @@ pub fn seen(p: &mut Page, r: RealmId) -> Option<Seen> {
         },
         is_visible: is_window,
         is_focused: is_window && crate::focus::windows::is_on(p, crate::frame::frame_at(p, r)),
+    })
+}
+/// One whose page or script is still on its way.
+fn announced(vm: &mut Vm, id: &str) -> Option<Seen> {
+    let r = vm.realm();
+    let p = page(vm);
+    let key = key_at(p, r)?.to_string();
+    let all = registry(p);
+    let a = { all.reserved.values() }.chain(all.named.values());
+    let a = { a }.find(|a| a.id == id && a.key == key)?;
+    Some(Seen {
+        id: a.id.clone(),
+        url: a.url.clone(),
+        sort: a.sort,
+        frame: match a.sort {
+            Sort::Window => "nested",
+            _ => "none",
+        },
+        is_visible: a.sort == Sort::Window,
+        is_focused: false,
     })
 }
 /// The clients of the running worker's site, the one with the focus first.
@@ -227,10 +345,11 @@ fn claim(vm: &mut Vm) -> Res<Value> {
     let mut taken = Vec::new();
     let mut left = Vec::new();
     for r in all {
-        let all = registry(p);
-        let Some(url) = all.client(r).map(|c| c.url.clone()) else {
+        // What was made by a page out of nothing belongs with that page.
+        let Some(url) = registry::served_as(p, r) else {
             continue;
         };
+        let all = registry(p);
         if all.matching(&key, &url).map(|r| r.id) != Some(of) {
             continue;
         }
@@ -268,39 +387,49 @@ fn post(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let all = registry(p);
     let found = all.clients.iter().find(|c| c.id == to).map(|c| c.realm);
-    let Some(to) = found.filter(|_| all.letters.len() < MOST) else {
-        return Ok(Value::UNDEFINED);
-    };
     let id = all.next();
+    let coming = all.reserved.values_mut().chain(all.named.values_mut());
+    let coming = coming.filter(|_| found.is_none());
+    let coming = { coming }.find(|r| r.id == to);
+    if all.letters.len() >= MOST || found.is_none() && coming.is_none() {
+        return Ok(Value::UNDEFINED);
+    }
+    if let Some(r) = coming {
+        r.letters.push(id);
+    }
     let size = message.weigh();
-    all.letters.insert(id, Letter { to, from, message });
+    let letter = Letter {
+        to: found,
+        from,
+        message,
+    };
+    all.letters.insert(id, letter);
     p.charge(200 + size);
-    task::queue_in(vm, to, hear, Value::from_u32(id));
+    if let Some(to) = found {
+        bring(vm, to, id);
+    }
     Ok(Value::UNDEFINED)
+}
+/// Has a client hear of what was sent to it.
+pub fn bring(vm: &mut Vm, to: RealmId, letter: u32) {
+    task::queue_in(vm, to, hear, Value::from_u32(letter));
 }
 fn hear(vm: &mut Vm, id: Value) -> Res<()> {
     let ours = crate::rest::takes_turn(vm);
     let n = vm.to_uint32(id)?;
     // One that is still being read may not have said yet that it listens.
-    if !home(vm).started && page(vm).ready_state == "loading" {
+    if !home(vm).started && super::is_window(vm) && page(vm).ready_state == "loading" {
         home(vm).letters.push(n);
         return Ok(());
     }
     let Some(mut l) = registry(page(vm)).letters.remove(&n) else {
         return Ok(());
     };
-    if super::is_window(vm) {
-        let source = objects::worker(vm, l.from);
-        let to = the_one(vm, &CONTAINER);
-        let origin = crate::handler::page_origin(vm);
-        return crate::rest::opened(vm, ours, |vm| {
-            crate::messaging::send(vm, to, &mut l.message, &origin, source.into())
-        });
-    }
-    // A worker has no such object, and hears of it like of any message.
-    let g = vm.global;
+    let source = objects::worker(vm, l.from);
+    let to = the_one(vm, &CONTAINER);
+    let origin = crate::handler::page_origin(vm);
     crate::rest::opened(vm, ours, |vm| {
-        crate::messaging::send(vm, g, &mut l.message, "", Value::NULL)
+        crate::messaging::send(vm, to, &mut l.message, &origin, source.into())
     })
 }
 /// Messages are heard from now on, with those that came before.

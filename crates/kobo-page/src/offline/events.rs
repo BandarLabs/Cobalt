@@ -16,18 +16,18 @@ use crate::idl::{need, op, Interface, INTERFACE};
 use crate::kinds::{add_fields, Ty};
 use crate::page::{page, Page};
 use crate::rest;
-use crate::streams::{microtask, react, resolved};
+use crate::streams::{microtask, react};
 use crate::task;
 use crate::windows::MAIN;
 use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
 use std::time::{Duration, Instant};
 
 /// How long an event may take in all.
-const LONGEST: Duration = Duration::from_secs(5 * 60);
+const LONGEST: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 * 60 });
 /// How long a page waits for what it is answered.
-const ANSWER: Duration = Duration::from_secs(60);
+const ANSWER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 /// How long a worker is kept that has nothing to do.
-const REST: Duration = Duration::from_secs(30);
+const REST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 /// So many events wait for one worker. One that does not keep up hears no more.
 const MOST: usize = 1000;
 
@@ -39,7 +39,7 @@ pub static EXTENDABLE: Interface = Interface {
         need(vm, c, 1)?;
         let id = known(vm, c)?;
         let v = c.arg(vm, 0);
-        extend(vm, id, v);
+        extend(vm, id, v)?;
         Ok(Value::UNDEFINED)
     })],
     ..INTERFACE
@@ -47,7 +47,14 @@ pub static EXTENDABLE: Interface = Interface {
 pub static MESSAGE: Interface = Interface {
     name: "ExtendableMessageEvent",
     parent: Some(&EXTENDABLE),
-    make: Some((1, event::make_event)),
+    make: Some((1, |vm, c| {
+        let init = c.arg(vm, 1);
+        let source = conv::member(vm, init, "source")?.unwrap_or(Value::NULL);
+        if !source.is_null() && !can_send(vm, source) {
+            return Err(vm.type_error("The 'source' is nobody who could send a message."));
+        }
+        event::make_event(vm, c)
+    })),
     later: Some(add_fields),
     ..INTERFACE
 };
@@ -65,6 +72,9 @@ pub static FETCH: Interface = Interface {
     })],
     ..INTERFACE
 };
+fn can_send(vm: &mut Vm, v: Value) -> bool {
+    clients::is_one(vm, v) || objects::is_worker(vm, v) || crate::messaging::is_port(vm, v)
+}
 /// What these add to their parents; see [`crate::kinds::KINDS`].
 pub static FIELDS: &[(&Interface, &[(&str, Ty)])] = &[
     (
@@ -122,6 +132,9 @@ pub struct Event {
     pub is_sent: bool,
     /// For how many promises it lasts.
     awaited: usize,
+    /// There is more of its answer to come. It lasts for that too, but a script
+    /// cannot have it last any longer then.
+    pub is_open: bool,
     failed: bool,
     /// The worker has ended before it was over.
     lost: bool,
@@ -129,6 +142,9 @@ pub struct Event {
     pub is_answered: bool,
     /// `FetchEvent.handled`
     handled: Option<Obj>,
+    /// Promises of `skipWaiting`, which are kept when the worker has been told
+    /// that it is the one now.
+    pub skipping: Vec<Obj>,
     timer: u32,
     until: Instant,
 }
@@ -136,6 +152,7 @@ impl Event {
     pub fn trace(&self, m: &mut Marker) {
         self.object.iter().for_each(|&o| m.object(o));
         self.handled.iter().for_each(|&o| m.object(o));
+        self.skipping.iter().for_each(|&o| m.object(o));
     }
     pub fn weigh(&self) -> usize {
         300 + match &self.what {
@@ -150,6 +167,20 @@ pub fn event(p: &mut Page, id: u32) -> Option<&mut Event> {
 
 // ---- Telling a worker ----
 
+/// Keeps a promise until a worker has been told that it is the one now. False
+/// when that is not about to happen.
+pub fn wait_to_skip(p: &mut Page, version: u32, promise: Obj) -> bool {
+    let mut all = registry(p).events.iter_mut();
+    let is_it =
+        |e: &&mut Event| e.version == version && e.sort == Sort::Activate && e.what.is_some();
+    match all.find(is_it) {
+        Some(e) if e.skipping.len() < MOST => {
+            e.skipping.push(promise);
+            true
+        }
+        _ => false,
+    }
+}
 /// Has a worker told of something. `False` when nothing will come of it.
 pub fn send(vm: &mut Vm, version: u32, what: What) -> bool {
     let p = page(vm);
@@ -166,7 +197,10 @@ pub fn send(vm: &mut Vm, version: u32, what: What) -> bool {
     let all = registry(p);
     let left = sender.map(|s| {
         let of = all.events.iter().filter(|e| e.version == s);
-        of.map(|e| e.until).max().unwrap_or(now)
+        // One that runs for the first time has not been told anything yet.
+        let is_new = all.see(s).is_some_and(|v| v.state == State::Parsed);
+        let usual = if is_new { now + LONGEST } else { now };
+        of.map(|e| e.until).max().unwrap_or(usual)
     });
     let sort = match &what {
         What::Install => Sort::Install,
@@ -187,10 +221,12 @@ pub fn send(vm: &mut Vm, version: u32, what: What) -> bool {
         object: None,
         is_sent: false,
         awaited: 0,
+        is_open: false,
         failed: false,
         lost: false,
         is_answered: false,
         handled: None,
+        skipping: Vec::new(),
         timer: 0,
         until,
     });
@@ -217,11 +253,14 @@ pub fn send(vm: &mut Vm, version: u32, what: What) -> bool {
 /// Starts a worker that has something to hear, or tells it if it runs.
 pub fn run(vm: &mut Vm, version: u32) {
     let all = registry(page(vm));
-    let Some(v) = all.version(version) else { return };
+    let Some(v) = all.version(version) else {
+        return;
+    };
     let (worker, state) = (v.worker, v.state);
     let waits = |e: &&Event| {
         // Whoever wants an answer has to wait until it is ready for that.
-        let is_early = state < State::Activated && !matches!(e.sort, Sort::Install | Sort::Activate | Sort::Message);
+        let is_early = state < State::Activated
+            && !matches!(e.sort, Sort::Install | Sort::Activate | Sort::Message);
         e.version == version && e.what.is_some() && !e.lost && !is_early
     };
     let due: Vec<u32> = all.events.iter().filter(waits).map(|e| e.id).collect();
@@ -307,10 +346,14 @@ fn told(vm: &mut Vm, id: u32, stopped: bool, canceled: bool) {
     let Some(e) = event(page(vm), id) else { return };
     e.is_sent = false;
     e.failed |= stopped;
+    let skipping = std::mem::take(&mut e.skipping);
     if let (Sort::Fetch(wire), false) = (e.sort, e.is_answered) {
         if canceled {
             let handled = e.handled;
-            page(vm).wire.borrow_mut().refuse(wire, "the worker refused it");
+            page(vm)
+                .wire
+                .borrow_mut()
+                .refuse(wire, "the worker refused it");
             fail_handled(vm, handled);
         } else {
             page(vm).wire.borrow_mut().pass_on(wire);
@@ -318,6 +361,9 @@ fn told(vm: &mut Vm, id: u32, stopped: bool, canceled: bool) {
         }
     }
     look(vm, id);
+    for p in skipping {
+        vm.resolve_promise(p, Value::UNDEFINED);
+    }
 }
 /// The answer to a request is known, or that there is none of the worker's.
 pub fn handled(vm: &mut Vm, id: u32) {
@@ -346,7 +392,9 @@ fn known(vm: &mut Vm, c: &Call) -> Res<u32> {
     }
     let this = c.this.as_object();
     let all = registry(page(vm)).events.iter();
-    let found = all.into_iter().find(|e| e.object.is_some() && e.object == this);
+    let found = all
+        .into_iter()
+        .find(|e| e.object.is_some() && e.object == this);
     match found.filter(|e| e.is_sent || e.awaited > 0) {
         Some(e) => Ok(e.id),
         None => {
@@ -356,9 +404,14 @@ fn known(vm: &mut Vm, c: &Call) -> Res<u32> {
     }
 }
 /// Has an event last until a promise is settled.
-pub fn extend(vm: &mut Vm, id: u32, v: Value) -> Obj {
-    let p = resolved(vm, v);
-    hold(vm, id);
+pub fn extend(vm: &mut Vm, id: u32, v: Value) -> Res<Obj> {
+    // One that is a promise already counts from the turn in which it is settled
+    // itself, and not from a later one.
+    let p = vm.promise_resolve(v)?;
+    vm.root(p.into());
+    if let Some(e) = event(page(vm), id) {
+        e.awaited += 1;
+    }
     let state = Value::from_u32(id);
     react(
         vm,
@@ -367,12 +420,7 @@ pub fn extend(vm: &mut Vm, id: u32, v: Value) -> Obj {
         Some(|vm, c| settled(vm, c, true)),
         state,
     );
-    p
-}
-pub fn hold(vm: &mut Vm, id: u32) {
-    if let Some(e) = event(page(vm), id) {
-        e.awaited += 1;
-    }
+    Ok(p)
 }
 fn settled(vm: &mut Vm, c: &Call, failed: bool) -> Res<Value> {
     let id = vm.captured(c, 0);
@@ -386,7 +434,10 @@ fn settled(vm: &mut Vm, c: &Call, failed: bool) -> Res<Value> {
         |vm, c| {
             let id = vm.captured(c, 0);
             let id = vm.to_uint32(id)?;
-            release(vm, id);
+            if let Some(e) = event(page(vm), id) {
+                e.awaited = e.awaited.saturating_sub(1);
+            }
+            look(vm, id);
             Ok(Value::UNDEFINED)
         },
         id,
@@ -394,15 +445,16 @@ fn settled(vm: &mut Vm, c: &Call, failed: bool) -> Res<Value> {
     );
     Ok(Value::UNDEFINED)
 }
-pub fn release(vm: &mut Vm, id: u32) {
+/// The last of an answer was given.
+pub fn answered(vm: &mut Vm, id: u32) {
     if let Some(e) = event(page(vm), id) {
-        e.awaited = e.awaited.saturating_sub(1);
+        e.is_open = false;
     }
     look(vm, id);
 }
 /// Sees whether an event is over.
 fn look(vm: &mut Vm, id: u32) {
-    let is_over = |e: &Event| e.what.is_none() && !e.is_sent && e.awaited == 0;
+    let is_over = |e: &Event| e.what.is_none() && !e.is_sent && e.awaited == 0 && !e.is_open;
     if event(page(vm), id).is_some_and(|e| is_over(e)) {
         over(vm, id);
     }
@@ -419,7 +471,15 @@ fn over(vm: &mut Vm, id: u32) {
         task::cancel(vm, e.timer);
         match e.sort {
             Sort::Install => jobs::installed(vm, version, fine),
-            Sort::Activate => jobs::activated(vm, version),
+            // Whoever waited to be the next one hears so before.
+            Sort::Activate => {
+                let tell = |vm: &mut Vm, v: Value| {
+                    let v = vm.to_uint32(v)?;
+                    jobs::activated(vm, v);
+                    Ok(())
+                };
+                task::queue_in(vm, MAIN, tell, Value::from_u32(version));
+            }
             Sort::Message => {}
             Sort::Fetch(_) if !e.lost => {}
             Sort::Fetch(wire) => {
@@ -428,7 +488,9 @@ fn over(vm: &mut Vm, id: u32) {
                     // It never knew, so this is as if there were none.
                     wire_of.borrow_mut().pass_on(wire);
                 } else {
-                    wire_of.borrow_mut().refuse(wire, "the site's worker gave no answer");
+                    wire_of
+                        .borrow_mut()
+                        .refuse(wire, "the site's worker gave no answer");
                 }
             }
         }
