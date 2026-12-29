@@ -407,7 +407,8 @@ pub fn height(vm: &mut Vm, n: NodeId) -> Res<Value> {
     }
     shown(vm, n, "height", "width", 1)
 }
-fn is_complete(p: &Page, n: NodeId) -> bool {
+/// `complete`: nothing that this picture is to show is still on its way.
+pub fn is_complete(p: &Page, n: NodeId) -> bool {
     let src = p.dom.attr(n, &local_name!("src"));
     let set = p.dom.has_attr(n, &local_name!("srcset"));
     if !set && src.is_none_or(Text::is_empty) {

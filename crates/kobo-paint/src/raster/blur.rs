@@ -87,8 +87,21 @@ impl Side {
     }
 }
 /// How many pixels go into one, along each side, for something this soft.
+///
+/// With three to the width of the bell curve it can get a twelfth too wide, as
+/// boxes are only so many pixels wide. Where that is seen there are more.
 fn step(sigma: f32) -> usize {
-    (sigma.min(SOFTEST) / 3.0).max(1.0) as usize
+    let sigma = sigma.min(SOFTEST);
+    let parts = if sigma < 18.0 { 3.0 } else { 6.0 };
+    (sigma / parts).max(1.0) as usize
+}
+/// How soft the small one has to be made. To take many pixels as one and to
+/// draw them out again makes it somewhat soft already.
+fn rest_of(sigma: f32, step: usize) -> f32 {
+    match step {
+        0 | 1 => sigma,
+        n => ((sigma / n as f32).powi(2) - 0.25).max(0.0).sqrt(),
+    }
 }
 /// The small one, made soft.
 fn small(across: &Side, down: &Side, sigma: f32, read: impl Fn(usize, usize) -> u8) -> Mask {
@@ -146,7 +159,7 @@ pub fn soften_any(m: &mut Mask, sigma: f32) {
     if step < 2 || m.area.is_empty() {
         return soften_each(m, sigma);
     }
-    let sigma = sigma / step as f32;
+    let sigma = rest_of(sigma, step);
     let far = reach(sigma) as usize + 1;
     let a = m.area;
     let across = Side::new(a.left, a.width(), step, far, [a.left, a.right], false);
@@ -172,7 +185,7 @@ pub fn blurred<const N: usize>(
     // One that is no number softens nothing.
     let sigma = sigma.clamp(0.0, SOFTEST).max(0.0);
     let step = step(sigma);
-    let sigma = sigma / step as f32;
+    let sigma = rest_of(sigma, step);
     let far = reach(sigma) as usize + 1;
     // What is seen through a box is what is right behind it.
     let own = if goes_on { area } else { from.area };
@@ -322,6 +335,28 @@ mod tests {
             soften_each(&mut b, sigma);
             let off = a.pixels.iter().zip(&b.pixels).map(|(a, b)| a.abs_diff(*b));
             assert!(off.clone().max() <= Some(5), "{sigma}: {:?}", off.max());
+        }
+    }
+
+    #[test]
+    fn a_box_is_made_as_soft_as_a_bell_curve_of_the_width_that_was_asked_for() {
+        // What is left in the middle of a box that reaches so many widths of
+        // the curve from there to each side.
+        for (reaches, left) in [(1.0, 0.4661), (1.5, 0.7506), (2.0, 0.9111)] {
+            for sigma in [6.0, 12.0, 20.0, 28.0, 38.0, 46.0, 56.0, 80.0, 150.0] {
+                let half = (sigma * reaches) as i32;
+                let square = Area::new(-half, -half, half, half);
+                let area = square.grown(reach(sigma) + 1);
+                let mut s = Surface::<1>::clear(area);
+                for y in square.top..square.bottom {
+                    let at = s.at(square.left, y);
+                    s.color[at..at + square.width()].fill([255]);
+                }
+                begin();
+                let middle = blurred(&s, area, sigma, false).color[s.at(0, 0)][0];
+                let off = f32::from(middle) - 255.0 * left;
+                assert!(off.abs() < 10.0, "{sigma}, {reaches}: {off}");
+            }
         }
     }
 }

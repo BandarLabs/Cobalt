@@ -255,6 +255,7 @@ static MEMBERS: &[(&Interface, &[Member])] = &[
     (&MATHML_ELEMENT, &[
         ("autofocus", "", F),
     ]),
+    (&MATHML_ANCHOR, &[("target", "", T), ("hreflang", "", T), ("type", "", T)]),
     (&ANCHOR, &[
         ("target", "", T), ("download", "", T), ("ping", "", As::Usv), ("rel", "", T),
         ("relList", "rel", As::Tokens), ("hreflang", "", T), ("type", "", T),
