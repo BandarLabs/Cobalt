@@ -502,6 +502,7 @@ impl Event {
         self.canceled = false;
         self.trusted = false;
         self.target = Value::NULL;
+        self.shown = None;
         self.kind = kind;
         self.bubbles = bubbles;
         self.cancelable = cancelable;
@@ -1018,6 +1019,7 @@ fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> J
         // Nobody gets to see it, but the script that sent it does.
         let v = target.value(vm);
         data(vm, e).target = v;
+        data(vm, e).shown = Some(target);
     }
     Journey {
         e,
@@ -1096,6 +1098,7 @@ fn arrive(vm: &mut Vm, j: Journey, done: Res<()>) -> Res<bool> {
     event.stopped_now = false;
     if j.clear {
         event.target = Value::NULL;
+        event.shown = None;
         event.related = None;
     }
     let canceled = event.canceled;

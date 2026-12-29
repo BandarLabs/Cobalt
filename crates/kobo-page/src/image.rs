@@ -435,6 +435,21 @@ pub fn children_changed(
     for &n in added.iter().chain(removed) {
         let dom = &page(vm).dom;
         if is_image(dom, n) {
+            // Reparenting can select a different source, but joining a
+            // picture with the same running request does not invalidate
+            // callers already waiting for its bytes.
+            if image_of(page(vm), n).is_some_and(|i| i.phase == Phase::Loading) {
+                if let Some((url, density)) = chosen(vm, n) {
+                    let selected = full(vm, n, &url);
+                    if let Some(i) = images(vm).all.get_mut(&n) {
+                        if selected.as_ref() == Some(&i.url) {
+                            i.density = density;
+                            measure(vm, n, false);
+                            continue;
+                        }
+                    }
+                }
+            }
             update(vm, n)?;
         } else if first.is_none() && dom.is_html(n, &source) {
             let here = dom.parent(n) == Some(picture);
@@ -491,14 +506,23 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
     if !crate::legacy::is_seen(p, p.dom.node(n).doc) {
         return Ok(());
     }
-    settle_ready(vm, n);
-    drop_decoding(vm, n);
     measure(vm, n, false);
+    let mut joining = false;
     if let Some((url, density)) = chosen(vm, n) {
         if !url.is_empty() {
             if let Some(url) = full(vm, n, &url) {
                 let known = images(vm).seen.get(&url).copied();
                 if let Some(size) = known {
+                    // Inserting an already-loaded image into a picture need
+                    // not change its current request. Leave that request's
+                    // pending decodes for the queued task in that case.
+                    let same = images(vm)
+                        .all
+                        .get(&n)
+                        .is_some_and(|i| i.phase == Phase::Done && i.url == url);
+                    if !same {
+                        drop_decoding(vm, n);
+                    }
                     let i = images(vm).all.entry(n).or_default();
                     i.turn += 1;
                     i.is_filing = false;
@@ -508,9 +532,11 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
                     tell_later(vm, n, true);
                     return Ok(());
                 }
+                joining = images(vm).coming.values().any(|request| request.url == url);
             }
         }
     }
+    drop_decoding(vm, n);
     let i = images(vm).all.entry(n).or_default();
     i.turn += 1;
     i.is_filing = false;
@@ -518,6 +544,11 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
     i.before = i.shown().map(|(url, d, size)| (url.to_string(), d, size));
     i.phase = Phase::Looking;
     hold(vm, n);
+    // Register with an in-flight request immediately, before attachment
+    // can change the selected source. Use the usual lazy and policy checks.
+    if joining {
+        return begin(vm, n);
+    }
     let node = wrap(vm, n);
     let job = vm.new_array(vec![node, Value::from_u32(turn)]);
     crate::task::microtask(vm, look_again, job.into());
@@ -993,6 +1024,13 @@ fn refuse(vm: &mut Vm, p: Obj) {
 }
 /// Answers those who wait for the picture, if it is known what comes of it.
 fn settle_decoding(vm: &mut Vm, n: NodeId) {
+    // A pending decode can be moved into an inactive document even when
+    // all of the image bytes were already cached at decode() time.
+    let p = page(vm);
+    if !p.is_shown(p.dom.node(n).doc) {
+        drop_decoding(vm, n);
+        return;
+    }
     let i = images(vm).all.entry(n).or_default();
     let good = match i.phase {
         _ if i.is_filing => return,
@@ -1008,16 +1046,6 @@ fn settle_decoding(vm: &mut Vm, n: NodeId) {
         }
     }
 }
-/// Those who wait for a picture that is there get it, whatever comes next.
-fn settle_ready(vm: &mut Vm, n: NodeId) {
-    if images(vm)
-        .all
-        .get(&n)
-        .is_some_and(|i| i.phase == Phase::Done)
-    {
-        settle_decoding(vm, n);
-    }
-}
 /// The picture is about to be another, so nobody will see the old one.
 fn drop_decoding(vm: &mut Vm, n: NodeId) {
     let old = images(vm)
@@ -1025,8 +1053,19 @@ fn drop_decoding(vm: &mut Vm, n: NodeId) {
         .get_mut(&n)
         .map(|i| std::mem::take(&mut i.decoding))
         .unwrap_or_default();
+    // A request that was superseded while decoding rejects in a task,
+    // after the current microtask checkpoint. Queue each promise itself,
+    // since a new decode may already be waiting on the replacement by then.
     for p in old {
-        refuse(vm, p);
+        crate::task::queue_for(
+            vm,
+            p,
+            |vm, promise| {
+                refuse(vm, promise.as_object().expect("the old decode promise"));
+                Ok(())
+            },
+            p.into(),
+        );
     }
 }
 
@@ -1071,6 +1110,83 @@ mod tests {
         p.read(html);
         p.end();
         (p, desk)
+    }
+
+    #[test]
+    fn replacing_a_pending_decode_waits_for_a_task_and_keeps_the_new_one() {
+        let (mut p, desk) = slow(
+            "<script>
+             let order = [], img = new Image();
+             img.src = '/slow';
+             img.decode().catch(e => order.push(e.name));
+             Promise.resolve().then(() => {
+               img.src = '/next';
+               img.decode().then(() => order.push('next'), () => order.push('wrong'));
+               queueMicrotask(() => order.push('checkpoint'));
+             });
+             </script>",
+        );
+        p.run(Duration::from_millis(100));
+        assert_eq!(
+            p.eval("order.join()").as_deref(),
+            Ok("checkpoint,EncodingError")
+        );
+        let next = desk
+            .borrow()
+            .asked
+            .iter()
+            .find(|a| a.1.ends_with("/next"))
+            .unwrap()
+            .0;
+        desk.borrow_mut()
+            .came
+            .push_back((next, Arrival::Picture(5, 5)));
+        p.run(Duration::from_millis(100));
+        assert_eq!(
+            p.eval("order.join()").as_deref(),
+            Ok("checkpoint,EncodingError,next")
+        );
+    }
+
+    #[test]
+    fn attaching_an_image_joined_to_a_pending_request_keeps_its_decode() {
+        let (mut p, desk) = slow("<img src=/shared><picture id=box></picture>");
+        p.eval(
+            "let result = 'pending', img = new Image();
+            img.src = '/shared';
+            img.decode().then(() => result = 'done', () => result = 'wrong');
+            box.append(img);",
+        )
+        .unwrap();
+        p.run(Duration::from_millis(100));
+        assert_eq!(p.eval("result").as_deref(), Ok("pending"));
+        assert_eq!(desk.borrow().asked.len(), 1);
+        let first = desk.borrow().asked[0].0;
+        desk.borrow_mut()
+            .came
+            .push_back((first, Arrival::Picture(5, 5)));
+        p.run(Duration::from_millis(100));
+        assert_eq!(p.eval("result").as_deref(), Ok("done"));
+    }
+
+    #[test]
+    fn attaching_a_cached_picture_preserves_its_pending_decode_task() {
+        let (mut p, desk) = slow("<img src=/cached><picture id=box></picture>");
+        let first = desk.borrow().asked[0].0;
+        desk.borrow_mut()
+            .came
+            .push_back((first, Arrival::Picture(5, 5)));
+        p.run(Duration::from_millis(100));
+        p.eval(
+            "let order = [], img = new Image();
+            img.src = '/cached';
+            img.decode().then(() => order.push('done'), () => order.push('wrong'));
+            box.append(img);
+            queueMicrotask(() => order.push('checkpoint'));",
+        )
+        .unwrap();
+        p.run(Duration::from_millis(100));
+        assert_eq!(p.eval("order.join()").as_deref(), Ok("checkpoint,done"));
     }
 
     #[test]

@@ -228,6 +228,16 @@ fn words_written_leftward_stand_in_that_order_and_brackets_turn_around() {
     let end = glyphs("\u{202e}abc", Some(true))[0].0;
     assert_eq!(end, 0.0, "what is not seen takes no room");
     assert_eq!(forced, ids("cba", None));
+    let positions = |t, way| {
+        glyphs(t, way)
+            .iter()
+            .map(|g| (g.0 * 10.0).round() as i32)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        positions("\u{202e}IIIHHHGGG", Some(true)),
+        positions("GGGHHHIII", Some(false))
+    );
 }
 
 #[test]

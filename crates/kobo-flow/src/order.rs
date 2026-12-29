@@ -32,7 +32,7 @@ impl Levels {
 /// Letters that may turn the order of a text around.
 fn turns(c: char) -> bool {
     matches!(u32::from(c), 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff | 0x1_0800..=0x1_0fff
-        | 0x1_e800..=0x1_efff | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069)
+        | 0x1_e800..=0x1_efff | 0x200e..=0x200f | 0x202a..=0x202e | 0x2066..=0x2069)
 }
 /// What a box puts around its text to say which way it goes.
 fn marks(bidi: Bidi, leftward: bool) -> (&'static str, &'static str) {

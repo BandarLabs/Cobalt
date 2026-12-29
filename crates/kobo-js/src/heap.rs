@@ -1826,9 +1826,14 @@ impl Heap {
         // again and the last ones can be given back.
         let last = m.objects.iter().rposition(|&live| live);
         let behind = self.objects.get(last.map_or(0, |at| at + 1)..);
-        let mut gone = behind.is_some_and(|o| o.iter().any(|o| o.has(flag::PROTOTYPE)));
+        let mut gone = false;
         for o in behind.unwrap_or_default() {
+            gone |= o.has(flag::PROTOTYPE);
             self.blocks.give(o.block);
+        }
+        // Don't keep a pool of empty arrays while close to the heap limit.
+        if self.is_short {
+            self.spare.clear();
         }
         shorten(&mut self.objects, last);
         self.free_object = NIL;
@@ -1840,7 +1845,10 @@ impl Heap {
                 if !matches!(o.kind, Kind::Free) {
                     gone |= o.has(flag::PROTOTYPE);
                     if let Some(mut rest) = o.rest.take() {
-                        if self.spare.len() < SPARE && rest.elems.capacity() <= SMALL {
+                        if !self.is_short
+                            && self.spare.len() < SPARE
+                            && rest.elems.capacity() <= SMALL
+                        {
                             rest.elems.clear();
                             rest.sparse = None;
                             self.spare.push(rest);
@@ -1915,14 +1923,17 @@ impl Heap {
                 self.free_scopes.push(i as u32);
             }
         }
-        for (i, live) in m.bigs.iter().enumerate() {
-            match &self.bigs[i] {
-                BigCell::Used(n) if *live => bytes += 48 + n.bit_length() as usize / 8,
-                BigCell::Used(_) => {
-                    self.bigs[i] = BigCell::Free(self.free_big);
-                    self.free_big = i as u32;
+        let last = m.bigs.iter().rposition(|&live| live);
+        shorten(&mut self.bigs, last);
+        self.free_big = NIL;
+        for (i, live) in m.bigs[..self.bigs.len()].iter().enumerate().rev() {
+            if *live {
+                if let BigCell::Used(n) = &self.bigs[i] {
+                    bytes += 48 + n.bit_length() as usize / 8;
                 }
-                BigCell::Free(_) => {}
+            } else {
+                self.bigs[i] = BigCell::Free(self.free_big);
+                self.free_big = i as u32;
             }
         }
         if sweep_shapes {
@@ -1978,6 +1989,23 @@ const _: () = assert!(std::mem::size_of::<Scope>() <= 40);
 #[cfg(test)]
 mod tests {
     use crate::{Limits, Vm};
+
+    #[test]
+    fn big_integer_storage_can_shrink_and_grow_again() {
+        let mut vm = Vm::new(Limits::default());
+        for _ in 0..3 {
+            vm.eval_script(
+                "globalThis.saved = 12345678901234567890n; for(let i=0n; i<500n; i++) saved + i",
+                "test",
+            )
+            .unwrap();
+            let before = vm.heap.bigs.len();
+            vm.collect_garbage();
+            assert!(vm.heap.bigs.len() < before);
+            let value = vm.eval_script("Number(saved % 100n)", "test").unwrap();
+            assert_eq!(value.as_int(), Some(90));
+        }
+    }
 
     #[test]
     fn a_prototype_that_is_gone_is_not_taken_for_the_next_one_in_its_place() {

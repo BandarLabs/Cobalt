@@ -8,6 +8,8 @@ publish = false
 description = "Runs a web page's own scripts against a live document."
 
 [features]
+# Diagnostics only. Exposes wasm32 linear memory without a module interpreter.
+wasm-memory = []
 # Threads that decode pictures beside the page, for a computer with more than
 # one processor. A reader has one, and its build has nothing of them.
 helpers = []

@@ -296,7 +296,11 @@ pub fn address(vm: &mut Vm, n: NodeId, t: &Text) -> Option<String> {
     let doc = page(vm).dom.node(n).doc;
     let base = crate::document::base_url(vm, doc);
     let t = t.to_str();
-    if t.is_ascii() {
+    // ISO-2022-JP cannot encode SO, SI or ESC as literal query bytes.
+    // The URL parser still uses UTF-8 for the fragment.
+    if t.bytes()
+        .all(|b| b.is_ascii() && !matches!(b, 0x0e | 0x0f | 0x1b))
+    {
         return crate::url::resolve(&base, &t);
     }
     let dom = &page(vm).dom;

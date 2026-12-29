@@ -257,3 +257,29 @@ fn options_deep_within_a_group_are_found_without_looking_up_from_each() {
     // It took several seconds when each asked whether it is in the group.
     assert!(started.elapsed().as_millis() < 1000);
 }
+
+#[test]
+fn setting_checked_to_the_same_value_still_overrides_the_default() {
+    let mut p = page_of("<input id='box' type='checkbox' checked>");
+    assert_eq!(
+        say(
+            &mut p,
+            "box.checked=true; box.defaultChecked=false; box.checked"
+        ),
+        "true"
+    );
+    assert_eq!(
+        say(
+            &mut p,
+            "box.checked=false; box.defaultChecked=true; box.checked"
+        ),
+        "false"
+    );
+    assert_eq!(
+        say(
+            &mut p,
+            "box.indeterminate=true; box.indeterminate=true; box.indeterminate"
+        ),
+        "true"
+    );
+}

@@ -72,6 +72,8 @@ struct Pointer {
     quiet: bool,
     /// `touchstart` or `touchend` was canceled, so no click follows.
     no_click: bool,
+    /// A focus change can end :active without ending the pointer gesture.
+    inactive: bool,
     capture: Option<NodeId>,
     wants_capture: Option<NodeId>,
 }
@@ -236,8 +238,9 @@ pub fn pressed(p: &Page) -> Option<NodeId> {
     let ui = p.part_ref::<Ui>()?;
     ui.pointers
         .iter()
-        .filter(|x| x.buttons != 0)
+        .filter(|x| x.buttons != 0 && !x.inactive)
         .find_map(|x| x.pressed)
+        .or(ui.space_on)
 }
 
 // ---- Events of the pointer ----
@@ -294,8 +297,8 @@ fn mouse_event(
         ),
         ("screenX", x),
         ("screenY", y),
-        ("clientX", x),
-        ("clientY", y),
+        ("clientX", Value::num(s.at.0)),
+        ("clientY", Value::num(s.at.1)),
         ("ctrlKey", Value::bool(m.ctrl)),
         ("shiftKey", Value::bool(m.shift)),
         ("altKey", Value::bool(m.alt)),
@@ -516,6 +519,7 @@ pub fn new_pointer(vm: &mut Vm, kind: PointerKind) -> i32 {
         pressed: None,
         quiet: false,
         no_click: false,
+        inactive: false,
         capture: None,
         wants_capture: None,
     });
@@ -635,6 +639,7 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     }
     let target = arrive(vm, id)?;
     let Some(p) = find(vm, id) else { return Ok(()) };
+    p.inactive = false;
     p.pressed = target;
     page(vm).states += 1;
     let Some(p) = find(vm, id) else { return Ok(()) };
@@ -1231,7 +1236,7 @@ fn follow(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
             let mut at = [0.0; 2];
             for (i, name) in ["clientX", "clientY"].into_iter().enumerate() {
                 if let Some(v) = field_of(vm, e, name) {
-                    at[i] = vm.to_number(v)?.max(0.0);
+                    at[i] = vm.to_number(v)?.floor().max(0.0);
                 }
             }
             address = format!("{address}?{},{}", at[0], at[1]);
@@ -1761,8 +1766,38 @@ pub fn takes_text(p: &Page, n: NodeId) -> bool {
 pub fn is_checked(p: &mut Page, n: NodeId) -> bool {
     crate::forms::is_checked(p, n)
 }
+/// Tabbing away cancels the pressed appearance of a checkable input,
+/// including when the pointer is holding its label rather than the input.
+pub fn tab_away(p: &mut Page) {
+    let Some(n) = pressed(p) else { return };
+    let control = flat_ancestors(p, n).find_map(|a| {
+        if crate::forms::is_input(&p.dom, a) {
+            Some(a)
+        } else if p.dom.is_html(a, &local_name!("label")) {
+            crate::forms::controlled(&p.dom, a)
+        } else {
+            None
+        }
+    });
+    if control.is_some_and(|a| {
+        crate::forms::is_input(&p.dom, a)
+            && crate::forms::can_be_checked(crate::forms::input_type(&p.dom, a))
+    }) {
+        for pointer in &mut p.part::<Ui>().pointers {
+            if pointer.pressed == Some(n) {
+                pointer.inactive = true;
+            }
+        }
+        p.states += 1;
+    }
+}
 /// The focus is about to leave a control.
 pub fn leaving(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let p = page(vm);
+    if p.part::<Ui>().space_on == Some(n) {
+        p.part::<Ui>().space_on = None;
+        p.states += 1;
+    }
     crate::field::commit(vm, n)
 }
 /// A control has got the focus.
@@ -2034,5 +2069,34 @@ mod tests {
               a.getClientRects().length, document.elementFromPoint(1, 1) === d].join()",
         );
         assert_eq!(got.as_deref(), Ok("1200,5000,true,1,true"));
+    }
+
+    #[test]
+    fn tab_clears_a_checkable_controls_pressed_appearance() {
+        let mut p = page_with(
+            "<input type=checkbox id=a><label for=a id=l>Label</label><input id=b>",
+            &[],
+        );
+        p.eval("a.focus()").unwrap();
+        key_down(&mut p.vm, &Key::named(" "), false).unwrap();
+        assert_eq!(p.eval("a.matches(':active')").unwrap(), "true");
+        press(&mut p.vm, "Tab").unwrap();
+        key_up(&mut p.vm, &Key::named(" ")).unwrap();
+        assert_eq!(
+            p.eval("!a.checked && !document.querySelector(':active')")
+                .unwrap(),
+            "true"
+        );
+        let id = new_pointer(&mut p.vm, PointerKind::Mouse);
+        let label = node(&mut p, "l");
+        pointer_move(&mut p.vm, id, Some(label), (1.0, 1.0)).unwrap();
+        pointer_down(&mut p.vm, id, 0).unwrap();
+        assert_eq!(p.eval("a.matches(':active')").unwrap(), "true");
+        press(&mut p.vm, "Tab").unwrap();
+        assert_eq!(
+            p.eval("!document.querySelector(':active')").unwrap(),
+            "true"
+        );
+        pointer_up(&mut p.vm, id, 0).unwrap();
     }
 }

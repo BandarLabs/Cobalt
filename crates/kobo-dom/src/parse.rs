@@ -1225,6 +1225,12 @@ pub fn parse_fragment_unless(
             return fragment;
         }
     }
+    // The host supplies the parsing context, but its registry need not be
+    // the one of the shadow root whose markup we are setting.
+    let how = Reading {
+        registry: Some(registry),
+        ..how
+    };
     parse_anything(dom, context, &html, how, over)
 }
 /// The same without a look at how plain it is.

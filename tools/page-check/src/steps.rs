@@ -3,7 +3,7 @@
 //! another browser shows after the same steps.
 //!
 //! A step is a line: `tap TARGET`, `at X Y`, `type TARGET => TEXT`,
-//! `choose TARGET => VALUE`, `send TARGET`, `scroll TOP` or `ask CODE`. The script in the
+//! `fill TARGET => TEXT` (replace), `choose TARGET => VALUE`, `send TARGET`, `scroll TOP` or `ask CODE`. The script in the
 //! third file finds the targets and tells what is seen; it is the same on both
 //! sides.
 
@@ -24,10 +24,33 @@ use std::time::{Duration, Instant};
 const AFTER: Duration = Duration::from_millis(1500);
 const STEP: Duration = Duration::from_millis(270);
 
+/// An interrupted replay must still say where it stopped. Record only stage
+/// names, wall times and counts, never page text or requested URLs.
+struct Progress {
+    start: Instant,
+    file: Option<std::fs::File>,
+    frame: usize,
+}
+
+impl Progress {
+    fn mark(&mut self, phase: &str) {
+        use std::io::Write;
+        if let Some(file) = self.file.as_mut() {
+            let _ = writeln!(
+                file,
+                "{} {phase} {:.1}",
+                self.frame,
+                ms(self.start.elapsed())
+            );
+        }
+    }
+}
+
 /// The page with the reader's place in it.
 struct Reader {
     p: LivePage,
     script: String,
+    progress: Progress,
     top: f64,
     painter: Painter,
     /// What it asked for that nobody has saved.
@@ -180,6 +203,22 @@ impl Reader {
         let node = node.flatten();
         let before = Instant::now();
         match (verb, node) {
+            ("fill", Some(n)) => {
+                // A covered control must not pass by editing the hidden target
+                // directly. Its tap must transfer focus before we can type.
+                if under != n {
+                    return "other_hit".into();
+                }
+                if self.ask_text(&format!("find({named}).value")) == value {
+                    return "unchanged".into();
+                }
+                self.p.tap(under);
+                if self.p.typed_in() == Some(n) {
+                    self.p.fill(n, &Entry::Text(value.into()));
+                } else {
+                    return "unfocused".into();
+                }
+            }
             ("type", Some(n)) => {
                 self.p.tap(under);
                 let had = self.ask_text(&format!("find({named}).value"));
@@ -202,6 +241,7 @@ impl Reader {
     /// The screen as it is now, and what the page says is on it.
     fn write(&mut self, out: &str, step: &str, note: &str, mut took: Took) {
         let start = Instant::now();
+        self.progress.mark("scene");
         let mut scene = self.p.scene();
         took.scene = ms(start.elapsed());
         for _ in 0..4 {
@@ -211,7 +251,9 @@ impl Reader {
             }
             scene = self.p.scene();
         }
+        let mut nonuniform = false;
         if let Some(mut scene) = scene {
+            self.progress.mark("paint");
             let start = Instant::now();
             let window = Window {
                 top: self.top as f32,
@@ -229,6 +271,10 @@ impl Reader {
                 .painter
                 .paint(&scene, &Bands::of(&scene), &fonts, window);
             took.paint = ms(start.elapsed());
+            self.progress.mark("encode");
+            if self.progress.file.is_some() {
+                nonuniform = pixels.data.iter().any(|v| *v != pixels.data[0]);
+            }
             if let Err(e) = std::fs::write(format!("{out}.png"), png(&pixels)) {
                 eprintln!("{out}: {e}");
             }
@@ -242,7 +288,19 @@ impl Reader {
             .extend(missed.iter().map(|m| format!("fetch {m}")));
         let went = list(&std::mem::take(&mut self.went));
         let wrong = list(&std::mem::take(&mut self.p.page().console));
-        let look = self.ask_text("look()");
+        let mut extra = String::new();
+        let look = if self.progress.file.is_some() {
+            let _ = write!(extra, "\"nonuniform\":{nonuniform},");
+            if step.is_empty() && std::env::var_os("PAGE_CHECK_SNAPSHOT").is_some() {
+                self.progress.mark("snapshot");
+                let bytes = self.p.snapshot().len();
+                let _ = write!(extra, "\"snapshot_bytes\":{bytes},");
+            }
+            self.progress.mark("observe");
+            self.ask_text(&format!("look({})", quoted(step)))
+        } else {
+            self.ask_text("look()")
+        };
         let Took {
             act,
             after,
@@ -252,7 +310,7 @@ impl Reader {
         } = took;
         let all = format!(
             "{{\"step\":{},\"note\":{},\"went\":{went},\"wrong\":{wrong},\
-             \"took\":[{act:.1},{after:.1},{longest:.1},{scene:.1},{paint:.1}],{}",
+             \"took\":[{act:.1},{after:.1},{longest:.1},{scene:.1},{paint:.1}],{extra}{}",
             quoted(step),
             quoted(note),
             look.strip_prefix('{').unwrap_or("\"text\":[],\"seen\":[]}"),
@@ -260,6 +318,7 @@ impl Reader {
         if let Err(e) = std::fs::write(format!("{out}.json"), all) {
             eprintln!("{out}: {e}");
         }
+        self.progress.mark("done");
     }
 }
 
@@ -275,13 +334,24 @@ pub fn take(s: &Settings) {
         })
     };
     let (steps, script) = (read(steps), read(script));
+    let cold = std::env::var_os("PAGE_CHECK_JOURNEY").is_some();
+    let mut progress = Progress {
+        start: Instant::now(),
+        file: cold.then(|| {
+            std::fs::File::create(format!("{out}.progress")).expect("write replay timings")
+        }),
+        frame: 0,
+    };
+    progress.mark("load");
     let l = load(s, "", SCREEN, true).unwrap_or_else(|why| {
         eprintln!("refused: {why}");
         std::process::exit(1);
     });
+    progress.mark("loaded");
     let script: Vec<&str> = script.lines().filter(|l| !l.starts_with("//")).collect();
     let mut r = Reader {
         p: l.p,
+        progress,
         seen: l.seen,
         script: script.join("\n"),
         top: 0.0,
@@ -289,17 +359,23 @@ pub fn take(s: &Settings) {
         went: Vec::new(),
     };
     r.follow();
-    r.went.clear();
-    r.seen.borrow_mut().failed.clear();
-    for top in [635.0, 1270.0, 0.0] {
-        r.scroll(top);
-        r.settle();
-        let _ = r.p.scene();
-        r.settle();
+    // Keep the usual warmup for the interactive comparison tool. The
+    // benchmark starts both browsers cold and records initial request misses.
+    if !cold {
+        r.went.clear();
+        r.seen.borrow_mut().failed.clear();
+        for top in [635.0, 1270.0, 0.0] {
+            r.scroll(top);
+            r.settle();
+            let _ = r.p.scene();
+            r.settle();
+        }
     }
     r.write(&format!("{out}-0"), "", "", Took::default());
     let steps = steps.lines().filter(|l| !l.trim().is_empty());
     for (i, line) in steps.enumerate() {
+        r.progress.frame = i + 1;
+        r.progress.mark("action");
         let mut took = Took::default();
         let note = r.step(line, &mut took);
         let start = Instant::now();

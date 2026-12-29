@@ -690,6 +690,11 @@ fn resize(vm: &mut Vm, select: NodeId, want: u32) -> Res<()> {
     if want > have && want <= 100_000 {
         let doc = p.dom.node(select).doc;
         for _ in have..want {
+            // A single setter can grow the whole menu between script budget checks.
+            if p.dom.is_full() {
+                p.dom.cut_short();
+                break;
+            }
             let n = p.dom.make_element(doc, kobo_dom::tree::html_name("option"));
             p.dom.append(n, select);
         }

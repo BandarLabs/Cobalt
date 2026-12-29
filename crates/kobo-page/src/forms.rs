@@ -578,11 +578,13 @@ pub fn swap_tick(p: &mut Page, n: NodeId, on: &mut bool) {
     *on = was;
 }
 fn set_checked(p: &mut Page, n: NodeId, on: bool) {
+    // A same-value script assignment still sets the dirty flag and
+    // overrides the default. Only an effective change invalidates layout.
     if is_checked(p, n) != on {
         crate::css::motion::ticked(p, n, !on);
+        p.dom.version += 1;
     }
     control(p, n).checked = Some(on);
-    p.dom.version += 1;
     if on {
         leave_alone(p, n);
     }
@@ -869,6 +871,29 @@ fn type_changed(p: &mut Page, n: NodeId, from: Type, to: Type) {
         (c.start, c.end, c.way) = (0, 0, Way::None);
     }
     if to == Type::Radio {
+        leave_alone(p, n);
+    }
+}
+/// Getting a form owner can change the group of a radio button even when
+/// its form is not in a document. Without an owner, insertion into a
+/// detached tree alone must leave the other buttons as they were.
+pub fn placed_apart(p: &mut Page, parent: NodeId, added: &[NodeId]) {
+    let dom = &p.dom;
+    if added.is_empty() || dom.node(parent).connected {
+        return;
+    }
+    if !dom.is_html(parent, &local_name!("form")) && dom.nearest(Near::Form, parent).is_none() {
+        return;
+    }
+    let radios: Vec<_> = added
+        .iter()
+        .copied()
+        .filter(|&n| dom.parent(n) == Some(parent))
+        .flat_map(|n| std::iter::once(n).chain(dom.descendants(n)))
+        .filter(|&n| is_input(dom, n) && input_type(dom, n) == Type::Radio && is_checked(p, n))
+        .collect();
+    // The last checked button in a fragment wins.
+    for n in radios.into_iter().rev() {
         leave_alone(p, n);
     }
 }
@@ -1354,8 +1379,11 @@ fn set_checked_by_script(vm: &mut Vm, c: &Call) -> Res<Value> {
         control(p, n).checked_dirty = true;
         set_checked(p, n, on);
     } else {
-        control(p, n).indeterminate = on;
-        p.dom.version += 1;
+        let field = control(p, n);
+        if field.indeterminate != on {
+            field.indeterminate = on;
+            p.dom.version += 1;
+        }
     }
     Ok(Value::UNDEFINED)
 }
@@ -2314,6 +2342,17 @@ pub fn write_by_user(vm: &mut Vm, n: NodeId, value: &Text, how: &str) -> Res<()>
     if !typed || closed || value_of(p, n) == *value {
         return Ok(());
     }
+    // Typing on the reader's keyboard can arrive a whole word at a time.
+    // Defer change until Return or blur, just like typing individual keys.
+    // Record this before dispatch: an input listener can itself move focus.
+    let field = (is_text_area(&p.dom, n)
+        || input_type(&p.dom, n).is_text()
+        || input_type(&p.dom, n) == Type::Number)
+        && crate::focus::focused(p) == Some(n);
+    if field {
+        crate::field::begin_edit(p, n);
+    }
+    let entered = how == "insertText";
     set_value(p, n, value);
     control(p, n).by_user = true;
     let data = conv::value(vm, value);
@@ -2333,7 +2372,12 @@ pub fn write_by_user(vm: &mut Vm, n: NodeId, value: &Text, how: &str) -> Res<()>
         &[("data", data), ("inputType", kind)],
     );
     crate::event::dispatch(vm, Target::Node(n), e)?;
-    crate::event::fire(vm, Target::Node(n), "change", BUBBLES)?;
+    if !field {
+        crate::event::fire(vm, Target::Node(n), "change", BUBBLES)?;
+    } else if !entered {
+        // Accepting a suggestion commits the current edit immediately.
+        crate::field::commit(vm, n)?;
+    }
     Ok(())
 }
 /// Chooses an option for the reader.

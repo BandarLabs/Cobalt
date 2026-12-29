@@ -922,7 +922,9 @@ pub static METHODS: &[Method] = &[
         let n = this_element(vm, c)?;
         let p = page(vm);
         let has = focused(p).is_some_and(|at| {
-            at == n || (delegates(p, n).is_some() && flat_ancestors(p, at).any(|a| a == n))
+            // A slotted light-DOM child is visible as itself outside the
+            // shadow, so blurring the host must leave that child alone.
+            at == n || delegates(p, n).is_some_and(|root| p.dom.holds(root, at))
         });
         if has {
             set(vm, None, false)?;

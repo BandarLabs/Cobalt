@@ -105,6 +105,29 @@ fn around(text: &str) -> (Vec<String>, String) {
     (scripts, head)
 }
 
+/// testharness.js reads timeout metadata as it loads. Support scripts run
+/// after the harness has been installed.
+fn window_head(text: &str, harness: &str) -> String {
+    let (scripts, mut head) = around(text);
+    head.push_str(harness);
+    for s in scripts {
+        head.push_str(&format!("<script src=\"{s}\"></script>\n"));
+    }
+    head
+}
+
+#[test]
+fn generated_pages_declare_timeouts_before_loading_the_harness() {
+    let head = window_head(
+        "// META: script=helper.js\n// META: timeout=long",
+        "HARNESS",
+    );
+    assert_eq!(
+        head,
+        "<meta name=\"timeout\" content=\"long\">\nHARNESS<script src=\"helper.js\"></script>\n"
+    );
+}
+
 const REPORT: &str = r#"
 setup({ output: false });
 add_completion_callback(function (tests, status) {
@@ -164,7 +187,7 @@ impl Files {
         let mut headers = kind(match name.rsplit('.').next().unwrap_or("") {
             "html" | "htm" => "text/html",
             "xhtml" | "xht" => "application/xhtml+xml",
-            "xml" => "text/xml",
+            "xml" => "application/xml",
             "js" | "mjs" => "text/javascript",
             "css" => "text/css",
             "json" => "application/json",
@@ -270,14 +293,11 @@ impl Files {
             if !is_there(&js) {
                 continue;
             }
-            let (scripts, mut head) = around(&read(&js)?);
-            for s in scripts {
-                head.push_str(&format!("<script src=\"{s}\"></script>\n"));
-            }
+            let head = window_head(&read(&js)?, HARNESS);
             let global = GLOBAL.replace("WINDOW", "true");
             let page = format!(
                 "<!doctype html>\n<meta charset=utf-8>\n<script>\n{global}</script>\n\
-                {HARNESS}{head}<div id=log></div>\n<script src=\"{js}{query}\"></script>\n"
+                {head}<div id=log></div>\n<script src=\"{js}{query}\"></script>\n"
             );
             return Some((page, false));
         }

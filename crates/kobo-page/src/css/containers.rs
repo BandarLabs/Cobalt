@@ -113,10 +113,16 @@ fn one(vm: &mut Vm, r: &Rc<Rule>, i: usize, n: NodeId, within: bool) -> bool {
 }
 /// What a container says to a condition, which is written down.
 fn answer(vm: &mut Vm, r: &Rc<Rule>, i: usize, cond: &Cond, k: Key) -> bool {
-    let env = cascade::base(vm, k).env;
+    let base = cascade::base(vm, k);
+    let mut env = base.env;
+    // Conditions refer to the container's CSS pixels. Layout and its own
+    // font metrics are in scaled pixels, even if a descendant zooms again.
+    env.em /= base.zoom;
+    env.lh /= base.zoom;
     let key = (Rc::as_ptr(r) as usize, i);
     let known = of(page(vm)).and_then(|c| c.all.get(&k.0));
     let (size, vertical) = known.map_or(([0.0; 2], false), |c| (c.size, c.kind.vertical));
+    let size = size.map(|n| n / base.zoom);
     let grounds = [size[0], size[1], env.em, env.rem];
     let of_styles = cond.asks_styles();
     if let Some((_, was, by)) = known.and_then(|c| c.asked.get(&key)) {
@@ -244,6 +250,20 @@ mod tests {
         assert_eq!(said(&mut p, ask), "20px,450,true");
         said(&mut p, "c.style.containerType = 'normal'");
         assert_ne!(said(&mut p, "i.offsetHeight"), "20");
+    }
+    #[test]
+    fn inline_size_uses_the_containers_zoom_and_writing_mode() {
+        let mut p = page_of(
+            "<!DOCTYPE html><style>#c{container-type:inline-size;width:200px;height:100px;
+             writing-mode:vertical-lr;font-size:10px;zoom:2}
+             @container (inline-size > 120px){i{color:red}}
+             @container (inline-size >= 10em){i{background-color:green}}</style>
+             <div id=c><div style='zoom:2'><i id=inner>text</i></div></div>",
+        );
+        let ask = "[getComputedStyle(inner).color, getComputedStyle(inner).backgroundColor]";
+        assert_eq!(said(&mut p, ask), "rgb(0, 0, 0),rgb(0, 128, 0)");
+        said(&mut p, "c.style.height = '130px'");
+        assert_eq!(said(&mut p, ask), "rgb(255, 0, 0),rgb(0, 128, 0)");
     }
     #[test]
     fn containers_in_containers_settle_from_the_outside_in() {

@@ -115,7 +115,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         .iter()
         .find(|h| h.0.eq_ignore_ascii_case("content-type"))
         .map(|h| h.1.clone());
-    let options = Options {
+    let mut options = Options {
         width: 800,
         height: 600,
         frame: Duration::from_millis(16),
@@ -127,6 +127,13 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         popups: true,
         ..Options::default()
     };
+    if let Some(mib) = s.wpt_memory {
+        options.heap = mib << 20;
+        options.beside = mib << 20;
+    }
+    if let Some(n) = s.wpt_script {
+        options.patience = n;
+    }
     let clock = files.clock.clone();
     let jar = files.jar.clone();
     let origin = if file.contains(".https.") {
@@ -222,7 +229,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         }
         if outcome.is_none() && Instant::now() > end {
             outcome = Some(Outcome::broken(
-                1,
+                2,
                 format!("ran out of time; {}", console.join(" | ")),
             ));
         }
@@ -248,6 +255,12 @@ fn spawn(s: &Settings) -> Worker {
     let mut c = Command::new(std::env::current_exe().expect("this program"));
     c.arg("worker").arg("--suite").arg(&s.suite);
     c.arg("--time-limit").arg(s.limit.as_secs().to_string());
+    if let Some(mib) = s.wpt_memory {
+        c.arg("--wpt-memory").arg(mib.to_string());
+    }
+    if let Some(n) = s.wpt_script {
+        c.arg("--wpt-script-seconds").arg(n.as_secs().to_string());
+    }
     if let Some(slice) = s.slice {
         c.arg("--slice").arg(slice.as_millis().to_string());
     }
@@ -531,8 +544,9 @@ pub fn all(s: Settings) {
 fn status(n: i32) -> &'static str {
     match n {
         0 => "OK",
-        1 => "TIMEOUT",
-        2 => "ERROR",
+        // TestsStatus in resources/testharness.js.
+        1 => "ERROR",
+        2 => "TIMEOUT",
         3 => "PRECONDITION",
         5 => "CRASH",
         6 => "HANG",
@@ -540,6 +554,13 @@ fn status(n: i32) -> &'static str {
         8 => "NO REPORT",
         _ => "MISSING",
     }
+}
+#[test]
+fn harness_errors_are_distinct_from_timeouts() {
+    assert_eq!(status(1), "ERROR");
+    assert_eq!(status(2), "TIMEOUT");
+    assert_eq!(sub(1), "FAIL");
+    assert_eq!(sub(2), "TIMEOUT");
 }
 fn sub(n: i32) -> &'static str {
     match n {

@@ -193,16 +193,17 @@ pub fn rect(vm: &mut Vm, c: &Call) -> Res<Value> {
     if n.iter().any(|x| !x.is_finite()) {
         return Ok(Value::UNDEFINED);
     }
+    let place = flat(&now.place);
+    if c.data == 0 {
+        if let Some(canvas) = pixels::change(vm, node, false) {
+            let place = place.post_concat(canvas.base());
+            canvas.wipe(&place, n.map(|x| x as f32), now.cut.clone());
+        }
+        return Ok(Value::UNDEFINED);
+    }
     let mut trace = Trace::default();
     trace.rect(&now.place, n);
-    let place = flat(&now.place);
     match (c.data, trace.path()) {
-        (0, _) => {
-            if let Some(canvas) = pixels::change(vm, node, false) {
-                let place = place.post_concat(canvas.base());
-                canvas.wipe(&place, n.map(|x| x as f32), now.cut.clone());
-            }
-        }
         (1, Some(p)) => {
             let fill = Drawn::Fill(p, FillRule::Winding);
             put(vm, node, &now, "fillStyle", place, false, fill)?;
@@ -321,6 +322,28 @@ pub fn words(vm: &mut Vm, now: &State, text: &str) -> Option<Words> {
     let text = text.replace(['\t', '\n', '\r', '\x0C'], " ");
     fonts::words(vm, &font, &text, room, leftward)
 }
+/// The anchor relative to the start and alphabetic baseline. Painting and
+/// measurement must agree even when the page changes alignment for a tooltip.
+pub(super) fn anchor(vm: &mut Vm, now: &State, size: f32, ascent: f32, descent: f32) -> [f32; 2] {
+    let leftward = now.text(vm, "direction").as_deref() == Some("rtl");
+    let part = match now.text(vm, "textAlign").as_deref() {
+        Some("center") => 0.5,
+        Some("right") => 1.0,
+        Some("end") if !leftward => 1.0,
+        None | Some("start") if leftward => 1.0,
+        _ => 0.0,
+    };
+    let top = size * ascent / (ascent + descent).max(1e-3);
+    let down = match now.text(vm, "textBaseline").as_deref() {
+        Some("top") => top,
+        Some("hanging") => ascent * 0.8,
+        Some("middle") => top - size / 2.0,
+        Some("bottom") => top - size,
+        Some("ideographic") => -descent,
+        _ => 0.0,
+    };
+    [part, down]
+}
 /// `fillText` and `strokeText`.
 pub fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c)?;
@@ -343,25 +366,7 @@ pub fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(w) = words(vm, &now, &text) else {
         return Ok(Value::UNDEFINED);
     };
-    let leftward = now.text(vm, "direction").as_deref() == Some("rtl");
-    let part = match now.text(vm, "textAlign").as_deref() {
-        Some("center") => 0.5,
-        Some("right") => 1.0,
-        Some("end") if !leftward => 1.0,
-        None | Some("start") if leftward => 1.0,
-        _ => 0.0,
-    };
-    // The top and the bottom are those of a square as high as the font is
-    // large, which most letters are a little less high than.
-    let top = w.size * w.ascent / (w.ascent + w.descent).max(1e-3);
-    let down = match now.text(vm, "textBaseline").as_deref() {
-        Some("top") => top,
-        Some("hanging") => w.ascent * 0.8,
-        Some("middle") => top - w.size / 2.0,
-        Some("bottom") => top - w.size,
-        Some("ideographic") => -w.descent,
-        _ => 0.0,
-    };
+    let [part, down] = anchor(vm, &now, w.size, w.ascent, w.descent);
     // One that is too wide is pressed together.
     let press = (most as f32 / w.width.max(1e-3)).min(1.0);
     let place = flat(&now.place);

@@ -801,8 +801,17 @@ fn make(
             "white-space-collapse" => {
                 let t = c.text(name);
                 s.space.collapse = matches!(&*t, "collapse" | "preserve-breaks");
+                s.space.break_spaces = &*t == "break-spaces";
                 s.space.keep_breaks =
                     matches!(&*t, "preserve" | "preserve-breaks" | "break-spaces");
+            }
+            "ruby-overhang" => {
+                use kobo_flow::style::RubyOverhang;
+                s.ruby_overhang = match &*c.text(name) {
+                    "spaces" => RubyOverhang::Spaces,
+                    "none" => RubyOverhang::None,
+                    _ => RubyOverhang::Auto,
+                }
             }
             "unicode-bidi" => {
                 s.bidi = match &*c.text(name) {
@@ -864,11 +873,23 @@ fn make(
             }
             "table-layout" => s.fixed_table = &*c.text(name) == "fixed",
             "caption-side" => s.caption_below = &*c.text(name) == "bottom",
-            "column-count" | "column-width" => {
+            "column-wrap" => {
+                s.column_wrap = match &*c.text(name) {
+                    "nowrap" => Some(false),
+                    "wrap" => Some(true),
+                    _ => None,
+                }
+            }
+            "column-count" | "column-width" | "column-height" => {
+                s.column_height = compute::pixels(&c.text("column-height")).map(|h| h as f32);
                 let (count, wide) = (c.text("column-count"), c.text("column-width"));
                 let count = count.parse::<u16>().ok().filter(|n| *n > 0);
                 let wide = compute::pixels(&wide).map(|x| x as f32);
-                s.columns = (count.is_some() || wide.is_some()).then_some((count, wide));
+                s.columns = if count.is_some() || wide.is_some() {
+                    Some((count, wide))
+                } else {
+                    s.column_height.map(|_| (Some(1), None))
+                };
             }
             "shape-outside" | "shape-margin" => {
                 let t = c.text("shape-outside");
@@ -882,6 +903,7 @@ fn make(
             }
             "column-fill" => s.fills = &*c.text(name) == "auto",
             "column-span" => s.column_span_all = &*c.text(name) == "all",
+            "column-rule-style" | "row-rule-style" => s.gap_rules = true,
             "row-gap" => s.gap[0] = c.len(name),
             "column-gap" => s.gap[1] = c.len(name),
             "-webkit-text-security" => {
@@ -958,20 +980,30 @@ fn make(
             }
             "order" => tracks!().order = c.text(name).parse().unwrap_or(0),
             "align-items" | "-webkit-box-align" => {
-                tracks!().align_items = align_items(&c.text(name));
+                let value = c.text(name);
+                tracks!().align_items = align_items(&value);
+                tracks!().safe_items = value.starts_with("safe ");
             }
             "align-self" => {
                 d.anchored |= speaks_of_it(name, &c.text(name));
-                tracks!().align_self = align_items(&c.text(name));
+                let value = c.text(name);
+                tracks!().align_self = align_items(&value);
+                tracks!().safe_self = value.starts_with("safe ");
             }
             "justify-items" => tracks!().justify_items = align_items(&c.text(name)),
             "justify-self" => {
                 d.anchored |= speaks_of_it(name, &c.text(name));
                 tracks!().justify_self = align_items(&c.text(name));
             }
-            "align-content" => tracks!().align_content = align_content(&c.text(name)),
+            "align-content" => {
+                let value = c.text(name);
+                tracks!().align_content = align_content(&value);
+                tracks!().safe_content = value.starts_with("safe ");
+            }
             "justify-content" | "-webkit-box-pack" => {
-                tracks!().justify_content = align_content(&c.text(name));
+                let value = c.text(name);
+                tracks!().justify_content = align_content(&value);
+                tracks!().safe_justify = value.starts_with("safe ");
             }
             "grid-template-rows" | "grid-template-columns" => {
                 let t = c.text(name);
@@ -1280,6 +1312,9 @@ fn sized(c: &mut Maker, d: &mut Dress, name: &str) -> Len {
     c.len(name)
 }
 pub(super) fn align_items(t: &str) -> Option<AlignItems> {
+    if t == "last baseline" {
+        return Some(AlignItems::LastBaseline);
+    }
     Some(match t.rsplit(' ').next()? {
         "start" | "self-start" | "left" => AlignItems::Start,
         "end" | "self-end" | "right" => AlignItems::End,

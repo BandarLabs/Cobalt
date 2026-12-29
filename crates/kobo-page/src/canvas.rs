@@ -370,17 +370,45 @@ const DRAWS: Interface = Interface {
             let now = this(vm, c)?.now.clone();
             let font = now.text(vm, "font").unwrap_or_default();
             let size = size_of(&font);
-            let m = match crate::fonts::measure(vm, &font, &text) {
-                Some(mut m) => {
-                    // With the room that is asked for between letters.
-                    let words = draw::words(vm, &now, &text);
-                    let wide = words.map_or(m[0], |w| f64::from(w.width));
+            // The canvas text preparation algorithm treats tabs and line
+            // endings as individual spaces. The default spacing needs only
+            // measurement, without constructing a second set of glyph runs.
+            let text = if text.contains(['\t', '\n', '\r', '\x0C']) {
+                text.replace(['\t', '\n', '\r', '\x0C'], " ")
+            } else {
+                text
+            };
+            let mut m =
+                crate::fonts::measure(vm, &font, &text).unwrap_or_else(|| measured(&text, size));
+            let spaced = ["letterSpacing", "wordSpacing"]
+                .iter()
+                .any(|name| now.text(vm, name).is_some_and(|s| s != "0px" && s != "0"));
+            if spaced {
+                if let Some(words) = draw::words(vm, &now, &text) {
+                    let wide = f64::from(words.width);
                     m[2] += wide - m[0];
                     m[0] = wide;
-                    Metrics(m)
                 }
-                None => measured(&text, size),
-            };
+            }
+            let [part, down] =
+                draw::anchor(vm, &now, size as f32, m[5] as f32, m[6] as f32).map(f64::from);
+            let [width, left, right, up, below, ascent, descent] = m;
+            let top = size * ascent / (ascent + descent).max(1e-3);
+            let shift = part * width;
+            let m = Metrics([
+                width,
+                left + shift,
+                right - shift,
+                up - down,
+                below + down,
+                ascent - down,
+                descent + down,
+                top - down,
+                size - top + down,
+                ascent * 0.8 - down,
+                -down,
+                -descent - down,
+            ]);
             Ok(new_object(vm, &METRICS, m).into())
         }),
         op("createImageData", 1, |vm, c| {
@@ -631,11 +659,11 @@ static PATTERN: Interface = Interface {
 
 /// The width, then how far the letters reach to the left, to the right, up and
 /// down, and how high the font is above and below the line.
-struct Metrics([f64; 7]);
+struct Metrics([f64; 12]);
 crate::idl::plain_data!(Metrics);
 /// Letters are taken to be half as wide as the font is high, and those of the
 /// scripts of East Asia as wide as that.
-fn measured(text: &str, size: f64) -> Metrics {
+fn measured(text: &str, size: f64) -> [f64; 7] {
     let each = |c: char| match c as u32 {
         0x1100..=0x11ff | 0x2e80..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff => 1.0,
         0xff00..=0xff60 | 0x1f000..=0x3ffff => 1.0,
@@ -643,7 +671,7 @@ fn measured(text: &str, size: f64) -> Metrics {
     };
     let wide = size * text.chars().map(each).sum::<f64>();
     let high = if wide > 0.0 { size } else { 0.0 };
-    Metrics([
+    [
         wide,
         0.0,
         wide,
@@ -651,11 +679,11 @@ fn measured(text: &str, size: f64) -> Metrics {
         high * 0.2,
         size * 0.9,
         size * 0.2,
-    ])
+    ]
 }
 fn metric(vm: &mut Vm, c: &Call) -> Res<Value> {
     match vm.host_data::<Metrics>(c.this) {
-        Some(m) if c.data < 7 => Ok(Value::num(m.0[c.data as usize])),
+        Some(m) if c.data < 12 => Ok(Value::num(m.0[c.data as usize])),
         Some(_) => Ok(Value::int(0)),
         None => illegal_this(vm),
     }
@@ -670,11 +698,11 @@ static METRICS: Interface = Interface {
         ro("actualBoundingBoxDescent", metric).with(4),
         ro("fontBoundingBoxAscent", metric).with(5),
         ro("fontBoundingBoxDescent", metric).with(6),
-        ro("emHeightAscent", metric).with(5),
-        ro("emHeightDescent", metric).with(6),
-        ro("hangingBaseline", metric).with(3),
-        ro("alphabeticBaseline", metric).with(9),
-        ro("ideographicBaseline", metric).with(9),
+        ro("emHeightAscent", metric).with(7),
+        ro("emHeightDescent", metric).with(8),
+        ro("hangingBaseline", metric).with(9),
+        ro("alphabeticBaseline", metric).with(10),
+        ro("ideographicBaseline", metric).with(11),
     ],
     ..INTERFACE
 };
@@ -925,6 +953,19 @@ mod tests {
         is(
             "x.restore(); x.font + ' ' + x.getTransform().a",
             "10px sans-serif 1",
+        );
+        is(
+            "x.save(); x.font='20px serif'; x.textAlign='center'; x.textBaseline='middle';
+             var m=x.measureText('abcd');
+             [m.actualBoundingBoxLeft, m.actualBoundingBoxRight,
+              m.emHeightAscent + m.emHeightDescent, m.width].map(Math.round).join(',')",
+            "20,20,20,40",
+        );
+        is(
+            "x.textAlign='start'; x.direction='rtl'; x.textBaseline='top';
+             var t=x.measureText('a\\tb'); x.restore();
+             [t.actualBoundingBoxLeft,t.actualBoundingBoxRight, Math.round(t.emHeightAscent), t.width].join(',')",
+            "30,0,0,30",
         );
         is("x.getImageData(0, 0, 2, 3).data.length", "24");
         // A kind that nobody writes is the one that all can read. Whether photos

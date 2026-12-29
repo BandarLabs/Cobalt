@@ -69,6 +69,7 @@ struct Xhr {
     load: u64,
     /// `None` after an error, too.
     answer: Option<Answer>,
+    received: f64,
     body: Vec<u8>,
     last_progress: f64,
     /// The size the last `progress` event told of.
@@ -236,6 +237,7 @@ fn make(vm: &mut Vm, c: &Call) -> Res<Value> {
         upload_size: 0,
         load: 0,
         answer: None,
+        received: 0.0,
         body: Vec::new(),
         last_progress: f64::NEG_INFINITY,
         told: None,
@@ -590,11 +592,13 @@ fn send_now(vm: &mut Vm, o: Obj, ask: Ask) -> Res<()> {
 }
 /// A request that was waited for is over.
 pub fn answered(vm: &mut Vm, o: Obj, got: Result<(Answer, Vec<u8>), String>) -> Res<()> {
+    let received = (vm.clock)();
     let x = of::<Xhr>(vm, o);
     x.sent = false;
     x.state = DONE;
     match got {
         Ok((answer, body)) => {
+            x.received = received;
             x.answer = Some(answer);
             x.body = body;
             finished(vm, o)
@@ -678,10 +682,12 @@ fn tell(vm: &mut Vm, owner: Value, news: News) -> Res<()> {
         }
         News::Head(answer, _) => {
             upload_done(vm, o)?;
+            let received = (vm.clock)();
             let x = of::<Xhr>(vm, o);
             if x.state != OPENED || !x.sent {
                 return Ok(());
             }
+            x.received = received;
             x.answer = Some(answer);
             x.last_progress = f64::NEG_INFINITY;
             x.state = HEADERS_RECEIVED;
@@ -921,12 +927,18 @@ fn document(vm: &mut Vm, o: Obj) -> Res<Value> {
     let text = text.into_owned();
     let url = x.answer.as_ref().map_or("", Answer::url).to_string();
     let essence = kind.essence();
+    let modified = x
+        .answer
+        .as_ref()
+        .and_then(|a| headers::get(&a.headers, "last-modified"));
+    let received = x.received;
     let made = crate::parsing::read_document(vm, &text, &essence, &url, true);
     let v = match made {
         Some(doc) => {
             if let Some(d) = page(vm).dom.document_mut(doc) {
                 d.charset = encoding.name().into();
             }
+            crate::document::response_time(vm, doc, modified, received);
             let v = crate::parsing::wrap_document(vm, doc);
             vm.root(v);
             crate::changes::settle(vm)?;

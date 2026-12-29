@@ -285,8 +285,19 @@ pub struct Shared {
 }
 impl Shared {
     fn one(&mut self, hits: Vec<Hit>) -> Rc<Group> {
+        match self.lookup(hits.iter()) {
+            Ok(group) => group,
+            Err(key) => self.insert(key, hits),
+        }
+    }
+    // Look through the sorted hits in place. Most groups were already
+    // interned for an earlier sibling, so a second Vec can be avoided.
+    fn lookup<'a>(
+        &mut self,
+        hits: impl ExactSizeIterator<Item = &'a Hit> + Clone,
+    ) -> Result<Rc<Group>, u64> {
         let mut h = QuickHasher::default();
-        for hit in &hits {
+        for hit in hits.clone() {
             match &hit.source {
                 Source::Rule(ix, e) => (Rc::as_ptr(ix) as usize, *e).hash(&mut h),
                 Source::Frame(r, stamp) => (Rc::as_ptr(r) as usize, stamp).hash(&mut h),
@@ -306,12 +317,16 @@ impl Shared {
             let is = |(a, b): (&Hit, &Hit)| {
                 a.source.is(&b.source) && a.steps == b.steps && a.depth == b.depth
             };
-            g.hits.len() == hits.len() && g.hits.iter().zip(&hits).all(is)
+            g.hits.len() == hits.len() && g.hits.iter().zip(hits.clone()).all(is)
         };
-        let list = self.groups.entry(h.finish()).or_default();
-        if let Some(g) = list.iter().filter_map(Weak::upgrade).find(same) {
-            return g;
-        }
+        let key = h.finish();
+        self.groups
+            .get(&key)
+            .and_then(|list| list.iter().filter_map(Weak::upgrade).find(same))
+            .ok_or(key)
+    }
+    fn insert(&mut self, key: u64, hits: Vec<Hit>) -> Rc<Group> {
+        let list = self.groups.entry(key).or_default();
         let g = Rc::new(Group {
             hits,
             ..Group::default()
@@ -723,13 +738,14 @@ fn sorted(vm: &mut Vm, mut all: Vec<(u16, Hit)>) -> Groups {
     all.dedup_by(|a, b| a.0 == b.0 && a.1.source.is(&b.1.source) && a.1.depth == b.1.depth);
     let shared = &mut styles(vm).shared;
     let mut out: Vec<(u16, Rc<Group>)> = Vec::new();
-    // Without pseudo-elements all hits go into the same group.
-    let count = if all.last().is_some_and(|x| x.0 == 0) {
-        all.len()
-    } else {
-        0
-    };
-    let mut hits = Vec::with_capacity(count);
+    if all.last().is_none_or(|x| x.0 == 0) {
+        let group = match shared.lookup(all.iter().map(|(_, h)| h)) {
+            Ok(group) => group,
+            Err(key) => shared.insert(key, all.into_iter().map(|(_, h)| h).collect()),
+        };
+        return Rc::from([(0, group)]);
+    }
+    let mut hits = Vec::new();
     let mut of = 0;
     for (which, h) in all {
         if which != of {

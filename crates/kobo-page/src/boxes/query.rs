@@ -181,6 +181,21 @@ impl Boxes {
         // A table goes on beside its captions only as the box around both.
         (id, false, vec![[0.0, 0.0, w, h]])
     }
+    /// Map a client position back into the target's padding box. Undo the
+    /// ancestor transforms and scrolls before subtracting the border.
+    pub fn event_offset(&self, p: &Page, n: NodeId, point: (f64, f64)) -> Option<(f64, f64)> {
+        let (d, id) = self.find(p, n)?;
+        let doc = p.dom.node(n).doc;
+        if d.flow.is_in_lines(id) {
+            let (from, within, all) = Boxes::parts(d, id);
+            let [left, top, ..] = *all.first()?;
+            let (x, y) = self.way(p, d, doc, from, within).back(point)?;
+            return Some((x - left, y - top));
+        }
+        let (x, y) = self.way(p, d, doc, id, false).back(point)?;
+        let [left, top, ..] = Boxes::inner(d, id).0;
+        Some((x - left, y - top))
+    }
     /// The boxes of an element as they are seen, one for each line.
     pub fn rects(&self, p: &Page, n: NodeId) -> Vec<Rect> {
         let Some((d, id)) = self.find(p, n) else {

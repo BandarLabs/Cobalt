@@ -256,6 +256,14 @@ pub enum VerticalAlign {
     /// Above the baseline, as a length or a share of the height of the line.
     Raise(Len),
 }
+/// How far an annotation can project beyond its base text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RubyOverhang {
+    #[default]
+    Auto,
+    None,
+    Spaces,
+}
 /// What becomes of white space.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Space {
@@ -263,6 +271,9 @@ pub struct Space {
     pub collapse: bool,
     /// Ends of lines in the text stay.
     pub keep_breaks: bool,
+    /// Each preserved space takes room, even at the end of a line, and
+    /// offers a break after it.
+    pub break_spaces: bool,
     pub wrap: bool,
 }
 impl Default for Space {
@@ -270,6 +281,7 @@ impl Default for Space {
         Space {
             collapse: true,
             keep_breaks: false,
+            break_spaces: false,
             wrap: true,
         }
     }
@@ -386,6 +398,7 @@ pub enum AlignItems {
     FlexEnd,
     Center,
     Baseline,
+    LastBaseline,
     Stretch,
 }
 /// What is done with room that is left between and around things.
@@ -509,6 +522,11 @@ pub struct Tracks {
     pub shrink: f32,
     pub basis: Len,
     pub order: i32,
+    /// Safe alignment falls back to the logical start when space runs out.
+    pub safe_items: bool,
+    pub safe_self: bool,
+    pub safe_content: bool,
+    pub safe_justify: bool,
     pub align_items: Option<AlignItems>,
     pub align_self: Option<AlignItems>,
     pub justify_items: Option<AlignItems>,
@@ -536,6 +554,10 @@ impl Default for Tracks {
             shrink: 1.0,
             basis: Len::Auto,
             order: 0,
+            safe_items: false,
+            safe_self: false,
+            safe_content: false,
+            safe_justify: false,
             align_items: None,
             align_self: None,
             justify_items: None,
@@ -610,6 +632,7 @@ pub struct Style {
     pub align_last: Option<TextAlign>,
     pub indent: Len,
     pub space: Space,
+    pub ruby_overhang: RubyOverhang,
     /// How far apart the stops of tabs are: so much, and so many spaces.
     pub tab: [f32; 2],
     pub ends: Ends,
@@ -646,8 +669,13 @@ pub struct Style {
     pub kept: [u16; 2],
     /// Columns of a height that is told are filled one after the other.
     pub fills: bool,
+    /// A definite height allows several rows of columns.
+    pub column_height: Option<f32>,
+    pub column_wrap: Option<bool>,
     /// Between rows, and between columns.
     pub gap: [Len; 2],
+    /// Whether to keep gap positions for the painter.
+    pub gap_rules: bool,
     pub tracks: Option<Rc<Tracks>>,
     /// It is as large as if there were nothing in it, along either axis.
     pub ignores_contents: [bool; 2],
@@ -791,6 +819,7 @@ impl Default for Style {
             indent: Len::ZERO,
             align_last: None,
             space: Space::default(),
+            ruby_overhang: RubyOverhang::default(),
             tab: [0.0, 8.0],
             ends: Ends::default(),
             parting: None,
@@ -811,8 +840,11 @@ impl Default for Style {
             unbroken: false,
             kept: [0; 2],
             fills: false,
+            column_height: None,
+            column_wrap: None,
             around: None,
             gap: [Len::Auto; 2],
+            gap_rules: false,
             tracks: None,
             ignores_contents: [false; 2],
             instead: [0.0; 2],
@@ -875,6 +907,7 @@ impl Style {
             align_blocks: self.align_blocks,
             indent: self.indent,
             space: self.space,
+            ruby_overhang: self.ruby_overhang,
             tab: self.tab,
             ends: self.ends,
             parting: self.parting.clone(),

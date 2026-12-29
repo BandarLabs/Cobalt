@@ -122,6 +122,8 @@ const LONG: &[Long] = longs! {
     "color-interpolation-filters" "i" "linearrgb" "auto | srgb | linearrgb";
     "color-scheme" "i" "normal" "normal | [ [ light | dark | <ident> ]+ && only? ]";
     "column-count" "" "auto" "auto | <integer1>";
+    "column-height" "" "auto" "auto | <length+>";
+    "column-wrap" "" "auto" "auto | wrap | nowrap";
     "column-fill" "" "balance" "auto | balance | balance-all";
     "column-gap" "" "normal" "normal | <lp+>";
     "column-rule-color" "c" "currentcolor" "<color>";
@@ -306,7 +308,11 @@ const LONG: &[Long] = longs! {
     "right" "" "auto" "<inset>";
     "rotate" "" "none" "none | [ [ x | y | z | <number>{3} ]? && <angle0> ]";
     "row-gap" "" "normal" "normal | <lp+>";
+    "row-rule-color" "c" "currentcolor" "<color>";
+    "row-rule-style" "" "none" "<line-style>";
+    "row-rule-width" "" "medium" "<line-width>";
     "ruby-align" "i" "space-around" "start | center | space-between | space-around";
+    "ruby-overhang" "i" "auto" "auto | none | spaces";
     "ruby-position" "i" "alternate" "[ alternate || [ over | under ] ] | inter-character";
     "rx" "" "auto" "auto | <lp+>";
     "ry" "" "auto" "auto | <lp+>";
@@ -459,7 +465,6 @@ const IDLE: &[&str] = &[
     "offset-position",
     "offset-rotate",
     "overflow-anchor",
-    "overflow-clip-margin",
     "position-visibility",
     "resize",
     "ruby-align",
@@ -566,6 +571,7 @@ const SHORT: &[Short] = shorts! {
     "border-top" Line, "border-top-width" "border-top-style" "border-top-color";
     "border-width" Sides, "border-top-width" "border-right-width" "border-bottom-width" "border-left-width";
     "column-rule" Line, "column-rule-width" "column-rule-style" "column-rule-color";
+    "row-rule" Line, "row-rule-width" "row-rule-style" "row-rule-color";
     "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";
     "container" By("<'container-name'> [ / <'container-type'> ]?"), "container-name" "container-type";
@@ -1081,6 +1087,7 @@ const LIST_STYLES: &[&str] = &[
     "trad-chinese-informal",
     "simp-chinese-informal",
     "japanese-informal",
+    "japanese-formal",
 ];
 pub fn is_list_style(low: &str) -> bool {
     !is_wide(low) && LIST_STYLES.contains(&low)

@@ -365,6 +365,9 @@ fn transfer(vm: &mut Vm, c: &Call) -> Res<Value> {
     if b.immutable {
         return Err(vm.type_error("The ArrayBuffer is immutable"));
     }
+    if b.non_transferable {
+        return Err(vm.type_error("This ArrayBuffer cannot be transferred"));
+    }
     let max = if c.data == KEEP { b.max } else { None };
     if n > max.unwrap_or(MAX_BYTES) {
         return Err(vm.range_error("The new length is too large"));

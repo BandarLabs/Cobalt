@@ -46,7 +46,7 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "image",
-        "<url> | <gradient> | image-set( [ [ <image> | <string> ] [ <resolution> || type( <string> ) ]? ]# ) | -webkit-image-set( [ [ <image> | <string> ] <resolution>? ]# ) | cross-fade( <any> ) | -webkit-cross-fade( <any> ) | element( <any> ) | paint( <any> ) | image( <any> ) | <color-image>",
+        "<url> | <gradient> | light-dark( [ none | <image> ] , [ none | <image> ] ) | image-set( [ [ <image> | <string> ] [ <resolution> || type( <string> ) ]? ]# ) | -webkit-image-set( [ [ <image> | <string> ] <resolution>? ]# ) | cross-fade( <any> ) | -webkit-cross-fade( <any> ) | element( <any> ) | paint( <any> ) | image( <any> ) | <color-image>",
     ),
     ("color-image", "image( <color> )"),
     (
@@ -1184,6 +1184,10 @@ mod tests {
             Some("linear-gradient(to right, red, 10%, rgb(0, 0, 255) 50% 60%)")
         );
         assert_eq!(text("<image>", "linear-gradient(red blue)"), None);
+        assert!(text("<image>", "light-dark(none, linear-gradient(red, blue))").is_some());
+        assert!(text("<image>", "light-dark(none, none)").is_some());
+        assert_eq!(text("<image>", "light-dark(red, none)"), None);
+        assert_eq!(text("<image>", "light-dark(none)"), None);
         // Around a circle the bare zero that most write is one as well.
         assert_eq!(
             text("<image>", "conic-gradient(red 0 50%, blue 0)").as_deref(),

@@ -70,6 +70,21 @@ fn pictures_stand_alone_and_are_not_taken_apart() {
 }
 
 #[test]
+fn bidi_controls_belong_to_the_logical_text_and_do_not_take_space() {
+    let logical = "ab\u{202e}cd\u{202c}\u{2066}e\u{2069}";
+    let font = Font {
+        letter: 1.0,
+        ..Font::default()
+    };
+    assert_eq!(text::shown(logical, true), "abcde");
+    assert_eq!(
+        text::width(&Square, &font, logical),
+        text::width(&Square, &font, "abcde")
+    );
+    assert_eq!(logical.chars().count(), 9);
+}
+
+#[test]
 fn a_word_that_is_cut_keeps_each_letter_with_its_marks() {
     let font = Font {
         size: 10.0,

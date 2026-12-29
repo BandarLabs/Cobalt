@@ -571,6 +571,12 @@ impl Page {
 }
 
 impl Host for Page {
+    fn cached_item(&self, class: u16, id: u32, index: u32) -> Option<Obj> {
+        if class != LIST {
+            return None;
+        }
+        self.wrapper(self.lists.cached_node(&self.dom, id, index)?)
+    }
     fn as_any(&self) -> &dyn Any {
         self
     }

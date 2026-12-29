@@ -116,7 +116,19 @@ impl Painter<'_, '_> {
                 self.edges(id);
             }
             Work::Mark(id) => {
-                let c = self.clip_of(id);
+                // An outside marker is beyond the principal box. Paint
+                // containment clips it to that box along with its contents.
+                let contained = self.d.look(id).holds_fixed
+                    && self.d.key(self.vm, id).is_some_and(|k| {
+                        cascade::named(self.vm, k, "contain")
+                            .split_ascii_whitespace()
+                            .any(|v| matches!(v, "paint" | "strict" | "content"))
+                    });
+                let c = if contained {
+                    self.clip_in(id)
+                } else {
+                    self.clip_of(id)
+                };
                 self.go_to(c);
                 self.mark(id);
             }
@@ -304,7 +316,10 @@ impl Painter<'_, '_> {
         work.extend(above.into_iter().rev());
         work.extend(f.lines.into_iter().rev());
         work.extend(f.floats.into_iter().rev().map(|i| Work::Context(i, false)));
-        work.extend(f.blocks.into_iter().rev().map(Work::Back));
+        work.extend(f.blocks.into_iter().rev().map(|b| match b {
+            Block::Back(i) => Work::Back(i),
+            Block::Edges(i) => Work::Edges(i),
+        }));
         work.extend(below.into_iter().rev());
         work.push(Work::Back(id));
     }
@@ -401,24 +416,29 @@ impl Painter<'_, '_> {
     }
     fn in_flow(&mut self, id: Id) -> InFlow {
         let mut out = InFlow::default();
-        self.sort_in(id, &mut out, true);
-        let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
-        while let Some(i) = work.pop() {
-            if matches!(self.d.kind(i), Kind::Text(_)) {
-                out.lines.push(Work::Front(i));
+        let mut work = vec![Block::Back(id)];
+        while let Some(next) = work.pop() {
+            let Block::Back(i) = next else {
+                out.blocks.push(next);
                 continue;
+            };
+            if i != id {
+                if matches!(self.d.kind(i), Kind::Text(_)) {
+                    out.lines.push(Work::Front(i));
+                    continue;
+                }
+                if self.rank(i).lifted {
+                    continue;
+                }
             }
-            if self.rank(i).lifted {
-                continue;
-            }
-            if self.sort_in(i, &mut out, false) {
-                work.extend(self.d.kids(i).iter().rev());
+            if self.sort_in(i, &mut out, i == id, &mut work) {
+                work.extend(self.d.kids(i).iter().rev().copied().map(Block::Back));
             }
         }
         out
     }
     /// Puts one box where it belongs. False when what is in it comes with it.
-    fn sort_in(&mut self, i: Id, out: &mut InFlow, is_first: bool) -> bool {
+    fn sort_in(&mut self, i: Id, out: &mut InFlow, is_first: bool, work: &mut Vec<Block>) -> bool {
         let look = self.d.look(i);
         let in_lines = self.d.is_in_lines(i);
         if !is_first {
@@ -437,7 +457,7 @@ impl Painter<'_, '_> {
             }
             match in_lines {
                 true => out.lines.push(Work::Back(i)),
-                false => out.blocks.push(i),
+                false => out.blocks.push(Block::Back(i)),
             }
         }
         if self.skin(i).outline.is_some() {
@@ -447,7 +467,9 @@ impl Painter<'_, '_> {
         for &t in [i].iter().chain(self.d.made(i)) {
             let d = self.d.look(t).display;
             if matches!(d, Display::Table | Display::InlineTable) && self.is_collapsed(t) {
-                out.lines.push(Work::Edges(t));
+                // After all of the cell backgrounds, but before the
+                // following block's background and border.
+                work.push(Block::Edges(t));
             }
         }
         if look.display == Display::ListItem {
@@ -515,8 +537,11 @@ impl Painter<'_, '_> {
                 }
             }
         }
-        if skin_is_seen && !self.d.between_columns(id).is_empty() {
-            self.between_columns(id);
+        if skin_is_seen
+            && look.gap_rules
+            && (look.display.is_grid() || look.display.is_flex() || look.columns.is_some())
+        {
+            self.gap_rules(id);
         }
         self.formula(id);
         self.cover(id, &frames);
@@ -555,33 +580,72 @@ impl Painter<'_, '_> {
             self.text_items(runs);
         }
     }
-    /// The lines between the columns of a text.
-    fn between_columns(&mut self, id: Id) {
+    /// Lines between tracks, after the container background. Row rules
+    /// paint over column rules at intersections.
+    fn gap_rules(&mut self, id: Id) {
         let Some(k) = self.d.key(self.vm, id) else {
             return;
         };
-        let style = skin::line_style(&get(self.vm, k, P::ColumnRuleStyle));
-        let width = read::px(&get(self.vm, k, P::ColumnRuleWidth));
-        if style == LineStyle::None || width <= 0.0 {
-            return;
-        }
-        let color = read::color(&get(self.vm, k, P::ColumnRuleColor));
-        let color = color.unwrap_or(self.skin(id).color);
-        let corner = self.frame(id).area(Area::Content).at;
-        for &[x, y, long] in self.d.between_columns(id) {
-            let r = Rect {
-                at: [corner[0] + x - width / 2.0, corner[1] + y],
-                size: [width, long],
-            };
-            // It is the left edge of a box that is no wider.
+        let look = self.d.look(id);
+        let mode = look.mode;
+        let content = self.frame(id).area(Area::Content);
+        let rules = [
+            (P::ColumnRuleStyle, P::ColumnRuleWidth, P::ColumnRuleColor),
+            (P::RowRuleStyle, P::RowRuleWidth, P::RowRuleColor),
+        ];
+        for (i, (style, width, color)) in rules.into_iter().enumerate() {
+            let style = skin::line_style(&get(self.vm, k, style));
+            if style == LineStyle::None {
+                continue;
+            }
+            let width = read::px(&get(self.vm, k, width));
+            if width <= 0.0 {
+                continue;
+            }
+            let color = read::color(&get(self.vm, k, color)).unwrap_or(self.skin(id).color);
+            let axis = [mode.line(), mode.block()][i];
+            let side = if axis == 0 { 3 } else { 0 };
             let mut styles = [LineStyle::None; 4];
-            styles[3] = style;
-            self.push(Item::Border {
-                shape: boxes::plain(r),
-                widths: [0.0, 0.0, 0.0, width],
-                styles,
-                colors: [color; 4],
-            });
+            let mut widths = [0.0; 4];
+            styles[side] = style;
+            widths[side] = width;
+            let draw = |this: &mut Self, mut at: [f32; 2], length: f32| {
+                at[axis] -= width / 2.0;
+                let mut size = [length; 2];
+                size[axis] = width;
+                this.push(Item::Border {
+                    shape: boxes::plain(Rect { at, size }),
+                    widths,
+                    styles,
+                    colors: [color; 4],
+                });
+            };
+            if look.display.is_grid() {
+                let Some(grid) = self.d.grid_lines(id) else {
+                    continue;
+                };
+                // Grid lengths are logical and start at the content edge.
+                let reverse = [mode.reversed, mode.from_right][i];
+                for (pair, &size) in grid.at[i].windows(2).zip(&grid.sizes[i]) {
+                    let center = (pair[0] + size + pair[1]) / 2.0;
+                    let mut at = content.at;
+                    at[axis] += if reverse {
+                        content.size[axis] - center
+                    } else {
+                        center
+                    };
+                    draw(self, at, content.size[1 - axis]);
+                }
+            } else {
+                let gaps = if i == 0 {
+                    self.d.between_columns(id)
+                } else {
+                    self.d.between_rows(id)
+                };
+                for &[x, y, length] in gaps {
+                    draw(self, [content.at[0] + x, content.at[1] + y], length);
+                }
+            }
         }
     }
     /// Whether a cell shows nothing because there is nothing in it.
@@ -963,9 +1027,13 @@ fn is_picture(p: &crate::page::Page, n: NodeId) -> bool {
 fn by_itself() -> Fit {
     Fit::Sizes([Size::Auto, Size::Auto])
 }
+enum Block {
+    Back(Id),
+    Edges(Id),
+}
 #[derive(Default)]
 struct InFlow {
-    blocks: Vec<Id>,
+    blocks: Vec<Block>,
     floats: Vec<Id>,
     lines: Vec<Work>,
     outlines: Vec<Id>,

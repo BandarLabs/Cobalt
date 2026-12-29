@@ -83,6 +83,12 @@ pub type NativeFn = fn(&mut Vm, &Call) -> Res<Value>;
 pub trait Host: std::any::Any {
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    /// The existing object at a supported own index, only when reading the
+    /// index runs no code and allocates nothing. A miss means to use the full
+    /// property lookup, including any index supplied by a prototype.
+    fn cached_item(&self, _class: u16, _id: u32, _index: u32) -> Option<Obj> {
+        None
+    }
     /// Marks what lives whether or not a script can still reach it.
     fn trace(&mut self, m: &mut crate::heap::Marker);
     /// Asked again and again until it marks nothing new: things that live

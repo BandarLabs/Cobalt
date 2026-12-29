@@ -1574,3 +1574,61 @@ fn boxes_in_which_very_many_others_go_on_keep_only_their_first_and_last_lines() 
     let last = p.lines(nest[0])[1];
     assert_eq!(last, p.lines(nest[99])[19]);
 }
+
+#[test]
+fn tall_boxes_wrap_into_rows_without_changing_their_containing_size() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::Px(5.0), Len::ZERO],
+        column_height: Some(50.0),
+        fills: true,
+        ..block()
+    });
+    let child = p.add(p.root, sized(50.0, 200.0));
+    assert_eq!(p.at(p.root)[3], 105.0);
+    assert_eq!(p.at(child)[3], 200.0);
+    assert_eq!(
+        p.flow.column_pieces(child),
+        [
+            [0.0, 0.0, 50.0],
+            [50.0, 0.0, 50.0],
+            [0.0, 55.0, 50.0],
+            [50.0, 55.0, 50.0]
+        ]
+    );
+    p.flow.set_look(p.root, Look::new(block()));
+    assert_eq!(p.at(child)[3], 200.0);
+    assert!(p.flow.column_pieces(child).is_empty());
+}
+
+#[test]
+fn positioned_child_uses_the_same_breaks_as_its_parent() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 40.0)
+    });
+    p.add(p.root, sized(50.0, 30.0));
+    let parent = p.add(
+        p.root,
+        Style {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    p.add(parent, sized(50.0, 20.0));
+    let child = p.add(
+        parent,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::ZERO; 4],
+            ..sized(50.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(child), [0.0, 30.0, 50.0, 20.0]);
+    assert_eq!(
+        p.flow.column_pieces(child),
+        [[0.0, 0.0, 10.0], [50.0, -30.0, 10.0]]
+    );
+}

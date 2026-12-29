@@ -2492,9 +2492,13 @@ pub fn has_word(text: &Text, word: &Text, any_case: bool) -> bool {
         // The first letter is there far less often than the end of a word, and
         // what is around it is looked at only then.
         let ends = |at: usize| t.get(at).is_none_or(|&b| is_space(b.into()));
-        return (0..=len - n).any(|i| {
-            t[i] == w[0] && (i == 0 || ends(i - 1)) && ends(i + n) && t[i..i + n] == w[..]
-        }) && !w.iter().any(|&b| is_space(b.into()));
+        // The first and last classes are frequent matches. Once those
+        // are ruled out the two boundaries are both inside the slice.
+        let found = (ends(n) && t.starts_with(w))
+            || (ends(len - n - 1) && t.ends_with(w))
+            || (1..len - n)
+                .any(|i| t[i] == w[0] && ends(i - 1) && ends(i + n) && t[i..i + n] == w[..]);
+        return found && !w.iter().any(|&b| is_space(b.into()));
     }
     let mut i = 0;
     while i + n <= len {

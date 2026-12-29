@@ -183,6 +183,9 @@ pub struct BufferData {
     pub detached: bool,
     pub shared: bool,
     pub immutable: bool,
+    /// Owned by a host object. Views may write it, but only its owner may
+    /// detach it. This is independent of whether its contents can change.
+    pub non_transferable: bool,
     /// What it is known by to those that wait at a place in it, or 0.
     pub id: u64,
 }

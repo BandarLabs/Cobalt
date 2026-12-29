@@ -26,6 +26,8 @@ pub struct Last {
     scene: Rc<Scene>,
     window: Window,
     parts: Vec<Part>,
+    // Reuse the last frame's visibility and transformed paint bounds.
+    bounds: Option<Vec<Shown>>,
     /// How much of what is allowed for one screen went into it, up to 1. What
     /// was painted later is counted too, so that this is rather too much.
     spent: f32,
@@ -81,7 +83,12 @@ impl Painter {
             .as_mut()
             .filter(|l| is_simple && l.is_like(scene, &window));
         if let Some(l) = old {
-            let rows = news(l, scene, &parts);
+            if Rc::ptr_eq(&l.scene, scene) {
+                return Some(false);
+            }
+            let previous = l.bounds.take();
+            let both = Both::with_previous(l, scene, &parts, previous);
+            let rows = both.rows();
             let count: i32 = rows.iter().map(|r| r.end - r.start).sum();
             // Of one that is nearly all new the rest may as well be painted.
             let each = if window.color { 3 } else { 1 };
@@ -103,6 +110,16 @@ impl Painter {
                 l.spent += blur::used();
                 if is_done {
                     (l.scene, l.parts) = (scene.clone(), parts);
+                    // Bound retained memory independently of page complexity.
+                    let bytes = both.shown.capacity() * std::mem::size_of::<Shown>()
+                        + both
+                            .shown
+                            .iter()
+                            .map(|s| s.whole.capacity() * std::mem::size_of::<Range<i32>>())
+                            .sum::<usize>();
+                    if bytes <= 512 * 1024 {
+                        l.bounds = Some(both.shown);
+                    }
                     return Some(!rows.is_empty());
                 }
             }
@@ -111,6 +128,7 @@ impl Painter {
         let pixels = self.paint_unless(scene, bands, fonts, window, is_over)?;
         *last = Some(Last {
             scene: scene.clone(),
+            bounds: None,
             window,
             parts,
             spent: self.over / budget::OVER as f32 + blur::used(),
@@ -147,6 +165,7 @@ pub fn parts_that_differ(
 ) -> Option<Vec<[i32; 4]>> {
     let last = Last {
         scene: old.0.clone(),
+        bounds: None,
         window,
         parts: order(old.0, old.1, &window),
         spent: 0.0,
@@ -346,6 +365,7 @@ fn is_as_large(image: &Image, to: &crate::scene::Rect, space: &Space) -> bool {
 }
 
 /// The rows that are not what they were.
+#[cfg(test)]
 fn news(last: &Last, scene: &Scene, parts: &[Part]) -> Vec<Range<i32>> {
     Both::of(last, scene, parts).rows()
 }
@@ -361,7 +381,15 @@ struct Both {
 type Strips = Vec<Vec<u32>>;
 impl Both {
     fn of(last: &Last, scene: &Scene, parts: &[Part]) -> Both {
-        let old = shown(&last.scene, &last.parts, &last.window);
+        Self::with_previous(last, scene, parts, None)
+    }
+    fn with_previous(
+        last: &Last,
+        scene: &Scene,
+        parts: &[Part],
+        previous: Option<Vec<Shown>>,
+    ) -> Both {
+        let old = previous.unwrap_or_else(|| shown(&last.scene, &last.parts, &last.window));
         let shown = shown(scene, parts, &last.window);
         let known = known((&old, &last.scene), (&shown, scene));
         let high = last.window.height as i32;
@@ -475,9 +503,11 @@ impl Both {
 /// For each thing the number it had among those of the last screen, if it is
 /// there as it was.
 fn known((old, last): (&[Shown], &Scene), (shown, scene): (&[Shown], &Scene)) -> Vec<Option<u32>> {
-    let key = |s: &Shown| (s.rows.start, s.rows.end, s.fixed);
+    // Chart points often share a row. Include both horizontal edges so
+    // panning a row does not compare every SVG with every other one.
+    let key = |s: &Shown| (s.rows.start, s.rows.end, s.wide.start, s.wide.end, s.fixed);
     // Many things may be at one height, but few of them have been changed.
-    let mut at: HashMap<(i32, i32, bool), Vec<u32>> = HashMap::new();
+    let mut at: HashMap<_, Vec<u32>> = HashMap::new();
     for (n, s) in old.iter().enumerate().rev() {
         at.entry(key(s)).or_default().push(n as u32);
     }
@@ -856,6 +886,39 @@ mod tests {
         };
         assert_eq!(paint(&mut last, &boxes(red), larger, true), None);
         assert!(last.is_none());
+    }
+    #[test]
+    fn panning_one_row_reuses_bounds_without_leaving_stale_pixels() {
+        let fonts = FontBook::new();
+        let window = Window {
+            top: 0.0,
+            width: 200,
+            height: 200,
+            scale: 1.0,
+            fixed: true,
+            stuck: true,
+            color: true,
+        };
+        let (mut last, mut painter) = (None, Painter::new());
+        for x in [10.0, 25.0, 40.0, 10.0] {
+            let mut scene = boxes(Color([0, 0, 255, 255]));
+            let Item::Fill { shape, .. } = &mut Rc::make_mut(&mut scene).items[1] else {
+                unreachable!()
+            };
+            shape.rect.at[0] = x;
+            let bands = Bands::of(&scene);
+            assert_eq!(
+                painter.paint_again(&mut last, &scene, &bands, &fonts, window, &|| false),
+                Some(true)
+            );
+            let all = Painter::new().paint(&scene, &bands, &fonts, window);
+            assert!(last.as_ref().is_some_and(|l| l.pixels == all));
+            assert_eq!(
+                painter.paint_again(&mut last, &scene, &bands, &fonts, window, &|| false),
+                Some(false)
+            );
+        }
+        assert!(last.as_ref().unwrap().bounds.is_some());
     }
     #[test]
     fn a_screen_with_too_much_on_it_is_never_painted_in_part() {

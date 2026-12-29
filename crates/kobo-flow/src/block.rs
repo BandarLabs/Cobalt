@@ -421,6 +421,20 @@ impl Flow {
         }
     }
 
+    // A definite maximum constrains the fallback inline size without
+    // becoming a definite percentage base. Apply it on both layout passes.
+    fn orthogonal_room(&self, id: Id, axis: usize, base: Option<f32>, e: &Edges) -> Room {
+        let parent = self.node(id).parent;
+        let available = base.unwrap_or_else(|| {
+            let limit = self
+                .nodes
+                .get(parent as usize)
+                .and_then(|n| self.len(n.look.max[axis], None));
+            limit.map_or(self.view[axis], |h| h.min(self.view[axis]))
+        });
+        Room::Is((available - e.margin_along(axis)).max(0.0))
+    }
+
     /// Room for a box along lines, its margins and its place, for a box that
     /// takes a line of its own.
     pub(crate) fn line_size(
@@ -447,7 +461,7 @@ impl Flow {
                 let mut whole = [Some(line); 2];
                 whole[1 - axis] = base;
                 let mut rooms = [Room::Most; 2];
-                rooms[1 - axis] = Room::Is(self.view[1 - axis]);
+                rooms[1 - axis] = self.orthogonal_room(id, 1 - axis, base, e);
                 self.turned.insert(id);
                 let ask = Ask {
                     known: [None; 2],
@@ -466,7 +480,7 @@ impl Flow {
                 .and_then(|r| {
                     let other = 1 - axis;
                     let h = self.named(id, look.size[other], other, base, e)?;
-                    Some(across_ratio(h, r.0, axis, look.border_box, e))
+                    Some(across_ratio(h, r.0, axis, look.border_box && !r.1, e))
                 })
                 .or(Some(room.max(0.0))),
             Len::Stretch => Some(room.max(0.0)),
@@ -524,7 +538,7 @@ impl Flow {
             up.look.tracks.as_ref()?.justify_items
         };
         match own.or_else(up)? {
-            A::Stretch | A::Baseline => None,
+            A::Stretch | A::Baseline | A::LastBaseline => None,
             A::Start | A::FlexStart => Some(0.0),
             A::Center => Some(0.5),
             A::End | A::FlexEnd => Some(1.0),
@@ -647,6 +661,10 @@ impl Flow {
             whole[b] = run.base;
             let mut room = [Room::Most; 2];
             room[l] = Room::Is(size);
+            if look.mode.vertical != mode.vertical {
+                self.turned.insert(id);
+                room[b] = self.orthogonal_room(id, b, run.base, &e);
+            }
             let ask = Ask {
                 known,
                 room,
@@ -735,7 +753,7 @@ impl Flow {
                 .ratio
                 .filter(|_| named.is_none() && acts_auto(look.size[b], told.base));
             if let Some(r) = ratio {
-                named = Some(across_ratio(told.line, r.0, b, look.border_box, &e));
+                named = Some(across_ratio(told.line, r.0, b, look.border_box && !r.1, &e));
             }
             let (least, most) = flow.bounds(id, b, told.base, &e);
             let base = named.map(|h| (h.min(most).max(least) - inner.across()).max(0.0));
@@ -1065,7 +1083,7 @@ impl Flow {
                 let l = look.size[other];
                 flow.named(id, l, other, ask.whole[other], e)
             })?;
-            Some(across_ratio(h, r.0, axis, look.border_box, e))
+            Some(across_ratio(h, r.0, axis, look.border_box && !r.1, e))
         };
         let by_shape = match named {
             None => by_ratio(self),
@@ -1125,7 +1143,7 @@ impl Flow {
             .ratio
             .filter(|_| named.is_none() && acts_auto(look.size[b], ask.whole[b]));
         if let Some(r) = ratio {
-            named = Some(across_ratio(line_size, r.0, b, look.border_box, &e));
+            named = Some(across_ratio(line_size, r.0, b, look.border_box && !r.1, &e));
         }
         let (least, most) = match ask.own && ask.known[b].is_none() {
             true => self.bounds(id, b, ask.whole[b], &e),

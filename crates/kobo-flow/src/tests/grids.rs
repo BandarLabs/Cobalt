@@ -333,3 +333,21 @@ fn a_box_placed_by_hand_is_measured_from_the_area_it_names() {
     );
     assert_eq!(p.at(over), [20.0, 0.0, 80.0, 10.0]);
 }
+
+#[test]
+fn auto_insets_use_the_named_grid_area() {
+    let look = Style {
+        position: Position::Relative,
+        ..grid(columns(&[px(20.0), px(30.0)]))
+    };
+    let (mut p, g, _) = page(look, &["a", "b"]);
+    let over = p.add(
+        g,
+        Style {
+            position: Position::Absolute,
+            size: [Len::Px(10.0); 2],
+            ..item([Spot::Line(2), Spot::Line(3)], [Spot::Auto, Spot::Auto])
+        },
+    );
+    assert_eq!(p.at(over), [20.0, 0.0, 10.0, 10.0]);
+}

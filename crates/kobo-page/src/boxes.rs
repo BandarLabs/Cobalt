@@ -1166,6 +1166,10 @@ impl Work<'_> {
         self.cut
     }
     fn enter(&mut self, n: NodeId, deep: bool, work: &mut Vec<Step>) {
+        // A branch that started out hidden may now need real boxes.
+        if !page(self.vm).dom.reserve_layout(n) {
+            return;
+        }
         let up = self.around(n);
         let outer = up.and_then(|u| self.b.rec(u)).and_then(|r| r.dress.clone());
         let p = page(self.vm);

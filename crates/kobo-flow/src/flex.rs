@@ -57,6 +57,12 @@ impl Bar {
         }
         whole
     }
+    fn safe(&self, look: &Look) -> bool {
+        look.tracks
+            .as_ref()
+            .filter(|t| t.align_self.is_some())
+            .map_or(self.tracks.safe_items, |t| t.safe_self)
+    }
     fn side(&self, look: &Look) -> Option<AlignItems> {
         let own = look.tracks.as_ref().and_then(|t| t.align_self);
         own.or(self.tracks.align_items)
@@ -218,7 +224,7 @@ impl Flow {
         for r in &lines {
             share_out(&bar, &mut all[r.clone()], room);
         }
-        self.across(&bar, &mut all, &lines, [0.0, f32::INFINITY], false)
+        self.across(&bar, &mut all, &lines, [0.0, f32::INFINITY], false, None)
     }
 
     /// Lays out a flexible box. Unless it `keeps`, only its size counts.
@@ -283,7 +289,11 @@ impl Flow {
         }
         let limit = match bar.is_row {
             true => Some(room),
-            false => high.or(Some(limits[1]).filter(|x| x.is_finite())),
+            // The preferred height limits wrapping even when the column
+            // can grow to accommodate an oversized unbreakable item.
+            false => named
+                .map(|h| (h - edge[1]).max(0.0))
+                .or(Some(limits[1]).filter(|x| x.is_finite())),
         };
         let lines = self.break_lines(&bar, &all, limit);
         // Along a column whose height nobody named it is as high as its items
@@ -302,7 +312,9 @@ impl Flow {
         for r in &lines {
             share_out(&bar, &mut all[r.clone()], main);
         }
-        let deep = self.across(&bar, &mut all, &lines, limits, keeps);
+        let mut spans = Vec::new();
+        let save = (keeps && look.gap_rules).then_some(&mut spans);
+        let deep = self.across(&bar, &mut all, &lines, limits, keeps, save);
         let content = match bar.is_row {
             true => deep.unwrap_or(0.0),
             false => main,
@@ -323,6 +335,47 @@ impl Flow {
         };
         for r in &lines {
             put_along(&bar, &mut all[r.clone()], inner[0]);
+        }
+        if keeps && look.gap_rules {
+            let rare = self.node_mut(id).rare();
+            rare.between.clear();
+            rare.between_rows.clear();
+            // Keep line boundaries from layout. Items may be centred, have
+            // different margins or be in reverse order.
+            let (within, across) = if bar.is_row {
+                (&mut rare.between, &mut rare.between_rows)
+            } else {
+                (&mut rare.between_rows, &mut rare.between)
+            };
+            let point = |main, cross| {
+                let a = if bar.turned[0] { inner[0] - main } else { main };
+                let b = if bar.turned[1] {
+                    inner[1] - cross
+                } else {
+                    cross
+                };
+                if bar.ways[0] == 0 {
+                    [a, b]
+                } else {
+                    [b, a]
+                }
+            };
+            let (before, after) = sides(bar.ways[0], bar.turned[0]);
+            for (j, (r, &[start, length])) in lines.iter().zip(&spans).enumerate() {
+                let from = if bar.turned[1] { start + length } else { start };
+                for pair in all[r.clone()].windows(2) {
+                    let end = pair[0].at[0] + pair[0].size[0] + pair[0].edges.margin[after];
+                    let next = pair[1].at[0] - pair[1].edges.margin[before];
+                    let [x, y] = point((end + next) / 2.0, from);
+                    within.push([x, y, length]);
+                }
+                if j > 0 {
+                    let [prev, depth] = spans[j - 1];
+                    let left = if bar.turned[0] { inner[0] } else { 0.0 };
+                    let [x, y] = point(left, (start + prev + depth) / 2.0);
+                    across.push([x, y, inner[0]]);
+                }
+            }
         }
         // From the way of the box to the sides of the page.
         let start = [e.inner()[3], e.inner()[0]];
@@ -574,6 +627,7 @@ impl Flow {
         lines: &[Range<usize>],
         limits: [f32; 2],
         keeps: bool,
+        mut spans: Option<&mut Vec<[f32; 2]>>,
     ) -> Option<f32> {
         let cross = bar.ways[1];
         for i in all.iter_mut() {
@@ -587,21 +641,27 @@ impl Flow {
             i.size[1] = i.got.size[cross];
         }
         // The lines, how deep each is, and how far down its text stands.
-        let mut deep: Vec<(f32, f32)> = Vec::with_capacity(lines.len());
+        let mut deep: Vec<(f32, f32, f32)> = Vec::with_capacity(lines.len());
         let is_one = !bar.wraps();
         for r in lines {
             let (mut most, mut up, mut down) = (0.0f32, 0.0f32, 0.0f32);
+            let (mut last_up, mut last_down) = (0.0f32, 0.0f32);
             for i in &all[r.clone()] {
                 let own = i.size[1] + margin(bar, i, 1);
                 if is_on_line(bar, i) {
                     let first = first_line(bar, i);
-                    up = up.max(first);
-                    down = down.max(own - first);
+                    if bar.side(&i.look) == Some(AlignItems::LastBaseline) {
+                        last_up = last_up.max(first);
+                        last_down = last_down.max(own - first);
+                    } else {
+                        up = up.max(first);
+                        down = down.max(own - first);
+                    }
                 } else {
                     most = most.max(own);
                 }
             }
-            let mut x = most.max(up + down).max(0.0);
+            let mut x = most.max(up + down).max(last_up + last_down).max(0.0);
             if is_one {
                 x = match bar.inner[1] {
                     Some(room) => room,
@@ -609,7 +669,7 @@ impl Flow {
                     None => x,
                 };
             }
-            deep.push((x, up));
+            deep.push((x, up, last_down));
         }
         let gaps = bar.gap[1] * lines.len().saturating_sub(1) as f32;
         let sum = deep.iter().map(|d| d.0).sum::<f32>() + gaps;
@@ -620,14 +680,22 @@ impl Flow {
             let n = lines.len() as f32;
             // Lines may go up the page, but its start and its end do not turn.
             let back = bar.tracks.wrap == FlexWrap::WrapReverse;
-            let content = turned_over(bar.tracks.align_content, left, back);
+            let content = turned_over(
+                bar.tracks.align_content,
+                left,
+                back,
+                bar.tracks.safe_content,
+            );
             if matches!(content, None | Some(AlignContent::Stretch)) {
                 deep.iter_mut().for_each(|d| d.0 += left.max(0.0) / n);
             } else {
                 (at, more) = spread(content, left, n);
             }
         }
-        for (r, (deep, up)) in lines.iter().zip(deep) {
+        for (r, (deep, up, last_down)) in lines.iter().zip(deep) {
+            if let Some(saved) = &mut spans {
+                saved.push([at, deep]);
+            }
             for i in &mut all[r.clone()] {
                 if i.across.is_none() && self.may_stretch(bar, i) {
                     let look = i.look.clone();
@@ -654,6 +722,16 @@ impl Flow {
                 let start = m.margin[a];
                 let by = match bar.side(&i.look) {
                     _ if is_auto => 0.0,
+                    _ if left < 0.0 && bar.safe(&i.look) => {
+                        if bar.tracks.wrap == FlexWrap::WrapReverse {
+                            left
+                        } else {
+                            0.0
+                        }
+                    }
+                    Some(AlignItems::LastBaseline) if bar.is_row => {
+                        deep - last_down - first_line(bar, i)
+                    }
                     Some(AlignItems::Baseline) if bar.is_row => up - first_line(bar, i),
                     Some(AlignItems::Center) => left / 2.0,
                     Some(AlignItems::FlexEnd) => left,
@@ -715,13 +793,21 @@ fn is_on_line(bar: &Bar, i: &Item) -> bool {
     let (a, b) = sides(bar.ways[1], false);
     bar.is_row
         && bar.ways[1] == 1
-        && bar.side(&i.look) == Some(AlignItems::Baseline)
+        && matches!(
+            bar.side(&i.look),
+            Some(AlignItems::Baseline | AlignItems::LastBaseline)
+        )
         && !i.edges.auto[a]
         && !i.edges.auto[b]
 }
 /// How far the first line of an item is from where the item begins across.
 fn first_line(bar: &Bar, i: &Item) -> f32 {
-    let first = i.got.first.unwrap_or(i.size[1]);
+    let first = if bar.side(&i.look) == Some(AlignItems::LastBaseline) {
+        i.got.last
+    } else {
+        i.got.first
+    }
+    .unwrap_or(i.size[1]);
     match bar.turned[1] {
         true => i.edges.margin[2] + i.size[1] - first,
         false => i.edges.margin[0] + first,
@@ -808,11 +894,22 @@ fn share_out(bar: &Bar, line: &mut [Item], room: f32) {
     }
 }
 /// The sides of a box as things see them that may go through it backwards.
-fn turned_over(side: Option<AlignContent>, left: f32, back: bool) -> Option<AlignContent> {
+fn turned_over(
+    side: Option<AlignContent>,
+    left: f32,
+    back: bool,
+    safe: bool,
+) -> Option<AlignContent> {
     use AlignContent as C;
     match side {
         // With nothing to spread out they begin where the box does.
-        Some(C::SpaceBetween | C::SpaceAround | C::SpaceEvenly) if left < 0.0 => {
+        side if left < 0.0
+            && (safe
+                || matches!(
+                    side,
+                    Some(C::SpaceBetween | C::SpaceAround | C::SpaceEvenly)
+                )) =>
+        {
             Some(if back { C::FlexEnd } else { C::Start })
         }
         Some(C::Start) if back => Some(C::FlexEnd),
@@ -849,7 +946,12 @@ fn put_along(bar: &Bar, line: &mut [Item], room: f32) {
             FlexDirection::RowReverse | FlexDirection::ColumnReverse
         );
         // `start` is that of the box, whichever way its items go.
-        let side = turned_over(bar.tracks.justify_content, left, back);
+        let side = turned_over(
+            bar.tracks.justify_content,
+            left,
+            back,
+            bar.tracks.safe_justify,
+        );
         (at, more) = spread(side, left, line.len() as f32);
     }
     let each = left.max(0.0) / count.max(1) as f32;

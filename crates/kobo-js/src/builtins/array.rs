@@ -1623,6 +1623,34 @@ fn seek(
     .map(|i| from + i)
 }
 
+/// Search already-wrapped objects in a host list. Both length and the start
+/// argument have been read normally and may have changed the list. Stop at
+/// the first uncertain index and leave it to the ordinary algorithm. It can
+/// safely restart because no indexed getter has run.
+fn seek_objects(vm: &mut Vm, o: Obj, from: u64, to: u64, x: Value, back: bool) -> Option<i32> {
+    let Kind::Page { class, id } = vm.heap.obj(o).kind else {
+        return None;
+    };
+    if from >= to || to > FAR {
+        return None;
+    }
+    let host = vm.host.as_ref()?;
+    let target = x.as_object()?;
+    let mut indices = from as u32..to as u32;
+    while let Some(i) = if back {
+        indices.next_back()
+    } else {
+        indices.next()
+    } {
+        if host.cached_item(class, id, i)? == target {
+            vm.heap.work((to - from) as usize - indices.len());
+            return Some(i as i32);
+        }
+    }
+    vm.heap.work((to - from) as usize);
+    Some(-1)
+}
+
 fn index_of(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (o, len) = this_len(vm, c)?;
     work(vm, o);
@@ -1639,6 +1667,9 @@ fn index_of(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
         let found = seek(vm, o, k as usize, to as usize, x, false, false);
         return Ok(found.map_or(Value::int(-1), Value::from_usize));
+    }
+    if let Some(i) = seek_objects(vm, o, k, len, x, false) {
+        return Ok(Value::int(i));
     }
     loop {
         let mark = vm.mark();
@@ -1679,6 +1710,9 @@ fn last_index_of(vm: &mut Vm, c: &Call) -> Res<Value> {
         let to = (vm.heap.obj(o).elems().len() as u64).min(k);
         let found = seek(vm, o, 0, to as usize, x, false, true);
         return Ok(found.map_or(Value::int(-1), Value::from_usize));
+    }
+    if let Some(i) = seek_objects(vm, o, 0, k, x, true) {
+        return Ok(Value::int(i));
     }
     while k > 0 {
         k -= 1;
@@ -1722,6 +1756,9 @@ fn includes(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(seek(vm, o, k as usize, to as usize, x, true, false)
             .is_some()
             .into());
+    }
+    if let Some(i) = seek_objects(vm, o, k, len, x, false) {
+        return Ok((i >= 0).into());
     }
     while k < len {
         let mark = vm.mark();

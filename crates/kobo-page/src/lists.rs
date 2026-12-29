@@ -66,6 +66,15 @@ pub struct Lists {
 }
 
 impl Lists {
+    pub(crate) fn cached_node(&self, dom: &Dom, id: u32, index: u32) -> Option<NodeId> {
+        let list = self.all.get(id as usize)?.as_ref()?;
+        let nodes = match &list.query {
+            Query::Fixed(nodes) => nodes,
+            q if q.state(dom) == list.version => &list.items,
+            _ => return None,
+        };
+        nodes.get(index as usize).copied()
+    }
     pub fn weigh(&self) -> usize {
         let nodes = |l: &List| match &l.query {
             Query::Fixed(v) => v.len(),
@@ -239,7 +248,19 @@ fn this_list(vm: &mut Vm, c: &Call) -> Res<Rc<Vec<NodeId>>> {
     }
 }
 fn length(vm: &mut Vm, c: &Call) -> Res<Value> {
-    Ok(Value::from_usize(this_list(vm, c)?.len()))
+    let Some((LIST, id)) = vm.page_thing(c.this) else {
+        return crate::idl::illegal_this(vm);
+    };
+    let p = page(vm);
+    let len = match &p.lists.all[id as usize] {
+        Some(List {
+            query: Query::Fixed(v),
+            ..
+        }) => v.len(),
+        Some(l) if l.version == l.query.state(&p.dom) => l.items.len(),
+        _ => items(p, id).len(),
+    };
+    Ok(Value::from_usize(len))
 }
 fn item(vm: &mut Vm, c: &Call) -> Res<Value> {
     let list = this_list(vm, c)?;
@@ -295,7 +316,13 @@ fn list_item(vm: &mut Vm, id: u32, i: u32) -> Option<Value> {
         q if q.state(&p.dom) == l.version => l.items.get(i as usize).copied(),
         _ => items(p, id).get(i as usize).copied(),
     };
-    n.map(|n| wrap(vm, n))
+    let n = n?;
+    // Most loops read the same wrapped nodes repeatedly. Reuse this page
+    // borrow for the lookup, and root the result exactly as wrap does.
+    if let Some(o) = p.wrapper(n) {
+        return Some(vm.root(o.into()));
+    }
+    Some(wrap(vm, n))
 }
 fn list_get(vm: &mut Vm, o: Obj, id: u32, key: Atom) -> Res<Option<Prop>> {
     if let Some(i) = vm.array_index(key) {

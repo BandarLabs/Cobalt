@@ -143,12 +143,49 @@ pub fn font_weight(t: &str, outer: f64) -> f64 {
 }
 /// A text with all colors in it as numbers.
 pub fn colors(t: &str, around: &Around) -> String {
+    colors_in(t, around, 0)
+}
+fn colors_in(t: &str, around: &Around, depth: usize) -> String {
     rewrite(t, |c| {
-        let color = match c.peek()? {
-            Token::Ident(_) | Token::Hash(..) | Token::Function(_) => Color::read(c)?,
-            _ => return None,
+        if !matches!(
+            c.peek()?,
+            Token::Ident(_) | Token::Hash(..) | Token::Function(_)
+        ) {
+            return None;
+        }
+        if let Some(color) = Color::read(c) {
+            return Some(color.resolve(around)?.write());
+        }
+        // The arguments can also be images. Only the selected image will be
+        // resolved and loaded. Its gradients may contain commas and colors.
+        if depth >= 32
+            || !matches!(c.peek()?, Token::Function(f) if f.eq_ignore_ascii_case("light-dark"))
+        {
+            return None;
+        }
+        let mut inner = c.enter()?;
+        while inner.peek()? != &Token::Comma {
+            if inner.peek()?.closer().is_some() {
+                inner.enter()?;
+            } else {
+                inner.next()?;
+            }
+        }
+        let split = inner.at;
+        let chosen = if around.dark {
+            &inner.toks[split + 1..]
+        } else {
+            &inner.toks[..split]
         };
-        Some(color.resolve(around)?.write())
+        let image = &t[chosen.first()?.from..chosen.last()?.to];
+        // An image of nothing still takes space and suppresses a fallback
+        // list marker, unlike the keyword 'none' on the property itself.
+        let image = if image.eq_ignore_ascii_case("none") {
+            "linear-gradient(transparent)"
+        } else {
+            image
+        };
+        Some(colors_in(image, around, depth + 1))
     })
 }
 fn addresses(t: &str, base: &str) -> String {
@@ -294,7 +331,8 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         && name != "border-image-width"
         && (name.starts_with("border-")
             || name.starts_with("outline-")
-            || name.starts_with("column-rule"))
+            || name.starts_with("column-rule")
+            || name.starts_with("row-rule"))
     {
         let style = format!("{}style", &name[..name.len() - "width".len()]);
         let style = sibling(vm, k, &style);
@@ -456,8 +494,9 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
 }
 /// What a value taken over from outside comes to, which for a few is not the
 /// same.
-pub fn inherited(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>) -> Rc<str> {
-    match props::long(p).name {
+pub fn inherited(vm: &mut Vm, k: Key, up: Key, p: u16, outer: Rc<str>) -> Rc<str> {
+    let long = props::long(p);
+    match long.name {
         "display" => display(vm, k, &outer).into(),
         "font-size" | "color" | "font-weight" => outer,
         "line-height" => {
@@ -467,6 +506,33 @@ pub fn inherited(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>) -> Rc<str> {
                 return outer;
             }
             (number(b.env.lh) + "px").into()
+        }
+        // The color of the text is resolved where the inherited color
+        // is used, even if it is one input to a mix.
+        name if long.colored() && name.ends_with("-color") => {
+            let b = cascade::base(vm, k);
+            if b.color != cascade::base(vm, up).color {
+                let given = cascade::given(vm, k, p);
+                if given.contains("currentcolor") {
+                    let around = Around {
+                        current: b.color,
+                        dark: b.dark,
+                    };
+                    return colors(&given, &around).into();
+                }
+            }
+            outer
+        }
+        // Inheritance transfers computed CSS lengths. The stored pixels
+        // already include the parent's effective zoom, so apply the ratio.
+        _ if outer.contains("px") => {
+            let own = cascade::base(vm, k).zoom;
+            let parent = cascade::base(vm, up).zoom;
+            if own != parent {
+                zoomed(&outer, own / parent).into()
+            } else {
+                outer
+            }
         }
         _ => outer,
     }

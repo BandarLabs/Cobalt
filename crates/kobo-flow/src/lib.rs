@@ -249,12 +249,17 @@ struct Rare {
     /// The middle of each gap between two columns, where it begins and how
     /// long it is, from the corner of what is in it.
     between: Vec<[f32; 3]>,
+    between_rows: Vec<[f32; 3]>,
+    column_slice: Option<columns::Slice>,
 }
 impl Node {
     fn done(&self) -> Option<Done> {
         self.done.as_deref().copied()
     }
     fn is_done(&mut self, how: Done) {
+        if let Some(r) = &mut self.rare {
+            r.column_slice = None;
+        }
         match &mut self.done {
             Some(d) => **d = how,
             None => self.done = Some(Box::new(how)),
@@ -271,6 +276,7 @@ impl Node {
         self.place.sunk = 0.0;
         if let Some(r) = &mut self.rare {
             r.asked = Vec::new();
+            r.column_slice = None;
         }
     }
 }
@@ -1045,6 +1051,13 @@ impl Flow {
         let rare = self.node(id).rare.as_deref();
         rare.map_or(&[], |r| &r.between)
     }
+    /// As for columns, with the length along a line.
+    pub fn between_rows(&self, id: Id) -> &[[f32; 3]] {
+        self.node(id)
+            .rare
+            .as_deref()
+            .map_or(&[], |r| &r.between_rows)
+    }
     /// The rectangles of a box along lines, from the corner of its holder. Where
     /// a block stands in it, the box goes all the way across there.
     pub fn line_boxes(&self, id: Id) -> Vec<[f32; 4]> {
@@ -1180,12 +1193,21 @@ impl Flow {
                 }
             }
             let p = &n.place;
-            all[i as usize] = [
-                p.border[3],
-                p.border[0],
-                p.size[0] - p.border[1],
-                p.size[1] - p.border[2],
-            ];
+            let pieces = self.column_pieces(i);
+            all[i as usize] = if pieces.is_empty() {
+                [
+                    p.border[3],
+                    p.border[0],
+                    p.size[0] - p.border[1],
+                    p.size[1] - p.border[2],
+                ]
+            } else {
+                let mut bounds = [0.0; 4];
+                for [x, y, h] in pieces {
+                    join(&mut bounds, [x, y, x + p.size[0], y + h]);
+                }
+                bounds
+            };
         }
         // What takes up room in a box that scrolls can be seen with the margins
         // around it, and with the padding of the box after that.
@@ -1246,15 +1268,20 @@ impl Flow {
                 }
                 continue;
             }
-            let own = [p.at[0], p.at[1], p.at[0] + p.size[0], p.at[1] + p.size[1]];
+            let fragmented = n.rare.as_ref().is_some_and(|r| r.column_slice.is_some());
+            let own = if fragmented {
+                let [l, t, r, b] = all[i as usize];
+                [p.at[0] + l, p.at[1] + t, p.at[0] + r, p.at[1] + b]
+            } else {
+                [p.at[0], p.at[1], p.at[0] + p.size[0], p.at[1] + p.size[1]]
+            };
             if !n.look.is_out() {
                 // Where it would be if it had not been moved.
-                let (x, y) = (p.at[0] - p.moved[0], p.at[1] - p.moved[1]);
                 let r = [
-                    x - p.margin[3],
-                    y - p.margin[0],
-                    x + p.size[0] + p.margin[1],
-                    y + p.size[1] + p.margin[2],
+                    own[0] - p.moved[0] - p.margin[3],
+                    own[1] - p.moved[1] - p.margin[0],
+                    own[2] - p.moved[0] + p.margin[1],
+                    own[3] - p.moved[1] + p.margin[2],
                 ];
                 if r[0] <= r[2] && r[1] <= r[3] {
                     fill(r);

@@ -766,12 +766,19 @@ fn shape(
         let is_last = next != Some(info.cluster);
         let last = k.checked_sub(1).map(|k| infos[k].cluster);
         let from = &style.candidates[item.candidate];
-        // Letters that have grown together share their room. Those that come in
-        // several shapes, or go to the left, are none of the ones it is known for.
-        let is_alone = is_last && last != Some(info.cluster) && direction == Direction::LeftToRight;
+        // A directional override changes the order of Latin letters, not
+        // the advances of the family this face stands in for. In a reversed
+        // run the previous glyph delimits the cluster in logical order.
+        let forced_latin = direction == Direction::RightToLeft
+            && is_forced
+            && first.is_some_and(|c| c.is_ascii_alphabetic());
+        let is_alone = is_last
+            && last != Some(info.cluster)
+            && (direction == Direction::LeftToRight || forced_latin);
         let room = from.room.as_ref().filter(|_| is_alone);
         let room = room.and_then(|r| {
-            let of = &text[info.cluster as usize..next.map_or(text.len(), |n| n as usize)];
+            let end = if forced_latin { last } else { next };
+            let of = text.get(info.cluster as usize..end.map_or(text.len(), |n| n as usize))?;
             let all = of.chars().filter(|&c| !follows(c)).map(|c| r.of(c));
             let own = face.glyph_hor_advance(GlyphId(info.glyph_id as u16));
             let own = i32::from(own?);

@@ -159,8 +159,10 @@ fn look_through(t: &str) -> Option<Steps<'_>> {
     }
     let mut out = Steps {
         depth: 0,
-        steps: Vec::new(),
-        attrs: Vec::new(),
+        // Reserve for short repeated fragments, without committing memory
+        // proportional to an unvalidated string or a single long text node.
+        steps: Vec::with_capacity((b.len() / 12).min(128)),
+        attrs: Vec::with_capacity((b.len() / 32).min(64)),
     };
     let mut open: Vec<Cow<str>> = Vec::new();
     let mut at = 0;
@@ -294,13 +296,19 @@ pub fn read(dom: &mut Dom, context: NodeId, text: &str) -> Option<NodeId> {
             } => {
                 let n = dom.make_element(doc, html_name(&name));
                 if count > 0 {
-                    let own = attrs.by_ref().take(count).map(|(name, value)| Attribute {
-                        name: plain_name(LocalName::from(&*name)),
-                        value: Text::from(value),
-                        node: None,
+                    let mut handlers = false;
+                    let own = attrs.by_ref().take(count).map(|(name, value)| {
+                        handlers |= name.starts_with("on");
+                        Attribute {
+                            name: plain_name(LocalName::from(&*name)),
+                            value: Text::from(value),
+                            node: None,
+                        }
                     });
                     dom.element_mut(n)?.attrs = own.collect();
-                    dom.note_handlers(n);
+                    if handlers {
+                        dom.changes.push(Change::Handlers(n));
+                    }
                     if matches!(&*name, "img" | "input") {
                         dom.changes.push(Change::Read(n));
                     }

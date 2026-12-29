@@ -200,6 +200,12 @@ events! {
     PROGRESS_EVENT "ProgressEvent": EVENT NEW [
         ("lengthComputable", Ty::Bool), ("loaded", Ty::Double), ("total", Ty::Double),
     ]
+    NAVIGATE_EVENT "NavigateEvent": EVENT NEVER [
+        ("navigationType", Ty::Text), ("destination", Ty::Object), ("canIntercept", Ty::Bool),
+        ("userInitiated", Ty::Bool), ("hashChange", Ty::Bool), ("signal", Ty::Object),
+    ] {
+        methods: &[op("intercept", 0, crate::location::intercept)],
+    }
     HASH_CHANGE_EVENT "HashChangeEvent": EVENT NEW [("oldURL", Ty::Usv), ("newURL", Ty::Usv)]
     POP_STATE_EVENT "PopStateEvent": EVENT NEW [
         ("state", Ty::Any), ("hasUAVisualTransition", Ty::Bool),
@@ -295,6 +301,13 @@ pub fn all_fields(i: &'static Interface) -> Vec<(&'static str, Ty)> {
     out
 }
 
+fn fractional_pointer(vm: &Vm, e: &Event) -> bool {
+    e.is(&POINTER_EVENT)
+        && !["click", "auxclick", "contextmenu"]
+            .iter()
+            .any(|name| vm.heap.atoms.is_named(e.kind, name))
+}
+
 fn field(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(e) = vm.host_data::<Event>(c.this) else {
         return crate::idl::illegal_this(vm);
@@ -302,6 +315,13 @@ fn field(vm: &mut Vm, c: &Call) -> Res<Value> {
     let key = Atom(c.data);
     if let Some(f) = e.fields.iter().find(|f| f.0 == key) {
         let (v, at) = (f.1, e.current);
+        // Preserve the original position for offsetX/Y. Only round after
+        // mapping into the target's coordinate system.
+        if (vm.heap.atoms.is_named(key, "clientX") || vm.heap.atoms.is_named(key, "clientY"))
+            && !fractional_pointer(vm, e)
+        {
+            return Ok(Value::num(vm.to_number(v)?.floor()));
+        }
         if let Some(n) = as_node(vm, v).filter(|_| vm.intern("source") == key) {
             // What is behind an event may stand in a shadow tree that whoever
             // listens is not to look into.
@@ -432,10 +452,8 @@ pub fn missing(vm: &mut Vm, ty: Ty) -> Res<Value> {
 pub fn complete(vm: &mut Vm, e: &mut Event, given: &dyn Fn(&str) -> bool) {
     if e.is(&MOUSE_EVENT) {
         // Only the position of a pointer itself is known in fractions.
-        let kind = vm.heap.atoms.text(e.kind).to_string();
-        let fine = e.is(&POINTER_EVENT) && !matches!(&*kind, "click" | "auxclick" | "contextmenu");
-        if !fine {
-            for name in ["screenX", "screenY", "clientX", "clientY"] {
+        if !fractional_pointer(vm, e) {
+            for name in ["screenX", "screenY"] {
                 change(vm, e, name, f64::floor);
             }
         }
@@ -643,22 +661,43 @@ const MODIFIER_STATE: Method = op("getModifierState", 1, |vm, c| {
 
 /// The positions of a mouse event that follow from the one it was given.
 fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
-    if vm.host_data::<Event>(c.this).is_none() {
+    let Some(event) = vm.host_data::<Event>(c.this) else {
         return crate::idl::illegal_this(vm);
-    }
+    };
+    let fine = fractional_pointer(vm, event);
+    let target = event.target_node();
     let Some(o) = c.this.as_object() else {
         return crate::idl::illegal_this(vm);
     };
-    let name = if c.data % 2 == 0 {
-        "clientX"
-    } else {
-        "clientY"
+    let client = |vm: &mut Vm, name| {
+        let v = field_of(vm, o, name).unwrap_or(Value::ZERO);
+        vm.to_number(v)
     };
-    let Some(v) = field_of(vm, o, name) else {
-        return Ok(Value::ZERO);
-    };
+    if matches!(c.data, 4 | 5) {
+        // Scripts may read a retained event after dispatch, when
+        // currentTarget is already null but target is still available.
+        let point = (client(vm, "clientX")?, client(vm, "clientY")?);
+        let local = if let Some(n) = target {
+            crate::layout::wait_for(vm, crate::layout::What::Boxes)?;
+            crate::geometry::ask(vm, |b, p| b.event_offset(p, n, point)).flatten()
+        } else {
+            None
+        };
+        let (x, y) = local.unwrap_or(point);
+        let v = if c.data == 4 { x } else { y };
+        return Ok(Value::num(if fine { v } else { v.round() + 0.0 }));
+    }
+    let v = client(
+        vm,
+        if c.data % 2 == 0 {
+            "clientX"
+        } else {
+            "clientY"
+        },
+    )?;
+    let v = if fine { v } else { v.floor() };
     if matches!(c.data, 2 | 3) {
-        return Ok(v);
+        return Ok(Value::num(v));
     }
     let scrolled = crate::ui::scrolled(page(vm));
     let by = if c.data % 2 == 0 {
@@ -666,7 +705,6 @@ fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
     } else {
         scrolled.1
     };
-    let v = vm.to_number(v)?;
     Ok(Value::num(v + by))
 }
 /// How far a wheel was turned as browsers said it before there was a standard:
@@ -768,5 +806,48 @@ mod tests {
             let (altitude, azimuth) = tilt_to_angles(x, y);
             assert_eq!(angles_to_tilt(altitude, azimuth), (x, y));
         }
+    }
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use crate::{LivePage, Options};
+
+    #[test]
+    fn offsets_use_the_targets_padding_edge_even_after_dispatch() {
+        let options = Options {
+            fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let mut p = LivePage::new(
+            "https://a.test/",
+            options,
+            Box::new(crate::net::Offline::new()),
+        );
+        p.read("<body><canvas id=plot style='position:absolute;left:8px;top:46.5px;border:3px solid;padding:5px'></canvas>");
+        p.end();
+        let result = p.eval("
+            const seen = [];
+            const event = new MouseEvent('mousemove', {clientX:142.875, clientY:138.125, bubbles:true});
+            document.body.addEventListener('mousemove', e => seen.push(e.offsetX, e.offsetY));
+            seen.push(event.clientX, event.y, event.offsetX, event.offsetY);
+            plot.dispatchEvent(event);
+            seen.push(event.offsetX, event.offsetY);
+            const pen = new PointerEvent('pointermove', {clientX:142.875, clientY:138.125});
+            plot.dispatchEvent(pen);
+            seen.push(pen.offsetX, pen.offsetY);
+            event.initMouseEvent('mousemove', true, false, window, 0, 0, 0, 5, 7);
+            seen.push(event.offsetX, event.offsetY);
+            plot.style.transformOrigin = '0 0';
+            plot.style.transform = 'scale(2)';
+            const scaled = new MouseEvent('mousemove', {clientX:40, clientY:86.5});
+            plot.dispatchEvent(scaled);
+            seen.push(scaled.offsetX, scaled.offsetY);
+            seen.join()
+        ").unwrap();
+        assert_eq!(
+            result,
+            "142,138,143,138,132,89,132,89,131.875,88.625,5,7,13,17"
+        );
     }
 }

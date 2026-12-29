@@ -108,9 +108,18 @@ impl<'a> Shown<'a> {
     pub fn view(self) -> [f32; 2] {
         self.d.flow.view()
     }
+    pub fn column_pieces(self, id: Id) -> Vec<[f32; 3]> {
+        self.d.flow.column_pieces(id)
+    }
     /// The lines between the columns of a text, from its contents on.
     pub fn between_columns(self, id: Id) -> &'a [[f32; 3]] {
         self.d.flow.between_columns(id)
+    }
+    pub fn between_rows(self, id: Id) -> &'a [[f32; 3]] {
+        self.d.flow.between_rows(id)
+    }
+    pub fn grid_lines(self, id: Id) -> Option<&'a kobo_flow::Lines> {
+        self.d.flow.grid_lines(id).map(Rc::as_ref)
     }
     /// What a sticky box holds on to.
     pub fn hold(self, id: Id) -> Option<crate::boxes::stick::Hold> {

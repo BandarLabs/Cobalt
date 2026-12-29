@@ -344,11 +344,14 @@ impl Flow {
                 };
                 if let Some(sizes) = f.sizes[i].get(span.range()) {
                     let look = &self.node(id).look;
+                    let side = self.ends(&f.look, &e, ways[i]);
+                    let track_area =
+                        sizes.iter().sum::<f32>() + f.gap[i] * sizes.len().saturating_sub(1) as f32;
+                    let content = (track_area - side[0] - side[1]).max(0.0);
                     let own = self
-                        .len(look.gap[1 - i], None)
+                        .len(look.gap[1 - i], Some(content))
                         .filter(|_| !look.gap[1 - i].is_auto());
                     let half = own.map_or(0.0, |own| (f.gap[i] - own) / 2.0);
-                    let side = self.ends(&f.look, &e, ways[i]);
                     given.sizes = sizes.to_vec();
                     let last = span.len - 1;
                     for (n, s) in given.sizes.iter_mut().enumerate() {
@@ -428,6 +431,20 @@ impl Flow {
             let e = self.edges(id, Some(area));
             let [before, after] = self.ends(&f.look, &e, ways[i]);
             load.fixed = Some(before + after);
+            // Edge tracks must accommodate their part of a subgrid's
+            // decoration even when no child occupies the outermost track.
+            if load.span.len > 1 {
+                for (at, edge) in [(load.span.at, before), (load.span.end() - 1, after)] {
+                    if edge > 0.0 {
+                        out.push(Load {
+                            span: Span { at, len: 1 },
+                            fixed: Some(edge),
+                            is_own: false,
+                            ..load.clone()
+                        });
+                    }
+                }
+            }
             out.push(load);
             let given = self.given(id);
             let room = (area - self.edges(id, Some(area)).inner_along(ways[0])).max(0.0);
@@ -1081,7 +1098,20 @@ impl Flow {
         let kids = self.node(id).kids.clone();
         for &k in kids.iter() {
             if self.node(k).look.is_out() {
-                let still = self.still_in_tracks(id, k, size, e.inner());
+                // Static positioning uses the grid area on each explicitly
+                // placed axis. An entirely auto axis keeps the content box.
+                let mut inner = e.inner();
+                if let Some(area) = self.area_of(k, id) {
+                    let lines = self.lines_of(k, &f.plan);
+                    for (i, axis) in Self::ways(&look).into_iter().enumerate() {
+                        if lines[i] != [None; 2] {
+                            let (near, far) = if axis == 0 { (3, 1) } else { (0, 2) };
+                            inner[near] = e.border[near] + area[axis];
+                            inner[far] = size[axis] - inner[near] - area[axis + 2];
+                        }
+                    }
+                }
+                let still = self.still_in_tracks(id, k, size, inner);
                 let p = &mut self.node_mut(k).place;
                 (p.still, p.still_in) = (still, id);
             }

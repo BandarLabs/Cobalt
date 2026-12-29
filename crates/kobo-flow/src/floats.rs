@@ -26,14 +26,16 @@ impl Form {
         for (i, &a) in self.corners.iter().enumerate() {
             let b = self.corners[(i + 1) % self.corners.len()];
             let (a, b) = if a[1] <= b[1] { (a, b) } else { (b, a) };
-            if b[1] < from || a[1] > to {
+            // Merely touching the top or bottom of a line consumes none
+            // of its space. A zero-height query probes the edge itself.
+            if b[1] < from || a[1] > to || (from < to && (b[1] == from || a[1] == to)) {
                 continue;
             }
             let at = |y: f32| match b[1] > a[1] {
                 true => a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0),
                 false => a[0],
             };
-            for x in [at(from), at(to), if b[1] > a[1] { at(to) } else { b[0] }] {
+            for x in [at(from), if b[1] > a[1] { at(to) } else { b[0] }] {
                 let [l, r] = out.unwrap_or([x, x]);
                 out = Some([l.min(x), r.max(x)]);
             }
@@ -111,7 +113,7 @@ impl Floats {
     fn after(&self, y: f32, formed: bool) -> Option<f32> {
         /// So far down a line is tried again beside a slope, and not more often
         /// than so many times beside one, however high it is.
-        const STEP: f32 = 4.0;
+        const STEP: f32 = 1.0;
         const TIMES: f32 = 200.0;
         let all = self.left.iter().chain(&self.right).filter(|s| s.bottom > y);
         let next = |s: &Shape| {

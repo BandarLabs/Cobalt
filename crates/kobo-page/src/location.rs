@@ -47,6 +47,30 @@ pub static HISTORY: Interface = Interface {
     ],
     ..INTERFACE
 };
+/// Same-window navigation events. The joint history is shared with History,
+/// so the reader's Back action also reverses an intercepted navigation.
+static NAVIGATION: Interface = Interface {
+    name: "Navigation",
+    parent: Some(&crate::event::EVENT_TARGET),
+    attrs: &[
+        crate::handler::on("onnavigate"),
+        ro("canGoBack", can_travel),
+        ro("canGoForward", can_travel).with(1),
+    ],
+    ..INTERFACE
+};
+
+fn can_travel(vm: &mut Vm, c: &Call) -> Res<Value> {
+    idl::this_single(vm, c, &NAVIGATION)?;
+    let own = who(vm);
+    let history = steps(vm, own);
+    Ok(Value::bool(if c.data == 0 {
+        history.at > 0
+    } else {
+        history.at < history.list.len()
+    }))
+}
+
 /// Whether the person has touched the page, which some things are only
 /// allowed after.
 pub static USER_ACTIVATION: Interface = Interface {
@@ -566,6 +590,102 @@ pub fn navigate(vm: &mut Vm, url: &str, replace: bool, from: RealmId) -> Res<()>
     }
     Ok(())
 }
+/// While the trusted event is being dispatched, remember each handler on the
+/// event itself so nested navigations cannot consume each other's callbacks.
+pub(crate) fn intercept(vm: &mut Vm, c: &Call) -> Res<Value> {
+    use crate::event::{Event, NAVIGATE_EVENT};
+    let Some(event) = vm
+        .host_data::<Event>(c.this)
+        .filter(|e| e.is(&NAVIGATE_EVENT))
+    else {
+        return idl::illegal_this(vm);
+    };
+    if !event.trusted || event.canceled || event.current.is_nullish() {
+        return Err(dom_error(
+            vm,
+            "InvalidStateError",
+            "Navigation is no longer being dispatched.",
+        ));
+    }
+    let object = c.this.as_object().unwrap();
+    if crate::event::field_of(vm, object, "canIntercept") != Some(Value::TRUE) {
+        return Err(dom_error(
+            vm,
+            "SecurityError",
+            "The document cannot take this address.",
+        ));
+    }
+    let options = c.arg(vm, 0);
+    let handler = conv::member(vm, options, "handler")?;
+    if handler.is_some_and(|f| !vm.is_callable(f)) {
+        return Err(vm.type_error("The navigation handler must be a function."));
+    }
+    let key = vm.intern("intercept handler");
+    crate::event::data(vm, object)
+        .fields
+        .push((key, handler.unwrap_or(Value::UNDEFINED)));
+    Ok(Value::UNDEFINED)
+}
+
+/// True when the page canceled the request or took responsibility for it.
+/// Interception is limited to addresses that pushState could also accept.
+fn handled(vm: &mut Vm, old: &Url, new: &Url, replace: bool) -> Res<bool> {
+    use crate::event::{self, NAVIGATE_EVENT};
+    if !event::is_awaited(vm, "navigate") {
+        return Ok(false);
+    }
+    let target = page(vm).part::<Kept>().0[3];
+    let hash = new.fragment.is_some() && old.without_fragment() == new.without_fragment();
+    let can = may_become(old, new) && !matches!(page(vm).origin, Origin::Opaque(_));
+    let url = vm.new_str(&new.href());
+    let destination = conv::dict(vm, &[("url", url), ("sameDocument", Value::bool(hash))]);
+    vm.root(destination.into());
+    let signal = crate::abort::new_signal(vm);
+    let user = crate::ui::activation(page(vm)).1;
+    let kind = vm.new_str(if replace { "replace" } else { "push" });
+    let e = event::trusted(
+        vm,
+        &NAVIGATE_EVENT,
+        "navigate",
+        event::CANCELABLE,
+        &[
+            ("navigationType", kind),
+            ("destination", destination.into()),
+            ("hashChange", Value::bool(hash)),
+            ("canIntercept", Value::bool(can)),
+            ("userInitiated", Value::bool(user)),
+            ("signal", signal.into()),
+        ],
+    );
+    if !event::dispatch(vm, Target::Obj(target), e)? {
+        crate::abort::signal_abort(vm, signal, Value::UNDEFINED)?;
+        return Ok(true);
+    }
+    let key = vm.intern("intercept handler");
+    let callbacks: Vec<_> = event::data(vm, e)
+        .fields
+        .iter()
+        .filter(|(name, _)| *name == key)
+        .map(|(_, f)| *f)
+        .collect();
+    if !can || callbacks.is_empty() {
+        return Ok(false);
+    }
+    put_entry(vm, new.href(), None, replace);
+    set_url(vm, &new.href());
+    for f in callbacks {
+        if !f.is_undefined() {
+            if let Err(t) = vm.call(f, Value::UNDEFINED, &[]) {
+                if t.is_stopped() {
+                    return Err(t);
+                }
+                crate::script::report(vm, t.value())?;
+            }
+        }
+    }
+    event::data(vm, e).fields.retain(|(name, _)| *name != key);
+    Ok(true)
+}
 /// Sends the page to where a script, a link or a form says: within it when only
 /// what follows the `#` is different, and out of it otherwise.
 pub fn follow(vm: &mut Vm, mut nav: Navigation) -> Res<()> {
@@ -595,6 +715,11 @@ pub fn follow(vm: &mut Vm, mut nav: Navigation) -> Res<()> {
     }
     let here = crate::handler::page_url(vm);
     let from = Url::parse(&here, None);
+    if let Some(old) = from.as_ref().filter(|_| nav.method == "GET") {
+        if handled(vm, old, &to, nav.replace)? {
+            return Ok(());
+        }
+    }
     if nav.method == "GET"
         && to.fragment.is_some()
         && from.is_some_and(|f| f.without_fragment() == to.without_fragment())
@@ -1133,6 +1258,7 @@ pub fn set_online(vm: &mut Vm, online: bool) -> Res<()> {
 
 static WINDOW_ATTRS: &[Attr] = &[
     ro("history", kept),
+    ro("navigation", kept).with(3),
     ro("navigator", kept).with(1),
     ro("clientInformation", kept).with(1).replaceable(),
 ];
@@ -1238,7 +1364,8 @@ pub fn install(vm: &mut Vm) {
     }
     let n = idl::single(vm, &NAVIGATOR);
     let l = make_location(vm);
-    page(vm).part::<Kept>().0 = vec![h, n, l];
+    let navigation = idl::single(vm, &NAVIGATION);
+    page(vm).part::<Kept>().0 = vec![h, n, l, navigation];
     let g = vm.global;
     idl::members(vm, g, WINDOW_ATTRS, &[]);
     idl::fixed_members(vm, g, LOCATION_HERE, &[]);

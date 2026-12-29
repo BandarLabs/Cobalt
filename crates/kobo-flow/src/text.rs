@@ -274,13 +274,28 @@ pub(crate) struct Piece {
     pub splits: bool,
 }
 
+/// These take part in the paragraph bidi algorithm, but once the runs
+/// have been resolved they have neither ink nor advance. In particular an
+/// embedding control must not select a font for the letters beside it.
+fn hidden(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{200e}' | '\u{200f}'
+             | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+/// A leftward letter inside a rightward fragment was explicitly
+/// overridden when the paragraph was laid out.
+pub fn has_leftward_letter(t: &str) -> bool {
+    use unicode_bidi::BidiClass::{AL, R};
+    !t.is_ascii()
+        && t.chars()
+            .any(|c| matches!(unicode_bidi::bidi_class(c), AL | R))
+}
 /// A text as it is drawn, with its white space made into plain spaces.
 pub(crate) fn shown(part: &str, collapse: bool) -> std::borrow::Cow<'_, str> {
     let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}');
     let mut last = false;
     let plain = part.chars().all(|c| {
         let again = std::mem::replace(&mut last, c == ' ');
-        c != '\u{ad}' && (!is_space(c) || (c == ' ' && !(again && collapse)))
+        !hidden(c) && (!is_space(c) || (c == ' ' && !(again && collapse)))
     });
     if plain {
         return part.into();
@@ -288,7 +303,7 @@ pub(crate) fn shown(part: &str, collapse: bool) -> std::borrow::Cow<'_, str> {
     let mut out = String::with_capacity(part.len());
     let mut last = false;
     for c in part.chars() {
-        if c == '\u{ad}' {
+        if hidden(c) {
             continue;
         }
         if !is_space(c) {
@@ -340,8 +355,8 @@ pub fn width(fonts: &dyn Fonts, font: &Font, text: &str) -> f32 {
         }
     }
     // Places where a word may be parted are not seen until it is.
-    if !text.is_ascii() && text.contains('\u{ad}') {
-        return width(fonts, font, &text.replace('\u{ad}', ""));
+    if !text.is_ascii() && text.contains(hidden) {
+        return width(fonts, font, &text.replace(hidden, ""));
     }
     let mut w = fonts.width(font, text);
     if font.letter != 0.0 {
@@ -451,6 +466,9 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
                     _ => break,
                 }
                 chars.next();
+                if style.space.break_spaces {
+                    break;
+                }
             }
             let to = chars.peek().map_or(text.len(), |x| x.0);
             // Between two wide letters the end of a line in the markup is
@@ -571,6 +589,11 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
     }
     if is_mark(next) || clusters::extends(next) || last == '\u{200d}' {
         return false;
+    }
+    // A preserved ideographic space occupies a full advance and is a
+    // break opportunity even before another space of the same kind.
+    if style.space.break_spaces && last == '\u{3000}' {
+        return true;
     }
     if breaks == Breaks::All {
         return true;

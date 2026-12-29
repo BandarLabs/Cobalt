@@ -257,6 +257,8 @@ pub(crate) struct Head {
     /// Whether it is in a block of another function, which then runs it
     /// without anybody seeing it.
     inlined: Cell<bool>,
+    /// An unsupported instruction cannot become movable on another call.
+    cannot_inline: Cell<bool>,
     /// Whether it has been called since somebody asked last.
     used: Cell<bool>,
 }
@@ -311,6 +313,7 @@ impl Head {
             builds: Cell::new(false),
             blocks: OnceCell::new(),
             inlined: Cell::new(false),
+            cannot_inline: Cell::new(false),
             used: Cell::new(false),
         }
     }
@@ -760,6 +763,7 @@ fn block_for(m: &Run, func: u32, at: u8, argc: u8, dst: u8, skip: u8, new: bool)
     let code = code_of(m.codes, func)?;
     // Without the jumps between steps each one starts from a frame.
     let small = CHAINED
+        && !code.head.cannot_inline.get()
         && code.ops.len() <= SMALL
         && code.regs <= SMALL_REGS
         && code.head.builds.get()
@@ -788,12 +792,18 @@ fn block_for(m: &Run, func: u32, at: u8, argc: u8, dst: u8, skip: u8, new: bool)
             }
             return Some(n as u32);
         }
-        code.head.inlined.set(true);
         let words: Option<Box<[_]>> = (0..code.ops.len())
             .map(word)
             .chain([Some(END)])
             .map(|w| w.map(Cell::new))
             .collect();
+        let Some(words) = words else {
+            // moved rejects unsupported opcodes, backward jumps and scope
+            // depths that do not fit. None depends on the caller.
+            code.head.cannot_inline.set(true);
+            return None;
+        };
+        code.head.inlined.set(true);
         let _ = place.set(Block {
             func,
             at,
@@ -802,7 +812,7 @@ fn block_for(m: &Run, func: u32, at: u8, argc: u8, dst: u8, skip: u8, new: bool)
             new,
             missing: (argc, code.head.params),
             fails: Cell::new(0),
-            words: words?,
+            words,
         });
         return Some(n as u32);
     }
@@ -2902,10 +2912,21 @@ step! {
 step! {
     #[inline(never)]
     fn find_elem<const ONCE: bool, const WIDE: bool>(m, regs, w, t, $) {
+        let (v, k) = (get(regs, w.two::<WIDE>()), get(regs, w.three::<WIDE>()));
+        if let (Some((class, id)), Some(i), Some(host)) =
+            (m.vm.page_thing(v), k.as_index(), m.vm.host.as_ref())
+        {
+            if let Some(obj) = host.cached_item(class, id, i) {
+                if ONCE {
+                    put(regs, w.one::<WIDE>() + 1, k);
+                }
+                put(regs, w.one::<WIDE>(), obj.into());
+                next!()
+            }
+        }
         if m.inner.is_some() {
             return bail(m, regs, t);
         }
-        let (v, k) = (get(regs, w.two::<WIDE>()), get(regs, w.three::<WIDE>()));
         if let Some(ob) = m.vm.heap.at(v.object_place()) {
             let run = match &ob.kind {
                 Kind::Typed(view) => typed_step::<ONCE, WIDE>(view.kind).0,

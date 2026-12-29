@@ -231,5 +231,8 @@ impl Flow {
         p.holder = from;
         p.margin = e.margin;
         p.at = [at[0] + corner[0], at[1] + corner[1]];
+        if from != PAGE && near[1].is_some() {
+            self.split_positioned(id, from);
+        }
     }
 }

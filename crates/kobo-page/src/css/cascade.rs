@@ -1832,7 +1832,8 @@ fn value_now(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
     };
     let mut last = v;
     while let Some(t) = takers.pop() {
-        last = compute::inherited(vm, t, p, last);
+        last = compute::inherited(vm, t, at, p, last);
+        at = t;
         done(vm, t).keep(p, last.clone());
     }
     last

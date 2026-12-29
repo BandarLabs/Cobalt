@@ -51,7 +51,10 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             crate::forms::taken(page(vm), *top);
             Ok(())
         }
-        Change::Adopted(top, old) => crate::image::adopted(vm, *top, *old),
+        Change::Adopted(top, old) => {
+            crate::custom::adopted(page(vm), *top);
+            crate::image::adopted(vm, *top, *old)
+        }
         Change::Children {
             target,
             added,
@@ -59,6 +62,7 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             next,
             ..
         } => {
+            crate::forms::placed_apart(page(vm), *target, added);
             crate::media::children_changed(vm, *target, added, removed);
             crate::image::children_changed(vm, *target, added, removed, *next)
         }
