@@ -4,6 +4,7 @@
 //! on how wide it may be. In all pairs here columns come before rows; `ways`
 //! says which side of the page that is.
 
+use crate::columns::{self, Row, Seat, Seats};
 use crate::places::{follow_names, told_names, Given, Plan, Span};
 use crate::style::{
     AlignContent, AlignItems, Ident, Len, Look, Most, Overflow, Track, Tracks, Which,
@@ -135,7 +136,7 @@ pub(crate) struct Frame {
 impl Frame {
     /// How much less than nothing some tracks are that come from the grid
     /// around this one.
-    fn short(&self, i: usize, span: Span) -> f32 {
+    pub fn short(&self, i: usize, span: Span) -> f32 {
         let all = self.given[i]
             .as_ref()
             .and_then(|g| g.short.get(span.range()));
@@ -1459,6 +1460,7 @@ impl Flow {
             self.node_mut(id).place.size = size;
             self.place_title(id, size[0]);
         }
+        let mut stood = Vec::new();
         for (n, &(k, spans)) in f.plan.items.iter().enumerate() {
             let here = (spans[1].at, shims[1][n].is_none(), spans[0].at);
             let there = (spans[1].end(), shims[1][n].is_some(), spans[0].end());
@@ -1498,6 +1500,7 @@ impl Flow {
             let own = kid.stands_at();
             let safe = kid.tracks.as_ref().map_or([false; 2], |t| t.safe.own);
             let follows = self.follows_around(k);
+            let mut own_place = [[0.0; 2]; 2];
             for i in 0..2 {
                 let axis = ways[i];
                 let (mut a, mut b) = if axis == 0 { (3, 1) } else { (0, 2) };
@@ -1527,10 +1530,26 @@ impl Flow {
                     Some((true, by)) => left - by,
                     None => way.stance(side, is_safe, Self::turned(&kid)).by(left),
                 };
+                own_place[i] = [area[i][0] + by, m.margin[a]];
                 place[axis] = begin(i) + area[i][0] + m.margin[a] + by;
                 if turned[axis] {
                     place[axis] = size[axis] - place[axis] - got.size[axis];
                 }
+            }
+            if let (Some(stack), true) = (f.plan.stack, keeps && look.has_lines) {
+                let filled = f.at_in_stack.get(n).map_or(0.0, |a| a[0]);
+                let mut s = crate::gaps::lanes::Stood::new(spans[1 - stack], filled);
+                let whole = |i: usize| {
+                    let from = own_place[i][0];
+                    [from, from + got.size[ways[i]] + m.margin_along(ways[i])]
+                };
+                let bare = |i: usize| {
+                    let from = own_place[i][0] + own_place[i][1];
+                    [from, from + got.size[ways[i]]]
+                };
+                s.room = [area[stack][0], area[stack][0] + area[stack][1]];
+                (s.outer, s.body, s.across) = (whole(stack), bare(stack), bare(1 - stack));
+                stood.push(s);
             }
             if ends[0] {
                 first_at = here;
@@ -1583,7 +1602,38 @@ impl Flow {
                     false => ends,
                 }
             });
-            let gaps = crate::gaps::of_grid(&f, &at, ways, [way(0), way(1)], room);
+            let places = [way(0), way(1)];
+            let gaps = match f.plan.stack {
+                Some(stack) => {
+                    // What is not put anywhere has all the room there is.
+                    let from = at[stack].first().copied().unwrap_or(0.0);
+                    let long = f.sizes[stack].first().copied().unwrap_or(0.0);
+                    let bounds = match sides[stack] {
+                        None | Some(AlignContent::Stretch) => {
+                            [from.min(0.0), rooms[stack].max(from + long)]
+                        }
+                        _ => [from, from + long],
+                    };
+                    let sizes = f.sizes[1 - stack].iter().enumerate();
+                    let own =
+                        |(at, size): (usize, &f32)| size - f.short(1 - stack, Span { at, len: 1 });
+                    let sizes: Vec<f32> = sizes.map(own).collect();
+                    let lanes = crate::gaps::lanes::Lanes {
+                        stack,
+                        at: &at[1 - stack],
+                        sizes: &sizes,
+                        empty: &f.plan.empty[1 - stack],
+                        items: &stood,
+                        gap: f.gap[stack],
+                        bounds,
+                        axes: ways,
+                        ways: places,
+                        back: [lanes_back[stack], lanes_back[1 - stack]],
+                    };
+                    lanes.gaps()
+                }
+                None => crate::gaps::of_grid(&f, &at, ways, places, room),
+            };
             self.node_mut(id).rare().gaps = gaps;
         }
         self.keep_lines(&mut f, at, &e, from);
@@ -1770,6 +1820,29 @@ impl Flow {
         });
         if breaks != [false; 2] || self.node(f.id).rare.is_some() {
             self.node_mut(f.id).rare().track_breaks = breaks;
+        }
+        if self.has_columns {
+            let i = usize::from(f.plan.stack != Some(1));
+            let is_open = self.node(f.id).look.size[ways[1]].is_auto();
+            let all = f.plan.items.iter().map(|&(id, spans)| Seat {
+                id,
+                from: spans[i].at,
+                to: spans[i].end(),
+                stretches: i == 1 && self.fills_area(id, &f.look),
+            });
+            let all = all.collect();
+            let seats = if i == 1 {
+                let rows = at[1].iter().zip(&f.sizes[1]).enumerate();
+                let row = |(n, (a, size)): (usize, (&f32, &f32))| Row {
+                    at: from[1] + a,
+                    size: (size - f.short(1, Span { at: n, len: 1 })).max(0.0),
+                    grows: columns::may_grow(f.plan.tracks[1].get(n), is_open),
+                };
+                Seats::of_rows(rows.map(row).collect(), all)
+            } else {
+                Seats::of_lanes(f.sizes[0].len(), all)
+            };
+            self.keep_seats(f.id, seats);
         }
         let lines = Lines {
             at,

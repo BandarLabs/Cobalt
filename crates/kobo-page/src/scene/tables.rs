@@ -74,6 +74,69 @@ fn ends_in(mode: Mode) -> [bool; 4] {
     let sides = mode.sides([0, 1, 2, 3]);
     std::array::from_fn(|i| i == sides.after || i == sides.end)
 }
+/// What one column has of a table: where that is on the page, how far from the
+/// start of the table it begins and how long it is.
+struct Part {
+    rect: Rect,
+    from: f32,
+    long: f32,
+    /// The table begins at the right.
+    is_back: bool,
+}
+impl Part {
+    /// Where on the page something from one place to another of the table is.
+    fn part(&self, from: f32, to: f32, axis: usize) -> Rect {
+        let mut r = self.rect;
+        r.size[axis] = to - from;
+        r.at[axis] += match self.is_back {
+            true => self.from + self.long - to,
+            false => from - self.from,
+        };
+        r
+    }
+    /// What there is in it of an edge that was made for the whole table.
+    fn cut(&self, item: &Item, [low, high]: [f32; 2], whole: Rect, axis: usize) -> Option<Item> {
+        let of = |r: Rect| {
+            let from = match self.is_back {
+                true => whole.at[axis] + whole.size[axis] - r.at[axis] - r.size[axis],
+                false => r.at[axis] - whole.at[axis],
+            };
+            let (a, b) = (from.max(low), (from + r.size[axis]).min(high));
+            if b - a <= 0.001 {
+                return None;
+            }
+            let mut out = self.part(a, b, axis);
+            let line = 1 - axis;
+            out.at[line] = r.at[line] - whole.at[line] + self.rect.at[line];
+            out.size[line] = r.size[line];
+            Some(out)
+        };
+        match item {
+            Item::Fill { shape, brush } => Some(Item::Fill {
+                shape: plain(of(shape.rect)?),
+                brush: brush.clone(),
+            }),
+            Item::Border {
+                shape,
+                widths,
+                styles,
+                colors,
+            } => {
+                let r = of(shape.rect)?;
+                // An edge that is cut along its length is as wide as what is left.
+                let widths = std::array::from_fn(|i| widths[i].min(r.size[1 - i % 2]));
+                Some(Item::Border {
+                    shape: plain(r),
+                    widths,
+                    styles: *styles,
+                    colors: *colors,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The places of the lines, close ones as one.
 fn places(mut all: Vec<f32>) -> Vec<f32> {
     all.sort_by(f32::total_cmp);
@@ -111,6 +174,119 @@ impl Painter<'_, '_> {
             }
         }
         f
+    }
+    /// The same for each column that the table goes on in.
+    pub(super) fn grid_frames(&mut self, id: Id) -> Vec<Frame> {
+        let pieces = self.pieces_of(id);
+        if pieces.len() < 2 {
+            return vec![self.grid_frame(id)];
+        }
+        let look = self.d.look(id);
+        let mode = look.mode;
+        let sides = mode.sides([0, 1, 2, 3]);
+        let mut from = 0.0f32;
+        let mut to = pieces.last().map_or(0.0, |p| p.from + p.long);
+        for &k in self.d.kids(id) {
+            let title = self.d.look(k);
+            if title.display != Display::Caption || title.is_out() {
+                continue;
+            }
+            let margin = mode.sides(self.d.place(k).margin);
+            let long = self.d.place(k).size[mode.block()];
+            let Some(at) = self.along_pieces(&pieces, k) else {
+                continue;
+            };
+            match title.caption_below {
+                true => to = to.min(at - margin.before),
+                false => from = from.max(at + long + margin.after),
+            }
+        }
+        let whole = self.frame(id);
+        let axis = mode.block();
+        let mut out = Vec::with_capacity(pieces.len());
+        for p in &pieces {
+            let (a, b) = (from.max(p.from), to.min(p.from + p.long));
+            if b - a <= 0.01 {
+                continue;
+            }
+            let mut f = whole;
+            f.border = p.part(a, b, axis);
+            let ends = [
+                (sides.before, a > from + 0.01),
+                (sides.after, b < to - 0.01),
+            ];
+            for (side, is_open) in ends {
+                if is_open && !look.clones {
+                    f.open[side] = true;
+                    f.widths[side] = 0.0;
+                    f.padding[side] = 0.0;
+                }
+            }
+            out.push(f);
+        }
+        if out.is_empty() {
+            out.push(self.grid_frame(id));
+        }
+        out
+    }
+    /// Which part of a box each column has.
+    fn pieces_of(&mut self, id: Id) -> Vec<Part> {
+        let mode = self.d.look(id).mode;
+        let is_back = mode.vertical && mode.from_right;
+        let mut from = 0.0;
+        let frames = self.frames(id);
+        let one = |f: Frame| {
+            let long = f.border.size[mode.block()];
+            let part = Part {
+                rect: f.border,
+                from,
+                long,
+                is_back,
+            };
+            from += long;
+            part
+        };
+        frames.into_iter().map(one).collect()
+    }
+    /// How far from the start of a table something in it begins, as if all of
+    /// the table stood in one column.
+    fn along_pieces(&mut self, pieces: &[Part], id: Id) -> Option<f32> {
+        let axis = self.d.look(id).mode.block();
+        let r = self.frames(id).first()?.border;
+        let start = |r: &Rect, is_back: bool| match is_back {
+            true => -(r.at[axis] + r.size[axis]),
+            false => r.at[axis],
+        };
+        pieces
+            .iter()
+            .filter(|p| {
+                let (line, own) = (1 - axis, &p.rect);
+                let middle = r.at[line] + r.size[line] / 2.0;
+                middle >= own.at[line] - 0.5 && middle <= own.at[line] + own.size[line] + 0.5
+            })
+            .map(|p| (p.from + start(&r, p.is_back) - start(&p.rect, p.is_back), p))
+            .find(|(at, p)| *at >= p.from - 0.5 && *at < p.from + p.long + 0.5)
+            .map(|(at, _)| at)
+    }
+    /// Where a part of a table would be if all of it stood in one column.
+    fn unparted(&mut self, table: Rect, pieces: &[Part], id: Id) -> Rect {
+        let r = self.frame(id).border;
+        if pieces.len() < 2 {
+            return r;
+        }
+        let axis = self.d.look(id).mode.block();
+        let (Some(at), Some(first)) = (self.along_pieces(pieces, id), pieces.first()) else {
+            return r;
+        };
+        let own = self.frames(id).first().map_or(r, |f| f.border);
+        let piece = pieces.iter().rfind(|p| at >= p.from - 0.5).unwrap_or(first);
+        let mut out = r;
+        out.at[1 - axis] = own.at[1 - axis] - piece.rect.at[1 - axis] + table.at[1 - axis];
+        out.at[axis] = match first.is_back {
+            true => table.at[axis] + table.size[axis] - at - r.size[axis],
+            false => table.at[axis] + at,
+        };
+        out
     }
     pub(super) fn is_collapsed(&self, id: Id) -> bool {
         let look = self.d.look(id);
@@ -155,6 +331,10 @@ impl Painter<'_, '_> {
         }))
     }
     pub(super) fn edges(&mut self, table: Id) {
+        // The net is made for the table in one piece, and then cut with it.
+        let pieces = self.pieces_of(table);
+        let whole = self.frame(table).border;
+        let axis = self.d.look(table).mode.block();
         let mut cells: Vec<(Id, Rect)> = Vec::new();
         let mut rows: Vec<(Id, Rect, u8)> = Vec::new();
         let mode = self.d.look(table).mode;
@@ -162,7 +342,7 @@ impl Painter<'_, '_> {
         work.extend(self.d.made(table));
         while let Some(i) = work.pop() {
             let d = self.d.look(i).display;
-            let r = self.frame(i).border;
+            let r = self.unparted(whole, &pieces, i);
             match d {
                 Display::Cell => cells.push((i, r)),
                 Display::Row => {
@@ -339,7 +519,24 @@ impl Painter<'_, '_> {
             (_, true) => Ordering::Less,
             _ => Ordering::Equal,
         });
-        self.out().items.extend(out.into_iter().map(|x| x.1));
+        if pieces.len() < 2 {
+            self.out().items.extend(out.into_iter().map(|x| x.1));
+            return;
+        }
+        let count = pieces.len();
+        for (n, p) in pieces.iter().enumerate() {
+            // What is on the outer edges reaches out of the table by a half.
+            let from = if n == 0 { f32::MIN } else { p.from };
+            let to = if n + 1 == count {
+                f32::MAX
+            } else {
+                p.from + p.long
+            };
+            let cut = out
+                .iter()
+                .filter_map(|(_, i)| p.cut(i, [from, to], whole, axis));
+            self.sinks[self.on].items.extend(cut);
+        }
     }
 }
 

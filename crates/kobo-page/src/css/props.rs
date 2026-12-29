@@ -618,7 +618,7 @@ const SHORT: &[Short] = shorts! {
     "rule-inset-junction" Both("column-rule-inset-junction"), "column-rule-inset-junction-start" "column-rule-inset-junction-end" "row-rule-inset-junction-start" "row-rule-inset-junction-end";
     "rule-inset-start" Both("column-rule-inset-start"), "column-rule-inset-cap-start" "column-rule-inset-junction-start" "row-rule-inset-cap-start" "row-rule-inset-junction-start";
     "rule-inset-end" Both("column-rule-inset-end"), "column-rule-inset-cap-end" "column-rule-inset-junction-end" "row-rule-inset-cap-end" "row-rule-inset-junction-end";
-    "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count" "column-height";
+    "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count" "column-height" "column-wrap";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";
     "container" By("<'container-name'> [ / <'container-type'> ]?"), "container-name" "container-type";
     "corner-shape" Sides, "corner-top-left-shape" "corner-top-right-shape" "corner-bottom-right-shape" "corner-bottom-left-shape";

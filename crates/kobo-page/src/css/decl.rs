@@ -1593,6 +1593,8 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 ("trim-both", edge) => edge.into(),
                 (trim, edge) => format!("{trim} {edge}"),
             },
+            // This sets it back and has no way to say anything else.
+            "columns" if v[3] != start(3) => String::new(),
             "columns" => {
                 let said = v[..2].iter().filter(|x| **x != "auto");
                 let mut out = said.copied().collect::<Vec<_>>().join(" ");

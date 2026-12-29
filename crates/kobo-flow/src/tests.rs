@@ -8,6 +8,7 @@ mod flexes;
 mod formulas;
 mod grids;
 mod margins;
+mod pages;
 mod placed;
 mod resized;
 mod ruby;

@@ -162,7 +162,7 @@ pub(crate) struct Halfway {
 }
 /// What there is of a [`Run`] when a line begins, where nothing floats.
 #[derive(Clone, Copy, PartialEq)]
-struct Stand {
+pub(crate) struct Stand {
     owner: Id,
     line: f32,
     base: Option<f32>,
@@ -181,7 +181,7 @@ struct Stand {
     placed: usize,
 }
 impl Stand {
-    fn of(run: &Run) -> Stand {
+    pub(crate) fn of(run: &Run) -> Stand {
         Stand {
             owner: run.owner,
             line: run.line,
@@ -201,7 +201,11 @@ impl Stand {
             placed: run.placed.len(),
         }
     }
-    fn put(self, run: &mut Run) {
+    /// Where the first and the last line stand.
+    pub(crate) fn lines(&self) -> [Option<f32>; 2] {
+        [self.first, self.last]
+    }
+    pub(crate) fn put(self, run: &mut Run) {
         (run.y, run.strut, run.lead, run.near) = (self.y, self.strut, self.lead, self.near);
         (run.cleared, run.first, run.last) = (self.cleared, self.first, self.last);
         (run.mixed, run.high, run.lined) = (self.mixed, self.high, self.lined);
@@ -425,7 +429,7 @@ impl Flow {
         // still as they were left.
         let halfway = self.halfway.take_if(|h| h.from.owner == run.owner);
         let known = |h: &Halfway| h.from == from && h.count == items.len();
-        let is_plain = matches!(limit, Limit::None);
+        let is_plain = matches!(limit, Limit::None) && self.pages.is_none();
         let halfway = halfway.filter(|h| is_plain && run.floats.is_empty() && known(h));
         for i in items {
             if let Item::Open(id) | Item::Text(id, 0) | Item::Break(id) = i {
@@ -568,14 +572,16 @@ impl Flow {
             if self.cut || steps % 8 == 0 && !waits && self.is_over() {
                 return;
             }
-            if run.ends.len() > crate::held::LINES {
+            if run.ends.len() > crate::held::LINES || self.turns_back() {
                 return;
             }
             if line.parts.len() > LONGEST {
                 end!(false);
             }
             let item = items[i];
-            let y = below.unwrap_or_else(|| run.next_y());
+            // A float goes no higher than this, whatever column the line is in.
+            let high = below.unwrap_or_else(|| run.next_y());
+            let y = self.line_ahead(high, strut, below.is_some());
             let (from, to) = run.free(y, strut);
             let mut room = match limit {
                 Limit::None => to - from - indent,
@@ -1084,7 +1090,7 @@ impl Flow {
                         let used = line.x - line.loose();
                         // Lines already begun make room only for what fits.
                         if later.is_empty() && (!line.solid || used + width <= room + SLACK) {
-                            self.float(run, id, y);
+                            self.float(run, id, high);
                         } else {
                             later.push((i, id));
                         }
@@ -1122,7 +1128,8 @@ impl Flow {
                 Item::MayBreak => chance = Some(here(&line, i + 1)),
                 Item::Block(id) => {
                     end!(true);
-                    self.block(run, id);
+                    self.block_in_page(run, id);
+                    self.begin_lines(run.owner, id);
                     // The boxes it stands in take it along.
                     let mut whole = [Some(run.line); 2];
                     whole[run.mode.block()] = run.base;
@@ -1720,6 +1727,7 @@ impl Flow {
             }
         }
         let height = up + down;
+        let y = self.line_in_page(y, height, below.is_some());
         // From how far below the upper side of the line something is to how far
         // it is from where the line begins, which may be its lower side.
         let across = |top: f32, size: f32| match from_below {

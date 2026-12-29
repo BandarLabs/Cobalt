@@ -85,7 +85,7 @@ impl Shape {
 }
 /// The floats in one place where lines go around them. Measured across lines
 /// from its top, and along them from the left.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Floats {
     left: Vec<Shape>,
     right: Vec<Shape>,

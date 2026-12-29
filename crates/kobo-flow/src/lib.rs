@@ -278,6 +278,12 @@ struct Rare {
     column_slice: Option<columns::Slice>,
     /// How much of the height of a table its captions take.
     pub(crate) titles: f32,
+    /// Its rows of columns, if lines are drawn in the gaps of these.
+    column_rows: Option<Box<columns::rules::Rows>>,
+    /// The columns from where a box out of the flow would stand in it on.
+    stood_slice: Option<columns::Slice>,
+    /// The rows or lanes its items stand in, for as long as the page has columns.
+    seats: Option<Rc<columns::Seats>>,
     /// Height, space used, and gap of an enclosing column.
     outer_columns: Option<[f32; 3]>,
 }
@@ -353,6 +359,9 @@ pub struct Flow {
     /// Skip flex edge walks until the first forced break appears. A
     /// removed break may leave this hint set but cannot change layout.
     has_forced_breaks: bool,
+    /// Some box has columns, so flexible boxes and grids keep which row each
+    /// of their items stands in. Pages without columns never do.
+    has_columns: bool,
     nodes: store::Store<Node>,
     free: Vec<Id>,
     root: Option<Id>,
@@ -411,6 +420,11 @@ pub struct Flow {
     /// The lines of the paragraph in which that was, for as long as nothing in
     /// the tree changes.
     halfway: Option<Box<lines::Halfway>>,
+    /// What goes over all columns from within a block in one of them, while
+    /// these are laid out.
+    spanning: Option<Box<columns::sets::Spanning>>,
+    /// The columns that are being filled one after the other.
+    pages: Option<Box<columns::pages::Pages>>,
 }
 /// Sees to it that a layout which is broken off again and again ends all the
 /// same: each time has to finish something that stays.
@@ -440,6 +454,7 @@ impl Flow {
     pub fn new(fonts: Rc<dyn Fonts>) -> Flow {
         Flow {
             has_forced_breaks: false,
+            has_columns: false,
             nodes: store::Store::default(),
             free: Vec::new(),
             root: None,
@@ -473,6 +488,8 @@ impl Flow {
             cut: false,
             pace: Pace::default(),
             halfway: None,
+            spanning: None,
+            pages: None,
         }
     }
     /// The text in this counts together with that of the others that have the
@@ -505,8 +522,19 @@ impl Flow {
         let less = held::count(self.node_mut(id).pieces.take());
         self.held.count_pieces(0, less);
     }
-    pub fn add(&mut self, kind: Kind, look: Rc<Look>) -> Id {
+    /// The first box with columns has all others laid out once more, as what
+    /// they need for it was not kept before.
+    fn note_breaks(&mut self, look: &Look) {
         self.has_forced_breaks |= look.column_breaks != [false; 2];
+        if look.columns.is_some() && !self.has_columns {
+            self.has_columns = true;
+            if self.nodes.len() > 0 {
+                self.forget();
+            }
+        }
+    }
+    pub fn add(&mut self, kind: Kind, look: Rc<Look>) -> Id {
+        self.note_breaks(&look);
         let trims = look.trims != [false; 2];
         let kind = self.fitting(kind);
         let node = Node {
@@ -673,7 +701,7 @@ impl Flow {
             self.touch(id);
         }
         self.stands.remove(&id);
-        self.has_forced_breaks |= look.column_breaks != [false; 2];
+        self.note_breaks(&look);
         if look.trims != [false; 2] {
             self.trims.insert(id);
         }
@@ -1276,7 +1304,7 @@ impl Flow {
         if self.stands.get(&id) == Some(&stand) && self.node(id).look == look {
             return;
         }
-        self.has_forced_breaks |= look.column_breaks != [false; 2];
+        self.note_breaks(&look);
         self.node_mut(id).look = look;
         self.stands.insert(id, stand);
         self.node_mut(id).done = None;
@@ -1748,6 +1776,9 @@ impl Flow {
                 }
             } else if n.look.is_out() {
                 p.still_in = owner;
+                if let Some(r) = &mut n.rare {
+                    r.stood_slice = None;
+                }
                 flip(&mut p.still, [0.0; 2], [0.0; 2]);
             } else {
                 flip(&mut p.at, p.size, p.moved);

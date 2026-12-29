@@ -48,7 +48,7 @@ impl Flow {
         let owner = self.node(run.owner).look.clone();
         let wanted = owner.ends;
         let is_plain = |i: &Item| !matches!(i, Item::Float(_) | Item::Block(_));
-        if wanted == Ends::Balanced {
+        if wanted == Ends::Balanced && self.pages.is_none() {
             // What floats before all words goes to its place first.
             let floats = |i: &&Item| matches!(i, Item::Float(_));
             let before = items.iter().take_while(floats).count();
@@ -63,6 +63,8 @@ impl Flow {
         if wanted == Ends::Full
             || !items.iter().all(is_plain)
             || is_beside && wanted != Ends::Balanced
+            // Where columns end decides on the lines there.
+            || self.pages.is_some()
         {
             return self.fill(run, &items, Limit::None);
         }

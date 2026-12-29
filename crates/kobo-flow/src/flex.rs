@@ -4,6 +4,7 @@
 //! says which side of the page that is.
 
 use crate::block::{across_ratio, acts_auto_across, is_by_contents};
+use crate::columns::{Row, Seat, Seats};
 use crate::style::{
     AlignContent, AlignItems, Display, FlexDirection, FlexWrap, Len, Look, Overflow, Tracks, Which,
 };
@@ -136,6 +137,7 @@ impl Flow {
         }
     }
     fn gaps_of(&self, look: &Look, whole: [Option<f32>; 2], ways: [usize; 2]) -> [f32; 2] {
+        // Gaps between columns are along the lines, whichever way these run.
         ways.map(|axis| {
             let l = look.gap[usize::from(axis == look.mode.line())];
             self.len(l, whole[axis]).unwrap_or(0.0).max(0.0)
@@ -386,7 +388,7 @@ impl Flow {
             share_out(&bar, &mut all[r.clone()], main);
         }
         let mut parts = Vec::new();
-        let asks = (keeps && look.has_lines).then_some(&mut parts);
+        let asks = (keeps && (look.has_lines || self.has_columns)).then_some(&mut parts);
         let deep = self.across(&bar, &mut all, &lines, limits, keeps, asks);
         let content = match bar.is_row {
             true => deep.unwrap_or(0.0),
@@ -414,7 +416,7 @@ impl Flow {
         }
         // From the way of the box to the sides of the page.
         let start = [e.inner()[3], e.inner()[0]];
-        if !parts.is_empty() {
+        if look.has_lines && !parts.is_empty() {
             let ways = [0, 1].map(|n| crate::gaps::Way {
                 start: match bar.turned[n] {
                     true => -start[bar.ways[n]],
@@ -428,7 +430,9 @@ impl Flow {
                 let m = i.edges.margin;
                 [i.at[0] - m[a], i.at[0] + i.size[0] + m[b]]
             });
-            let gaps = crate::gaps::of_lines(&rows, inner[0], bar.is_row, bar.ways, ways);
+            let page = Self::turned(&look);
+            let turned = [0, 1].map(|n| bar.turned[n] != page[bar.ways[n]]);
+            let gaps = crate::gaps::of_lines(&rows, inner[0], bar.is_row, bar.ways, ways, turned);
             self.node_mut(id).rare().gaps = gaps;
         }
         for i in &mut all {
@@ -497,6 +501,30 @@ impl Flow {
         });
         if breaks != [false; 2] || self.node(id).rare.is_some() {
             self.node_mut(id).rare().track_breaks = breaks;
+        }
+        if self.has_columns {
+            let is_back = bar.turned[1] ^ Self::turned(&look)[bar.ways[1]];
+            let top = look.mode.sides(e.inner()).before;
+            let grows = named.is_none() || bar.wraps();
+            let row = |&[a, b]: &[f32; 2]| Row {
+                at: top + if is_back { inner[1] - b } else { a },
+                size: b - a,
+                grows,
+            };
+            let mut seats = Vec::with_capacity(all.len());
+            for (n, r) in lines.iter().enumerate() {
+                seats.extend(all[r.clone()].iter().map(|i| Seat {
+                    id: i.id,
+                    from: n,
+                    to: n + 1,
+                    stretches: self.may_stretch(&bar, i),
+                }));
+            }
+            let seats = match bar.is_row {
+                true => Seats::of_rows(parts.iter().map(row).collect(), seats),
+                false => Seats::of_lanes(lines.len(), seats),
+            };
+            self.keep_seats(id, seats);
         }
         self.store_edges(id, &e);
         self.node_mut(id).place.size = size;

@@ -1123,9 +1123,29 @@ impl Boxes {
                 let Some((a, b)) = self.way(p, d, doc, at, false).back(point) else {
                     return false;
                 };
-                let out_x = look.overflow[0] != Overflow::Visible && !(x..x + w).contains(&a);
-                let out_y = look.overflow[1] != Overflow::Visible && !(y..y + h).contains(&b);
-                if out_x || out_y {
+                let is_in = |[x, y, w, h]: [f64; 4]| {
+                    let in_x = look.overflow[0] == Overflow::Visible || (x..x + w).contains(&a);
+                    let in_y = look.overflow[1] == Overflow::Visible || (y..y + h).contains(&b);
+                    in_x && in_y
+                };
+                let pieces = match look.overflow.contains(&Overflow::Clip) {
+                    true => d.flow.column_pieces(at),
+                    false => Vec::new(),
+                };
+                let block = look.mode.block();
+                // Of one that goes over several columns, each piece shows what is
+                // in it.
+                let of_piece = |[dx, dy, extent]: &[f32; 3]| {
+                    let mut r = [x + f64::from(*dx), y + f64::from(*dy), w, h];
+                    r[block] = f64::from([*dx, *dy][block]);
+                    r[block + 2] = f64::from(*extent);
+                    r
+                };
+                let is_shown = match pieces.is_empty() {
+                    true => is_in([x, y, w, h]),
+                    false => pieces.iter().map(of_piece).any(is_in),
+                };
+                if !is_shown {
                     return false;
                 }
             }
