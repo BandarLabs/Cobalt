@@ -228,6 +228,7 @@ pub fn install(vm: &mut Vm) {
     crate::legacy::install(vm);
     crate::named::install(vm);
     crate::media::install(vm);
+    crate::media_session::install(vm);
     crate::tracks::install(vm);
     crate::matrix::install(vm);
     crate::svg::install(vm);

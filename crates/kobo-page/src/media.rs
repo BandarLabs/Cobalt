@@ -593,7 +593,8 @@ fn begin(vm: &mut Vm, n: NodeId) {
     if let Some(b) = before {
         fall_silent(vm, b);
     }
-    let title = title(page(vm), n);
+    let said = crate::media_session::title(vm);
+    let title = said.unwrap_or_else(|| title(page(vm), n));
     let s = state(vm, n);
     if std::mem::take(&mut s.ended) {
         s.time = 0.0;

@@ -182,6 +182,7 @@ pub mod links;
 pub mod maps;
 pub mod matrix;
 pub mod media;
+pub mod media_session;
 pub mod named;
 pub mod names;
 pub mod number;
