@@ -396,8 +396,14 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
             let told = crate::image::told_sides(p, n);
             let zoom = crate::css::cascade::base(vm, (n, 0)).zoom;
             let [w, h] = size.map(|x| (f64::from(x) * zoom) as f32);
+            // What takes the place of a side that is not told is as large in
+            // everything that a page enlarges.
+            let by_size = !shaped && zoom != 1.0;
             Kind::Replaced(Natural {
-                size: [told[0].then_some(w), told[1].then_some(h)],
+                size: [
+                    (told[0] || by_size).then_some(w),
+                    (told[1] || by_size).then_some(h),
+                ],
                 ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h),
                 is_field: false,
             })
@@ -505,6 +511,23 @@ mod tests {
         );
         is("var a = wide('s'); s.selectedIndex = 1");
         assert_eq!(is("check(wide('s') > a * 2, high('l') < 100)"), "true,true");
+    }
+    #[test]
+    fn a_drawing_that_tells_no_size_grows_with_what_it_is_in() {
+        let net = Box::new(crate::net::Offline::new());
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><div style='zoom: 2'><img id=i style='display: block' src=\"data:\
+            image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'></svg>\"></div>",
+        );
+        p.end();
+        p.run(Duration::from_millis(50));
+        let ask = "const r = i.getBoundingClientRect(); [r.width, r.height].join()";
+        assert_eq!(p.eval(ask).expect("it answers"), "600,300");
     }
     struct Nobody;
     impl Decoder for Nobody {
