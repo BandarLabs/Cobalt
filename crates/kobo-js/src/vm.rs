@@ -1022,7 +1022,7 @@ impl Vm {
     pub fn collect_garbage(&mut self) {
         let mut m = self.heap.marker();
         for v in self.stack.part(0, self.sp.min(STACK)) {
-            m.value(v.get());
+            self.heap.follow(std::slice::from_ref(&v.get()), &mut m);
         }
         for f in self.frames.iter() {
             f.trace(&mut m);
@@ -1032,7 +1032,7 @@ impl Vm {
         for j in &self.jobs {
             j.trace(&mut m);
         }
-        m.values(&self.kept);
+        self.heap.follow(&self.kept, &mut m);
         self.parked.iter().for_each(|p| p.trace(&mut m));
         for &(p, v) in &self.unhandled {
             m.object(p);

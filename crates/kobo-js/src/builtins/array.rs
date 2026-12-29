@@ -918,6 +918,9 @@ pub(crate) fn fast_pop(vm: &mut Vm, o: Obj) -> Option<Value> {
 
 /// The functions that a step of a script can do in place of a call.
 pub(crate) fn step_for(run: crate::vm::NativeFn) -> Option<crate::fast::Own> {
+    if std::ptr::fn_addr_eq(run, is_array as crate::vm::NativeFn) {
+        return Some(crate::fast::Own::IsArray);
+    }
     std::ptr::fn_addr_eq(run, push as crate::vm::NativeFn).then_some(crate::fast::Own::Push)
 }
 

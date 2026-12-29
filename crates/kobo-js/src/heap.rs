@@ -1609,7 +1609,9 @@ impl Heap {
     pub fn marker(&self) -> Marker {
         let mut m = self.blank_marker();
         m.strings[..256].fill(true);
-        m.values(&self.temps);
+        // Flat strings have no outgoing references. Mark them immediately,
+        // just as for fields of an object, without growing the work list.
+        self.follow(&self.temps, &mut m);
         for &s in &self.names {
             if s.0 != NIL {
                 m.strings[s.0 as usize] = true;
@@ -1705,7 +1707,7 @@ impl Heap {
     /// Like [`Marker::values`], for the most of them. Text in one piece leads
     /// to nothing else, so it is not looked at a second time.
     #[inline(always)]
-    fn follow(&self, vs: &[Value], m: &mut Marker) {
+    pub(crate) fn follow(&self, vs: &[Value], m: &mut Marker) {
         for &v in vs {
             if v.is_object() {
                 m.object(Obj(v.object_place() as u32));
@@ -1773,7 +1775,7 @@ impl Heap {
                     m.object(home);
                 }
             }
-            Kind::NativeWith(b) => m.values(&b.1),
+            Kind::NativeWith(b) => self.follow(&b.1, m),
             Kind::Bound(b) => b.trace(m),
             Kind::MappedArguments(b) => b.trace(m),
             Kind::StringObject(s) => m.value((*s).into()),

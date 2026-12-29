@@ -2087,33 +2087,40 @@ fn keep(vm: &mut Vm, place: &Site, known: Option<Target>, new: Target) -> (u32, 
     let live = |t: &Target| t.is_own() || t.epoch == vm.heap.shapes.epoch;
     let at = (old & BASE) as usize;
     let mut size = if several { old >> SIZE & 7 } else { 0 };
-    let had: Vec<Target> = if several {
-        all[at..at + (SHAPES << size)]
-            .iter()
-            .copied()
-            .filter(live)
-            .collect()
+    // A larger table uses more low bits of the shape number. Only the
+    // occupant of the new shape's current slot can ever collide with it.
+    let index = |shape: ShapeId, size: u32| shape.0 as usize % (SHAPES << size);
+    let old_size = size;
+    let collision = if several {
+        Some(all[at + index(new.shape, size)]).filter(live)
     } else {
-        other.into_iter().collect()
+        other
     };
-    let fits = |size: u32| {
-        let place = |t: &Target| t.shape.0 as usize % (SHAPES << size);
-        had.iter()
-            .all(|t| t.shape == new.shape || place(t) != place(&new))
-    };
-    while size < MOST && !fits(size) {
-        size += 1;
+    if let Some(t) = collision.filter(|t| t.shape != new.shape) {
+        while size < MOST && index(t.shape, size) == index(new.shape, size) {
+            size += 1;
+        }
     }
     let len = SHAPES << size;
-    let at = if several && old >> SIZE & 7 == size {
+    let at = if several && old_size == size {
         at
     } else {
-        all.resize(all.len() + len, NOTHING);
-        all.len() - len
+        let to = all.len();
+        all.resize(to + len, NOTHING);
+        if several {
+            // The original range remains in place for already compiled words.
+            for i in at..at + (SHAPES << old_size) {
+                let t = all[i];
+                if live(&t) {
+                    all[to + index(t.shape, size)] = t;
+                }
+            }
+        } else if let Some(t) = other {
+            all[to + index(t.shape, size)] = t;
+        }
+        to
     };
-    for t in had.iter().chain([&new]) {
-        all[at + t.shape.0 as usize % len] = *t;
-    }
+    all[at + index(new.shape, size)] = new;
     let mixed = several && old & MIXED != 0 || new.is_own() || other.is_some_and(|k| k.is_own());
     let flags = MANY | if mixed { MIXED } else { 0 };
     place.targets.set(at as u32 | size << SIZE | flags);
@@ -2165,7 +2172,7 @@ fn remember<const METHOD: bool>(m: &mut Run, t: &[Cell<Word>]) {
     };
     let place = &m.code.sites[site as usize];
     let cache = place.cache.get();
-    if cache.shape == ShapeId::NONE || cache.slot >= MISSING {
+    if cache.shape == ShapeId::NONE || cache.slot > MISSING {
         return;
     }
     let known = known_own(place, old, OWN_READ);
@@ -2200,7 +2207,13 @@ fn remember<const METHOD: bool>(m: &mut Run, t: &[Cell<Word>]) {
     if cache.holder >= SELF || cache.epoch != m.vm.heap.shapes.epoch {
         return;
     }
-    let value = m.vm.heap.obj(Obj(cache.holder)).slot(cache.slot);
+    // A missing property has no holder. Its negative lookup is guarded
+    // by exactly the same receiver shape and prototype epoch as a hit.
+    let value = if cache.slot == MISSING {
+        Value::UNDEFINED
+    } else {
+        m.vm.heap.obj(Obj(cache.holder)).slot(cache.slot)
+    };
     let Some(o) = value.as_object() else {
         let [c, d] = site.to_le_bytes();
         cell.set(Word {
@@ -2416,9 +2429,13 @@ step! {
             if ob.shape == c.shape
                 && c.epoch == m.vm.heap.shapes.epoch
                 && c.holder < SELF
-                && c.slot < MISSING
+                && c.slot <= MISSING
             {
-                let x = m.vm.heap.obj(Obj(c.holder)).slot(c.slot);
+                let x = if c.slot == MISSING {
+                    Value::UNDEFINED
+                } else {
+                    m.vm.heap.obj(Obj(c.holder)).slot(c.slot)
+                };
                 if METHOD {
                     put(regs, w.a + 1, v);
                 }
@@ -3307,6 +3324,9 @@ pub(crate) enum Own {
     Max,
     Imul,
     Push,
+    IsArray,
+    IsFinite,
+    IsNaN,
 }
 /// The step for a native function, and the number it has to have for that.
 fn own_step(vm: &Vm, f: Value, args: u8) -> Option<(Step, u32)> {
@@ -3316,7 +3336,8 @@ fn own_step(vm: &Vm, f: Value, args: u8) -> Option<(Step, u32)> {
     let run = vm.natives.get(id as usize)?.run;
     let own = builtins::string::step_for(run)
         .or_else(|| builtins::math::step_for(run))
-        .or_else(|| builtins::array::step_for(run))?;
+        .or_else(|| builtins::array::step_for(run))
+        .or_else(|| builtins::number::step_for(run))?;
     let run: Step = match (own, args) {
         (Own::CharCodeAt, 1) => text_unit::<true>,
         (Own::CharAt, 1) => text_unit::<false>,
@@ -3331,6 +3352,9 @@ fn own_step(vm: &Vm, f: Value, args: u8) -> Option<(Step, u32)> {
         (Own::Max, 2) => better::<true>,
         (Own::Imul, 2) => multiply,
         (Own::Push, 1) => push_one,
+        (Own::IsArray, 1) => is_array,
+        (Own::IsFinite, 1) => number_test::<true>,
+        (Own::IsNaN, 1) => number_test::<false>,
         _ => return None,
     };
     Some((run, id))
@@ -3346,6 +3370,33 @@ macro_rules! still_own {
             return call($m, $regs, $t);
         }
     };
+}
+step! {
+    fn is_array(m, regs, w, t, $) {
+        still_own!(m, regs, w, t);
+        let v = get(regs, w.b + 2);
+        let yes = match m.vm.heap.at(v.object_place()).map(|o| &o.head.kind) {
+            Some(Kind::Array(_)) => true,
+            // Proxies may have been revoked. Only the ordinary call follows them.
+            Some(Kind::Proxy(_)) => return call(m, regs, t),
+            _ => false,
+        };
+        put(regs, w.a, yes.into());
+        next!()
+    }
+}
+step! {
+    fn number_test<const FINITE: bool>(m, regs, w, t, $) {
+        still_own!(m, regs, w, t);
+        let number = get(regs, w.b + 2).as_num();
+        let yes = if FINITE {
+            number.is_some_and(f64::is_finite)
+        } else {
+            number.is_some_and(f64::is_nan)
+        };
+        put(regs, w.a, yes.into());
+        next!()
+    }
 }
 step! {
     fn text_unit<const CODE: bool>(m, regs, w, t, $) {
@@ -4363,5 +4414,87 @@ fn quick<const WIDE: bool>(ops: &[Op], at: usize) -> Option<Word> {
         Op::Return { src } => three(give, src, 0, 0),
         Op::ReturnUndef => three(give_nothing, 0, 0, 0),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use crate::{vm::Limits, Vm};
+
+    fn check(script: &str) {
+        let mut vm = Vm::new(Limits::default());
+        let result = vm.eval_script(script, "cache").expect("script");
+        assert_eq!(vm.describe(result), "true");
+    }
+
+    #[test]
+    fn misses_follow_changes_of_the_object_and_its_prototype() {
+        check(
+            r#"
+            function read(x) { return x.optional }
+            let proto = {}, a = Object.create(proto), calls = 0;
+            for (let i=0; i<1000; i++) if (read(a) !== undefined) throw 1;
+            proto.optional = 17;
+            if (read(a) !== 17) throw 2;
+            delete proto.optional;
+            if (read(a) !== undefined) throw 3;
+            Object.defineProperty(proto, "optional", {get(){calls++; return this.n}});
+            a.n = 41;
+            if (read(a) !== 41 || read(a) !== 41 || calls !== 2) throw 4;
+            Object.setPrototypeOf(a, null);
+            if (read(a) !== undefined) throw 5;
+            a.optional = 26;
+            let p = new Proxy({}, {get(){ calls++; return 7 }});
+            read(a) === 26 && read(p) === 7 && read(p) === 7 && calls === 4
+        "#,
+        );
+    }
+
+    #[test]
+    fn many_shapes_keep_their_own_slots_and_methods() {
+        check(
+            r#"
+            function read(x) { return x.n + x.f() }
+            function write(x, n) { x.n = n }
+            let proto = { f() { return this.n } }, objects = [];
+            for (let i=0; i<300; i++) {
+                let a = Object.create(proto);
+                for (let j=0; j<i%8; j++) a['prefix'+j] = j;
+                a['id'+i] = i;
+                a.n = i;
+                objects.push(a);
+            }
+            for (let k=0; k<10; k++) {
+                proto.f = function() { return this.n + k };
+                for (let i=0; i<objects.length; i++) {
+                    write(objects[i], k+i);
+                    if (read(objects[i]) !== 3*k+2*i) throw 1;
+                }
+            }
+            true
+        "#,
+        );
+    }
+
+    #[test]
+    fn predicates_preserve_revocation_non_numbers_and_replacement() {
+        check(
+            r#"
+            function array(v) { return Array.isArray(v) }
+            function finite(v) { return Number.isFinite(v) }
+            function nan(v) { return Number.isNaN(v) }
+            for (let i=0; i<1000; i++)
+                if (!array([]) || array(i) || !finite(i) || !nan(NaN)) throw 1;
+            const p = Proxy.revocable([], {});
+            if (!array(p.proxy)) throw 2;
+            p.revoke();
+            let revoked = false;
+            try { array(p.proxy) } catch (e) { revoked = e instanceof TypeError }
+            const o = { valueOf() { throw 3 } };
+            if (finite(o) || nan(o) || finite("1") || finite(Infinity) || nan(1n)) throw 4;
+            Array.isArray = () => 2; Number.isFinite = () => 3; Number.isNaN = () => 4;
+            revoked && array([]) === 2 && finite(0) === 3 && nan(0) === 4
+        "#,
+        );
     }
 }
