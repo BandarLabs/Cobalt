@@ -216,6 +216,11 @@ jobs:
           # The list is one word per package, split on purpose.
           # shellcheck disable=SC2086
           cargo test --locked $TEST_ARGS --all-targets --all-features
+      - name: Check Browse safety, endurance and benchmark accounting
+        if: contains(needs.plan.outputs.test_args, 'kobo-browser') || contains(needs.plan.outputs.test_args, '--workspace')
+        run: |
+          python3 -B -m unittest discover -s tools/browser-benchmark
+          python3 -B tools/browser-benchmark/bench.py safety
       # The vendored rasteriser is patched in rather than a workspace member,
       # so the workspace run above never builds its tests. Its lazy cache is
       # the reason it is vendored, so it is tested here with its own lockfile,

@@ -507,3 +507,141 @@ fn a_box_as_wide_as_its_contents_has_room_for_shares_in_its_padding() {
     p.text(k, "aa bb");
     assert_eq!(p.at(k), [0.0, 0.0, 70.0, 10.0]);
 }
+
+#[test]
+fn auto_insets_use_the_named_grid_area() {
+    let look = Style {
+        position: Position::Relative,
+        ..grid(columns(&[px(20.0), px(30.0)]))
+    };
+    let (mut p, g, _) = page(look, &["a", "b"]);
+    let over = p.add(
+        g,
+        Style {
+            position: Position::Absolute,
+            size: [Len::Px(10.0); 2],
+            ..item([Spot::Line(2), Spot::Line(3)], [Spot::Auto, Spot::Auto])
+        },
+    );
+    assert_eq!(p.at(over), [20.0, 0.0, 10.0, 10.0]);
+}
+
+#[test]
+fn only_a_containing_grid_supplies_lines_to_an_absolute_child() {
+    let vertical = Mode {
+        vertical: true,
+        from_right: true,
+        reversed: false,
+    };
+    for mode in [vertical, Mode::default()] {
+        for (position, start) in [
+            (Position::Static, [2.0, 3.0]),
+            (Position::Relative, [10.0, 6.0]),
+        ] {
+            let mut tracks = columns(&[px(3.0), px(14.0), px(3.0)]);
+            tracks.rows = template(&[px(2.0), px(20.0), px(2.0)]);
+            let look = Style {
+                mode: vertical,
+                position,
+                border: [1.0; 4],
+                padding: [2.0, 1.0, 2.0, 1.0].map(Len::Px),
+                size: [Len::Px(30.0), Len::Px(22.0)],
+                ..grid(tracks)
+            };
+            let (mut p, g, _) = page(look, &[]);
+            let child = p.add(
+                g,
+                Style {
+                    position: Position::Absolute,
+                    mode,
+                    tracks: Some(Rc::new(Tracks {
+                        column: [Spot::Line(2), Spot::Line(3)],
+                        row: [Spot::Line(2), Spot::Line(3)],
+                        align_self: Some(AlignItems::LastBaseline),
+                        ..Tracks::default()
+                    })),
+                    ..sized(6.0, 8.0)
+                },
+            );
+            assert_eq!(p.at(child), [start[0], start[1], 6.0, 8.0]);
+        }
+    }
+}
+
+#[test]
+fn a_relative_grid_holds_fixed_children_only_when_it_establishes_a_fixed_containing_block() {
+    for (holds_fixed, start) in [(false, 6.0), (true, 26.0)] {
+        let mut tracks = columns(&[px(20.0), px(20.0)]);
+        tracks.rows = template(&[px(20.0), px(20.0)]);
+        let look = Style {
+            position: Position::Relative,
+            holds_fixed,
+            border: [2.0; 4],
+            padding: [Len::Px(4.0); 4],
+            ..grid(tracks)
+        };
+        let (mut p, g, _) = page(look, &[]);
+        let child = p.add(
+            g,
+            Style {
+                position: Position::Fixed,
+                size: [Len::Px(10.0); 2],
+                ..item([Spot::Line(2), Spot::Auto], [Spot::Line(2), Spot::Auto])
+            },
+        );
+        assert_eq!(p.at(child), [start, start, 10.0, 10.0]);
+    }
+}
+
+#[test]
+fn overlapping_items_block_column_rules_without_renumbering_them() {
+    let mut p = Page::new(block());
+    let g = p.add(
+        p.root,
+        Style {
+            has_lines: true,
+            gap: [Len::Px(5.0); 2],
+            ..grid(Tracks {
+                rows: template(&[px(20.0); 3]),
+                ..columns(&[px(16.0); 5])
+            })
+        },
+    );
+    for line in [1, 2] {
+        p.add(
+            g,
+            item(
+                [Spot::Line(line), Spot::Span(3)],
+                [Spot::Line(2), Spot::Span(1)],
+            ),
+        );
+    }
+    p.add(
+        g,
+        item(
+            [Spot::Line(3), Spot::Span(2)],
+            [Spot::Line(1), Spot::Span(3)],
+        ),
+    );
+    p.flow.lay_out();
+    let columns: Vec<_> = p.flow.gaps(g).iter().filter(|g| !g.is_row).collect();
+    assert_eq!(columns.len(), 4);
+    let middles: Vec<_> = columns.iter().map(|g| (g.nth, g.of, g.middle)).collect();
+    assert_eq!(
+        middles,
+        [(0, 4, 18.5), (1, 4, 39.5), (2, 4, 60.5), (3, 4, 81.5)]
+    );
+    // The two items in the second row overlap, and the end of the one does not
+    // uncover what the other still stands on.
+    let covered = |n: usize| columns[n].parts.iter().map(|p| p.is_covered);
+    let covered: Vec<Vec<bool>> = (0..4).map(|n| covered(n).collect()).collect();
+    assert_eq!(
+        covered,
+        [
+            [false, true, false],
+            [false, true, false],
+            [true, true, true],
+            [false, false, false],
+        ]
+    );
+}

@@ -55,9 +55,7 @@ pub struct Base {
     pub weight: f64,
     /// How many times as large as usual all is, by `zoom` here and around it.
     pub zoom: f64,
-    /// So many times that of the font is the height of lines, and is so for
-    /// what is within too. `None` where it is a length.
-    lines: Option<f64>,
+    lines: LineHeight,
     family: Rc<str>,
     size: Size,
     /// How deep it stands in the scripts of a formula, and whether that has
@@ -65,6 +63,15 @@ pub struct Base {
     pub depth: i32,
     pub compact: bool,
 }
+/// Normal uses the font's own metrics, a number follows the element's
+/// font size, and a length is inherited at its computed size.
+#[derive(Clone, Copy, PartialEq)]
+enum LineHeight {
+    Normal,
+    Number(f64),
+    Length,
+}
+
 struct OwnFont {
     depth: i32,
     compact: bool,
@@ -693,17 +700,24 @@ pub fn measure_by(p: &mut Page, fonts: Option<Rc<dyn Fonts>>) {
     p.part::<Styles>().fonts = fonts;
     forget_values(p);
 }
-fn letters(vm: &mut Vm, family: &str, weight: f64) -> Option<Letters> {
-    let fonts = styles(vm).fonts.as_ref()?;
+fn font_units(vm: &mut Vm, family: &str, weight: f64, size: f64) -> (Letters, f64) {
+    let Some(fonts) = styles(vm).fonts.as_ref() else {
+        return (Letters::default(), size * USUAL);
+    };
     let font = Font {
         family: family.to_ascii_lowercase().into(),
         weight: weight as f32,
+        size: size as f32,
         ..Font::default()
     };
-    let [ex, ch, cap] = fonts
-        .letters(&font)?
-        .map(|x| (f64::from(x) * 1e6).round() / 1e6);
-    Some(Letters { ex, ch, cap })
+    let letters = fonts.letters(&font).map(|values| {
+        let [ex, ch, cap] = values.map(|x| (f64::from(x) * 1e6).round() / 1e6);
+        Letters { ex, ch, cap }
+    });
+    (
+        letters.unwrap_or_default(),
+        f64::from(fonts.metrics(&font).line),
+    )
 }
 /// The same, for when letters have another size.
 pub fn forget_values(p: &mut Page) {
@@ -2317,7 +2331,7 @@ pub fn base(vm: &mut Vm, k: Key) -> Rc<Base> {
 const USUAL: f64 = 1.15;
 /// The lengths that hang on the font of an element, how many times that font
 /// its lines are high, and what else is known of the font.
-fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option<f64>, OwnFont) {
+fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHeight, OwnFont) {
     // These are about no side of the box, so nothing asks for its base.
     let mut given = |name: &str| match raw(vm, k, props::id(name)) {
         Raw::Given(t, _) => Some(Some(t)),
@@ -2402,20 +2416,19 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
     // Lines are as high as the font asks for unless it is said.
     let mut length = outer.lh * own;
     let lines = match given("line-height") {
-        // A number stays one, as a font without a size has no share of it.
-        Some(Some(t)) => compute::lines(&t, &env).or_else(|| {
-            let given = compute::line_height(&t, &env);
-            let by = if t.contains("px") { zoom } else { 1.0 };
-            length = given.unwrap_or(0.0) * by;
-            given.is_none().then_some(USUAL)
-        }),
-        Some(None) => Some(USUAL),
-        None => up.map_or(Some(USUAL), |b| b.lines),
+        Some(Some(t)) => {
+            if let Some(n) = compute::lines(&t, &env) {
+                LineHeight::Number(n)
+            } else if let Some(n) = compute::line_height(&t, &env) {
+                length = n * if t.contains("px") { zoom } else { 1.0 };
+                LineHeight::Length
+            } else {
+                LineHeight::Normal
+            }
+        }
+        Some(None) => LineHeight::Normal,
+        None => up.map_or(LineHeight::Normal, |b| b.lines),
     };
-    env.lh = lines.map_or(length, |n| n * env.em);
-    if up.is_none() {
-        env.rlh = env.lh / zoom;
-    }
     let weight = match given("font-weight") {
         Some(Some(t)) => {
             let t = super::grammar::resolve_math(&t, outer);
@@ -2424,10 +2437,23 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
         Some(None) => 400.0,
         None => up.map_or(400.0, |b| b.weight),
     };
-    if up.is_none_or(|b| b.family != family || b.weight != weight) {
-        env.letters = letters(vm, &family, weight).unwrap_or_default();
+    // A normal line has the same pixel-rounded metrics as the line box.
+    // Reuse the parent's measurement when neither face nor size changed.
+    let mut normal = outer.lh;
+    if up.is_none_or(|b| {
+        b.family != family
+            || b.weight != weight
+            || (lines == LineHeight::Normal && (b.lines != lines || b.env.em != env.em))
+    }) {
+        (env.letters, normal) = font_units(vm, &family, weight, env.em);
     }
+    env.lh = match lines {
+        LineHeight::Normal => normal,
+        LineHeight::Length => length,
+        LineHeight::Number(n) => n * env.em,
+    };
     if up.is_none() {
+        env.rlh = env.lh / zoom;
         env.root_letters = env.letters;
     }
     let font = OwnFont {

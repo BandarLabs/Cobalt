@@ -158,12 +158,49 @@ pub fn font_weight(t: &str, outer: f64) -> f64 {
 }
 /// A text with all colors in it as numbers.
 pub fn colors(t: &str, around: &Around) -> String {
+    colors_in(t, around, 0)
+}
+fn colors_in(t: &str, around: &Around, depth: usize) -> String {
     rewrite(t, |c| {
-        let color = match c.peek()? {
-            Token::Ident(_) | Token::Hash(..) | Token::Function(_) => Color::read(c)?,
-            _ => return None,
+        if !matches!(
+            c.peek()?,
+            Token::Ident(_) | Token::Hash(..) | Token::Function(_)
+        ) {
+            return None;
+        }
+        if let Some(color) = Color::read(c) {
+            return Some(color.resolve(around)?.write());
+        }
+        // The arguments can also be images. Only the selected image will be
+        // resolved and loaded. Its gradients may contain commas and colors.
+        if depth >= 32
+            || !matches!(c.peek()?, Token::Function(f) if f.eq_ignore_ascii_case("light-dark"))
+        {
+            return None;
+        }
+        let mut inner = c.enter()?;
+        while inner.peek()? != &Token::Comma {
+            if inner.peek()?.closer().is_some() {
+                inner.enter()?;
+            } else {
+                inner.next()?;
+            }
+        }
+        let split = inner.at;
+        let chosen = if around.dark {
+            &inner.toks[split + 1..]
+        } else {
+            &inner.toks[..split]
         };
-        Some(color.resolve(around)?.write())
+        let image = &t[chosen.first()?.from..chosen.last()?.to];
+        // An image of nothing still takes space and suppresses a fallback
+        // list marker, unlike the keyword 'none' on the property itself.
+        let image = if image.eq_ignore_ascii_case("none") {
+            "linear-gradient(transparent)"
+        } else {
+            image
+        };
+        Some(colors_in(image, around, depth + 1))
     })
 }
 /// The addresses of the pictures that a value names.

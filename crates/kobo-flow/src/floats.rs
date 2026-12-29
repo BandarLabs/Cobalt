@@ -1,9 +1,11 @@
 //! Boxes at the side that others go around.
 
 use crate::style::{Clear, Float};
+use crate::Id;
 
 #[derive(Clone, Debug)]
 struct Shape {
+    id: Id,
     top: f32,
     bottom: f32,
     /// How far it reaches in from the side.
@@ -31,7 +33,8 @@ impl Form {
             let b = self.corners[(i + 1) % self.corners.len()];
             // The room around a corner is round.
             let off = (from - a[1]).max(a[1] - to).max(0.0);
-            if off <= by {
+            // Touching the end of a line alone takes none of its room.
+            if off < by || (from >= to && off <= by) {
                 let x = (by * by - off * off).sqrt();
                 add(a[0] - x);
                 add(a[0] + x);
@@ -47,7 +50,8 @@ impl Form {
                 let a = [a[0] + s * aside[0], a[1] + s * aside[1]];
                 let b = [a[0] + x, a[1] + y];
                 let (a, b) = if a[1] <= b[1] { (a, b) } else { (b, a) };
-                if b[1] < from || a[1] > to {
+                let touches = from < to && (b[1] == from || a[1] == to);
+                if b[1] < from || a[1] > to || touches {
                     continue;
                 }
                 let at = |y: f32| match b[1] > a[1] {
@@ -99,11 +103,11 @@ impl Floats {
         (!self.is_empty()).then_some(self.lowest)
     }
     /// Takes all of them away, as columns do with those in them. Gives where the
-    /// lowest one ends after each was moved by what is said for its top.
-    pub fn take(&mut self, by: impl Fn(f32) -> f32) -> Option<f32> {
+    /// lowest one ends after moving each margin box into its column.
+    pub fn take(&mut self, end: impl Fn(Id, f32, f32) -> f32) -> Option<f32> {
         let all = std::mem::take(self);
         let ends = all.left.iter().chain(&all.right);
-        ends.map(|s| s.bottom + by(s.top)).reduce(f32::max)
+        ends.map(|s| end(s.id, s.top, s.bottom)).reduce(f32::max)
     }
     /// What is free between the floats from `y` on for `height`, as where it
     /// begins and where it ends.
@@ -131,7 +135,7 @@ impl Floats {
     fn after(&self, y: f32, formed: bool) -> Option<f32> {
         /// So far down a line is tried again beside a slope, and not more often
         /// than so many times beside one, however high it is.
-        const STEP: f32 = 4.0;
+        const STEP: f32 = 1.0;
         const TIMES: f32 = 200.0;
         let all = self.left.iter().chain(&self.right).filter(|s| s.bottom > y);
         let next = |s: &Shape| {
@@ -159,6 +163,7 @@ impl Floats {
     /// left upper corner.
     pub fn put(
         &mut self,
+        id: Id,
         side: Float,
         mut y: f32,
         [width, height]: [f32; 2],
@@ -184,6 +189,7 @@ impl Floats {
                             _ => (&mut self.left, x + width),
                         };
                         to.push(Shape {
+                            id,
                             top: y,
                             bottom: y + height,
                             edge,

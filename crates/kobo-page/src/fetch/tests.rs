@@ -160,3 +160,101 @@ fn what_is_sent_only_to_tell_somebody_says_so() {
         "{all:?}"
     );
 }
+
+#[test]
+fn only_automatic_revalidation_reuses_the_saved_body() {
+    let script = "(async () => {
+        const first = await fetch('item');
+        out.push(first.status, await first.text());
+        const next = await fetch('item');
+        out.push(next.status, next.headers.get('x-rechecked'), await next.text());
+        const explicit = await fetch('item', {headers: {'If-None-Match': 'abc'}});
+        out.push(explicit.status);
+    })()";
+    let (out, asked) = after(script, |r| {
+        if r.headers
+            .iter()
+            .any(|h| h.0.eq_ignore_ascii_case("if-none-match") && h.1 == "abc")
+        {
+            head(304, &r.url, &[("X-Rechecked", "yes")])
+        } else {
+            head(200, &r.url, &[("ETag", "abc")])
+        }
+    });
+    assert_eq!(asked.len(), 3);
+    assert_eq!(out, "200 body 200 yes body 304");
+}
+
+#[test]
+fn fetch_cache_modes_respect_credentials_and_no_store() {
+    let script = "(async () => {
+        for (const cache of ['default','force-cache','only-if-cached','reload','default']) {
+            const r = await fetch('item', {mode: 'same-origin', cache});
+            out.push(await r.text());
+        }
+        for (const [path, credentials] of [['item','omit'], ['private','same-origin']]) {
+            if (path === 'private') await (await fetch(path)).text();
+            try {
+                await fetch(path, {mode: 'same-origin', credentials, cache:'only-if-cached'});
+            } catch (e) { out.push(e.name); }
+        }
+    })()";
+    let (out, asked) = after(script, |r| {
+        let value = if r.url.ends_with("/private") {
+            "no-store"
+        } else {
+            "max-age=3600"
+        };
+        head(200, &r.url, &[("Cache-Control", value)])
+    });
+    assert_eq!(out, "body body body body body TypeError TypeError");
+    assert_eq!(asked.len(), 3);
+}
+
+#[test]
+fn wildcard_exposure_respects_credentials_and_never_exposes_cookies() {
+    let script = "(async () => {
+        for (const credentials of ['omit','include']) {
+            const r = await fetch('https://b.test/item', {credentials});
+            out.push(r.headers.has('X-Test'), r.headers.has('Set-Cookie'), r.headers.has('*'));
+        }
+    })()";
+    let (out, _) = after(script, |r| {
+        head(
+            200,
+            &r.url,
+            &[
+                ("Access-Control-Allow-Origin", "https://a.test"),
+                ("Access-Control-Allow-Credentials", "true"),
+                ("Access-Control-Expose-Headers", "*"),
+                ("X-Test", "shown"),
+                ("*", "literal"),
+                ("Set-Cookie", "k=v"),
+            ],
+        )
+    });
+    assert_eq!(out, "true false true false false true");
+}
+
+#[test]
+fn cached_fetches_do_not_cross_header_range_or_origin_boundaries() {
+    let script = "(async () => {
+        const original = { 'X-Variant': 'first' };
+        await (await fetch('item', {headers:original})).text();
+        for (const [url, headers] of [['item', {'X-Variant':'second'}],
+            ['item', { ...original, Range: 'bytes=0-1' }],
+            ['https://b.test/dir/item', original]]) {
+            try {
+                await fetch(url, {mode:'same-origin', cache:'only-if-cached', headers});
+                out.push('unexpected');
+            } catch (e) { out.push(e.name); }
+        }
+        const hit = await fetch('item', {mode:'same-origin', cache:'only-if-cached', headers:original});
+        out.push(await hit.text());
+    })()";
+    let (out, asked) = after(script, |r| {
+        head(200, &r.url, &[("Cache-Control", "max-age=600")])
+    });
+    assert_eq!(out, "TypeError TypeError TypeError body");
+    assert_eq!(asked.len(), 1);
+}

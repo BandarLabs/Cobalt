@@ -89,7 +89,7 @@ pub fn source(vm: &mut Vm, v: Value) -> Res<Option<Vec<u8>>> {
 /// Moves the bytes to a new buffer and leaves the old one detached.
 pub fn transfer(vm: &mut Vm, buffer: Obj) -> Res<Obj> {
     let b = match &mut vm.heap.obj_mut(buffer).kind {
-        Kind::Buffer(b) if !b.detached && !b.shared && !b.immutable => b,
+        Kind::Buffer(b) if !b.detached && !b.shared && !b.immutable && !b.non_transferable => b,
         _ => return Err(vm.type_error("The buffer cannot be transferred.")),
     };
     b.detached = true;

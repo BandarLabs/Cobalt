@@ -208,10 +208,14 @@ const UNITS: &[(&str, Kind)] = &[
 ];
 /// The unit in its usual spelling, with what it measures.
 pub fn unit(name: &str) -> Option<(&'static str, Kind)> {
-    UNITS
-        .iter()
-        .find(|u| u.0.eq_ignore_ascii_case(name))
-        .copied()
+    let &unit = UNITS.iter().find(|u| u.0.eq_ignore_ascii_case(name))?;
+    // Some lengths, such as a gradient's center, are resolved only at
+    // paint time. Layout needs to know about them before it measures the
+    // container, so it can refresh the inherited size on the first page.
+    if unit.0.starts_with("cq") {
+        SHARES.with(|s| s.set(true));
+    }
+    Some(unit)
 }
 /// The unit that all of its kind can be turned into, and how many of it one is.
 pub fn canonical(unit: &'static str) -> (&'static str, f64) {

@@ -79,6 +79,31 @@ fn near(a: u8, b: u8) -> bool {
 }
 
 #[test]
+fn a_gradient_uses_the_measured_container_on_the_first_paint() {
+    fn gradient(position: &str) -> Seen {
+        Seen::of(&format!(
+            "<div style='container-type:size;width:100px;height:100px'>
+             <div style='width:100%;height:100%;
+             background-image:radial-gradient({position},black,white)'></div></div>"
+        ))
+    }
+    let expected = gradient("50px 50px ellipse at 50px 50px");
+    for position in [
+        "50px 50px ellipse at 50cqw 50px",
+        "50px 50px ellipse at 50px 50cqh",
+        "50cqi 50px ellipse at 50px 50px",
+        "50px 50cqb ellipse at 50px 50px",
+    ] {
+        // A previous page on the same thread must not prime the result.
+        let (cold, warm) = std::thread::spawn(move || (gradient(position), gradient(position)))
+            .join()
+            .unwrap();
+        assert!(cold.0 == expected.0, "first paint of {position}");
+        assert!(warm.0 == expected.0, "repeat paint of {position}");
+    }
+}
+
+#[test]
 fn a_gradient_may_begin_at_a_nought_without_a_unit() {
     let s = Seen::of(
         "<div style='width:40px;height:40px;background:conic-gradient(#000 0 50%,#fff 0)'>",
@@ -112,6 +137,144 @@ fn the_mark_of_an_item_has_its_own_color_size_and_words() {
     assert_eq!(list("li::marker{content:none}").ink(mark), 0);
     assert_eq!(list("li::marker{color:#fff}").ink(mark), 0);
     assert!(list("li::marker{color:#fff}").ink([100, 0, 60, 20]) > 0);
+}
+#[test]
+fn spaces_can_fill_and_then_break_a_line_inside_an_inline_box() {
+    let lines = |rule: &str, text: &str| {
+        Seen::of(&format!(
+        "<div style='font:20px/24px monospace;width:4ch'><span style='white-space:{rule}'>{text}</span></div>"
+    ))
+    };
+    let actual = lines("break-spaces", "123    8");
+    let expected = lines("pre", "123\n   8");
+    assert!(actual.ink([30, 24, 30, 24]) > 0);
+    assert!(actual.0 == expected.0);
+    assert!(actual.0 != lines("pre-wrap", "123    8").0);
+}
+#[test]
+fn directional_controls_do_not_change_the_advance_of_an_isolated_run() {
+    let rows = |text: &str| {
+        Seen::of(&format!(
+            "<div dir='rtl' style='font-size:24px'>{text}</div>"
+        ))
+    };
+    let isolated = rows("<span dir='ltr'>א</span> 3");
+    let forced = rows("&#x202d;3 א&#x202c;");
+    assert!(isolated.ink([200, 0, 100, 40]) > 0);
+    assert!(isolated.0 == forced.0);
+    let rows = |text: &str| {
+        Seen::of(&format!(
+            "<div dir='ltr' style='font-size:24px'>{text}</div>"
+        ))
+    };
+    assert!(rows("<span dir='rtl'>א</span> 3").0 == rows("&#x202d;א 3&#x202c;").0);
+}
+#[test]
+fn ideographic_spaces_under_break_spaces_can_fill_a_line() {
+    let painted = |text: &str| {
+        Seen::of(&format!(
+            "<div style='width:3em;white-space:break-spaces;line-height:1'>{text}</div>"
+        ))
+    };
+    let wrapped = painted("ああ　　　　ああ");
+    assert!(wrapped.0 == painted("ああ<br><br>ああ").0);
+}
+#[test]
+fn ruby_overhang_can_use_only_the_adjacent_spaces() {
+    let width = |rule: &str| {
+        let mut p = page_of(&format!(
+            "<div id=box style='width:max-content'>あ　<ruby style='ruby-overhang:{rule}'>あ<rt>ああああああああああ</rt></ruby>　あ</div>"
+        ));
+        p.eval("box.offsetWidth").unwrap().parse::<i32>().unwrap()
+    };
+    assert_eq!(width("none") - width("spaces"), 40);
+}
+#[test]
+fn a_centered_canvas_label_agrees_with_its_measured_bounds() {
+    let mut p = page_of("<canvas id=chart width=240 height=80 style='display:block'></canvas>");
+    let measured = p.eval(
+        "var ctx=chart.getContext('2d'), label='Value 42';
+         ctx.font='20px serif'; ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+         var original=ctx.measureText(label);
+         ctx.textAlign='center'; ctx.textBaseline='middle';
+         var centered=ctx.measureText(label);
+         ctx.fillText(label,120,40);
+         Math.abs(centered.actualBoundingBoxLeft-original.actualBoundingBoxLeft-centered.width/2)<0.001 &&
+         Math.abs(centered.actualBoundingBoxRight-original.actualBoundingBoxRight+centered.width/2)<0.001"
+    ).unwrap();
+    assert_eq!(measured, "true");
+    let centered = Seen::drawn(&p.scene().unwrap(), 0.0);
+    assert!(centered.ink([40, 20, 160, 40]) > 20);
+    p.eval(
+        "ctx.clearRect(0,0,240,80); ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+         ctx.fillText(label,120-centered.width/2,40-centered.alphabeticBaseline)",
+    )
+    .unwrap();
+    let left = Seen::drawn(&p.scene().unwrap(), 0.0);
+    assert!(centered.0 == left.0);
+}
+#[test]
+fn an_inherited_color_mix_uses_the_receiving_elements_color() {
+    let s = Seen::of(
+        "<div style='color:black;background-color:color-mix(in srgb,currentColor 50%,white);width:40px;height:40px'>
+            <div style='color:white;background-color:inherit;height:20px'></div></div>"
+    );
+    assert_eq!(s.grey(10, 10), 255);
+    assert!(near(s.grey(10, 30), 128));
+}
+#[test]
+fn a_list_item_can_clip_or_replace_its_marker() {
+    let mark = |css: &str| {
+        let s = Seen::of(&format!(
+            "<style>ul{{margin:0;padding-left:100px}}li{{{css}}}</style><ul><li>word</ul>"
+        ));
+        assert!(s.ink([100, 0, 60, 20]) > 0, "{css}");
+        s.ink([0, 0, 98, 20])
+    };
+    assert!(mark("contain:layout") > 0);
+    for css in [
+        "contain:paint",
+        "contain:content",
+        "contain:layout paint",
+        "list-style-image:light-dark(none, none)",
+    ] {
+        assert_eq!(mark(css), 0, "{css}");
+    }
+}
+#[test]
+fn an_image_is_chosen_for_the_color_scheme() {
+    for (scheme, grey) in [("light", 0), ("dark", 255)] {
+        let s = Seen::of(&format!(
+            "<div style='color-scheme:{scheme};width:40px;height:40px;background-color:#888;
+                background-image:light-dark(linear-gradient(black,black),linear-gradient(white,white))'></div>"
+        ));
+        assert_eq!(s.grey(20, 20), grey, "{scheme}");
+    }
+}
+#[test]
+fn the_collapsed_borders_belong_to_the_table_before_the_next_block() {
+    let s = Seen::of(
+        "<table style='border-collapse:collapse'>
+            <td style='border:50px solid #000;padding:0'></td>
+         </table>
+         <div style='border:25px solid #fff;width:0;margin-top:-100px'></div>",
+    );
+    assert_eq!(s.grey(10, 10), 255);
+    assert_eq!(s.grey(70, 10), 0);
+}
+#[test]
+fn a_zoomed_filter_is_the_same_when_inherited() {
+    let painted = |effect: &str| {
+        Seen::of(&format!(
+            "<div style='filter:blur(1px);padding:20px'>
+              <div style='filter:{effect};zoom:3;width:20px;height:20px;background:black'></div>
+             </div>"
+        ))
+    };
+    let direct = painted("blur(1px)");
+    let inherited = painted("inherit");
+    assert!(direct.grey(16, 50) < 255);
+    assert!(direct.0 == inherited.0);
 }
 #[test]
 fn masks_can_be_taken_from_each_other() {
@@ -171,6 +334,147 @@ fn there_are_lines_between_the_items_of_a_flexible_box_and_between_its_lines() {
     assert_eq!((s.grey(50, 43), s.grey(20, 20)), (255, 255));
 }
 #[test]
+fn row_and_column_rules_fill_layout_gaps() {
+    let cases = [
+        (
+            "display:grid;grid-template-columns:repeat(2,1fr)",
+            "width:auto",
+            119,
+        ),
+        ("display:flex;flex-wrap:wrap", "width:45px", 119),
+        (
+            "display:flex;flex-direction:column-reverse;flex-wrap:wrap-reverse",
+            "height:45px",
+            // A column flex line has separate horizontal rule segments.
+            // The continuous vertical rule is visible between them.
+            0,
+        ),
+        (
+            "column-count:2;column-height:45px;column-wrap:wrap",
+            "height:45px",
+            119,
+        ),
+    ];
+    for (layout, item, center) in cases {
+        let s = Seen::of(&format!(
+            "<style>div{{width:100px;height:100px;gap:10px;column-rule:10px solid black;
+             row-rule:10px solid #777;{layout}}}i{{display:block;{item}}}</style>
+             <div><i></i><i></i><i></i><i></i></div>"
+        ));
+        for y in [10, 90] {
+            assert_eq!(s.grey(50, y), 0, "{layout} at y={y}");
+        }
+        assert!(near(s.grey(50, 50), center), "{layout} at the intersection");
+        for x in [10, 90] {
+            assert!(near(s.grey(x, 50), 119), "{layout} at x={x}");
+        }
+        assert_eq!(s.grey(10, 10), 255, "{layout}");
+    }
+}
+#[test]
+fn collapsed_auto_fit_tracks_do_not_create_rules() {
+    for rows in [
+        "repeat(auto-fit,30px) 30px 30px",
+        "30px repeat(auto-fit,30px) 30px",
+        "30px 30px repeat(auto-fit,30px)",
+    ] {
+        let s = Seen::of(&format!(
+            "<div style='display:grid;width:110px;height:150px;grid-template-columns:110px;
+             grid-template-rows:{rows};align-content:start;gap:10px;row-rule:6px solid black'></div>"
+        ));
+        assert_eq!(s.ink([0, 0, 110, 150]), 110 * 6, "{rows}");
+        assert_eq!(s.grey(20, 35), 0, "{rows}");
+    }
+    // An explicitly sized zero track still has both gaps.
+    let s = Seen::of(
+        "<div style='display:grid;grid-template-rows:30px 0px 30px;
+         gap:10px;row-rule:6px solid black'></div>",
+    );
+    assert_eq!((s.grey(20, 35), s.grey(20, 45)), (0, 0));
+}
+#[test]
+fn spanning_items_interrupt_rules_at_cross_track_edges() {
+    for (direction, left, right) in [("ltr", 15, 95), ("rtl", 95, 15)] {
+        let s = Seen::of(&format!(
+            "<div style='display:grid;direction:{direction};width:110px;height:190px;
+             grid-template-columns:repeat(3,30px);align-content:start;
+             grid-template-rows:repeat(auto-fit,30px) 30px 30px 30px;
+             gap:10px;row-rule:6px solid black'>
+             <i style='grid-column:1;grid-row:-4 / -2'></i>
+             <i style='grid-column:3;grid-row:-3 / -1'></i></div>"
+        ));
+        assert_eq!(
+            (s.grey(left, 35), s.grey(right, 35)),
+            (255, 0),
+            "{direction}"
+        );
+        assert_eq!(
+            (s.grey(left, 75), s.grey(right, 75)),
+            (0, 255),
+            "{direction}"
+        );
+        assert_eq!(s.ink([0, 0, 110, 190]), 2 * 70 * 6, "{direction}");
+    }
+}
+#[test]
+fn rule_break_none_is_per_axis_and_applies_to_subgrids() {
+    for (rules, x, y) in [
+        ("", 255, 255),
+        ("column-rule-break:none", 0, 255),
+        ("row-rule-break:none", 255, 0),
+        ("rule-break:none", 0, 0),
+        ("rule-break:none;row-rule-break:normal", 0, 255),
+    ] {
+        let s = Seen::of(&format!(
+            "<div style='display:grid;grid-template:30px 30px / 30px 30px;gap:10px;width:70px'>
+             <div style='display:grid;grid-area:1 / 1 / -1 / -1;grid-template-columns:subgrid;
+              grid-template-rows:subgrid;column-rule:6px solid black;row-rule:6px solid black;{rules}'>
+             <i style='grid-area:1 / 1 / -1 / -1'></i></div></div>"
+        ));
+        assert_eq!((s.grey(35, 10), s.grey(10, 35)), (x, y), "{rules}");
+    }
+}
+#[test]
+fn gap_colors_reserve_fixed_slots_and_repeat_within_bounds() {
+    for (colors, expected) in [
+        ("repeat(auto, #777)", [119, 119]),
+        ("repeat(auto, #777), black", [119, 0]),
+        ("repeat(auto, white), black, #777", [0, 119]),
+        ("repeat(1000000000, #777, black)", [119, 0]),
+        ("repeat(auto, white), repeat(auto, white)", [0, 0]),
+    ] {
+        let s = Seen::of(&format!(
+            "<style>div{{display:flex;width:110px;height:50px;gap:10px;
+             column-rule:6px solid black;column-rule-color:{colors}}}i{{width:30px}}</style>
+             <div><i></i><i></i><i></i></div>"
+        ));
+        for (x, grey) in [35, 75].into_iter().zip(expected) {
+            assert!(
+                near(s.grey(x, 10), grey),
+                "{colors} at {x} got {}",
+                s.grey(x, 10)
+            );
+        }
+    }
+}
+#[test]
+fn only_lines_in_the_same_formatting_context_count_toward_clamping() {
+    let lines = |child: &str| {
+        Seen::of(&format!(
+        "<div style='display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+         overflow:hidden;white-space:pre;background:#000;color:#000'><div style='{child}'>a\nb\nc</div>d\ne\nf</div>"
+    ))
+    };
+    for child in ["overflow:hidden", "display:flow-root"] {
+        let s = lines(child);
+        assert_eq!(s.grey(150, 95), 0, "{child}");
+        assert_eq!(s.grey(150, 105), 255, "{child}");
+    }
+    let s = lines("");
+    assert_eq!(s.grey(150, 35), 0);
+    assert_eq!(s.grey(150, 45), 255);
+}
+#[test]
 fn boxes_and_backgrounds_are_mixed_with_what_is_below_them() {
     let of = |mode: &str| {
         let s = Seen::of(&format!(
@@ -225,6 +529,31 @@ fn what_lies_beyond_a_contained_box_is_not_seen() {
         ));
         assert_eq!(s.grey(20, 10), 0, "{css}");
         assert_eq!(s.grey(20, 40) == 255, is_cut, "{css}");
+    }
+}
+#[test]
+fn overflow_clip_margin_is_measured_from_the_selected_box() {
+    for (overflow, margin, edge) in [
+        ("clip", "5px", 20),
+        ("clip", "content-box 2px", 33),
+        ("clip", "border-box 3px", 17),
+        ("hidden", "5px", 25),
+    ] {
+        let s = Seen::of(&format!(
+            "<div style='margin:20px;border:5px solid transparent;padding:10px;
+                  width:40px;height:40px;overflow:{overflow};overflow-clip-margin:{margin}'>
+             <div style='position:relative;top:-30px;left:-30px;width:100px;height:100px;background:black'></div>
+             </div>"
+        ));
+        for (x, grey) in [
+            (edge - 1, 255),
+            (edge, 0),
+            (109 - edge, 0),
+            (110 - edge, 255),
+        ] {
+            assert_eq!(s.grey(x, 55), grey, "{overflow} {margin} at {x}");
+            assert_eq!(s.grey(55, x), grey, "{overflow} {margin} at {x}");
+        }
     }
 }
 #[test]
@@ -678,4 +1007,97 @@ fn a_box_with_a_title_on_its_edge_has_a_shadow_too() {
          box-shadow:10px 10px #000'><legend>a</legend></fieldset>",
     );
     assert_eq!((s.grey(55, 40), s.grey(65, 40)), (0, 255));
+}
+
+#[test]
+fn the_background_color_shares_the_bottom_layers_clip() {
+    for (images, border) in [
+        ("none", true),
+        ("none, none", false),
+        ("none, none, none", true),
+        ("linear-gradient(transparent, transparent), none", false),
+    ] {
+        let page = Seen::of(&format!(
+            "<div style='width:40px;height:40px;border:10px solid transparent;
+             background-color:black;background-image:{images};
+             background-clip:border-box,content-box'></div>"
+        ));
+        assert_eq!(page.grey(20, 20), 0, "{images}");
+        assert_eq!(page.grey(5, 20) == 0, border, "{images}");
+    }
+}
+
+#[test]
+fn a_sliced_gradient_and_bottom_inset_use_the_unsplit_box() {
+    let page = Seen::of(
+        "<div style='width:200px;height:60px;columns:2;column-fill:auto;gap:0'>
+            <div style='height:120px;position:relative;background:linear-gradient(black 50%,white 50%)'>
+                <div style='position:absolute;bottom:0;width:20px;height:20px;background:black'></div>
+            </div>
+        </div>",
+    );
+    assert_eq!(page.grey(50, 55), 0);
+    assert_eq!(page.grey(150, 5), 255);
+    assert_eq!(page.grey(110, 55), 0);
+    assert_eq!(page.grey(10, 115), 255);
+}
+
+#[test]
+fn split_table_backgrounds_skip_spacing_and_keep_the_gradient_origin() {
+    for part in ["tr", "tbody"] {
+        let page = Seen::of(&format!(
+            "<style>{part}{{background:linear-gradient(black 50%,white 50%)}}</style>
+            <div style='width:200px;height:60px;columns:2;column-fill:auto;gap:0'>
+                <table style='width:100%;border-spacing:10px'><tbody>
+                    <tr style='height:100px'><td></td><td></td></tr>
+                </tbody></table>
+            </div>"
+        ));
+        assert_eq!(page.grey(20, 50), 0, "{part}");
+        assert_eq!(page.grey(50, 50), 255, "{part}");
+        assert_eq!(page.grey(120, 5), 255, "{part}");
+        assert_eq!(page.grey(20, 70), 255, "{part}");
+    }
+}
+
+#[test]
+fn tables_with_upright_lines_go_on_in_the_next_column() {
+    let page = Seen::of(
+        "<style>tr{background:black}</style>
+        <div style='writing-mode:vertical-lr;width:60px;height:200px;columns:2;column-fill:auto;
+            gap:0'><table style='height:100%;border-spacing:10px'>
+            <tr style='width:80px'><td></td><td></td></tr></table></div>",
+    );
+    // The row is 80 wide, of which 50 are in the first column.
+    assert_eq!(page.grey(5, 20), 255);
+    assert_eq!(page.grey(55, 20), 0);
+    assert_eq!(page.grey(65, 20), 255);
+    assert_eq!(page.grey(5, 120), 0);
+    assert_eq!(page.grey(25, 120), 0);
+    assert_eq!(page.grey(35, 120), 255);
+}
+
+#[test]
+fn the_background_of_a_table_column_shows_in_its_cells_alone_and_is_split_with_them() {
+    let table = "<style>td{padding:0}</style><table style='width:100%;border-spacing:10px'>
+        <col style='background:black'><tr style='height:40px'><td></td><td></td></tr>
+        <tr style='height:40px'><td></td><td></td></tr></table>";
+    let page = Seen::of(&format!("<div style='width:100px'>{table}</div>"));
+    let shades = [(20, 20), (20, 55), (20, 70), (70, 20)].map(|(x, y)| page.grey(x, y));
+    assert_eq!(shades, [0, 255, 0, 255]);
+    let page = Seen::of(&format!(
+        "<div style='width:200px;height:55px;columns:2;column-fill:auto;gap:0'>{table}</div>"
+    ));
+    let shades = [(20, 20), (20, 70), (120, 30), (170, 30)].map(|(x, y)| page.grey(x, y));
+    assert_eq!(shades, [0, 255, 0, 255]);
+}
+
+#[test]
+fn the_colors_of_rules_go_on_from_one_line_of_a_flexible_box_to_the_next() {
+    let page = Seen::of(
+        "<style>i{width:45px;height:20px}</style>
+        <div style='display:flex;flex-wrap:wrap;width:100px;gap:10px;
+            column-rule:10px solid;column-rule-color:black,#777'><i></i><i></i><i></i><i></i></div>",
+    );
+    assert_eq!((page.grey(50, 10), page.grey(50, 40)), (0, 119));
 }

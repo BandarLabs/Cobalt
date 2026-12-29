@@ -256,12 +256,21 @@ struct Rare {
     between: Vec<[f32; 3]>,
     /// The gaps in a grid or a flexible box that lines are drawn in.
     gaps: Vec<gaps::Gap>,
+    between_rows: Vec<[f32; 3]>,
+    /// Forced breaks at the first and last flex line or grid row in block order.
+    track_breaks: [bool; 2],
+    column_slice: Option<columns::Slice>,
+    /// Height, space used, and gap of an enclosing column.
+    outer_columns: Option<[f32; 3]>,
 }
 impl Node {
     fn done(&self) -> Option<Done> {
         self.done.as_deref().copied()
     }
     fn is_done(&mut self, how: Done) {
+        if let Some(r) = &mut self.rare {
+            r.column_slice = None;
+        }
         match &mut self.done {
             Some(d) => **d = how,
             None => self.done = Some(Box::new(how)),
@@ -269,6 +278,23 @@ impl Node {
     }
     fn rare(&mut self) -> &mut Rare {
         self.rare.get_or_insert_with(Box::default)
+    }
+    /// A flex or grid parent can ask for a child's size directly, without
+    /// entering block layout to replace its old column constraints.
+    fn leave_columns(&mut self) {
+        if self
+            .rare
+            .as_ref()
+            .is_some_and(|r| r.outer_columns.is_some() || r.column_slice.is_some())
+        {
+            self.forget();
+        }
+    }
+    fn reparent(&mut self, parent: Id) {
+        if self.parent != parent {
+            self.leave_columns();
+            self.parent = parent;
+        }
     }
     /// Its size has to be worked out again.
     fn forget(&mut self) {
@@ -278,6 +304,8 @@ impl Node {
         self.place.sunk = 0.0;
         if let Some(r) = &mut self.rare {
             r.asked = Vec::new();
+            r.column_slice = None;
+            r.outer_columns = None;
         }
     }
 }
@@ -303,6 +331,9 @@ fn turned_box(m: [f32; 6], [l, t, r, b]: [f32; 4]) -> [f32; 4] {
 
 /// A tree of boxes and where they are.
 pub struct Flow {
+    /// Skip flex edge walks until the first forced break appears. A
+    /// removed break may leave this hint set but cannot change layout.
+    has_forced_breaks: bool,
     nodes: store::Store<Node>,
     free: Vec<Id>,
     root: Option<Id>,
@@ -382,6 +413,7 @@ impl std::fmt::Debug for Flow {
 impl Flow {
     pub fn new(fonts: Rc<dyn Fonts>) -> Flow {
         Flow {
+            has_forced_breaks: false,
             nodes: store::Store::default(),
             free: Vec::new(),
             root: None,
@@ -444,6 +476,7 @@ impl Flow {
         self.held.count_pieces(0, less);
     }
     pub fn add(&mut self, kind: Kind, look: Rc<Look>) -> Id {
+        self.has_forced_breaks |= look.column_breaks != [false; 2];
         let kind = self.fitting(kind);
         let node = Node {
             look,
@@ -498,12 +531,15 @@ impl Flow {
         // Its number will be that of another box.
         for &k in kids.iter() {
             if self.node(k).parent == id {
-                self.node_mut(k).parent = PAGE;
+                self.node_mut(k).reparent(PAGE);
             }
         }
     }
     pub fn set_root(&mut self, id: Option<Id>) {
         if self.root != id {
+            if let Some(root) = id {
+                self.node_mut(root).leave_columns();
+            }
             self.root = id;
             self.stale = true;
         }
@@ -556,7 +592,7 @@ impl Flow {
         }
         for &k in &kids {
             debug_assert!(!self.node(k).is_free, "box {k} has gone");
-            self.node_mut(k).parent = id;
+            self.node_mut(k).reparent(id);
         }
         self.node_mut(id).kids = kids.into();
         self.unmake(id);
@@ -571,26 +607,35 @@ impl Flow {
     }
     /// The boxes around one, the nearest first. It ends even if they stood in
     /// a circle, as nothing would stop a layout that does not.
-    pub fn above(&self, id: Id) -> impl Iterator<Item = Id> + '_ {
+    pub fn above(&self, id: Id) -> impl Iterator<Item = Id> + Clone + '_ {
         let up = |&at: &Id| Some(self.node(at).parent).filter(|&up| up != PAGE);
         std::iter::successors(up(&id), up).take(self.nodes.len())
     }
     pub fn set_look(&mut self, id: Id, look: Rc<Look>) {
         self.back_to_full(id);
-        let old = &self.node(id).look;
-        if Rc::ptr_eq(old, &look) {
+        let old = self.node(id).look.clone();
+        if Rc::ptr_eq(&old, &look) {
             return;
         }
         let is_same = old.style == look.style;
         // It may be turned another way, which changes nothing else here.
         self.reach.take();
         if !is_same {
+            if old.columns.is_some() && (look.columns.is_none() || old.display != look.display) {
+                for &kid in self.node(id).kids.clone().iter() {
+                    let child = self.node_mut(kid);
+                    if child.parent == id {
+                        child.leave_columns();
+                    }
+                }
+            }
             self.drop_pieces(id);
             self.unmake_around(id);
             self.unmake(id);
             self.touch(id);
         }
         self.stands.remove(&id);
+        self.has_forced_breaks |= look.column_breaks != [false; 2];
         self.node_mut(id).look = look;
     }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {
@@ -719,14 +764,14 @@ impl Flow {
             }
         }
         for k in kids {
-            self.node_mut(k).parent = id;
+            self.node_mut(k).reparent(id);
         }
     }
     /// Puts some boxes into one made for the purpose.
     fn wrap(&mut self, owner: Id, look: Rc<Look>, kids: &[Id]) -> Id {
         let id = self.add(Kind::Anonymous, look);
         for &k in kids {
-            self.node_mut(k).parent = id;
+            self.node_mut(k).reparent(id);
         }
         let n = self.node_mut(id);
         n.kids = kids.into();
@@ -1057,6 +1102,7 @@ impl Flow {
         if self.stands.get(&id) == Some(&stand) && self.node(id).look == look {
             return;
         }
+        self.has_forced_breaks |= look.column_breaks != [false; 2];
         self.node_mut(id).look = look;
         self.stands.insert(id, stand);
         self.node_mut(id).done = None;
@@ -1111,6 +1157,13 @@ impl Flow {
     pub fn between_columns(&self, id: Id) -> &[[f32; 3]] {
         let rare = self.node(id).rare.as_deref();
         rare.map_or(&[], |r| &r.between)
+    }
+    /// As for columns, with the length along a line.
+    pub fn between_rows(&self, id: Id) -> &[[f32; 3]] {
+        self.node(id)
+            .rare
+            .as_deref()
+            .map_or(&[], |r| &r.between_rows)
     }
     /// The rectangles of a box along lines, from the corner of its holder. Where
     /// a block stands in it, the box goes all the way across there.
@@ -1240,12 +1293,23 @@ impl Flow {
                 }
             }
             let p = &n.place;
-            all[i as usize] = [
-                p.border[3],
-                p.border[0],
-                p.size[0] - p.border[1],
-                p.size[1] - p.border[2],
-            ];
+            let pieces = self.column_pieces(i);
+            all[i as usize] = if pieces.is_empty() {
+                [
+                    p.border[3],
+                    p.border[0],
+                    p.size[0] - p.border[1],
+                    p.size[1] - p.border[2],
+                ]
+            } else {
+                let mut bounds = [0.0; 4];
+                for [x, y, extent] in pieces {
+                    let mut size = p.size;
+                    size[n.look.mode.block()] = extent;
+                    join(&mut bounds, [x, y, x + size[0], y + size[1]]);
+                }
+                bounds
+            };
         }
         // What takes up room in a box that scrolls can be seen with the margins
         // around it, and with the padding of the box after that.
@@ -1306,15 +1370,20 @@ impl Flow {
                 }
                 continue;
             }
-            let own = [p.at[0], p.at[1], p.at[0] + p.size[0], p.at[1] + p.size[1]];
+            let fragmented = n.rare.as_ref().is_some_and(|r| r.column_slice.is_some());
+            let own = if fragmented {
+                let [l, t, r, b] = all[i as usize];
+                [p.at[0] + l, p.at[1] + t, p.at[0] + r, p.at[1] + b]
+            } else {
+                [p.at[0], p.at[1], p.at[0] + p.size[0], p.at[1] + p.size[1]]
+            };
             if !n.look.is_out() {
                 // Where it would be if it had not been moved.
-                let (x, y) = (p.at[0] - p.moved[0], p.at[1] - p.moved[1]);
                 let r = [
-                    x - p.margin[3],
-                    y - p.margin[0],
-                    x + p.size[0] + p.margin[1],
-                    y + p.size[1] + p.margin[2],
+                    own[0] - p.moved[0] - p.margin[3],
+                    own[1] - p.moved[1] - p.margin[0],
+                    own[2] - p.moved[0] + p.margin[1],
+                    own[3] - p.moved[1] + p.margin[2],
                 ];
                 if r[0] <= r[2] && r[1] <= r[3] {
                     fill(r);
@@ -1322,7 +1391,10 @@ impl Flow {
             }
             let r = all[i as usize];
             let shown = n.look.overflow;
-            let mut out = [0.0, 0.0, p.size[0], p.size[1]];
+            let mut out = match fragmented {
+                true => r,
+                false => [0.0, 0.0, p.size[0], p.size[1]],
+            };
             // A box without a size shows nothing itself, only what is in it.
             if out[2] <= 0.0 || out[3] <= 0.0 {
                 out = r;
@@ -1333,7 +1405,12 @@ impl Flow {
                     out[i + 2] = out[i + 2].max(r[i + 2]);
                 }
             }
-            if let Some(m) = turns(i).filter(|_| n.look.holds) {
+            // Each piece of a box in columns turns about its own middle, and not
+            // all of them about that of the whole. Only moving them all is the
+            // same for each.
+            let is_moved = |m: &[f32; 6]| m[..4] == [1.0, 0.0, 0.0, 1.0];
+            let turn = turns(i).filter(|m| !fragmented || is_moved(m));
+            if let Some(m) = turn.filter(|_| n.look.holds) {
                 out = turned_box(m, out);
             }
             let [x, y] = p.at;

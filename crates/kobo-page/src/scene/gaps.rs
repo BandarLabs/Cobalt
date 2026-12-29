@@ -59,11 +59,14 @@ impl Painter<'_, '_> {
             // Where a line is to meet the one that crosses it, it has to know
             // how wide that is.
             let other = &looks[usize::from(!is_row)];
+            let is_drawn = for_gaps(&other.styles, 1)
+                .first()
+                .is_some_and(|s| skin::line_style(s) != LineStyle::None);
             let other = for_gaps(&other.widths, 1)
                 .first()
+                .filter(|_| is_drawn)
                 .map_or(0.0, |w| read::px(w));
-            // Lists begin anew with each line of a flexible box, and most of
-            // these are as long.
+            // Most of these are as long as the one before.
             let mut lists: Option<(usize, [Vec<&str>; 3])> = None;
             for g in gaps.iter().filter(|g| g.is_row == is_row) {
                 let lists = match &mut lists {
@@ -89,7 +92,7 @@ impl Painter<'_, '_> {
                     r.at[1 - g.axis] += a.min(b);
                     r.size[1 - g.axis] = (b - a).abs();
                     if r.size[1 - g.axis] > 0.0 {
-                        self.gap_line(r, g.axis, style, color);
+                        self.gap_line_in(id, r, g.axis, style, color);
                     }
                 }
             }

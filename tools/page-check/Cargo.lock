@@ -867,6 +867,8 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "unicode-normalization",
+ "unicode-properties",
+ "unicode-segmentation",
 ]
 
 [[package]]

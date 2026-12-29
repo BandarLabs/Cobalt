@@ -64,6 +64,7 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
         }
         Change::Adopted(top, old) => {
             crate::css::sheets::left_behind(vm);
+            crate::custom::adopted(page(vm), *top);
             crate::image::adopted(vm, *top, *old)
         }
         Change::Children {
@@ -73,6 +74,7 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             next,
             ..
         } => {
+            crate::forms::placed_apart(page(vm), *target, added);
             crate::media::children_changed(vm, *target, added, removed);
             crate::forms::children_changed(page(vm), *target, added, removed);
             crate::image::children_changed(vm, *target, added, removed, *next)

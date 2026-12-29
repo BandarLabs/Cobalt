@@ -787,7 +787,7 @@ fn a_page_does_nothing_while_its_reader_types_and_goes_on_when_the_keyboard_goes
         page.expect("a page that runs").written()
     };
     reader.act("edit-address");
-    let was = reader.runner.app().address.text().len();
+    assert!(reader.runner.app().address.selection().is_some());
     let first = std::time::Instant::now();
     reader.act("kb.r0c0");
     reader.come();
@@ -795,7 +795,7 @@ fn a_page_does_nothing_while_its_reader_types_and_goes_on_when_the_keyboard_goes
     if first.elapsed() < std::time::Duration::from_secs(1) {
         assert!(says(&mut reader).contains("Not yet."));
     }
-    assert_eq!(reader.runner.app().address.text().len(), was + 2);
+    assert_eq!(reader.runner.app().address.text(), "qw");
     reader.act("back");
     assert!(!reader.runner.app().address.is_open());
     assert!(says(&mut reader).contains("It has come."));

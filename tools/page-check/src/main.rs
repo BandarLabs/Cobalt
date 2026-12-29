@@ -2,9 +2,12 @@
 //!
 //! ```text
 //! page-check wpt [--suite DIR] [--jobs N] [--time-limit SECONDS]
-//!                [--list-failures FILE] [--list-all FILE] [--server HOST:PORT] [--workers] [--https] PATH...
+//!                [--wpt-memory MIB] [--wpt-script-seconds N] [--report FILE] [--list-failures FILE] [--list-all FILE] [--server HOST:PORT] [--workers] [--https] PATH...
 //!                                         with --workers only what runs in one
-//! page-check show [--suite DIR] PATH      one test with every subtest
+//! page-check show [--suite DIR] [--wpt-memory MIB] [--wpt-script-seconds N] PATH      one test with every subtest
+//!   --wpt-script-seconds overrides the script watchdog up to --time-limit.
+//!   --wpt-memory runs a diagnostic with MIB each for scripts and page data
+//!   in each worker. Keep these results apart from the default reader budgets.
 //! page-check page [--width PIXELS] FILE   a page of your own: console and HTML
 //! page-check site [--html] [--first] [--eval CODE] [--most KB] [--keep DIR] URL...
 //!                                         live pages, as Browse would load them;
@@ -70,7 +73,11 @@ use std::time::Duration;
 pub struct Settings {
     pub suite: PathBuf,
     pub jobs: usize,
+    pub wpt_memory: Option<usize>,
+    pub wpt_script: Option<Duration>,
     pub limit: Duration,
+    /// One row per test URL, including passing files and incomplete runs.
+    pub report: Option<PathBuf>,
     pub failures: Option<PathBuf>,
     /// Where to write each test that was run, and whether all of it passed.
     pub all: Option<PathBuf>,
@@ -119,7 +126,10 @@ fn main() {
     let mut s = Settings {
         suite: PathBuf::from(std::env::var("WPT_SUITE").unwrap_or_else(|_| "wpt".into())),
         jobs: 4,
+        wpt_memory: None,
+        wpt_script: None,
         limit: Duration::from_secs(20),
+        report: None,
         failures: None,
         all: None,
         server: None,
@@ -152,8 +162,23 @@ fn main() {
         };
         match a.as_str() {
             "--suite" => s.suite = value().into(),
+            "--wpt-script-seconds" => match value().parse::<u64>() {
+                Ok(n @ 1..=3600) => s.wpt_script = Some(Duration::from_secs(n)),
+                _ => {
+                    eprintln!("--wpt-script-seconds needs a number from 1 to 3600");
+                    std::process::exit(2);
+                }
+            },
+            "--wpt-memory" => match value().parse::<usize>() {
+                Ok(mib @ 1..=1024) => s.wpt_memory = Some(mib),
+                _ => {
+                    eprintln!("--wpt-memory needs a number from 1 to 1024 MiB");
+                    std::process::exit(2);
+                }
+            },
             "--jobs" => s.jobs = value().parse().unwrap_or(1),
             "--time-limit" => s.limit = Duration::from_secs(value().parse().unwrap_or(20)),
+            "--report" => s.report = Some(value().into()),
             "--list-failures" => s.failures = Some(value().into()),
             "--list-all" => s.all = Some(value().into()),
             "--keep" => s.kept = Some(value().into()),
@@ -176,6 +201,26 @@ fn main() {
             "--levels" => s.levels = value().parse().unwrap_or(12_000),
             "--server" => s.server = Some(value()),
             _ => s.paths.push(a),
+        }
+    }
+    if s.wpt_memory.is_some() || s.wpt_script.is_some() {
+        if !matches!(command.as_str(), "wpt" | "show" | "worker") {
+            eprintln!("WPT budget overrides apply only to wpt and show");
+            std::process::exit(2);
+        }
+        if s.wpt_script.is_some_and(|n| n > s.limit) {
+            eprintln!("--wpt-script-seconds must not exceed --time-limit");
+            std::process::exit(2);
+        }
+        if command != "worker" {
+            if let Some(mib) = s.wpt_memory {
+                eprintln!(
+                    "Diagnostic WPT run with {mib} MiB each for scripts and page data per worker"
+                );
+            }
+            if let Some(n) = s.wpt_script {
+                eprintln!("Diagnostic WPT run with a {n:?} script watchdog");
+            }
         }
     }
     match command.as_str() {
