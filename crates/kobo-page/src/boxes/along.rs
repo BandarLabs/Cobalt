@@ -279,11 +279,13 @@ impl Room<'_> {
         share(t, self.env, self.size[1])
     }
     fn place(&self, w: &[String]) -> Option<P> {
+        let is_down = |t: &str| matches!(t, "top" | "bottom" | "y-start" | "y-end");
+        let is_across = |t: &str| matches!(t, "left" | "right" | "x-start" | "x-end");
         match w {
+            // These two may be said the other way round.
+            [y, x] if is_down(y) || is_across(x) => Some([self.x(&word(x))?, self.y(&word(y))?]),
             [x, y] => Some([self.x(&word(x))?, self.y(&word(y))?]),
-            [x] if matches!(&**x, "top" | "bottom") => {
-                Some([self.size[0] / 2.0, self.y(&word(x))?])
-            }
+            [x] if is_down(x) => Some([self.size[0] / 2.0, self.y(&word(x))?]),
             [x] => Some([self.x(&word(x))?, self.size[1] / 2.0]),
             // `right 10px bottom 20%`
             [a, x, b, y] => {
@@ -317,9 +319,9 @@ pub fn is_within(clip: &str, zoom: f64, env: &Env, own: &Around, margin: [f64; 4
     let (mut from, mut size) = ([0.0; 2], own.size);
     for w in words(clip) {
         match &*w {
-            "content-box" => area = Area::Content,
+            "content-box" | "fill-box" => area = Area::Content,
             "padding-box" => area = Area::Padding,
-            "border-box" | "fill-box" | "stroke-box" | "view-box" => {}
+            "border-box" | "stroke-box" | "view-box" => {}
             "margin-box" => {
                 from = [-margin[3], -margin[0]];
                 size[0] += margin[1] + margin[3];
@@ -698,88 +700,104 @@ pub fn ring(t: &str, size: P) -> Option<Vec<[f32; 2]>> {
 }
 /// `shape()`, whose steps are those of a path in words.
 fn steps(args: &str, room: &Room) -> Option<Outline> {
+    use std::fmt::Write;
     let mut d = String::new();
     // Where the last step ended, and where the part began.
+    let (mut now, mut begun) = ([0.0; 2], [0.0; 2]);
+    let plus = |a: P, b: P| [a[0] + b[0], a[1] + b[1]];
     for step in commas(args) {
         let all = words(step.trim());
         let all: &[String] = match all.first().map(|w| &**w) {
             Some("nonzero" | "evenodd") => &all[1..],
             _ => &all,
         };
-        let (what, rest) = all.split_first()?;
+        let Some((what, rest)) = all.split_first() else {
+            continue;
+        };
         if what == "close" {
             d.push('Z');
+            now = begun;
             continue;
         }
         if what == "from" {
-            let [x, y] = room.place(rest)?;
-            d += &format!("M{x} {y}");
+            begun = room.place(rest)?;
+            now = begun;
+            let _ = write!(d, "M{} {}", now[0], now[1]);
             continue;
         }
         let (how, rest) = rest.split_first()?;
-        let by = how == "by";
-        let sign = |c: char| if by { c.to_ascii_lowercase() } else { c };
+        let from = if how == "by" { now } else { [0.0; 2] };
         let word_at = ["with", "of"]
             .iter()
             .find_map(|w| rest.iter().position(|r| r == w));
         let (end, more) = rest.split_at(word_at.unwrap_or(rest.len()));
         let more = more.get(1..).unwrap_or(&[]);
-        match &**what {
-            "hline" => d += &format!("{}{}", sign('H'), room.x(&word(end.first()?))?),
-            "vline" => d += &format!("{}{}", sign('V'), room.y(&word(end.first()?))?),
-            _ => {
-                let [x, y] = room.place(end)?;
-                let points = {
-                    let (a, b) = split_at_word(more, "/");
-                    [Some(a), b].map(|p| p.filter(|p| !p.is_empty()))
-                };
-                // A control point is told from where the step is, unless it
-                // says otherwise, which is left out.
-                let mut control = String::new();
-                if what != "arc" {
-                    for p in points.into_iter().flatten() {
-                        let [x, y] = room.place(p)?;
-                        control += &format!("{x} {y} ");
-                    }
+        let end = match &**what {
+            "hline" => [from[0] + room.x(&word(end.first()?))?, now[1]],
+            "vline" => [now[0], from[1] + room.y(&word(end.first()?))?],
+            _ => plus(from, room.place(end)?),
+        };
+        // A control point is told from where the end is told from, unless it
+        // says otherwise.
+        let control = |w: &[String]| -> Option<P> {
+            let (at, of) = split_at_word(w, "from");
+            let from = match of.and_then(|w| w.first()).map(|w| &**w) {
+                Some("start") => now,
+                Some("end") => end,
+                Some("origin") => [0.0; 2],
+                _ => from,
+            };
+            Some(plus(from, room.place(at)?))
+        };
+        let mut held = String::new();
+        let letter = match &**what {
+            "move" => 'M',
+            "line" | "hline" | "vline" => 'L',
+            "curve" | "smooth" => {
+                let (a, b) = split_at_word(more, "/");
+                let mut many = 0;
+                for p in [Some(a), b].into_iter().flatten().filter(|p| !p.is_empty()) {
+                    let [x, y] = control(p)?;
+                    let _ = write!(held, "{x} {y} ");
+                    many += 1;
                 }
-                let many = points.iter().flatten().count();
-                let letter = match (&**what, many) {
-                    ("move", _) => 'M',
-                    ("line", _) => 'L',
-                    ("curve", 2) => 'C',
-                    ("curve", _) => 'Q',
-                    ("smooth", 0) => 'T',
-                    ("smooth", _) => 'S',
-                    ("arc", _) => {
-                        let round = more
-                            .iter()
-                            .take_while(|w| share(w, room.env, 1.0).is_some());
-                        let many = round.count();
-                        let round = &more[..many];
-                        let radii = match round {
-                            [r] => {
-                                let [w, h] = room.size;
-                                let across = w.hypot(h) / std::f64::consts::SQRT_2;
-                                [share(r, room.env, across)?; 2]
-                            }
-                            _ => round_of(round, room)?,
-                        };
-                        let has = |t: &str| more.iter().any(|w| w == t);
-                        let turned = split_at_word(more, "rotate").1;
-                        let turned = turned.and_then(|t| t.first()).map_or(0.0, |t| degrees(t));
-                        control = format!(
-                            "{} {} {turned} {} {} ",
-                            radii[0],
-                            radii[1],
-                            u8::from(has("large")),
-                            u8::from(has("cw"))
-                        );
-                        'A'
-                    }
-                    _ => return None,
-                };
-                d += &format!("{}{control}{x} {y}", sign(letter));
+                match (what == "curve", many) {
+                    (true, 2) => 'C',
+                    (true, _) => 'Q',
+                    (false, 0) => 'T',
+                    (false, _) => 'S',
+                }
             }
+            "arc" => {
+                let is_long = |w: &&String| share(w, room.env, 1.0).is_some();
+                let round = &more[..more.iter().take_while(is_long).count()];
+                let radii = match round {
+                    [r] => {
+                        let [w, h] = room.size;
+                        let across = w.hypot(h) / std::f64::consts::SQRT_2;
+                        [share(r, room.env, across)?; 2]
+                    }
+                    _ => round_of(round, room)?,
+                };
+                let has = |t: &str| more.iter().any(|w| w == t);
+                let turned = split_at_word(more, "rotate").1;
+                let turned = turned.and_then(|t| t.first()).map_or(0.0, |t| degrees(t));
+                let _ = write!(
+                    held,
+                    "{} {} {turned} {} {} ",
+                    radii[0],
+                    radii[1],
+                    u8::from(has("large")),
+                    u8::from(has("cw"))
+                );
+                'A'
+            }
+            _ => return None,
+        };
+        let _ = write!(d, "{letter}{held}{} {}", end[0], end[1]);
+        now = end;
+        if what == "move" {
+            begun = now;
         }
     }
     Some(Outline::of_path(&d))
@@ -819,6 +837,18 @@ mod tests {
         for wrong in ["", "L 1 2", "M 1", "M 1 2 A 1 2 3", "M 1 2 z 3", "M 1 2 é"] {
             assert_eq!(written_out(wrong), None, "{wrong}");
         }
+    }
+    #[test]
+    fn a_control_point_is_told_from_where_it_says() {
+        let bend = |from: &str| {
+            let t = format!("shape(from 10px 10px, curve by 40px 0px with 0px 20px {from}, close)");
+            let all = super::ring(&t, [100.0, 100.0]).unwrap_or_default();
+            all.iter().fold(0.0f32, |low, p| low.max(p[1]))
+        };
+        // Halfway between the ends and the point that bends it.
+        assert!((bend("") - 20.0).abs() < 0.5, "{}", bend(""));
+        assert!((bend("from end") - 20.0).abs() < 0.5);
+        assert!((bend("from origin") - 15.0).abs() < 0.5);
     }
     #[test]
     fn a_path_begins_at_the_corner_of_what_goes_along_it() {
