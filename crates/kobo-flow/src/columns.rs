@@ -725,7 +725,6 @@ impl Flow {
                 end: limit.map(|h| top + h),
                 fills,
                 is_last: last,
-                breaks_after: forced.last().is_some_and(|y| *y >= bottom - 0.01),
                 margins: &margins,
             };
             plan.sets(&split_in, &fit)

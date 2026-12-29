@@ -84,8 +84,6 @@ pub(super) struct Plan<'a> {
     pub fills: bool,
     /// Nothing comes after the last set.
     pub is_last: bool,
-    /// The last thing asks for a new column after it.
-    pub breaks_after: bool,
     /// Room at which a cut leaves nothing for the next column.
     pub margins: &'a [[f32; 2]],
 }
@@ -210,9 +208,11 @@ impl Plan<'_> {
                 out.starts.push(s);
                 out.breaks.push([s, c as f32 * self.step, at - s]);
             }
-            let is_full = starts.len() >= self.count;
             let mut long = used.min(high).min(left.unwrap_or(f32::INFINITY));
-            if goes_on {
+            // A row is as high as it is said to be, unless something that goes
+            // over all columns comes before its end.
+            let is_whole = goes_on || (is_end && self.is_last && self.grid.is_some());
+            if is_whole {
                 long = left.unwrap_or(long);
             }
             out.high = out.high.max(high.min(used.max(1.0)));
@@ -228,11 +228,7 @@ impl Plan<'_> {
                 is_over: false,
             });
             if !goes_on {
-                return match self.grid {
-                    // One more column was asked for, and that is in a new row.
-                    Some(g) if is_end && self.breaks_after && is_full => g.next(at),
-                    _ => at + long,
-                };
+                return at + long;
             }
             (from, follows) = (stop, true);
             y = self.grid.map_or(at + long, |g| g.next(at));
@@ -399,7 +395,6 @@ mod tests {
             end: None,
             fills: false,
             is_last: true,
-            breaks_after: false,
             margins: &[],
         };
         plan.sets(split, |[from, to], limit| {
@@ -443,10 +438,10 @@ mod tests {
                 [35.0, 45.0],
                 [45.0, 50.0],
                 [60.0, 80.0],
-                [90.0, 100.0]
+                [90.0, 110.0]
             ]
         );
-        assert_eq!(s.end, 100.0);
+        assert_eq!(s.end, 110.0);
     }
     #[test]
     fn what_goes_over_the_columns_does_not_begin_where_only_a_part_of_it_fits() {
