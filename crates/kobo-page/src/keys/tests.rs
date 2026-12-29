@@ -296,9 +296,11 @@ fn a_new_key_for_rsa_works_in_every_form() {
 /// On a slow machine it takes seconds, for which nothing else must stand still.
 #[test]
 fn the_page_goes_on_while_a_key_for_rsa_is_looked_for() {
+    // Now and then one is found at once, and there is nothing to go on beside.
     let script = "let ticks = 0; const t = setInterval(() => ++ticks, 1); \
+         for (let i = 0; i < 6 && ticks < 2; i++) { ticks = 0; \
          await s.generateKey({ name: 'RSA-PSS', hash: 'SHA-256', modulusLength: 2048, \
-         publicExponent: new Uint8Array([1, 0, 1]) }, false, ['sign']); clearInterval(t); say(ticks > 1)";
+         publicExponent: new Uint8Array([1, 0, 1]) }, false, ['sign']) } clearInterval(t); say(ticks > 1)";
     assert_eq!(told(script), "true");
 }
 
