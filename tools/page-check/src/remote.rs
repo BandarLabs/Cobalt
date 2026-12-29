@@ -299,7 +299,7 @@ impl Call {
                 give(part);
             }
         } else {
-            let mut left: Option<usize> = find("content-length").trim().parse().ok();
+            let mut left = length(head)?;
             let mut part = vec![0; 1 << 16];
             while left != Some(0) {
                 let most = left.unwrap_or(part.len()).min(part.len());
@@ -320,6 +320,21 @@ impl Call {
         }
         Ok(whole)
     }
+}
+/// How long an answer says that it is. A server that says it more than once has
+/// to mean the same each time, and what is no number counts for nothing.
+fn length(head: &Head) -> Result<Option<usize>, String> {
+    let own = { &head.headers }.iter();
+    let own = own.filter(|h| h.0.eq_ignore_ascii_case("content-length"));
+    let mut all = own.flat_map(|h| h.1.split(',')).map(str::trim);
+    let Some(first) = all.next() else {
+        return Ok(None);
+    };
+    if all.any(|other| other != first) {
+        return Err("two lengths for one answer".into());
+    }
+    let is_number = first.bytes().all(|b| b.is_ascii_digit());
+    Ok(first.parse().ok().filter(|_| is_number))
 }
 fn answer(head: &Head, body: Vec<u8>) -> Answer {
     Answer {

@@ -647,6 +647,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         });
     }
     crate::reader::open(vm, doc)?;
+    crate::frame::opened(vm, doc);
     Ok(c.this)
 }
 fn close(vm: &mut Vm, c: &Call) -> Res<Value> {

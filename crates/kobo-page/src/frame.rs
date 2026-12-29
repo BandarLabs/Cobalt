@@ -545,6 +545,17 @@ fn begin_empty(
     };
     frames(vm).of.insert(n, new);
 }
+/// A script begins the document of a frame anew. It is not the empty one that a
+/// frame has at first any more, so the next page there gets a window of its own.
+pub fn opened(vm: &mut Vm, doc: NodeId) {
+    let Some(n) = around(page(vm), doc) else {
+        return;
+    };
+    let f = frames(vm).of.get_mut(&n);
+    if let Some(f) = f.filter(|f| f.doc == doc) {
+        f.first = false;
+    }
+}
 /// What was below `top` left the page. That ends the windows of the frames
 /// there, in shadow trees too, even when it has come back since: it may stand
 /// in one of their own documents now, which would be a circle.

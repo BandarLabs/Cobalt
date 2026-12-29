@@ -224,6 +224,18 @@ fn tab(p: &mut LivePage) {
 }
 
 #[test]
+fn a_listener_of_a_page_that_has_gone_hears_nothing_more() {
+    let (mut p, _) = shown(Frames::All, "<iframe id=f></iframe>", "<p>");
+    let script = "heard = 0; const d = f.contentDocument; d.open();
+        d.write('<script>top.addEventListener(\"foo\", () => top.heard++)</' + 'script>');
+        const send = () => dispatchEvent(new Event('foo'));
+        send(); f.contentWindow.location = 'about:blank'; send(); heard";
+    assert_eq!(ask(&mut p, script), "2");
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "send(); heard"), "2");
+}
+
+#[test]
 fn without_windows_of_its_own_the_program_is_asked_to_go_there() {
     let (mut p, _) = shown(Frames::All, "", INNER);
     assert_eq!(ask(&mut p, "String(open('/other'))"), "null");
