@@ -113,7 +113,9 @@ impl Painter<'_, '_> {
         };
         let placed = position != Position::Static;
         let z = skin.z.filter(|_| placed || is_item);
-        let apart = skin.effects.is_some()
+        let in_lines = self.d.is_in_lines(id);
+        let effects = skin.effects.as_ref();
+        let apart = effects.is_some_and(|e| !(in_lines && e.is_only_moved()))
             || skin.isolated
             || !skin.mask.is_empty()
             || skin.stencil.is_some();

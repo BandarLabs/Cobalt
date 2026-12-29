@@ -180,6 +180,7 @@ const MOVING: &[&str] = &[
     "-webkit-text-security",
     "top",
     "transform",
+    "transform-box",
     "transform-origin",
     "transform-style",
     "translate",

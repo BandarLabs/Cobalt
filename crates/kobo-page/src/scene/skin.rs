@@ -305,11 +305,18 @@ pub struct Turned {
     pub seen_from: Option<(f32, [Size; 2])>,
     /// It is not seen from behind.
     pub no_back: bool,
+    /// A page has said that it will be moved, so it already has a plane of its
+    /// own among others in one space.
+    pub alone: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moves {
     pub origin: [Size; 2],
-    pub translate: Option<[Size; 2]>,
+    /// How far that place is in front of the page.
+    pub deep: f32,
+    /// Shares are of the box without its padding and its border.
+    pub by_content: bool,
+    pub translate: Option<[Size; 3]>,
     pub rotate: Rc<str>,
     pub scale: Rc<str>,
     pub transform: Rc<str>,
@@ -778,14 +785,19 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
         let mut c = Cur::new(&toks);
         let mut one = || read::read_size(&mut c).unwrap_or(Size::Sum(0.0, 0.5));
         let origin = [one(), one()];
+        let deep = read::read_size(&mut c).map_or(0.0, |s| s.of(0.0));
+        let which = own(vm, P::TransformBox);
+        let by_content = matches!(which.as_deref(), Some("content-box" | "fill-box"));
         let translate = translate.map(|t| {
             let toks = tokens(&t);
             let mut c = Cur::new(&toks);
             let mut one = || read::read_size(&mut c).unwrap_or(read::NONE);
-            [one(), one()]
+            [one(), one(), one()]
         });
         e.transform = Some(Rc::new(Moves {
             origin,
+            deep,
+            by_content,
             translate,
             rotate: rotate.unwrap_or(none.clone()),
             scale: scale.unwrap_or(none.clone()),
@@ -832,6 +844,14 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
             && (e.transform.is_some() || super::depth::is_kept(vm, k.0)),
         ..Turned::default()
     };
+    if e.transform.is_none() && set.has(id(P::WillChange)) {
+        let said = get(vm, k, P::WillChange);
+        let moves = |x: &str| {
+            let all = ["transform", "translate", "rotate", "scale", "perspective"];
+            all.contains(&x.trim())
+        };
+        t.alone = said.split(',').any(moves) && super::depth::is_kept(vm, k.0);
+    }
     if let Some(far) = own(vm, P::Perspective).and_then(|t| compute::pixels(&t)) {
         let origin = get(vm, k, P::PerspectiveOrigin);
         let toks = tokens(&origin);
@@ -1072,6 +1092,20 @@ fn around(n: &[Size]) -> Option<[Size; 4]> {
     })
 }
 
+impl Effects {
+    /// Whether it only says where a box goes, which means nothing for what
+    /// runs along lines.
+    pub fn is_only_moved(&self) -> bool {
+        self.opacity == 1.0
+            && self.filter.is_none()
+            && self.tint.is_none()
+            && self.blur == 0.0
+            && self.glass.is_none()
+            && self.shadow.is_none()
+            && self.cut.is_none()
+            && self.blend == Blend::Normal
+    }
+}
 impl Moves {
     /// The matrix about the corner of the page, for a border box there.
     pub fn matrix(&self, at: [f32; 2], size: [f32; 2]) -> Option<[f32; 6]> {
@@ -1092,8 +1126,8 @@ impl Moves {
             matrix::read(&in_pixels(t, size)).map(|m| m.0)
         };
         let mut m = matrix::ONE;
-        if let Some([x, y]) = &self.translate {
-            (m[12], m[13]) = (f64::from(x.of(w)), f64::from(y.of(h)));
+        if let Some([x, y, z]) = &self.translate {
+            m[12..15].copy_from_slice(&[x.of(w), y.of(h), z.of(0.0)].map(f64::from));
         }
         if &*self.rotate != "none" {
             if let Some(r) = one(&turned(&self.rotate)) {
@@ -1118,7 +1152,7 @@ impl Moves {
             m = matrix::times(&m, &t);
         }
         let o = [at[0] + self.origin[0].of(w), at[1] + self.origin[1].of(h)];
-        super::depth::about(o.map(f64::from), &m)
+        super::depth::about_in([o[0], o[1], self.deep].map(f64::from), &m)
     }
 }
 const STILL: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -1196,6 +1230,8 @@ mod tests {
     fn a_box_moved_by_half_of_itself_stays_in_the_middle() {
         let m = Moves {
             origin: [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)],
+            deep: 0.0,
+            by_content: false,
             translate: None,
             rotate: "none".into(),
             scale: "none".into(),
@@ -1209,6 +1245,8 @@ mod tests {
     fn a_box_grows_about_its_middle() {
         let m = Moves {
             origin: [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)],
+            deep: 0.0,
+            by_content: false,
             translate: None,
             rotate: "none".into(),
             scale: "2".into(),

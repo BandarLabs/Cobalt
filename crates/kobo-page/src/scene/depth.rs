@@ -142,7 +142,11 @@ impl Painter<'_, '_> {
     }
     /// All that moves a box, about the corner of the page.
     fn whole(&mut self, id: Id, moves: &Moves) -> M {
-        let r = self.frames(id).first().copied().unwrap_or_default().border;
+        let f = self.frames(id).first().copied().unwrap_or_default();
+        let r = match moves.by_content {
+            true => f.area(super::skin::Area::Content),
+            false => f.border,
+        };
         let along = if moves.is_along {
             self.d.along(id)
         } else {
@@ -156,9 +160,13 @@ impl Painter<'_, '_> {
 }
 /// A move about a place.
 pub fn about(at: [f64; 2], m: &M) -> M {
+    about_in([at[0], at[1], 0.0], m)
+}
+/// The same about a place that may be in front of the page.
+pub fn about_in(at: [f64; 3], m: &M) -> M {
     let (mut there, mut home) = (ONE, ONE);
-    (there[12], there[13]) = (at[0], at[1]);
-    (home[12], home[13]) = (-at[0], -at[1]);
+    there[12..15].copy_from_slice(&at);
+    home[12..15].copy_from_slice(&at.map(|x| -x));
     times(&times(&there, m), &home)
 }
 
