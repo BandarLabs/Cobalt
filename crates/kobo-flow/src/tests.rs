@@ -1064,6 +1064,37 @@ fn a_box_that_is_cut_by_the_order_of_the_text_has_two_pieces() {
 }
 
 #[test]
+fn a_block_that_says_so_turns_its_own_letters_around() {
+    let mut style = sized(300.0, 50.0);
+    style.mode.reversed = true;
+    style.bidi = Bidi::Override;
+    let mut p = Page::new(style);
+    let one = p.text(p.root, "ab");
+    let two = p.put(p.root, Kind::Break, along());
+    let three = p.text(p.root, "cd");
+    let got = seen(&mut p, &[one, two, three]);
+    let got: Vec<_> = got.iter().map(|g| (g.0, &*g.1, g.2)).collect();
+    // The paragraph after a break is turned around too.
+    assert_eq!(got, [(280.0, "ab", true), (280.0, "cd", true)]);
+}
+
+#[test]
+fn a_box_that_begins_at_its_right_has_that_edge_on_its_first_line() {
+    let mut p = Page::new(sized(300.0, 50.0));
+    let mut style = along();
+    style.mode.reversed = true;
+    style.margin[3] = Len::Px(30.0);
+    let span = p.add(p.root, style);
+    p.text(span, "ab");
+    p.put(span, Kind::Break, along());
+    p.text(span, "cd");
+    assert_eq!(
+        p.lines(span),
+        [[0.0, 0.0, 20.0, 10.0], [30.0, 10.0, 20.0, 10.0]]
+    );
+}
+
+#[test]
 fn a_share_of_a_grid_area_does_not_make_the_track_wider() {
     let mut p = Page::new(block());
     let grid = Style {

@@ -4,9 +4,7 @@ use crate::block::{shows_all, Ended, Run, Strut};
 use crate::ends::Limit;
 use crate::held::MARK;
 use crate::order::Levels;
-use crate::style::{
-    Baseline, Bidi, Breaks, Clear, Display, Justify, Stands, TextAlign, VerticalAlign,
-};
+use crate::style::{Baseline, Breaks, Clear, Display, Justify, Stands, TextAlign, VerticalAlign};
 use crate::text::{self, Kind as Piece_, Piece};
 use crate::{Ask, Edges, End, Flow, Fragment, Got, Id, Kind, Len, Room};
 use std::rc::Rc;
@@ -367,9 +365,7 @@ impl Flow {
             l => self.len(l, Some(run.line)).unwrap_or(0.0),
         };
         let mut line = Line {
-            levels: self
-                .levels(items, run.mode, owner.bidi == Bidi::Plaintext)
-                .map(Rc::new),
+            levels: self.levels(items, run.mode, owner.bidi).map(Rc::new),
             ..Line::default()
         };
         let mut chance: Option<Chance> = None;

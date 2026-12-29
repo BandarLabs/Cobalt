@@ -3,7 +3,7 @@
 //! and each line is put in order once it is known what stands on it.
 
 use crate::lines::{Item, Line, Part, What};
-use crate::style::{Bidi, Mode};
+use crate::style::{Bidi, Len, Mode};
 use crate::text::Kind;
 use crate::{Flow, Id};
 use unicode_bidi::{BidiInfo, Level};
@@ -68,9 +68,10 @@ fn marks(bidi: Bidi, leftward: bool) -> (&'static str, &'static str) {
 }
 
 impl Flow {
-    /// Nothing when all goes to the right, which is most of what there is. With
-    /// `by_text` the first letter that has a direction tells it for all.
-    pub(crate) fn levels(&mut self, items: &[Item], mode: Mode, by_text: bool) -> Option<Levels> {
+    /// Nothing when all goes to the right, which is most of what there is. The
+    /// box around it all may say that the first letter that has a direction
+    /// tells it for the rest, or that no letter has a say.
+    pub(crate) fn levels(&mut self, items: &[Item], mode: Mode, by: Bidi) -> Option<Levels> {
         let mut is_plain = !mode.reversed;
         for i in items {
             is_plain &= match i {
@@ -80,7 +81,15 @@ impl Flow {
                 },
                 Item::Open(id) => {
                     let look = &self.node(*id).look;
-                    look.bidi == Bidi::Normal || !look.mode.reversed
+                    // Its first edge is on the right even around letters that go
+                    // the usual way.
+                    let has_edges = || {
+                        let zero = |l: &Len| matches!(l, Len::Px(0.0));
+                        look.border != [0.0; 4]
+                            || !look.padding.iter().all(zero)
+                            || !look.margin.iter().all(zero)
+                    };
+                    !look.mode.reversed || look.bidi == Bidi::Normal && !has_edges()
                 }
                 _ => true,
             };
@@ -91,6 +100,12 @@ impl Flow {
         let mut text = String::new();
         let mut starts = Vec::with_capacity(items.len());
         let mut open: Vec<(&str, &str)> = Vec::new();
+        if matches!(by, Bidi::Override | Bidi::IsolateOverride) {
+            // It is set anew in each paragraph, like those of the boxes within.
+            let m = marks(Bidi::Override, mode.reversed);
+            text.push_str(m.0);
+            open.push(m);
+        }
         for i in items {
             starts.push(text.len() as u32);
             // Each paragraph begins anew, within the same boxes.
@@ -129,7 +144,7 @@ impl Flow {
             true => Level::rtl(),
             false => Level::ltr(),
         };
-        if by_text {
+        if by == Bidi::Plaintext {
             let info = BidiInfo::new(&text, None);
             let base = info.paragraphs.first().map_or(base, |p| p.level);
             let all = info.levels;

@@ -1119,6 +1119,12 @@ impl Style {
             collapse_borders: self.collapse_borders,
             clones: false,
             spacing: self.spacing,
+            // Lines that a block has beside other blocks are its own lines.
+            bidi: match (display, self.display) {
+                (Display::Block, Display::Inline) => Bidi::Normal,
+                (Display::Block, _) => self.bidi,
+                _ => Bidi::Normal,
+            },
             ..Style::default()
         }
     }
