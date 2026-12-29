@@ -650,6 +650,10 @@ impl Load {
             #[cfg(not(feature = "offline"))]
             site: self.farthest(),
             is_own_affair: true,
+            first: match self.urls.len() {
+                0 | 1 => String::new(),
+                _ => self.urls.first().map_or(String::new(), bare),
+            },
             ..Exchange::default()
         }
     }

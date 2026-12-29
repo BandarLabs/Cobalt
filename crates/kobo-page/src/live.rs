@@ -1018,12 +1018,20 @@ impl LivePage {
         let holds = p.options.early && p.scripts.sheets > 0;
         (is_seen || holds) && self.heard.is_none_or(|t| now >= t + LIES)
     }
+    /// Tells the windows of what they were not given.
+    fn tell_withheld(&mut self) {
+        let all = self.page().wire.borrow_mut().take_withheld();
+        for it in all {
+            crate::embedding::tell(&mut self.vm, it);
+        }
+    }
     fn arrive(&mut self, wait: Duration) -> bool {
         let wire = page(&mut self.vm).wire.clone();
         let got = wire.borrow_mut().poll(wait);
         if !matches!(&got, Some((_, Arrival::Head(_) | Arrival::Data(_)))) {
             self.heard = Some(self.now());
         }
+        self.tell_withheld();
         let early = wire.borrow_mut().take_news();
         let has_news = !early.is_empty();
         if has_news {
@@ -1045,6 +1053,7 @@ impl LivePage {
             wire.borrow_mut().over(id);
         }
         if workers::arrived(&mut self.vm, id, &what) {
+            self.tell_withheld();
             return true;
         }
         #[cfg(feature = "offline")]
