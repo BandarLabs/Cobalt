@@ -1166,7 +1166,7 @@ impl Broker {
                 }
                 return self.more();
             }
-            f.request.is_sent_on(status, &f.url, &next);
+            f.request.is_sent_on(&head, &f.url, &next);
             f.why = f.why.through(&f.url.href(), &f.request.method);
             f.url = next;
             return self.send(f);
