@@ -187,6 +187,13 @@ impl Mode {
     pub fn block(self) -> usize {
         usize::from(!self.vertical)
     }
+    /// Something for the direction of the lines, and something for the other.
+    pub fn of<T>(self, line: T, block: T) -> [T; 2] {
+        match self.vertical {
+            true => [block, line],
+            false => [line, block],
+        }
+    }
     /// Sides given as top, right, bottom, left as those before and after a
     /// block, and at the start and the end of a line.
     pub fn sides<T: Copy>(self, [top, right, bottom, left]: [T; 4]) -> Sides<T> {
@@ -249,6 +256,8 @@ pub enum VerticalAlign {
     Sub,
     Super,
     Middle,
+    /// The middle of it stands on the line.
+    MiddleOnLine,
     TextTop,
     TextBottom,
     Top,
@@ -273,6 +282,16 @@ impl Default for Space {
             wrap: true,
         }
     }
+}
+/// How strictly lines keep signs of Chinese and Japanese off their beginning.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Strict {
+    #[default]
+    Usual,
+    /// Small letters do not stand there either.
+    Yes,
+    /// Marks of repetition and others do, as in narrow columns.
+    No,
 }
 /// Where lines may break beside the usual places.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -381,18 +400,46 @@ impl Default for Font {
 pub enum AlignItems {
     Start,
     End,
+    /// The side at which the lines or the blocks in the item itself begin.
+    SelfStart,
+    SelfEnd,
+    /// Sides of the page, which only count along the way from one to the other.
+    Left,
+    Right,
     /// The side its line begins at, whichever that is.
     FlexStart,
     FlexEnd,
     Center,
     Baseline,
+    LastBaseline,
     Stretch,
+    /// As is usual for its kind, whatever the box around it says of all its
+    /// items.
+    Normal,
+}
+impl AlignItems {
+    /// What goes for an item of what it says itself and what is said of all of
+    /// them.
+    pub(crate) fn of(own: Option<Self>, all: Option<Self>) -> Option<Self> {
+        own.or(all).filter(|a| *a != AlignItems::Normal)
+    }
+    /// The same for one that has no others beside it which it could stand on a
+    /// line with.
+    pub(crate) fn alone(side: Option<Self>) -> Option<Self> {
+        side.map(|a| match a {
+            AlignItems::Baseline => AlignItems::Start,
+            AlignItems::LastBaseline => AlignItems::End,
+            a => a,
+        })
+    }
 }
 /// What is done with room that is left between and around things.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AlignContent {
     Start,
     End,
+    Left,
+    Right,
     FlexStart,
     FlexEnd,
     Center,
@@ -400,6 +447,20 @@ pub enum AlignContent {
     SpaceBetween,
     SpaceEvenly,
     SpaceAround,
+}
+/// Which of the ways to stand are `safe`: what is larger than its room begins
+/// where that does, and does not go out where nobody can scroll to. Along lines
+/// comes before across them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Safe {
+    pub items: [bool; 2],
+    pub own: [bool; 2],
+    pub content: [bool; 2],
+    /// Those that are said to go out wherever it takes them, for the item
+    /// itself and for its contents across lines. Where neither is said, some
+    /// boxes hold back.
+    pub own_unsafe: [bool; 2],
+    pub content_unsafe: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum FlexDirection {
@@ -500,9 +561,33 @@ pub enum Spot {
     SpanTo(Ident, u16),
 }
 
+/// How the items of a grid with lanes find their places.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Lanes {
+    /// The lanes are rows, and items follow each other along the columns.
+    pub rows: bool,
+    /// How much further in an item may stand than it has to, so that it comes
+    /// after the one before it. Nothing stands for any distance.
+    pub slack: Option<Len>,
+    /// Later items may go back to where there is room.
+    pub dense: bool,
+}
+
+/// Which of its lines counts for where a box stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Baseline {
+    /// The last one of a block, and the first one of anything else.
+    #[default]
+    Usual,
+    First,
+    Last,
+}
+
 /// What flexible boxes and grids ask for, about the box and what is in it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Tracks {
+    /// A grid that has tracks one way only.
+    pub lanes: Option<Lanes>,
     pub direction: FlexDirection,
     pub wrap: FlexWrap,
     pub grow: f32,
@@ -515,6 +600,7 @@ pub struct Tracks {
     pub justify_self: Option<AlignItems>,
     pub align_content: Option<AlignContent>,
     pub justify_content: Option<AlignContent>,
+    pub safe: Safe,
     pub rows: Template,
     pub columns: Template,
     pub auto_rows: Vec<Track>,
@@ -530,6 +616,7 @@ pub struct Tracks {
 impl Default for Tracks {
     fn default() -> Self {
         Tracks {
+            lanes: None,
             direction: FlexDirection::Row,
             wrap: FlexWrap::NoWrap,
             grow: 0.0,
@@ -542,6 +629,7 @@ impl Default for Tracks {
             justify_self: None,
             align_content: None,
             justify_content: None,
+            safe: Safe::default(),
             rows: Template::default(),
             columns: Template::default(),
             auto_rows: Vec::new(),
@@ -618,6 +706,7 @@ pub struct Style {
     /// So many lines are shown, and what comes after them is not.
     pub clamp: Option<u16>,
     pub breaks: Breaks,
+    pub strict: Strict,
     /// A word that is too long for a line may be cut anywhere. The second is
     /// for `anywhere`, which counts for the narrowest width too.
     pub cut_words: (bool, bool),
@@ -628,6 +717,9 @@ pub struct Style {
     pub marks: [f32; 2],
     pub vertical_align: VerticalAlign,
     pub collapse_borders: bool,
+    /// A row or a column that is put away: it still counts for how large the
+    /// others are, and then takes no room.
+    pub folded: bool,
     /// Each piece of a box that goes over several lines has all its sides.
     pub clones: bool,
     pub spacing: [f32; 2],
@@ -640,6 +732,8 @@ pub struct Style {
     pub around: Option<Rc<Around>>,
     /// It is not divided between columns.
     pub unbroken: bool,
+    /// A column ends before it, or after it, whatever there is room for.
+    pub parts: [bool; 2],
     /// So many lines of a paragraph are at least at the end of a column, and at
     /// the start of the next. 0 is for what is said around it, which is 2 if
     /// nothing is.
@@ -655,11 +749,15 @@ pub struct Style {
     pub instead: [f32; 2],
     /// What is in it is not laid out at all.
     pub skips_contents: bool,
+    /// What is in it is laid out, but nobody sees it.
+    pub unseen: bool,
     /// Something may be written in it, so there is room for a line even while
     /// nothing is.
     pub keeps_line: bool,
     /// Where something with a size of its own stands in a line.
     pub stands: Stands,
+    /// Which of the lines in it stands on the one it is in.
+    pub baseline: Baseline,
     /// Its first title stands on its upper border, as in a `fieldset`.
     pub framed: bool,
     /// It is such a title.
@@ -678,6 +776,10 @@ pub struct Around {
     /// nothing around it, from 0 to 3.
     pub within: usize,
     pub margin: f32,
+    /// How round the corners of a box are, from the upper left one on: across
+    /// and down, as shares of the box inside its border's outer edge or, of
+    /// one that is set in, as shares of that which it is set into.
+    pub round: Option<[[[f32; 2]; 2]; 4]>,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum AroundShape {
@@ -701,9 +803,62 @@ impl Around {
         let w = (whole[0] - inner[1] - inner[3]).max(0.0);
         let h = (whole[1] - inner[0] - inner[2]).max(0.0);
         let of = |l: &[f32; 2], whole: f32| l[0] + l[1] * whole;
+        let is_box = self.shape == AroundShape::Box;
         let square = |[t, r, b, l]: [f32; 4]| {
             let (r, b) = ((w - r).max(l), (h - b).max(t));
-            vec![[l, t], [r, t], [r, b], [l, b]]
+            let Some(round) = &self.round else {
+                return vec![[l, t], [r, t], [r, b], [l, b]];
+            };
+            let m = &edges[0];
+            let size = match is_box {
+                true => [whole[0] - m[1] - m[3], whole[1] - m[0] - m[2]],
+                false => [r - l, b - t],
+            };
+            let share = if is_box { size } else { [w, h] };
+            let mut radii = round.map(|c| [0, 1].map(|i| of(&c[i], share[i]).max(0.0)));
+            // Those that do not go beside each other all shrink alike.
+            let beside = [(0, 1, 0), (1, 2, 1), (2, 3, 0), (3, 0, 1)];
+            let fits = |(a, b, i): (usize, usize, usize)| {
+                size[i].max(0.0) / (radii[a][i] + radii[b][i]).max(size[i]).max(0.001)
+            };
+            let by = beside.map(fits).into_iter().fold(1.0, f32::min);
+            let sides = [[3, 0], [1, 0], [1, 2], [3, 2]];
+            for (r, sides) in radii.iter_mut().zip(sides) {
+                for i in 0..2 {
+                    r[i] *= by;
+                    if !is_box {
+                        continue;
+                    }
+                    let more = m[sides[i]];
+                    r[i] = match self.within {
+                        // Outside of a sharp corner stands a sharp one.
+                        0 if r[i] >= more => r[i] + more,
+                        0 => r[i] + more * (1.0 + (r[i] / more - 1.0).powi(3)),
+                        _ => {
+                            let less = edges[1..self.within.min(3)].iter();
+                            (r[i] - less.map(|e| e[sides[i]]).sum::<f32>()).max(0.0)
+                        }
+                    };
+                }
+            }
+            // So many parts of a corner look round to lines of text.
+            const PARTS: usize = 8;
+            let turns = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
+            let ends = [[l, t], [r, t], [r, b], [l, b]];
+            let mut out = Vec::with_capacity(4 * PARTS + 4);
+            for i in 0..4 {
+                for n in 0..=PARTS {
+                    let a = n as f32 / PARTS as f32 * std::f32::consts::FRAC_PI_2;
+                    let a = if i % 2 == 0 {
+                        a
+                    } else {
+                        std::f32::consts::FRAC_PI_2 - a
+                    };
+                    let from = [1.0 - a.cos(), 1.0 - a.sin()];
+                    out.push([0, 1].map(|k| ends[i][k] + turns[i][k] * radii[i][k] * from[k]));
+                }
+            }
+            out
         };
         let mut corners = match &self.shape {
             AroundShape::Box => square([0.0; 4]),
@@ -799,12 +954,14 @@ impl Default for Style {
             parting: None,
             clamp: None,
             breaks: Breaks::Usual,
+            strict: Strict::Usual,
             cut_words: (false, false),
             bidi: Bidi::Normal,
             justify: Justify::Usual,
             marks: [0.0; 2],
             vertical_align: VerticalAlign::Baseline,
             collapse_borders: false,
+            folded: false,
             clones: false,
             spacing: [0.0; 2],
             fixed_table: false,
@@ -812,6 +969,7 @@ impl Default for Style {
             columns: None,
             column_span_all: false,
             unbroken: false,
+            parts: [false; 2],
             kept: [0; 2],
             fills: false,
             around: None,
@@ -820,8 +978,10 @@ impl Default for Style {
             ignores_contents: [false; 2],
             instead: [0.0; 2],
             skips_contents: false,
+            unseen: false,
             keeps_line: false,
             stands: Stands::Edge,
+            baseline: Baseline::Usual,
             framed: false,
             title: false,
             soft: [false; 2],
@@ -883,6 +1043,7 @@ impl Style {
             ends: self.ends,
             parting: self.parting.clone(),
             breaks: self.breaks,
+            strict: self.strict,
             cut_words: self.cut_words,
             justify: self.justify,
             marks: self.marks,

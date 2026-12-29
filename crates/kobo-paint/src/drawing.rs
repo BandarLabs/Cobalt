@@ -41,6 +41,37 @@ enum Kind {
     Dash,
 }
 
+/// The pixels of a drawing that a script puts on a canvas, as large as this.
+/// `None` also where nobody here can paint drawings.
+pub fn pixels(svg: &str, size: [u32; 2]) -> Option<crate::scene::Image> {
+    #[cfg(feature = "drawings")]
+    {
+        let whole = crate::raster::Area {
+            left: 0,
+            top: 0,
+            right: size[0] as i32,
+            bottom: size[1] as i32,
+        };
+        let mut rgba = crate::pens::paint(&crate::pens::read(svg)?, size, whole)?;
+        // They come multiplied with how much they cover.
+        for p in rgba.chunks_exact_mut(4) {
+            let a = u32::from(p[3]);
+            if a != 0 && a != 255 {
+                for c in &mut p[..3] {
+                    *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+        let rgba = rgba.into();
+        Some(crate::scene::Image { size, rgba })
+    }
+    #[cfg(not(feature = "drawings"))]
+    {
+        let _ = (svg, size);
+        None
+    }
+}
+
 /// The same drawing without addresses that lead out of it. Whoever paints it
 /// has no way to a file either; this is a second lock on the same door.
 fn alone(svg: &str) -> Cow<'_, str> {
@@ -275,6 +306,16 @@ fn in_text(svg: &str, r: Range<usize>, kind: Kind, f: Tell<'_>) {
 mod tests {
     use super::tame;
 
+    #[cfg(feature = "drawings")]
+    #[test]
+    fn a_drawing_is_stretched_to_the_size_a_script_wants() {
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>
+            <rect width='5' height='10' fill='#f00' fill-opacity='.5'/></svg>";
+        let i = super::pixels(svg, [40, 10]).expect("it can be read");
+        let at = |x: usize| <[u8; 4]>::try_from(&i.rgba[x * 4..x * 4 + 4]).unwrap();
+        assert_eq!(at(18), [255, 0, 0, 128]);
+        assert_eq!(at(22), [0; 4]);
+    }
     #[test]
     fn addresses_that_lead_out_of_a_drawing_are_left_out() {
         for (from, to) in [

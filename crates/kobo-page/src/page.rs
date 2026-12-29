@@ -70,6 +70,9 @@ pub struct Page {
     /// Whom to ask whether the program can wait for a layout no longer, while
     /// it does.
     pub(crate) over: Option<crate::boxes::Over>,
+    /// The version of the tree, the states and the size of the window for which
+    /// the styles are known to be up to date; see [`crate::css::matching::fresh`].
+    pub(crate) styled: Option<(u64, u64, u32, u32)>,
     /// The document the running window shows. This and what else belongs to a
     /// window is that of the running realm; see [`crate::windows`].
     pub document: Option<NodeId>,
@@ -117,6 +120,10 @@ pub struct Page {
     pub settled: bool,
     /// `DOMContentLoaded` has been sent.
     pub content_told: bool,
+    /// A drawing has had something in it that moves by itself. Every event and
+    /// every question for a style asks this, and on most pages it is all that
+    /// they ask of [`crate::svg::moves`].
+    pub has_moves: bool,
     /// Lines written to the console, for whoever wants to look.
     pub console: Vec<String>,
     /// Nodes that native code still needs though no script holds them. Whoever
@@ -261,6 +268,7 @@ impl Page {
             beside: options.beside,
             memo: Default::default(),
             over: None,
+            styled: None,
             document: None,
             global: vm.global,
             origin: Origin::Opaque(0),
@@ -287,6 +295,7 @@ impl Page {
             ready_state: "loading",
             settled: false,
             content_told: false,
+            has_moves: false,
             console: Vec::new(),
             held: Vec::new(),
             holders: Vec::new(),

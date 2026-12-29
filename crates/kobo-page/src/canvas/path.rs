@@ -86,8 +86,11 @@ impl Trace {
         let whole = if left { from - to } else { to - from };
         let sweep = if whole >= TAU {
             TAU
+        } else if whole < 0.0 {
+            // Against its way, whole turns bring it around once.
+            TAU - (-whole) % TAU
         } else {
-            whole.rem_euclid(TAU)
+            whole
         };
         let sweep = if left { -sweep } else { sweep };
         let (sin, cos) = turn.sin_cos();
@@ -139,6 +142,7 @@ impl Trace {
     }
     /// A rectangle with these corners, from the top left one clockwise.
     fn round_rect(&mut self, m: &M, [x, y, w, h]: [f64; 4], mut r: [[f64; 2]; 4]) {
+        let backwards = (w < 0.0) != (h < 0.0);
         // Drawn backwards, its corners are where they would be on the page.
         if w < 0.0 {
             r = [r[1], r[0], r[3], r[2]];
@@ -157,16 +161,24 @@ impl Trace {
         let r = r.map(|c| c.map(|x| x * less));
         let (left, top) = (x.min(x + w), y.min(y + h));
         let (right, bottom) = (left + wide, top + high);
-        let corners = [
+        let mut corners = [
+            (left + r[0][0], top + r[0][1], r[0], 2.0),
             (right - r[1][0], top + r[1][1], r[1], 3.0),
             (right - r[2][0], bottom - r[2][1], r[2], 0.0),
             (left + r[3][0], bottom - r[3][1], r[3], 1.0),
-            (left + r[0][0], top + r[0][1], r[0], 2.0),
         ];
-        self.go(m, left + r[0][0], top);
-        for (cx, cy, [rx, ry], quarter) in corners {
-            let from = quarter * FRAC_PI_2;
-            self.ellipse(m, [cx, cy, rx, ry, 0.0, from, from + FRAC_PI_2], false);
+        if backwards {
+            corners.reverse();
+        }
+        for (i, (cx, cy, [rx, ry], quarter)) in corners.into_iter().enumerate() {
+            let mut ends = [quarter * FRAC_PI_2, (quarter + 1.0) * FRAC_PI_2];
+            if backwards {
+                ends.reverse();
+            }
+            if i == 0 {
+                self.go(m, cx + rx * ends[0].cos(), cy + ry * ends[0].sin());
+            }
+            self.ellipse(m, [cx, cy, rx, ry, 0.0, ends[0], ends[1]], backwards);
         }
         self.0.close();
         self.go(m, x, y);
@@ -262,7 +274,6 @@ fn corners(vm: &mut Vm, c: &Call) -> Res<Option<[[f64; 2]; 4]>> {
         return Err(vm.range_error("A rectangle has one to four radii."));
     }
     let mut all = Vec::new();
-    let mut good = true;
     for v in list {
         let r = if v.is_object() {
             let [x, y, ..] = matrix::point_from_dict(vm, v)?;
@@ -270,7 +281,9 @@ fn corners(vm: &mut Vm, c: &Call) -> Res<Option<[[f64; 2]; 4]>> {
         } else {
             [vm.to_number(v)?; 2]
         };
-        good &= r.iter().all(|x| x.is_finite());
+        if !r.iter().all(|x| x.is_finite()) {
+            return Ok(None);
+        }
         if r.iter().any(|x| *x < 0.0) {
             return Err(vm.range_error("A radius is not less than 0."));
         }
@@ -282,7 +295,7 @@ fn corners(vm: &mut Vm, c: &Call) -> Res<Option<[[f64; 2]; 4]>> {
         3 => all[[0, 1, 2, 1][i]],
         _ => all[i],
     };
-    Ok(good.then(|| std::array::from_fn(of)))
+    Ok(Some(std::array::from_fn(of)))
 }
 pub fn close(t: &mut Trace) {
     t.close();

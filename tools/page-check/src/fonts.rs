@@ -4,11 +4,16 @@
 
 use kobo_flow::style::Font;
 use kobo_flow::{Average, Fonts, Metrics};
+use kobo_paint::FontBook;
+use std::rc::Rc;
 
 #[derive(Debug)]
 pub struct Squares {
     /// Dots of the screen to a pixel, which letters are rounded to.
     pub scale: f32,
+    /// Where text asks for the files of the fonts that a page brings along. It
+    /// measures the same with them.
+    pub book: Option<Rc<FontBook>>,
 }
 fn is_squares(font: &Font) -> bool {
     let first = font.family.split(',').next().unwrap_or_default();
@@ -31,6 +36,9 @@ impl Fonts for Squares {
         is_squares(font).then_some([0.8, 1.0, 0.8])
     }
     fn width(&self, font: &Font, text: &str) -> f32 {
+        if let Some(book) = self.book.as_ref().filter(|b| b.has_rules()) {
+            book.width(font, text);
+        }
         if !is_squares(font) {
             return Average.width(font, text);
         }

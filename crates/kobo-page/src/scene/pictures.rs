@@ -17,8 +17,9 @@ use crate::picture_size::{look, Look};
 use crate::url::Url;
 use kobo_dom::NodeId;
 use kobo_js::Vm;
-use kobo_paint::scene::{Image, Item, Loose, Scene, Source};
+use kobo_paint::scene::{Color, Image, Item, Loose, Scene, Source};
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -306,7 +307,7 @@ fn read(file: &[u8]) -> Option<Art> {
     let text = file.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(file);
     let first = text.iter().find(|b| !b.is_ascii_whitespace());
     let drawing = |size, ratio| Art::Drawing {
-        svg: crate::script::decode(file, None).into(),
+        svg: in_old_words(&crate::script::decode(file, None)).into(),
         size,
         ratio,
     };
@@ -326,6 +327,56 @@ fn read(file: &[u8]) -> Option<Art> {
             (shaped && h > 0).then(|| w as f32 / h as f32),
         ),
     })
+}
+/// Ways to write a color that who paints drawings does not know.
+const NEWER: [&str; 8] = [
+    "color",
+    "color-mix",
+    "hwb",
+    "lab",
+    "lch",
+    "light-dark",
+    "oklab",
+    "oklch",
+];
+/// A drawing with all its colors in words that have been known for long. Else
+/// everything in one of the others would be black, and programs that people
+/// draw with write each color in both ways.
+fn in_old_words(svg: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut kept = 0;
+    for (open, _) in svg.match_indices('(') {
+        let before = &svg[..open];
+        let is_part = |c: char| c.is_ascii_alphabetic() || c == '-';
+        let from = before.trim_end_matches(is_part).len();
+        let name = &before[from..];
+        let is_value = before[..from].trim_end().ends_with([':', '"', '\'']);
+        if from < kept || !is_value || !NEWER.iter().any(|n| name.eq_ignore_ascii_case(n)) {
+            continue;
+        }
+        let mut deep = 0;
+        // No color is as long as that.
+        let end = svg.bytes().enumerate().skip(open).take(300).find(|(_, b)| {
+            deep += i32::from(*b == b'(') - i32::from(*b == b')');
+            deep == 0
+        });
+        let Some(end) = end.map(|e| e.0 + 1) else {
+            continue;
+        };
+        if let Some(Color([r, g, b, a])) = super::read::color(&svg[from..end]) {
+            out.push_str(&svg[kept..from]);
+            out.push_str(&match a {
+                255 => format!("#{r:02x}{g:02x}{b:02x}"),
+                _ => format!("rgba({r}, {g}, {b}, {:.3})", f32::from(a) / 255.0),
+            });
+            kept = end;
+        }
+    }
+    if kept == 0 {
+        return svg.into();
+    }
+    out.push_str(&svg[kept..]);
+    out.into()
 }
 impl Pictures {
     /// Makes room for so many bytes of files. For one that is waited for on
@@ -984,9 +1035,15 @@ pub fn whole(vm: &mut Vm, address: &str) -> Option<String> {
     )?;
     say("image/png", &kobo_paint::canvas::file(&image)?)
 }
+/// Whether it is a drawing, which can be painted as large as it is needed.
+pub fn is_drawing(vm: &mut Vm, address: &str) -> bool {
+    matches!(Of(vm).art(address), Some(Art::Drawing { .. }))
+}
 /// The pixels of a picture that a script draws somewhere.
 pub fn drawn(vm: &mut Vm, address: &str, need: [u32; 2]) -> Option<Image> {
-    Of(vm).art(address)?;
+    if let Art::Drawing { svg, .. } = Of(vm).art(address)? {
+        return kobo_paint::drawing::pixels(&svg, need);
+    }
     let p = pictures(vm);
     // A script may ask for the colors.
     let image = p.pixels(address, need, true);
@@ -1531,6 +1588,26 @@ mod tests {
             "<svg xmlns='x' width='5' height='5'></svg>",
         ] {
             assert_eq!(of(whole), whole);
+        }
+    }
+    #[test]
+    fn colors_in_newer_words_are_told_in_older_ones_to_who_paints_a_drawing() {
+        let of = |t: &str| in_old_words(t).into_owned();
+        assert_eq!(
+            of("<rect style='fill:#baac9a;fill: color(display-p3 .7306 .6758 .6028);x:1'/>"),
+            "<rect style='fill:#baac9a;fill: #bdac97;x:1'/>"
+        );
+        assert_eq!(
+            of("<a fill=\"hwb(120 0% 0%)\" stroke='oklch(1 0 0 / 40%)'>"),
+            "<a fill=\"#00ff00\" stroke='rgba(255, 255, 255, 0.400)'>"
+        );
+        // Neither words that are read nor what is no color.
+        for same in [
+            "<text>lab(1 2 3)</text>",
+            "<a style='fill:lab(oops)'>",
+            "a:color(",
+        ] {
+            assert_eq!(of(same), same);
         }
     }
     #[test]

@@ -780,3 +780,121 @@ fn thousands_of_nearly_empty_layers_do_not_repaint_the_whole_screen() {
         assert!(over < 2.0 * budget, "{over}");
     }
 }
+
+/// As [`turned`] says it, with nothing left out.
+fn turned_one_by_one<const N: usize>(
+    from: &Surface<N>,
+    m: &[f32; 6],
+    lean: Option<&Lean>,
+    within: &Area,
+) -> Surface<N> {
+    let mut out = Surface::clear(*within);
+    let Some(back) = opposite(m) else { return out };
+    let alpha = from.alpha.as_deref().unwrap_or_default();
+    let count = within.width();
+    for y in within.top..within.bottom {
+        for x in within.left..within.right {
+            let p = through(&back, [x as f32 + 0.5, y as f32 + 0.5]);
+            let p = match lean {
+                Some(l) => match l.back(p) {
+                    Some(p) => p,
+                    None => continue,
+                },
+                None => p,
+            };
+            let (px, py) = (p[0] - 0.5, p[1] - 0.5);
+            let (left, top) = (px.floor(), py.floor());
+            // A quarter turn meets the pixels as they are.
+            let near = |v: f32| {
+                if v < 0.002 {
+                    0.0
+                } else if v > 0.998 {
+                    1.0
+                } else {
+                    v
+                }
+            };
+            let (fx, fy) = (near(px - left), near(py - top));
+            let mut color = [0.0; N];
+            let mut through = 0.0;
+            for (dx, dy, part) in [
+                (0, 0, (1.0 - fx) * (1.0 - fy)),
+                (1, 0, fx * (1.0 - fy)),
+                (0, 1, (1.0 - fx) * fy),
+                (1, 1, fx * fy),
+            ] {
+                let (sx, sy) = (whole(left) + dx, whole(top) + dy);
+                let a = &from.area;
+                if part == 0.0 || sx < a.left || sx >= a.right || sy < a.top || sy >= a.bottom {
+                    continue;
+                }
+                let at = from.at(sx, sy);
+                through += part * alpha.get(at).map_or(255.0, |&a| f32::from(a));
+                for (c, &v) in color.iter_mut().zip(&from.color[at]) {
+                    *c += part * f32::from(v);
+                }
+            }
+            let at = (y - within.top) as usize * count + (x - within.left) as usize;
+            out.color[at] = color.map(|c| (c + 0.5) as u8);
+            if let Some(a) = &mut out.alpha {
+                a[at] = (through + 0.5) as u8;
+            }
+        }
+    }
+    out
+}
+#[test]
+fn a_layer_is_turned_as_if_each_pixel_were_looked_for_by_itself() {
+    let area = Area::new(3, 5, 43, 31);
+    let mut seed = 5u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as u8
+    };
+    let mut ring = Surface::<3>::clear(area);
+    let mut full = Surface::<3>::clear(area);
+    let mut opaque = Surface::<3>::clear(area);
+    opaque.alpha = None;
+    for i in 0..ring.color.len() {
+        let color = [next(), next(), next()];
+        (full.color[i], opaque.color[i]) = (color, color);
+        let (x, y) = ((i % 40) as i32 - 20, (i / 40) as i32 - 13);
+        if (80..140).contains(&(x * x + y * y)) {
+            ring.color[i] = color;
+        }
+        for s in [&mut ring, &mut full] {
+            let is_there = s.color[i] != [0; 3];
+            if let (Some(a), true) = (&mut s.alpha, is_there) {
+                a[i] = 200;
+            }
+        }
+    }
+    let mut ways = vec![
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        [0.0, 1.0, -1.0, 0.0, 60.0, 0.0],
+        [-1.0, 0.0, 0.0, -1.0, 50.0, 50.0],
+        [0.01, 0.0, 0.0, 3.0, 20.0, 0.0],
+        [2.5, 0.0, 1.5, 0.4, -9.0, 7.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ];
+    for i in 0..24 {
+        let (sin, cos) = (i as f32 * 0.27).sin_cos();
+        ways.push([cos, sin, -sin, cos, 25.0 - i as f32, 22.0]);
+    }
+    let all = [
+        Area::new(-30, -30, 90, 90),
+        Area::new(10, 12, 20, 13),
+        Area::new(200, 200, 210, 210),
+    ];
+    for m in &ways {
+        for within in &all {
+            for from in [&ring, &full, &opaque] {
+                let (a, b) = (
+                    turned(from, m, None, within),
+                    turned_one_by_one(from, m, None, within),
+                );
+                assert!(a.color == b.color && a.alpha == b.alpha, "{m:?}");
+            }
+        }
+    }
+}

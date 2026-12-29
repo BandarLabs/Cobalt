@@ -7,6 +7,7 @@ use super::grammar::{resolve_math, rewrite};
 use super::props;
 use super::value::{self as v, number, Env};
 use crate::page::page;
+use kobo_dom::ns;
 use kobo_dom::token::{write_string, Token};
 use kobo_js::Vm;
 use std::rc::Rc;
@@ -69,6 +70,18 @@ fn zoomed(t: &str, by: f64) -> String {
         },
         _ => None,
     })
+}
+/// What a script is told of a value: as if nothing were zoomed.
+pub fn unzoomed(name: &str, t: &str, by: f64) -> String {
+    let Some((m, is_flat)) = super::matrix::read(t).filter(|_| name == "transform") else {
+        return zoomed(t, 1.0 / by);
+    };
+    let mut m = m;
+    m[12..15].iter_mut().for_each(|x| *x /= by);
+    for i in [3, 7, 11] {
+        m[i] *= by;
+    }
+    super::matrix::write(&m, is_flat)
 }
 /// A length with percentages of a whole, in pixels.
 pub fn share(t: &str, env: &Env, whole: f64) -> Option<f64> {
@@ -206,8 +219,8 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         "font-weight" => return number(b.weight),
         "line-height" => {
             return match v::single(&resolve_math(t, &b.env)) {
-                Some((n, u)) if u.is_empty() => number(n * b.env.em) + "px",
-                _ => line_height(t, &b.env).map_or(t.into(), |n| number(n) + "px"),
+                Some((n, u)) if u.is_empty() => number(n.max(0.0) * b.env.em) + "px",
+                _ => line_height(t, &b.env).map_or(t.into(), |n| number(n.max(0.0)) + "px"),
             };
         }
         "math-depth" => return b.depth.to_string(),
@@ -260,6 +273,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             };
         }
         "word-spacing" if t == "normal" => return "0px".into(),
+        "letter-spacing" if matches!(t, "0px" | "0") => return "normal".into(),
         "font-stretch" => {
             let known = [
                 ("ultra-condensed", "50%"),
@@ -278,16 +292,47 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         }
         "min-width" | "min-height" | "min-block-size" | "min-inline-size" if t == "auto" => {
             // Only what is laid out by a flexible box or a grid keeps it.
-            let up = above(vm, k).map(|u| given_word(vm, u, "display"));
-            let keeps = up.is_some_and(|d| d.ends_with("flex") || d.ends_with("grid"));
+            let mut up = above(vm, k);
+            let mut display = up.map(|u| given_word(vm, u, "display"));
+            while display.as_deref() == Some("contents") {
+                up = up.and_then(|u| above(vm, u));
+                display = up.map(|u| given_word(vm, u, "display"));
+            }
+            let keeps = display.is_some_and(|d| has_items(&d));
             let keeps =
                 (keeps || &*sibling(vm, k, "aspect-ratio") != "auto") && cascade::is_shown(vm, k.0);
             return if keeps { "auto" } else { "0px" }.into();
+        }
+        // The short words for them all.
+        "contain" => {
+            return match t {
+                "layout style paint" => "content",
+                "size layout style paint" => "strict",
+                t => t,
+            }
+            .into()
         }
         "transform" if t != "none" => {
             let t = resolve_math(t, &b.env);
             return super::matrix::of(&t).unwrap_or(t);
         }
+        "zoom" => {
+            let t = resolve_math(t, &b.env);
+            return number(match v::single(&t) {
+                Some((n, u)) => n.max(0.0) / if u == "%" { 100.0 } else { 1.0 },
+                None => 1.0,
+            });
+        }
+        "scale" if t != "none" => {
+            let t = resolve_math(t, &b.env);
+            let one = |w: &String| match v::single(w) {
+                Some((n, u)) if u == "%" => number(n / 100.0),
+                _ => w.clone(),
+            };
+            let all: Vec<String> = super::decl::words(&t).iter().map(one).collect();
+            return all.join(" ");
+        }
+        "rotate" if t != "none" => return super::shorter::turn(&resolve_math(t, &b.env)),
         _ => {}
     }
     if name.ends_with("-width")
@@ -298,21 +343,40 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     {
         let style = format!("{}style", &name[..name.len() - "width".len()]);
         let style = sibling(vm, k, &style);
-        if matches!(&*style, "none" | "hidden") && !name.starts_with("outline") {
+        if matches!(&*style, "none" | "hidden") && name.starts_with("border-") {
             return "0px".into();
         }
-        let t = match t {
-            "thin" => "1px",
-            "medium" => "3px",
-            "thick" => "5px",
-            t => t,
+        // These are no lengths that `zoom` has been at yet.
+        let word = match t {
+            "thin" => 1.0,
+            "medium" => 3.0,
+            "thick" => 5.0,
+            t => {
+                let wide = resolve_math(t, &b.env);
+                // Only what was worked out can be less than nothing.
+                return match wide.starts_with('-') {
+                    true => "0px".into(),
+                    false => wide,
+                };
+            }
         };
-        return resolve_math(t, &b.env);
+        return number(word * b.zoom) + "px";
     }
+    let given = t;
     let t = if t.bytes().any(|c| c.is_ascii_digit()) || t.contains("calc(") {
         resolve_math(t, &b.env)
     } else {
         t.to_string()
+    };
+    // Only what was worked out can be less than a property may be.
+    let is_low = t.contains('-') && given.contains('(') && !t.contains("calc(");
+    let t = match is_low && never_below_nothing(name) {
+        true => rewrite(&t, |c| match c.next()? {
+            Token::Dimension(n, unit) if n.value < 0.0 => Some(format!("0{unit}")),
+            Token::Percent(n) if n.value < 0.0 => Some("0%".into()),
+            _ => None,
+        }),
+        false => t,
     };
     let t = if long.colored() {
         colors(&t, &around)
@@ -325,19 +389,13 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     }
     // What goes without saying is not said.
     let t = match name {
-        "background-image" | "mask-image" | "border-image-source" => t
-            .replace("linear-gradient(to bottom, ", "linear-gradient(")
-            .replace(
-                "radial-gradient(ellipse farthest-corner at ",
-                "radial-gradient(at ",
-            )
-            .replace(
-                "radial-gradient(ellipse farthest-corner, ",
-                "radial-gradient(",
-            ),
-        _ => t,
+        "filter" | "backdrop-filter" => return super::shorter::filters(&t, true),
+        _ => super::shorter::pictures(&t, true),
     };
     match name {
+        "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
+            super::decl::grid_line(t)
+        }
         "offset-anchor" | "offset-position" if t == "auto" || t == "normal" => t,
         "offset-anchor" | "offset-position" => places(&t, name),
         "offset-rotate" => match t.strip_prefix("reverse") {
@@ -356,6 +414,13 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         | "-webkit-mask-position-x"
         | "-webkit-mask-position-y"
         | "mask-position" => places(&t, name),
+        // Lines and shapes of drawings say plain numbers for pixels.
+        "stroke-dashoffset" => as_length(&t, false),
+        "stroke-width" | "r" | "rx" | "ry" | "perspective" => as_length(&t, true),
+        "stroke-dasharray" => {
+            let all: Vec<String> = t.split(", ").map(|d| as_length(d, true)).collect();
+            all.join(", ")
+        }
         "opacity"
         | "flood-opacity"
         | "stop-opacity"
@@ -366,6 +431,21 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             None => t,
         },
         _ => t,
+    }
+}
+/// Whether all lengths in a property are the sizes of something.
+fn never_below_nothing(name: &str) -> bool {
+    let g = props::grammar_of(name).unwrap_or_default();
+    let sizes = ["<lp+>", "<length+>", "<size>", "<max-size>", "<track-size>"];
+    sizes.iter().any(|s| g.contains(s)) && !["<lp>", "<length>"].iter().any(|s| g.contains(s))
+}
+/// A plain number as pixels. `is_size` is for what cannot be below nothing.
+fn as_length(t: &str, is_size: bool) -> String {
+    let least = if is_size { 0.0 } else { f64::NEG_INFINITY };
+    match v::single(t) {
+        Some((n, u)) if u.is_empty() => number(n.max(least)) + "px",
+        Some((n, u)) if n < least => number(least) + &u,
+        _ => t.into(),
     }
 }
 /// A word as it was given, without what it comes to because of another one.
@@ -382,21 +462,34 @@ fn shape(t: &str, env: &Env) -> String {
         let args = args.strip_suffix(')').unwrap_or(args);
         let words = super::decl::words(args);
         match name {
-            "ray" | "circle" | "ellipse" => match words.iter().position(|w| w == "at") {
-                Some(i) => {
-                    let at = places(&words[i + 1..].join(" "), "object-position");
-                    let before = words[..=i].join(" ");
-                    format!("{name}({before} {at})")
+            "ray" | "circle" | "ellipse" => {
+                let place = words.iter().position(|w| w == "at");
+                let (size, place) = words.split_at(place.unwrap_or(words.len()));
+                // No circle is smaller than a dot.
+                let is_ray = name == "ray";
+                let size = size.iter().map(|w| match v::single(w) {
+                    Some((n, u)) if n < 0.0 && !is_ray => number(0.0) + &u,
+                    _ => w.clone(),
+                });
+                let mut all: Vec<String> = size.collect();
+                if let [at, place @ ..] = place {
+                    all.push(at.clone());
+                    all.push(places(&place.join(" "), "object-position"));
                 }
-                None => w,
-            },
+                format!("{name}({})", all.join(" "))
+            }
             "xywh" | "rect" => {
                 let end = words.iter().position(|w| w == "round");
                 let (box_, round) = words.split_at(end.unwrap_or(words.len()));
                 let [a, b, c, d] = box_ else { return w };
                 let from_far = |t: &str| match t {
                     "auto" => "0%".into(),
+                    "0px" => "100%".into(),
                     t => resolve_math(&format!("calc(100% - ({t}))"), env),
+                };
+                let sum = |a: &String, b: &String| match (&**a, &**b) {
+                    ("0px", x) | (x, "0px") => x.to_string(),
+                    _ => format!("{a} + {b}"),
                 };
                 let near = |t: &str| match t {
                     "auto" => "0%".to_string(),
@@ -406,8 +499,8 @@ fn shape(t: &str, env: &Env) -> String {
                     "rect" => [near(a), from_far(b), from_far(c), near(d)],
                     _ => [
                         b.clone(),
-                        from_far(&format!("{a} + {c}")),
-                        from_far(&format!("{b} + {d}")),
+                        from_far(&sum(a, c)),
+                        from_far(&sum(b, d)),
                         a.clone(),
                     ],
                 };
@@ -418,13 +511,42 @@ fn shape(t: &str, env: &Env) -> String {
                 }
                 format!("inset({args})")
             }
+            "shape" => {
+                let steps = super::decl::commas(args).into_iter();
+                let steps: Vec<String> = steps.map(|s| points(&super::decl::words(s))).collect();
+                format!("shape({})", steps.join(", "))
+            }
             _ => w,
         }
     });
     all.collect::<Vec<_>>().join(" ")
 }
+/// A step of a `shape()` with percentages for the names of places.
+fn points(words: &[String]) -> String {
+    let is_named = |w: &String| {
+        let sides = ["left", "right", "top", "bottom", "center"];
+        sides.contains(&&**w) || w.starts_with("x-") || w.starts_with("y-")
+    };
+    let is_line = words.first().is_some_and(|w| w == "hline" || w == "vline");
+    let name = if is_line { "-x" } else { "object-position" };
+    // A place goes from one of these words to the next.
+    let is_between = |w: &String| ["from", "to", "by", "with", "/", "of", "rotate"].contains(&&**w);
+    let mut out: Vec<String> = Vec::new();
+    for part in words.split_inclusive(is_between) {
+        let (place, end) = match part.split_last() {
+            Some((w, before)) if is_between(w) => (before, Some(w)),
+            _ => (part, None),
+        };
+        match place.iter().any(is_named) {
+            true => out.push(places(&place.join(" "), name)),
+            false => out.extend(place.iter().cloned()),
+        }
+        out.extend(end.cloned());
+    }
+    out.join(" ")
+}
 /// Words for places as percentages.
-fn places(t: &str, name: &str) -> String {
+pub fn places(t: &str, name: &str) -> String {
     // One of the two sides on its own, or both.
     let is_one = name.ends_with("-x") || name.ends_with("-y");
     let one = |w: &str| match w {
@@ -463,9 +585,47 @@ fn places(t: &str, name: &str) -> String {
         .collect();
     out.join(", ")
 }
+/// Whether what is in such a box is laid out as its items.
+fn has_items(display: &str) -> bool {
+    let all = ["flex", "grid", "grid-lanes"];
+    all.contains(&display.strip_prefix("inline-").unwrap_or(display))
+}
 /// Boxes that float, are placed by hand or stand in a flexible box or a grid
 /// are blocks, and so is the outermost.
 fn display(vm: &mut Vm, k: Key, t: &str) -> String {
+    if k.1 == 0 && cascade::is_form_in_table(&page(vm).dom, k.0) {
+        return "none".into();
+    }
+    if k.1 != 0 {
+        // Lines and letters are parts of a text, whatever a page calls them.
+        let which = cascade::pseudo_name(vm, k.1);
+        let floats = |vm: &mut Vm| &*sibling(vm, k, "float") != "none";
+        match which.as_deref().map(|w| &*w.name) {
+            Some("first-line") => return "inline".into(),
+            Some("first-letter") if floats(vm) => return "block".into(),
+            Some("first-letter") => return "inline".into(),
+            _ => {}
+        }
+    }
+    let is_math = |vm: &mut Vm| {
+        let e = page(vm).dom.element(k.0);
+        k.1 == 0 && e.is_some_and(|e| e.name.ns == ns!(mathml))
+    };
+    let t = match t {
+        // Elsewhere it is a word like `flow`.
+        "math" | "inline math" if !is_math(vm) => "inline",
+        "block math" if !is_math(vm) => "block",
+        "-webkit-box" | "-webkit-inline-box"
+            if &*given_word(vm, k, "-webkit-box-orient") == "vertical"
+                && &*given_word(vm, k, "line-clamp") != "none" =>
+        {
+            match t {
+                "-webkit-box" => "flow-root",
+                _ => "inline-block",
+            }
+        }
+        t => t,
+    };
     if matches!(t, "none" | "contents") {
         // Those that have a layer of their own have a box for it as well.
         let is_apart =
@@ -488,7 +648,7 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
             up = above(vm, u);
             continue;
         }
-        block = d.ends_with("flex") || d.ends_with("grid");
+        block = has_items(&d);
         break;
     }
     if !block {
@@ -513,6 +673,7 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         "inline-table" => "table".into(),
         "inline-flex" => "flex".into(),
         "inline-grid" => "grid".into(),
+        "inline-grid-lanes" => "grid-lanes".into(),
         "-webkit-inline-box" => "-webkit-box".into(),
         "ruby" => "block ruby".into(),
         "math" => "block math".into(),
@@ -522,6 +683,27 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
 /// What a value taken over from outside comes to, which for a few is not the
 /// same.
 pub fn inherited(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>) -> Rc<str> {
+    let mut outer = outer;
+    let Some(up) = above(vm, k) else {
+        return outer;
+    };
+    let is_colored = props::long(p).colored() && props::long(p).name != "color";
+    if is_colored {
+        // The color of the text is taken over as those words, and is that of
+        // this element then.
+        let b = cascade::base(vm, k);
+        if cascade::base(vm, up).color != b.color {
+            let given = cascade::given(vm, k, p);
+            if given.contains("currentcolor") {
+                return value(vm, k, p, &given, "", &b).into();
+            }
+        }
+    }
+    // Lengths as if there were no zoom are what is taken over.
+    let (own, around) = (cascade::zoom(vm, k), cascade::zoom(vm, up));
+    if own != around {
+        outer = zoomed(&outer, own / around).into();
+    }
     match props::long(p).name {
         "display" => display(vm, k, &outer).into(),
         "font-size" | "color" | "font-weight" => outer,

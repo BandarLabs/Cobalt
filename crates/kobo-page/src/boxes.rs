@@ -16,11 +16,14 @@ pub mod lists;
 pub mod look;
 pub mod numerals;
 pub mod query;
+pub mod remembered;
 pub mod scroll;
+pub mod shapes;
 pub mod sizes;
 pub mod snap;
 pub mod steps;
 pub mod stick;
+pub mod unseen;
 
 use crate::css::cascade;
 use crate::css::containers;
@@ -112,6 +115,8 @@ pub struct Boxes {
     /// Those that come to rest only at certain things, and at what each does.
     snaps: HashSet<NodeId>,
     rests: HashMap<NodeId, snap::Rests>,
+    /// One of them that a wheel moves just now.
+    turn: Option<snap::Turn>,
     /// The elements that lie over the page.
     top: Vec<NodeId>,
     /// Texts put before and after elements that hold counters, with their
@@ -187,6 +192,7 @@ impl Part for Boxes {
         self.snaps.retain(|n| !gone(*n));
         self.rests.retain(|n, _| !gone(*n));
         self.rests.values_mut().for_each(|r| r.forget(&gone));
+        self.turn.take_if(|t| gone(t.holder));
         let docs: Vec<NodeId> = self.docs.keys().copied().filter(|d| gone(*d)).collect();
         for d in docs {
             self.drop_doc(d);
@@ -275,9 +281,10 @@ impl Boxes {
         [x as f32, y as f32]
     }
     /// How large a document is, its window included.
-    pub fn whole(&mut self, doc: NodeId) -> Option<[f32; 2]> {
-        let f = &mut self.docs.get_mut(&doc)?.flow;
-        let ([w, h], [vw, vh]) = (f.page_reach(), f.view());
+    pub fn whole(&self, doc: NodeId) -> Option<[f32; 2]> {
+        let d = self.docs.get(&doc)?;
+        let reach = d.flow.page_reach(&|i| self.turned(d, i));
+        let ([w, h], [vw, vh]) = (reach, d.flow.view());
         Some([w.max(vw), h.max(vh)])
     }
     fn rec(&self, n: NodeId) -> Option<&Rec> {
@@ -958,14 +965,14 @@ impl Work<'_> {
         }
         let id = root.and_then(|r| self.b.rec(r)).and_then(|r| r.id);
         let dot = 1.0 / page(self.vm).options.scale.max(0.1) as f32;
-        let old = page(self.vm)
-            .dom
-            .document(doc)
-            .is_some_and(|d| d.quirks != kobo_dom::Quirks::No);
+        let quirks = page(self.vm).dom.document(doc).map(|d| d.quirks);
+        let old = quirks.is_some_and(|q| q != kobo_dom::Quirks::No);
         if let Some(d) = self.b.docs.get_mut(&doc) {
             // Lines are as high as what is on them, also where a page is read
             // as in old times only in part.
             d.flow.set_old(old);
+            d.flow
+                .set_reaching(quirks == Some(kobo_dom::Quirks::Quirks));
             d.flow.set_dot(dot);
             d.flow.set_root(id);
         }
@@ -1267,7 +1274,9 @@ impl Work<'_> {
             .filter(|_| dress.shows == Shows::Box);
         let deep = containers::meet(vm, n, kind) || deep;
         let display = Some(dress.look.display);
-        let nowhere = outer.is_some_and(|o| is_in_columns(&o, display));
+        let nowhere = outer.is_some_and(|o| is_in_columns(&o, display))
+            // What a page opens over itself is not seen where it is left out.
+            || trade == Trade::Top && unseen::is_left_out(page(vm), n);
         if dress.shows == Shows::None || nowhere {
             self.b.docs.insert(doc, d);
             self.drop_all(n);
@@ -1901,7 +1910,14 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
         "select" if crate::choice::is_list(&p.dom, n) => Trade::List,
         "select" => Trade::Field,
         "fieldset" => Trade::Fieldset,
-        "legend" => Trade::Legend,
+        // Elsewhere it is a block like any other.
+        "legend"
+            if p.dom
+                .parent(n)
+                .is_some_and(|u| p.dom.is_html(u, &local_name!("fieldset"))) =>
+        {
+            Trade::Legend
+        }
         "audio" | "canvas" | "embed" | "iframe" | "img" | "meter" | "progress" | "textarea"
         | "video" => Trade::Thing,
         "br" | "wbr" => Trade::LineEnd,

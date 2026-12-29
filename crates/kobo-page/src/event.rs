@@ -704,6 +704,9 @@ pub fn heard(vm: &mut Vm, kind: Atom) {
     if text.starts_with(['a', 't', 'w']) {
         let text = text.to_string();
         crate::css::motion::listened(vm, &text);
+    } else if text.ends_with("Event") {
+        let text = text.to_string();
+        crate::svg::moves::listened(vm, &text);
     }
 }
 fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -1023,7 +1026,8 @@ pub fn dispatch_shown(vm: &mut Vm, target: Target, shown: Target, e: Obj) -> Res
     }
     let keep = page(vm).held.len();
     let nodes: Vec<NodeId> = path.iter().filter_map(|s| s.at.node()).collect();
-    page(vm).held.extend(nodes);
+    page(vm).held.extend_from_slice(&nodes);
+    crate::svg::moves::happened(vm, e, &nodes);
     let j = begin(vm, target, e, path, keep);
     travel(vm, ours, j)
 }
@@ -1301,7 +1305,7 @@ fn run_listeners(
 /// Whether the window that something belongs to is still shown. What is in a
 /// page that has gone hears of nothing any more.
 fn is_on(vm: &mut Vm, o: Obj) -> bool {
-    if crate::frame::windows(page(vm)).len() < 2 && vm.realm_of(o) == windows::MAIN {
+    if !crate::frame::has_windows(page(vm)) && vm.realm_of(o) == windows::MAIN {
         return true;
     }
     let doc = conv::as_node(vm, o.into()).map(|n| page(vm).dom.node(n).doc);

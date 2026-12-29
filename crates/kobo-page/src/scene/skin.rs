@@ -197,6 +197,8 @@ pub enum Cut {
     /// Radii and the middle, or how far to the nearest side.
     Ellipse([Option<Size>; 2], [Size; 2], bool),
     Polygon(Vec<[Size; 2]>),
+    /// A `path()` or a `shape()` as it was written.
+    Line(Box<str>),
 }
 /// How far the parts of a border picture reach into the box.
 #[derive(Clone, Debug, PartialEq)]
@@ -737,15 +739,7 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
         let mut one = || read::read_size(&mut c).unwrap_or(Size::Sum(0.0, 0.5));
         t.seen_from = Some((far as f32, [one(), one()]));
     }
-    // What is painted as one is flat, whatever it says.
-    t.keeps = own(vm, P::TransformStyle).is_some_and(|t| &*t == "preserve-3d")
-        && e.opacity == 1.0
-        && e.filter.is_none()
-        && e.blur == 0.0
-        && e.shadow.is_none()
-        && e.cut.is_none()
-        && e.blend == Blend::Normal
-        && own(vm, P::OverflowX).is_none_or(|t| &*t == "visible");
+    t.keeps = own(vm, P::TransformStyle).is_some() && super::depth::keeps_space(vm, k);
     e.turned = (t != Turned::default()).then_some(t);
     let plain = e.opacity == 1.0
         && e.turned.is_none()
@@ -830,7 +824,11 @@ pub(super) fn filter(t: &str) -> Filters {
     }
 }
 /// What lines go around at the side of a float, from `shape-outside`.
-pub fn around_of(t: &str, margin: f32) -> Option<kobo_flow::style::Around> {
+pub fn around_of(
+    t: &str,
+    margin: f32,
+    corners: &mut dyn FnMut() -> [String; 4],
+) -> Option<kobo_flow::style::Around> {
     use kobo_flow::style::{Around, AroundShape};
     if t == "none" || t.contains("url(") || t.contains("gradient(") {
         return None;
@@ -849,12 +847,33 @@ pub fn around_of(t: &str, margin: f32) -> Option<kobo_flow::style::Around> {
         Size::Sum(a, b) => [*a, *b],
         _ => [0.0; 2],
     };
+    let mut round = None;
     let shape = match cut(&t[from..]) {
         None if t.contains('(') => return None,
-        None => AroundShape::Box,
-        Some(Cut::Inset(s, _)) => AroundShape::Inset([0, 1, 2, 3].map(|i| one(&s[i]))),
+        None => {
+            let all = corners().map(|t| {
+                let toks = tokens(&t);
+                let mut c = Cur::new(&toks);
+                let across = read::read_size(&mut c).unwrap_or(read::NONE);
+                let down = read::read_size(&mut c).unwrap_or(across.clone());
+                [one(&across), one(&down)]
+            });
+            round = Some(all);
+            AroundShape::Box
+        }
+        Some(Cut::Inset(s, r)) => {
+            round = Some(r.map(|r| [one(&r[0]), one(&r[1])]));
+            AroundShape::Inset([0, 1, 2, 3].map(|i| one(&s[i])))
+        }
         Some(Cut::Polygon(p)) => {
             AroundShape::Polygon(p.iter().map(|[x, y]| [one(x), one(y)]).collect())
+        }
+        // One that hangs on the size of the box is not followed.
+        Some(Cut::Line(t)) if t.contains('%') => return None,
+        Some(Cut::Line(t)) => {
+            let line = crate::boxes::along::ring(&t, [0.0; 2])?;
+            let one = |[x, y]: [f32; 2]| [[x, 0.0], [y, 0.0]];
+            AroundShape::Polygon(line.into_iter().map(one).collect())
         }
         Some(Cut::Ellipse(r, at, circle)) => {
             let r = [0, 1].map(|i| r[i].as_ref().map(one));
@@ -865,6 +884,7 @@ pub fn around_of(t: &str, margin: f32) -> Option<kobo_flow::style::Around> {
         shape,
         within,
         margin,
+        round: round.filter(|r| *r != [[[0.0; 2]; 2]; 4]),
     })
 }
 fn cut(t: &str) -> Option<Cut> {
@@ -959,6 +979,7 @@ fn cut(t: &str) -> Option<Cut> {
             }
             Some(Cut::Polygon(all))
         }
+        "path" | "shape" => Some(Cut::Line(t.into())),
         _ => None,
     }
 }

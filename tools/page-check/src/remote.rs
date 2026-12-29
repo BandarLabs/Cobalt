@@ -128,7 +128,7 @@ impl Call {
                     self.tell(Arrival::Head(head));
                     return Ok(());
                 }
-                r.is_sent_on(head.status, &url, &next);
+                r.is_sent_on(&head, &url, &next);
                 why = why.through(&url.href(), &r.method);
                 url = next;
                 continue;

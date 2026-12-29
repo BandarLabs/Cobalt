@@ -34,7 +34,7 @@ impl Size {
     }
 }
 /// Lengths are in pixels by the time they are read here.
-fn plain() -> Env {
+pub(crate) fn plain() -> Env {
     Env {
         em: 16.0,
         rem: 16.0,

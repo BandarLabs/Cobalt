@@ -775,6 +775,7 @@ fn lines_go_along_the_edge_of_a_shape_at_the_side() {
         ]),
         within: 0,
         margin: 0.0,
+        round: None,
     }));
     p.add(p.root, s.clone());
     let t = p.text(p.root, "aaaaa bbbbb ccccc");
@@ -791,6 +792,7 @@ fn a_shape_higher_than_any_page_is_passed_in_a_few_steps() {
         shape: AroundShape::Box,
         within: 0,
         margin: 0.0,
+        round: None,
     }));
     p.add(p.root, tall);
     // Neither this nor the word has room beside it.
@@ -812,8 +814,8 @@ fn how_far_the_contents_reach_leaves_out_what_is_cut_off() {
     let list = p.add(p.root, s);
     p.add(list, sized(30.0, 500.0));
     p.at(list);
-    assert_eq!(p.flow.reach(list), [0.0, 0.0, 30.0, 500.0]);
-    assert_eq!(p.flow.page_reach(), [100.0, 20.0]);
+    assert_eq!(p.flow.reach(list, &|_| None), [0.0, 0.0, 30.0, 500.0]);
+    assert_eq!(p.flow.page_reach(&|_| None), [100.0, 20.0]);
 }
 
 #[test]
@@ -835,7 +837,7 @@ fn tables_that_stand_by_themselves_in_each_other_reach_as_far_as_the_last() {
     }
     p.add(at, sized(10.0, 10.0));
     p.at(at);
-    assert_eq!(p.flow.page_reach(), [130.0, 70.0]);
+    assert_eq!(p.flow.page_reach(&|_| None), [130.0, 70.0]);
 }
 
 #[test]
@@ -882,6 +884,7 @@ fn fields_stand_on_the_line_with_their_text_and_tick_boxes_with_their_edge() {
         let natural = Natural {
             size: [Some(10.0), Some(high)],
             ratio: None,
+            is_field: false,
         };
         let line = p.text(p.root, "a");
         let f = p.put(p.root, Kind::Replaced(natural), field(stands));
@@ -1049,6 +1052,7 @@ fn a_share_of_a_grid_area_does_not_make_the_track_wider() {
     let natural = Natural {
         size: [Some(300.0), Some(150.0)],
         ratio: Some(2.0),
+        is_field: false,
     };
     let picture = Style {
         max: [Len::Part(1.0), Len::Auto],
@@ -1317,6 +1321,7 @@ fn a_drawing_with_a_shape_and_no_size_is_as_wide_as_its_row() {
     let shape = Kind::Replaced(Natural {
         size: [None; 2],
         ratio: Some(2.0),
+        is_field: false,
     });
     let mut p = Page::new(block());
     let row = Style {
@@ -1565,6 +1570,7 @@ fn a_picture_that_is_called_a_part_of_a_table_is_not_wrapped_without_an_end() {
             let picture = Kind::Replaced(crate::Natural {
                 size: [Some(20.0), Some(10.0)],
                 ratio: None,
+                is_field: false,
             });
             let style = Style {
                 display: called,
@@ -1655,6 +1661,7 @@ fn a_picture_held_to_its_contents_keeps_its_shape() {
         let kind = Kind::Replaced(crate::Natural {
             size: [Some(80.0), Some(40.0)],
             ratio: Some(2.0),
+            is_field: false,
         });
         let mut s = block();
         change(&mut s);

@@ -120,16 +120,20 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         .iter()
         .find(|h| h.0.eq_ignore_ascii_case("content-type"))
         .map(|h| h.1.clone());
+    let book = std::rc::Rc::new(kobo_paint::FontBook::new());
     let options = Options {
         width: 800,
         height: 600,
         frame: Duration::from_millis(16),
         slice: s.slice,
         headers,
-        fonts: Some(std::rc::Rc::new(crate::fonts::Squares { scale: 1.0 })),
+        fonts: Some(std::rc::Rc::new(crate::fonts::Squares {
+            scale: 1.0,
+            book: Some(book.clone()),
+        })),
         // What is drawn on a canvas has the letters of real fonts, and those
         // that a page brings along are fetched.
-        book: Some(std::rc::Rc::new(kobo_paint::FontBook::new())),
+        book: Some(book),
         zone_data: crate::zones::data,
         frames: kobo_page::live::Frames::All,
         popups: true,
@@ -573,7 +577,10 @@ pub fn page(s: &Settings) {
                 width: s.width,
                 height: s.height,
                 scale: 2.0,
-                fonts: Some(std::rc::Rc::new(crate::fonts::Squares { scale: 2.0 })),
+                fonts: Some(std::rc::Rc::new(crate::fonts::Squares {
+                    scale: 2.0,
+                    book: None,
+                })),
                 ..Options::default()
             },
             Box::new(files),

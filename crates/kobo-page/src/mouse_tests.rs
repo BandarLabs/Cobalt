@@ -217,6 +217,34 @@ fn the_wheel_moves_what_is_around_a_box_at_its_end_unless_that_keeps_it_there() 
     assert_eq!(rest("overscroll-behavior-x: none"), "30");
 }
 #[test]
+fn a_wheel_moves_a_box_as_it_turns_and_the_box_comes_to_rest_when_it_stands_still() {
+    let mut p = page_of(
+        "<style>#s { height: 100px; overflow: auto; scroll-snap-type: y mandatory }
+         p { margin: 0; height: 100px; scroll-snap-align: start }</style>
+         <div id=s><p>1</p><p>2</p><p>3</p><p>4</p><p>5</p></div>",
+    );
+    let mut turns = |by: f64, times: usize| {
+        for _ in 0..times {
+            p.act(|vm| {
+                let n = crate::geometry::hit(vm, None, (5.0, 10.0)).expect("a box");
+                crate::boxes::scroll::by_wheel(vm, n, (0.0, by));
+                Ok(())
+            });
+            // Pages change while they are scrolled.
+            say(&mut p, "s.lastChild.textContent += '.', s.scrollHeight");
+        }
+        let on_the_way = say(&mut p, "s.scrollTop");
+        p.run(Duration::from_millis(250));
+        (on_the_way, say(&mut p, "s.scrollTop"))
+    };
+    let seen = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(turns(30.0, 7), seen("210", "200"));
+    // A little is enough to go on to the next.
+    assert_eq!(turns(10.0, 2), seen("220", "300"));
+    assert_eq!(turns(-10.0, 2), seen("280", "200"));
+    assert_eq!(turns(-30.0, 9), seen("0", "0"));
+}
+#[test]
 fn the_click_of_a_label_says_what_made_it() {
     let mut p = page_of(
         "<label style='display:block'>text<input type=checkbox id=c style='display:none'>\

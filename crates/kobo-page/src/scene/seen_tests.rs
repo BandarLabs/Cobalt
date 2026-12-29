@@ -502,6 +502,34 @@ fn a_line_that_does_not_grow_with_its_drawing_is_as_wide_as_it_says() {
 }
 
 #[test]
+fn a_drawing_that_shows_what_reaches_past_its_box_is_painted_with_room_for_it() {
+    let line = |style: &str| {
+        let html = format!(
+            "<svg style='position:absolute;left:50px;top:50px;{style}' width=40 height=40>\
+             <path d='M0 0L40 40' stroke='#000' stroke-width=8 /></svg>"
+        );
+        let s = page_of(&html).scene().expect("a page");
+        let found = s.items.iter().find_map(|i| match i {
+            Item::Drawing { svg, to, .. } => Some((svg.to_string(), *to)),
+            _ => None,
+        });
+        found.expect("a drawing")
+    };
+    let (svg, to) = line("");
+    assert_eq!((to.at, to.size), ([50.0; 2], [40.0; 2]));
+    assert_eq!(svg.matches("<svg").count(), 1, "{svg}");
+    // The place on the screen is the same, and there is more around it.
+    let (svg, to) = line("overflow:visible");
+    let room = 50.0 - to.at[0];
+    assert!((4.0..60.0).contains(&room), "{room}");
+    assert_eq!((to.at, to.size), ([50.0 - room; 2], [40.0 + 2.0 * room; 2]));
+    assert!(
+        svg.contains(&format!("<svg x=\"{room}\" y=\"{room}\"")),
+        "{svg}"
+    );
+}
+
+#[test]
 fn a_filter_of_the_page_changes_colors_and_edges() {
     let of = |filter: &str| {
         Seen::of(&format!(

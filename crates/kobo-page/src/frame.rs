@@ -418,6 +418,11 @@ pub fn windows(p: &Page) -> Vec<RealmId> {
     all[1..].sort_unstable();
     all
 }
+/// Whether there is any but the page's own.
+pub fn has_windows(p: &Page) -> bool {
+    p.part_ref::<Frames>()
+        .is_some_and(|f| f.of.values().any(|f| f.realm.is_some()))
+}
 /// Whether a window is still shown, so that its tasks may run.
 pub fn is_live(p: &Page, r: RealmId) -> bool {
     r == MAIN || frame_at(p, r).is_some() || crate::workers::is_live(p, r)
