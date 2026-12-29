@@ -327,6 +327,25 @@ fn a_last_word_that_is_drawn_near_stays_beside_the_one_before_it() {
     );
 }
 #[test]
+fn old_words_for_a_row_of_boxes_mean_nothing_in_a_new_one() {
+    let html = "<div style='display: -webkit-box; display: flex; -webkit-box-pack: justify;
+        -webkit-box-align: end; height: 50px'><b style='-webkit-box-flex: 1'>a</b><i>b</i></div>
+        <div style='display: -webkit-box; -webkit-box-pack: end; width: 100px'><u>c</u></div>";
+    let source =
+        "[box('b').width < 20, box('i').left < 20, box('b').height, box('u').left > 80].join()";
+    assert_eq!(on_lines(html, source), "true,true,50,true");
+}
+#[test]
+fn an_old_column_of_boxes_puts_them_in_the_middle_and_from_the_end_if_asked() {
+    let html = "<style>div { display: -webkit-box; -webkit-box-orient: vertical; width: 100px }
+        b { display: block; width: 20px }</style>
+        <div style='-webkit-box-align: center'><b>a</b><b>b</b></div>
+        <div style='-webkit-box-direction: reverse'><b>c</b><b>d</b></div>";
+    let source =
+        "[...document.querySelectorAll('b')].map(b => b.offsetLeft + ' ' + b.offsetTop).join()";
+    assert_eq!(on_lines(html, source), "40 0,40 20,0 60,0 40");
+}
+#[test]
 fn only_an_old_box_is_painted_without_the_lines_that_are_too_many() {
     use kobo_paint::scene::Item;
     let painted = |display: &str| {
