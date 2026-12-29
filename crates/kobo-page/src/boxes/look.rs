@@ -27,6 +27,10 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+/// Whether a line is drawn that is said to look so.
+fn has_line(t: &str) -> bool {
+    crate::scene::skin::line_style(t) != kobo_paint::scene::LineStyle::None
+}
 /// What an element is to the layout, before anything is asked of its styles.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Trade {
@@ -996,6 +1000,10 @@ fn make(
                 s.kept[usize::from(name == "widows")] = n.max(1);
             }
             "column-fill" => s.fills = &*c.text(name) == "auto",
+            "column-rule-style" | "row-rule-style" => {
+                let any = |t: &str| t.split([' ', ',', '(', ')']).any(has_line);
+                s.has_lines |= any(&c.text(name));
+            }
             "column-span" => s.column_span_all = &*c.text(name) == "all",
             "row-gap" => s.gap[0] = c.len(name),
             "column-gap" => s.gap[1] = c.len(name),

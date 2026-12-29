@@ -107,13 +107,13 @@ enum Goal {
     Most,
 }
 /// A grid that is being laid out.
-struct Frame {
+pub(crate) struct Frame {
     id: Id,
     look: Rc<Look>,
-    plan: Plan,
+    pub plan: Plan,
     gap: [f32; 2],
     /// Sizes of its tracks, once they are known.
-    sizes: [Vec<f32>; 2],
+    pub sizes: [Vec<f32>; 2],
     /// What it has from the grid around it.
     given: [Option<Rc<Given>>; 2],
     /// The room there is for its rows, if that is known.
@@ -1322,6 +1322,14 @@ impl Flow {
             return got;
         }
         let from = [begin(0), begin(1)];
+        if look.has_lines {
+            let way = |i: usize| crate::gaps::Way {
+                start: from[i],
+                back: turned[ways[i]].then_some(size[ways[i]]),
+            };
+            let gaps = crate::gaps::of_grid(&f, &at, ways, [way(0), way(1)]);
+            self.node_mut(id).rare().gaps = gaps;
+        }
         self.keep_lines(&mut f, at, &e, from);
         let kids = self.node(id).kids.clone();
         for &k in kids.iter() {

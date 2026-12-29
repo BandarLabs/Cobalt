@@ -132,6 +132,45 @@ fn there_is_a_line_between_columns_and_a_paragraph_goes_on_in_the_next() {
     assert!(s.ink([110, 0, 90, 20]) > 50);
 }
 #[test]
+fn there_are_lines_in_the_gaps_of_a_grid_but_not_behind_what_stands_on_them() {
+    let grid = |css: &str| {
+        Seen::of(&format!(
+            "<style>#g{{display:grid;grid-template:40px 40px / 40px 40px 40px;gap:20px;
+             width:160px;rule:4px solid #000;{css}}}</style>
+             <div id=g><i style='grid-column:span 2'></i><i></i><i></i><i></i><i></i></div>"
+        ))
+    };
+    let s = grid("");
+    // Between the first two columns, above and below the line between the rows.
+    assert_eq!((s.grey(50, 20), s.grey(50, 80)), (255, 0));
+    assert_eq!((s.grey(110, 20), s.grey(110, 80)), (0, 0));
+    assert_eq!((s.grey(20, 50), s.grey(130, 50)), (0, 0));
+    assert_eq!((s.grey(105, 20), s.grey(20, 45)), (255, 255));
+    // It goes on over the other one, or stops there.
+    let s = grid("row-rule-style:none");
+    assert_eq!((s.grey(110, 50), s.grey(50, 55)), (0, 255));
+    let s = grid("row-rule-style:none;rule-break:intersection");
+    assert_eq!((s.grey(110, 50), s.grey(110, 70)), (255, 0));
+    let s = grid("rule-break:none");
+    assert_eq!(s.grey(50, 20), 0);
+    let s = grid("row-rule-style:none;rule-inset:10px");
+    assert_eq!((s.grey(110, 5), s.grey(110, 15)), (255, 0));
+    let s = grid("direction:rtl;row-rule-style:none;column-rule-color:#000, #fff");
+    assert_eq!((s.grey(50, 80), s.grey(110, 80)), (255, 0));
+}
+#[test]
+fn there_are_lines_between_the_items_of_a_flexible_box_and_between_its_lines() {
+    let s = Seen::of(
+        "<style>#f{display:flex;flex-wrap:wrap;gap:20px;width:160px;rule:4px solid #000}
+         i{width:40px;height:40px} i:last-child{width:100px}</style>
+         <div id=f><i></i><i></i><i></i><i></i><i></i></div>",
+    );
+    assert_eq!((s.grey(50, 20), s.grey(110, 20)), (0, 0));
+    assert_eq!((s.grey(50, 80), s.grey(110, 80)), (0, 255));
+    assert_eq!((s.grey(20, 50), s.grey(110, 50)), (0, 0));
+    assert_eq!((s.grey(50, 43), s.grey(20, 20)), (255, 255));
+}
+#[test]
 fn boxes_and_backgrounds_are_mixed_with_what_is_below_them() {
     let of = |mode: &str| {
         let s = Seen::of(&format!(
