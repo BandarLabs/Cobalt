@@ -9,7 +9,7 @@ use crate::block::Run;
 use crate::floats::Floats;
 use crate::lines::Stand;
 use crate::style::{Mode, Overflow};
-use crate::{Ask, Done, Flow, Id};
+use crate::{Ask, Done, Flow, Id, PAGE};
 
 /// What all boxes in a set of columns go by.
 struct Spread {
@@ -293,7 +293,7 @@ impl Flow {
             let holder = self.holder(id);
             let is_direct = holder == self.node(id).place.still_in
                 && !around.is_set
-                && self.column_owner(holder) == Some(s.owner);
+                && self.is_split_in(holder, s.owner);
             // It is moved with the column of what holds it later on.
             if is_direct || (is_placed && !around.is_set) || around.is_whole {
                 return false;
@@ -303,7 +303,7 @@ impl Flow {
             let natural = s.pages.page_of(at);
             let page = match s.pages.moved(id) {
                 // One that is divided as well has no room at the end of a column.
-                Some(page) if self.column_owner(holder) == Some(s.owner) => page.max(natural),
+                Some(page) if self.is_split_in(holder, s.owner) => page.max(natural),
                 Some(page) => page,
                 None => natural,
             };
@@ -381,6 +381,11 @@ impl Flow {
             }
         }
         stirred || x != 0.0 || y != 0.0
+    }
+    /// Whether a box, which may be the page itself, has pieces in the columns of
+    /// a set.
+    fn is_split_in(&self, id: Id, owner: Id) -> bool {
+        id != PAGE && self.column_owner(id) == Some(owner)
     }
     /// Whether a box out of the flow is placed by this one.
     fn holds_any(&self, id: Id) -> bool {
