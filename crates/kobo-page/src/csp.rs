@@ -504,6 +504,7 @@ pub fn given(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head) {
     }
     reporting::given(p, doc, url, &head.headers);
     crate::allow::given(p, doc, &head.headers);
+    crate::embedding::given(p, doc, url, &head.headers);
     let embeds = Embeds::read(url, &head.headers);
     if embeds != Embeds::Anything {
         policies(p).embeds.insert(doc, embeds);
@@ -548,6 +549,7 @@ pub fn inherit(p: &mut Page, doc: NodeId, from: NodeId) {
         all.told.insert(doc, told);
     }
     reporting::inherit(p, doc, from);
+    crate::embedding::inherit(p, doc, from);
     let taken = embeds(p, from);
     if taken != Embeds::Anything {
         policies(p).embeds.insert(doc, taken);

@@ -199,6 +199,7 @@ impl Page {
                 request.ways = std::mem::take(&mut request.ways).and(ways);
             }
             request.embeds = crate::csp::embeds(self, doc);
+            request.tells = crate::embedding::told(self, doc).tells;
             // Another site that is not told who asks gives nothing that is only
             // for the reader.
             let is_foreign = crate::url::origin(&request.url) != request.from;

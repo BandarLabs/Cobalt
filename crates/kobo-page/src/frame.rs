@@ -16,7 +16,6 @@ pub mod popup;
 use crate::ask::Navigation;
 use crate::charset::{of_type, Bytes};
 use crate::conv;
-use crate::embedding::Embeds;
 use crate::event::{fire, Target, QUIET};
 use crate::idl::{op, ro, Attr, Interface, Method};
 use crate::live::Frames as Which;
@@ -1992,7 +1991,7 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         || popup::of(p, n).is_none()
             && (p.options.frames == Which::SameOrigin && !is_near(p, n, &url)
                 || !may_be_framed(vm, n, &url, head)
-                || !is_let_in(page(vm), n, &url, head));
+                || !crate::embedding::lets_in(vm, holder, &asked, head, &url));
     if refused {
         frames(vm).coming.remove(&id);
         page(vm).wire.borrow_mut().cancel(id);
@@ -2103,14 +2102,6 @@ fn medium(kind: &str, url: &str) -> Option<String> {
     out.push_str("\">");
     out.push_str(after);
     Some(out)
-}
-/// Whether the page around a frame takes in the one that has come for it.
-fn is_let_in(p: &Page, n: NodeId, url: &str, head: &crate::net::Head) -> bool {
-    let holder = p.dom.node(n).doc;
-    let around = crate::csp::embeds(p, holder);
-    let from = crate::asker::origin(p, p.realm_of_doc(holder));
-    let next = Embeds::read(url, &head.headers);
-    crate::embedding::may_be_in(around, &from, next, head, url)
 }
 /// Whether a site lets its page be shown inside this one.
 fn may_be_framed(vm: &mut Vm, n: NodeId, url: &str, head: &crate::net::Head) -> bool {
