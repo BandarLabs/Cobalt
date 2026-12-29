@@ -558,6 +558,10 @@ impl Flow {
                     let edge = run.mode.sides(e.inner()).end;
                     let margin = run.mode.sides(e.margin).end;
                     line.x += edge;
+                    if clones {
+                        // Its end was set aside, and stands here now.
+                        room += self.cloned(id, run.mode).1;
+                    }
                     // Its edge has to go in with the last word. A space before
                     // it is gone when the line ends here.
                     if edge > 0.0 && line.x - line.loose() > room + SLACK {

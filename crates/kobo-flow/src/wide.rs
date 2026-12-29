@@ -445,12 +445,14 @@ impl Flow {
         let mut starts = true;
         let mut held = 0.0;
         let (mut last, mut wraps) = ([None; 2], false);
+        // Nothing came yet since a space where the line may end.
+        let mut is_spaced = false;
         // The text that ends right here, and where.
         let mut beside: Option<(Id, u32)> = None;
         let items = self.items(kids);
         for (index, &item) in items.iter().enumerate() {
             if !matches!(item, Item::Open(_) | Item::Close(_) | Item::Text(..)) {
-                beside = None;
+                (beside, is_spaced) = (None, false);
             }
             match item {
                 Item::Open(k) | Item::Close(k) => {
@@ -464,7 +466,12 @@ impl Flow {
                         Item::Open(_) => m.start + inner.start,
                         _ => m.end + inner.end,
                     };
-                    word.wide += w;
+                    is_spaced &= matches!(item, Item::Close(_));
+                    match is_spaced {
+                        // It does not go along with what comes next.
+                        true => word.add_end(w),
+                        false => word.wide += w,
+                    }
                     line += w;
                     if w != 0.0 {
                         beside = None;
@@ -480,6 +487,7 @@ impl Flow {
                     if p.kind != Piece_::Word {
                         last = [None; 2];
                     }
+                    is_spaced &= p.kind == Piece_::Space;
                     let look = self.node(k).look.clone();
                     let mut near = 0.0;
                     if let (Some(b), true) = (beside.filter(|_| !starts), at == 0) {
@@ -528,6 +536,7 @@ impl Flow {
                                 word.may_part(is_within, 0.0);
                             } else if look.space.wrap {
                                 word.may_part(is_within, p.width);
+                                is_spaced = look.space.collapse && word.before.is_none();
                             } else {
                                 word.wide += p.width;
                             }
@@ -642,6 +651,8 @@ struct Unparted {
     /// Where it began, as long as the first line has room before the box, and
     /// whether there is anything before it in that line.
     before: Option<(f32, bool)>,
+    /// The one before it.
+    parted: f32,
     /// The widest one so far.
     least: f32,
 }
@@ -651,6 +662,7 @@ impl Unparted {
             wide: indent,
             has_letters: false,
             before: (indent < 0.0).then_some((indent, false)),
+            parted: 0.0,
             least: 0.0,
         }
     }
@@ -669,7 +681,12 @@ impl Unparted {
             _ => self.wide,
         };
         self.least = self.least.max(own);
-        self.wide = 0.0;
+        (self.parted, self.wide) = (own, 0.0);
+    }
+    /// What stays on the line of the word before.
+    fn add_end(&mut self, more: f32) {
+        self.parted += more;
+        self.least = self.least.max(self.parted);
     }
     /// A word that may be parted between any two letters.
     fn add_letters(&mut self, all: f32, widest: f32) {
