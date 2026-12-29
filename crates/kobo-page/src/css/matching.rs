@@ -837,12 +837,15 @@ pub fn function(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<Function>> {
         all.max_by_key(|f| f.0).map(|f| f.1.clone())
     })
 }
+/// The depth of the tree an element is the host of, below that of any slot.
+const WITHIN: i8 = -32;
 fn from_other_trees(vm: &mut Vm, n: NodeId, host: Option<NodeId>, out: &mut Found) {
-    // The tree an element is the host of has less to say than its own.
+    // The tree an element is the host of has less to say than its own, and than
+    // those it is slotted into, which are further out.
     let shadow = page(vm).dom.element(n).and_then(|e| e.shadow);
     if let Some(s) = shadow {
         for ix in rules_of(vm, s).iter().filter(|ix| ix.is_about(1)) {
-            collect(vm, ix, n, Some(n), -1, true, out);
+            collect(vm, ix, n, Some(n), WITHIN, true, out);
         }
     }
     // And so do the trees it is slotted into, the further in the less.
@@ -1026,7 +1029,7 @@ fn collect(
         _ if is_starting => {
             let which = match depth {
                 0 => 0,
-                -1 if host == Some(n) => 1,
+                WITHIN => 1,
                 ..=-1 => 2,
                 _ => 3,
             };
@@ -1064,7 +1067,7 @@ fn collect(
             }
             all(Some(&ix.rest), None);
         }
-        -1 if host == Some(n) => ix.host.iter().for_each(|c| look(c, None)),
+        WITHIN => ix.host.iter().for_each(|c| look(c, None)),
         ..=-1 => ix.slotted.iter().for_each(|c| look(c, None)),
         _ => ix.parts.iter().for_each(|c| look(c, None)),
     }

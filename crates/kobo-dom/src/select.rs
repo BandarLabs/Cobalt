@@ -988,12 +988,15 @@ impl<'a, 'b> Parser<'a, 'b> {
                 }
                 split.push((parts.len(), Comb::Slotted));
                 parts.push(Part::Slotted(Rc::new(list)));
-                // Only `::before` and its like, but no state, may follow.
+                // Only `::before` and its like may follow, but no state other
+                // than among choices, which are passed over if they are wrong.
                 rules.after_element = true;
                 if self.peek() == Some(&Token::Colon) && self.peek_at(1) != Some(&Token::Colon) {
                     let legacy = matches!(self.peek_at(1), Some(Token::Ident(n))
                         if matches!(&*n.to_ascii_lowercase(), "before" | "after" | "first-line" | "first-letter"));
-                    if !legacy {
+                    let logical = matches!(self.peek_at(1), Some(Token::Function(n))
+                        if matches!(&*n.to_ascii_lowercase(), "is" | "where"));
+                    if !legacy && !logical {
                         return Err(Invalid);
                     }
                 }
@@ -2931,6 +2934,8 @@ mod tests {
         assert_eq!(shown("*|*.a:nth-child( +1N - 0 )>b"), ".a:nth-child(n) > b");
         assert_eq!(shown("a:has(>b ,c)"), "a:has(> b, c)");
         assert_eq!(shown("x::slotted( a )::BEFORE"), "x::slotted(a)::before");
+        assert_eq!(shown("::slotted(*):is(#a)"), "::slotted(*):is()");
+        assert!(parse("::slotted(*):hover", &Names::default()).is_err());
         assert_eq!(shown("::part(a  b):hover"), "::part(a b):hover");
     }
 

@@ -56,12 +56,20 @@ const NAMED: &[(&str, &str)] = &[
         "<single-image> | light-dark( [ none | <image> ] , [ none | <image> ] ) | image-set( <choice># ) | -webkit-image-set( <choice># )",
     ),
     (
+        "cursor-image",
+        "<url> | light-dark( [ none | <cursor-image> ] , [ none | <cursor-image> ] ) | image-set( <url-choice># ) | -webkit-image-set( <url-choice># )",
+    ),
+    (
         "single-image",
         "<url> | <gradient> | cross-fade( <faded># ) | -webkit-cross-fade( <any> ) | element( <any> ) | paint( <any> ) | image( [ <url> | <color> ] )",
     ),
     (
         "choice",
         "[ <single-image> | <string> ] [ <resolution> || type( <string> ) ]?",
+    ),
+    (
+        "url-choice",
+        "[ <url> | <string> ] [ <resolution> || type( <string> ) ]?",
     ),
     (
         "faded",
@@ -1491,6 +1499,17 @@ mod tests {
         assert!(text("<image>", "light-dark(none, none)").is_some());
         assert_eq!(text("<image>", "light-dark(red, none)"), None);
         assert_eq!(text("<image>", "light-dark(none)"), None);
+        // A pointer is no place for what has no size.
+        assert!(text("<cursor-image>", "image-set(url(a) 1x)").is_some());
+        assert!(text("<cursor-image>", "light-dark(url(a), url(b))").is_some());
+        assert_eq!(text("<cursor-image>", "linear-gradient(red, blue)"), None);
+        assert_eq!(
+            text(
+                "<cursor-image>",
+                "light-dark(url(a), linear-gradient(red, blue))"
+            ),
+            None
+        );
         // Around a circle the bare zero that most write is one as well.
         assert_eq!(
             text("<image>", "conic-gradient(red 0 50%, blue 0)").as_deref(),

@@ -385,6 +385,7 @@ fn tidy(i: u16, text: String) -> String {
         "contain-intrinsic-width" | "contain-intrinsic-height" => text,
         "counter-increment" => counted(&text, "1"),
         "counter-reset" | "counter-set" => counted(&text, "0"),
+        "content" if text.contains("symbols(symbolic ") => without_the_usual(&text),
         "list-style-type" => text.replacen("symbols(symbolic ", "symbols(", 1),
         "text-justify" if text == "distribute" => "inter-character".into(),
         "text-orientation" if text == "sideways-right" => "sideways".into(),
@@ -1192,6 +1193,25 @@ fn put_rules(v: &[&str]) -> Option<String> {
         });
     }
     Some(out.join(", "))
+}
+/// Counters written with symbols, which are `symbolic` where nothing else is
+/// said. What stands in a string is left alone.
+fn without_the_usual(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut is_string, mut is_escaped) = (false, false);
+    for (i, c) in text.char_indices() {
+        out.push(c);
+        match c {
+            _ if is_escaped => is_escaped = false,
+            '\\' => is_escaped = true,
+            '"' => is_string = !is_string,
+            ' ' if !is_string && text[..i].ends_with("symbols(symbolic") => {
+                out.truncate(out.len() - "symbolic ".len());
+            }
+            _ => {}
+        }
+    }
+    out
 }
 /// Lists with one entry for every layer.
 /// Whether the shorthand for animations sets this back without a way to say it.

@@ -1221,3 +1221,23 @@ fn the_accent_of_an_element_is_a_color_like_any_other() {
     let round = "color: AccentColor; accent-color: currentcolor";
     assert_eq!(asks(round, "color"), "rgb(1, 2, 3)");
 }
+#[test]
+fn a_slot_has_more_to_say_than_the_tree_within_what_is_slotted() {
+    let look = "const r = t.attachShadow({mode: 'open'});
+        r.innerHTML = '<style>::slotted(b) { color: green }</style><slot></slot>';
+        const b = t.firstChild, s = b.attachShadow({mode: 'open'});
+        s.innerHTML = '<style>:host { color: red; top: 1px }</style>';
+        [getComputedStyle(b).color, getComputedStyle(b).top].join()";
+    assert_eq!(says("<div id=t><b>x</b></div>", look), "rgb(0, 128, 0),1px");
+}
+#[test]
+fn symbols_say_only_what_does_not_go_without_saying() {
+    let look = "t.style.content = `counter(a, symbols(symbolic 'symbols(symbolic ')) 'b'`;
+        const said = t.style.content;
+        t.style.cursor = 'linear-gradient(red), pointer';
+        [said, t.style.cursor].join('|')";
+    assert_eq!(
+        says("<div id=t></div>", look),
+        "counter(a, symbols(\"symbols(symbolic \")) \"b\"|"
+    );
+}

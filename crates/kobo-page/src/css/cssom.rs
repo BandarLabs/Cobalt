@@ -850,8 +850,9 @@ fn finish_replace(vm: &mut Vm, job: Value) -> Res<()> {
     page(vm).charge(s.weigh());
     changed(vm);
     if let Some(p) = parts[2].as_object() {
-        // What a script wrote on the sheet cannot make it wait again.
-        vm.fulfill_promise(p, parts[0]);
+        // A script may have given sheets a `then`, which is asked like that of
+        // anything else.
+        vm.resolve_promise(p, parts[0]);
     }
     Ok(())
 }
