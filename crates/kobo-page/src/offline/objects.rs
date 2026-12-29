@@ -500,7 +500,7 @@ pub static CONTAINER: Interface = Interface {
                     }
                     let id = registry(page(vm)).matching(&key, &url.href()).map(|r| r.id);
                     let v = registration_or_undefined(vm, id);
-                    Ok(resolved(vm, v).into())
+                    Ok(found_later(vm, v))
                 })
             })
         }),
@@ -515,7 +515,7 @@ pub static CONTAINER: Interface = Interface {
                 let own = own.map(Value::from).collect();
                 let list = conv::frozen(vm, own)?;
                 vm.root(list);
-                Ok(resolved(vm, list).into())
+                Ok(found_later(vm, list))
             })
         }),
         op("startMessages", 0, |vm, c| {
@@ -526,6 +526,22 @@ pub static CONTAINER: Interface = Interface {
     ],
     ..INTERFACE
 };
+/// A promise that is kept by a task, as with what has to be looked up. Pages
+/// count on what comes meanwhile, such as the rest of themselves.
+fn found_later(vm: &mut Vm, v: Value) -> Value {
+    vm.root(v);
+    let promise = vm.new_promise();
+    let job = vm.new_array(vec![promise.into(), v]);
+    let keep = |vm: &mut Vm, job: Value| {
+        let all = vm.collect(job)?;
+        if let Some(p) = all[0].as_object() {
+            vm.resolve_promise(p, all[1]);
+        }
+        Ok(())
+    };
+    task::queue(vm, keep, job.into());
+    promise.into()
+}
 /// Does something as the window that an object is from. A script may call what
 /// another window of its site has lent it, and the addresses it gives are meant
 /// from there.
