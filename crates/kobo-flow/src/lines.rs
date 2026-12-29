@@ -378,7 +378,8 @@ impl Flow {
         let mut loose: Option<Chance> = None;
         // Floats that are placed already, for lines that are taken back.
         let mut done_until = 0;
-        let mut later: Vec<Id> = Vec::new();
+        // Those that go below the line, by the item they are.
+        let mut later: Vec<(usize, Id)> = Vec::new();
         let mut i = 0;
         // Whether some boxes have an end on every line they are on.
         let clones = items.iter().any(|i| match i {
@@ -436,7 +437,12 @@ impl Flow {
                     x,
                     ..Line::default()
                 };
-                for f in std::mem::take(&mut later) {
+                for (item, f) in std::mem::take(&mut later) {
+                    if item >= i {
+                        // What it stands in went to the next line after all.
+                        done_until = done_until.min(item);
+                        continue;
+                    }
                     let y = run.next_y();
                     self.float(run, f, y);
                 }
@@ -556,7 +562,8 @@ impl Flow {
                     line.x += edge;
                     // Its edge has to go in with the last word. A space before
                     // it is gone when the line ends here.
-                    if edge > 0.0 && line.x - line.loose() > room + SLACK {
+                    let margin_back = margin.min(0.0);
+                    if edge > 0.0 && line.x + margin_back - line.loose() > room + SLACK {
                         // The line may end after the space, but the edge would
                         // not go along with what comes next: it stays, or if
                         // nothing comes the last word goes with it.
@@ -693,7 +700,12 @@ impl Flow {
                                 }
                             }
                             // What must stay with the word counts too.
-                            if line.x + width > room + SLACK {
+                            if line.x + width > room + SLACK
+                                && line.x
+                                    + width
+                                    + self.taken_back(run, (id, piece.to), &items[i + 1..])
+                                    > room + SLACK
+                            {
                                 // Lines that are to be about as long as each
                                 // other end between words.
                                 let mut parts =
@@ -910,7 +922,7 @@ impl Flow {
                         if later.is_empty() && (!line.solid || used + width <= room + SLACK) {
                             self.float(run, id, y);
                         } else {
-                            later.push(id);
+                            later.push((i, id));
                         }
                     }
                 }
@@ -964,10 +976,41 @@ impl Flow {
         let _ = chance;
         self.finish(run, &mut line, indent, true, below);
         // Whatever took up room keeps the margins around it apart.
-        for f in later {
+        for (_, f) in later {
             let y = run.next_y();
             self.float(run, f, y);
         }
+    }
+    /// By how much what must stay on the line with a word makes that shorter
+    /// again: boxes may end right after it with a margin that is less than
+    /// nothing. Never more than nothing.
+    fn taken_back(&mut self, run: &Run, word: (Id, u32), items: &[Item]) -> f32 {
+        /// Further on nobody looks for such a margin.
+        const NEAR: usize = 32;
+        let mut last = word;
+        let mut sum = 0.0;
+        for item in items.iter().take(NEAR) {
+            match *item {
+                Item::Close(id) => {
+                    let e = self.edges(id, Some(run.line));
+                    sum += run.mode.sides(e.inner()).end + run.mode.sides(e.margin).end;
+                }
+                Item::Text(id, at) => {
+                    let piece = self.pieces(id)[at as usize];
+                    let parts = match at {
+                        0 => self.parts_before(self.letters_before(last.0, last.1), id),
+                        _ => piece.splits,
+                    };
+                    if parts || piece.kind != Piece_::Word {
+                        break;
+                    }
+                    sum += piece.width;
+                    last = (id, piece.to);
+                }
+                _ => break,
+            }
+        }
+        sum.min(0.0)
     }
     /// How much nearer the first letter of a text draws to the last one of the
     /// text before, when both are in the same font. Only when nothing but the
@@ -1651,6 +1694,10 @@ impl Flow {
         // They are in the order of the text, which may not be that of the line.
         gaps.sort_by(f32::total_cmp);
         between.sort_by(f32::total_cmp);
+        // A margin that draws what follows nearer moves nothing before it.
+        let is_kept = |p: &&Part| !matches!(p.what, What::Space { goes: true, .. });
+        let last = line.parts.iter().rev().find(is_kept);
+        let stops = last.map_or(end, |p| end.max(p.x + p.width));
         // Where something stands that begins, or ends, so far along the line.
         let at = |x: f32, begins: bool| {
             let mut before = gaps.partition_point(|&g| g < x - SLACK);
@@ -1662,7 +1709,7 @@ impl Flow {
             let p = &mut self.node_mut(id);
             p.place.still = match p.look.was_inline {
                 // White space before it would have gone at the end.
-                true => [at(x.min(end), true), y],
+                true => [at(x.min(stops), true), y],
                 // A block would have begun a line of its own.
                 false if solid => [0.0, y + height],
                 false => [0.0, y],

@@ -401,3 +401,19 @@ fn a_root_placed_by_hand_is_measured_from_the_window() {
     let mut p = Page::new(look);
     assert_eq!(p.at(p.root), [65.0, 7.0, 30.0, 20.0]);
 }
+
+#[test]
+fn a_margin_of_less_than_nothing_keeps_the_last_word_on_the_line() {
+    let mut p = Page::new(block());
+    let part = |end: f32| {
+        let mut look = Style::default();
+        look.margin[1] = Len::Px(end);
+        look
+    };
+    let inner = p.add(p.root, part(-20.0));
+    let t = p.text(inner, "aaaaaaa aaaa");
+    assert_eq!(p.at(p.root)[3], 10.0);
+    p.flow.set_look(inner, Look::new(part(0.0)));
+    assert_eq!(p.at(p.root)[3], 20.0);
+    assert_eq!(p.lines(t).len(), 2);
+}
