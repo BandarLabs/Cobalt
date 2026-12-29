@@ -1,5 +1,6 @@
 //! Style sheets, `element.style` and `getComputedStyle`.
 
+pub mod accent;
 pub mod areas;
 pub mod asking;
 pub mod between;

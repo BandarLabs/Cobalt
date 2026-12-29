@@ -2222,7 +2222,7 @@ fn typed(text: &str, is: Is, env: &Env) -> String {
         return t.split(' ').map(whole).collect::<Vec<_>>().join(" ");
     }
     // These are other ones where another color is around.
-    if t.contains("currentcolor") || t.contains("light-dark(") {
+    if t.contains("currentcolor") || t.contains("light-dark(") || super::accent::is_in(&t) {
         return t;
     }
     let around = Around {
@@ -2246,7 +2246,8 @@ pub fn custom_items(vm: &mut Vm, k: Key, name: &str, text: &str) -> Option<(Vec<
 pub fn custom_shown(vm: &mut Vm, k: Key, name: &str) -> String {
     let v = custom(vm, k, name).unwrap_or_default();
     let has = |w: &str| v.contains(w);
-    if !(has("currentcolor") || has("light-dark(")) {
+    let is_accented = super::accent::is_in(&v);
+    if !(has("currentcolor") || has("light-dark(") || is_accented) {
         return v.to_string();
     }
     let known = registered(vm, k);
@@ -2258,6 +2259,10 @@ pub fn custom_shown(vm: &mut Vm, k: Key, name: &str) -> String {
         current: b.color,
         dark: b.dark,
     };
+    if is_accented {
+        let v = super::accent::filled(vm, k, name, &v);
+        return compute::colors(&v, &around);
+    }
     compute::colors(&v, &around)
 }
 /// The type of a custom property, where it has one.
@@ -2544,7 +2549,16 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         current: up.as_ref().map_or(BLACK, |b| b.color),
         dark,
     };
-    let color = match given(vm, "color") {
+    let said = given(vm, "color");
+    let said = match said {
+        Some(Some(t)) if super::accent::is_in(&t) => {
+            let accent = given(vm, "accent-color");
+            let t = super::accent::in_color(vm, k, &t, accent, (&around, &env));
+            Some(Some(Rc::from(t)))
+        }
+        said => said,
+    };
+    let color = match said {
         Some(Some(t)) => color::parse_with(&t, &env)
             .and_then(|c| c.resolve(&around))
             .unwrap_or(around.current),
@@ -2951,6 +2965,10 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
                 current: up.map_or(super::color::Around::NOBODY.current, |b| b.color),
                 dark: b.dark,
             };
+            if super::accent::is_in(&t) {
+                let t = super::accent::filled(vm, k, name, &t);
+                return compute::colors(&t, &around).into();
+            }
             compute::colors(&t, &around).into()
         }
         "transform" => super::grammar::resolve_math(&t, &b.env).into(),

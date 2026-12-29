@@ -1203,3 +1203,21 @@ fn a_slot_that_was_given_an_empty_slot_has_nothing() {
     assert_eq!(asks("<b></b>"), "rgb(0, 128, 0)");
     assert_eq!(asks(""), "rgb(255, 0, 0)");
 }
+#[test]
+fn the_accent_of_an_element_is_a_color_like_any_other() {
+    let body = "<style>div { accent-color: #261200; color: rgb(1, 2, 3) }
+        #t { background: AccentColor; fill: AccentColorText }</style>";
+    let asks = |style: &str, name: &str| {
+        let body = format!("{body}<div><p id=t style='{style}'>");
+        says(&body, &format!("cs.{name}"))
+    };
+    assert_eq!(asks("", "backgroundColor"), "rgb(38, 18, 0)");
+    assert_eq!(asks("", "fill"), "rgb(255, 255, 255)");
+    let own = "color: red; accent-color: currentcolor";
+    assert_eq!(asks(own, "backgroundColor"), "rgb(255, 0, 0)");
+    // One that names itself is that of what is around it.
+    let same = "accent-color: AccentColor";
+    assert_eq!(asks(same, "backgroundColor"), "rgb(38, 18, 0)");
+    let round = "color: AccentColor; accent-color: currentcolor";
+    assert_eq!(asks(round, "color"), "rgb(1, 2, 3)");
+}
