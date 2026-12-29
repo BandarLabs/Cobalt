@@ -878,6 +878,11 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
 /// What a value taken over from outside comes to, which for a few is not the
 /// same.
 pub fn inherited(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>) -> Rc<str> {
+    inherited_as(vm, k, p, outer, k)
+}
+/// The same where the element `k` says something else of the property itself,
+/// so that it has to be asked of `said` how it was said further out.
+pub fn inherited_as(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>, said: Key) -> Rc<str> {
     let mut outer = outer;
     let Some(up) = above(vm, k) else {
         return outer;
@@ -908,14 +913,19 @@ pub fn inherited(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>) -> Rc<str> {
             if &*outer == "normal" {
                 return outer;
             }
-            (number(b.env.lh) + "px").into()
+            let times = |t: &str| v::single(t).filter(|n| n.1.is_empty()).map(|n| n.0);
+            match said == k {
+                true => (number(b.env.lh) + "px").into(),
+                false => times(&cascade::given(vm, said, p))
+                    .map_or(outer, |n| (number(n * b.env.em) + "px").into()),
+            }
         }
         // A line that is not drawn has no width, but tells what it was given.
         name if name.starts_with("border-") && is_line_width(name) => {
             if !is_drawn(vm, k, name) {
                 return "0px".into();
             }
-            let (t, at) = cascade::given_at(vm, k, p);
+            let (t, at) = cascade::given_at(vm, said, p);
             let b = cascade::base(vm, at);
             let t = match b.zoom == 1.0 {
                 true => t,

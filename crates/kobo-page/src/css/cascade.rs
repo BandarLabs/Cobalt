@@ -2788,7 +2788,7 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
     let (t, from): (Rc<str>, Rc<str>) = match (said, above(vm, k)) {
         (Raw::Inherit, Some(u)) => {
             let v = value(vm, u, p);
-            return compute::inherited(vm, k, p, v);
+            return compute::inherited_as(vm, k, p, v, u);
         }
         (Raw::Given(t, base), _) => (t, base),
         _ => (props::long(p).initial.into(), "".into()),
