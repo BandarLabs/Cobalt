@@ -156,10 +156,18 @@ pub fn is_good(src: &str, name: &str, args: &[Tok]) -> bool {
         let is = |t: &Tok| matches!(&t.t, Token::Function(f) if is_later(f));
         toks.iter().any(is)
     };
+    // What to take instead has to be able to stand in a declaration.
+    let has_two = matches!(
+        which(name),
+        Some(Which::Env | Which::Var | Which::Inherit | Which::Attribute)
+    );
+    if has_two && !arguments(args).is_some_and(|(_, b)| b.is_none_or(keepable)) {
+        return false;
+    }
     match which(name) {
         None => true,
         Some(Which::Env) => arguments(args).is_some_and(|a| matches!(a.0[0].t, Token::Ident(_))),
-        Some(Which::Var) => arguments(args).is_some(),
+        Some(Which::Var) => true,
         Some(Which::Inherit) => arguments(args).is_some_and(|(n, _)| {
             is_later(n) || matches!(n, [Tok { t: Token::Ident(n), .. }] if n.starts_with("--"))
         }),

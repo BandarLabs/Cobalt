@@ -156,6 +156,18 @@ pub enum Area {
     Content,
     /// Only where there are letters.
     Text,
+    /// Only where its border is.
+    Edge,
+    /// Where its border is and where there are letters.
+    EdgeAndText,
+}
+impl Area {
+    pub fn is_in_letters(self) -> bool {
+        matches!(self, Area::Text | Area::EdgeAndText)
+    }
+    pub fn is_in_edge(self) -> bool {
+        matches!(self, Area::Edge | Area::EdgeAndText)
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repeat {
@@ -359,7 +371,9 @@ fn area(t: Option<&str>, or: Area) -> Area {
         Some("border-box") => Area::Border,
         Some("padding-box") => Area::Padding,
         Some("content-box") => Area::Content,
-        Some("text" | "border-area text") => Area::Text,
+        Some("text") => Area::Text,
+        Some("border-area") => Area::Edge,
+        Some("border-area text" | "text border-area") => Area::EdgeAndText,
         _ => or,
     }
 }
@@ -675,7 +689,16 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> (Vec<Layer>, usize) {
                 word(nth(4, i)).as_deref(),
                 if both { Area::Border } else { Area::Padding },
             ),
-            clip: area(word(nth(5, i)).as_deref(), Area::Border),
+            clip: {
+                let mut c = nth(5, i);
+                let first = c.word();
+                c.at += 1;
+                match (first.as_deref(), c.word().is_some()) {
+                    // Only these two are ever said together.
+                    (Some("border-area" | "text"), true) => Area::EdgeAndText,
+                    (one, _) => area(one, Area::Border),
+                }
+            },
             still: false,
             blend: Blend::Normal,
             less: false,

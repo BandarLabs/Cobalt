@@ -529,8 +529,9 @@ impl<'a, 'v> Painter<'a, 'v> {
             let body = self.d.giving_body(page(self.vm), self.doc);
             let body = body.and_then(|b| self.d.box_of(b));
             match body.filter(|b| self.d.parent_is(*b, root)) {
-                Some(b) => from = b,
-                None => return,
+                // What is for its border alone is nothing for a page.
+                Some(b) if !self.skin(b).background_clip.is_in_edge() => from = b,
+                _ => return,
             }
         }
         self.canvas = Some(from);

@@ -109,6 +109,10 @@ fn with_level_lines(
     if e.name.ns != ns!(html) {
         return kids;
     }
+    if let Some(kind) = super::shown::kind_of(vm, n, &d.content, wait) {
+        return (enlarged(vm, n, kind), Inside::Nothing);
+    }
+    let p = page(vm);
     let style = &d.look.style;
     let em = style.font.size;
     let line = text::line_height(fonts, &d.look);
@@ -399,11 +403,22 @@ fn input(
 /// A picture that styles put before or after an element.
 pub fn picture_at(vm: &mut Vm, address: &str) -> Kind {
     use crate::scene::pictures::{Gallery, Of};
-    let art = Of(vm).art(address);
+    of_art(Of(vm).art(address))
+}
+/// A picture that is not there yet takes no room.
+pub fn of_art(art: Option<crate::scene::pictures::Art>) -> Kind {
     let (size, ratio) = art.map_or(([Some(0.0); 2], None), |a| a.natural());
     Kind::Replaced(Natural {
         size,
         ratio,
+        is_field: false,
+    })
+}
+/// What is painted as large as it is told to be.
+pub fn any_size() -> Kind {
+    Kind::Replaced(Natural {
+        size: [None; 2],
+        ratio: None,
         is_field: false,
     })
 }

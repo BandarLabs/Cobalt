@@ -8,7 +8,7 @@
 use super::boxes::{self, Frame};
 use super::depth::Moved;
 use super::pictures::{Art, For, Gallery, Of};
-use super::read::{self, Size};
+use super::read::{self, Picture, Size};
 use super::skin::{self, get, Area, Fit, Skin, P};
 use super::Painter;
 use crate::css::cascade;
@@ -530,7 +530,7 @@ impl Painter<'_, '_> {
                 work.push(Block::Edges(t));
             }
         }
-        if look.display == Display::ListItem {
+        if self.d.is_item(i) {
             out.lines.push(Work::Mark(i));
         }
         if self.has_content(i) {
@@ -616,6 +616,11 @@ impl Painter<'_, '_> {
                 }
                 skin = Rc::new(s);
             }
+            if skin.layers.iter().any(|l| l.still) && self.is_carried(id) {
+                let mut s = (*skin).clone();
+                s.layers.iter_mut().for_each(|l| l.still = false);
+                skin = Rc::new(s);
+            }
             if self.hides_empty(id) {
                 return;
             }
@@ -665,6 +670,19 @@ impl Painter<'_, '_> {
         self.formula(id);
         self.cover(id, &frames);
         self.target(id, &frames);
+    }
+    /// Whether a box is moved by its style or together with one around it.
+    /// Nothing in it can then stay in its place on the screen.
+    fn is_carried(&mut self, id: Id) -> bool {
+        let mut at = id;
+        while at != PAGE {
+            let skin = self.skin(at);
+            if skin.effects.as_ref().is_some_and(|e| e.transform.is_some()) {
+                return true;
+            }
+            at = self.d.parent(at);
+        }
+        false
     }
     /// The lines and the large signs of a formula.
     fn formula(&mut self, id: Id) {
@@ -942,6 +960,14 @@ impl Painter<'_, '_> {
         let Some(tag) = page(self.vm).dom.local(n).map(|l| l.to_string()) else {
             return;
         };
+        let content = cascade::named(self.vm, (n, 0), "content");
+        match crate::boxes::shown::of_element(self.vm, n, &content) {
+            Some(Picture::Gradient(g)) => return self.fill_with(&g, room),
+            Some(Picture::Address(a)) if super::pictures::is_on(self.vm) => {
+                return self.picture_at(n, room, Some(a.to_string()));
+            }
+            _ => {}
+        }
         match &*tag {
             "svg" => {
                 let mut room = room;
@@ -979,14 +1005,26 @@ impl Painter<'_, '_> {
             _ => self.control(id, n, skin, f),
         }
     }
+    fn fill_with(&mut self, g: &read::Gradient, room: Shape) {
+        self.keep_whole(room.rect);
+        self.push(Item::Fill {
+            shape: room,
+            brush: g.brush(room.rect),
+        });
+    }
     /// A picture that styles put before or after an element.
     fn put_there(&mut self, id: Id, skin: &Skin, f: &Frame) {
         let Some(k) = self.d.key(self.vm, id) else {
             return;
         };
-        let address = crate::boxes::picture_in(&get(self.vm, k, P::Content));
-        let Some(address) = address else { return };
+        let content = get(self.vm, k, P::Content);
         let room = f.shape(skin, Area::Content);
+        let Some(address) = crate::boxes::picture_in(&content) else {
+            if let Some(Picture::Gradient(g)) = crate::boxes::shown::picture(&content) {
+                self.fill_with(&g, room);
+            }
+            return;
+        };
         match Of(self.vm).art(&address) {
             Some(Art::Pixels(s)) => self.out().picture(address, s, room.rect, room),
             art => {

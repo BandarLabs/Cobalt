@@ -159,7 +159,7 @@ impl Flow {
         }
         let number = |p: &Part| Level::new(p.level).unwrap_or(levels.base);
         let given: Vec<Level> = line.parts.iter().map(number).collect();
-        let mut order = BidiInfo::reorder_visual(&given);
+        let mut order = visual(&line.parts, &given, levels);
         if mode.reversed {
             order.reverse();
         }
@@ -342,6 +342,32 @@ impl Flow {
         out.push(to);
         out
     }
+}
+
+/// The order in which the parts are seen. What stands around an isolated text
+/// goes the way of the text outside of it, and keeps it apart from what is
+/// beside it even where both go the same way. No part of the line shows it, so
+/// it takes a place of its own for as long as the parts are put in order.
+fn visual(parts: &[Part], given: &[Level], levels: &Levels) -> Vec<usize> {
+    let mut all: Vec<Level> = Vec::with_capacity(given.len());
+    let mut of: Vec<Option<usize>> = Vec::with_capacity(given.len());
+    for (i, (part, level)) in parts.iter().zip(given).enumerate() {
+        if let Some((before, last)) = i
+            .checked_sub(1)
+            .and_then(|b| parts.get(b).zip(given.get(b)))
+        {
+            let between = levels.all.get(before.at as usize..part.at as usize);
+            let least = between.and_then(|b| b.iter().min().copied());
+            if let Some(l) = least.filter(|l| l < last && l < level) {
+                all.push(l);
+                of.push(None);
+            }
+        }
+        all.push(*level);
+        of.push(Some(i));
+    }
+    let order = BidiInfo::reorder_visual(&all);
+    order.into_iter().filter_map(|i| of[i]).collect()
 }
 
 /// The boxes around a part, the innermost first.

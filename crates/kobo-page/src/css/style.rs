@@ -752,7 +752,9 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
         let env = cascade::base(vm, k).env;
         return super::compute::share(v, &env, whole).map(|n| number(n) + "px");
     }
-    if &*display == "inline" && !is_replaced(vm, k.0) {
+    // What goes along in lines has no size of its own.
+    let in_lines = &*display == "inline" || display.starts_with("ruby");
+    if in_lines && !is_replaced(vm, k.0) {
         return None;
     }
     Some(size_told(vm, k, name, &b))
@@ -828,7 +830,12 @@ pub fn part_named(t: &str) -> Option<Rc<PseudoElement>> {
     let [s] = &list.all[..] else { return None };
     let is_part = |p: &&kobo_dom::select::Part| !matches!(p, kobo_dom::select::Part::Any(_));
     let is_alone = s.parts.iter().filter(is_part).count() == 1;
-    is_alone.then(|| s.element().cloned())?
+    // A selector may be about all names at once, while this asks for one.
+    let is_one = |e: &&Rc<PseudoElement>| {
+        let of_all = e.arg.as_deref().is_some_and(|a| a.starts_with('*'));
+        !(of_all && e.name.starts_with("view-transition-"))
+    };
+    is_alone.then(|| s.element().filter(is_one).cloned())?
 }
 pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::need(vm, c, 1)?;
@@ -877,6 +884,16 @@ pub(super) fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool)
     css(vm).inline.insert(n, (text.clone(), block));
     page(vm).dom.set_attr(n, local_name!("style"), text);
     crate::changes::settle(vm)
+}
+/// Writes into the `style` of an element what a reader has done to it.
+pub fn write(vm: &mut Vm, n: NodeId, all: &[(&str, String)]) -> Res<()> {
+    change(vm, &Thing::Inline(n), |b| {
+        let mut has_changed = false;
+        for (name, value) in all {
+            has_changed |= b.set(name, value, false);
+        }
+        has_changed
+    })
 }
 /// The names in a block, as its numbered properties give them.
 pub fn count_names(vm: &mut Vm, t: &Thing) -> usize {

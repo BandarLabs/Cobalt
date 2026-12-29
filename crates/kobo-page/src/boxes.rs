@@ -18,21 +18,26 @@ pub mod lists;
 pub mod look;
 pub mod numerals;
 pub mod query;
+mod quotes;
+mod ready;
 pub mod remembered;
 pub mod resized;
 pub mod scroll;
 pub mod shapes;
+pub mod shown;
 mod signs;
 pub mod sizes;
 pub mod snap;
 pub mod steps;
 pub mod stick;
+mod tongues;
 pub mod unseen;
 
 use crate::css::cascade;
 use crate::css::containers;
 use crate::css::matching;
 use crate::page::{page, Page, Part};
+use crate::scene::read::Picture;
 use kobo_dom::{local_name, ns, Change, Data, Dom, LocalName, NodeId, SlotAssignment};
 use kobo_flow::style::Display;
 use kobo_flow::text::Fonts;
@@ -41,6 +46,7 @@ use kobo_js::shape::{QuickMap, QuickSet};
 use kobo_js::watch::Watcher;
 use kobo_js::{Res, Vm};
 use look::{Dress, Shows, Trade, Wardrobe};
+pub use numerals::usual_name;
 use sizes::Inside;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -58,6 +64,9 @@ pub struct Doc {
     initials: QuickMap<NodeId, initials::Initial>,
     /// The items of lists whose marks have styles of their own.
     pub signs: QuickMap<NodeId, lists::Sign>,
+    /// The numbers of the items, once a page counts them in another way than
+    /// one after the other.
+    pub numbers: Option<QuickMap<NodeId, i32>>,
     /// The styles of the boxes made before and after what is in an element.
     made: QuickMap<Id, Rc<Dress>>,
 }
@@ -377,6 +386,7 @@ impl Doc {
             owners: Vec::new(),
             initials: QuickMap::default(),
             signs: QuickMap::default(),
+            numbers: None,
             made: HashMap::default(),
         }
     }
@@ -1362,6 +1372,9 @@ impl Work<'_> {
             old.as_ref(),
         );
         let same = old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &dress));
+        if d.numbers.is_none() && lists::is_odd(vm, n, &dress) {
+            d.numbers = Some(QuickMap::default());
+        }
         // Those within ask it, so it is told before them.
         let kind = dress
             .container
@@ -1538,16 +1551,20 @@ impl Work<'_> {
             self.b.rec_mut(n).make(i, id);
         }
         let list = &outer.list;
-        let is_item = outer.look.display == Display::ListItem;
+        let is_item = outer.item && outer.shows == Shows::Box;
         let sign = (is_item && which & 8 != 0).then(|| self.sign(n, outer));
-        let marks = is_item && list.inside;
+        let marks = is_item && lists::is_inside(outer);
         let text = match sign.as_ref().map(|s| &s.says) {
             _ if !marks => None,
             Some(lists::Says::Text(t)) => Some(t.clone()),
             Some(lists::Says::Nothing) => None,
             _ => lists::mark(self.vm, n, &list.kind),
         };
-        let look = sign.as_ref().map_or(&outer.text, |s| &s.dress.text).clone();
+        let dress = match &sign {
+            Some(s) => Some(s.dress.clone()),
+            None if text.is_some() => Some(lists::dress(self.vm, None, outer)),
+            None => None,
+        };
         let had = self.b.rec(n).and_then(|r| r.made()[2]);
         let Some(d) = self.doc_of(n) else { return };
         match sign {
@@ -1558,18 +1575,24 @@ impl Work<'_> {
             self.b.counted.remove(&(n, 2));
         }
         let Some(d) = self.doc_of(n) else { return };
-        let id = match (text, had) {
+        let id = match (text.zip(dress), had) {
             (None, None) => None,
             (None, Some(id)) => {
                 d.remove(id);
                 None
             }
-            (Some(t), Some(id)) => {
-                d.flow.set_kind(id, Kind::Text(t.into()));
-                d.flow.set_look(id, look);
+            (Some((t, dress)), had) => {
+                let look = dress.look.clone();
+                let id = match had {
+                    Some(id) => {
+                        d.flow.set_look(id, look);
+                        id
+                    }
+                    None => d.add(Kind::Box, look, (n, 3)),
+                };
+                self.own_text(n, id, &t, &dress);
                 Some(id)
             }
-            (Some(t), None) => Some(d.add(Kind::Text(t.into()), look, (n, 3))),
         };
         self.b.rec_mut(n).make(2, id);
     }
@@ -1592,6 +1615,7 @@ impl Work<'_> {
             );
             self.b.docs.insert(doc, d);
         }
+        dress = lists::dress(self.vm, Some((n, which)), &dress);
         self.b.counted.remove(&(n, 2));
         let says = match &*dress.content {
             "" | "normal" => lists::Says::Usual,
@@ -1647,6 +1671,8 @@ impl Work<'_> {
                 let kind = sizes::picture_at(self.vm, &address);
                 return Some((dress, Some(String::new()), kind));
             }
+        } else if let Some(Picture::Gradient(_)) = shown::picture(&dress.content) {
+            return Some((dress, Some(String::new()), sizes::any_size()));
         }
         if counters::is_counted(&dress.content) {
             // It is written once all that is before it is there.

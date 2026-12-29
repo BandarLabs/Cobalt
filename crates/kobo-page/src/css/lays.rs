@@ -56,6 +56,9 @@ const MOVING: &[&str] = &[
     "container-type",
     "content",
     "content-visibility",
+    "counter-increment",
+    "counter-reset",
+    "counter-set",
     "overflow-anchor",
     "direction",
     "display",
@@ -229,6 +232,8 @@ pub fn is_moving(b: &Block) -> bool {
     })
 }
 
+/// The bit of `::first-letter` in what [`made_by`] says.
+pub const LETTER: u8 = 4;
 /// `::before` is 1 and `::after` 2; those made of parts of a box have the bits
 /// after these, and any other one has none.
 pub fn made_by(p: Option<&std::rc::Rc<PseudoElement>>) -> u8 {
@@ -236,7 +241,7 @@ pub fn made_by(p: Option<&std::rc::Rc<PseudoElement>>) -> u8 {
         Some(p) if p.arg.is_none() => match &*p.name {
             "before" => 1,
             "after" => 2,
-            "first-letter" => 4,
+            "first-letter" => LETTER,
             "marker" => 8,
             _ => 0,
         },

@@ -377,6 +377,14 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             &larger
         }
     };
+    let accented;
+    let t = match super::accent::is_in(t) && name != "color" {
+        false => t,
+        true => {
+            accented = super::accent::filled(vm, k, name, t);
+            &accented
+        }
+    };
     match name {
         "font-size" => return number(b.env.em) + "px",
         "color" => return b.color.write(),

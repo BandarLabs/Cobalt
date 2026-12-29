@@ -581,9 +581,13 @@ pub fn moving(vm: &mut Vm, k: Key) -> Moving {
     let all = groups(vm, k.0);
     let mut made = 0;
     for (which, g) in all.iter() {
-        if *which != k.1 && g.marks() & LAYS != 0 {
+        if *which != k.1 && !g.hits.is_empty() {
             let name = pseudo_name(vm, *which);
-            made |= lays::made_by(name.as_ref());
+            let by = lays::made_by(name.as_ref());
+            // The first letter is set apart for its color alone too.
+            if g.marks() & LAYS != 0 || by == lays::LETTER {
+                made |= by;
+            }
         }
     }
     Moving {
@@ -873,21 +877,26 @@ pub fn zoom(vm: &mut Vm, k: Key) -> f64 {
     }
 }
 /// Whether a sheet or the `style` attribute of the page says something about
-/// one of these, which attributes such as `width` do not count as.
+/// one of these, which attributes such as `width` do not count as. What it has
+/// taken back with `revert` and its like is as if it had never been said.
 pub fn is_authored(vm: &mut Vm, k: Key, all: &[u16]) -> bool {
     let names = names(vm, k);
     if !all.iter().any(|p| names.has(*p)) {
         return false;
     }
-    group(vm, k).hits.iter().any(|h| {
-        h.author
-            && (h.inline || h.depth != i8::MIN)
-            && h.source.with(|b| {
-                b.list.iter().any(|d| match d.name {
-                    Name::Long(p) => all.contains(&p),
-                    _ => false,
-                })
-            })
+    let group = group(vm, k);
+    all.iter().filter(|p| names.has(**p)).any(|p| {
+        let mut said = found(&group.hits, &[Name::Long(*p)]);
+        while let Some(word) = said.last().and_then(|f| match &f.val {
+            Val::Text(t) if matches!(&**t, "revert" | "revert-layer" | "revert-rule") => {
+                Some(t.clone())
+            }
+            _ => None,
+        }) {
+            go_back(&mut said, &word);
+        }
+        let is_of_page = |f: &Found| f.author && (f.inline || f.depth != i8::MIN);
+        said.iter().any(is_of_page)
     })
 }
 
@@ -1428,7 +1437,9 @@ impl fill::Source for Here<'_> {
                 let (t, is) = r.read(text)?;
                 let t = with_places(self.vm, self.k, t);
                 let mut t = typed(&t, is, &env);
-                if !super::color::is_fixed(&t) {
+                // The accent may hang on this very value, so whoever uses it
+                // finds that out.
+                if !super::color::is_fixed(&t) && !super::accent::is_in(&t) {
                     if let Some(b) = styles(self.vm).base_of(self.k) {
                         let around = Around {
                             current: b.color,
@@ -2161,6 +2172,11 @@ fn go_back(all: &mut Vec<Found>, word: &str) {
     let layer = |f: &Found| (f.author, f.inline, f.layer, f.depth);
     match word {
         "revert" => all.retain(|x| f.author && !x.author),
+        // What is important in a layer comes before all that later ones say,
+        // so those are gone back over with it.
+        "revert-layer" if f.weight.0 => all.retain(|x| {
+            (x.author, x.depth) != (f.author, f.depth) || (x.inline, x.layer) < (f.inline, f.layer)
+        }),
         "revert-layer" => all.retain(|x| layer(x) != layer(&f)),
         _ => all.retain(|x| match (&x.source, &f.source) {
             (Source::Rule(a, x), Source::Rule(b, y)) => {
@@ -2251,6 +2267,7 @@ pub fn custom_items(vm: &mut Vm, k: Key, name: &str, text: &str) -> Option<(Vec<
 /// The same as a script gets to see it, with all colors as they are here.
 pub fn custom_shown(vm: &mut Vm, k: Key, name: &str) -> String {
     let v = custom(vm, k, name).unwrap_or_default();
+    let is_accented = super::accent::is_in(&v);
     if super::color::is_fixed(&v) {
         return v.to_string();
     }
@@ -2263,6 +2280,10 @@ pub fn custom_shown(vm: &mut Vm, k: Key, name: &str) -> String {
         current: b.color,
         dark: b.dark,
     };
+    if is_accented {
+        let v = super::accent::filled(vm, k, name, &v);
+        return compute::colors(&v, &around);
+    }
     compute::colors(&v, &around)
 }
 /// The type of a custom property, where it has one.
@@ -2564,7 +2585,16 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         current: up.as_ref().map_or(BLACK, |b| b.color),
         dark,
     };
-    let color = match given(vm, "color") {
+    let said = given(vm, "color");
+    let said = match said {
+        Some(Some(t)) if super::accent::is_in(&t) => {
+            let accent = given(vm, "accent-color");
+            let t = super::accent::in_color(vm, k, &t, accent, (&around, &env));
+            Some(Some(Rc::from(t)))
+        }
+        said => said,
+    };
+    let color = match said {
         Some(Some(t)) => color::parse_with(&t, &env)
             .and_then(|c| c.resolve(&around))
             .unwrap_or(around.current),
@@ -2971,6 +3001,10 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
                 current: up.map_or(super::color::Around::NOBODY.current, |b| b.color),
                 dark: b.dark,
             };
+            if super::accent::is_in(&t) {
+                let t = super::accent::filled(vm, k, name, &t);
+                return compute::colors(&t, &around).into();
+            }
             compute::colors(&t, &around).into()
         }
         "transform" => super::grammar::resolve_math(&t, &b.env).into(),

@@ -1,6 +1,7 @@
 //! Declarations: reading `name: value`, taking shorthands apart and putting
 //! them together again, and the block that holds them.
 
+use super::corners;
 use super::fill::{self, is_later};
 use super::grammar::{self, is_wide, plain, sound, Out, WIDE};
 use super::props::{self, How, Prop};
@@ -384,6 +385,7 @@ fn tidy(i: u16, text: String) -> String {
         "contain-intrinsic-width" | "contain-intrinsic-height" => text,
         "counter-increment" => counted(&text, "1"),
         "counter-reset" | "counter-set" => counted(&text, "0"),
+        "content" if text.contains("symbols(symbolic ") => without_the_usual(&text),
         "list-style-type" => text.replacen("symbols(symbolic ", "symbols(", 1),
         "text-justify" if text == "distribute" => "inter-character".into(),
         "text-orientation" if text == "sideways-right" => "sideways".into(),
@@ -805,33 +807,12 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             )
         }
         How::Radius => {
-            let slash = toks.iter().position(|t| t.t == Token::Delim('/'));
-            let read = |toks: &[Tok]| -> Option<[String; 4]> {
-                let w = whole("<lp+>{1,4}", toks)?.words;
-                let get = |i: usize| match (i, w.len()) {
-                    (i, n) if i < n => w[i].clone(),
-                    (3, 2..) => w[1].clone(),
-                    _ => w[0].clone(),
-                };
-                Some([get(0), get(1), get(2), get(3)])
-            };
-            let across = read(&toks[..slash.unwrap_or(toks.len())])?;
-            let down = match slash {
-                Some(i) => read(&toks[i + 1..])?,
-                None => across.clone(),
-            };
-            Some(
-                (0..4)
-                    .map(|i| {
-                        let v = if across[i] == down[i] {
-                            across[i].clone()
-                        } else {
-                            format!("{} {}", across[i], down[i])
-                        };
-                        (longs[i], v)
-                    })
-                    .collect(),
-            )
+            let all = corners::radii(toks, longs.len())?;
+            Some(longs.iter().copied().zip(all).collect())
+        }
+        How::Corners => {
+            let all = corners::read(toks, longs.len() / 2)?;
+            Some(longs.iter().copied().zip(all).collect())
         }
         How::BorderImage => {
             let out = whole(
@@ -1213,6 +1194,25 @@ fn put_rules(v: &[&str]) -> Option<String> {
     }
     Some(out.join(", "))
 }
+/// Counters written with symbols, which are `symbolic` where nothing else is
+/// said. What stands in a string is left alone.
+fn without_the_usual(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut is_string, mut is_escaped) = (false, false);
+    for (i, c) in text.char_indices() {
+        out.push(c);
+        match c {
+            _ if is_escaped => is_escaped = false,
+            '\\' => is_escaped = true,
+            '"' => is_string = !is_string,
+            ' ' if !is_string && text[..i].ends_with("symbols(symbolic") => {
+                out.truncate(out.len() - "symbolic ".len());
+            }
+            _ => {}
+        }
+    }
+    out
+}
 /// Lists with one entry for every layer.
 /// Whether the shorthand for animations sets this back without a way to say it.
 fn is_reset_only(n: &str) -> bool {
@@ -1264,6 +1264,11 @@ fn layers(s: u16, g: &'static str, toks: &[Tok]) -> Option<Given> {
                         "background-origin"
                     }))
                 }
+                // What is painted on the border begins there, too.
+                "background-origin" if out.part(long.name).is_none() => out
+                    .part("background-clip")
+                    .filter(|t| t.contains("border-area"))
+                    .map(|_| "border-box"),
                 n => out.part(n),
             };
             if long.name == "background-color" && i + 1 < count {
@@ -1597,16 +1602,8 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 _ => v[0].into(),
             }
         }
-        How::Radius => {
-            let all: Vec<Vec<String>> = v.iter().map(|x| words(x)).collect();
-            let across: Vec<String> = all.iter().map(|w| w[0].clone()).collect();
-            let down: Vec<String> = all.iter().map(|w| w[w.len() - 1].clone()).collect();
-            if across == down {
-                sides(&across)
-            } else {
-                format!("{} / {}", sides(&across), sides(&down))
-            }
-        }
+        How::Radius => corners::put_radii(&v),
+        How::Corners => corners::put(&v),
         How::BorderImage => {
             let mut out = Vec::new();
             if v[0] != start(0) {
@@ -1835,7 +1832,9 @@ fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
                     w.push(get("background-attachment").into());
                 }
                 let (origin, clip) = (get(&p("origin")), get(&p("clip")));
-                if said(&p("origin")) || said(&p("clip")) {
+                if clip.contains("border-area") && origin == "border-box" {
+                    w.push(clip.into());
+                } else if said(&p("origin")) || said(&p("clip")) {
                     w.push(origin.into());
                     if clip != origin {
                         w.push(clip.into());

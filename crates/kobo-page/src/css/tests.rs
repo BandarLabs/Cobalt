@@ -1234,3 +1234,73 @@ fn sizes_that_hang_on_other_things_come_to_what_those_are() {
     let want = "60px|rgb(18, 18, 18)|rgb(18, 18, 18)|50|true";
     all_say(page, &[(look, want)]);
 }
+#[test]
+fn what_a_variable_has_instead_must_be_able_to_stand_in_a_declaration() {
+    let good = |v: &str| says("", &format!("CSS.supports('color', '{v}')"));
+    assert_eq!(good("var(--a, (;))"), "true");
+    assert_eq!(good("var(--a,)"), "true");
+    for v in ["var(--a, ;)", "var(--a, !)", "var(--a, !important)"] {
+        assert_eq!(good(v), "false", "{v}");
+    }
+}
+#[test]
+fn an_important_layer_that_is_reverted_leaves_what_earlier_layers_say() {
+    let body = "<style>@layer { #t { color: green } }
+        @layer { #t { color: red !important; color: revert-layer !important } }
+        @layer { #t { color: red; color: red !important } }</style><p id=t>";
+    assert_eq!(says(body, "cs.color"), "rgb(0, 128, 0)");
+}
+#[test]
+fn a_slot_that_was_given_an_empty_slot_has_nothing() {
+    let asks = |given: &str| {
+        let body = format!(
+            "<div id=o><template shadowrootmode=open><div id=h>
+            <template shadowrootmode=open><style>slot {{ color: red }}
+            :has-slotted {{ color: green }}</style><slot></slot></template><slot></slot></div>
+            </template>{given}</div>"
+        );
+        let script = "var h = document.getElementById('o').shadowRoot.getElementById('h');
+            getComputedStyle(h.shadowRoot.querySelector('slot')).color";
+        says(&body, script)
+    };
+    assert_eq!(asks("<b></b>"), "rgb(0, 128, 0)");
+    assert_eq!(asks(""), "rgb(255, 0, 0)");
+}
+#[test]
+fn the_accent_of_an_element_is_a_color_like_any_other() {
+    let body = "<style>div { accent-color: #261200; color: rgb(1, 2, 3) }
+        #t { background: AccentColor; fill: AccentColorText }</style>";
+    let asks = |style: &str, name: &str| {
+        let body = format!("{body}<div><p id=t style='{style}'>");
+        says(&body, &format!("cs.{name}"))
+    };
+    assert_eq!(asks("", "backgroundColor"), "rgb(38, 18, 0)");
+    assert_eq!(asks("", "fill"), "rgb(255, 255, 255)");
+    let own = "color: red; accent-color: currentcolor";
+    assert_eq!(asks(own, "backgroundColor"), "rgb(255, 0, 0)");
+    // One that names itself is that of what is around it.
+    let same = "accent-color: AccentColor";
+    assert_eq!(asks(same, "backgroundColor"), "rgb(38, 18, 0)");
+    let round = "color: AccentColor; accent-color: currentcolor";
+    assert_eq!(asks(round, "color"), "rgb(1, 2, 3)");
+}
+#[test]
+fn a_slot_has_more_to_say_than_the_tree_within_what_is_slotted() {
+    let look = "const r = t.attachShadow({mode: 'open'});
+        r.innerHTML = '<style>::slotted(b) { color: green }</style><slot></slot>';
+        const b = t.firstChild, s = b.attachShadow({mode: 'open'});
+        s.innerHTML = '<style>:host { color: red; top: 1px }</style>';
+        [getComputedStyle(b).color, getComputedStyle(b).top].join()";
+    assert_eq!(says("<div id=t><b>x</b></div>", look), "rgb(0, 128, 0),1px");
+}
+#[test]
+fn symbols_say_only_what_does_not_go_without_saying() {
+    let look = "t.style.content = `counter(a, symbols(symbolic 'symbols(symbolic ')) 'b'`;
+        const said = t.style.content;
+        t.style.cursor = 'linear-gradient(red), pointer';
+        [said, t.style.cursor].join('|')";
+    assert_eq!(
+        says("<div id=t></div>", look),
+        "counter(a, symbols(\"symbols(symbolic \")) \"b\"|"
+    );
+}

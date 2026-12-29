@@ -1,17 +1,18 @@
 //! Ways of counting that a page makes itself, with `@counter-style` or
 //! `symbols()`, and those of other scripts.
 
-use super::lists;
+use super::{lists, ready, tongues};
 use crate::css::cascade;
 use crate::css::rules::What;
 use crate::css::value::{tokens, Cur};
 use kobo_dom::token::Token;
 use kobo_dom::NodeId;
 use kobo_js::Vm;
+use std::borrow::Cow;
 
 /// How numbers are put together from the signs there are.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum System {
+pub enum System {
     /// The signs over and over again.
     Cyclic,
     /// Each sign once, from this number on.
@@ -72,9 +73,11 @@ const DIGITS: &[(&str, &str)] = &[
     ("gujarati", "૦૧૨૩૪૫૬૭૮૯"),
     ("gurmukhi", "੦੧੨੩੪੫੬੭੮੯"),
     ("kannada", "೦೧೨೩೪೫೬೭೮೯"),
+    ("cambodian", "០១២៣៤៥៦៧៨៩"),
     ("khmer", "០១២៣៤៥៦៧៨៩"),
     ("lao", "໐໑໒໓໔໕໖໗໘໙"),
     ("malayalam", "൦൧൨൩൪൫൬൭൮൯"),
+    ("mongolian", "᠐᠑᠒᠓᠔᠕᠖᠗᠘᠙"),
     ("myanmar", "၀၁၂၃၄၅၆၇၈၉"),
     ("oriya", "୦୧୨୩୪୫୬୭୮୯"),
     ("persian", "۰۱۲۳۴۵۶۷۸۹"),
@@ -82,9 +85,24 @@ const DIGITS: &[(&str, &str)] = &[
     ("telugu", "౦౧౨౩౪౫౬౭౮౯"),
     ("thai", "๐๑๒๓๔๕๖๗๘๙"),
     ("tibetan", "༠༡༢༣༤༥༦༧༨༩"),
+    ("urdu", "۰۱۲۳۴۵۶۷۸۹"),
 ];
 /// And those that count with their letters.
 const LETTERS: &[(&str, &str)] = &[
+    // Without the form of sigma that ends words.
+    ("lower-greek", "αβγδεζηθικλμνξοπρστυφχψω"),
+    ("hangul", "가나다라마바사아자차카타파하"),
+    ("hangul-consonant", "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ"),
+    ("ethiopic-halehame", "ሀለሐመሠረሰቀበተኀነአከወዐዘየደገጠጰጸፀፈፐ"),
+    (
+        "ethiopic-halehame-am",
+        "ሀለሐመሠረሰሸቀበተቸኀነኘአከኸወዐዘዠየደጀገጠጨጰጸፀፈፐ",
+    ),
+    ("ethiopic-halehame-ti-er", "ሀለሐመረሰሸቀቐበተቸነኘአከኸወዐዘዠየደጀገጠጨጰጸፈፐ"),
+    (
+        "ethiopic-halehame-ti-et",
+        "ሀለሐመሠረሰሸቀቐበተቸኀነኘአከኸወዐዘዠየደጀገጠጨጰጸፀፈፐ",
+    ),
     (
         "hiragana",
         "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわゐゑをん",
@@ -102,110 +120,164 @@ const LETTERS: &[(&str, &str)] = &[
         "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセス",
     ),
 ];
+/// Those that have so many signs and no more.
+const FEW: &[(&str, &str)] = &[
+    ("cjk-earthly-branch", "子丑寅卯辰巳午未申酉戌亥"),
+    ("cjk-heavenly-stem", "甲乙丙丁戊己庚辛壬癸"),
+];
 /// Letters that stand for numbers and are added up, from one on: nine ones,
 /// nine tens and so on.
 const SUMS: &[(&str, &str, i32)] = &[
+    (
+        "ancient-tamil",
+        "௧ ௨ ௩ ௪ ௫ ௬ ௭ ௮ ௯ ௰ ௨௰ ௩௰ ௪௰ ௫௰ ௬௰ ௭௰ ௮௰ ௯௰ ௱ ௨௱ ௩௱ ௪௱ ௫௱ ௬௱ ௭௱ ௮௱ ௯௱ ௲ ௨௲ ௩௲ ௪௲ ௫௲ ௬௲ ௭௲ ௮௲ ௯௲",
+        9999,
+    ),
+    ("greek-lower-ancient", "αβγδεϛζηθικλμνξοπϟρστυφχψωϡ", 999),
+    (
+        "greek-lower-modern",
+        "α β γ δ ε στ ζ η θ ι κ λ μ ν ξ ο π ϟ ρ σ τ υ φ χ ψ ω ϡ",
+        999,
+    ),
+    ("greek-upper-ancient", "ΑΒΓΔΕϚΖΗΘΙΚΛΜΝΞΟΠϞΡΣΤΥΦΧΨΩϠ", 999),
+    (
+        "greek-upper-modern",
+        "Α Β Γ Δ Ε ΣΤ Ζ Η Θ Ι Κ Λ Μ Ν Ξ Ο Π Ϟ Ρ Σ Τ Υ Φ Χ Ψ Ω Ϡ",
+        999,
+    ),
     ("armenian", "ԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔ", 9999),
+    ("upper-armenian", "ԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔ", 9999),
     (
         "lower-armenian",
         "աբգդեզէըթժիլխծկհձղճմյնշոչպջռսվտրցւփք",
         9999,
     ),
-    ("georgian", "აბგდევზჱთიკლმნჲოპჟრსტჳფქღყშჩცძწჭხჴჯჰ", 9999),
-    ("hebrew", "אבגדהוזחטיכלמנסעפצקרשת", 499),
+    ("georgian", "აბგდევზჱთიკლმნჲოპჟრსტჳფქღყშჩცძწჭხჴჯჰჵ", 19_999),
+    ("hebrew", "אבגדהוזחטיכלמנסעפצקרשת", 10_999),
 ];
 
-/// Formal Japanese writes the one before a power of ten, omits empty
-/// places, and groups digits in fours.
-fn japanese_formal(value: u32) -> String {
-    const DIGITS: [&str; 10] = ["零", "壱", "弐", "参", "四", "伍", "六", "七", "八", "九"];
-    if value == 0 {
-        return DIGITS[0].into();
-    }
-    let mut out = String::new();
-    for (scale, suffix) in [(100_000_000, "億"), (10_000, "萬"), (1, "")] {
-        let group = value / scale % 10_000;
-        if group == 0 {
-            continue;
-        }
-        for (unit, label) in [(1000, "阡"), (100, "百"), (10, "拾"), (1, "")] {
-            let digit = group / unit % 10;
-            if digit != 0 {
-                out.push_str(DIGITS[digit as usize]);
-                out.push_str(label);
-            }
-        }
-        out.push_str(suffix);
-    }
-    out
-}
-
+/// Each letter by itself, or what stands between spaces.
 fn letters(t: &str) -> Vec<String> {
-    t.chars().map(String::from).collect()
+    match t.contains(' ') {
+        true => t.split(' ').map(String::from).collect(),
+        false => t.chars().map(String::from).collect(),
+    }
 }
 impl Numerals {
     /// One that is known without any sheet.
     fn known(name: &str) -> Option<Numerals> {
         let of = |all: &[(&str, &str)]| all.iter().find(|x| x.0 == name).map(|x| letters(x.1));
-        let is_eastern =
-            name.starts_with("cjk") || name.contains("-informal") || name == "japanese-formal";
-        let suffix = match is_eastern || name.contains("gana") || name.contains("kana") {
-            true => "\u{3001}",
-            false => ". ",
+        if let Some((system, signs, prefix, suffix)) = ready::ready(name) {
+            return Some(Numerals {
+                system,
+                signs: letters(signs),
+                prefix: prefix.into(),
+                suffix: suffix.into(),
+                ..Numerals::default()
+            });
+        }
+        if let Some((worth, most, suffix)) = ready::added(name) {
+            return Some(Numerals {
+                system: System::Additive,
+                worth: worth.iter().map(|w| (w.0, w.1.into())).collect(),
+                range: Some(vec![[1, most]]),
+                suffix: suffix.into(),
+                ..Numerals::default()
+            });
+        }
+        let is_eastern = |n: &str| {
+            let first = ["cjk-", "hiragana", "katakana"];
+            first.iter().any(|s| n.starts_with(s))
+        };
+        let suffix = match name {
+            "urdu" => "\u{6d4} ",
+            n if n.starts_with("ethiopic-halehame") => "\u{1366}",
+            n if is_eastern(n) => "\u{3001}",
+            _ => ". ",
         };
         let mut n = Numerals {
             suffix: suffix.into(),
             ..Numerals::default()
         };
-        if matches!(
-            name,
-            "cjk-ideographic"
-                | "trad-chinese-informal"
-                | "simp-chinese-informal"
-                | "japanese-informal"
-                | "japanese-formal"
-        ) {
+        if let Some((below, after)) = tongues::around(name) {
             n.by = Some(name.into());
-            if name != "japanese-formal" {
-                n.range = Some(vec![[-9999, 9999]]);
-            }
-            n.fallback = "cjk-decimal".into();
-            if name.starts_with("japanese-") {
-                n.negative[0] = "マイナス".into();
-            } else {
-                n.negative[0] = if name.starts_with('s') { "负" } else { "負" }.into();
+            n.negative[0] = below.into();
+            n.suffix = after.into();
+            match name {
+                "ethiopic-numeric" => n.range = Some(vec![[1, i32::MAX]]),
+                "nko-ordinal" => {}
+                _ => n.fallback = "cjk-decimal".into(),
             }
         } else if let Some(signs) = of(DIGITS) {
             (n.system, n.signs) = (System::Numeric, signs);
+            if name == "cjk-decimal" {
+                n.range = Some(vec![[0, i32::MAX]]);
+            }
+        } else if let Some(signs) = of(FEW) {
+            (n.system, n.signs) = (System::Fixed(1), signs);
+            n.fallback = "cjk-decimal".into();
         } else if let Some(signs) = of(LETTERS) {
             (n.system, n.signs) = (System::Alphabetic, signs);
         } else {
             let (_, all, most) = SUMS.iter().find(|x| x.0 == name)?;
-            let one = |(i, c): (usize, char)| {
+            let one = |(i, c): (usize, String)| {
                 let ten = 10i32.pow((i / 9) as u32);
-                (ten * (i % 9 + 1) as i32, c.to_string())
+                (ten * (i % 9 + 1) as i32, c)
             };
-            n.worth = all.chars().enumerate().map(one).collect();
+            n.worth = letters(all).into_iter().enumerate().map(one).collect();
             n.worth.reverse();
             if name == "hebrew" {
+                // Thousands are the letters of the ones with a stroke.
+                let ones = all.chars().take(10).zip(1..);
+                n.worth
+                    .extend(ones.map(|(c, i): (char, i32)| (i * 1000, format!("{c}\u{5f3}"))));
                 // These two would spell the name of God.
-                n.worth.insert(0, (16, "טז".into()));
-                n.worth.insert(0, (15, "טו".into()));
+                n.worth.push((16, "טז".into()));
+                n.worth.push((15, "טו".into()));
                 n.worth.sort_by_key(|x| std::cmp::Reverse(x.0));
             }
             (n.system, n.range) = (System::Additive, Some(vec![[1, *most]]));
         }
         Some(n)
     }
+    /// One of those that every list knows, for another that leans on it.
+    fn simple(name: &str) -> Numerals {
+        if let Some(sign) = lists::shape(name) {
+            return Numerals {
+                system: System::Cyclic,
+                signs: vec![sign.into()],
+                suffix: " ".into(),
+                ..Numerals::default()
+            };
+        }
+        let mut n = Numerals {
+            by: Some(name.into()),
+            ..Numerals::default()
+        };
+        match name {
+            "decimal-leading-zero" => {
+                n.by = Some("decimal".into());
+                n.pad = (2, "0".into());
+            }
+            "lower-roman" | "upper-roman" => n.range = Some(vec![[1, 3999]]),
+            "lower-alpha" | "lower-latin" | "upper-alpha" | "upper-latin" => {
+                n.range = Some(vec![[1, i32::MAX]]);
+            }
+            _ => {}
+        }
+        n
+    }
     /// The one of a name in a document. `None` for those that every list knows.
     pub fn named(vm: &mut Vm, doc: NodeId, name: &str) -> Option<Numerals> {
         Self::found(vm, doc, name, 0)
     }
     fn found(vm: &mut Vm, doc: NodeId, name: &str, depth: usize) -> Option<Numerals> {
+        let name = usual_name(name);
+        let name = &*name;
         let Some(rule) = cascade::counter_style(vm, doc, name) else {
             return match name.starts_with("symbols(") {
                 true => Self::of_signs(name),
-                false => Self::known(&name.to_ascii_lowercase()),
+                false => Self::known(name),
             };
         };
         let What::CounterStyle { body, .. } = &rule.what else {
@@ -244,10 +316,8 @@ impl Numerals {
             }
             "extends" => {
                 let other = words.next().unwrap_or("decimal").to_string();
-                n = Self::found(vm, doc, &other, depth + 1).unwrap_or(Numerals {
-                    by: Some(other.to_ascii_lowercase()),
-                    ..Numerals::default()
-                });
+                n = Self::found(vm, doc, &other, depth + 1)
+                    .unwrap_or_else(|| Numerals::simple(&other.to_ascii_lowercase()));
             }
             _ => {}
         }
@@ -264,6 +334,15 @@ impl Numerals {
                     }
                 }
                 n.worth.push((worth, sign));
+            }
+            // One with too few signs is none.
+            let has_enough = match n.system {
+                System::Alphabetic | System::Numeric => n.signs.len() > 1,
+                System::Additive => !n.worth.is_empty(),
+                _ => !n.signs.is_empty(),
+            };
+            if !has_enough {
+                return Self::known(name);
             }
         }
         let has = |name: &str| !of(name).is_empty();
@@ -301,7 +380,10 @@ impl Numerals {
     /// `symbols(cyclic "*" "+")`, which stands where a name would.
     fn of_signs(t: &str) -> Option<Numerals> {
         let toks = tokens(t);
-        let inner = Cur::new(&toks).enter()?;
+        Some(Self::of_those(&Cur::new(&toks).enter()?))
+    }
+    /// The same for what stands in its brackets.
+    pub fn of_those(inner: &Cur) -> Numerals {
         let mut n = Numerals {
             suffix: " ".into(),
             ..Numerals::default()
@@ -320,7 +402,7 @@ impl Numerals {
                 t => n.signs.extend(sign_of(t)),
             }
         }
-        Some(n)
+        n
     }
     /// A number alone, as a counter in a text has it.
     pub fn write(&self, vm: &mut Vm, doc: NodeId, i: i32) -> String {
@@ -336,7 +418,7 @@ impl Numerals {
         };
         match other {
             Some(o) => o.written(vm, doc, i, depth + 1),
-            None => lists::written(i, &self.fallback),
+            None => lists::written(i, &usual_name(&self.fallback)),
         }
     }
     /// The same as the mark of an item, with what goes around it.
@@ -369,9 +451,9 @@ impl Numerals {
         match self.system {
             _ if self.by.is_some() => {
                 let by = self.by.as_deref().unwrap_or("decimal");
-                text = match by {
-                    "japanese-formal" => japanese_formal(size),
-                    _ => lists::written(i32::try_from(size).unwrap_or(i32::MAX), by),
+                text = match tongues::around(by) {
+                    Some(_) => tongues::say(by, size)?,
+                    None => lists::written(i32::try_from(size).unwrap_or(i32::MAX), by),
                 };
                 out.push(&text);
             }
@@ -399,6 +481,9 @@ impl Numerals {
                     }
                 }
                 out.reverse();
+                if out.is_empty() {
+                    return None;
+                }
             }
             Symbolic => {
                 let at = (size as usize).checked_sub(1)?;
@@ -440,6 +525,41 @@ impl Numerals {
             true => format!("{}{t}{}", self.negative[0], self.negative[1]),
             false => t,
         })
+    }
+}
+/// Those that every list knows, beside the ones in the tables here.
+const SIMPLE: &[&str] = &[
+    "decimal",
+    "decimal-leading-zero",
+    "lower-alpha",
+    "lower-latin",
+    "lower-roman",
+    "upper-alpha",
+    "upper-latin",
+    "upper-roman",
+    "disc",
+    "circle",
+    "square",
+    "disclosure-open",
+    "disclosure-closed",
+];
+/// The name of a way of counting as it is known. Only names that a page gave
+/// itself are told apart by the size of their letters.
+pub fn usual_name(name: &str) -> Cow<'_, str> {
+    if !name.contains(|c: char| c.is_ascii_uppercase()) || name.contains('(') {
+        return name.into();
+    }
+    let low = name.to_ascii_lowercase();
+    let among = |all: &[(&str, &str)]| all.iter().any(|x| x.0 == low);
+    let is_known = SIMPLE.contains(&&*low)
+        || [DIGITS, LETTERS, FEW].iter().any(|all| among(all))
+        || SUMS.iter().any(|x| x.0 == low)
+        || ready::ready(&low).is_some()
+        || ready::added(&low).is_some()
+        || tongues::around(&low).is_some();
+    match is_known {
+        true => low.into(),
+        false => name.into(),
     }
 }
 /// A picture in the place of a sign is not drawn.
@@ -504,9 +624,24 @@ mod tests {
         let of = |name, i| Numerals::known(name).and_then(|n| n.own(i));
         assert_eq!(of("armenian", 1998).as_deref(), Some("ՌՋՂԸ"));
         assert_eq!(of("hebrew", 115).as_deref(), Some("קטו"));
-        assert_eq!(of("georgian", 10_000), None);
+        assert_eq!(of("hebrew", 10_999).as_deref(), Some("י׳תתקצט"));
+        assert_eq!(of("greek-lower-modern", 26).as_deref(), Some("κστ"));
+        assert_eq!(of("tally-mark", 6).as_deref(), Some("\u{1d378}\u{1d377}"));
+        assert_eq!(of("circled-decimal", 0).as_deref(), Some("⓪"));
+        assert_eq!(of("georgian", 19_999).as_deref(), Some("ჵჰშჟთ"));
+        assert_eq!(of("georgian", 20_000), None);
+        assert_eq!(of("lower-greek", 25).as_deref(), Some("αα"));
+        assert_eq!(of("hangul", 15).as_deref(), Some("가가"));
+        assert_eq!(of("cjk-heavenly-stem", 10).as_deref(), Some("癸"));
+        assert_eq!(of("cjk-heavenly-stem", 11), None);
+        assert_eq!(of("cjk-decimal", -1), None);
         assert_eq!(of("thai", 10).as_deref(), Some("๑๐"));
         assert_eq!(of("hiragana", 49).as_deref(), Some("ああ"));
+    }
+    fn mark_of(p: &mut crate::live::LivePage, name: &str, i: i32) -> String {
+        let doc = crate::page::page(&mut p.vm).main_doc();
+        let n = Numerals::named(&mut p.vm, doc, name).expect("it is known");
+        n.mark(&mut p.vm, doc, i)
     }
     #[test]
     fn a_page_can_count_its_own_way() {
@@ -520,6 +655,9 @@ mod tests {
             "<style>@counter-style a{system:extends decimal;prefix:'[';suffix:'] ';pad:3 '0'}
              @counter-style b{system:additive;additive-symbols:6 '\\2685', 1 '.';range:1 13;fallback:a}
              @counter-style c{system:extends c} @counter-style d{symbols:'!';fallback:d;range:5 6}
+             @counter-style upper-roman{system:extends decimal;pad:3 '0'}
+             @counter-style z{system:extends decimal-leading-zero}
+             @counter-style o{system:extends circle}
              </style>",
         );
         p.end();
@@ -536,5 +674,9 @@ mod tests {
         assert_eq!(mark("d", 3), "3. ");
         assert_eq!(mark("symbols(cyclic \"x\" \"y\")", 2), "y ");
         assert_eq!(Numerals::named(&mut p.vm, doc, "decimal"), None);
+        // One that a page has under a name that is known goes by any letters.
+        assert_eq!(mark_of(&mut p, "Upper-Roman", 7), "007. ");
+        assert_eq!(mark_of(&mut p, "z", -4), "-4. ");
+        assert_eq!(mark_of(&mut p, "o", 4), "\u{25e6} ");
     }
 }

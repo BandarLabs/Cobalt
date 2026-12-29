@@ -258,6 +258,10 @@ pub struct Dress {
     pub case: Case,
     /// Styles in it may ask how large it is.
     pub container: Option<Rc<Kind>>,
+    /// It is an item of a list, however it is laid out otherwise.
+    pub item: bool,
+    /// The page has a say in how the items of lists are counted here.
+    pub counts: bool,
     /// What a pseudo-element says.
     pub content: Rc<str>,
     /// What it says about where scrolling comes to rest.
@@ -646,6 +650,8 @@ fn make(
         ),
         case: up.map_or(Case::AsIs, |u| u.case),
         container: None,
+        item: false,
+        counts: false,
         content: "".into(),
         snap: None,
         anchored: false,
@@ -1150,6 +1156,10 @@ fn make(
             }
             "list-style-type" => d.list.kind = c.text(name),
             "list-style-position" => d.list.inside = &*c.text(name) == "inside",
+            "counter-reset" | "counter-increment" | "counter-set" if !d.counts => {
+                d.counts =
+                    c.text(name).contains("list-item") && cascade::is_authored(c.vm, k, &[p]);
+            }
             "content" => d.content = c.text(name),
             "anchor-name" => d.anchor_name = c.text(name),
             "anchor-scope" => d.anchor_scope = c.text(name),
@@ -1493,11 +1503,11 @@ fn make(
     }
     // An item without a mark is a block like others: with nothing in it, it
     // takes no room.
-    if s.display == Display::ListItem
-        && &*d.list.kind == "none"
-        && &*c.text("list-style-image") == "none"
-    {
-        s.display = Display::Block;
+    if d.item && &*d.list.kind == "none" && &*c.text("list-style-image") == "none" {
+        d.item = false;
+        if s.display == Display::ListItem {
+            s.display = Display::Block;
+        }
     }
     s.tracks = tracks.map(|t| shared(c.kept, t));
     let same = up.filter(|u| *u.look.font == font);
@@ -1592,10 +1602,15 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
                 (false, false) => Display::InlineFlex,
             }
         }
-        t if t.contains("list-item") => match t.contains("inline") {
-            true => Display::Inline,
-            false => Display::ListItem,
-        },
+        t if t.contains("list-item") => {
+            d.item = true;
+            match (t.contains("inline"), t.contains("flow-root")) {
+                (true, true) => Display::InlineBlock,
+                (true, false) => Display::Inline,
+                (false, true) => Display::FlowRoot,
+                (false, false) => Display::ListItem,
+            }
+        }
         _ => Display::Inline,
     };
     // Cells and what else belongs to a table are cut off like blocks only.

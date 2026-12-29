@@ -1064,6 +1064,21 @@ fn a_box_that_is_cut_by_the_order_of_the_text_has_two_pieces() {
 }
 
 #[test]
+fn an_isolated_text_stays_apart_from_one_beside_it_that_goes_the_same_way() {
+    // Both are to the left within themselves, but the line goes to the right,
+    // so the first of them stands first.
+    let mut p = Page::new(sized(300.0, 50.0));
+    let mut s = along();
+    s.bidi = Bidi::Isolate;
+    let span = p.add(p.root, s);
+    p.text(span, "\u{5d0}");
+    let two = p.text(p.root, "\u{5d1}");
+    seen(&mut p, &[two]);
+    assert_eq!(p.lines(span), [[0.0, 0.0, 10.0, 10.0]]);
+    assert_eq!(p.lines(two), [[10.0, 0.0, 10.0, 10.0]]);
+}
+
+#[test]
 fn a_share_of_a_grid_area_does_not_make_the_track_wider() {
     let mut p = Page::new(block());
     let grid = Style {

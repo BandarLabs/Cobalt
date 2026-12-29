@@ -100,11 +100,11 @@ pub fn letter(vm: &mut Vm, place: (f64, f64)) -> Option<(NodeId, u32)> {
 }
 fn nearest(vm: &mut Vm, top: NodeId, (x, y): (f64, f64)) -> (NodeId, u32) {
     let dom = &page(vm).dom;
-    // What is within these is not the page's to see.
-    let is_field = ["input", "textarea", "select"]
+    // What is within these is not the page's to see, or no text at all.
+    let is_closed = ["input", "textarea", "select", "audio", "video"]
         .iter()
         .any(|&t| dom.is_html(top, &t.into()));
-    if is_field || dom.element(top).is_some_and(|e| e.shadow.is_some()) {
+    if is_closed || dom.element(top).is_some_and(|e| e.shadow.is_some()) {
         let parent = dom.node(top).parent;
         return parent.map_or((top, 0), |p| (p, dom.index_of(top)));
     }
