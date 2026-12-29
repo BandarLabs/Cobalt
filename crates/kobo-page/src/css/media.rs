@@ -939,6 +939,14 @@ pub fn matches(list: &[Query], s: &Screen, custom: Custom) -> bool {
     out
 }
 impl Query {
+    /// Whether the size of the window has a say in it, or may have one.
+    pub fn asks_size(&self) -> bool {
+        self.cond.as_ref().is_some_and(|c| {
+            // One with a name of its own may stand for anything.
+            c.axes(false) != [false; 2]
+                || c.any(&|c| matches!(c, Cond::Feature(f) if f.name.starts_with("--")))
+        })
+    }
     fn holds(&self, s: &Screen, custom: Custom) -> bool {
         let kind = match self.kind.as_deref() {
             None | Some("all" | "screen") => Some(true),
@@ -1019,12 +1027,23 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names, holds: Holds) -> Op
                     let l = kobo_dom::select::parse(arg, names);
                     yes(l.is_ok_and(|l| !l.forgave() && l.all.len() == 1))
                 }
-                "font-format" => yes(["opentype", "truetype", "woff", "woff2"].iter().any(
-                    |w| matches!(inner.peek(), Some(Token::Ident(s)) if s.eq_ignore_ascii_case(w)),
-                )),
-                "font-tech" => yes(matches!(inner.peek(), Some(Token::Ident(s))
-                    if crate::fonts::read::is_tech(s))),
-                "at-rule" => yes(false),
+                "font-format" | "font-tech" | "at-rule" => {
+                    let mut inner = inner;
+                    let one = inner.next();
+                    let is_alone = inner.done();
+                    yes(is_alone
+                        && match (&*f, one) {
+                            ("font-format", Some(Token::Ident(s))) => {
+                                let known = ["opentype", "truetype", "woff", "woff2"];
+                                known.iter().any(|w| s.eq_ignore_ascii_case(w))
+                            }
+                            ("font-tech", Some(Token::Ident(s))) => crate::fonts::read::is_tech(s),
+                            ("at-rule", Some(Token::At(s))) => {
+                                super::rules::is_at_rule(&s.to_ascii_lowercase())
+                            }
+                            _ => false,
+                        })
+                }
                 _ => {
                     cur.at = from;
                     None

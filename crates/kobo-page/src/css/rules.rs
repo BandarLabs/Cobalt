@@ -402,7 +402,7 @@ const COUNTER_STYLE: &[(&str, &str)] = &[
 const FONT_PALETTE: &[(&str, &str)] = &[
     ("font-family", "<family>#"),
     ("base-palette", "light | dark | <integer+>"),
-    ("override-colors", "[ <integer+> <color> ]#"),
+    ("override-colors", "[ <integer+> <fixed-color> ]#"),
 ];
 const PROPERTY: &[(&str, &str)] = &[
     ("syntax", "<string>"),
@@ -1175,7 +1175,6 @@ fn features(text: &str) -> Features {
             out.push((name, n));
         }
     }
-    out
 }
 
 /// Why a rule could not be put in.

@@ -241,6 +241,30 @@ pub struct Selector {
 pub struct SelectorList {
     pub all: Vec<Selector>,
 }
+/// Whether nobody has a pseudo-element of this name. Those with the prefix that
+/// one browser gave its own are never wrong, so that a list with one of them
+/// still counts.
+fn is_let_pass(name: &str) -> bool {
+    const KNOWN: [&str; 15] = [
+        "scrollbar",
+        "resizer",
+        "input-placeholder",
+        "search-",
+        "slider-",
+        "inner-spin-button",
+        "outer-spin-button",
+        "file-upload-button",
+        "meter-",
+        "progress-",
+        "details-marker",
+        "calendar-picker-indicator",
+        "date-and-time-value",
+        "datetime-edit",
+        "color-swatch",
+    ];
+    let own = name.strip_prefix("-webkit-");
+    own.is_some_and(|own| !KNOWN.iter().any(|k| own.starts_with(k)))
+}
 impl SelectorList {
     /// Roughly how many bytes it takes.
     pub fn weigh(&self) -> usize {
@@ -369,9 +393,10 @@ impl SelectorList {
     pub fn forgave(&self) -> bool {
         self.all.iter().any(|s| {
             s.is_invalid()
-                || s.parts
-                    .iter()
-                    .any(|p| p.lists().is_some_and(|l| l.forgave()))
+                || s.parts.iter().any(|p| match p {
+                    Part::Element(e) => is_let_pass(&e.name),
+                    p => p.lists().is_some_and(|l| l.all.is_empty() || l.forgave()),
+                })
         })
     }
     pub fn has_nest(&self) -> bool {
