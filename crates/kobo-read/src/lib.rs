@@ -2735,7 +2735,7 @@ impl Reader {
             // columns can only be lined up by something that can see all of
             // them -- which is the whole reason a table is not just prose.
             if let Kind::Row { .. } = piece.kind {
-                let (rows, weights, next) = gather_table(pieces, at - 1);
+                let (rows, weights, next) = gather_table(&self.document, pieces, at - 1);
                 at = next;
                 screen = screen.table(rows, weights);
                 continue;
@@ -2751,9 +2751,9 @@ impl Reader {
                     }
                     screen.heading_at_level(level, piece.text.clone())
                 }
-                Kind::Subhead => {
-                    Self::subhead(screen, piece).with_formulae(self.formulae_in(piece))
-                }
+                Kind::Subhead => self
+                    .subhead(screen, piece)
+                    .with_formulae(self.formulae_in(piece)),
                 Kind::Marked | Kind::Quote => screen.quote(HIGHLIGHT_DEPTH, piece.text.clone()),
                 // An item is a paragraph that stands where its list puts it,
                 // and is set as one: its links are pressed and its words
@@ -2766,7 +2766,14 @@ impl Reader {
                 // it readable and its long lines were broken at hyphens and
                 // slashes as though they were sentences.
                 Kind::Listing => {
-                    screen.quote_as(0, kobo_ui::QuoteRole::Command, piece.text.clone())
+                    let role = self
+                        .document
+                        .rich
+                        .get(&index_of(piece.block))
+                        .and_then(|r| r.style.code_language.as_deref())
+                        .and_then(kobo_ui::CodeSyntax::for_language)
+                        .map_or(kobo_ui::QuoteRole::Command, kobo_ui::QuoteRole::Listing);
+                    screen.quote_as(0, role, piece.text.clone())
                 }
                 // In the face of the book, a size down and in the quiet
                 // tone. A caption was drawn in the interface face, so under
@@ -4277,14 +4284,20 @@ impl Reader {
 
     /// A heading of the third level or below, at the size of the text and
     /// in bold; see [`Kind::Subhead`].
-    fn subhead(screen: kobo_sdk::ScreenBuilder, piece: &Piece) -> kobo_sdk::ScreenBuilder {
+    fn subhead(&self, screen: kobo_sdk::ScreenBuilder, piece: &Piece) -> kobo_sdk::ScreenBuilder {
+        let minor = self.document.is_text_book
+            && matches!(
+                self.document.blocks.get(index_of(piece.block)),
+                Some(Block::Heading { level: 4.., .. })
+            );
         screen.rich_text(
             piece.text.clone(),
             vec![kobo_ui::RichTextSpan {
                 start: 0,
                 end: piece.text.len(),
                 presentation: kobo_ui::TextPresentation {
-                    strong: true,
+                    strong: !minor,
+                    emphasis: minor,
                     ..kobo_ui::TextPresentation::default()
                 },
             }],
@@ -4632,6 +4645,8 @@ mod grouping_tests {
 enum Set {
     /// Prose, headings, quotes, rows: the body of the document.
     Prose,
+    /// A section opens above a tight group of paragraphs.
+    Section,
     /// An item of a list.
     Item,
     /// An illustration.
@@ -4662,6 +4677,7 @@ fn set_of(document: &Document, block: Locator, kind: Kind) -> Set {
         Kind::Picture if illustration => Set::Plate,
         Kind::Picture => Set::Formula,
         Kind::Item => Set::Item,
+        Kind::Heading(_) | Kind::Subhead if document.is_text_book => Set::Section,
         _ => Set::Prose,
     }
 }
@@ -4682,8 +4698,8 @@ fn set_of(document: &Document, block: Locator, kind: Kind) -> Set {
 fn between(before: Set, after: Set) -> Option<kobo_ui::Space> {
     let figure = |set| matches!(set, Set::Plate | Set::Caption);
     match (before, after) {
-        (Set::Plate, Set::Caption) | (Set::Prose, Set::Item) => None,
-        (_, Set::Plate) => Some(kobo_ui::Space::Small),
+        (Set::Section, _) | (Set::Plate, Set::Caption) | (Set::Prose, Set::Item) => None,
+        (_, Set::Section | Set::Plate) => Some(kobo_ui::Space::Small),
         _ if before == after => None,
         _ if figure(before) || figure(after) => Some(kobo_ui::Space::Small),
         _ => Some(kobo_ui::Space::Tight),
@@ -5247,12 +5263,34 @@ fn highlighted_spans(
     kobo_ui::washed_spans(publisher, text, &washes)
 }
 
+fn cell_runs(
+    style: Option<&kobo_doc::RichBlock>,
+    cell: &str,
+    header: bool,
+) -> Vec<kobo_ui::RichTextSpan> {
+    let Some(style) = style else {
+        return Vec::new();
+    };
+    let (mut spans, _, paragraph) =
+        piece_presentation(&BookFaces::default(), Some(style), cell, &mut 0);
+    spans.truncate(kobo_ui::MAX_RICH_TEXT_SPANS);
+    for span in &mut spans {
+        span.presentation.cell_alignment = paragraph.alignment;
+        span.presentation.strong |= header;
+    }
+    spans
+}
+
 /// Gathers the run of rows starting at `from` back into the one table they
 /// were cut out of.
 ///
 /// Returns the rows, the widths their columns were measured at, and the index
 /// of the first piece after them.
-fn gather_table(pieces: &[Piece], from: usize) -> (Vec<kobo_ui::TableRow>, Vec<u16>, usize) {
+fn gather_table(
+    document: &Document,
+    pieces: &[Piece],
+    from: usize,
+) -> (Vec<kobo_ui::TableRow>, Vec<u16>, usize) {
     let mut rows = Vec::new();
     let mut weights = Vec::new();
     let mut at = from;
@@ -5266,9 +5304,16 @@ fn gather_table(pieces: &[Piece], from: usize) -> (Vec<kobo_ui::TableRow>, Vec<u
         rows.push(kobo_ui::TableRow {
             header,
             cells: cells.clone(),
-            // An EPUB cell is plain text: no per-cell runs, so the row draws
-            // exactly as it did before spans existed.
-            spans: Vec::new(),
+            spans: document
+                .table_styles
+                .get(&index_of(piece.block))
+                .map_or_else(Vec::new, |styles| {
+                    cells
+                        .iter()
+                        .enumerate()
+                        .map(|(column, cell)| cell_runs(styles.get(column), cell, header))
+                        .collect()
+                }),
         });
         at += 1;
     }
@@ -5396,7 +5441,7 @@ fn names_figures(blocks: &[Block], first: usize, cells: &[String]) -> bool {
 }
 
 fn table_columns(
-    blocks: &[Block],
+    document: &Document,
     from: usize,
     metrics: &DisplayMetrics,
     area: ProseArea,
@@ -5404,6 +5449,7 @@ fn table_columns(
     let mut wants: Vec<u16> = Vec::new();
     // The widest thing in each column that a line cannot be broken inside.
     let mut words: Vec<i32> = Vec::new();
+    let blocks = &document.blocks;
     for block in &blocks[from.min(blocks.len())..] {
         let Block::Row { cells, .. } = block else {
             break;
@@ -5421,6 +5467,17 @@ fn table_columns(
             match words.get_mut(column) {
                 Some(widest) => *widest = (*widest).max(word),
                 None => words.push(word),
+            }
+        }
+    }
+    if document.table_styles.contains_key(&from) && !wants.is_empty() {
+        let count = i32::try_from(wants.len()).unwrap_or(1);
+        let used = wants.iter().map(|&w| i32::from(w)).sum::<i32>()
+            + (count - 1) * metrics.space(kobo_ui::Space::Small);
+        if used < area.width {
+            let extra = u16::try_from((area.width - used) / count).unwrap_or_default();
+            for width in &mut wants {
+                *width = width.saturating_add(extra);
             }
         }
     }
@@ -5593,6 +5650,7 @@ fn row_piece(block: usize, kind: Kind, cells: &[String], columns: &[u16]) -> Pie
 /// row sits under it, because a stacked cell is drawn with its heading
 /// written beside it and a label nobody measured is a line nobody counted.
 fn row_height(
+    styles: Option<&Vec<kobo_doc::RichBlock>>,
     cells: &[String],
     columns: &[u16],
     labels: &[String],
@@ -5615,8 +5673,22 @@ fn row_height(
                 continue;
             }
             let labelled = kobo_ui::stacked_cell(labels, index, column, cell);
+            let runs = cell_runs(styles.and_then(|row| row.get(column)), cell, false);
+            let shifted = kobo_ui::stacked_runs(
+                &runs,
+                labelled.as_deref().map_or(0, |s| s.len() - cell.len()),
+            );
             let cell = labelled.as_deref().unwrap_or(cell);
-            let lines = wrap_text_in(cell, area.width.max(1), FontSize::Body, area.face);
+            let lines = kobo_ui::wrap_indented_text(
+                cell,
+                &shifted,
+                area.width.max(1),
+                0,
+                FontSize::Body,
+                area.face,
+                &[],
+                line,
+            );
             height = height.saturating_add(lines_high(lines.len(), line));
         }
         return height.max(line);
@@ -5624,7 +5696,17 @@ fn row_height(
     let mut tallest = line;
     for (column, cell) in cells.iter().take(widths.len()).enumerate() {
         let width = widths.get(column).copied().unwrap_or(0).max(1);
-        let lines = wrap_text_in(cell, width, FontSize::Body, area.face);
+        let runs = cell_runs(styles.and_then(|row| row.get(column)), cell, false);
+        let lines = kobo_ui::wrap_indented_text(
+            cell,
+            &runs,
+            width,
+            0,
+            FontSize::Body,
+            area.face,
+            &[],
+            line,
+        );
         tallest = tallest.max(lines_high(lines.len(), line));
     }
     tallest
@@ -6062,7 +6144,7 @@ fn paginate(
         // on its own: half a row is the top half of several columns at once.
         if let Block::Row { cells, header } = block {
             if columns.is_empty() {
-                columns = table_columns(&document.blocks, index_of(index), metrics, area);
+                columns = table_columns(document, index_of(index), metrics, area);
                 // A row the book marked as the heading is one, whatever is
                 // under it; only an unmarked row is judged by what follows.
                 head = (*header || names_figures(&document.blocks, index_of(index), cells))
@@ -6091,7 +6173,15 @@ fn paginate(
             // beside and it is read as the one row it is.
             let under = next_row.map(|next| {
                 row_drawn(
-                    row_height(&next, &columns, labels, 1, metrics, area),
+                    row_height(
+                        document.table_styles.get(&(index_of(index) + 1)),
+                        &next,
+                        &columns,
+                        labels,
+                        1,
+                        metrics,
+                        area,
+                    ),
                     false,
                     stacked,
                     metrics,
@@ -6110,7 +6200,15 @@ fn paginate(
                 0
             } else {
                 row_drawn(
-                    row_height(cells, &columns, labels, row_index, metrics, area),
+                    row_height(
+                        document.table_styles.get(&index_of(index)),
+                        cells,
+                        &columns,
+                        labels,
+                        row_index,
+                        metrics,
+                        area,
+                    ),
                     header,
                     stacked,
                     metrics,
@@ -6124,7 +6222,15 @@ fn paginate(
             // the paragraphs they are instead, one under the other.
             let heading_again = match &head {
                 Some((at, cells)) if *at != index_of(index) && !stacked => row_drawn(
-                    row_height(cells, &columns, &[], 0, metrics, area),
+                    row_height(
+                        document.table_styles.get(at),
+                        cells,
+                        &columns,
+                        &[],
+                        0,
+                        metrics,
+                        area,
+                    ),
                     true,
                     false,
                     metrics,
@@ -6208,7 +6314,15 @@ fn paginate(
                 if let Some((at, cells)) = head.clone().filter(|(at, _)| *at != index_of(index)) {
                     if !stacked {
                         used += row_drawn(
-                            row_height(&cells, &columns, &[], 0, metrics, area),
+                            row_height(
+                                document.table_styles.get(&at),
+                                &cells,
+                                &columns,
+                                &[],
+                                0,
+                                metrics,
+                                area,
+                            ),
                             true,
                             false,
                             metrics,
@@ -6879,6 +6993,8 @@ fn block_emphasis(rich: &kobo_doc::RichBlock, faces: &BookFaces) -> Vec<kobo_ui:
     let mut start = 0;
     for span in &rich.spans {
         if span.style.emphasis
+            || span.style.superscript
+            || span.style.subscript
             || span.style.small_caps
             || span.style.code
             || rich.style.font_family.is_some()
@@ -6917,6 +7033,8 @@ impl BookFaces {
     ) {
         let mut run = kobo_ui::TextPresentation {
             code: style.code,
+            strikethrough: style.strikethrough,
+            task: style.task,
             strong: style.strong,
             emphasis: style.emphasis,
             underline: style.underline,
@@ -10728,6 +10846,35 @@ mod tests {
     }
 
     #[test]
+    fn markdown_table_preserves_runs_and_column_alignment() {
+        let doc = kobo_doc::markdown::parse(
+            "|Route|Time|Miles|\n|---|:---:|---:|\n|~~West~~|`08:30`|**4**|",
+        );
+        let reader = Reader::open(doc, Memory::default(), &panel());
+        let screen = reader.screen("Book");
+        let rows = screen
+            .nodes
+            .iter()
+            .find_map(|node| match node {
+                kobo_sdk::Node::Table { rows, .. } => Some(rows),
+                _ => None,
+            })
+            .unwrap();
+        let cells = &rows[1].spans;
+        assert!(cells[0][0].presentation.strikethrough);
+        assert!(cells[1][0].presentation.code);
+        assert_eq!(
+            cells[1][0].presentation.cell_alignment,
+            kobo_ui::ParagraphAlignment::Center
+        );
+        assert!(cells[2][0].presentation.strong);
+        assert_eq!(
+            cells[2][0].presentation.cell_alignment,
+            kobo_ui::ParagraphAlignment::End
+        );
+    }
+
+    #[test]
     fn markdown_and_text_share_book_margins_and_chapter_navigation() {
         let panel = panel();
         let markdown = kobo_doc::markdown::parse(
@@ -10991,7 +11138,15 @@ mod tests {
                 cells: cells.iter().map(|cell| (*cell).to_owned()).collect(),
             })
             .collect();
-        let columns = super::table_columns(&blocks, 0, &panel, area);
+        let columns = super::table_columns(
+            &Document {
+                blocks,
+                ..Default::default()
+            },
+            0,
+            &panel,
+            area,
+        );
         (area, super::column_widths(&columns, &panel, area).0)
     }
 
@@ -12392,7 +12547,7 @@ mod article_tests {
                     ..
                 } => "small",
                 kobo_sdk::Node::Quote {
-                    role: kobo_sdk::QuoteRole::Command,
+                    role: kobo_sdk::QuoteRole::Command | kobo_sdk::QuoteRole::Listing(_),
                     ..
                 } => "listing",
                 _ => "prose",

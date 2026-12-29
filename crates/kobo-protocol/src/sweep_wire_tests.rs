@@ -238,3 +238,58 @@ fn publisher_cuts_and_small_capitals_travel_with_the_selected_words() {
     assert_eq!(round_trip(BOOK_TYPE_VERSION, &book), book);
     assert_eq!(round_trip(SWEEP_VERSION, &book), original);
 }
+
+#[test]
+fn book_runs_and_listings_survive_the_wire_and_downgrade_to_plain_cells() {
+    let screen = Screen::new(
+        1,
+        vec![
+            Node::Table {
+                id: NodeId(1),
+                weights: vec![300],
+                rows: vec![kobo_ui::TableRow {
+                    header: false,
+                    cells: vec!["[x] tide".into()],
+                    spans: vec![vec![
+                        RichTextSpan {
+                            start: 0,
+                            end: 3,
+                            presentation: TextPresentation {
+                                task: Some(true),
+                                cell_alignment: kobo_ui::ParagraphAlignment::End,
+                                ..Default::default()
+                            },
+                        },
+                        RichTextSpan {
+                            start: 4,
+                            end: 8,
+                            presentation: TextPresentation {
+                                strikethrough: true,
+                                ..Default::default()
+                            },
+                        },
+                    ]],
+                }],
+            },
+            Node::Quote {
+                id: NodeId(2),
+                depth: 0,
+                role: kobo_ui::QuoteRole::Listing(kobo_ui::CodeSyntax::Script),
+                text: "return 42".into(),
+                fold: None,
+            },
+        ],
+    );
+    assert_eq!(round_trip(BOOK_TYPE_VERSION, &screen), screen);
+    let old = round_trip(BOOK_TYPE_VERSION - 1, &screen);
+    assert!(
+        matches!(&old.nodes[0],Node::Table { rows, .. } if rows[0].spans.is_empty() && rows[0].cells[0] == "[x] tide")
+    );
+    assert!(matches!(
+        &old.nodes[1],
+        Node::Quote {
+            role: kobo_ui::QuoteRole::Command,
+            ..
+        }
+    ));
+}

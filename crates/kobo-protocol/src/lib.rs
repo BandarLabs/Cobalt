@@ -7511,6 +7511,136 @@ fn text_presentation_from_byte(value: u8) -> Result<kobo_ui::TextPresentation, P
     })
 }
 
+fn encode_spans(
+    output: &mut Vec<u8>,
+    text: &str,
+    spans: &[kobo_ui::RichTextSpan],
+    version: u8,
+) -> Result<(), ProtocolError> {
+    if spans.len() > kobo_ui::MAX_RICH_TEXT_SPANS {
+        return Err(ProtocolError::TooManyNodes);
+    }
+    push_u16(
+        output,
+        u16::try_from(spans.len()).map_err(|_| ProtocolError::TooManyNodes)?,
+    );
+    for span in spans {
+        if span.start >= span.end
+            || span.end > text.len()
+            || !text.is_char_boundary(span.start)
+            || !text.is_char_boundary(span.end)
+        {
+            return Err(ProtocolError::InvalidValue("rich text span"));
+        }
+        push_u32(
+            output,
+            u32::try_from(span.start).map_err(|_| ProtocolError::FrameTooLarge)?,
+        );
+        push_u32(
+            output,
+            u32::try_from(span.end).map_err(|_| ProtocolError::FrameTooLarge)?,
+        );
+        let tint = highlight_tint(span.presentation, version);
+        output.push(
+            text_presentation_byte(span.presentation) | if tint.is_some() { TINTED } else { 0 },
+        );
+        if let Some(tint) = tint {
+            output.push(tint.wire_value());
+        }
+        if version >= BOOK_TYPE_VERSION {
+            let style = span.presentation;
+            output.push(
+                u8::from(style.small_caps)
+                    | (u8::from(style.code) << 1)
+                    | (u8::from(style.book_font.is_some()) << 2)
+                    | (u8::from(style.strikethrough) << 3)
+                    | match style.task {
+                        None => 0,
+                        Some(false) => 16,
+                        Some(true) => 32,
+                    }
+                    | match style.cell_alignment {
+                        kobo_ui::ParagraphAlignment::Center => 64,
+                        kobo_ui::ParagraphAlignment::End => 128,
+                        _ => 0,
+                    },
+            );
+            if let Some(font) = style.book_font {
+                push_u32(output, font.0);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn decode_spans(
+    reader: &mut Reader<'_>,
+    text: &str,
+    version: u8,
+) -> Result<Vec<kobo_ui::RichTextSpan>, ProtocolError> {
+    let span_count = usize::from(reader.u16()?);
+    if span_count > kobo_ui::MAX_RICH_TEXT_SPANS {
+        return Err(ProtocolError::TooManyNodes);
+    }
+    let mut spans = Vec::with_capacity(span_count);
+    for _ in 0..span_count {
+        let start = reader.u32()? as usize;
+        let end = reader.u32()? as usize;
+        let byte = reader.u8()?;
+        let mut style = text_presentation_from_byte(byte & !TINTED)?;
+        if byte & TINTED != 0 {
+            // The bit was refused outright before it meant anything,
+            // and on a run with nothing to colour it still is. The
+            // byte it announces must name an accent: unlike a
+            // screen's, which an unknown value turns grey, this one
+            // is only ever written when there is a colour to write.
+            if version < SWEEP_VERSION || !style.highlighted {
+                return Err(ProtocolError::InvalidValue("rich text style"));
+            }
+            style.tint = Some(
+                kobo_ui::Accent::from_wire(reader.u8()?)
+                    .ok_or(ProtocolError::InvalidValue("highlight tint"))?,
+            );
+        }
+        if version >= BOOK_TYPE_VERSION {
+            let flags = reader.u8()?;
+            style.strikethrough = flags & 8 != 0;
+            style.task = match flags & 48 {
+                0 => None,
+                16 => Some(false),
+                32 => Some(true),
+                _ => return Err(ProtocolError::InvalidValue("task state")),
+            };
+            style.cell_alignment = match flags & 192 {
+                0 => kobo_ui::ParagraphAlignment::Start,
+                64 => kobo_ui::ParagraphAlignment::Center,
+                128 => kobo_ui::ParagraphAlignment::End,
+                _ => return Err(ProtocolError::InvalidValue("cell alignment")),
+            };
+            style.small_caps = flags & 1 != 0;
+            style.code = flags & 2 != 0;
+            if flags & 4 != 0 {
+                style.book_font = Some(FontHandle(reader.u32()?));
+            }
+        }
+        if start >= end
+            || end > text.len()
+            || !text.is_char_boundary(start)
+            || !text.is_char_boundary(end)
+        {
+            return Err(ProtocolError::InvalidValue("rich text span"));
+        }
+        spans.push(kobo_ui::RichTextSpan {
+            start,
+            end,
+            presentation: style,
+        });
+    }
+
+    Ok(spans)
+}
+
 #[allow(clippy::too_many_lines)]
 fn encode_node(
     output: &mut Vec<u8>,
@@ -7554,52 +7684,10 @@ fn encode_node(
             selection,
             formulae,
         } => {
-            if spans.len() > kobo_ui::MAX_RICH_TEXT_SPANS {
-                return Err(ProtocolError::TooManyNodes);
-            }
             output.push(28);
             push_u32(output, id.0);
             push_string(output, text)?;
-            push_u16(
-                output,
-                u16::try_from(spans.len()).map_err(|_| ProtocolError::TooManyNodes)?,
-            );
-            for span in spans {
-                if span.start >= span.end
-                    || span.end > text.len()
-                    || !text.is_char_boundary(span.start)
-                    || !text.is_char_boundary(span.end)
-                {
-                    return Err(ProtocolError::InvalidValue("rich text span"));
-                }
-                push_u32(
-                    output,
-                    u32::try_from(span.start).map_err(|_| ProtocolError::FrameTooLarge)?,
-                );
-                push_u32(
-                    output,
-                    u32::try_from(span.end).map_err(|_| ProtocolError::FrameTooLarge)?,
-                );
-                let tint = highlight_tint(span.presentation, version);
-                output.push(
-                    text_presentation_byte(span.presentation)
-                        | if tint.is_some() { TINTED } else { 0 },
-                );
-                if let Some(tint) = tint {
-                    output.push(tint.wire_value());
-                }
-                if version >= BOOK_TYPE_VERSION {
-                    let style = span.presentation;
-                    output.push(
-                        u8::from(style.small_caps)
-                            | (u8::from(style.code) << 1)
-                            | (u8::from(style.book_font.is_some()) << 2),
-                    );
-                    if let Some(font) = style.book_font {
-                        push_u32(output, font.0);
-                    }
-                }
-            }
+            encode_spans(output, text, spans, version)?;
             let alignment = match presentation.alignment {
                 kobo_ui::ParagraphAlignment::Start => 0,
                 kobo_ui::ParagraphAlignment::Center => 1,
@@ -7731,10 +7819,19 @@ fn encode_node(
             output.push((*depth).min(kobo_ui::MAX_QUOTE_DEPTH));
             output.push(match role {
                 kobo_ui::QuoteRole::Byline => 1,
-                kobo_ui::QuoteRole::Command if version >= QUIET_TYPE_VERSION => 2,
+                kobo_ui::QuoteRole::Listing(syntax) if version >= BOOK_TYPE_VERSION => {
+                    3 + *syntax as u8
+                }
+                kobo_ui::QuoteRole::Listing(_) | kobo_ui::QuoteRole::Command
+                    if version >= QUIET_TYPE_VERSION =>
+                {
+                    2
+                }
                 // A command at an earlier protocol is sent as a quotation,
                 // which is what a runtime without the role drew it as.
-                kobo_ui::QuoteRole::Body | kobo_ui::QuoteRole::Command => 0,
+                kobo_ui::QuoteRole::Body
+                | kobo_ui::QuoteRole::Command
+                | kobo_ui::QuoteRole::Listing(_) => 0,
             });
             // A flag rather than a reserved action id, because zero is a
             // perfectly ordinary action and there is no value to spare.
@@ -8116,11 +8213,20 @@ fn encode_node(
             }
             output.push(u8::try_from(rows.len()).map_err(|_| ProtocolError::TooManyNodes)?);
             for row in rows {
-                output.push(u8::from(row.header));
+                let rich = version >= BOOK_TYPE_VERSION && !row.spans.is_empty();
+                output.push(u8::from(row.header) | (u8::from(rich) << 1));
                 output
                     .push(u8::try_from(row.cells.len()).map_err(|_| ProtocolError::TooManyNodes)?);
-                for cell in &row.cells {
+                for (column, cell) in row.cells.iter().enumerate() {
                     push_string(output, cell)?;
+                    if rich {
+                        encode_spans(
+                            output,
+                            cell,
+                            row.spans.get(column).map_or(&[], Vec::as_slice),
+                            version,
+                        )?;
+                    }
                 }
             }
         }
@@ -9186,54 +9292,7 @@ fn decode_node(
         }
         28 => {
             let text = reader.string()?;
-            let span_count = usize::from(reader.u16()?);
-            if span_count > kobo_ui::MAX_RICH_TEXT_SPANS {
-                return Err(ProtocolError::TooManyNodes);
-            }
-            let mut spans = Vec::with_capacity(span_count);
-            for _ in 0..span_count {
-                let start = reader.u32()? as usize;
-                let end = reader.u32()? as usize;
-                let byte = reader.u8()?;
-                let mut style = text_presentation_from_byte(byte & !TINTED)?;
-                if byte & TINTED != 0 {
-                    // The bit was refused outright before it meant anything,
-                    // and on a run with nothing to colour it still is. The
-                    // byte it announces must name an accent: unlike a
-                    // screen's, which an unknown value turns grey, this one
-                    // is only ever written when there is a colour to write.
-                    if version < SWEEP_VERSION || !style.highlighted {
-                        return Err(ProtocolError::InvalidValue("rich text style"));
-                    }
-                    style.tint = Some(
-                        kobo_ui::Accent::from_wire(reader.u8()?)
-                            .ok_or(ProtocolError::InvalidValue("highlight tint"))?,
-                    );
-                }
-                if version >= BOOK_TYPE_VERSION {
-                    let flags = reader.u8()?;
-                    if flags & !7 != 0 {
-                        return Err(ProtocolError::InvalidValue("book type"));
-                    }
-                    style.small_caps = flags & 1 != 0;
-                    style.code = flags & 2 != 0;
-                    if flags & 4 != 0 {
-                        style.book_font = Some(FontHandle(reader.u32()?));
-                    }
-                }
-                if start >= end
-                    || end > text.len()
-                    || !text.is_char_boundary(start)
-                    || !text.is_char_boundary(end)
-                {
-                    return Err(ProtocolError::InvalidValue("rich text span"));
-                }
-                spans.push(kobo_ui::RichTextSpan {
-                    start,
-                    end,
-                    presentation: style,
-                });
-            }
+            let spans = decode_spans(reader, &text, version)?;
             let byte = reader.u8()?;
             let right_to_left = match byte & 12 {
                 0 => None,
@@ -9373,6 +9432,14 @@ fn decode_node(
                 role: match role {
                     1 => kobo_ui::QuoteRole::Byline,
                     2 if version >= QUIET_TYPE_VERSION => kobo_ui::QuoteRole::Command,
+                    tag @ 3..=6 if version >= BOOK_TYPE_VERSION => {
+                        kobo_ui::QuoteRole::Listing(match tag {
+                            3 => kobo_ui::CodeSyntax::CStyle,
+                            4 => kobo_ui::CodeSyntax::Script,
+                            5 => kobo_ui::CodeSyntax::Sql,
+                            _ => kobo_ui::CodeSyntax::Markup,
+                        })
+                    }
                     _ => kobo_ui::QuoteRole::Body,
                 },
                 fold,
@@ -9758,23 +9825,24 @@ fn decode_node(
             let count = reader.u8()? as usize;
             let mut rows = Vec::with_capacity(count.min(MAX_NODES));
             for _ in 0..count {
-                let header = match reader.u8()? {
-                    0 => false,
-                    1 => true,
-                    _ => return Err(ProtocolError::InvalidValue("table heading flag")),
-                };
-                let cells = reader.u8()? as usize;
-                let mut row = Vec::with_capacity(cells.min(MAX_NODES));
-                for _ in 0..cells {
-                    row.push(reader.string()?);
+                let flags = reader.u8()?;
+                if flags > 3 || (flags > 1 && version < BOOK_TYPE_VERSION) {
+                    return Err(ProtocolError::InvalidValue("table heading flag"));
                 }
-                // A cell's runs have no representation in this version, so a
-                // decoded row draws its cells as plain text -- the same
-                // rendering it had before spans existed.
+                let count = reader.u8()?;
+                let mut cells = Vec::with_capacity(usize::from(count));
+                let mut spans = Vec::new();
+                for _ in 0..count {
+                    let cell = reader.string()?;
+                    if flags & 2 != 0 {
+                        spans.push(decode_spans(reader, &cell, version)?);
+                    }
+                    cells.push(cell);
+                }
                 rows.push(kobo_ui::TableRow {
-                    header,
-                    cells: row,
-                    spans: Vec::new(),
+                    header: flags & 1 != 0,
+                    cells,
+                    spans,
                 });
             }
             Ok(Node::Table { id, rows, weights })

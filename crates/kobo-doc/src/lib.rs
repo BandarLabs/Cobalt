@@ -296,7 +296,7 @@ pub fn item_mark_len(text: &str) -> usize {
     } else if first.is_ascii_digit() {
         let digits = text.bytes().take_while(u8::is_ascii_digit).count();
         match text.as_bytes().get(digits) {
-            Some(b'.' | b')') if digits <= 4 => digits + 1,
+            Some(b'.' | b')') if digits <= 9 => digits + 1,
             _ => return 0,
         }
     } else {
@@ -312,6 +312,8 @@ pub fn item_mark_len(text: &str) -> usize {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InlineStyle {
+    pub strikethrough: bool,
+    pub task: Option<bool>,
     pub strong: bool,
     pub small_caps: bool,
     pub code: bool,
@@ -432,6 +434,8 @@ pub enum Hyphens {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlockStyle {
+    /// The language named by a fenced code block.
+    pub code_language: Option<String>,
     /// Closest language tag, falling back to publication metadata.
     pub language: Option<String>,
     /// None asks the typesetter to infer direction from the text.
@@ -480,6 +484,7 @@ impl Default for BlockStyle {
             page_break_before: false,
             page_break_after: false,
             small_print: false,
+            code_language: None,
             fixed_pitch: false,
         }
     }
@@ -551,6 +556,8 @@ pub struct Document {
     pub right_to_left: Option<bool>,
     /// Standalone text and Markdown share the reading shelf and book gutters.
     pub is_text_book: bool,
+    /// Cell-local runs and alignment, indexed by the row's block number.
+    pub table_styles: BTreeMap<usize, Vec<RichBlock>>,
     /// A short, standalone title leaf in the spine. The original blocks and
     /// their anchors stay addressable, including a separately named subtitle.
     pub title_page: Option<std::ops::Range<usize>>,
@@ -726,7 +733,12 @@ impl Document {
     /// Where a link goes, when it goes somewhere in this book.
     #[must_use]
     pub fn destination(&self, link: &Link) -> Option<usize> {
-        self.anchors.get(&link.target).copied()
+        let target = if self.is_text_book {
+            link.target.strip_prefix('#').unwrap_or(&link.target)
+        } else {
+            &link.target
+        };
+        self.anchors.get(target).copied()
     }
 }
 
@@ -1130,6 +1142,13 @@ impl Builder {
                 block < kept
             });
         }
+        self.document.table_styles = std::mem::take(&mut self.document.table_styles)
+            .into_iter()
+            .filter_map(|(at, cells)| {
+                let at = at.checked_sub(removed_from_front)?;
+                (at < kept).then_some((at, cells))
+            })
+            .collect();
         self.document.rich = std::mem::take(&mut self.document.rich)
             .into_iter()
             .filter_map(|(at, rich)| {

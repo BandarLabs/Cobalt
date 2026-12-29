@@ -190,6 +190,20 @@ pub fn stacked_cell(labels: &[String], row: usize, column: usize, cell: &str) ->
     Some(format!("{label}: {cell}"))
 }
 
+/// Rebase cell runs after a column label is prepended on narrow screens.
+#[must_use]
+pub fn stacked_runs(runs: &[RichTextSpan], offset: usize) -> Vec<RichTextSpan> {
+    runs.iter()
+        .copied()
+        .map(|mut run| {
+            run.start = run.start.saturating_add(offset);
+            run.end = run.end.saturating_add(offset);
+            run.presentation.cell_alignment = ParagraphAlignment::Start;
+            run
+        })
+        .collect()
+}
+
 #[must_use]
 pub fn table_column_widths(wants: &[i32], usable: i32, minimum: i32) -> (Vec<i32>, bool) {
     if wants.is_empty() {
@@ -234,6 +248,9 @@ pub const MAX_TABLE_ROWS: usize = 64;
 /// The most columns one [`Node::Table`] will draw.
 pub const MAX_TABLE_COLUMNS: usize = 12;
 
+mod listing;
+pub use listing::CodeSyntax;
+
 /// What a paragraph of a threaded discussion is for.
 ///
 /// A comment is two different things printed one above the other: a line
@@ -259,6 +276,8 @@ pub enum QuoteRole {
     /// seen sets one. Protocol 17; an earlier runtime draws it as a
     /// quotation.
     Command,
+    /// A fenced code example, with syntax ink on a command panel.
+    Listing(CodeSyntax),
 }
 
 impl QuoteRole {
@@ -269,7 +288,7 @@ impl QuoteRole {
     #[must_use]
     pub const fn size(self) -> FontSize {
         match self {
-            Self::Body | Self::Command => FontSize::Body,
+            Self::Body | Self::Command | Self::Listing(_) => FontSize::Body,
             Self::Byline => FontSize::Caption,
         }
     }
@@ -278,7 +297,7 @@ impl QuoteRole {
     #[must_use]
     pub const fn tone(self) -> u8 {
         match self {
-            Self::Body | Self::Command => tone::INK,
+            Self::Body | Self::Command | Self::Listing(_) => tone::INK,
             Self::Byline => tone::MUTED,
         }
     }
@@ -288,7 +307,7 @@ impl QuoteRole {
     pub fn face(self, prose: Face) -> Face {
         match self {
             Self::Body | Self::Byline => prose,
-            Self::Command => Face::Mono,
+            Self::Command | Self::Listing(_) => Face::Mono,
         }
     }
 }
@@ -4784,6 +4803,10 @@ pub const MAX_RICH_TEXT_SPANS: usize = 256;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct TextPresentation {
+    pub strikethrough: bool,
+    pub task: Option<bool>,
+    /// Horizontal position of a table cell's lines, taken from its first run.
+    pub cell_alignment: ParagraphAlignment,
     /// Synthetic small capitals. The source stays intact for selection.
     pub small_caps: bool,
     /// A matching cut from the open publication, when available.
@@ -8616,6 +8639,8 @@ fn measure_rich_range(
     let code_inside = spans.iter().take(MAX_RICH_TEXT_SPANS).any(|span| {
         (span.presentation.code
             || span.presentation.small_caps
+            || span.presentation.superscript
+            || span.presentation.subscript
             || span.presentation.book_font.is_some())
             && span.start < to
             && span.end > from
@@ -9148,7 +9173,7 @@ fn layout_table_cell(
     face: Face,
 ) -> i32 {
     let line = size.line_height_in(face);
-    let ranges = wrap_ranges(text, rect.width, size, face);
+    let ranges = wrap_indented_ranges(text, rect.width, 0, size, face, spans, &[], line);
     if spans.is_empty() {
         let lines: Vec<String> = if ranges.is_empty() {
             vec![String::new()]
@@ -9178,7 +9203,25 @@ fn layout_table_cell(
     }
     for (index, (start, end)) in ranges.iter().enumerate() {
         let mut cursor = *start;
-        let mut run_x = rect.x;
+        let free = rect
+            .width
+            .saturating_sub(measure_rich_range(
+                text,
+                *start,
+                *end,
+                size,
+                face,
+                spans,
+                &[],
+                line,
+            ))
+            .max(0);
+        let mut run_x = rect.x
+            + match spans[0].presentation.cell_alignment {
+                ParagraphAlignment::End => free,
+                ParagraphAlignment::Center => free / 2,
+                _ => 0,
+            };
         while cursor < *end {
             if layout.nodes.len() >= MAX_LAYOUT_NODES {
                 return max(line, ranges.len() as i32 * line);
@@ -9813,6 +9856,11 @@ fn layout_node(
                         // written: a formula earlier on the line takes the width
                         // of its picture, and measuring the words it stands for
                         // instead puts every target after it in the wrong place.
+                        // The raised note label already distinguishes the link.
+                        // Retain the full line's hit area without a detached rule.
+                        let raised = spans.iter().any(|span| {
+                            span.presentation.superscript && span.start <= start && span.end >= end
+                        });
                         let (start, end) = (x_at(start), x_at(end));
                         let (left, right) = (min(start, end), max(start, end));
                         layout.nodes.push(LayoutNode {
@@ -9823,7 +9871,7 @@ fn layout_node(
                                 width: right.saturating_sub(left),
                                 height: line_height,
                             },
-                            kind: if quiet {
+                            kind: if quiet || raised {
                                 LayoutKind::QuietLink(link.action)
                             } else {
                                 LayoutKind::InlineLink(link.action)
@@ -10076,7 +10124,7 @@ fn layout_node(
             fold,
         } => {
             // A command answers nothing, so it has no depth to show.
-            let depth = if *role == QuoteRole::Command {
+            let depth = if matches!(role, QuoteRole::Command | QuoteRole::Listing(_)) {
                 0
             } else {
                 (*depth).min(MAX_QUOTE_DEPTH)
@@ -10090,16 +10138,16 @@ fn layout_node(
             // control it does not have would ragged the whole comment.
             let fold = match role {
                 QuoteRole::Byline => *fold,
-                QuoteRole::Body | QuoteRole::Command => None,
+                QuoteRole::Body | QuoteRole::Command | QuoteRole::Listing(_) => None,
             };
             let mark = fold.map_or(0, |_| fold_mark_width(metrics));
-            let inset = if *role == QuoteRole::Command {
+            let inset = if matches!(role, QuoteRole::Command | QuoteRole::Listing(_)) {
                 command_inset(metrics).0
             } else {
                 0
             };
             let text_width = max(1, full_width - mark - 2 * inset);
-            let lines = if *role == QuoteRole::Command {
+            let lines = if matches!(role, QuoteRole::Command | QuoteRole::Listing(_)) {
                 wrap_command(text, text_width, size)
             } else {
                 wrap_text_in(text, text_width, size, face)
@@ -10112,7 +10160,7 @@ fn layout_node(
             let height = match role {
                 QuoteRole::Body => max(MIN_TEXT_HEIGHT, measured),
                 QuoteRole::Byline => byline_height(measured, metrics),
-                QuoteRole::Command => command_height(measured, metrics),
+                QuoteRole::Command | QuoteRole::Listing(_) => command_height(measured, metrics),
             };
             let runs = layout.runs.get(id).cloned().unwrap_or_default();
             layout.nodes.push(LayoutNode {
@@ -10137,7 +10185,7 @@ fn layout_node(
             if !runs.is_empty() {
                 let top = match role {
                     QuoteRole::Byline => metrics.space(Space::Tight),
-                    QuoteRole::Body | QuoteRole::Command => 0,
+                    QuoteRole::Body | QuoteRole::Command | QuoteRole::Listing(_) => 0,
                 };
                 push_coloured_runs(
                     layout,
@@ -10902,12 +10950,12 @@ fn layout_node(
                             continue;
                         }
                         let labelled = stacked_cell(labels, index, column, cell);
+                        let runs = row.spans.get(column).map_or(&[][..], Vec::as_slice);
+                        let shifted = stacked_runs(
+                            runs,
+                            labelled.as_deref().map_or(0, |s| s.len() - cell.len()),
+                        );
                         let cell = labelled.as_deref().unwrap_or(cell);
-                        // No runs on a stacked cell: its runs are indexed
-                        // against the value alone, and a stacked cell is the
-                        // value with its heading written beside it, so drawing
-                        // them here would colour whatever happened to sit at
-                        // the same offsets in the longer string.
                         let height = layout_table_cell(
                             layout,
                             *id,
@@ -10919,7 +10967,7 @@ fn layout_node(
                             },
                             row.header,
                             cell,
-                            &[],
+                            &shifted,
                             size,
                             prose,
                         );
@@ -15299,7 +15347,7 @@ pub fn paginate_tagged_below(
         // two pages is two commands. One reaching a thread is set as what was
         // said, which is all it is there.
         let role = match *role {
-            QuoteRole::Command => QuoteRole::Body,
+            QuoteRole::Command | QuoteRole::Listing(_) => QuoteRole::Body,
             role => role,
         };
         let size = role.size();
@@ -15342,7 +15390,9 @@ pub fn paginate_tagged_below(
                     + match role {
                         QuoteRole::Body => max_i32(MIN_TEXT_HEIGHT, measured),
                         QuoteRole::Byline => byline_height(measured, metrics),
-                        QuoteRole::Command => command_height(measured, metrics),
+                        QuoteRole::Command | QuoteRole::Listing(_) => {
+                            command_height(measured, metrics)
+                        }
                     };
                 page.push((tag, depth, role, lines.join(" ")));
                 break;
@@ -21353,7 +21403,7 @@ fn paint_layout(
                     // The same grey as a key on the keyboard, and the same
                     // corners as a button, so the panel reads as part of this
                     // interface rather than as a picture of a terminal.
-                    QuoteRole::Command => {
+                    QuoteRole::Command | QuoteRole::Listing(_) => {
                         fill_rounded_clipped(
                             surface,
                             node.rect,
@@ -21365,16 +21415,27 @@ fn paint_layout(
                     }
                     QuoteRole::Body => (0, 0),
                 };
-                draw_lines_in(
-                    surface,
-                    &node.text_lines,
-                    node.rect.x + left,
-                    node.rect.y + top,
-                    role.size(),
-                    role.face(prose),
-                    role.tone(),
-                    clip,
-                );
+                if let QuoteRole::Listing(syntax) = role {
+                    listing::draw(
+                        surface,
+                        &node.text_lines,
+                        node.rect.x + left,
+                        node.rect.y + top,
+                        syntax,
+                        clip,
+                    );
+                } else {
+                    draw_lines_in(
+                        surface,
+                        &node.text_lines,
+                        node.rect.x + left,
+                        node.rect.y + top,
+                        role.size(),
+                        role.face(prose),
+                        role.tone(),
+                        clip,
+                    );
+                }
             }
             // The face the layout wrapped these lines in, never a default.
             // Measuring in one face and drawing in another is what puts a line
@@ -23677,6 +23738,12 @@ fn wrap_command(text: &str, width: i32, size: FontSize) -> Vec<String> {
                 line = joined;
                 continue;
             }
+            // Preserve indentation when the first token itself wraps.
+            let word = if !broken && line.is_empty() {
+                joined.as_str()
+            } else {
+                word
+            };
             broken = true;
             if !line.is_empty() {
                 lines.push(std::mem::take(&mut line));
@@ -23686,16 +23753,19 @@ fn wrap_command(text: &str, width: i32, size: FontSize) -> Vec<String> {
                 continue;
             }
             let mut piece = word;
-            while !piece.is_empty() && !fits(piece) {
-                // The longest run of whole characters that fits, and never
-                // less than one, so a column narrower than a letter still ends.
-                let mut end = piece.chars().next().map_or(piece.len(), char::len_utf8);
-                for (index, character) in piece.char_indices().skip(1) {
-                    let next = index + character.len_utf8();
-                    if !fits(&piece[..next]) {
+            // Never split a combining sequence, or measure the entire
+            // remaining token again for every continuation line.
+            while !piece.is_empty() {
+                let mut end = 0;
+                for (index, cluster) in piece.grapheme_indices(true) {
+                    let next = index + cluster.len();
+                    if end != 0 && !fits(&piece[..next]) {
                         break;
                     }
                     end = next;
+                }
+                if end == piece.len() {
+                    break;
                 }
                 lines.push(piece[..end].to_owned());
                 piece = &piece[end..];
@@ -24980,6 +25050,29 @@ fn emphasis_skew(line: i32, down: i32) -> i32 {
     (line / 2 - down.clamp(0, line)) / 7
 }
 
+fn draw_task(surface: &mut Surface, rect: Rect, line: i32, done: bool, tone: u8, clip: Rect) {
+    let side = (line / 2).max(1);
+    let square = Rect {
+        x: rect.x,
+        y: rect.y + (line - side) / 2,
+        width: side,
+        height: side,
+    };
+    if done {
+        fill_rounded_clipped(surface, square, side / 7, tone, clip);
+        blit_vector_crisp_in(
+            surface,
+            &vector::shapes(Glyph::Check),
+            side * 3 / 4,
+            square,
+            clip,
+            tone::PAPER,
+        );
+    } else {
+        stroke_rounded_clipped(surface, square, side / 7, tone, (side / 12).max(1), clip);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_rich_text(
     surface: &mut Surface,
@@ -24992,6 +25085,14 @@ fn draw_rich_text(
     clip: Rect,
 ) {
     let line = size.line_height_in(face).max(1);
+    if let Some(done) = presentation.task {
+        // An unchecked marker may be split at its space. Keep its original
+        // advances for selections, and paint just once at the opening bracket.
+        if text.starts_with('[') {
+            draw_task(surface, rect, line, done, tone, clip);
+        }
+        return;
+    }
     // A raised or lowered run is set small, inside the line it belongs to.
     // It used to be drawn at the size of the text and moved a quarter of a
     // line, which put the top of a note's number into the line above and
@@ -25096,6 +25197,18 @@ fn draw_rich_text(
                 clip,
             );
         }
+    }
+    if presentation.strikethrough {
+        fill_clipped(
+            surface,
+            Rect {
+                y: y + size.line_height_in(face) / 2,
+                height: (line / 22).max(1),
+                ..rect
+            },
+            tone,
+            clip,
+        );
     }
     if presentation.underline {
         fill_clipped(
