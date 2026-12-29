@@ -1,6 +1,6 @@
 //! Tables: which cell is where, how wide columns and how high rows are.
 
-use crate::style::{Display, Look, Mode, Style, TextAlign, VerticalAlign, Which};
+use crate::style::{Display, Look, Mode, Position, Style, TextAlign, VerticalAlign, Which};
 use crate::{Ask, Done, Flow, Got, Id, Kind, Len, Place, Room};
 use std::rc::Rc;
 
@@ -697,6 +697,7 @@ impl Flow {
             };
             mode.of(one(a, at[0], width), one(b, at[1], height))
         };
+        let carried = self.moved_rows(&g, mode, width, ask.whole[b], &look);
         for (c, (got, tall)) in g.cells.iter().zip(&gots) {
             let w = span(c);
             let h = (tops[c.row + c.rows] - tops[c.row] - line_space).max(0.0);
@@ -708,7 +709,11 @@ impl Flow {
                 self.node_mut(c.id).place.at = put([left[c.column], tops[c.row]], mode.of(w, h));
                 continue;
             }
-            let free = (h - got.size[b]).max(0.0);
+            let free = h - got.size[b];
+            let free = match &self.node(c.id).look.tracks {
+                Some(t) if t.safe.content_unsafe => free,
+                _ => free.max(0.0),
+            };
             let lift = match self.node(c.id).look.vertical_align {
                 // Its lines go the other way, and it stands where they begin.
                 _ if self.node(c.id).look.mode.vertical != mode.vertical => 0.0,
@@ -719,11 +724,15 @@ impl Flow {
                 _ => {
                     let up = self.lines_from(c.id, got, mode)[0];
                     let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
-                    (bases[c.row] - up).clamp(0.0, free)
+                    (bases[c.row] - up).clamp(0.0, free.max(0.0))
                 }
             };
             self.stretch_cell(c.id, *got, mode, [w, h], width, lift);
-            let moved = self.moved(c.id, mode.of(Some(width), None));
+            let whole = self.len(self.node(g.rows[c.row]).look.size[b], None);
+            let own = self.moved(c.id, mode.of(Some(width), whole));
+            // It goes wherever its row goes.
+            let more = carried.get(c.row).copied().unwrap_or_default();
+            let moved = [own[0] + more[0], own[1] + more[1]];
             let at = put([left[c.column], tops[c.row]], mode.of(w, h));
             let p = &mut self.node_mut(c.id).place;
             p.holder = id;
@@ -739,9 +748,13 @@ impl Flow {
             let p = &mut node.place;
             p.holder = id;
             p.size = mode.of(inside, heights[i]);
-            p.at = put([inner.start + space, tops[i]], p.size);
+            let at = put([inner.start + space, tops[i]], p.size);
+            p.moved = carried.get(i).copied().unwrap_or_default();
+            p.at = [at[0] + p.moved[0], at[1] + p.moved[1]];
         }
         for &(k, from, to) in &g.groups {
+            let whole = self.len(look.size[b], ask.whole[b]);
+            let moved = self.moved(k, mode.of(Some(width), whole));
             let node = self.node_mut(k);
             if let Some(rare) = &mut node.rare {
                 rare.column_slice = None;
@@ -749,7 +762,9 @@ impl Flow {
             let p = &mut node.place;
             p.holder = id;
             p.size = mode.of(inside, (tops[to] - tops[from] - line_space).max(0.0));
-            p.at = put([inner.start + space, tops[from]], p.size);
+            let at = put([inner.start + space, tops[from]], p.size);
+            p.moved = moved;
+            p.at = [at[0] + moved[0], at[1] + moved[1]];
         }
         let mut at = 0;
         let mut tracks = g.groups_of_tracks.clone();
@@ -775,9 +790,12 @@ impl Flow {
             if self.node(c).look.caption_below {
                 top += height - captions[1];
             }
+            let moved = self.moved(c, mode.of(Some(width), None));
             let p = &mut self.node_mut(c).place;
             p.holder = id;
-            p.at = put([start, top], size);
+            let at = put([start, top], size);
+            p.moved = moved;
+            p.at = [at[0] + moved[0], at[1] + moved[1]];
         }
         self.node_mut(id).place.size = mode.of(width, height);
         // It stands on the text of its first row, or on the lower end of what is
@@ -795,6 +813,39 @@ impl Flow {
             first: of_row(0),
             last: of_row(bases.len().saturating_sub(1)),
         }
+    }
+    /// How far `position: relative` takes each row, with the group it is in.
+    /// Nothing for a table where no row goes anywhere. A share of a height is
+    /// one of what is named for the box around it, as no other is known yet.
+    fn moved_rows(
+        &self,
+        g: &Grid,
+        mode: Mode,
+        width: f32,
+        view: Option<f32>,
+        look: &Look,
+    ) -> Vec<[f32; 2]> {
+        let is_moved = |id: Id| self.node(id).look.position == Position::Relative;
+        let groups = g.groups.iter().map(|&(k, ..)| k);
+        if !groups.chain(g.rows.iter().copied()).any(is_moved) {
+            return Vec::new();
+        }
+        let b = mode.block();
+        let around = self.len(look.size[b], view);
+        let mut out = vec![[0.0; 2]; g.rows.len()];
+        let mut whole = vec![around; g.rows.len()];
+        for &(k, from, to) in &g.groups {
+            let by = self.moved(k, mode.of(Some(width), around));
+            let high = self.len(self.node(k).look.size[b], None);
+            for i in from..to.min(out.len()) {
+                (out[i], whole[i]) = (by, high);
+            }
+        }
+        for (i, &r) in g.rows.iter().enumerate() {
+            let own = self.moved(r, mode.of(Some(width), whole[i]));
+            out[i] = [out[i][0] + own[0], out[i][1] + own[1]];
+        }
+        out
     }
     /// One of a group that is put away goes with it, whatever it says itself.
     fn is_folded(&self, id: Id) -> bool {
@@ -975,7 +1026,7 @@ impl Flow {
                 let still_free = (size[b] - self.end_in_cell(id, &all)).max(0.0);
                 now.lift = lift.min(still_free * lift / free);
             }
-            if now.lift > 0.0 || ask.lift == 0.0 {
+            if now.lift != 0.0 || ask.lift == 0.0 {
                 self.by_itself(id, now);
             }
             // What it was before is asked for again. Were it forgotten, tables

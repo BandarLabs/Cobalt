@@ -161,7 +161,10 @@ impl Flow {
     /// How high the box around one is, where the styles alone tell that: shares
     /// of it are known before anything is laid out.
     pub(crate) fn known_height(&self, id: Id, axis: usize) -> Option<f32> {
-        if axis != 1 || self.node(id).look.is_out() {
+        // How wide one is, the layout itself finds out, unless its place says
+        // it before.
+        let is_asked = axis == 1 || !self.told.is_empty();
+        if !is_asked || self.node(id).look.is_out() {
             return None;
         }
         // In a grid they are shares of an area. That is as high as the grid for a
@@ -188,6 +191,13 @@ impl Flow {
             // A block within a box of a line has its share of what is around that.
             let is_passed = matches!(n.kind, Kind::Anonymous)
                 || (matches!(n.kind, Kind::Box) && n.look.display == Display::Inline);
+            let told = self.told.get(&at).and_then(|t| t[axis]);
+            if let Some(h) = told {
+                break h - self.edges(at, None).inner_along(axis);
+            }
+            if axis != 1 && (!is_passed || n.look.is_out()) {
+                return None;
+            }
             if !is_passed {
                 match n.look.size[1] {
                     Len::Px(h) => {
@@ -211,6 +221,47 @@ impl Flow {
             }
         }
         Some(whole.max(0.0))
+    }
+    /// Keeps how large its place makes a box that is placed by hand, for shares
+    /// of that further in.
+    pub(crate) fn tell(&mut self, id: Id, told: [Option<f32>; 2]) {
+        let old = self.told.get(&id).copied();
+        if old == Some(told) || (old.is_none() && told == [None; 2]) {
+            return;
+        }
+        // Whoever goes by it has to be measured anew, and all up to here.
+        let mut going = Vec::new();
+        let mut work = vec![id];
+        let mut left = self.nodes.len();
+        while let Some(at) = work.pop() {
+            let n = self.node(at);
+            for &k in n.boxes.as_ref().unwrap_or(&n.kids).iter() {
+                if left == 0 {
+                    break;
+                }
+                left -= 1;
+                let kid = self.node(k);
+                let look = &kid.look;
+                let is_passed = matches!(kid.kind, Kind::Anonymous)
+                    || (matches!(kid.kind, Kind::Box) && look.display == Display::Inline);
+                let has_share = look.size.iter().chain(&look.min).chain(&look.max);
+                let goes = has_share.copied().any(is_share)
+                    || (matches!(kid.kind, Kind::Replaced(_)) && self.is_stretched(k, 1));
+                if !look.is_out() && (is_passed || goes) {
+                    going.push((k, goes));
+                    work.push(k);
+                }
+            }
+        }
+        if !going.iter().any(|g| g.1) {
+            self.told.remove(&id);
+            return;
+        }
+        for (k, _) in going {
+            self.node_mut(k).forget();
+        }
+        self.node_mut(id).forget();
+        self.told.insert(id, told);
     }
     /// Whether an item is as high as the row it stands in.
     fn is_stretched(&self, id: Id, axis: usize) -> bool {
@@ -252,11 +303,18 @@ impl Flow {
                 // A shape by nature comes before one that is only for want of it.
                 let kind = &self.node(id).kind;
                 let has_shape = matches!(kind, Kind::Replaced(n) if n.ratio.is_some());
-                let ratio = look.ratio.filter(|_| look.size[axis].is_auto());
+                // A share of what is not known yet is as good as nothing said.
+                let is_free = look.size[axis].is_auto()
+                    || (is_share(look.size[axis]) && !matches!(kind, Kind::Replaced(_)));
+                let ratio = look.ratio.filter(|_| is_free);
                 let ratio = ratio.filter(|r| !(r.1 && has_shape));
                 let other = 1 - axis;
                 let by_ratio = ratio.and_then(|r| {
-                    let h = self.named_own(id, other, None, &e)?;
+                    let whole = match is_share(look.size[other]) {
+                        true => self.known_height(id, other),
+                        false => None,
+                    };
+                    let h = self.named_own(id, other, whole, &e)?;
                     Some(crate::block::across_ratio(
                         h,
                         r.0,

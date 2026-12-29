@@ -1359,6 +1359,8 @@ impl Flow {
         }
         let [up, cut] = self.trims(&look, [first, last], content);
         content = (content - up - cut).max(0.0);
+        // It is still there to be put somewhere if it has no say in the size.
+        let held = content;
         if look.ignores_contents[b] {
             content = look.instead[b];
         }
@@ -1381,14 +1383,19 @@ impl Flow {
             false => (least, most),
         };
         let size = size.min(most).max(least);
-        let free = size - inner.across() - content;
+        let free = size - inner.across() - held;
         // What does not fit goes out at the end, unless it is said not to care.
         let free = match &look.tracks {
             Some(t) if t.safe.content_unsafe => free,
             _ => free.max(0.0),
         };
         let lift = ask.lift - up
-            + match look.tracks.as_ref().and_then(|t| t.align_content) {
+            + match look
+                .tracks
+                .as_ref()
+                .filter(|_| look.display != Display::RubyText)
+                .and_then(|t| t.align_content)
+            {
                 Some(AlignContent::Center) => free / 2.0,
                 Some(AlignContent::SpaceAround | AlignContent::SpaceEvenly) => free.max(0.0) / 2.0,
                 Some(AlignContent::End | AlignContent::FlexEnd) => free,

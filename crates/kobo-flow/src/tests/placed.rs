@@ -1,0 +1,175 @@
+use super::*;
+
+fn placed(tracks: Tracks, style: Style) -> Style {
+    Style {
+        position: Position::Absolute,
+        tracks: Some(Rc::new(tracks)),
+        ..style
+    }
+}
+fn holds(style: Style) -> Style {
+    Style {
+        position: Position::Relative,
+        ..style
+    }
+}
+fn stands(justify_self: AlignItems, align_self: AlignItems) -> Tracks {
+    Tracks {
+        justify_self: Some(justify_self),
+        align_self: Some(align_self),
+        ..Tracks::default()
+    }
+}
+
+#[test]
+fn a_box_without_a_place_stands_in_the_line_and_at_the_edge_it_would_begin_at() {
+    use AlignItems as A;
+    for (justify, align, reversed, want) in [
+        (A::Start, A::Start, false, [0.0, 0.0]),
+        (A::Center, A::Center, false, [20.0, -5.0]),
+        (A::End, A::End, false, [40.0, -10.0]),
+        (A::Start, A::Start, true, [40.0, 0.0]),
+        (A::Left, A::Stretch, true, [0.0, 0.0]),
+    ] {
+        let mut p = Page::new(block());
+        let mut outer = holds(sized(60.0, 40.0));
+        outer.mode.reversed = reversed;
+        let outer = p.add(p.root, outer);
+        let a = p.add(outer, placed(stands(justify, align), sized(20.0, 10.0)));
+        assert_eq!(p.at(a), [want[0], want[1], 20.0, 10.0], "{justify:?}");
+    }
+}
+#[test]
+fn sides_that_leave_less_than_nothing_leave_the_place_where_things_begin() {
+    let mut p = Page::new(block());
+    let outer = p.add(p.root, holds(sized(20.0, 20.0)));
+    let a = p.add(
+        outer,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::Px(18.0); 4],
+            margin: [Len::Auto; 4],
+            ..sized(12.0, 12.0)
+        },
+    );
+    assert_eq!(p.at(a), [18.0, 12.0, 12.0, 12.0]);
+}
+#[test]
+fn a_box_with_a_shape_fills_the_side_it_is_told_to_fill() {
+    use AlignItems as A;
+    for (justify, align, want) in [
+        (A::Start, A::Stretch, [30.0, 30.0]),
+        (A::Stretch, A::Start, [50.0, 50.0]),
+        (A::Stretch, A::Stretch, [50.0, 30.0]),
+        (A::Start, A::Start, [0.0, 0.0]),
+    ] {
+        let mut p = Page::new(block());
+        let outer = p.add(p.root, holds(sized(60.0, 40.0)));
+        let style = Style {
+            inset: [Len::Px(5.0); 4],
+            ratio: Some((1.0, false)),
+            ..block()
+        };
+        let a = p.add(outer, placed(stands(justify, align), style));
+        assert_eq!(p.at(a), [5.0, 5.0, want[0], want[1]], "{justify:?}");
+    }
+}
+#[test]
+fn what_is_as_high_as_a_placed_box_and_has_a_shape_makes_that_as_wide() {
+    let mut p = Page::new(block());
+    let outer = p.add(p.root, holds(sized(80.0, 40.0)));
+    let a = p.add(
+        outer,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::ZERO, Len::Auto, Len::ZERO, Len::ZERO],
+            ..block()
+        },
+    );
+    let inner = Style {
+        size: [Len::Auto, Len::Part(1.0)],
+        ratio: Some((1.0, false)),
+        ..block()
+    };
+    p.add(a, inner);
+    assert_eq!(p.at(a), [0.0, 0.0, 40.0, 40.0]);
+    // It hears of it when there is more room.
+    p.flow.set_look(outer, Look::new(holds(sized(80.0, 50.0))));
+    assert_eq!(p.at(a), [0.0, 0.0, 50.0, 50.0]);
+}
+#[test]
+fn cells_go_where_their_row_and_its_group_are_moved_to() {
+    let part = |display, left: f32| Style {
+        display,
+        position: Position::Relative,
+        inset: [Len::Auto, Len::Auto, Len::Auto, Len::Px(left)],
+        ..block()
+    };
+    let mut p = Page::new(block());
+    let t = p.add(p.root, part(Display::Table, 0.0));
+    let title = p.add(t, part(Display::Caption, 7.0));
+    p.text(title, "a");
+    let group = p.add(t, part(Display::RowGroup, 1.0));
+    let row = p.add(group, part(Display::Row, 2.0));
+    let cell = p.add(row, part(Display::Cell, 4.0));
+    p.text(cell, "a");
+    let lefts = [title, group, row, cell].map(|id| p.at(id)[0]);
+    assert_eq!(lefts, [7.0, 1.0, 3.0, 7.0]);
+}
+#[test]
+fn what_is_too_high_for_a_cell_goes_out_at_both_ends_if_it_is_said_not_to_care() {
+    for (is_unsafe, top) in [(true, -10.0), (false, 0.0)] {
+        let part = |display| Style { display, ..block() };
+        let row = Style {
+            size: [Len::Auto, Len::Px(20.0)],
+            ..part(Display::Row)
+        };
+        let mut p = Page::new(block());
+        let t = p.add(p.root, part(Display::Table));
+        let first = p.add(t, row.clone());
+        p.add(
+            t,
+            Style {
+                folded: true,
+                ..row
+            },
+        );
+        let tracks = Tracks {
+            safe: Safe {
+                content_unsafe: is_unsafe,
+                ..Safe::default()
+            },
+            ..Tracks::default()
+        };
+        let cell = p.add(
+            first,
+            Style {
+                vertical_align: VerticalAlign::Middle,
+                tracks: Some(Rc::new(tracks)),
+                ..part(Display::Cell)
+            },
+        );
+        p.flow.set_spans(cell, [1, 2]);
+        let inner = p.add(cell, sized(10.0, 40.0));
+        assert_eq!(p.at(cell)[3], 20.0);
+        assert_eq!(p.at(inner)[1], top);
+    }
+}
+#[test]
+fn contents_without_a_say_in_the_size_of_a_box_are_put_in_its_middle_all_the_same() {
+    let mut p = Page::new(block());
+    let tracks = Tracks {
+        align_content: Some(AlignContent::Center),
+        ..Tracks::default()
+    };
+    let outer = p.add(
+        p.root,
+        Style {
+            ignores_contents: [true; 2],
+            tracks: Some(Rc::new(tracks)),
+            ..sized(50.0, 40.0)
+        },
+    );
+    let inner = p.add(outer, sized(10.0, 10.0));
+    assert_eq!(p.at(inner)[1], 15.0);
+}

@@ -2,7 +2,7 @@
 //! placed by hand would be among them.
 
 use crate::style::{AlignContent, AlignItems, Display, FlexDirection, Len, Look, Tracks, Turned};
-use crate::{Flow, Got, Id, Kind};
+use crate::{Flow, Got, Id, Kind, PAGE};
 use std::rc::Rc;
 
 pub(crate) fn is_share(l: Len) -> bool {
@@ -252,6 +252,48 @@ impl Flow {
                 s = s.mirrored();
             }
             out[axis] = s;
+        }
+        out
+    }
+    /// Turns a box placed by hand to where it wants to stand by itself among
+    /// the blocks it would be in. That box around it gives it the length of a
+    /// line, and across lines only the edge where it would begin. Tells the
+    /// side of the page the lines go along, where they begin from the left or
+    /// the top, seen from the corner that `still` is at, and how long they are.
+    pub(crate) fn still_in_blocks(
+        &self,
+        id: Id,
+        stances: &mut [Stance; 2],
+    ) -> Option<(usize, f32, f32)> {
+        let look = &self.node(id).look;
+        let own = look.stands_at();
+        let owner = self.node(id).place.still_in;
+        if own == [None; 2] || owner == PAGE {
+            return None;
+        }
+        let safe = look.tracks.as_ref().map_or([false; 2], |t| t.safe.own);
+        let n = self.node(owner);
+        let mut out = None;
+        for (i, axis) in [n.look.mode.line(), n.look.mode.block()]
+            .into_iter()
+            .enumerate()
+        {
+            let side = AlignItems::alone(AlignItems::of(own[i], None));
+            // Which column it would be in is not known here.
+            if side.is_none() || (i == 0 && n.look.columns.is_some()) {
+                continue;
+            }
+            let way = Way::of(&n.look, axis);
+            let s = way.stance(side, safe[i], Self::turned(look));
+            stances[axis] = if way.back { s.mirrored() } else { s };
+            if i == 0 {
+                let p = &n.place;
+                let (a, b) = [(3, 1), (0, 2)][axis];
+                let sunk = if axis == 1 { p.sunk } else { 0.0 };
+                let edge = p.border[a] + p.border[b] + p.padding[a] + p.padding[b];
+                let line = (p.size[axis] - edge - sunk).max(0.0);
+                out = Some((axis, if way.back { -line } else { 0.0 }, line));
+            }
         }
         out
     }

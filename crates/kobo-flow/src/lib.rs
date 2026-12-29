@@ -344,6 +344,9 @@ pub struct Flow {
     given: HashMap<Id, [Option<Rc<places::Given>>; 2]>,
     /// Boxes that were put somewhere by whoever holds the page.
     stands: HashMap<Id, Stand>,
+    /// How large the places of boxes placed by hand make them, where shares of
+    /// that have a say in how wide what is in them is.
+    told: HashMap<Id, [Option<f32>; 2]>,
     followed: usize,
     /// The window the page is shown in.
     view: [f32; 2],
@@ -422,6 +425,7 @@ impl Flow {
             grids: HashMap::new(),
             given: HashMap::new(),
             stands: HashMap::new(),
+            told: HashMap::new(),
             followed: 0,
             view: [0.0; 2],
             turned: HashSet::new(),
@@ -523,6 +527,7 @@ impl Flow {
         self.grids.remove(&id);
         self.given.remove(&id);
         self.stands.remove(&id);
+        self.told.remove(&id);
         self.drop_text(id);
         let n = self.node_mut(id);
         n.is_free = true;

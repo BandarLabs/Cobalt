@@ -8,7 +8,7 @@ use super::boxes::{plain, Frame};
 use super::read::{is_clear, px};
 use super::skin::{get, Area, P};
 use super::Painter;
-use kobo_flow::style::Display;
+use kobo_flow::style::{Display, Mode};
 use kobo_flow::Id;
 use kobo_paint::scene::{Brush, Color, Item, LineStyle, Rect};
 use std::cmp::Ordering;
@@ -47,6 +47,17 @@ impl Edge {
     }
 }
 
+/// Which of two parts of a table that goes this way comes before the other.
+fn first_in(mode: Mode) -> impl Fn(&Rect, &Rect) -> Ordering {
+    move |a, b| {
+        let along = |axis: usize, goes_back: bool| match goes_back {
+            true => (b.at[axis] + b.size[axis]).total_cmp(&(a.at[axis] + a.size[axis])),
+            false => a.at[axis].total_cmp(&b.at[axis]),
+        };
+        let rows = along(mode.block(), mode.vertical && mode.from_right);
+        rows.then_with(|| along(mode.line(), mode.reversed))
+    }
+}
 /// The places of the lines, close ones as one.
 fn places(mut all: Vec<f32>) -> Vec<f32> {
     all.sort_by(f32::total_cmp);
@@ -67,8 +78,11 @@ impl Painter<'_, '_> {
             if look.display != Display::Caption || look.is_out() {
                 continue;
             }
-            let margin = self.d.place(k).margin;
-            let r = self.frame(k).border;
+            let place = self.d.place(k);
+            let (margin, moved) = (place.margin, place.moved);
+            let mut r = self.frame(k).border;
+            // Where it was moved to makes no difference to the table.
+            r.at[1] -= moved[1];
             let end = f.border.at[1] + f.border.size[1];
             if look.caption_below {
                 let to = (r.at[1] - margin[0]).max(f.border.at[1]).min(end);
@@ -177,6 +191,11 @@ impl Painter<'_, '_> {
                 one(&mut down[y * w + x0], &sides[3]);
             }
         };
+        // Among equals the one wins that comes first in the table, by where its
+        // rows and its lines begin.
+        let first = first_in(self.d.look(table).mode);
+        cells.sort_by(|a, b| first(&a.1, &b.1));
+        rows.sort_by(|a, b| first(&a.1, &b.1));
         for (id, r) in &cells {
             if let Some(s) = self.sides(*id, 4) {
                 wish(*r, s);
@@ -287,6 +306,36 @@ impl Painter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_cell_where_a_table_begins_comes_first_whichever_way_it_goes() {
+        let at = |x: f32, y: f32| Rect {
+            at: [x, y],
+            size: [10.0; 2],
+        };
+        let mut mode = Mode::default();
+        assert_eq!(
+            first_in(mode)(&at(0.0, 0.0), &at(10.0, 0.0)),
+            Ordering::Less
+        );
+        assert_eq!(
+            first_in(mode)(&at(0.0, 10.0), &at(10.0, 0.0)),
+            Ordering::Greater
+        );
+        mode.reversed = true;
+        assert_eq!(
+            first_in(mode)(&at(0.0, 0.0), &at(10.0, 0.0)),
+            Ordering::Greater
+        );
+        (mode.vertical, mode.from_right) = (true, true);
+        assert_eq!(
+            first_in(mode)(&at(10.0, 0.0), &at(0.0, 10.0)),
+            Ordering::Less
+        );
+        assert_eq!(
+            first_in(mode)(&at(0.0, 0.0), &at(0.0, 10.0)),
+            Ordering::Greater
+        );
+    }
     #[test]
     fn the_wider_edge_wins_and_among_equals_that_of_the_cell() {
         let black = Color([0, 0, 0, 255]);
