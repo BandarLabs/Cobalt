@@ -1,6 +1,7 @@
 //! Shared fixed-layout reader for library and shelf PDFs.
 mod cache;
 mod layout;
+mod zoom;
 
 use cache::{Cache, Region};
 use kobo_sdk::{
@@ -10,6 +11,7 @@ use kobo_sdk::{
 use layout::{Part, Place, Sheet, View, PROOF};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
+use zoom::Zoom;
 
 const PAGE: PictureHandle = PictureHandle(4094);
 
@@ -73,6 +75,25 @@ struct Raster<'a> {
 }
 
 impl<'a> Raster<'a> {
+    fn crop(&self, base: [u16; 4], edges: [u16; 4]) -> Option<(u32, u32, Vec<u8>)> {
+        let axis = |i: usize, size: u16| {
+            let scale = |n: u16| {
+                u32::from(n - base[i]) * u32::from(size) / u32::from(base[i + 2] - base[i])
+            };
+            let low = scale(edges[i]);
+            (low, scale(edges[i + 2]).max(low + 1))
+        };
+        let (l, r) = axis(0, self.width);
+        let (t, b) = axis(1, self.height);
+        let mut pixels =
+            Vec::with_capacity(usize::try_from((r - l) * (b - t) * self.channels).ok()?);
+        for y in t..b {
+            let index = |x| usize::try_from((y * u32::from(self.width) + x) * self.channels).ok();
+            pixels.extend_from_slice(self.pixels.get(index(l)?..index(r)?)?);
+        }
+        Some((r - l, b - t, pixels))
+    }
+
     fn read(data: &'a [u8], page: u32) -> Option<Self> {
         let mut words = data
             .get(..16)?
@@ -116,6 +137,7 @@ pub struct Pdf {
     automatic: bool,
     error: Option<&'static str>,
     steps: u16,
+    zoom: Zoom,
     pending: Option<(TaskId, Request)>,
     cache: Cache,
     sheets: VecDeque<(u32, Sheet)>,
@@ -147,6 +169,7 @@ impl Pdf {
                 Orientation::Portrait
             },
             steps: 1,
+            zoom: Zoom::new(Part::PAGE),
             sheets: VecDeque::new(),
             turns: VecDeque::new(),
             pages: 0,
@@ -204,6 +227,7 @@ impl Pdf {
         if orientation == self.orientation {
             return false;
         }
+        self.zoom = Zoom::new(Part::PAGE);
         self.orientation = orientation;
         c.set_orientation(orientation);
         // A proof is independent of the panel. Let it finish before mapping
@@ -214,17 +238,14 @@ impl Pdf {
         {
             return false;
         }
-        if let Some((id, _)) = self.pending.take() {
-            c.cancel(id);
-        }
+        self.cancel_pending(c);
         self.error = None;
         self.request(c, self.place)
     }
 
     // True when the result is already visible, including a synchronous error.
     fn request(&mut self, c: &mut Context, target: Place) -> bool {
-        let (mut width, mut height) = self.panel(c);
-        let mut colour = c.panel_shows_colour();
+        let (width, height) = self.panel(c);
         // Resolve a burst in order, measuring only when a turn crosses into
         // a page whose part count is unknown. Never advance a prefetch.
         let mut target = target;
@@ -256,6 +277,12 @@ impl Pdf {
             target = turn.apply(target, part.count, self.pages);
             self.place = target;
         };
+        self.render(c, target, part)
+    }
+
+    fn render(&mut self, c: &mut Context, target: Place, part: Option<Part>) -> bool {
+        let (mut width, mut height) = self.panel(c);
+        let mut colour = c.panel_shows_colour();
         let page = target.page;
         let render = part.map(|part| {
             (
@@ -281,7 +308,7 @@ impl Pdf {
                 }
             }
         }
-        let work = if let Some(region) = part.filter(|_| !target.plain()) {
+        let work = if let Some(region) = part.filter(|_| !target.plain() || self.zoom.active()) {
             Task::PdfRegion {
                 id: self.id.clone(),
                 shelf: self.shelf,
@@ -341,6 +368,10 @@ impl Pdf {
         self.steps = part.count;
         self.place.step = part.index;
         self.displayed = Some(self.place);
+        if self.zoom.active() {
+            return;
+        }
+        self.zoom = Zoom::new(part);
         if let Some(next) = self.place.neighbour(true, self.steps, self.pages) {
             self.request(c, next);
         }
@@ -384,17 +415,68 @@ impl Pdf {
         Some(wanted)
     }
 
+    fn navigate_picture(&mut self, c: &mut Context, action: ActionId) {
+        let Some(pic) = self.picture else { return };
+        // Don't apply a gesture on the old page to an incoming turn.
+        if self.controls
+            || self.error.is_some()
+            || self.displayed != Some(self.place)
+            || (!self.zoom.active() && self.pending.is_some_and(|(_, r)| r.target == self.place))
+        {
+            return;
+        }
+        let part = if let Some((x, y, zoom_in)) = action.picture_pinch() {
+            self.zoom.step((x, y), pic.source, zoom_in)
+        } else {
+            action
+                .picture_pan()
+                .and_then(|delta| self.zoom.pan(delta, pic.source))
+        };
+        let Some(part) = part else { return };
+        self.cancel_pending(c);
+        if !self.render(c, self.place, Some(part)) {
+            self.preview(c, part);
+        }
+    }
+
+    // Show the section immediately from the cached overview. Only the
+    // matching worker reply may replace it with full resolution detail.
+    fn preview(&mut self, c: &mut Context, part: Part) {
+        let Some((_, key)) = self.pending.and_then(|(_, r)| r.render) else {
+            return;
+        };
+        let base = self.zoom.base().edges;
+        let Some(data) = self.cache.get(Region { edges: base, ..key }) else {
+            return;
+        };
+        let Some(image) = Raster::read(&data, key.page) else {
+            return;
+        };
+        if let Some((w, h, pixels)) = image.crop(base, part.edges) {
+            if image.channels == 1 {
+                c.put_picture(PAGE, w, h, pixels);
+            } else {
+                c.put_colour_picture(PAGE, w, h, pixels);
+            }
+        }
+    }
+
+    fn cancel_pending(&mut self, c: &mut Context) {
+        if let Some((id, _)) = self.pending.take() {
+            c.cancel(id);
+        }
+    }
+
     fn go(&mut self, c: &mut Context, place: Place) {
         self.turns.clear();
         self.controls = false;
         self.error = None;
         self.place = place;
-        if self.pending.is_some_and(|(_, r)| r.target == place) {
+        if !self.zoom.active() && self.pending.is_some_and(|(_, r)| r.target == place) {
             return;
         }
-        if let Some((id, _)) = self.pending.take() {
-            c.cancel(id);
-        }
+        self.zoom = Zoom::new(Part::PAGE);
+        self.cancel_pending(c);
         self.request(c, place);
     }
     pub fn close(self, c: &mut Context) {
@@ -409,11 +491,16 @@ impl Pdf {
     }
     /// True asks the enclosing app to return to its own shelf.
     pub fn act(&mut self, c: &mut Context, a: ActionId) -> bool {
-        if a == ActionId::BACK || a == action_id("back") {
-            if !self.controls {
+        if a.picture_pinch().is_some() || a.picture_pan().is_some() {
+            self.navigate_picture(c, a);
+        } else if a == ActionId::BACK || a == action_id("back") {
+            if self.controls {
+                self.controls = false;
+            } else if self.zoom.active() {
+                self.go(c, self.place);
+            } else {
                 return true;
             }
-            self.controls = false;
         } else if a == action_id("pdf-close") {
             return true;
         } else if a == action_id("pdf-menu") {
@@ -456,14 +543,17 @@ impl Pdf {
                 target.trim = !shown.trim;
                 target.step = 0;
             } else if let Some(turn) = Turn::from_action(a) {
-                if self.pending.is_some_and(|(_, r)| r.target == self.place) {
+                if !self.zoom.active() && self.pending.is_some_and(|(_, r)| r.target == self.place)
+                {
                     self.controls = false;
                     self.turns.push_back(turn);
                     return false;
                 }
                 target = turn.apply(shown, self.steps, self.pages);
+            } else {
+                return false;
             }
-            if target != shown {
+            if target != shown || self.zoom.active() {
                 self.go(c, target);
             }
         }
@@ -543,8 +633,8 @@ impl Pdf {
             .full_bleed_picture(pic, 300)
             .page_turns(kobo_read::action::BACK, kobo_read::action::FORWARD)
             .reading_menu("pdf-menu")
-            .pinch_zoom("pdf-zoom", "pdf-fit")
             .build()
+            .with_picture_pinch(self.zoom.active())
             .with_auto_hidden_top_bar(true)
     }
 }
@@ -560,6 +650,110 @@ mod tests {
         }
         data.push(255);
         TaskOutcome::Completed(data)
+    }
+
+    #[test]
+    fn a_picture_pinch_preserves_taps_and_tracks_the_point_in_both_orientations() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "doc.pdf".into(), "Book".into(), false, 0);
+        for orientation in [Orientation::Portrait, Orientation::Landscape] {
+            pdf.held(&mut c, Some(orientation));
+            pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+            let saved = pdf.displayed_place();
+            let metrics = c.metrics().oriented(orientation);
+            let layout = pdf.screen().layout_for(&metrics);
+            let left = (metrics.width - 1072) / 2;
+            let x = left + 804;
+            assert_eq!(
+                layout.hit_test(x, 268),
+                Some(action_id(kobo_read::action::FORWARD))
+            );
+            assert_eq!(
+                layout.hit_test(left + 536, 268),
+                Some(action_id("pdf-menu"))
+            );
+            assert_eq!(layout.hit_pinch(left - 1, 268, true), None);
+            assert_eq!(layout.hit_pinch(x, 1080, true), None);
+            let spread = layout.hit_pinch(x, 268, true).unwrap();
+            assert_eq!(spread.picture_pinch(), Some((804, 268, true)));
+            let pinch = layout.hit_pinch(x, 268, false).unwrap();
+            let prefetch = pdf.pending.unwrap().0;
+            pdf.act(&mut c, pinch);
+            assert_eq!(pdf.pending.unwrap().0, prefetch);
+            pdf.act(&mut c, spread);
+            let first = pdf.pending.unwrap().0;
+            pdf.act(&mut c, spread);
+            assert_eq!(pdf.woke(&mut c, first, &page()), None);
+            assert_eq!(pdf.woke(&mut c, prefetch, &page()), None);
+            assert!(c.take_commands().iter().any(|cmd| matches!(
+                cmd,
+                kobo_sdk::Command::Spawn {
+                    work: Task::PdfRegion {
+                        edges: [3750, 1250, 8750, 6250],
+                        ..
+                    },
+                    ..
+                }
+            )));
+            pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+            assert!(pdf.pending.is_none());
+            pdf.act(&mut c, pinch);
+            let stale = pdf.pending.unwrap().0;
+            pdf.act(&mut c, pinch);
+            assert_eq!(pdf.woke(&mut c, stale, &page()), None);
+            assert!(!pdf.zoom.active());
+            assert_eq!(pdf.displayed_place(), saved);
+            assert_eq!(pdf.pending.unwrap().1.target.page, 1);
+        }
+    }
+
+    #[test]
+    fn dragging_a_zoomed_picture_never_turns_and_a_tap_cancels_its_render() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "doc.pdf".into(), "Book".into(), false, 0);
+        pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+        let layout = pdf.screen().layout_for(&c.metrics());
+        assert!(!layout.pans_picture());
+        let spread = layout.hit_pinch(536, 536, true).unwrap();
+        pdf.act(&mut c, spread);
+        let layout = pdf.screen().layout_for(&c.metrics());
+        let drag = layout.hit_pan((800, 268), (268, 800)).unwrap();
+        assert_eq!(drag.picture_pan(), Some((-532, 532)));
+        pdf.act(&mut c, drag);
+        let (id, request) = pdf.pending.unwrap();
+        assert_eq!(request.render.unwrap().0.edges, [2929, 0, 10000, 7071]);
+        pdf.act(&mut c, drag);
+        assert_eq!(pdf.pending.unwrap().0, id);
+        pdf.act(&mut c, action_id("pdf-menu"));
+        assert_eq!(
+            pdf.screen()
+                .layout_for(&c.metrics())
+                .hit_pinch(536, 536, true),
+            None
+        );
+        pdf.act(&mut c, action_id("pdf-menu"));
+        pdf.act(&mut c, layout.hit_test(900, 536).unwrap());
+        assert_eq!(pdf.woke(&mut c, id, &page()), None);
+        assert_eq!(pdf.pending.unwrap().1.target.page, 1);
+        assert!(!pdf.zoom.active());
+        pdf.act(&mut c, spread);
+        assert_eq!(pdf.pending.unwrap().1.render.unwrap().0, Part::PAGE);
+    }
+
+    #[test]
+    fn previews_copy_the_right_rows_and_preserve_all_colour_channels() {
+        let pixels = (0..24).collect::<Vec<u8>>();
+        let image = Raster {
+            pages: 1,
+            width: 4,
+            height: 2,
+            channels: 3,
+            pixels: &pixels,
+        };
+        assert_eq!(
+            image.crop([100, 200, 500, 400], [200, 200, 400, 400]),
+            Some((2, 2, vec![3, 4, 5, 6, 7, 8, 15, 16, 17, 18, 19, 20]))
+        );
     }
 
     #[test]
