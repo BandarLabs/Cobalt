@@ -160,7 +160,7 @@ const LONG: &[Long] = longs! {
     "cursor" "i" "auto" "[ [ <cursor-image> ] [ <number> <number> ]? , ]* [ auto | default | none | context-menu | help | pointer | progress | wait | cell | crosshair | text | vertical-text | alias | copy | move | no-drop | not-allowed | grab | grabbing | e-resize | n-resize | ne-resize | nw-resize | s-resize | se-resize | sw-resize | w-resize | ew-resize | ns-resize | nesw-resize | nwse-resize | col-resize | row-resize | all-scroll | zoom-in | zoom-out | -webkit-grab | -webkit-grabbing | -webkit-zoom-in | -webkit-zoom-out ]";
     "cx" "" "0px" "<lp>";
     "cy" "" "0px" "<lp>";
-    "d" "" "none" "none | path( <string> )";
+    "d" "" "none" "none | path( <path-data> )";
     "direction" "i" "ltr" "ltr | rtl";
     "display" "" "inline" "none | contents | block | inline | flow-root | inline-block | list-item | table | inline-table | flex | inline-flex | grid | inline-grid | grid-lanes | inline-grid-lanes | ruby | block ruby | math | block math | inline math | table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container | run-in | -webkit-box | -webkit-inline-box | <display>";
     "dominant-baseline" "i" "auto" "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";

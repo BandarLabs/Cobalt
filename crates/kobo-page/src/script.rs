@@ -55,6 +55,20 @@ fn this_script(vm: &mut Vm, c: &Call) -> Res<NodeId> {
     }
     crate::idl::illegal_this(vm)
 }
+/// The same for one that may stand in a drawing.
+fn this_runner(vm: &mut Vm, c: &Call) -> Res<NodeId> {
+    let n = conv::this_element(vm, c)?;
+    if is_script(page(vm), n) {
+        return Ok(n);
+    }
+    crate::idl::illegal_this(vm)
+}
+/// What scripts of drawings have as well.
+pub static OF_DRAWINGS: &[Attr] = &[
+    rw("type", string, set_string).with(0),
+    rw("async", is_async, set_async),
+    rw("defer", flag, set_flag_attr).with(5),
+];
 fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_script(vm, c)?;
     let t = page(vm).dom.child_text(n);
@@ -87,13 +101,13 @@ fn set_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 fn is_async(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     let forced = flags(vm, n) & script_flag::NOT_ASYNC == 0;
     let has = page(vm).dom.has_attr(n, &local_name!("async"));
     Ok(Value::bool(forced || has))
 }
 fn set_async(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     set_flag(vm, n, script_flag::NOT_ASYNC, true);
     write_flag(vm, c, n, local_name!("async"))
 }
@@ -110,17 +124,17 @@ fn write_flag(vm: &mut Vm, c: &Call, n: NodeId, name: LocalName) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 fn flag(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     Ok(Value::bool(
         page(vm).dom.has_attr(n, &NAMES[c.data as usize]),
     ))
 }
 fn set_flag_attr(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     write_flag(vm, c, n, NAMES[c.data as usize].clone())
 }
 fn string(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     let t = page(vm).dom.attr(n, &NAMES[c.data as usize]).cloned();
     Ok(conv::value(vm, &t.unwrap_or_default()))
 }
@@ -132,7 +146,7 @@ fn write_string(vm: &mut Vm, c: &Call, n: NodeId, name: LocalName) -> Res<Value>
     Ok(Value::UNDEFINED)
 }
 fn set_string(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     write_string(vm, c, n, NAMES[c.data as usize].clone())
 }
 fn src(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -455,6 +469,15 @@ pub fn revive(vm: &mut Vm, fragment: NodeId) {
             }
         }
     }
+    // Whoever let the markup in with its scripts has let their texts in too.
+    if crate::csp::is_ruled(vm, fragment) {
+        let p = page(vm);
+        let all = p.dom.composed_subtree(fragment);
+        let all: Vec<NodeId> = all.filter(|&n| is_script(p, n)).collect();
+        for n in all {
+            crate::trusted::vouch(vm, n);
+        }
+    }
 }
 
 /// A script came into a document, or got its text or address there.
@@ -504,6 +527,7 @@ pub fn from_stream(vm: &mut Vm, n: NodeId, line: u32, stream: u32) -> Res<()> {
     if flags(vm, n) & script_flag::STARTED != 0 {
         return Ok(());
     }
+    crate::trusted::vouch(vm, n);
     start(vm, n, Some(line), Some(stream))
 }
 /// Keeps a script from running, now and later.
@@ -1212,6 +1236,12 @@ fn rejected(vm: &mut Vm, promise: Obj, handled: bool) {
         PromiseState::Rejected(v) => v,
         _ => Value::UNDEFINED,
     };
+    // Nobody hears of what a script of another site does, unless that site
+    // lets the page look into it.
+    let by = vm.running_script();
+    if by.is_some_and(|by| page(vm).scripts.muted.contains(&*by)) {
+        return;
+    }
     let p = page(vm);
     let s = &mut p.scripts;
     if !handled {

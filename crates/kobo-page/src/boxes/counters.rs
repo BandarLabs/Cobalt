@@ -6,7 +6,7 @@
 
 use super::look::Dress;
 use super::numerals::Numerals;
-use super::{flat_kids, lists, Shows, Work};
+use super::{boxed_kids, lists, Shows, Work};
 use crate::css::cascade::{self, Key};
 use crate::css::props;
 use crate::css::value::{tokens, Cur};
@@ -321,7 +321,7 @@ impl Work<'_> {
         dress.is_some_and(|d| d.counts_alone)
     }
     fn kids_of(&mut self, n: NodeId, depth: usize, work: &mut Vec<Step>) {
-        let kids = flat_kids(&page(self.vm).dom, n);
+        let kids = boxed_kids(&page(self.vm).dom, n);
         work.extend(kids.into_iter().rev().map(|k| Step::Enter(k, depth)));
     }
     /// Where the counters of a document begin that go down to nothing. One walk

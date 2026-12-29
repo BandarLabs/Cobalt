@@ -1197,7 +1197,10 @@ impl Painter<'_, '_> {
         // nothing is before it. What the innermost says counts most.
         for _ in 0..100 {
             let n = self.element(i);
-            let k = n.and_then(|n| cascade::styled_part(self.vm, n, "first-line"));
+            // Parts of formulas are no blocks with lines.
+            let block =
+                n.filter(|n| !crate::boxes::formulas::is_in(&crate::page::page(self.vm).dom, *n));
+            let k = block.and_then(|n| cascade::styled_part(self.vm, n, "first-line"));
             if let Some(own) = k.and_then(|k| self.first_line_of(i, k, holder)) {
                 let f = first.get_or_insert(First {
                     color: None,

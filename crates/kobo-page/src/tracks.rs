@@ -134,11 +134,12 @@ fn by_id(vm: &mut Vm, c: &Call) -> Res<Value> {
     need(vm, c, 1)?;
     let v = c.arg(vm, 0);
     let id = conv::text(vm, v)?;
-    if id.is_empty() {
-        return Ok(Value::NULL);
-    }
     for o in all {
         let own = if is::<Cue>(vm, o.into()).is_some() {
+            // A cue without a name is not found by having none.
+            if id.is_empty() {
+                return Ok(Value::NULL);
+            }
             of::<Cue>(vm, o).id.clone()
         } else {
             track_id(vm, o)
@@ -435,7 +436,9 @@ fn by_default(vm: &mut Vm, media: Value) -> Res<()> {
         } else {
             kind
         };
-        let (mode, first) = (of::<Track>(vm, t).mode, !seen.contains(&group));
+        // What is only there for scripts does not stand in the way of another.
+        let first = kind == "metadata" || !seen.contains(&group);
+        let mode = of::<Track>(vm, t).mode;
         if mode != 0 {
             seen.push(group);
             continue;
@@ -499,6 +502,10 @@ fn load(vm: &mut Vm, n: NodeId, anew: bool) {
     let t = track_of(vm, n);
     if anew {
         state(vm).states.insert(n, (0, turn + 1));
+        if now == LOADING {
+            // What was on its way will never come.
+            lost(vm, n);
+        }
         let list = of::<Track>(vm, t).cues;
         for cue in std::mem::take(items(vm, list)) {
             of::<Cue>(vm, cue).track = None;
@@ -513,6 +520,18 @@ fn load(vm: &mut Vm, n: NodeId, anew: bool) {
     let node = wrap(vm, n);
     let job = vm.new_array(vec![node, Value::from_u32(turn)]);
     crate::task::microtask(vm, fetch, job.into());
+}
+/// Tells a `track` once the script is done that a file of its did not come.
+fn lost(vm: &mut Vm, n: NodeId) {
+    let node = wrap(vm, n);
+    crate::task::queue(
+        vm,
+        |vm, node| {
+            let n = conv::node(vm, node)?;
+            fire(vm, Target::Node(n), "error", QUIET).map(|_| ())
+        },
+        node,
+    );
 }
 fn is_current(vm: &mut Vm, n: NodeId, turn: u32) -> bool {
     state(vm).states.get(&n) == Some(&(LOADING, turn))

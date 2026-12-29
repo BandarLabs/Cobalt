@@ -61,6 +61,8 @@ struct Media {
     /// The `source` that the address is from, and those that will not do.
     source: Option<NodeId>,
     passed: Vec<NodeId>,
+    /// All sources were tried, and it goes on when another one is added.
+    is_at_end: bool,
 }
 impl Default for Media {
     fn default() -> Media {
@@ -85,6 +87,7 @@ impl Default for Media {
             waiting: false,
             source: None,
             passed: Vec::new(),
+            is_at_end: false,
         }
     }
 }
@@ -93,6 +96,8 @@ struct All {
     of: HashMap<NodeId, Media>,
     /// Those with something under way that the page will hear of.
     busy: HashSet<NodeId>,
+    /// Those that wait until they are near what is in sight.
+    far: Vec<NodeId>,
     /// The one that the program was asked to play last.
     current: Option<NodeId>,
     /// Somebody has started a sound here. The next one of a list follows by
@@ -115,7 +120,13 @@ impl Part for All {
         }
     }
     fn nodes(&self) -> Vec<NodeId> {
-        self.busy.iter().copied().chain(self.current).collect()
+        let far = self.far.iter().copied();
+        self.busy
+            .iter()
+            .copied()
+            .chain(far)
+            .chain(self.current)
+            .collect()
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.of.retain(|&n, _| !gone(n));
@@ -479,17 +490,25 @@ fn loads_of(vm: &mut Vm, n: NodeId) -> u32 {
 }
 /// Sends a plain event once the script is done.
 fn tell(vm: &mut Vm, n: NodeId, kind: &'static str) {
+    tell_for(vm, n, n, kind);
+}
+/// The same for a `source` of the element `m`, which hears nothing more of what
+/// was before `m` began anew.
+fn tell_for(vm: &mut Vm, m: NodeId, n: NodeId, kind: &'static str) {
     let node = wrap(vm, n);
+    vm.root(node);
     let kind = vm.new_str(kind);
     vm.root(kind);
-    let loads = loads_of(vm, n);
-    let v = vm.new_array(vec![node, kind, Value::from_u32(loads)]);
+    let player = wrap(vm, m);
+    let loads = loads_of(vm, m);
+    let v = vm.new_array(vec![node, kind, Value::from_u32(loads), player]);
     crate::task::queue(
         vm,
         |vm, v| {
             let v = vm.collect(v)?;
             let n = crate::conv::node(vm, v[0])?;
-            if v[2] != Value::from_u32(loads_of(vm, n)) {
+            let m = crate::conv::node(vm, v[3])?;
+            if v[2] != Value::from_u32(loads_of(vm, m)) {
                 return Ok(());
             }
             let kind = vm.to_text(v[1])?;
@@ -524,6 +543,8 @@ fn play(vm: &mut Vm, c: &Call) -> Res<Value> {
     if s.network == EMPTY {
         load(vm, n);
         state(vm, n).paused = false;
+    } else {
+        no_later(vm, n)?;
     }
     let has_address = state(vm, n).network == IDLE;
     if was {
@@ -578,7 +599,8 @@ fn begin(vm: &mut Vm, n: NodeId) {
     if let Some(b) = before {
         fall_silent(vm, b);
     }
-    let title = title(page(vm), n);
+    let said = crate::media_session::title(vm);
+    let title = said.unwrap_or_else(|| title(page(vm), n));
     let s = state(vm, n);
     if std::mem::take(&mut s.ended) {
         s.time = 0.0;
@@ -670,13 +692,21 @@ fn choose(vm: &mut Vm, n: NodeId) -> Option<(Option<NodeId>, String, f64)> {
             k.trim().is_empty() || !sound::can_play(&k).is_empty()
         });
         let own = p.dom.attr(s, &src).cloned().filter(|_| will_do);
+        let own = own.filter(|_| is_for_this_window(vm, s));
         if let Some((url, from)) = own.and_then(|a| whole(vm, &a)) {
             return Some((Some(s), url, from));
         }
         state(vm, n).passed.push(s);
-        tell(vm, s, "error");
+        tell_for(vm, n, s, "error");
     }
     None
+}
+fn is_for_this_window(vm: &mut Vm, source: NodeId) -> bool {
+    let media = page(vm).dom.attr(source, &local_name!("media"));
+    let Some(media) = media.map(|m| m.to_str().to_string()) else {
+        return true;
+    };
+    crate::image::media_fits(vm, source, &media)
 }
 /// Takes the next source that may do. False when there is none.
 fn settle_on_one(vm: &mut Vm, n: NodeId) -> bool {
@@ -784,7 +814,7 @@ fn will_not_do(vm: &mut Vm, n: NodeId) {
     let s = state(vm, n);
     if let Some(source) = s.source.take() {
         s.passed.push(source);
-        tell(vm, source, "error");
+        tell_for(vm, n, source, "error");
         if settle_on_one(vm, n) {
             return;
         }
@@ -875,6 +905,8 @@ pub fn bar_pressed(vm: &mut Vm, n: NodeId) {
         let network = s.network;
         if network == EMPTY {
             select(vm, n);
+        } else {
+            _ = no_later(vm, n);
         }
         tell(vm, n, "play");
         tell(vm, n, "waiting");
@@ -896,6 +928,7 @@ fn load(vm: &mut Vm, n: NodeId) {
     (s.ended, s.waiting) = (false, false);
     s.source = None;
     s.passed.clear();
+    s.is_at_end = false;
     s.time = 0.0;
     s.rate = s.default_rate;
     if was != EMPTY {
@@ -922,16 +955,63 @@ fn select(vm: &mut Vm, n: NodeId) {
     s.network = NO_SOURCE;
     s.turn += 1;
     let turn = s.turn;
+    s.is_at_end = false;
     page(vm).part::<All>().busy.insert(n);
     let node = wrap(vm, n);
     let job = vm.new_array(vec![node, Value::from_u32(turn)]);
     crate::task::microtask(vm, look, job.into());
+}
+/// Whether there are players that wait until they are near what is in sight.
+pub fn is_waiting(p: &Page) -> bool {
+    p.part_ref::<All>().is_some_and(|a| !a.far.is_empty())
+}
+/// Those that have come near look for their sources, in a frame that has the
+/// boxes up to date.
+pub fn look_near(vm: &mut Vm) -> Res<()> {
+    if !is_waiting(page(vm)) {
+        return Ok(());
+    }
+    let all = std::mem::take(&mut page(vm).part::<All>().far);
+    let mut left = Vec::new();
+    for n in all {
+        let p = page(vm);
+        let far = crate::intersection::ahead(p).max(2.0);
+        match crate::image::is_near(p, n, far) {
+            true => go_on(vm, n)?,
+            false => left.push(n),
+        }
+    }
+    page(vm).part::<All>().far.append(&mut left);
+    Ok(())
+}
+/// Something has asked for one that waits before it was in sight.
+fn no_later(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let far = &mut page(vm).part::<All>().far;
+    let Some(at) = far.iter().position(|&f| f == n) else {
+        return Ok(());
+    };
+    far.remove(at);
+    go_on(vm, n)
+}
+fn go_on(vm: &mut Vm, n: NodeId) -> Res<()> {
+    page(vm).part::<All>().busy.insert(n);
+    crate::windows::in_realm_of(vm, n, |vm| look_at_sources(vm, n))
+}
+/// Whether an element is to wait. One without a box is never near.
+fn is_far(p: &Page, n: NodeId) -> bool {
+    crate::image::is_lazy(&p.dom, n) && !crate::image::is_near(p, n, 0.0)
 }
 fn look(vm: &mut Vm, job: Value) -> Res<()> {
     let v = vm.collect(job)?;
     let n = crate::conv::node(vm, v[0])?;
     if f64::from(state(vm, n).turn) != vm.to_number(v[1])? {
         return Ok(());
+    }
+    look_at_sources(vm, n)
+}
+fn look_at_sources(vm: &mut Vm, n: NodeId) -> Res<()> {
+    if is_waiting(page(vm)) {
+        page(vm).part::<All>().far.retain(|&f| f != n);
     }
     let p = page(vm);
     let own = p.dom.attr(n, &local_name!("src")).cloned();
@@ -943,6 +1023,13 @@ fn look(vm: &mut Vm, job: Value) -> Res<()> {
     if own.is_none() && sources.is_empty() && state(vm, n).object.is_null() {
         page(vm).part::<All>().busy.remove(&n);
         state(vm, n).network = EMPTY;
+        return Ok(());
+    }
+    if state(vm, n).paused && is_far(page(vm), n) {
+        let all = page(vm).part::<All>();
+        all.busy.remove(&n);
+        all.far.push(n);
+        page(vm).tasks.draw();
         return Ok(());
     }
     state(vm, n).network = LOADING;
@@ -958,28 +1045,97 @@ fn look(vm: &mut Vm, job: Value) -> Res<()> {
             return Ok(());
         }
     }
-    let whole = own.is_some() || !state(vm, n).object.is_null();
-    let mut last = own.filter(|s| !s.is_empty());
-    if !whole {
-        for &s in &sources {
-            let src = page(vm).dom.attr(s, &local_name!("src")).cloned();
-            last = src.filter(|s| !s.is_empty());
-            tell(vm, s, "error");
-        }
+    if own.is_none() && state(vm, n).object.is_null() {
+        try_next(vm, n);
+        return Ok(());
     }
-    let url = last.and_then(|u| crate::html::address(vm, n, &u));
+    let url = own.filter(|s| !s.is_empty());
+    let url = url.and_then(|u| crate::html::address(vm, n, &u));
     // Where nothing can be played, the page is told of its rules all the same.
     if let Some(u) = url.as_deref().filter(|_| !sounds(vm, n)) {
         crate::csp::may_show(vm, n, crate::csp::What::Media, u);
     }
     if let Some(u) = url {
         state(vm, n).url = u;
-    } else if whole && state(vm, n).object.is_null() {
+    } else if state(vm, n).object.is_null() {
         // Nobody has to look further to tell that this is no address.
         state(vm, n).failed = true;
     }
-    let job = vm.new_array(vec![v[0], v[1], Value::bool(whole)]);
+    let node = wrap(vm, n);
+    let turn = state(vm, n).turn;
+    let job = vm.new_array(vec![node, Value::from_u32(turn)]);
     crate::task::queue(vm, give_up, job.into());
+    Ok(())
+}
+/// Where nothing can be played, each source of a list is still taken in its
+/// turn and told that it will not do, as scripts put another one in its place.
+fn try_next(vm: &mut Vm, n: NodeId) {
+    while let Some(s) = next_source(vm, n) {
+        state(vm, n).passed.push(s);
+        let src = page(vm).dom.attr(s, &local_name!("src")).cloned();
+        let src = src.filter(|t| !t.is_empty());
+        let src = src.filter(|_| is_for_this_window(vm, s));
+        let url = src.and_then(|t| crate::html::address(vm, n, &t));
+        let url = url.filter(|u| crate::csp::may_show(vm, n, crate::csp::What::Media, u));
+        let Some(url) = url else {
+            tell_for(vm, n, s, "error");
+            continue;
+        };
+        let m = state(vm, n);
+        (m.url, m.network) = (url, LOADING);
+        let turn = m.turn;
+        let node = wrap(vm, n);
+        vm.root(node);
+        let source = wrap(vm, s);
+        let job = vm.new_array(vec![node, Value::from_u32(turn), source]);
+        return crate::task::queue(vm, source_failed, job.into());
+    }
+    page(vm).part::<All>().busy.remove(&n);
+    let s = state(vm, n);
+    s.network = NO_SOURCE;
+    s.is_at_end = true;
+}
+/// The source after the one that was tried last. What was put before that one
+/// since is not looked at any more.
+fn next_source(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
+    let passed = std::mem::take(&mut state(vm, n).passed);
+    let dom = &page(vm).dom;
+    let is_child = |s: &&NodeId| dom.parent(**s) == Some(n);
+    let after = passed.last().filter(is_child).copied();
+    let mut next = match after {
+        Some(s) => dom.next(s),
+        None => dom.child_elements(n).next(),
+    };
+    while let Some(s) = next {
+        if dom.is_html(s, &local_name!("source")) && !passed.contains(&s) {
+            break;
+        }
+        next = dom.next(s);
+    }
+    state(vm, n).passed = passed;
+    next
+}
+fn source_failed(vm: &mut Vm, job: Value) -> Res<()> {
+    let v = vm.collect(job)?;
+    let n = crate::conv::node(vm, v[0])?;
+    if f64::from(state(vm, n).turn) != vm.to_number(v[1])? {
+        return Ok(());
+    }
+    let s = crate::conv::node(vm, v[2])?;
+    // One that was taken away meanwhile has nothing to do with it any more.
+    if page(vm).dom.parent(s) == Some(n) {
+        tell_for(vm, n, s, "error");
+    }
+    try_next(vm, n);
+    Ok(())
+}
+/// Goes on with the list of an element that had come to its end.
+fn go_on_with_list(vm: &mut Vm, job: Value) -> Res<()> {
+    let v = vm.collect(job)?;
+    let n = crate::conv::node(vm, v[0])?;
+    if f64::from(state(vm, n).turn) == vm.to_number(v[1])? {
+        try_next(vm, n);
+    }
     Ok(())
 }
 fn give_up(vm: &mut Vm, job: Value) -> Res<()> {
@@ -991,10 +1147,6 @@ fn give_up(vm: &mut Vm, job: Value) -> Res<()> {
     page(vm).part::<All>().busy.remove(&n);
     let s = state(vm, n);
     s.network = NO_SOURCE;
-    if v[2] != Value::TRUE {
-        // With a list, another source may be added yet.
-        return Ok(());
-    }
     s.failed = true;
     let old = std::mem::take(&mut s.playing);
     let why = "None of the sources can be played here.";
@@ -1003,10 +1155,14 @@ fn give_up(vm: &mut Vm, job: Value) -> Res<()> {
 }
 
 pub fn attribute_changed(vm: &mut Vm, n: NodeId, name: &LocalName, new: Option<&Text>) {
+    let p = page(vm);
+    if *name == local_name!("loading") && is_media(p, n) && !crate::image::is_lazy(&p.dom, n) {
+        _ = no_later(vm, n);
+        return;
+    }
     if *name != local_name!("src") {
         return;
     }
-    let p = page(vm);
     if new.is_some() && is_media(p, n) {
         load(vm, n);
     } else if p.dom.is_html(n, &local_name!("track")) {
@@ -1027,8 +1183,19 @@ pub fn joined(vm: &mut Vm, m: NodeId, n: NodeId) {
     let network = state(vm, m).network;
     let is_open = network == EMPTY || (network == NO_SOURCE && sounds(vm, m));
     let p = page(vm);
-    if source && !p.dom.has_attr(m, &local_name!("src")) && is_open {
-        select(vm, m);
+    if !source || p.dom.has_attr(m, &local_name!("src")) {
+        return;
+    }
+    if is_open {
+        return select(vm, m);
+    }
+    let s = state(vm, m);
+    if std::mem::take(&mut s.is_at_end) {
+        let turn = s.turn;
+        page(vm).part::<All>().busy.insert(m);
+        let node = wrap(vm, m);
+        let job = vm.new_array(vec![node, Value::from_u32(turn)]);
+        crate::task::microtask(vm, go_on_with_list, job.into());
     }
 }
 pub fn connected(vm: &mut Vm, n: NodeId) {
@@ -1042,6 +1209,11 @@ pub fn children_changed(vm: &mut Vm, m: NodeId, added: &[NodeId], removed: &[Nod
         return;
     }
     crate::tracks::removed(vm, m, removed);
+    let all = page(vm).part::<All>();
+    if let Some(s) = all.of.get_mut(&m) {
+        // One that comes back is looked at again.
+        s.passed.retain(|s| !removed.contains(s));
+    }
     for &n in added {
         if page(vm).dom.parent(n) == Some(m) {
             joined(vm, m, n);
@@ -1056,5 +1228,84 @@ pub fn cloned(vm: &mut Vm, n: NodeId) {
     }
     if page(vm).dom.has_attr(n, &local_name!("src")) {
         select(vm, n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::live::{LivePage, Options};
+    use crate::net::Offline;
+    use std::time::Duration;
+
+    fn page(html: &str) -> LivePage {
+        let options = Options {
+            fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(Offline::new());
+        let mut p = LivePage::new("https://example.org/", options, net);
+        p.read(html);
+        p.end();
+        p.run(Duration::from_millis(200));
+        p
+    }
+
+    #[test]
+    fn each_source_is_tried_in_its_turn_but_for_one_of_another_window() {
+        let mut p = page(
+            "<!DOCTYPE html><script>var all = [];
+            var heard = e => all.push(e.type + (e.target.id || ''))</script>
+            <video id=v onloadstart=heard(event)><source id=a src=/a media='not all'
+            onerror=heard(event)><source id=b src=/b onerror=heard(event)></video>",
+        );
+        let told = "[all.join(), v.currentSrc, v.networkState].join(' ')";
+        assert_eq!(
+            p.eval(told).as_deref(),
+            Ok("loadstart,errora,errorb https://example.org/b 3")
+        );
+        // Another one goes on where the list was at its end.
+        let more = "var c = document.createElement('source'); c.id = 'c'; c.src = '/c';
+            c.onerror = heard; all = []; v.append(c); ''";
+        assert_eq!(p.eval(more).as_deref(), Ok(""));
+        p.run(Duration::from_millis(200));
+        assert_eq!(
+            p.eval(told).as_deref(),
+            Ok("errorc https://example.org/c 3")
+        );
+    }
+    #[test]
+    fn a_lazy_player_that_is_far_away_waits() {
+        let mut p = page(
+            "<!DOCTYPE html><script>var all = [];</script>
+            <video loading=lazy src=/a onloadstart='all.push(1)'></video>
+            <video id=v loading=lazy src=/b onloadstart='all.push(2)'
+            style='position:absolute;top:90000px'></video>",
+        );
+        p.run(Duration::from_millis(200));
+        assert_eq!(p.eval("all.join()").as_deref(), Ok("1"));
+        assert_eq!(p.eval("v.loading = 'eager'").as_deref(), Ok("eager"));
+        p.run(Duration::from_millis(200));
+        assert_eq!(p.eval("all.join()").as_deref(), Ok("1,2"));
+    }
+    #[test]
+    fn tracks_without_a_name_are_found_by_none_and_all_of_scripts_are_turned_on() {
+        let mut p = page(
+            "<!DOCTYPE html><video id=v><track kind=metadata default><track kind=metadata>
+            <track kind=metadata default></video>",
+        );
+        assert_eq!(
+            p.eval("[...v.textTracks].map(t => t.mode).join()")
+                .as_deref(),
+            Ok("hidden,disabled,hidden")
+        );
+        assert_eq!(
+            p.eval(
+                "var w = document.createElement('video'), t = w.addTextTrack('subtitles');
+                [w.textTracks.getTrackById('') === t, w.textTracks.getTrackById('x'),
+                 new VTTCue(0, 1, '').getCueAsHTML().childNodes.length].join()"
+            )
+            .as_deref(),
+            Ok("true,,1")
+        );
     }
 }

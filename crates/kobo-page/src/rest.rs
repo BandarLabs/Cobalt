@@ -38,6 +38,9 @@ pub struct Rest {
     offered: bool,
     /// How many functions were running when the script that runs now began.
     entry: usize,
+    /// The windows for which native code calls something back, each with how
+    /// many functions were running then; see [`crate::windows::called_for`].
+    pub(crate) callers: Vec<(usize, kobo_js::RealmId)>,
 }
 
 /// A turn that was put aside.
@@ -174,6 +177,7 @@ pub fn set_aside(vm: &mut Vm, alone: bool) -> Option<Aside> {
         vm.take_parked()
     }?;
     let p = page(vm);
+    p.rest.callers.clear();
     Some(Aside {
         parked,
         list: std::mem::take(&mut p.rest.list),

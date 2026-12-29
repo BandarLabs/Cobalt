@@ -28,6 +28,14 @@ impl Levels {
     fn at(&self, at: u32) -> Level {
         self.all.get(at as usize).copied().unwrap_or(self.base)
     }
+    /// The outermost direction in between two places.
+    fn between(&self, from: u32, to: u32) -> Option<Level> {
+        self.all
+            .get(from as usize..to as usize)?
+            .iter()
+            .min()
+            .copied()
+    }
 }
 /// Letters that may turn the order of a text around.
 fn turns(c: char) -> bool {
@@ -356,8 +364,7 @@ fn visual(parts: &[Part], given: &[Level], levels: &Levels) -> Vec<usize> {
             .checked_sub(1)
             .and_then(|b| parts.get(b).zip(given.get(b)))
         {
-            let between = levels.all.get(before.at as usize..part.at as usize);
-            let least = between.and_then(|b| b.iter().min().copied());
+            let least = levels.between(before.at, part.at);
             if let Some(l) = least.filter(|l| l < last && l < level) {
                 all.push(l);
                 of.push(None);

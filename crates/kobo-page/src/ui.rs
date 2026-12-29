@@ -911,12 +911,17 @@ fn into_frames(
         };
         (under, at) = (Some(first), there);
     }
+    // Whoever says what is there may only know of boxes, and an area of an
+    // image has none.
+    if let Some(n) = under.filter(|&n| crate::maps::has_map(&page(vm).dom, n)) {
+        under = crate::maps::area_at(vm, n, at).or(under);
+    }
     (under, at)
 }
 /// Where a place is in the page that a frame shows, which may be turned or
 /// enlarged.
 fn within_frame(vm: &mut Vm, frame: NodeId, at: (f64, f64)) -> (f64, f64) {
-    let own = crate::geometry::ask(vm, |b, p| b.place_within(p, frame, at)).flatten();
+    let own = crate::geometry::ask(vm, |b, p| b.place_inside(p, frame, at)).flatten();
     if let Some((there, _)) = own {
         return there;
     }
@@ -1920,6 +1925,8 @@ pub fn changed(vm: &mut Vm, change: &Change) -> Res<()> {
             }
             pointers_removed(vm, *top, *parent);
         }
+        // It may be somewhere now where styles have nothing shown.
+        Change::Moved(..) if focus::focused(page(vm)).is_some() => page(vm).tasks.draw(),
         Change::Attribute {
             target,
             name,
@@ -1977,6 +1984,10 @@ fn pointers_removed(vm: &mut Vm, top: NodeId, parent: NodeId) {
         if gone(x.under) {
             x.under = around;
             stir = true;
+        }
+        if left(x.wants_capture) {
+            // It does not get this back by coming back.
+            x.wants_capture = None;
         }
     }
     p.part::<Ui>().pointers = all;
@@ -2270,7 +2281,10 @@ pub fn knows(p: &Page, n: NodeId, s: State) -> Option<bool> {
         State::Active => Some(within(pressed(p))),
         State::Focus => Some(focus::shows(p, n)),
         State::FocusVisible => Some(focus::now(p) == Some(n) && focus::is_visible(p)),
-        State::FocusWithin => Some(focus::now(p).is_some_and(|at| around(at).any(|a| a == n))),
+        State::FocusWithin => Some(focus::now(p).is_some_and(|at| {
+            let mut shown = around(at).zip(focus::with_way_up(p, at));
+            shown.any(|(a, _)| a == n)
+        })),
         _ => None,
     }
 }
@@ -2318,7 +2332,10 @@ impl Touched {
                 root = p.dom.root(s.host);
             }
             t.visible.extend(is_visible.then_some(at));
-            around(at, &mut t.within);
+            let mut all = Vec::new();
+            around(at, &mut all);
+            let shown = all.into_iter().zip(focus::with_way_up(p, at));
+            t.within.extend(shown.map(|(a, _)| a));
         }
         t
     }

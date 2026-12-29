@@ -14,7 +14,7 @@ impl Boxes {
     /// How far a place in view is from the first corner of the room that an
     /// element has within its padding, in its own measure, and how large that
     /// room is.
-    pub fn place_within(
+    pub fn place_inside(
         &self,
         p: &Page,
         n: NodeId,
@@ -39,7 +39,7 @@ impl Boxes {
         at: (f64, f64),
     ) -> Option<usize> {
         let fonts = self.fonts.as_deref()?;
-        let ((x, y), [wide, _]) = self.place_within(p, n, at)?;
+        let ((x, y), [wide, _]) = self.place_inside(p, n, at)?;
         let id = self.rec(n)?.id?;
         let look = self.doc(p, n)?.flow.look(id);
         if look.mode.vertical {
@@ -58,7 +58,7 @@ impl Boxes {
         // A line stands where it is drawn, see the scene of a field.
         let whole = fonts.width(font, shown);
         let slack = wide - 1.0;
-        let far = tip.map_or(0.0, |t| fonts.width(font, t));
+        let far = tip.map(|t| fonts.width(font, t));
         let share = match look.align {
             TextAlign::Center => 0.5,
             TextAlign::Right => 1.0,
@@ -66,9 +66,10 @@ impl Boxes {
             _ if look.mode.reversed => 1.0,
             _ => 0.0,
         };
-        let from = match far > slack {
-            true => slack - far,
-            false => ((slack - whole) * share).max(0.0),
+        let scrolled = self.scrolled_by(n)[0];
+        let from = match super::query::typed::moved_by(scrolled, far, wide) {
+            shift if shift > 0.0 => -shift,
+            _ => ((slack - whole) * share).max(0.0),
         };
         let along = match look.mode.reversed {
             true => whole - (x - from),

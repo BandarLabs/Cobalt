@@ -26,7 +26,7 @@ use kobo_js::heap::Marker;
 use kobo_js::shape::attr;
 use kobo_js::{Call, Res, Value, Vm};
 use std::any::Any;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 struct List(Vec<Value>);
 impl HostData for List {
@@ -61,7 +61,7 @@ pub static RECT_LIST: Interface = Interface {
     }),
     ..INTERFACE
 };
-fn rect_list(vm: &mut Vm, rects: &[Rect]) -> Value {
+pub(crate) fn rect_list(vm: &mut Vm, rects: &[Rect]) -> Value {
     let mut all = Vec::new();
     for &r in rects {
         let v = crate::rect::object(vm, r);
@@ -642,9 +642,53 @@ fn in_drawings(vm: &mut Vm, all: &mut Vec<NodeId>, at: (f64, f64)) {
     while i < all.len() {
         if is_one(vm, all[i]) {
             let parts = crate::svg::hit::under(vm, all[i], at);
+            if page(vm).dom.foreign {
+                i = among_shapes(page(vm), all, i, parts) + 1;
+                continue;
+            }
             let many = parts.len();
             all.splice(i..i, parts);
             i += many;
+        }
+        i += 1;
+    }
+}
+/// Puts the shapes that were met in a drawing before it, and the boxes in it to
+/// where those they are in stand among the shapes. Tells where the drawing is
+/// then.
+fn among_shapes(p: &Page, all: &mut Vec<NodeId>, svg: usize, parts: Vec<NodeId>) -> usize {
+    let drawing = all[svg];
+    let holder = |n: NodeId| {
+        flat_ancestors(p, n)
+            .find(|&a| crate::boxes::foreign::drawing_of(&p.dom, a) == Some(drawing))
+    };
+    let mut from = svg;
+    let mut boxes: Vec<(NodeId, NodeId)> = Vec::new();
+    while let Some(h) = from.checked_sub(1).and_then(|i| holder(all[i])) {
+        from -= 1;
+        boxes.push((h, all[from]));
+    }
+    boxes.reverse();
+    let mut sorted = Vec::with_capacity(boxes.len() + parts.len());
+    // What reaches out of the one it is in has no place among the shapes there.
+    let (inside, beyond): (Vec<_>, Vec<_>) = boxes.iter().partition(|b| parts.contains(&b.0));
+    sorted.extend(beyond.iter().map(|b| b.1));
+    for n in parts {
+        let own = inside.iter().filter(|b| b.0 == n).map(|b| b.1);
+        sorted.extend(own.filter(|&b| b != n));
+        sorted.push(n);
+    }
+    let many = sorted.len();
+    all.splice(from..svg, sorted);
+    from + many
+}
+/// The areas of a map lie over the image that names it.
+fn on_maps(vm: &mut Vm, all: &mut Vec<NodeId>, at: (f64, f64)) {
+    let mut i = 0;
+    while i < all.len() {
+        if let Some(area) = crate::maps::area_at(vm, all[i], at) {
+            all.insert(i, area);
+            i += 1;
         }
         i += 1;
     }
@@ -691,11 +735,7 @@ fn lying(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64), texts: bool) -> Vec<NodeI
         let passed: Vec<NodeId> = passed.collect();
         backdrops(vm, doc, &mut all);
         in_drawings(vm, &mut all, (x, y));
-        for n in &mut all {
-            if let Some(area) = crate::areas::at(vm, *n, (x, y)) {
-                *n = area;
-            }
-        }
+        on_maps(vm, &mut all, (x, y));
         all.retain(|n| !passed.contains(n) && !crate::focus::is_inert(page(vm), *n));
         if !unseen.is_empty() {
             let p = page(vm);
@@ -844,40 +884,48 @@ pub fn range_rects(
         }
         at = dom.following(n, dom.root(n));
     }
-    let in_svg = |p: &Page, n: NodeId| {
-        let up = p.dom.parent(n).and_then(|u| p.dom.element(u));
+    // Letters of drawings have no boxes, and each stands where it was put. Nor
+    // have the shapes there.
+    let is_drawn = |n: NodeId| {
+        let up = dom.parent(n).and_then(|u| dom.element(u));
         up.is_some_and(|e| e.name.ns == ns!(svg))
     };
-    // A range may also begin and end in a text of a drawing.
-    has_drawing |= in_svg(page(vm), start.0) || in_svg(page(vm), end.0);
-    if has_drawing && !only_text {
-        let mut out = Vec::new();
-        for (n, text) in parts {
-            let is_drawn = in_svg(page(vm), n);
-            let own: Vec<Rect> = match text {
-                Some((from, to)) if is_drawn => {
-                    let r = crate::svg::text_in_view(vm, n, from, to);
-                    r.into_iter().collect()
-                }
-                Some((from, to)) => {
-                    ask(vm, |b, p| b.text_rects(p, n, from, to)).unwrap_or_default()
-                }
-                None => match ask(vm, |b, p| b.has_box(n).then(|| b.rects(p, n))).flatten() {
-                    Some(all) => all,
-                    None => box_of(vm, n).into_iter().collect(),
-                },
-            };
-            out.extend(own);
+    let of_drawings: Vec<bool> = parts
+        .iter()
+        .map(|(n, text)| text.is_some() && is_drawn(*n))
+        .collect();
+    let is_shape = |n: NodeId| dom.element(n).is_some_and(|e| e.name.ns == ns!(svg));
+    let shapes: Vec<NodeId> = match has_drawing && !only_text {
+        true => {
+            let whole = parts
+                .iter()
+                .filter(|(n, text)| text.is_none() && is_shape(*n));
+            whole.map(|p| p.0).collect()
         }
-        return out;
+        false => Vec::new(),
+    };
+    let mut drawn: HashMap<NodeId, Vec<Rect>> = HashMap::new();
+    for ((n, text), _) in parts.iter().zip(of_drawings).filter(|p| p.1) {
+        if let Some((from, to)) = *text {
+            let all = crate::svg::letters_in_view(vm, *n, from, to);
+            drawn.insert(*n, all.unwrap_or_default());
+        }
+    }
+    for n in shapes {
+        if let Some(r) = box_of(vm, n) {
+            drawn.insert(n, vec![r]);
+        }
     }
     ask(vm, |b, p| {
         let mut out = Vec::new();
         for (n, text) in parts {
             match text {
+                Some(_) if drawn.contains_key(&n) => {
+                    out.extend(drawn.remove(&n).into_iter().flatten())
+                }
                 Some((from, to)) => out.extend(b.text_rects(p, n, from, to)),
                 None if b.has_box(n) => out.extend(b.rects(p, n)),
-                None => {}
+                None => out.extend(drawn.remove(&n).into_iter().flatten()),
             }
         }
         out

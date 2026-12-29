@@ -112,6 +112,10 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
     let is_repeated = name.starts_with("background-position")
         || name.starts_with("mask-position")
         || matches!(name, "background-size" | "mask-size" | "stroke-dasharray");
+    if name == "stroke-dasharray" && !matches!(op, Op::Mix(_)) {
+        // One row of dashes and another is no row of dashes.
+        return None;
+    }
     if is_repeated {
         return repeated(&commas(a), &commas(b), &halves).map(|all| all.join(", "));
     }
@@ -142,6 +146,9 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
             _ => t.into(),
         }
     };
+    if name == "d" {
+        return path::both(a, b, op);
+    }
     if matches!(
         name,
         "clip-path" | "offset-path" | "shape-outside" | "object-view-box"
@@ -708,6 +715,12 @@ mod tests {
         );
         assert_eq!(mix("visibility", "hidden", "visible", 0.1), "visible");
         assert_eq!(mix("aspect-ratio", "4 / 1", "1 / 1", 0.5), "2 / 1");
+        let to = "path(\"M 0 0 L 300 10\")";
+        assert_eq!(
+            mix("d", "path(\"M 0 0 L 100 10\")", to, 0.5),
+            "path(\"M 0 0 L 200 10\")"
+        );
+        assert_eq!(both("stroke-dasharray", "5px", "1px", Op::Add), None);
     }
     #[test]
     fn lists_are_said_again_until_they_are_equally_long() {

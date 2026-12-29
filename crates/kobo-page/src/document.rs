@@ -349,10 +349,15 @@ fn set_body(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     Ok(Value::UNDEFINED)
 }
+/// The root of a document that is a drawing.
+fn drawing(dom: &kobo_dom::Dom, doc: NodeId) -> Option<NodeId> {
+    let root = dom.document_element(doc)?;
+    let name = &dom.element(root)?.name;
+    (name.ns == ns!(svg) && name.local == local_name!("svg")).then_some(root)
+}
 fn title_element(vm: &mut Vm, doc: NodeId) -> Option<NodeId> {
     let dom = &page(vm).dom;
-    let root = dom.document_element(doc)?;
-    if dom.element(root)?.name.ns == ns!(svg) {
+    if let Some(root) = drawing(dom, doc) {
         return dom.child_elements(root).find(|&n| {
             dom.element(n)
                 .is_some_and(|e| e.name.ns == ns!(svg) && e.name.local == local_name!("title"))
@@ -389,13 +394,18 @@ fn set_title(vm: &mut Vm, c: &Call) -> Res<Value> {
     let doc = this_document(vm, c)?;
     let v = c.arg(vm, 0);
     let t = conv::text(vm, v)?;
+    let dom = &page(vm).dom;
+    let root = dom.document_element(doc).and_then(|r| dom.element(r));
+    let is_page = root.is_some_and(|e| e.name.ns == ns!(html));
+    if !is_page && drawing(dom, doc).is_none() {
+        // No other kind of document has a title that can be written.
+        return Ok(Value::UNDEFINED);
+    }
     let n = match title_element(vm, doc) {
         Some(n) => n,
         None => {
             let dom = &mut page(vm).dom;
-            let svg = dom
-                .document_element(doc)
-                .filter(|&r| dom.element(r).is_some_and(|e| e.name.ns == ns!(svg)));
+            let svg = drawing(dom, doc);
             let (into, name) = match svg {
                 Some(r) => (r, QualName::new(None, ns!(svg), local_name!("title"))),
                 None => match dom.root_child(doc, &local_name!("head")) {

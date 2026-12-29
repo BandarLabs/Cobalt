@@ -92,6 +92,7 @@ fn show(vm: &mut Vm, id: u64, w: Waiting) {
         missing: false,
         into: None,
         text: String::new(),
+        picture: None,
         plain: false,
         referrer: w.referrer,
         policy: w.policy,

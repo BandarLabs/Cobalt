@@ -228,6 +228,13 @@ fn words_written_leftward_stand_in_that_order_and_brackets_turn_around() {
     let end = glyphs("\u{202e}abc", Some(true))[0].0;
     assert_eq!(end, 0.0, "what is not seen takes no room");
     assert_eq!(forced, ids("cba", None));
+    // Letters that are told to go to the right stand as they are read.
+    let straight = ids(&format!("\u{202d}[{one}] {two}"), Some(false));
+    let each: Vec<u16> = "[\u{5d0}\u{5d1}]\u{5d2}\u{5d3}"
+        .chars()
+        .flat_map(|c| ids(c.encode_utf8(&mut [0; 4]), Some(false)))
+        .collect();
+    assert_eq!(straight, each);
     let positions = |t, way| {
         glyphs(t, way)
             .iter()
@@ -238,6 +245,10 @@ fn words_written_leftward_stand_in_that_order_and_brackets_turn_around() {
         positions("\u{202e}IIIHHHGGG", Some(true)),
         positions("GGGHHHIII", Some(false))
     );
+    // Dots and signs take the room they are measured with either way.
+    let gap = |way| glyphs("\u{200f}...", way).last().map(|g| g.0);
+    let (to_left, to_right) = (gap(Some(true)), gap(Some(false)));
+    assert!((to_left.unwrap() - to_right.unwrap()).abs() < 0.1);
 }
 
 #[test]

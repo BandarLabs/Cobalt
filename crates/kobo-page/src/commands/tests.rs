@@ -142,6 +142,15 @@ fn a_host_for_plain_text_takes_no_look() {
     assert!(!say(&mut p, "now()").contains("<i>"));
 }
 #[test]
+fn whole_lines_in_front_of_a_block_go_without_what_is_in_it() {
+    let mut p = text("contenteditable class=pre", "abc\n[\n<div>]def</div>");
+    say(&mut p, "document.execCommand('delete')");
+    assert_eq!(
+        say(&mut p, "now()").replace('\n', "|"),
+        "abc|<div>def</div>"
+    );
+}
+#[test]
 fn nothing_outside_an_editable_text_is_changed() {
     let mut p = text("", "a[b]c");
     let did = "document.execCommand('delete') + ' ' + now()";

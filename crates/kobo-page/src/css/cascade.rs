@@ -967,6 +967,13 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
     }
     let names = same_side(vm, k, p);
     let mut all = found(&group.hits, &names);
+    if all.is_empty() && k.1 == 0 {
+        // A rule about one side of a shape says nothing of the other.
+        let own = super::hints::of_shape(page(vm), k.0, props::long(p).name);
+        if let Some(t) = own {
+            return Raw::Given(t, "".into());
+        }
+    }
     // Which side it is about, what stands in it and where an address starts
     // from are matters of the element.
     let is_far = |t: &str| t.contains("url(") || t.contains("image-set(");
@@ -2731,8 +2738,17 @@ fn shape_value(vm: &mut Vm, k: Key, p: u16) -> Option<Rc<str>> {
         return None;
     }
     let e = page(vm).dom.element(k.0)?;
-    if e.name.ns != ns!(svg) || group(vm, k).names().has(p) {
+    if e.name.ns != ns!(svg) {
         return None;
+    }
+    let group = group(vm, k);
+    if group.names().has(p) {
+        // Height and width are looked for together, as either may be the one
+        // along the lines, but only one of them may be told.
+        let names = same_side(vm, k, p);
+        if props::group(p).is_none() || !found(&group.hits, &names).is_empty() {
+            return None;
+        }
     }
     let t = super::hints::of_shape(page(vm), k.0, props::long(p).name)?;
     let b = base(vm, k);

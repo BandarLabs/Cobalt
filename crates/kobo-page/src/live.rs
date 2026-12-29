@@ -128,6 +128,9 @@ pub struct Options {
     /// [`crate::intersection::FARTHEST`] is not done, as some pages go on
     /// without end.
     pub ahead: u32,
+    /// Formulas that are wider than their room go on in the next line, or are
+    /// made smaller. Otherwise they go over the edge, as pages expect.
+    pub fits_formulas: bool,
     /// So many pages of windows that the page has opened stay as they are when
     /// their window goes elsewhere, for whoever goes back to them. Each needs
     /// as much memory as if it were still shown.
@@ -196,6 +199,7 @@ impl Default for Options {
             preloads: false,
             load_waits: None,
             ahead: 0,
+            fits_formulas: false,
             kept_pages: 0,
             speculation: false,
         }
@@ -311,6 +315,7 @@ pub struct Loading {
 pub fn install(vm: &mut Vm) {
     crate::event::install(vm);
     crate::abort::install(vm);
+    crate::observable::install(vm);
     crate::scheduler::install(vm);
     crate::idl::install(vm, &crate::error::QUOTA_EXCEEDED);
     crate::idl::install(vm, &crate::task::IDLE_DEADLINE);
@@ -321,6 +326,7 @@ pub fn install(vm: &mut Vm) {
     crate::html::install(vm);
     crate::window::install(vm);
     crate::range::install(vm);
+    crate::value_range::install(vm);
     crate::selection::install(vm);
     crate::traversal::install(vm);
     crate::xpath::install(vm);
@@ -437,6 +443,16 @@ impl LivePage {
         vm.on_meta = Some(crate::modules::on_meta);
         reader::begin(&mut vm, doc, false);
         let headers = page(&mut vm).options.headers.clone();
+        // Whoever opened this page has asked for the passage as well.
+        let short = crate::location::passage::take(page(&mut vm), doc, url);
+        if short.len() < url.len() {
+            if let Some(d) = page(&mut vm).dom.document_mut(doc) {
+                d.url = short.into();
+            }
+        }
+        let says = |h: &&(String, String)| h.0.eq_ignore_ascii_case("document-policy");
+        let policy = headers.iter().find(says).map(|h| &*h.1);
+        crate::location::passage::heed(page(&mut vm), doc, policy);
         crate::preload::of_headers(&mut vm, doc, url, &headers);
         crate::speculation::of_headers(&mut vm, url, &headers);
         vm.release(mark);

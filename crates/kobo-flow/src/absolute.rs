@@ -58,7 +58,10 @@ impl Flow {
         let fixed = self.node(id).look.position == Position::Fixed;
         let holds = |at: &Id| {
             let look = &self.node(*at).look;
-            (fixed && look.holds_fixed) || (!fixed && look.holds_absolute())
+            // A drawing holds what the page has it show, and places it by hand.
+            matches!(self.node(*at).kind, Kind::Replaced(_))
+                || (fixed && look.holds_fixed)
+                || (!fixed && look.holds_absolute())
         };
         let mut ancestors = self.above(id);
         while let Some(at) = ancestors.next() {

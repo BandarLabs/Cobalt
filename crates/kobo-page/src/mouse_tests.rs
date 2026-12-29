@@ -290,6 +290,19 @@ fn a_box_is_made_larger_by_its_corner_where_its_style_says_so() {
     assert_eq!(say(&mut p, "a.style.width + a.style.height"), "");
 }
 #[test]
+fn a_part_of_a_drawing_that_is_used_again_hears_of_the_mouse_there() {
+    let mut p = page_of(
+        "<style>body{margin:0}</style><svg width=300 height=100 style='display:block'><defs>
+         <g id=g><rect id=r width=50 height=50 onclick='said.push(event.target.id)' /></g></defs>
+         <use id=u href='#g' x=100 onclick='said.push(event.target.id)' /></svg>
+         <script>g.addEventListener('click', e => said.push(e.currentTarget.id))</script>",
+    );
+    drag(&mut p, &[(120.0, 20.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "r,g,u");
+    say(&mut p, "u.dispatchEvent(new MouseEvent('click'))");
+    assert_eq!(say(&mut p, "said.join()"), "r,g,u,u");
+}
+#[test]
 fn what_is_typed_in_a_field_is_marked_by_drawing_over_it() {
     let mut p = page_of("<input id=i value='iiiiiiiiii'>");
     drag(&mut p, &[(3.0, 10.0), (100.0, 10.0), (190.0, 10.0)]);

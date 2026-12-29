@@ -27,7 +27,9 @@ const LENGTHS: [&str; 34] = [
     "lvw", "lvh", "dvw", "dvh",
 ];
 const NUMBERED: usize = 11;
-const ANGLES: [&str; 5] = ["?", "", "deg", "rad", "grad"];
+const ANGLES: [&str; 6] = ["?", "", "deg", "rad", "grad", "turn"];
+/// As with lengths, scripts have no number for the last one.
+const TURNS: usize = 5;
 const KINDS: [&str; 7] = [
     "?",
     "matrix",
@@ -90,8 +92,9 @@ impl HostData for Item {
 }
 
 fn read_unit(s: &str, units: &[&str]) -> Option<(f64, usize)> {
-    let (n, unit) = shape::number(s)?;
-    let unit = unit.trim();
+    // One number stands alone here, and its unit right behind it.
+    let (n, unit) = shape::number(s).filter(|_| !s.trim_start().starts_with(','))?;
+    let unit = unit.trim_end();
     let at = units.iter().position(|u| u.eq_ignore_ascii_case(unit))?;
     Some((n, at))
 }
@@ -156,9 +159,10 @@ fn held(vm: &mut Vm, v: Value) -> Option<Held> {
     let new = match (old, text) {
         (_, None) => return Some(old),
         (Held::Length(.., of), Some(t)) => match read_unit(&t, &LENGTHS) {
-            Some((n, unit)) => Held::Length(n, unit, of),
+            // No size is below nothing.
+            Some((n, unit)) if n >= 0.0 || !shape::is_size(name) => Held::Length(n, unit, of),
             // What it is without a word on it is what it was made with.
-            None => old,
+            _ => old,
         },
         (Held::Angle(..), Some(t)) => {
             let (n, unit) = read_unit(&t, &ANGLES).unwrap_or((0.0, 1));
@@ -337,6 +341,10 @@ fn dots(vm: &mut Vm, unit: usize, of: Whose) -> f64 {
         }
         _ => 100.0,
     };
+    if unit > 2 && of.is_some() {
+        // The font may be another one since the last look.
+        crate::css::matching::fresh(vm);
+    }
     let each = shape::dots(vm, of.map(|o| o.0), LENGTHS[unit], whole);
     // Nobody knows the font of one that is nowhere.
     each.unwrap_or(match LENGTHS[unit] {
@@ -455,7 +463,12 @@ fn as_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     let text = this(vm, c)?.write();
     Ok(vm.new_str(&text))
 }
-const DEGREES: [f64; 5] = [1.0, 1.0, 1.0, 180.0 / std::f64::consts::PI, 0.9];
+const DEGREES: [f64; 6] = [1.0, 1.0, 1.0, 180.0 / std::f64::consts::PI, 0.9, 360.0];
+/// An angle in another unit, or the largest there is where it would be more.
+fn turned(n: f64, from: usize, to: usize) -> f64 {
+    let most = f64::from(f32::MAX);
+    (n * DEGREES[from] / DEGREES[to]).clamp(-most, most)
+}
 static ANGLE: Interface = Interface {
     name: "SVGAngle",
     consts: &[
@@ -466,18 +479,20 @@ static ANGLE: Interface = Interface {
         ("SVG_ANGLETYPE_GRAD", 4),
     ],
     attrs: &[
-        ro(
-            "unitType",
-            |vm, c| want!(vm, c, Held::Angle(_, unit) => Ok(Value::from_u32(unit as u32))),
-        ),
+        ro("unitType", |vm, c| {
+            want!(vm, c, Held::Angle(_, unit) => {
+                let unit = if unit < TURNS { unit as u32 } else { 0 };
+                Ok(Value::from_u32(unit))
+            })
+        }),
         rw(
             "value",
-            |vm, c| want!(vm, c, Held::Angle(n, unit) => Ok(Value::num(n * DEGREES[unit]))),
+            |vm, c| want!(vm, c, Held::Angle(n, unit) => Ok(Value::num(turned(n, unit, 1)))),
             |vm, c| {
                 let v = c.arg(vm, 0);
                 want!(vm, c, Held::Angle(_, unit) => {
                     let n = conv::double(vm, v)?;
-                    put(vm, c.this, Held::Angle(n / DEGREES[unit], unit))
+                    put(vm, c.this, Held::Angle(turned(n, 1, unit), unit))
                 })
             },
         ),
@@ -509,7 +524,7 @@ static ANGLE: Interface = Interface {
             let (u, v) = (c.arg(vm, 0), c.arg(vm, 1));
             want!(vm, c, Held::Angle(..) => {
                 let n = conv::float(vm, v)?;
-                let unit = unit(vm, u, &ANGLES)?;
+                let unit = unit(vm, u, &ANGLES[..TURNS])?;
                 put(vm, c.this, Held::Angle(n, unit))
             })
         }),
@@ -517,8 +532,8 @@ static ANGLE: Interface = Interface {
             need(vm, c, 1)?;
             let u = c.arg(vm, 0);
             want!(vm, c, Held::Angle(n, old) => {
-                let unit = unit(vm, u, &ANGLES)?;
-                put(vm, c.this, Held::Angle(n * DEGREES[old] / DEGREES[unit], unit))
+                let unit = unit(vm, u, &ANGLES[..TURNS])?;
+                put(vm, c.this, Held::Angle(turned(n, old, unit), unit))
             })
         }),
     ],

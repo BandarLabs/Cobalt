@@ -43,7 +43,7 @@ slots! {
     implementation, style_sheets, sheet, scripts, images, forms, links, anchors, embeds, all,
     validity, signal, search_params, headers, body, files, labels, tokens, rows, cells, bodies,
     t_bodies, applets, areas, track, tracks, drawing, context, slot_a, slot_b, slot_c, slot_d,
-    style_map, computed_map, focus_group,
+    style_map, computed_map, media_session, focus_group,
 }
 
 pub struct Listener {
@@ -55,6 +55,8 @@ pub struct Listener {
     pub removed: std::rc::Rc<std::cell::Cell<bool>>,
     /// An `onclick` attribute or property rather than `addEventListener`.
     pub handler: bool,
+    /// The window whose script put it here.
+    pub from: kobo_js::RealmId,
 }
 
 pub struct Page {

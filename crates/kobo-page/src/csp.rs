@@ -1155,7 +1155,10 @@ impl Policy {
             return true;
         };
         let word = |w: &str| names.iter().any(|n| n.eq_ignore_ascii_case(w));
-        (is_new || word("'allow-duplicates'")) && (word("*") || names.iter().any(|n| n == name))
+        // Whatever else a rule has in it is no name and allows none.
+        let fits = |c: char| c.is_ascii_alphanumeric() || "-#=_/@.%".contains(c);
+        let is_named = || name.chars().all(fits) && names.iter().any(|n| n == name);
+        (is_new || word("'allow-duplicates'")) && (word("*") || is_named())
     }
 }
 /// Whether a script may make a policy of this name. The page is told of every

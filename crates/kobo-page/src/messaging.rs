@@ -232,12 +232,12 @@ pub fn open(vm: &mut Vm, m: &mut Message) -> Res<Option<(Value, Vec<Value>)>> {
 }
 /// Has an object hear of a message, in its own realm.
 pub fn send(vm: &mut Vm, to: Obj, m: &mut Message, origin: &str, source: Value) -> Res<()> {
-    send_from(vm, to, m, (origin, None), source)
+    send_to_window(vm, to, m, (origin, None), source)
 }
 /// The name under which a message keeps [`ToWindow::number`]. No attribute has a
 /// name like this, so scripts only find it through `Origin.from`.
 pub const NUMBER: &str = "origin number";
-fn send_from(
+fn send_to_window(
     vm: &mut Vm,
     to: Obj,
     m: &mut Message,
@@ -353,7 +353,7 @@ fn deliver(vm: &mut Vm, id: Value) -> Res<()> {
             vm.root(w.source);
             let source = w.source;
             crate::rest::opened(vm, ours, |vm| {
-                send_from(vm, g, &mut w.message, (w.origin.as_str(), w.number), source)
+                send_to_window(vm, g, &mut w.message, (w.origin.as_str(), w.number), source)
             })
         }
         Some(Posted::Broadcast(to, m)) => {

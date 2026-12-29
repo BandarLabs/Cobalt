@@ -32,7 +32,7 @@ impl Part for Known {
 /// Paths shorter than this are read as quickly as looked for.
 const SHORT: usize = 100;
 
-fn value(vm: &mut Vm, n: NodeId, name: &str) -> String {
+pub(super) fn value(vm: &mut Vm, n: NodeId, name: &str) -> String {
     cascade::named(vm, (n, 0), name).to_string()
 }
 /// The same for what few elements have, without a look at what is around them.
@@ -49,11 +49,32 @@ fn back(m: &M, at: P) -> Option<P> {
 /// The elements of a drawing at a place in view, the topmost first.
 pub fn under(vm: &mut Vm, svg: NodeId, at: P) -> Vec<NodeId> {
     let m = super::to_screen(vm, svg, true);
+    let mut work = Vec::new();
+    push_kids(vm, svg, &m, None, 0, &mut work);
+    walk(vm, work, at)
+}
+/// What an element that uses another one shows of it at a place in view: the
+/// element that is touched there and all around it, as far as they are used.
+pub fn used_at(vm: &mut Vm, n: NodeId, at: P) -> Vec<NodeId> {
+    let m = super::to_screen(vm, n, true);
+    let Some((what, by)) = used(vm, n) else {
+        return Vec::new();
+    };
+    let m = times(&m, &by);
+    let mut work = Vec::new();
+    match is(&page(vm).dom, what, "symbol") {
+        true => push_kids(vm, what, &m, None, 1, &mut work),
+        false => work.push((what, m, None, 1)),
+    }
+    let found = walk(vm, work, at);
+    let dom = &page(vm).dom;
+    let up = |k: &NodeId| dom.parent(*k).filter(|_| *k != what);
+    std::iter::successors(found.first().copied(), up).collect()
+}
+fn walk(vm: &mut Vm, mut work: Vec<Work>, at: P) -> Vec<NodeId> {
     let mut out = Vec::new();
     // What is used may use others, twice each.
     let mut left = 100_000u32;
-    let mut work = Vec::new();
-    push_kids(vm, svg, &m, None, 0, &mut work);
     while let Some((n, m, stands_for, deep)) = work.pop() {
         left = left.saturating_sub(1);
         if left == 0 {
@@ -92,7 +113,18 @@ pub fn under(vm: &mut Vm, svg: NodeId, at: P) -> Vec<NodeId> {
             let is_in = back(&m, at).zip(r).is_some_and(|((x, y), r)| {
                 (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
             });
-            out.extend(is_in.then_some(told));
+            if is_in {
+                // Of a text it is the part whose letter is there.
+                let letter = match tag == "text" {
+                    true => back(&m, at).and_then(|p| {
+                        let laid = super::text::of(vm, n);
+                        let i = laid.signs.iter().rposition(|s| s.holds(p))?;
+                        laid.owner(i)
+                    }),
+                    false => None,
+                };
+                out.push(stands_for.or(letter).unwrap_or(n));
+            }
         }
         match &*tag {
             "svg" => {
@@ -184,7 +216,7 @@ fn push_kids(
 }
 /// Whether what an element is filled with, and the line around it, can be
 /// touched.
-fn takes(vm: &mut Vm, n: NodeId, touch: &str) -> [bool; 2] {
+pub(super) fn takes(vm: &mut Vm, n: NodeId, touch: &str) -> [bool; 2] {
     let mut painted = |name: &str| value(vm, n, name) != "none";
     let mut out = match touch {
         "none" | "bounding-box" => return [false; 2],
@@ -434,7 +466,7 @@ fn is_in_clip(vm: &mut Vm, n: NodeId, m: &M, at: P, deep: u32) -> bool {
     is_in_path(vm, by, m, at, bounds, deep)
 }
 /// The clip path that an element names.
-fn named_by(vm: &mut Vm, n: NodeId, clip: &str) -> Option<NodeId> {
+pub(super) fn named_by(vm: &mut Vm, n: NodeId, clip: &str) -> Option<NodeId> {
     let id = clip.split_once('#')?.1.split(['"', ')']).next()?;
     let dom = &page(vm).dom;
     let found = dom.by_id(dom.root(n), &id.into());

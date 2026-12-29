@@ -3,6 +3,7 @@
 use super::bitmap::{self, Bits};
 use super::path::{flat, Trace};
 use super::pixels::Print;
+use super::spaces::Numbers;
 use super::{
     image_data, letters, numbers, offscreen, pixels, side, spaces, this, ImageData, Shades, State,
     Tiles, PATTERN, STATE,
@@ -10,6 +11,7 @@ use super::{
 use crate::conv;
 use crate::css::color::Space;
 use crate::error::dom_error;
+use crate::focus;
 use crate::idl::{need, new_object};
 use crate::page::page;
 use kobo_dom::NodeId;
@@ -151,6 +153,10 @@ fn put(vm: &mut Vm, n: NodeId, now: &State, name: &str, place: Transform, drawn:
         color,
     });
     let smooth = now.value("imageSmoothingEnabled") != Value::FALSE;
+    let filter = match now.text(vm, "filter") {
+        Some(t) if t != "none" => crate::scene::filters::steps(vm, n, &t),
+        _ => Vec::new(),
+    };
     let Some(canvas) = pixels::change(vm, n, foreign) else {
         return Ok(());
     };
@@ -178,6 +184,7 @@ fn put(vm: &mut Vm, n: NodeId, now: &State, name: &str, place: Transform, drawn:
         cut: now.cut.clone(),
         shadow,
         smooth,
+        filter: (!filter.is_empty()).then(|| filter.into()),
     };
     // On one that is kept smaller all is where it is on that.
     let own = |p: Path| match base.is_identity() {
@@ -293,6 +300,70 @@ pub fn path(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
         _ => {}
     }
+    Ok(Value::UNDEFINED)
+}
+/// How wide the ring is that is drawn around what has the focus, and its color.
+const RING: f32 = 2.0;
+const RING_COLOR: &str = "#005fcc";
+/// `drawFocusIfNeeded`: a ring along the path, if an element that is inside of
+/// the canvas has the focus.
+pub fn focus_ring(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this(vm, c)?;
+    need(vm, c, 1)?;
+    let (path, own) = path_of(vm, c)?;
+    need(vm, c, own + 1)?;
+    let v = c.arg(vm, own);
+    let element = conv::as_node(vm, v).filter(|&n| page(vm).dom.is_element(n));
+    let Some(element) = element else {
+        return Err(vm.type_error("This is not an element."));
+    };
+    let x = this(vm, c)?;
+    let (canvas, now) = (x.element(), x.now.clone());
+    let Some(canvas) = canvas else {
+        return Ok(Value::UNDEFINED);
+    };
+    let p = page(vm);
+    let is_inside = element != canvas && focus::flat_ancestors(p, element).any(|a| a == canvas);
+    if !is_inside || !focus::shows(p, element) {
+        return Ok(Value::UNDEFINED);
+    }
+    let path = match own {
+        1 => path.and_then(|p| p.transform(flat(&now.place))),
+        _ => path,
+    };
+    let Some(path) = path else {
+        return Ok(Value::UNDEFINED);
+    };
+    let line = Line {
+        stroke: Stroke {
+            width: RING,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        },
+        dashes: Vec::new(),
+        offset: 0.0,
+    };
+    // It is a sign for who reads the page, so that nothing the script has set
+    // makes it paler, moves it into a shadow or paints it in another way.
+    let color = vm.new_str(RING_COLOR);
+    vm.root(color);
+    let mut plain = State {
+        cut: now.cut,
+        ..State::new()
+    };
+    let at = STATE.iter().position(|s| s.0 == "strokeStyle");
+    if let Some(s) = at.and_then(|at| Rc::make_mut(&mut plain.set).get_mut(at)) {
+        *s = color;
+    }
+    let ring = Drawn::Stroke(path, line);
+    put(
+        vm,
+        canvas,
+        &plain,
+        "strokeStyle",
+        Transform::identity(),
+        ring,
+    )?;
     Ok(Value::UNDEFINED)
 }
 /// `isPointInPath` and `isPointInStroke`.
@@ -523,26 +594,26 @@ pub fn read(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     let [x, y, w, h] = n;
     let how = c.arg(vm, 4);
-    let asked = spaces::member(vm, how, "colorSpace")?;
     let node = this(vm, c)?.node;
+    let settings = pixels::settings(vm, node);
+    let numbers = Numbers::read(vm, how, settings.space)?;
     if w == 0 || h == 0 {
         let words = "A picture has a width and a height.";
         return Err(dom_error(vm, "IndexSizeError", words));
     }
     may_be_read(vm, node)?;
-    let settings = pixels::settings(vm, node);
     let own = settings.held();
-    let space = asked.unwrap_or(settings.space);
     let size = [w, h].map(|x| x.unsigned_abs() as u32);
     let at = [x.min(x + w), y.min(y + h)];
-    let out = image_data(vm, size[0], size[1], space)?;
+    let out = image_data(vm, size[0], size[1], numbers)?;
     let mark = vm.mark();
     vm.root(out);
     let mut bytes = vec![0; size[0] as usize * size[1] as usize * 4];
     if let Some(canvas) = pixels::of(vm, node) {
         canvas.read(at, size, &mut bytes);
     }
-    spaces::turn(&mut bytes, own, space);
+    spaces::turn(&mut bytes, own, numbers.space);
+    let bytes = numbers.told(bytes);
     let data = vm.host_data::<ImageData>(out).map(|d| d.data);
     if let Some(o) = data.and_then(|d| d.as_object()) {
         vm.write_bytes(o, &bytes);
@@ -558,7 +629,7 @@ pub fn write(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(d) = vm.host_data::<ImageData>(v) else {
         return Err(vm.type_error("This is not the data of a picture."));
     };
-    let (width, height, data, from) = (d.width, d.height, d.data, d.space);
+    let (width, height, data, from) = (d.width, d.height, d.data, d.numbers);
     let mut n = [0.0, 0.0, 0.0, 0.0, f64::from(width), f64::from(height)];
     let many = if c.argc >= 7 { 6 } else { 2 };
     for (i, n) in n.iter_mut().enumerate().take(many) {
@@ -569,8 +640,8 @@ pub fn write(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(bytes) = data.as_object().and_then(|o| vm.buffer_bytes(o)) else {
         return Ok(Value::UNDEFINED);
     };
-    let mut bytes = bytes.to_vec();
-    spaces::turn(&mut bytes, from, pixels::settings(vm, node).held());
+    let mut bytes = from.whole(bytes);
+    spaces::turn(&mut bytes, from.space, pixels::settings(vm, node).held());
     let [x, y, left, top, w, h] = n;
     let cut = |from: f64, size: f64, all: u32| {
         let (a, b) = (from.min(from + size), from.max(from + size));

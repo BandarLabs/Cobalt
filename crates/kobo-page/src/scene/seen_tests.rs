@@ -703,8 +703,8 @@ fn a_box_is_cut_by_a_shape_or_a_mask_of_a_drawing_and_stays_whole_without_one() 
 fn a_part_of_a_drawing_is_masked_and_html_in_one_can_be_read() {
     let all = drawings(
         "<svg><mask id=m><path d='M1 2h3'/></mask><rect width=4 height=4 mask='url(#m)'/></svg>
-         <svg><foreignObject x=5 y=6 width=200 height=40><div style='background:#abcdef'>Some <b>bold</b> words</div>
-         </foreignObject></svg>",
+         <svg><symbol id=s><foreignObject x=5 y=6 width=200 height=40><div style='background:#abcdef'>Some <b>bold</b> words</div>
+         </foreignObject></symbol><use href='#s'/></svg>",
     );
     assert!(all[0].contains("mask=\"url(#m)\""), "{}", all[0]);
     assert!(
@@ -722,6 +722,48 @@ fn a_part_of_a_drawing_is_masked_and_html_in_one_can_be_read() {
         all[1]
     );
     assert!(at.is_some(), "{}", all[1]);
+}
+#[test]
+fn shapes_lie_under_and_over_what_stands_in_a_drawing() {
+    let page = |more: &str| {
+        format!(
+            "<svg width=200 height=100 style='display:block'><rect width=100 height=100 fill='#888'/>
+             <g opacity='{more}'><foreignObject x=10 y=10 width=60 height=60>
+             <div style='background:#000;height:30px;width:90px'></div></foreignObject></g>
+             <rect x=20 width=10 height=100 fill='#fff'/></svg>"
+        )
+    };
+    let s = Seen::of(&page("1"));
+    // The first shape, the box on it, and the last one over both.
+    assert!(near(s.grey(5, 20), 0x88), "{}", s.grey(5, 20));
+    assert_eq!(s.grey(15, 20), 0);
+    assert_eq!(s.grey(25, 20), 255);
+    // Below what is in it, and where it is cut off.
+    assert!(near(s.grey(15, 50), 0x88), "{}", s.grey(15, 50));
+    assert!(near(s.grey(75, 20), 0x88), "{}", s.grey(75, 20));
+    let faint = Seen::of(&page("0.5")).grey(15, 20);
+    assert!(near(faint, 0x44), "{faint}");
+    // Two pieces, each with the shapes of the other for others to use.
+    let all = drawings(&page("1"));
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all.iter().all(|d| d.matches("<defs><rect").count() == 1));
+}
+#[test]
+fn a_drawing_with_many_boxes_is_painted_at_once() {
+    let one = "<rect width=9 height=9 /><foreignObject width=9 height=9>a</foreignObject>";
+    let all = drawings(&format!("<svg>{}</svg>", one.repeat(20)));
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].matches("<rect").count(), 20);
+    assert!(!all[0].contains("<text"), "{}", all[0]);
+}
+#[test]
+fn what_was_chosen_in_a_drawing_is_a_box_and_the_rest_is_left_out() {
+    let all = drawings(
+        "<svg><rect width=9 height=9 /><switch><foreignObject width=90 height=20>words
+         </foreignObject><text>others</text></switch></svg>",
+    );
+    assert_eq!(all.len(), 1);
+    assert!(!all[0].contains("others") && !all[0].contains("<switch"));
 }
 #[test]
 fn what_moves_in_a_drawing_is_shown_as_it_ends() {
