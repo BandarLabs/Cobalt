@@ -9,7 +9,8 @@ struct Edge {
     start: f32,
     end: f32,
     edges: [f32; 3],
-    header: bool,
+    // Header end, table grid end (without bottom captions), and size.
+    header: Option<[f32; 3]>,
 }
 
 impl Flow {
@@ -35,7 +36,7 @@ impl Flow {
             }
             // A small unbreakable table header holds room at the start of
             // each continuation, including for a row taller than that room.
-            let mut header = false;
+            let mut header = None;
             if table {
                 if let Some(group) = n.kids.iter().map(|&k| self.node(k)).find(|child| {
                     child.look.display == Display::HeadGroup
@@ -45,7 +46,21 @@ impl Flow {
                     let size = group.place.size[block];
                     if size > 0.0 && size <= height * 0.25 {
                         edges[0] += size;
-                        header = true;
+                        // Captions are outside the table grid. Do not reserve
+                        // a repeated header in a top or bottom caption.
+                        let first = p.at[1] + group.place.at[block] + size;
+                        let end = n
+                            .kids
+                            .iter()
+                            .map(|&k| self.node(k))
+                            .filter(|c| {
+                                c.look.display == Display::Caption
+                                    && c.look.caption_below
+                                    && c.place.holder == part.id
+                            })
+                            .map(|c| p.at[1] + c.place.at[block])
+                            .fold(p.at[1] + p.size[block], f32::min);
+                        header = Some([first, end, size]);
                     }
                 }
             }
@@ -92,7 +107,10 @@ impl Edges {
         self.0.get(i.checked_sub(1)?).filter(|e| at < e.end - 0.01)
     }
     pub(super) fn before(&self, at: f32) -> f32 {
-        self.inside(at).map_or(0., |e| e.edges[0])
+        self.inside(at).map_or(0., |e| match e.header {
+            Some([first, end, size]) if at < first - 0.01 || at >= end - 0.01 => e.edges[0] - size,
+            _ => e.edges[0],
+        })
     }
     pub(super) fn stop(&self, from: f32, height: f32) -> f32 {
         if let Some(edge) = self.inside(from) {
@@ -106,7 +124,8 @@ impl Edges {
     }
     pub(super) fn follows_header(&self, at: f32) -> bool {
         self.inside(at)
-            .is_some_and(|e| e.header && at <= e.start + e.edges[0] + 0.01)
+            .and_then(|e| e.header)
+            .is_some_and(|[first, ..]| (at - first).abs() < 0.01)
     }
     pub(super) fn for_box(&self, id: Id, at: f32) -> [f32; 3] {
         let i = self.0.partition_point(|e| e.start < at - 0.01);

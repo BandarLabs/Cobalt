@@ -99,3 +99,6 @@ class PixelChanges(unittest.TestCase):
         with patch.object(pixel_changes, 'load', return_value=(meta, [row])):
             with self.assertRaisesRegex(ValueError, 'Control changed'):
                 list(pixel_changes.compare('a', 'b'))
+            rows = list(pixel_changes.compare('a', 'b', report_drift=True))
+            self.assertEqual(rows[0][2], 'CONTROL_DRIFT')
+            self.assertEqual(rows[0][9], '20')

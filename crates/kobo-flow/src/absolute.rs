@@ -133,10 +133,12 @@ impl Flow {
                     if let Some(k) = first.filter(|&k| self.column_owner(k).is_some()) {
                         let q = &self.node(k).place;
                         if q.holder == p.holder {
-                            let [x, y] = q.at;
+                            // Keep the inline's relative shift, not the
+                            // one contributed by the block inside it.
+                            let [x, y] = [0, 1].map(|i| q.at[i] - q.moved[i] + p.moved[i]);
                             let [w, h] = q.size;
                             r = [x, y, x + w, y + h];
-                            inline_start = Some((k, q.at));
+                            inline_start = Some((k, [x, y]));
                         }
                     }
                 }
@@ -171,14 +173,20 @@ impl Flow {
         let far = [self.len(right, whole[0]), self.len(bottom, whole[1])];
         let block = look.mode.block();
         let positioned = near[block].is_some() || far[block].is_some();
+        let fixed = look.position == Position::Fixed;
         // Where it would be in the flow counts for a side nobody named.
         let still = {
             let p = &self.node(id).place;
-            let (at, inside) = (p.still, p.still_in);
+            let inside = p.still_in;
+            let at = if fixed && from == PAGE {
+                self.fixed_static_point(inside, p.still)
+            } else {
+                p.still
+            };
             // A static position inside a different in-flow box is
             // already in its column. Only undo that displacement when a
             // block inset will select the destination column anew.
-            let o = if positioned {
+            let o = if positioned || fixed {
                 self.static_origin(inside, from)
             } else {
                 self.origin_in(inside, from)
@@ -286,7 +294,7 @@ impl Flow {
         // At the containing block's origin the static position is still
         // in its first fragment. Elsewhere it may already include a
         // column offset, which must not be applied a second time.
-        if from != PAGE && (direct || positioned || still == [0.0; 2]) {
+        if from != PAGE && (direct || positioned || fixed || still == [0.0; 2]) {
             let (area, origin) = inline_start.unwrap_or((from, [0.0; 2]));
             self.split_positioned(id, area, origin);
         }

@@ -388,3 +388,7 @@ its reference verdict. A restored test has at most as many differing test
 pixels as the original control. It can still fail its reference or differ
 from Chrome. Partial improvements, newly worse cases and missing scores
 remain separate. The output includes all cases, including Chrome failures.
+
+A changed control stops the comparison by default. Use `--report-drift`
+to keep those rows as `CONTROL_DRIFT`, excluded from gains and losses.
+Compare the recorded and replayed control counts in the last three columns.

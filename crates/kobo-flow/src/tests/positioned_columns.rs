@@ -527,3 +527,112 @@ fn the_outer_column_set_keeps_a_positioned_holders_inner_breaks() {
         ]
     );
 }
+
+#[test]
+fn viewport_fixed_static_position_follows_the_end_of_an_absolute_fragment() {
+    let mode = Mode::default();
+    let (mut f, root) = columns(mode);
+    let holder = add(
+        &mut f,
+        root,
+        Style {
+            position: Position::Relative,
+            ..block(mode, 200.)
+        },
+    );
+    add(&mut f, holder, block(mode, 200.));
+    let absolute = add(
+        &mut f,
+        holder,
+        Style {
+            position: Position::Absolute,
+            ..block(mode, 300.)
+        },
+    );
+    add(&mut f, absolute, block(mode, 300.));
+    let fixed = add(
+        &mut f,
+        absolute,
+        Style {
+            position: Position::Fixed,
+            ..block(mode, 20.)
+        },
+    );
+    f.lay_out();
+    assert_eq!(f.origin(fixed), [200., 100.]);
+    assert!(f.column_pieces(fixed).is_empty());
+}
+
+#[test]
+fn an_empty_bottom_aligned_holder_does_not_move_to_its_childs_overflow_column() {
+    let m = Mode::default();
+    let (mut f, root) = columns(m);
+    let rel = add(
+        &mut f,
+        root,
+        Style {
+            position: Position::Relative,
+            ..block(m, 100.)
+        },
+    );
+    let empty = add(
+        &mut f,
+        rel,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::Auto, Len::Auto, Len::ZERO, Len::Auto],
+            size: [Len::Px(50.), Len::Auto],
+            ..block(m, 0.)
+        },
+    );
+    let child = add(
+        &mut f,
+        empty,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::Auto, Len::Auto, Len::Px(-100.), Len::Auto],
+            size: [Len::Px(50.), Len::Auto],
+            ..block(m, 0.)
+        },
+    );
+    add(&mut f, child, block(m, 200.));
+    f.lay_out();
+    assert_eq!(f.origin(empty), [0., 100.]);
+    assert_eq!(f.origin(child), [0., 0.]);
+    assert_eq!(f.column_pieces(child), [[0., 0., 100.], [50., 0., 100.]]);
+}
+
+#[test]
+fn a_bottom_caption_can_keep_the_previous_captions_last_block_with_it() {
+    let m = Mode::default();
+    let (mut f, root) = columns(m);
+    let table = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Table,
+            size: [Len::Part(1.), Len::Auto],
+            ..block(m, 0.)
+        },
+    );
+    add(&mut f, table, block(m, 20.));
+    let caption = |avoid| Style {
+        display: Display::Caption,
+        caption_below: true,
+        avoid_column_before: avoid,
+        size: [Len::Auto; 2],
+        ..block(m, 0.)
+    };
+    let first = add(&mut f, table, caption(false));
+    let item = Style {
+        ignores_contents: [true; 2],
+        ..block(m, 40.)
+    };
+    add(&mut f, first, item.clone());
+    let kept = add(&mut f, first, item.clone());
+    let second = add(&mut f, table, caption(true));
+    let next = add(&mut f, second, item);
+    f.lay_out();
+    assert_eq!(f.origin(kept), [50., 0.]);
+    assert_eq!(f.origin(next), [50., 40.]);
+}

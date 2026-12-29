@@ -1,7 +1,7 @@
 //! The inner columns of a multicol box that itself continues into another
 //! column. Complete rows fill their fragment, only the last one balances.
 
-use super::{Flow, Id, Run};
+use super::{Display, Flow, Id, Mode, Run};
 
 #[derive(Clone, Copy)]
 pub(super) struct Room {
@@ -65,6 +65,117 @@ impl Flow {
         }
     }
 
+    /// A positioned block is laid out after the outer columns. Its
+    /// contents must follow their own breaks, including a monolithic
+    /// first child that extends beyond the room left by the holder.
+    pub(super) fn positioned_blocks(&mut self, id: Id) {
+        let Some(area) = self.slice(id) else { return };
+        let Some([step, height]) = area.continuation else {
+            return;
+        };
+        let node = self.node(id);
+        if area.mode != Mode::default()
+            || height <= 0.0
+            || node.kids.is_empty()
+            || !matches!(node.look.display, Display::Block | Display::FlowRoot)
+            || node.look.columns.is_some()
+            || !node.look.size[1].is_auto()
+            || node.place.size[1] <= height
+            || area.breaks.len() <= 1
+        {
+            return;
+        }
+        // Only a contiguous stack of blocks. A complex formatting
+        // context has its own fragmentation and must keep its offsets.
+        let mut blocks = Vec::new();
+        let mut end = 0.;
+        for &k in node.kids.iter() {
+            let child = self.node(k);
+            if self.is_in_lines(k) && child.place.fragments.is_empty() {
+                continue;
+            }
+            let p = &child.place;
+            if child.look.is_out()
+                || child.look.floats()
+                || p.holder != id
+                || !matches!(child.look.display, Display::Block | Display::FlowRoot)
+                || child.look.mode != area.mode
+                || (p.at[1] - end).abs() > 0.01
+                || p.size[1] <= 0.0
+                || p.moved != [0.; 2]
+            {
+                return;
+            }
+            blocks.push(k);
+            end += p.size[1];
+        }
+        if blocks.is_empty() || (end - node.place.size[1]).abs() > 0.01 {
+            return;
+        }
+        let mut slice = area.clone();
+        if let [k] = blocks[..] {
+            // A single divisible box filling the positioned block shares
+            // its entire map, including continuations before the holder.
+            let child = self.node(k);
+            if child.kids.is_empty() && !child.look.ignores_contents[1] && !child.look.unbroken {
+                let child = self.node_mut(k);
+                child.rare().column_slice = Some(slice);
+                child.done = None;
+                self.node_mut(id).done = None;
+            }
+            return;
+        }
+        if blocks
+            .iter()
+            .any(|&k| !self.node(k).look.ignores_contents[1])
+        {
+            return;
+        }
+        let first = slice.first();
+        let [mut top, x, y] = slice.breaks[first];
+        let mut breaks = slice.breaks[..=first].to_vec();
+        for k in blocks {
+            let child = self.node_mut(k);
+            let at = slice.start + child.place.at[1];
+            let end = at + child.place.size[1];
+            // Always make progress, even if the first block is taller
+            // than the remaining column or a whole fresh one.
+            if at > slice.start + 0.01 && end > top + height + 0.01 && breaks.len() < 1000 {
+                top = at;
+                let dx = (breaks.len() - first) as f32 * step;
+                breaks.push([top, x + dx, y + breaks[first][0] - top]);
+            }
+            let [_, dx, dy] = breaks[breaks.len() - 1];
+            child.place.at[0] += dx - x;
+            child.place.at[1] += dy - y;
+        }
+        slice.breaks = breaks.into();
+        let node = self.node_mut(id);
+        node.rare().column_slice = Some(slice);
+        node.done = None;
+    }
+
+    /// Block children already placed across several inner columns are
+    /// measured in outer-column coordinates. Splitting them again can
+    /// push the whole set past a tall child in a later column.
+    pub(super) fn placed_inner_blocks(&self, id: Id) -> bool {
+        let node = self.node(id);
+        node.look.columns.is_some()
+            && node.look.size[1].is_auto()
+            && !node.look.mode.vertical
+            && node
+                .rare
+                .as_ref()
+                .is_some_and(|r| r.outer_columns.is_some() && !r.between.is_empty())
+            // A spanner splits the inner flow into independent sets.
+            // Its own fragments still belong to the outer columns.
+            && !node.kids.iter().any(|&k| self.node(k).look.column_span_all)
+            && node
+                .kids
+                .iter()
+                .any(|&child| self.column_owner(child) == Some(id))
+    }
+
     /// A definite outer column can be used while laying out a taller
     /// inner one. Explicit row layout already has its own constraint.
     pub(super) fn nested_room(&self, run: &Run, lines: bool) -> Option<Room> {
@@ -90,6 +201,16 @@ impl Flow {
                 return None;
             }
             height -= used;
+            // A spanning child interrupts the inner column set. The
+            // surrounding flow must still see its containing block.
+            if run.placed.iter().any(|&id| {
+                self.node(id)
+                    .kids
+                    .iter()
+                    .any(|&k| self.node(k).look.column_span_all)
+            }) {
+                return None;
+            }
             // If a child fits intact in a fresh outer column, let the
             // outer flow move it there. Avoiding the break before this
             // set takes precedence over keeping its first child whole.
@@ -318,6 +439,74 @@ mod tests {
         assert_eq!(
             f.between_columns(inner),
             [[20., 0., 100.], [20., 100., 100.]]
+        );
+    }
+
+    #[test]
+    fn later_inner_blocks_start_at_the_top_of_a_full_outer_column() {
+        let (mut f, root) = outer(0.);
+        add(&mut f, root, block(Len::Px(50.)));
+        let inner = add(
+            &mut f,
+            root,
+            Style {
+                columns: Some((Some(2), None)),
+                fills: true,
+                gap: [Len::ZERO; 2],
+                ..block(Len::Auto)
+            },
+        );
+        let first = add(&mut f, inner, block(Len::Px(100.)));
+        let second = add(&mut f, inner, block(Len::Px(50.)));
+        let tall = add(
+            &mut f,
+            inner,
+            Style {
+                ignores_contents: [true; 2],
+                ..block(Len::Px(150.))
+            },
+        );
+        f.lay_out();
+        assert_eq!(f.column_pieces(first), [[0., 0., 50.], [25., 0., 50.]]);
+        assert_eq!(f.origin(second), [50., 0.]);
+        assert_eq!(f.origin(tall), [75., 0.]);
+        assert_eq!(f.column_pieces(inner), [[0., 0., 50.], [50., -50., 100.]]);
+    }
+
+    #[test]
+    fn positioned_stack_breaks_between_monolithic_children() {
+        use crate::style::Position;
+        let (mut f, root) = outer(0.);
+        add(&mut f, root, block(Len::Px(70.)));
+        let holder = add(
+            &mut f,
+            root,
+            Style {
+                position: Position::Relative,
+                ..block(Len::Px(30.))
+            },
+        );
+        let positioned = add(
+            &mut f,
+            holder,
+            Style {
+                position: Position::Absolute,
+                size: [Len::Px(50.), Len::Auto],
+                ..block(Len::Auto)
+            },
+        );
+        let child = |height| Style {
+            ignores_contents: [true; 2],
+            ..block(Len::Px(height))
+        };
+        let first = add(&mut f, positioned, child(50.));
+        let second = add(&mut f, positioned, child(100.));
+        f.lay_out();
+        assert_eq!(f.origin(first), [0., 70.]);
+        assert_eq!(f.origin(second), [50., 0.]);
+        assert_eq!(
+            f.column_pieces(positioned),
+            [[0., 0., 50.], [50., -70., 100.]]
         );
     }
 

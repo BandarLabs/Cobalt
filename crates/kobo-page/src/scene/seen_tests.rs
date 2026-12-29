@@ -79,6 +79,31 @@ fn near(a: u8, b: u8) -> bool {
 }
 
 #[test]
+fn a_gradient_uses_the_measured_container_on_the_first_paint() {
+    fn gradient(position: &str) -> Seen {
+        Seen::of(&format!(
+            "<div style='container-type:size;width:100px;height:100px'>
+             <div style='width:100%;height:100%;
+             background-image:radial-gradient({position},black,white)'></div></div>"
+        ))
+    }
+    let expected = gradient("50px 50px ellipse at 50px 50px");
+    for position in [
+        "50px 50px ellipse at 50cqw 50px",
+        "50px 50px ellipse at 50px 50cqh",
+        "50cqi 50px ellipse at 50px 50px",
+        "50px 50cqb ellipse at 50px 50px",
+    ] {
+        // A previous page on the same thread must not prime the result.
+        let (cold, warm) = std::thread::spawn(move || (gradient(position), gradient(position)))
+            .join()
+            .unwrap();
+        assert!(cold.0 == expected.0, "first paint of {position}");
+        assert!(warm.0 == expected.0, "repeat paint of {position}");
+    }
+}
+
+#[test]
 fn a_gradient_may_begin_at_a_nought_without_a_unit() {
     let s = Seen::of(
         "<div style='width:40px;height:40px;background:conic-gradient(#000 0 50%,#fff 0)'>",

@@ -217,9 +217,23 @@ impl Boxes {
         let (d, id) = self.find(p, n)?;
         if let Some(owner) = d.flow.column_owner(id) {
             if holder == PAGE || d.flow.column_owner(holder) != Some(owner) {
-                let way = self.way(p, d, p.dom.node(n).doc, id, false);
-                let axis = d.flow.look(id).mode.block();
-                let size = d.flow.place(id).size;
+                let place = d.flow.place(id);
+                let look = d.flow.look(id);
+                let axis = look.mode.block();
+                let size = place.size;
+                let turn = self.worn(d, id).and_then(|x| x.turn.clone()).filter(|_| {
+                    look.holds
+                        && place.holder != PAGE
+                        && !matches!(look.position, Position::Fixed | Position::Sticky)
+                });
+                let doc = p.dom.node(n).doc;
+                // A transformed anchor has a separate origin per fragment.
+                // The gap between fragments is outside those transforms.
+                let way = if turn.is_some() {
+                    self.way(p, d, doc, place.holder, true)
+                } else {
+                    self.way(p, d, doc, id, false)
+                };
                 let parts: Vec<_> = d
                     .flow
                     .column_pieces(id)
@@ -227,6 +241,16 @@ impl Boxes {
                     .map(|[dx, dy, extent]| {
                         let mut piece = [dx, dy, size[0], size[1]];
                         piece[2 + axis] = extent;
+                        if let Some(transform) = turn.as_ref() {
+                            let [w, h] = wide([piece[2], piece[3]]);
+                            let t = transform.matrix([w, h]);
+                            let [x, y] = wide([place.at[0] + dx, place.at[1] + dy]);
+                            let r = Way::HERE
+                                .then([t[0], t[1], t[4], t[5], t[12], t[13]])
+                                .then_by(x, y)
+                                .then(way.0);
+                            return r.rect([0., 0., w, h]);
+                        }
                         way.rect(piece.map(f64::from))
                     })
                     .collect();

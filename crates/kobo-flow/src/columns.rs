@@ -245,6 +245,29 @@ impl Flow {
         origin
     }
 
+    /// A fixed box with the viewport as containing block stays whole,
+    /// but its hypothetical position in an absolute box is in the fragment
+    /// containing that point. A trailing point belongs to the last fragment.
+    pub(super) fn fixed_static_point(&self, inside: Id, point: [f32; 2]) -> [f32; 2] {
+        if inside == crate::PAGE || !self.node(inside).look.is_out() {
+            return point;
+        }
+        let Some(slice) = self.slice(inside) else {
+            return point;
+        };
+        let axes = Axes::in_box(slice.mode, self.node(inside).place.size);
+        let at = slice.start + axes.offset(point, 0.0);
+        let last = slice.start + axes.extent;
+        let index = slice
+            .breaks
+            .partition_point(|b| b[0] <= at + 0.01 && b[0] < last - 0.01)
+            .saturating_sub(1);
+        let [_, x, y] = slice.breaks[slice.first()];
+        let [_, dx, dy] = slice.breaks[index];
+        let [left, top] = axes.delta(dx - x, dy - y);
+        [point[0] + left, point[1] + top]
+    }
+
     pub(super) fn split_positioned(&mut self, id: Id, holder: Id, origin: [f32; 2]) {
         let p = &self.node(id).place;
         let area = self.slice(holder);
@@ -257,7 +280,34 @@ impl Flow {
             let axes = Axes::in_box(mode, self.node(holder).place.size);
             let size = p.size[mode.block()];
             let at = [p.at[0] - origin[0], p.at[1] - origin[1]];
-            let start = area.start + axes.offset(at, size);
+            let mut start = area.start + axes.offset(at, size);
+            // A line cannot straddle a column boundary. If a negative
+            // inset puts its start in the previous column's last few
+            // pixels, move the line to the next available column.
+            let mut advance = 0.0;
+            if start < area.start && start >= area.breaks[0][0] {
+                let next = area.breaks.partition_point(|b| b[0] <= start + 0.01);
+                if let Some(edge) = area.breaks.get(next).map(|b| b[0]) {
+                    let first = self
+                        .kids(id)
+                        .iter()
+                        .copied()
+                        .find(|&k| !self.node(k).look.is_out());
+                    if let Some(k) = first.filter(|&k| self.is_in_lines(k)) {
+                        let line = self.around(k, mode.block(), Axes::in_box(mode, p.size));
+                        if let Some(f) = self.node(k).place.fragments.first() {
+                            let [top, bottom] = line(f);
+                            if start > area.breaks[next - 1][0] + 0.01
+                                && start + top < edge
+                                && start + bottom > edge + 0.01
+                            {
+                                advance = edge - start;
+                                start = edge;
+                            }
+                        }
+                    }
+                }
+            }
             // Positioned descendants are laid out after balancing and may
             // need columns beyond the final in-flow fragment.
             let mut breaks = area.breaks.clone();
@@ -280,7 +330,9 @@ impl Flow {
                     .partition_point(|s| s[0] <= y + 0.01)
                     .saturating_sub(1)
             };
-            let [_, x, y] = breaks[index(area.start)];
+            // A zero-height holder at the column end still belongs to
+            // its original column. Only the child sees extended breaks.
+            let [_, x, y] = area.breaks[area.first()];
             let [_, dx, dy] = breaks[index(start)];
             let slice = Slice {
                 owner: area.owner,
@@ -293,10 +345,11 @@ impl Flow {
                 fill_lines: false,
             };
             let node = self.node_mut(id);
-            let [left, top] = axes.delta(dx - x, dy - y);
+            let [left, top] = axes.delta(dx - x, dy - y + advance);
             node.place.at[0] += left;
             node.place.at[1] += top;
             node.rare().column_slice = Some(slice);
+            self.positioned_blocks(id);
         } else if let Some(r) = self.node_mut(id).rare.as_mut() {
             r.column_slice = None;
         }
@@ -433,13 +486,7 @@ impl Flow {
         let mut previous_end = None;
         for &id in &run.placed[before..] {
             let node = self.node(id);
-            if node.look.floats() {
-                // Clearance beside a float is occupied space, never a
-                // collapsible margin between the surrounding blocks.
-                previous_end = None;
-                continue;
-            }
-            if node.look.is_out() {
+            if node.look.is_out() || node.look.floats() {
                 continue;
             }
             if self.is_inline(id) {
@@ -513,6 +560,16 @@ impl Flow {
         } else {
             Vec::new()
         };
+        // A deferred float occupies this clearance in subsequent
+        // columns. Discarding it like an adjoining margin would lose
+        // the space reserved for the float a second time.
+        if !deferred.is_empty() {
+            let occupied: std::collections::HashSet<_> = deferred
+                .iter()
+                .map(|&(_, a, b, _)| [a.to_bits(), b.to_bits()])
+                .collect();
+            margins.retain(|r| !occupied.contains(&r.map(f32::to_bits)));
+        }
         let (parts, rows) = self.parts(run, before, limit, &mut bottom, &mut forced, &mut margins);
         let edges = limit
             .filter(|_| fills && !wrap)
@@ -639,8 +696,13 @@ impl Flow {
                 .get(row)
                 .map_or(top + row as f32 * (high + row_gap), |r| r.0)
         };
-        let row_top =
-            |row: usize| nested.map_or_else(|| row_top(row), |room| top + row as f32 * room.stride);
+        let row_top = |row: usize| match nested {
+            Some(room) if room.block_step.is_some() && row > 0 => {
+                top + room.height + (row - 1) as f32 * room.stride
+            }
+            Some(room) => top + row as f32 * room.stride,
+            None => row_top(row),
+        };
         let positions = |c: usize| {
             if wrap || nested.is_some() {
                 (c % n, c / n)
@@ -656,7 +718,14 @@ impl Flow {
                 let x = column as f32 * (each + gap);
                 let dy = edges.before(y) - y;
                 match nested.and_then(|room| room.block_step) {
-                    Some(step) => [y, x + row as f32 * step, top + dy],
+                    Some(step) => {
+                        let used = nested.map_or(0.0, |room| room.stride - room.height);
+                        [
+                            y,
+                            x + row as f32 * step,
+                            top + dy - if row > 0 { used } else { 0.0 },
+                        ]
+                    }
                     None => [y, x, row_top(row) + dy],
                 }
             })
@@ -827,7 +896,14 @@ impl Flow {
                         continuation: (!wrap).then_some([each + gap, high]),
                         trimmed: trimmed.clone(),
                         repeated: edges.for_box(id, placement),
-                        fill_lines: part.kept_lines && fills && forced.is_empty(),
+                        fill_lines: fills
+                            && ((part.kept_lines && forced.is_empty())
+                                || (part.parallel
+                                    && part.passes_breaks
+                                    && self.node(id).look.size[block].is_auto()
+                                    && next.is_some_and(|edge| {
+                                        forced.binary_search_by(|v| v.total_cmp(edge)).is_ok()
+                                    }))),
                     });
                     stirred[i] = true;
                 }
@@ -937,6 +1013,10 @@ impl Flow {
                 })
                 .fold(0.0, f32::max);
         }
+        if let Some(room) = nested.filter(|r| r.block_step.is_some() && last_row > 0) {
+            // A monolithic child can overflow the final outer column.
+            tail = tail.min(room.stride);
+        }
         run.y = row_top(last_row) + tail;
         run.strut = Default::default();
         run.mixed = true;
@@ -994,6 +1074,7 @@ impl Flow {
         let all = run.placed[before..].iter();
         let mut parts: Vec<Part> = all.map(|&id| part(id, None, 0.0, false)).collect();
         let mut rows: Vec<[f32; 2]> = Vec::new();
+        let mut avoid_captions = Vec::new();
         let mut next = 0;
         while next < parts.len() {
             let Part { id, from, up, .. } = parts[next];
@@ -1037,7 +1118,21 @@ impl Flow {
             // sets decide their own breaks. Top-level breaks are handled
             // alongside the margins in the caller.
             let look = &self.node(id).look;
-            if up.is_none_or(|i| parts[i].passes_breaks) && !look.floats() {
+            if look.display == Display::Caption && look.avoid_column_before {
+                avoid_captions.push(at);
+            }
+            // A wrapped flex item spanning a whole row has no parallel
+            // sibling to disrupt. Its interior breaks can advance the row.
+            let full_row = up.is_some_and(|i| {
+                let parent = self.node(parts[i].id);
+                let axis = run.mode.line();
+                parent.look.display.is_flex()
+                    && p.size[axis] >= parent.place.size[axis] - 0.01
+                    && parent.look.tracks.as_ref().is_some_and(|tracks| {
+                        tracks.wrap == FlexWrap::Wrap && tracks.direction == FlexDirection::Row
+                    })
+            });
+            if (full_row || up.is_none_or(|i| parts[i].passes_breaks)) && !look.floats() {
                 if up.is_some() && !self.is_inline(id) {
                     for (edge, requested) in look.column_breaks.into_iter().enumerate() {
                         if requested {
@@ -1086,6 +1181,7 @@ impl Flow {
                 }
             }
             let mut kids = match divided {
+                true if self.placed_inner_blocks(id) => Vec::new(),
                 true => self.held_by(id),
                 false => Vec::new(),
             };
@@ -1289,7 +1385,30 @@ impl Flow {
                     .map(|k| part(k, Some(next - 1), at, parallel)),
             );
         }
-        (parts, together(rows))
+        let mut rows = together(rows);
+        if let Some(height) = limit.filter(|_| !avoid_captions.is_empty()) {
+            // Keep the last indivisible part of the previous caption with
+            // the first part of this one, if both fit a fresh column.
+            avoid_captions.sort_by(f32::total_cmp);
+            let mut kept: Vec<[f32; 2]> = Vec::with_capacity(rows.len());
+            for [start, end] in rows {
+                if let Some(previous) = kept.last_mut() {
+                    if (previous[1] - start).abs() < 0.01
+                        && end - previous[0] <= height + 0.01
+                        && avoid_captions
+                            .binary_search_by(|n| n.total_cmp(&start))
+                            .is_ok()
+                        && !forced.contains(&start)
+                    {
+                        previous[1] = end;
+                        continue;
+                    }
+                }
+                kept.push([start, end]);
+            }
+            rows = kept;
+        }
+        (parts, rows)
     }
     /// A full-width float with break-inside:avoid moves to the next
     /// column. A following independent block can occupy the free space
