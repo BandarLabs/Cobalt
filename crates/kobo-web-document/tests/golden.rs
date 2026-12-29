@@ -105,7 +105,7 @@ fn deep_nesting_stops_at_the_depth_limit_and_keeps_the_text() {
 #[test]
 fn oversized_input_is_cut_and_says_so() {
     let paragraph = "<p>".to_owned() + &"word ".repeat(200) + "</p>";
-    let html = paragraph.repeat(4 * 1024 * 1024 / paragraph.len());
+    let html = paragraph.repeat(2 * Limits::DEFAULT.max_input_bytes / paragraph.len());
     let document = parse(&html);
     assert!(document
         .warnings

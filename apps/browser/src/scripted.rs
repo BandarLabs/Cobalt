@@ -1664,6 +1664,11 @@ impl Scripted {
         self.live.moved_to().map(|down| down as f32)
     }
 
+    /// Whether nobody knows any more where in the page its reader was.
+    pub(crate) fn has_lost_place(&mut self) -> bool {
+        self.live.has_lost_place()
+    }
+
     /// Lays the page out for another width.
     pub(crate) fn resize(&mut self, context: &mut Context, zoom: u16) {
         let metrics = context.metrics();
@@ -1858,7 +1863,7 @@ fn task(request: &Request, max_bytes: u32) -> Option<Task> {
 /// The same task, which says that it is no use when it is cut short. `most` is
 /// the longest answer there can be: a runtime that sends no more than others
 /// does not know this field, and refuses what it does not know.
-fn wanted_whole(mut task: Task, most: u32) -> Task {
+pub(crate) fn wanted_whole(mut task: Task, most: u32) -> Task {
     let is_plain = |header: &Header| !header.name.eq_ignore_ascii_case("x-cobalt-exchange");
     match &mut task {
         Task::Post { headers, .. } if headers.iter().all(is_plain) => {}

@@ -940,8 +940,9 @@ impl LivePage {
             return Status::Busy;
         }
         let busy = self.page().wire.borrow().busy();
-        let idle = self.page().tasks.next_idle().filter(|_| !busy);
-        if idle.is_some_and(|t| t <= self.now()) {
+        let now = self.now();
+        let idle = self.page().tasks.next_idle(now).filter(|_| !busy);
+        if idle.is_some_and(|t| t <= now) {
             self.long_turn(crate::task::run_idle);
             return Status::Busy;
         }
@@ -1272,6 +1273,12 @@ impl LivePage {
     /// grown or has gone. To be asked after each [`LivePage::scene`].
     pub fn moved_to(&mut self) -> Option<f64> {
         crate::keeping::moved(page(&mut self.vm))
+    }
+    /// Whether the page was laid out anew since this was last asked and nobody
+    /// can say where in it that is which was read before. Otherwise it is
+    /// where [`LivePage::moved_to`] says, or where it was.
+    pub fn has_lost_place(&mut self) -> bool {
+        crate::keeping::is_lost(page(&mut self.vm))
     }
     /// Where a tap on the element with this number leads if no script minds,
     /// so that the program can go there while a turn is put aside. The second

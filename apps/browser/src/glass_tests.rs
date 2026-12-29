@@ -286,6 +286,47 @@ fn a_page_that_asks_for_a_wide_window_but_fits_without_one_keeps_its_text_large(
     assert!((width - 536.0).abs() < 1.0, "{width}");
 }
 
+#[test]
+fn a_page_at_rest_still_has_the_picture_that_it_is_drawn_with() {
+    // Its scripts change it, so that its text is made anew once it is quiet.
+    let page = "<!doctype html><title>P</title><p id=p>Before</p>
+        <script>document.getElementById('p').textContent = 'After'</script>";
+    let mut reader = painted(&[(HOME, page)]);
+    for _ in 0..3 {
+        assert!(glass(&reader).scene().size[1] > 0.0);
+        assert!(reader.text().contains("After"));
+        assert!(reader.pictures.contains(&page_mode::HANDLE), "it is white");
+        reader.wait();
+    }
+}
+
+#[test]
+fn a_page_that_gets_wide_and_long_while_it_is_read_stays_where_it_was() {
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=1120'><title>P</title>
+        <style>body {{ margin: 0 }} p {{ height: 200px; margin: 0 }}</style>{}
+        <script async src=/late.js></script>",
+        "<p>Some words</p>".repeat(30)
+    );
+    let late = "https://example.com/late.js";
+    let grows = "document.body.insertAdjacentHTML('beforeend',
+        '<p style=\"width: 3000px\">Wide</p>' + '<p>More</p>'.repeat(300))";
+    let mut reader = Reader::new(&[(HOME, &page), (late, grows)]);
+    reader.runner.app_mut().plain = false;
+    reader.late = Some(late);
+    reader.open(HOME);
+    reader.wait();
+    reader.act("next-page");
+    let (top, high) = (glass(&reader).top(), glass(&reader).scene().size[1]);
+    assert!(top > 100.0, "{top}");
+    reader.send_late();
+    let glass = glass(&reader);
+    assert!(glass.scene().size[1] > high * 5.0, "it has not grown");
+    assert!(glass.scene().size[0] > 1000.0, "it is not wide");
+    let now = glass.top();
+    assert!((now - top).abs() < 200.0, "{now} after {top}");
+}
+
 const KEPT: &str = "<!doctype html><title>Kept</title><link rel=stylesheet href=/s.css>\
                     <body style='display:flex'><h1>Hello</h1>";
 

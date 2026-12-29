@@ -483,6 +483,9 @@ fn at_part(scale: Transform, part: Area) -> Transform {
 /// for its effects than for its layer. As large as a hair more or less of it
 /// ends elsewhere, which nobody sees, while one that is painted at half its size
 /// is soft, and a line of one pixel in it becomes a strip of three.
+///
+/// A larger part has to fit in the room of one drawing. Beside a few rows of
+/// one that a page has made as high as a mountain it would not fit in any.
 fn with_room(tree: &Tree, size: [u32; 2], part: Area) -> (Area, Transform) {
     const HAIRS: [f32; 7] = [1.0, 1.0001, 0.9999, 1.0003, 0.9997, 1.0006, 0.9994];
     let own = tree.size();
@@ -509,9 +512,12 @@ fn with_room(tree: &Tree, size: [u32; 2], part: Area) -> (Area, Transform) {
         enough(part.left, part.right, size[0]),
         enough(part.top, part.bottom, size[1]),
     );
+    let has_room = bytes(more.width() as f32, more.height() as f32) <= ROOM;
+    let more = has_room.then_some(more);
     for by in HAIRS {
         let scale = scale.post_scale(by, by);
-        if let Some(a) = [part, more].into_iter().find(|&a| agrees(scale, a)) {
+        let mut either = [Some(part), more].into_iter().flatten();
+        if let Some(a) = either.find(|&a| agrees(scale, a)) {
             return (a, scale);
         }
     }
@@ -595,6 +601,24 @@ mod tests {
                 let (a, scale) = with_room(&tree, [size as u32; 2], part);
                 let own = [a.width() as u32, a.height() as u32];
                 assert!(regions_agree(&tree, at_part(scale, a), own), "{size} {top}");
+            }
+        }
+    }
+    #[test]
+    fn a_part_of_an_endless_drawing_takes_no_more_room_than_a_drawing_may() {
+        let tree = read(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='90'>\
+             <filter id='f'><feFlood result='a'/><feComposite in='SourceGraphic' in2='a' \
+             operator='arithmetic' k2='1'/></filter>\
+             <rect width='90' height='90' filter='url(#f)'/></svg>",
+        )
+        .expect("a drawing");
+        for size in [3000, 30_000, 300_000] {
+            for from in [0, size / 2, size - 90] {
+                let part = Area::new(from, from, from + 90, from + 90);
+                let (a, _) = with_room(&tree, [size as u32; 2], part);
+                let room = bytes(a.width() as f32, a.height() as f32);
+                assert!(room <= ROOM, "{size} from {from}: {room} bytes");
             }
         }
     }
