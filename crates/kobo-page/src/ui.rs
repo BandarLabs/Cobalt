@@ -83,6 +83,9 @@ struct Pointer {
     quiet: bool,
     /// `touchstart` or `touchend` was canceled, so no click follows.
     no_click: bool,
+    /// The page has canceled an event of the finger and moves something with
+    /// it by itself.
+    kept: bool,
     /// A focus change can end :active without ending the pointer gesture.
     inactive: bool,
     capture: Option<NodeId>,
@@ -674,6 +677,19 @@ fn arrive_mouse(vm: &mut Vm, id: i32) -> Res<Option<NodeId>> {
     Ok(connected(vm, to).or(connected(vm, to.and(over))))
 }
 
+/// What a finger is on and where on the page area. `None` for what is not one.
+pub(crate) fn finger(vm: &mut Vm, id: i32) -> Option<(Option<NodeId>, (f64, f64))> {
+    let p = find(vm, id).filter(|p| p.kind == PointerKind::Touch)?;
+    Some((p.under, p.place))
+}
+/// A finger has gone too far for a tap. True when the page wants to have it for
+/// itself.
+pub(crate) fn no_tap(vm: &mut Vm, id: i32) -> bool {
+    find(vm, id).is_none_or(|p| {
+        p.no_click = true;
+        p.kept
+    })
+}
 /// Announces a pointer. The mouse is always there and has the number 1.
 pub fn new_pointer(vm: &mut Vm, kind: PointerKind) -> i32 {
     let ui = ui(vm);
@@ -705,6 +721,7 @@ pub fn new_pointer(vm: &mut Vm, kind: PointerKind) -> i32 {
         host: None,
         quiet: false,
         no_click: false,
+        kept: false,
         inactive: false,
         capture: None,
         wants_capture: None,
@@ -757,7 +774,11 @@ pub fn pointer_move(vm: &mut Vm, id: i32, under: Option<NodeId>, at: (f64, f64))
     }
     if kind == PointerKind::Touch {
         if let Some(n) = find(vm, id).and_then(|p| p.pressed) {
-            touch(vm, id, "touchmove", n)?;
+            if !touch(vm, id, "touchmove", n)? {
+                if let Some(p) = find(vm, id) {
+                    p.kept = true;
+                }
+            }
         }
         return Ok(());
     }
@@ -924,6 +945,7 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     if first {
         p.quiet = false;
         p.no_click = false;
+        p.kept = false;
         if kind == PointerKind::Touch {
             // A finger keeps to what it touched until it leaves.
             p.wants_capture = None;
@@ -966,7 +988,7 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     if kind == PointerKind::Touch {
         if !touch(vm, id, "touchstart", n)? {
             if let Some(p) = find(vm, id) {
-                p.no_click = true;
+                (p.no_click, p.kept) = (true, true);
             }
         }
         return Ok(());

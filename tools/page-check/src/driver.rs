@@ -6,6 +6,7 @@ use kobo_js::{Call, Res, Value, Vm};
 use kobo_page::conv;
 use kobo_page::cookies::{Jar, SameSite};
 use kobo_page::page::{page, Part};
+use kobo_page::pan;
 use kobo_page::shell::{set_shell, Change, Kept, Memory, Shell};
 use kobo_page::typing;
 use kobo_page::ui::{self, Key, PointerKind};
@@ -172,19 +173,19 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             let named = conv::as_node(vm, arg(2));
             let at = place(vm, named, at);
             let under = hit(vm, named, at);
-            ui::pointer_move(vm, id, under, at)?;
+            pan::pointer_move(vm, id, under, at)?;
         }
         "down" | "up" => {
             let (id, button) = (vm.to_int32(arg(1))?, vm.to_int32(arg(2))?);
             if what == "down" {
-                ui::pointer_down(vm, id, button)?;
+                pan::pointer_down(vm, id, button)?;
             } else {
-                ui::pointer_up(vm, id, button)?;
+                pan::pointer_up(vm, id, button)?;
             }
         }
         "cancel" => {
             let id = vm.to_int32(arg(1))?;
-            ui::pointer_cancel(vm, id)?;
+            pan::pointer_cancel(vm, id)?;
         }
         "drop" => {
             let id = vm.to_int32(arg(1))?;

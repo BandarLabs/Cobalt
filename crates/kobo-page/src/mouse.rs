@@ -451,10 +451,7 @@ fn draw_in_field(vm: &mut Vm, n: NodeId, first: (usize, usize), by: Unit, place:
 pub fn let_go(vm: &mut Vm, under: Option<NodeId>, s: Shot) -> Res<bool> {
     match std::mem::take(doing(vm)) {
         Doing::Sliding { slider, before } => {
-            let p = page(vm);
-            if p.dom.node(slider).connected && forms::value_of(p, slider) != before {
-                fire(vm, Target::Node(slider), "change", crate::event::BUBBLES)?;
-            }
+            has_slid(vm, slider, &before)?;
             Ok(false)
         }
         Doing::Carrying(l) => {
@@ -501,12 +498,52 @@ fn slider_at(p: &Page, n: NodeId) -> Option<NodeId> {
         && !forms::is_disabled(&p.dom, n);
     is_slider.then_some(n)
 }
+/// The slider that `n` is, and whether it goes up and down.
+pub fn slider_under(vm: &mut Vm, n: NodeId) -> Option<(NodeId, bool)> {
+    let slider = slider_at(page(vm), n)?;
+    Some((slider, is_upright(vm, slider)))
+}
+fn is_upright(vm: &mut Vm, slider: NodeId) -> bool {
+    &*crate::css::value(vm, slider, "writing-mode") != "horizontal-tb"
+}
+/// A finger has got hold of a slider, or moves on with it.
+pub fn slide_to(vm: &mut Vm, slider: NodeId, place: At) -> Res<()> {
+    let p = page(vm);
+    if !p.dom.node(slider).connected {
+        return Ok(());
+    }
+    if !matches!(&p.part::<Mouse>().doing, Doing::Sliding { slider: s, .. } if *s == slider) {
+        let before = forms::value_of(p, slider);
+        *doing(vm) = Doing::Sliding { slider, before };
+    }
+    let at = ui::place_in(vm, slider, place);
+    in_realm_of(vm, slider, |vm| slide(vm, slider, at))
+}
+/// The finger has let go of its slider.
+pub fn slider_left(vm: &mut Vm) -> Res<()> {
+    match std::mem::take(doing(vm)) {
+        Doing::Sliding { slider, before } => {
+            in_realm_of(vm, slider, |vm| has_slid(vm, slider, &before))
+        }
+        other => {
+            *doing(vm) = other;
+            Ok(())
+        }
+    }
+}
+fn has_slid(vm: &mut Vm, slider: NodeId, before: &Text) -> Res<()> {
+    let p = page(vm);
+    if p.dom.node(slider).connected && forms::value_of(p, slider) != *before {
+        fire(vm, Target::Node(slider), "change", crate::event::BUBBLES)?;
+    }
+    Ok(())
+}
 /// The value of a slider follows the mouse.
 fn slide(vm: &mut Vm, n: NodeId, at: At) -> Res<()> {
     let Some(r) = crate::geometry::ask(vm, |b, p| b.border(p, n)).flatten() else {
         return Ok(());
     };
-    let upright = &*crate::css::value(vm, n, "writing-mode") != "horizontal-tb";
+    let upright = is_upright(vm, n);
     let leftward = &*crate::css::value(vm, n, "direction") == "rtl";
     // The middle of the knob does not reach the ends.
     let knob = (r.width.min(r.height) / 2.0).min(8.0);

@@ -109,6 +109,7 @@ pub mod offline;
 pub mod origin;
 pub mod page;
 pub mod pairs;
+pub mod pan;
 pub mod parsing;
 mod passing;
 pub mod performance;
