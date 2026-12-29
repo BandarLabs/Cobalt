@@ -238,6 +238,10 @@ pub struct Dress {
     items: bool,
     /// Its width and its height are kept for when what is in it is left out.
     pub remembers: [bool; 2],
+    /// That is also so while nobody can see it.
+    pub is_lazy: bool,
+    /// Its size does not go by what is in it.
+    pub is_sized: bool,
     /// What is in it is left out, unless a script asks where it is.
     pub skips: bool,
     /// The place in the page is not kept by where this is.
@@ -577,10 +581,8 @@ fn language(vm: &mut Vm, k: Key) -> Option<(&'static str, Rc<str>)> {
 }
 /// Keeps what others have to know of an element with these looks.
 fn note(p: &mut Page, k: Key, d: &Dress) {
-    if d.remembers != [false; 2] {
-        super::remembered::watch(p, k.0);
-    }
     if k.1 == 0 {
+        super::remembered::note(p, k.0, d);
         super::unseen::note(p, k.0, d.skips);
     }
 }
@@ -615,6 +617,8 @@ fn make(
         shows: Shows::Box,
         items: false,
         remembers: [false; 2],
+        is_lazy: false,
+        is_sized: false,
         skips: false,
         no_anchor: false,
         visible: up.is_none_or(|u| u.visible),
@@ -796,6 +800,7 @@ fn make(
                 let t = c.text(name);
                 s.skips_contents = &*t == "hidden";
                 skips = s.skips_contents;
+                d.is_lazy = &*t == "auto" && k.1 == 0;
                 if &*t != "visible" {
                     (s.holds, s.holds_fixed, s.apart) = (true, true, true);
                     (display, cuts) = (true, true);
@@ -1372,7 +1377,10 @@ fn make(
     s.skips_contents &= skippable && !s.unseen;
     if skips {
         s.ignores_contents = [true; 2];
-        let last = super::remembered::size(page(c.vm), k.0);
+    }
+    d.is_sized = s.ignores_contents != [false; 2];
+    if skips || (d.is_lazy && d.is_sized && super::remembered::is_away(page(c.vm), k.0)) {
+        let last = super::remembered::size(page(c.vm), k.0, s.mode.vertical);
         for i in (0..2).filter(|i| d.remembers[*i]) {
             s.instead[i] = last[i].unwrap_or(s.instead[i]);
         }

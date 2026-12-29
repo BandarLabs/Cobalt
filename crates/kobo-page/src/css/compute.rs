@@ -479,6 +479,15 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 (keeps || &*sibling(vm, k, "aspect-ratio") != "auto") && cascade::is_shown(vm, k.0);
             return if keeps { "auto" } else { "0px" }.into();
         }
+        // What may be left out while nobody sees it keeps the size it had.
+        "contain-intrinsic-width"
+        | "contain-intrinsic-height"
+        | "contain-intrinsic-block-size"
+        | "contain-intrinsic-inline-size"
+            if !t.starts_with("auto") && &*sibling(vm, k, "content-visibility") == "auto" =>
+        {
+            return format!("auto {}", in_range(p, resolve_math(t, &b.env)));
+        }
         // The short words for them all.
         "contain" => {
             return match t {
