@@ -178,3 +178,8 @@ fn styles_tell_timelines_and_ranges_in_their_shortest_form() {
          --a, --b x|--a y 1px|"
     );
 }
+#[test]
+fn room_that_a_box_keeps_free_can_be_said_as_a_sum() {
+    let mut p = page_with("#s { font-size: 10px; scroll-padding-top: calc(10% + 1em) }");
+    assert_eq!(say(&mut p, "b.scrollIntoView(); s.scrollTop"), "180");
+}

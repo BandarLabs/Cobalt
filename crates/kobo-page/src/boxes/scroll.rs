@@ -445,7 +445,10 @@ pub fn length(vm: &mut Vm, n: NodeId, name: &str, all: f64) -> f64 {
     let number = |t: &str| t.trim().parse::<f64>().ok();
     match v.strip_suffix('%') {
         Some(share) => number(share).map_or(0.0, |x| x / 100.0 * all),
-        None => v.strip_suffix("px").and_then(number).unwrap_or(0.0),
+        None => match v.strip_suffix("px").and_then(number) {
+            Some(px) => px,
+            None => crate::timelines::length_of(&v, all).unwrap_or(0.0),
+        },
     }
 }
 /// How much of what is in a pane is seen at once.
