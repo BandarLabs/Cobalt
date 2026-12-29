@@ -1,8 +1,8 @@
 //! Which address a request says it comes from.
 
-use crate::page::page;
+use crate::page::{page, Page};
 use crate::url::Url;
-use kobo_dom::{local_name, Text};
+use kobo_dom::{local_name, LocalName, NodeId, Text};
 use kobo_js::Vm;
 
 pub const NAMES: &[&str] = &[
@@ -22,52 +22,77 @@ pub fn known(s: &str) -> Option<&'static str> {
     NAMES.iter().copied().find(|n| s.eq_ignore_ascii_case(n))
 }
 /// The last policy in a `Referrer-Policy` header that is known here.
-pub fn of_header(value: &str) -> Option<&'static str> {
+fn of_header(value: &str) -> Option<&'static str> {
     value
         .split(',')
         .filter_map(|p| known(p.trim()))
         .filter(|p| !p.is_empty())
         .last()
 }
-/// The policy of the page itself: the server's, or that of the last
-/// `<meta name=referrer>`.
-pub fn of_page(vm: &mut Vm) -> &'static str {
-    in_page(page(vm))
-}
-pub fn in_page(p: &crate::page::Page) -> &'static str {
-    let mut policy = p
-        .options
-        .headers
-        .iter()
-        .filter(|h| h.0.eq_ignore_ascii_case("referrer-policy"))
-        .filter_map(|h| of_header(&h.1))
-        .last()
-        .unwrap_or("");
-    let Some(head) = p.dom.root_child(p.doc(), &local_name!("head")) else {
-        return policy;
-    };
-    for n in p.dom.descendants(head) {
-        if !p.dom.is_html(n, &local_name!("meta")) {
-            continue;
+/// What the headers of an answer say, if they say anything. They are one list,
+/// and one with something in it that cannot be a name is none at all.
+pub fn of_answer(headers: &[(String, String)]) -> Option<&'static str> {
+    let ours = headers.iter();
+    let ours = ours.filter(|h| h.0.eq_ignore_ascii_case("referrer-policy"));
+    let mut last = None;
+    for (_, value) in ours {
+        let is_name = |b: u8| b.is_ascii_alphabetic() || b == b'-';
+        if !value.split(',').all(|p| p.trim().bytes().all(is_name)) {
+            return None;
         }
-        let name = p.dom.attr(n, &local_name!("name")).map(Text::to_str);
-        if !name.is_some_and(|n| n.eq_ignore_ascii_case("referrer")) {
-            continue;
-        }
-        let content = p.dom.attr(n, &local_name!("content")).map(Text::to_str);
-        let content = content.unwrap_or_default().to_ascii_lowercase();
-        let own = match &*content {
-            "never" => "no-referrer",
-            "default" => USUAL,
-            "always" => "unsafe-url",
-            "origin-when-crossorigin" => "origin-when-cross-origin",
-            c => known(c).unwrap_or(""),
-        };
-        if !own.is_empty() {
-            policy = own;
-        }
+        last = of_header(value).or(last);
     }
-    policy
+    last
+}
+/// Whether a server is not told by a policy where something comes from that it
+/// is sent. `from` is the origin and whether that is a safe one.
+pub fn hides_origin(policy: &str, (from, is_safe): (&str, bool), to: &Url) -> bool {
+    match policy {
+        "no-referrer" => true,
+        "same-origin" => to.origin() != from,
+        "origin" | "origin-when-cross-origin" | "unsafe-url" => false,
+        _ => is_safe && !super::load::is_trustworthy(to),
+    }
+}
+/// The policy of the running window's page.
+pub fn of_page(vm: &mut Vm) -> &'static str {
+    let p = page(vm);
+    p.document.map_or("", |doc| of_doc(p, doc))
+}
+/// The policy of a document: what its server says, or the last
+/// `<meta name=referrer>`. Empty when nobody says anything.
+pub fn of_doc(p: &Page, doc: NodeId) -> &'static str {
+    crate::csp::told_policy(p, doc)
+}
+/// What an element says for the one address that it names.
+pub fn of_element(p: &Page, n: NodeId) -> &'static str {
+    let own = p.dom.attr(n, &LocalName::from("referrerpolicy"));
+    own.and_then(|own| crate::reflect::REFERRER.say(Some(own)))
+        .unwrap_or("")
+}
+/// A `<meta>` came into the page, or says something else now.
+pub fn meta(vm: &mut Vm, n: NodeId) {
+    let p = page(vm);
+    let name = p.dom.attr(n, &local_name!("name"));
+    if !name.is_some_and(|t| t.eq_ignore_case("referrer")) {
+        return;
+    }
+    let doc = p.dom.node(n).doc;
+    if p.dom.root(n) != doc {
+        return;
+    }
+    let content = p.dom.attr(n, &local_name!("content")).map(Text::to_str);
+    let content = content.unwrap_or_default().to_ascii_lowercase();
+    let own = match &*content {
+        "never" => "no-referrer",
+        "default" => USUAL,
+        "always" => "unsafe-url",
+        "origin-when-crossorigin" => "origin-when-cross-origin",
+        c => known(c).unwrap_or(""),
+    };
+    if !own.is_empty() {
+        crate::csp::set_told_policy(p, doc, own);
+    }
 }
 fn is_safe(u: &Url) -> bool {
     super::load::is_trustworthy(u)

@@ -58,6 +58,8 @@ pub struct Sheets {
     /// Links whose `disabled` was taken away, which turns even an alternate
     /// sheet on.
     enabled: std::collections::HashSet<NodeId>,
+    /// The `style` that the page's rules refused last, with its text.
+    refused: Option<(NodeId, String)>,
     pub adopted: HashMap<NodeId, Obj>,
     groups: HashMap<NodeId, Rc<Group>>,
     loading: HashMap<u64, Load>,
@@ -102,6 +104,7 @@ impl Part for Sheets {
         self.adopted.retain(|n, _| !gone(*n));
         self.adopted_in.retain(|n, _| !gone(*n));
         self.enabled.retain(|n| !gone(*n));
+        self.refused = self.refused.take().filter(|r| !gone(r.0));
         self.groups.retain(|n, _| !gone(*n));
         self.preferred.retain(|n, _| !gone(*n));
     }
@@ -363,7 +366,12 @@ pub fn style(vm: &mut Vm, n: NodeId) -> Res<()> {
         }
     }
     drop_sheet(vm, n);
+    let refused = sheets(vm).refused.take();
+    if refused.is_some_and(|r| r.0 == n && r.1 == text) {
+        return Ok(());
+    }
     if !crate::csp::may_run(vm, Some(n), crate::csp::What::Style, &text) {
+        sheets(vm).refused = Some((n, text));
         let v = crate::page::wrap(vm, n);
         crate::task::queue(vm, |vm, v| tell(vm, v, "error"), v);
         return Ok(());
@@ -505,26 +513,34 @@ fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
         let above = s.owner_rule.borrow().upgrade();
         at = above.and_then(|r| r.home());
     }
-    let request = request(vm, &url, false);
+    let mut request = request(&url, None);
+    request.told = sheet.href.as_ref().map_or("", |_| &*sheet.base).into();
     start(vm, g, Whose::Import(r), request);
 }
-/// What is asked for a sheet. `across` means that another site has to agree.
-pub fn request(vm: &mut Vm, url: &str, across: bool) -> Request {
+/// What is asked for a sheet. `across` is what `crossorigin` says, if it is
+/// there: another site has to agree then.
+pub fn request(url: &str, across: Option<&str>) -> Request {
     let mut request = Request::get(url);
     request.initiator = "link";
-    if across {
-        crate::script::ask_across(vm, &mut request);
+    request.dest = "style";
+    if let Some(how) = across {
+        request.across(how);
     }
     let accept = "text/css,*/*;q=0.1";
     request.headers.push(("Accept".into(), accept.into()));
     request
 }
+/// What a page may ask for ahead of its use, but for what scripts fetch.
+const PRELOADED: [&str; 5] = ["font", "image", "script", "style", "track"];
 fn start(vm: &mut Vm, g: &Rc<Group>, whose: Whose, mut request: Request) {
     g.left.set(g.left.get() + 1);
     if matches!(whose, Whose::Ahead { is_sheet: false }) {
         if let Some(accept) = request.headers.last_mut() {
             accept.1 = "*/*".into();
         }
+        let wanted = attr(vm, g.owner, "as").unwrap_or_default();
+        let known = PRELOADED.iter().find(|w| w.eq_ignore_ascii_case(&wanted));
+        request.dest = known.copied().unwrap_or("");
     }
     if g.blocks.get() {
         request.rank = Rank::First;
@@ -669,8 +685,9 @@ pub fn link(vm: &mut Vm, n: NodeId) -> Res<()> {
         page(vm).scripts.sheets -= 1;
         crate::reader::hold_load(vm, true);
     }
-    let across = attr(vm, n, "crossorigin").is_some();
-    let mut request = request(vm, &url, across);
+    let across = attr(vm, n, "crossorigin");
+    let mut request = request(&url, across.as_deref());
+    request.policy = crate::fetch::policy::of_element(page(vm), n);
     if !applies(vm, &blank) {
         request.rank = Rank::Later;
     }
@@ -779,10 +796,8 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
         failed = !crate::csp::may_go_on(vm, Some(n), what, (&l.head.url, &l.url));
     }
     if let Whose::Ahead { is_sheet } = l.whose {
-        let closed =
-            attr(vm, n, "crossorigin").is_some() && !crate::script::may_read(vm, &l.url, &l.head);
-        l.group.failed.set(failed || closed);
-        if is_sheet && !failed && !closed {
+        l.group.failed.set(failed);
+        if is_sheet && !failed {
             sheets(vm).ahead.insert(l.url, (l.head, l.body));
         }
         return end_of_one(vm, &l.group);
@@ -846,12 +861,7 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     }
     let mut closed = !same;
     if matches!(l.whose, Whose::Link) {
-        if attr(vm, n, "crossorigin").is_some() {
-            if !crate::script::may_read(vm, &l.url, &l.head) {
-                return None;
-            }
-            closed = false;
-        }
+        closed &= attr(vm, n, "crossorigin").is_none();
         let integrity = attr(vm, n, "integrity").unwrap_or_default();
         if !integrity.is_empty() && (closed || !crate::fetch::sha::matches(&l.body, &integrity)) {
             return None;

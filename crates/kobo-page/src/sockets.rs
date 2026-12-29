@@ -264,9 +264,9 @@ fn connect(vm: &mut Vm, v: Value) -> Res<()> {
     let id = s.id;
     let url = s.url.clone();
     let origin = crate::handler::page_origin(vm);
-    // A page that nobody can have changed on its way does not talk to a server
-    // that way.
-    let is_open_to_all = origin.starts_with("https:") && !crate::fetch::load::is_trustworthy(&url);
+    let r = vm.realm();
+    let url = crate::safe::instead(page(vm), r, &url, false).unwrap_or(url);
+    let is_open_to_all = crate::safe::refuses(page(vm), r, &url);
     let is_bad = url
         .port
         .is_some_and(|p| crate::fetch::load::BAD_PORTS.contains(&p));
@@ -274,7 +274,6 @@ fn connect(vm: &mut Vm, v: Value) -> Res<()> {
     if !shell(vm).sockets() || is_open_to_all || is_bad || !is_ours {
         return lose(vm, o);
     }
-    let r = vm.realm();
     let front = crate::asker::front(page(vm), r);
     let s = of::<WebSocket>(vm, o);
     s.asked = true;

@@ -3,8 +3,10 @@
 //! takes no other.
 
 use crate::cookies::{Owner, Step};
-use crate::net::Request;
+use crate::csp::{what_for, Ways};
+use crate::net::{Mode, Request};
 use crate::page::Page;
+use crate::url::Url;
 use crate::windows::{realm_around, Origin, MAIN};
 use kobo_dom::NodeId;
 use kobo_js::RealmId;
@@ -12,9 +14,11 @@ use kobo_js::RealmId;
 /// A request that says who asks.
 pub struct Signed(Request);
 impl Signed {
-    /// It goes without cookies, whoever asks.
-    pub fn give_nothing(&mut self) {
+    /// Which of the pages here asks is not known. So it goes without cookies,
+    /// and what others lend to some pages only is not held against the wrong one.
+    pub fn is_for_somebody(&mut self) {
         self.0.front.clear();
+        self.0.is_for_somebody = true;
     }
     pub fn into_request(self) -> Request {
         self.0
@@ -29,26 +33,36 @@ pub fn origin(p: &Page, r: RealmId) -> String {
         _ => String::new(),
     }
 }
+/// The next window out from one: the one its frame stands in, or whoever has
+/// made it when it is a worker. `None` for a page in front, and an error for a
+/// window whose frame has gone.
+fn outside(p: &Page, r: RealmId) -> Result<Option<RealmId>, ()> {
+    if let Some(maker) = crate::workers::maker_of(p, r) {
+        return Ok(Some(maker));
+    }
+    match crate::frame::frame_at(p, r) {
+        _ if r == MAIN => Ok(None),
+        Some(n) if crate::frame::popup::of(p, n).is_some() => Ok(None),
+        Some(n) => Ok(Some(realm_around(p, n))),
+        None => Err(()),
+    }
+}
+/// As deep as frames can be, and a worker in each of them.
+const DEEPEST: usize = 64;
+/// A window and all around it, as far as they are still there.
+pub fn realms_around(p: &Page, r: RealmId) -> Vec<RealmId> {
+    let mut all = vec![r];
+    while let (Ok(Some(next)), true) = (outside(p, all[all.len() - 1]), all.len() < DEEPEST) {
+        all.push(next);
+    }
+    all
+}
 /// The origins of a window and of all around it, up to the page in front.
 /// `None` for a window whose frame has gone.
 fn around(p: &Page, r: RealmId) -> Option<Vec<String>> {
-    let mut r = r;
-    let mut all = Vec::new();
-    // As deep as frames can be, and a worker in each of them.
-    for _ in 0..64 {
-        all.push(origin(p, r));
-        if let Some(maker) = crate::workers::maker_of(p, r) {
-            r = maker;
-            continue;
-        }
-        r = match crate::frame::frame_at(p, r) {
-            _ if r == MAIN => return Some(all),
-            Some(n) if crate::frame::popup::of(p, n).is_some() => return Some(all),
-            Some(n) => realm_around(p, n),
-            None => return None,
-        };
-    }
-    None
+    let all = realms_around(p, r);
+    let is_whole = outside(p, *all.last()?) == Ok(None);
+    is_whole.then(|| all.into_iter().map(|r| origin(p, r)).collect())
 }
 /// The origin of the page in front of a window. Empty when something from
 /// another site is in between, or is the window itself: what is asked for there
@@ -98,50 +112,76 @@ impl Page {
     pub fn sign_for(&self, r: RealmId, mut request: Request) -> Signed {
         request.front = front(self, r);
         request.from = origin(self, r);
+        self.make_safe(r, &mut request);
+        if let Some(doc) = self.doc_of(r) {
+            let ways = Ways::of(self, doc, what_for(request.dest));
+            request.ways = std::mem::take(&mut request.ways).and(ways);
+        }
         self.tell_from(r, &mut request);
+        request.introduce();
         Signed(request)
     }
-    /// Says which page a picture, a script or a sheet is for. Servers that
-    /// lend theirs to some pages only give nothing without it. What scripts
-    /// fetch by themselves says it, or not, in its own way.
-    fn tell_from(&self, r: RealmId, request: &mut Request) {
-        let is_part = matches!(
-            request.initiator,
-            "img" | "css" | "script" | "link" | "track"
-        );
-        if !is_part || r != self.realm || crate::workers::maker_of(self, r).is_some() {
-            return;
-        }
-        let Some(to) = crate::url::Url::parse(&request.url, None) else {
+    /// Sees to it that a safe page asks nobody over an open line; see
+    /// [`crate::safe`].
+    fn make_safe(&self, r: RealmId, request: &mut Request) {
+        let Some(url) = Url::parse(&request.url, None) else {
             return;
         };
-        let policy = match request.policy {
-            "" => crate::fetch::policy::in_page(self),
-            own => own,
-        };
-        let own = crate::windows::address_in(self);
-        if let Some(from) = crate::fetch::policy::referrer(policy, &own, &to) {
-            request.headers.push(("Referer".into(), from));
+        let is_shown = matches!(request.dest, "image" | "audio" | "video") && !request.is_choice;
+        // Whoever is asked over a safe line may still send it on to an open one.
+        request.is_safe = crate::safe::is_around(self, r);
+        request.is_made_safe = crate::safe::is_made(self, r, &url, is_shown);
+        if request.is_made_safe {
+            request.watch_the_way();
         }
+        if let Some(safe) = crate::safe::instead(self, r, &url, is_shown) {
+            request.url = safe.href();
+        } else if crate::safe::refuses(self, r, &url) {
+            request.is_refused = true;
+        }
+    }
+    /// Says which page something is for. Servers that lend theirs to some pages
+    /// only give nothing without it. What scripts fetch by themselves says it,
+    /// or not, in its own way.
+    pub fn tell_from(&self, r: RealmId, request: &mut Request) {
+        if request.is_own_affair || !request.url.starts_with("http") {
+            return;
+        }
+        let (Some(to), Some(doc)) = (Url::parse(&request.url, None), self.doc_of(r)) else {
+            return;
+        };
+        if request.policy.is_empty() {
+            request.policy = crate::fetch::policy::of_doc(self, doc);
+        }
+        if request.told.is_empty() {
+            request.told = crate::windows::spoken_of(self, doc);
+        }
+        request.say_from(&to);
     }
     /// Signs a request for the page in a frame, or in a window of its own,
     /// where the window `from` sends it.
     pub fn sign_step(&self, n: NodeId, from: RealmId, mut request: Request) -> Signed {
         let own = crate::frame::popup::of(self, n).is_some();
         request.step = if own { Step::Page } else { Step::Frame };
+        request.mode = Mode::Navigate;
+        request.dest = match self.dom.element(n).map(|e| &*e.name.local) {
+            _ if own => "document",
+            Some("frame") => "frame",
+            Some("object") => "object",
+            Some("embed") => "embed",
+            _ => "iframe",
+        };
         request.front = match own {
             true => String::new(),
             false => front(self, realm_around(self, n)),
         };
         request.from = origin(self, from);
-        if request.method == "POST" {
-            // Servers know by it a form that another site has made up.
-            let from = match &*request.from {
-                "" => "null",
-                from => from,
-            };
-            request.headers.push(("Origin".into(), from.into()));
+        if !own {
+            self.make_safe(realm_around(self, n), &mut request);
+            let doc = self.dom.node(n).doc;
+            request.ways = Ways::of(self, doc, what_for(request.dest));
         }
+        request.introduce();
         Signed(request)
     }
 }
@@ -401,5 +441,16 @@ mod tests {
         jar.set("http://b.test/", "a=1; SameSite=Strict", false);
         jar.set("http://b.test/", "b=1", false);
         assert_eq!(jar.for_request(&to.url, &to.why()), "b=1");
+    }
+    #[test]
+    fn a_safe_page_asks_for_its_pictures_over_a_safe_line_and_for_nothing_else_over_an_open_one() {
+        let web = Web::default();
+        let asked = web.asked.clone();
+        let mut p = LivePage::new("https://www.a.test/", Options::default(), Box::new(web));
+        p.read("<img src=http://b.test/a.png><script src=http://b.test/b.js></script>");
+        p.end();
+        p.run(Duration::from_secs(5));
+        let all: Vec<String> = asked.borrow().iter().map(|r| r.url.clone()).collect();
+        assert_eq!(all, ["https://b.test/a.png"]);
     }
 }

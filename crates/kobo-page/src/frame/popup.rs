@@ -230,9 +230,9 @@ pub fn open(
     });
     let p = page(vm);
     let origin = p.origin_of(from)?.clone();
-    let rules = match own.and_then(|n| frame(p, n)) {
-        Some(f) if !f.rules.escapes => f.rules,
-        _ => Rules::FREE,
+    let rules = match super::rules_of(p, own) {
+        rules if rules.escapes => Rules::FREE,
+        rules => rules,
     };
     let mut place = features.place(p);
     if shown {

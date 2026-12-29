@@ -796,7 +796,7 @@ pub fn navigate(vm: &mut Vm, url: &str, replace: bool, from: RealmId) -> Res<()>
         if url.starts_with("javascript:") && !may_look(p, from, MAIN) {
             return Ok(());
         }
-        return follow(vm, to, None);
+        return follow_by(vm, to, None, from);
     }
     // A window that is no longer shown goes nowhere.
     if let Some(n) = who(vm) {
@@ -810,7 +810,13 @@ pub fn navigate(vm: &mut Vm, url: &str, replace: bool, from: RealmId) -> Res<()>
 /// Sends the page to where a script, a link or a form says: within it when only
 /// what follows the `#` is different, and out of it otherwise.
 /// `source` is the link or form, where it was one.
-pub fn follow(vm: &mut Vm, mut nav: Navigation, source: Option<NodeId>) -> Res<()> {
+pub fn follow(vm: &mut Vm, nav: Navigation, source: Option<NodeId>) -> Res<()> {
+    let own = vm.realm();
+    follow_by(vm, nav, source, own)
+}
+/// The same for the script of another window.
+pub fn follow_by(vm: &mut Vm, mut nav: Navigation, source: Option<NodeId>, by: RealmId) -> Res<()> {
+    crate::safe::lead(page(vm), by, source, &mut nav.url);
     let Some(to) = Url::parse(&nav.url, None) else {
         return Ok(());
     };
@@ -827,12 +833,18 @@ pub fn follow(vm: &mut Vm, mut nav: Navigation, source: Option<NodeId>) -> Res<(
         return Ok(());
     }
     if to.scheme == "javascript" {
-        let v = vm.new_str(&to.href());
-        let run = |vm: &mut Vm, v: Value| {
-            let address = vm.to_text(v)?;
-            run_address(vm, &address).map(|_| ())
+        let Some(address) = vm.in_realm(by, |vm| admit(vm, &to.href(), source))? else {
+            return Ok(());
         };
-        crate::task::queue(vm, run, v);
+        let address = vm.new_str(&address);
+        let job = vm.new_array(vec![address, Value::from_u32(by.into())]);
+        let run = |vm: &mut Vm, job: Value| {
+            let v = vm.collect(job)?;
+            let address = vm.to_text(v[0])?;
+            let by = v[1].as_num().map_or(MAIN, |by| by as RealmId);
+            run_address(vm, &address, by).map(|_| ())
+        };
+        crate::task::queue(vm, run, job.into());
         return Ok(());
     }
     let here = crate::handler::page_url(vm);
@@ -893,15 +905,30 @@ pub fn to_fragment(vm: &mut Vm, new: &str, replace: bool, source: Option<NodeId>
     arrived(vm, &here, new, None)?;
     show_fragment(vm, new)
 }
-/// Runs the script in a `javascript:` address. When it gives a text, that is
-/// meant to be shown.
-pub fn run_address(vm: &mut Vm, address: &str) -> Res<Option<String>> {
+/// A `javascript:` address that the running window wants to send somebody to,
+/// if the rules of its page allow it. `link` is the element that does it.
+pub fn admit(vm: &mut Vm, address: &str, link: Option<NodeId>) -> Res<Option<String>> {
+    let Some(address) = crate::trusted::comply_address(vm, address)? else {
+        return Ok(None);
+    };
+    let is_good = crate::csp::may_run(vm, link, crate::csp::What::Address, &address);
+    Ok(is_good.then_some(address))
+}
+/// Runs the script in a `javascript:` address, which the window `by` has sent
+/// this one to and asked about. When it gives a text, that is meant to be shown.
+pub fn run_address(vm: &mut Vm, address: &str, by: RealmId) -> Res<Option<String>> {
+    let (own, other) = (page(vm).document, page(vm).doc_of(by));
+    // The rules here hold too, where they are others.
+    let is_known = match (own, other) {
+        (Some(own), Some(other)) => crate::csp::is_same(vm, own, other),
+        _ => false,
+    };
+    if !is_known && !crate::csp::may_run(vm, None, crate::csp::What::Address, address) {
+        return Ok(None);
+    }
     let code = address.split_once(':').map_or("", |x| x.1);
     let code = crate::url::percent_decode(code.as_bytes());
     let code = String::from_utf8_lossy(&code).into_owned();
-    if !crate::csp::may_run(vm, None, crate::csp::What::Handler, &code) {
-        return Ok(None);
-    }
     let url = crate::handler::page_url(vm);
     let given = match vm.eval_script(&code, &url) {
         Err(t) if t.is_stopped() => return Err(t),
@@ -1274,11 +1301,15 @@ pub static WORKER_NAVIGATOR: Interface = Interface {
     ],
     ..INTERFACE
 };
-fn this_navigator(vm: &mut Vm, c: &Call) -> Res<()> {
-    let i = match crate::workers::is_worker(vm) {
+/// The kind of `navigator` that whoever runs now has.
+pub fn navigator(vm: &mut Vm) -> &'static Interface {
+    match crate::workers::is_worker(vm) {
         true => &WORKER_NAVIGATOR,
         false => &NAVIGATOR,
-    };
+    }
+}
+pub fn this_navigator(vm: &mut Vm, c: &Call) -> Res<()> {
+    let i = navigator(vm);
     idl::this_single(vm, c, i)
 }
 

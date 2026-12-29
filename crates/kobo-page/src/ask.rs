@@ -6,7 +6,7 @@
 
 use crate::cookies::{Step, Why};
 use crate::frame::Goal;
-use crate::net::{Rank, Request};
+use crate::net::{Mode, Rank, Request};
 use crate::page::{page, Page, Part};
 use crate::windows::MAIN;
 use kobo_dom::NodeId;
@@ -33,6 +33,9 @@ pub struct Navigation {
     pub download: Option<String>,
     /// The new page may be told where the reader came from.
     pub referrer: bool,
+    /// How much of that, by the element that leads there. Empty when it goes by
+    /// what the page says.
+    pub policy: &'static str,
     /// A new window for it is not to know which one it was opened from.
     pub alone: bool,
     /// The origin that wants it. Empty when it is like no other.
@@ -69,6 +72,8 @@ impl Navigation {
             from: self.from.clone(),
             step: Step::Page,
             rank: Rank::First,
+            dest: "document",
+            mode: Mode::Navigate,
             ..Request::get(&self.url)
         }
     }
@@ -233,12 +238,12 @@ pub fn ask(vm: &mut Vm, mut what: Ask) {
         take_along(vm, to);
     }
     let what = match what {
-        // Such an address is a script for a page that is there, and no page.
-        Ask::Go(to) if to.url.starts_with("javascript:") => return,
         Ask::Go(to) => match crate::frame::goal(page(vm), MAIN, &to.target) {
             Goal::Frame(n) if to.download.is_none() => {
                 return crate::frame::go(vm, n, to, Some(MAIN))
             }
+            // Such an address is a script for a page that is there, and no page.
+            _ if to.url.starts_with("javascript:") => return,
             _ => Ask::Go(to),
         },
         other => other,

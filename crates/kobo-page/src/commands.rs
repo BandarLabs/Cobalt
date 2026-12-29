@@ -245,6 +245,9 @@ fn exec(vm: &mut Vm, c: &Call) -> Res<Value> {
     let v = c.arg(vm, 2);
     let value = if v.is_undefined() {
         Text::new()
+    } else if k.is_some_and(|k| k.0 == "inserthtml") {
+        let html = crate::trusted::Markup::read(vm, v)?;
+        crate::trusted::comply_text(vm, c.this, html, "Document execCommand")?
     } else {
         text(vm, v)?
     };

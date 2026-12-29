@@ -597,7 +597,13 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (n, m, name) = entry(vm, c)?;
-    let v = c.arg(vm, 0);
+    let mut v = c.arg(vm, 0);
+    if matches!(&**name, "src" | "srcdoc") {
+        // Scripts and pages come from there.
+        let text = crate::trusted::comply_attribute(vm, n, (&ns!(), name), v)?;
+        v = conv::value(vm, &text);
+        vm.root(v);
+    }
     let int = |x: f64| Text::from(number::to_text(x));
     let new = match m.2 {
         As::Text | As::TextBy(_) => Some(conv::text(vm, v)?),

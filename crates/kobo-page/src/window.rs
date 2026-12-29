@@ -293,6 +293,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         from: crate::asker::origin(page(vm), from),
         ..Navigation::get(url)
     };
+    crate::safe::lead(page(vm), from, None, &mut nav.url);
     let alone = features.is_alone();
     // A program that shows windows has nothing but the reader's own wish to go
     // by: a page that opens one by itself wants to show something nobody asked
@@ -318,7 +319,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         Goal::Page | Goal::Frame(_) if empty => {}
         Goal::Page if !frame::may_send(page(vm), from, None) => {}
         Goal::Other if !frame::may_open(page(vm), from) => {}
-        Goal::Page => vm.in_realm(MAIN, |vm| crate::location::follow(vm, nav, None))?,
+        Goal::Page => vm.in_realm(MAIN, |vm| crate::location::follow_by(vm, nav, None, from))?,
         Goal::Frame(n) => frame::sent(vm, n, nav, from),
         // Where another window opens, if at all, is not for this page to know.
         Goal::Other => {

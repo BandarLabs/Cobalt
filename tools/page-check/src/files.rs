@@ -10,11 +10,12 @@ use kobo_page::net::{Arrival, Head, Net, Request};
 use kobo_page::url::Url;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const ORIGIN: &str = "http://web-platform.test:8000";
 /// Where tests are that have to be on a safe address. What is asked for there
@@ -57,7 +58,8 @@ struct Pipe {
     /// Seconds before the answer.
     delay: f64,
     status: Option<u16>,
-    headers: Vec<(String, String)>,
+    /// The last says that one stands beside others of its name.
+    headers: Vec<(String, String, bool)>,
 }
 /// `None` when it asks for something only the real server does.
 fn pipe(query: &str) -> Option<Pipe> {
@@ -81,7 +83,11 @@ fn pipe(query: &str) -> Option<Pipe> {
             "status" => all.status = Some(args.parse().ok()?),
             "header" => {
                 let (k, v) = args.split_once(',')?;
-                all.headers.push((k.trim().into(), v.trim().into()));
+                let words = [",True", ",true", ",1"];
+                let more = words.iter().find_map(|w| v.trim().strip_suffix(w));
+                let value = more.unwrap_or(v).trim();
+                all.headers
+                    .push((k.trim().into(), value.into(), more.is_some()));
             }
             _ => return None,
         }
@@ -136,7 +142,7 @@ impl Files {
         self.clock.next.set(self.late.first().map(|x| x.0));
     }
     /// The body of a file with its headers, or a page made for a script.
-    pub fn get(&self, path: &str, query: &str) -> Option<(Vec<u8>, Heads)> {
+    pub fn get(&self, origin: &str, path: &str, query: &str) -> Option<(Vec<u8>, Heads)> {
         let kind = |t: &str| vec![("Content-Type".to_string(), t.to_string())];
         if path == "/resources/testharnessreport.js" {
             return Some((REPORT.into(), kind("text/javascript")));
@@ -156,7 +162,16 @@ impl Files {
             } else {
                 "text/html;charset=utf-8"
             });
-            return Some((page.into(), kind));
+            // A page that is made around a script has the headers of that script.
+            let script = [".any", ".window", ".worker"].iter().find_map(|kind| {
+                let (base, _) = path.rsplit_once(&format!("{kind}."))?;
+                Some(self.file(&format!("{base}{kind}.js")))
+            });
+            let headers = match script {
+                Some(js) => self.own_headers(&js, kind, (origin, path, query)),
+                None => kind,
+            };
+            return Some((page.into(), headers));
         }
         let file = self.file(path);
         let mut body = std::fs::read(&file).ok()?;
@@ -176,32 +191,42 @@ impl Files {
             "txt" => "text/plain",
             _ => "application/octet-stream",
         });
-        let mut own = file.clone().into_os_string();
-        own.push(".headers");
-        let sub_headers = {
-            let mut s = file.clone().into_os_string();
-            s.push(".sub.headers");
-            s
-        };
-        for f in [own, sub_headers] {
-            let is_filled_in = f.to_string_lossy().ends_with(".sub.headers");
-            if let Ok(mut text) = std::fs::read_to_string(f) {
-                if is_filled_in {
-                    text = substitute(&text, path, query);
-                }
-                for line in text.lines() {
-                    if let Some((k, v)) = line.split_once(':') {
-                        let is_cookie = k.trim().eq_ignore_ascii_case("set-cookie");
-                        headers.retain(|h| is_cookie || !h.0.eq_ignore_ascii_case(k.trim()));
-                        headers.push((k.trim().into(), v.trim().into()));
-                    }
-                }
-            }
-        }
+        headers = self.own_headers(&file, headers, (origin, path, query));
         if name.contains(".sub.") || query.contains("pipe=sub") {
-            body = substitute(&String::from_utf8_lossy(&body), path, query).into();
+            let text = String::from_utf8_lossy(&body);
+            body = substitute(&text, origin, path, query).into();
+        }
+        let mut packed = headers.iter();
+        if let Some(h) = packed.find(|h| h.0.eq_ignore_ascii_case("content-encoding")) {
+            body = remote::unpack(&h.1, &body).unwrap_or(body);
         }
         Some((body, headers))
+    }
+    /// The headers that are written down for a file, with those of `usual` that
+    /// it does not name itself. One that is written twice is sent twice.
+    fn own_headers(
+        &self,
+        file: &Path,
+        usual: Heads,
+        (o, path, query): (&str, &str, &str),
+    ) -> Heads {
+        let mut own = Heads::new();
+        for end in [".headers", ".sub.headers"] {
+            let mut name = file.as_os_str().to_owned();
+            name.push(end);
+            let Ok(mut text) = std::fs::read_to_string(name) else {
+                continue;
+            };
+            if end == ".sub.headers" {
+                text = substitute(&text, o, path, query);
+            }
+            let lines = text.lines().filter_map(|l| l.split_once(':'));
+            own.extend(lines.map(|(k, v)| (k.trim().into(), v.trim().into())));
+        }
+        let is_named = |k: &str| own.iter().any(|h| h.0.eq_ignore_ascii_case(k));
+        let mut all: Heads = usual.into_iter().filter(|h| !is_named(&h.0)).collect();
+        all.append(&mut own);
+        all
     }
     /// What the suite's server makes around a test that is only a script: a
     /// page, or a script for a worker. The second says which.
@@ -324,8 +349,8 @@ impl Files {
     fn answer(&self, r: &Request) -> Result<(Head, Vec<u8>), String> {
         let after = r.url.split_once("://").ok_or("not an address")?.1;
         let (host, path) = after.split_at(after.find('/').unwrap_or(after.len()));
-        if !host.contains("web-platform.test") || host.starts_with("nonexistent.") {
-            return Err("no such host".into());
+        if !is_there(&r.url) {
+            return Err("nobody is there".into());
         }
         let path = path.split('#').next().unwrap_or("/");
         let (path, query) = path.split_at(path.find('?').unwrap_or(path.len()));
@@ -355,7 +380,11 @@ impl Files {
             };
             return Ok((head, body));
         }
-        let found = self.get(path, query);
+        let found = self.get(
+            &r.url[..r.url.len() - after.len() + host.len()],
+            path,
+            query,
+        );
         let (mut status, reason) = if found.is_some() {
             (200, "OK")
         } else {
@@ -371,8 +400,8 @@ impl Files {
         }
         let pipe = pipe(query).unwrap_or_default();
         status = pipe.status.unwrap_or(status);
-        for (k, v) in pipe.headers {
-            headers.retain(|h| !h.0.eq_ignore_ascii_case(&k));
+        for (k, v, is_more) in pipe.headers {
+            headers.retain(|h| is_more || !h.0.eq_ignore_ascii_case(&k));
             headers.push((k, v));
         }
         let head = Head {
@@ -385,6 +414,18 @@ impl Files {
     }
 }
 
+/// Whether the test server is at an address: its name, and a port that speaks
+/// the way the address says.
+fn is_there(url: &str) -> bool {
+    let Some(url) = Url::parse(url, None) else {
+        return false;
+    };
+    let host = url.hostname();
+    let is_known = host.trim_end_matches('.').ends_with("web-platform.test");
+    is_known
+        && !host.starts_with("nonexistent.")
+        && remote::is_safe_port(url.port) == Some(url.scheme == "https")
+}
 fn field(query: &str, name: &str) -> Option<String> {
     let mut all = query.trim_start_matches('?').split('&');
     let of = |w: &str| Some(decode(w.strip_prefix(name)?.strip_prefix('=')?));
@@ -477,15 +518,28 @@ impl Net for Files {
         }
         if let (Some(server), Some(after)) = (&self.server, request.url.split("://").nth(1)) {
             let (host, path) = after.split_at(after.find('/').unwrap_or(after.len()));
-            let known = host.contains("web-platform.test") && !host.starts_with("nonexistent.");
-            let (path, query) = path.split_at(path.find('?').unwrap_or(path.len()));
-            let here = || self.get(path, query).is_some();
-            if known && (needs_server(&request, path, query) || !here()) {
+            let (path, query) = path.split('#').next().map_or(("/", ""), |path| {
+                path.split_at(path.find('?').unwrap_or(path.len()))
+            });
+            let origin = &request.url[..request.url.len() - after.len() + host.len()];
+            // What stands in the file for something only the server knows. It has
+            // no ports but those that are filled in here, and fails for others.
+            let is_sub = path.contains(".sub.") || query.contains("pipe=sub");
+            let is_left = |b: &[u8]| {
+                let mut all = b.windows(2).enumerate().filter(|w| w.1 == b"{{");
+                is_sub && all.any(|(i, _)| !b[i + 2..].starts_with(b"ports["))
+            };
+            let here = || {
+                self.get(origin, path, query)
+                    .is_some_and(|b| !is_left(&b.0))
+            };
+            if is_there(&request.url) && (needs_server(&request, path, query) || !here()) {
                 let line = Line::default();
                 self.open.insert(id, line.clone());
                 self.clock.is_open.set(true);
                 let call = Call {
                     server: server.clone(),
+                    suite: self.suite.clone(),
                     id,
                     request,
                     jar: self.jar.clone(),
@@ -599,7 +653,9 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&decode_bytes(s)).into_owned()
 }
 /// Fills in what the server knows, such as `{{host}}`.
-fn substitute(text: &str, path: &str, query: &str) -> String {
+fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
+    let (scheme, host) = origin.split_once("://").unwrap_or(("http", origin));
+    let (hostname, port) = host.rsplit_once(':').unwrap_or((host, ""));
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find("{{") {
@@ -612,14 +668,32 @@ fn substitute(text: &str, path: &str, query: &str) -> String {
             n if n.starts_with("hosts[alt][") => {
                 format!("{}.not-web-platform.test", &n[11..n.len() - 1])
             }
-            "ports[http][0]" | "location[port]" => "8000".into(),
+            "ports[http][0]" => "8000".into(),
+            "location[port]" => port.into(),
+            // Another one wherever it stands.
+            "uuid()" => {
+                static COUNT: AtomicU64 = AtomicU64::new(0);
+                let n = COUNT.fetch_add(1, Ordering::Relaxed);
+                let time = SystemTime::now().duration_since(UNIX_EPOCH);
+                let time = time.map_or(0, |t| t.as_nanos() as u64);
+                let who = (u64::from(std::process::id()) & 0xffff) << 32 | n;
+                format!(
+                    "{:08x}-{:04x}-4000-8000-{who:012x}",
+                    time as u32,
+                    time >> 32 & 0xffff
+                )
+            }
             "ports[http][1]" => "8001".into(),
             "ports[https][0]" => "8443".into(),
+            "ports[https][1]" => "8444".into(),
+            // Nobody listens there, and the server itself has no such port.
+            "ports[https-public][0]" => "8445".into(),
             "ports[ws][0]" => "8888".into(),
-            "location[server]" => ORIGIN.into(),
-            "location[scheme]" => "http".into(),
-            "location[host]" => "web-platform.test:8000".into(),
-            "location[hostname]" => "web-platform.test".into(),
+            "ports[wss][0]" => "8889".into(),
+            "location[server]" => origin.into(),
+            "location[scheme]" => scheme.into(),
+            "location[host]" => host.into(),
+            "location[hostname]" => hostname.into(),
             "location[pathname]" => path.into(),
             "location[path]" => format!("{path}{query}"),
             "location[query]" => query.into(),

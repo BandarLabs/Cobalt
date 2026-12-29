@@ -20,10 +20,11 @@ use crate::fetch::load::{Answer, Ask, Awaited, Stage};
 use crate::handler::on;
 use crate::idl::{construct, illegal_this, need, op, plain_data, ro, Interface, INTERFACE};
 use crate::modules::{For, Found};
-use crate::net::{Arrival, Head, Request};
+use crate::net::{Arrival, Head, Mode, Request};
 use crate::page::{page, Page, Part};
 use crate::rest::{opened, Aside};
 use crate::task::Run;
+use crate::trusted::{comply_as, Kind as Trusted};
 use crate::windows::{Origin, MAIN};
 use crate::{conv, messaging, script, task};
 use kobo_js::{Call, Ended, Marker, Obj, RealmId, Res, Script, Value, Vm};
@@ -189,6 +190,8 @@ struct Worker {
     site: Origin,
     origin: Origin,
     secure: bool,
+    /// Its page or its own server says what it may ask for.
+    ruled: bool,
     /// The script, until it is over for the first time.
     source: Option<(Head, Vec<u8>)>,
     state: State,
@@ -450,6 +453,13 @@ pub fn install(vm: &mut Vm) {
     crate::idl::install(vm, &SHARED_WORKER);
 }
 
+/// The document whose rules go for what the script of the running worker says
+/// in its text that it imports: whoever made the worker is to have it brought.
+pub fn maker_doc(vm: &mut Vm) -> Option<kobo_dom::NodeId> {
+    let owner = running(vm)?.owner;
+    page(vm).doc_of(owner)
+}
+
 // ---- Making one ----
 
 fn make(vm: &mut Vm, c: &Call, shared: bool) -> Res<Value> {
@@ -460,7 +470,8 @@ fn make(vm: &mut Vm, c: &Call, shared: bool) -> Res<Value> {
         return Err(vm.type_error(&format!("Constructor {name} requires 'new'")));
     }
     let address = c.arg(vm, 0);
-    let address = conv::usv(vm, address)?;
+    let (of, sink) = (vm.global.into(), format!("{} constructor", interface.name));
+    let address = comply_as(vm, of, address, Trusted::Address, &sink)?.well_formed();
     let options = c.arg(vm, 1);
     let named = shared && !options.is_nullish() && !options.is_object();
     let (name, module, credentials) = if named {
@@ -588,7 +599,13 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
     } = plan;
     let room = has_room(vm);
     let secure = crate::window::is_secure(vm);
-    let site = page(vm).origin.clone();
+    let p = page(vm);
+    // It is asked for at its safe address if the page wants that of all.
+    let safe = crate::url::Url::parse(&url, None);
+    let safe = safe.and_then(|u| crate::safe::instead(p, p.realm, &u, false));
+    let asked_for = url.clone();
+    let url = safe.map_or(url, |u| u.href());
+    let site = p.origin.clone();
     let opaque = url.starts_with("data:");
     let origin = match opaque {
         true => crate::frame::new_origin(vm),
@@ -598,11 +615,16 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
     let against = !crate::csp::may_use_here(vm, crate::csp::What::Worker, &url);
     let p = page(vm);
     let owner = p.realm;
-    let request = Request::get(&url);
+    let mut request = Request::get(&url);
+    request.dest = match kind {
+        Kind::Shared(_) => "sharedworker",
+        _ => "worker",
+    };
+    request.mode = Mode::SameOrigin;
     workers(p).all.push(Worker {
         id,
         name,
-        asked_for: url.clone(),
+        asked_for,
         url,
         module,
         credentials,
@@ -612,6 +634,7 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
         site,
         origin,
         secure,
+        ruled: false,
         source: None,
         state: State::Loading,
         closing: false,
@@ -703,6 +726,7 @@ fn leave(p: &mut Page, r: RealmId) {
     messaging::forget(p, r);
     crate::idb::window_gone(p, r);
     crate::sockets::window_gone(p, r);
+    crate::locks::window_gone(p, r);
     owner_gone(p, r);
 }
 /// The window or worker is gone that has made some.
@@ -990,7 +1014,14 @@ fn script_came(p: &mut Page, id: u32, got: Got) {
         return fail(p, id, why.into());
     }
     w.url = head.url.clone();
-    let names = match w.module {
+    // Where the page or the worker has rules, a file is asked for when the
+    // worker names it, and not before anybody has looked whether it may.
+    let owner = w.owner;
+    let has_own = head.header(crate::csp::HEADER).is_some();
+    let ruled = has_own || p.doc_of(owner).is_some_and(|d| crate::csp::any_for(p, d));
+    let Some(w) = workers(p).get(id) else { return };
+    w.ruled = ruled;
+    let names = match w.module || ruled {
         true => Vec::new(),
         false => named_files(&body, &w.url),
     };
@@ -1008,7 +1039,9 @@ fn file_came(p: &mut Page, id: u32, url: String, got: Got) {
     let mut names = Vec::new();
     let file = match got {
         Ok((head, body)) if is_there(&head) && script::is_script_file(&head) => {
-            names = named_files(&body, &w.url);
+            if !w.ruled {
+                names = named_files(&body, &w.url);
+            }
             let from = from(&head);
             let own = from.starts_with("data:") || crate::url::origin(&from) == w.origin.text();
             let (text, _) = encoding_rs::UTF_8.decode_with_bom_removal(&body);
@@ -1025,6 +1058,14 @@ fn file_came(p: &mut Page, id: u32, url: String, got: Got) {
         want_file(p, id, url);
     }
 }
+/// What a call of `importScripts` asks for.
+fn a_script(url: &str) -> Request {
+    Request {
+        dest: "script",
+        initiator: "script",
+        ..Request::get(url)
+    }
+}
 /// Fetches a file for `importScripts`, unless that has been done.
 fn want_file(p: &mut Page, id: u32, url: String) {
     let Some(w) = workers(p).get(id) else { return };
@@ -1034,7 +1075,7 @@ fn want_file(p: &mut Page, id: u32, url: String) {
         return;
     }
     w.files.insert(url.clone(), File::Coming);
-    let request = p.sign_for(who, Request::get(&url));
+    let request = p.sign_for(who, a_script(&url));
     let request = p.wire.borrow_mut().start_for_page(request);
     expect(p, request, id, Wanted::File(url));
 }
@@ -1607,8 +1648,9 @@ fn import_scripts(vm: &mut Vm, c: &Call) -> Res<Value> {
     let mut names = VecDeque::new();
     for i in 0..c.argc {
         let v = c.arg(vm, i);
-        let text = conv::usv(vm, v)?.to_str();
-        names.push_back(text);
+        let (of, sink) = (vm.global.into(), "WorkerGlobalScope importScripts");
+        let text = comply_as(vm, of, v, Trusted::Address, sink)?;
+        names.push_back(text.well_formed().to_str());
     }
     let Some(w) = workers(page(vm)).get(id) else {
         return Ok(Value::UNDEFINED);
@@ -1653,7 +1695,7 @@ fn import_scripts(vm: &mut Vm, c: &Call) -> Res<Value> {
             if page(vm).wire.borrow().can_wait() {
                 let limit = Duration::from_secs(60);
                 let wire = page(vm).wire.clone();
-                let request = page(vm).sign(Request::get(name));
+                let request = page(vm).sign(a_script(name));
                 let got = wire.borrow_mut().fetch_now(request, limit);
                 file_came(page(vm), id, name.clone(), got);
             } else if can_begin_again(vm) {
@@ -1678,6 +1720,10 @@ fn run_file(vm: &mut Vm, url: &str) -> Res<Value> {
         return Err(not_loaded(vm));
     };
     let (text, from, muted) = (text.clone(), from.clone(), *muted);
+    let rule = crate::csp::What::Script;
+    if crate::csp::went_on(url, &from) && !crate::csp::may_go_on(vm, None, rule, (&from, url)) {
+        return Err(not_loaded(vm));
+    }
     if muted {
         page(vm).scripts.muted.insert(from.clone());
     }

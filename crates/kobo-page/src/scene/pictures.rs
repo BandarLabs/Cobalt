@@ -517,7 +517,7 @@ fn ask(vm: &mut Vm, key: Rc<str>) {
     request.initiator = "css";
     let mut request = page(vm).sign(request);
     if has_strangers {
-        request.give_nothing();
+        request.is_for_somebody();
     }
     let id = page(vm).wire.borrow_mut().start(request);
     let p = pictures(vm);

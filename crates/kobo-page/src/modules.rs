@@ -260,7 +260,9 @@ fn root_of(vm: &mut Vm, g: u32) -> Vec<ModuleId> {
 /// Notes that a graph needs what is behind `key`, and asks for it if nobody
 /// has.
 fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
-    let allowed = modules(vm).map.contains_key(&key) || crate::csp::may_import(vm, &key.0, key.1);
+    let is_there = modules(vm).map.contains_key(&key);
+    let of_worker = matches!(graph(vm, g).whose, For::Worker);
+    let allowed = is_there || may_import(vm, (&key.0, None), key.1, of_worker);
     match modules(vm).map.get(&key) {
         Some(&Entry::Ready(m)) => next.push(m),
         Some(Entry::Wrong(_)) => graph(vm, g).wrong = true,
@@ -277,7 +279,16 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
             request.initiator = "script";
             request.rank = Rank::Later;
             request.headers.push(("Accept".into(), "*/*".into()));
-            crate::script::ask_across(vm, &mut request);
+            request.across("");
+            request.dest = match key.1 {
+                Type::JavaScript => "script",
+                Type::Css => "style",
+                Type::Json => "json",
+                Type::Text => "text",
+            };
+            if let Some(maker) = crate::workers::maker_doc(vm).filter(|_| of_worker) {
+                request.ways = crate::csp::Ways::of(page(vm), maker, crate::csp::What::Worker);
+            }
             let request = page(vm).sign(request);
             let id = page(vm).wire.borrow_mut().start(request);
             page(vm)
@@ -286,6 +297,14 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
             modules(vm).map.insert(key.clone(), Entry::Fetching);
             graph(vm, g).waiting.insert(key);
         }
+    }
+}
+/// Whether the page's rules let a module be imported. `of_worker` says that it
+/// is the script of a worker that wants to have it before it runs.
+fn may_import(vm: &mut Vm, url: (&str, Option<&str>), kind: Type, of_worker: bool) -> bool {
+    match of_worker {
+        true => crate::csp::may_bring_worker(vm, url, kind),
+        false => crate::csp::may_import(vm, url, kind),
     }
 }
 /// Follows the imports of these modules.
@@ -306,7 +325,16 @@ fn look(vm: &mut Vm, g: u32, mut next: Vec<ModuleId>) {
 }
 
 /// The text of a module came, or did not.
-pub fn arrived(vm: &mut Vm, key: Key, got: Result<(Head, Vec<u8>), String>) -> Res<()> {
+pub fn arrived(vm: &mut Vm, key: Key, mut got: Result<(Head, Vec<u8>), String>) -> Res<()> {
+    let moved = got.as_ref().ok().map(|g| g.0.url.clone());
+    if let Some(moved) = moved.filter(|to| crate::csp::went_on(&key.0, to)) {
+        let all = &modules(vm).graphs;
+        let mut of = all.iter().filter(|g| g.waiting.contains(&key));
+        let of_worker = of.any(|g| matches!(g.whose, For::Worker));
+        if !may_import(vm, (&moved, Some(&key.0)), key.1, of_worker) {
+            got = Err("the page's own rules do not allow it".into());
+        }
+    }
     let all = modules(vm);
     let given = all.sums.remove(&key);
     let sums = given.or_else(|| all.import_map.integrity.get(&key.0).cloned());
@@ -316,7 +344,6 @@ pub fn arrived(vm: &mut Vm, key: Key, got: Result<(Head, Vec<u8>), String>) -> R
             let mime = crate::script::essence(&head.kind().unwrap_or_default());
             if (200..300).contains(&head.status)
                 && key.1.accepts(&mime)
-                && crate::script::may_read(vm, &key.0, &head)
                 && sums.is_none_or(|s| crate::fetch::sha::matches(&body, &s))
             {
                 let url = if head.url.is_empty() {

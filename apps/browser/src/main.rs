@@ -15,7 +15,7 @@ use kobo_browser_core::address::{self, DEFAULT_SEARCH};
 use kobo_browser_core::fetch::{self, Failure, Kind};
 use kobo_browser_core::library::{Library, Place};
 use kobo_browser_core::{Go, History};
-use kobo_page::net::Request;
+use kobo_page::net::{Request, Site};
 use kobo_sdk::keyboard::Typing;
 use kobo_sdk::{
     action_id, ActionId, Context, DisplayMetrics, Glyph, Header, Heartbeat, KoboApp, ScreenBuilder,
@@ -989,6 +989,8 @@ impl Browser {
                 None
             }
             jar::Led::Failed(why) => Some((pending, TaskOutcome::Failed(why))),
+            // Only for what a page asks for within itself.
+            jar::Led::Stopped(_) => Some((pending, TaskOutcome::Failed(TaskError::Unreachable))),
             jar::Led::Who(errand, answer) => {
                 self.ask_who(context, pending, errand, answer);
                 None
@@ -1106,6 +1108,12 @@ impl Browser {
             }
             None => request.from = "null".into(),
         }
+        if !matches!(self.led, Some(LedBy::Owner)) {
+            // Servers turn down what other sites start by themselves, and must
+            // not take this for something that nobody but its owner wanted.
+            request.site = Site::default();
+            request.by_reader = false;
+        }
         request.method = if form.is_some() { "POST" } else { "GET" }.into();
         request.body = form.map(|f| Arc::clone(f.1)).unwrap_or_default();
         request.headers = vec![("Accept".into(), fetch::ACCEPT.into())];
@@ -1114,14 +1122,9 @@ impl Browser {
         }
         if let Some((kind, _)) = form {
             request.headers.push(("Content-Type".into(), kind.into()));
-            // Servers know a form that somebody else has made up by it. Nothing
-            // at all would pass for a client that says no such thing.
-            let from = match request.from.as_str() {
-                "" => "null",
-                from => from,
-            };
-            request.headers.push(("Origin".into(), from.to_owned()));
         }
+        // Whose form it is, and that it is for a page of its own.
+        request.introduce();
         jar::Errand::new(&cookies, request)
     }
 

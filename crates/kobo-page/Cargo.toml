@@ -29,6 +29,8 @@ gl = []
 kobo-avif = { path = "../kobo-avif" }
 kobo-flow = { path = "../kobo-flow" }
 kobo-paint = { path = "../kobo-paint" }
+# The same as unpacks what servers send, which is in the program already.
+brotli-decompressor = { version = "6.4.2", default-features = false, features = ["std"] }
 encoding_rs = "=0.8.35"
 kobo-dom = { path = "../kobo-dom" }
 kobo-js = { path = "../kobo-js" }
