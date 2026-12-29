@@ -450,6 +450,12 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     match props::find(name) {
         None => String::new(),
         Some(Property::Long(i)) => {
+            if let Some(v) = (which == 0)
+                .then(|| crate::svg::moves::style(vm, *n, props::long(i).name))
+                .flatten()
+            {
+                return v;
+            }
             let v = cascade::value(vm, k, i).to_string();
             let name = props::long(i).name;
             let v = used(vm, k, name, &v).unwrap_or(v);

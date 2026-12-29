@@ -101,6 +101,7 @@ events! {
         attrs: &[ro("pseudoTarget", |_, _| Ok(Value::NULL))],
         methods: &[op("initUIEvent", 1, init).with(1)],
     }
+    TIME_EVENT "TimeEvent": EVENT NEVER [("view", Ty::Window), ("detail", Ty::Long)]
     FOCUS_EVENT "FocusEvent": UI_EVENT NEW [("relatedTarget", Ty::Target)]
     MOUSE_EVENT "MouseEvent": UI_EVENT NEW [
         ("screenX", Ty::Double), ("screenY", Ty::Double),

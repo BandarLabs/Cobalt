@@ -136,6 +136,8 @@ pub static WINDOW: &[&str] = &[
     "onunhandledrejection",
     "onunload",
 ];
+/// Those of the elements that move something in a drawing.
+pub static MOVING: &[&str] = &["onbegin", "onend", "onrepeat"];
 /// Those a `body` passes on though every element has them.
 static SHARED: &[&str] = &[
     "onblur", "onerror", "onfocus", "onload", "onresize", "onscroll",
@@ -153,6 +155,9 @@ fn event_of(name: &str) -> &str {
         "onwebkitanimationiteration" => "webkitAnimationIteration",
         "onwebkitanimationstart" => "webkitAnimationStart",
         "onwebkittransitionend" => "webkitTransitionEnd",
+        "onbegin" => "beginEvent",
+        "onend" => "endEvent",
+        "onrepeat" => "repeatEvent",
         _ => &name[2..],
     }
 }
@@ -298,7 +303,11 @@ pub fn made(vm: &mut Vm, n: NodeId) {
 }
 /// An `on...` attribute was set, changed or taken away.
 pub fn attribute_changed(vm: &mut Vm, n: NodeId, name: &LocalName, value: Option<&Text>) {
-    if !GLOBAL.contains(&&**name) && !WINDOW.contains(&&**name) {
+    let mut of_drawing = || {
+        let e = page(vm).dom.element(n);
+        MOVING.contains(&&**name) && e.is_some_and(|e| e.name.ns == ns!(svg))
+    };
+    if !GLOBAL.contains(&&**name) && !WINDOW.contains(&&**name) && !of_drawing() {
         return;
     }
     let kind = vm.intern(event_of(name));
@@ -335,7 +344,11 @@ fn compile(vm: &mut Vm, o: Obj, kind: Atom) -> Res<Value> {
     let Some(node) = node else {
         return Ok(Value::NULL);
     };
-    let name = format!("on{}", vm.heap.atoms.text(kind)).to_ascii_lowercase();
+    let kind = vm.heap.atoms.text(kind);
+    let name = match MOVING.iter().find(|n| *event_of(n) == *kind) {
+        Some(n) => (*n).to_string(),
+        None => format!("on{kind}").to_ascii_lowercase(),
+    };
     let p = page(vm);
     let Some(body) = p.dom.attr(node, &LocalName::from(&*name)).cloned() else {
         return Ok(Value::NULL);

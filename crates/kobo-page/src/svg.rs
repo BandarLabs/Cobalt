@@ -6,6 +6,7 @@
 
 pub mod hit;
 mod lists;
+pub mod moves;
 pub(crate) mod shape;
 mod text;
 
@@ -364,6 +365,8 @@ pub fn install(vm: &mut Vm) {
         crate::idl::install(vm, i);
     }
     lists::install(vm);
+    let moving = crate::idl::install(vm, &ANIMATION.interface);
+    crate::handler::install(vm, moving, crate::handler::MOVING);
     for e in ALL {
         crate::idl::install(vm, &e.interface);
         let ctor = page(vm).ctor(&e.interface);
@@ -725,6 +728,8 @@ type More = (
     &'static [crate::idl::Method],
 );
 static MORE: &[More] = &[
+    (&ANIMATION, moves::OF_ELEMENTS, moves::ELEMENT_METHODS),
+    (&SVG, &[], moves::DRAWING_METHODS),
     (
         &GRAPHICS,
         &[

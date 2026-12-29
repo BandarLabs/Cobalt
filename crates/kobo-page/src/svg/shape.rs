@@ -556,7 +556,8 @@ pub fn whole_list(s: &str) -> Option<Vec<f64>> {
 }
 /// An attribute as it is shown.
 pub fn shown(vm: &mut Vm, n: NodeId, name: &str) -> Option<String> {
-    written(&page(vm).dom, n, name)
+    let moved = super::moves::value(vm, n, name);
+    moved.or_else(|| written(&page(vm).dom, n, name))
 }
 /// A length in dots, however it is told.
 pub fn read(vm: &mut Vm, n: NodeId, attr: &str, text: &str) -> Option<f64> {
@@ -591,6 +592,9 @@ const STYLED: [&str; 9] = ["cx", "cy", "height", "r", "rx", "ry", "width", "x", 
 pub fn styled(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<str>> {
     if !page(vm).dom.node(n).connected {
         return None;
+    }
+    if let Some(t) = super::moves::value(vm, n, name) {
+        return Some(t.into());
     }
     let p = crate::css::props::id(name);
     let says = cascade::names(vm, (n, 0)).has(p);
@@ -755,6 +759,16 @@ pub fn as_points(s: &str) -> Vec<P> {
 }
 /// How an element is moved within what it is in, by a style or its attribute.
 pub fn moved_by(vm: &mut Vm, n: NodeId) -> Option<M> {
+    let own = own_move(vm, n);
+    match super::moves::motion(vm, n) {
+        Some(m) => Some(own.map_or(m, |own| crate::css::matrix::times(&m, &own))),
+        None => own,
+    }
+}
+fn own_move(vm: &mut Vm, n: NodeId) -> Option<M> {
+    if let Some(t) = super::moves::value(vm, n, "transform") {
+        return Some(transform(&t));
+    }
     let connected = page(vm).dom.node(n).connected;
     let of_style = connected && {
         let names = cascade::names(vm, (n, 0));

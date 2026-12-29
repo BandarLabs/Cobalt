@@ -128,6 +128,12 @@ pub fn note(vm: &mut Vm, what: Moment) {
     }
 }
 
+/// When `load` was told, or is about to be.
+pub fn loaded_at(vm: &mut Vm) -> Option<f64> {
+    let at = part(vm).moments[Moment::LoadStart as usize];
+    (at > 0.0).then_some(at)
+}
+
 const KINDS: &[&str] = &["mark", "measure", "navigation", "resource"];
 /// So many things that were loaded are kept for a page that has not said how
 /// many it wants.
