@@ -1510,12 +1510,15 @@ impl Browser {
             old => {
                 // The same part of the page stays in front of the reader as
                 // it is enlarged, as near as its height tells if the engine
-                // does not know.
-                let part = old.as_ref().map(glass::Glass::part);
+                // does not know. A page that is still on its way is so much
+                // higher each time that this would lead far down.
+                let was = old.as_ref().map(|glass| (glass.top(), glass.part()));
                 *old = page.glass(&metrics, self.zoom);
-                match (old, part, page.moved_to()) {
+                let is_lost = page.has_lost_place();
+                match (old, was, page.moved_to()) {
                     (Some(glass), _, Some(top)) => glass.begin_at(top),
-                    (Some(glass), Some(part), _) => glass.go_to_part(part),
+                    (Some(glass), Some((_, part)), _) if is_lost => glass.go_to_part(part),
+                    (Some(glass), Some((top, _)), _) => glass.begin_at(top),
                     _ => {}
                 }
             }

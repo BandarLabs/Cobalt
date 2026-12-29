@@ -1664,6 +1664,11 @@ impl Scripted {
         self.live.moved_to().map(|down| down as f32)
     }
 
+    /// Whether nobody knows any more where in the page its reader was.
+    pub(crate) fn has_lost_place(&mut self) -> bool {
+        self.live.has_lost_place()
+    }
+
     /// Lays the page out for another width.
     pub(crate) fn resize(&mut self, context: &mut Context, zoom: u16) {
         let metrics = context.metrics();

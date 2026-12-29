@@ -29,6 +29,8 @@ pub struct Keeping {
     held: Option<(NodeId, f64)>,
     /// Where the page is scrolled to since the program last asked.
     moved: Option<f64>,
+    /// Nothing was found that could be kept in its place since then.
+    lost: bool,
     busy: bool,
 }
 impl Part for Keeping {
@@ -66,6 +68,10 @@ pub fn let_go(p: &mut Page) {
 pub fn moved(p: &mut Page) -> Option<f64> {
     p.part::<Keeping>().moved.take()
 }
+/// Whether the page was laid out anew while nobody knew what was read there.
+pub fn is_lost(p: &mut Page) -> bool {
+    std::mem::take(&mut p.part::<Keeping>().lost)
+}
 
 /// To be called before the boxes change.
 pub fn before(p: &mut Page) {
@@ -77,7 +83,9 @@ pub fn before(p: &mut Page) {
         return;
     }
     let held = at_the_top(p);
-    p.part::<Keeping>().held = held;
+    let k = p.part::<Keeping>();
+    k.lost |= held.is_none();
+    k.held = held;
 }
 /// And when all of them are in their places again.
 pub fn after(vm: &mut Vm) {
@@ -94,6 +102,7 @@ pub fn after(vm: &mut Vm) {
     let p = page(vm);
     let now = p.part_ref::<Boxes>().filter(|b| b.has_box(n));
     let Some(now) = now.and_then(|b| b.border(p, n)).map(|r| r.y) else {
+        p.part::<Keeping>().lost = true;
         return;
     };
     // What the page does not want to go by leaves all where it is.

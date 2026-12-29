@@ -1221,6 +1221,12 @@ impl LivePage {
     pub fn moved_to(&mut self) -> Option<f64> {
         crate::keeping::moved(page(&mut self.vm))
     }
+    /// Whether the page was laid out anew since this was last asked and nobody
+    /// can say where in it that is which was read before. Otherwise it is
+    /// where [`LivePage::moved_to`] says, or where it was.
+    pub fn has_lost_place(&mut self) -> bool {
+        crate::keeping::is_lost(page(&mut self.vm))
+    }
     /// Where a tap on the element with this number leads if no script minds,
     /// so that the program can go there while a turn is put aside. The second
     /// is whether there is a script that would hear of the tap.
