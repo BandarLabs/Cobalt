@@ -113,6 +113,14 @@ fn trimmed(src: &str, toks: &[Tok]) -> String {
 }
 fn close(text: &str, toks: &[Tok]) -> String {
     let mut out = text.to_string();
+    let slashes = text.len() - text.trim_end_matches('\\').len();
+    if slashes % 2 == 1 {
+        // The end cut off what a backslash was about.
+        out.pop();
+        if !matches!(toks.last().map(|t| &t.t), Some(Token::Str(_))) {
+            out.push('\u{fffd}');
+        }
+    }
     if let Some(t) = toks.last() {
         let src = &text[text.len() - (t.to - t.from)..];
         match &t.t {

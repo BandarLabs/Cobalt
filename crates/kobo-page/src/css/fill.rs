@@ -277,7 +277,10 @@ fn branches<'a, 's>(toks: &'a [Tok<'s>]) -> Option<Vec<(&'a [Tok<'s>], &'a [Tok<
         if colon >= part.len() || trim(&part[..colon]).is_empty() || !keepable(part) {
             return None;
         }
-        out.push((trim(&part[..colon]), trim(&part[colon + 1..])));
+        // White space at the end stays, as it does in what stands around it.
+        let value = &part[colon + 1..];
+        let from = value.iter().position(|t| t.t != Token::White);
+        out.push((trim(&part[..colon]), &value[from.unwrap_or(0)..]));
     }
     Some(out)
 }

@@ -582,10 +582,25 @@ fn amount<'a>(all: &'a str, cur: &mut Cur) -> Option<Amount<'a>> {
         text: &all[from..to],
     })
 }
+/// Where a length is on its way from or to one without end. The longest that
+/// can be said stands for those.
+fn without_end(from: f64, to: f64, t: f64) -> Option<f64> {
+    const LONGEST: f64 = 33_554_400.0;
+    let of = |n: f64, share: f64| (n.abs() >= LONGEST).then(|| (n * share).signum() * LONGEST);
+    match (of(from, 1.0 - t), of(to, t)) {
+        (None, None) | (Some(_), Some(_)) => None,
+        (Some(_), None) if t == 1.0 => None,
+        (one, other) => one.or(other),
+    }
+}
 fn amounts(a: &Amount, b: &Amount, op: Op, whole: bool) -> Option<String> {
     if let (Some((m, u)), Some((n, v))) = (a.known, b.known) {
         if u == v {
-            let sum = op.numbers(m, n);
+            let sum = match op {
+                Op::Mix(t) if u == "px" && t != 0.0 => without_end(m, n, t),
+                _ => None,
+            };
+            let sum = sum.unwrap_or_else(|| op.numbers(m, n));
             let sum = if whole { (sum + 0.5).floor() } else { sum };
             return Some(value::dimension(sum, u));
         }

@@ -1190,6 +1190,8 @@ fn family(cur: &mut Cur) -> Option<String> {
             let g = GENERIC.iter().find(|g| one.eq_ignore_ascii_case(g));
             Some(g.map_or_else(|| escaped(one), |g| (*g).to_string()))
         }
+        // One that every page has is a whole name.
+        [one, ..] if GENERIC[..6].iter().any(|g| one.eq_ignore_ascii_case(g)) => None,
         all => Some(all.iter().map(|w| escaped(w)).collect::<Vec<_>>().join(" ")),
     }
 }

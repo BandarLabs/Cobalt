@@ -939,12 +939,20 @@ fn a_computed_value_says_what_was_meant_in_its_shortest_way() {
         ("textEmphasis", "currentcolor", "none rgb(0, 0, 255)"),
         ("textEmphasisStyle", "open", "open circle"),
         ("textDecoration", "currentcolor", "none"),
-        ("textDecoration", "underline red", "underline rgb(255, 0, 0)"),
+        (
+            "textDecoration",
+            "underline red",
+            "underline rgb(255, 0, 0)",
+        ),
         ("textDecorationThickness", "calc(200% - 0px)", "200%"),
         ("caretColor", "auto", "rgb(0, 0, 255)"),
         ("outlineWidth", "2.5px", "2px"),
         ("fontSizeAdjust", "cap-height calc(-0.5)", "cap-height 0"),
-        ("textShadow", "1px 1px calc(-5em)", "rgb(0, 0, 255) 1px 1px 0px"),
+        (
+            "textShadow",
+            "1px 1px calc(-5em)",
+            "rgb(0, 0, 255) 1px 1px 0px",
+        ),
         (
             "animationTimingFunction",
             "linear(0, 0.5 25% 75%, 1), steps(calc(1), jump-none)",
@@ -967,7 +975,10 @@ fn what_makes_no_sense_is_left_out_of_a_style() {
         ("animationTimingFunction", "linear(0)"),
         ("animationTimingFunction", "steps(1, jump-none)"),
         ("backgroundImage", "radial-gradient(circle 10%, red, blue)"),
-        ("backgroundImage", "radial-gradient(ellipse 10px, red, blue)"),
+        (
+            "backgroundImage",
+            "radial-gradient(ellipse 10px, red, blue)",
+        ),
         ("backgroundImage", "cross-fade(101% red, green)"),
         ("transitionDelay", "calc(sign(50%) * 1s)"),
         ("transform", "rotate(calc(sign(50%) * 1deg))"),
@@ -983,4 +994,119 @@ fn what_makes_no_sense_is_left_out_of_a_style() {
 fn a_question_about_what_is_not_there_is_answered_with_no() {
     let page = "<style>#t { --a: if(style(--no: var(--no)): 1; else: 2) }</style><p id=t></p>";
     all_say(page, &[("cs.getPropertyValue('--a')", "2")]);
+}
+#[test]
+fn a_part_of_a_text_only_takes_what_makes_sense_there() {
+    let page = "<style>
+        #t { list-style: inside } #u { margin: 1px }
+        #t::marker { display: none; position: absolute; color: rgb(1, 2, 3) }
+        #u::first-line { margin: 3px; opacity: .5 }
+        #u::first-letter { margin: 3px; transform: scale(2) }
+        </style><ul><li id=t>x<li id=o>y</ul><p id=u>z</p>";
+    let of = |e: &str, part: &str, name: &str| format!("getComputedStyle({e}, '::{part}').{name}");
+    all_say(
+        page,
+        &[
+            (&of("t", "marker", "display"), "inline"),
+            (&of("o", "marker", "display"), "block"),
+            (&of("t", "marker", "position"), "static"),
+            (&of("t", "marker", "color"), "rgb(1, 2, 3)"),
+            (&of("t", "marker", "unicodeBidi"), "isolate"),
+            (&of("u", "first-line", "marginTop"), "0px"),
+            (&of("u", "first-line", "opacity"), "0.5"),
+            (&of("u", "first-letter", "marginTop"), "3px"),
+            (&of("u", "first-letter", "transform"), "none"),
+        ],
+    );
+}
+#[test]
+fn a_question_is_about_what_a_script_says_now_and_not_about_a_fragment() {
+    let page = "<video id=t muted></video><p id=p></p>";
+    let muted = "t.muted = false; const a = t.matches(':muted'); t.muted = true;
+        [a, t.matches(':muted')].join()";
+    let scope =
+        "const f = new DocumentFragment; f.append(p); f.querySelectorAll(':scope > p').length";
+    all_say(page, &[(muted, "false,true"), (scope, "0")]);
+    all_say(
+        page,
+        &[("CSS.supports('selector(::selection:hover)')", "false")],
+    );
+}
+#[test]
+fn what_is_held_between_two_keyframes_is_laid_out_there() {
+    let page = "<style>
+        @keyframes a { from { width: 0 } to { width: 90px } }
+        @keyframes b { 50% { --w: initial } to { --w: 9px } }
+        p { width: 10px; animation: a 3s linear paused; animation-delay: calc(var(--at) * -1s) }
+        #u { animation-timing-function: steps(3, jump-start) }
+        #o { --w: 5px; width: var(--w); animation: b 100s linear -75s paused }
+        </style><p id=t style='--at: 1'></p><p id=u style='--at: 0'></p>
+        <p id=v style='--at: 3'></p><p id=o></p>";
+    all_say(
+        page,
+        &[("[t, u, v, o].map(e => e.offsetWidth).join()", "30,30,10,9")],
+    );
+}
+#[test]
+fn links_and_buttons_have_the_colors_that_the_system_says() {
+    let page =
+        "<style>:root { color-scheme: dark } i { color: linktext; border: 1px solid buttonborder }
+        </style><a id=t href=x>x</a><i id=i>x</i><button id=b>x</button>";
+    let same = "[getComputedStyle(i).color == cs.color, cs.color != 'rgb(0, 0, 238)',
+        getComputedStyle(i).borderTopColor == getComputedStyle(b).borderTopColor].join()";
+    all_say(page, &[(same, "true,true,true")]);
+}
+#[test]
+fn what_the_end_of_a_sheet_cuts_off_is_closed() {
+    let of = |css: &str| {
+        format!(
+            "const s = document.createElement('style'); s.textContent = '{css}';
+             document.head.append(s); s.sheet.cssRules[0].style.getPropertyValue('--a')"
+        )
+    };
+    for (css, want) in [
+        ("p { --a: foo\\\\", "foo\u{fffd}"),
+        ("p { --a: url(foo\\\\", "url(foo\u{fffd})"),
+        ("p { --a: \"foo\\\\", "\"foo\""),
+    ] {
+        all_say("<p id=t></p>", &[(&of(css), want)]);
+    }
+}
+#[test]
+fn an_address_that_a_property_starts_with_is_whole() {
+    let look = "CSS.registerProperty({ name: '--a', syntax: '<url>', inherits: false,
+        initialValue: 'url(x.png)' }); cs.getPropertyValue('--a').endsWith('/x.png\")')
+        && cs.getPropertyValue('--a').length > 14";
+    all_say(
+        "<base href='https://a.example/b/'><p id=t></p>",
+        &[(look, "true")],
+    );
+}
+#[test]
+fn an_import_that_does_not_count_brings_no_layer() {
+    let page = "<style>
+        @import url(data:text/css,) layer(b) (min-width: 1px);
+        @import url(data:text/css,) layer(a);
+        @import url(data:text/css,) layer(b) (max-width: 1px);
+        @layer a { #t { color: rgb(1, 1, 1) } } @layer b { #t { color: rgb(2, 2, 2) } }
+        </style><p id=t>x</p>";
+    all_say(page, &[("cs.color", "rgb(1, 1, 1)")]);
+    let other = page.replace("(min-width: 1px)", "(max-width: 1px)");
+    all_say(&other, &[("cs.color", "rgb(2, 2, 2)")]);
+}
+#[test]
+fn a_shadow_root_leaves_its_sheets_behind_but_not_for_a_template() {
+    let page = "<div id=t></div><template id=p></template>";
+    let look = "const r = t.attachShadow({ mode: 'open' }), s = new CSSStyleSheet;
+        r.adoptedStyleSheets = [s]; const all = r.adoptedStyleSheets, was = [];
+        p.content.append(t); was.push(all.length);
+        document.implementation.createHTMLDocument().body.append(t); was.push(all.length);
+        was.join()";
+    all_say(page, &[(look, "1,0")]);
+}
+#[test]
+fn how_something_moves_is_not_itself_moved() {
+    let look = "t.animate([{ transitionDuration: '1s', color: 'red' }, { transitionDuration: '2s',
+        color: 'red' }], { duration: 9, fill: 'both' }); cs.transitionDuration + cs.color";
+    all_say("<p id=t>x</p>", &[(look, "0srgb(255, 0, 0)")]);
 }
