@@ -466,16 +466,16 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
             let v = cascade::value(vm, k, i).to_string();
             let name = props::long(i).name;
             let v = used(vm, k, name, &v).unwrap_or(v);
-            match cascade::base(vm, k).zoom {
+            match cascade::zoom(vm, k) {
                 1.0 => v,
                 by => super::compute::unzoomed(name, &v, by),
             }
         }
         Some(Property::Short(i)) => {
-            let by = cascade::base(vm, k).zoom;
             let longs = props::longs_of(i).iter();
             let vals = longs.map(|l| {
                 let v = cascade::value(vm, k, *l);
+                let by = cascade::zoom(vm, k);
                 Val::Text(match by == 1.0 {
                     true => v,
                     false => super::compute::unzoomed(props::long(*l).name, &v, by).into(),

@@ -417,6 +417,8 @@ fn done(vm: &mut Vm, k: Key) -> Rc<Done> {
     let mut last = None;
     for k in line(vm, k, |s, k| s.done_of(*k).is_some()) {
         let group = group(vm, k);
+        // So that `was_named` knows of them, also where nothing is asked.
+        let _ = group.names();
         let up = above(vm, k);
         let outer = up.and_then(|u| styles(vm).done_of(u).cloned());
         let own = outer.filter(|_| may_share(vm, k, &group));
@@ -752,6 +754,19 @@ thread_local! {
 pub fn was_named(all: &[u16]) -> bool {
     let names = EVER.with(std::cell::Cell::get);
     all.iter().any(|p| names.has(*p))
+}
+/// How many times as large as usual an element is by `zoom`. Its base is only
+/// asked for that where any styles were ever about it, as nearly no page has it
+/// and the base costs more than most values. This is to be asked after a value,
+/// which is what looks at its rules and at those of all around it.
+pub fn zoom(vm: &mut Vm, k: Key) -> f64 {
+    thread_local! {
+        static ZOOM: u16 = props::id("zoom");
+    }
+    match was_named(&[ZOOM.with(|p| *p)]) {
+        true => base(vm, k).zoom,
+        false => 1.0,
+    }
 }
 /// Whether a sheet or the `style` attribute of the page says something about
 /// one of these, which attributes such as `width` do not count as.
@@ -2058,6 +2073,20 @@ mod tests {
         assert_eq!(&*value(&mut p.vm, a, "border-top-width"), "6px");
         let told = p.eval("getComputedStyle(document.querySelector('b')).borderTopWidth");
         assert_eq!(told.expect("it is told"), "3px");
+    }
+    #[test]
+    fn a_length_from_further_out_grows_with_a_zoom_though_nothing_else_was_asked() {
+        // The styles of a page without any are asked first.
+        let mut p =
+            read("<div id=o style='letter-spacing:4px'><b id=a>x</b><i><u id=b>y</u></i></div>");
+        let [a, b] = ["a", "b"].map(|id| by_id(&mut p, id));
+        assert_eq!(&*value(&mut p.vm, a, "letter-spacing"), "4px");
+        p.eval("document.querySelector('i').style.zoom = 2")
+            .expect("it is set");
+        assert_eq!(&*value(&mut p.vm, a, "letter-spacing"), "4px");
+        assert_eq!(&*value(&mut p.vm, b, "letter-spacing"), "8px");
+        let told = p.eval("getComputedStyle(document.querySelector('u')).letterSpacing");
+        assert_eq!(told.expect("it is told"), "4px");
     }
     #[test]
     fn elements_that_say_the_same_of_themselves_share_what_was_read_until_one_changes() {

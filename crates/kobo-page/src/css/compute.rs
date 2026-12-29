@@ -569,28 +569,33 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
 /// What a value taken over from outside comes to, which for a few is not the
 /// same.
 pub fn inherited(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>) -> Rc<str> {
-    let b = cascade::base(vm, k);
-    let Some(up) = above(vm, k).map(|u| cascade::base(vm, u)) else {
+    let mut outer = outer;
+    let Some(up) = above(vm, k) else {
         return outer;
     };
-    // The color of the text is taken over as those words, and is that of this
-    // element then.
-    if props::long(p).colored() && up.color != b.color {
-        let given = cascade::given(vm, k, p);
-        if given.contains("currentcolor") {
-            return value(vm, k, p, &given, "", &b).into();
+    let is_colored = props::long(p).colored() && props::long(p).name != "color";
+    if is_colored {
+        // The color of the text is taken over as those words, and is that of
+        // this element then.
+        let b = cascade::base(vm, k);
+        if cascade::base(vm, up).color != b.color {
+            let given = cascade::given(vm, k, p);
+            if given.contains("currentcolor") {
+                return value(vm, k, p, &given, "", &b).into();
+            }
         }
     }
     // Lengths as if there were no zoom are what is taken over.
-    let outer = match b.zoom == up.zoom {
-        true => outer,
-        false => zoomed(&outer, b.zoom / up.zoom).into(),
-    };
+    let (own, around) = (cascade::zoom(vm, k), cascade::zoom(vm, up));
+    if own != around {
+        outer = zoomed(&outer, own / around).into();
+    }
     match props::long(p).name {
         "display" => display(vm, k, &outer).into(),
         "font-size" | "color" | "font-weight" => outer,
         "line-height" => {
             // A number is taken over as such, and only then becomes a length.
+            let b = cascade::base(vm, k);
             if &*outer == "normal" {
                 return outer;
             }
