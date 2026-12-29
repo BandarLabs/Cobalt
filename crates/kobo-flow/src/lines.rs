@@ -1403,7 +1403,8 @@ impl Flow {
         };
         // In documents of old only boxes that have text of their own make a
         // line higher, and that goes for the block it is in too.
-        let is_old = self.old;
+        // Items of lists have always been as high as their own line.
+        let is_old = self.old && owner.display != Display::ListItem;
         let mut has_text = Vec::new();
         if is_old {
             has_text.resize(line.boxes.len() + 1, false);
