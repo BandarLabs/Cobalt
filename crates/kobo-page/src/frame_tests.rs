@@ -738,3 +738,31 @@ fn a_frame_may_fill_the_screen_as_its_element_said_when_it_was_sent_there() {
         parent.postMessage(document.fullscreenEnabled, '*')</script>\"";
     assert_eq!(may(itself, ""), "true");
 }
+
+#[test]
+fn a_page_is_only_as_safe_as_the_pages_that_it_is_in() {
+    let hears = "<script>onmessage = e => { heard = e.data }; heard = ''</script>";
+    let inner =
+        "<script>top.postMessage(isSecureContext + ' ' + typeof crypto.subtle, '*')</script>";
+    let made = "<iframe id=f></iframe><script>
+        const inner = '<script>top.postMessage(isSecureContext, \"*\")</' + 'script>';
+        f.src = URL.createObjectURL(new Blob([inner], { type: 'text/html' }))</script>";
+    let (mut p, _) = shown(Frames::All, &format!("{hears}{made}"), "");
+    assert_eq!(ask(&mut p, "heard"), "true");
+
+    let net = Answers {
+        page: inner,
+        ..Answers::default()
+    };
+    let options = Options {
+        frames: Frames::All,
+        ..Options::default()
+    };
+    let mut p = LivePage::new("http://example.com/", options, Box::new(net));
+    p.read(&format!(
+        "{hears}<iframe src=https://example.org/></iframe>"
+    ));
+    p.end();
+    p.run(Duration::from_millis(500));
+    assert_eq!(ask(&mut p, "heard"), "false undefined");
+}
