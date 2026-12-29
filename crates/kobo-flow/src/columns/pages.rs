@@ -793,6 +793,34 @@ impl Flow {
         p.spot.own = p.seq;
         y
     }
+    /// A box stands at `to` beside floats, or below them, though it could begin
+    /// at `from`. If nothing floats in the rest of that column, only what went
+    /// on to a later one is in its way. It begins there all the same and leaves
+    /// that out further on, which this way of filling columns cannot do.
+    pub(crate) fn beside_in_page(
+        &mut self,
+        run: &mut Run,
+        id: Id,
+        here: Option<Here>,
+        [from, to]: [f32; 2],
+    ) {
+        if to <= from + SLACK || self.goes(id, run.mode) != Goes::Parts {
+            return;
+        }
+        let (Some(p), Some(here)) = (self.pages.as_deref_mut(), here) else {
+            return;
+        };
+        let s = here.spot;
+        let left = p.start(s.page + 1) - s.at - from;
+        if s.page >= s.last || left <= 2.0 * SLACK {
+            return;
+        }
+        // A little short of the end, where those in the next column begin.
+        let free = run.free(from, left - SLACK);
+        if free.0 <= 0.0 && free.1 >= run.line {
+            p.unfit = true;
+        }
+    }
     /// Lays out a box that nothing around it reaches into, if what is in it goes
     /// from column to column.
     pub(crate) fn closed_in_page(&mut self, id: Id, mode: Mode, ask: Ask) -> Option<Got> {
