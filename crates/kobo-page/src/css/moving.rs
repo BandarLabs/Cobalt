@@ -188,7 +188,11 @@ pub fn read(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     for (u, names) in all {
         // They may go by each other.
         for _ in 0..names.len().min(2) {
-            let told = |n: &Name| now(vm, u, n).map(|v| (n.clone(), v));
+            let told = |n: &Name| {
+                cascade::has_met_told(vm);
+                let v = now(vm, u, n)?;
+                Some((n.clone(), v, cascade::has_met_told(vm)))
+            };
             let told: Vec<_> = names.iter().filter_map(told).collect();
             cascade::say_instead(vm, u, told);
         }
@@ -331,7 +335,7 @@ pub struct Effect {
 /// Where the transition of a longhand is, if there is one under way.
 pub(super) fn in_transition(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let u = motions(vm).transitions.get(&(k, p.clone()))?;
-    let object = u.object;
+    let (object, is_told) = (u.object, u.is_told);
     let way = u.easing.clone()?;
     let (by, [from, to]) = (u.by.clone()?, u.between.clone()?);
     let times = times(&by);
@@ -340,6 +344,9 @@ pub(super) fn in_transition(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let (part, is_before) = times.progress(time?, false)?;
     let part = Easing::read(&way).map_or(part, |e| e.at(part, is_before));
     let value = mixed(vm, k, p, &from, &to, part);
+    if is_told {
+        cascade::meet_told(vm);
+    }
     Some(finished(vm, k, p, &value))
 }
 pub(super) fn times(a: &Animation) -> Times {
@@ -577,7 +584,7 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
     let mut value = |place: &Place| -> Rc<str> {
         let Some((s, val)) = &place.1 else {
             if keeps_words && &**under == "0px" {
-                return cascade::to_go_by(vm, k, p).0;
+                return cascade::to_go_by(vm, k, p).text;
             }
             return under.clone();
         };

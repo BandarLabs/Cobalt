@@ -50,6 +50,16 @@ pub struct Sheet {
 }
 pub type Rules = Vec<Rc<Rule>>;
 
+thread_local! {
+    /// Whether a sheet was ever read with a `@starting-style` in it.
+    static STARTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Whether what comes into view may have to move there from somewhere. Most
+/// pages say nothing of that, and none of their elements is looked at for it.
+pub fn has_starting() -> bool {
+    STARTING.with(std::cell::Cell::get)
+}
+
 pub struct Rule {
     pub what: What,
     pub parent: RefCell<Weak<Rule>>,
@@ -700,6 +710,7 @@ impl Reader<'_> {
                 if !toks.is_empty() {
                     return None;
                 }
+                STARTING.with(|s| s.set(true));
                 What::Starting {
                     rules: RefCell::new(self.group(p.body?, inner)),
                 }
