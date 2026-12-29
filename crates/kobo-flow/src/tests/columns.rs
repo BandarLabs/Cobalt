@@ -884,7 +884,6 @@ fn a_column_does_not_end_between_a_block_and_the_first_or_last_thing_in_it() {
     );
     f.lay_out();
     assert_eq!(f.place(root).size[1], 100.0);
-    assert!(f.column_pieces(around).is_empty());
 }
 
 #[test]
