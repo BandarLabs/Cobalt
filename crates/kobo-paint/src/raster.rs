@@ -93,6 +93,8 @@ pub struct Painter {
     drawings: Option<Box<dyn Drawings>>,
     /// Whether all is painted that there is, for whoever compares.
     is_thorough: bool,
+    /// Whether a screen is put together from what is painted.
+    is_in_parts: bool,
     /// How many times over the last screen was painted.
     over: f32,
 }
@@ -116,6 +118,13 @@ impl Painter {
     /// them, for whoever paints a window in many parts.
     pub fn set_stay(&mut self, screens: u32) {
         self.kept.set_stay(screens);
+    }
+    /// Says that a screen is put together from what is painted. At the edge of
+    /// a screen nobody sees that something very soft was not looked for any
+    /// further, but between two parts of one it would be a line. It takes more
+    /// time and room.
+    pub fn set_in_parts(&mut self, on: bool) {
+        self.is_in_parts = on;
     }
     /// Paints what is hidden and what would be too much for a screen too, so
     /// that somebody can see whether that makes a difference.
@@ -200,13 +209,14 @@ impl Painter {
         };
         let bottom = window.top + window.height as f32 / window.scale;
         let is_thorough = self.is_thorough;
+        let more_room = if self.is_in_parts { 6 } else { 1 };
         let mut job = Job {
             painter: self,
             fonts,
             sheets: vec![Surface::filled(area, paper)],
             deep: 0,
             seen: window.stuck.then_some([window.top, bottom]),
-            room: ROOM,
+            room: ROOM * more_room,
             work: 0,
             most: match is_thorough {
                 true => u64::MAX,
@@ -328,6 +338,8 @@ const FINE: f32 = 2.0;
 /// What is further than this many pixels from the screen has no part in what
 /// spreads into it.
 const FAR: i32 = 400;
+/// The same for a part of a screen, which is as far as the softest goes.
+const FAR_IN_PARTS: i32 = 1600;
 /// Tiles and masks further inside of each other than this are left out.
 const DEEP: usize = 8;
 
@@ -538,7 +550,10 @@ impl<const N: usize> Job<'_, N> {
                 .saturating_add(by);
         }
         // Not further than this, as nobody would see it.
-        let far = far.min(FAR);
+        let far = far.min(match self.painter.is_in_parts {
+            true => FAR_IN_PARTS,
+            false => FAR,
+        });
         if far > 0 {
             inner = Clip {
                 area: inner.area.grown(far),

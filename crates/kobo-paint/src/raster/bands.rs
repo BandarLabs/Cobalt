@@ -140,13 +140,26 @@ pub fn places(items: &[&Item], seen: Option<[f32; 2]>) -> Vec<Sides> {
     let close = |open: &mut Vec<Open>, places: &mut Vec<Sides>, end: usize| {
         let Some(o) = open.pop() else { return };
         let mut all = o.all;
-        if o.blur > 0.0 && all[0] <= all[2] {
-            all = grown(all, o.blur.min(500.0) * 3.2 + 2.0);
-        }
-        if let Some(s) = o.shadow.filter(|_| all[0] <= all[2]) {
-            let far = grown(all, s.sigma.clamp(0.0, 500.0) * 3.2 + 2.0);
-            let [x, y] = s.offset;
-            all = both(all, [far[0] + x, far[1] + y, far[2] + x, far[3] + y]);
+        // What spreads is seen beside its place, and so is all that is in it.
+        let spread = |mut p: Sides| {
+            if o.blur > 0.0 {
+                p = grown(p, o.blur.min(500.0) * 3.2 + 2.0);
+            }
+            if let Some(s) = o.shadow {
+                let far = grown(p, s.sigma.clamp(0.0, 500.0) * 3.2 + 2.0);
+                let [x, y] = s.offset;
+                p = both(p, [far[0] + x, far[1] + y, far[2] + x, far[3] + y]);
+            }
+            p
+        };
+        let spreads = o.blur > 0.0 || o.shadow.is_some();
+        if spreads && all[0] <= all[2] {
+            all = spread(all);
+            if seen.is_none() {
+                for p in places[o.at + 1..end].iter_mut().filter(|p| p[0] <= p[2]) {
+                    *p = spread(*p);
+                }
+            }
         }
         if let Some(l) = o.lean.filter(|_| all[0] <= all[2]) {
             let corners = [[0, 1], [2, 1], [0, 3], [2, 3]].map(|c| c.map(|i| all[i]));
@@ -175,7 +188,7 @@ pub fn places(items: &[&Item], seen: Option<[f32; 2]>) -> Vec<Sides> {
                 }
             }
         }
-        if seen.is_some() && (o.blur > 0.0 || o.shadow.is_some() || o.lean.is_some()) {
+        if (seen.is_some() && spreads) || o.lean.is_some() {
             let inside = &mut places[o.at + 1..end];
             inside.iter_mut().for_each(|p| *p = all);
         }
