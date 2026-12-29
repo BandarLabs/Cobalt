@@ -2,6 +2,7 @@
 //! with it.
 
 mod inputs;
+mod painted;
 
 use crate::as_owner;
 use crate::conv;
@@ -12,11 +13,12 @@ use crate::idl::{
     INTERFACE,
 };
 use crate::net::Trip;
-use crate::page::{page, Part};
+use crate::page::{page, Page, Part};
 pub use inputs::{begins, ends, Seen};
-use kobo_dom::{local_name, Data, NodeId, Text};
+use kobo_dom::Text;
 use kobo_js::data::HostData;
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
+use painted::Painted;
 use std::any::Any;
 
 struct Entry {
@@ -107,6 +109,7 @@ struct Timeline {
     /// How many frames were looked at for something to see, or [`LOOKS`] when
     /// there was something.
     looks: u8,
+    painted: Painted,
     /// `performance`, its `timing` and `navigation`, and the kinds of entries.
     singles: Vec<Value>,
 }
@@ -170,6 +173,9 @@ pub fn drew(vm: &mut Vm) {
     let waits = |r: &RealmId| p.part_of::<Timeline>(*r).is_some_and(|t| t.looks < LOOKS);
     let mut all = crate::frame::windows(p);
     all.retain(waits);
+    if all.is_empty() && is_awaited(p) {
+        p.part::<Awaited>().0 = false;
+    }
     for r in all {
         vm.in_realm(r, note_drawn);
     }
@@ -179,12 +185,15 @@ fn note_drawn(vm: &mut Vm) {
         return;
     }
     part(vm).looks += 1;
-    if !shows_something(vm) {
-        return;
-    }
-    part(vm).looks = LOOKS;
+    let Some(doc) = page(vm).document else { return };
+    let now = painted::look(vm, doc);
+    let was = std::mem::replace(&mut part(vm).painted, now);
     let start = page(vm).time();
-    for name in ["first-paint", "first-contentful-paint"] {
+    let kinds = [
+        (Painted::Something, "first-paint"),
+        (Painted::Content, "first-contentful-paint"),
+    ];
+    for (_, name) in kinds.into_iter().filter(|k| was < k.0 && k.0 <= now) {
         let e = Entry {
             kind: "paint",
             name: name.into(),
@@ -197,33 +206,39 @@ fn note_drawn(vm: &mut Vm) {
         let o = new_object(vm, &PERFORMANCE_PAINT_TIMING, e);
         _ = add(vm, o);
     }
+    match now {
+        Painted::Content => part(vm).looks = LOOKS,
+        // What was painted once stays so.
+        _ => part(vm).painted = was.max(now),
+    }
 }
-/// So many nodes are looked through for one that can be seen, and so many
-/// times. A page that shows nothing by then is hardly one to be read.
-const SEEN: usize = 400;
+/// Whether a script of the page waits to hear of the first paint in some window.
+#[derive(Default)]
+struct Awaited(bool);
+impl Part for Awaited {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, _: &mut Marker) {}
+}
+/// Whether frames are to be made for those who wait to hear of the first one
+/// that shows something.
+pub fn is_awaited(p: &Page) -> bool {
+    p.part_ref::<Awaited>().is_some_and(|a| a.0)
+}
+fn await_paint(vm: &mut Vm) {
+    if part(vm).looks < LOOKS && !crate::workers::is_worker(vm) {
+        let p = page(vm);
+        p.part::<Awaited>().0 = true;
+        p.tasks.draw();
+    }
+}
+/// So many frames are looked at. A page that shows nothing by then is hardly
+/// one to be read.
 const LOOKS: u8 = 100;
-/// Whether there is text or a picture on the page.
-fn shows_something(vm: &mut Vm) -> bool {
-    let p = page(vm);
-    let Some(body) = { p.document }.and_then(|d| p.dom.root_child(d, &local_name!("body"))) else {
-        return false;
-    };
-    let is_content = |n: &NodeId| match &p.dom.node(*n).data {
-        Data::Text(t) => !t.is_blank(),
-        Data::Element(e) => matches!(&*e.name.local, "img" | "svg" | "canvas" | "video"),
-        _ => false,
-    };
-    let all: Vec<NodeId> = { p.dom.descendants(body).take(SEEN) }
-        .filter(is_content)
-        .collect();
-    all.into_iter().any(|n| {
-        let holder = match page(vm).dom.node(n).data {
-            Data::Text(_) => page(vm).dom.parent(n),
-            _ => Some(n),
-        };
-        holder.is_some_and(|n| crate::css::cascade::is_shown(vm, n))
-    })
-}
 /// Something that the page asked for is there.
 pub fn went(vm: &mut Vm, t: Trip) {
     vm.in_realm(t.realm, |vm| {
@@ -538,6 +553,13 @@ pub static PERFORMANCE_MEASURE: Interface = Interface {
 pub static PERFORMANCE_PAINT_TIMING: Interface = Interface {
     name: "PerformancePaintTiming",
     parent: Some(&PERFORMANCE_ENTRY),
+    attrs: &[
+        ro("paintTime", entry).with(2),
+        // Nobody says when a frame has reached the eye.
+        ro("presentationTime", |vm, c| {
+            entry_of(vm, c.this).map(|_| Value::NULL)
+        }),
+    ],
     methods: &[op("toJSON", 0, entry_json)],
     ..INTERFACE
 };
@@ -756,6 +778,8 @@ fn entry_json(vm: &mut Vm, c: &Call) -> Res<Value> {
         names.extend(more.iter().flat_map(|i| i.attrs).map(|a| a.name));
     } else if kind == "resource" {
         names.extend(PERFORMANCE_RESOURCE_TIMING.attrs.iter().map(|a| a.name));
+    } else if kind == "paint" {
+        names.extend(PERFORMANCE_PAINT_TIMING.attrs.iter().map(|a| a.name));
     } else {
         names.push("detail");
     }
@@ -785,6 +809,14 @@ fn entries(vm: &mut Vm, c: &Call) -> Res<Value> {
             Some(vm.to_text(kind)?)
         };
         let by_name = c.data == 2;
+        let is_paint = match by_name {
+            true => a.to_str().starts_with("first-"),
+            false => a.to_str() == "paint",
+        };
+        if is_paint {
+            // Some ask again and again and never say that they wait.
+            await_paint(vm);
+        }
         list.retain(|&o| {
             vm.host_data::<Entry>(o.into()).is_some_and(|e| {
                 (!by_name || e.name == a) && kind.as_ref().is_none_or(|k| **k == *e.kind)
@@ -1095,6 +1127,9 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     if kinds.iter().any(|k| k == "event") {
         o.least = inputs::least(least);
+    }
+    if kinds.iter().any(|k| k == "paint") {
+        await_paint(vm);
     }
     let this = c.this.as_object().expect("just looked");
     let list = &mut part(vm).observers;

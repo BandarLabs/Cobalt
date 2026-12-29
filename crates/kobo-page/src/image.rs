@@ -299,6 +299,15 @@ pub fn lost(vm: &mut Vm, address: &str) -> bool {
     }
     !all.is_empty()
 }
+/// Whether a picture has come, for whatever it was asked for.
+pub fn is_there(p: &Page, address: &str) -> bool {
+    let is_seen = |i: &Images| {
+        let ways = [How::Plain, How::Allowed, How::Known];
+        let mut all = ways.iter().map(|how| (address.to_string(), *how));
+        all.any(|k| i.seen.contains_key(&k))
+    };
+    p.part_ref::<Images>().is_some_and(is_seen) || crate::scene::pictures::has_come(p, address)
+}
 /// Whether it is known that a picture cannot be shown.
 pub fn has_failed(p: &Page, n: NodeId) -> bool {
     image_of(p, n).is_some_and(|i| match i.phase {

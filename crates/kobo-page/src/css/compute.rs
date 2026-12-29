@@ -165,22 +165,36 @@ pub fn colors(t: &str, around: &Around) -> String {
         Some(color.resolve(around)?.write())
     })
 }
+/// The addresses of the pictures that a value names.
+pub fn pictures_in(t: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if t.contains("url(") {
+        rewrite(t, |c| {
+            out.push(address(c)?);
+            None
+        });
+    }
+    out
+}
+fn address(c: &mut v::Cur) -> Option<String> {
+    match c.peek()? {
+        Token::Url(s) => {
+            c.at += 1;
+            Some(s.to_string())
+        }
+        Token::Function(f) if f.eq_ignore_ascii_case("url") => match c.enter()?.next()? {
+            Token::Str(s) => Some(s.to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 fn addresses(t: &str, base: &str) -> String {
     if !t.contains("url(") || base.is_empty() {
         return t.into();
     }
     rewrite(t, |c| {
-        let s = match c.peek()? {
-            Token::Url(s) => {
-                c.at += 1;
-                s.to_string()
-            }
-            Token::Function(f) if f.eq_ignore_ascii_case("url") => match c.enter()?.next()? {
-                Token::Str(s) => s.to_string(),
-                _ => return None,
-            },
-            _ => return None,
-        };
+        let s = address(c)?;
         // One into the page itself stays as it is.
         let full = if s.starts_with('#') || s.is_empty() {
             s
