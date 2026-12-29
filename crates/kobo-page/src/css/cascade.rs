@@ -923,7 +923,9 @@ pub(super) fn looked_back(vm: &mut Vm, version: u64) {
     }
     fresh(vm);
     styles(vm).glance = None;
-    page(vm).dom.version = version;
+    let p = page(vm);
+    // The next change will get the number of the last one here.
+    (p.dom.version, p.styled) = (version, None);
     styles(vm).of.0 = version;
 }
 /// Whether a change to an element may take time.

@@ -114,11 +114,13 @@ pub fn sheets(vm: &mut Vm) -> &mut Sheets {
 }
 /// Other sheets are in use, or one has other rules, which its stamp tells.
 pub fn changed(vm: &mut Vm) {
+    page(vm).styled = None;
     sheets(vm).version += 1;
 }
 /// Something about the sheets is different that no stamp tells of, so styles
 /// have to be worked out anew.
 pub fn changed_all(vm: &mut Vm) {
+    page(vm).styled = None;
     let s = sheets(vm);
     s.version += 1;
     s.whole += 1;
