@@ -21,7 +21,7 @@ pub mod web;
 pub use kobo_faces::{brotli, woff};
 
 use crate::scene::{Color, Glyph, Run};
-use kobo_flow::style::{Apart, Font, FontDetails, Letters};
+use kobo_flow::style::{Apart, Font, FontDetails, Letters, Pictured};
 use kobo_flow::sums::Shares;
 use kobo_flow::text::Grown;
 use kobo_flow::{Fonts, Metrics};
@@ -249,6 +249,8 @@ struct Style {
     keeps_halves: bool,
     /// What stands apart from letters of Chinese and Japanese.
     apart: Apart,
+    /// Which signs are pictures.
+    pictured: Pictured,
     /// What its first face says of formulas, once somebody has asked: nothing
     /// if formulas in books have it.
     formula: OnceCell<Option<Box<Shares>>>,
@@ -972,6 +974,10 @@ impl Shelf {
                 true => Vec::new(),
                 false => self.nearest(&name, &wanted),
             };
+            // In quotes it is a family of that name, which nobody has.
+            if rules.is_empty() && !is_kind && matching::is_kind(&name) {
+                continue;
+            }
             if rules.is_empty() && matches!(&*name, "math" | "ui-math") {
                 self.of_formulas(&mut candidates, &wanted, details);
                 continue;
@@ -1081,6 +1087,7 @@ impl Shelf {
             interface,
             keeps_halves: details.keeps_halves,
             apart: details.apart,
+            pictured: details.pictured,
         }
     }
     fn of_family(

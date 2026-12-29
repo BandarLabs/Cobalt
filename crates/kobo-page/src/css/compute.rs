@@ -138,23 +138,24 @@ pub fn font_weight(t: &str, outer: f64) -> f64 {
             w if w < 750.0 => 400.0,
             _ => 700.0,
         },
-        _ => v::single(&resolve_math(
-            t,
-            &Env {
-                em: 0.0,
-                rem: 0.0,
-                lh: 0.0,
-                rlh: 0.0,
-                width: 0.0,
-                height: 0.0,
-                letters: Default::default(),
-                root_letters: Default::default(),
-                around: [0.0; 2],
-                vertical: false,
-            },
-        ))
-        .map_or(400.0, |n| n.0.clamp(1.0, 1000.0)),
+        _ => plain_number(t).map_or(400.0, |n| n.clamp(1.0, 1000.0)),
     }
+}
+/// What a number comes to that has nothing to do with any length.
+pub fn plain_number(t: &str) -> Option<f64> {
+    let env = Env {
+        em: 0.0,
+        rem: 0.0,
+        lh: 0.0,
+        rlh: 0.0,
+        width: 0.0,
+        height: 0.0,
+        letters: Default::default(),
+        root_letters: Default::default(),
+        around: [0.0; 2],
+        vertical: false,
+    };
+    v::single(&resolve_math(t, &env)).map(|n| n.0)
 }
 /// A text with all colors in it as numbers.
 pub fn colors(t: &str, around: &Around) -> String {
@@ -282,6 +283,18 @@ fn rule_widths(p: u16, t: &str, b: &Base) -> String {
         _ => None,
     });
     whole_lines(&in_range(p, resolve_math(&t, &b.env)))
+}
+/// How far letters lean, no more than half way round, and not at all when they
+/// stand upright.
+fn slanted(by: &str) -> String {
+    let (n, unit) = v::single(by).unwrap_or((14.0, "deg".into()));
+    let one = v::unit(&unit).map_or(1.0, |u| v::canonical(u.0).1);
+    // What is written has six places, of which turning it leaves four.
+    let turn = (n * one * 1e4).round() / 1e4;
+    match turn == 0.0 || turn.is_nan() {
+        true => "normal".into(),
+        false => format!("oblique {}deg", number(turn.clamp(-90.0, 90.0))),
+    }
 }
 /// Lines as thick as they can be drawn, with none that is less than one.
 fn whole_lines(t: &str) -> String {
@@ -583,6 +596,10 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             t.replace("from-font", &number(share))
         }
         "letter-spacing" if t == "0px" => "normal".into(),
+        "font-style" => match t.strip_prefix("oblique ") {
+            Some(by) => slanted(by),
+            None => t,
+        },
         "position-area" => super::areas::computed(&t),
         "font-size-adjust" => match t.rsplit_once(' ') {
             Some((of, n)) if n.starts_with('-') => format!("{of} 0"),

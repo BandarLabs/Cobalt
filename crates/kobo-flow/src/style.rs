@@ -363,6 +363,18 @@ pub struct FontDetails {
     pub keeps_halves: bool,
     /// `text-autospace`.
     pub apart: Apart,
+    /// `font-variant-emoji`.
+    pub pictured: Pictured,
+}
+/// Which of the signs that may be a letter or a picture are shown as pictures,
+/// where the text does not say so itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pictured {
+    /// Those that Unicode says are pictures by themselves.
+    #[default]
+    Usual,
+    Never,
+    Always,
 }
 /// What gets some room between it and letters of Chinese and Japanese.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -409,6 +421,7 @@ impl Default for FontDetails {
             turned: Turned::Mixed,
             keeps_halves: false,
             apart: Apart::default(),
+            pictured: Pictured::Usual,
         }
     }
 }

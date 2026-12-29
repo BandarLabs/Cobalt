@@ -220,7 +220,7 @@ const LONG: &[Long] = longs! {
     "hyphens" "i" "manual" "none | manual | auto";
     "image-orientation" "i" "from-image" "from-image | none";
     "image-rendering" "i" "auto" "auto | smooth | high-quality | pixelated | crisp-edges | -webkit-optimize-contrast | optimizespeed | optimizequality";
-    "initial-letter" "" "normal" "normal | [ <number1> <integer1>? ]";
+    "initial-letter" "" "normal" "normal | [ <number1> && [ drop | raise ] ] | [ <number1> <integer1>? ]";
     "inline-size" "" "auto" "<size>";
     "inset-block-end" "" "auto" "<inset>";
     "inset-block-start" "" "auto" "<inset>";
@@ -478,7 +478,6 @@ const EXTRA: &[(&str, &str)] = &[
 /// goes by it.
 const IDLE: &[&str] = &[
     "font-palette",
-    "font-variant-emoji",
     "hanging-punctuation",
     "image-orientation",
     "mask-mode",

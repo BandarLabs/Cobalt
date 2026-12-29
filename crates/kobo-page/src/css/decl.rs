@@ -337,7 +337,6 @@ fn tidy(i: u16, text: String) -> String {
             all.join(", ")
         }
         "font-style" if text == "oblique 0deg" => "normal".into(),
-        "font-style" if text == "oblique 14deg" => "oblique".into(),
         "font-feature-settings" => switches(&text),
         "font-size-adjust" => match text.strip_prefix("ex-height ") {
             Some(t) => t.into(),
@@ -2321,6 +2320,7 @@ fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
     let text = match text.strip_suffix(" portrait") {
         Some(t) => t.into(),
         None if g.contains("<feature-tag>") => switches(&text),
+        None if text == "oblique 0deg" => "normal".into(),
         None => text,
     };
     // Numbers that only make sense in their order.
