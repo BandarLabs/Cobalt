@@ -328,7 +328,7 @@ impl Line {
                     all.height += (s.len() / 1072) as u32;
                     all.data.extend_from_slice(s);
                 }
-                if screen.len() != 0 && (last.is_empty() || said_is_new(&said)) {
+                if !screen.is_empty() && (last.is_empty() || said_is_new(&said)) {
                     let work: String = line.split_whitespace().take(2).collect();
                     let name = std::path::Path::new(&out).join(format!("{work}.png"));
                     let _ = std::fs::write(name, site::png(&all));
@@ -382,7 +382,7 @@ pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
         seen.borrow_mut().heard = None;
         let before = worked();
         let status = r.p.step(Duration::ZERO);
-        let took = (worked().saturating_sub(before)) * TIMES.load(Ordering::Relaxed) as u32;
+        let took = (worked().saturating_sub(before)) * TIMES.load(Ordering::Relaxed);
         let heard = seen.borrow_mut().take_heard();
         let kind = match &heard {
             Some(_) => "an answer",

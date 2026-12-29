@@ -696,11 +696,11 @@ fn substitute(text: &str, origin: &str, path: &str, query: &str, is_text: bool) 
                 let n = COUNT.fetch_add(1, Ordering::Relaxed);
                 let time = SystemTime::now().duration_since(UNIX_EPOCH);
                 let time = time.map_or(0, |t| t.as_nanos() as u64);
-                let who = (u64::from(std::process::id()) & 0xffff) << 32 | n;
+                let who = ((u64::from(std::process::id()) & 0xffff) << 32) | n;
                 format!(
                     "{:08x}-{:04x}-4000-8000-{who:012x}",
                     time as u32,
-                    time >> 32 & 0xffff
+                    (time >> 32) & 0xffff
                 )
             }
             "ports[http][1]" => "8001".into(),

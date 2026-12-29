@@ -1664,7 +1664,7 @@ fn mended<'a>(name: &str, toks: &[Tok<'a>]) -> Option<Vec<Tok<'a>>> {
         let new = match &k.t {
             t if colours && depth == 0 => bare(t),
             Token::Number(n) if !colours && (depth == 0 || (name == "clip" && depth == 1)) => {
-                Some(Token::Dimension(n.clone(), "px".into()))
+                Some(Token::Dimension(*n, "px".into()))
             }
             _ => None,
         };
