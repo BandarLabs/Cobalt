@@ -902,18 +902,21 @@ fn raw_of_part(vm: &mut Vm, k: Key, p: u16) -> Option<Raw> {
             false => Raw::Initial,
         });
     }
-    let usual = match long.name {
+    let usual = usual_of_part(vm, k, p)?;
+    let is_said = done(vm, k).group.names().has(p);
+    (!is_said).then(|| Raw::Given(usual.into(), "".into()))
+}
+/// What a marker has where no sheet says anything of it.
+fn usual_of_part(vm: &mut Vm, k: Key, p: u16) -> Option<&'static str> {
+    let usual = match props::long(p).name {
         "unicode-bidi" => "isolate",
         "font-variant-numeric" => "tabular-nums",
         "text-transform" => "none",
         "text-indent" => "0px",
         _ => return None,
     };
-    if !pseudo_name(vm, k.1).is_some_and(|w| &*w.name == "marker") {
-        return None;
-    }
-    let is_said = done(vm, k).group.names().has(p);
-    (!is_said).then(|| Raw::Given(usual.into(), "".into()))
+    let is_marker = pseudo_name(vm, k.1).is_some_and(|w| &*w.name == "marker");
+    is_marker.then_some(usual)
 }
 /// Whether a sheet can say this of a pseudo-element, by its number.
 pub(super) fn takes(vm: &mut Vm, which: u16, p: u16) -> bool {
@@ -1036,7 +1039,11 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
             }
         }
     }
-    missing
+    // All that was said has been taken back.
+    match k.1 {
+        0 => missing,
+        _ => usual_of_part(vm, k, p).map_or(missing, |t| Raw::Given(t.into(), "".into())),
+    }
 }
 /// A longhand as the rules of an element have it, before anything is worked out
 /// from it.
