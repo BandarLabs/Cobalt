@@ -5996,30 +5996,10 @@ fn encoded_node_len(
             formulae,
             ..
         } => {
-            if spans.len() > kobo_ui::MAX_RICH_TEXT_SPANS {
-                return Err(ProtocolError::TooManyNodes);
-            }
             let mut length = 5;
             add_encoded_len(&mut length, encoded_string_len(text)?)?;
-            add_encoded_len(&mut length, 2 + spans.len() * 9 + 9 + 1 + 1)?;
-            if version >= BOOK_TYPE_VERSION {
-                add_encoded_len(
-                    &mut length,
-                    spans.len()
-                        + 4 * spans
-                            .iter()
-                            .filter(|span| span.presentation.book_font.is_some())
-                            .count(),
-                )?;
-            }
-            // One more byte for each highlight that names its colour.
-            add_encoded_len(
-                &mut length,
-                spans
-                    .iter()
-                    .filter(|span| highlight_tint(span.presentation, version).is_some())
-                    .count(),
-            )?;
+            add_encoded_len(&mut length, encoded_spans_len(spans, version)?)?;
+            add_encoded_len(&mut length, 9 + 1 + 1)?;
             if version >= FINE_TYPE_VERSION {
                 // The block indent and the initial's line count.
                 add_encoded_len(&mut length, 3)?;
@@ -6292,8 +6272,12 @@ fn encoded_node_len(
                     return Err(ProtocolError::TooManyNodes);
                 }
                 add_encoded_len(&mut length, 2)?;
-                for cell in &row.cells {
+                for (column, cell) in row.cells.iter().enumerate() {
                     add_encoded_len(&mut length, encoded_string_len(cell)?)?;
+                    if version >= BOOK_TYPE_VERSION && !row.spans.is_empty() {
+                        let spans = row.spans.get(column).map_or(&[][..], Vec::as_slice);
+                        add_encoded_len(&mut length, encoded_spans_len(spans, version)?)?;
+                    }
                 }
             }
             length
@@ -7509,6 +7493,22 @@ fn text_presentation_from_byte(value: u8) -> Result<kobo_ui::TextPresentation, P
         // version change and is not part of this addition.
         ..kobo_ui::TextPresentation::default()
     })
+}
+
+fn encoded_spans_len(spans: &[kobo_ui::RichTextSpan], version: u8) -> Result<usize, ProtocolError> {
+    if spans.len() > kobo_ui::MAX_RICH_TEXT_SPANS {
+        return Err(ProtocolError::TooManyNodes);
+    }
+    // Two bytes for the count, then two offsets and one style byte per run.
+    let mut length = 2 + spans.len() * 9;
+    for span in spans {
+        let style = span.presentation;
+        length += usize::from(highlight_tint(style, version).is_some());
+        if version >= BOOK_TYPE_VERSION {
+            length += 1 + 4 * usize::from(style.book_font.is_some());
+        }
+    }
+    Ok(length)
 }
 
 fn encode_spans(
