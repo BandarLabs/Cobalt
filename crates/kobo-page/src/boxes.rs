@@ -18,6 +18,8 @@ pub mod lists;
 pub mod look;
 pub mod numerals;
 pub mod query;
+mod quotes;
+mod ready;
 pub mod remembered;
 pub mod resized;
 pub mod scroll;
@@ -27,6 +29,7 @@ pub mod sizes;
 pub mod snap;
 pub mod steps;
 pub mod stick;
+mod tongues;
 pub mod unseen;
 
 use crate::css::cascade;
@@ -41,6 +44,7 @@ use kobo_js::shape::{QuickMap, QuickSet};
 use kobo_js::watch::Watcher;
 use kobo_js::{Res, Vm};
 use look::{Dress, Shows, Trade, Wardrobe};
+pub use numerals::usual_name;
 use sizes::Inside;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -58,6 +62,9 @@ pub struct Doc {
     initials: QuickMap<NodeId, initials::Initial>,
     /// The items of lists whose marks have styles of their own.
     pub signs: QuickMap<NodeId, lists::Sign>,
+    /// The numbers of the items, once a page counts them in another way than
+    /// one after the other.
+    pub numbers: Option<QuickMap<NodeId, i32>>,
     /// The styles of the boxes made before and after what is in an element.
     made: QuickMap<Id, Rc<Dress>>,
 }
@@ -371,6 +378,7 @@ impl Doc {
             owners: Vec::new(),
             initials: QuickMap::default(),
             signs: QuickMap::default(),
+            numbers: None,
             made: HashMap::default(),
         }
     }
@@ -1343,6 +1351,9 @@ impl Work<'_> {
             old.as_ref(),
         );
         let same = old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &dress));
+        if d.numbers.is_none() && lists::is_odd(vm, n, &dress) {
+            d.numbers = Some(QuickMap::default());
+        }
         // Those within ask it, so it is told before them.
         let kind = dress
             .container

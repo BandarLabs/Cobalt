@@ -1251,10 +1251,32 @@ fn set_descriptor(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(b) = r.what.body() else {
         return illegal_this(vm);
     };
-    b.change().set(DESCRIPTORS[c.data as usize], &text, false);
+    let name = DESCRIPTORS[c.data as usize];
+    if matches!(r.what, What::CounterStyle { .. }) && !fits_system(&b.get(), name, &text) {
+        return Ok(Value::UNDEFINED);
+    }
+    b.change().set(name, &text, false);
     r.touched();
     changed(vm);
     Ok(Value::UNDEFINED)
+}
+
+/// How a counter works stays as it is, and it needs signs enough for that.
+fn fits_system(b: &super::decl::Block, name: &str, text: &str) -> bool {
+    let system = b.value("system");
+    let of = |t: &str| {
+        t.split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    match (name, &*of(&system)) {
+        ("system", "") => of(text) == "symbolic",
+        ("system", now) => of(text) == now,
+        ("symbols" | "additive-symbols", "extends") => false,
+        ("symbols", "alphabetic" | "numeric") => super::value::tokens(text).len() >= 2,
+        _ => true,
+    }
 }
 
 // ---- Keyframes ----

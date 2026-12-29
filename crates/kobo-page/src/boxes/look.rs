@@ -256,6 +256,8 @@ pub struct Dress {
     pub case: Case,
     /// Styles in it may ask how large it is.
     pub container: Option<Rc<Kind>>,
+    /// The page has a say in how the items of lists are counted here.
+    pub counts: bool,
     /// What a pseudo-element says.
     pub content: Rc<str>,
     /// What it says about where scrolling comes to rest.
@@ -630,6 +632,7 @@ fn make(
         ),
         case: up.map_or(Case::AsIs, |u| u.case),
         container: None,
+        counts: false,
         content: "".into(),
         snap: None,
         anchored: false,
@@ -1122,6 +1125,10 @@ fn make(
             }
             "list-style-type" => d.list.kind = c.text(name),
             "list-style-position" => d.list.inside = &*c.text(name) == "inside",
+            "counter-reset" | "counter-increment" | "counter-set" if !d.counts => {
+                d.counts =
+                    c.text(name).contains("list-item") && cascade::is_authored(c.vm, k, &[p]);
+            }
             "content" => d.content = c.text(name),
             "anchor-name" => d.anchor_name = c.text(name),
             "anchor-scope" => d.anchor_scope = c.text(name),

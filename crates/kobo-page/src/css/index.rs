@@ -489,7 +489,9 @@ impl Builder<'_> {
                         all.or_default().push(f);
                     }
                     What::CounterStyle { name, .. } => {
-                        add(&mut self.index.counts, &name.borrow(), layer, &r);
+                        let name = name.borrow();
+                        let name = crate::boxes::usual_name(&name);
+                        add(&mut self.index.counts, &name, layer, &r);
                     }
                     What::Keyframes { name, .. } => {
                         add(&mut self.index.frames, &name.borrow(), layer, &r);

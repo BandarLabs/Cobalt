@@ -277,7 +277,13 @@ impl<'a> Shown<'a> {
             _ => {
                 let kind = dress.list.kind.clone();
                 // One without a sign is only an item because of its picture.
-                let text = boxes::lists::mark(vm, n, &kind);
+                let odd = self.d.numbers.as_ref().and_then(|all| all.get(&n));
+                let text = match odd {
+                    Some(i) if boxes::lists::has_numbers(&kind) => {
+                        Some(boxes::lists::numbered(vm, n, &kind, *i))
+                    }
+                    _ => boxes::lists::mark(vm, n, &kind),
+                };
                 (text.unwrap_or_default(), kind)
             }
         };
@@ -917,6 +923,54 @@ pub(crate) mod tests {
         assert_eq!(high("a.className = 'n'"), before);
         assert_eq!(high("a.firstChild.data = ''; a.className = ''"), before);
         assert_ne!(high("a.className = 'n'"), before);
+    }
+    /// All that a page says, with the marks of its lists.
+    fn said(html: &str) -> Vec<String> {
+        let mut p = page_of(&format!(
+            "<!DOCTYPE html><style>body, ol, li {{ margin: 0; font: 10px/1 serif }}</style>{html}"
+        ));
+        let said = read(&mut p.vm, |vm, t| {
+            let d = t.page().unwrap();
+            let mut out = Vec::new();
+            let mut work = vec![d.root().unwrap()];
+            while let Some(i) = work.pop() {
+                let all = d.fragments(i);
+                let texts = all.iter().map(|f| d.text(i, f).trim().to_string());
+                out.extend(texts.filter(|t| !t.is_empty()));
+                out.extend(d.mark(vm, i).map(|m| m.text.trim().to_string()));
+                work.extend(d.kids(i).iter().rev());
+            }
+            out
+        });
+        said.unwrap()
+    }
+    #[test]
+    fn items_of_lists_are_numbered_by_a_counter_that_the_page_may_change() {
+        let all = said(
+            "<ol start=4><li>a<li style='counter-increment: list-item 5'>b
+             <li value=2>c<li hidden>d<li>e</ol>",
+        );
+        assert_eq!(all, ["4.", "a", "9.", "b", "2.", "c", "3.", "e"]);
+        let all = said("<ol reversed><li>a<li style='counter-increment: list-item -3'>b<li>c</ol>");
+        assert_eq!(all, ["5.", "a", "2.", "b", "1.", "c"]);
+        let all = said(
+            "<ol style='list-style-position: inside'><li>a<li style='counter-set: list-item 7'>b
+             <li>c</ol>",
+        );
+        assert_eq!(all, ["1.", "a", "7.", "b", "8.", "c"]);
+    }
+    #[test]
+    fn a_counter_that_goes_down_to_nothing_begins_where_what_follows_asks() {
+        let all = said(
+            "<style>div { counter-reset: reversed(c) } p { counter-increment: c -2; margin: 0 }
+             p::before { content: counter(c) }</style><div><p></p><p></p><p></p></div>",
+        );
+        assert_eq!(all, ["6", "4", "2"]);
+    }
+    #[test]
+    fn what_is_quoted_has_the_marks_of_the_language_around_it() {
+        let all = said("<p lang=fr><q lang=ja>a<q>b</q></q><p lang=de><q>c</q>");
+        assert_eq!(all, ["«", "a", "『", "b", "』", "»", "„", "c", "“"]);
     }
     #[test]
     fn a_reader_finds_every_box_with_its_text_and_what_the_styles_add() {
