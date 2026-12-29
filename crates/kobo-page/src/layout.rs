@@ -155,6 +155,7 @@ pub fn refresh_for_script(vm: &mut Vm) {
         return;
     }
     crate::css::motion::look(vm);
+    crate::driven::catch_up(vm);
     let p = page(vm);
     let mut engine = p.part::<Boxes>().engine.take();
     match &mut engine {
