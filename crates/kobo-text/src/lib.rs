@@ -3047,4 +3047,8 @@ fn browser_han_face_covers_common_chinese_and_japanese_text() {
         assert!(han_glyph(ch, kobo_ui::CLARA_BW_METRICS).is_some(), "{ch}");
     }
     assert!(han_glyph('A', kobo_ui::CLARA_BW_METRICS).is_none());
+    // Literary kanji outside the primary JIS X 0208 first-level subset.
+    for ch in "溷璆".chars() {
+        assert!(world::find(ch).is_some(), "{ch}");
+    }
 }
