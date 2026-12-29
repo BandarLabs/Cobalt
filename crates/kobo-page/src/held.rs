@@ -48,12 +48,25 @@ fn says(p: &Page, n: NodeId, name: &str, word: &str) -> bool {
 fn has_body(p: &Page, doc: NodeId) -> bool {
     p.dom.root_child(doc, &local_name!("body")).is_some()
 }
+/// Whether something has its place before the `body`.
+fn is_at_the_top(p: &Page, doc: NodeId, n: NodeId) -> bool {
+    let root = p.dom.document_element(doc);
+    let holder = p.dom.parent(n);
+    holder.is_some() && (holder == root || holder == p.dom.root_child(doc, &local_name!("head")))
+}
 /// A link, sheet or script came into the document or says something else now.
 pub fn look(vm: &mut Vm, n: NodeId) {
+    let is_parsing = crate::css::sheets::is_parsing(vm);
     let p = page(vm);
     let node = p.dom.node(n);
     let doc = node.doc;
-    if !node.connected || p.document != Some(doc) || p.settled || has_body(p, doc) {
+    if !node.connected || p.document != Some(doc) || p.settled {
+        return;
+    }
+    // What the parser has read is followed up a piece at a time, and the body
+    // may have come with the same piece.
+    let by_parser = is_parsing || p.scripts.holds_parser(n);
+    if has_body(p, doc) && !(by_parser && is_at_the_top(p, doc, n)) {
         return;
     }
     let blocks = says(p, n, "blocking", "render");
@@ -66,12 +79,15 @@ pub fn look(vm: &mut Vm, n: NodeId) {
     }
     let holds = match crate::css::sheets::waits_for(vm, n) {
         Some(from_parser) => blocks || from_parser,
-        None => blocks && page(vm).scripts.waits_for(n),
+        None => holds_as_script(page(vm), n, blocks),
     };
     let things = &mut page(vm).part::<Held>().things;
     if holds && !things.contains(&n) {
         things.push(n);
     }
+}
+fn holds_as_script(p: &Page, n: NodeId, says_so: bool) -> bool {
+    p.scripts.holds_parser(n) || says_so && p.scripts.waits_for(n)
 }
 /// Whether the running window may not draw yet.
 pub fn holds(vm: &mut Vm) -> bool {
@@ -101,7 +117,7 @@ pub fn holds(vm: &mut Vm) -> bool {
         let is_there = p.dom.node(n).connected;
         let waits = match crate::css::sheets::waits_for(vm, n) {
             Some(from_parser) => from_parser || still,
-            None => still && page(vm).scripts.waits_for(n),
+            None => holds_as_script(page(vm), n, still),
         };
         is_there && waits
     });
@@ -157,7 +173,7 @@ fn is_whole(p: &Page, n: NodeId) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::live::{LivePage, Options};
-    use crate::net::Offline;
+    use crate::net::{Arrival, Net, Offline, Request};
     use std::time::Duration;
 
     fn begun(html: &str) -> LivePage {
@@ -212,5 +228,45 @@ mod tests {
         p.read("<body>a");
         wait(&mut p);
         assert_eq!(drawn(&mut p), "1");
+    }
+
+    /// Never answers.
+    struct Silent;
+    impl Net for Silent {
+        fn start(&mut self, _: u64, _: Request) {}
+        fn cancel(&mut self, _: u64) {}
+        fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+            None
+        }
+        fn busy(&self) -> bool {
+            true
+        }
+    }
+    fn holds(html: &str) -> bool {
+        let mut p = LivePage::new("https://a.test/", Options::default(), Box::new(Silent));
+        p.read(html);
+        p.end();
+        p.run(Duration::from_millis(20));
+        super::holds(&mut p.vm)
+    }
+
+    #[test]
+    fn a_page_waits_for_the_sheets_at_its_top_though_its_body_came_with_them() {
+        assert!(holds("<link rel=stylesheet href=a.css><p>x</p>"));
+        assert!(holds("<style>@import 'a.css';</style><p>x</p>"));
+        assert!(!holds("<style>p { top: 0 }</style><p>x</p>"));
+    }
+    #[test]
+    fn a_sheet_in_the_body_holds_nothing_back() {
+        assert!(!holds("<p>x</p><link rel=stylesheet href=a.css><p>y</p>"));
+    }
+    #[test]
+    fn a_page_waits_for_a_script_that_its_parser_waits_for_whatever_that_says() {
+        let body = "<script>new MutationObserver(() => {
+                s.blocking = ''; document.body = document.createElement('body');
+            }).observe(document.head, {childList: true})</script>";
+        let script = |more: &str| holds(&format!("{body}<script id=s src=a.js {more}></script>"));
+        assert!(script("blocking=render"));
+        assert!(!script("async"));
     }
 }
