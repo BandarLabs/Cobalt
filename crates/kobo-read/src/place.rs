@@ -350,9 +350,8 @@ mod tests {
     #[test]
     fn the_place_stays_under_a_notice_that_was_measured_for_and_gives_way_to_one_that_was_not() {
         let mut reader = Reader::open(chaptered(), kept(), &panel());
-        // Turning back from the first page raises a notice the page is
-        // measured again for, so the place is still under it.
-        reader.act(action::BACK, &panel());
+        // A measured notice leaves the place visible below it.
+        reader.say("Bookmark saved.");
         let screen = reader.screen("A Book");
         assert!(screen
             .nodes

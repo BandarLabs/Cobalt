@@ -2246,31 +2246,19 @@ impl Reader {
             return outcome;
         }
         match name {
+            action::FORWARD if self.forward() => Outcome::Save,
+            action::BACK if self.backward() => Outcome::Save,
+            // Leave the first and final lines in place. A banner would
+            // repaginate the book just as the reader reaches its end.
+            action::BACK => Outcome::Repaint,
             action::FORWARD => {
-                if self.forward() {
-                    Outcome::Save
-                } else {
-                    // Not "of the book": the same reader shows articles,
-                    // papers and feed items, and reaching the end of any of
-                    // them is not a problem.
+                if !self.document.is_epub && !self.document.is_text_book {
+                    // Articles and feed items still signal completion. The
+                    // notice can push the final lines onto another page.
                     self.tell(BannerLevel::Info, "This is the end.");
-                    // The notice takes room from the page, and a page with
-                    // less room can spill its last lines onto a new one. The
-                    // end is the last page as it stands now, so that is the
-                    // one shown. The notice used to sit on the page before
-                    // it, under a sentence cut short, and the next turn took
-                    // it away again.
                     self.page = self.pages.len().saturating_sub(1);
-                    Outcome::Repaint
                 }
-            }
-            action::BACK => {
-                if self.backward() {
-                    Outcome::Save
-                } else {
-                    self.tell(BannerLevel::Info, "This is the first page.");
-                    Outcome::Repaint
-                }
+                Outcome::Repaint
             }
             action::CONTROLS => self.toggle_panel(Chrome::Controls, panel),
             action::LIGHT => self.toggle_panel(Chrome::Light, panel),
@@ -7611,7 +7599,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_pages_leave_room_for_first_and_last_page_notices() {
+    fn fixed_pages_stay_still_at_both_edges_and_fit_download_warnings() {
         let name = format!("{}0", kobo_doc::epub::FIXED_PREFIX);
         let document = Document {
             is_epub: true,
@@ -7632,11 +7620,17 @@ mod tests {
             BTreeMap::from([(name, picture)]),
         );
         for turn in [action::BACK, action::FORWARD] {
-            reader.act(turn, &metrics);
-            assert!(reader.problem.is_some());
+            let before = reader.screen("Fixed");
+            assert_eq!(reader.act(turn, &metrics), Outcome::Repaint);
+            assert_eq!(reader.screen("Fixed"), before);
+        }
+        reader.cut = true;
+        for pending in [false, true] {
+            reader.expect_more(pending);
             for chrome in [super::Chrome::Hidden, super::Chrome::Controls] {
                 reader.chrome = chrome;
                 let screen = reader.screen("Fixed");
+                assert_eq!(banners(&screen).len(), 1);
                 // A full-page book hides the system status strip.
                 assert!(super::fits_with(
                     &screen,
@@ -9696,14 +9690,19 @@ mod tests {
     }
 
     #[test]
-    fn turning_past_either_end_says_so_rather_than_doing_nothing() {
-        // A control that does nothing when tapped reads as a broken panel.
-        let mut reader = reader(20);
-        assert_eq!(reader.act(action::BACK, &panel()), Outcome::Repaint);
-        assert!(reader.problem.is_some());
+    fn a_turn_at_a_partial_books_end_keeps_the_download_or_truncation_warning() {
+        let mut document = book(20);
+        document.is_epub = true;
+        document.truncated = true;
+        let mut reader = Reader::open(document, Memory::default(), &panel());
         while reader.forward() {}
-        assert_eq!(reader.act(action::FORWARD, &panel()), Outcome::Repaint);
-        assert!(reader.problem.is_some());
+        for pending in [true, false] {
+            reader.expect_more(pending);
+            let before = reader.screen("Book");
+            assert_eq!(banners(&before).len(), 1);
+            assert_eq!(reader.act(action::FORWARD, &panel()), Outcome::Repaint);
+            assert_eq!(reader.screen("Book"), before);
+        }
     }
 
     #[test]
@@ -12195,11 +12194,40 @@ mod tests {
         );
         reader.go_to(0, &panel());
         reader.act(action::BACK, &panel());
-        let said = banners(&reader.screen("An article"));
-        assert_eq!(
-            said,
-            vec![(BannerLevel::Info, "This is the first page.".to_owned())]
-        );
+        assert!(banners(&reader.screen("An article")).is_empty());
+    }
+
+    #[test]
+    fn extra_page_turns_leave_the_first_and_last_book_screens_unchanged() {
+        let mut epub = book(20);
+        epub.is_epub = true;
+        let prose = "The light shone across the water.\n\n".repeat(60);
+        for document in [
+            epub,
+            kobo_doc::markdown::parse(&prose),
+            kobo_doc::text::parse(&prose),
+        ] {
+            for full_page in [true, false] {
+                let memory = Memory {
+                    full_page,
+                    ..Memory::default()
+                };
+                let mut reader = Reader::open(document.clone(), memory, &panel());
+                assert!(reader.page_count() > 1);
+                for turn in [action::BACK, action::FORWARD] {
+                    if turn == action::FORWARD {
+                        while reader.forward() {}
+                    }
+                    let before = reader.screen("Book");
+                    let place = reader.memory().clone();
+                    for _ in 0..3 {
+                        assert_eq!(reader.act(turn, &panel()), Outcome::Repaint);
+                        assert_eq!(reader.screen("Book"), before);
+                        assert_eq!(reader.memory(), &place);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

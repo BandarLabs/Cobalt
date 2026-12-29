@@ -104,7 +104,7 @@ wait-idle
 tap-id reader-forward
 wait-idle
 expect End of the sample walk.
-expect This is the end
+expect-missing This is the end
 clean
 shot reading-end
 # The notes list goes back to the bookmark made earlier, and it comes off.
