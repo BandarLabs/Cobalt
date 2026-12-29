@@ -167,6 +167,9 @@ struct Timeline {
     is_full: bool,
     /// Whether the observers are about to be told.
     telling: bool,
+    /// How often it was noted whether the page can be seen, which is not done
+    /// before somebody asks or that changes.
+    turns: usize,
     /// How many frames were looked at for something to see, or [`LOOKS`] when
     /// there was something.
     looks: u8,
@@ -235,6 +238,7 @@ const KINDS: &[&str] = &[
     "navigation",
     "paint",
     "resource",
+    "visibility-state",
 ];
 /// Those of workers too.
 const OF_WORKERS: &[&str] = &["mark", "measure", "resource"];
@@ -278,6 +282,35 @@ pub fn drew(vm: &mut Vm) {
             shown::drew(vm, now);
         });
     }
+}
+/// So many times are noted at which a page was covered or came back.
+const TURNS: usize = 50;
+
+/// The page is covered by something else now, or comes to the front.
+pub fn turned(vm: &mut Vm) {
+    let hidden = crate::ui::is_hidden(page(vm));
+    note_state(vm, !hidden);
+    if part(vm).turns < TURNS {
+        let start = now(page(vm));
+        let o = state(vm, hidden, start);
+        part(vm).turns += 1;
+        _ = add(vm, o);
+    }
+}
+/// Makes the entry of how the page began, if there is none yet.
+fn note_state(vm: &mut Vm, hidden: bool) {
+    let t = part(vm);
+    if t.turns > 0 || t.visit == 0 {
+        return;
+    }
+    t.turns = 1;
+    let o = state(vm, hidden, 0.0);
+    part(vm).entries.push(o);
+}
+fn state(vm: &mut Vm, hidden: bool, start: f64) -> Obj {
+    let name = if hidden { "hidden" } else { "visible" };
+    let e = Entry::plain("visibility-state", name.into(), start, 0.0);
+    new_object(vm, &VISIBILITY_STATE_ENTRY, e)
 }
 /// When the first text or picture of this window was painted.
 fn first_content(vm: &mut Vm) -> Option<f64> {
@@ -766,6 +799,19 @@ pub static PERFORMANCE_PAINT_TIMING: Interface = Interface {
     methods: &[op("toJSON", 0, entry_json)],
     ..INTERFACE
 };
+/// From when on the page could be seen, or could not.
+pub static VISIBILITY_STATE_ENTRY: Interface = Interface {
+    name: "VisibilityStateEntry",
+    parent: Some(&PERFORMANCE_ENTRY),
+    attrs: &[
+        ro("name", entry).with(0),
+        ro("entryType", entry).with(1),
+        ro("startTime", entry).with(2),
+        ro("duration", entry).with(3),
+    ],
+    methods: &[op("toJSON", 0, entry_json)],
+    ..INTERFACE
+};
 /// How something was loaded, or the page itself.
 pub static PERFORMANCE_RESOURCE_TIMING: Interface = Interface {
     name: "PerformanceResourceTiming",
@@ -979,7 +1025,7 @@ fn entry_json(vm: &mut Vm, c: &Call) -> Res<Value> {
         names.extend(PERFORMANCE_RESOURCE_TIMING.attrs.iter().map(|a| a.name));
     } else if kind == "paint" {
         names.extend(PERFORMANCE_PAINT_TIMING.attrs.iter().map(|a| a.name));
-    } else {
+    } else if kind != "visibility-state" {
         names.push("detail");
     }
     json(vm, c.this, &names)
@@ -990,6 +1036,8 @@ fn entries(vm: &mut Vm, c: &Call) -> Res<Value> {
         None => {
             this_single(vm, c, &PERFORMANCE)?;
             make_trips(vm);
+            let hidden = crate::ui::is_hidden(page(vm));
+            note_state(vm, hidden);
             part(vm).entries.clone()
         }
     };
@@ -1315,6 +1363,10 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
         // Those of before are not news for this one.
         long::catch_up(vm);
     }
+    if kinds.iter().any(|k| k == "visibility-state") {
+        let hidden = crate::ui::is_hidden(page(vm));
+        note_state(vm, hidden);
+    }
     let buffered = buffered.is_some_and(|v| vm.truthy(v));
     let now = now(page(vm));
     let o = observer(vm, c.this)?;
@@ -1439,6 +1491,7 @@ pub fn install(vm: &mut Vm) {
         return visit::begins_alone(vm);
     }
     crate::idl::install(vm, &PERFORMANCE_PAINT_TIMING);
+    crate::idl::install(vm, &VISIBILITY_STATE_ENTRY);
     inputs::install(vm);
     shown::install(vm);
     shifts::install(vm);

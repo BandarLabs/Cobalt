@@ -85,6 +85,8 @@ pub struct Inputs {
     /// How many there were of each kind. Empty before the first.
     counts: Vec<u32>,
     object: Option<Obj>,
+    /// The counts as a map, once a script has asked for all of them.
+    map: Option<Obj>,
     /// How often a person did something, and the number of the last time.
     times: u64,
     last: u64,
@@ -117,6 +119,7 @@ impl Part for Inputs {
         self.kept
             .iter()
             .chain(&self.object)
+            .chain(&self.map)
             .for_each(|&o| m.object(o));
     }
     fn nodes(&self) -> Vec<NodeId> {
@@ -253,9 +256,16 @@ fn belongs(vm: &mut Vm, e: Obj, kind: &str) -> u64 {
             of
         }
         "click" | "auxclick" => match id(vm) {
-            // It is the click of a key, or one that a label hands on.
+            // It is the click of a key.
             ..=-1 => inputs(vm).key,
-            id => inputs(vm).of_pointer(id),
+            id => {
+                let i = inputs(vm);
+                let of = i.of_pointer(id);
+                // A press has one click. That which a label hands on to its
+                // control is nothing that the person did.
+                i.pointers.retain(|p| p.0 != id);
+                of
+            }
         },
         _ => 0,
     }
@@ -279,7 +289,13 @@ pub fn ends(vm: &mut Vm, e: Obj, mut s: Seen, target: Value) {
         if let Some(k) = COUNTED.iter().position(|&k| k == s.kind) {
             i.counts.resize(COUNTED.len(), 0);
             i.counts[k] = i.counts[k].saturating_add(1);
+            let (n, map) = (i.counts[k], i.map);
+            if let Some(map) = map {
+                let name = vm.new_str(COUNTED[k]);
+                _ = sets::map_set(vm, map, name, Value::from_u32(n));
+            }
         }
+        let i = inputs(vm);
         match i.down.iter_mut().find(|d| Some(d.0) == id) {
             Some(d) => {
                 s.took = took(&s, s.ended);
@@ -481,12 +497,17 @@ fn count(vm: &mut Vm, c: &Call) -> Res<Option<u32>> {
 }
 fn map(vm: &mut Vm, c: &Call) -> Res<Obj> {
     this_single(vm, c, &EVENT_COUNTS)?;
+    // Who walks through them is to see what happens meanwhile.
+    if let Some(all) = inputs(vm).map {
+        return Ok(all);
+    }
     let all = sets::new_map(vm);
     vm.root(all.into());
     for (k, name) in COUNTED.iter().enumerate() {
         let (name, n) = (vm.new_str(name), inputs(vm).count(k));
         sets::map_set(vm, all, name, Value::from_u32(n))?;
     }
+    inputs(vm).map = Some(all);
     Ok(all)
 }
 fn walk(vm: &mut Vm, c: &Call, kind: IterKind) -> Res<Value> {

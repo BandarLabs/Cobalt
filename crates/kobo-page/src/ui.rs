@@ -789,6 +789,8 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
         touch_at(vm, under);
     }
     let Some(p) = find(vm, id) else { return Ok(()) };
+    // Whoever shows a menu may have had the end of the last press for itself.
+    p.buttons &= !bit(button);
     let first = p.buttons == 0;
     p.buttons |= bit(button);
     ui(vm).gone_on = false;
@@ -1330,6 +1332,7 @@ pub fn set_hidden(vm: &mut Vm, hidden: bool) -> Res<()> {
         return Ok(());
     }
     each_window(vm, |vm| {
+        crate::performance::turned(vm);
         let doc = page(vm).doc();
         fire(vm, Target::Node(doc), "visibilitychange", BUBBLES).map(|_| ())
     })
