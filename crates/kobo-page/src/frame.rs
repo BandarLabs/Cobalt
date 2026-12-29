@@ -479,7 +479,8 @@ pub fn count(p: &Page, r: RealmId) -> usize {
 pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
     if is_object(&p.dom, n) {
-        return object_changed(vm, n);
+        // Those that stand in it come into the page by themselves.
+        return object_loads(vm, n).map(|_| ());
     }
     let doc = p.dom.node(n).doc;
     if !is_frame(&p.dom, n)
@@ -674,27 +675,34 @@ pub fn attribute_changed(vm: &mut Vm, n: NodeId, name: &LocalName) -> Res<()> {
     }
     load(vm, n, false)
 }
-/// Loads what an `object` or `embed` names. Whether that is a page is only
-/// known when it is there.
+/// An `object` or `embed` names something else, or nothing more.
 fn object_changed(vm: &mut Vm, n: NodeId) -> Res<()> {
+    match object_loads(vm, n)? {
+        true => Ok(()),
+        false => look_inside(vm, n),
+    }
+}
+/// Loads what an `object` or `embed` names. Whether that is a page is only
+/// known when it is there. False when there is nothing to be loaded.
+fn object_loads(vm: &mut Vm, n: NodeId) -> Res<bool> {
     let p = page(vm);
     let doc = p.dom.node(n).doc;
     if !p.dom.node(n).connected || !crate::legacy::is_seen(p, doc) || depth(p, doc) >= DEEPEST {
-        return Ok(());
+        return Ok(false);
     }
     let is_media =
         |a| p.dom.is_html(a, &local_name!("video")) || p.dom.is_html(a, &local_name!("audio"));
     if p.dom.ancestors(n).any(is_media) {
         // There it is for those who cannot play the media.
-        return Ok(());
+        return Ok(false);
     }
     let has_other = |a| p.dom.is_html(a, &local_name!("object")) && frame(p, a).is_some();
     if p.dom.ancestors(n).any(has_other) {
         // It is there in case the one around it has nothing to show.
-        return Ok(());
+        return Ok(false);
     }
     if p.dom.is_html(n, &local_name!("embed")) && !crate::css::cascade::would_show(vm, n) {
-        return Ok(());
+        return Ok(false);
     }
     let p = page(vm);
     let from = if p.dom.is_html(n, &local_name!("object")) {
@@ -713,7 +721,7 @@ fn object_changed(vm: &mut Vm, n: NodeId) -> Res<()> {
             let node = wrap(vm, n);
             crate::task::queue(vm, is_lost, node);
         }
-        return look_inside(vm, n);
+        return Ok(false);
     };
     begin_empty(vm, n, true, None, None);
     for inner in objects_in(page(vm), n) {
@@ -721,7 +729,7 @@ fn object_changed(vm: &mut Vm, n: NodeId) -> Res<()> {
         remove(vm, inner);
     }
     go(vm, n, Navigation::get(url), None);
-    Ok(())
+    Ok(true)
 }
 
 /// An address that is none leads to nothing.
@@ -743,7 +751,7 @@ fn objects_in(p: &Page, n: NodeId) -> Vec<NodeId> {
 fn look_inside(vm: &mut Vm, n: NodeId) -> Res<()> {
     for inner in objects_in(page(vm), n) {
         if frame(page(vm), inner).is_none() {
-            object_changed_alone(vm, inner)?;
+            object_loads(vm, inner)?;
         }
     }
     Ok(())
@@ -1817,6 +1825,7 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
         missing: false,
         into: None,
         text: String::new(),
+        picture: None,
         plain: false,
         referrer: own.unwrap_or_default(),
         policy,

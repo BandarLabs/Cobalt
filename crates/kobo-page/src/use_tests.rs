@@ -442,6 +442,34 @@ fn what_stands_in_an_object_has_no_box_once_the_page_of_the_object_is_there() {
     assert_eq!(says(&mut p, boxes), "1,1");
 }
 
+#[test]
+fn an_object_shows_a_picture_as_large_as_it_is_and_nothing_that_stands_in_it() {
+    let gif = "data:image/gif;base64,R0lGODlhBwADAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    let mut p = page("<object id=o><b id=b>nothing</b></object><embed id=e>");
+    assert_eq!(says(&mut p, "e.offsetWidth"), "0");
+    says(&mut p, &format!("o.data = e.src = '{gif}'"));
+    p.run(std::time::Duration::from_millis(100));
+    let sizes = "[o, e].map(x => [x.offsetWidth, x.offsetHeight]).join()";
+    assert_eq!(says(&mut p, sizes), "7,3,7,3");
+    assert_eq!(says(&mut p, "b.getClientRects().length"), "0");
+    says(&mut p, "o.data = 'data:image/png,none'");
+    p.run(std::time::Duration::from_millis(100));
+    assert_eq!(says(&mut p, "b.getClientRects().length"), "1");
+}
+#[test]
+fn what_stands_in_an_object_is_loaded_only_when_the_object_has_nothing_to_show() {
+    let inner = "<object id=i data='data:text/html,in'></object>";
+    for (data, loads) in [("text/html,out", false), ("x/unheard-of,out", true)] {
+        let mut p = page(&format!("<object id=o data='data:{data}'>{inner}</object>"));
+        p.run(std::time::Duration::from_millis(100));
+        let has_page = says(&mut p, "i.contentWindow != null");
+        assert_eq!(has_page, loads.to_string(), "{data}");
+        says(&mut p, "o.data = ''");
+        p.run(std::time::Duration::from_millis(100));
+        assert_eq!(says(&mut p, "i.contentWindow != null"), "true", "{data}");
+    }
+}
+
 /// A page that is still being read, with fonts to lay it out by.
 fn beginning(html: &str) -> LivePage {
     let options = Options {
