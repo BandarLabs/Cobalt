@@ -3,6 +3,7 @@
 
 use super::block::Block;
 use super::graph::At;
+use super::head::{Head, Way};
 use super::param::Param;
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -35,7 +36,6 @@ pub enum Fades {
     Inverse,
     Exponential,
 }
-#[derive(Clone, Copy, Debug)]
 pub struct Panner {
     pub fades: Fades,
     pub near: f64,
@@ -44,9 +44,9 @@ pub struct Panner {
     pub inner: f64,
     pub outer: f64,
     pub outer_gain: f64,
-    /// The page would have it sound as a head hears it. There are no tables of
-    /// that which are ours to give away, so it is done as without.
+    /// It is to sound as a head hears it, see [`super::head`].
     pub by_head: bool,
+    pub head: Option<Box<Head>>,
 }
 impl Default for Panner {
     fn default() -> Self {
@@ -59,6 +59,7 @@ impl Default for Panner {
             outer: 360.0,
             outer_gain: 0.0,
             by_head: false,
+            head: None,
         }
     }
 }
@@ -114,15 +115,40 @@ impl Panner {
         let gain = self.cone(s) * self.distance(long(way));
         (azimuth(way, s), gain)
     }
+    /// Something of what came in is still on its way round the head.
+    pub fn rings(&self) -> bool {
+        self.by_head && self.head.as_ref().is_some_and(|h| h.rings())
+    }
     pub fn render(
-        &self,
+        &mut self,
         at: &At,
         from: &Block,
         own: &[Param],
         listener: &[Param],
         out: &mut Block,
     ) {
-        if !from.active || own.len() < 6 || listener.len() < 9 {
+        if own.len() < 6 || listener.len() < 9 {
+            return out.rest();
+        }
+        if self.by_head {
+            // A head moves slowly, and hears one place in each block.
+            let of = |all: &[Param], i: usize| {
+                let mut all = all[i..i + 3].iter().map(|p| f64::from(p.value()));
+                std::array::from_fn(|_| all.next().unwrap_or(0.0))
+            };
+            let s = Scene {
+                source: of(own, 0),
+                faces: of(own, 3),
+                listener: of(listener, 0),
+                forward: of(listener, 3),
+                up: of(listener, 6),
+            };
+            let way = minus(s.source, s.listener);
+            let gain = self.cone(&s) * self.distance(long(way));
+            let head = self.head.get_or_insert_with(|| Box::new(Head::new(at)));
+            return head.render(at, heard_way(way, &s), gain, from, out);
+        }
+        if !from.active {
             return out.rest();
         }
         if from.silent {
@@ -141,7 +167,7 @@ impl Panner {
                 up: [m, n, o],
             };
             let (side, gain) = self.place(&s);
-            ways(side, mono).map(|x| (x * gain) as f32)
+            (ways(side, mono).map(|x| x as f32), gain as f32)
         };
         let still = all().all(|p| p.constant().is_some());
         let mut now = [0.0; 15];
@@ -159,13 +185,13 @@ impl Panner {
         let (l, r) = out.pair_mut();
         let (a, b) = (from.channel(0), from.channel(from.count().min(2) - 1));
         let all = l.iter_mut().zip(r).zip(a.iter().zip(b));
-        let mut g = first;
+        let (mut g, mut gain) = first;
         for (k, ((l, r), (a, b))) in all.enumerate().take(at.frames) {
             if !still && k > 0 {
-                g = next();
+                (g, gain) = next();
             }
-            *l = a * g[0] + b * g[1];
-            *r = a * g[2] + b * g[3];
+            *l = (a * g[0] + b * g[1]) * gain;
+            *r = (a * g[2] + b * g[3]) * gain;
         }
     }
 }
@@ -188,13 +214,23 @@ fn ways(side: f64, mono: bool) -> [f64; 4] {
         false => [l, 0.0, r, 1.0],
     }
 }
+/// What is to the right of the listener, over them and before them. `None` for
+/// one that looks where their head points to.
+fn sides(s: &Scene) -> Option<[V; 3]> {
+    let right = unit(cross(s.forward, s.up))?;
+    let forward = unit(s.forward)?;
+    Some([right, cross(right, forward), forward])
+}
+/// The way of a sound as the head has it. What is inside of it is before it.
+fn heard_way(way: V, s: &Scene) -> Way {
+    let all = unit(way).zip(sides(s));
+    let [right, up, front] = all.map_or([0.0, 0.0, 1.0], |(way, all)| all.map(|a| dot(way, a)));
+    Way { right, up, front }
+}
 fn azimuth(way: V, s: &Scene) -> f64 {
-    let Some(way) = unit(way) else { return 0.0 };
-    let right = cross(s.forward, s.up);
-    let (Some(right), Some(forward)) = (unit(right), unit(s.forward)) else {
+    let (Some(way), Some([right, up, forward])) = (unit(way), sides(s)) else {
         return 0.0;
     };
-    let up = cross(right, forward);
     let over = dot(way, up);
     let level = minus(way, up.map(|x| x * over));
     let Some(level) = unit(level) else { return 0.0 };

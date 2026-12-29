@@ -5,6 +5,7 @@ use super::convolve::Convolver;
 use super::delay::Delay;
 use super::filter::{Biquad, Pass};
 use super::graph::{Graph, Kind, Mode, NoScripts, Notice, Place, To, DESTINATION, MOST_NODES};
+use super::pan::Panner;
 use super::param::{Param, Spec, What};
 use super::source::{Player, Sound};
 use super::wave;
@@ -462,4 +463,54 @@ fn a_wave_keeps_the_last_of_its_partials() {
         .iter()
         .fold(0.0_f32, |a, v| a.max(v.abs()));
     assert!((loud - 1.0).abs() < 0.01, "{loud}");
+}
+
+// ---- A head ----
+
+/// What the left and the right ear hear of a click from a place.
+fn ears(place: [f32; 3]) -> [Vec<f32>; 2] {
+    let listener = [0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0].map(knob);
+    let mut g = Graph::new(RATE, BLOCK, 2, Vec::from(listener));
+    let p = player(&mut g, sound(&[1.0]));
+    let head = Panner {
+        by_head: true,
+        ..Panner::default()
+    };
+    let params = [place[0], place[1], place[2], 1.0, 0.0, 0.0].map(knob);
+    let id = g.add(Kind::Panner(head), 1, 1, Vec::from(params)).unwrap();
+    wire(&mut g, p, id);
+    wire(&mut g, id, DESTINATION);
+    let mut all = [Vec::new(), Vec::new()];
+    for _ in 0..4 {
+        g.render(&mut NoScripts);
+        for (i, a) in all.iter_mut().enumerate() {
+            a.extend_from_slice(g.heard().unwrap().channel(i));
+        }
+    }
+    assert!(!g.active, "nothing is done once the click is over");
+    all
+}
+#[test]
+fn a_sound_from_one_side_comes_to_that_ear_first_and_louder() {
+    let [left, right] = ears([-1.0, 0.0, 0.0]);
+    let first = |a: &[f32]| a.iter().position(|v| v.abs() > 0.01).unwrap();
+    assert!(first(&right) > first(&left) + 20);
+    let peak = |a: &[f32]| a.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+    assert!(peak(&left) > peak(&right) * 2.0);
+    let [l, r] = ears([1.0, 0.0, 0.0]);
+    assert_eq!((l, r), (right, left), "both sides are alike");
+}
+#[test]
+fn a_head_tells_above_from_below_and_before_from_behind() {
+    let of = |p| ears(p)[0].clone();
+    let front = of([0.0, 0.0, -1.0]);
+    let differs = |other: Vec<f32>| {
+        let all = front.iter().zip(&other).map(|(a, b)| (a - b).abs());
+        all.fold(0.0, f32::max) > 0.05
+    };
+    assert!(differs(of([0.0, 1.0, 0.0])));
+    assert!(differs(of([0.0, -0.7, -0.7])));
+    assert!(differs(of([0.0, 0.0, 1.0])));
+    // As loud as it came, all in all.
+    assert!((front.iter().sum::<f32>() - 1.0).abs() < 0.01);
 }

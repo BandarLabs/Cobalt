@@ -659,6 +659,7 @@ impl Node {
             Kind::Delay(d) => d.weigh(),
             Kind::Compressor(c) => c.weigh(),
             Kind::Convolver(c) => c.weigh(),
+            Kind::Panner(p) => p.head.as_ref().map_or(0, |h| h.weigh()),
             _ => 0,
         };
         own + blocks.map(Block::weigh).sum::<usize>()
@@ -685,6 +686,7 @@ impl Node {
             Kind::Iir(i) => i.rings(),
             Kind::Delay(d) => d.holds(),
             Kind::Convolver(c) => c.rings(),
+            Kind::Panner(p) => p.rings(),
             Kind::Compressor(c) => c.rings(),
             Kind::Shaper(s) => s.rings(),
             Kind::Analyser(a) => a.rings(),
@@ -797,7 +799,11 @@ impl Node {
             }
             Kind::Panner(p) => {
                 one(&mut |from, out| p.render(at, from, params, listener, out));
-                60
+                if p.by_head {
+                    150
+                } else {
+                    60
+                }
             }
             Kind::Constant => {
                 if let (Some(p), Some(out)) = (params.first(), outs.first_mut()) {

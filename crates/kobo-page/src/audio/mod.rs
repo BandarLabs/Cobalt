@@ -22,6 +22,7 @@ mod feed;
 mod fft;
 mod filter;
 mod graph;
+mod head;
 mod knob;
 mod node;
 mod offline;
