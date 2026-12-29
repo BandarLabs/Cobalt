@@ -24,6 +24,8 @@ use std::rc::Rc;
 const LOOKS: u32 = 2_000;
 /// So many panes within the page are kept in their places.
 const PANES: usize = 8;
+/// So many of those that were scrolled are remembered.
+const BEGUN: usize = 1_000;
 
 /// What is at the top of a pane, before the boxes change.
 struct Held {
@@ -46,6 +48,9 @@ pub struct Keeping {
     moved: Option<f64>,
     /// Nothing was found that could be kept in its place since then.
     lost: bool,
+    /// Panes that somebody has scrolled: they no longer begin where the styles
+    /// say.
+    begun: Vec<NodeId>,
     busy: bool,
 }
 impl Part for Keeping {
@@ -59,6 +64,20 @@ impl Part for Keeping {
         self.aim = self.aim.filter(|&n| !gone(n));
         self.held
             .retain(|h| !h.around.iter().any(|a| gone(a.0)) && !gone(h.n));
+        self.begun.retain(|&n| !gone(n));
+    }
+}
+
+impl Keeping {
+    fn has_begun(&mut self, n: NodeId) {
+        if !self.begun.contains(&n) && self.begun.len() < BEGUN {
+            self.begun.push(n);
+        }
+    }
+}
+fn node_of(pane: Pane) -> NodeId {
+    match pane {
+        Pane::Window(n) | Pane::Element(n) => n,
     }
 }
 
@@ -75,10 +94,12 @@ pub fn while_busy<R>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> R) -> R {
 }
 /// The page was scrolled by its reader or by a script.
 pub fn let_go(p: &mut Page) {
+    let doc = p.main_doc();
     let k = p.part::<Keeping>();
     if !k.busy {
         k.aim = None;
         k.held.clear();
+        k.has_begun(doc);
     }
 }
 /// How far down the page is now, if that has changed to keep the place.
@@ -95,6 +116,7 @@ pub fn let_go_in(p: &mut Page, pane: Pane) {
     let k = p.part::<Keeping>();
     if !k.busy {
         k.held.retain(|h| h.pane != pane);
+        k.has_begun(node_of(pane));
     }
 }
 
@@ -170,9 +192,53 @@ pub fn after(vm: &mut Vm) {
     for h in held {
         keep(vm, &h, &shifted);
     }
+    begin(vm, aim.is_some());
     if let Some(n) = aim {
         aim_again(vm, n);
     }
+}
+/// Brings all that nobody has scrolled yet to where the styles have it begin.
+fn begin(vm: &mut Vm, has_aim: bool) {
+    let p = page(vm);
+    if p.part::<Boxes>().begins.is_empty() {
+        return;
+    }
+    let begins = std::mem::take(&mut p.part::<Boxes>().begins);
+    let b = p.part_ref::<Boxes>();
+    let is_one = |n: &NodeId| b.is_some_and(|b| b.dress(*n).is_some_and(|d| d.begins));
+    let mut all: Vec<NodeId> = begins.into_iter().filter(is_one).collect();
+    let kept = all.iter().copied().collect();
+    p.part::<Boxes>().begins = kept;
+    all.retain(|&n| p.dom.node(n).connected);
+    all.sort_by(|&a, &b| p.dom.order(a, b));
+    let own = Pane::Window(p.main_doc());
+    // The first one in each is what counts.
+    let mut done: Vec<Pane> = Vec::new();
+    for n in all.into_iter().take(PANES) {
+        let p = page(vm);
+        let Some(pane) = scroll::pane_around(p, n).filter(|a| !done.contains(a)) else {
+            continue;
+        };
+        done.push(pane);
+        let k = p.part::<Keeping>();
+        if k.begun.contains(&node_of(pane)) || (has_aim && pane == own) {
+            continue;
+        }
+        let old = scroll::position(p, own);
+        let rest = [Rest::Start, Rest::Start];
+        while_busy(vm, |vm| into_view(vm, n, rest, true, Pace::AtOnce));
+        let p = page(vm);
+        let now = scroll::position(p, own);
+        if pane == own && (now.1 - old.1).abs() >= 1.0 {
+            tell(p, now.1);
+        }
+    }
+}
+/// The program is told of it as it takes the new boxes, not later.
+fn tell(p: &mut Page, down: f64) {
+    let asked = &mut p.part::<Asked>().0;
+    asked.retain(|a| !matches!(a, Ask::Scroll(..)));
+    p.part::<Keeping>().moved = Some(down);
 }
 /// Scrolls one pane by as much as what is held in it has moved.
 fn keep(vm: &mut Vm, h: &Held, shifted: &[NodeId]) {
@@ -252,10 +318,7 @@ fn aim_again(vm: &mut Vm, n: NodeId) {
     let p = page(vm);
     let now = crate::ui::scrolled(p).1;
     if (now - old).abs() >= 1.0 {
-        // The program is told of it as it takes the new boxes, not later.
-        let asked = &mut p.part::<Asked>().0;
-        asked.retain(|a| !matches!(a, Ask::Scroll(..)));
-        p.part::<Keeping>().moved = Some(now);
+        tell(p, now);
     }
 }
 
@@ -530,6 +593,19 @@ mod tests {
         // Nor is one followed as something leaves the line of the others.
         let out = "document.getElementById('top').style.position = 'absolute'; pane.scrollTop";
         assert_eq!(run(&mut p, out), "500");
+    }
+    #[test]
+    fn a_pane_begins_where_its_styles_say_until_somebody_scrolls_it() {
+        let html = PANE.replace(
+            "<p id=b style='",
+            "<p id=b style='scroll-initial-target:nearest;",
+        );
+        let mut p = laid_out(&html);
+        assert_eq!(run(&mut p, "pane.scrollTop"), "500");
+        let grown = "document.getElementById('top').style.height = '150px'; pane.scrollTop";
+        assert_eq!(run(&mut p, grown), "550");
+        let gone = "pane.scrollTop = 0; b.style.height = '1500px'; pane.scrollTop";
+        assert_eq!(run(&mut p, gone), "0");
     }
     #[test]
     fn a_page_that_goes_to_the_left_scrolls_only_that_way() {

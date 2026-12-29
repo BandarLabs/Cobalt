@@ -58,6 +58,7 @@ const MOVING: &[&str] = &[
     "content-visibility",
     "overflow-anchor",
     "overflow-clip-margin",
+    "scroll-initial-target",
     "direction",
     "display",
     "field-sizing",

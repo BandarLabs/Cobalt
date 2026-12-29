@@ -128,6 +128,8 @@ pub struct Boxes {
     unscrolled: QuickMap<NodeId, (f64, f64)>,
     /// Those that come to rest only at certain things, and at what each does.
     snaps: QuickSet<NodeId>,
+    /// Those that a pane begins at as long as nobody has scrolled it.
+    pub(crate) begins: QuickSet<NodeId>,
     rests: QuickMap<NodeId, snap::Rests>,
     /// One of them that a wheel moves just now.
     turn: Option<snap::Turn>,
@@ -224,6 +226,7 @@ impl Part for Boxes {
         self.unscrolled.retain(|n, _| !gone(*n));
         self.went.retain(|n, _| !gone(*n));
         self.snaps.retain(|n| !gone(*n));
+        self.begins.retain(|n| !gone(*n));
         self.leads.retain(|n| !gone(*n));
         self.rests.retain(|n, _| !gone(*n));
         self.rests.values_mut().for_each(|r| r.forget(&gone));
@@ -1454,6 +1457,9 @@ impl Work<'_> {
         r.open = open;
         if dress.snap.as_ref().is_some_and(|s| !s.kind.is_empty()) {
             self.b.snaps.insert(n);
+        }
+        if dress.begins {
+            self.b.begins.insert(n);
         }
         if dress.anchored {
             self.b.anchored.insert((n, 0));

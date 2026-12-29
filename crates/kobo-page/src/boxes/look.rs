@@ -257,6 +257,8 @@ pub struct Dress {
     pub skips: bool,
     /// The place in the page is not kept by where this is.
     pub no_anchor: bool,
+    /// What scrolls around it begins there.
+    pub begins: bool,
     pub visible: bool,
     /// The pointer finds it.
     pub touched: bool,
@@ -631,6 +633,7 @@ fn make(
         remembers: [false; 2],
         skips: false,
         no_anchor: false,
+        begins: false,
         visible: up.is_none_or(|u| u.visible),
         touched: up.is_none_or(|u| u.touched),
         faint: false,
@@ -703,6 +706,7 @@ fn make(
     let mut contains = false;
     let mut skips = false;
     let mut no_anchor = false;
+    let mut begins = false;
     // Nothing in it is seen beyond its edge.
     let mut cuts = false;
     let mut clamps = false;
@@ -807,6 +811,7 @@ fn make(
             }
             "container-name" => contains = true,
             "overflow-anchor" => no_anchor = &*c.text(name) == "none",
+            "scroll-initial-target" => begins = &*c.text(name) == "nearest",
             "content-visibility" => {
                 let t = c.text(name);
                 s.skips_contents = &*t == "hidden";
@@ -1380,6 +1385,7 @@ fn make(
         o => [!o.is_table_part() && !o.is_table(); 2].into(),
     };
     d.no_anchor = no_anchor;
+    d.begins = begins && k.1 == 0;
     d.skips = s.skips_contents && skippable && k.1 == 0;
     s.unseen = d.skips && super::unseen::is_asked(page(c.vm), k.0);
     s.skips_contents &= skippable && !s.unseen;
