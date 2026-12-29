@@ -489,6 +489,8 @@ struct Filler<'s> {
     circle: bool,
     /// Something from an attribute was looked at.
     told: bool,
+    /// It is asked whether a container is as somebody says.
+    is_container: bool,
     /// The attributes whose text is being read.
     attributes: Vec<String>,
     /// The first of them that leads back to itself, by its place there. None
@@ -514,6 +516,7 @@ impl<'s> Filler<'s> {
             src,
             circle: false,
             told: false,
+            is_container: false,
             attributes: Vec::new(),
             round: None,
             lots: 0,
@@ -949,7 +952,9 @@ impl<'s> Filler<'s> {
         let toks = kobo_dom::token::all(want);
         let inner = self.inner(want, &toks, depth);
         let want: Option<Rc<str>> = match self.part(inner)? {
-            // It is as if nothing had been said, which is like nothing.
+            // Of a container it is asked as if nothing had been said, which is
+            // like nothing. In a value it is no question at all.
+            None if !self.is_container => return Ok(false),
             None => None,
             Some((t, _)) => {
                 let (start, inherits) = self.src.start(name);
@@ -1246,7 +1251,9 @@ impl Source for Frame<'_> {
 /// Whether what a condition asks about the custom properties of an element is
 /// so.
 pub fn is_so(cond: &Cond, src: &mut dyn Source) -> bool {
-    Filler::new(src).is_so(cond, 0).unwrap_or(false)
+    let mut filler = Filler::new(src);
+    filler.is_container = true;
+    filler.is_so(cond, 0).unwrap_or(false)
 }
 /// A text with the places among siblings put in: which one the element is, and
 /// how many there are.
