@@ -5,7 +5,7 @@
 //! that was handed over that is the element on the page, so that what a worker
 //! draws is seen without being carried anywhere.
 
-use super::{bitmap, pixels, Context, OFF_CONTEXT};
+use super::{bitmap, pixels};
 use crate::blob::new_blob;
 use crate::cloning::{Mover, Packed};
 use crate::conv;
@@ -59,7 +59,7 @@ fn gone<T>(vm: &mut Vm) -> Res<T> {
     Err(dom_error(vm, "InvalidStateError", words))
 }
 /// The element behind one that was not handed over.
-fn node(vm: &mut Vm, c: &Call) -> Res<NodeId> {
+pub fn node(vm: &mut Vm, c: &Call) -> Res<NodeId> {
     match this(vm, c)?.node {
         Some(n) => Ok(n),
         None => gone(vm),
@@ -72,6 +72,11 @@ pub fn element(vm: &mut Vm, v: Value) -> Option<Option<NodeId>> {
 }
 pub fn context_of(vm: &mut Vm, v: Value) -> Option<Value> {
     vm.host_data::<Offscreen>(v).map(|o| o.context)
+}
+pub fn set_context(vm: &mut Vm, v: Value, context: Value) {
+    if let Some(o) = vm.host_data_mut::<Offscreen>(v) {
+        o.context = context;
+    }
 }
 
 const SIDES: [&str; 2] = ["width", "height"];
@@ -153,46 +158,7 @@ pub static OFFSCREEN: Interface = Interface {
     methods: &[
         op("getContext", 1, |vm, c| {
             this(vm, c)?;
-            need(vm, c, 1)?;
-            let v = c.arg(vm, 0);
-            match &*vm.to_text(v)? {
-                "2d" => {}
-                #[cfg(feature = "gl")]
-                kind @ ("webgl" | "webgl2") => {
-                    let (n, two, how) = (node(vm, c)?, kind == "webgl2", c.arg(vm, 1));
-                    if !this(vm, c)?.context.is_undefined() && !crate::webgl::is_here(vm, n) {
-                        return Ok(Value::NULL);
-                    }
-                    let v = crate::webgl::context(vm, c.this, n, two, how)?;
-                    if v.is_object() {
-                        this(vm, c)?.context = v;
-                    }
-                    return Ok(v);
-                }
-                #[cfg(not(feature = "gl"))]
-                "webgl" | "webgl2" => {
-                    node(vm, c)?;
-                    return Ok(Value::NULL);
-                }
-                "bitmaprenderer" | "webgpu" => {
-                    node(vm, c)?;
-                    return Ok(Value::NULL);
-                }
-                _ => return Err(vm.type_error("This is no kind of context.")),
-            }
-            let n = node(vm, c)?;
-            let known = this(vm, c)?.context;
-            #[cfg(feature = "gl")]
-            if crate::webgl::is_here(vm, n) {
-                return Ok(Value::NULL);
-            }
-            if !known.is_undefined() {
-                return Ok(known);
-            }
-            let data = Context::new(c.this, n);
-            let v: Value = new_object(vm, &OFF_CONTEXT, data).into();
-            this(vm, c)?.context = v;
-            Ok(v)
+            super::context(vm, c)
         }),
         op("transferToImageBitmap", 0, |vm, c| {
             let n = node(vm, c)?;
@@ -202,12 +168,14 @@ pub static OFFSCREEN: Interface = Interface {
             }
             let size = pixels::size(page(vm), n);
             let foreign = pixels::is_foreign(vm, n);
+            let space = pixels::settings(vm, n).held();
             let held = pixels::take(vm, n);
             let b = bitmap::Bits {
                 size,
                 held,
                 foreign,
                 plain: None,
+                space,
             };
             Ok(bitmap::object(vm, b))
         }),
@@ -354,6 +322,25 @@ mod tests {
         assert_eq!(
             p.eval("out.join()").as_deref(),
             Ok("true,true,OffscreenCanvasRenderingContext2D,,5,2,0,5,0,image/png,5,0.0.0.255.0.0.0.0,TypeError")
+        );
+    }
+    #[test]
+    fn a_worker_has_fonts_of_its_own_and_a_canvas_handed_over_keeps_its_size() {
+        let code = "const text = `onmessage = async () => {
+                const f = new FontFace('x', 'no font');
+                fonts.add(f); const all = [fonts.size, f.status];
+                await fonts.ready; fonts.delete(f);
+                postMessage([...all, fonts.size, fonts === self.fonts].join());
+            }`;
+            const w = new Worker(URL.createObjectURL(new Blob([text])));
+            w.postMessage(1);
+            out.push(await new Promise(r => w.onmessage = e => r(e.data)), document.fonts.size);
+            c.transferControlToOffscreen();
+            try { c.width = 9 } catch (e) { out.push(e.name) }";
+        let mut p = page_with(code);
+        assert_eq!(
+            p.eval("out.join()").as_deref(),
+            Ok("1,error,0,true,0,InvalidStateError")
         );
     }
     #[test]

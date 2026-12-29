@@ -80,7 +80,9 @@ fn style_of(vm: &mut Vm, n: NodeId, loose: bool) -> Style {
         display: match &*display {
             "none" | "table-column" | "table-column-group" => Display::None,
             "contents" => Display::Contents,
-            "inline-block" | "inline-flex" | "inline-grid" => Display::InlineBlock,
+            "inline-block" | "inline-flex" | "inline-grid" | "inline-grid-lanes" => {
+                Display::InlineBlock
+            }
             "table" | "table-row-group" | "table-header-group" | "table-footer-group"
             | "table-caption" => Display::Table,
             "inline-table" => Display::InlineTable,
@@ -563,7 +565,10 @@ fn skips_inside(dom: &Dom, n: NodeId) -> bool {
 pub fn inner_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::layout::wait_for(vm, crate::layout::What::Styles)?;
     let n = html_this(vm, c)?;
-    let t = text(vm, n);
+    let t = match crate::boxes::unseen::is_left_out(page(vm), n) {
+        true => Text::default(),
+        false => text(vm, n),
+    };
     Ok(conv::value(vm, &t))
 }
 /// A fragment with text for the lines and `br` between them.

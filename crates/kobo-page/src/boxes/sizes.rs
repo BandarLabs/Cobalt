@@ -24,19 +24,16 @@ fn fixed(w: f32, h: f32) -> Kind {
     Kind::Replaced(Natural {
         size: [Some(w), Some(h)],
         ratio: None,
+        is_field: false,
     })
 }
-fn number(p: &Page, n: NodeId, name: &str) -> Option<f32> {
-    let t = p.dom.attr(n, &LocalName::from(name))?;
-    let t = t.to_str();
-    let t = t.trim();
-    let end = t
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(t.len());
-    if t[end..].starts_with('%') {
-        return None;
-    }
-    t[..end].parse().ok().filter(|x: &f32| x.is_finite())
+/// The same for a field that something is typed or chosen in.
+fn field(w: f32, h: f32) -> Kind {
+    Kind::Replaced(Natural {
+        size: [Some(w), Some(h)],
+        ratio: None,
+        is_field: true,
+    })
 }
 /// What an attribute with a count says, if it is one.
 fn count(p: &Page, n: NodeId, name: &str, usual: u32, most: u32) -> u32 {
@@ -78,6 +75,22 @@ pub fn of(
     d: &Dress,
     wait: &mut HashSet<NodeId>,
 ) -> (Kind, Inside) {
+    let (mut kind, inside) = with_level_lines(vm, fonts, n, d, wait);
+    if let (true, Kind::Replaced(size)) = (d.look.mode.vertical, &mut kind) {
+        // A field lies along the lines like what is written in it.
+        if size.is_field {
+            size.size.reverse();
+        }
+    }
+    (kind, inside)
+}
+fn with_level_lines(
+    vm: &mut Vm,
+    fonts: &dyn Fonts,
+    n: NodeId,
+    d: &Dress,
+    wait: &mut HashSet<NodeId>,
+) -> (Kind, Inside) {
     let kids = (Kind::Box, Inside::Kids);
     let p = page(vm);
     let Some(e) = p.dom.element(n) else {
@@ -106,13 +119,11 @@ pub fn of(
             None => picture(vm, n),
         },
         "canvas" => {
-            let size = [
-                number(p, n, "width").unwrap_or(300.0),
-                number(p, n, "height").unwrap_or(150.0),
-            ];
+            let size = crate::canvas::pixels::size(p, n).map(|x| x as f32);
             Kind::Replaced(Natural {
                 size: size.map(Some),
                 ratio: (size[0] > 0.0 && size[1] > 0.0).then(|| size[0] / size[1]),
+                is_field: false,
             })
         }
         "video" => match crate::media::film_size(p, n) {
@@ -121,21 +132,27 @@ pub fn of(
                 Kind::Replaced(Natural {
                     size: [Some(w), Some(h)],
                     ratio: Some(w / h),
+                    is_field: false,
                 })
             }
             None => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
         },
         "audio" => fixed(300.0, 54.0),
-        "iframe" | "embed" => fixed(300.0, 150.0),
-        "object" => {
+        "iframe" => fixed(300.0, 150.0),
+        "embed" | "object" => {
             let has = |a: &str| p.dom.has_attr(n, &LocalName::from(a));
-            match has("data") && crate::frame::shown_in(p, n).is_some() {
-                true => fixed(300.0, 150.0),
-                false => return kids,
+            let shown = crate::frame::shown_in(p, n);
+            let root = shown.and_then(|doc| p.dom.document_element(doc));
+            match (shown, root) {
+                // It is as large as the drawing that it shows, like a picture.
+                (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r, 16.0),
+                (Some(_), _) if has("data") => fixed(300.0, 150.0),
+                _ if &*tag == "embed" => fixed(300.0, 150.0),
+                _ => return kids,
             }
         }
-        "progress" => fixed(10.0 * em, em),
-        "meter" => fixed(5.0 * em, em),
+        "progress" => field(10.0 * em, em),
+        "meter" => field(5.0 * em, em),
         "textarea" if d.fits => {
             // Its text is laid out like any other, so it breaks where the box
             // ends. Nothing of it is painted: the field does that.
@@ -150,7 +167,7 @@ pub fn of(
             let cols = count(p, n, "cols", 20, 10_000) as f32;
             let rows = count(p, n, "rows", 2, 10_000) as f32;
             // With the room for a bar to scroll by.
-            fixed((cols * letter).ceil() + 16.0, rows * line)
+            field((cols * letter).ceil() + 16.0, rows * line)
         }
         "select" => {
             // Its words stand close, whatever lines are like around it.
@@ -175,13 +192,13 @@ pub fn of(
             });
             let widest = widest.fold(0.0, f32::max).ceil();
             match is_list {
-                true => fixed(widest + 4.0, rows as f32 * (close + 2.0)),
+                true => field(widest + 4.0, rows as f32 * (close + 2.0)),
                 false => {
                     // Without its own looks it has no arrow, and lines like
                     // any other text.
                     match d.bare {
-                        true => fixed(widest, line),
-                        false => fixed(widest + 16.0, close + 2.0),
+                        true => field(widest, line),
+                        false => field(widest + 16.0, close + 2.0),
                     }
                 }
             }
@@ -196,6 +213,9 @@ pub fn of(
         _ => return kids,
     };
     (kind, Inside::Nothing)
+}
+fn is_drawing(e: &kobo_dom::tree::Element) -> bool {
+    e.name.ns == ns!(svg) && &*e.name.local == "svg"
 }
 /// The words that a field shows: what was typed, or what it asks for.
 fn written_in(p: &Page, n: NodeId) -> String {
@@ -309,16 +329,16 @@ fn input(
         // A box like any other, in which pages draw a tick of their own.
         Type::Checkbox | Type::Radio if bare => return (Kind::Box, Inside::Kids),
         Type::Checkbox | Type::Radio => fixed(13.0, 13.0),
-        Type::Range => fixed(129.0, 16.0),
-        Type::Color => fixed(42.0, 21.0),
+        Type::Range => field(129.0, 16.0),
+        Type::Color => field(42.0, 21.0),
         Type::Image => picture(vm, n),
         Type::File => {
             let b = file_button(vm, fonts, n, font, line);
-            fixed(253.0, line.max(b.around[0] + b.size[1] + b.around[2]))
+            field(253.0, line.max(b.around[0] + b.size[1] + b.around[2]))
         }
-        Type::Date | Type::Month | Type::Week => fixed(14.6 * letter, line),
-        Type::Time => fixed(11.9 * letter, line),
-        Type::DateTime => fixed(25.0 * letter, line),
+        Type::Date | Type::Month | Type::Week => field(14.6 * letter, line),
+        Type::Time => field(11.9 * letter, line),
+        Type::DateTime => field(25.0 * letter, line),
         Type::Submit | Type::Reset | Type::Button => {
             let given = p.dom.attr(n, &local_name!("value"));
             let text = match (given, ty) {
@@ -351,7 +371,7 @@ fn input(
                 }
                 false => size * letter,
             };
-            fixed(width, line.max(usual))
+            field(width, line.max(usual))
         }
     };
     (kind, Inside::Nothing)
@@ -361,7 +381,11 @@ pub fn picture_at(vm: &mut Vm, address: &str) -> Kind {
     use crate::scene::pictures::{Gallery, Of};
     let art = Of(vm).art(address);
     let (size, ratio) = art.map_or(([Some(0.0); 2], None), |a| a.natural());
-    Kind::Replaced(Natural { size, ratio })
+    Kind::Replaced(Natural {
+        size,
+        ratio,
+        is_field: false,
+    })
 }
 /// The picture that a film shows before it runs, once it is there.
 fn poster(vm: &mut Vm, n: NodeId, wait: &mut HashSet<NodeId>) -> Option<Kind> {
@@ -369,50 +393,49 @@ fn poster(vm: &mut Vm, n: NodeId, wait: &mut HashSet<NodeId>) -> Option<Kind> {
     let address = crate::image::poster(vm, n).filter(|_| is_on(vm))?;
     wait.insert(n);
     let (size, ratio) = For(vm, n).art(&address)?.natural();
-    Some(Kind::Replaced(Natural { size, ratio }))
+    Some(Kind::Replaced(Natural {
+        size,
+        ratio,
+        is_field: false,
+    }))
 }
 fn picture(vm: &mut Vm, n: NodeId) -> Kind {
     let p = page(vm);
-    // Before it has come, its attributes tell its shape.
-    let by = crate::image::measured(p, n);
-    let given = [number(p, by, "width"), number(p, by, "height")];
-    let by_words = match given {
-        [Some(w), Some(h)] if w > 0.0 && h > 0.0 => Some(w / h),
-        _ => None,
-    };
     match crate::image::natural_size(p, n) {
         Some((size, shaped)) => {
+            let told = crate::image::told_sides(p, n);
             let zoom = crate::css::cascade::base(vm, (n, 0)).zoom;
             let [w, h] = size.map(|x| (f64::from(x) * zoom) as f32);
             Kind::Replaced(Natural {
-                size: [Some(w), Some(h)],
-                ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h).or(by_words),
+                size: [told[0].then_some(w), told[1].then_some(h)],
+                ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h),
+                is_field: false,
             })
         }
         None => Kind::Replaced(Natural {
             size: [Some(0.0), Some(0.0)],
-            ratio: by_words,
+            ratio: None,
+            is_field: false,
         }),
     }
 }
 fn drawing(vm: &mut Vm, n: NodeId, em: f32) -> Kind {
-    let p = page(vm);
-    let attr = |name: &str| {
-        p.dom
-            .attr(n, &LocalName::from(name))
-            .map(|t| t.to_str().to_string())
+    let attr = |vm: &mut Vm, name: &str| {
+        let own = page(vm).dom.attr(n, &LocalName::from(name));
+        own.map(|t| t.to_str().to_string())
     };
-    let one = |name: &str| {
-        let t = attr(name)?;
+    let mut one = |name: &str| {
+        let t = attr(vm, name)?;
         let (x, unit) = crate::svg::shape::number(&t)?;
-        let unit = unit.trim();
-        if unit == "%" {
-            return None;
-        }
-        Some((x * crate::svg::shape::dots(unit, f64::from(em), 0.0)?) as f32)
+        let each = match unit.trim() {
+            "%" => return None,
+            "em" => f64::from(em),
+            unit => crate::svg::shape::dots(vm, Some(n), unit, 0.0)?,
+        };
+        Some((x * each) as f32)
     };
     let (w, h) = (one("width"), one("height"));
-    let frame = attr("viewBox").map(|t| crate::svg::numbers(&t));
+    let frame = attr(vm, "viewBox").map(|t| crate::svg::numbers(&t));
     let ratio = match (w, h, frame.as_deref()) {
         (Some(w), Some(h), _) if w > 0.0 && h > 0.0 => Some(w / h),
         (_, _, Some(&[_, _, w, h])) if w > 0.0 && h > 0.0 => Some((w / h) as f32),
@@ -421,6 +444,7 @@ fn drawing(vm: &mut Vm, n: NodeId, em: f32) -> Kind {
     Kind::Replaced(Natural {
         size: [w, h],
         ratio,
+        is_field: false,
     })
 }
 

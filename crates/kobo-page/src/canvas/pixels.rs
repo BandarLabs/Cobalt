@@ -5,6 +5,8 @@
 //! have so much room; what does not fit stays clear, as on a device whose
 //! memory for drawings is used up.
 
+use super::spaces::{self, Settings};
+use crate::css::color::Space;
 use crate::image;
 use crate::number;
 use crate::page::{page, Page, Part};
@@ -40,9 +42,34 @@ struct Sheet {
     /// Something of another site is on it, which no script may read.
     foreign: bool,
 }
+/// What there is to draw with.
+#[derive(Clone)]
+pub struct Print {
+    pub stamp: Arc<Stamp>,
+    /// Whether it is of another site.
+    pub foreign: bool,
+    /// What its colors are numbers of.
+    pub space: Space,
+}
+impl Print {
+    /// With its colors as numbers of another space.
+    pub fn turned(self, space: Space) -> Print {
+        if space == self.space {
+            return self;
+        }
+        let turned = self.stamp.turned(|p| spaces::turn(p, self.space, space));
+        Print {
+            stamp: turned.map_or(self.stamp, Arc::new),
+            space,
+            ..self
+        }
+    }
+}
 #[derive(Default)]
 struct Canvases {
     all: HashMap<NodeId, Sheet>,
+    /// Of those that were not made in the usual way.
+    settings: HashMap<NodeId, Settings>,
     /// The last one drawn is at the end.
     stamps: Vec<(String, [u32; 2], Arc<Stamp>)>,
     /// The bytes of the pictures that scripts hold.
@@ -93,6 +120,7 @@ impl Part for Canvases {
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.all.retain(|n, _| !gone(*n));
+        self.settings.retain(|n, _| !gone(*n));
     }
 }
 
@@ -115,6 +143,8 @@ fn sheet(vm: &mut Vm, n: NodeId) -> &mut Sheet {
         // One for which there is not quite enough is kept a little smaller: a
         // map with a tile that is less sharp is better than one with a hole.
         let canvas = Canvas::within(size, ROOM.saturating_sub(used));
+        let is_opaque = all.settings.get(&n).is_some_and(|s| !s.alpha);
+        let canvas = canvas.map(|c| if is_opaque { c.opaque() } else { c });
         let bytes = canvas.as_ref().map_or(0, Canvas::bytes);
         let sheet = Sheet {
             canvas,
@@ -143,6 +173,54 @@ pub fn clear(vm: &mut Vm, n: NodeId) {
     if page(vm).part::<Canvases>().all.remove(&n).is_some() {
         pictures::renewed(vm);
     }
+}
+/// How a canvas was made, which counts from then on.
+pub fn set_settings(vm: &mut Vm, n: NodeId, settings: Settings) {
+    if settings != Settings::default() {
+        let all = page(vm).part::<Canvases>();
+        all.settings.insert(n, settings);
+        clear(vm, n);
+    }
+}
+pub fn settings(vm: &mut Vm, n: NodeId) -> Settings {
+    let all = &page(vm).part::<Canvases>().settings;
+    all.get(&n).copied().unwrap_or_default()
+}
+/// Puts a picture in the place of all that is on a canvas.
+pub fn replace(vm: &mut Vm, n: NodeId, print: Option<(Print, [u32; 2])>) {
+    clear(vm, n);
+    let Some((print, size)) = print else { return };
+    let print = print.turned(Space::Srgb);
+    let room = left(vm);
+    let mut canvas = Canvas::within(size, room);
+    if let Some(c) = &mut canvas {
+        c.put(&print.stamp);
+    }
+    let bytes = canvas.as_ref().map_or(0, Canvas::bytes);
+    let foreign = print.foreign;
+    let all = page(vm).part::<Canvases>();
+    all.all.insert(n, Sheet { canvas, foreign });
+    page(vm).charge(bytes);
+    pictures::renewed(vm);
+}
+/// The file with what is on a canvas, and which kind it became. Its colors are
+/// those that every program knows. `None` for one without pixels.
+pub fn file(
+    vm: &mut Vm,
+    n: NodeId,
+    kind: &str,
+    quality: Option<f64>,
+) -> Option<(Vec<u8>, &'static str)> {
+    let space = settings(vm, n).held();
+    let canvas = of(vm, n)?;
+    if space == Space::Srgb {
+        return Some(canvas.file(kind, quality));
+    }
+    let stamp = canvas.stamp();
+    let stamp = stamp.turned(|p| spaces::turn(p, space, Space::Srgb))?;
+    let mut other = Canvas::within(size(page(vm), n), left(vm))?;
+    other.put(&stamp);
+    Some(other.file(kind, quality))
 }
 /// How many bytes there are for one more.
 pub fn left(vm: &mut Vm) -> usize {
@@ -187,28 +265,54 @@ pub fn shown(vm: &mut Vm, n: NodeId) -> Option<kobo_paint::scene::Image> {
         return crate::webgl::shown(vm, n);
     }
     let greys = page(vm).options.grey > 0;
+    let space = settings(vm, n).held();
     let s = page(vm).part::<Canvases>().all.get_mut(&n)?;
-    s.canvas.as_mut().map(|c| c.shown(greys))
+    let canvas = s.canvas.as_mut()?;
+    if space == Space::Srgb {
+        return Some(canvas.shown(greys));
+    }
+    let mut shown = canvas.shown(false);
+    let mut rgba = shown.rgba.to_vec();
+    spaces::turn(&mut rgba, space, Space::Srgb);
+    shown.rgba = rgba.into();
+    Some(shown)
 }
 
-/// What an element is to draw with, and whether it is of another site. As much
-/// is decoded of a file as is seen when it is drawn that much smaller. `None`
+/// What an element is to draw with. As much is decoded of a file as is seen when it is drawn that much smaller. `None`
 /// for one that has nothing to show, or not yet.
-pub fn stamp(vm: &mut Vm, n: NodeId, scale: [f32; 2]) -> Option<(Arc<Stamp>, bool)> {
+pub fn stamp(vm: &mut Vm, n: NodeId, scale: [f32; 2]) -> Option<Print> {
     let p = page(vm);
     if p.dom.is_html(n, &LocalName::from("canvas")) {
         #[cfg(feature = "gl")]
         if crate::webgl::is_here(vm, n) {
             let image = crate::webgl::read(vm, n)?;
             let stamp = Stamp::new(&image, image.size.map(|n| n as f32))?;
-            return Some((Arc::new(stamp), false));
+            return Some(Print {
+                stamp: Arc::new(stamp),
+                foreign: false,
+                space: Space::Srgb,
+            });
         }
         let foreign = is_foreign(vm, n);
-        return Some((Arc::new(of(vm, n)?.stamp()), foreign));
+        let space = settings(vm, n).held();
+        return Some(Print {
+            stamp: Arc::new(of(vm, n)?.stamp()),
+            foreign,
+            space,
+        });
     }
     let address = image::address(p, n)?.to_string();
     let ([w, h], _) = image::natural_size(p, n)?;
+    if w == 0 || h == 0 {
+        return None;
+    }
     let foreign = !image::can_be_read(p, n);
+    let print = |stamp| Print {
+        stamp,
+        foreign,
+        space: Space::Srgb,
+    };
+    let is_drawing = pictures::is_drawing(vm, &address);
     let half = |all: u32, by: f32| {
         // By whole steps, so that one that grows slowly is not decoded for
         // each of its sizes.
@@ -216,6 +320,9 @@ pub fn stamp(vm: &mut Vm, n: NodeId, scale: [f32; 2]) -> Option<(Arc<Stamp>, boo
         let mut by = by.abs();
         while by <= 0.5 && all > 1 {
             (all, by) = (all.div_ceil(2), by * 2.0);
+        }
+        while is_drawing && by > 1.0 && all < 1024 {
+            (all, by) = (all * 2, by / 2.0);
         }
         all
     };
@@ -225,9 +332,14 @@ pub fn stamp(vm: &mut Vm, n: NodeId, scale: [f32; 2]) -> Option<(Arc<Stamp>, boo
         let s = c.stamps.remove(i);
         let stamp = s.2.clone();
         c.stamps.push(s);
-        return Some((stamp, foreign));
+        return Some(print(stamp));
     }
-    let image = pictures::drawn(vm, &address, need)?;
+    // One that has not come yet, though its size is known and scripts were told
+    // of it, leaves nothing to be seen, but it counts as drawn.
+    let Some(image) = pictures::drawn(vm, &address, need) else {
+        let blank = Canvas::new([1, 1])?.into_stamp();
+        return Some(print(Arc::new(blank.resized([w as f32, h as f32]))));
+    };
     let made = Arc::new(Stamp::new(&image, [w as f32, h as f32])?);
     let c = page(vm).part::<Canvases>();
     c.stamps.push((address, need, made.clone()));
@@ -236,7 +348,7 @@ pub fn stamp(vm: &mut Vm, n: NodeId, scale: [f32; 2]) -> Option<(Arc<Stamp>, boo
         all -= c.stamps.remove(0).2.bytes();
     }
     page(vm).charge(made.bytes());
-    Some((made, foreign))
+    Some(print(made))
 }
 
 #[cfg(test)]

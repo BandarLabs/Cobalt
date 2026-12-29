@@ -1,10 +1,11 @@
 //! Pictures that a script holds ready to draw: `ImageBitmap`, and how one is
 //! made of a file, of points, of an element or of another one.
 
-use super::pixels::{self, Held};
+use super::pixels::{self, Held, Print};
 use super::ImageData;
 use crate::cloning::{Cloner, Mover, Packed};
 use crate::conv;
+use crate::css::color::Space;
 use crate::error::dom_error;
 use crate::idl::{illegal_this, need, new_object, op, promised, ro, Interface, Method, INTERFACE};
 use crate::page::page;
@@ -30,6 +31,17 @@ pub struct Bits {
     /// As it was in its file, for a script that wants no color multiplied. Only
     /// if that makes a difference: where nothing is seen a color is lost else.
     pub plain: Option<Image>,
+    /// What its colors are numbers of.
+    pub space: Space,
+}
+impl Bits {
+    pub fn print(&self) -> Option<Print> {
+        Some(Print {
+            stamp: self.held.as_ref()?.stamp().clone(),
+            foreign: self.foreign,
+            space: self.space,
+        })
+    }
 }
 /// `None` after it was closed or handed over.
 struct Bitmap(Option<Bits>);
@@ -75,6 +87,10 @@ pub static MAKE: &[Method] = &[op("createImageBitmap", 1, |vm, c| {
 pub fn bits(vm: &mut Vm, v: Value) -> Option<Option<Bits>> {
     vm.host_data::<Bitmap>(v).map(|b| b.0.clone())
 }
+/// Takes what a bitmap shows, which closes it. `None` for one that is closed.
+pub fn take(vm: &mut Vm, v: Value) -> Option<Bits> {
+    vm.host_data_mut::<Bitmap>(v)?.0.take()
+}
 pub fn object(vm: &mut Vm, b: Bits) -> Value {
     new_object(vm, &IMAGE_BITMAP, Bitmap(Some(b))).into()
 }
@@ -119,7 +135,7 @@ enum From {
     Node(NodeId),
     Bits(Bits),
     /// The points of an `ImageData` as they are now, and its size.
-    Points(Vec<u8>, [u32; 2]),
+    Points(Vec<u8>, [u32; 2], Space),
     File(crate::blob::Bytes),
 }
 #[derive(Default)]
@@ -191,12 +207,12 @@ fn source(vm: &mut Vm, v: Value) -> Res<Option<From>> {
         return Ok(b.map(From::Bits));
     }
     if let Some(d) = vm.host_data::<ImageData>(v) {
-        let (size, data) = ([d.width, d.height], d.data);
+        let (size, data, space) = ([d.width, d.height], d.data, d.space);
         let bytes = data.as_object().and_then(|o| vm.buffer_bytes(o));
         // Its buffer may have been handed over since.
         let all = size[0] as usize * size[1] as usize * 4;
         let bytes = bytes.filter(|b| b.len() >= all).map(<[u8]>::to_vec);
-        return Ok(bytes.map(|b| From::Points(b, size)));
+        return Ok(bytes.map(|b| From::Points(b, size, space)));
     }
     if let Some(b) = crate::blob::contents(vm, v) {
         return Ok(Some(From::File(b.data)));
@@ -242,7 +258,7 @@ fn options_of(vm: &mut Vm, options: Value, how: &mut How) -> Res<()> {
 fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
     let size = match &from {
         From::Bits(b) => b.size,
-        From::Points(_, size) => *size,
+        From::Points(_, size, _) => *size,
         From::Node(n) => super::draw::size_of(vm, *n)?,
         From::File(file) => match look(file.get()) {
             Look::Size(w, h) => [w, h],
@@ -262,23 +278,23 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
         _ => own.map(|x| x as u32),
     };
     let scale = [out[0] as f32 / own[0], out[1] as f32 / own[1]];
-    let mut foreign = false;
-    let mut plain = None;
+    let (mut foreign, mut space, mut plain) = (false, Space::Srgb, None);
     let stamp = match from {
         From::Bits(b) => {
-            (foreign, plain) = (b.foreign, b.plain);
+            (foreign, space, plain) = (b.foreign, b.space, b.plain);
             b.held.map(|h| h.stamp().clone())
         }
-        From::Points(rgba, size) => {
+        From::Points(rgba, size, of) => {
+            space = of;
             let rgba = rgba.into();
             let image = Image { size, rgba };
             let stamp = Stamp::new(&image, all).map(Arc::new);
             plain = Some(image);
             stamp
         }
-        From::Node(n) => pixels::stamp(vm, n, scale).map(|(stamp, of_others)| {
-            foreign = of_others;
-            stamp
+        From::Node(n) => pixels::stamp(vm, n, scale).map(|p| {
+            (foreign, space) = (p.foreign, p.space);
+            p.stamp
         }),
         From::File(file) => {
             // No more of it is read than is kept.
@@ -303,6 +319,7 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
         held: None,
         foreign,
         plain: None,
+        space,
     };
     let Some(stamp) = stamp else {
         return Some(blank);
@@ -343,6 +360,54 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
         plain,
         ..blank
     })
+}
+
+// ---- A canvas that shows bitmaps and nothing else ----
+
+/// The canvas it belongs to, and the element behind that.
+struct Shower(Value, NodeId);
+impl HostData for Shower {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, m: &mut kobo_js::Marker) {
+        m.value(self.0);
+    }
+}
+pub static RENDERER: Interface = Interface {
+    name: "ImageBitmapRenderingContext",
+    attrs: &[ro("canvas", |vm, c| match vm.host_data::<Shower>(c.this) {
+        Some(s) => Ok(s.0),
+        None => illegal_this(vm),
+    })],
+    methods: &[op("transferFromImageBitmap", 1, |vm, c| {
+        let Some(n) = vm.host_data::<Shower>(c.this).map(|s| s.1) else {
+            return illegal_this(vm);
+        };
+        need(vm, c, 1)?;
+        let v = c.arg(vm, 0);
+        if v.is_null() || v.is_undefined() {
+            pixels::replace(vm, n, None);
+            return Ok(Value::UNDEFINED);
+        }
+        if bits(vm, v).is_none() {
+            return Err(vm.type_error("This is not a bitmap."));
+        }
+        let Some(b) = take(vm, v) else {
+            let words = "The bitmap was closed or handed over.";
+            return Err(dom_error(vm, "InvalidStateError", words));
+        };
+        let print = b.print().map(|p| (p, b.size));
+        pixels::replace(vm, n, print);
+        Ok(Value::UNDEFINED)
+    })],
+    ..INTERFACE
+};
+pub fn renderer(vm: &mut Vm, canvas: Value, n: NodeId) -> Value {
+    new_object(vm, &RENDERER, Shower(canvas, n)).into()
 }
 
 #[cfg(test)]

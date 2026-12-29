@@ -325,11 +325,22 @@ pub fn is_focusable(p: &Page, n: NodeId) -> bool {
     p.dom.is_element(n)
         // A slot has no box of its own, only what is put into it has.
         && !p.dom.is_html(n, &local_name!("slot"))
-        && (tab_index(p, n).is_some() || takes_focus(p, n) || editing_host(p, n) == Some(n))
+        && (tab_index(p, n).is_some()
+            || takes_focus(p, n)
+            || editing_host(p, n) == Some(n)
+            || is_whole_drawing(p, n))
+        && !crate::svg::shape::is_apart(&p.dom, n)
         && !is_disabled(p, n)
         && !is_hidden_input(p, n)
         && is_shown(p, n)
+        && !crate::boxes::unseen::is_left_out(p, n)
         && !is_inert(p, n)
+}
+/// A document that is a drawing has nothing else to give the focus to.
+fn is_whole_drawing(p: &Page, n: NodeId) -> bool {
+    let e = p.dom.element(n);
+    e.is_some_and(|e| e.name.ns == ns!(svg) && e.name.local == local_name!("svg"))
+        && p.dom.parent(n) == Some(p.dom.node(n).doc)
 }
 /// Whether the host of a shadow tree gives the focus to something inside.
 fn delegates(p: &Page, n: NodeId) -> Option<NodeId> {

@@ -182,6 +182,25 @@ pub fn point_of(vm: &mut Vm, p: [f64; 4], of: Value) -> Value {
     )
     .into()
 }
+/// Gives a point other numbers and another list, without anybody being told.
+/// `false` if it is none that can be changed.
+pub fn renew_point(vm: &mut Vm, v: Value, p: [f64; 4], of: Value) -> bool {
+    let Some(old) = vm.host_data_mut::<Point>(v) else {
+        return false;
+    };
+    (old.p, old.of) = (p, of);
+    true
+}
+/// Whether a point is in a list.
+pub fn list_of(vm: &Vm, v: Value) -> Option<Value> {
+    vm.host_data::<Point>(v).map(|p| p.of)
+}
+/// Gives a matrix other numbers without anybody being told.
+pub fn renew(vm: &mut Vm, v: Value, m: M) {
+    if let Some(old) = vm.host_data_mut::<Matrix>(v) {
+        (old.m, old.flat) = (m, in_plane(&m));
+    }
+}
 pub fn point_in(vm: &Vm, v: Value) -> Option<[f64; 4]> {
     vm.host_data::<Point>(v).map(|p| p.p)
 }
@@ -211,6 +230,10 @@ pub fn point_from_dict(vm: &mut Vm, v: Value) -> Res<[f64; 4]> {
     Ok(p)
 }
 fn this_point(vm: &mut Vm, c: &Call) -> Res<[f64; 4]> {
+    let of = list_of(vm, c.this).filter(|of| !of.is_undefined());
+    if let Some(of) = of {
+        crate::svg::before_read(vm, of);
+    }
     match vm.host_data::<Point>(c.this) {
         Some(p) => Ok(p.p),
         None => illegal_this(vm),
@@ -223,12 +246,15 @@ fn point_set(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_point(vm, c)?;
     let v = c.arg(vm, 0);
     let n = vm.to_number(v)?;
+    let of = list_of(vm, c.this).filter(|of| !of.is_undefined());
+    if let Some(of) = of {
+        crate::svg::may_change(vm, of)?;
+    }
     if let Some(p) = vm.host_data_mut::<Point>(c.this) {
         p.p[c.data as usize] = n;
-        let of = p.of;
-        if !of.is_undefined() {
-            crate::svg::matrix_changed(vm, of, ONE)?;
-        }
+    }
+    if let Some(of) = of {
+        crate::svg::matrix_changed(vm, of, ONE)?;
     }
     Ok(Value::UNDEFINED)
 }
@@ -541,6 +567,10 @@ pub fn invert(m: &M) -> Option<M> {
 }
 
 fn this(vm: &mut Vm, c: &Call) -> Res<(M, bool)> {
+    let of = vm.host_data::<Matrix>(c.this).map(|x| x.of);
+    if let Some(of) = of.filter(|of| !of.is_undefined()) {
+        crate::svg::before_read(vm, of);
+    }
     match vm.host_data::<Matrix>(c.this) {
         Some(x) => Ok((x.m, x.flat)),
         None => illegal_this(vm),
@@ -563,12 +593,12 @@ fn set_number(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 fn put(vm: &mut Vm, on: Value, m: M, flat: bool) -> Res<Value> {
-    let mut of = Value::UNDEFINED;
-    if let Some(x) = vm.host_data_mut::<Matrix>(on) {
-        (x.m, x.flat, of) = (m, flat, x.of);
-    }
-    if !of.is_undefined() {
+    let of = vm.host_data::<Matrix>(on).map(|x| x.of);
+    if let Some(of) = of.filter(|of| !of.is_undefined()) {
         crate::svg::matrix_changed(vm, of, m)?;
+    }
+    if let Some(x) = vm.host_data_mut::<Matrix>(on) {
+        (x.m, x.flat) = (m, flat);
     }
     Ok(on)
 }

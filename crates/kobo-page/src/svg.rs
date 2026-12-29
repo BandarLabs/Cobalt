@@ -1,21 +1,24 @@
 //! The interfaces of drawings: what kind of element each is, and its
 //! attributes as objects with a `baseVal`.
 //!
-//! Nothing moves by itself on the reader, so the value an attribute is
-//! animated to is always the one that is written there.
+//! The value an attribute is animated to is an object of its own, which scripts
+//! read and never change.
 
+pub mod hit;
 mod lists;
+pub mod moves;
 pub(crate) mod shape;
-pub mod touch;
+mod text;
 
-pub use lists::matrix_changed;
-pub use shape::{dots, number};
+pub use lists::{before_read, matrix_changed, may_change};
+pub use shape::number;
 
 use crate::conv;
 use crate::css::matrix::{times, M, ONE};
 use crate::html::SVG_ELEMENT;
 use crate::idl::{illegal_this, need, new_object, op, ro, rw, same, Attr, Interface, INTERFACE};
 use crate::matrix;
+use crate::matrix::plane;
 use crate::page::{page, wrap, wrap_or_null};
 use crate::rect::{self, Rect};
 use kobo_dom::{ns, Dom, LocalName, NodeId, Text};
@@ -55,14 +58,14 @@ use What::{
 /// that holds.
 type Member = (&'static str, &'static str, What);
 
-struct Element {
-    interface: Interface,
+pub struct Element {
+    pub interface: Interface,
     tags: &'static [&'static str],
     members: &'static [Member],
 }
 macro_rules! elements {
     ($($id:ident $name:literal $parent:expr, [$($tag:literal),*] [$($member:expr),* $(,)?];)*) => {
-        $(static $id: Element = Element {
+        $(pub static $id: Element = Element {
             interface: Interface {
                 name: $name,
                 parent: Some($parent),
@@ -83,11 +86,20 @@ const WIDTH: Member = ("width", "width", ZERO);
 const HEIGHT: Member = ("height", "height", ZERO);
 const FULL_WIDTH: Member = ("width", "width", Length("100%"));
 const FULL_HEIGHT: Member = ("height", "height", Length("100%"));
+/// How far a filter or a mask reaches out of what it is for.
+const OUT_X: Member = ("x", "x", Length("-10%"));
+const OUT_Y: Member = ("y", "y", Length("-10%"));
+const OUT_WIDTH: Member = ("width", "width", Length("120%"));
+const OUT_HEIGHT: Member = ("height", "height", Length("120%"));
+const IN_X: Member = ("x", "x", Length("0%"));
+const IN_Y: Member = ("y", "y", Length("0%"));
 const VIEW_BOX: Member = ("viewBox", "viewBox", Frame);
 const ASPECT: Member = ("preserveAspectRatio", "preserveAspectRatio", Aspect);
 const IN: Member = ("in1", "in", Words);
 const IN2: Member = ("in2", "in2", Words);
 const RESULT: Member = ("result", "result", Words);
+const KERNEL_X: Member = ("kernelUnitLengthX", "kernelUnitLength", Number(0.0));
+const KERNEL_Y: Member = ("kernelUnitLengthY", "kernelUnitLength", Second(0.0));
 const UNITS: &[&str] = &["userSpaceOnUse", "objectBoundingBox"];
 const SPREAD: &[&str] = &["pad", "reflect", "repeat"];
 const EDGE: &[&str] = &["duplicate", "wrap", "none"];
@@ -143,7 +155,8 @@ elements! {
          ("gradientTransform", "gradientTransform", Transforms),
          ("spreadMethod", "spreadMethod", Word(SPREAD, 1)), HREF];
     LINEAR_GRADIENT "SVGLinearGradientElement" &GRADIENT.interface, ["linearGradient"]
-        [("x1", "x1", ZERO), ("y1", "y1", ZERO), ("x2", "x2", Length("100%")), ("y2", "y2", ZERO)];
+        [("x1", "x1", Length("0%")), ("y1", "y1", Length("0%")), ("x2", "x2", Length("100%")),
+         ("y2", "y2", Length("0%"))];
     RADIAL_GRADIENT "SVGRadialGradientElement" &GRADIENT.interface, ["radialGradient"]
         [("cx", "cx", Length("50%")), ("cy", "cy", Length("50%")), ("r", "r", Length("50%")),
          ("fx", "fx", Length("50%")), ("fy", "fy", Length("50%")), ("fr", "fr", Length("0%"))];
@@ -160,7 +173,8 @@ elements! {
         [("clipPathUnits", "clipPathUnits", Word(UNITS, 1)), ("transform", "transform", Transforms)];
     MASK "SVGMaskElement" &SVG_ELEMENT, ["mask"]
         [("maskUnits", "maskUnits", Word(UNITS, 2)),
-         ("maskContentUnits", "maskContentUnits", Word(UNITS, 1)), X, Y, WIDTH, HEIGHT];
+         ("maskContentUnits", "maskContentUnits", Word(UNITS, 1)),
+         OUT_X, OUT_Y, OUT_WIDTH, OUT_HEIGHT];
     ANIMATION "SVGAnimationElement" &SVG_ELEMENT, [] [];
     ANIMATE "SVGAnimateElement" &ANIMATION.interface, ["animate"] [];
     SET "SVGSetElement" &ANIMATION.interface, ["set"] [];
@@ -169,17 +183,18 @@ elements! {
     M_PATH "SVGMPathElement" &SVG_ELEMENT, ["mpath"] [HREF];
     FILTER "SVGFilterElement" &SVG_ELEMENT, ["filter"]
         [("filterUnits", "filterUnits", Word(UNITS, 2)),
-         ("primitiveUnits", "primitiveUnits", Word(UNITS, 1)), X, Y, WIDTH, HEIGHT, HREF];
+         ("primitiveUnits", "primitiveUnits", Word(UNITS, 1)),
+         OUT_X, OUT_Y, OUT_WIDTH, OUT_HEIGHT, HREF];
     BLEND "SVGFEBlendElement" &SVG_ELEMENT, ["feBlend"]
         [IN, IN2, ("mode", "mode", Word(&["normal", "multiply", "screen", "darken", "lighten",
             "overlay", "color-dodge", "color-burn", "hard-light", "soft-light", "difference",
             "exclusion", "hue", "saturation", "color", "luminosity"], 1)),
-         X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     COLOR_MATRIX "SVGFEColorMatrixElement" &SVG_ELEMENT, ["feColorMatrix"]
         [IN, ("type", "type", Word(&["matrix", "saturate", "hueRotate", "luminanceToAlpha"], 1)),
-         ("values", "values", Numbers), X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         ("values", "values", Numbers), IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     COMPONENT_TRANSFER "SVGFEComponentTransferElement" &SVG_ELEMENT, ["feComponentTransfer"]
-        [IN, X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+        [IN, IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     TRANSFER_FUNCTION "SVGComponentTransferFunctionElement" &SVG_ELEMENT, []
         [("type", "type", Word(&["identity", "table", "discrete", "linear", "gamma"], 1)),
          ("tableValues", "tableValues", Numbers), ("slope", "slope", Number(1.0)),
@@ -191,24 +206,24 @@ elements! {
     FUNC_A "SVGFEFuncAElement" &TRANSFER_FUNCTION.interface, ["feFuncA"] [];
     COMPOSITE "SVGFECompositeElement" &SVG_ELEMENT, ["feComposite"]
         [IN, IN2, ("operator", "operator",
-            Word(&["over", "in", "out", "atop", "xor", "arithmetic"], 1)),
+            Word(&["over", "in", "out", "atop", "xor", "arithmetic", "lighter"], 1)),
          ("k1", "k1", Number(0.0)), ("k2", "k2", Number(0.0)), ("k3", "k3", Number(0.0)),
-         ("k4", "k4", Number(0.0)), X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         ("k4", "k4", Number(0.0)), IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     CONVOLVE_MATRIX "SVGFEConvolveMatrixElement" &SVG_ELEMENT, ["feConvolveMatrix"]
         [IN, ("orderX", "order", Integer(3.0)), ("orderY", "order", Second(3.0)),
-         ("kernelMatrix", "kernelMatrix", Numbers), ("divisor", "divisor", Number(0.0)),
-         ("bias", "bias", Number(0.0)), ("targetX", "targetX", Integer(0.0)),
+         ("kernelMatrix", "kernelMatrix", Numbers), ("divisor", "divisor", Number(1.0)),
+         ("bias", "bias", Number(0.0)), KERNEL_X, KERNEL_Y, ("targetX", "targetX", Integer(0.0)),
          ("targetY", "targetY", Integer(0.0)), ("edgeMode", "edgeMode", Word(EDGE, 1)),
-         ("preserveAlpha", "preserveAlpha", Truth), X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         ("preserveAlpha", "preserveAlpha", Truth), IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     DIFFUSE_LIGHTING "SVGFEDiffuseLightingElement" &SVG_ELEMENT, ["feDiffuseLighting"]
         [IN, ("surfaceScale", "surfaceScale", Number(1.0)),
-         ("diffuseConstant", "diffuseConstant", Number(1.0)),
-         X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         ("diffuseConstant", "diffuseConstant", Number(1.0)), KERNEL_X, KERNEL_Y,
+         IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     SPECULAR_LIGHTING "SVGFESpecularLightingElement" &SVG_ELEMENT, ["feSpecularLighting"]
         [IN, ("surfaceScale", "surfaceScale", Number(1.0)),
          ("specularConstant", "specularConstant", Number(1.0)),
-         ("specularExponent", "specularExponent", Number(1.0)),
-         X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         ("specularExponent", "specularExponent", Number(1.0)), KERNEL_X, KERNEL_Y,
+         IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     DISTANT_LIGHT "SVGFEDistantLightElement" &SVG_ELEMENT, ["feDistantLight"]
         [("azimuth", "azimuth", Number(0.0)), ("elevation", "elevation", Number(0.0))];
     POINT_LIGHT "SVGFEPointLightElement" &SVG_ELEMENT, ["fePointLight"]
@@ -223,35 +238,35 @@ elements! {
         [IN, IN2, ("scale", "scale", Number(0.0)),
          ("xChannelSelector", "xChannelSelector", Word(CHANNEL, 4)),
          ("yChannelSelector", "yChannelSelector", Word(CHANNEL, 4)),
-         X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     DROP_SHADOW "SVGFEDropShadowElement" &SVG_ELEMENT, ["feDropShadow"]
         [IN, ("dx", "dx", Number(2.0)), ("dy", "dy", Number(2.0)),
          ("stdDeviationX", "stdDeviation", Number(2.0)),
          ("stdDeviationY", "stdDeviation", Second(2.0)),
-         X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
-    FLOOD "SVGFEFloodElement" &SVG_ELEMENT, ["feFlood"] [X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+    FLOOD "SVGFEFloodElement" &SVG_ELEMENT, ["feFlood"] [IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     BLUR "SVGFEGaussianBlurElement" &SVG_ELEMENT, ["feGaussianBlur"]
         [IN, ("stdDeviationX", "stdDeviation", Number(0.0)),
          ("stdDeviationY", "stdDeviation", Second(0.0)), ("edgeMode", "edgeMode", Word(EDGE, 3)),
-         X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     FE_IMAGE "SVGFEImageElement" &SVG_ELEMENT, ["feImage"]
-        [ASPECT, HREF, X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
-    MERGE "SVGFEMergeElement" &SVG_ELEMENT, ["feMerge"] [X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+        [ASPECT, HREF, IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+    MERGE "SVGFEMergeElement" &SVG_ELEMENT, ["feMerge"] [IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     MERGE_NODE "SVGFEMergeNodeElement" &SVG_ELEMENT, ["feMergeNode"] [IN];
     MORPHOLOGY "SVGFEMorphologyElement" &SVG_ELEMENT, ["feMorphology"]
         [IN, ("operator", "operator", Word(&["erode", "dilate"], 1)),
          ("radiusX", "radius", Number(0.0)), ("radiusY", "radius", Second(0.0)),
-         X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     OFFSET "SVGFEOffsetElement" &SVG_ELEMENT, ["feOffset"]
         [IN, ("dx", "dx", Number(0.0)), ("dy", "dy", Number(0.0)),
-         X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
-    TILE "SVGFETileElement" &SVG_ELEMENT, ["feTile"] [IN, X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+    TILE "SVGFETileElement" &SVG_ELEMENT, ["feTile"] [IN, IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
     TURBULENCE "SVGFETurbulenceElement" &SVG_ELEMENT, ["feTurbulence"]
         [("baseFrequencyX", "baseFrequency", Number(0.0)),
          ("baseFrequencyY", "baseFrequency", Second(0.0)), ("numOctaves", "numOctaves", Integer(1.0)),
          ("seed", "seed", Number(0.0)), ("stitchTiles", "stitchTiles", Word(&["stitch", "noStitch"], 2)),
          ("type", "type", Word(&["fractalNoise", "turbulence"], 2)),
-         X, Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
+         IN_X, IN_Y, FULL_WIDTH, FULL_HEIGHT, RESULT];
 }
 
 /// Every use of a member asks, so it has to be quick.
@@ -300,7 +315,7 @@ static NUMBERS: &[(&Element, &str, &str)] = &[
     (
         &COMPOSITE,
         "SVG_FECOMPOSITE_OPERATOR",
-        "UNKNOWN OVER IN OUT ATOP XOR ARITHMETIC",
+        "UNKNOWN OVER IN OUT ATOP XOR ARITHMETIC LIGHTER",
     ),
     (
         &CONVOLVE_MATRIX,
@@ -350,6 +365,8 @@ pub fn install(vm: &mut Vm) {
         crate::idl::install(vm, i);
     }
     lists::install(vm);
+    let moving = crate::idl::install(vm, &ANIMATION.interface);
+    crate::handler::install(vm, moving, crate::handler::MOVING);
     for e in ALL {
         crate::idl::install(vm, &e.interface);
         let ctor = page(vm).ctor(&e.interface);
@@ -391,7 +408,7 @@ fn is(dom: &Dom, n: NodeId, tag: &str) -> bool {
         .is_some_and(|e| e.name.ns == ns!(svg) && &*e.name.local == tag)
 }
 /// What an attribute says. An address may also be written the old way.
-fn written(dom: &Dom, n: NodeId, name: &str) -> Option<String> {
+pub fn written(dom: &Dom, n: NodeId, name: &str) -> Option<String> {
     let name = LocalName::from(name);
     let own = dom.attr(n, &name);
     let own = own.or_else(|| {
@@ -400,10 +417,17 @@ fn written(dom: &Dom, n: NodeId, name: &str) -> Option<String> {
     });
     own.map(|t| t.to_str().to_string())
 }
-fn write(vm: &mut Vm, n: NodeId, name: &str, text: &str) -> Res<()> {
-    page(vm)
-        .dom
-        .set_attr(n, LocalName::from(name), Text::from(text));
+/// Writes what an attribute says, an address where the old one is.
+pub fn write(vm: &mut Vm, n: NodeId, name: &str, text: &str) -> Res<()> {
+    let dom = &mut page(vm).dom;
+    let local = LocalName::from(name);
+    let is_old = name == "href" && !dom.has_attr(n, &local);
+    if is_old && dom.attr_ns(n, &ns!(xlink), &local).is_some() {
+        let name = kobo_dom::QualName::new(None, ns!(xlink), local);
+        dom.set_attr_named(n, name, Text::from(text));
+    } else {
+        dom.set_attr(n, local, Text::from(text));
+    }
     crate::changes::settle(vm)
 }
 /// The numbers in a list, up to whatever is not one.
@@ -483,8 +507,8 @@ struct Animated {
     node: NodeId,
     attr: &'static str,
     what: What,
-    /// The base value, when it is an object.
-    base: Value,
+    /// The base value and the one that is shown, when they are objects.
+    base: [Value; 2],
 }
 impl HostData for Animated {
     fn as_any(&self) -> &dyn Any {
@@ -495,7 +519,7 @@ impl HostData for Animated {
     }
     fn trace(&self, m: &mut Marker) {
         m.value(self.owner);
-        m.value(self.base);
+        self.base.iter().for_each(|v| m.value(*v));
     }
 }
 impl Animated {
@@ -518,7 +542,7 @@ impl Animated {
         // The two sides of a matrix are whole numbers.
         let whole = matches!(what, Second(_)) && attr == "order";
         let i = if whole { &ANIMATED[2] } else { i };
-        let base = Value::UNDEFINED;
+        let base = [Value::UNDEFINED; 2];
         let data = Animated {
             owner,
             node,
@@ -533,7 +557,7 @@ macro_rules! animated {
     ($($name:literal)*) => {
         static ANIMATED: &[Interface] = &[$(Interface {
             name: $name,
-            attrs: &[rw("baseVal", base, set_base), ro("animVal", base)],
+            attrs: &[rw("baseVal", base, set_base), ro("animVal", base).with(1)],
             ..INTERFACE
         }),*];
     };
@@ -544,49 +568,97 @@ animated! {
     "SVGAnimatedPreserveAspectRatio" "SVGAnimatedTransformList" "SVGAnimatedLengthList"
     "SVGAnimatedNumberList" "SVGAnimatedAngle"
 }
+/// The numbers an attribute holds, which has room for one or two of them.
+fn few(text: &str, most: usize) -> Option<Vec<f64>> {
+    let all = shape::whole_list(text)?;
+    (1..=most).contains(&all.len()).then_some(all)
+}
 fn base(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(a) = vm.host_data::<Animated>(c.this) else {
         return illegal_this(vm);
     };
-    let (n, attr, what, base, owner) = (a.node, a.attr, a.what, a.base, a.owner);
-    let text = written(&page(vm).dom, n, attr);
-    let number = |i: usize| {
-        let all = numbers(text.as_deref().unwrap_or(""));
-        all.get(i).or(all.first()).copied()
+    let still = c.data == 1;
+    let (n, attr, what, owner) = (a.node, a.attr, a.what, a.owner);
+    let base = a.base[c.data as usize];
+    let text = match still {
+        true => shape::shown(vm, n, attr),
+        false => written(&page(vm).dom, n, attr),
     };
+    let said = text.as_deref().unwrap_or("");
     Ok(match what {
         Number(missing) if attr == "offset" => {
-            let part = text.as_deref().unwrap_or("").trim();
-            let whole = if part.ends_with('%') { 100.0 } else { 1.0 };
-            Value::num(number(0).map_or(missing, |n| n / whole))
+            let (part, whole) = match said.trim().strip_suffix('%') {
+                Some(part) if part.ends_with(|c: char| c.is_ascii_whitespace()) => ("", 1.0),
+                Some(part) => (part, 100.0),
+                None => (said, 1.0),
+            };
+            let n = few(part, 1).map_or(missing, |n| n[0] / whole);
+            Value::num(f64::from(n as f32))
         }
-        Number(missing) | Integer(missing) => Value::num(number(0).unwrap_or(missing)),
-        Second(missing) => Value::num(number(1).unwrap_or(missing)),
-        Truth => Value::bool(text.as_deref() == Some("true")),
-        Words => vm.new_str(text.as_deref().unwrap_or("")),
+        Number(missing) | Integer(missing) => {
+            let pair = matches!(
+                attr,
+                "order" | "kernelUnitLength" | "stdDeviation" | "radius" | "baseFrequency"
+            );
+            let n = few(said, 1 + usize::from(pair)).map_or(missing, |n| n[0]);
+            if matches!(what, Integer(_)) && n.fract() != 0.0 {
+                return Ok(Value::num(missing));
+            }
+            Value::num(f64::from(n as f32))
+        }
+        Second(missing) => {
+            let all = few(said, 2);
+            let n = all.and_then(|n| n.last().copied()).unwrap_or(missing);
+            Value::num(f64::from(n as f32))
+        }
+        Truth => Value::bool(said == "true"),
+        Words => vm.new_str(said),
         Word(words, missing) => {
-            let text = text.as_deref().map(str::trim);
-            let at = text.and_then(|t| words.iter().position(|w| *w == t));
+            let said = said.trim();
+            if attr == "orient" && shape::number(said).is_some() {
+                return Ok(Value::int(2));
+            }
+            let at = words.iter().position(|w| *w == said && !w.is_empty());
             Value::from_u32(at.map_or(missing, |i| i as u32 + 1))
         }
-        // A frame that is not there is no object at all.
-        Frame if text.is_none() => Value::NULL,
         Frame => {
-            let all = numbers(text.as_deref().unwrap_or(""));
-            let at = |i: usize| all.get(i).copied().unwrap_or(0.0);
-            // Changing it is rare enough that a new one each time does.
-            rect::object(vm, Rect::new(at(0), at(1), at(2), at(3)))
+            let all = shape::whole_list(said).unwrap_or_default();
+            // A frame that is not there is no object at all.
+            let r = match (text.as_deref(), &all[..]) {
+                (Some("none") | None, _) => return Ok(Value::NULL),
+                (_, &[x, y, w, h]) if w >= 0.0 && h >= 0.0 => Rect::new(x, y, w, h),
+                _ => Rect::default(),
+            };
+            if !base.is_undefined() {
+                rect::renew(vm, base, r);
+                return Ok(base);
+            }
+            let made = rect::object_of(vm, r, if still { Value::NULL } else { c.this });
+            keep(vm, c, made)
         }
         _ if !base.is_undefined() => base,
         _ => {
-            let made = lists::object(vm, owner, n, attr, what);
-            vm.root(made);
-            if let Some(a) = vm.host_data_mut::<Animated>(c.this) {
-                a.base = made;
-            }
-            made
+            let made = lists::object(vm, owner, n, attr, what, still);
+            keep(vm, c, made)
         }
     })
+}
+fn keep(vm: &mut Vm, c: &Call, made: Value) -> Value {
+    vm.root(made);
+    if let Some(a) = vm.host_data_mut::<Animated>(c.this) {
+        a.base[c.data as usize] = made;
+    }
+    made
+}
+/// A frame that belongs to an attribute was given other numbers. That of a
+/// value that is only shown belongs to nothing and keeps its own.
+pub fn frame_changed(vm: &mut Vm, of: Value, r: Rect) -> Res<()> {
+    let Some(a) = vm.host_data::<Animated>(of) else {
+        return lists::read_only(vm);
+    };
+    let (n, attr) = (a.node, a.attr);
+    let all = [r.x, r.y, r.width, r.height].map(crate::css::value::number);
+    write(vm, n, attr, &all.join(" "))
 }
 fn set_base(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(a) = vm.host_data::<Animated>(c.this) else {
@@ -594,6 +666,11 @@ fn set_base(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let (n, attr, what) = (a.node, a.attr, a.what);
     let v = c.arg(vm, 0);
+    if matches!(what, Second(_)) && attr == "order" {
+        return set_number(vm, c, n, attr, what, |vm, v| {
+            Ok(f64::from(conv::long(vm, v)?))
+        });
+    }
     let text = match what {
         Words => crate::trusted::comply_attribute(vm, n, (&ns!(), attr), v)?.to_str(),
         Truth => vm.truthy(v).to_string(),
@@ -601,20 +678,43 @@ fn set_base(vm: &mut Vm, c: &Call) -> Res<Value> {
             let i = vm.to_uint32(v)? as usize;
             match i.checked_sub(1).and_then(|i| words.get(i)) {
                 Some(w) if !w.is_empty() => (*w).to_string(),
+                Some(_) => "0".into(),
                 _ => return Err(vm.type_error("There is no such value for the attribute.")),
             }
         }
-        Integer(_) => conv::long(vm, v)?.to_string(),
-        Number(_) => crate::css::value::number(conv::double(vm, v)?),
-        Second(first) => {
-            let text = written(&page(vm).dom, n, attr).unwrap_or_default();
-            let first = numbers(&text).first().copied().unwrap_or(first);
-            let second = conv::double(vm, v)?;
-            let number = crate::css::value::number;
-            format!("{} {}", number(first), number(second))
+        Integer(_) => {
+            return set_number(vm, c, n, attr, what, |vm, v| {
+                Ok(f64::from(conv::long(vm, v)?))
+            })
         }
+        Number(_) | Second(_) => return set_number(vm, c, n, attr, what, conv::float),
         // Objects are changed and not put in the place of others.
         _ => return Ok(Value::UNDEFINED),
+    };
+    write(vm, n, attr, &text)?;
+    Ok(Value::UNDEFINED)
+}
+
+/// Writes a number, beside the other one where an attribute has two.
+fn set_number(
+    vm: &mut Vm,
+    c: &Call,
+    n: NodeId,
+    attr: &str,
+    what: What,
+    read: impl FnOnce(&mut Vm, Value) -> Res<f64>,
+) -> Res<Value> {
+    let v = c.arg(vm, 0);
+    let new = read(vm, v)?;
+    let old = written(&page(vm).dom, n, attr).and_then(|t| few(&t, 2));
+    let number = crate::css::value::number;
+    let text = match (what, old.as_deref()) {
+        (Second(first), old) => {
+            let first = old.map_or(first, |o| o[0]);
+            format!("{} {}", number(first), number(new))
+        }
+        (_, Some([_, second])) => format!("{} {}", number(new), number(*second)),
+        _ => number(new),
     };
     write(vm, n, attr, &text)?;
     Ok(Value::UNDEFINED)
@@ -628,24 +728,13 @@ type More = (
     &'static [crate::idl::Method],
 );
 static MORE: &[More] = &[
+    (&ANIMATION, moves::OF_ELEMENTS, moves::ELEMENT_METHODS),
+    (&SVG, &[], moves::DRAWING_METHODS),
     (
         &GRAPHICS,
         &[
             ro("requiredExtensions", tokens).with(0),
             ro("systemLanguage", tokens).with(1),
-            ro("nearestViewportElement", |vm, c| {
-                let n = this(vm, c)?;
-                let up = outer(&page(vm).dom, n);
-                Ok(wrap_or_null(vm, up))
-            }),
-            ro("farthestViewportElement", |vm, c| {
-                let mut at = this(vm, c)?;
-                let mut far = None;
-                while let Some(up) = outer(&page(vm).dom, at) {
-                    (far, at) = (Some(up), up);
-                }
-                Ok(wrap_or_null(vm, far))
-            }),
         ],
         &[
             op("getBBox", 0, |vm, c| {
@@ -662,14 +751,6 @@ static MORE: &[More] = &[
                 let n = this(vm, c)?;
                 Ok(place(vm, n, true))
             }),
-            op("getTransformToElement", 1, |vm, c| {
-                let n = this(vm, c)?;
-                let v = c.arg(vm, 0);
-                let to = conv::element(vm, v)?;
-                let (a, b) = (to_screen(vm, n, true), to_screen(vm, to, true));
-                let m = matrix::invert(&b).map_or(ONE, |b| times(&b, &a));
-                Ok(matrix::object(vm, m, Value::UNDEFINED))
-            }),
         ],
     ),
     (
@@ -678,29 +759,40 @@ static MORE: &[More] = &[
         &[
             op("getTotalLength", 0, |vm, c| {
                 let n = this(vm, c)?;
-                Ok(Value::num(shape::outline(vm, n).length()))
+                Ok(Value::num(shape::outline(vm, n).length() + 0.0))
             }),
             op("getPointAtLength", 1, |vm, c| {
+                need(vm, c, 1)?;
                 let n = this(vm, c)?;
                 let v = c.arg(vm, 0);
-                let at = conv::double(vm, v)?;
-                let (x, y) = shape::outline(vm, n).point(at);
+                let at = conv::float(vm, v)?;
+                let line = shape::outline(vm, n);
+                if line.0.iter().all(Vec::is_empty) {
+                    let why = "There is no path to go along.";
+                    return Err(crate::error::dom_error(vm, "InvalidStateError", why));
+                }
+                let (x, y) = line.point(at);
                 Ok(matrix::point(vm, [x, y, 0.0, 1.0]))
             }),
             op("isPointInFill", 0, |vm, c| {
                 let n = this(vm, c)?;
                 let v = c.arg(vm, 0);
                 let p = matrix::point_from_dict(vm, v)?;
-                Ok(Value::bool(shape::outline(vm, n).holds(p[0], p[1])))
+                let rule = crate::css::cascade::named(vm, (n, 0), "fill-rule");
+                let line = shape::outline(vm, n);
+                let odd = &*rule == "evenodd";
+                Ok(Value::bool(line.takes(p[0], p[1], odd)))
             }),
             op("isPointInStroke", 0, |vm, c| {
                 let n = this(vm, c)?;
                 let v = c.arg(vm, 0);
                 let p = matrix::point_from_dict(vm, v)?;
-                let wide = crate::css::cascade::named(vm, (n, 0), "stroke-width");
-                let wide = shape::number(&wide).map_or(1.0, |n| n.0);
-                let far = shape::outline(vm, n).distance(p[0], p[1]);
-                Ok(Value::bool(far <= wide / 2.0))
+                if !(p[0].is_finite() && p[1].is_finite()) {
+                    return Ok(Value::FALSE);
+                }
+                let line = shape::outline(vm, n);
+                let m = to_screen(vm, n, true);
+                Ok(Value::bool(hit::is_on_line(vm, n, &line, &m, (p[0], p[1]))))
             }),
         ],
     ),
@@ -711,12 +803,31 @@ static MORE: &[More] = &[
         &[
             rw(
                 "currentScale",
-                |vm, c| this(vm, c).map(|_| Value::int(1)),
-                |vm, c| this(vm, c).map(|_| Value::UNDEFINED),
+                |vm, c| {
+                    let n = this(vm, c)?;
+                    let own = page(vm).part::<Scales>().0.get(&n).copied();
+                    Ok(Value::num(own.unwrap_or(1.0)))
+                },
+                |vm, c| {
+                    let n = this(vm, c)?;
+                    let v = c.arg(vm, 0);
+                    let by = conv::float(vm, v)?;
+                    if outer(&page(vm).dom, n).is_none() {
+                        page(vm).part::<Scales>().0.insert(n, by);
+                    }
+                    Ok(Value::UNDEFINED)
+                },
             ),
             ro("currentTranslate", |vm, c| {
-                this(vm, c)?;
-                Ok(matrix::point(vm, [0.0, 0.0, 0.0, 1.0]))
+                let n = this(vm, c)?;
+                // One within another has none that could be changed.
+                let of = match outer(&page(vm).dom, n) {
+                    Some(_) => Value::NULL,
+                    None => Value::UNDEFINED,
+                };
+                kept(vm, c, "currentTranslate", |vm| {
+                    Ok(matrix::point_of(vm, [0.0, 0.0, 0.0, 1.0], of))
+                })
             }),
         ],
         &[
@@ -771,15 +882,33 @@ static MORE: &[More] = &[
             op("unsuspendRedraw", 1, nothing),
             op("unsuspendRedrawAll", 0, nothing),
             op("forceRedraw", 0, nothing),
-            op("deselectAll", 0, nothing),
-            op("pauseAnimations", 0, nothing),
-            op("unpauseAnimations", 0, nothing),
-            op("setCurrentTime", 1, nothing),
-            op("animationsPaused", 0, |vm, c| {
-                this(vm, c).map(|_| Value::TRUE)
+            op("deselectAll", 0, |vm, c| {
+                this(vm, c)?;
+                crate::selection::clear(vm);
+                Ok(Value::UNDEFINED)
             }),
-            op("getCurrentTime", 0, |vm, c| {
-                this(vm, c).map(|_| Value::int(0))
+            op("getIntersectionList", 2, all_in).with(0),
+            op("getEnclosureList", 2, all_in).with(1),
+            op("checkIntersection", 2, is_in).with(0),
+            op("checkEnclosure", 2, is_in).with(1),
+        ],
+    ),
+    (
+        &MARKER,
+        &[],
+        &[
+            op("setOrientToAuto", 0, |vm, c| {
+                let n = this(vm, c)?;
+                write(vm, n, "orient", "auto")?;
+                Ok(Value::UNDEFINED)
+            }),
+            op("setOrientToAngle", 1, |vm, c| {
+                let n = this(vm, c)?;
+                need(vm, c, 1)?;
+                let v = c.arg(vm, 0);
+                let angle = lists::angle(vm, v)?;
+                write(vm, n, "orient", &angle)?;
+                Ok(Value::UNDEFINED)
             }),
         ],
     ),
@@ -789,33 +918,52 @@ static MORE: &[More] = &[
         &[
             op("getNumberOfChars", 0, |vm, c| {
                 let n = this(vm, c)?;
-                let t = page(vm).dom.text_of(n);
-                Ok(Value::num(t.to_str().encode_utf16().count() as f64))
+                Ok(Value::num(text::of(vm, n).part(n).len() as f64))
             }),
             op("getComputedTextLength", 0, |vm, c| {
                 let n = this(vm, c)?;
-                Ok(Value::num(shape::text_size(vm, n).0))
+                Ok(Value::num(text::of(vm, n).long(n, 0..usize::MAX)))
             }),
             op("getSubStringLength", 2, |vm, c| {
-                let n = this(vm, c)?;
+                need(vm, c, 2)?;
+                let (n, from, laid) = letter(vm, c)?;
                 let v = c.arg(vm, 1);
-                let wanted = conv::unsigned_long(vm, v)?;
-                let (wide, _) = shape::text_size(vm, n);
-                let all = page(vm).dom.text_of(n).to_str().chars().count().max(1);
-                Ok(Value::num(
-                    wide * f64::from(wanted).min(all as f64) / all as f64,
-                ))
+                let many = conv::unsigned_long(vm, v)? as usize;
+                let to = from.saturating_add(many);
+                Ok(Value::num(laid.long(n, from..to)))
+            }),
+            op("getStartPositionOfChar", 1, |vm, c| {
+                let (n, i, laid) = letter(vm, c)?;
+                let (x, y) = laid.first_of(n, i).ends()[0];
+                Ok(matrix::point(vm, [x, y, 0.0, 1.0]))
+            }),
+            op("getEndPositionOfChar", 1, |vm, c| {
+                let (n, i, laid) = letter(vm, c)?;
+                let (x, y) = laid.first_of(n, i).ends()[1];
+                Ok(matrix::point(vm, [x, y, 0.0, 1.0]))
+            }),
+            op("getExtentOfChar", 1, |vm, c| {
+                let (n, i, laid) = letter(vm, c)?;
+                Ok(rect::object(vm, text::extent(laid.first_of(n, i))))
+            }),
+            op("getRotationOfChar", 1, |vm, c| {
+                let (n, i, laid) = letter(vm, c)?;
+                Ok(Value::num(laid.first_of(n, i).turn))
+            }),
+            op("getCharNumAtPosition", 0, |vm, c| {
+                let n = this(vm, c)?;
+                let v = c.arg(vm, 0);
+                let p = matrix::point_from_dict(vm, v)?;
+                let laid = text::of(vm, n);
+                let own = laid.part(n);
+                let at = own.iter().rposition(|s| s.holds((p[0], p[1])));
+                Ok(at.map_or(Value::int(-1), |i| Value::num(i as f64)))
+            }),
+            op("selectSubString", 2, |vm, c| {
+                need(vm, c, 2)?;
+                letter(vm, c).map(|_| Value::UNDEFINED)
             }),
         ],
-    ),
-    (
-        &ANCHOR,
-        &[ro("relList", |vm, c| {
-            this(vm, c)?;
-            let slot = page(vm).slots.rel_list;
-            crate::element::token_list(vm, c, "rel", slot)
-        })],
-        &[],
     ),
     (
         &ANIMATION,
@@ -852,17 +1000,94 @@ static MORE: &[More] = &[
         })],
     ),
 ];
-static POINTS: &[Attr] = &[ro("points", points), ro("animatedPoints", points)];
+/// How much a script has enlarged a drawing, which nobody sees.
+#[derive(Default)]
+struct Scales(HashMap<NodeId, f64>);
+impl crate::page::Part for Scales {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+static POINTS: &[Attr] = &[
+    ro("points", points).with(0),
+    ro("animatedPoints", points).with(1),
+];
 fn points(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this(vm, c)?;
     let owner = c.this;
-    kept(vm, c, "points", |vm| Ok(lists::points(vm, owner, n)))
+    let still = c.data == 1;
+    let name = ["points", "animatedPoints"][usize::from(still)];
+    kept(vm, c, name, |vm| Ok(lists::points(vm, owner, n, still)))
 }
 fn tokens(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this(vm, c)?;
     let name = ["requiredExtensions", "systemLanguage"][c.data as usize];
     let owner = c.this;
     kept(vm, c, name, |vm| Ok(lists::strings(vm, owner, n, name)))
+}
+/// The letter of a text that a script names by its number.
+/// Whether a shape of a drawing is in a room, all of it or a part.
+fn is_within(vm: &mut Vm, svg: NodeId, n: NodeId, room: Rect, all: bool) -> bool {
+    let is_shape = shape::is_shape(&page(vm).dom, n);
+    if !is_shape || !shape::is_drawn(vm, n) {
+        return false;
+    }
+    let Some(r) = shape::bounds(vm, n).filter(|r| r.width > 0.0 || r.height > 0.0) else {
+        return false;
+    };
+    let (own, top) = (to_screen(vm, n, true), to_screen(vm, svg, true));
+    let Some(back) = matrix::invert(&top) else {
+        return false;
+    };
+    let r = around(&times(&back, &own), r);
+    let side = |from: f64, long: f64, a: f64, wide: f64| match all {
+        true => from >= a && from + long <= a + wide,
+        false => from < a + wide && from + long > a,
+    };
+    side(r.x, r.width, room.x, room.width) && side(r.y, r.height, room.y, room.height)
+}
+fn is_in(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let svg = this(vm, c)?;
+    need(vm, c, 2)?;
+    let (n, room) = (c.arg(vm, 0), c.arg(vm, 1));
+    let n = conv::element(vm, n)?;
+    let room = rect::from_dict(vm, room)?;
+    let is_inside = page(vm).dom.contains(svg, n);
+    Ok(Value::bool(
+        is_inside && is_within(vm, svg, n, room, c.data == 1),
+    ))
+}
+fn all_in(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let svg = this(vm, c)?;
+    need(vm, c, 2)?;
+    let (room, of) = (c.arg(vm, 0), c.arg(vm, 1));
+    let room = rect::from_dict(vm, room)?;
+    let of = if of.is_nullish() {
+        svg
+    } else {
+        conv::element(vm, of)?
+    };
+    let all: Vec<NodeId> = page(vm).dom.descendants(of).collect();
+    let all = all
+        .into_iter()
+        .filter(|&n| is_within(vm, svg, n, room, c.data == 1));
+    let all = all.collect();
+    Ok(crate::lists::fixed(vm, all))
+}
+fn letter(vm: &mut Vm, c: &Call) -> Res<(NodeId, usize, std::rc::Rc<text::Laid>)> {
+    need(vm, c, 1)?;
+    let n = this(vm, c)?;
+    let v = c.arg(vm, 0);
+    let i = conv::unsigned_long(vm, v)? as usize;
+    let laid = text::of(vm, n);
+    if i >= laid.part(n).len() {
+        let why = "The text has no letter with this number.";
+        return Err(crate::error::dom_error(vm, "IndexSizeError", why));
+    }
+    Ok((n, i, laid))
 }
 fn nothing(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c).map(|_| Value::UNDEFINED)
@@ -884,20 +1109,38 @@ pub fn to_screen(vm: &mut Vm, n: NodeId, screen: bool) -> M {
         if dom.element(e).is_none_or(|e| e.name.ns != ns!(svg)) {
             break;
         }
-        let own = written(dom, e, "transform").map(|t| shape::transform(&t));
-        if is(dom, e, "svg") {
+        let is_svg = is(dom, e, "svg");
+        let is_outer = is_svg && outer(dom, e).is_none();
+        if is_svg {
             out = times(&fit(vm, e), &out);
-            if !screen {
+            if !screen && (e != n || is_outer) {
                 break;
             }
-        } else if let Some(m) = own {
+        }
+        if is_outer {
+            // Its own moves are those of a box, and in what is around it.
+            out = times(&seen(vm, e), &out);
+            break;
+        }
+        if let Some(m) = shape::moved_by(vm, e) {
             out = times(&m, &out);
         }
         at = page(vm).dom.composed_parent(e);
     }
     out
 }
-/// Where a part of a drawing is in what is seen, if the drawing has a box.
+/// The way from the room within the box of a drawing to what is seen.
+fn seen(vm: &mut Vm, svg: NodeId) -> M {
+    let found = crate::geometry::ask(vm, |b, p| b.content_seen(p, svg)).flatten();
+    if let Some((m, _)) = found {
+        return plane(m);
+    }
+    let corner = crate::layout::element(page(vm), svg).map(|b| (b.border.x, b.border.y));
+    let (x, y) = corner.unwrap_or_default();
+    plane([1.0, 0.0, 0.0, 1.0, x, y])
+}
+/// Where a part of a drawing is in what is seen, if the drawing has a box and
+/// the part is drawn.
 pub fn box_in_view(vm: &mut Vm, n: NodeId) -> Option<Rect> {
     let p = page(vm);
     if p.dom.element(n).is_none_or(|e| e.name.ns != ns!(svg)) {
@@ -906,8 +1149,14 @@ pub fn box_in_view(vm: &mut Vm, n: NodeId) -> Option<Rect> {
     let mut all = crate::focus::flat_ancestors(p, n);
     all.find(|&a| is(&p.dom, a, "svg") && crate::layout::element(p, a).is_some())?;
     drop(all);
+    if !shape::is_drawn(vm, n) {
+        return None;
+    }
     let r = shape::bounds(vm, n)?;
-    let m = to_screen(vm, n, true);
+    Some(around(&to_screen(vm, n, true), r))
+}
+/// The box around a rectangle that was moved by a matrix.
+fn around(m: &M, r: Rect) -> Rect {
     let at = |x: f64, y: f64| (m[0] * x + m[4] * y + m[12], m[1] * x + m[5] * y + m[13]);
     let (right, low) = (r.x + r.width, r.y + r.height);
     let all = [at(r.x, r.y), at(right, r.y), at(r.x, low), at(right, low)];
@@ -915,38 +1164,126 @@ pub fn box_in_view(vm: &mut Vm, n: NodeId) -> Option<Rect> {
     for (x, y) in all {
         (l, t, w, h) = (l.min(x), t.min(y), w.max(x), h.max(y));
     }
-    Some(Rect::new(l, t, w - l, h - t))
+    Rect::new(l, t, w - l, h - t)
 }
-/// How a drawing puts what its `viewBox` frames into its own box, whole and in
-/// the middle.
-fn fit(vm: &mut Vm, svg: NodeId) -> M {
-    let (wide, high) = shape::size_of(vm, svg);
-    let corner =
-        crate::layout::element(page(vm), svg).map_or((0.0, 0.0), |b| (b.border.x, b.border.y));
-    let frame = written(&page(vm).dom, svg, "viewBox").map(|t| numbers(&t));
-    let mut m = ONE;
-    (m[12], m[13]) = corner;
-    if let Some([x, y, w, h]) = frame.as_deref() {
-        if *w > 0.0 && *h > 0.0 {
-            let how = written(&page(vm).dom, svg, "preserveAspectRatio").unwrap_or_default();
-            let (a, b) = (wide / w, high / h);
-            let by = match () {
-                () if how.trim() == "none" => (a, b),
-                () if how.contains("slice") => (a.max(b), a.max(b)),
-                () => (a.min(b), a.min(b)),
-            };
-            // How much of the room that is left comes before it.
-            let part = |least: &str, most: &str| match () {
-                () if how.contains(least) => 0.0,
-                () if how.contains(most) => 1.0,
-                () => 0.5,
-            };
-            (m[0], m[5]) = by;
-            m[12] += (wide - w * by.0) * part("xMin", "xMax") - x * by.0;
-            m[13] += (high - h * by.1) * part("YMin", "YMax") - y * by.1;
-        }
+/// How a drawing puts what its `viewBox` frames into its own room, whole and in
+/// the middle. One in another is also put where it says.
+pub fn fit(vm: &mut Vm, svg: NodeId) -> M {
+    let size = shape::size_of(vm, svg);
+    let m = framed(vm, svg, size);
+    if outer(&page(vm).dom, svg).is_none() {
+        return m;
     }
+    let x = shape::length(vm, svg, "x").unwrap_or(0.0);
+    let y = shape::length(vm, svg, "y").unwrap_or(0.0);
+    times(&plane([1.0, 0.0, 0.0, 1.0, x, y]), &m)
+}
+/// How a `viewBox` is put into a room of that size.
+fn framed(vm: &mut Vm, n: NodeId, (wide, high): (f64, f64)) -> M {
+    let Some([x, y, w, h]) = shape::frame_of(vm, n).filter(|f| f[2] > 0.0 && f[3] > 0.0) else {
+        return ONE;
+    };
+    let mut m = ONE;
+    let how = shape::shown(vm, n, "preserveAspectRatio").unwrap_or_default();
+    let (a, b) = (wide / w, high / h);
+    let by = match () {
+        () if how.trim() == "none" => (a, b),
+        () if how.contains("slice") => (a.max(b), a.max(b)),
+        () => (a.min(b), a.min(b)),
+    };
+    // How much of the room that is left comes before it.
+    let part = |least: &str, most: &str| match () {
+        () if how.contains(least) => 0.0,
+        () if how.contains(most) => 1.0,
+        () => 0.5,
+    };
+    (m[0], m[5]) = by;
+    m[12] = (wide - w * by.0) * part("xMin", "xMax") - x * by.0;
+    m[13] = (high - h * by.1) * part("YMin", "YMax") - y * by.1;
     m
+}
+/// Lays out the texts of the drawings in a page, which asks for the fonts they
+/// are in. A chart that waits for its fonts measures its labels right after.
+pub fn ask_fonts(vm: &mut Vm) {
+    let doc = page(vm).doc();
+    let dom = &page(vm).dom;
+    let all = dom.descendants(doc).filter(|&n| is(dom, n, "text"));
+    let all: Vec<NodeId> = all.collect();
+    for n in all {
+        text::of(vm, n);
+    }
+}
+/// Whether an element is for a reader with these languages. One that names none
+/// is for all of them.
+pub fn suits(vm: &mut Vm, n: NodeId) -> bool {
+    let p = page(vm);
+    let Some(all) = p.dom.attr(n, &LocalName::from("systemLanguage")) else {
+        return true;
+    };
+    let all = all.to_str();
+    let mut all = all.split(',').map(str::trim).filter(|t| !t.is_empty());
+    // One of the two may say more of the language than the other.
+    all.any(|t| {
+        p.options.languages.iter().any(|own| {
+            let (short, long) = if own.len() < t.len() {
+                (&**own, t)
+            } else {
+                (t, &**own)
+            };
+            let (start, rest) = long.split_at_checked(short.len()).unwrap_or((long, "-"));
+            start.eq_ignore_ascii_case(short) && (rest.is_empty() || rest.starts_with('-'))
+        })
+    })
+}
+/// What a `use` stands for, and how it is moved there.
+pub fn used(vm: &mut Vm, n: NodeId) -> Option<(NodeId, M)> {
+    let name = shape::shown(vm, n, "href")?;
+    let dom = &page(vm).dom;
+    // Those within something that was used have their names from there.
+    let found = dom.by_id(dom.root(n), &name.trim().strip_prefix('#')?.into())?;
+    if dom.element(found)?.name.ns != ns!(svg) {
+        return None;
+    }
+    let is_symbol = is(dom, found, "symbol");
+    let x = shape::length(vm, n, "x").unwrap_or(0.0);
+    let y = shape::length(vm, n, "y").unwrap_or(0.0);
+    let mut m = plane([1.0, 0.0, 0.0, 1.0, x, y]);
+    if is_symbol {
+        let mut side = |name: &str| {
+            let own = shape::length(vm, n, name);
+            own.unwrap_or_else(|| shape::whole_of(vm, n, name))
+        };
+        let size = (side("width"), side("height"));
+        m = times(&m, &framed(vm, found, size));
+    }
+    Some((found, m))
+}
+/// Where a picture in a drawing is: left, top, width and height. A side that is
+/// not told comes from the picture itself.
+pub fn picture_at(vm: &mut Vm, n: NodeId) -> [f64; 4] {
+    let x = shape::length(vm, n, "x").unwrap_or(0.0);
+    let y = shape::length(vm, n, "y").unwrap_or(0.0);
+    let (w, h) = (
+        shape::length(vm, n, "width"),
+        shape::length(vm, n, "height"),
+    );
+    let (w, h) = match (w, h) {
+        (Some(w), Some(h)) => (w, h),
+        _ => {
+            // A picture without a shape of its own has only its size.
+            let own = crate::image::natural_size(page(vm), n);
+            let (own, shape) = own.map_or(([0.0; 2], None), |(s, shaped)| {
+                let s = s.map(f64::from);
+                (s, (shaped && s[0] > 0.0 && s[1] > 0.0).then(|| s[1] / s[0]))
+            });
+            match (w, h, shape) {
+                (Some(w), None, Some(s)) => (w, w * s),
+                (None, Some(h), Some(s)) => (h / s, h),
+                _ => (w.unwrap_or(own[0]), h.unwrap_or(own[1])),
+            }
+        }
+    };
+    [x, y, w, h]
 }
 
 #[cfg(test)]
@@ -985,7 +1322,7 @@ mod tests {
 
     #[test]
     fn a_length_is_told_in_dots_and_kept_in_its_unit() {
-        let mut p = page("<svg viewBox='0 0 100 50'><rect id=r width='10%'></rect></svg>");
+        let mut p = page("<svg viewBox='0 0 100 50'><rect id=r width='10%' height=5></rect></svg>");
         let code = "let w = r.width.baseVal, was = w.value; w.value = 20; \
                     was + ' ' + w.valueAsString + ' ' + r.getBBox().width";
         assert_eq!(p.eval(code).as_deref(), Ok("10 20% 20"));

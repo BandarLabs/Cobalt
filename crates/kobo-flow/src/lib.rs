@@ -80,6 +80,9 @@ pub struct Natural {
     pub size: [Option<f32>; 2],
     /// Width by height.
     pub ratio: Option<f32>,
+    /// A field that something is typed or chosen in fills its area of a grid
+    /// as a box does, where a picture keeps its size.
+    pub is_field: bool,
 }
 
 /// One rectangle of a box in lines, or of a piece of text.
@@ -199,8 +202,9 @@ struct Got {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Done {
     ByItself(Ask, Got),
-    /// A cell in a row that is higher than it, and what it was by itself.
-    Stretched(Ask, Got),
+    /// A cell in a row that is higher than it, what it was by itself, and
+    /// whether the lines of the table are vertical.
+    Stretched(Ask, Got, bool),
     InFlow(block::Told, block::Out),
 }
 
@@ -276,6 +280,23 @@ impl Node {
 }
 
 type Math = Rc<dyn Fn(f32) -> f32>;
+/// How a box is turned, moved or made larger once it has its place, about its
+/// first corner. Only whoever paints it knows.
+pub type Turns<'a> = &'a dyn Fn(Id) -> Option<[f32; 6]>;
+
+/// The box around another one that was turned.
+fn turned_box(m: [f32; 6], [l, t, r, b]: [f32; 4]) -> [f32; 4] {
+    let corners = [(l, t), (r, t), (l, b), (r, b)];
+    let all = corners.map(|(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
+    let mut out = [all[0].0, all[0].1, all[0].0, all[0].1];
+    for (x, y) in all {
+        out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)];
+    }
+    match out.iter().all(|v| v.is_finite()) {
+        true => out,
+        false => [l, t, r, b],
+    }
+}
 
 /// A tree of boxes and where they are.
 pub struct Flow {
@@ -303,10 +324,12 @@ pub struct Flow {
     through: usize,
     /// It is a document that is read as in old times.
     old: bool,
+    /// Shares of a height go by the next box around that has one.
+    reaching: bool,
     dot: f32,
     depth: u32,
     stale: bool,
-    reach: Option<Vec<[f32; 4]>>,
+    reach: std::cell::OnceCell<Vec<[f32; 4]>>,
     /// How many boxes were laid out, for whoever wants to know what was kept.
     pub work: u64,
     /// So much of it may be done until a layout ends with what it has.
@@ -371,10 +394,11 @@ impl Flow {
             held: held::Share::default(),
             through: 0,
             old: false,
+            reaching: false,
             dot: 1.0,
             depth: 0,
             stale: true,
-            reach: None,
+            reach: std::cell::OnceCell::new(),
             work: 0,
             most: u64::MAX,
             gave_up: false,
@@ -501,6 +525,13 @@ impl Flow {
             self.forget();
         }
     }
+    /// Whether shares of a height go by the next box around that has one, as in
+    /// documents of old, and not only by the box around itself.
+    pub fn set_reaching(&mut self, reaching: bool) {
+        if std::mem::replace(&mut self.reaching, reaching) != reaching {
+            self.forget();
+        }
+    }
     /// Nothing that was worked out holds any more.
     fn forget(&mut self) {
         self.stale = true;
@@ -547,7 +578,10 @@ impl Flow {
         if Rc::ptr_eq(old, &look) {
             return;
         }
-        if old.style != look.style {
+        let is_same = old.style == look.style;
+        // It may be turned another way, which changes nothing else here.
+        self.reach.take();
+        if !is_same {
             self.drop_pieces(id);
             self.unmake_around(id);
             self.unmake(id);
@@ -610,6 +644,13 @@ impl Flow {
     }
     pub fn kids(&self, id: Id) -> &[Id] {
         &self.node(id).kids
+    }
+    /// Those of them that are painted and can be touched.
+    pub fn shown_kids(&self, id: Id) -> &[Id] {
+        match self.node(id).look.unseen {
+            true => &[],
+            false => self.kids(id),
+        }
     }
     /// The boxes that were made for one because some of what it holds cannot
     /// stand there by itself, such as the table around rows in a block.
@@ -775,6 +816,20 @@ impl Flow {
             e.auto = [false; 4];
         }
         e
+    }
+    /// The same for a box whose shares are of a room that is known on both
+    /// sides: those of its edges are all of how long lines are around it.
+    fn edges_in(&self, id: Id, whole: [Option<f32>; 2]) -> Edges {
+        let n = self.node(id);
+        let around = match n.look.is_out() {
+            true => self.holder(id),
+            false => n.parent,
+        };
+        let line = match around {
+            PAGE => 0,
+            up => self.node(up).look.mode.line(),
+        };
+        self.edges(id, whole[line])
     }
     /// The size of the border box along an axis that the style names.
     fn named(&self, id: Id, l: Len, axis: usize, whole: Option<f32>, e: &Edges) -> Option<f32> {
@@ -956,7 +1011,7 @@ impl Flow {
         }
     }
     fn lay_out_once(&mut self) {
-        self.reach = None;
+        self.reach.take();
         self.depth = 0;
         self.through = 0;
         let Some(root) = self.root else { return };
@@ -1004,7 +1059,7 @@ impl Flow {
         self.node_mut(id).done = None;
         self.place_one(id);
         self.followed += self.place_out(id);
-        self.reach = None;
+        self.reach.take();
     }
     pub fn is_stale(&self) -> bool {
         self.stale
@@ -1133,14 +1188,9 @@ impl Flow {
     }
     /// How far what is in a box reaches: left, top, right and bottom from the
     /// first corner of its border box, its own padding box included.
-    pub fn reach(&mut self, id: Id) -> [f32; 4] {
-        if self.reach.is_none() {
-            self.reach = Some(self.all_reaches());
-        }
-        let all = self.reach.as_ref();
-        all.and_then(|r| r.get(id as usize))
-            .copied()
-            .unwrap_or_default()
+    pub fn reach(&self, id: Id, turns: Turns) -> [f32; 4] {
+        let all = self.reach.get_or_init(|| self.all_reaches(turns));
+        all.get(id as usize).copied().unwrap_or_default()
     }
     /// What the font of a box measures.
     pub fn metrics(&self, id: Id) -> Metrics {
@@ -1162,12 +1212,12 @@ impl Flow {
         }
     }
     /// The same for the page as a whole.
-    pub fn page_reach(&mut self) -> [f32; 2] {
+    pub fn page_reach(&self, turns: Turns) -> [f32; 2] {
         let i = self.nodes.len() as Id;
-        let r = self.reach(i);
+        let r = self.reach(i, turns);
         [r[2], r[3]]
     }
-    fn all_reaches(&self) -> Vec<[f32; 4]> {
+    fn all_reaches(&self, turns: Turns) -> Vec<[f32; 4]> {
         let count = self.nodes.len();
         let mut all = vec![[0.0f32; 4]; count + 1];
         let mut order = Vec::with_capacity(count);
@@ -1271,17 +1321,38 @@ impl Flow {
             }
             let r = all[i as usize];
             let shown = n.look.overflow;
-            let mut out = own;
-            if shown[0] == style::Overflow::Visible {
-                out[0] = p.at[0] + r[0];
-                out[2] = p.at[0] + r[2];
+            let mut out = [0.0, 0.0, p.size[0], p.size[1]];
+            // A box without a size shows nothing itself, only what is in it.
+            if out[2] <= 0.0 || out[3] <= 0.0 {
+                out = r;
             }
-            if shown[1] == style::Overflow::Visible {
-                out[1] = p.at[1] + r[1];
-                out[3] = p.at[1] + r[3];
+            for i in [0, 1] {
+                if shown[i] == style::Overflow::Visible {
+                    out[i] = out[i].min(r[i]);
+                    out[i + 2] = out[i + 2].max(r[i + 2]);
+                }
             }
-            join(&mut all[to], own);
-            join(&mut all[to], out);
+            if let Some(m) = turns(i).filter(|_| n.look.holds) {
+                out = turned_box(m, out);
+            }
+            let [x, y] = p.at;
+            let seen = [x + out[0], y + out[1], x + out[2], y + out[3]];
+            // Nor does one that is shown where nothing can be scrolled to.
+            let is_lost = scrolls && {
+                let (back, end, border) = match p.holder {
+                    PAGE => ([false; 2], [f32::MAX; 2], [0.0; 4]),
+                    h => (self.goes_back(h), self.place(h).size, self.place(h).border),
+                };
+                let first = [border[3], border[0]];
+                let last = [end[0] - border[1], end[1] - border[2]];
+                (0..2).any(|i| match back[i] {
+                    true => seen[i] >= last[i],
+                    false => seen[i + 2] <= first[i],
+                })
+            };
+            if out[2] > out[0] && out[3] > out[1] && !is_lost {
+                join(&mut all[to], seen);
+            }
             if self.is_inline(i) && p.holder != PAGE {
                 // A line is as long as the boxes in it are with their margins.
                 let around = self.node(p.holder).look.display;

@@ -7,13 +7,17 @@ pub mod bitmap;
 mod draw;
 #[cfg(feature = "gl")]
 pub(crate) use draw::{may_be_read, source, Source};
+mod letters;
 pub mod offscreen;
 mod path;
 pub mod pixels;
+mod spaces;
 
 use crate::cloning::{Cloner, Packed};
 use crate::conv;
-use crate::css::color::{self, Around, Rgba, BLACK};
+use crate::css::cascade;
+use crate::css::color::{self, Around, Rgba, Space, BLACK};
+use crate::css::decl::Block;
 use crate::css::matrix::{about, times, M, ONE};
 use crate::error::dom_error;
 use crate::idl::{
@@ -25,9 +29,12 @@ use kobo_dom::NodeId;
 use kobo_js::data::{ElemKind, HostData, Kind};
 use kobo_js::shape::attr;
 use kobo_js::{Call, Marker, Res, Value, Vm};
-use kobo_paint::canvas::{Cut, Gradient, Stamp, Transform, Way};
+use kobo_paint::canvas::{Cut, Gradient, Transform, Way};
 use kobo_paint::scene::Color as Seen;
+use letters::Metrics;
 use path::{Trace, PATH};
+use pixels::Print;
+use spaces::Settings;
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -43,10 +50,13 @@ enum Fits {
     Paint(&'static str),
     Color(&'static str),
     Font,
+    /// Room between letters or words.
+    Room,
+    Filter,
     Text(&'static str),
     Truth,
 }
-use Fits::{Color, Font, Number, Paint, Text, Truth, Word};
+use Fits::{Color, Filter, Font, Number, Paint, Room, Text, Truth, Word};
 
 static STATE: &[(&str, Fits)] = &[
     ("font", Font),
@@ -77,7 +87,7 @@ static STATE: &[(&str, Fits)] = &[
             "bottom",
         ]),
     ),
-    ("direction", Word(&["ltr", "rtl", "inherit"])),
+    ("direction", Word(&["inherit", "ltr", "rtl"])),
     (
         "globalCompositeOperation",
         Word(&[
@@ -107,13 +117,14 @@ static STATE: &[(&str, Fits)] = &[
             "saturation",
             "color",
             "luminosity",
+            "clear",
         ]),
     ),
     ("imageSmoothingEnabled", Truth),
     ("imageSmoothingQuality", Word(&["low", "medium", "high"])),
-    ("filter", Text("none")),
-    ("letterSpacing", Text("0px")),
-    ("wordSpacing", Text("0px")),
+    ("filter", Filter),
+    ("letterSpacing", Room),
+    ("wordSpacing", Room),
     ("lang", Text("inherit")),
     ("fontKerning", Word(&["auto", "normal", "none"])),
     (
@@ -156,7 +167,7 @@ static STATE: &[(&str, Fits)] = &[
 #[derive(Clone)]
 struct State {
     /// By place in the table. What was not set is undefined.
-    set: Vec<Value>,
+    set: Rc<Vec<Value>>,
     place: M,
     dash: Vec<f64>,
     cut: Option<Arc<Cut>>,
@@ -164,7 +175,7 @@ struct State {
 impl State {
     fn new() -> State {
         State {
-            set: vec![Value::UNDEFINED; STATE.len()],
+            set: Rc::new(vec![Value::UNDEFINED; STATE.len()]),
             place: ONE,
             dash: Vec::new(),
             cut: None,
@@ -174,6 +185,9 @@ impl State {
 struct Context {
     canvas: Value,
     node: NodeId,
+    /// Whether that is an element with styles, and not what is behind an
+    /// `OffscreenCanvas`.
+    of_element: bool,
     /// Where it is on the canvas, whatever the place was changed to since.
     trace: Trace,
     now: State,
@@ -197,14 +211,19 @@ impl HostData for Context {
     }
 }
 impl Context {
-    fn new(canvas: Value, node: NodeId) -> Context {
+    fn new(canvas: Value, node: NodeId, of_element: bool) -> Context {
         Context {
             canvas,
             node,
+            of_element,
             trace: Trace::default(),
             now: State::new(),
             saved: Vec::new(),
         }
+    }
+    /// The element whose styles count here.
+    fn element(&self) -> Option<NodeId> {
+        self.of_element.then_some(self.node)
     }
     fn reset(&mut self) {
         self.saved.clear();
@@ -219,8 +238,7 @@ const MOST_SAVED: usize = 1000;
 struct Shades(Rc<RefCell<Gradient>>);
 crate::idl::plain_data!(Shades);
 struct Tiles {
-    stamp: Arc<Stamp>,
-    foreign: bool,
+    print: Print,
     repeats: [bool; 2],
     place: Transform,
 }
@@ -263,15 +281,8 @@ const DRAWS: Interface = Interface {
     attrs: &[ro("canvas", |vm, c| Ok(this(vm, c)?.canvas))],
     methods: &[
         op("getContextAttributes", 0, |vm, c| {
-            this(vm, c)?;
-            let color = vm.new_str("srgb");
-            let all = [
-                ("alpha", Value::TRUE),
-                ("colorSpace", color),
-                ("desynchronized", Value::FALSE),
-                ("willReadFrequently", Value::FALSE),
-            ];
-            Ok(conv::dict(vm, &all).into())
+            let n = this(vm, c)?.node;
+            Ok(pixels::settings(vm, n).object(vm))
         }),
         op("save", 0, |vm, c| {
             let x = this(vm, c)?;
@@ -365,38 +376,23 @@ const DRAWS: Interface = Interface {
                 .collect();
             Ok(vm.new_array(all).into())
         }),
-        op("measureText", 1, |vm, c| {
-            need(vm, c, 1)?;
-            let v = c.arg(vm, 0);
-            let text = vm.to_text(v)?.to_string();
-            let now = this(vm, c)?.now.clone();
-            let font = now.text(vm, "font").unwrap_or_default();
-            let size = size_of(&font);
-            let m = match crate::fonts::measure(vm, &font, &text) {
-                Some(mut m) => {
-                    // With the room that is asked for between letters.
-                    let words = draw::words(vm, &now, &text);
-                    let wide = words.map_or(m[0], |w| f64::from(w.width));
-                    m[2] += wide - m[0];
-                    m[0] = wide;
-                    Metrics(m)
-                }
-                None => measured(&text, size),
-            };
-            Ok(new_object(vm, &METRICS, m).into())
-        }),
+        op("measureText", 1, letters::measure),
         op("createImageData", 1, |vm, c| {
             this(vm, c)?;
             let v = c.arg(vm, 0);
-            let size = vm.host_data::<ImageData>(v).map(|d| (d.width, d.height));
-            let (w, h) = match size {
+            let known = vm.host_data::<ImageData>(v);
+            if let Some((w, h, space)) = known.map(|d| (d.width, d.height, d.space)) {
+                return image_data(vm, w, h, space);
+            }
+            need(vm, c, 2)?;
+            let (w, h, how) = (c.arg(vm, 0), c.arg(vm, 1), c.arg(vm, 2));
+            let [w, h] = [side(vm, w)?, side(vm, h)?];
+            let n = this(vm, c)?.node;
+            let space = match spaces::member(vm, how, "colorSpace")? {
                 Some(s) => s,
-                None => {
-                    let [w, h] = numbers(vm, c)?;
-                    (w.abs() as u32, h.abs() as u32)
-                }
+                None => pixels::settings(vm, n).space,
             };
-            image_data(vm, w, h)
+            image_data(vm, w.unsigned_abs(), h.unsigned_abs(), space)
         }),
         op("getImageData", 4, draw::read),
         op("putImageData", 3, draw::write),
@@ -456,7 +452,9 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(match STATE[c.data as usize].1 {
         Number(n, _) => Value::num(n),
         Truth => Value::TRUE,
-        Font => vm.new_str("10px sans-serif"),
+        Font => vm.new_str(letters::USUAL),
+        Room => vm.new_str("0px"),
+        Filter => vm.new_str("none"),
         Word(all) => vm.new_str(all[0]),
         Paint(s) | Color(s) | Text(s) => vm.new_str(s),
     })
@@ -474,8 +472,12 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
         Truth => Some(Value::bool(vm.truthy(v))),
         Paint(_) if paints => Some(v),
         Paint(_) | Color(_) => {
-            let text = vm.to_text(v)?;
-            known(&text).0.map(|t| vm.new_str(&t))
+            let text = vm.to_text(v)?.to_string();
+            let told = match hangs_on_styles(&text) {
+                true => told_here(vm, c, &text)?,
+                false => known(&text).0,
+            };
+            told.map(|t| vm.new_str(&t))
         }
         Word(all) => {
             let text = vm.to_text(v)?;
@@ -483,9 +485,19 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
             known.map(|w| vm.new_str(w))
         }
         Font => {
+            let text = vm.to_text(v)?.to_string();
+            let element = this(vm, c)?.element();
+            letters::named(vm, element, &text).map(|t| vm.new_str(&t))
+        }
+        Room => {
             let text = vm.to_text(v)?;
-            let text = text.trim();
-            size(text).map(|_| vm.new_str(text))
+            letters::length(&text).map(|t| vm.new_str(&t))
+        }
+        Filter => {
+            let text = vm.to_text(v)?.to_string();
+            let mut b = Block::default();
+            let is_one = !letters::is_borrowed(&text) && b.set("filter", &text, false);
+            is_one.then(|| vm.new_str(&text))
         }
         Text(_) => {
             let text = vm.to_text(v)?;
@@ -493,7 +505,7 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
     };
     if let Some(v) = new {
-        this(vm, c)?.now.set[c.data as usize] = v;
+        Rc::make_mut(&mut this(vm, c)?.now.set)[c.data as usize] = v;
     }
     Ok(Value::UNDEFINED)
 }
@@ -522,11 +534,14 @@ fn known(text: &str) -> (Option<Rc<str>>, Option<Seen>) {
 /// A color as the context tells it: with six digits when nothing shines
 /// through.
 fn shown(s: &str) -> Option<String> {
-    let around = Around {
-        current: BLACK,
-        dark: false,
-    };
-    let c: Rgba = color::parse(s.trim())?.resolve(&around)?;
+    shown_with(s, &PLAIN)
+}
+/// A color that hangs on nothing else.
+fn plain(s: &str) -> Option<Rgba> {
+    color::parse(s.trim())?.resolve(&PLAIN)
+}
+fn shown_with(s: &str, around: &Around) -> Option<String> {
+    let c: Rgba = color::parse(s.trim())?.resolve(around)?;
     let text = c.write();
     let parts = text.strip_prefix("rgb(").and_then(|t| t.strip_suffix(')'));
     let whole: Option<Vec<u8>> =
@@ -536,24 +551,29 @@ fn shown(s: &str) -> Option<String> {
         _ => text,
     })
 }
-/// The size a font is asked for in, if the text names one.
-fn size(font: &str) -> Option<f64> {
-    let words = || font.split_ascii_whitespace();
-    let at = words().position(|w| {
-        w.starts_with(|c: char| c.is_ascii_digit() || c == '.') && {
-            let end = w.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
-            !end.is_empty()
-        }
-    })?;
-    words().nth(at + 1)?;
-    let word = words().nth(at)?.split('/').next()?;
-    let (n, unit) = crate::svg::number(word)?;
-    let whole = if unit == "%" { 10.0 } else { 0.0 };
-    Some(n * crate::svg::dots(unit, 10.0, whole)?)
+/// Whether a color is that of the text around it, or one that a dark page has
+/// another one for.
+fn hangs_on_styles(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("currentcolor") || text.contains("light-dark")
 }
-fn size_of(font: &str) -> f64 {
-    size(font).unwrap_or(10.0)
+/// The same as the first of [`known`] for such a color, with the styles that
+/// the canvas has now.
+fn told_here(vm: &mut Vm, c: &Call, text: &str) -> Res<Option<Rc<str>>> {
+    let element = this(vm, c)?.element();
+    let element = element.filter(|&n| cascade::is_styled(vm, n));
+    let around = element.map(|n| cascade::base(vm, (n, 0)));
+    let around = around.map(|b| Around {
+        current: b.color,
+        dark: b.dark,
+    });
+    Ok(shown_with(text, &around.unwrap_or(PLAIN)).map(Rc::from))
 }
+/// What a canvas without a place on a page has around it.
+const PLAIN: Around = Around {
+    current: BLACK,
+    dark: false,
+};
 
 fn gradient<const N: usize>(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c)?;
@@ -631,34 +651,9 @@ static PATTERN: Interface = Interface {
 
 // ---- How wide text is ----
 
-/// The width, then how far the letters reach to the left, to the right, up and
-/// down, and how high the font is above and below the line.
-struct Metrics([f64; 7]);
-crate::idl::plain_data!(Metrics);
-/// Letters are taken to be half as wide as the font is high, and those of the
-/// scripts of East Asia as wide as that.
-fn measured(text: &str, size: f64) -> Metrics {
-    let each = |c: char| match c as u32 {
-        0x1100..=0x11ff | 0x2e80..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff => 1.0,
-        0xff00..=0xff60 | 0x1f000..=0x3ffff => 1.0,
-        _ => 0.5,
-    };
-    let wide = size * text.chars().map(each).sum::<f64>();
-    let high = if wide > 0.0 { size } else { 0.0 };
-    Metrics([
-        wide,
-        0.0,
-        wide,
-        high * 0.7,
-        high * 0.2,
-        size * 0.9,
-        size * 0.2,
-    ])
-}
 fn metric(vm: &mut Vm, c: &Call) -> Res<Value> {
     match vm.host_data::<Metrics>(c.this) {
-        Some(m) if c.data < 7 => Ok(Value::num(m.0[c.data as usize])),
-        Some(_) => Ok(Value::int(0)),
+        Some(m) => Ok(Value::num(m.0[c.data as usize])),
         None => illegal_this(vm),
     }
 }
@@ -672,11 +667,11 @@ static METRICS: Interface = Interface {
         ro("actualBoundingBoxDescent", metric).with(4),
         ro("fontBoundingBoxAscent", metric).with(5),
         ro("fontBoundingBoxDescent", metric).with(6),
-        ro("emHeightAscent", metric).with(5),
-        ro("emHeightDescent", metric).with(6),
-        ro("hangingBaseline", metric).with(3),
-        ro("alphabeticBaseline", metric).with(9),
-        ro("ideographicBaseline", metric).with(9),
+        ro("emHeightAscent", metric).with(7),
+        ro("emHeightDescent", metric).with(8),
+        ro("hangingBaseline", metric).with(9),
+        ro("alphabeticBaseline", metric).with(10),
+        ro("ideographicBaseline", metric).with(11),
     ],
     ..INTERFACE
 };
@@ -687,6 +682,7 @@ struct ImageData {
     width: u32,
     height: u32,
     data: Value,
+    space: Space,
 }
 impl HostData for ImageData {
     fn as_any(&self) -> &dyn Any {
@@ -699,7 +695,7 @@ impl HostData for ImageData {
         m.value(self.data);
     }
 }
-fn points(vm: &mut Vm, width: u32, height: u32) -> Res<ImageData> {
+fn points(vm: &mut Vm, width: u32, height: u32, space: Space) -> Res<ImageData> {
     if width == 0 || height == 0 {
         return Err(dom_error(
             vm,
@@ -716,10 +712,15 @@ fn points(vm: &mut Vm, width: u32, height: u32) -> Res<ImageData> {
         width,
         height,
         data,
+        space,
     })
 }
-fn image_data(vm: &mut Vm, width: u32, height: u32) -> Res<Value> {
-    let d = points(vm, width, height)?;
+/// One side of a picture made of points, which may be told backwards.
+fn side(vm: &mut Vm, v: Value) -> Res<i32> {
+    Ok(conv::enforce(vm, v, f64::from(i32::MIN), f64::from(i32::MAX))? as i32)
+}
+fn image_data(vm: &mut Vm, width: u32, height: u32, space: Space) -> Res<Value> {
+    let d = points(vm, width, height, space)?;
     Ok(new_object(vm, &IMAGE_DATA, d).into())
 }
 /// The size and the points of an `ImageData`. `None` for anything else, and
@@ -741,25 +742,25 @@ fn this_data<'a>(vm: &'a mut Vm, c: &Call) -> Res<&'a mut ImageData> {
     Ok(vm.host_data_mut::<ImageData>(c.this).expect("just looked"))
 }
 /// The points of a picture in a message, by its width.
-struct PackedPoints(u32, Vec<u8>);
+struct PackedPoints(u32, Vec<u8>, Space);
 pub static CLONER: Cloner = Cloner {
     pack: |vm, o| {
         let Some(d) = vm.host_data::<ImageData>(o.into()) else {
             return Ok(None);
         };
-        let (width, data) = (d.width, d.data);
+        let (width, data, space) = (d.width, d.data, d.space);
         let Some(bytes) = data.as_object().and_then(|o| vm.buffer_bytes(o)) else {
             return Ok(None);
         };
-        let p: Packed = Rc::new(PackedPoints(width, bytes.to_vec()));
+        let p: Packed = Rc::new(PackedPoints(width, bytes.to_vec(), space));
         Ok(Some(p))
     },
     unpack: |vm, p| {
-        let Some(PackedPoints(width, bytes)) = p.downcast_ref::<PackedPoints>() else {
+        let Some(PackedPoints(width, bytes, space)) = p.downcast_ref::<PackedPoints>() else {
             return Ok(None);
         };
         let height = (bytes.len() / 4) as u32 / width;
-        let v = image_data(vm, *width, height)?;
+        let v = image_data(vm, *width, height, *space)?;
         vm.root(v);
         let data = vm.host_data::<ImageData>(v).map(|d| d.data);
         if let Some(o) = data.and_then(|d| d.as_object()) {
@@ -768,6 +769,12 @@ pub static CLONER: Cloner = Cloner {
         Ok(Some(v))
     },
 };
+fn given_space(vm: &mut Vm, how: Value) -> Res<Space> {
+    if !how.is_object() && !how.is_undefined() && !how.is_null() {
+        return Err(vm.type_error("The settings are no object."));
+    }
+    Ok(spaces::member(vm, how, "colorSpace")?.unwrap_or(Space::Srgb))
+}
 pub static IMAGE_DATA: Interface = Interface {
     name: "ImageData",
     make: Some((2, |vm, c| {
@@ -781,6 +788,8 @@ pub static IMAGE_DATA: Interface = Interface {
             let long = long.as_num().unwrap_or(0.0) as u32;
             let width = conv::unsigned_long(vm, second)?;
             let height = long / 4 / width.max(1);
+            let how = c.arg(vm, 3);
+            let space = given_space(vm, how)?;
             if long == 0 || long % 4 != 0 {
                 return Err(dom_error(
                     vm,
@@ -803,11 +812,13 @@ pub static IMAGE_DATA: Interface = Interface {
                 width,
                 height,
                 data: first,
+                space,
             }
         } else {
             let width = conv::unsigned_long(vm, first)?;
             let height = conv::unsigned_long(vm, second)?;
-            points(vm, width, height)?
+            let space = given_space(vm, third)?;
+            points(vm, width, height, space)?
         };
         construct(vm, c, &IMAGE_DATA, data)
     })),
@@ -820,8 +831,8 @@ pub static IMAGE_DATA: Interface = Interface {
         }),
         ro("data", |vm, c| Ok(this_data(vm, c)?.data)),
         ro("colorSpace", |vm, c| {
-            this_data(vm, c)?;
-            Ok(vm.new_str("srgb"))
+            let space = this_data(vm, c)?.space;
+            Ok(vm.new_str(spaces::name_of(space)))
         }),
     ],
     ..INTERFACE
@@ -841,6 +852,7 @@ pub fn install_in_worker(vm: &mut Vm) {
         &METRICS,
         &IMAGE_DATA,
         &bitmap::IMAGE_BITMAP,
+        &bitmap::RENDERER,
         &offscreen::OFFSCREEN,
     ];
     for i in all {
@@ -849,24 +861,95 @@ pub fn install_in_worker(vm: &mut Vm) {
     let g = vm.global;
     crate::idl::members(vm, g, &[], bitmap::MAKE);
 }
-/// The context of a canvas, which is the same one each time.
-pub fn context(vm: &mut Vm, canvas: Value) -> Res<Value> {
-    let o = canvas.as_object().expect("an element");
-    let slot = page(vm).slots.context;
-    if let Some(v) = vm.own_data(o, slot) {
-        if offscreen::context_of(vm, v).is_some() {
-            let words = "The drawing on this canvas was handed to another one.";
-            return Err(dom_error(vm, "InvalidStateError", words));
-        }
-        // Null for one that is drawn on in another way.
-        let is = vm.host_data::<Context>(v).is_some();
-        return Ok(if is { v } else { Value::NULL });
+/// The context of a canvas, or `None` for one that nobody has asked for.
+/// Throws if the canvas is not for the scripts of its page any more.
+pub fn known_context(vm: &mut Vm, c: &Call) -> Res<Option<Value>> {
+    if let Some(v) = offscreen::context_of(vm, c.this) {
+        offscreen::node(vm, c)?;
+        return Ok(Some(v).filter(|v| !v.is_undefined()));
     }
-    let node = conv::node(vm, canvas)?;
-    let data = Context::new(canvas, node);
-    let v = new_object(vm, &CONTEXT, data).into();
+    let slot = page(vm).slots.context;
+    let known = c.this.as_object().and_then(|o| vm.own_data(o, slot));
+    if known.is_some_and(|v| offscreen::context_of(vm, v).is_some()) {
+        let words = "The drawing on this canvas was handed to another one.";
+        return Err(dom_error(vm, "InvalidStateError", words));
+    }
+    Ok(known)
+}
+/// The same for one that is drawn on by the graphics processor.
+#[cfg(feature = "gl")]
+fn context_in_space(vm: &mut Vm, c: &Call, two: bool, options: Value) -> Res<Value> {
+    let known = known_context(vm, c)?;
+    if known.is_some_and(|v| !crate::webgl::is_context(vm, v)) {
+        return Ok(Value::NULL);
+    }
+    let is_offscreen = offscreen::context_of(vm, c.this).is_some();
+    let node = match is_offscreen {
+        true => offscreen::node(vm, c)?,
+        false => conv::node(vm, c.this)?,
+    };
+    let v = crate::webgl::context(vm, c.this, node, two, options)?;
+    if is_offscreen && v.is_object() {
+        offscreen::set_context(vm, c.this, v);
+    }
+    Ok(v)
+}
+/// `getContext` of both kinds of canvases: the context is the same one each
+/// time, and there is none for a script that wants another kind.
+pub fn context(vm: &mut Vm, c: &Call) -> Res<Value> {
+    need(vm, c, 1)?;
+    let (kind, options) = (c.arg(vm, 0), c.arg(vm, 1));
+    let kind = vm.to_text(kind)?;
+    let is_offscreen = offscreen::context_of(vm, c.this).is_some();
+    let draws = match &*kind {
+        "2d" => true,
+        "bitmaprenderer" => false,
+        #[cfg(feature = "gl")]
+        "webgl" | "webgl2" => return context_in_space(vm, c, &kind == "webgl2", options),
+        #[cfg(feature = "gl")]
+        "experimental-webgl" if !is_offscreen => return context_in_space(vm, c, false, options),
+        #[cfg(not(feature = "gl"))]
+        "webgl" | "webgl2" => {
+            known_context(vm, c)?;
+            return Ok(Value::NULL);
+        }
+        "webgpu" => {
+            known_context(vm, c)?;
+            return Ok(Value::NULL);
+        }
+        _ if is_offscreen => return Err(vm.type_error("This is no kind of context.")),
+        _ => return Ok(Value::NULL),
+    };
+    // Reading them may run a script that asks for a context itself.
+    let settings = Settings::read(vm, options)?;
+    if let Some(v) = known_context(vm, c)? {
+        #[cfg(feature = "gl")]
+        if crate::webgl::is_context(vm, v) {
+            return Ok(Value::NULL);
+        }
+        let is_it = vm.host_data::<Context>(v).is_some() == draws;
+        return Ok(if is_it { v } else { Value::NULL });
+    }
+    let node = match is_offscreen {
+        true => offscreen::node(vm, c)?,
+        false => conv::node(vm, c.this)?,
+    };
+    pixels::set_settings(vm, node, settings);
+    let data = Context::new(c.this, node, !is_offscreen);
+    let v: Value = match (draws, is_offscreen) {
+        (false, _) => bitmap::renderer(vm, c.this, node),
+        (_, true) => new_object(vm, &OFF_CONTEXT, data).into(),
+        (_, false) => new_object(vm, &CONTEXT, data).into(),
+    };
+    if is_offscreen {
+        offscreen::set_context(vm, c.this, v);
+        return Ok(v);
+    }
     vm.root(v);
-    vm.put_new(o, slot, v, attr::HIDDEN);
+    let slot = page(vm).slots.context;
+    if let Some(o) = c.this.as_object() {
+        vm.put_new(o, slot, v, attr::HIDDEN);
+    }
     Ok(v)
 }
 
@@ -918,7 +1001,7 @@ pub fn file(
         let c = image.and_then(|i| kobo_paint::canvas::Canvas::of(&i));
         return Ok(c.map(|mut c| c.file(&kind, quality)));
     }
-    Ok(pixels::of(vm, n).map(|c| c.file(&kind, quality)))
+    Ok(pixels::file(vm, n, &kind, quality))
 }
 
 #[cfg(test)]
@@ -970,11 +1053,147 @@ mod tests {
             document.createElementNS('http://www.w3.org/2000/svg', 'feBlend').SVG_FEBLEND_MODE_COLOR_BURN].join()",
             "true,2,8",
         );
-        // As far away as numbers go there is nothing, and that is no fault.
+        // As far away as whole numbers go there is nothing, and that is no
+        // fault. Further is no place at all.
         is(
-            "var far = x.getImageData(1e30, -1e30, 2, 3); x.putImageData(far, 1e30, 1e30);
-            [...far.data].some(v => v)",
+            "var far = x.getImageData(2 ** 31 - 1, -(2 ** 31), 2, 3);
+            x.putImageData(far, 2 ** 31 - 1, -(2 ** 31)); [...far.data].some(v => v)",
             "false",
+        );
+        is(
+            "[1e30, NaN, Infinity].map(n => { try { x.getImageData(n, 0, 1, 1) }
+            catch (e) { return e.name } }).join()",
+            "TypeError,TypeError,TypeError",
+        );
+    }
+    /// A page with a canvas that has styles, and what it answers.
+    fn page() -> impl FnMut(&str, &str) {
+        let options = Options {
+            book: Some(std::rc::Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(Offline::new());
+        let mut p = LivePage::new("https://example.org/", options, net);
+        p.read(
+            "<!DOCTYPE html><canvas id=c width=40 height=40 style='font: 20px serif;color:#0f0'>
+             </canvas><script>
+             var x = c.getContext('2d');
+             var at = (a, b, w = x) => [...w.getImageData(a, b, 1, 1).data].join();
+             var fails = f => { try { f() } catch (e) { return e.name } };
+             </script>",
+        );
+        p.end();
+        move |code, wanted| assert_eq!(p.eval(code).as_deref(), Ok(wanted), "{code}")
+    }
+    #[test]
+    fn a_font_is_told_in_pixels_and_one_that_hangs_on_others_is_none() {
+        let mut is = page();
+        is(
+            "x.font = 'normal  400 2em/3  Serif, \"A b\"'; x.font",
+            "40px serif, A b",
+        );
+        is(
+            "x.font = 'italic small-caps bold 50% arial'; x.font",
+            "italic small-caps bold 10px arial",
+        );
+        is(
+            "['inherit', '10px var(--a)', '10px', 'serif', '10px {serif}', '10px inherit', '']
+            .map(f => { x.font = f; return x.font == 'italic small-caps bold 10px arial' }).join()",
+            "true,true,true,true,true,true,true",
+        );
+        is(
+            "x.font = '10px serif'; var w = x.measureText('ab').width;
+            x.letterSpacing = '1EM'; x.wordSpacing = '3furlong';
+            [x.letterSpacing, x.wordSpacing, Math.round(x.measureText('ab').width - w)].join()",
+            "1em,0px,20",
+        );
+    }
+    #[test]
+    fn the_color_of_the_text_around_is_the_one_of_the_moment_it_is_asked_for() {
+        let mut is = page();
+        is(
+            "x.fillStyle = 'currentColor'; c.style.color = 'red'; x.shadowColor = 'currentcolor';
+            [x.fillStyle, x.shadowColor].join()",
+            "#00ff00,#ff0000",
+        );
+    }
+    #[test]
+    fn filters_that_are_none_change_nothing() {
+        let mut is = page();
+        is(
+            "['blur(2px)', 'blur(2)', 'inherit', '', null].map(f => { x.filter = f; return x.filter })
+            .join()",
+            "blur(2px),blur(2px),blur(2px),blur(2px),blur(2px)",
+        );
+    }
+    #[test]
+    fn a_circle_goes_around_whichever_way_it_is_told() {
+        let mut is = page();
+        let mut whole = |arc: &str, wanted: &str| {
+            is(
+                &format!(
+                    "x.reset(); x.arc(20, 20, 10, {arc}); x.fill();
+                    [at(20, 12), at(20, 28)].map(a => a == '0,0,0,255').join()"
+                ),
+                wanted,
+            );
+        };
+        whole("0, 7", "true,true");
+        whole("0, 2 * Math.PI, true", "true,true");
+        whole("0, Math.PI", "false,true");
+        whole("0, Math.PI, true", "true,false");
+        whole("1, 1, true", "false,false");
+    }
+    #[test]
+    fn a_box_with_round_corners_told_backwards_leaves_a_hole_in_one_told_forwards() {
+        let mut is = page();
+        is(
+            "x.rect(0, 0, 40, 40); x.roundRect(30, 10, -20, 20, 5); x.fill();
+            at(20, 20) + ' ' + at(2, 2)",
+            "0,0,0,0 0,0,0,255",
+        );
+    }
+    #[test]
+    fn a_canvas_is_made_as_the_script_said_the_first_time() {
+        let mut is = page();
+        is(
+            "var o = new OffscreenCanvas(4, 4).getContext('2d', { alpha: false });
+            o.clearRect(0, 0, 4, 4); at(1, 1, o) + ' ' + o.getContextAttributes().alpha",
+            "0,0,0,255 false",
+        );
+        is(
+            "var o = new OffscreenCanvas(4, 4).getContext('2d', { colorSpace: 'display-p3' });
+            o.fillStyle = '#f00'; o.fillRect(0, 0, 4, 4);
+            var d = o.getImageData(0, 0, 1, 1); var e = o.getImageData(0, 0, 1, 1,
+                { colorSpace: 'srgb' }); [d.colorSpace, d.data.join(), e.data[0] > 250].join(' ')",
+            "display-p3 234,51,35,255 true",
+        );
+    }
+    #[test]
+    fn a_canvas_for_bitmaps_shows_the_last_one_it_was_given() {
+        let mut is = page();
+        is(
+            "var o = new OffscreenCanvas(2, 2), f = o.getContext('2d'); f.fillStyle = '#00f';
+            f.fillRect(0, 0, 2, 2); var b = o.transferToImageBitmap();
+            var d = document.createElement('canvas'), r = d.getContext('bitmaprenderer');
+            r.transferFromImageBitmap(b); x.drawImage(d, 0, 0);
+            [at(0, 0), b.width, d.getContext('2d'), r.canvas === d,
+             fails(() => r.transferFromImageBitmap(b))].join(' ')",
+            "0,0,255,255 0  true InvalidStateError",
+        );
+    }
+    #[test]
+    fn nothing_is_left_where_all_is_to_be_cleared_and_nothing_can_be_drawn_of_nothing() {
+        let mut is = page();
+        is(
+            "x.fillRect(0, 0, 40, 40); x.globalCompositeOperation = 'clear';
+            x.fillRect(0, 0, 1, 1); at(30, 30)",
+            "0,0,0,0",
+        );
+        is(
+            "var d = document.createElement('canvas'); d.width = 0;
+            fails(() => x.drawImage(d, 0, 0)) + ' ' + fails(() => x.createPattern(d, 'repeat'))",
+            "InvalidStateError InvalidStateError",
         );
     }
     #[test]

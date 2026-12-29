@@ -324,6 +324,10 @@ pub fn context(vm: &mut Vm, canvas: Value, node: NodeId, two: bool, options: Val
     page(vm).part::<Drawings>().all.insert(node, drawn);
     Ok(x.into())
 }
+/// Whether this is a context of ours.
+pub fn is_context(vm: &mut Vm, v: Value) -> bool {
+    vm.host_data::<Context>(v).is_some()
+}
 /// Whether a canvas is drawn on in this way.
 pub fn is_here(vm: &mut Vm, n: NodeId) -> bool {
     page(vm).part::<Drawings>().all.contains_key(&n)

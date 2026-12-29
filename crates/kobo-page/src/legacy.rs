@@ -212,17 +212,7 @@ fn canvas(vm: &mut Vm, c: &Call) -> Res<NodeId> {
 static CANVAS_METHODS: &[Method] = &[
     op("getContext", 1, |vm, c| {
         canvas(vm, c)?;
-        need(vm, c, 1)?;
-        let v = c.arg(vm, 0);
-        match &*vm.to_text(v)? {
-            "2d" => crate::canvas::context(vm, c.this),
-            #[cfg(feature = "gl")]
-            kind @ ("webgl" | "experimental-webgl" | "webgl2") => {
-                let (n, two, how) = (canvas(vm, c)?, kind == "webgl2", c.arg(vm, 1));
-                crate::webgl::context(vm, c.this, n, two, how)
-            }
-            _ => Ok(Value::NULL),
-        }
+        crate::canvas::context(vm, c)
     }),
     op("toDataURL", 0, |vm, c| {
         let n = canvas(vm, c)?;

@@ -118,7 +118,11 @@ impl<'a> Shown<'a> {
     }
     /// What a sticky box holds on to.
     pub fn hold(self, id: Id) -> Option<crate::boxes::stick::Hold> {
-        crate::boxes::stick::Hold::of(&self.d.flow, id)
+        self.boxes.held(self.d, id)
+    }
+    /// How far it is moved to stay there, where things are scrolled so far.
+    pub fn stuck(self, id: Id, scrolled: impl Fn(Id) -> (f64, f64)) -> [f64; 2] {
+        self.boxes.stuck(self.d, id, scrolled)
     }
     pub fn box_of(self, n: NodeId) -> Option<Id> {
         self.boxes.id(n)
@@ -130,9 +134,10 @@ impl<'a> Shown<'a> {
         self.boxes.with_parts(n)
     }
     /// What is in a box, in the order of the page: elements, text and what
-    /// the styles add. Those of a parent without a box stand in its place.
+    /// the styles add. Those of a parent without a box stand in its place, and
+    /// those that are laid out only for scripts are none.
     pub fn kids(self, id: Id) -> &'a [Id] {
-        self.d.flow.kids(id)
+        self.d.flow.shown_kids(id)
     }
     /// The boxes that the layout made for one itself.
     pub fn made(self, id: Id) -> &'a [Id] {
@@ -469,7 +474,7 @@ pub(crate) mod tests {
         let script = "
             const high = [...document.querySelectorAll('p')].map(e => e.offsetHeight);
             const wide = e => document.querySelector(e).offsetWidth;
-            [high[1] / high[0], high[2] / high[0], wide('legend') == wide('div'),
+            [high[1] / high[0], high[2] / high[0], wide('legend') < wide('div'),
              wide('button') < wide('div')].join()";
         assert_eq!(p.eval(script).unwrap(), "3,3,true,true");
     }

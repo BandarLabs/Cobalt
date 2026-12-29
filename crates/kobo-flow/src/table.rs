@@ -28,6 +28,9 @@ struct Grid {
     rows: Vec<Id>,
     cells: Vec<Cell>,
     columns: usize,
+    /// Whether there are columns or rows that are put away. Most tables have
+    /// none.
+    folds: [bool; 2],
 }
 #[derive(Clone, Copy, Default, Debug)]
 struct Column {
@@ -284,6 +287,10 @@ impl Flow {
         }
         let named: usize = g.tracks.iter().map(|t| t.1).sum();
         g.columns = taken.len().max(named.min(MOST));
+        g.folds = [
+            g.tracks.iter().any(|t| self.is_folded(t.0)),
+            g.rows.iter().any(|r| self.is_folded(*r)),
+        ];
         if self.node(id).look.collapse_borders {
             self.share_borders(id, &g);
         }
@@ -300,10 +307,9 @@ impl Flow {
             return;
         }
         let mode = self.node(id).look.mode;
-        let (start, end) = match mode.reversed && !mode.vertical {
-            true => (1, 3),
-            false => (3, 1),
-        };
+        let sides = mode.sides([0usize, 1, 2, 3]);
+        let (start, end) = (sides.start, sides.end);
+        let (before, after) = (sides.before, sides.after);
         // The lines beside the columns, row by row, and those between rows.
         let across = columns + 1;
         let mut beside = vec![0.0f32; rows * across];
@@ -326,8 +332,8 @@ impl Flow {
                 wider(&mut beside[r * across + right], b[end]);
             }
             for c in *left..*right {
-                wider(&mut between[top * columns + c], b[0]);
-                wider(&mut between[bottom * columns + c], b[2]);
+                wider(&mut between[top * columns + c], b[before]);
+                wider(&mut between[bottom * columns + c], b[after]);
             }
         }
         let most = |all: &mut dyn Iterator<Item = f32>| all.fold(0.0f32, f32::max) / 2.0;
@@ -335,8 +341,8 @@ impl Flow {
         parts.retain(|p| p.0 == id || self.node(p.0).look.display == Display::Cell);
         for (k, (top, left, bottom, right)) in parts {
             let mut half = [0.0; 4];
-            half[0] = most(&mut (left..right).map(|c| between[top * columns + c]));
-            half[2] = most(&mut (left..right).map(|c| between[bottom * columns + c]));
+            half[before] = most(&mut (left..right).map(|c| between[top * columns + c]));
+            half[after] = most(&mut (left..right).map(|c| between[bottom * columns + c]));
             half[start] = most(&mut (top..bottom).map(|r| beside[r * across + left]));
             half[end] = most(&mut (top..bottom).map(|r| beside[r * across + right]));
             let n = self.node_mut(k);
@@ -357,16 +363,17 @@ impl Flow {
     }
     fn columns_of(&mut self, id: Id, g: &Grid, space: f32) -> Vec<Column> {
         let look = self.node(id).look.clone();
-        let is_fixed = look.fixed_table && !look.size[0].is_auto();
+        let a = look.mode.line();
+        let is_fixed = look.fixed_table && !matches!(look.size[a], Len::Auto | Len::MaxContent);
         let mut all = vec![Column::default(); g.columns];
         let mut at = 0;
         for &(t, n) in &g.tracks {
             // A column that does not say goes by the group it is in.
-            let l = match self.node(t).look.size[0] {
+            let l = match self.node(t).look.size[a] {
                 Len::Auto if self.node(t).look.display == Display::Column => {
                     let up = &self.node(self.node(t).parent).look;
                     match up.display {
-                        Display::ColumnGroup => up.size[0],
+                        Display::ColumnGroup => up.size[a],
                         _ => Len::Auto,
                     }
                 }
@@ -393,25 +400,27 @@ impl Flow {
             }
             let look = self.node(c.id).look.clone();
             let e = self.edges(c.id, None);
-            let named = match look.size[0] {
-                Len::Px(_) => self.named(c.id, look.size[0], 0, None, &e),
+            let named = match look.size[a] {
+                Len::Px(_) => self.named(c.id, look.size[a], a, None, &e),
                 _ => None,
             };
-            let share = match look.size[0] {
+            let share = match look.size[a] {
                 Len::Part(p) if p > 0.0 => Some(p),
                 _ => None,
             };
             let [mut least, mut most] = match is_fixed {
                 true => [named.unwrap_or(0.0); 2],
-                false => self.wide(c.id, 0),
+                false => self.wide(c.id, a),
             };
-            let (low, high) = self.bounds(c.id, 0, None, &e);
+            let (low, high) = self.bounds(c.id, a, None, &e);
             if !is_fixed {
-                least = least.max(low);
+                // One that may only be so wide does not ask for more, however
+                // long the words in it are.
+                least = least.min(high).max(low);
                 most = most.min(high).max(least);
             }
             if let Some(w) = named {
-                most = w.max(least);
+                most = w.min(high).max(least);
             }
             if c.columns > 1 {
                 wide.push((i, least, most, share));
@@ -482,12 +491,13 @@ impl Flow {
     pub(crate) fn table_wide(&mut self, id: Id) -> [f32; 2] {
         let g = self.cells(id);
         let e = self.edges(id, None);
-        let [space, _] = self.spacing(id);
+        let a = self.node(id).look.mode.line();
+        let space = self.spacing(id)[a];
         let all = self.columns_of(id, &g, space);
-        let more = e.inner_along(0) + gaps(g.columns, space);
+        let more = e.inner_along(a) + gaps(g.columns, space);
         let [mut least, mut most] = widths(&all);
         for &c in &g.captions {
-            let w = self.wide_outside(c, 0)[0];
+            let w = self.wide_outside(c, a)[0];
             least = least.max(w - more);
             most = most.max(w - more);
         }
@@ -496,66 +506,67 @@ impl Flow {
 
     pub(crate) fn table(&mut self, id: Id, ask: Ask) -> Got {
         let g = self.cells(id);
-        let e = self.edges(id, ask.whole[0]);
-        self.store_edges(id, &e);
         let look = self.node(id).look.clone();
-        let [space, line_space] = self.spacing(id);
-        let inner = e.inner();
-        let more = e.inner_along(0) + gaps(g.columns, space);
+        // Columns stand beside each other along the lines of the table, and
+        // rows come one after another as its blocks would.
+        let mode = look.mode;
+        let [a, b] = [mode.line(), mode.block()];
+        let e = self.edges_in(id, ask.whole);
+        self.store_edges(id, &e);
+        let [space, line_space] = [a, b].map(|i| self.spacing(id)[i]);
+        let inner = mode.sides(e.inner());
+        let more = e.inner_along(a) + gaps(g.columns, space);
         let all = self.columns_of(id, &g, space);
         let [least, _] = widths(&all);
         // A table is never narrower than what is in it.
-        let mut width = self.first_size(id, &ask, 0, &e).max(least + more);
+        let mut width = self.first_size(id, &ask, a, &e).max(least + more);
         for &c in &g.captions {
-            width = width.max(self.wide_outside(c, 0)[0]);
+            width = width.max(self.wide_outside(c, a)[0]);
         }
-        let is_fixed = look.fixed_table && !look.size[0].is_auto();
+        let is_fixed = look.fixed_table && !matches!(look.size[a], Len::Auto | Len::MaxContent);
         let columns = share_out(&all, (width - more).max(0.0), is_fixed);
+        // What is put away has no width, and no room beside it either.
+        let folded = [0, 1].map(|axis| self.folded(&g, axis));
+        let is_away = |axis: usize, n: usize| folded[axis].get(n) == Some(&true);
         let mut left = Vec::with_capacity(columns.len() + 1);
-        let mut x = inner[3] + space;
-        for w in &columns {
+        let mut x = inner.start + space;
+        let mut away = 0.0;
+        for (i, w) in columns.iter().enumerate() {
             left.push(x);
-            x += w + space;
+            match is_away(0, i) {
+                true => away += w + space,
+                false => x += w + space,
+            }
         }
         left.push(x);
-        let span = |c: &Cell| left[c.column + c.columns] - left[c.column] - space;
+        width -= away;
+        let span = |c: &Cell| (left[c.column + c.columns] - left[c.column] - space).max(0.0);
 
-        let view_height = ask.whole[1];
-        let mut y = inner[0];
+        let view_height = ask.whole[b];
+        let mut y = inner.before;
         let mut captions = [0.0; 2];
+        let mut titles = Vec::with_capacity(g.captions.len());
         for (is_below, total) in captions.iter_mut().enumerate() {
             for &c in &g.captions {
                 if usize::from(self.node(c).look.caption_below) != is_below {
                     continue;
                 }
                 let e = self.edges(c, Some(width));
-                let mut known = [None; 2];
-                let flat = Mode {
-                    vertical: false,
-                    ..look.mode
-                };
-                let (w, start) = self.line_size(c, flat, width, None, &e);
-                known[0] = Some(w);
-                let x = match flat.reversed {
-                    true => width - start - w,
-                    false => start,
-                };
+                let (w, start) = self.line_size(c, mode, width, None, &e);
                 let got = self.by_itself(
                     c,
                     Ask {
-                        known,
-                        room: [Room::Is(width), Room::Most],
-                        whole: [Some(width), None],
+                        known: mode.of(Some(w), None),
+                        room: mode.of(Room::Is(width), Room::Most),
+                        whole: mode.of(Some(width), None),
                         own: true,
                         lift: 0.0,
                         loose: false,
                     },
                 );
-                let p = &mut self.node_mut(c).place;
-                p.holder = id;
-                p.margin = e.margin;
-                p.at = [x, *total + e.margin[0]];
-                *total += got.size[1] + e.margin_along(1);
+                self.node_mut(c).place.margin = e.margin;
+                titles.push((c, [start, *total + mode.sides(e.margin).before], got.size));
+                *total += got.size[b] + e.margin_along(b);
             }
         }
         y += captions[0];
@@ -567,9 +578,9 @@ impl Flow {
         let mut below = vec![0.0f32; g.rows.len()];
         for c in &g.cells {
             let ask = Ask {
-                known: [Some(span(c)), None],
-                room: [Room::Is(span(c)), Room::Most],
-                whole: [self.told_of_width(c.id, width), None],
+                known: mode.of(Some(span(c)), None),
+                room: mode.of(Room::Is(span(c)), Room::Most),
+                whole: mode.of(self.told_of_width(c.id, width), None),
                 // What is in it stands above, in the middle or below in the
                 // height that it is told, so it has to be known how high that
                 // is by itself.
@@ -579,23 +590,24 @@ impl Flow {
             };
             let got = match self.node(c.id).done() {
                 // As before, only the row has made it higher since.
-                Some(Done::Stretched(a, got))
-                    if a.known[0] == ask.known[0] && a.whole == ask.whole =>
+                Some(Done::Stretched(was, got, vertical))
+                    if vertical == mode.vertical
+                        && was.known[a] == ask.known[a]
+                        && was.whole == ask.whole =>
                 {
                     got
                 }
                 _ => self.by_itself(c.id, ask),
             };
-            let tall = self.told_height(c.id, got.size[1]);
+            let tall = self.told_height(c.id, b, got.size[b]);
             let by_base = !matches!(
                 self.node(c.id).look.vertical_align,
                 VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom
             );
             if by_base && c.rows == 1 {
                 // One without a line stands on its contents.
-                let e = &self.node(c.id).place;
-                let end = tall - e.padding[2] - e.border[2];
-                let up = got.first.unwrap_or(end);
+                let up = self.lines_from(c.id, &got, mode)[0];
+                let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
                 bases[c.row] = bases[c.row].max(up);
                 below[c.row] = below[c.row].max(tall - up);
             }
@@ -606,7 +618,7 @@ impl Flow {
         }
         for (i, &r) in g.rows.iter().enumerate() {
             heights[i] = heights[i].max(bases[i] + below[i]);
-            let l = self.node(r).look.size[1];
+            let l = self.node(r).look.size[b];
             heights[i] = heights[i].max(self.len(l, None).unwrap_or(0.0));
         }
         for (c, (_, tall)) in g.cells.iter().zip(&gots) {
@@ -626,73 +638,94 @@ impl Flow {
             }
         }
         for &(k, from, to) in &g.groups {
-            let l = self.node(k).look.size[1];
+            let l = self.node(k).look.size[b];
             if let Some(h) = self.len(l, None) {
                 let have: f32 = heights[from..to].iter().sum::<f32>()
                     + line_space * (to - from).saturating_sub(1) as f32;
                 stretch(&mut heights[from..to], h - have);
             }
         }
-        let rest = e.inner_along(1) + captions[0] + captions[1] + gaps(g.rows.len(), line_space);
+        let rest = e.inner_along(b) + captions[0] + captions[1] + gaps(g.rows.len(), line_space);
         let mut height: f32 = heights.iter().sum::<f32>() + rest;
-        let named = ask.known[1].or_else(|| {
-            let h = self.named(id, look.size[1], 1, view_height, &e)?;
+        let named = ask.known[b].or_else(|| {
+            let h = self.named(id, look.size[b], b, view_height, &e)?;
             Some(h + captions[0] + captions[1]).filter(|_| ask.own)
         });
         // It is as high as its contents at least, whatever words say so.
-        let low = self.named(id, look.min[1], 1, view_height, &e);
+        let low = self.named(id, look.min[b], b, view_height, &e);
         let low = low.filter(|_| ask.own).unwrap_or(0.0);
         let named = named.unwrap_or(0.0).max(low);
         if named > height {
-            stretch(&mut heights, named - height);
+            self.fill_rows(&g, b, &mut heights, named - height);
             height = named;
         }
 
         let mut tops = Vec::with_capacity(heights.len() + 1);
         y += line_space;
-        for h in &heights {
+        for (i, h) in heights.iter_mut().enumerate() {
             tops.push(y);
-            y += h + line_space;
+            if is_away(1, i) {
+                height -= std::mem::take(h) + line_space;
+                continue;
+            }
+            y += *h + line_space;
         }
         tops.push(y);
-        let mirror = look.mode.reversed && !look.mode.vertical;
-        // From within its own borders, which may differ.
-        let turned = width + inner[3] - inner[1];
-        let flip = |x: f32, w: f32| if mirror { turned - x - w } else { x };
+        // Where something is that begins so far along the lines and so far
+        // after the start of the table.
+        let back = Self::turned(&look);
+        let put = |at: [f32; 2], size: [f32; 2]| {
+            let one = |i: usize, x: f32, whole: f32| match back[i] {
+                true => whole - x - size[i],
+                false => x,
+            };
+            mode.of(one(a, at[0], width), one(b, at[1], height))
+        };
         for (c, (got, tall)) in g.cells.iter().zip(&gots) {
             let w = span(c);
-            let h = tops[c.row + c.rows] - tops[c.row] - line_space;
-            let free = (h - got.size[1]).max(0.0);
+            let h = (tops[c.row + c.rows] - tops[c.row] - line_space).max(0.0);
+            let is_away = (c.row..c.row + c.rows).all(|r| is_away(1, r))
+                || (c.column..c.column + c.columns).all(|c| is_away(0, c));
+            if is_away {
+                self.fold_away(c.id);
+                self.node_mut(c.id).place.holder = id;
+                self.node_mut(c.id).place.at = put([left[c.column], tops[c.row]], mode.of(w, h));
+                continue;
+            }
+            let free = (h - got.size[b]).max(0.0);
             let lift = match self.node(c.id).look.vertical_align {
+                // Its lines go the other way, and it stands where they begin.
+                _ if self.node(c.id).look.mode.vertical != mode.vertical => 0.0,
                 VerticalAlign::Top => 0.0,
                 VerticalAlign::Middle => free / 2.0,
                 VerticalAlign::Bottom => free,
                 _ if c.rows > 1 => 0.0,
                 _ => {
-                    let e = &self.node(c.id).place;
-                    let end = tall - e.padding[2] - e.border[2];
-                    (bases[c.row] - got.first.unwrap_or(end)).clamp(0.0, free)
+                    let up = self.lines_from(c.id, got, mode)[0];
+                    let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
+                    (bases[c.row] - up).clamp(0.0, free)
                 }
             };
-            self.stretch_cell(c.id, *got, [w, h], width, lift);
-            let moved = self.moved(c.id, [Some(width), None]);
+            self.stretch_cell(c.id, *got, mode, [w, h], width, lift);
+            let moved = self.moved(c.id, mode.of(Some(width), None));
+            let at = put([left[c.column], tops[c.row]], mode.of(w, h));
             let p = &mut self.node_mut(c.id).place;
             p.holder = id;
             p.moved = moved;
-            p.at = [flip(left[c.column], w) + moved[0], tops[c.row] + moved[1]];
+            p.at = [at[0] + moved[0], at[1] + moved[1]];
         }
-        let inside = (width - e.inner_along(0) - 2.0 * space).max(0.0);
+        let inside = (width - e.inner_along(a) - 2.0 * space).max(0.0);
         for (i, &r) in g.rows.iter().enumerate() {
             let p = &mut self.node_mut(r).place;
             p.holder = id;
-            p.at = [inner[3] + space, tops[i]];
-            p.size = [inside, heights[i]];
+            p.size = mode.of(inside, heights[i]);
+            p.at = put([inner.start + space, tops[i]], p.size);
         }
         for &(k, from, to) in &g.groups {
             let p = &mut self.node_mut(k).place;
             p.holder = id;
-            p.at = [inner[3] + space, tops[from]];
-            p.size = [inside, (tops[to] - tops[from] - line_space).max(0.0)];
+            p.size = mode.of(inside, (tops[to] - tops[from] - line_space).max(0.0));
+            p.at = put([inner.start + space, tops[from]], p.size);
         }
         let mut at = 0;
         let mut tracks = g.groups_of_tracks.clone();
@@ -706,35 +739,70 @@ impl Flow {
                 continue;
             }
             let end = to.min(columns.len());
-            let w = left[end] - left[from] - space;
+            let w = (left[end] - left[from] - space).max(0.0);
             let p = &mut self.node_mut(t).place;
             p.holder = id;
-            p.at = [flip(left[from], w), inner[0] + captions[0] + line_space];
-            let high = height - captions[0] - captions[1] - e.inner_along(1);
-            p.size = [w, (high - 2.0 * line_space).max(0.0)];
+            let high = height - captions[0] - captions[1] - e.inner_along(b);
+            p.size = mode.of(w, (high - 2.0 * line_space).max(0.0));
+            let top = inner.before + captions[0] + line_space;
+            p.at = put([left[from], top], p.size);
         }
-        for &c in &g.captions {
+        for (c, [start, mut top], size) in titles {
             if self.node(c).look.caption_below {
-                self.node_mut(c).place.at[1] += height - captions[1];
+                top += height - captions[1];
             }
+            let p = &mut self.node_mut(c).place;
+            p.holder = id;
+            p.at = put([start, top], size);
         }
-        self.node_mut(id).place.size = [width, height];
+        self.node_mut(id).place.size = mode.of(width, height);
         // It stands on the text of its first row, or on the lower end of what is
-        // in there when none of that has a line.
-        let row = || g.cells.iter().zip(&gots).filter(|c| c.0.row == 0);
-        let first = match bases.first() {
-            Some(b) if *b > 0.0 => Some(tops[0] + b),
-            _ => row()
-                .map(|(c, (_, tall))| {
-                    let e = &self.node(c.id).place;
-                    tops[0] + tall - e.padding[2] - e.border[2]
-                })
+        // in there when none of that has a line. Those that stand on last lines
+        // go by its last row.
+        let of_row = |n: usize| match bases.get(n) {
+            Some(b) if *b > 0.0 => Some(tops[n] + b),
+            _ => (g.cells.iter().zip(&gots))
+                .filter(|c| c.0.row == n)
+                .map(|(c, (_, tall))| tops[n] + tall - self.edge_below(c.id, mode))
                 .reduce(f32::max),
         };
         Got {
-            size: [width, height],
-            first,
-            last: first,
+            size: mode.of(width, height),
+            first: of_row(0),
+            last: of_row(bases.len().saturating_sub(1)),
+        }
+    }
+    /// One of a group that is put away goes with it, whatever it says itself.
+    fn is_folded(&self, id: Id) -> bool {
+        let n = self.node(id);
+        let is_group = |d: Display| d.is_group() || d == Display::ColumnGroup;
+        let up = self.nodes.get(n.parent as usize);
+        n.look.folded || up.is_some_and(|u| u.look.folded && is_group(u.look.display))
+    }
+    /// Which columns are put away, or which rows. Nothing if none is.
+    fn folded(&self, g: &Grid, axis: usize) -> Vec<bool> {
+        if !g.folds[axis] {
+            return Vec::new();
+        }
+        if axis == 1 {
+            return g.rows.iter().map(|r| self.is_folded(*r)).collect();
+        }
+        let all = g.tracks.iter();
+        let all = all.flat_map(|&(t, n)| std::iter::repeat_n(self.is_folded(t), n));
+        all.chain(std::iter::repeat(false))
+            .take(g.columns)
+            .collect()
+    }
+    /// Takes a cell away with all that is in it, until it is laid out anew.
+    fn fold_away(&mut self, id: Id) {
+        let mut all = vec![id];
+        let mut left = self.nodes.len();
+        while let Some(id) = all.pop().filter(|_| left > 0) {
+            left -= 1;
+            self.leave_out(id);
+            let n = self.node_mut(id);
+            n.forget();
+            all.extend(n.boxes.as_ref().unwrap_or(&n.kids).iter());
         }
     }
     /// How wide the table is, for a cell with edges that are shares of that.
@@ -744,16 +812,85 @@ impl Flow {
         let look = &self.node(id).look;
         look.padding.iter().any(hangs).then_some(width)
     }
+    /// What there is of a cell below its contents.
+    fn edge_below(&self, id: Id, mode: Mode) -> f32 {
+        let p = &self.node(id).place;
+        mode.sides(p.padding).after + mode.sides(p.border).after
+    }
     /// How high a cell is by what it is told, and at least as its contents are.
-    fn told_height(&mut self, id: Id, contents: f32) -> f32 {
+    fn told_height(&mut self, id: Id, axis: usize, contents: f32) -> f32 {
         let look = self.node(id).look.clone();
-        if look.size[1].is_auto() && matches!(look.min[1], Len::Auto | Len::ZERO) {
+        if look.size[axis].is_auto() && matches!(look.min[axis], Len::Auto | Len::ZERO) {
             return contents;
         }
         let e = self.edges(id, None);
-        let named = self.named(id, look.size[1], 1, None, &e).unwrap_or(0.0);
-        let (least, _) = self.bounds(id, 1, None, &e);
+        let named = self
+            .named(id, look.size[axis], axis, None, &e)
+            .unwrap_or(0.0);
+        let (least, _) = self.bounds(id, axis, None, &e);
         contents.max(named).max(least)
+    }
+    /// Shares out what a table is higher than its rows. Those that are to be a
+    /// share of it come first, then those that nothing was said about, and one
+    /// that is told its height only grows where there is no other.
+    fn fill_rows(&self, g: &Grid, axis: usize, heights: &mut [f32], mut by: f32) {
+        let room = heights.iter().sum::<f32>() + by;
+        let mut shares = vec![0.0f32; heights.len()];
+        let mut told = vec![false; heights.len()];
+        let cells = g.cells.iter().filter(|c| c.rows == 1);
+        let all = g.rows.iter().copied().enumerate();
+        for (row, id) in all.chain(cells.map(|c| (c.row, c.id))) {
+            match self.node(id).look.size[axis] {
+                Len::Part(p) => shares[row] = shares[row].max(p),
+                l => told[row] |= !l.is_auto(),
+            }
+        }
+        let lacks = |h: f32, share: f32| (share * room - h).max(0.0);
+        let sum: f32 = heights
+            .iter()
+            .zip(&shares)
+            .map(|(h, s)| lacks(*h, *s))
+            .sum();
+        if sum > 0.0 {
+            let part = (by / sum).min(1.0);
+            for (h, s) in heights.iter_mut().zip(&shares) {
+                *h += lacks(*h, *s) * part;
+            }
+            by -= sum * part;
+        }
+        let is_free = |i: usize| !told[i] && shares[i] == 0.0;
+        let count = heights.len();
+        let mut rows: Vec<usize> = (0..count)
+            .filter(|&i| is_free(i) && heights[i] > 0.0)
+            .collect();
+        if rows.is_empty() {
+            rows = (0..count).filter(|&i| is_free(i)).collect();
+        }
+        if rows.is_empty() {
+            return stretch(heights, by);
+        }
+        let mut some: Vec<f32> = rows.iter().map(|&i| heights[i]).collect();
+        stretch(&mut some, by);
+        for (i, h) in rows.into_iter().zip(some) {
+            heights[i] = h;
+        }
+    }
+    /// How far down what is in a cell comes, from its upper edge.
+    fn end_in_cell(&self, id: Id, all: &[Id]) -> f32 {
+        let mut end = 0.0f32;
+        for &k in all {
+            let n = self.node(k);
+            if n.look.is_out() || n.place.holder != id {
+                continue;
+            }
+            if self.is_in_lines(k) {
+                let ends = n.place.fragments.iter().map(|f| f.at[1] + f.size[1]);
+                end = ends.fold(end, f32::max);
+                continue;
+            }
+            end = end.max(n.place.at[1] + n.place.size[1] + n.place.margin[2]);
+        }
+        end + room_below(&self.node(id).place)
     }
     /// The boxes in a cell, with those that are in others along lines.
     fn of_cell(&self, id: Id) -> Vec<Id> {
@@ -769,19 +906,29 @@ impl Flow {
         all
     }
     /// Gives a cell the height of its row, with what is in it moved down.
-    fn stretch_cell(&mut self, id: Id, got: Got, size: [f32; 2], width: f32, lift: f32) {
+    fn stretch_cell(
+        &mut self,
+        id: Id,
+        got: Got,
+        mode: Mode,
+        [wide, high]: [f32; 2],
+        width: f32,
+        lift: f32,
+    ) {
+        let size = mode.of(wide, high);
+        let b = mode.block();
         let ask = Ask {
             known: size.map(Some),
             room: size.map(Room::Is),
-            whole: [self.told_of_width(id, width), None],
+            whole: mode.of(self.told_of_width(id, width), None),
             own: true,
             lift,
             loose: false,
         };
         let mut by = lift;
         match self.node(id).done() {
-            Some(Done::ByItself(a, _) | Done::Stretched(a, _)) if a == ask => return,
-            Some(Done::Stretched(a, _)) => by -= a.lift,
+            Some(Done::ByItself(a, _) | Done::Stretched(a, ..)) if a == ask => return,
+            Some(Done::Stretched(a, ..)) => by -= a.lift,
             _ => {}
         }
         let look = self.node(id).look.clone();
@@ -789,14 +936,26 @@ impl Flow {
         let all = self.of_cell(id);
         let shares = all.iter().any(|&k| {
             let s = &self.node(k).look;
-            hangs(s.size[1]) || hangs(s.min[1]) || hangs(s.max[1])
+            hangs(s.size[b]) || hangs(s.min[b]) || hangs(s.max[b])
         });
         if shares || look.mode.vertical || look.tracks.is_some() {
-            self.by_itself(id, ask);
+            let mut now = ask;
+            let free = size[b] - got.size[b];
+            if shares && lift > 0.0 && free > 0.0 {
+                // What is a share of its height may leave it less to go down.
+                now.lift = 0.0;
+                self.by_itself(id, now);
+                let still_free = (size[b] - self.end_in_cell(id, &all)).max(0.0);
+                now.lift = lift.min(still_free * lift / free);
+            }
+            if now.lift > 0.0 || ask.lift == 0.0 {
+                self.by_itself(id, now);
+            }
             // What it was before is asked for again. Were it forgotten, tables
             // in tables would take twice the time with each one more.
             if !self.cut {
-                self.node_mut(id).is_done(Done::Stretched(ask, got));
+                self.node_mut(id)
+                    .is_done(Done::Stretched(ask, got, mode.vertical));
             }
             return;
         }
@@ -830,8 +989,12 @@ impl Flow {
         }
         let n = self.node_mut(id);
         n.place.size = size;
-        n.is_done(Done::Stretched(ask, got));
+        n.is_done(Done::Stretched(ask, got, mode.vertical));
     }
+}
+/// The room below what is in a box, within its edge.
+fn room_below(p: &Place) -> f32 {
+    p.padding[2] + p.border[2]
 }
 fn gaps(n: usize, space: f32) -> f32 {
     space * if n == 0 { 0.0 } else { (n + 1) as f32 }

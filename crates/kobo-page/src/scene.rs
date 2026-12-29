@@ -290,11 +290,15 @@ impl<'a, 'v> Painter<'a, 'v> {
     /// How far something is moved to stay on a part of the page that is
     /// scrolled for itself.
     fn stuck_within(&self, id: Id) -> [f32; 2] {
-        let hold = self.d.hold(id).filter(|h| h.around != PAGE);
-        let Some(hold) = hold else { return [0.0; 2] };
-        let by = self.element(hold.around).map(|n| self.d.scrolled(n));
-        let [x, y] = by.unwrap_or_default().map(f64::from);
-        hold.moved((x, y)).map(|x| x as f32)
+        if self.d.hold(id).is_none_or(|h| h.around == PAGE) {
+            return [0.0; 2];
+        }
+        let by = self.d.stuck(id, |around| {
+            let by = self.element(around).map(|n| self.d.scrolled(n));
+            let [x, y] = by.unwrap_or_default().map(f64::from);
+            (x, y)
+        });
+        by.map(|x| x as f32)
     }
     /// Where the pieces of what runs along lines are measured from.
     pub fn line_corner(&mut self, id: Id) -> [f32; 2] {

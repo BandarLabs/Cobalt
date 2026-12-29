@@ -707,6 +707,12 @@ pub fn cut(l: &mut Layer, c: &Cut, r: Rect) {
             let one = |p: &[Size; 2]| [r.at[0] + p[0].of(w), r.at[1] + p[1].of(h)];
             l.corners = Some(all.iter().map(one).collect());
         }
+        Cut::Line(t) => {
+            // Of a line that is none nothing is seen.
+            let all = crate::boxes::along::ring(t, [f64::from(w), f64::from(h)]);
+            let all = all.unwrap_or_default().into_iter();
+            l.corners = Some(all.map(|p| [r.at[0] + p[0], r.at[1] + p[1]]).collect());
+        }
     }
 }
 
@@ -719,6 +725,22 @@ mod tests {
             at: [x, y],
             size: [w, h],
         }
+    }
+    #[test]
+    fn a_path_cuts_a_box_with_the_holes_that_are_in_it() {
+        let c = "path(evenodd, \"M0 0h9v9h-9z M3 3h3v3h-3z\")";
+        let mut l = Layer::default();
+        cut(&mut l, &Cut::Line(c.into()), rect(10.0, 20.0, 50.0, 50.0));
+        let all = l.corners.take().unwrap();
+        let sides = all.iter().zip(all.iter().skip(1));
+        let area: f32 = sides.map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f32>() / 2.0;
+        assert_eq!((all[0], area.abs()), ([10.0, 20.0], 72.0));
+        cut(
+            &mut l,
+            &Cut::Line("shape(from center, hline to right, vline to bottom)".into()),
+            rect(0.0, 0.0, 50.0, 40.0),
+        );
+        assert_eq!(l.corners.unwrap()[1], [50.0, 20.0]);
     }
     #[test]
     fn corners_that_would_meet_become_a_half_circle() {

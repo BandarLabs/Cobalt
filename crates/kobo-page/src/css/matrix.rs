@@ -51,7 +51,12 @@ pub fn about(x: f64, y: f64, z: f64, angle: f64) -> M {
 /// `None` when a part hangs on the size of the box.
 pub fn of(text: &str) -> Option<String> {
     let (m, flat) = read(text)?;
-    Some(write(&m, flat))
+    Some(write(&m, flat || is_flat(&m)))
+}
+/// Whether nothing leaves the plane, whichever functions were used.
+pub fn is_flat(m: &M) -> bool {
+    let of_space = [2, 3, 6, 7, 8, 9, 11, 14].iter().any(|&i| m[i] != 0.0);
+    !of_space && m[10] == 1.0 && m[15] == 1.0
 }
 /// The matrix, and whether all of it stays in the plane.
 pub fn read(text: &str) -> Option<(M, bool)> {

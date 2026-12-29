@@ -86,6 +86,77 @@ struct Height {
     capital: f32,
     /// Lines are higher than that by a part, which goes above the text.
     is_raised: bool,
+    extra: Extra,
+}
+/// What a file says that only a canvas asks for, in units of the em.
+#[derive(Clone, Copy, Debug, Default)]
+struct Extra {
+    /// How far a square as large as the font goes up from the line and down.
+    square: Option<[f32; 2]>,
+    /// The file wants its lines to be as high as that square was before it was
+    /// made as large as the font.
+    typographic: Option<[f32; 2]>,
+    /// Where letters hang from and where those of East Asia stand.
+    hanging: Option<f32>,
+    ideographic: Option<f32>,
+}
+impl Extra {
+    fn read(face: &ttf_parser::Face, em: f32) -> Extra {
+        let os2 = face.tables().os2;
+        let typographic = os2.map(|t| {
+            let down = -f32::from(t.typographic_descender());
+            [f32::from(t.typographic_ascender()) / em, down / em]
+        });
+        let typographic = typographic.filter(|t| t[0] + t[1] > 0.0);
+        // The bit has meant this since before there was a version that said so.
+        let table = face.raw_face().table(Tag::from_bytes(b"OS/2"));
+        let is_wanted = table.and_then(|t| t.get(63)).is_some_and(|b| b & 0x80 != 0);
+        let [hanging, ideographic] = baselines(face)
+            .unwrap_or_default()
+            .map(|x| x.map(|x| f32::from(x) / em));
+        Extra {
+            square: typographic.map(|[up, down]| [up / (up + down), down / (up + down)]),
+            typographic: typographic.filter(|_| is_wanted),
+            hanging,
+            ideographic,
+        }
+    }
+}
+/// The lines for hanging letters and for those of East Asia, of the first
+/// script that a file tells them for.
+fn baselines(face: &ttf_parser::Face) -> Option<[Option<i16>; 2]> {
+    let table = face.raw_face().table(Tag::from_bytes(b"BASE"))?;
+    let at = |i: usize| {
+        let b = table.get(i..i.checked_add(2)?)?;
+        Some(usize::from(u16::from_be_bytes([b[0], b[1]])))
+    };
+    let across = at(4).filter(|&x| x > 0)?;
+    let names = across + at(across)?;
+    let scripts = across + at(across + 2)?;
+    let script = scripts + at(scripts + 6)?;
+    let values = script + at(script)?;
+    let find = |name: &[u8]| {
+        let place = |i: &usize| {
+            let from = names + 2 + i * 4;
+            table.get(from..from + 4) == Some(name)
+        };
+        let i = (0..at(names)?.min(100)).find(place)?;
+        let value = values + at(values + 4 + i * 2)?;
+        Some(at(value + 2)? as u16 as i16)
+    };
+    Some([find(b"hang"), find(b"ideo")])
+}
+/// The lines around letters in some font, in pixels from the line that they
+/// stand on. Those above it count up and those below it down, but for the two
+/// that a script may have its letters at, which both count up.
+#[derive(Clone, Copy, Debug)]
+pub struct Lines {
+    pub ascent: f32,
+    pub descent: f32,
+    /// A square as large as the font.
+    pub square: [f32; 2],
+    pub hanging: f32,
+    pub ideographic: f32,
 }
 
 impl Height {
@@ -96,6 +167,12 @@ impl Height {
             gap: self.gap * by,
             x_height: self.x_height * by,
             capital: self.capital * by,
+            extra: Extra {
+                typographic: self.extra.typographic.map(|t| t.map(|x| x * by)),
+                hanging: self.extra.hanging.map(|x| x * by),
+                ideographic: self.extra.ideographic.map(|x| x * by),
+                ..self.extra
+            },
             ..self
         }
     }
@@ -313,6 +390,30 @@ impl FontBook {
         }
     }
 
+    /// The lines that text on a canvas can be put on.
+    pub fn lines(&self, font: &Font) -> Lines {
+        let height = {
+            let mut shelf = self.shelf.borrow_mut();
+            let n = shelf.style(font);
+            shelf.styles[n].height
+        };
+        let m = self.heights(font.size, height);
+        let extra = height.extra;
+        let typographic = extra.typographic.map(|t| t.map(|x| x * font.size));
+        let [ascent, descent] = typographic.unwrap_or([m.ascent, m.descent]);
+        let all = (m.ascent + m.descent).max(1e-3);
+        let square = extra.square;
+        Lines {
+            ascent,
+            descent,
+            square: square
+                .unwrap_or([m.ascent / all, m.descent / all])
+                .map(|x| x * font.size),
+            hanging: extra.hanging.map_or(m.ascent * 0.8, |x| x * font.size),
+            ideographic: extra.ideographic.map_or(-m.descent, |x| x * font.size),
+        }
+    }
+
     /// The fonts the page brings along, in the order of its rules. True when
     /// text may measure something else now.
     pub fn set_rules(&self, rules: Vec<Rule>) -> bool {
@@ -327,6 +428,10 @@ impl FontBook {
         all.for_each(|w| *w = Words::default());
         shelf.kept = 0;
         true
+    }
+    /// Whether the page brings any along.
+    pub fn has_rules(&self) -> bool {
+        !self.shelf.borrow().rules.is_empty()
     }
     /// The addresses of files that text needs, or that were asked for. Each
     /// is told once.
@@ -476,8 +581,12 @@ impl FontBook {
     /// The box around what is to be seen of a text that starts at 0 on a line
     /// at 0: left, top, right and bottom.
     pub fn ink(&self, font: &Font, text: &str) -> [f32; 4] {
+        self.ink_of(&self.runs(font, text, [0.0, 0.0], Color::default()))
+    }
+    /// The same of letters that were put in their places before.
+    pub fn ink_of(&self, runs: &[Run]) -> [f32; 4] {
         let mut all: Option<[f32; 4]> = None;
-        for run in self.runs(font, text, [0.0, 0.0], Color::default()) {
+        for run in runs {
             for g in run.glyphs.iter() {
                 let Some(path) = self.outline(run.face, g.id) else {
                     continue;
@@ -1006,6 +1115,13 @@ impl Shelf {
             x_height: f.height.x_height,
             capital: f.height.capital,
             is_raised: false,
+            extra: Extra {
+                typographic: match (rule.ascent, rule.descent) {
+                    (None, None) => f.height.extra.typographic,
+                    _ => None,
+                },
+                ..f.height.extra
+            },
         }
         .scaled(c.scale);
         let mut axes = Vec::new();
@@ -1144,6 +1260,7 @@ impl File {
                 x_height,
                 capital,
                 is_raised: false,
+                extra: Extra::read(&face, em),
             },
             bytes,
         })

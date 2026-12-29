@@ -1006,9 +1006,15 @@ pub fn whole(vm: &mut Vm, address: &str) -> Option<String> {
     )?;
     say("image/png", &kobo_paint::canvas::file(&image)?)
 }
+/// Whether it is a drawing, which can be painted as large as it is needed.
+pub fn is_drawing(vm: &mut Vm, address: &str) -> bool {
+    matches!(Of(vm).art(address), Some(Art::Drawing { .. }))
+}
 /// The pixels of a picture that a script draws somewhere.
 pub fn drawn(vm: &mut Vm, address: &str, need: [u32; 2]) -> Option<Image> {
-    Of(vm).art(address)?;
+    if let Art::Drawing { svg, .. } = Of(vm).art(address)? {
+        return kobo_paint::drawing::pixels(&svg, need);
+    }
     let p = pictures(vm);
     // A script may ask for the colors.
     let image = p.pixels(address, need, true);

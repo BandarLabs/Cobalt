@@ -59,9 +59,13 @@ pub static NAMES: &[&str] = &[
     "FileList",
     "FileReader",
     "FileReaderSync",
+    "FontFace",
+    "FontFaceSet",
+    "FontFaceSetLoadEvent",
     "FormData",
     "Headers",
     "ImageBitmap",
+    "ImageBitmapRenderingContext",
     "ImageData",
     "IDBCursor",
     "IDBCursorWithValue",
@@ -246,6 +250,7 @@ pub fn install(vm: &mut Vm) {
     crate::canvas::install_in_worker(vm);
     #[cfg(feature = "gl")]
     crate::webgl::install(vm);
+    crate::fonts::install_in_worker(vm);
     crate::idl::install(vm, &WORKER);
     crate::live::hide_shared_memory(vm);
     // Nothing here is a script's, so that nothing of it can fail.
