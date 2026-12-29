@@ -23,6 +23,12 @@ FEATURE = {
 FEATURE = {case: key for key, cases in FEATURE.items() for case in cases.split()}
 
 
+def replayable(mime):
+    # page-check use feeds the saved main document to the HTML parser.
+    # A PDF or plain text page needs the browser shell's content handler.
+    return mime.partition(';')[0].strip().lower() == 'text/html'
+
+
 async def capture(context, address):
     # Keep document and GET subresources only. A fresh context starts without user data.
     page = await context.new_page()
@@ -57,6 +63,9 @@ async def capture(context, address):
         response = await page.goto(address, wait_until='commit', timeout=15000)
         if not response or response.status != 200:
             return {'status': response.status if response else None}, None
+        mime = response.headers.get('content-type', '')
+        if not replayable(mime):
+            return {'status': 200, 'error': 'NON_HTML', 'type': mime.partition(';')[0]}, None
         url = urldefrag(response.url).url
         body = await asyncio.wait_for(response.body(), 12)
         if len(body) > LIMIT:

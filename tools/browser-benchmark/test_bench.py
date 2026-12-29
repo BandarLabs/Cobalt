@@ -137,6 +137,11 @@ class Comparisons(unittest.TestCase):
         with self.assertRaises(ValueError):
             fixture.decode('RESULT-1')
 
+    def test_replay_requires_an_html_response(self):
+        self.assertTrue(journeys.replayable('TEXT/HTML; charset=utf-8'))
+        for mime in ('text/plain', 'application/pdf', 'application/xhtml+xml', '', 'text/html-foo'):
+            self.assertFalse(journeys.replayable(mime))
+
     def test_site_list_and_privacy(self):
         self.assertEqual(len(journeys.read_cases()), 100)
         self.assertEqual(journeys.stats(dict(text='Some Text', went=['private'], wrong=[]), 'text'),
