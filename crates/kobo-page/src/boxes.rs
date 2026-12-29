@@ -59,7 +59,7 @@ pub struct Doc {
     /// The items of lists whose marks have styles of their own.
     pub signs: QuickMap<NodeId, lists::Sign>,
     /// The styles of the boxes made before and after what is in an element.
-    made: QuickMap<Id, Rc<Dress>>,
+    pub(crate) made: QuickMap<Id, Rc<Dress>>,
 }
 /// What there is of a node.
 #[derive(Default)]

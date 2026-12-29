@@ -878,7 +878,16 @@ impl Flow {
                     };
                     width -= over[0] + over[1];
                     if wraps && line.solid && !text::keeps(line.last_letters(self)[1]) {
-                        chance = Some(here(&line, i));
+                        // The start of a box stays with the first thing in it,
+                        // so the line may end only before that box.
+                        let opens = match i.checked_sub(1).map(|n| &items[n]) {
+                            Some(&Item::Open(up)) => self.has_side(up, 0),
+                            _ => false,
+                        };
+                        chance = match opens {
+                            true => [chance, after].into_iter().flatten().max_by_key(|c| c.item),
+                            false => Some(here(&line, i)),
+                        };
                     }
                     if line.x + width > room + SLACK {
                         if let Some(c) = chance.filter(|c| c.solid) {

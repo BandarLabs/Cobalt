@@ -1172,3 +1172,27 @@ fn text_in_an_element_without_a_box_has_the_color_of_that_element() {
     );
     assert_eq!(seen.ink([0, 0, 60, 40]), 0);
 }
+#[test]
+fn items_go_on_from_the_number_that_the_styles_of_a_list_set() {
+    let list = |ol: &str, says: &str| {
+        let html = format!(
+            "<style>ol{{list-style:none}}li::before{{content:{says}}}</style>
+             <ol style='{ol}'><li>.</li></ol>"
+        );
+        Seen::of(&html).ink([0, 0, 100, 60])
+    };
+    let set = list("counter-reset:list-item 7", "counter(list-item)");
+    assert_eq!(set, list("", "\"8\""));
+    assert_ne!(set, list("", "counter(list-item)"));
+}
+#[test]
+fn what_styles_put_before_an_element_can_be_an_item_with_a_mark() {
+    let page = |kind: &str| {
+        let html = format!(
+            "<style>p{{margin-left:40px}}p::before{{content:'a';display:{kind}}}</style><p>b</p>"
+        );
+        Seen::of(&html).ink([10, 0, 38, 40])
+    };
+    assert_eq!(page("block"), 0);
+    assert!(page("list-item") > 0);
+}

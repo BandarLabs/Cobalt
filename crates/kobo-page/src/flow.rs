@@ -280,16 +280,16 @@ impl<'a> Shown<'a> {
     }
     /// The mark beside an item of a list, if there is one.
     pub fn mark(self, vm: &mut Vm, id: Id) -> Option<Mark> {
-        let n = match self.source(id)? {
-            Source::Element(n) => n,
+        // What styles put before or after an element can be an item as well.
+        let (n, dress, own) = match self.source(id)? {
+            Source::Element(n) => (n, self.boxes.dress(n)?, self.d.signs.get(&n)),
+            Source::Before(n) | Source::After(n) => (n, &**self.d.made.get(&id)?, None),
             _ => return None,
         };
-        let dress = self.boxes.dress(n)?;
         let look = self.d.flow.look(id);
         if look.display != kobo_flow::style::Display::ListItem || dress.list.inside {
             return None;
         }
-        let own = self.d.signs.get(&n);
         let (text, kind) = match own.map(|s| &s.says) {
             Some(boxes::lists::Says::Nothing) => return None,
             Some(boxes::lists::Says::Text(t)) => (t.clone(), "".into()),

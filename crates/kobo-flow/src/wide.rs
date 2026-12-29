@@ -508,7 +508,8 @@ impl Flow {
                     word.wide += std::mem::take(&mut held);
                     let is_kept = text::keeps(std::mem::take(&mut last)[1]);
                     let w = self.wide_outside(k, axis);
-                    if owner.space.wrap && !is_kept {
+                    // The first thing on a line stays with how far that is moved in.
+                    if owner.space.wrap && !is_kept && !starts {
                         word.may_part(false, 0.0);
                     }
                     word.wide += w[0];
