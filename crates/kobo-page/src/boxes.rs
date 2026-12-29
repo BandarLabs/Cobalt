@@ -17,6 +17,7 @@ pub mod grid;
 mod initials;
 pub mod lists;
 pub mod look;
+pub mod looked_at;
 pub mod numerals;
 pub mod query;
 pub mod remembered;

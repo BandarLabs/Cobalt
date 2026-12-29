@@ -2,6 +2,7 @@
 //! frames and controls, and how large they are by themselves.
 
 use super::look::Dress;
+use super::looked_at;
 use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
 use crate::page::{page, Page};
@@ -123,11 +124,12 @@ fn with_level_lines(
         },
         "canvas" => {
             let size = crate::canvas::pixels::size(p, n).map(|x| x as f32);
-            Kind::Replaced(Natural {
+            let whole = Natural {
                 size: size.map(Some),
                 ratio: (size[0] > 0.0 && size[1] > 0.0).then(|| size[0] / size[1]),
                 is_field: false,
-            })
+            };
+            Kind::Replaced(looked_at::sized(vm, n, whole))
         }
         "video" => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
         "audio" => fixed(300.0, 54.0),
@@ -412,11 +414,12 @@ fn poster(vm: &mut Vm, n: NodeId, wait: &mut QuickSet<NodeId>) -> Option<Kind> {
     let address = crate::image::poster(vm, n).filter(|_| is_on(vm))?;
     wait.insert(n);
     let (size, ratio) = For(vm, n).art(&address)?.natural();
-    Some(Kind::Replaced(Natural {
+    let whole = Natural {
         size,
         ratio,
         is_field: false,
-    }))
+    };
+    Some(Kind::Replaced(looked_at::sized(vm, n, whole)))
 }
 fn picture(vm: &mut Vm, n: NodeId) -> Kind {
     let p = page(vm);
@@ -424,11 +427,12 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
         Some((size, shaped)) => {
             let told = crate::image::told_sides(p, n);
             let [w, h] = size.map(|x| x as f32);
-            Kind::Replaced(Natural {
+            let whole = Natural {
                 size: [told[0].then_some(w), told[1].then_some(h)],
                 ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h),
                 is_field: false,
-            })
+            };
+            Kind::Replaced(looked_at::sized(vm, n, whole))
         }
         None => Kind::Replaced(Natural {
             size: [Some(0.0), Some(0.0)],

@@ -401,7 +401,7 @@ fn tidy(i: u16, text: String) -> String {
             Some((a, b)) if a == b => a.into(),
             _ => text,
         },
-        "clip-path" | "offset-path" | "shape-outside" => shape(name, &text),
+        "clip-path" | "offset-path" | "shape-outside" | "object-view-box" => shape(name, &text),
         "overflow-x" | "overflow-y" if text == "overlay" => "auto".into(),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             grid_line(text)

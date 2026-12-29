@@ -275,6 +275,7 @@ const LONG: &[Long] = longs! {
     "mix-blend-mode" "" "normal" "<blend> | plus-darker | plus-lighter";
     "object-fit" "" "fill" "fill | contain | cover | none | scale-down";
     "object-position" "" "50% 50%" "<position>";
+    "object-view-box" "" "none" "none | inset( <lp>{1,4} <corners>? ) | xywh( <lp>{2} <lp+>{2} <corners>? ) | rect( [ <lp> | auto ]{4} <corners>? )";
     "offset-anchor" "" "auto" "auto | <position>";
     "offset-distance" "" "0px" "<lp>";
     "offset-path" "" "none" "none | [ [ <ray> | <url> | path( <path-data> ) | <basic-shape> ] || <geometry-box> ]";

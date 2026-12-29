@@ -1187,6 +1187,33 @@ impl Painter<'_, '_> {
             // Its words, if it has failed, are a text of its own.
             return;
         };
+        let r = room.rect;
+        let (to, coarse) = self.placed(n, art.natural(), r);
+        self.keep_whole(r);
+        match &art {
+            Art::Pixels(s) => {
+                self.out()
+                    .repeated(address.as_str().into(), *s, to, room, [false; 2], coarse);
+            }
+            Art::Drawing { .. } => {
+                if let Some(svg) = art.drawing(to.size) {
+                    self.push(Item::Drawing {
+                        svg,
+                        to,
+                        shown: room,
+                    });
+                }
+            }
+        }
+    }
+    /// Where the whole of a picture lies, some of which may be outside of the
+    /// room for it, and whether its dots are to be seen.
+    fn placed(
+        &mut self,
+        n: NodeId,
+        (whole, shape): ([Option<f32>; 2], Option<f32>),
+        r: Rect,
+    ) -> (Rect, bool) {
         let k = (n, 0);
         let names = cascade::names(self.vm, k);
         let one = |vm: &mut kobo_js::Vm, p: P| match names.has(skin::id(p)) {
@@ -1199,8 +1226,14 @@ impl Painter<'_, '_> {
             &*one(self.vm, P::ImageRendering),
             "pixelated" | "crisp-edges"
         );
-        let (natural, ratio) = art.natural();
-        let r = room.rect;
+        let part = crate::boxes::looked_at::part(self.vm, n, whole);
+        let (natural, ratio) = match part {
+            Some([_, [w, h]]) => ([Some(w), Some(h)], Some(w / h)),
+            None => (whole, shape),
+        };
+        // The room for it is in dots that are enlarged already.
+        let zoom = cascade::base(self.vm, k).zoom as f32;
+        let natural = natural.map(|x| x.map(|x| x * zoom));
         let own = by_itself();
         let size = match &*fit {
             "contain" => boxes::fitted(&Fit::Contain, natural, ratio, r.size),
@@ -1229,22 +1262,17 @@ impl Painter<'_, '_> {
             at: std::array::from_fn(|i| r.at[i] + at[i].of(r.size[i] - size[i])),
             size,
         };
-        self.keep_whole(r);
-        match &art {
-            Art::Pixels(s) => {
-                self.out()
-                    .repeated(address.as_str().into(), *s, to, room, [false; 2], coarse);
-            }
-            Art::Drawing { .. } => {
-                if let Some(svg) = art.drawing(size) {
-                    self.push(Item::Drawing {
-                        svg,
-                        to,
-                        shown: room,
-                    });
+        let to = match (part, whole) {
+            (Some([from, long]), [Some(w), Some(h)]) => {
+                let by = [0, 1].map(|i| size[i] / long[i]);
+                Rect {
+                    at: [0, 1].map(|i| to.at[i] - from[i] * by[i]),
+                    size: [w * by[0], h * by[1]],
                 }
             }
-        }
+            _ => to,
+        };
+        (to, coarse)
     }
     /// What a script has drawn on a canvas.
     fn sketch(&mut self, n: NodeId, room: Shape) {
@@ -1252,15 +1280,12 @@ impl Painter<'_, '_> {
             return;
         };
         self.keep_whole(room.rect);
-        let k = (n, 0);
-        let coarse = cascade::names(self.vm, k).has(skin::id(P::ImageRendering))
-            && matches!(
-                &*get(self.vm, k, P::ImageRendering),
-                "pixelated" | "crisp-edges"
-            );
+        let [w, h] = crate::canvas::pixels::size(page(self.vm), n).map(|x| x as f32);
+        let shape = (w > 0.0 && h > 0.0).then(|| w / h);
+        let (to, coarse) = self.placed(n, ([Some(w), Some(h)], shape), room.rect);
         self.push(Item::Image {
             image,
-            to: room.rect,
+            to,
             shown: room,
             repeats: [false; 2],
             pixelated: coarse,

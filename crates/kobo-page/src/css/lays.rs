@@ -121,6 +121,7 @@ const MOVING: &[&str] = &[
     "min-height",
     "min-width",
     "mix-blend-mode",
+    "object-view-box",
     "offset-anchor",
     "offset-distance",
     "offset-path",

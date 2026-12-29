@@ -141,7 +141,10 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
             _ => t.into(),
         }
     };
-    if matches!(name, "clip-path" | "offset-path" | "shape-outside") {
+    if matches!(
+        name,
+        "clip-path" | "offset-path" | "shape-outside" | "object-view-box"
+    ) {
         let all = shapes::both(name, a, b, op)?;
         // Where neither says that it is in the middle, this one does not.
         let says = |t: &str| t.contains(" at ") || t.contains("(at ");
@@ -668,6 +671,24 @@ mod tests {
 
     fn mix(name: &str, a: &str, b: &str, t: f64) -> String {
         both(name, a, b, Op::Mix(t)).unwrap_or_else(|| "nothing".into())
+    }
+    #[test]
+    fn matrices_are_stretched_before_they_are_slanted() {
+        let of = |t| {
+            mix(
+                "transform",
+                "matrix(1, 0, 0, 7, 0, 0)",
+                "matrix(7, 0, 1, 1, 0, 0)",
+                t,
+            )
+        };
+        assert_eq!(of(0.5), "matrix(4, 0, 2, 4, 0, 0)");
+        assert_eq!(of(2.0), "matrix(13, 0, -10, -5, 0, 0)");
+        // All the way round is about no line at all.
+        let turned = mix("rotate", "1 2 3 360deg", "0 1 0 100deg", 0.25);
+        assert_eq!(turned, "0 1 0 25deg");
+        let part = mix("object-view-box", "inset(10px)", "inset(20px)", 0.5);
+        assert_eq!(part, "inset(15px)");
     }
     #[test]
     fn numbers_and_colors_have_others_between_them() {

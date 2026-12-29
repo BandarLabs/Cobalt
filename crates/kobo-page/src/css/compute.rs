@@ -631,7 +631,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     };
     let t = addresses(&t, from);
     let is_shape = match name {
-        "clip-path" | "offset-path" => true,
+        "clip-path" | "offset-path" | "object-view-box" => true,
         "shape-outside" => !crate::boxes::beside::is_picture(&t),
         _ => false,
     };
