@@ -57,6 +57,18 @@ final class Track {
         }
         return low
     }
+    /// Up to where there is something without a hole from this time on, and 0 if
+    /// there is nothing for it. The time is given, as asking the clock of the
+    /// system for every piece of a long film takes longer than the film has.
+    func end(from now: Int64) -> Int64 {
+        guard var at = all.firstIndex(where: { $0.end > now }), all[at].shown < now + 250_000_000 || all[max(at - 1, 0)].decoded <= now else { return 0 }
+        var end = all[at].end
+        while at + 1 < all.count, all[at + 1].decoded - all[at].decoded - all[at].lasts < 90_000_000 {
+            at += 1
+            end = max(end, all[at].end)
+        }
+        return end
+    }
     /// Takes in what a message has, and says where it is now.
     func put(_ m: Msg) -> Range<Int>? {
         guard m.fields.count == 6, m.fields[3].count % 32 == 0, size + m.fields[4].count < Self.most else { return nil }
@@ -199,6 +211,7 @@ final class StreamFilm: Film, InPieces {
         if place.lowerBound < l.next {
             // Something else was there for a time that is still to come.
             l.next += place.count
+            let now = self.now
             if l.all[place].contains(where: { $0.end > now }) { again(l) }
         }
         feed(l)
@@ -212,6 +225,8 @@ final class StreamFilm: Film, InPieces {
 
     // MARK: To the screen
 
+    /// Asks the clock of the system, which takes its time. Whoever goes through
+    /// a track asks once and not for every piece of it.
     private var now: Int64 { Int64(seconds * 1e9) }
     /// Begins once more with what a renderer has, from the picture that the
     /// one of now depends on.
@@ -303,15 +318,10 @@ final class StreamFilm: Film, InPieces {
         sounds(hasSound && clock.rate != 0 && volume > 0 && owner?.isMuted != true)
     }
     /// Up to where each track has something from now on.
-    private func end(of l: Lane) -> Int64 {
+    private func end(of l: Lane, from now: Int64) -> Int64 {
         if let end = l.end, end > now { return end }
-        guard var at = l.all.firstIndex(where: { $0.end > now }), l.all[at].shown < now + 250_000_000 || l.all[max(at - 1, 0)].decoded <= now else { return 0 }
-        var end = l.all[at].end
-        while at + 1 < l.all.count, l.all[at + 1].decoded - l.all[at].decoded - l.all[at].lasts < 90_000_000 {
-            at += 1
-            end = max(end, l.all[at].end)
-        }
-        l.end = end
+        let end = l.track.end(from: now)
+        if end > 0 { l.end = end }
         return end
     }
     /// Starts, stops and says so, as there is something to be shown or not.
@@ -331,7 +341,8 @@ final class StreamFilm: Film, InPieces {
             isWanted = false
             return fail()
         }
-        let ends = lanes.values.map(end)
+        let now = self.now
+        let ends = lanes.values.map { end(of: $0, from: now) }
         // Of a film that is whole one track may end before the other.
         let end = (isWhole ? ends.max() : ends.min()) ?? 0
         let left = Double(end - now) / 1e9
