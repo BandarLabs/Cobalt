@@ -9508,6 +9508,7 @@ const DRIVE_USAGE: &str = "usage: kobo drive [--address host:port] [--shots DIR]
                            \u{20}                 (--script PATH | --step 'tap Search' ...)\n\
                            steps: tap LABEL | tap-id ACTION | tap-at X,Y | type TEXT | shot NAME | expect TEXT\n\
                            \u{20}       expect-missing TEXT | wait-for TEXT | wait-for-id ACTION | clean | dump\n\
+                           \u{20}       page-until TEXT (turn forward up to 256 times)\n\
                            \u{20}       lifecycle foreground|background | scenario NAME | wait MS | wait-idle [MS]\n\
                            \u{20}       notice TITLE (an article arriving, as a companion announces one)\n\
                            \u{20}       keys TEXT | key NAME (a connected keyboard: key alt+tab, key escape)\n\
