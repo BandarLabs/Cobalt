@@ -211,6 +211,19 @@ impl Flow {
                 if p.fragments.is_empty() {
                     r = [0.0; 4];
                 }
+                // Where blocks stand in it, it goes from where its first line
+                // begins to where its last one ends.
+                if self.node(holder).parted && self.column_owner(holder).is_none() {
+                    let all = self.line_boxes(holder);
+                    if let (Some(a), Some(z)) = (all.first(), all.last()) {
+                        let back = Self::turned(&self.node(holder).look);
+                        for i in 0..2 {
+                            let (low, high) = if back[i] { (z, a) } else { (a, z) };
+                            r[i] = low[i];
+                            r[i + 2] = high[i] + high[i + 2];
+                        }
+                    }
+                }
                 // An inline interrupted by a block can have only its empty
                 // closing fragment. Its start is in the first fragment of
                 // the intervening block, possibly several columns earlier.

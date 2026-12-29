@@ -243,3 +243,16 @@ fn a_box_between_lines_of_two_ways_is_as_large_as_both_say() {
     assert_eq!(p.at(inner)[3], 30.0);
     assert_eq!(p.at(a), [0.0, 0.0, 30.0, 30.0]);
 }
+#[test]
+fn a_box_placed_in_words_with_a_block_among_them_goes_from_their_first_line_to_their_last() {
+    let mut p = Page::new(block());
+    p.text(p.root, "aa ");
+    let span = p.add(p.root, holds(along()));
+    p.text(span, "b");
+    p.add(span, sized(10.0, 20.0));
+    let mut style = placed(Tracks::default(), block());
+    style.inset = [Len::ZERO; 4];
+    let a = p.add(span, style);
+    p.text(span, "cccccc");
+    assert_eq!(p.at(a), [30.0, 0.0, 30.0, 40.0]);
+}
