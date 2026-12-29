@@ -183,6 +183,7 @@ const MOVING: &[&str] = &[
     "transform-style",
     "translate",
     "vertical-align",
+    "view-transition-name",
     "visibility",
     "widows",
     "white-space-collapse",

@@ -255,7 +255,7 @@ fn moving_in(vm: &mut Vm, k: Key) -> Vec<Name> {
         all.iter().map(|u| u.name.clone()).collect()
     });
     for name in named {
-        let Some(rule) = matching::frames(vm, k.0, &name) else {
+        let Some(rule) = matching::frames(vm, k, &name) else {
             continue;
         };
         let What::Keyframes { rules, .. } = &rule.what else {
@@ -436,7 +436,7 @@ pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc
         return None;
     }
     let (progress, _) = times(a).progress(0.0, false)?;
-    let rule = matching::frames(vm, k.0, &a.name)?;
+    let rule = matching::frames(vm, k, &a.name)?;
     let What::Keyframes { rules, .. } = &rule.what else {
         return None;
     };
@@ -482,7 +482,7 @@ pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc
 }
 /// The keyframes of the animation that is the `i`th an element names.
 pub(super) fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Step> {
-    let Some(rule) = matching::frames(vm, k.0, name) else {
+    let Some(rule) = matching::frames(vm, k, name) else {
         return Vec::new();
     };
     let What::Keyframes { rules, .. } = &rule.what else {

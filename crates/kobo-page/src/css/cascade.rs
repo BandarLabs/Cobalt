@@ -646,6 +646,15 @@ pub fn said_in(vm: &mut Vm, k: Key, name: &str) -> Vec<NodeId> {
     };
     super::matching::outward(vm, tree.unwrap_or(own))
 }
+/// The tree of the rule that has the last word on a longhand, as far as a rule
+/// of a tree has. It may be asked while rules are still being given out.
+pub(super) fn told_in(vm: &mut Vm, k: Key, name: &str) -> Option<NodeId> {
+    let names = same_side(vm, k, props::id(name));
+    match found(&group(vm, k).hits, &names).pop()?.source {
+        Source::Rule(run, _) => super::matching::tree_with(vm, k.0, &run),
+        _ => None,
+    }
+}
 /// Whether what a longhand is told from outside of all rules is not heard: it is
 /// said to be important, or something moves it.
 pub fn is_held(vm: &mut Vm, k: Key, name: &str) -> bool {

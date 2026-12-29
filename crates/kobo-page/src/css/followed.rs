@@ -216,7 +216,7 @@ fn frames_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Frame> {
     let ways = cascade::named(vm, k, "animation-timing-function");
     let ways = list(&ways);
     let usual = ways[i % ways.len()];
-    let Some(rule) = matching::frames(vm, k.0, name) else {
+    let Some(rule) = matching::frames(vm, k, name) else {
         return Vec::new();
     };
     let What::Keyframes { rules, .. } = &rule.what else {

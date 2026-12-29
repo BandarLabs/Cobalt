@@ -1084,6 +1084,8 @@ fn make(
             "opacity" => d.faint |= c.number(name) < 1.0,
             "mix-blend-mode" => d.faint |= &*c.text(name) != "normal",
             "isolation" => d.faint |= &*c.text(name) == "isolate",
+            // What passes on its own is painted as one.
+            "view-transition-name" => d.faint |= &*c.text(name) != "none",
             "backface-visibility" | "perspective-origin" => is_shaped = true,
             "transform-style" => {
                 is_shaped = true;

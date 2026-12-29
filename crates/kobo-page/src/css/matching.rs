@@ -760,9 +760,20 @@ fn for_now(vm: &mut Vm, n: NodeId, groups: &Groups) {
     s.kept_of(connected).insert(n, own);
     s.asked_early = true;
 }
-/// The keyframes of a name that an element can see: those of its own tree, of
-/// the one it holds and of those around it.
-pub fn frames(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<Rule>> {
+/// The keyframes of a name that an element can see: those of the tree in which
+/// it is told to move and of those around that. Where that is not known, those
+/// of its own tree, of the one it holds and of those around it.
+pub fn frames(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Rc<Rule>> {
+    let n = k.0;
+    if page(vm).dom.shadows {
+        if let Some(tree) = cascade::told_in(vm, k, "animation-name") {
+            let trees = outward(vm, tree);
+            return trees.into_iter().find_map(|tree| {
+                let runs = rules_of(vm, tree);
+                index::ruling(&runs, |r| r.frames.get(name))
+            });
+        }
+    }
     let shadow = page(vm).dom.element(n).and_then(|e| e.shadow);
     let mut trees: Vec<NodeId> = shadow.into_iter().collect();
     let own = page(vm).dom.root(n);

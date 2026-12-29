@@ -319,21 +319,26 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
     let Some(names) = cascade::plain(vm, k, name) else {
         return (Vec::new(), false);
     };
+    let mut is_from_above = false;
     let all = read(&names, |p| {
-        let own = cascade::plain(vm, k, p);
-        own.unwrap_or_else(|| props::long(p).initial.into())
+        cascade::plain(vm, k, p).unwrap_or_else(|| {
+            // It may be told to go by what is around it.
+            let given = cascade::given(vm, k, p);
+            is_from_above |= *given != *props::long(p).initial;
+            given
+        })
     });
     if all.is_empty() {
         return (Vec::new(), false);
     }
     note(vm, k);
     let mut out = Vec::new();
-    let mut is_own = false;
+    let mut is_own = is_from_above;
     for a in all {
         if followed::is_off(vm, k, &a.name) {
             continue;
         }
-        let Some(rule) = matching::frames(vm, k.0, &a.name) else {
+        let Some(rule) = matching::frames(vm, k, &a.name) else {
             continue;
         };
         let What::Keyframes { rules, .. } = &rule.what else {
@@ -348,7 +353,7 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
             }
             // One that goes with scrolling shows the most when it is in view.
             clearest(&frames)
-        } else if a.is_paused {
+        } else if a.is_paused || is_slow(&a) {
             if let Some(rule) = super::moving::held(vm, k, &a, &names) {
                 is_own = true;
                 out.push(rule);
@@ -365,7 +370,8 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
             let is = |v: Option<Rc<str>>, words: [&str; 2]| v.is_some_and(|v| words.contains(&&*v));
             let hides = is(cascade::plain(vm, k, opacity), ["0", "0%"])
                 || is(cascade::plain(vm, k, visibility), ["hidden", "collapse"]);
-            hides.then(|| clearest(&frames)).flatten()
+            let seen = hides.then(|| clearest(&frames)).flatten();
+            seen.or_else(|| is_one_look(&frames).then_some(100.0))
         };
         let Some(at) = at else { continue };
         for f in frames.iter() {
@@ -376,6 +382,24 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
     }
     // What lies between two keyframes goes by the size of its own letters.
     (out, !is_own)
+}
+/// Something that takes longer than this is not waited for: nobody would see the
+/// page as it is on the way, so that is what is painted and not the end.
+const SLOW: f64 = 60_000.0;
+/// Whether an animation has been under way from the start and will be for long.
+fn is_slow(a: &Animation) -> bool {
+    a.count.is_finite() && a.delay <= 0.0 && a.delay + a.length() > SLOW
+}
+/// Whether all keyframes, with one at each end, say the very same, so that
+/// what goes on for ever looks like that all the time.
+fn is_one_look(frames: &[Rc<Rule>]) -> bool {
+    let has = |at: f64| frames.iter().any(|f| keys(f).any(|k| k == at));
+    let bodies: Vec<_> = frames.iter().filter_map(|f| f.what.body()).collect();
+    let Some((first, rest)) = bodies.split_first() else {
+        return false;
+    };
+    let first = first.get();
+    has(0.0) && has(100.0) && rest.iter().all(|b| b.get().list == first.list)
 }
 fn keys(frame: &Rule) -> impl Iterator<Item = f64> {
     let all = match &frame.what {
@@ -1479,7 +1503,7 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
                 };
                 followed::retimed(vm, &u);
                 new.push(u);
-            } else if matching::frames(vm, k.0, &a.name).is_some() {
+            } else if matching::frames(vm, k, &a.name).is_some() {
                 if a.is_driven() {
                     drives.push((new.len(), None));
                 }
