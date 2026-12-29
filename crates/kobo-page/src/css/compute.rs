@@ -843,6 +843,24 @@ fn has_items(display: &str) -> bool {
     let all = ["flex", "grid", "grid-lanes"];
     all.contains(&display.strip_prefix("inline-").unwrap_or(display))
 }
+/// Whether a box lays out what is in it as a formula does.
+fn is_formula_part(vm: &mut Vm, k: Key, display: &str) -> bool {
+    let e = page(vm).dom.element(k.0);
+    let is_one = k.1 == 0 && e.is_some_and(|e| e.name.ns == ns!(mathml));
+    is_one && matches!(display, "math" | "inline math" | "block math")
+}
+/// Whether an element stands in a part of a formula.
+pub fn is_formula_item(vm: &mut Vm, k: Key) -> bool {
+    let mut up = above(vm, k);
+    while let Some(u) = up {
+        let d = given_word(vm, u, "display");
+        if &*d != "contents" {
+            return is_formula_part(vm, u, &d);
+        }
+        up = above(vm, u);
+    }
+    false
+}
 /// Boxes that float, are placed by hand or stand in a flexible box or a grid
 /// are blocks, and so is the outermost.
 fn display(vm: &mut Vm, k: Key, t: &str) -> String {
@@ -910,7 +928,8 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
             up = above(vm, u);
             continue;
         }
-        block = has_items(&d);
+        // What stands in a part of a formula is one of its items too.
+        block = has_items(&d) || is_formula_part(vm, u, &d);
         break;
     }
     if !block {

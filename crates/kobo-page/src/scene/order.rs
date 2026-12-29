@@ -687,7 +687,7 @@ impl Painter<'_, '_> {
         if let Some(s) = &drawn.sign {
             let font = self.d.look(id).font.clone();
             let at = [from[0] + s.at[0], from[1] + s.at[1]];
-            let what = (s.letter, s.upright, s.size);
+            let what = (s.letter, (s.upright, s.back), s.size);
             let runs = self.fonts.grown_runs(&font, what, at, skin.color);
             self.text_items(runs);
         }

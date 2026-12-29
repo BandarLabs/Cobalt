@@ -1151,7 +1151,9 @@ impl Painter<'_, '_> {
         if let Some(f) = self.texts.firsts.get(&holder) {
             return *f;
         }
+        // Parts of formulas are no blocks with lines.
         let n = self.element(holder);
+        let n = n.filter(|n| !crate::boxes::formulas::is_in(&crate::page::page(self.vm).dom, *n));
         let k = n.and_then(|n| cascade::styled_part(self.vm, n, "first-line"));
         let first = k.and_then(|k| {
             let behind = self.color_of(k, P::BackgroundColor);

@@ -374,7 +374,7 @@ impl Shelf {
         &mut self,
         font: &Font,
         sign: char,
-        upright: bool,
+        (upright, back): (bool, bool),
         size: f32,
     ) -> Option<(Grown, Vec<formula::Piece>, FaceId)> {
         let n = self.style(font);
@@ -386,12 +386,17 @@ impl Shelf {
         let own = style.candidates.iter().find(has);
         if let Some(c) = own.filter(|c| !self.is_of_formulas(c.file)) {
             let grown = |face: &ttf_parser::Face| {
-                said::has_signs(face).then(|| said::grown(face, sign, upright, size))
+                said::has_signs(face).then(|| {
+                    let turned = back.then(|| said::turned(face, sign)).flatten();
+                    let own = turned.or_else(|| face.glyph_index(sign))?;
+                    said::grown(face, own, upright, size)
+                })
             };
             if let Some(grown) = self.parsed(c, grown).flatten() {
                 return grown.map(|(g, all)| (g, all, c.face));
             }
         }
+        let sign = if back { formula::turned(sign) } else { sign };
         let (g, all) = formula::grown(sign, upright, size)?;
         Some((g, all, FaceId::default()))
     }
@@ -606,16 +611,17 @@ impl FontBook {
     }
 
     /// The shapes of a sign that is larger than the letters, from its first
-    /// corner; see [`Fonts::grown`].
+    /// corner; see [`Fonts::grown`]. The way it goes is whether it stands
+    /// upright, and whether its line goes from right to left.
     pub fn grown_runs(
         &self,
         font: &Font,
-        (sign, upright, size): (char, bool, f32),
+        (sign, way, size): (char, (bool, bool), f32),
         at: [f32; 2],
         color: Color,
     ) -> Vec<Run> {
         let mut shelf = self.shelf.borrow_mut();
-        let Some((_, pieces, own)) = shelf.grown(font, sign, upright, size / font.size) else {
+        let Some((_, pieces, own)) = shelf.grown(font, sign, way, size / font.size) else {
             return Vec::new();
         };
         let one = |p: formula::Piece| {
@@ -808,14 +814,22 @@ impl Fonts for FontBook {
         });
         sum
     }
-    fn grown(&self, font: &Font, sign: char, upright: bool, size: f32) -> Option<Grown> {
+    fn grown(
+        &self,
+        font: &Font,
+        sign: char,
+        upright: bool,
+        back: bool,
+        size: f32,
+    ) -> Option<Grown> {
         let mut shelf = self.shelf.borrow_mut();
-        let (g, ..) = shelf.grown(font, sign, upright, size / font.size)?;
+        let (g, ..) = shelf.grown(font, sign, (upright, back), size / font.size)?;
         Some(Grown {
             wide: g.wide * font.size,
             high: g.high * font.size,
             up: g.up * font.size,
             lean: g.lean * font.size,
+            tuck: g.tuck * font.size,
         })
     }
     fn formula(&self, font: &Font) -> Option<Shares> {

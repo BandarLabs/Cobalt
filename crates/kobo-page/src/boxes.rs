@@ -9,7 +9,7 @@ pub mod along;
 pub mod anchors;
 pub mod counters;
 pub mod emphasis;
-mod formulas;
+pub mod formulas;
 pub use formulas::{is_in as is_in_formula, leaning};
 pub mod glide;
 pub mod grid;
@@ -1035,6 +1035,7 @@ impl Work<'_> {
         }
         let id = root.and_then(|r| self.b.rec(r)).and_then(|r| r.id);
         let dot = 1.0 / page(self.vm).options.scale.max(0.1) as f32;
+        let fits = page(self.vm).options.fits_formulas;
         let quirks = page(self.vm).dom.document(doc).map(|d| d.quirks);
         let old = quirks.is_some_and(|q| q != kobo_dom::Quirks::No);
         if let Some(d) = self.b.docs.get_mut(&doc) {
@@ -1044,6 +1045,7 @@ impl Work<'_> {
             d.flow
                 .set_reaching(quirks == Some(kobo_dom::Quirks::Quirks));
             d.flow.set_dot(dot);
+            d.flow.set_fits_formulas(fits);
             d.flow.set_root(id);
         }
     }

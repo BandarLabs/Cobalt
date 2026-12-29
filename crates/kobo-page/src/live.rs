@@ -125,6 +125,9 @@ pub struct Options {
     /// [`crate::intersection::FARTHEST`] is not done, as some pages go on
     /// without end.
     pub ahead: u32,
+    /// Formulas that are wider than their room go on in the next line, or are
+    /// made smaller. Otherwise they go over the edge, as pages expect.
+    pub fits_formulas: bool,
 }
 impl Options {
     /// What the server said under this name, in small letters.
@@ -184,6 +187,7 @@ impl Default for Options {
             preloads: false,
             load_waits: None,
             ahead: 0,
+            fits_formulas: false,
         }
     }
 }

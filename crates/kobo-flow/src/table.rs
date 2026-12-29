@@ -286,7 +286,17 @@ impl Flow {
             }
         }
         let named: usize = g.tracks.iter().map(|t| t.1).sum();
-        g.columns = taken.len().max(named.min(MOST));
+        let mut used = taken.len();
+        let look = &self.node(id).look;
+        if !is_fixed(look, look.mode.line()) {
+            // Where no cell begins any more a wide one says that it goes on, but
+            // there is nothing it could go on beside.
+            used = g.cells.iter().map(|c| c.column + 1).max().unwrap_or(0);
+        }
+        g.columns = used.max(named.min(MOST));
+        for c in &mut g.cells {
+            c.columns = c.columns.min(g.columns - c.column);
+        }
         g.folds = [
             g.tracks.iter().any(|t| self.is_folded(t.0)),
             g.rows.iter().any(|r| self.is_folded(*r)),

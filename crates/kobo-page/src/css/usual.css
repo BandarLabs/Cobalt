@@ -115,7 +115,3 @@ mtr { display: table-row; font-size: math; }
 mtd { display: table-cell; font-size: math; text-align: center; padding: 0.5ex 0.4em; }
 annotation, annotation-xml { display: none; }
 mfenced { display: block math; font-size: math; }
-mfenced::before { content: "("; }
-mfenced::after { content: ")"; }
-mfenced[open]::before { content: attr(open); }
-mfenced[close]::after { content: attr(close); }

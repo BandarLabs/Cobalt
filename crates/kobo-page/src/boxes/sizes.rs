@@ -48,10 +48,14 @@ pub fn spans(p: &Page, n: NodeId) -> [u16; 2] {
         return [1, 1];
     };
     if e.name.ns == ns!(mathml) && &*e.name.local == "mtd" {
-        return [
-            count(p, n, "columnspan", 1, 1000) as u16,
-            count(p, n, "rowspan", 1, 1000) as u16,
-        ];
+        // No rows at all means all that are left of the group.
+        let rows = p.dom.attr(n, &LocalName::from("rowspan"));
+        let is_rest = rows.and_then(crate::number::integer) == Some(0.0);
+        let rows = match is_rest {
+            true => 1000,
+            false => count(p, n, "rowspan", 1, 1000) as u16,
+        };
+        return [count(p, n, "columnspan", 1, 1000) as u16, rows];
     }
     if e.name.ns != ns!(html) {
         return [1, 1];

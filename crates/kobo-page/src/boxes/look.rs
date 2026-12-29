@@ -722,6 +722,10 @@ fn make(
                     "inline-start" | "inline-end" => Float::Left,
                     _ => Float::None,
                 };
+                // What stands in a part of a formula is placed by that alone.
+                if s.float != Float::None && compute::is_formula_item(c.vm, k) {
+                    s.float = Float::None;
+                }
             }
             "clear" => {
                 let reversed = up.is_some_and(|u| u.look.mode.reversed);
