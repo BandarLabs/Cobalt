@@ -27,7 +27,7 @@ kobo-flow = { path = "../../crates/kobo-flow" }
 kobo-dom = { path = "../../crates/kobo-dom" }
 kobo-js = { path = "../../crates/kobo-js" }
 kobo-paint = { path = "../../crates/kobo-paint", features = ["drawings", "files", "compare"] }
-kobo-page = { path = "../../crates/kobo-page", features = ["offline", "rare-keys"] }
+kobo-page = { path = "../../crates/kobo-page", features = ["offline", "rare-keys", "sound"] }
 
 [lints.rust]
 unsafe_code = "forbid"

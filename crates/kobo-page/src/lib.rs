@@ -16,6 +16,8 @@ pub mod ask;
 #[cfg(test)]
 mod asked_tests;
 pub mod asker;
+#[cfg(feature = "sound")]
+pub mod audio;
 pub mod blob;
 pub mod boxes;
 pub mod budget;

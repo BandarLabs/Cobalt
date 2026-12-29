@@ -804,6 +804,11 @@ impl Vm {
     pub fn heap_bytes(&self) -> usize {
         self.heap.bytes
     }
+    /// How much the scripts may still take, for work of the host that can do
+    /// with less.
+    pub fn heap_left(&self) -> usize {
+        self.limits.heap.saturating_sub(self.heap.bytes)
+    }
     /// For long work of the host while a script waits for it: tells whether
     /// the script is to be ended. `None` when no script runs, or nothing could
     /// end it.

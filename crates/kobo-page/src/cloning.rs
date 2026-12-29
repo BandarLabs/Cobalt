@@ -568,6 +568,13 @@ fn read_rooted(vm: &mut Vm, m: &mut Message) -> Res<(Value, Vec<Value>)> {
                 let mut v = Value::NULL;
                 for c in CLONERS {
                     if let Some(x) = (c.unpack)(vm, p)? {
+                        // Errors are known everywhere, the others in windows and
+                        // workers.
+                        #[cfg(feature = "sound")]
+                        if crate::audio::is_here(vm) && !std::ptr::eq(*c, &crate::error::CLONER) {
+                            let why = "There are no such objects here.";
+                            return Err(crate::error::dom_error(vm, "DataCloneError", why));
+                        }
                         v = x;
                         break;
                     }

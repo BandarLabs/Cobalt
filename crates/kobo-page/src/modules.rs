@@ -64,6 +64,14 @@ enum Entry {
     Ready(ModuleId),
 }
 
+/// Which servers are to know who asks.
+#[cfg(feature = "sound")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Known {
+    None,
+    Own,
+    All,
+}
 /// Whose wish a graph is.
 #[derive(Clone, Copy)]
 pub enum For {
@@ -73,6 +81,9 @@ pub enum For {
     Import(Obj, Phase),
     /// A worker's: it runs this and nothing before it.
     Worker,
+    /// That of a scope which makes sound, by the number of its job.
+    #[cfg(feature = "sound")]
+    Worklet(u32, Known),
 }
 /// `None` when something could not be fetched, `Err` when something could not
 /// be read.
@@ -108,6 +119,9 @@ pub struct Modules {
     pub import_map: ImportMap,
     /// What the files under way should be, for those where somebody said so.
     sums: HashMap<Key, String>,
+    /// Said just before a module is asked for that a worklet wishes for.
+    #[cfg(feature = "sound")]
+    for_worklet: Option<Known>,
 }
 impl Part for Modules {
     fn per_window() -> bool {
@@ -260,6 +274,11 @@ fn root_of(vm: &mut Vm, g: u32) -> Vec<ModuleId> {
 fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
     let is_there = modules(vm).map.contains_key(&key);
     let of_worker = matches!(graph(vm, g).whose, For::Worker);
+    #[cfg(feature = "sound")]
+    let for_worklet = match graph(vm, g).whose {
+        For::Worklet(_, known) => Some(known),
+        _ => None,
+    };
     let allowed = is_there || may_import(vm, (&key.0, None), key.1, of_worker);
     match modules(vm).map.get(&key) {
         Some(&Entry::Ready(m)) => next.push(m),
@@ -267,12 +286,19 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
         Some(Entry::Fetching) => {
             graph(vm, g).waiting.insert(key);
         }
+        // To a worklet it is one that did not come.
+        #[cfg(feature = "sound")]
+        None if !allowed && for_worklet.is_some() => graph(vm, g).failed = true,
         None if !allowed => {
             let e = vm.type_error("The page's own rules do not allow this module");
             modules(vm).map.insert(key, Entry::Wrong(e.value()));
             graph(vm, g).wrong = true;
         }
         None => {
+            #[cfg(feature = "sound")]
+            {
+                modules(vm).for_worklet = for_worklet;
+            }
             ask_for(vm, &key, of_worker);
             graph(vm, g).waiting.insert(key);
         }
@@ -295,6 +321,13 @@ fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
     request.rank = Rank::Later;
     request.headers.push(("Accept".into(), "*/*".into()));
     request.across("");
+    #[cfg(feature = "sound")]
+    let for_worklet = modules(vm).for_worklet.take();
+    #[cfg(feature = "sound")]
+    if let Some(known) = for_worklet {
+        request.credentials = known != Known::None;
+        request.includes = known == Known::All;
+    }
     #[cfg(feature = "offline")]
     if crate::workers::is_service(vm) {
         // What it has had before is there without the network.
@@ -308,6 +341,8 @@ fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
         request.credentials = false;
     }
     request.dest = match key.1 {
+        #[cfg(feature = "sound")]
+        Type::JavaScript if for_worklet.is_some() => "audioworklet",
         Type::JavaScript => "script",
         Type::Css => "style",
         Type::Json => "json",
@@ -497,6 +532,11 @@ fn finish(vm: &mut Vm, touched: &[u32]) {
 /// Hands somebody what they wished for. `id` tells the wishes of imports apart.
 fn give(vm: &mut Vm, whose: For, id: u32, found: Found) {
     match whose {
+        #[cfg(feature = "sound")]
+        For::Worklet(job, _) => {
+            let found = found.map(|f| f.and_then(|m| link(vm, m)));
+            crate::audio::module_ready(vm, job, found);
+        }
         For::Script(_) | For::Worker => {
             let found = match found {
                 Some(Ok(m)) => Some(link(vm, m)),
