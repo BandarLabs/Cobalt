@@ -2,6 +2,7 @@
 //! descriptors of `@font-face`, and the properties that turn features of a
 //! font on.
 
+use crate::css::asking::Asking;
 use crate::css::compute;
 use crate::css::decl::{Block, Holds};
 use crate::css::rules::FONT_FACE;
@@ -132,19 +133,14 @@ pub fn is_tech(name: &str) -> bool {
 pub const HOW: char = '\0';
 /// The part of a `url()` after the address.
 fn how(cur: &mut Cur) -> String {
-    let mut out = String::new();
-    while !cur.done() {
-        let name = cur.function();
-        let Some(mut inner) = cur.enter() else {
-            cur.next();
-            continue;
-        };
-        if let (Some(name), Some(Token::Str(s) | Token::Ident(s))) = (name, inner.next()) {
-            out.push(HOW);
-            out.push_str(&format!("{name}={s}"));
-        }
-    }
-    out
+    let says = Asking::read(cur).unwrap_or_default();
+    let all = [
+        ("cross-origin", says.across.as_deref()),
+        ("integrity", says.integrity.as_deref()),
+        ("referrer-policy", says.policy),
+    ];
+    let said = |(name, says): &(&str, Option<&str>)| Some(format!("{HOW}{name}={}", (*says)?));
+    all.iter().filter_map(said).collect()
 }
 /// The places to look in, without those in formats nothing here can read.
 fn sources(t: &str, base: &str) -> Vec<Source> {

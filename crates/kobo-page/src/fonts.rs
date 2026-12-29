@@ -891,6 +891,11 @@ static FACES: Interface = Interface {
             }
             if !known(vm).added.contains(&v) {
                 known(vm).added.push(v);
+                // Text may ask for it before any script does.
+                let f = face(vm, v)?;
+                if !f.asked && !f.bad {
+                    known(vm).waiting.push(v);
+                }
                 changed(vm);
             }
             Ok(c.this)

@@ -4,6 +4,7 @@
 //! declarations of a rule when it first matches something or a script looks
 //! at it. Most of a page's sheets is never needed, and the reader is slow.
 
+use super::asking::Asking;
 use super::decl::{self, block_of, declaration, past_semicolon, Block, Holds};
 use super::fill::{self, Taken};
 use super::grammar::{self, escaped, is_wide};
@@ -650,7 +651,12 @@ impl Reader<'_> {
             },
             "supports" => {
                 let body = p.body?;
-                let text = decl::usual(&p.prelude);
+                // Only the name of a rule has a usual form of its own.
+                let text = decl::verbatim(src, &p.prelude);
+                let text = match text.contains("at-rule(") {
+                    true => decl::usual(&p.prelude),
+                    false => text.to_string(),
+                };
                 What::Supports {
                     holds: media::supports(
                         decl::verbatim(src, &p.prelude),
@@ -875,11 +881,16 @@ impl Reader<'_> {
                         continue;
                     };
                     let Some(b) = p.body else { continue };
-                    let found = features(&src[b.0..b.1]);
-                    match blocks.iter_mut().find(|b| b.0 == *name) {
-                        Some(b) => b.1.extend(found),
-                        None => blocks.push((name, found)),
-                    }
+                    let most = match at.as_str() {
+                        "styleset" => usize::MAX,
+                        "character-variant" => 2,
+                        _ => 1,
+                    };
+                    let i = blocks.iter().position(|b| b.0 == *name).unwrap_or_else(|| {
+                        blocks.push((name, Vec::new()));
+                        blocks.len() - 1
+                    });
+                    features(&src[b.0..b.1], most, &mut blocks[i].1);
                 }
                 What::FontFeatures {
                     family: RefCell::new(out.text()),
@@ -926,7 +937,7 @@ impl Reader<'_> {
             .cloned()
             .collect();
         let mut c = Cur::new(&toks);
-        let url = address(&mut c)?;
+        let (url, asking) = address(&mut c)?;
         let mut layer = None;
         if c.take_word("layer") {
             layer = Some(String::new());
@@ -965,6 +976,7 @@ impl Reader<'_> {
         };
         Some(What::Import {
             url,
+            asking: Box::new(asking),
             media: Rc::new(RefCell::new(list)),
             layer,
             supports,
@@ -1007,8 +1019,8 @@ fn string_of(s: &str) -> Option<String> {
         _ => None,
     }
 }
-/// A string or `url()`.
-fn address(c: &mut Cur) -> Option<String> {
+/// A string or `url()`, and how to ask for what is there.
+fn address(c: &mut Cur) -> Option<(String, Asking)> {
     let s = match c.peek()? {
         Token::Str(s) | Token::Url(s) => s.to_string(),
         Token::Function(f) if ["url", "src"].iter().any(|n| f.eq_ignore_ascii_case(n)) => {
@@ -1016,7 +1028,7 @@ fn address(c: &mut Cur) -> Option<String> {
             let Token::Str(s) = inner.next()? else {
                 return None;
             };
-            return Some(s.to_string());
+            return Some((s.to_string(), Asking::read(&mut inner)?));
         }
         _ => return None,
     };
@@ -1242,6 +1254,38 @@ pub fn single_in(
         return Err(Refused::Place);
     }
     r.rule(p, place).ok_or(Refused::Syntax)
+}
+/// Whether a rule with this name says something to us somewhere.
+pub fn is_at_rule(name: &str) -> bool {
+    const KNOWN: &[&str] = &[
+        "annotation",
+        "character-variant",
+        "container",
+        "counter-style",
+        "custom-media",
+        "font-face",
+        "font-feature-values",
+        "font-palette-values",
+        "function",
+        "import",
+        "keyframes",
+        "-webkit-keyframes",
+        "layer",
+        "media",
+        "namespace",
+        "ornaments",
+        "page",
+        "position-try",
+        "property",
+        "scope",
+        "starting-style",
+        "styleset",
+        "stylistic",
+        "supports",
+        "swash",
+        "view-transition",
+    ];
+    KNOWN.contains(&name)
 }
 /// Declarations alone, as may be put into a nested group.
 pub fn loose(text: &str, holds: Holds) -> Option<Rc<Rule>> {
@@ -1587,13 +1631,14 @@ impl Rule {
             What::Nested(b) => b.get().text(),
             What::Import {
                 url,
+                asking,
                 media,
                 layer,
                 supports,
                 scope,
                 ..
             } => {
-                out = format!("@import url({})", quoted(url));
+                out = format!("@import url({}{})", quoted(url), asking.text());
                 match layer.as_deref() {
                     Some("") => out += " layer",
                     Some(l) => out += &format!(" layer({l})"),
@@ -2022,6 +2067,64 @@ mod tests {
         assert_eq!(r, Some(Err(Refused::Place)));
     }
 
+    #[test]
+    fn an_address_may_say_how_its_file_is_asked_for() {
+        for (s, is) in [
+            (
+                "@import url('x' referrer-policy(no-referrer) Cross-Origin(anonymous)) screen;",
+                "@import url(\"x\" cross-origin(anonymous) referrer-policy(no-referrer)) screen;",
+            ),
+            (
+                "a{background-image:url('x' integrity('y'))}",
+                "a { background-image: url(\"x\" integrity(\"y\")); }",
+            ),
+        ] {
+            assert_eq!(shown(s), is);
+        }
+        for twice in [
+            "integrity('y') integrity('z')",
+            "cross-origin(some)",
+            "other(y)",
+        ] {
+            let s = format!("a{{background-image:url('x' {twice})}}");
+            assert_eq!(shown(&s), "a { }");
+        }
+    }
+    #[test]
+    fn a_name_for_letters_said_twice_keeps_its_place_and_has_the_last_numbers() {
+        let of = |s: &str| {
+            let sheet = sheet(s);
+            let rules = sheet.rules();
+            let What::FontFeatures { blocks, .. } = &rules[0].what else {
+                panic!("another rule");
+            };
+            format!("{:?}", blocks.borrow())
+        };
+        assert_eq!(
+            of(
+                "@font-feature-values a{@styleset{x:1 2;y:3} @swash{z:1;w:1 2}
+                @styleset{x:4} @character-variant{v:1 2;u:1 2 3}}"
+            ),
+            "[(\"styleset\", [(\"x\", [4]), (\"y\", [3])]), (\"swash\", [(\"z\", [1])]), \
+             (\"character-variant\", [(\"v\", [1, 2])])]"
+        );
+    }
+    #[test]
+    fn a_palette_has_colors_that_are_the_same_everywhere() {
+        let palette = |s: &str| shown(&format!("@font-palette-values --a{{{s}}}"));
+        assert_eq!(
+            palette("font-family:b;override-colors:0 red"),
+            "@font-palette-values --a { font-family: b; override-colors: 0 red; }"
+        );
+        for s in [
+            "font-family:serif",
+            "override-colors:0 currentcolor",
+            "override-colors:0 color-mix(in lch, red, canvas)",
+            "base-palette:sibling-index()",
+        ] {
+            assert_eq!(palette(s), "@font-palette-values --a { }", "{s}");
+        }
+    }
     #[test]
     fn a_nested_rule_knows_what_it_is_nested_in() {
         let s = sheet("a,b{@media all{c &{top:1px}}}");

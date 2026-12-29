@@ -617,7 +617,7 @@ const SHORT: &[Short] = shorts! {
     "flex" Flex, "flex-grow" "flex-shrink" "flex-basis";
     "flex-flow" By("<'flex-direction'> || <'flex-wrap'>"), "flex-direction" "flex-wrap";
     "font" Font,
-        "font-style" "font-variant-ligatures" "font-variant-caps" "font-variant-alternates" "font-variant-numeric" "font-variant-east-asian" "font-variant-position" "font-variant-emoji" "font-weight" "font-stretch" "font-size" "line-height" "font-family" "font-size-adjust" "font-kerning" "font-feature-settings" "font-language-override" "font-optical-sizing" "font-variation-settings" "font-palette";
+        "font-style" "font-variant-ligatures" "font-variant-caps" "font-variant-alternates" "font-variant-numeric" "font-variant-east-asian" "font-variant-position" "font-variant-emoji" "font-weight" "font-stretch" "font-size" "line-height" "font-family" "font-size-adjust" "font-kerning" "font-feature-settings" "font-language-override" "font-optical-sizing" "font-variation-settings";
     "font-synthesis" FontSynthesis, "font-synthesis-weight" "font-synthesis-style" "font-synthesis-small-caps" "font-synthesis-position";
     "font-variant" FontVariant, "font-variant-ligatures" "font-variant-caps" "font-variant-alternates" "font-variant-numeric" "font-variant-east-asian" "font-variant-position" "font-variant-emoji";
     "gap" Pair, "row-gap" "column-gap";

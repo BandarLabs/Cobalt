@@ -770,6 +770,40 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             _ => None,
         },
         "family" => family(cur),
+        // One that a rule can speak of, which is none that every page has.
+        "family-name" => {
+            let is_word = matches!(cur.peek()?, Token::Ident(_));
+            let name = family(cur)?;
+            let is_general = |g: &&str| g.eq_ignore_ascii_case(&name);
+            (!is_word || !GENERIC.iter().any(|g| is_general(g))).then_some(name)
+        }
+        // A color that is the same wherever it is used.
+        "fixed-color" => kind("color", cur).filter(|c| super::color::is_fixed(c)),
+        "zero-to-one" => kind("number", cur).filter(|t| {
+            let n = value::single(t);
+            n.is_none_or(|n| (0.0..=1.0).contains(&n.0))
+        }),
+        // Quotes only where the name would say something else without.
+        "frames-name" => match cur.peek()? {
+            Token::Str(s) => {
+                let is_plain = !is_wide(s)
+                    && !["none", "default"]
+                        .iter()
+                        .any(|w| s.eq_ignore_ascii_case(w));
+                let mut out = String::new();
+                match is_plain {
+                    true => write_ident(&mut out, s),
+                    false => write_string(&mut out, s),
+                }
+                cur.at += 1;
+                (!s.is_empty()).then_some(out)
+            }
+            _ => kind("name", cur),
+        },
+        "share" => kind("percent+", cur).filter(|t| {
+            let n = value::single(t);
+            n.is_none_or(|n| n.0 <= 100.0)
+        }),
         "any" => anything(cur),
         "display" => display(cur),
         "counter" => counter(cur),

@@ -498,7 +498,13 @@ fn fetch_imports(vm: &mut Vm, sheet: &Rc<Sheet>, g: &Rc<Group>) {
     }
 }
 fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
-    let What::Import { url, supports, .. } = &r.what else {
+    let What::Import {
+        url,
+        asking,
+        supports,
+        ..
+    } = &r.what
+    else {
         return;
     };
     if let Some(s) = supports {
@@ -523,7 +529,8 @@ fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
         let above = s.owner_rule.borrow().upgrade();
         at = above.and_then(|r| r.home());
     }
-    let mut request = request(&url, None);
+    let mut request = request(&url, asking.across.as_deref());
+    request.policy = asking.policy.unwrap_or("");
     request.told = sheet.href.as_ref().map_or("", |_| &*sheet.base).into();
     start(vm, g, Whose::Import(r), request);
 }

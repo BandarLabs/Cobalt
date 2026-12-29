@@ -1,6 +1,7 @@
 //! From the value a declaration gives to the one a script reads: lengths in
 //! pixels, colors as numbers, words that stand for others replaced.
 
+use super::asking::Asking;
 use super::cascade::{self, above, Base, Key};
 use super::color::{Around, Color};
 use super::grammar::{resolve_math, rewrite};
@@ -170,15 +171,20 @@ fn addresses(t: &str, base: &str) -> String {
         return t.into();
     }
     rewrite(t, |c| {
+        let mut asking = String::new();
         let s = match c.peek()? {
             Token::Url(s) => {
                 c.at += 1;
                 s.to_string()
             }
-            Token::Function(f) if f.eq_ignore_ascii_case("url") => match c.enter()?.next()? {
-                Token::Str(s) => s.to_string(),
-                _ => return None,
-            },
+            Token::Function(f) if f.eq_ignore_ascii_case("url") => {
+                let mut inner = c.enter()?;
+                let Token::Str(s) = inner.next()? else {
+                    return None;
+                };
+                asking = Asking::read(&mut inner)?.text();
+                s.to_string()
+            }
             _ => return None,
         };
         // One into the page itself stays as it is.
@@ -189,6 +195,7 @@ fn addresses(t: &str, base: &str) -> String {
         };
         let mut out = String::from("url(");
         write_string(&mut out, &full);
+        out.push_str(&asking);
         out.push(')');
         Some(out)
     })
