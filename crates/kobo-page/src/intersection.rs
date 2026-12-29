@@ -462,17 +462,14 @@ pub fn root_rect(p: &Page, root: Option<NodeId>) -> Rect {
     }
 }
 /// The part of a box that is left by what cuts it off: its sides, for one that
-/// scrolls or hides the rest, and its `clip-path`.
-fn clipped(vm: &mut Vm, n: NodeId, sides: Option<Rect>) -> Option<Rect> {
-    match crate::boxes::shapes::left_by_clip(vm, n) {
-        None => sides,
-        Some(left) => {
-            let left = left.unwrap_or_default();
-            Some(match sides {
-                Some(r) => r.shared(&left).unwrap_or_default(),
-                None => left,
-            })
-        }
+/// scrolls or hides the rest, and its `clip-path`. `None` if nothing does, and
+/// `None` in it if nothing is left.
+fn clipped(vm: &mut Vm, n: NodeId, sides: Option<Rect>) -> Option<Option<Rect>> {
+    match (crate::boxes::shapes::left_by_clip(vm, n), sides) {
+        (None, None) => None,
+        (None, Some(r)) => Some(Some(r)),
+        (Some(left), None) => Some(left),
+        (Some(left), Some(r)) => Some(left.and_then(|l| r.shared(&l))),
     }
 }
 /// How a target that is no box but a part of a drawing is seen: all of it, what
@@ -541,19 +538,17 @@ fn sight(vm: &mut Vm, o: &Options, n: NodeId) -> Sight {
     while at.is_none() || at != element {
         if let Some((clip, container)) = at.and_then(|c| layout::around(page(vm), c)) {
             let own = at.unwrap_or(n);
-            if let Some(sides) = clipped(vm, own, clip.map(|c| c.rect)) {
-                let shows = match clip.is_some_and(|c| c.scrolls) {
+            if let Some(left) = clipped(vm, own, clip.map(|c| c.rect)) {
+                let scrolls = clip.is_some_and(|c| c.scrolls);
+                let shows = left.map(|sides| match scrolls {
                     // Many pages scroll in a box as good as the window.
                     true if sides.height > view / 2.0 => {
                         lengthened(&grown(&sides, &scroll_margin), further)
                     }
                     true => grown(&sides, &scroll_margin),
-                    // What a script scrolls is cut off in the same way.
-                    false if clip.is_some_and(|c| c.rect != sides) => grown(&sides, &scroll_margin),
                     false => sides,
-                };
-                let is_empty = sides == Rect::default();
-                seen = seen.filter(|_| !is_empty).and_then(|r| r.shared(&shows));
+                });
+                seen = seen.zip(shows).and_then(|(r, shows)| r.shared(&shows));
             }
             at = container;
             continue;
