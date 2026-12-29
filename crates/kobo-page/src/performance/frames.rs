@@ -362,11 +362,11 @@ fn tell(vm: &mut Vm, f: Frames) {
     }
 }
 fn tell_here(vm: &mut Vm, f: &Frames, start: f64, end: f64, over: f64) {
+    let me = vm.realm();
     let p = page(vm);
     if end <= p.part::<super::Timeline>().zero {
         return;
     }
-    let me = p.realm;
     let own = |p: &Page, at: f64| if at > 0.0 { super::own(p, at) } else { 0.0 };
     let (from, to) = (super::own(p, start), super::own(p, end));
     let times = [
@@ -482,12 +482,11 @@ fn plain(vm: &mut Vm, c: &Call, i: &'static Interface) -> Res<Value> {
     let list = entry_of(vm, c.this)?.more.last().copied();
     let list = list.unwrap_or(Value::NULL);
     let to_json = vm.intern("toJSON");
-    conv::each(vm, list, |vm, v| {
+    for v in conv::sequence(vm, list)? {
         let f = vm.get_v(v, to_json)?;
         let v = vm.call(f, v, &[])?;
         scripts.push(vm.root(v));
-        Ok(())
-    })?;
+    }
     let list = vm.new_array(scripts);
     let key = vm.intern("scripts");
     vm.create_data(o, key, list.into())?;
