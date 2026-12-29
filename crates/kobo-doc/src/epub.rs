@@ -1830,6 +1830,18 @@ fn for_each_element(xml: &str, mut visit: impl FnMut(&str, &str, bool, &str)) {
         }
         let name = element_name(inside);
         visit(&name, inside, inside.starts_with('/'), before);
+        // XML exports often protect an entire SVG stylesheet with
+        // CDATA. Pass it as text, without treating its contents as tags.
+        if name == "style" && !inside.starts_with('/') && !inside.ends_with('/') {
+            if let Some(data) = rest.trim_start().strip_prefix("<![CDATA[") {
+                if let Some((css, tail)) = data.split_once("]]>") {
+                    if let Some(after) = tail.trim_start().strip_prefix("</style>") {
+                        visit("style", "/style", true, css);
+                        rest = after;
+                    }
+                }
+            }
+        }
         // A tag that closes itself both opens and closes. Without this, the
         // text after `<title/>` would be read as the title's content.
         if inside.ends_with('/') && !inside.starts_with('/') {
@@ -2641,13 +2653,14 @@ mod tests {
             ("META-INF/container.xml",CONTAINER_XML.as_bytes()),("OEBPS/book.opf",package.as_bytes()),
             ("OEBPS/art.jpg",&[255,216,255,217]),
             ("OEBPS/fallback.xhtml",b"<p>Fallback</p>"),
-            ("OEBPS/art/page.svg",br#"<svg viewBox="0 0 80 80"><style>.label {font-size:20px}</style><defs><filter id="blur"><feGaussianBlur/></filter></defs><image href="../art.jpg"/><text class="label">Plate</text></svg>"#),
+            ("OEBPS/art/page.svg",br#"<svg viewBox="0 0 80 80"><style>.label {font-size:20px}</style><style type="text/css"><![CDATA[.label {letter-spacing:2px}]]></style><defs><filter id="blur"><feGaussianBlur/></filter></defs><image href="../art.jpg"/><text class="label">Plate</text></svg>"#),
         ]);
         let doc = parse(&bytes).unwrap();
         assert_eq!(doc.images["epub-fixed:0"], [255, 216, 255, 217]);
         let svg = std::str::from_utf8(&doc.images["epub-fixed:1"]).unwrap();
         assert!(svg.contains("data:image/jpeg;base64,"));
         assert!(svg.contains("font-size:20px"));
+        assert!(svg.contains("letter-spacing:2px"));
         assert!(!svg.contains("<style") && !svg.contains("<filter"));
     }
 

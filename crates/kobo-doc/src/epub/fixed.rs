@@ -515,6 +515,7 @@ fn native_svg(
                         | "stroke"
                         | "stroke-width"
                         | "font-size"
+                        | "font-family"
                         | "font-weight"
                         | "font-style"
                         | "letter-spacing"

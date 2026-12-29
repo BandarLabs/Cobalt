@@ -1877,7 +1877,10 @@ impl BookView {
         #[cfg(not(feature = "raster"))]
         self.diagrams.clear();
         if let Some((name, mut reduction)) = self.reducing.take() {
-            match reduction.advance(context.panel_shows_colour()) {
+            match reduction.advance(
+                context.panel_shows_colour(),
+                self.reader.as_ref().map(Reader::document),
+            ) {
                 Ok(None) => self.reducing = Some((name, reduction)),
                 Ok(Some(picture)) => self.dithering = Some((name, picture)),
                 Err(()) => {
@@ -3202,7 +3205,7 @@ mod tests {
         );
         assert_eq!(view.reserved.len(), super::MAX_PICTURES + 1);
         let key = format!("{}{}", super::FIXED_PREFIX, super::MAX_PICTURES);
-        let pixels = super::vectors::draw(&view.sources[&key], (200, 100))
+        let pixels = super::vectors::draw_with_fonts(&view.sources[&key], (200, 100), None)
             .unwrap()
             .into_grey();
         assert!(pixels[20 * 200 + 20] < 20);

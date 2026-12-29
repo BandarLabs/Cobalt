@@ -234,6 +234,9 @@ pub(crate) fn parse_styled(
             state.close(&name);
         } else {
             state.open(&name, inside);
+            if name == "span" {
+                state.image_replacement(inside, rest);
+            }
             if name == "div" && has_class(inside, &["ltx_listingline"]) {
                 state.block_style.first_line_indent_em = step_indent(rest);
             }
@@ -977,6 +980,15 @@ impl State {
     /// its column, and a footnote or a link's words are matched against the
     /// text again later, so in those it is the space it always was.
     fn end_line(&mut self) {
+        // An illustration credit before a heading is sometimes enclosed
+        // in the heading itself. Keep its anchor and its quieter type.
+        if self.caption && self.heading.is_some() && !self.text.trim().is_empty() {
+            let heading = self.heading.take();
+            self.flush();
+            self.heading = heading;
+            self.block_style.page_break_before = false;
+            return;
+        }
         let one_line = self.heading.is_some()
             || self.titling
             || self.note.is_some()
@@ -1058,15 +1070,30 @@ impl State {
         if attribute(tag, "hidden").is_some() {
             return true;
         }
-        if !self.stylesheet.has_display && !tag.contains("display") {
+        if !self.stylesheet.may_hide && !tag.contains("display") && !tag.contains("position") {
             return false;
         }
         let css = self.stylesheet.cascade(name, tag, &self.block_stack);
-        let hidden = declarations(Some(&css))
-            .filter(|(prop, _)| prop.eq_ignore_ascii_case("display"))
-            .last()
-            .is_some_and(|(_, v)| v.eq_ignore_ascii_case("none"));
-        hidden
+        // Some illustrated title pages also contain a transcription
+        // positioned far outside the page for assistive technology. A
+        // small negative margin or an ordinary positioned box stays visible.
+        let (mut hidden, mut absolute, mut off_page) = (false, false, false);
+        for (property, value) in declarations(Some(&css)) {
+            match property.to_ascii_lowercase().as_str() {
+                "display" => hidden = value.eq_ignore_ascii_case("none"),
+                "position" => absolute = value.eq_ignore_ascii_case("absolute"),
+                "left" => {
+                    off_page = [("em", -100.), ("px", -2000.)].iter().any(|(unit, limit)| {
+                        value
+                            .strip_suffix(unit)
+                            .and_then(|n| n.parse::<f32>().ok())
+                            .is_some_and(|n| n <= *limit)
+                    });
+                }
+                _ => {}
+            }
+        }
+        hidden || (absolute && off_page)
     }
 
     fn enter_block(&mut self, name: &str, inside: &str, css: &str) {
@@ -1132,6 +1159,25 @@ impl State {
             after: separate || style.page_break_after,
             parent: std::mem::replace(&mut self.block_style, style),
         });
+    }
+
+    fn image_replacement(&mut self, inside: &str, rest: &str) {
+        // A no-images conversion can replace either an entire plate or
+        // just the decorated first letter of a paragraph with a span.
+        if self.pre == 0
+            && self.text.trim().is_empty()
+            && self.heading.is_none()
+            && attribute(inside, "id").is_some_and(|id| id.starts_with("img_images_"))
+        {
+            let mut chars = rest.chars();
+            if chars.next().is_some_and(char::is_alphabetic)
+                && chars.as_str().starts_with("</span>")
+            {
+                self.block_style.initial_lines = self.block_style.initial_lines.max(2);
+            } else {
+                self.caption = true;
+            }
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1267,6 +1313,12 @@ impl State {
             // LaTeXML nests each contributor and their contact details
             // inside a run of spans. Give each a real block boundary.
             if name == "span" && self.note.is_none() {
+                if self.heading.is_some()
+                    && self.text.trim().is_empty()
+                    && has_class(inside, &["caption"])
+                {
+                    self.caption = true;
+                }
                 if has_class(inside, &["ltx_contact"]) {
                     self.flush();
                     self.caption = true;
@@ -1277,16 +1329,6 @@ impl State {
                         self.synthetic(" · ");
                     }
                 }
-            }
-            // In a no-images EPUB the converter puts the original caption
-            // in a span in place of the illustration. Keep these words in
-            // the book, at the same size as a caption under a real plate.
-            if name == "span"
-                && self.text.trim().is_empty()
-                && self.heading.is_none()
-                && attribute(inside, "id").is_some_and(|id| id.starts_with("img_images_"))
-            {
-                self.caption = true;
             }
             self.inline_stack.push((name.to_owned(), self.inline));
             match name {
@@ -2380,7 +2422,7 @@ impl BookStyles {
 
 #[derive(Clone, Debug, Default)]
 struct StyleSheet {
-    has_display: bool,
+    may_hide: bool,
     rules: Vec<CssRule>,
     /// Where in `rules` to look for an element: every rule is under the first
     /// class its selector names, or else its id, or else its tag, so an
@@ -2489,7 +2531,9 @@ impl StyleSheet {
         let mut rules = Vec::new();
         collect_rules(&strip_css_comments(css), 0, &mut rules);
         let mut sheet = Self {
-            has_display: rules.iter().any(|r| r.declarations.contains("display")),
+            may_hide: rules
+                .iter()
+                .any(|r| r.declarations.contains("display") || r.declarations.contains("position")),
             rules,
             ..Self::default()
         };
@@ -4121,6 +4165,36 @@ mod tests {
         assert_eq!(
             document.blocks,
             vec![Block::Paragraph("Before after.".to_owned())]
+        );
+    }
+
+    #[test]
+    fn converted_initials_do_not_turn_prose_into_a_caption() {
+        let doc = parse(
+            r#"<h2><span class="caption">At sea</span><br/>Chapter IV</h2>
+            <p><span id="img_images_a.png">T</span>he wind rose.</p>
+            <p><span id="img_images_b.jpg">The shore</span></p>"#,
+        );
+        assert!(matches!(&doc.blocks[0], Block::Caption(t) if t == "At sea"));
+        assert!(matches!(&doc.blocks[1], Block::Heading {text,..} if text == "Chapter IV"));
+        assert!(matches!(&doc.blocks[2], Block::Paragraph(t) if t == "The wind rose."));
+        assert_eq!(doc.rich[&2].style.initial_lines, 2);
+        assert!(matches!(&doc.blocks[3], Block::Caption(t) if t == "The shore"));
+    }
+
+    #[test]
+    fn an_off_page_transcription_does_not_duplicate_title_art() {
+        let styles = super::BookStyles::complete(
+            r#"section[epub|type~="titlepage"] h1 {position:absolute;left:-999em}"#,
+        );
+        let (doc, _) = super::parse_styled(
+            r#"<section epub:type="titlepage"><h1>Voyage</h1><img src="title.svg" alt="Voyage"/>
+            <p style="position:absolute;left:-1em">Credit</p><p style="left:-999em">After</p></section>"#,
+            &styles,
+            super::Allowance::whole(),
+        );
+        assert!(
+            matches!(doc.blocks.as_slice(), [Block::Picture{..}, Block::Paragraph(a), Block::Paragraph(b)] if a == "Credit" && b == "After")
         );
     }
 

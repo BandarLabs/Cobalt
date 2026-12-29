@@ -1470,6 +1470,7 @@ dependencies = [
  "jpeg-decoder",
  "kobo-comic",
  "kobo-doc",
+ "kobo-faces",
  "kobo-html",
  "kobo-image",
  "kobo-json",
