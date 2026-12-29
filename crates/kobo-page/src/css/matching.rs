@@ -711,12 +711,25 @@ fn hints(vm: &mut Vm, n: NodeId) -> Option<SharedBlock> {
 }
 /// Makes groups of what was found.
 fn sorted(vm: &mut Vm, mut all: Vec<(u16, Hit)>) -> Groups {
-    all.sort_by_cached_key(|(which, h)| (*which, h.order()));
+    let key = |x: &(u16, Hit)| (x.0, x.1.order());
+    // A short stable sort needs no scratch allocation. On long lists it
+    // pays to read the sheet position only once per hit.
+    if all.len() <= 20 {
+        all.sort_by_key(key);
+    } else if !all.is_sorted_by_key(key) {
+        all.sort_by_cached_key(key);
+    }
     // A class that is written twice finds its rules twice.
     all.dedup_by(|a, b| a.0 == b.0 && a.1.source.is(&b.1.source) && a.1.depth == b.1.depth);
     let shared = &mut styles(vm).shared;
     let mut out: Vec<(u16, Rc<Group>)> = Vec::new();
-    let mut hits: Vec<Hit> = Vec::new();
+    // Without pseudo-elements all hits go into the same group.
+    let count = if all.last().is_some_and(|x| x.0 == 0) {
+        all.len()
+    } else {
+        0
+    };
+    let mut hits = Vec::with_capacity(count);
     let mut of = 0;
     for (which, h) in all {
         if which != of {
@@ -1497,8 +1510,7 @@ impl<'a> Catch<'a> {
             let turned: Vec<NodeId> = all.into_iter().flatten().filter_map(turned).collect();
             turned.into_iter().for_each(|n| self.suspect(n));
         }
-        self.gather_questions(&wanted);
-        self.ask_again();
+        self.ask_again(&wanted);
         if self.patience == 0 {
             styles(self.vm).asks.clear();
             self.suspect_all();
@@ -1782,7 +1794,11 @@ impl<'a> Catch<'a> {
         // was asked some thousand, so most are passed over by one bit.
         let bit = |q: usize| 1u64 << ((q as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58);
         let mut bits = 0;
-        let mut open: QuickMap<usize, Option<kobo_dom::select::State>> = QuickMap::default();
+        // Fixed questions such as :checked have small even numbers. A
+        // slot holds None when closed, Some(None) to ask every element,
+        // or Some(Some(state)) to ask only elements that can be in it.
+        let mut fixed = [None; FIXED / 2];
+        let mut open = QuickMap::default();
         for (id, q) in known.iter() {
             let again = match q.about {
                 About::State => w.state && !is_still(&q.part),
@@ -1798,10 +1814,14 @@ impl<'a> Catch<'a> {
                     _ => None,
                 };
                 bits |= bit(*id);
-                open.insert(*id, state);
+                if *id < FIXED {
+                    fixed[*id / 2] = Some(state);
+                } else {
+                    open.insert(*id, state);
+                }
             }
         }
-        if open.is_empty() {
+        if bits == 0 {
             return;
         }
         let p = page(self.vm);
@@ -1814,7 +1834,12 @@ impl<'a> Catch<'a> {
                 if bits & bit(id) == 0 {
                     continue;
                 }
-                let Some(state) = open.get(&id) else { continue };
+                let state = if id < FIXED {
+                    fixed[id / 2]
+                } else {
+                    open.get(&id).copied()
+                };
+                let Some(state) = state else { continue };
                 if state.is_none_or(|s| crate::select::can_be(&p.dom, *n, s)) {
                     self.ask.push((*n, *c >> 1));
                 }
@@ -1823,11 +1848,18 @@ impl<'a> Catch<'a> {
     }
     /// Asks again, and tells those whom an answer matters to that is another
     /// one now.
-    fn ask_again(&mut self) {
+    fn ask_again(&mut self, wanted: &Wanted) {
+        // Gathering visits each element once and reads its remembered
+        // questions together. Only earlier work (including an interrupted
+        // pass) can overlap that batch.
+        let mixed = !self.ask.is_empty();
+        self.gather_questions(wanted);
         let known = self.questions();
         let mut ask = std::mem::take(&mut self.ask);
-        ask.sort_unstable_by_key(|a| (a.0.raw(), a.1));
-        ask.dedup();
+        if mixed {
+            ask.sort_unstable_by_key(|a| (a.0.raw(), a.1));
+            ask.dedup();
+        }
         let mut turned = Vec::new();
         let over = self.over.clone().filter(|_| !self.cut);
         let mut left = if self.cut { 0 } else { ask.len() };
@@ -1860,7 +1892,8 @@ impl<'a> Catch<'a> {
                 };
                 // Scripts put things in all the time, and a page that asks its
                 // root for something is not to be gone through each time.
-                let new = match (&what.part, s.asks.known(n, q)) {
+                let previous = s.asks.known(n, q);
+                let new = match (&what.part, previous) {
                     (Piece::Has(l), Some(old)) if few && q & 1 == 0 && what.by_names => {
                         Some((l, old))
                     }
@@ -1871,7 +1904,7 @@ impl<'a> Catch<'a> {
                     Some((l, false)) => m.has_among(l, n, self.dropped.iter().copied()),
                     _ => m.ask(&what.part, n, q & 1 == 1),
                 };
-                if s.asks.known(n, q) == Some(!now) {
+                if previous == Some(!now) {
                     if let Some(list) = s.asks.0.borrow_mut().get_mut(&n) {
                         let mut same = list.iter_mut().filter(|c| **c >> 1 == q);
                         same.by_ref().for_each(|c| *c ^= 1);
@@ -2276,6 +2309,43 @@ mod tests {
                 _ => "4",
             },
         );
+    }
+
+    #[test]
+    fn state_and_structural_selectors_stay_current_across_batches() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  section { margin-left: 1px }
+                  section:has(input:checked) { margin-left: 2px }
+                  input + b { padding-left: 3px }
+                  input:checked + b { padding-left: 4px }
+                  input:disabled + b { padding-left: 5px }
+                  input + b:nth-child(3) { padding-left: 6px }
+                </style>
+                <section><input type=checkbox><b></b></section>`;
+                var box = document.querySelector('section'), input = box.firstChild;
+                function see() {
+                    return getComputedStyle(box).marginLeft + ',' +
+                        getComputedStyle(box.lastChild).paddingLeft;
+                }"#,
+        );
+        for (change, expected) in [
+            ("", "1px,3px"),
+            ("input.checked = true", "2px,4px"),
+            ("input.disabled = true", "2px,5px"),
+            (
+                "input.checked = false; box.prepend(document.createElement('i'))",
+                "1px,6px",
+            ),
+            ("box.firstChild.remove(); input.disabled = false", "1px,3px"),
+        ] {
+            assert_eq!(
+                p.eval(&format!("{change}; see()")).as_deref(),
+                Ok(expected),
+                "{change}"
+            );
+        }
     }
 
     #[test]
