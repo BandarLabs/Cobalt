@@ -145,6 +145,14 @@ const LONG: &[Long] = longs! {
     "container-type" "" "normal" "normal | [ [ size | inline-size ] || scroll-state ]";
     "content" "c" "normal" "normal | none | [ <content-item>+ [ / [ <string> | <counter> | attr( <any> ) ]+ ]? ]";
     "content-visibility" "" "visible" "visible | auto | hidden";
+    "corner-bottom-left-shape" "" "round" "<corner-shape>";
+    "corner-bottom-right-shape" "" "round" "<corner-shape>";
+    "corner-end-end-shape" "" "round" "<corner-shape>";
+    "corner-end-start-shape" "" "round" "<corner-shape>";
+    "corner-start-end-shape" "" "round" "<corner-shape>";
+    "corner-start-start-shape" "" "round" "<corner-shape>";
+    "corner-top-left-shape" "" "round" "<corner-shape>";
+    "corner-top-right-shape" "" "round" "<corner-shape>";
     "counter-increment" "" "none" "none | [ <name> <integer>? ]+";
     "counter-reset" "" "none" "none | [ [ <name> | reversed( <name> ) ] <integer>? ]+";
     "counter-set" "" "none" "none | [ <name> <integer>? ]+";
@@ -614,6 +622,15 @@ const SHORT: &[Short] = shorts! {
     "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count" "column-height";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";
     "container" By("<'container-name'> [ / <'container-type'> ]?"), "container-name" "container-type";
+    "corner-shape" Sides, "corner-top-left-shape" "corner-top-right-shape" "corner-bottom-right-shape" "corner-bottom-left-shape";
+    "corner-top-shape" Pair, "corner-top-left-shape" "corner-top-right-shape";
+    "corner-right-shape" Pair, "corner-top-right-shape" "corner-bottom-right-shape";
+    "corner-bottom-shape" Pair, "corner-bottom-left-shape" "corner-bottom-right-shape";
+    "corner-left-shape" Pair, "corner-top-left-shape" "corner-bottom-left-shape";
+    "corner-block-start-shape" Pair, "corner-start-start-shape" "corner-start-end-shape";
+    "corner-block-end-shape" Pair, "corner-end-start-shape" "corner-end-end-shape";
+    "corner-inline-start-shape" Pair, "corner-start-start-shape" "corner-end-start-shape";
+    "corner-inline-end-shape" Pair, "corner-start-end-shape" "corner-end-end-shape";
     "flex" Flex, "flex-grow" "flex-shrink" "flex-basis";
     "flex-flow" By("<'flex-direction'> || <'flex-wrap'>"), "flex-direction" "flex-wrap";
     "font" Font,
@@ -890,15 +907,18 @@ fn group_of(name: &'static str) -> Option<Group> {
         ("bottom", Side::Bottom),
         ("left", Side::Left),
     ];
-    if name.ends_with("-radius") {
-        let side = match &name["border-".len()..name.len() - "-radius".len()] {
+    let corner = |begin: &str, end: &str| name.strip_prefix(begin)?.strip_suffix(end);
+    let round = corner("border-", "-radius").map(|c| ("radius", c));
+    let bent = || corner("corner-", "-shape").map(|c| ("corner-shape", c));
+    if let Some((of, corner)) = round.or_else(bent) {
+        let side = match corner {
             "top-left" => Side::Corner(0),
             "top-right" => Side::Corner(1),
             "bottom-right" => Side::Corner(2),
             "bottom-left" => Side::Corner(3),
             s => Side::LogicalCorner(s.starts_with("end"), s.ends_with("end")),
         };
-        return some("radius", side);
+        return some(of, side);
     }
     for (prefix, group) in [
         ("scroll-margin-", "scroll-margin"),

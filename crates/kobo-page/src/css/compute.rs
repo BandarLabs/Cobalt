@@ -377,6 +377,9 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             };
         }
         "word-spacing" if t == "normal" => return "0px".into(),
+        _ if name.starts_with("corner-") => {
+            return format!("superellipse({})", number(super::grammar::bend(t)));
+        }
         // As long as time tells how far it is, that is as good as nothing.
         "animation-duration" if t.contains("auto") => {
             if &*sibling(vm, k, "animation-timeline") == "auto" {

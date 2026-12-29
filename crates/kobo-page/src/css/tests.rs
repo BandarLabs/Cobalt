@@ -894,3 +894,38 @@ fn what_is_cut_off_a_drawing_is_not_there_to_be_touched() {
         .map(at => document.elementFromPoint(...at).id || 'none').join()";
     all_say(page, &[(look, "none,t,u,none")]);
 }
+#[test]
+fn a_corner_may_be_bent_in_another_way_than_round() {
+    let page = "<style>#t { width: 100px; height: 100px; border-radius: 40px;
+            corner-shape: bevel round squircle superellipse(-infinity) }
+            body { margin: 0 }</style><div id=t></div>";
+    let hit = |x: u32, y: u32| format!("document.elementFromPoint({x}, {y}) == t");
+    all_say(
+        page,
+        &[
+            (
+                "cs.cornerShape",
+                "superellipse(0) superellipse(1) superellipse(2) superellipse(-infinity)",
+            ),
+            ("t.style.cornerShape = 'scoop round scoop round'; t.style.cornerShape", "scoop round"),
+            (
+                "t.style.cornerShape = ''; t.style.cornerInlineStartShape = 'notch';
+                 [cs.cornerTopLeftShape, cs.cornerLeftShape].join()",
+                "superellipse(-infinity),superellipse(-infinity)",
+            ),
+            (
+                "const a = t.animate([{cornerTopRightShape: 'round'}, {cornerTopRightShape: 'bevel'}], 10);
+                 a.pause(); a.currentTime = 6; cs.cornerTopRightShape.slice(0, 17)",
+                "superellipse(0.36",
+            ),
+            // The straight one, the round one, the fuller one and the hole.
+            (&hit(18, 18), "false"),
+            (&hit(22, 22), "true"),
+            (&hit(87, 13), "true"),
+            (&hit(90, 10), "false"),
+            (&hit(92, 92), "true"),
+            (&hit(35, 65), "false"),
+            (&hit(45, 65), "true"),
+        ],
+    );
+}

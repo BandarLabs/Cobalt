@@ -958,6 +958,7 @@ impl<const N: usize> Job<'_, N> {
         let round = Round {
             area,
             radii: edge.radii,
+            bends: edge.bends,
         }
         .fitting();
         let ink: Ink<N> = s.color.into();
@@ -1010,6 +1011,7 @@ impl<const N: usize> Job<'_, N> {
             )
             .moved(whole(dx.round()), whole(dy.round())),
             radii: edge.radii,
+            bends: edge.bends,
         }
         .fitting();
         let ink: Ink<N> = s.color.into();

@@ -99,6 +99,10 @@ const NAMED: &[(&str, &str)] = &[
         "line-style",
         "none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset",
     ),
+    (
+        "corner-shape",
+        "round | scoop | bevel | notch | square | squircle | superellipse( <power> )",
+    ),
     // Palettes of a font, and what lies between some of them.
     (
         "palette",
@@ -779,6 +783,15 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
         }
         // A color that is the same wherever it is used.
         "fixed-color" => kind("color", cur).filter(|c| super::color::is_fixed(c)),
+        // It may go on without end.
+        "power" => match cur.peek()? {
+            Token::Ident(s) => {
+                let s = s.to_ascii_lowercase();
+                cur.at += 1;
+                matches!(&*s, "infinity" | "-infinity").then_some(s)
+            }
+            _ => kind("number", cur),
+        },
         "zero-to-one" => kind("number", cur).filter(|t| {
             let n = value::single(t);
             n.is_none_or(|n| (0.0..=1.0).contains(&n.0))
@@ -1070,6 +1083,31 @@ fn range(text: &str) -> Option<String> {
     })
 }
 
+/// How a corner is bent, whichever way a style says it: see
+/// [`kobo_paint::scene::Bend`].
+pub fn bend(t: &str) -> f64 {
+    let is = |k: &(&str, f64)| k.0 == t;
+    if let Some(k) = BENDS.iter().find(|k| is(k)) {
+        return k.1;
+    }
+    let inner = t.strip_prefix("superellipse(");
+    match inner.and_then(|t| t.strip_suffix(')')).unwrap_or(t) {
+        "infinity" => f64::INFINITY,
+        "-infinity" => f64::NEG_INFINITY,
+        n => value::single(n).map_or(1.0, |n| match n.0 {
+            n if n.abs() >= value::MOST => n * f64::INFINITY,
+            n => n,
+        }),
+    }
+}
+const BENDS: [(&str, f64); 6] = [
+    ("round", 1.0),
+    ("scoop", -1.0),
+    ("bevel", 0.0),
+    ("notch", f64::NEG_INFINITY),
+    ("square", f64::INFINITY),
+    ("squircle", 2.0),
+];
 const GENERIC: &[&str] = &[
     "serif",
     "sans-serif",
