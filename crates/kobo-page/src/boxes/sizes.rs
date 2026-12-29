@@ -99,7 +99,10 @@ fn with_level_lines(
     let tag = e.name.local.clone();
     if e.name.ns == ns!(svg) {
         return match &*tag {
-            "svg" => (drawing(vm, n, d.look.style.font.size), Inside::Nothing),
+            "svg" => {
+                let kind = drawing(vm, n, d.look.style.font.size);
+                (enlarged(vm, n, kind), Inside::Nothing)
+            }
             _ => kids,
         };
     }
@@ -202,7 +205,28 @@ fn with_level_lines(
         }
         _ => return kids,
     };
+    let is_field = matches!(&kind, Kind::Replaced(size) if size.is_field);
+    // Fields are measured by their letters, which are enlarged already.
+    let kind = if is_field {
+        kind
+    } else {
+        enlarged(vm, n, kind)
+    };
     (kind, Inside::Nothing)
+}
+/// Pictures and frames tell their sizes in dots of a page that is not enlarged,
+/// and so is the size that is taken where nothing is told.
+fn enlarged(vm: &mut Vm, n: NodeId, mut kind: Kind) -> Kind {
+    if let Kind::Replaced(size) = &mut kind {
+        let zoom = cascade::base(vm, (n, 0)).zoom as f32;
+        if zoom != 1.0 {
+            if size.ratio.is_none() {
+                size.size = [size.size[0].or(Some(300.0)), size.size[1].or(Some(150.0))];
+            }
+            size.size = size.size.map(|x| x.map(|x| x * zoom));
+        }
+    }
+    kind
 }
 fn is_drawing(e: &kobo_dom::tree::Element) -> bool {
     e.name.ns == ns!(svg) && &*e.name.local == "svg"
@@ -394,8 +418,7 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
     match crate::image::natural_size(p, n) {
         Some((size, shaped)) => {
             let told = crate::image::told_sides(p, n);
-            let zoom = crate::css::cascade::base(vm, (n, 0)).zoom;
-            let [w, h] = size.map(|x| (f64::from(x) * zoom) as f32);
+            let [w, h] = size.map(|x| x as f32);
             Kind::Replaced(Natural {
                 size: [told[0].then_some(w), told[1].then_some(h)],
                 ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h),
@@ -513,6 +536,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_enlarged_page_enlarges_frames_and_drawings_that_tell_no_size_too() {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://example.com/", options, net);
+        p.read(
+            "<!doctype html><style>iframe{border:0}</style><div style='zoom:2'>
+            <iframe id=a></iframe><canvas id=b width=30 height=10></canvas><svg id=c></svg>
+            <svg id=d width=30></svg></div>",
+        );
+        p.end();
+        let ask = "[a, b, c, d].map(e => e.getBoundingClientRect())
+            .map(r => r.width + ' ' + r.height).join()";
+        assert_eq!(p.eval(ask).as_deref(), Ok("600 300,60 20,600 300,60 300"));
+    }
     #[test]
     fn a_film_has_the_usual_size_until_the_picture_before_it_is_there() {
         let options = Options {
