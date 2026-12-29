@@ -926,6 +926,8 @@ impl<'a, 'b> Parser<'a, 'b> {
                                 | "target-text"
                                 | "spelling-error"
                                 | "grammar-error"
+                                // Nor at a column, which is only a place.
+                                | "column"
                         )
                     };
                     if parts.last().is_some_and(is_highlight) {

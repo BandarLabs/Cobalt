@@ -11,6 +11,9 @@ struct Shape {
     bottom: f32,
     /// How far it reaches in from the side.
     edge: f32,
+    /// One that takes no room along lines only says how far down what goes
+    /// below it is.
+    is_thin: bool,
     /// Lines go around this and not around the box.
     form: Option<Box<Form>>,
 }
@@ -31,7 +34,7 @@ impl Shape {
 }
 /// The floats in one place where lines go around them. Measured across lines
 /// from its top, and along them from the left.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Floats {
     left: Vec<Shape>,
     right: Vec<Shape>,
@@ -68,7 +71,7 @@ impl Floats {
             return (left, right);
         }
         let until = y + height.max(0.01);
-        let hits = |s: &&Shape| s.bottom > y && s.top < until;
+        let hits = |s: &&Shape| s.bottom > y && s.top < until && !s.is_thin;
         let edge = |s: &Shape, is_left| match formed {
             true => s.edge_at(y, until, is_left),
             false => s.edge,
@@ -86,7 +89,8 @@ impl Floats {
         /// than so many times beside one, however high it is.
         const STEP: f32 = 1.0;
         const TIMES: f32 = 200.0;
-        let all = self.left.iter().chain(&self.right).filter(|s| s.bottom > y);
+        let all = self.left.iter().chain(&self.right);
+        let all = all.filter(|s| s.bottom > y && !s.is_thin);
         let next = |s: &Shape| {
             if !formed || s.form.is_none() {
                 return s.bottom;
@@ -131,7 +135,7 @@ impl Floats {
                 None => {
                     let x = if side == Float::Right { r - width } else { l };
                     self.last_top = y;
-                    if height > 0.0 {
+                    if height >= 0.0 {
                         self.lowest = self.lowest.max(y + height);
                         let (to, edge) = match side {
                             Float::Right => (&mut self.right, x),
@@ -142,6 +146,7 @@ impl Floats {
                             top: y,
                             bottom: y + height,
                             edge,
+                            is_thin: width <= 0.0,
                             form: form.map(|f| Box::new(f.moved([x, y]))),
                         });
                     }

@@ -97,8 +97,9 @@ impl Flow {
         let from = match self.holder(id) {
             PAGE => [0.0; 2],
             h if h == p.holder => {
-                let q = &self.node(h).place;
-                [q.border[3], q.border[0] + q.sunk]
+                let n = self.node(h);
+                let frame = n.place.frame(n.look.mode);
+                [frame[3], frame[0]]
             }
             _ => [0.0; 2],
         };
@@ -128,10 +129,11 @@ impl Flow {
                 ([0.0, 0.0, w, h], [0.0; 2], [0.0; 4], back)
             }
             _ => {
-                let p = &self.node(id).place;
-                let [t, r, b, l] = p.border;
-                let from = [l, t + p.sunk];
-                let size = [p.size[0] - l - r, p.size[1] - t - b - p.sunk];
+                let n = self.node(id);
+                let p = &n.place;
+                let [t, r, b, l] = p.frame(n.look.mode);
+                let from = [l, t];
+                let size = [p.size[0] - l - r, p.size[1] - t - b];
                 let out = [0.0, 0.0, size[0], size[1]];
                 (out, from, p.padding, self.goes_back(id))
             }
@@ -200,9 +202,9 @@ impl Flow {
         let (from, corner, size) = if holder == PAGE {
             (PAGE, [0.0; 2], self.view)
         } else {
-            let p = &self.node(holder).place;
-            let [mut top, right, bottom, left] = p.border;
-            top += p.sunk;
+            let n = self.node(holder);
+            let p = &n.place;
+            let [top, right, bottom, left] = p.frame(n.look.mode);
             if self.is_in_lines(holder) {
                 let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
                 for f in &p.fragments {
@@ -213,6 +215,19 @@ impl Flow {
                 }
                 if p.fragments.is_empty() {
                     r = [0.0; 4];
+                }
+                // Where blocks stand in it, it goes from where its first line
+                // begins to where its last one ends.
+                if self.node(holder).parted && self.column_owner(holder).is_none() {
+                    let all = self.line_boxes(holder);
+                    if let (Some(a), Some(z)) = (all.first(), all.last()) {
+                        let back = Self::turned(&self.node(holder).look);
+                        for i in 0..2 {
+                            let (low, high) = if back[i] { (z, a) } else { (a, z) };
+                            r[i] = low[i];
+                            r[i + 2] = high[i] + high[i + 2];
+                        }
+                    }
                 }
                 // An inline interrupted by a block can have only its empty
                 // closing fragment. Its start is in the first fragment of
@@ -275,8 +290,19 @@ impl Flow {
         let e = self.edges(id, Some(size[lines]));
         let [top, right, bottom, left] = look.inset;
         let whole = size.map(Some);
-        let near = [self.len(left, whole[0]), self.len(top, whole[1])];
-        let far = [self.len(right, whole[0]), self.len(bottom, whole[1])];
+        let mut near = [self.len(left, whole[0]), self.len(top, whole[1])];
+        let mut far = [self.len(right, whole[0]), self.len(bottom, whole[1])];
+        for i in 0..2 {
+            // Sides that leave less than nothing between them leave nothing,
+            // and the one where things begin is where it was told to be.
+            if let (Some(n), Some(f)) = (near[i], far[i]) {
+                match n + f > size[i] {
+                    true if back[i] => near[i] = Some(size[i] - f),
+                    true => far[i] = Some(size[i] - n),
+                    false => {}
+                }
+            }
+        }
         let block = look.mode.block();
         let positioned = near[block].is_some() || far[block].is_some();
         let fixed = look.position == Position::Fixed;
@@ -284,7 +310,10 @@ impl Flow {
         let still = {
             let p = &self.node(id).place;
             let inside = p.still_in;
-            let at = if fixed && from == PAGE {
+            // Laid out by columns, it is there already.
+            let is_moved = self.node(id).rare.as_ref();
+            let is_moved = is_moved.is_some_and(|r| r.stood_slice.is_some());
+            let at = if fixed && from == PAGE && !is_moved {
                 self.fixed_static_point(inside, p.still)
             } else {
                 p.still
@@ -300,6 +329,14 @@ impl Flow {
             [o[0] + at[0] - corner[0], o[1] + at[1] - corner[1]]
         };
         let parent = self.node(id).parent;
+        // What it stands in along lines may have been moved, and it would have
+        // gone with that.
+        let still = match self.nodes.get(parent as usize) {
+            Some(n) if self.is_in_lines(parent) => {
+                [still[0] + n.place.moved[0], still[1] + n.place.moved[1]]
+            }
+            _ => still,
+        };
         // The room it would have there, from where that begins, and how it
         // stands in it. Among blocks and in lines that is only a corner.
         let mut still_room = [0.0; 2];
@@ -309,16 +346,19 @@ impl Flow {
             let n = self.node(parent);
             if n.look.display.is_flex() || n.look.display.is_grid() {
                 stances = self.still_in_tracks(parent, id);
+                if n.look.mode.vertical != around.mode.vertical {
+                    Stance::trade_safety(&mut stances, back);
+                }
                 if parent == holder && n.look.display.is_grid() && stand.is_none() {
                     // That is what it is measured from.
                     (still, still_room) = ([0.0; 2], size);
                 } else {
                     let p = &n.place;
+                    let frame = p.frame(n.look.mode);
                     for (i, room) in still_room.iter_mut().enumerate() {
                         let (a, b) = [(3, 1), (0, 2)][i];
-                        let sunk = if i == 1 { p.sunk } else { 0.0 };
-                        let edge = p.border[a] + p.border[b] + p.padding[a] + p.padding[b];
-                        *room = (p.size[i] - edge - sunk).max(0.0);
+                        let edge = frame[a] + frame[b] + p.padding[a] + p.padding[b];
+                        *room = (p.size[i] - edge).max(0.0);
                     }
                 }
             } else {
@@ -327,14 +367,24 @@ impl Flow {
                     true => Stance::default().mirrored(),
                     false => Stance::default(),
                 });
+                if !look.was_inline && !self.is_in_lines(parent) {
+                    if let Some((axis, by, line)) = self.still_in_blocks(id, &mut stances) {
+                        still[axis] += by;
+                        still_room[axis] = line;
+                    }
+                }
             }
         }
-        let stretches =
-            !look.display.is_table() && !matches!(self.node(id).kind, Kind::Replaced(_));
+        // A field goes from one side to the other as a box does, where a picture
+        // keeps its size.
+        let stretches = !look.display.is_table()
+            && (!matches!(self.node(id).kind, Kind::Replaced(_)) || self.is_field(id));
         // Between two sides it may stand at one of them, or in the middle.
         let mut align = [None; 2];
         let mut keeps = [false; 2];
         let mut goes_out = [false; 2];
+        // Or it is told to fill what is between them, whatever it is.
+        let mut told = [false; 2];
         if let Some(t) = &look.tracks {
             for i in 0..2 {
                 let n = usize::from(i != lines);
@@ -345,6 +395,7 @@ impl Flow {
                 align[i] = own
                     .filter(|a| is_between && *a != AlignItems::Stretch)
                     .map(|a| way.stance(Some(a), t.safe.own[n], Self::turned(&look)));
+                told[i] = is_between && own == Some(AlignItems::Stretch);
                 keeps[i] = !t.safe.own[n] && !t.safe.own_unsafe[n];
                 goes_out[i] = t.safe.own_unsafe[n];
             }
@@ -361,30 +412,45 @@ impl Flow {
                 }
                 _ => size[i] - used,
             };
+            // A table is never wider by itself than what it is placed in, also
+            // where it begins before that.
+            let left = match look.display.is_table() && i == look.mode.line() {
+                true => left.min(size[i] - e.margin_along(i)),
+                false => left,
+            };
             room[i] = Room::Is(left.max(0.0));
             let both = near[i].is_some() && far[i].is_some();
             let both = both && align[i].is_none() && center[i].is_none();
-            if (both && look.size[i].is_auto() && stretches && look.ratio.is_none())
-                || look.size[i] == Len::Stretch
-            {
+            let is_filled = told[i] || (stretches && look.ratio.is_none());
+            if (both && look.size[i].is_auto() && is_filled) || look.size[i] == Len::Stretch {
                 let left = self.resized(id, Which::Own, i, left.max(0.0), whole[i], &e);
                 let (least, most) = self.bounds(id, i, whole[i], &e);
-                known[i] = Some(left.min(most).max(least));
+                let mut left = left.min(most).max(least);
+                if look.display.is_table() && i == look.mode.line() {
+                    // It is never narrower than its columns can be.
+                    left = left.max(self.wide(id, i)[0]);
+                }
+                known[i] = Some(left);
             }
         }
         if look.ratio.is_some() && stretches {
             // One side by the place, and the other one by the ratio.
             for i in 0..2 {
-                let both = near[i].is_some() && far[i].is_some();
+                let both = near[i].is_some() && far[i].is_some() && align[i].is_none();
                 if both && known == [None; 2] && look.size == [Len::Auto; 2] {
                     if let Room::Is(r) = room[i] {
                         let r = self.resized(id, Which::Own, i, r, whole[i], &e);
-                        let (least, most) = self.bounds(id, i, whole[i], &e);
+                        let limits = self.bounds(id, i, whole[i], &e);
+                        let wholes = [whole[i], whole[1 - i]];
+                        let (least, most) = self.carried(id, i, limits, wholes, &e);
                         known[i] = Some(r.min(most).max(least));
                     }
                 }
             }
         }
+        // Shares of its size count for how wide its contents are.
+        let named = [0, 1].map(|i| known[i].or_else(|| self.named_own(id, i, whole[i], &e)));
+        self.tell(id, named);
         let ask = Ask {
             known,
             room,
@@ -414,6 +480,7 @@ impl Flow {
                 }
             }
         }
+        let scrolls = holder != PAGE && around.overflow.iter().all(|o| o.scrolls());
         let mut at = [0.0; 2];
         let mut margin = e.margin;
         for i in 0..2 {
@@ -428,7 +495,11 @@ impl Flow {
                     // there is, and at least where that begins.
                     let first = -(n + spare[i][0]).max(0.0);
                     let last = left + (f + spare[i][1]).max(0.0);
+                    // Where all of it can be scrolled to, it only has to stay
+                    // within that on the side where nothing can be.
                     let within = |by: f32, back: bool| match back {
+                        true if scrolls => by.min(last),
+                        false if scrolls => by.max(first),
                         true => by.max(first).min(last),
                         false => by.min(last).max(first),
                     };
@@ -471,8 +542,8 @@ impl Flow {
                 (Some(n), None) => n + m0,
                 (None, Some(f)) => size[i] - f - m1 - got.size[i],
                 (None, None) => {
-                    let left = still_room[i] - got.size[i] - m0 - m1;
-                    still[i] + m0 + stances[i].by(left)
+                    let (from, to) = (still[i], still[i] + still_room[i]);
+                    m0 + stances[i].within(from, to, size[i], got.size[i] + m0 + m1)
                 }
             };
         }
@@ -487,6 +558,10 @@ impl Flow {
         if from != PAGE && (direct || positioned || fixed || still == [0.0; 2]) {
             let (area, origin) = inline_start.unwrap_or((from, [0.0; 2]));
             self.split_positioned(id, area, origin);
+            self.over_columns(id, ask);
+        } else if from != PAGE {
+            self.stand_in_columns(id, from, margin);
+            self.over_columns(id, ask);
         }
     }
 }

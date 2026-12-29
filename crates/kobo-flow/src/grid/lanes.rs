@@ -3,12 +3,12 @@
 
 use super::{Frame, Goal};
 use crate::places::Span;
-use crate::style::{Lanes, Len, Look, Most, Template};
+use crate::style::{Lanes, Look};
 use crate::{Flow, Id};
 
 /// So many places are looked at for all items together when tracks are sized.
 /// Beyond that those who look at each other are too many to matter.
-const PLACES: usize = 20_000;
+pub(super) const PLACES: usize = 20_000;
 
 /// The gaps that items over several lanes leave behind them, lane by lane.
 type Holes = Vec<Vec<[f32; 2]>>;
@@ -27,7 +27,10 @@ impl Frame {
         let most = PLACES.div_ceil(self.plan.items.len());
         let last = empty.len().saturating_sub(span.len);
         let is_open = |at: &usize| !empty[*at..at + span.len].contains(&true);
-        let mut all: Vec<usize> = (0..=last).filter(is_open).take(most).collect();
+        let mut all: Vec<usize> = match self.lanes().is_some_and(|l| l.tracks_back) {
+            true => (0..=last).rev().filter(is_open).take(most).collect(),
+            false => (0..=last).filter(is_open).take(most).collect(),
+        };
         if all.is_empty() {
             all.push(0);
         }
@@ -40,6 +43,15 @@ impl Flow {
     pub(crate) fn stacks(look: &Look) -> Option<usize> {
         let lanes = look.tracks.as_ref()?.lanes?;
         look.display.is_grid().then_some(usize::from(!lanes.rows))
+    }
+    /// Whether things go from the end to the start, along columns and along rows.
+    pub(crate) fn lanes_back(look: &Look) -> [bool; 2] {
+        let lanes = look.tracks.as_ref().and_then(|t| t.lanes);
+        match (Self::stacks(look), lanes) {
+            (Some(0), Some(l)) => [l.fills_back, l.tracks_back],
+            (Some(_), Some(l)) => [l.tracks_back, l.fills_back],
+            _ => [false; 2],
+        }
     }
     /// Sizes the lanes and puts all items in them. Returns the room within the
     /// grid, along columns and along rows.
@@ -91,39 +103,6 @@ impl Flow {
             self.stack(f, Some(by))
         })
     }
-    /// The least and the most that items want of tracks which come as often as
-    /// there is room and are as large as what is in them. Only lanes have those.
-    pub(crate) fn wants_of_lanes(
-        &mut self,
-        look: &Look,
-        items: &[Id],
-        tracks: &Template,
-        i: usize,
-    ) -> [f32; 2] {
-        let mut wants = [0.0f32; 2];
-        let is_open = |l: Len| !l.is_number();
-        let mut all = tracks.again.iter().flat_map(|a| &a.list.tracks);
-        let by_contents = all.any(|t| match t.most {
-            Most::Is(l) => is_open(l),
-            Most::Fit(_) => true,
-            Most::Part(_) => is_open(t.least),
-        });
-        if !by_contents || Self::stacks(look) != Some(1 - i) {
-            return wants;
-        }
-        let ways = Self::ways(look);
-        for &id in items {
-            let new = if self.node(id).look.mode.line() == ways[i] {
-                self.wide_outside(id, ways[i])
-            } else {
-                let ask = self.item_ask(id, [None; 2], ways[1]);
-                let margin = self.edges(id, None).margin_along(ways[i]);
-                [self.size_of(id, ask).size[ways[i]] + margin; 2]
-            };
-            wants = [0, 1].map(|n| wants[n].max(new[n]));
-        }
-        wants
-    }
     /// How long an item is with its margins the way items follow each other, in
     /// lanes that are so large together. `by_words` asks for the least or the
     /// most it takes, where nobody knows the room yet.
@@ -133,6 +112,9 @@ impl Flow {
         let axis = ways[stack];
         if let Some(by) = by_words {
             if self.node(id).look.mode.line() == axis {
+                if stack == 0 && self.goes_by_rows(&f.look, id) {
+                    return self.wide_by_height(id, axis, area);
+                }
                 return self.wide_outside(id, axis)[by];
             }
         }
@@ -159,7 +141,9 @@ impl Flow {
         // How far each lane is filled, the next item's gap included.
         let mut ends = vec![0.0f32; count];
         let mut holes: Holes = vec![Vec::new(); if lanes.dense { count } else { 0 }];
-        let mut next = 0;
+        // The line at which the last item ended, on the way lanes are filled.
+        let back = lanes.tracks_back;
+        let mut next = if back { count } else { 0 };
         f.at_in_stack.clear();
         for n in 0..f.plan.items.len() {
             let (id, spans) = f.plan.items[n];
@@ -179,7 +163,11 @@ impl Flow {
             let end = |at: &usize| ends[*at..at + span.len].iter().copied().fold(0.0, f32::max);
             let least = starts.iter().map(end).fold(f32::INFINITY, f32::min);
             let is_near = |at: &&usize| end(at) <= least + slack + 0.001;
-            let after = starts.iter().filter(|at| **at >= next).find(is_near);
+            let is_after = |at: usize| match back {
+                true => at + span.len <= next,
+                false => at >= next,
+            };
+            let after = starts.iter().filter(|at| is_after(**at)).find(is_near);
             let at = *after.or(starts.iter().find(is_near)).unwrap_or(&span.at);
             let from = end(&at);
             f.plan.items[n].1[across].at = at;
@@ -190,7 +178,7 @@ impl Flow {
                 }
                 *e = from + len + gap;
             }
-            next = at + span.len;
+            next = if back { at } else { at + span.len };
             f.at_in_stack.push([from, len]);
             debug_assert!(id == f.plan.items[n].0);
         }
@@ -201,7 +189,35 @@ impl Flow {
             false => (ends - gap).max(0.0),
         };
         f.sizes[stack] = vec![whole];
+        if by_words.is_none() {
+            Self::give_room(f, across, whole);
+        }
         whole
+    }
+    /// What has nothing right after it in its lanes, as something over several
+    /// of them comes next or nothing at all, may stand anywhere up to there.
+    fn give_room(f: &mut Frame, across: usize, whole: f32) {
+        let gap = f.gap[1 - across];
+        let mut lanes: Vec<Vec<(f32, usize)>> = vec![Vec::new(); f.plan.empty[across].len()];
+        for (n, (_, spans)) in f.plan.items.iter().enumerate() {
+            let from = f.at_in_stack.get(n).map_or(0.0, |a| a[0]);
+            for t in spans[across].range() {
+                if let Some(l) = lanes.get_mut(t) {
+                    l.push((from, n));
+                }
+            }
+        }
+        let mut ends = vec![whole; f.plan.items.len()];
+        for l in &mut lanes {
+            l.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for two in l.windows(2) {
+                let end = &mut ends[two[0].1];
+                *end = end.min(two[1].0 - gap);
+            }
+        }
+        for (place, end) in f.at_in_stack.iter_mut().zip(ends) {
+            place[1] = place[1].max(end - place[0]);
+        }
     }
     /// The length of an item that has got its lanes.
     fn length_at(&mut self, f: &Frame, n: usize, by_words: Option<usize>) -> f32 {

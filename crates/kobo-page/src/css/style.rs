@@ -529,9 +529,17 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
                 // The layout has only seen where it ends, but knows best what
                 // a word comes to.
                 Some(v) if hangs_on_contents(name, &v) => {
-                    size_as_if(vm, k, name, &v).unwrap_or(v.to_string())
+                    let laid = size_as_if(vm, k, name, &v);
+                    laid.or_else(|| share_of_around(vm, k, name, &v))
+                        .unwrap_or(v.to_string())
                 }
-                Some(v) if is_size(name) && v.contains(|c: char| c.is_ascii_digit()) => {
+                // How far a side is from its place only tells something of a
+                // box that is moved, and is worked out as at any other time.
+                Some(v)
+                    if is_size(name)
+                        && !is_inset(name)
+                        && v.contains(|c: char| c.is_ascii_digit()) =>
+                {
                     share_of_around(vm, k, name, &v).unwrap_or(v.to_string())
                 }
                 now => {
@@ -602,7 +610,10 @@ fn is_size(name: &str) -> bool {
 }
 /// Whether a size is told as the layout finds it, and by what is in the box.
 fn hangs_on_contents(name: &str, v: &str) -> bool {
-    matches!(name, "width" | "height") && (v.starts_with(sized::OPENS) || sized::is_word(v))
+    // What a share of a height is of may hang on what is in the box around.
+    let is_open = name == "height" && v.contains('%');
+    let is_named = v.starts_with(sized::OPENS) || sized::is_word(v);
+    matches!(name, "width" | "height") && (is_open || is_named)
 }
 /// What the layout would make of a size that it has not seen, as the box is
 /// only on its way to another one.
@@ -658,8 +669,8 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
     };
     let env = cascade::base(vm, k).env;
     let n = super::compute::share(v, &env, whole)?;
-    // Edges are told in the steps that the layout has for them.
-    let is_edge = name.starts_with("margin-") || name.starts_with("padding-");
+    // These are told in the steps that the layout has for them.
+    let is_edge = name == "width" || name.starts_with("margin-") || name.starts_with("padding-");
     let n = if is_edge {
         (n * 64.0).round() / 64.0
     } else {

@@ -7,7 +7,6 @@ use crate::forms::{self, Type};
 use crate::page::Page;
 use crate::rect::Rect;
 use kobo_dom::{NodeId, Text};
-use kobo_flow::style::TextAlign;
 
 /// The byte of a text at which so many units of 16 bits are over. In the middle
 /// of a character it is the end of that.
@@ -93,6 +92,8 @@ impl Boxes {
                 f64::from(high),
             ])
         };
+        let back = look.mode.reversed;
+        let align = crate::boxes::typed::share_before(look.align, back);
         if !forms::is_text_area(&p.dom, n) {
             let hides = forms::input_type(&p.dom, n) == Type::Password;
             let wide = |part: &str| match hides {
@@ -101,14 +102,6 @@ impl Boxes {
             };
             let whole = wide(&text);
             let (a, b) = (wide(&text[..from]), wide(&text[..to]));
-            let back = look.mode.reversed;
-            let align = match look.align {
-                TextAlign::Center => 0.5,
-                TextAlign::Right => 1.0,
-                TextAlign::End if !back => 1.0,
-                _ if back => 1.0,
-                _ => 0.0,
-            };
             // The place that is typed at is always to be seen.
             let mut start = ((room[0] - whole) * align).max(0.0);
             let far = (crate::focus::now(p) == Some(n)).then(|| {
@@ -134,21 +127,29 @@ impl Boxes {
         let mut out = Vec::new();
         for (i, &(start, end)) in lines.iter().enumerate() {
             let y = i as f32 * line - up;
+            // Each line stands at the side that the style names.
+            let long = fonts.width(font, &text[start..end]);
+            let first = (room[0] - long).max(0.0) * align;
+            let stretch = |a: f32, b: f32| match back {
+                true => rect(first + long - b, y, b - a),
+                false => rect(first + a, y, b - a),
+            };
             if from == to {
                 // Where a line breaks, the place is at the start of the next.
                 if (start..=end).contains(&from) {
                     out.clear();
-                    out.push(rect(fonts.width(font, &text[start..from]), y, 0.0));
+                    let x = fonts.width(font, &text[start..from]);
+                    out.push(stretch(x, x));
                 }
                 continue;
             }
             let (a, b) = (from.max(start), to.min(end));
             if a < b {
                 let x = fonts.width(font, &text[start..a]);
-                out.push(rect(x, y, fonts.width(font, &text[start..b]) - x));
+                out.push(stretch(x, fonts.width(font, &text[start..b])));
             } else if start == end && from <= start && start < to {
                 // An empty line that is marked as a whole.
-                out.push(rect(0.0, y, 0.0));
+                out.push(stretch(0.0, 0.0));
             }
         }
         out

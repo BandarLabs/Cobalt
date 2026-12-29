@@ -187,6 +187,11 @@ impl Mode {
     pub fn block(self) -> usize {
         usize::from(!self.vertical)
     }
+    /// The side of a box that its first line is at, of top, right, bottom and
+    /// left.
+    pub fn side_before(self) -> usize {
+        self.sides([0, 1, 2, 3]).before
+    }
     /// Something for the direction of the lines, and something for the other.
     pub fn of<T>(self, line: T, block: T) -> [T; 2] {
         match self.vertical {
@@ -241,6 +246,9 @@ pub enum TextAlign {
     /// Room is left between letters of the scripts that have no spaces, and
     /// half as much at either end.
     Around,
+    /// The same, with nothing left at either end. A single letter stands in
+    /// the middle.
+    Between,
     #[default]
     Start,
     End,
@@ -310,8 +318,12 @@ pub enum Strict {
 pub enum Breaks {
     #[default]
     Usual,
-    /// Between any two letters.
+    /// Between any two letters, but not where signs hold on to them.
     All,
+    /// Between any two letters and signs.
+    Anywhere,
+    /// Only between phrases, in the languages whose phrases can be told.
+    Phrases,
     /// Not even between letters that usually allow it.
     Keep,
 }
@@ -351,9 +363,37 @@ pub struct FontDetails {
     pub adjust: Option<(Letters, Option<f32>)>,
     /// How letters stand on lines that run downwards.
     pub turned: Turned,
+    /// `text-spacing-trim: space-all`: signs that fill only half of their room
+    /// keep the other half, whatever is beside them.
+    pub keeps_halves: bool,
+    /// `text-autospace`.
+    pub apart: Apart,
+    /// `font-variant-emoji`.
+    pub pictured: Pictured,
     /// The language whose forms of the letters are wanted, empty for the usual
     /// ones.
     pub forms: &'static str,
+}
+/// Which of the signs that may be a letter or a picture are shown as pictures,
+/// where the text does not say so itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pictured {
+    /// Those that Unicode says are pictures by themselves.
+    #[default]
+    Usual,
+    Never,
+    Always,
+}
+/// What gets some room between it and letters of Chinese and Japanese.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Apart {
+    pub letters: bool,
+    pub numbers: bool,
+}
+impl Apart {
+    pub fn is_any(self) -> bool {
+        self.letters || self.numbers
+    }
 }
 /// `text-orientation` and `text-combine-upright`, for text that is written
 /// from top to bottom.
@@ -387,6 +427,9 @@ impl Default for FontDetails {
             fake_italic: true,
             adjust: None,
             turned: Turned::Mixed,
+            keeps_halves: false,
+            apart: Apart::default(),
+            pictured: Pictured::Usual,
             forms: "",
         }
     }
@@ -394,6 +437,12 @@ impl Default for FontDetails {
 impl Font {
     pub fn turned(&self) -> Turned {
         self.details.as_ref().map_or(Turned::Mixed, |d| d.turned)
+    }
+    pub fn keeps_halves(&self) -> bool {
+        self.details.as_ref().is_some_and(|d| d.keeps_halves)
+    }
+    pub fn apart(&self) -> Apart {
+        self.details.as_ref().map_or(Apart::default(), |d| d.apart)
     }
 }
 impl Default for Font {
@@ -439,6 +488,14 @@ impl AlignItems {
     pub(crate) fn of(own: Option<Self>, all: Option<Self>) -> Option<Self> {
         own.or(all).filter(|a| *a != AlignItems::Normal)
     }
+    /// The same where things go the other way than the lines and blocks do.
+    pub(crate) fn the_other_way(self) -> Self {
+        match self {
+            AlignItems::FlexStart => AlignItems::FlexEnd,
+            AlignItems::FlexEnd => AlignItems::FlexStart,
+            s => s,
+        }
+    }
     /// The same for one that has no others beside it which it could stand on a
     /// line with.
     pub(crate) fn alone(side: Option<Self>) -> Option<Self> {
@@ -463,6 +520,16 @@ pub enum AlignContent {
     SpaceBetween,
     SpaceEvenly,
     SpaceAround,
+}
+impl AlignContent {
+    /// The same where things go the other way than the lines and blocks do.
+    pub(crate) fn the_other_way(self) -> Self {
+        match self {
+            AlignContent::FlexStart => AlignContent::FlexEnd,
+            AlignContent::FlexEnd => AlignContent::FlexStart,
+            s => s,
+        }
+    }
 }
 /// Which of the ways to stand are `safe`: what is larger than its room begins
 /// where that does, and does not go out where nobody can scroll to. Along lines
@@ -587,6 +654,10 @@ pub struct Lanes {
     pub slack: Option<Len>,
     /// Later items may go back to where there is room.
     pub dense: bool,
+    /// The last lane is filled first, and then the one before it.
+    pub tracks_back: bool,
+    /// Items follow each other from the end of their lanes to the start.
+    pub fills_back: bool,
 }
 
 /// Which of its lines counts for where a box stands.
@@ -606,9 +677,16 @@ pub struct Tracks {
     pub lanes: Option<Lanes>,
     pub direction: FlexDirection,
     pub wrap: FlexWrap,
+    /// The lines of a flexible box are to be as long as each other, and there
+    /// are to be at least so many of them.
+    pub balances: bool,
+    pub line_count: u32,
     pub grow: f32,
     pub shrink: f32,
     pub basis: Len,
+    /// Whether that basis is what the box makes of itself, its shape included,
+    /// whatever size its style names.
+    pub by_content: bool,
     pub order: i32,
     pub align_items: Option<AlignItems>,
     pub align_self: Option<AlignItems>,
@@ -635,9 +713,12 @@ impl Default for Tracks {
             lanes: None,
             direction: FlexDirection::Row,
             wrap: FlexWrap::NoWrap,
+            balances: false,
+            line_count: 1,
             grow: 0.0,
             shrink: 1.0,
             basis: Len::Auto,
+            by_content: false,
             order: 0,
             align_items: None,
             align_self: None,
@@ -701,6 +782,9 @@ pub struct Style {
     pub ratio: Option<(f32, bool)>,
     /// Sides go top, right, bottom, left.
     pub margin: [Len; 4],
+    /// What comes first in it has no margin above, and what comes last none
+    /// below, as far as those touch its own edges.
+    pub trims: [bool; 2],
     pub padding: [Len; 4],
     pub border: [f32; 4],
     pub inset: [Len; 4],
@@ -715,8 +799,19 @@ pub struct Style {
     /// The same for lines that a paragraph or a break ends, if it is another.
     pub align_last: Option<TextAlign>,
     pub indent: Len,
+    /// It is for all lines but those it is for otherwise.
+    pub indent_hangs: bool,
+    /// Lines after a break count as first ones for it.
+    pub indent_each: bool,
     pub space: Space,
     pub ruby_overhang: RubyOverhang,
+    /// Where small text stands above words that are wider, and those under
+    /// small text that is wider than they are.
+    pub ruby_align: TextAlign,
+    /// Small text stands below the words.
+    pub ruby_under: bool,
+    /// It holds the words that small text stands above.
+    pub ruby_base: bool,
     /// How far apart the stops of tabs are: so much, and so many spaces.
     pub tab: [f32; 2],
     pub ends: Ends,
@@ -738,6 +833,9 @@ pub struct Style {
     pub marks: [f32; 2],
     pub vertical_align: VerticalAlign,
     pub collapse_borders: bool,
+    /// Borders whose style is `hidden`: where cells share theirs, nothing is
+    /// there then, whatever the others ask for.
+    pub hushed: [bool; 4],
     /// A row or a column that is put away: it still counts for how large the
     /// others are, and then takes no room.
     pub folded: bool,
@@ -756,6 +854,8 @@ pub struct Style {
     /// Prefer using the room left in the preceding column to moving
     /// the whole box to the next one.
     pub avoid_column_before: bool,
+    /// The same for what comes after it.
+    pub avoid_column_after: bool,
     /// What lines go around in place of the box of a float.
     pub around: Option<Rc<Around>>,
     /// It is not divided between columns.
@@ -776,6 +876,9 @@ pub struct Style {
     pub ignores_contents: [bool; 2],
     /// How large what is in it is taken to be then.
     pub instead: [f32; 2],
+    /// Nothing is said of that, and it is a field which even then is as large
+    /// as an empty one.
+    pub keeps_natural: [bool; 2],
     /// What is in it is not laid out at all.
     pub skips_contents: bool,
     /// What is in it is laid out, but nobody sees it.
@@ -941,6 +1044,7 @@ impl Default for Style {
             border_box: false,
             ratio: None,
             margin: [Len::ZERO; 4],
+            trims: [false; 2],
             padding: [Len::ZERO; 4],
             border: [0.0; 4],
             inset: [Len::Auto; 4],
@@ -951,9 +1055,14 @@ impl Default for Style {
             align: TextAlign::Start,
             align_blocks: false,
             indent: Len::ZERO,
+            indent_hangs: false,
+            indent_each: false,
             align_last: None,
             space: Space::default(),
             ruby_overhang: RubyOverhang::default(),
+            ruby_align: TextAlign::Around,
+            ruby_under: false,
+            ruby_base: false,
             tab: [0.0, 8.0],
             ends: Ends::default(),
             parting: None,
@@ -967,6 +1076,7 @@ impl Default for Style {
             marks: [0.0; 2],
             vertical_align: VerticalAlign::Baseline,
             collapse_borders: false,
+            hushed: [false; 4],
             folded: false,
             clones: false,
             spacing: [0.0; 2],
@@ -977,6 +1087,7 @@ impl Default for Style {
             has_lines: false,
             column_breaks: [false; 2],
             avoid_column_before: false,
+            avoid_column_after: false,
             unbroken: false,
             kept: [0; 2],
             fills: false,
@@ -987,6 +1098,7 @@ impl Default for Style {
             tracks: None,
             ignores_contents: [false; 2],
             instead: [0.0; 2],
+            keeps_natural: [false; 2],
             skips_contents: false,
             unseen: false,
             keeps_line: false,
@@ -1036,6 +1148,21 @@ impl Style {
     }
     pub(crate) fn is_resized(&self, which: Which, axis: usize) -> bool {
         self.resized_by(which, axis).is_some()
+    }
+    /// Whether shares of a box with this style in place of another may be of
+    /// something else.
+    pub(crate) fn hands_down_another(&self, new: &Style) -> bool {
+        self.size != new.size
+            || self.min != new.min
+            || self.max != new.max
+            || self.border_box != new.border_box
+            || self.padding != new.padding
+            || self.border != new.border
+            || self.margin != new.margin
+            || self.display != new.display
+            || self.mode != new.mode
+            || self.tracks != new.tracks
+            || self.resize != new.resize
     }
 }
 /// How words are parted at the end of a line.
@@ -1087,8 +1214,12 @@ impl Style {
             align_last: self.align_last,
             align_blocks: self.align_blocks,
             indent: self.indent,
+            indent_hangs: self.indent_hangs,
+            indent_each: self.indent_each,
             space: self.space,
             ruby_overhang: self.ruby_overhang,
+            ruby_align: self.ruby_align,
+            ruby_under: self.ruby_under,
             tab: self.tab,
             ends: self.ends,
             parting: self.parting.clone(),
@@ -1099,9 +1230,21 @@ impl Style {
             marks: self.marks,
             collapse_borders: self.collapse_borders,
             clones: false,
+            caption_below: self.caption_below,
             spacing: self.spacing,
+            // Lines that a block has beside other blocks are its own lines.
+            bidi: match (display, self.display) {
+                (Display::Block, Display::Inline) => Bidi::Normal,
+                (Display::Block, _) => self.bidi,
+                _ => Bidi::Normal,
+            },
             ..Style::default()
         }
+    }
+    /// Whether a line begins further in: the first one of a block, or one that
+    /// comes after a break.
+    pub(crate) fn indents(&self, is_first: bool, is_broken: bool) -> bool {
+        (is_first || self.indent_each && is_broken) != self.indent_hangs
     }
     pub fn is_positioned(&self) -> bool {
         self.position != Position::Static

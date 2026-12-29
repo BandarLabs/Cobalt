@@ -2,6 +2,7 @@
 //! Which places those are is asked of the program, once for each word.
 
 use crate::lines::{Chance, Item, Line, What};
+use crate::style::Breaks;
 use crate::text::{self, Kind as PieceKind};
 use crate::{Flow, Id, Kind};
 use std::collections::HashMap;
@@ -60,7 +61,7 @@ impl Flow {
         let look = &self.node(id).look;
         let some = |p: &crate::style::Parting| p.by_language && !p.language.is_empty();
         self.syllables.ask.is_some()
-            && look.breaks != crate::style::Breaks::All
+            && matches!(look.breaks, Breaks::Usual | Breaks::Keep)
             && look.parting.as_deref().is_some_and(some)
     }
     /// The places in a piece of text at which a line may end within a word.

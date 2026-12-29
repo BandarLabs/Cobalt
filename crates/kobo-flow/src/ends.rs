@@ -44,13 +44,27 @@ impl Flow {
     }
     /// Puts these boxes on lines, below what is there.
     pub(crate) fn lines(&mut self, run: &mut Run, kids: &[Id]) {
-        let items = self.items(kids);
-        let wanted = self.node(run.owner).look.ends;
-        // Lines beside something else have each their own room.
+        let mut items = self.items(kids);
+        let owner = self.node(run.owner).look.clone();
+        let wanted = owner.ends;
         let is_plain = |i: &Item| !matches!(i, Item::Float(_) | Item::Block(_));
+        if wanted == Ends::Balanced && self.pages.is_none() {
+            // What floats before all words goes to its place first.
+            let floats = |i: &&Item| matches!(i, Item::Float(_));
+            let before = items.iter().take_while(floats).count();
+            if before > 0 && before < items.len() && items[before..].iter().all(is_plain) {
+                let after = items.split_off(before);
+                self.fill(run, &items, Limit::None);
+                items = after;
+            }
+        }
+        // Lines beside something else have each their own room.
+        let is_beside = run.floats.reaches(run.top + run.next_y());
         if wanted == Ends::Full
             || !items.iter().all(is_plain)
-            || run.floats.reaches(run.top + run.next_y())
+            || is_beside && wanted != Ends::Balanced
+            // Where columns end decides on the lines there.
+            || self.pages.is_some()
         {
             return self.fill(run, &items, Limit::None);
         }
@@ -68,10 +82,12 @@ impl Flow {
             return;
         }
         if wanted == Ends::Balanced {
-            if count > FEW {
+            // Nor are lines moved of which some are not shown.
+            if count > FEW || owner.clamp.is_some_and(|most| count > usize::from(most)) {
                 return;
             }
-            match self.even(run, &items, count) {
+            let rooms: Vec<f32> = run.ends[ended..].iter().map(|e| e.room).collect();
+            match self.even(run, &items, &rooms) {
                 Even::Each(widths) => {
                     if again(self, run, Limit::Each(ended, widths)) != count {
                         again(self, run, Limit::None);
@@ -79,6 +95,7 @@ impl Flow {
                     return;
                 }
                 Even::Never => return,
+                Even::Unknown if is_beside => return,
                 Even::Unknown => {}
             }
             // The shortest lines of which there are no more than now.
@@ -116,7 +133,8 @@ impl Flow {
     /// How long each of so many lines is when the room that is left on them,
     /// squared and taken together, is the least there can be. Only for words
     /// and boxes around them; lines end between words.
-    fn even(&mut self, run: &Run, items: &[Item], count: usize) -> Even {
+    fn even(&mut self, run: &Run, items: &[Item], rooms: &[f32]) -> Even {
+        let count = rooms.len();
         let owner = self.node(run.owner).look.clone();
         if self.len(owner.indent, None).unwrap_or(0.0) != 0.0 {
             return Even::Unknown;
@@ -166,7 +184,8 @@ impl Flow {
             }
         }
         // So many on a few lines are not words that anybody reads.
-        if words.len() > 500 || words.iter().any(|w| w[1] > run.line) {
+        let least = rooms.iter().copied().fold(run.line, f32::min);
+        if words.len() > 500 || words.iter().any(|w| w[1] > least) {
             return Even::Unknown;
         }
         // For so many lines and words: the least room, how many words are on
@@ -174,15 +193,15 @@ impl Flow {
         let none = (f32::INFINITY, 0, 0.0);
         let mut best = vec![vec![none; words.len() + 1]; count + 1];
         best[0][0].0 = 0.0;
-        for n in 1..=count {
+        for (n, room) in (1..=count).zip(rooms) {
             for to in 1..=words.len() {
                 let mut width = 0.0;
                 for from in (0..to).rev() {
                     width += words[from][1];
-                    if width > run.line + 0.01 {
+                    if width > room + 0.01 {
                         break;
                     }
-                    let all = best[n - 1][from].0 + (run.line - width).powi(2);
+                    let all = best[n - 1][from].0 + (room - width).powi(2);
                     if all < best[n][to].0 {
                         best[n][to] = (all, from, width);
                     }

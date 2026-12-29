@@ -214,6 +214,7 @@ fn flipped(s: &mut Says, axis: usize, both: Both) {
     let ends = [
         ("start", "end"),
         ("self-start", "self-end"),
+        ("flow-start", "flow-end"),
         ("flex-start", "flex-end"),
         ("left", "right"),
     ];

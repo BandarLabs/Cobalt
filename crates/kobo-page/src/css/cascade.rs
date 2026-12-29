@@ -29,7 +29,7 @@ use crate::page::{page, Page, Part};
 use crate::ui::Touched;
 use kobo_dom::select::PseudoElement;
 use kobo_dom::{local_name, ns, Dom, NodeId};
-use kobo_flow::style::Font;
+use kobo_flow::style::{Font, FontDetails, Letters as Kind};
 use kobo_flow::Fonts;
 use kobo_js::shape::{QuickMap, QuickSet};
 use kobo_js::Vm;
@@ -63,6 +63,20 @@ pub struct Base {
     /// little room.
     pub depth: i32,
     pub compact: bool,
+    adjust: Adjust,
+}
+/// Which letters are to be how high, by `font-size-adjust`. Lengths that are
+/// told in letters are of those that are shown.
+type Adjust = Option<(Kind, f32)>;
+/// One that goes by the font itself changes nothing about its first face.
+fn adjust(t: &str) -> Adjust {
+    let (kind, share) = match t.split_once(' ') {
+        Some(("ex-height", share)) => (Kind::Small, share),
+        Some(("cap-height", share)) => (Kind::Capital, share),
+        Some(_) => return None,
+        None => (Kind::Small, t),
+    };
+    Some((kind, share.parse().ok()?))
 }
 /// Normal uses the font's own metrics, a number follows the element's
 /// font size, and a length is inherited at its computed size.
@@ -80,6 +94,7 @@ struct OwnFont {
     weight: f64,
     size: Size,
     zoom: f64,
+    adjust: Adjust,
 }
 /// How the size of a font was told.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -585,13 +600,9 @@ pub fn moving(vm: &mut Vm, k: Key) -> Moving {
     let all = groups(vm, k.0);
     let mut made = 0;
     for (which, g) in all.iter() {
-        if *which != k.1 && !g.hits.is_empty() {
+        if *which != k.1 && g.marks() & LAYS != 0 {
             let name = pseudo_name(vm, *which);
-            let by = lays::made_by(name.as_ref());
-            // The first letter is set apart for its color alone too.
-            if g.marks() & LAYS != 0 || by == lays::LETTER {
-                made |= by;
-            }
+            made |= lays::made_by(name.as_ref());
         }
     }
     Moving {
@@ -737,7 +748,14 @@ pub fn measure_by(p: &mut Page, fonts: Option<Rc<dyn Fonts>>) {
     p.part::<Styles>().fonts = fonts;
     forget_values(p);
 }
-fn font_units(vm: &mut Vm, family: &str, weight: f64, size: f64) -> (Letters, f64) {
+fn font_units(
+    vm: &mut Vm,
+    family: &str,
+    weight: f64,
+    size: f64,
+    adjust: Adjust,
+    is_standing: bool,
+) -> (Letters, f64) {
     let Some(fonts) = styles(vm).fonts.as_ref() else {
         return (Letters::default(), size * USUAL);
     };
@@ -745,16 +763,25 @@ fn font_units(vm: &mut Vm, family: &str, weight: f64, size: f64) -> (Letters, f6
         family: family.to_ascii_lowercase().into(),
         weight: weight as f32,
         size: size as f32,
+        details: adjust.map(|(kind, share)| {
+            Rc::new(FontDetails {
+                adjust: Some((kind, Some(share))),
+                ..FontDetails::default()
+            })
+        }),
         ..Font::default()
     };
     let letters = fonts.letters(&font).map(|values| {
         let [ex, ch, cap] = values.map(|x| (f64::from(x) * 1e6).round() / 1e6);
         Letters { ex, ch, cap }
     });
-    (
-        letters.unwrap_or_default(),
-        f64::from(fonts.metrics(&font).line),
-    )
+    let mut letters = letters.unwrap_or_default();
+    let m = fonts.metrics(&font);
+    if is_standing && size > 0.0 {
+        // A zero that stands on a line takes as much of it as it is high.
+        letters.ch = f64::from(m.ascent + m.descent) / size;
+    }
+    (letters, f64::from(m.line))
 }
 /// The same, for when letters have another size.
 pub fn forget_values(p: &mut Page) {
@@ -1049,7 +1076,6 @@ pub(super) fn takes(vm: &mut Vm, which: u16, p: u16) -> bool {
                     | "text-underline-position"
                     | "text-underline-offset"
                     | "ruby-position"
-                    | "vertical-align"
                     | "baseline-shift"
                     | "baseline-source"
                     | "alignment-baseline"
@@ -1416,6 +1442,7 @@ impl Here<'_> {
                             | "zoom"
                             | "direction"
                             | "writing-mode"
+                            | "text-orientation"
                     );
                 match early {
                     true => outer_env(self.vm, self.k).1,
@@ -2540,15 +2567,32 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
         Some(None) => 400.0,
         None => up.map_or(400.0, |b| b.weight),
     };
+    thread_local! {
+        static ADJUST: u16 = props::id("font-size-adjust");
+    }
+    let adjust = match was_named(&[ADJUST.with(|p| *p)]) {
+        true => match given("font-size-adjust") {
+            Some(t) => t.and_then(|t| adjust(&super::grammar::resolve_math(&t, outer))),
+            None => up.and_then(|b| b.adjust),
+        },
+        false => None,
+    };
     // A normal line has the same pixel-rounded metrics as the line box.
     // Reuse the parent's measurement when neither face nor size changed.
     let mut normal = env.lh;
+    let upright = match given("text-orientation") {
+        Some(t) => t.as_deref() == Some("upright"),
+        None => up.is_some_and(|b| b.mode.upright),
+    };
+    let is_standing = outer.vertical && upright;
     if up.is_none_or(|b| {
         b.family != family
+            || (b.mode.vertical && b.mode.upright) != is_standing
             || b.weight != weight
+            || b.adjust != adjust
             || (lines == LineHeight::Normal && (b.lines != lines || b.env.em != env.em))
     }) {
-        (env.letters, normal) = font_units(vm, &family, weight, env.em);
+        (env.letters, normal) = font_units(vm, &family, weight, env.em, adjust, is_standing);
     }
     env.lh = match lines {
         LineHeight::Normal => normal,
@@ -2566,6 +2610,7 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
         weight,
         size,
         zoom,
+        adjust,
     };
     (env, lines, font)
 }
@@ -2600,6 +2645,9 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
     if let Some(d) = word(vm, "direction") {
         mode.right_to_left = &*d == "rtl";
     }
+    if let Some(t) = word(vm, "text-orientation") {
+        mode.upright = &*t == "upright";
+    }
     outer.vertical = mode.vertical;
     let (env, lines, font) = own_font(vm, k, up.as_deref(), &outer);
     let prefers = super::watch::screen(vm).dark;
@@ -2622,21 +2670,6 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         }),
         None => up.as_ref().is_some_and(|b| b.dark),
     };
-    let mut env = env;
-    if mode.vertical {
-        if let Some(t) = word(vm, "text-orientation") {
-            mode.upright = &*t == "upright";
-        }
-    }
-    let is_upright = |m: &Mode| m.vertical && m.upright;
-    let was = up.as_ref().is_some_and(|b| is_upright(&b.mode));
-    if is_upright(&mode) {
-        // Letters that stand upright below each other take as much of the line
-        // as the font is high, and a zero is one of them.
-        env.letters.ch = 1.0;
-    } else if was {
-        env.letters = font_units(vm, &font.family, font.weight, env.em).0;
-    }
     let around = Around {
         current: up.as_ref().map_or(BLACK, |b| b.color),
         dark,
@@ -2671,6 +2704,7 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         depth: font.depth,
         compact: font.compact,
         zoom: font.zoom,
+        adjust: font.adjust,
     }
 }
 
@@ -3109,7 +3143,8 @@ pub fn is_styled(vm: &mut Vm, n: NodeId) -> bool {
     }
     let mut at = n;
     let yes = loop {
-        if is_left_out(vm, at) {
+        // What closed details do not show has its styles all the same.
+        if is_beside_tree(&page(vm).dom, at) {
             break false;
         }
         match above(vm, (at, 0)) {
@@ -3127,6 +3162,11 @@ pub fn is_styled(vm: &mut Vm, n: NodeId) -> bool {
     yes
 }
 /// What a host has beside its shadow tree shows only through a slot.
+fn is_beside_tree(dom: &kobo_dom::Dom, n: NodeId) -> bool {
+    let up = dom.parent(n).and_then(|p| dom.element(p));
+    up.is_some_and(|e| e.shadow.is_some()) && dom.assigned_slot(n).is_none()
+}
+/// The same, and what closed details do not show.
 pub fn is_left_out(vm: &mut Vm, n: NodeId) -> bool {
     let dom = &page(vm).dom;
     let parent = dom.parent(n);
@@ -3140,8 +3180,7 @@ pub fn is_left_out(vm: &mut Vm, n: NodeId) -> bool {
         let before = std::iter::successors(dom.prev(n), |c| dom.prev(*c));
         return !is_summary(n) || before.into_iter().any(is_summary);
     }
-    let hosted = parent.is_some_and(|p| dom.element(p).is_some_and(|e| e.shadow.is_some()));
-    hosted && dom.assigned_slot(n).is_none()
+    is_beside_tree(dom, n)
 }
 /// Whether an element would be shown if no box around it left out its contents
 /// with `content-visibility`.

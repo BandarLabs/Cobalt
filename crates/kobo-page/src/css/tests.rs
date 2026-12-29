@@ -931,6 +931,90 @@ fn a_corner_may_be_bent_in_another_way_than_round() {
     );
 }
 #[test]
+fn only_what_is_open_over_the_page_says_that_it_is_there() {
+    all_say(
+        "<div id=t popover style='overlay: auto'><i id=i style='overlay: inherit'></i></div>",
+        &[
+            ("t.style.overlay + ' ' + cs.overlay", "auto none"),
+            ("t.showPopover(); cs.overlay", "auto"),
+            ("t.showPopover(); getComputedStyle(i).overlay", "none"),
+            ("t.showPopover(); t.hidePopover(); cs.overlay", "none"),
+        ],
+    );
+    let style = "display: block; transition: overlay 60s step-end allow-discrete";
+    all_say(
+        &format!("<div id=t popover style='{style}'></div>"),
+        &[
+            ("cs.overlay; t.showPopover(); cs.overlay", "none"),
+            // It takes its time to go as well.
+            (
+                "t.style.transition = 'none'; t.showPopover(); const all = [cs.overlay];
+                 t.style.transition = ''; t.style.transition = 'overlay 60s allow-discrete';
+                 all.push(cs.overlay); t.hidePopover(); all.push(cs.overlay); all.join()",
+                "auto,auto,auto",
+            ),
+        ],
+    );
+}
+#[test]
+fn sides_that_are_added_to_keep_their_shares() {
+    let script = "const a = t.animate({ top: ['100px', '20%'], left: ['100px', '20%'] },
+            { duration: 100, composite: 'add' });
+        a.pause(); a.currentTime = 50; cs.top + ' ' + cs.left";
+    all_say(
+        "<div id=t style='top: 10%; left: 10%'></div>",
+        &[(script, "calc(20% + 50px) calc(20% + 50px)")],
+    );
+}
+#[test]
+fn text_whose_lines_go_another_way_stands_in_a_box_of_its_own() {
+    all_say(
+        "<div><span id=t></span></div>",
+        &[
+            ("cs.display", "inline"),
+            (
+                "t.style.writingMode = 'vertical-rl'; cs.display",
+                "inline-block",
+            ),
+            // What is around it goes the same way then.
+            (
+                "t.parentNode.style.writingMode = 'vertical-rl'; cs.display",
+                "inline",
+            ),
+            (
+                "t.style.writingMode = ''; cs.writingMode + ' ' + cs.display",
+                "vertical-rl inline",
+            ),
+        ],
+    );
+}
+#[test]
+fn the_ends_of_flexible_boxes_are_told_as_those_of_any_flow() {
+    all_say(
+        "<div style='justify-items: legacy center'><p id=t></p></div>",
+        &[
+            (
+                "t.style.alignSelf = 'safe flex-end'; t.style.alignSelf + '|' + cs.alignSelf",
+                "safe flex-end|safe flow-end",
+            ),
+            (
+                "t.style.placeContent = 'flex-start'; cs.placeContent",
+                "flow-start",
+            ),
+            (
+                "t.style.justifyItems = 'flow-end'; cs.justifyItems",
+                "flow-end",
+            ),
+            // What a parent says for all in it goes further in, all else stays.
+            ("cs.justifyItems", "legacy center"),
+            (
+                "cs.justifyItems; t.parentNode.style.justifyItems = 'left'; cs.justifyItems",
+                "normal",
+            ),
+        ],
+    );
+}
+#[test]
 fn a_computed_value_says_what_was_meant_in_its_shortest_way() {
     let page = "<p id=t style='color: rgb(0, 0, 255)'>x</p>";
     let of = |name: &str, given: &str| format!("t.style.{name} = '{given}'; cs.{name}");

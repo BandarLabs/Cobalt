@@ -217,7 +217,7 @@ impl Work<'_> {
             }
             None => d.add(Kind::Box, look, (n, 4)),
         };
-        let letters = dress.case.of(&letters).into_owned();
+        let letters = dress.cased(&letters, false).into_owned();
         match d.flow.kids(letter).first().copied() {
             Some(k) => {
                 d.flow.set_kind(k, Kind::Text(letters.into()));

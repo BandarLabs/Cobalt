@@ -4,6 +4,7 @@ use super::read::{self, color, is_clear, number, parts, px, size, Picture, Shado
 use crate::css::cascade::{self, Key, Names};
 use crate::css::matrix::{self, M};
 use crate::css::value::{tokens, Cur};
+use crate::css::will::Will;
 use crate::css::{compute, grammar, props};
 use kobo_dom::token::Token;
 use kobo_flow::style::Radius;
@@ -118,7 +119,9 @@ names! {
     Rotate "rotate"
     Scale "scale"
     TextDecorationColor "text-decoration-color"
+    TextDecorationInset "text-decoration-inset"
     TextDecorationLine "text-decoration-line"
+    TextDecorationSkipInk "text-decoration-skip-ink"
     TextDecorationStyle "text-decoration-style"
     TextDecorationThickness "text-decoration-thickness"
     TextEmphasisColor "text-emphasis-color"
@@ -443,6 +446,7 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         false => None,
     };
     let text = color(&get(vm, k, P::Color)).unwrap_or(Color([0, 0, 0, 255]));
+    let will = own(vm, P::WillChange).map_or(Will::default(), |t| Will::of(&t));
     let mut d = Skin {
         visible: &*get(vm, k, P::Visibility) == "visible",
         color: text,
@@ -460,8 +464,10 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         outline: None,
         effects: None,
         clip: None,
-        z: own(vm, P::ZIndex).and_then(|t| t.parse().ok()),
-        isolated: own(vm, P::Isolation).is_some_and(|t| &*t == "isolate"),
+        z: own(vm, P::ZIndex)
+            .and_then(|t| t.parse().ok())
+            .or(will.level.then_some(0)),
+        isolated: will.apart || own(vm, P::Isolation).is_some_and(|t| &*t == "isolate"),
         mask: Vec::new(),
         stencil: None,
     };

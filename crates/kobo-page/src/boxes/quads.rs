@@ -123,7 +123,7 @@ impl Boxes {
     }
     /// The pieces of a box that runs along lines.
     fn on_lines(&self, p: &Page, d: &Doc, doc: NodeId, id: Id) -> Vec<Piece> {
-        let (from, within, all) = Boxes::parts(d, id);
+        let (from, within, all) = self.parts_seen(p, d, doc, id);
         let way = self.way(p, d, doc, from, within);
         let edges = d.flow.line_edges(id).map(|e| e.map(f64::from));
         let look = d.flow.look(id);

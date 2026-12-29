@@ -246,33 +246,67 @@ pub struct Shadow {
     pub color: Color,
     pub inset: bool,
 }
+/// The same for text of a color of its own. `given` is what a style says,
+/// maybe one further out: where that names no color, or only the color of the
+/// text, it is that of this one.
+pub fn shadows_of(t: &str, given: &str, own: Color) -> Vec<Shadow> {
+    let toks = tokens(given);
+    let has_color = |c: &Cur| {
+        c.toks.iter().any(|t| match &t.t {
+            Token::Hash(..) => true,
+            Token::Ident(w) => {
+                !w.eq_ignore_ascii_case("inset") && !w.eq_ignore_ascii_case("currentcolor")
+            }
+            Token::Function(f) => !v::is_math(&f.to_ascii_lowercase()),
+            _ => false,
+        })
+    };
+    let told: Vec<bool> = parts(&toks).iter().map(has_color).collect();
+    if told.iter().all(|t| *t) {
+        return shadows(t);
+    }
+    let toks = tokens(t);
+    let all = parts(&toks);
+    if all.len() != told.len() {
+        return shadows(t);
+    }
+    let one = |(c, is_told): (Cur, bool)| {
+        read_shadow(c).map(|s| match is_told {
+            true => s,
+            false => Shadow { color: own, ..s },
+        })
+    };
+    let all = all.into_iter().zip(told).filter_map(one);
+    all.filter(|s| !is_clear(s.color)).collect()
+}
 /// Shadows, the uppermost first.
 pub fn shadows(t: &str) -> Vec<Shadow> {
     if t == "none" {
         return Vec::new();
     }
     let toks = tokens(t);
-    let one = |mut c: Cur| {
-        let (mut color, mut inset, mut n) = (Color([0, 0, 0, 255]), false, Vec::new());
-        while !c.done() {
-            if c.take_word("inset") {
-                inset = true;
-            } else if let Some(s) = read_size(&mut c) {
-                n.push(s.of(0.0));
-            } else {
-                color = read_color(&mut c)?;
-            }
+    let all = parts(&toks).into_iter().filter_map(read_shadow);
+    all.filter(|s| !is_clear(s.color)).collect()
+}
+fn read_shadow(mut c: Cur) -> Option<Shadow> {
+    let (mut color, mut inset, mut n) = (Color([0, 0, 0, 255]), false, Vec::new());
+    while !c.done() {
+        if c.take_word("inset") {
+            inset = true;
+        } else if let Some(s) = read_size(&mut c) {
+            n.push(s.of(0.0));
+        } else {
+            color = read_color(&mut c)?;
         }
-        let at = |i: usize| n.get(i).copied().unwrap_or(0.0);
-        (n.len() >= 2 && !is_clear(color)).then(|| Shadow {
-            offset: [at(0), at(1)],
-            blur: at(2).max(0.0),
-            spread: at(3),
-            color,
-            inset,
-        })
-    };
-    parts(&toks).into_iter().filter_map(one).collect()
+    }
+    let at = |i: usize| n.get(i).copied().unwrap_or(0.0);
+    (n.len() >= 2).then(|| Shadow {
+        offset: [at(0), at(1)],
+        blur: at(2).max(0.0),
+        spread: at(3),
+        color,
+        inset,
+    })
 }
 
 // ---- Pictures that are worked out ----
