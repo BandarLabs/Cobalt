@@ -193,7 +193,7 @@ impl Painter<'_, '_> {
             }
             let margin = mode.sides(self.d.place(k).margin);
             let long = self.d.place(k).size[mode.block()];
-            let Some(at) = self.along_pieces(&pieces, k) else {
+            let Some(at) = self.along_pieces(&pieces, k, mode.block()) else {
                 continue;
             };
             match title.caption_below {
@@ -249,9 +249,9 @@ impl Painter<'_, '_> {
         frames.into_iter().map(one).collect()
     }
     /// How far from the start of a table something in it begins, as if all of
-    /// the table stood in one column.
-    fn along_pieces(&mut self, pieces: &[Part], id: Id) -> Option<f32> {
-        let axis = self.d.look(id).mode.block();
+    /// the table stood in one column. `axis` is the way the table goes, as a
+    /// cell may be written in another one.
+    fn along_pieces(&mut self, pieces: &[Part], id: Id, axis: usize) -> Option<f32> {
         let r = self.frames(id).first()?.border;
         let start = |r: &Rect, is_back: bool| match is_back {
             true => -(r.at[axis] + r.size[axis]),
@@ -269,13 +269,12 @@ impl Painter<'_, '_> {
             .map(|(at, _)| at)
     }
     /// Where a part of a table would be if all of it stood in one column.
-    fn unparted(&mut self, table: Rect, pieces: &[Part], id: Id) -> Rect {
+    fn unparted(&mut self, table: Rect, pieces: &[Part], id: Id, axis: usize) -> Rect {
         let r = self.frame(id).border;
         if pieces.len() < 2 {
             return r;
         }
-        let axis = self.d.look(id).mode.block();
-        let (Some(at), Some(first)) = (self.along_pieces(pieces, id), pieces.first()) else {
+        let (Some(at), Some(first)) = (self.along_pieces(pieces, id, axis), pieces.first()) else {
             return r;
         };
         let own = self.frames(id).first().map_or(r, |f| f.border);
@@ -342,7 +341,7 @@ impl Painter<'_, '_> {
         work.extend(self.d.made(table));
         while let Some(i) = work.pop() {
             let d = self.d.look(i).display;
-            let r = self.unparted(whole, &pieces, i);
+            let r = self.unparted(whole, &pieces, i, axis);
             match d {
                 Display::Cell => cells.push((i, r)),
                 Display::Row => {

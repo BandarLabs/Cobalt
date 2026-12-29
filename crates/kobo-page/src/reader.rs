@@ -213,6 +213,9 @@ pub fn begin(vm: &mut Vm, doc: NodeId, by_script: bool) {
         p.ready_state = "loading";
         p.settled = false;
         p.content_told = false;
+        if !by_script {
+            crate::frame::reveal::again(vm);
+        }
     }
 }
 /// More of the document came from outside.
@@ -344,6 +347,11 @@ fn advance_xml(vm: &mut Vm, doc: NodeId) -> Res<bool> {
         Ok(XmlStep::Script(n)) => {
             let done = crate::css::sheets::from_parser(vm);
             script(vm, doc, done, n, line)?;
+        }
+        Ok(XmlStep::Custom(n)) => {
+            if !readers(vm).is_silent {
+                rest::closed(vm, |vm| crate::custom::from_parser(vm, doc, n))?;
+            }
         }
         Ok(XmlStep::Done) => finish(vm, doc)?,
         Err(e) => {
@@ -532,6 +540,7 @@ fn tell_content(vm: &mut Vm, _: Value) -> Res<()> {
         #[cfg(feature = "offline")]
         crate::offline::clients::page_is_read(vm);
         crate::fonts::look(vm);
+        crate::frame::reveal::is_read(vm);
         crate::location::show_first(vm)
     })
 }
@@ -595,6 +604,8 @@ fn show_page(vm: &mut Vm, _: Value) -> Res<()> {
         page(vm).settled = true;
         if vm.realm() == crate::windows::MAIN {
             page(vm).tasks.draw();
+        } else {
+            crate::location::show_where_left(vm);
         }
         rest::nothing(done.map(|_| ()).and(crate::frame::loaded(vm)))
     });

@@ -192,9 +192,15 @@ impl Dice {
                 color: self.color(),
             }),
             corners: self.is(4).then(|| (0..4).map(|_| self.numbers()).collect()),
+            is_odd: self.is(2),
             mask: self.is(4).then(|| self.items(deep + 1).into()),
             blend: match self.is(4) {
-                true => Blend::Difference,
+                true => [
+                    Blend::Difference,
+                    Blend::PlusLighter,
+                    Blend::Beyond,
+                    Blend::Either,
+                ][(self.next() % 4) as usize],
                 false => Blend::Normal,
             },
             stick: self.is(4).then(|| Stick {
@@ -274,6 +280,7 @@ impl Dice {
             shape: self.shape(),
             blur: self.number(),
             filter: self.numbers(),
+            tint: None,
             through: self.is(2),
         }
     }

@@ -7,6 +7,7 @@
 
 pub mod along;
 pub mod anchors;
+pub mod beside;
 pub mod counters;
 pub mod emphasis;
 mod formulas;
@@ -17,6 +18,7 @@ pub mod grid;
 mod initials;
 pub mod lists;
 pub mod look;
+pub mod looked_at;
 pub mod markers;
 pub mod numerals;
 pub mod query;
@@ -29,6 +31,7 @@ pub mod sizes;
 pub mod snap;
 pub mod steps;
 pub mod stick;
+pub mod typed;
 pub mod unseen;
 
 use crate::css::cascade;
@@ -72,11 +75,24 @@ struct Rec {
     open: bool,
     more: Option<Box<More>>,
 }
+/// The boxes that styles ask for around what is in an element: before and after
+/// it, the mark of an item of a list, the tick of an option and the arrow of a
+/// control to choose by.
+pub(crate) const EXTRAS: [&str; 5] = ["before", "after", "marker", "checkmark", "picker-icon"];
+type Made = [Option<Id>; 5];
+/// How the owner of such a box is told which of them it is. The numbers in
+/// between are for a first letter and for the texts of controls.
+fn code_of(i: usize) -> u8 {
+    match i {
+        0..=2 => i as u8 + 1,
+        _ => i as u8 + 2,
+    }
+}
 /// What only few elements have, as there is a record for every node.
 #[derive(Default)]
 struct More {
-    /// `::before` and `::after`, and the mark of an item of a list.
-    made: [Option<Id>; 3],
+    /// By their places in [`EXTRAS`].
+    made: Made,
 }
 impl Rec {
     /// The way its lines go.
@@ -84,8 +100,8 @@ impl Rec {
         let dress = self.dress.as_ref();
         dress.map_or(kobo_flow::style::Mode::default(), |d| d.look.mode)
     }
-    fn made(&self) -> [Option<Id>; 3] {
-        self.more.as_ref().map_or([None; 3], |m| m.made)
+    fn made(&self) -> Made {
+        self.more.as_ref().map_or([None; 5], |m| m.made)
     }
     fn make(&mut self, i: usize, id: Option<Id>) {
         if id.is_some() || self.more.is_some() {
@@ -122,6 +138,9 @@ pub struct Boxes {
     all: bool,
     /// The tree, the states and the sheets that the boxes are for.
     seen: Option<(u64, u64, (u64, u32, u32))>,
+    /// How often they were brought up to date, for those who want to know
+    /// whether anything can be otherwise than when they looked last.
+    times: u32,
     /// How far elements are scrolled that are not the window.
     scrolls: QuickMap<NodeId, (f64, f64)>,
     /// How far others were scrolled when their styles last had them do so.
@@ -155,6 +174,9 @@ pub struct Boxes {
     named: QuickSet<(NodeId, u8)>,
     /// Those that keep the names of others to what is in them.
     scoped: QuickSet<NodeId>,
+    /// Those that say in what order the things in them are gone through. Some
+    /// may have said so only once.
+    pub(crate) reading: QuickSet<NodeId>,
     placed: QuickMap<(NodeId, u8), anchors::Placed>,
     stood: Scrolls,
     /// All is looked at anew, and that is not done yet. These are the
@@ -221,6 +243,7 @@ impl Part for Boxes {
         self.anchored.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(n.0));
         self.scoped.retain(|n| !gone(*n));
+        self.reading.retain(|n| !gone(*n));
         self.placed.retain(|n, _| !gone(n.0));
         self.scrolls.retain(|n, _| !gone(*n));
         self.unscrolled.retain(|n, _| !gone(*n));
@@ -435,7 +458,7 @@ impl Doc {
     /// box before or after its contents was made for.
     pub fn touched(&self, id: Id) -> Option<NodeId> {
         match self.owners.get(id as usize)? {
-            Some((n, 0..=2 | markers::GROUP..)) => Some(*n),
+            Some((n, 0..=2 | 5 | 6 | markers::GROUP..)) => Some(*n),
             _ => None,
         }
     }
@@ -572,7 +595,7 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
                 }
                 x if is_drawn || HINTS.binary_search(&x).is_ok() => bits = mark::OWN,
                 // Text before or after it may say what the attribute does.
-                _ if b.rec(n).is_some_and(|r| r.made() != [None; 3]) => bits = mark::OWN,
+                _ if b.rec(n).is_some_and(|r| r.made() != [None; 5]) => bits = mark::OWN,
                 _ => {}
             }
             if has_own_size(&p.dom, n) {
@@ -614,6 +637,12 @@ pub fn refilled(p: &mut Page, n: NodeId) {
         resized(p, n);
     }
 }
+/// A text says something else, and nobody was told by the tree.
+pub fn rewritten(p: &mut Page, n: NodeId) {
+    if is_on(p) {
+        p.part::<Boxes>().mark(n, mark::TEXT);
+    }
+}
 /// Something else stands in the slots of a shadow tree, or it is new.
 pub fn slotted(p: &mut Page, root: NodeId) {
     let host = p.dom.shadow(root).map(|s| s.host);
@@ -632,11 +661,15 @@ pub fn restyled(p: &mut Page, all: &[NodeId]) {
 /// A picture has come that styles may have put before or after elements.
 pub fn picture_came(p: &mut Page) {
     if is_on(p) {
+        let shaped = beside::came(p);
         let b = p.part::<Boxes>();
         for n in b.pictured.clone() {
             b.mark(n, mark::OWN | mark::SIZE);
         }
-        if !b.pictured.is_empty() {
+        for n in &shaped {
+            b.mark(*n, mark::OWN);
+        }
+        if !b.pictured.is_empty() || !shaped.is_empty() {
             b.seen_none();
             crate::layout::changed(p);
         }
@@ -662,6 +695,9 @@ pub fn fonts_changed(p: &mut Page) {
     }
 }
 impl Boxes {
+    pub(crate) fn times(&self) -> u32 {
+        self.times
+    }
     /// What there is has to be looked over again, though the counters may say
     /// that nothing has changed.
     fn seen_none(&mut self) {
@@ -726,6 +762,7 @@ pub fn refresh(vm: &mut Vm) {
         return;
     };
     crate::viewport::settle(vm);
+    crate::picker::catch_up(vm);
     let (watcher, over) = watch(vm);
     if !matching::is_fresh(vm) {
         // The rules of some elements are not known yet.
@@ -795,6 +832,7 @@ pub fn refresh(vm: &mut Vm) {
     w.place_by_others();
     let mut b = w.b;
     b.half_done = false;
+    b.times = b.times.wrapping_add(1);
     b.anew = None;
     b.rounds = 0;
     b.hold(page(vm));
@@ -802,7 +840,12 @@ pub fn refresh(vm: &mut Vm) {
     crate::fonts::laid_out(vm);
     crate::keeping::after(vm);
     snap::follow(vm);
-    markers::settle(vm);
+    if crate::picker::build(vm) {
+        // How a control is drawn is known only now, and some get a tree by it.
+        refresh(vm);
+    } else {
+        markers::settle(vm);
+    }
 }
 
 /// Whom to ask whether the script that waits for some work is over, if one
@@ -907,7 +950,7 @@ type Now = (u64, u64, (u64, u32, u32));
 /// The number that styles know `::before` by, or `::after`.
 fn beside(vm: &mut Vm, i: usize) -> u16 {
     let which = kobo_dom::select::PseudoElement {
-        name: ["before", "after", "marker"][i].into(),
+        name: EXTRAS[i].into(),
         arg: None,
     };
     cascade::pseudo(vm, &Rc::new(which))
@@ -1442,7 +1485,7 @@ impl Work<'_> {
             // Boxes made for it have rules of their own. Where nothing in it is
             // shown, as in a field, there are none.
             let r = self.b.rec(n).filter(|r| r.open);
-            if r.is_some_and(|r| rules.made != 0 || has_initial || r.made() != [None; 3]) {
+            if r.is_some_and(|r| rules.made != 0 || has_initial || r.made() != [None; 5]) {
                 self.made(n, rules.made, &dress);
                 work.push(Step::Leave(n));
             }
@@ -1515,6 +1558,9 @@ impl Work<'_> {
         if !matches!(&*dress.anchor_scope, "" | "none") {
             self.b.scoped.insert(n);
         }
+        if dress.reads {
+            self.b.reading.insert(n);
+        }
         if !open {
             if was_open {
                 self.drop_kids(n);
@@ -1565,6 +1611,15 @@ impl Work<'_> {
         if is_in_columns(outer, None) {
             which = 0;
         }
+        if which & 48 != 0 {
+            let dom = &page(self.vm).dom;
+            if !dom.is_html(n, &local_name!("option")) {
+                which &= !16;
+            }
+            if !dom.is_html(n, &local_name!("select")) {
+                which &= !32;
+            }
+        }
         if let Some(d) = self.doc_of(n) {
             // It is made, or taken away, once all is there.
             if which & 4 != 0 {
@@ -1573,8 +1628,9 @@ impl Work<'_> {
                 i.wanted = false;
             }
         }
-        for i in 0..2usize {
-            let has = which & (1 << i) != 0;
+        // Only few elements have the last two of them at all.
+        for (i, bit) in [(0usize, 1u8), (1, 2), (3, 16), (4, 32)] {
+            let has = which & bit != 0;
             let had = self.b.rec(n).and_then(|r| r.made()[i]);
             let dress = has.then(|| self.dress_made(n, i, outer));
             let dress = dress.flatten();
@@ -1592,7 +1648,7 @@ impl Work<'_> {
                             d.flow.set_kind(id, kind);
                             id
                         }
-                        None => d.add(kind, dress.look.clone(), (n, i as u8 + 1)),
+                        None => d.add(kind, dress.look.clone(), (n, code_of(i))),
                     };
                     d.made.insert(id, dress.clone());
                     if let Some(text) = text {
@@ -1699,10 +1755,10 @@ impl Work<'_> {
         if dress.shows == Shows::None {
             return None;
         }
-        if dress.anchored {
+        if dress.anchored && i < 2 {
             self.b.anchored.insert((n, i as u8 + 1));
         }
-        if !matches!(&*dress.anchor_name, "" | "none") {
+        if i < 2 && !matches!(&*dress.anchor_name, "" | "none") {
             self.b.named.insert((n, i as u8 + 1));
         }
         let (text, kind) = self.said((n, i as u8), &dress)?;
@@ -1767,8 +1823,10 @@ impl Work<'_> {
                     work.extend(after.into_iter().rev().map(|i| One::Made(Some(i))));
                     let made = r.made();
                     work.push(One::Made(made[1]));
+                    work.push(One::Made(made[4]));
                     work.extend(flat_kids(dom, n).into_iter().rev().map(One::Of));
                     work.push(One::Made(made[0]));
+                    work.push(One::Made(made[3]));
                     work.push(One::Made(made[2]));
                 }
                 _ => {}
@@ -1910,7 +1968,7 @@ impl Work<'_> {
         let rec = self.b.rec_mut(n);
         let made = rec.made();
         if let Some(m) = &mut rec.more {
-            m.made = [None; 3];
+            m.made = [None; 5];
         }
         let id = self.b.rec(n).and_then(|r| r.id);
         if let Some(d) = self.doc_of(n) {
@@ -2095,6 +2153,7 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
             Type::Image | Type::Hidden => Trade::Thing,
             _ => Trade::Field,
         },
+        "select" if crate::picker::is_drawn_by_page(p, n) => Trade::Plain,
         "select" if crate::choice::is_list(&p.dom, n) => Trade::List,
         "select" => Trade::Field,
         "fieldset" => Trade::Fieldset,

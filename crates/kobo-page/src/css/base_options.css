@@ -1,0 +1,11 @@
+option { box-sizing: border-box; display: flex; align-items: center; gap: 0.5em; min-inline-size: 24px; min-block-size: max(24px, 1lh); padding-block: 0; padding-inline: 0.5em; white-space: nowrap; }
+option::checkmark { content: '\2713' / ''; }
+option:not(:checked)::checkmark { visibility: hidden; }
+option:enabled:hover { background-color: color-mix(in oklab, currentcolor 10%, transparent); }
+option:enabled:active { background-color: color-mix(in oklab, currentcolor 20%, transparent); }
+option:disabled:not(optgroup:disabled > option) { color: color-mix(in oklab, currentcolor 50%, transparent); }
+optgroup { display: block; font-weight: bolder; }
+optgroup:not(:has(> legend))::before { content: attr(label); display: block; padding-inline: 0.5em; min-block-size: 1lh; }
+optgroup:disabled { color: color-mix(in oklab, currentcolor 50%, transparent); }
+optgroup option { font-weight: normal; }
+legend { display: block; padding-inline: 0.5em; min-block-size: 1lh; }

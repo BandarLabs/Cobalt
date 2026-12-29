@@ -1216,7 +1216,9 @@ pub fn ask_fonts(vm: &mut Vm) {
 /// Whether an element is for a reader with these languages. One that names none
 /// is for all of them.
 pub fn suits(vm: &mut Vm, n: NodeId) -> bool {
-    let p = page(vm);
+    suits_page(page(vm), n)
+}
+fn suits_page(p: &crate::page::Page, n: NodeId) -> bool {
     let Some(all) = p.dom.attr(n, &LocalName::from("systemLanguage")) else {
         return true;
     };

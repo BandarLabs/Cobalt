@@ -67,6 +67,18 @@ pub fn tongue(vm: &mut Vm, n: NodeId) -> Tongue {
         .or_else(|| Some(Tongue::of(&p.language(dom, n)?.to_str())))
         .unwrap_or_default()
 }
+/// What becomes of the words that a control shows, which are no text of the
+/// page.
+pub fn of_control(vm: &mut Vm, n: NodeId) -> Change {
+    let said = crate::css::value(vm, n, "text-transform");
+    Change {
+        case: Case::read(&said),
+        kana: said.contains("full-size-kana"),
+        tongue: tongue(vm, n),
+        inside: false,
+        keeps: true,
+    }
+}
 
 /// Whether a text goes on within a word that began before it on the same line.
 pub fn goes_on(vm: &mut Vm, n: NodeId) -> bool {

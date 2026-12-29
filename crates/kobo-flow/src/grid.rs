@@ -1944,6 +1944,45 @@ impl Flow {
         }
         Some(out)
     }
+    /// Where an item begins in a grid or flexible box, and where it ends, first
+    /// along the lines and then across them, both from the side they start at.
+    /// This is as it was before anything was cut into columns or pages.
+    pub fn span_in(&self, id: Id, holder: Id) -> Option<[[f32; 2]; 2]> {
+        let (n, up) = (
+            self.nodes.get(id as usize)?,
+            self.nodes.get(holder as usize)?,
+        );
+        if n.place.holder != holder {
+            return None;
+        }
+        let (ways, turned) = (Self::ways(&up.look), Self::turned(&up.look));
+        let (own, all) = (&n.place, &up.place);
+        let edge = all.frame(up.look.mode);
+        Some(ways.map(|axis| {
+            // Top, right, bottom, left.
+            let (first, last) = if axis == 0 { (3, 1) } else { (0, 2) };
+            let whole = all.size[axis] - edge[first] - edge[last];
+            let from = own.at[axis] - own.moved[axis] - edge[first];
+            let to = from + own.size[axis] + own.margin[last];
+            let from = from - own.margin[first];
+            match turned[axis] {
+                true => [whole - to, whole - from],
+                false => [from, to],
+            }
+        }))
+    }
+    /// The column and the row of a grid that something at these places from its
+    /// start is in. Zero where there are no tracks.
+    pub fn track_at(&self, holder: Id, at: [f32; 2]) -> [usize; 2] {
+        let Some(lines) = self.grids.get(&holder) else {
+            return [0; 2];
+        };
+        [0, 1].map(|i| {
+            let begins = lines.at[i].iter().map(|a| lines.from[i] + a);
+            let before = begins.take_while(|a| *a <= at[i] + 0.5).count();
+            before.saturating_sub(1)
+        })
+    }
     /// The tracks of a grid as they were laid out: columns, then rows.
     pub fn grid_lines(&self, id: Id) -> Option<&Rc<Lines>> {
         self.grids.get(&id)

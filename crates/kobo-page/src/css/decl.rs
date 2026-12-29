@@ -252,6 +252,9 @@ fn whole(g: &'static str, toks: &[Tok]) -> Option<Out> {
 /// What goes without saying is not said.
 fn tidy(i: u16, text: String) -> String {
     let name = props::long(i).name;
+    if name == "appearance" && text.starts_with("base") {
+        super::based::note();
+    }
     match name {
         "background-repeat" | "mask-repeat" => {
             let one = |l: &str| match l.trim() {
@@ -405,7 +408,7 @@ fn tidy(i: u16, text: String) -> String {
             Some((a, b)) if a == b => a.into(),
             _ => text,
         },
-        "clip-path" | "offset-path" | "shape-outside" => shape(&text),
+        "clip-path" | "offset-path" | "shape-outside" | "object-view-box" => shape(name, &text),
         "overflow-x" | "overflow-y" if text == "overlay" => "auto".into(),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             grid_line(text)
@@ -483,7 +486,7 @@ fn step(text: &str) -> String {
     all.join(" ")
 }
 /// A shape without what goes without saying in it.
-fn shape(text: &str) -> String {
+fn shape(property: &str, text: &str) -> String {
     let mut all = words(text);
     for w in &mut all {
         let Some((name, args)) = w.split_once('(') else {
@@ -551,7 +554,12 @@ fn shape(text: &str) -> String {
         };
         *w = format!("{name}({short})");
     }
-    if all.len() > 1 && all.last().is_some_and(|w| w == "border-box") {
+    // The box that goes without saying.
+    let usual = match property {
+        "shape-outside" => "margin-box",
+        _ => "border-box",
+    };
+    if all.len() > 1 && all.last().is_some_and(|w| w == usual) {
         all.pop();
     }
     all.join(" ")
@@ -1950,7 +1958,10 @@ fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
                     w.push(get("background-attachment").into());
                 }
                 let (origin, clip) = (get(&p("origin")), get(&p("clip")));
-                if said(&p("origin")) || said(&p("clip")) {
+                if clip == "no-clip" && !said(&p("origin")) {
+                    // This is no box, so it says nothing of the other.
+                    w.push(clip.into());
+                } else if said(&p("origin")) || said(&p("clip")) {
                     w.push(origin.into());
                     if clip != origin {
                         w.push(clip.into());
@@ -3009,6 +3020,8 @@ mod tests {
             ("background", "url(\"a\"), rgb(1, 2, 3)"),
             ("font", "italic bold 12px / 1.5 Arial, sans-serif"),
             ("border-radius", "1px 2px / 3px"),
+            ("mask", "no-clip"),
+            ("mask", "content-box no-clip"),
             ("flex", "1 1 0%"),
             ("flex", "0 0 auto"),
             ("grid-area", "1 / 2 / span 3"),

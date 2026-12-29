@@ -80,7 +80,7 @@ pub fn is_shown_whole(p: &Page, n: NodeId) -> bool {
     is_whole(p, n) || top_in(p, p.dom.node(n).doc).is_some_and(holds)
 }
 /// The hosts of the trees that a node is in.
-fn hosts(p: &Page, n: NodeId) -> Vec<NodeId> {
+pub(crate) fn hosts(p: &Page, n: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
     let mut at = n;
     while let Some(s) = p.dom.shadow(p.dom.root(at)) {

@@ -9,9 +9,11 @@ use super::skin::{id as number_of, Area, Skin, P};
 use super::Painter;
 use crate::boxes::markers;
 use crate::boxes::sizes::file_button;
+use crate::boxes::typed;
 use crate::css::{cascade, compute, props};
 use crate::flow::Source;
 use crate::forms::{self, Type};
+use crate::listed::{What, INDENT};
 use crate::page::page;
 use kobo_dom::select::PseudoElement;
 use kobo_dom::{local_name, LocalName, NodeId};
@@ -62,6 +64,8 @@ pub fn kind(p: &crate::page::Page, n: NodeId) -> Option<Kind> {
         "button" => Kind::Button,
         "progress" => Kind::Progress,
         "meter" => Kind::Meter,
+        // One that the page draws is a box like any other.
+        "select" if crate::picker::is_drawn_by_page(p, n) => return None,
         "select" => {
             let size = p
                 .dom
@@ -632,13 +636,6 @@ impl Painter<'_, '_> {
         let (wraps, is_back) = (look.space.wrap, look.mode.reversed);
         // Each line may go its own way.
         let way = (look.bidi != kobo_flow::style::Bidi::Plaintext).then_some(is_back);
-        let share = match look.align {
-            kobo_flow::style::TextAlign::Center => 0.5,
-            kobo_flow::style::TextAlign::Right => 1.0,
-            kobo_flow::style::TextAlign::Left => 0.0,
-            kobo_flow::style::TextAlign::End => f32::from(u8::from(!is_back)),
-            _ => f32::from(u8::from(is_back)),
-        };
         let lines = match wraps {
             true => self.wrapped(&font, text, room.size[0]),
             false => self.wrapped(&font, text, f32::INFINITY),
@@ -655,18 +652,8 @@ impl Painter<'_, '_> {
             if y > inner.at[1] + inner.size[1] {
                 break;
             }
-            let start = match share > 0.0 || is_back {
-                true => {
-                    let free = room.size[0] - self.fonts.width(&font, &text[*from..*to]);
-                    // What there is no room for goes beyond the end of a line.
-                    left + match free < 0.0 {
-                        true if is_back => free,
-                        true => 0.0,
-                        false => free * share,
-                    }
-                }
-                false => left,
-            };
+            let free = room.size[0] - self.fonts.width(&font, &text[*from..*to]);
+            let start = left + typed::start(look, free);
             if let Some(c) = caret.filter(|c| c.len() >= *from && c.len() <= *to) {
                 let x = start + self.fonts.width(&font, &c[*from..]);
                 at = Some([x, y]);
@@ -686,7 +673,7 @@ impl Painter<'_, '_> {
             y += line;
         }
         if caret.is_some() && lines.is_empty() {
-            at = Some([left + room.size[0] * share, room.at[1]]);
+            at = Some([left + typed::start(look, room.size[0]), room.at[1]]);
         }
         if let Some([x, y]) = at {
             let ink = self.caret_color(n, ink);
@@ -696,45 +683,7 @@ impl Painter<'_, '_> {
     }
     /// The lines of a text that keeps its spaces and breaks.
     pub(super) fn wrapped(&self, font: &Font, text: &str, room: f32) -> Vec<(usize, usize)> {
-        let mut out = Vec::new();
-        let mut start = 0;
-        for part in text.split_inclusive('\n') {
-            let end = start + part.trim_end_matches(['\n', '\r']).len();
-            let mut from = start;
-            let mut x = 0.0;
-            let mut at = start;
-            for word in text[start..end].split_inclusive([' ', '\t', '-']) {
-                let bare = word.trim_end();
-                if x + self.fonts.width(font, bare) > room + 0.5 && at > from {
-                    out.push((from, at));
-                    (from, x) = (at, 0.0);
-                }
-                // One word that is wider than all of the room.
-                if self.fonts.width(font, bare) > room + 0.5 {
-                    let mut w = 0.0;
-                    let mut buf = [0; 4];
-                    for (i, c) in word.char_indices() {
-                        let one = self.fonts.width(font, c.encode_utf8(&mut buf));
-                        if w + one > room && at + i > from {
-                            out.push((from, at + i));
-                            from = at + i;
-                            w = 0.0;
-                        }
-                        w += one;
-                    }
-                    x = w;
-                } else {
-                    x += self.fonts.width(font, word);
-                }
-                at += word.len();
-            }
-            out.push((from, end));
-            start += part.len();
-        }
-        if text.ends_with('\n') {
-            out.push((text.len(), text.len()));
-        }
-        out
+        typed::wrapped(self.fonts, font, text, room)
     }
 
     // ---- Choices ----
@@ -749,6 +698,7 @@ impl Painter<'_, '_> {
                 .to_string()
         });
         let k = (n, 0);
+        let case = crate::cased::of_control(self.vm, n);
         let bare = is_bare(self.vm, k);
         let mut room = f.area(Area::Content);
         let color = skin.color;
@@ -780,37 +730,45 @@ impl Painter<'_, '_> {
             room.size[0] = room.size[0].min(end - room.at[0]).max(0.0);
         }
         if let Some(t) = text {
+            let t = case.of(&t);
             self.written(id, &t, room, color, if back { 1.0 } else { 0.0 });
         }
     }
     fn list(&mut self, id: Id, n: NodeId, skin: &Skin, f: &Frame) {
         let p = page(self.vm);
-        let options = crate::choice::options_of(&p.dom, n);
         let m = self.d.metrics(id);
         let line = m.ascent.round() + m.descent.round() + 2.0;
+        let rows = crate::listed::rows(&p.dom, n, line);
+        let case = crate::cased::of_control(self.vm, n);
         let room = f.area(Area::Padding);
         self.push(Item::layer(Layer {
             clip: Some(plain(room)),
             ..Layer::default()
         }));
-        let mut y = room.at[1] - self.d.scrolled(n)[1];
-        for o in options {
+        let from = room.at[1] - self.d.scrolled(n)[1];
+        for row in rows {
+            let y = from + row.top;
             if y > room.at[1] + room.size[1] {
                 break;
             }
+            if y + row.size < room.at[1] {
+                continue;
+            }
             let p = page(self.vm);
-            let on = crate::choice::is_selected(p, o);
-            let text = crate::choice::label_of(&p.dom, o)
-                .to_str()
-                .trim()
-                .to_string();
-            let r = rect(room.at[0], y, room.size[0], line);
+            let on = row.what == What::Option && crate::choice::is_selected(p, row.node);
+            let text = crate::listed::text(&p.dom, &row);
+            let r = rect(room.at[0], y, room.size[0], row.size);
+            if row.what == What::Rule {
+                let y = (y + row.size / 2.0).floor();
+                self.fill(plain(rect(r.at[0] + 2.0, y, r.size[0] - 4.0, 1.0)), EDGE);
+                continue;
+            }
             if on {
                 self.fill(plain(r), CHOSEN);
             }
-            let r = rect(r.at[0] + 2.0, r.at[1], r.size[0] - 4.0, r.size[1]);
-            self.written(id, &text, r, skin.color, 0.0);
-            y += line;
+            let left = 2.0 + if row.within { INDENT } else { 0.0 };
+            let r = rect(r.at[0] + left, r.at[1], r.size[0] - left - 2.0, r.size[1]);
+            self.written(id, &case.of(&text), r, skin.color, 0.0);
         }
         self.push(Item::Pop);
     }
@@ -951,6 +909,31 @@ impl Painter<'_, '_> {
             false => 0.0,
         }
     }
+    /// Where the values stand along a slider that its page suggests for it.
+    fn marks(&mut self, n: NodeId) -> Vec<f32> {
+        let p = page(self.vm);
+        let Some(list) = forms::list_of(&p.dom, n) else {
+            return Vec::new();
+        };
+        let limit = |name: &str, usual: f64| {
+            let a = p.dom.attr(n, &LocalName::from(name));
+            a.and_then(crate::number::valid_real).unwrap_or(usual)
+        };
+        let (least, most) = (limit("min", 0.0), limit("max", 100.0));
+        if most <= least {
+            return Vec::new();
+        }
+        let options = p.dom.descendants(list);
+        let options = options.filter(|&o| p.dom.is_html(o, &local_name!("option")));
+        // More than these run into each other.
+        let values = options.take(500).filter_map(|o| {
+            let v = crate::choice::value_of(&p.dom, o);
+            crate::number::valid_real(&v).filter(|v| (least..=most).contains(v))
+        });
+        values
+            .map(|v| ((v - least) / (most - least)) as f32)
+            .collect()
+    }
     fn range(&mut self, n: NodeId, f: &Frame, off: bool) {
         let part = self.reach(n);
         let r = f.area(Area::Content);
@@ -962,6 +945,10 @@ impl Painter<'_, '_> {
         };
         self.fill(round(track, 4.0), TRACK);
         self.edge(round(track, 4.0), 1.0, TRACK_EDGE);
+        for at in self.marks(n) {
+            let x = (r.at[0] + 8.0 + at * (r.size[0] - 16.0)).round();
+            self.fill(plain(rect(x, track.at[1] + 10.0, 1.0, 5.0)), EDGE);
+        }
         let x = r.at[0] + part * (r.size[0] - 16.0);
         let done = rect(track.at[0], track.at[1], x + 8.0 - r.at[0], 8.0);
         self.fill(round(done, 4.0), full);

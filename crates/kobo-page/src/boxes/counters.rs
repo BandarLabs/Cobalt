@@ -126,7 +126,7 @@ impl Work<'_> {
             Some(Count::Begun(c, work)) => (c, work),
             None => (Counters::default(), vec![Step::Enter(root, 0)]),
         };
-        let named = ["before", "after"].map(|name| {
+        let named = super::EXTRAS.map(|name| {
             let which = kobo_dom::select::PseudoElement {
                 name: name.into(),
                 arg: None,
@@ -140,7 +140,10 @@ impl Work<'_> {
             }
             match s {
                 Step::End(depth) => c.end(depth),
-                Step::After(n, depth) => self.say(&mut c, (n, 1, named[1]), depth, &all),
+                Step::After(n, depth) => {
+                    self.say(&mut c, (n, 4, named[4]), depth, &all);
+                    self.say(&mut c, (n, 1, named[1]), depth, &all);
+                }
                 Step::Beside(n, depth) => self.say_beside(&mut c, n, depth, false, &all),
                 Step::Enter(n, depth) => {
                     let Some(r) = self.b.rec(n) else { continue };
@@ -157,6 +160,7 @@ impl Work<'_> {
                     if let Some(dress) = all.get(&(n, 2)) {
                         self.say_sign(&mut c, n, dress);
                     }
+                    self.say(&mut c, (n, 3, named[3]), depth + 1, &all);
                     self.say(&mut c, (n, 0, named[0]), depth + 1, &all);
                     work.push(Step::End(depth + 1));
                     work.push(Step::After(n, depth + 1));

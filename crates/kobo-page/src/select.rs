@@ -274,11 +274,7 @@ fn by_attributes(dom: &Dom, n: NodeId, s: State) -> bool {
         State::Disabled | State::Enabled
             if html(&local_name!("option")) || html(&local_name!("optgroup")) =>
         {
-            let list = dom
-                .ancestors(n)
-                .find(|&a| dom.is_html(a, &local_name!("select")));
-            let off = is_disabled(dom, n) || list.is_some_and(|l| is_disabled(dom, l));
-            off == (s == State::Disabled)
+            crate::choice::is_off(dom, n) == (s == State::Disabled)
         }
         State::Disabled => is_disabled(dom, n),
         State::Enabled => can_disable(dom, n) && !is_disabled(dom, n),
@@ -336,7 +332,7 @@ fn by_attributes(dom: &Dom, n: NodeId, s: State) -> bool {
                 })
         }
         State::Target => is_target(dom, n),
-        State::Paused => media(),
+        State::Paused | State::Playing => media(),
         State::Muted => media() && has(&local_name!("muted")),
         _ => false,
     }

@@ -26,10 +26,13 @@ pub fn kind(vm: &mut Vm, n: NodeId) -> Option<TargetKind> {
     let usable = |k: TargetKind| (!forms::is_disabled(&p.dom, n)).then_some(k);
     match &*local {
         "a" | "area" if has("href") => return Some(TargetKind::Link),
+        "option" if crate::picker::is_reached(p, n) => return Some(TargetKind::Press),
         "html" | "body" | "form" | "option" => return None,
         "button" | "summary" => return usable(TargetKind::Press),
         "textarea" => return usable(TargetKind::Entry),
         "audio" if crate::media::has_bar(p, n) => return Some(TargetKind::Press),
+        // The page itself shows what there is to choose from.
+        "select" if crate::picker::has_own(p, n) => return usable(TargetKind::Press),
         "select" => return usable(TargetKind::Choice),
         "input" => {
             return match forms::input_type(&p.dom, n) {
@@ -114,7 +117,7 @@ impl Painter<'_, '_> {
                 }
             }
             if let Some(Source::Part(n, i)) = self.d.source(i) {
-                if i != crate::boxes::markers::GROUP {
+                if i > crate::boxes::markers::GROUP {
                     found = Some((n, TargetKind::Press));
                 }
             }

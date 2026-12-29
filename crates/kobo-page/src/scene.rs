@@ -21,10 +21,12 @@ pub mod helpers;
 mod helpers;
 mod lit;
 pub mod order;
+mod others;
 pub mod pictures;
 pub mod read;
 #[cfg(test)]
 mod seen_tests;
+mod sheets;
 pub mod skin;
 pub mod tables;
 pub mod targets;
@@ -39,7 +41,9 @@ use kobo_flow::style::Position;
 use kobo_flow::{Id, PAGE};
 use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
-use kobo_paint::scene::{Color, Cover, Item, Layer, Rect, Scene, Shape, Source, Stick, Target};
+use kobo_paint::scene::{
+    Brush, Color, Cover, Item, Layer, Rect, Scene, Shape, Source, Stick, Target,
+};
 use kobo_paint::FontBook;
 use pictures::Of;
 use skin::Skin;
@@ -80,6 +84,8 @@ pub struct Painter<'a, 'v> {
     clips: Vec<Clip>,
     /// What holds for the insides of a box.
     inside: QuickMap<Id, u32>,
+    /// The same for a box itself that `clip` cuts.
+    clipped: QuickMap<Id, u32>,
     /// What moves with the page, and what stays in place.
     sinks: [Sink; 2],
     on: usize,
@@ -99,6 +105,9 @@ pub struct Painter<'a, 'v> {
     size: [f32; 2],
     /// The box whose background is that of the whole page.
     canvas: Option<Id>,
+    /// The canvas is painted within the layer of the outermost element, as it
+    /// fades and is cut together with that.
+    canvas_inside: bool,
     texts: text::Texts,
     lights: lit::Lights,
     taps: QuickMap<Id, Option<(NodeId, kobo_paint::scene::TargetKind)>>,
@@ -158,6 +167,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             places: QuickMap::default(),
             clips: Vec::new(),
             inside: QuickMap::default(),
+            clipped: QuickMap::default(),
             sinks,
             on: 0,
             between: Vec::new(),
@@ -169,6 +179,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             parted: QuickMap::default(),
             size,
             canvas: None,
+            canvas_inside: false,
             texts: text::Texts::default(),
             lights: lit::Lights::default(),
             taps: QuickMap::default(),
@@ -444,6 +455,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             if self.d.is_title(i) {
                 c = self.around_title(i);
             }
+            c = self.cut_in(i, c);
             if let Some((shape, corners)) = self.own_clip(i) {
                 self.clips.push(Clip {
                     up: c,
@@ -457,6 +469,11 @@ impl<'a, 'v> Painter<'a, 'v> {
         c
     }
     pub fn clip_of(&mut self, id: Id) -> u32 {
+        let c = self.clip_around(id);
+        self.cut_in(id, c)
+    }
+    /// What of a box is seen but for what it cuts off itself.
+    fn clip_around(&mut self, id: Id) -> u32 {
         let holder = self.d.place(id).holder;
         let c = self.clip_in(holder);
         match self.d.is_title(id) {
@@ -467,8 +484,40 @@ impl<'a, 'v> Painter<'a, 'v> {
     /// The clips around a title: the box whose border it stands on cuts off its
     /// contents, but not that. All around it must have been looked at.
     fn around_title(&self, id: Id) -> u32 {
-        let holder = self.d.place(self.d.place(id).holder).holder;
-        self.inside.get(&holder).copied().unwrap_or(0)
+        let holder = self.d.place(id).holder;
+        if let Some(c) = self.clipped.get(&holder) {
+            return *c;
+        }
+        let around = self.d.place(holder).holder;
+        self.inside.get(&around).copied().unwrap_or(0)
+    }
+    /// What a `clip` leaves, which counts for the box and all that is in it.
+    fn cut_in(&mut self, id: Id, up: u32) -> u32 {
+        let is_out = matches!(
+            self.d.look(id).position,
+            Position::Absolute | Position::Fixed
+        );
+        if !is_out {
+            return up;
+        }
+        if let Some(c) = self.clipped.get(&id) {
+            return *c;
+        }
+        let mut c = up;
+        if let Some(cut) = self.skin(id).clip.clone() {
+            let mut l = Layer::default();
+            boxes::cut(&mut l, &cut, self.frame(id).border);
+            if let Some(shape) = l.clip {
+                self.clips.push(Clip {
+                    up,
+                    shape,
+                    corners: l.corners,
+                });
+                c = self.clips.len() as u32;
+            }
+        }
+        self.clipped.insert(id, c);
+        c
     }
     fn own_clip(&mut self, id: Id) -> Option<(Shape, Option<Rc<[[f32; 2]]>>)> {
         use kobo_flow::style::Overflow::Visible;
@@ -560,7 +609,7 @@ impl<'a, 'v> Painter<'a, 'v> {
     /// the body, over white.
     fn ground(&mut self) -> Color {
         let mut under = [255.0f32; 3];
-        if let Some(id) = self.canvas {
+        if let Some(id) = self.canvas.filter(|_| !self.canvas_inside) {
             let c = self.skin(id).background.0;
             let a = f32::from(c[3]) / 255.0;
             under = std::array::from_fn(|i| f32::from(c[i]) * a + under[i] * (1.0 - a));
@@ -610,15 +659,27 @@ impl<'a, 'v> Painter<'a, 'v> {
             }
         }
         self.canvas = Some(from);
+    }
+    /// The pictures of the canvas, and its color where that is not simply what
+    /// all is painted on.
+    fn paint_canvas(&mut self, root: Id) {
+        let Some(from) = self.canvas else { return };
         let skin = self.skin(from);
         let f = self.frame(root);
         let shown = plain(Rect {
             at: [0.0; 2],
             size: self.size,
         });
+        let sink = &mut self.sinks[0];
+        if self.canvas_inside && !read::is_clear(skin.background) {
+            sink.push(Item::Fill {
+                shape: shown,
+                brush: Brush::Solid(skin.background),
+            });
+        }
         let mut of = Of(self.vm);
         for l in skin.layers.iter().rev() {
-            boxes::layer(&mut self.sinks[0], l, f.area(l.origin), shown, &mut of);
+            boxes::layer(sink, l, f.area(l.origin), shown, &mut of);
         }
     }
 }

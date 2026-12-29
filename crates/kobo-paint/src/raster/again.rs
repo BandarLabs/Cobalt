@@ -790,6 +790,7 @@ mod tests {
                     shape: self.shape(),
                     blur: self.upto(6),
                     filter: [1.0; 4],
+                    tint: None,
                     through: false,
                 },
                 7 => Item::Line {

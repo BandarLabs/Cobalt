@@ -56,6 +56,10 @@ const MOVING: &[&str] = &[
     "container-type",
     "content",
     "content-visibility",
+    "corner-bottom-left-shape",
+    "corner-bottom-right-shape",
+    "corner-top-left-shape",
+    "corner-top-right-shape",
     "overflow-anchor",
     "overflow-clip-margin",
     "scroll-initial-target",
@@ -127,6 +131,7 @@ const MOVING: &[&str] = &[
     "min-height",
     "min-width",
     "mix-blend-mode",
+    "object-view-box",
     "offset-anchor",
     "offset-distance",
     "offset-path",
@@ -150,6 +155,7 @@ const MOVING: &[&str] = &[
     "position-try-fallbacks",
     "position-try-order",
     "quotes",
+    "reading-flow",
     "right",
     "rotate",
     "row-gap",
@@ -167,6 +173,7 @@ const MOVING: &[&str] = &[
     "block-ellipsis",
     "continue",
     "orphans",
+    "shape-image-threshold",
     "shape-margin",
     "scroll-marker-group",
     "scroll-target-group",
@@ -194,9 +201,11 @@ const MOVING: &[&str] = &[
     "-webkit-text-security",
     "top",
     "transform",
+    "transform-box",
     "transform-origin",
     "transform-style",
     "translate",
+    "view-transition-name",
     "visibility",
     "widows",
     "white-space-collapse",
@@ -215,7 +224,7 @@ const MOVING: &[&str] = &[
 ];
 
 /// What [`made_by`] says of the buttons and marks that scroll something.
-pub const STEERS: u8 = 16;
+pub const STEERS: u8 = 64;
 
 /// Whether a longhand is one of them.
 pub fn moves(long: u16) -> bool {
@@ -257,6 +266,8 @@ pub fn made_by(p: Option<&std::rc::Rc<PseudoElement>>) -> u8 {
             "after" => 2,
             "first-letter" => 4,
             "marker" => 8,
+            "checkmark" => 16,
+            "picker-icon" => 32,
             _ => 0,
         },
         _ => 0,
@@ -266,6 +277,27 @@ pub fn made_by(p: Option<&std::rc::Rc<PseudoElement>>) -> u8 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn each_kind_of_made_box_is_told_apart_from_the_others() {
+        let names = [
+            "before",
+            "after",
+            "first-letter",
+            "marker",
+            "checkmark",
+            "picker-icon",
+            "scroll-marker",
+        ];
+        let mut seen = 0;
+        for name in names {
+            let one = made_by(Some(&std::rc::Rc::new(PseudoElement {
+                name: name.into(),
+                arg: None,
+            })));
+            assert!(one != 0 && seen & one == 0, "{name}");
+            seen |= one;
+        }
+    }
     #[test]
     fn the_names_that_move_boxes_are_known() {
         for n in MOVING {

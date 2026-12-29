@@ -75,6 +75,8 @@ pub struct Cover {
     cells: Vec<Cell>,
     first: [f32; 2],
     at: [f32; 2],
+    /// What is gone around twice is not covered.
+    is_odd: bool,
     /// With so many cells those of the same pixel are added up.
     full: usize,
 }
@@ -86,11 +88,16 @@ impl Cover {
             cells: Vec::new(),
             first: [0.0; 2],
             at: [0.0; 2],
+            is_odd: false,
             full: 1 << 18,
         }
     }
     pub fn area(&self) -> Area {
         self.area
+    }
+    /// Leaves out what an even number of its lines goes around.
+    pub fn count_rounds(&mut self) {
+        self.is_odd = true;
     }
     /// About how many pixels its outline goes through.
     pub fn length(&self) -> usize {
@@ -261,7 +268,14 @@ impl Cover {
     pub fn each(mut self, mut f: impl FnMut(i32, i32, i32, u8)) {
         self.close();
         self.cells.sort_unstable_by_key(|c| (c.y, c.x));
-        let part = |v: f32| (v.abs().min(1.0) * 255.0 + 0.5) as u8;
+        let is_odd = self.is_odd;
+        let part = |v: f32| {
+            let v = match is_odd {
+                true => 1.0 - (v.abs() % 2.0 - 1.0).abs(),
+                false => v.abs().min(1.0),
+            };
+            (v * 255.0 + 0.5) as u8
+        };
         let mut cells = &self.cells[..];
         while let Some(first) = cells.first() {
             let y = first.y;
@@ -357,6 +371,28 @@ mod tests {
         let mut c = Cover::new(Area::new(0, 0, 3, 3));
         c.polygon(&[[0.0, 0.0], [3.0, 0.0], [3.0, 3.0], [0.0, 3.0]]);
         c.polygon(&[[1.0, 1.0], [1.0, 2.0], [2.0, 2.0], [2.0, 1.0]]);
+        assert_eq!(picture(c), [[255; 3], [255, 0, 255], [255; 3]]);
+    }
+    #[test]
+    fn what_is_gone_around_twice_is_left_out_when_rounds_count() {
+        let line = [
+            [0.0, 0.0],
+            [3.0, 0.0],
+            [3.0, 3.0],
+            [0.0, 3.0],
+            [0.0, 1.0],
+            [2.0, 1.0],
+            [2.0, 2.0],
+            [1.0, 2.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ];
+        let mut c = Cover::new(Area::new(0, 0, 3, 3));
+        c.polygon(&line);
+        assert_eq!(picture(c), [[255; 3]; 3]);
+        let mut c = Cover::new(Area::new(0, 0, 3, 3));
+        c.count_rounds();
+        c.polygon(&line);
         assert_eq!(picture(c), [[255; 3], [255, 0, 255], [255; 3]]);
     }
     #[test]

@@ -422,8 +422,10 @@ const PROPERTY: &[(&str, &str)] = &[
     ("inherits", "true | false"),
     ("initial-value", "<any>"),
 ];
-const VIEW_TRANSITION: &[(&str, &str)] =
-    &[("navigation", "auto | none"), ("types", "none | <ident>+")];
+const VIEW_TRANSITION: &[(&str, &str)] = &[
+    ("navigation", "auto | none"),
+    ("types", "none | <view-type>+"),
+];
 const MARGINS: &[&str] = &[
     "top-left-corner",
     "top-left",

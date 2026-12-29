@@ -753,6 +753,54 @@ pub fn by_wheel(vm: &mut Vm, n: NodeId, by: (f64, f64)) {
         snap::turned(vm, pane, (part(0, by.0), part(1, by.1)))
     });
 }
+/// In which ways, across and down, a person can scroll something by hand. What
+/// is `hidden` moves only for scripts.
+pub fn by_hand(p: &Page, pane: Pane) -> [bool; 2] {
+    let Some(b) = p.part_ref::<Boxes>() else {
+        return [matches!(pane, Pane::Window(_)); 2];
+    };
+    let says = |n: NodeId| b.dress(n).map(|d| d.overflow);
+    let own = match pane {
+        Pane::Element(n) if b.is_plain_inline(p, n) => return [false; 2],
+        Pane::Element(n) => {
+            let own = b.dress(n).map(|d| d.look.overflow);
+            return own.map_or([false; 2], |o| o.map(|o| o == Overflow::Scroll));
+        }
+        // The window goes by what its root says, or else its body.
+        Pane::Window(doc) => {
+            let root = p.dom.document_element(doc).and_then(says);
+            let root = root.filter(|o| *o != [Overflow::Visible; 2]);
+            root.or_else(|| p.dom.body(doc).and_then(says))
+        }
+    };
+    let own = own.unwrap_or_default();
+    own.map(|o| !matches!(o, Overflow::Hidden | Overflow::Clip))
+}
+/// What a finger on an element scrolls that first goes to one side, and in
+/// which ways: the innermost pane with something left there. The sides are left,
+/// right, up and down.
+pub fn under_finger(vm: &mut Vm, n: NodeId, side: usize) -> Option<(Pane, [bool; 2])> {
+    let axis = side / 2 % 2;
+    let mut found = None;
+    outwards(vm, n, |vm, pane, goes| {
+        let p = page(vm);
+        let hands = by_hand(p, pane);
+        if !goes[axis] || !hands[axis] {
+            return false;
+        }
+        let Some(room) = room(p, pane) else {
+            return false;
+        };
+        let at = position(p, pane);
+        let (at, (low, high)) = ([at.0, at.1][axis], room[axis]);
+        let left = if side % 2 == 0 { at - low } else { high - at };
+        if left >= 0.5 {
+            found = Some((pane, hands));
+        }
+        left >= 0.5
+    });
+    found
+}
 /// How far a key scrolls something.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stride {

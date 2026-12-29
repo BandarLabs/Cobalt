@@ -200,6 +200,8 @@ pub struct Styles {
     /// The same of others, which any change forgets.
     pub(super) loose: QuickMap<NodeId, Kept>,
     pub(super) shared: Shared,
+    /// Controls to choose by that a page draws itself.
+    pub(super) based: super::based::Based,
     /// Blocks made of attributes, by what is in them.
     pub(super) hints: QuickMap<u64, Vec<SharedBlock>>,
     /// Elements whose direction hangs on the text in them, with what it was.
@@ -283,6 +285,7 @@ impl Part for Styles {
         self.questions = None;
         self.kept.retain(|n, _| !gone(*n));
         self.asks.retain(|n| !gone(n));
+        self.based.freed(gone);
         if let Some(o) = &mut self.owed {
             o.freed(gone);
         }
@@ -316,6 +319,7 @@ impl Styles {
         self.kept.clear();
         self.loose.clear();
         self.shared = Shared::default();
+        self.based.forget();
         self.hints.clear();
         self.by_text.clear();
         self.asking.clear();
@@ -632,6 +636,19 @@ pub fn font_features(vm: &mut Vm, doc: NodeId) -> Vec<Rc<Rule>> {
         .flat_map(|r| r.features.iter().cloned())
         .collect()
 }
+/// What a passing into another page or out of one is about, by the
+/// `@view-transition` rule that counts in a document. `None` where that does not
+/// ask for one.
+pub fn passes(vm: &mut Vm, doc: NodeId) -> Option<Vec<String>> {
+    fresh(vm);
+    let all = rules_of(vm, doc);
+    let rule = index::ruling(&all, |r| Some(&r.passing))?;
+    let What::ViewTransition(body) = &rule.what else {
+        return None;
+    };
+    let asks = body.get().value("navigation") == "auto";
+    asks.then(|| super::views::types_of(body))
+}
 /// The `@position-try` rule with a name that is in force in the first of some
 /// trees that has one.
 pub fn position_try(vm: &mut Vm, trees: &[NodeId], name: &str) -> Option<Rc<Rule>> {
@@ -664,6 +681,15 @@ pub fn said_in(vm: &mut Vm, k: Key, name: &str) -> Vec<NodeId> {
         _ => None,
     };
     super::matching::outward(vm, tree.unwrap_or(own))
+}
+/// The tree of the rule that has the last word on a longhand, as far as a rule
+/// of a tree has. It may be asked while rules are still being given out.
+pub(super) fn told_in(vm: &mut Vm, k: Key, name: &str) -> Option<NodeId> {
+    let names = same_side(vm, k, props::id(name));
+    match found(&group(vm, k).hits, &names).pop()?.source {
+        Source::Rule(run, _) => super::matching::tree_with(vm, k.0, &run),
+        _ => None,
+    }
 }
 /// Whether what a longhand is told from outside of all rules is not heard: it is
 /// said to be important, or something moves it.
@@ -2316,7 +2342,7 @@ pub fn custom_names(vm: &mut Vm, k: Key) -> Vec<Rc<str>> {
 /// is shown, through shadow trees and slots.
 pub fn above(vm: &mut Vm, k: Key) -> Option<Key> {
     if k.1 != 0 {
-        return Some((k.0, 0));
+        return Some((k.0, super::views::around(page(vm), k)));
     }
     let dom = &page(vm).dom;
     if let Some(s) = dom.assigned_slot(k.0) {
@@ -2394,6 +2420,7 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
     // The size is worked out as if there were no zoom.
     let mut plain = *outer;
     plain.em /= around;
+    plain.lh /= around;
     let outer = &plain;
     let mut env = *outer;
     let family = match given("font-family") {
@@ -2461,13 +2488,19 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
         env.rem = env.em / zoom;
     }
     // Lines are as high as the font asks for unless it is said.
-    let mut length = outer.lh * own;
+    env.lh = outer.lh * zoom;
+    let mut length = env.lh;
     let lines = match given("line-height") {
         Some(Some(t)) => {
+            // What hangs on the font has been enlarged with it.
+            let t = match zoom == 1.0 {
+                true => t,
+                false => compute::zoomed(&t, zoom).into(),
+            };
             if let Some(n) = compute::lines(&t, &env) {
                 LineHeight::Number(n)
             } else if let Some(n) = compute::line_height(&t, &env) {
-                length = n * if t.contains("px") { zoom } else { 1.0 };
+                length = n;
                 LineHeight::Length
             } else {
                 LineHeight::Normal
@@ -2496,7 +2529,7 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
     };
     // A normal line has the same pixel-rounded metrics as the line box.
     // Reuse the parent's measurement when neither face nor size changed.
-    let mut normal = outer.lh;
+    let mut normal = env.lh;
     let upright = match given("text-orientation") {
         Some(t) => t.as_deref() == Some("upright"),
         None => up.is_some_and(|b| b.mode.upright),
@@ -2756,10 +2789,11 @@ fn by_outer_font(vm: &mut Vm, k: Key, p: u16, t: Rc<str>, own: &Env) -> Rc<str> 
     let name = props::long(p).name;
     let env = match name {
         "line-height" if t.contains("lh") => {
-            let outer = outer_env(vm, k).1;
+            let (up, outer) = outer_env(vm, k);
             let is_root = above(vm, k).is_none();
             Env {
-                lh: outer.lh,
+                // It is enlarged with all other lengths after this.
+                lh: outer.lh / up.map_or(1.0, |b| b.zoom),
                 rlh: if is_root { outer.rlh } else { own.rlh },
                 ..*own
             }
@@ -2985,7 +3019,9 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
         "font-size" => {
             // As in [`own_font`].
             let mut plain = outer;
-            plain.em /= up.map_or(1.0, |b| b.zoom);
+            let around = up.map_or(1.0, |b| b.zoom);
+            plain.em /= around;
+            plain.lh /= around;
             let size = compute::font_size(&t, &plain) * b.zoom;
             (super::value::number(size) + "px").into()
         }
@@ -3001,7 +3037,10 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
             };
             compute::colors(&t, &around).into()
         }
-        "transform" => super::grammar::resolve_math(&t, &b.env).into(),
+        "transform" => {
+            let t = compute::zoomed_moves(&t, b.zoom);
+            super::grammar::resolve_math(&t, &b.env).into()
+        }
         "display" | "math-depth" => t,
         _ => {
             let t = by_outer_font(vm, k, p, t, &b.env);
@@ -3162,6 +3201,39 @@ mod tests {
         assert_eq!(&*value(&mut p.vm, a, "border-top-width"), "6px");
         let told = p.eval("getComputedStyle(document.querySelector('b')).borderTopWidth");
         assert_eq!(told.expect("it is told"), "3px");
+    }
+    #[test]
+    fn a_transformation_moves_things_further_where_all_is_larger() {
+        let mut p = read(
+            "<b id=a style='zoom:2;transform:matrix(1,0,0,1,15,30)'>x</b>
+             <p style='transform:matrix(1,0,0,1,10,20)'>
+             <b id=b style='zoom:2;transform:inherit'>x</b></p>",
+        );
+        for (id, told) in [
+            ("a", "matrix(1, 0, 0, 1, 30, 60)"),
+            ("b", "matrix(1, 0, 0, 1, 20, 40)"),
+        ] {
+            let n = by_id(&mut p, id);
+            assert_eq!(&*value(&mut p.vm, n, "transform"), told);
+        }
+        let told = p.eval("getComputedStyle(document.querySelector('#a')).transform");
+        assert_eq!(told.expect("it is told"), "matrix(1, 0, 0, 1, 15, 30)");
+    }
+    #[test]
+    fn lines_told_in_those_around_them_are_enlarged_once() {
+        let mut p = read(
+            "<div style='line-height:20px;zoom:2'><b id=a style='line-height:2lh'>x</b></div>
+             <div style='line-height:20px'><b id=b style='line-height:2lh;zoom:2'>x</b></div>
+             <div style='line-height:20px;zoom:2'><b id=c style='font-size:1lh'>x</b></div>",
+        );
+        for (id, name, told) in [
+            ("a", "line-height", "80px"),
+            ("b", "line-height", "80px"),
+            ("c", "font-size", "40px"),
+        ] {
+            let n = by_id(&mut p, id);
+            assert_eq!(&*value(&mut p.vm, n, name), told, "{id}");
+        }
     }
     #[test]
     fn a_length_from_further_out_grows_with_a_zoom_though_nothing_else_was_asked() {
