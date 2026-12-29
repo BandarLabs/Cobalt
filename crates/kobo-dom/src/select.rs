@@ -154,20 +154,67 @@ impl Nth {
     }
 }
 /// A pseudo-element, by its name in lower case and what is in its parentheses.
-/// `::highlight(*)`, which is for all names, has nothing there.
+/// `::highlight(*)`, which is for all names, has nothing there. A part of a
+/// passing between two views that has to be the only one of its kind has
+/// [`ALONE`] after that, which no name can hold.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct PseudoElement {
     pub name: Rc<str>,
     pub arg: Option<Rc<str>>,
 }
+/// What the argument of a pseudo-element begins with that is in a picker, so
+/// that it is told apart from the one of the control itself. No argument that
+/// is written by a page can begin like this.
+const IN_PICKER: char = '\u{1}';
+impl PseudoElement {
+    /// For the `::before` of `::picker(select)::before` and its like: which one
+    /// it is for the picker.
+    pub fn in_picker(&self) -> Option<PseudoElement> {
+        let arg = self.arg.as_ref()?.strip_prefix(IN_PICKER)?;
+        Some(PseudoElement {
+            name: self.name.clone(),
+            arg: (!arg.is_empty()).then(|| arg.into()),
+        })
+    }
+}
 impl std::fmt::Display for PseudoElement {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "::{}", crate::token::ident(&self.name))?;
+        if let Some(inner) = self.in_picker() {
+            return match &inner.arg {
+                Some(a) => write!(f, "({a})"),
+                None => Ok(()),
+            };
+        }
         match &self.arg {
-            Some(a) => write!(f, "({a})"),
+            Some(a) => match a.strip_suffix(ALONE) {
+                Some(a) => write!(f, "({a}):only-child"),
+                None => write!(f, "({a})"),
+            },
             None if &*self.name == "highlight" => f.write_str("(*)"),
             None => Ok(()),
         }
+    }
+}
+/// Stands for the `:only-child` that follows a pseudo-element, which then
+/// matches only where nothing else is beside it.
+pub const ALONE: char = '\0';
+impl PseudoElement {
+    /// Whether it is made while one view of the page passes into another.
+    pub fn is_of_views(&self) -> bool {
+        self.name.starts_with("view-transition")
+    }
+    /// How much it counts in a selector: as much as the name of an element, but
+    /// nothing where it stands for all names.
+    fn specificity(&self) -> u32 {
+        let Some(arg) = self.arg.as_deref().filter(|_| self.is_of_views()) else {
+            return TYPE;
+        };
+        let (arg, alone) = match arg.strip_suffix(ALONE) {
+            Some(arg) => (arg, CLASS),
+            None => (arg, 0),
+        };
+        add(if arg == "*" { 0 } else { TYPE }, alone)
     }
 }
 
@@ -327,7 +374,8 @@ impl Selector {
         self.specificity = self.parts.iter().fold(0, |sum, p| {
             let more = match p {
                 Part::Id(_) => ID,
-                Part::Type { .. } | Part::Element(_) => TYPE,
+                Part::Type { .. } => TYPE,
+                Part::Element(e) => e.specificity(),
                 Part::PartNames(_) => TYPE,
                 Part::Slotted(l) => add(TYPE, l.specificity()),
                 Part::Is(l) | Part::Not(l) | Part::Has(l) => l.specificity(),
@@ -531,6 +579,10 @@ struct Rules {
     after_part: bool,
     /// What may follow other pseudo-elements: only what the reader does to it.
     after_element: bool,
+    /// Right in `:is()`, `:where()` or `:not()`, where the default namespace
+    /// says nothing of the element itself, unless its type is given: it holds
+    /// for the compound around.
+    logical: bool,
     depth: u8,
 }
 
@@ -878,24 +930,44 @@ impl<'a, 'b> Parser<'a, 'b> {
                     if parts.last().is_some_and(is_highlight) {
                         return Err(Invalid);
                     }
+                    // Nor is what passes between two views, but it may be asked
+                    // whether it is alone.
+                    if let Some(Part::Element(e)) = parts.last_mut() {
+                        if e.is_of_views() {
+                            let is_alone = matches!(self.peek(), Some(Token::Ident(n))
+                                if n.eq_ignore_ascii_case("only-child"));
+                            match &e.arg {
+                                Some(arg) if is_alone && !arg.ends_with(ALONE) => {
+                                    let arg = format!("{arg}{ALONE}").into();
+                                    let name = e.name.clone();
+                                    *e = Rc::new(PseudoElement {
+                                        name,
+                                        arg: Some(arg),
+                                    });
+                                    self.at += 1;
+                                    continue;
+                                }
+                                _ => return Err(Invalid),
+                            }
+                        }
+                    }
                     parts.push(self.pseudo_class(rules)?);
                 }
                 _ if from == 0 => return Err(Invalid),
                 _ => break,
             }
         }
-        if implied && self.names.default.is_some() {
-            // Host and slot selectors are about elements of any namespace.
+        let mut rest = self.toks.iter().skip(self.at).map(|t| &t.t);
+        let next = rest.find(|t| **t != Token::White);
+        let is_said_around = rules.logical && matches!(next, None | Some(Token::Comma));
+        if implied && !is_said_around && self.names.default.is_some() {
+            // Host and slot selectors are about elements of any namespace. A
+            // host that is found in another way is no element of this tree,
+            // and nothing of a namespace holds for it.
             let free = parts.iter().any(|p| {
                 matches!(
                     p,
-                    Part::Host(_)
-                        | Part::HostContext(_)
-                        | Part::Is(_)
-                        | Part::Where(_)
-                        | Part::Not(_)
-                        | Part::Nest
-                        | Part::Slotted(_)
+                    Part::Host(_) | Part::HostContext(_) | Part::Nest | Part::Slotted(_)
                 )
             });
             if !free {
@@ -1057,13 +1129,34 @@ impl<'a, 'b> Parser<'a, 'b> {
             }
             None
         };
-        // Only a marker can be in another generated box, and only in these.
+        // Only a marker can be in another generated box, and only in these. A
+        // picker is a box like that of an element.
+        let mut arg = arg;
         if after_element {
             let inside = parts.iter().rev().find_map(|p| match p {
                 Part::Element(e) => Some(e.name.clone()),
                 _ => None,
             });
             let good = match inside {
+                Some(e) if &*e == "picker" => {
+                    let inner = arg.as_deref().unwrap_or_default();
+                    arg = Some(format!("{IN_PICKER}{inner}").into());
+                    matches!(
+                        &*name,
+                        "before"
+                            | "after"
+                            | "first-line"
+                            | "first-letter"
+                            | "marker"
+                            | "backdrop"
+                            | "selection"
+                            | "highlight"
+                            | "target-text"
+                            | "search-text"
+                            | "spelling-error"
+                            | "grammar-error"
+                    )
+                }
                 Some(e) => matches!(&*e, "before" | "after") && name == "marker",
                 None => true,
             };
@@ -1109,8 +1202,22 @@ impl<'a, 'b> Parser<'a, 'b> {
                 let mut out = String::new();
                 match self.peek() {
                     Some(Token::Delim('*')) => out.push('*'),
-                    Some(Token::Ident(s)) => write_ident(&mut out, s),
-                    Some(Token::Delim('.')) => self.at -= 0,
+                    Some(Token::Ident(s)) => {
+                        // These words mean something else in every property.
+                        let kept = [
+                            "default",
+                            "inherit",
+                            "initial",
+                            "revert",
+                            "revert-layer",
+                            "unset",
+                        ];
+                        if kept.iter().any(|k| s.eq_ignore_ascii_case(k)) {
+                            return Err(Invalid);
+                        }
+                        write_ident(&mut out, s);
+                    }
+                    Some(Token::Delim('.')) => {}
                     _ => return Err(Invalid),
                 }
                 if !out.is_empty() {
@@ -1182,6 +1289,7 @@ impl<'a, 'b> Parser<'a, 'b> {
             relative: false,
             forgiving: false,
             no_elements: true,
+            logical: matches!(name, "is" | "where" | "not" | "-webkit-any"),
             depth: rules.depth + 1,
             ..rules
         };
@@ -2654,6 +2762,10 @@ fn in_range(range: &str, lang: &str) -> bool {
     if range.is_empty() || lang.is_empty() {
         return range.is_empty() && lang.is_empty();
     }
+    // No part of the name of a language is longer than that, so this is none.
+    if lang.split('-').skip(1).any(|s| s.len() > 8) {
+        return false;
+    }
     let range = range.to_ascii_lowercase();
     let mut want = range.split('-');
     let mut have = lang.split('-');
@@ -2828,6 +2940,36 @@ mod tests {
     }
     use super::*;
     use crate::parse::HtmlParser;
+
+    #[test]
+    fn a_part_of_a_passing_view_may_be_asked_whether_it_is_alone_and_nothing_else() {
+        let read = |s: &str| parse(s, &Default::default());
+        for s in [
+            "::view-transition",
+            "::view-transition-group(*)",
+            r"::view-transition-group(\*.a.b):only-child",
+            ".a::view-transition-old(it):only-child",
+        ] {
+            assert_eq!(read(s).map(|l| l.to_string()).ok().as_deref(), Some(s));
+        }
+        for s in [
+            "::view-transition:only-child",
+            "::view-transition-group",
+            "::view-transition-group(unset)",
+            "::view-transition-group(a b)",
+            "::view-transition-new(a):hover",
+            "::view-transition-new(a):only-child:only-child",
+        ] {
+            assert!(read(s).is_err(), "{s}");
+        }
+        let weight = |s: &str| read(s).map(|l| l.all[0].specificity()).ok();
+        assert_eq!(weight("::view-transition-group(*)"), Some(0));
+        assert_eq!(weight("::view-transition-group(*.a)"), Some(TYPE));
+        assert_eq!(
+            weight("::view-transition-group(a):only-child"),
+            Some(TYPE + CLASS)
+        );
+    }
 
     fn page(html: &str) -> (Dom, NodeId) {
         let mut dom = Dom::new();

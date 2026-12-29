@@ -271,7 +271,10 @@ impl Work<'_> {
             }
             match s {
                 Step::End(depth) => c.end(depth),
-                Step::After(n, depth) => self.say(&mut c, (n, 1, named[1]), depth, &all),
+                Step::After(n, depth) => {
+                    self.say(&mut c, (n, 4, named[4]), depth, &all);
+                    self.say(&mut c, (n, 1, named[1]), depth, &all);
+                }
                 Step::Enter(n, depth) => {
                     let Some(shows) = self.shows(n) else { continue };
                     if shows == Shows::Contents {
@@ -291,6 +294,7 @@ impl Work<'_> {
                     } else if numbers {
                         self.say_number(&c, n);
                     }
+                    self.say(&mut c, (n, 3, named[3]), depth + 1, &all);
                     self.say(&mut c, (n, 0, named[0]), depth + 1, &all);
                     work.push(Step::End(depth + 1));
                     work.push(Step::After(n, depth + 1));
@@ -335,7 +339,10 @@ impl Work<'_> {
         while let Some(s) = work.pop() {
             match s {
                 Step::End(depth) => c.end(depth),
-                Step::After(n, depth) => self.step_made(&mut c, (n, 1, named[1]), depth),
+                Step::After(n, depth) => {
+                    self.step_made(&mut c, (n, 4, named[4]), depth);
+                    self.step_made(&mut c, (n, 1, named[1]), depth);
+                }
                 Step::Enter(n, depth) => {
                     let Some(shows) = self.shows(n) else { continue };
                     let mut within = depth;
@@ -347,6 +354,7 @@ impl Work<'_> {
                         within += 1;
                         work.push(Step::End(within));
                     }
+                    self.step_made(&mut c, (n, 3, named[3]), within);
                     self.step_made(&mut c, (n, 0, named[0]), within);
                     work.push(Step::After(n, within));
                     self.kids_of(n, within, &mut work);
@@ -508,9 +516,9 @@ impl Work<'_> {
         }
     }
 }
-/// The numbers of `::before`, `::after` and `::marker`.
-fn named(vm: &mut Vm) -> [u16; 3] {
-    ["before", "after", "marker"].map(|name| {
+/// The numbers that styles know the boxes in [`super::EXTRAS`] by.
+fn named(vm: &mut Vm) -> [u16; 5] {
+    super::EXTRAS.map(|name| {
         let which = kobo_dom::select::PseudoElement {
             name: name.into(),
             arg: None,

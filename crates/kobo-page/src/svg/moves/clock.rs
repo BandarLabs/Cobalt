@@ -148,6 +148,12 @@ fn cond(t: &str) -> Option<Cond> {
     if what.is_empty() || what.contains(char::is_whitespace) {
         return None;
     }
+    // A key that goes with a letter. Nobody presses one here, so it is a time
+    // that never comes, and not the name of an event.
+    let is_key = |t: &str| t.eq_ignore_ascii_case("accesskey(");
+    if id.is_none() && what.ends_with(')') && what.get(..10).is_some_and(is_key) {
+        return Some(Cond::Never);
+    }
     let edge = match what {
         "begin" => Some(Edge::Begin),
         "end" => Some(Edge::End),
@@ -438,5 +444,6 @@ mod tests {
         };
         assert_eq!(cond("click+2s"), Some(event));
         assert_eq!(cond("wallclock(1)"), None);
+        assert_eq!(cond("accessKey(a) + 2s"), Some(Cond::Never));
     }
 }

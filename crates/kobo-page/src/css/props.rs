@@ -322,6 +322,8 @@ const LONG: &[Long] = longs! {
     "print-color-adjust" "i" "economy" "economy | exact";
     "quotes" "i" "auto" "auto | none | match-parent | [ <string> <string> ]+";
     "r" "" "0px" "<lp+>";
+    "reading-flow" "" "normal" "normal | source-order | flex-visual | flex-flow | grid-rows | grid-columns | grid-order | grid-lanes-order | grid-lanes-track";
+    "reading-order" "" "0" "<integer>";
     "resize" "" "none" "none | both | horizontal | vertical | block | inline";
     "right" "" "auto" "<inset>";
     "rotate" "" "none" "none | [ [ x | y | z | <number>{3} ]? && <angle0> ]";
@@ -433,7 +435,7 @@ const LONG: &[Long] = longs! {
     "view-timeline-inset" "" "auto" "[ [ auto | <lp> ]{1,2} ]#";
     "view-timeline-name" "" "none" "[ none | <dashed> ]#";
     "view-transition-class" "" "none" "none | <name>+";
-    "view-transition-name" "" "none" "none | <name>";
+    "view-transition-name" "" "none" "none | auto | match-element | <name>";
     "visibility" "i" "visible" "visible | hidden | collapse";
     "white-space-collapse" "i" "collapse" "collapse | discard | preserve | preserve-breaks | preserve-spaces | break-spaces";
     "white-space-trim" "" "none" "none | discard-before || discard-after || discard-inner";

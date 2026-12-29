@@ -305,6 +305,11 @@ fn give_up(vm: &mut Vm, id: Value, reason: Value) -> Res<()> {
     }
     Ok(())
 }
+/// Whether a window has a lock, or waits for one.
+pub fn has(p: &Page, r: RealmId) -> bool {
+    p.part_ref::<Locks>()
+        .is_some_and(|l| l.held.iter().chain(&l.waiting).any(|a| a.of == r))
+}
 /// A window or worker is gone, and with it all it held and waited for.
 pub fn window_gone(p: &mut Page, r: RealmId) {
     if p.part_ref::<Locks>().is_none() {

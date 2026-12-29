@@ -142,6 +142,12 @@ pub fn is_silent(p: &Page, n: NodeId) -> bool {
     is_media(p, n) && said.unwrap_or_else(|| p.dom.has_attr(n, &local_name!("muted")))
 }
 
+/// Whether an element is not meant to play. None for what is no sound or film.
+pub fn is_paused(p: &Page, n: NodeId) -> Option<bool> {
+    let all = p.part_ref::<All>();
+    is_media(p, n).then(|| all.and_then(|a| a.of.get(&n)).is_none_or(|s| s.paused))
+}
+
 /// Stretches of time, of which there is one at most.
 struct Ranges(Option<f64>);
 host_data!(Ranges, |_s, _m| {});

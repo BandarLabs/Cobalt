@@ -2,6 +2,7 @@
 //! do so with `resize`.
 
 use super::At;
+use crate::css::decl::Name;
 use crate::css::{cascade, props, style};
 use crate::focus::flat_ancestors;
 use crate::geometry::ask;
@@ -120,9 +121,10 @@ impl Pull {
         for (i, name) in ["width", "height"].into_iter().enumerate() {
             if let Some(size) = self.size[i] {
                 let size = (size + more[i]).max(CORNER.min(size)).round();
-                all.push((name, format!("{}px", crate::number::to_text(size))));
+                let size = format!("{}px", crate::number::to_text(size));
+                all.push((Name::Long(props::id(name)), size.into()));
             }
         }
-        style::write(vm, self.of, &all)
+        style::say(vm, self.of, &all)
     }
 }

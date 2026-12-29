@@ -116,6 +116,11 @@ pub(super) fn page_comes(vm: &mut Vm, n: NodeId, url: &str, origin: &Origin, hea
         return false;
     }
     let is_cut = w.contact.is_cut_by(&next, f.first);
+    let before = super::kept::Before {
+        contact: w.contact.clone(),
+        group: w.group,
+        was_opened: f.opener.is_some(),
+    };
     let group = is_cut.then(|| super::new_group(vm));
     let Some(f) = frames(vm).of.get_mut(&n) else {
         return true;
@@ -133,6 +138,7 @@ pub(super) fn page_comes(vm: &mut Vm, n: NodeId, url: &str, origin: &Origin, hea
     }
     if let Some(w) = &mut f.popup {
         w.contact = next;
+        w.before = Some(before);
     }
     true
 }

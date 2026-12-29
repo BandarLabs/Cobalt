@@ -253,6 +253,9 @@ fn whole(g: &'static str, toks: &[Tok]) -> Option<Out> {
 /// What goes without saying is not said.
 fn tidy(i: u16, text: String) -> String {
     let name = props::long(i).name;
+    if name == "appearance" && text.starts_with("base") {
+        super::based::note();
+    }
     match name {
         "background-repeat" | "mask-repeat" => {
             let one = |l: &str| match l.trim() {

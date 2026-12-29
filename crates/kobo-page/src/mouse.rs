@@ -39,22 +39,54 @@ enum Doing {
         by: Unit,
         drawn: bool,
     },
+    /// The same in a field, whose letters are counted.
+    Writing {
+        field: NodeId,
+        from: At,
+        first: (usize, usize),
+        by: Unit,
+        drawn: bool,
+    },
     Sliding {
         slider: NodeId,
         before: Text,
     },
     /// Something was pressed that is carried away if the mouse moves.
     Holding {
-        thing: NodeId,
+        what: Held,
         from: At,
     },
     Carrying(Load),
     /// A box is made larger or smaller by its corner.
     Pulling(pull::Pull),
 }
+#[derive(Clone, Copy)]
+enum Held {
+    Thing(NodeId),
+    /// What is marked in a field, and the letter that was pressed.
+    Typed(NodeId, usize),
+    /// What is marked on the page, and the place in it that was pressed.
+    Marked(Point),
+}
+impl Held {
+    fn node(self) -> NodeId {
+        match self {
+            Held::Thing(n) | Held::Typed(n, _) | Held::Marked((n, _)) => n,
+        }
+    }
+}
+/// Where text that is carried comes from, for when it goes and does not only
+/// send a copy.
+#[derive(Clone, Copy)]
+enum Source {
+    Typed(NodeId, usize, usize),
+    /// A range that stays with its text while the page changes.
+    Marked(Obj),
+}
 struct Load {
     thing: NodeId,
     data: Obj,
+    source: Option<Source>,
     /// What was told that something is over it.
     over: Option<NodeId>,
     /// What would become of it here.
@@ -70,6 +102,9 @@ impl Part for Mouse {
     fn trace(&self, m: &mut Marker) {
         if let Doing::Carrying(l) = &self.doing {
             m.object(l.data);
+            if let Some(Source::Marked(range)) = l.source {
+                m.object(range);
+            }
         }
     }
     fn nodes(&self) -> Vec<NodeId> {
@@ -77,9 +112,16 @@ impl Part for Mouse {
             Doing::Nothing => Vec::new(),
             Doing::Marking { first, .. } => vec![first.0 .0, first.1 .0],
             Doing::Sliding { slider, .. } => vec![*slider],
-            Doing::Holding { thing, .. } => vec![*thing],
+            Doing::Writing { field, .. } => vec![*field],
+            Doing::Holding { what, .. } => vec![what.node()],
             Doing::Pulling(p) => vec![p.of],
-            Doing::Carrying(l) => l.over.into_iter().chain([l.thing]).collect(),
+            Doing::Carrying(l) => {
+                let field = match l.source {
+                    Some(Source::Typed(n, ..)) => Some(n),
+                    _ => None,
+                };
+                l.over.into_iter().chain(field).chain([l.thing]).collect()
+            }
         }
     }
 }
@@ -91,9 +133,20 @@ pub fn is_carrying(vm: &mut Vm) -> bool {
     matches!(doing(vm), Doing::Carrying(_))
 }
 
-/// The first button went down on `n`, for the `count`th time in a row, and no
+/// The field that a press on `n` is in, and before which of its letters it is.
+pub fn typed_at(vm: &mut Vm, n: NodeId, at: At) -> Option<(NodeId, usize)> {
+    let p = page(vm);
+    let field = flat_ancestors(p, n).find(|&a| crate::field::is_field(p, a))?;
+    if forms::is_disabled(&p.dom, field) {
+        return None;
+    }
+    let letter = crate::boxes::typed::letter(vm, field, at)?;
+    Some((field, letter))
+}
+/// The first button went down on `n`, for the `detail`th time in a row, and no
 /// script had anything against it. True when the caret needs no other place.
-pub fn pressed(vm: &mut Vm, n: NodeId, at: At, count: i32) -> Res<bool> {
+pub fn pressed(vm: &mut Vm, n: NodeId, s: Shot, typed: Option<(NodeId, usize)>) -> Res<bool> {
+    let (at, count) = (s.at, s.detail);
     *doing(vm) = Doing::Nothing;
     let p = page(vm);
     if let Some(slider) = slider_at(p, n) {
@@ -107,6 +160,9 @@ pub fn pressed(vm: &mut Vm, n: NodeId, at: At, count: i32) -> Res<bool> {
         return Ok(true);
     }
     let p = page(vm);
+    if let Some((field, letter)) = typed.filter(|t| p.dom.node(t.0).connected) {
+        return pressed_in_field(vm, field, letter, s);
+    }
     if flat_ancestors(p, n).any(|a| is_worked(p, a)) {
         return Ok(false);
     }
@@ -114,9 +170,16 @@ pub fn pressed(vm: &mut Vm, n: NodeId, at: At, count: i32) -> Res<bool> {
         // It is the shade around it that is under the mouse.
         return Ok(true);
     }
+    // Listeners may have moved what was pressed away from under the mouse, and
+    // what is there now is taken hold of.
+    let there = ui::look_at(vm, Some(n), s.place).map_or(n, |t| t.0);
     let p = page(vm);
-    if let Some(thing) = thing_at(p, n) {
-        *doing(vm) = Doing::Holding { thing, from: at };
+    if let Some(thing) = thing_at(p, there) {
+        let what = Held::Thing(thing);
+        *doing(vm) = Doing::Holding {
+            what,
+            from: s.place,
+        };
         // Nothing else happens until it is known what this will be.
         return Ok(editing_host(page(vm), n).is_none());
     }
@@ -129,6 +192,13 @@ pub fn pressed(vm: &mut Vm, n: NodeId, at: At, count: i32) -> Res<bool> {
     let Some(letter) = crate::caret_at::letter(vm, at) else {
         return Ok(false);
     };
+    if count <= 1 && !shift(vm) && is_marked(vm, letter, at) {
+        *doing(vm) = Doing::Holding {
+            what: Held::Marked(letter),
+            from: s.place,
+        };
+        return Ok(true);
+    }
     let host = editing_host(page(vm), n);
     let letter = match host.is_some() && page(vm).dom.is_element(letter.0) && letter.1 == 0 {
         // Nothing is written there yet, and what will be belongs to the
@@ -147,13 +217,9 @@ pub fn pressed(vm: &mut Vm, n: NodeId, at: At, count: i32) -> Res<bool> {
     if !page(vm).dom.node(letter.0).connected {
         return Ok(false);
     }
-    let by = match count {
-        ..=1 => Unit::Char,
-        2 => Unit::Word,
-        _ => Unit::Line,
-    };
+    let by = by_count(count);
     let first = around(page(vm), letter, by);
-    let goes_on = page(vm).part::<ui::Ui>().mods.shift && by == Unit::Char;
+    let goes_on = shift(vm) && by == Unit::Char;
     let anchor = crate::selection::sides(vm).filter(|_| goes_on);
     let (first, tip) = match anchor {
         Some((a, _)) => ((a, a), first.1),
@@ -161,7 +227,71 @@ pub fn pressed(vm: &mut Vm, n: NodeId, at: At, count: i32) -> Res<bool> {
     };
     crate::selection::mark(vm, first.0, tip);
     *doing(vm) = Doing::Marking {
-        from: at,
+        from: s.place,
+        first,
+        by,
+        drawn: false,
+    };
+    Ok(true)
+}
+fn shift(vm: &mut Vm) -> bool {
+    page(vm).part::<ui::Ui>().mods.shift
+}
+/// What is marked at once by so many presses in a row.
+fn by_count(count: i32) -> Unit {
+    match count {
+        ..=1 => Unit::Char,
+        2 => Unit::Word,
+        _ => Unit::Line,
+    }
+}
+/// Whether a place in view is on text that is marked, which can be carried off.
+fn is_marked(vm: &mut Vm, letter: Point, at: At) -> bool {
+    let Some((a, b)) = crate::selection::ordered(vm).filter(|(a, b)| a != b) else {
+        return false;
+    };
+    let dom = &page(vm).dom;
+    if dom.root(a.0) != dom.root(letter.0) || !dom.is_text(letter.0) {
+        return false;
+    }
+    if dom.order_points(letter, a).is_lt() || dom.order_points(letter, b).is_gt() {
+        return false;
+    }
+    // Beside the text it is only near.
+    let is_in = |from: f64, long: f64, x: f64| (from..=from + long).contains(&x);
+    let all = crate::geometry::marked(vm);
+    all.iter()
+        .any(|r| is_in(r.x, r.width, at.0) && is_in(r.y, r.height, at.1))
+}
+/// The same for a field, before one of its letters.
+fn pressed_in_field(vm: &mut Vm, n: NodeId, letter: usize, s: Shot) -> Res<bool> {
+    let by = by_count(s.detail);
+    let (_, a, b) = crate::field::content(page(vm), n);
+    let (a, b) = (a as usize, b as usize);
+    let is_plain = by == Unit::Char && !shift(vm);
+    if is_plain && a < b && (a..=b).contains(&letter) {
+        // It is not known yet whether what is marked is let go of or carried.
+        *doing(vm) = Doing::Holding {
+            what: Held::Typed(n, letter),
+            from: s.place,
+        };
+        return Ok(true);
+    }
+    if !fire(vm, Target::Node(n), "selectstart", STARTS)? || !page(vm).dom.node(n).connected {
+        return Ok(true);
+    }
+    let first = crate::field::around(page(vm), n, letter, by);
+    let first = match by == Unit::Char && shift(vm) {
+        // More is marked, from the end that is further away.
+        true if letter < a => (b, b),
+        true => (a, a),
+        false => first,
+    };
+    let tip = if by == Unit::Char { letter } else { first.1 };
+    crate::field::mark(vm, n, first.0, tip);
+    *doing(vm) = Doing::Writing {
+        field: n,
+        from: s.place,
         first,
         by,
         drawn: false,
@@ -216,7 +346,7 @@ fn around(p: &Page, (n, i): Point, by: Unit) -> (Point, Point) {
 /// The mouse is somewhere else now. True when the page is to hear nothing of it
 /// as of a mouse, because it carries something.
 pub fn moved(vm: &mut Vm, under: Option<NodeId>, s: Shot) -> Res<bool> {
-    let far = |from: At| (s.at.0 - from.0).hypot(s.at.1 - from.1) > SHAKES;
+    let far = |from: At| (s.place.0 - from.0).hypot(s.place.1 - from.1) > SHAKES;
     match std::mem::take(doing(vm)) {
         Doing::Nothing => Ok(false),
         Doing::Marking {
@@ -233,31 +363,54 @@ pub fn moved(vm: &mut Vm, under: Option<NodeId>, s: Shot) -> Res<bool> {
                 drawn,
             };
             if drawn {
-                draw(vm, first, by, s.at);
+                let at = ui::place_in(vm, first.0 .0, s.place);
+                draw(vm, first, by, at);
+            }
+            Ok(false)
+        }
+        Doing::Writing {
+            field,
+            from,
+            first,
+            by,
+            drawn,
+        } => {
+            let drawn = drawn || far(from);
+            *doing(vm) = Doing::Writing {
+                field,
+                from,
+                first,
+                by,
+                drawn,
+            };
+            if drawn && page(vm).dom.node(field).connected {
+                draw_in_field(vm, field, first, by, s.place);
             }
             Ok(false)
         }
         Doing::Sliding { slider, before } => {
             *doing(vm) = Doing::Sliding { slider, before };
-            slide(vm, slider, s.at)?;
+            let at = ui::place_in(vm, slider, s.place);
+            slide(vm, slider, at)?;
             Ok(false)
         }
         Doing::Pulling(mut pull) => {
-            pull.to(vm, s.at)?;
+            let at = ui::place_in(vm, pull.of, s.place);
+            pull.to(vm, at)?;
             *doing(vm) = Doing::Pulling(pull);
             Ok(false)
         }
-        Doing::Holding { thing, from } if far(from) => {
-            let begun = begin(vm, thing, Shot { at: from, ..s })?;
+        Doing::Holding { what, from } if far(from) => {
+            let begun = begin(vm, what, Shot { place: from, ..s })?;
             if begun {
                 // The page may look different since.
-                let under = crate::geometry::hit(vm, under, s.at).or(under);
-                carry(vm, under, s)?;
+                let there = ui::look_at(vm, under, s.place);
+                carry(vm, there.map(|t| t.0).or(under), s)?;
             }
             Ok(begun)
         }
-        Doing::Holding { thing, from } => {
-            *doing(vm) = Doing::Holding { thing, from };
+        Doing::Holding { what, from } => {
+            *doing(vm) = Doing::Holding { what, from };
             Ok(false)
         }
         Doing::Carrying(l) => {
@@ -295,28 +448,51 @@ fn draw(vm: &mut Vm, first: (Point, Point), by: Unit, at: At) {
     };
     crate::selection::mark(vm, anchor, tip);
 }
+/// The same in a field, whose text is never marked together with other text.
+fn draw_in_field(vm: &mut Vm, n: NodeId, first: (usize, usize), by: Unit, place: At) {
+    let at = ui::place_in(vm, n, place);
+    let Some(letter) = crate::boxes::typed::letter(vm, n, at) else {
+        return;
+    };
+    let tip = crate::field::around(page(vm), n, letter, by);
+    let (root, tip) = match tip.0 < first.0 {
+        true => (first.1, tip.0),
+        false => (first.0, tip.1),
+    };
+    crate::field::mark(vm, n, root, tip);
+}
 
 /// The button is up again. True when that ended something other than a press,
 /// of which no click comes.
 pub fn let_go(vm: &mut Vm, under: Option<NodeId>, s: Shot) -> Res<bool> {
     match std::mem::take(doing(vm)) {
         Doing::Sliding { slider, before } => {
-            let p = page(vm);
-            if p.dom.node(slider).connected && forms::value_of(p, slider) != before {
-                fire(vm, Target::Node(slider), "change", crate::event::BUBBLES)?;
-            }
+            has_slid(vm, slider, &before)?;
             Ok(false)
         }
         Doing::Pulling(pull) => Ok(pull.has_moved),
         Doing::Carrying(l) => {
             let over = l.over;
             *doing(vm) = Doing::Carrying(l);
-            let under = crate::geometry::hit(vm, under, s.at).or(under);
+            let there = ui::look_at(vm, under, s.place);
+            let under = there.map(|t| t.0).or(under);
             if under != over {
                 carry(vm, under, s)?;
             }
             drop(vm, s)?;
             Ok(true)
+        }
+        // It was a press after all, and the caret goes there.
+        Doing::Holding { what, .. } if page(vm).dom.node(what.node()).connected => {
+            match what {
+                Held::Thing(_) => {}
+                Held::Typed(n, letter) => crate::field::mark(vm, n, letter, letter),
+                Held::Marked(at) => in_realm_of(vm, at.0, |vm| {
+                    let at = (at.0, at.1.min(page(vm).dom.length(at.0)));
+                    crate::selection::mark(vm, at, at);
+                }),
+            }
+            Ok(false)
         }
         _ => Ok(false),
     }
@@ -339,12 +515,52 @@ fn slider_at(p: &Page, n: NodeId) -> Option<NodeId> {
         && !forms::is_disabled(&p.dom, n);
     is_slider.then_some(n)
 }
+/// The slider that `n` is, and whether it goes up and down.
+pub fn slider_under(vm: &mut Vm, n: NodeId) -> Option<(NodeId, bool)> {
+    let slider = slider_at(page(vm), n)?;
+    Some((slider, is_upright(vm, slider)))
+}
+fn is_upright(vm: &mut Vm, slider: NodeId) -> bool {
+    &*crate::css::value(vm, slider, "writing-mode") != "horizontal-tb"
+}
+/// A finger has got hold of a slider, or moves on with it.
+pub fn slide_to(vm: &mut Vm, slider: NodeId, place: At) -> Res<()> {
+    let p = page(vm);
+    if !p.dom.node(slider).connected {
+        return Ok(());
+    }
+    if !matches!(&p.part::<Mouse>().doing, Doing::Sliding { slider: s, .. } if *s == slider) {
+        let before = forms::value_of(p, slider);
+        *doing(vm) = Doing::Sliding { slider, before };
+    }
+    let at = ui::place_in(vm, slider, place);
+    in_realm_of(vm, slider, |vm| slide(vm, slider, at))
+}
+/// The finger has let go of its slider.
+pub fn slider_left(vm: &mut Vm) -> Res<()> {
+    match std::mem::take(doing(vm)) {
+        Doing::Sliding { slider, before } => {
+            in_realm_of(vm, slider, |vm| has_slid(vm, slider, &before))
+        }
+        other => {
+            *doing(vm) = other;
+            Ok(())
+        }
+    }
+}
+fn has_slid(vm: &mut Vm, slider: NodeId, before: &Text) -> Res<()> {
+    let p = page(vm);
+    if p.dom.node(slider).connected && forms::value_of(p, slider) != *before {
+        fire(vm, Target::Node(slider), "change", crate::event::BUBBLES)?;
+    }
+    Ok(())
+}
 /// The value of a slider follows the mouse.
 fn slide(vm: &mut Vm, n: NodeId, at: At) -> Res<()> {
     let Some(r) = crate::geometry::ask(vm, |b, p| b.border(p, n)).flatten() else {
         return Ok(());
     };
-    let upright = &*crate::css::value(vm, n, "writing-mode") != "horizontal-tb";
+    let upright = is_upright(vm, n);
     let leftward = &*crate::css::value(vm, n, "direction") == "rtl";
     // The middle of the knob does not reach the ends.
     let knob = (r.width.min(r.height) / 2.0).min(8.0);
@@ -427,6 +643,14 @@ fn tell(
         return Ok((true, "none"));
     };
     let data = l.data;
+    // The page that it was taken from may have been left meanwhile.
+    let p = page(vm);
+    if !crate::legacy::is_seen(p, p.dom.node(n).doc) {
+        return Ok((true, "none"));
+    }
+    // Each document counts from its own corner.
+    let at = ui::place_in(vm, n, s.place);
+    let s = Shot { at, ..s };
     in_realm_of(vm, n, |vm| {
         let given = transfer::lend(vm, data, hands, effect);
         let went = ui::send_drag(vm, kind, n, s, given.into());
@@ -434,23 +658,79 @@ fn tell(
         Ok((went?, effect))
     })
 }
-fn begin(vm: &mut Vm, thing: NodeId, s: Shot) -> Res<bool> {
+/// The data of what is held, and where that comes from if it is text.
+fn load(vm: &mut Vm, what: Held) -> Option<(Obj, Option<Source>)> {
+    match what {
+        Held::Thing(thing) => {
+            let address = [local_name!("href"), local_name!("src")]
+                .iter()
+                .find_map(|a| {
+                    let p = page(vm);
+                    let is_own = p.dom.is_html(thing, &local_name!("a"))
+                        || p.dom.is_html(thing, &local_name!("img"));
+                    let v = p.dom.attr(thing, a).filter(|_| is_own)?.clone();
+                    crate::html::address(vm, thing, &v)
+                });
+            Some((transfer::load(vm, address.as_deref()), None))
+        }
+        Held::Typed(n, _) => {
+            let t = crate::field::marked(page(vm), n);
+            if t.is_empty() {
+                return None;
+            }
+            let (_, a, b) = crate::field::content(page(vm), n);
+            let from = Source::Typed(n, a as usize, b as usize);
+            Some((transfer::with_text(vm, &t, None), Some(from)))
+        }
+        Held::Marked(_) => {
+            let (a, b) = crate::selection::ordered(vm)?;
+            let t = crate::selection::selected_text(vm);
+            if t.is_empty() {
+                return None;
+            }
+            let html = crate::commands::marked_html(vm);
+            let range = crate::range::new_range(vm, a, b);
+            vm.root(range.into());
+            let data = transfer::with_text(vm, &t, html.as_ref());
+            Some((data, Some(Source::Marked(range))))
+        }
+    }
+}
+/// Whether text goes from where it was to where it falls, as it does out of
+/// what can be written in unless a key asks for a copy.
+fn is_moved(vm: &mut Vm, source: Option<Source>) -> bool {
+    let mods = page(vm).part::<ui::Ui>().mods;
+    if mods.ctrl || mods.alt {
+        return false;
+    }
+    match source {
+        None => false,
+        Some(Source::Typed(n, ..)) => {
+            let dom = &page(vm).dom;
+            !crate::validity::is_read_only(dom, n) && !forms::is_disabled(dom, n)
+        }
+        Some(Source::Marked(range)) => host_of(vm, range).is_some(),
+    }
+}
+/// What is written in and has all of a range in it.
+fn host_of(vm: &mut Vm, range: Obj) -> Option<NodeId> {
+    let (a, b) = crate::range::ends_of(vm, range.into())?.get();
+    let p = page(vm);
+    let host = editing_host(p, a.0)?;
+    (editing_host(p, b.0) == Some(host) && a != b).then_some(host)
+}
+fn begin(vm: &mut Vm, what: Held, s: Shot) -> Res<bool> {
+    let thing = what.node();
     if !page(vm).dom.node(thing).connected {
         return Ok(false);
     }
-    let address = [local_name!("href"), local_name!("src")]
-        .iter()
-        .find_map(|a| {
-            let p = page(vm);
-            let is_own = p.dom.is_html(thing, &local_name!("a"))
-                || p.dom.is_html(thing, &local_name!("img"));
-            let v = p.dom.attr(thing, a).filter(|_| is_own)?.clone();
-            crate::html::address(vm, thing, &v)
-        });
-    let data = transfer::load(vm, address.as_deref());
+    let Some((data, source)) = load(vm, what) else {
+        return Ok(false);
+    };
     *doing(vm) = Doing::Carrying(Load {
         thing,
         data,
+        source,
         over: None,
         effect: "none",
     });
@@ -467,7 +747,7 @@ fn carry(vm: &mut Vm, under: Option<NodeId>, s: Shot) -> Res<()> {
     let Doing::Carrying(l) = doing(vm) else {
         return Ok(());
     };
-    let (thing, was, data) = (l.thing, l.over, l.data);
+    let (thing, was, data, source) = (l.thing, l.over, l.data, l.source);
     let (goes, _) = tell(vm, "drag", thing, (Hands::Closed, "none"), s)?;
     if !goes {
         if let Doing::Carrying(l) = doing(vm) {
@@ -476,7 +756,11 @@ fn carry(vm: &mut Vm, under: Option<NodeId>, s: Shot) -> Res<()> {
         return drop(vm, s);
     }
     let allowed = transfer::allowed(vm, data);
-    let first = usual(allowed);
+    let moves = is_moved(vm, source);
+    let first = match allowed {
+        "uninitialized" if moves => "move",
+        allowed => usual(allowed),
+    };
     let connected = |vm: &mut Vm, n: Option<NodeId>| n.filter(|&n| page(vm).dom.node(n).connected);
     let under = connected(vm, under);
     let mut over = was;
@@ -505,13 +789,13 @@ fn carry(vm: &mut Vm, under: Option<NodeId>, s: Shot) -> Res<()> {
         if !goes {
             effect = if allows(allowed, wish) { wish } else { "none" };
         } else if takes_text(page(vm), n) && transfer::text_in(vm, data, "text/plain").is_some() {
-            effect = if allows(allowed, "copy") {
-                "copy"
-            } else if allows(allowed, "move") {
-                "move"
+            let wishes = if moves {
+                ["move", "copy"]
             } else {
-                "none"
+                ["copy", "move"]
             };
+            let fits = wishes.into_iter().find(|w| allows(allowed, w));
+            effect = fits.unwrap_or("none");
         }
     }
     if let Doing::Carrying(l) = doing(vm) {
@@ -529,6 +813,7 @@ fn drop(vm: &mut Vm, s: Shot) -> Res<()> {
         return Ok(());
     };
     let (thing, over, data, mut effect) = (l.thing, l.over, l.data, l.effect);
+    let source = l.source;
     let over = over.filter(|&n| page(vm).dom.node(n).connected);
     match over {
         Some(n) if effect == "none" => {
@@ -538,14 +823,17 @@ fn drop(vm: &mut Vm, s: Shot) -> Res<()> {
             let (goes, wish) = tell(vm, "drop", n, (Hands::Reading, effect), s)?;
             if !goes {
                 effect = wish;
-            } else if let Some(t) = transfer::text_in(vm, data, "text/plain") {
-                if takes_text(page(vm), n) {
-                    let_fall(vm, n, s.at, &t)?;
-                } else {
-                    effect = "none";
+            } else if takes_text(page(vm), n) {
+                // Elsewhere nothing happens by itself, and what was agreed on
+                // while it was carried stands.
+                match transfer::text_in(vm, data, "text/plain") {
+                    Some(t) => {
+                        let at = ui::place_in(vm, n, s.place);
+                        let source = source.filter(|_| effect == "move");
+                        let_fall(vm, n, at, &t, source)?;
+                    }
+                    None => effect = "none",
                 }
-            } else {
-                effect = "none";
             }
         }
         None => effect = "none",
@@ -555,15 +843,104 @@ fn drop(vm: &mut Vm, s: Shot) -> Res<()> {
     *doing(vm) = Doing::Nothing;
     Ok(())
 }
-/// Text that falls into something to write in is written there.
-fn let_fall(vm: &mut Vm, n: NodeId, at: At, t: &Text) -> Res<()> {
+/// Text that falls into something to write in is written there. It is taken
+/// away from its `source` if it has moved.
+fn let_fall(vm: &mut Vm, n: NodeId, at: At, t: &Text, source: Option<Source>) -> Res<()> {
+    let p = page(vm);
+    if let Some(field) = flat_ancestors(p, n).find(|&a| crate::field::is_field(p, a)) {
+        return fall_into_field(vm, field, at, t, source);
+    }
     in_realm_of(vm, n, |vm| {
-        crate::focus::focus(vm, n, false)?;
-        if !crate::field::is_field(page(vm), n) {
-            if let Some(p) = crate::caret_at::letter(vm, at) {
-                crate::selection::mark(vm, p, p);
+        let to = crate::caret_at::letter(vm, at);
+        // The place is kept in a range, as taking text away may move it.
+        let held = to.map(|to| {
+            let range = crate::range::new_range(vm, to, to);
+            vm.root(range.into());
+            range
+        });
+        if let (Some(Source::Marked(from)), Some(to)) = (source, to) {
+            let ends = crate::range::ends_of(vm, from.into()).map(|r| r.get());
+            let dom = &page(vm).dom;
+            let is_same = ends.is_some_and(|(a, b)| {
+                dom.root(a.0) == dom.root(to.0)
+                    && dom.order_points(a, to).is_le()
+                    && dom.order_points(to, b).is_le()
+            });
+            if is_same {
+                return Ok(());
             }
+        }
+        take_from(vm, source)?;
+        if !page(vm).dom.node(n).connected {
+            return Ok(());
+        }
+        crate::focus::focus(vm, n, false)?;
+        let to = held.and_then(|r| crate::range::ends_of(vm, r.into()));
+        if let Some((to, _)) = to.map(|r| r.get()) {
+            crate::selection::mark(vm, to, to);
         }
         crate::typing::edit(vm, &editing::Edit::Fallen(t.clone()), false).map(|_| ())
     })
+}
+fn fall_into_field(vm: &mut Vm, n: NodeId, at: At, t: &Text, source: Option<Source>) -> Res<()> {
+    in_realm_of(vm, n, |vm| {
+        let mut to = crate::boxes::typed::letter(vm, n, at);
+        let own = match source {
+            Some(Source::Typed(f, a, b)) if f == n => Some((a, b)),
+            _ => None,
+        };
+        if let (Some((a, b)), Some(to)) = (own, to) {
+            if (a..=b).contains(&to) {
+                return Ok(());
+            }
+        }
+        let is_gone = take_from(vm, source)?;
+        if let (Some((a, b)), Some(to), true) = (own, &mut to, is_gone) {
+            if *to > b {
+                *to -= b - a;
+            }
+        }
+        if !page(vm).dom.node(n).connected {
+            return Ok(());
+        }
+        crate::focus::focus(vm, n, false)?;
+        if let Some(to) = to {
+            let most = crate::field::content(page(vm), n).0.len();
+            crate::field::mark(vm, n, to.min(most), to.min(most));
+        }
+        crate::field::edit(vm, n, &editing::Edit::Fallen(t.clone()), false).map(|_| ())
+    })
+}
+/// Takes text away from where it was carried from. False when it stays there.
+fn take_from(vm: &mut Vm, source: Option<Source>) -> Res<bool> {
+    let gone = editing::Edit::Taken;
+    match source {
+        None => Ok(false),
+        Some(Source::Typed(n, a, b)) => {
+            let long = crate::field::content(page(vm), n).0.len();
+            if !page(vm).dom.node(n).connected || b > long {
+                return Ok(false);
+            }
+            in_realm_of(vm, n, |vm| {
+                crate::field::mark(vm, n, a, b);
+                crate::field::edit(vm, n, &gone, false)
+            })
+        }
+        Some(Source::Marked(range)) => {
+            if host_of(vm, range).is_none() {
+                return Ok(false);
+            }
+            let Some(ends) = crate::range::ends_of(vm, range.into()) else {
+                return Ok(false);
+            };
+            let (a, b) = ends.get();
+            if !page(vm).dom.node(a.0).connected {
+                return Ok(false);
+            }
+            in_realm_of(vm, a.0, |vm| {
+                crate::selection::mark(vm, a, b);
+                editing::edit(vm, &gone, false)
+            })
+        }
+    }
 }
