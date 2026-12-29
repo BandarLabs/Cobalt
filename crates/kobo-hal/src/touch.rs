@@ -280,6 +280,8 @@ pub struct TouchDecoder {
     untracked: Untracked,
     pinches: bool,
     pinch: Option<Pinch>,
+    /// Complete contact positions during a pinch, before it becomes a gesture.
+    pub(crate) pair: [Option<(u32, u32)>; 2],
 }
 
 impl Default for TouchDecoder {
@@ -304,6 +306,7 @@ impl TouchDecoder {
             untracked: Untracked::default(),
             pinches: false,
             pinch: None,
+            pair: [None; 2],
         }
     }
 
@@ -472,10 +475,18 @@ impl TouchDecoder {
             pinch.invalid |= frame.contacts > 2;
             pinch.observe(pose, a, b);
         }
+        // While the gesture recognizer owns both contacts it suppresses
+        // primary events. Keep positions only for that interval, so a
+        // keyboard can sustain either key through the other finger's lift.
+        self.pair = [None; 2];
         if self.pinch.is_none() {
             return primary;
         }
         if self.slots.iter().any(|slot| slot.tracking_id.is_some()) {
+            if frame.contacts <= 2 && !frame.lifted {
+                self.pair = [frame.first, frame.second]
+                    .map(|p| p.and_then(|(x, y)| pose.touch_to_display(x, y)));
+            }
             return None;
         }
         self.pinch.take().map(Pinch::finish)

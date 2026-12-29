@@ -51,6 +51,7 @@ const SLEEP_IN_PLACE_DEFAULT: &str = "sleep-in-place-default";
 /// every command a computer sends, so the switch needs no request of its
 /// own and turning it off counts at once.
 const DEVELOPER_MODE: &str = "developer-mode";
+const LIVE: &str = "live-tools";
 const PREVIEW_WELCOME: &str = "preview-welcome";
 /// The two answers to the question turning developer mode on asks first.
 const CONFIRM_DEVELOPER: &str = "confirm-developer";
@@ -707,6 +708,7 @@ enum AboutPart {
     Text(&'static str, &'static str),
     /// The developer mode switch: its summary and whether it is on.
     DeveloperMode(&'static str, bool),
+    Live(bool),
     PreviewWelcome,
 }
 
@@ -835,6 +837,7 @@ struct Settings {
     /// answered, so the switch is drawn from what is kept, as the sleep
     /// switch is.
     developer_mode: Option<bool>,
+    live: Option<bool>,
     preview: Option<Box<kobo_bundles::welcome::Welcome>>,
     /// Where the last tap on the developer mode switch stands.
     developer_step: DeveloperStep,
@@ -2765,6 +2768,9 @@ impl Settings {
         ];
         // Last, under everything an owner comes to this page to read: it is
         // a switch almost nobody turns.
+        if let Some(on) = self.live {
+            parts.push(AboutPart::Live(on));
+        }
         if let Some(on) = self.developer_mode {
             let summary = if self.developer_step == DeveloperStep::Refused {
                 "Could not be saved"
@@ -2864,6 +2870,7 @@ impl Settings {
             screen = match part {
                 AboutPart::Facts(title, facts) => screen.section(*title).facts(facts.clone()),
                 AboutPart::Text(title, text) => screen.section(*title).text(*text),
+                AboutPart::Live(on) => screen.toggle(LIVE, "Live tools", "Mac keyboard, display and MIDI. Reconnect USB.", *on),
                 AboutPart::PreviewWelcome => {
                     screen.outlined_button(PREVIEW_WELCOME, "Preview onboarding")
                 }
@@ -3720,6 +3727,7 @@ impl KoboApp for Settings {
             self.view = View::About;
             self.about_page = 0;
             context.device().read_identity();
+            context.store().load(LIVE);
             context.store().load(DEVELOPER_MODE);
             self.show(context);
         } else if action == action_id(UPDATE) {
@@ -3747,6 +3755,10 @@ impl KoboApp for Settings {
             self.flip_auto_update(context, AUTO_APPS);
         } else if action == action_id(SLEEP_IN_PLACE) && self.view == View::Battery {
             self.flip_sleep_in_place(context);
+        } else if action == action_id(LIVE) && self.view == View::About {
+            if let Some(on) = self.live.take() {
+                context.store().save(LIVE, if on { "off" } else { "on" });
+            }
         } else if action == action_id(DEVELOPER_MODE) && self.view == View::About {
             self.tap_developer_mode(context);
         } else if action == action_id(PRINTER) && self.view == View::Wifi {
@@ -4077,11 +4089,16 @@ impl KoboApp for Settings {
             // Only the word the runtime takes for on is on, and a choice
             // that could not be read draws no switch, so the switch never
             // says anything the reader would not do.
-            (DEVELOPER_MODE, StoreResult::Loaded { value, .. }) => {
-                self.developer_mode =
-                    Some(value.is_some_and(|kept| String::from_utf8_lossy(&kept).trim() == "on"));
-                if self.developer_step == DeveloperStep::Refused {
-                    self.developer_step = DeveloperStep::Settled;
+            (LIVE | DEVELOPER_MODE, StoreResult::Loaded { value, .. }) => {
+                let on =
+                    Some(value.is_some_and(|word| String::from_utf8_lossy(&word).trim() == "on"));
+                if key == LIVE {
+                    self.live = on;
+                } else {
+                    self.developer_mode = on;
+                    if self.developer_step == DeveloperStep::Refused {
+                        self.developer_step = DeveloperStep::Settled;
+                    }
                 }
                 if self.view == View::About {
                     self.show(context);
@@ -4155,6 +4172,10 @@ impl KoboApp for Settings {
                 self.sleep_after_save = SleepSave::Refused;
             }
             self.show(context);
+            return;
+        }
+        if key == LIVE {
+            context.store().load(LIVE);
             return;
         }
         if key == DEVELOPER_MODE {

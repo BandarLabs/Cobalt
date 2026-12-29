@@ -45,6 +45,7 @@ mod frame_recovery;
 mod harden;
 mod host_release;
 mod kept_apps;
+mod live;
 mod menu;
 mod mirror;
 mod musicstand;
@@ -470,6 +471,15 @@ impl SmokeStage {
 
 fn main() -> ExitCode {
     let arguments = env::args().skip(1).collect::<Vec<_>>();
+    if arguments.first().is_some_and(|arg| arg == "live") {
+        return match live::run(&arguments[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("kobo: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // One verb decides its own exit code. Every other command either worked or
     // did not, and flattening the reader's status to "something failed" would
     // make `kobo shell` the one thing here that cannot be tested for in a

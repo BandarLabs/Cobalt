@@ -33,6 +33,7 @@ pub const GADGET: &str = "g1";
 
 /// The serial function this module adds to that gadget and later takes out.
 pub const FUNCTION: &str = "acm.cobalt";
+const MIDI: &str = "midi.cobalt";
 
 /// The gadget's one configuration, again as the reader's own software names
 /// it.
@@ -126,6 +127,15 @@ pub fn bring_up_at(
     controllers: &Path,
     identity: Identity<'_>,
 ) -> io::Result<Result<Line, Skipped>> {
+    compose(gadgets, controllers, identity, false)
+}
+
+fn compose(
+    gadgets: &Path,
+    controllers: &Path,
+    identity: Identity<'_>,
+    midi: bool,
+) -> io::Result<Result<Line, Skipped>> {
     let Some(controller) = controller_at(controllers) else {
         return Ok(Err(Skipped::NoController));
     };
@@ -168,6 +178,21 @@ pub fn bring_up_at(
     if !link.exists() {
         std::os::unix::fs::symlink(&function, &link)?;
     }
+    // Leave an already bound function alone. MIDI is offered on the next
+    // cable insertion, and failure must never cost the owner the serial link.
+    if midi {
+        let music = gadget.join("functions").join(MIDI);
+        let port = configuration.join(MIDI);
+        if make(&music)
+            .and_then(|()| std::os::unix::fs::symlink(&music, &port))
+            .is_ok()
+        {
+            if fs::write(gadget.join("UDC"), &controller).is_ok() {
+                return Ok(Ok(line_of(&function)));
+            }
+            fs::remove_file(port)?;
+        }
+    }
     if let Err(error) = fs::write(gadget.join("UDC"), &controller) {
         let _ = fs::remove_file(&link);
         return Err(error);
@@ -193,6 +218,10 @@ pub fn take_down_at(gadgets: &Path) -> io::Result<()> {
     }
     // An empty line is how a gadget is told to let go of its controller.
     fs::write(gadget.join("UDC"), "\n")?;
+    let music = link.with_file_name(MIDI);
+    if music.is_symlink() {
+        fs::remove_file(music)?;
+    }
     fs::remove_file(&link)
 }
 
@@ -722,6 +751,18 @@ pub fn serve(
     wanted: &dyn Fn() -> bool,
     note: &dyn Fn(&str),
 ) -> ! {
+    serve_with_midi(identity, server, wanted, &|| false, note)
+}
+
+/// Like [`serve`], with a MIDI port when the owner opts in before binding.
+#[cfg(feature = "device-write")]
+pub fn serve_with_midi(
+    identity: Identity<'_>,
+    server: SocketAddr,
+    wanted: &dyn Fn() -> bool,
+    midi: &dyn Fn() -> bool,
+    note: &dyn Fn(&str),
+) -> ! {
     use std::cell::Cell;
 
     let mut said = String::new();
@@ -750,7 +791,12 @@ pub fn serve(
             if !wanted() {
                 continue;
             }
-            bring_up(identity)
+            compose(
+                Path::new(device::GADGETS),
+                Path::new(device::CONTROLLERS),
+                identity,
+                midi(),
+            )
         };
         match brought {
             Ok(Ok(line)) => {
@@ -1048,8 +1094,8 @@ fn write_all_to(descriptor: libc::c_int, mut bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        bring_up_at, cable_present_at, carry_between, configured_at, hello_with, join,
-        take_down_at, CarryError, Duplex, Identity, Line, Skipped, FUNCTION, GADGET, MARK,
+        bring_up_at, cable_present_at, carry_between, compose, configured_at, hello_with, join,
+        take_down_at, CarryError, Duplex, Identity, Line, Skipped, FUNCTION, GADGET, MARK, MIDI,
     };
     use std::fs;
     use std::io::{self, Read, Write};
@@ -1113,6 +1159,19 @@ mod tests {
         fs::create_dir_all(&supply).unwrap();
         fs::write(supply.join("type"), kind).unwrap();
         fs::write(supply.join("online"), online).unwrap();
+    }
+
+    #[test]
+    fn music_and_serial_share_one_bind_and_leave_no_link() {
+        let tree = Tree::new("music");
+        compose(&tree.gadgets(), &tree.controllers(), IDENTITY, true)
+            .unwrap()
+            .unwrap();
+        let config = tree.gadget().join("configs/c.1");
+        assert!(config.join(MIDI).exists() && config.join(FUNCTION).exists());
+        take_down_at(&tree.gadgets()).unwrap();
+        assert!(!config.join(MIDI).is_symlink() && !config.join(FUNCTION).is_symlink());
+        assert!(tree.gadget().is_dir());
     }
 
     #[test]

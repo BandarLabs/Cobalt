@@ -1,5 +1,7 @@
 # Use Cobalt from your computer
 
+For typing, MIDI and display sharing on a Mac, see [Live Tools](live-tools.md).
+
 Run `kobo` in a terminal to choose an owner task by number:
 
 1. Set up a reader over USB. Connect the reader and choose **Connect** on its

@@ -1,3 +1,4 @@
+import LiveKit
 import AppKit
 import CobaltKit
 import Combine
@@ -137,6 +138,14 @@ enum Questions {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+    private lazy var liveTools = LiveWindow(command:
+        ProcessInfo.processInfo.environment["COBALT_UI_KOBO"].map { URL(fileURLWithPath: $0) }
+        ?? InstalledCommand.locate(beside: Bundle.main.bundleURL, environment: ProcessInfo.processInfo.environment,
+                                   home: FileManager.default.homeDirectoryForCurrentUser))
+    @objc func showLiveTools(_ sender: Any?) {
+        liveTools.show(readers: store?.send.info?.readers.map(\.name) ?? [])
+    }
+
     let windowLaunch = WindowLaunch()
     private let desk = Desk()
     private let launch = Launch()
@@ -452,6 +461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        liveTools.stop()
         store?.pdfConversion?.cancel()
         polling.forEach { $0.cancel() }
         desk.availability.stop()
@@ -808,6 +818,7 @@ enum Menus {
         view.addItem(item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
 
         let reader = menu("Reader", in: bar)
+        reader.addItem(item("Live Tools…", #selector(AppDelegate.showLiveTools(_:)), "k", [.command, .option], target: delegate))
         reader.addItem(item("Install Cobalt…", #selector(AppDelegate.installCobalt(_:)), "", target: delegate))
         reader.addItem(item("Repair…", #selector(AppDelegate.repairReader(_:)), "", target: delegate))
         reader.addItem(item("Remove Cobalt…", #selector(AppDelegate.removeCobalt(_:)), "", target: delegate))

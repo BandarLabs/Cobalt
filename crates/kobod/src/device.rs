@@ -35,6 +35,7 @@
 //! spread across returns.
 
 mod desk;
+pub(crate) mod live;
 mod pairing;
 use crate::blackbox::{self, say, trace};
 use kobo_frame_plan::{FramePlanner, FrameRegion, FrameTransition, PanelWaveform};
@@ -1257,6 +1258,8 @@ const APP_STOP_GRACE: Duration = Duration::from_secs(3);
 /// battery life.
 enum Event {
     Touch(TouchEvent),
+    Live(live::Request),
+    LiveKey(kobo_hal::keys::KeyEvent, Sender<bool>),
     /// A button or orientation report from the `gpio-keys` node.
     Gpio(GpioEvent),
     /// A key pressed on a keyboard connected to the reader, or word of which
@@ -4525,6 +4528,8 @@ fn host_applications(
     watch_for_stale_software(&sender);
     keep_the_cable_link();
     watch_for_developer(&sender);
+    live::watch(&sender);
+    let mut tools = live::Desk::default();
 
     let kernel = kobo_hal::sleep::KernelSleep::open();
     let proven = matches!(
@@ -5396,9 +5401,56 @@ fn host_applications(
                         .and_then(|open| open.due(navigation_millis))
                         .unwrap_or(BEAT_INTERVAL),
                 );
-            let received = events.recv_timeout(wait);
+            tools.connection(
+                now,
+                power.state() == kobod::power::State::Awake && !finger_down,
+            );
+            if (tools.busy() || tools.typing()) && power.state() != kobod::power::State::Awake {
+                tools.stop();
+            }
+            if tools.refresh(&mut panel, surface.width, surface.height, &touch.1)
+                && power.state() == kobod::power::State::Awake
+            {
+                panel.paint(display, whole_screen, &surface)?;
+            }
+            let wait = if tools.music() {
+                wait.min(Duration::from_millis(6))
+            } else {
+                wait
+            };
+            let received = match events.recv_timeout(wait) {
+                Ok(Event::Live(request)) => {
+                    let answer = if power.state() == kobod::power::State::Awake {
+                        tools.request(request.0, surface.width, surface.height)
+                    } else {
+                        "closed"
+                    };
+                    let _ = request.1.send(answer);
+                    continue;
+                }
+                Ok(Event::LiveKey(key, done)) => {
+                    let allowed = tools.typing()
+                        && power.state() == kobod::power::State::Awake
+                        && index_of(&apps, front).is_some_and(|i| {
+                            !matches!(&apps[i].typing, Some(TextField::Open(_, field, _))
+                                if field.kind() == kobo_ui::FieldKind::Secret)
+                        });
+                    if done.send(allowed).is_err() || !allowed {
+                        continue;
+                    }
+                    Ok(Event::Key(key))
+                }
+                Ok(Event::Touch(event)) if tools.busy() => {
+                    last_activity = Instant::now();
+                    tools.touch(event, surface.width, surface.height);
+                    continue;
+                }
+                Ok(Event::Key(_)) if tools.busy() => continue,
+                other => other,
+            };
             quiet = matches!(received, Err(RecvTimeoutError::Timeout));
             match received {
+                Ok(Event::Live(_) | Event::LiveKey(..)) => continue,
                 Ok(Event::Stopping(number)) => {
                     return Ok(finish(
                         &apps,
@@ -12313,6 +12365,7 @@ fn describe_outcome(outcome: &TaskOutcome) -> String {
 /// So the waveform is chosen from the pixels themselves rather than from how
 /// important the caller believes the frame to be.
 struct Painter {
+    overlay: Option<Arc<Surface>>,
     frames: FramePlanner,
     /// Whether the next paint cleans what it repaints. See
     /// [`FramePlanner::plan_clean`].
@@ -12379,6 +12432,7 @@ const fn cleans(update: FrameRegion) -> bool {
 impl Painter {
     fn new(width: usize, height: usize) -> Self {
         Self {
+            overlay: None,
             frames: FramePlanner::new(width, height),
             clean_next: false,
             held: Vec::new(),
@@ -12478,6 +12532,8 @@ impl Painter {
         whole_screen: Rect,
         surface: &Surface,
     ) -> Result<(), String> {
+        let overlay = self.overlay.clone();
+        let surface = overlay.as_deref().unwrap_or(surface);
         // The whole surface is compared with what the panel shows, so
         // whatever was held is found again here, or is no longer wanted.
         let held = std::mem::take(&mut self.held);
@@ -12894,7 +12950,7 @@ fn keep_the_cable_link() {
             let version = fs::read_to_string("/mnt/onboard/.kobo/version").unwrap_or_default();
             let serial = kobod::cable_link::serial(&version);
             let keys = OWNER_KEY_FILES.map(Path::new);
-            kobo_abi::cable::serve(
+            kobo_abi::cable::serve_with_midi(
                 kobo_abi::cable::Identity {
                     product: "Kobo reader",
                     serial: &serial,
@@ -12905,6 +12961,7 @@ fn keep_the_cable_link() {
                         && kobo_abi::cable::cable_present()
                         && kobod::cable_link::key_is_kept(&keys)
                 },
+                &live::enabled,
                 &say,
             );
         });

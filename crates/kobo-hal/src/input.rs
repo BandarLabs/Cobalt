@@ -99,6 +99,12 @@ pub struct Quiescence {
 }
 
 impl Quiescence {
+    /// Display coordinates while a two-finger gesture owns the contacts.
+    #[must_use]
+    pub fn pair(&self) -> [Option<(u32, u32)>; 2] {
+        self.contacts().decoder.pair
+    }
+
     /// Whether no finger is on the panel. A panel nobody reads any more is
     /// not quiet: what is on it is unknown.
     #[must_use]
