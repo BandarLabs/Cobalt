@@ -129,7 +129,9 @@ fn load(vm: &mut Vm, v: Value) -> Res<Value> {
             book.load(&rule);
         }
         let k = known(vm);
-        k.waiting.push(v);
+        if !k.waiting.contains(&v) {
+            k.waiting.push(v);
+        }
         fetch(vm);
         settle(vm)?;
     }
@@ -177,6 +179,9 @@ static FONT_FACE: Interface = Interface {
         f.bad = bad;
         f.given = given.map(Into::into);
         f.read();
+        // None of the places to look in is one that anything here can read.
+        let bad = bad || f.rule.sources.is_empty();
+        f.bad = bad;
         let there = f.given.is_some();
         let loaded = f.loaded;
         let o = construct(vm, c, &FONT_FACE, f)?;
@@ -449,6 +454,15 @@ pub fn are_coming(vm: &mut Vm) -> bool {
     known(vm).running > 0
 }
 
+/// Fetches what the text of a page that was just laid out needs. Faces of
+/// scripts hear of it if there is nothing to fetch.
+pub fn laid_out(vm: &mut Vm) {
+    fetch(vm);
+    if !known(vm).waiting.is_empty() {
+        // Only what no longer has a window fails here.
+        _ = settle(vm);
+    }
+}
 /// Fetches what the text of the page turned out to need.
 pub fn fetch(vm: &mut Vm) {
     let Some(book) = book(vm) else { return };
@@ -609,6 +623,7 @@ fn settle(vm: &mut Vm) -> Res<()> {
         let now = status(vm, v)?;
         let f = face(vm, v)?;
         let (loaded, rule, asked) = (f.loaded, f.rule.clone(), f.asked);
+        let is_given = f.given.is_some();
         let promise = loaded.as_object().expect("a promise");
         match now {
             Status::Loaded => {
@@ -616,7 +631,12 @@ fn settle(vm: &mut Vm) -> Res<()> {
                 known(vm).done.push(v);
             }
             Status::Failed => {
-                let e = exception(vm, "NetworkError", "The font could not be loaded.");
+                let kind = if is_given {
+                    "SyntaxError"
+                } else {
+                    "NetworkError"
+                };
+                let e = exception(vm, kind, "The font could not be loaded.");
                 vm.root(e);
                 vm.reject_promise(promise, e);
                 known(vm).failed.push(v);
@@ -755,7 +775,8 @@ fn wanted(vm: &mut Vm, c: &Call) -> Res<Vec<Value>> {
     } else {
         vm.to_text(v)?.to_string()
     };
-    let Some(font) = read::shorthand(&font, 16.0) else {
+    let is_wide = crate::css::grammar::is_wide(font.trim());
+    let Some(font) = read::shorthand(&font, 16.0).filter(|_| !is_wide) else {
         return Err(dom_error(vm, "SyntaxError", "That is no font."));
     };
     let mut usable = Vec::new();

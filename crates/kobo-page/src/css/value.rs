@@ -377,6 +377,8 @@ pub const COLOR_PARTS: [&str; 13] = [
     "r", "g", "b", "h", "s", "l", "w", "a", "c", "x", "y", "z", "alpha",
 ];
 pub const PART: char = '\0';
+/// How far a sum goes that has no end.
+pub const MOST: f64 = 33_554_400.0;
 const MATH: &[&str] = &[
     "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan",
     "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "progress",

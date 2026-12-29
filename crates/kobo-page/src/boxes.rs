@@ -742,7 +742,7 @@ pub fn refresh(vm: &mut Vm) {
     b.rounds = 0;
     b.hold(page(vm));
     *page(vm).part::<Boxes>() = b;
-    crate::fonts::fetch(vm);
+    crate::fonts::laid_out(vm);
     crate::keeping::after(vm);
     snap::follow(vm);
 }

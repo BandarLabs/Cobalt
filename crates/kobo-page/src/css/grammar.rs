@@ -148,7 +148,7 @@ const NAMED: &[(&str, &str)] = &[
     ("geometry-box", "<shape-box> | fill-box | stroke-box | view-box"),
     (
         "easing",
-        "linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier( <number> , <number> , <number> , <number> ) | steps( <integer1> [ , [ jump-start | jump-end | jump-none | jump-both | start | end ] ]? ) | linear( [ <number> && <percent>{0,2} ]# )",
+        "linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier( <zero-to-one> , <number> , <zero-to-one> , <number> ) | steps( <integer1> [ , [ jump-start | jump-end | jump-none | jump-both | start | end ] ]? ) | linear( [ <number> && <percent>{0,2} ]# )",
     ),
     ("shadow", "<color>? && [ <length>{2} <length+>? <length>? ]"),
     ("box-shadow", "<color>? && [ <length>{2} [ <length+> <length>? ]? ] && inset?"),

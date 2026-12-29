@@ -42,7 +42,7 @@ const LONG: &[Long] = longs! {
     "animation-duration" "" "0s" "[ auto | <time+> ]#";
     "animation-fill-mode" "" "none" "[ none | forwards | backwards | both ]#";
     "animation-iteration-count" "" "1" "[ infinite | <number+> ]#";
-    "animation-name" "" "none" "[ none | <string> | <name> ]#";
+    "animation-name" "" "none" "[ none | <frames-name> ]#";
     "animation-play-state" "" "running" "[ running | paused ]#";
     "animation-range-end" "" "normal" "<range>#";
     "animation-range-start" "" "normal" "<range>#";
@@ -473,8 +473,6 @@ const IDLE: &[&str] = &[
     "interpolate-size",
     "mask-mode",
     "math-shift",
-    "math-style",
-    "overflow-anchor",
     "overflow-clip-margin",
     "position-visibility",
     "ruby-align",

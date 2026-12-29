@@ -131,8 +131,23 @@ pub(super) fn easing_of(vm: &mut Vm, k: Key, p: &Name) -> String {
                 None => **name == *p.text(),
             }
     };
-    let at = list(&names).iter().rposition(is_it).unwrap_or(0);
-    ways[at % ways.len()].to_string()
+    list(&names).iter().rposition(is_it)
+}
+/// What scripts have of a movement, made if none has asked for it so far.
+pub(super) fn object_of(vm: &mut Vm, k: Key, name: &str, is_transition: bool) -> Option<Obj> {
+    if is_transition {
+        let id = (k, Name::of(name));
+        if motions(vm).transitions.get(&id)?.object.is_none() {
+            meet_transition(vm, id.clone());
+        }
+        return motions(vm).transitions.get(&id)?.object;
+    }
+    let all = motions(vm).animations.get(&k)?;
+    let i = all.iter().position(|u| &*u.name == name)?;
+    if all[i].object.is_none() {
+        meet_animation(vm, k, i);
+    }
+    motions(vm).animations.get(&k)?.get(i)?.object
 }
 fn model(a: &Animation) -> Model {
     Model {

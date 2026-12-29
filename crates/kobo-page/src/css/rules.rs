@@ -67,6 +67,7 @@ pub enum What {
     Nested(Body),
     Import {
         url: String,
+        asking: Box<Asking>,
         media: Media,
         layer: Option<String>,
         supports: Option<String>,
@@ -400,7 +401,7 @@ const COUNTER_STYLE: &[(&str, &str)] = &[
     ("fallback", "<style-name>"),
 ];
 const FONT_PALETTE: &[(&str, &str)] = &[
-    ("font-family", "<family>#"),
+    ("font-family", "<family-name>#"),
     ("base-palette", "light | dark | <integer+>"),
     ("override-colors", "[ <integer+> <fixed-color> ]#"),
 ];
@@ -739,8 +740,11 @@ impl Reader<'_> {
                 let name = match &toks[..] {
                     [Tok {
                         t: Token::Str(s), ..
-                    }] => s.to_string(),
-                    _ => one_name().filter(|n| !n.eq_ignore_ascii_case("none"))?,
+                    }] if !s.is_empty() => s.to_string(),
+                    _ => one_name().filter(|n| {
+                        let is = |w: &str| n.eq_ignore_ascii_case(w);
+                        !is("none") && !is("default")
+                    })?,
                 };
                 What::Keyframes {
                     name: RefCell::new(name),
@@ -1017,7 +1021,7 @@ fn address(c: &mut Cur) -> Option<String> {
         _ => return None,
     };
     c.at += 1;
-    Some(s)
+    Some((s, Asking::default()))
 }
 /// Names of layers with dots in them, by commas.
 fn layer_names(toks: &[Tok]) -> Option<Vec<String>> {
@@ -1149,8 +1153,7 @@ pub fn page_selector_of(text: &str) -> Option<String> {
     let toks = kobo_dom::token::all(text);
     page_selector(&toks)
 }
-fn features(text: &str) -> Features {
-    let mut out: Features = Vec::new();
+fn features(text: &str, most: usize, out: &mut Features) {
     let mut c = Contents::new(text);
     while let Some((name, toks, end)) = {
         while let Some(t) = c.tokens().next() {
@@ -1170,9 +1173,11 @@ fn features(text: &str) -> Features {
                 _ => None,
             })
             .collect();
-        if let Some(n) = nums.filter(|n| !n.is_empty()) {
-            out.retain(|f| f.0 != name);
-            out.push((name, n));
+        if let Some(n) = nums.filter(|n| (1..=most).contains(&n.len())) {
+            match out.iter_mut().find(|f| f.0 == name) {
+                Some(f) => f.1 = n,
+                None => out.push((name, n)),
+            }
         }
     }
 }

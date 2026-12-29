@@ -1738,8 +1738,17 @@ fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
                     if n.starts_with("animation-range") {
                         continue;
                     }
-                    // Of two times the first is the length.
-                    if said(n) || (n == length && said(&delay)) {
+                    // Of two times the first is the length. And a name that
+                    // is a word of another property is only read as one if
+                    // that has been said.
+                    let is_word = || {
+                        name == "animation" && n != "animation-name" && {
+                            let word = get("animation-name");
+                            word != "none"
+                                && grammar::parse(props::long(longs[i]).grammar, word).is_some()
+                        }
+                    };
+                    if said(n) || (n == length && said(&delay)) || is_word() {
                         w.push(get(n).into());
                     }
                 }
@@ -2071,7 +2080,10 @@ impl Holds {
             Holds::Properties | Holds::OldProperties => true,
             Holds::Keyframe => {
                 let own = ["animation-timing-function", "animation-composition"];
-                !name.starts_with("animation") || own.contains(&name)
+                let is_held = ["animation", "container"]
+                    .iter()
+                    .any(|h| name.starts_with(h));
+                !is_held || own.contains(&name)
             }
             Holds::Page => [
                 "margin",

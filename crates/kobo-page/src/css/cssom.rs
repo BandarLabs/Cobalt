@@ -248,7 +248,7 @@ static FEATURE_MAP: Interface = Interface {
     attrs: &[ro("size", feature_map).with(0)],
     later: Some(|vm, i, proto| {
         crate::pairs::install(vm, i, proto, |vm, over, at| {
-            let Some(Thing::Features(r, block)) = vm.host_data::<Thing>(over).cloned() else {
+            let Some(Thing::Features(r, block)) = super::objects::thing(vm, over) else {
                 return illegal_this(vm);
             };
             let What::FontFeatures { blocks, .. } = &r.what else {

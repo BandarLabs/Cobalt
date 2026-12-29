@@ -386,6 +386,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             if let Some(k) = known.iter().find(|k| k.0 == t) {
                 return k.1.into();
             }
+            return as_length(t, true);
         }
         "min-width" | "min-height" | "min-block-size" | "min-inline-size" if t == "auto" => {
             // Only what is laid out by a flexible box or a grid keeps it.

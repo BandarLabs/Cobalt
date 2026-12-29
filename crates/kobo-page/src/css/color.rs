@@ -292,6 +292,12 @@ const NAMES: &[(&str, u32)] = &[
     ("yellow", 0xFFFF00),
     ("yellowgreen", 0x9ACD32),
 ];
+/// Whether a color is the same wherever it is used: nothing in it hangs on the
+/// color of the text or on what the system chose.
+pub fn is_fixed(text: &str) -> bool {
+    let mut words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+    words.all(|w| !matches!(w, "currentcolor" | "light-dark") && SYSTEM.iter().all(|s| s.0 != w))
+}
 /// The colors a system chooses, in light and in dark.
 const SYSTEM: &[(&str, u32, u32)] = &[
     ("accentcolor", 0x000000, 0xFFFFFF),
