@@ -210,9 +210,7 @@ pub(super) fn add(vm: &mut Vm, n: NodeId, all: &mut Vec<(u16, Hit)>) {
     };
     if was.unwrap_or_default() != how {
         b.turned.push(n);
-        if how != How::Auto {
-            b.wanted.push(n);
-        }
+        b.wanted.push(n);
     }
 }
 fn dom_of(vm: &mut Vm) -> &Dom {

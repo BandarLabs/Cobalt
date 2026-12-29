@@ -131,6 +131,23 @@ pub fn is_disabled(dom: &Dom, option: NodeId) -> bool {
     dom.has_attr(option, &local_name!("disabled"))
         || group_of(dom, option).is_some_and(|g| dom.has_attr(g, &local_name!("disabled")))
 }
+/// What styles take for disabled in an option or a group of them. They are off
+/// together with their control too, as long as they stand in it as they should.
+pub fn is_off(dom: &Dom, n: NodeId) -> bool {
+    let is_group = dom.is_html(n, &local_name!("optgroup"));
+    if dom.has_attr(n, &local_name!("disabled")) || (!is_group && is_disabled(dom, n)) {
+        return true;
+    }
+    let select = match is_group {
+        // A group within another one counts for nothing.
+        true => dom
+            .ancestors(n)
+            .find(|&a| closes(dom, a) || dom.is_html(a, &local_name!("optgroup")))
+            .filter(|&a| is_select(dom, a)),
+        false => select_of(dom, n),
+    };
+    select.is_some_and(|s| crate::forms::is_disabled(dom, s))
+}
 fn is_multiple(dom: &Dom, select: NodeId) -> bool {
     dom.has_attr(select, &local_name!("multiple"))
 }
@@ -349,6 +366,10 @@ pub fn pick(p: &mut Page, select: NodeId, option: NodeId) -> bool {
     }
     choose_only(p, select, Some(option));
     true
+}
+/// Takes back what was chosen in a list, by the person who chose it.
+pub fn unpick(p: &mut Page, select: NodeId) {
+    choose_only(p, select, None);
 }
 pub fn reset(p: &mut Page, select: NodeId) {
     for n in options_of(&p.dom, select) {

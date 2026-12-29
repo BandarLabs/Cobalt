@@ -310,7 +310,9 @@ fn takes_focus(p: &Page, n: NodeId) -> bool {
     match &*e.name.local {
         "a" | "area" => has(local_name!("href")),
         "input" => !is_hidden_input(p, n),
-        "button" | "select" | "textarea" | "iframe" | "embed" => true,
+        // In a list that the page draws its options have the focus.
+        "select" => !crate::picker::is_page_list(p, n),
+        "button" | "textarea" | "iframe" | "embed" => true,
         "option" => crate::picker::is_reached(p, n),
         "audio" | "video" => has(local_name!("controls")),
         "summary" => is_details_summary(p, n),
@@ -831,7 +833,14 @@ pub fn tab_order(p: &mut Page, from: Option<NodeId>) -> Vec<NodeId> {
             }
         }
     }
-    out.retain(|&n| is_group_stop(p, n));
+    let mut stops = HashMap::new();
+    out.retain(|&n| match crate::picker::list_of(p, n) {
+        Some(list) => {
+            let stop = stops.entry(list);
+            *stop.or_insert_with(|| crate::picker::stop_in(p, list)) == Some(n)
+        }
+        None => is_group_stop(p, n),
+    });
     out
 }
 fn not_by_key(p: &Page, n: NodeId) -> i32 {

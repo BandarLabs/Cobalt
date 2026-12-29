@@ -2463,6 +2463,24 @@ pub fn choose_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
     Ok(())
 }
 
+/// Chooses an option of a list by a key, or takes that back if it was.
+pub fn turn_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let p = page(vm);
+    let Some(select) = choice::select_of(&p.dom, n) else {
+        return Ok(());
+    };
+    let is_one = !p.dom.has_attr(select, &local_name!("multiple"));
+    if !is_one || !choice::is_selected(p, n) {
+        return choose_by_user(vm, n);
+    }
+    if is_disabled(&p.dom, select) || choice::is_disabled(&p.dom, n) {
+        return Ok(());
+    }
+    choice::unpick(p, select);
+    crate::selected::chosen(vm, select)?;
+    changed(vm, select)
+}
+
 // ---- Custom elements that are controls ----
 
 /// Whether a custom element takes part in forms.

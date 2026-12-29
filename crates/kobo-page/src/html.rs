@@ -449,6 +449,10 @@ pub fn attribute_changed(
             let one_now = **name == *"multiple" && new.is_none();
             crate::choice::kind_changed(p, n, one_now);
             crate::selected::kind_changed(vm, n, one_now)?;
+            if crate::css::based::is_any() {
+                // Whether it is a list or opens one decides which rules it has.
+                page(vm).dom.looks_otherwise(n);
+            }
         }
         "id" if p.dom.is_html(n, &local_name!("form")) => {
             crate::forms::renamed(p, [old, new]);

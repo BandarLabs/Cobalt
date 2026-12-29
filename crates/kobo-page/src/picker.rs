@@ -225,7 +225,32 @@ pub fn is_reached(p: &Page, option: NodeId) -> bool {
         return false;
     }
     let select = choice::select_of(&p.dom, option);
-    select.is_some_and(|s| is_open(p, s))
+    select.is_some_and(|s| match is_page_list(p, s) {
+        true => !forms::is_disabled(&p.dom, s),
+        false => is_open(p, s),
+    })
+}
+/// Whether the page draws all options of a control where it stands.
+pub fn is_page_list(p: &Page, select: NodeId) -> bool {
+    based::last_how(p, select) == How::List
+}
+/// The list that an option is in, if the page draws that.
+pub fn list_of(p: &Page, option: NodeId) -> Option<NodeId> {
+    if !based::is_any() || !is_option(p, option) {
+        return None;
+    }
+    choice::select_of(&p.dom, option).filter(|&s| is_page_list(p, s))
+}
+/// The one option of a list that Tab stops at: where the focus is, else the
+/// first that is chosen, else the first of all.
+pub fn stop_in(p: &mut Page, select: NodeId) -> Option<NodeId> {
+    let all = choice::options_of(&p.dom, select);
+    if let Some(f) = focus::focused(p).filter(|f| all.contains(f)) {
+        return Some(f);
+    }
+    let mut chosen = choice::chosen(p, select).into_iter();
+    let first = chosen.find(|&o| is_focusable(p, o));
+    first.or_else(|| all.into_iter().find(|&o| is_focusable(p, o)))
 }
 /// The same as [`is_own`], as it was when the page was laid out last.
 pub fn has_own(p: &Page, select: NodeId) -> bool {
@@ -267,7 +292,7 @@ pub fn open(vm: &mut Vm, select: NodeId, by_key: bool) -> Res<bool> {
     };
     if let Some(to) = to {
         focus::focus(vm, to, by_key)?;
-        focus::come_into_sight(vm, to);
+        show(vm, to);
     }
     Ok(true)
 }
@@ -335,11 +360,7 @@ pub fn pressed(vm: &mut Vm, n: NodeId, at: At) -> Res<bool> {
     let p = page(vm);
     p.part::<Pickers>().held = None;
     let up: Vec<NodeId> = flat_ancestors(p, n).collect();
-    let mut option = None;
     for (i, &a) in up.iter().enumerate() {
-        if option.is_none() && is_option(page(vm), a) {
-            option = Some(a);
-        }
         let p = page(vm);
         if let Some(select) = based::host_of_picker(&p.dom, a) {
             p.part::<Pickers>().held = Some(Held {
@@ -379,13 +400,8 @@ pub fn pressed(vm: &mut Vm, n: NodeId, at: At) -> Res<bool> {
                 });
                 Ok(opened)
             }
-            How::List => {
-                focus::focus(vm, a, false)?;
-                if let Some(o) = option {
-                    forms::choose_by_user(vm, o)?;
-                }
-                Ok(true)
-            }
+            // It was beside all options.
+            How::List => Ok(true),
             _ => Ok(false),
         };
     }
@@ -466,8 +482,9 @@ pub fn key(vm: &mut Vm, key: &Key) -> Res<bool> {
 /// The same with the focus in a picker that is open, or on its control.
 fn inside(vm: &mut Vm, (select, picker): (NodeId, NodeId), n: NodeId, key: &Key) -> Res<bool> {
     let p = page(vm);
+    let is_list = is_page_list(p, select);
     if key.key == "Tab" {
-        if has_more(p, picker) {
+        if is_list || has_more(p, picker) {
             return Ok(false);
         }
         close(vm, select)?;
@@ -478,14 +495,17 @@ fn inside(vm: &mut Vm, (select, picker): (NodeId, NodeId), n: NodeId, key: &Key)
     }
     let alt = p.part::<Ui>().mods.alt;
     let to = match &*key.key {
-        "ArrowUp" | "ArrowDown" if alt => {
+        "ArrowUp" | "ArrowDown" if alt && !is_list => {
             close(vm, select)?;
             return Ok(true);
         }
         " " if is_typing(vm) => return type_on(vm, select, key, true),
         "Enter" | " " => {
             if is_option(page(vm), n) {
-                pick(vm, select, n)?;
+                match is_list {
+                    true => forms::turn_by_user(vm, n)?,
+                    false => pick(vm, select, n)?,
+                }
                 return Ok(true);
             }
             return Ok(n == select);
@@ -508,8 +528,15 @@ fn inside(vm: &mut Vm, (select, picker): (NodeId, NodeId), n: NodeId, key: &Key)
 }
 fn go(vm: &mut Vm, to: NodeId) -> Res<()> {
     focus::focus(vm, to, true)?;
-    focus::come_into_sight(vm, to);
+    show(vm, to);
     Ok(())
+}
+/// Options come into sight by no more than they have to, so that somebody who
+/// goes through them sees where the others went.
+fn show(vm: &mut Vm, n: NodeId) {
+    use crate::boxes::{glide::Pace, scroll};
+    scroll::into_view(vm, n, [scroll::Rest::Nearest; 2], false, Pace::Auto);
+    crate::ui::want_shown(vm, n);
 }
 /// Whether an arrow goes on to what comes next or back, if it goes anywhere.
 /// Where lines stand upright the options are beside each other.
@@ -582,7 +609,8 @@ fn by_page(vm: &mut Vm, (select, picker): (NodeId, NodeId), n: NodeId, on: bool)
             (true, true) => (-r.x - r.width, -r.x),
         })
     };
-    let view = place(vm, picker)?;
+    // In a list this has no box of its own.
+    let view = place(vm, picker).or_else(|| place(vm, select))?;
     let here = place(vm, own)?;
     let size = view.1 - view.0;
     let mut best = None;
