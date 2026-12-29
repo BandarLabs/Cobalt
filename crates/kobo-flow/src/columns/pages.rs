@@ -958,6 +958,7 @@ impl Flow {
                 p.wanted = None;
                 p.found.truncate(found);
                 p.tall.truncate(tall);
+                p.seq = seq - 1;
                 from = end - more;
                 guess = from;
                 continue;
@@ -965,6 +966,7 @@ impl Flow {
             if p.wanted.is_some_and(|w| w.seq >= seq) && turn < 100 {
                 // Another break in it, or before all of it.
                 p.wanted = None;
+                p.seq = seq - 1;
                 p.found.truncate(found);
                 p.tall.truncate(tall);
                 continue;
@@ -1000,6 +1002,7 @@ impl Flow {
             let mut floats = run.floats.clone();
             let (x, at) = floats.put(id, look.float, from, size, sides, form);
             if (at - guess).abs() > SLACK && turn < 100 {
+                p.seq = seq - 1;
                 guess = at;
                 // It goes on from there, and never up again.
                 from = from.max(at);

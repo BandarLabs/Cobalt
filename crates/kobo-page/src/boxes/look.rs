@@ -1045,8 +1045,10 @@ fn make(
                 let value = c.text(name);
                 s.column_breaks[usize::from(name == "break-after")] =
                     matches!(&*value, "column" | "always" | "all");
-                if name == "break-before" {
-                    s.avoid_column_before = matches!(&*value, "avoid" | "avoid-column");
+                let avoids = matches!(&*value, "avoid" | "avoid-column");
+                match name {
+                    "break-before" => s.avoid_column_before = avoids,
+                    _ => s.avoid_column_after = avoids,
                 }
             }
             "break-inside" => s.unbroken = c.text(name).starts_with("avoid"),

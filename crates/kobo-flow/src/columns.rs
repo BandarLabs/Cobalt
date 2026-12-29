@@ -4,6 +4,8 @@
 mod decoration;
 mod flex;
 mod nested;
+pub(crate) mod pages;
+mod spread;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -445,7 +447,7 @@ impl Flow {
         }
     }
     fn balance(&mut self, run: &mut Run, kids: &[Id], n: usize, each: f32, gap: f32, last: bool) {
-        if kids.is_empty() {
+        if kids.is_empty() || self.fill_columns(run, kids, each, gap, last) {
             return;
         }
         let whole = std::mem::replace(&mut run.line, each);
