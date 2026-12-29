@@ -27,7 +27,7 @@ use crate::windows::{in_realm_of, realm_around, Origin, MAIN};
 use kobo_dom::{local_name, DocumentData, Dom, LocalName, NodeId, Text};
 use kobo_js::{Marker, Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// A page inside the page may be so large, in bytes.
@@ -1215,12 +1215,14 @@ fn leave(vm: &mut Vm, r: RealmId) {
     });
     frames(vm).goodbyes -= 1;
 }
-/// The windows of a frame and of all the frames in it.
+/// The windows of a frame and of all the frames in it. A script can have put a
+/// frame into its own page, so none is looked into twice.
 fn all_within(p: &Page, n: NodeId) -> Vec<RealmId> {
     let mut all = Vec::new();
+    let mut seen = HashSet::new();
     let mut look = vec![n];
     while let Some(n) = look.pop() {
-        if let Some(f) = frame(p, n) {
+        if let Some(f) = frame(p, n).filter(|_| seen.insert(n)) {
             all.extend(f.realm);
             look.extend(frames_in(p, f.doc));
         }
