@@ -247,6 +247,14 @@ fn columns_that_run_down_the_page_are_the_rows_of_the_grid_around_them() {
 }
 
 #[test]
+fn rows_that_are_less_than_one_part_together_leave_some_of_the_least_height() {
+    let html = "<div id=d style='display: grid; min-height: 200px;
+         grid-template-rows: .25fr .25fr'><i></i><i></i></div>";
+    let ask = "getComputedStyle(d).gridTemplateRows + ' ' + d.offsetHeight";
+    assert_eq!(told(html, ask), "50px 50px 200");
+}
+
+#[test]
 fn an_item_over_two_lanes_asks_half_of_its_width_of_each() {
     let html = "<div id=d style='display: grid-lanes; width: 300px;
          grid-template-columns: repeat(auto-fill, auto)'>
