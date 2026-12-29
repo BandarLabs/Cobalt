@@ -58,7 +58,10 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             crate::css::sheets::moved(vm, *top);
             Ok(())
         }
-        Change::Adopted(top, old) => crate::image::adopted(vm, *top, *old),
+        Change::Adopted(top, old) => {
+            crate::css::sheets::left_behind(vm);
+            crate::image::adopted(vm, *top, *old)
+        }
         Change::Children {
             target,
             added,

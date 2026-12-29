@@ -187,15 +187,33 @@ pub fn listed(vm: &mut Vm, root: NodeId) -> Vec<Rc<Sheet>> {
     own.map(|x| x.2.clone()).collect()
 }
 /// Sheets that scripts made are for one document. A shadow root that has moved
-/// to another one leaves them behind.
-pub fn forget_adopted(vm: &mut Vm, root: NodeId) {
+/// to another one leaves them behind, unless one of the two is what holds the
+/// contents of the templates of the other.
+pub fn forget_adopted(vm: &mut Vm, root: NodeId) -> bool {
     let doc = page(vm).dom.node(root).doc;
     let s = sheets(vm);
     let Some(&list) = s.adopted.get(&root) else {
-        return;
+        return false;
     };
-    if s.adopted_in.insert(root, doc) != Some(doc) {
-        vm.heap.cut_elems(list, 0);
+    let Some(old) = s.adopted_in.insert(root, doc).filter(|d| *d != doc) else {
+        return false;
+    };
+    let dom = &page(vm).dom;
+    let holds = |a, b| dom.document(a).is_some_and(|d| d.template_owner == Some(b));
+    if !holds(old, doc) && !holds(doc, old) {
+        // This is a list of its own that no script can have made to refuse it.
+        let none = Value::from_u32(0);
+        return vm.set(list, kobo_js::atom::Atom::LENGTH, none).is_ok();
+    }
+    false
+}
+/// Something went to another document, perhaps with shadow roots in it.
+pub fn left_behind(vm: &mut Vm) {
+    let all: Vec<NodeId> = sheets(vm).adopted.keys().copied().collect();
+    for root in all {
+        if forget_adopted(vm, root) {
+            changed(vm);
+        }
     }
 }
 pub fn adopted(vm: &mut Vm, root: NodeId) -> Vec<Rc<Sheet>> {
