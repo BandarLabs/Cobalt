@@ -704,8 +704,10 @@ impl Flow {
                 loop {
                     let (from, to) = run.free(y, 0.01);
                     let room = to - from - m.along().max(0.0);
+                    // A word that is too long does not send it down: it reaches
+                    // out of the box, or is cut off by it.
                     let need = match is_auto {
-                        true => self.wide(id, l)[0].min(size),
+                        true => self.bounds(id, l, Some(run.line), &e).0.min(size),
                         false => size,
                     };
                     let next = run.under_next(y);
