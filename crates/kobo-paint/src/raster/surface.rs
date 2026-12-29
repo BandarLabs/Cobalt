@@ -213,6 +213,35 @@ const RUN: usize = 64;
 pub fn is_all(run: &[u8], v: u8) -> bool {
     run.iter().fold(0, |all, x| all | (x ^ v)) == 0
 }
+/// Paints one color as far as `amount` says. The processor takes many bytes at
+/// a time only where all of them are treated alike, whichever color of a pixel
+/// they are.
+fn tint<const N: usize>(color: &mut [[u8; N]], ink: [u8; N], amount: u8) {
+    let ink = [ink; RUN];
+    for run in color.chunks_mut(RUN) {
+        for (p, &s) in run.as_flattened_mut().iter_mut().zip(ink.as_flattened()) {
+            *p = mix(*p, s, amount);
+        }
+    }
+}
+/// Lays at most a run of pixels that let something through over others. All
+/// that differs from pixel to pixel is written down for each color first, for
+/// the same reason as in [`tint`].
+fn over<const N: usize>(color: &mut [[u8; N]], from: &[[u8; N]], through: &[u8], amount: &[u8]) {
+    let (mut left, mut much) = ([[0; N]; RUN], [[0; N]; RUN]);
+    for ((l, m), (&a, &v)) in left
+        .iter_mut()
+        .zip(&mut much)
+        .zip(through.iter().zip(amount))
+    {
+        (*l, *m) = ([255 - of(a, v); N], [v; N]);
+    }
+    let how = left.as_flattened().iter().zip(much.as_flattened());
+    let colors = color.as_flattened_mut().iter_mut().zip(from.as_flattened());
+    for ((p, &s), (&l, &v)) in colors.zip(how) {
+        *p = of(*p, l).saturating_add(of(s, v));
+    }
+}
 fn put<const N: usize>(
     color: &mut [[u8; N]],
     alpha: Option<&mut [u8]>,
@@ -230,9 +259,7 @@ fn put<const N: usize>(
                     }
                     alpha.into_iter().for_each(|a| a.fill(255));
                 } else if v > 0 {
-                    for p in color.iter_mut() {
-                        *p = std::array::from_fn(|i| mix(p[i], ink.color[i], v));
-                    }
+                    tint(color, ink.color, v);
                     for a in alpha.into_iter().flatten() {
                         *a = mix(*a, 255, v);
                     }
@@ -295,14 +322,15 @@ fn put<const N: usize>(
                     }
                     continue;
                 }
-                for i in here.clone() {
-                    let (p, s, v) = (&mut color[i], &from[i], much(i));
-                    let left = 255 - of(through[i], v);
-                    if left == 255 {
-                        continue;
-                    }
-                    *p = std::array::from_fn(|k| of(p[k], left).saturating_add(of(s[k], v)));
-                }
+                let even = [match amount {
+                    Amount::Even(v) => v,
+                    Amount::Each(_) => 0,
+                }; RUN];
+                let row = match amount {
+                    Amount::Even(_) => &even[..some.len()],
+                    Amount::Each(row) => &row[here.clone()],
+                };
+                over(&mut color[here.clone()], &from[here.clone()], some, row);
                 for i in here {
                     if let Some(a) = &mut alpha {
                         a[i] = mix(a[i], 255, of(through[i], much(i)));
@@ -333,33 +361,58 @@ mod tests {
         out.truncate(count);
         out
     }
+    /// Checks one paint in every way against each pixel mixed by itself.
+    fn is_as_each_by_itself<const N: usize>(seed: &mut u32, count: usize, even: Option<u8>) {
+        let through = runs(seed, count);
+        let row = runs(seed, count);
+        let much = |i: usize| even.unwrap_or(row[i]);
+        let mut own = || runs(seed, count);
+        let own: [Vec<u8>; N] = std::array::from_fn(|_| own());
+        // It is multiplied with its alpha already.
+        let from: Vec<[u8; N]> = (0..count)
+            .map(|i| std::array::from_fn(|k| of(own[k][i], through[i])))
+            .collect();
+        let alpha = runs(seed, count);
+        let color: Vec<[u8; N]> = (0..count)
+            .map(|i| std::array::from_fn(|k| alpha[i] / (2 + k as u8)))
+            .collect();
+        let amount = even.map_or(Amount::Each(&row), Amount::Even);
+        let laid = |paint: Paint<'_, N>| {
+            let (mut color, mut alpha) = (color.clone(), alpha.clone());
+            put(&mut color, Some(&mut alpha), amount, paint);
+            (color, alpha)
+        };
+        let one = |by: &dyn Fn(usize, usize) -> u8, so: &dyn Fn(usize) -> u8| {
+            let mixed = |i: usize| std::array::from_fn(|k| by(i, k));
+            let color: Vec<[u8; N]> = (0..count).map(mixed).collect();
+            let alpha: Vec<u8> = (0..count).map(|i| mix(alpha[i], 255, so(i))).collect();
+            (color, alpha)
+        };
+        let layer = |i: usize, k: usize| {
+            let left = 255 - of(through[i], much(i));
+            of(color[i][k], left).saturating_add(of(from[i][k], much(i)))
+        };
+        assert_eq!(
+            laid(Paint::Each(&from, Some(&through))),
+            one(&layer, &|i| of(through[i], much(i)))
+        );
+        for alpha in [255, 200, 1] {
+            let ink = Ink {
+                color: std::array::from_fn(|k| 250 - 90 * k as u8),
+                alpha,
+            };
+            let part = |i: usize| of(much(i), alpha);
+            let inked = |i: usize, k: usize| mix(color[i][k], ink.color[k], part(i));
+            assert_eq!(laid(Paint::Even(ink)), one(&inked, &part));
+        }
+    }
     #[test]
     fn what_is_laid_down_in_runs_is_as_if_each_pixel_had_been_mixed() {
         let mut seed = 7;
         for count in [1, 63, 64, 65, 700] {
-            for even in [None, Some(255), Some(90)] {
-                let through = runs(&mut seed, count);
-                let row = runs(&mut seed, count);
-                let own = runs(&mut seed, count);
-                // It is multiplied with its alpha already.
-                let from: Vec<[u8; 1]> = own
-                    .iter()
-                    .zip(&through)
-                    .map(|(c, a)| [of(*c, *a)])
-                    .collect();
-                let mut alpha = runs(&mut seed, count);
-                let mut color: Vec<[u8; 1]> = alpha.iter().map(|a| [a / 2]).collect();
-                let (mut one, mut one_alpha) = (color.clone(), alpha.clone());
-                for i in 0..count {
-                    let v = even.unwrap_or(row[i]);
-                    let left = 255 - of(through[i], v);
-                    one[i][0] = of(one[i][0], left).saturating_add(of(from[i][0], v));
-                    one_alpha[i] = mix(one_alpha[i], 255, of(through[i], v));
-                }
-                let amount = even.map_or(Amount::Each(&row), Amount::Even);
-                let paint = Paint::Each(&from, Some(&through));
-                put(&mut color, Some(&mut alpha), amount, paint);
-                assert_eq!((color, alpha), (one, one_alpha));
+            for even in [None, Some(255), Some(90), Some(0)] {
+                is_as_each_by_itself::<1>(&mut seed, count, even);
+                is_as_each_by_itself::<3>(&mut seed, count, even);
             }
         }
     }
