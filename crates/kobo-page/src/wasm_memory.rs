@@ -22,7 +22,7 @@ static MEMORY: Interface = Interface {
 #[derive(Clone, Copy)]
 struct Memory {
     buffer: Obj,
-    maximum: u32,
+    maximum: Option<u32>,
 }
 impl HostData for Memory {
     fn as_any(&self) -> &dyn Any {
@@ -48,6 +48,9 @@ pub fn install(vm: &mut Vm) {
     let key = vm.intern("buffer");
     vm.def_getter(proto, key, buffer);
     vm.def_fn(proto, "grow", 1, grow);
+    vm.def_fn(proto, "type", 0, memory_type);
+    vm.def_fn(proto, "toFixedLengthBuffer", 0, fixed);
+    vm.def_fn(proto, "toResizableBuffer", 0, resizable);
     vm.def_value(space, "Memory", ctor.into(), attr::HIDDEN);
     vm.def_value(vm.global, "WebAssembly", space.into(), attr::HIDDEN);
 }
@@ -75,7 +78,7 @@ fn make(vm: &mut Vm, c: &Call) -> Res<Value> {
             .transpose()
     };
     let initial = size("initial")?;
-    let maximum = size("maximum")?.unwrap_or(MAX_PAGES);
+    let maximum = size("maximum")?;
     let minimum = size("minimum")?;
     let initial = match (initial, minimum) {
         (Some(n), None) | (None, Some(n)) => n,
@@ -84,10 +87,11 @@ fn make(vm: &mut Vm, c: &Call) -> Res<Value> {
     if conv::member_bool(vm, desc, "shared", false)? {
         return Err(vm.type_error("Shared WebAssembly memory is not available"));
     }
-    if initial > maximum || maximum > MAX_PAGES {
+    let limit = maximum.unwrap_or(MAX_PAGES);
+    if initial > limit || limit > MAX_PAGES {
         return Err(vm.range_error("Invalid wasm32 memory limits"));
     }
-    let buffer = allocate(vm, None, initial)?;
+    let buffer = allocate(vm, None, initial, None)?;
     construct(vm, c, &MEMORY, Memory { buffer, maximum })
 }
 
@@ -96,6 +100,58 @@ fn buffer(vm: &mut Vm, c: &Call) -> Res<Value> {
         Some(m) => Ok(m.buffer.into()),
         None => illegal_this(vm),
     }
+}
+
+fn memory_type(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let Some(&m) = vm.host_data::<Memory>(c.this) else {
+        return illegal_this(vm);
+    };
+    let pages = vm.buffer_bytes(m.buffer).expect("memory buffer").len() / PAGE;
+    let desc = vm.new_object();
+    vm.root(desc.into());
+    vm.def_value(desc, "minimum", Value::from_usize(pages), attr::ALL);
+    if let Some(max) = m.maximum {
+        vm.def_value(desc, "maximum", Value::from_u32(max), attr::ALL);
+    }
+    vm.def_value(desc, "shared", false.into(), attr::ALL);
+    let address = vm.new_str("i32");
+    vm.def_value(desc, "address", address, attr::ALL);
+    Ok(desc.into())
+}
+
+fn fixed(vm: &mut Vm, c: &Call) -> Res<Value> {
+    convert(vm, c.this, false)
+}
+
+fn resizable(vm: &mut Vm, c: &Call) -> Res<Value> {
+    convert(vm, c.this, true)
+}
+
+fn convert(vm: &mut Vm, this: Value, resizable: bool) -> Res<Value> {
+    let Some(&m) = vm.host_data::<Memory>(this) else {
+        return illegal_this(vm);
+    };
+    let Kind::Buffer(data) = &vm.heap.head(m.buffer).kind else {
+        unreachable!("memory buffer")
+    };
+    if data.max.is_some() == resizable {
+        return Ok(m.buffer.into());
+    }
+    let count = data.bytes.len() / PAGE;
+    let max = if resizable {
+        let Some(limit) = m.maximum else {
+            return Err(vm.type_error("Resizable memory requires a maximum"));
+        };
+        let Some(bytes) = (limit as usize).checked_mul(PAGE) else {
+            return Err(vm.range_error("The memory maximum exceeds the address space"));
+        };
+        Some(bytes)
+    } else {
+        None
+    };
+    let buffer = allocate(vm, Some(m.buffer), count as u32, max)?;
+    vm.host_data_mut::<Memory>(this).expect("checked").buffer = buffer;
+    Ok(buffer.into())
 }
 
 fn grow(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -109,18 +165,24 @@ fn grow(vm: &mut Vm, c: &Call) -> Res<Value> {
         return illegal_this(vm);
     };
     let old = vm.buffer_bytes(m.buffer).expect("memory buffer").len() / PAGE;
-    let Some(next) = (old as u32).checked_add(delta).filter(|&n| n <= m.maximum) else {
+    let Some(next) = (old as u32)
+        .checked_add(delta)
+        .filter(|&n| n <= m.maximum.unwrap_or(MAX_PAGES))
+    else {
         return Err(vm.range_error("The memory cannot grow that far"));
     };
-    let buffer = allocate(vm, Some(m.buffer), next)?;
+    let Kind::Buffer(data) = &vm.heap.head(m.buffer).kind else {
+        unreachable!("memory buffer")
+    };
+    let buffer = allocate(vm, Some(m.buffer), next, data.max)?;
     vm.host_data_mut::<Memory>(c.this).expect("checked").buffer = buffer;
     Ok(Value::from_usize(old))
 }
 
 /// Check limits and reserve the extra bytes *before* detaching a buffer. On
-/// failure its identity, views and contents are unchanged. On success the old
-/// allocation moves to a new wrapper even when growing by zero pages.
-fn allocate(vm: &mut Vm, old: Option<Obj>, count: u32) -> Res<Obj> {
+/// failure its identity, views and contents are unchanged. A resizable
+/// buffer grows in place. Fixed buffers detach even on zero growth.
+fn allocate(vm: &mut Vm, old: Option<Obj>, count: u32, max: Option<usize>) -> Res<Obj> {
     let Some(length) = (count as usize)
         .checked_mul(PAGE)
         .filter(|&n| n <= isize::MAX as usize)
@@ -133,10 +195,12 @@ fn allocate(vm: &mut Vm, old: Option<Obj>, count: u32) -> Res<Obj> {
     });
     vm.reserve(length.saturating_sub(capacity))?;
     let mut fresh = Vec::new();
+    let mut in_place = false;
     let bytes = if let Some(o) = old {
         let Kind::Buffer(b) = &mut vm.heap.obj_mut(o).kind else {
             unreachable!("memory buffer")
         };
+        in_place = max.is_some() && b.max == max;
         &mut b.bytes
     } else {
         &mut fresh
@@ -145,16 +209,23 @@ fn allocate(vm: &mut Vm, old: Option<Obj>, count: u32) -> Res<Obj> {
         return Err(vm.range_error("Could not allocate linear memory"));
     }
     bytes.resize(length, 0);
+    let added = bytes.capacity() - capacity;
+    if let Some(o) = old.filter(|_| in_place) {
+        vm.heap.note(added);
+        return Ok(o);
+    }
     let bytes = std::mem::take(bytes);
     if let Some(o) = old {
         kobo_js::builtins::typed::detach_buffer(vm, o);
     }
     // The VM already charged the old capacity. Account for the increase in
     // full, just as for a growing ArrayBuffer. GC weighs the actual capacity.
-    vm.heap.note(bytes.capacity() - capacity);
+    vm.heap.note(added);
     let data = BufferData {
         bytes,
         non_transferable: true,
+        max,
+        growth_unit: PAGE as u32,
         ..BufferData::default()
     };
     let o = vm.new_with(vm.intr.buffer_proto, Kind::Buffer(Box::new(data)));
@@ -197,6 +268,29 @@ mod tests {
         assert_eq!(
             p.eval(script).unwrap(),
             "true,true,1,0,0,131072,7,8,0,0,2,0,true,7"
+        );
+    }
+
+    #[test]
+    fn switching_buffer_kinds_preserves_bytes_and_only_detaches_on_switch() {
+        let mut p = test_page();
+        let script = "(() => {
+            const m = new WebAssembly.Memory({initial:1, maximum:3});
+            const initial = m.buffer;
+            new Uint8Array(initial)[0] = 42;
+            const r = m.toResizableBuffer(), bytes = new Uint8Array(r);
+            const rejected = n => { try { r.resize(n) } catch(e) { return e.name } };
+            const before = [initial.detached, r === m.toResizableBuffer(),
+                rejected(65537), rejected(0), rejected(262144), m.grow(1),
+                r === m.buffer, bytes.length, bytes[0], bytes[65536]];
+            r.resize(196608);
+            const fixed = m.toFixedLengthBuffer();
+            return before.concat(m.type().minimum, m.type().maximum, r.detached,
+                fixed === m.toFixedLengthBuffer(), new Uint8Array(fixed)[0]).join();
+        })()";
+        assert_eq!(
+            p.eval(script).unwrap(),
+            "true,true,RangeError,RangeError,RangeError,1,true,131072,42,0,3,3,true,true,42"
         );
     }
 

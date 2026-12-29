@@ -184,7 +184,12 @@ fn set_size(vm: &mut Vm, o: Obj, n: usize) -> Res<()> {
         vm.reserve(n - old)?;
         let b = vm.buf_mut(o);
         let before = b.bytes.capacity();
-        if b.bytes.try_reserve(n - old).is_err() {
+        let reserve = if b.growth_unit == 0 {
+            b.bytes.try_reserve(n - old)
+        } else {
+            b.bytes.try_reserve_exact(n - old)
+        };
+        if reserve.is_err() {
             return Err(vm.range_error("Array buffer allocation failed"));
         }
         b.bytes.resize(n, 0);
@@ -211,6 +216,10 @@ fn resize(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     if n > max {
         return Err(vm.range_error("The new length is larger than maxByteLength"));
+    }
+    let unit = vm.buf(o).growth_unit as usize;
+    if unit != 0 && (n < vm.buf(o).bytes.len() || n % unit != 0) {
+        return Err(vm.range_error("Memory can only grow in whole pages"));
     }
     set_size(vm, o, n)?;
     Ok(Value::UNDEFINED)
