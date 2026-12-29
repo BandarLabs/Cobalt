@@ -631,6 +631,36 @@ mod tests {
         assert_eq!(is("width", "20px, size * 2"), "40");
     }
     #[test]
+    fn sizes_on_their_way_are_told_as_the_layout_would_have_them() {
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><style>#a { width: 100px } i { display: block; width: 30px;
+            height: 20px }</style><div id=a><div id=b><i></i></div></div><script>
+            const is = (name, from, to, at) => {
+                const m = b.animate({ [name]: [from, to] }, 100);
+                m.pause(); m.currentTime = at;
+                const s = getComputedStyle(b)[name]; m.cancel(); return s }</script>",
+        );
+        p.end();
+        // There is nothing between a word and a length.
+        for (at, size) in [(30, "0px"), (60, "20px")] {
+            let script = format!("is('minHeight', 'auto', '20px', {at})");
+            assert_eq!(p.eval(&script).expect("runs"), size);
+        }
+        // A share of a height that nobody named is no height.
+        let script = "is('height', '10px', '50%', 50)";
+        assert_eq!(p.eval(script).expect("runs"), "20px");
+        p.eval("a.style.height = '60px'").expect("runs");
+        assert_eq!(p.eval(script).expect("runs"), "20px");
+        p.eval("a.style.height = '100px'").expect("runs");
+        assert_eq!(p.eval(script).expect("runs"), "30px");
+    }
+    #[test]
     fn what_comes_of_a_size_counts_where_shapes_and_boxes_around_it_go_by_that() {
         let options = Options {
             book: Some(Rc::new(kobo_paint::FontBook::new())),
