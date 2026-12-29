@@ -642,6 +642,10 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
     if k.1 != 0 || !is_size || !v.contains('%') || !crate::layout::is_there(page(vm)) {
         return None;
     }
+    if is_inset(name) && &*cascade::named(vm, k, "position") == "static" {
+        // What stays in its place is not put anywhere by it.
+        return None;
+    }
     crate::layout::refresh_for_script(vm);
     let b = crate::layout::element(page(vm), k.0)?;
     let around = match b.container {

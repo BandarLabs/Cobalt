@@ -777,6 +777,10 @@ pub fn heed(vm: &mut Vm) {
 /// known from here on.
 pub fn asked(vm: &mut Vm, k: Key) {
     heed(vm);
+    // Whoever looks at something that takes time to change will look again.
+    if cascade::that_take_time(vm, k.0).contains(&k) {
+        motion::listened(vm, "transition");
+    }
     motion::look(vm);
     if &*cascade::named(vm, k, "animation-name") != "none" {
         motion::listened(vm, "animation");
@@ -784,7 +788,36 @@ pub fn asked(vm: &mut Vm, k: Key) {
             motion::follow(vm, true);
         }
     }
+    asked_around(vm, k);
     crate::driven::catch_up(vm);
+}
+/// What an element has from further out moves as that does, and so does what
+/// goes by the size of a letter there. A script asks for one value after the
+/// other, so what is around is looked at once.
+fn asked_around(vm: &mut Vm, k: Key) {
+    let Some(top) = cascade::above(vm, k) else {
+        return;
+    };
+    let now = (top.0, page(vm).dom.version, page(vm).states);
+    if motions(vm).around == Some(now) {
+        return;
+    }
+    let root = page(vm).dom.root(k.0);
+    let is_any = matching::rules_of(vm, root)
+        .iter()
+        .any(|r| !r.frames.is_empty());
+    let mut at = Some(top).filter(|_| is_any);
+    while let Some(u) = at {
+        if &*cascade::named(vm, u, "animation-name") != "none" {
+            motion::listened(vm, "animation");
+            if !motions(vm).animations.contains_key(&u) {
+                motion::follow(vm, true);
+                break;
+            }
+        }
+        at = cascade::above(vm, u);
+    }
+    motions(vm).around = Some(now);
 }
 /// Whether there is any movement in the page that [`now`] could tell of.
 pub fn is_any(vm: &mut Vm) -> bool {

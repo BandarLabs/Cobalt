@@ -422,6 +422,9 @@ static KEYFRAME_EFFECT: Interface = Interface {
             let e = effect(vm, c.this)?;
             let (frames, steps, by) = (e.frames, e.steps.clone(), e.by);
             let styled = by.as_object().filter(|_| e.is_styled);
+            // It is of a style no more once it is given to another animation.
+            let is_of_style = |a: &Animation| a.sheet.is_some();
+            let styled = styled.filter(|_| vm.host_data::<Animation>(by).is_some_and(is_of_style));
             // Those that name a place come last, in the order of where that is.
             let mut out: Vec<(Option<f64>, Value)> = Vec::new();
             for (i, v) in vm.list_from(frames)?.into_iter().enumerate() {
@@ -1550,7 +1553,9 @@ fn all_of(vm: &mut Vm, c: &Call) -> Res<Value> {
     let below =
         !is_element || options.is_object() && conv::member_bool(vm, options, "subtree", false)?;
     // What moves may hang on how large a container is.
-    if crate::css::cascade::hangs_on_boxes(vm, n) {
+    if crate::css::cascade::hangs_on_boxes(vm, n)
+        || is_element && crate::css::cascade::hangs_on_a_frame(vm, n)
+    {
         crate::boxes::steps::wait_for(vm, crate::boxes::steps::What::Boxes)?;
     }
     let doc = page(vm).dom.node(n).doc;

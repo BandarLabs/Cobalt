@@ -332,6 +332,9 @@ pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
         crate::task::cancel(vm, t);
     }
     u.is_steered = true;
+    if p.is_none() && to.state != "idle" && to.state != "finished" {
+        tell_round(vm, k, &mut u, to.time);
+    }
     if to.state == "idle" {
         let kind = match p {
             Some(_) => "transitioncancel",
@@ -375,6 +378,21 @@ pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
         Some(p) => _ = motions(vm).transitions.insert((k, p), u),
         None => put_back(vm, k, u),
     }
+}
+/// One that is sent to another of its rounds has come to that one now, if
+/// scripts know that it has begun.
+fn tell_round(vm: &mut Vm, k: Key, u: &mut Under, time: f64) {
+    let Some(a) = &u.by else { return };
+    let since = time - a.delay;
+    if since < 0.0 || a.duration < 50.0 {
+        return;
+    }
+    let round = (since / a.duration).floor();
+    if round != u.round && !u.owes[0] && round > 0.0 && round < a.count {
+        let elapsed = round * a.duration / 1e3;
+        plan(vm, k, "animationiteration", &u.name, elapsed, 0.0);
+    }
+    u.round = round;
 }
 fn put_back(vm: &mut Vm, k: Key, u: Under) {
     if let Some(all) = motions(vm).animations.get_mut(&k) {

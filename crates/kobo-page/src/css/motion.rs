@@ -485,8 +485,14 @@ pub(super) struct Under {
     /// Whether its beginning and its end are still to be told, while it is
     /// held.
     pub owes: [bool; 2],
+    /// The round that scripts know it to be in.
+    pub round: f64,
 }
 impl Under {
+    /// Whether its end is still to come, for one that leaves before that.
+    fn is_on(&self, p: &Page) -> bool {
+        self.held.is_some() && self.owes[1] || self.timers.iter().any(|id| p.tasks.is_set(*id))
+    }
     /// When it would have begun without its delay, and without being held.
     pub fn start(&self, a: &Animation, now: f64) -> f64 {
         self.held.map_or(self.began, |held| now - held) - a.delay
@@ -538,6 +544,9 @@ pub(super) struct Motions {
     next: u32,
     /// The tree these were looked for in.
     seen: u64,
+    /// Around which element nothing else moves that has not been met, and in
+    /// which state of the page.
+    pub around: Option<(NodeId, u64, u64)>,
     /// The state of the page those that had some were compared in last.
     looked: Option<(u64, u64, (u64, u32, u32))>,
     is_looking: bool,
@@ -641,7 +650,18 @@ fn has_box(vm: &mut Vm, k: Key) -> bool {
         "marker" => cascade::named(vm, (k.0, 0), "display").contains("list-item"),
         _ => !matches!(&*cascade::named(vm, k, "content"), "none" | "normal"),
     };
-    is_there && &*cascade::named(vm, k, "display") != "none"
+    if !is_there {
+        return false;
+    }
+    if &*cascade::named(vm, k, "display") != "none" {
+        return true;
+    }
+    // One that takes itself away in the end is there until then.
+    if &*cascade::named(vm, k, "animation-name") == "none" {
+        return false;
+    }
+    let display = Name::Long(props::id("display"));
+    &*cascade::as_if(vm, k, &display, None) != "none"
 }
 /// Somebody listens for events of this kind.
 pub fn listened(vm: &mut Vm, kind: &str) {
@@ -763,7 +783,7 @@ fn leave_with(vm: &mut Vm, top: NodeId) {
         let m = motions(vm);
         m.found_with.remove(&k);
         for u in m.animations.remove(&k).unwrap_or_default() {
-            let was_on = u.timers.iter().any(|id| page(vm).tasks.is_set(*id));
+            let was_on = u.is_on(page(vm));
             followed::dropped(vm, k, u, was_on);
         }
     }
@@ -1259,6 +1279,7 @@ fn start(vm: &mut Vm, k: Key, way: &Way, was: &Going, now: &Going) {
         object: None,
         is_steered: false,
         owes: [false; 2],
+        round: 0.0,
     };
     let skipped = (-delay).max(0.0).min(long) / 1e3;
     for (kind, after, elapsed) in [
@@ -1320,6 +1341,13 @@ fn happen(vm: &mut Vm, id: Value) -> Res<()> {
             if let Some(o) = u.object {
                 crate::animation::is_done(vm, o);
             }
+        }
+    }
+    if c.kind == "animationiteration" {
+        let all = motions(vm).animations.get_mut(&c.target);
+        if let Some(u) = all.and_then(|all| all.iter_mut().find(|u| u.name == c.name)) {
+            let long = u.by.as_ref().map_or(0.0, |a| a.duration);
+            u.round = (c.elapsed * 1e3 / long.max(1.0)).round();
         }
     }
     // What has left the page is only told that it moves no longer.
@@ -1512,8 +1540,7 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
         }
         for u in old {
             // One that is over has nothing left to call off.
-            let is_on = |id: &u32| page(vm).tasks.is_set(*id);
-            let was_on = u.timers.iter().any(is_on);
+            let was_on = u.is_on(page(vm));
             followed::dropped(vm, k, u, was_on);
         }
         if !new.is_empty() {
@@ -1534,8 +1561,15 @@ fn begin_animation(vm: &mut Vm, k: Key, a: &Animation, since: f64) -> Under {
     let heard = motions(vm).heard[0].unwrap_or(now);
     // What was over before anybody listened is not told late.
     let is_told = began + a.length() >= heard;
+    // One that is held after its beginning has begun all the same.
+    let begins = is_told && a.is_paused && a.delay <= 0.0 && !a.is_driven();
     let timers = match is_told && !a.is_paused && !a.is_driven() {
         true => plan_all(vm, k, a, began, None),
+        false if begins => {
+            let since = (-a.delay).min(a.length()) / 1e3;
+            let name = (&*a.name).into();
+            vec![plan(vm, k, "animationstart", &name, since, 0.0)]
+        }
         false => Vec::new(),
     };
     Under {
@@ -1552,7 +1586,8 @@ fn begin_animation(vm: &mut Vm, k: Key, a: &Animation, since: f64) -> Under {
         batch: 0,
         object: None,
         is_steered: false,
-        owes: [a.is_paused; 2],
+        owes: [a.is_paused && !begins, a.is_paused],
+        round: 0.0,
     }
 }
 /// The same as [`follow`] for all of them, unless nothing has changed.
@@ -1621,6 +1656,7 @@ fn go_on(vm: &mut Vm, k: Key, u: Under, a: Animation) -> Under {
         object: u.object,
         is_steered: u.is_steered,
         owes: u.owes,
+        round: u.round,
     }
 }
 /// A style holds an animation, or lets it go on from where it was held.
@@ -1738,7 +1774,7 @@ mod tests {
         };
         assert_eq!(said(&mut p, "at()"), "0");
         pass(&mut p, 400);
-        assert_eq!(said(&mut p, "at() + log.join()"), "0");
+        assert_eq!(said(&mut p, "at() + log.join()"), "0animationstart");
         said(&mut p, "a.style.animationPlayState = 'running'");
         pass(&mut p, 100);
         said(&mut p, "a.style.animationPlayState = 'paused'; a.offsetTop");
@@ -1770,11 +1806,11 @@ mod tests {
             p.run(Duration::from_millis(long + 50));
         };
         pass(&mut p, 400);
-        assert_eq!(said(&mut p, "log.join()"), "bstart,bend");
-        // It was part of the way on when it was held, and nobody was told so.
+        // One that is held from the start has begun, too.
+        assert_eq!(said(&mut p, "log.join()"), "astart,bstart,bend");
         said(&mut p, "log = []; a.style.animationPlayState = 'running'");
         pass(&mut p, 400);
-        assert_eq!(said(&mut p, "log.join()"), "astart,aend");
+        assert_eq!(said(&mut p, "log.join()"), "aend");
         // This one had come to its end before it was held.
         said(
             &mut p,
