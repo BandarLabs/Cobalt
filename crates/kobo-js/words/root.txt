@@ -13,6 +13,10 @@ months M01,M02,M03,M04,M05,M06,M07,M08,M09,M10,M11,M12
 short-months M01,M02,M03,M04,M05,M06,M07,M08,M09,M10,M11,M12
 narrow-months 1,2,3,4,5,6,7,8,9,10,11,12
 days Sun,Mon,Tue,Wed,Thu,Fri,Sat
+%names
+
+af;am;ar;bg;bn;ca;cs;da;de;el;en;en-GB;en-US;es;et;fa;fi;fil;fr;gu;he;hi;hr;hu;id;it;ja;kn;ko;lt;lv;ml;mr;ms;nb;nl;pa;pl;pt;pt-BR;pt-PT;ro;ru;sk;sl;sr;sv;sw;ta;te;th;tr;uk;ur;vi;zh;zh-Hans;zh-Hant
+
 %relative
 0=now;+# s;-# s
 0=now;+# s;-# s

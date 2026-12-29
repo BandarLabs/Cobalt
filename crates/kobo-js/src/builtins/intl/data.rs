@@ -119,6 +119,8 @@ locale! {
     /// Words for thousands and more.
     compact "compact" "",
     compact_long "compact-long" "",
+    /// An amount of money with the currency by its name.
+    named_money "named-money" "# ¤",
     nan "nan" "NaN",
     numbering "digits" "latn",
     calendar "calendar" "gregory",
@@ -253,9 +255,10 @@ pub fn spaces(text: &str) -> String {
 
 /// The lines that start the parts of a file. Other lines may start with a `%`
 /// too: Turkish puts it in front.
-const PARTS: [&str; 7] = [
+const PARTS: [&str; 8] = [
     "%locale",
     "%lists",
+    "%names",
     "%relative",
     "%units",
     "%per",

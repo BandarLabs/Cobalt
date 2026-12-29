@@ -152,3 +152,7 @@ _;_;_
 %dates
 ce=TM
 bce=S.M.
+%names
+Emiriah Arab Bersatu;Argentina;Austria;Australia;Bosnia dan Herzegovina;Bangladesh;Belgium;Bulgaria;Brazil;Kanada;Switzerland;Chile;China;Colombia;Cyprus;Czechia;Jerman;Denmark;Algeria;Estonia;Mesir;Sepanyol;Ethiopia;Finland;Perancis;United Kingdom;Greece;Hong Kong SAR China;Croatia;Hungary;Indonesia;Ireland;Israel;India;Iraq;Iran;Iceland;Itali;Jepun;Kenya;Korea Selatan;Sri Lanka;Lithuania;Luxembourg;Latvia;Maghribi;Mexico;Malaysia;Nigeria;Belanda;Norway;Nepal;New Zealand;Peru;Filipina;Pakistan;Poland;Portugal;Romania;Serbia;Rusia;Arab Saudi;Sweden;Singapura;Slovenia;Slovakia;Thailand;Tunisia;Turkiye;Taiwan;Tanzania;Ukraine;Amerika Syarikat;Venezuela;Vietnam;Afrika Selatan
+Afrikaans;Amharic;Arab;Bulgaria;Benggali;Catalonia;Czech;Denmark;Jerman;Greek;Inggeris;Inggeris British;Inggeris AS;Sepanyol;Estonia;Parsi;Finland;Filipina;Perancis;Gujarat;Ibrani;Hindi;Croatia;Hungary;Indonesia;Itali;Jepun;Kannada;Korea;Lithuania;Latvia;Malayalam;Marathi;Melayu;Bokmal Norway;Belanda;Punjabi;Poland;Portugis;Portugis Brazil;Portugis Eropah;Romania;Rusia;Slovak;Slovenia;Serbia;Sweden;Swahili;Tamil;Telugu;Thai;Turki;Ukraine;Urdu;Vietnam;Cina;Cina Ringkas;Cina Tradisional
+Dolar Australia;Real Brazil;Dolar Kanada;Franc Switzerland;Yuan Cina;Euro;Paun British;Rupee India;Yen Jepun;Won Korea Selatan;Rubel Rusia;Krona Sweden;Lira Turki;Dolar AS

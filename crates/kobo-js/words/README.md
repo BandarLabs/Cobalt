@@ -22,6 +22,10 @@ the parent.
 - `%per`: what one unit of another looks like, first in general.
 - `%speeds`: the five pairs of units in `units.rs` with forms of their own.
 - `%dates`: eras and the months of other calendars.
+- `%names`: a line of regions, one of languages and one of currencies, in the
+  order of the lists in `words.rs`, parted by `;`. An empty place is as in the
+  parent, or English. A currency may have forms for a count; where its name in a
+  list is another, that stands before them with a `=`.
 
 Where the form depends on the count, the forms are parted by `|` and each begins
 with a digit: 0 zero, 1 one, 2 two, 3 few, 4 many, 5 other. The last holds for

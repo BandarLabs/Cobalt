@@ -132,3 +132,7 @@ narrow-days D,L,M,M,J,V,S
 =;@/sem.;@/sem.
 
 =;@/a.;@/a.
+%names
+;;;;Bosnia-Herzegovina;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;Rumania;;;Arabia Saudita;;;;;;;;;;;;;;
+;;;;;;;;;;;;;;;;;;;gujarati;;;;;;;;;;;;malabar;;;;;panyabí;;;;;;;;;;;swahili;;;;;;;;;;
+

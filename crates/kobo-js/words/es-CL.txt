@@ -9,3 +9,7 @@ pm p. m.
 dates dd-MM-y|MM-y|dd-MM|d MMM y|MMM y|d MMM|d 'de' MMMM 'de' y|MMMM 'de' y|d 'de' MMMM|EEEE, d 'de' MMMM 'de' y|dd-MM-y|dd-MM-yy
 two-digits dd-MM-y|M/y|d/M
 short-alone ene.,feb.,mar.,abr.,may.,jun.,jul.,ago.,sept.,oct.,nov.,dic.
+%names
+;;;;Bosnia y Herzegovina;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;punyabí;;;;;;;;;;;suajili;;;;;;;;;;
+

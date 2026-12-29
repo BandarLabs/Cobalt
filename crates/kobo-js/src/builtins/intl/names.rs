@@ -1,12 +1,13 @@
 //! `Intl.DisplayNames`, the names of languages, regions and the like, and
-//! `Intl.supportedValuesOf`. The names are English.
+//! `Intl.supportedValuesOf`. The names are English where a language has none of
+//! its own, see `words`.
 
 use super::calendars::CALENDARS;
-use super::data;
+use super::data::{self, Locale};
 use super::dates::zone_names;
 use super::tag::{self, lookup, Tag};
 use super::{
-    alloc, currency, instance, proto_for_new, read_locales, resolve_among, units, Reach, Report,
+    alloc, currency, instance, proto_for_new, read_locales, resolve, units, words, Report,
 };
 use crate::value::{Res, Value};
 use crate::vm::{Call, Vm};
@@ -14,6 +15,7 @@ use std::rc::Rc;
 
 pub struct Names {
     locale: String,
+    data: &'static Locale,
     style: &'static str,
     kind: &'static str,
     fallback: &'static str,
@@ -45,9 +47,10 @@ pub fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
     let fallback = options.choice(vm, "fallback", &["code", "none"], "code")?;
     let displays = ["dialect", "standard"];
     let language_display = options.choice(vm, "languageDisplay", &displays, "dialect")?;
-    let locale = resolve_among(vm, &requested, &[], Reach::English).locale;
+    let found = resolve(vm, &requested, &[]);
     let names = Names {
-        locale,
+        locale: found.locale,
+        data: found.data,
         style,
         kind,
         fallback,
@@ -81,20 +84,21 @@ pub fn of(vm: &mut Vm, c: &Call) -> Res<Value> {
             .map(|t| {
                 (
                     t.to_string(),
-                    language_name(&t, f.language_display == "dialect"),
+                    language_name(f.data, &t, f.language_display == "dialect"),
                 )
             }),
         "region" if tag::valid_region(&code) => {
             let code = code.to_ascii_uppercase();
             let short = match (f.style, code.as_str()) {
                 ("long", _) => None,
+                _ if !f.data.is_english() => None,
                 (_, "US") => Some("US"),
                 (_, "GB") => Some("UK"),
                 (_, "HK") => Some("Hong Kong"),
                 (_, "MO") => Some("Macao"),
                 _ => None,
             };
-            let name = short.or_else(|| region(&code)).map(str::to_owned);
+            let name = short.or_else(|| region(f.data, &code)).map(str::to_owned);
             Some((code, name))
         }
         "script" if tag::valid_script(&code) => {
@@ -108,9 +112,9 @@ pub fn of(vm: &mut Vm, c: &Call) -> Res<Value> {
         "currency" if code.len() == 3 && code.bytes().all(|b| b.is_ascii_alphabetic()) => {
             let code = code.to_ascii_uppercase();
             let name = match f.style {
-                "long" => currency::title(&code),
+                "long" => currency::title(f.data, &code),
                 style => {
-                    let sign = currency::symbol(data::english(), &code, style == "narrow");
+                    let sign = currency::symbol(f.data, &code, style == "narrow");
                     (sign != code).then_some(sign)
                 }
             };
@@ -141,15 +145,19 @@ pub fn of(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 
 #[inline(never)]
-fn region(code: &str) -> Option<&'static str> {
-    lookup(REGIONS, code)
+fn region(data: &Locale, code: &str) -> Option<&'static str> {
+    words::name(data, words::REGION, code).or_else(|| lookup(REGIONS, code))
 }
 
-fn language_name(tag: &Tag, dialect: bool) -> Option<String> {
+fn language_name(data: &Locale, tag: &Tag, dialect: bool) -> Option<String> {
     let mut script = tag.script.as_str();
     let mut place = tag.region.as_str();
-    let own = match (&*tag.language, script, place) {
-        _ if !dialect => None,
+    let own = |code: &str| words::name(data, words::LANGUAGE, code);
+    if let Some(name) = own(&tag.to_string()).filter(|_| dialect) {
+        return Some(name.to_owned());
+    }
+    let special = match (&*tag.language, script, place) {
+        _ if !dialect || own(&tag.language).is_some() => None,
         ("en", "", "US") => Some("American English"),
         ("en", "", "GB") => Some("British English"),
         ("en", "", "AU") => Some("Australian English"),
@@ -169,14 +177,16 @@ fn language_name(tag: &Tag, dialect: bool) -> Option<String> {
         ("ro", "", "MD") => Some("Moldavian"),
         _ => None,
     };
-    if own.is_some() {
+    if special.is_some() {
         place = "";
     }
-    let mut name = match own {
+    let mut name = match special {
         Some(name) => name.to_owned(),
-        None => lookup(LANGUAGE_NAMES, &tag.language)?.to_owned(),
+        None => own(&tag.language)
+            .or_else(|| lookup(LANGUAGE_NAMES, &tag.language))?
+            .to_owned(),
     };
-    if dialect && tag.language == "zh" && matches!(script, "Hans" | "Hant") {
+    if dialect && data.is_english() && tag.language == "zh" && matches!(script, "Hans" | "Hant") {
         let kind = if script == "Hans" {
             "Simplified"
         } else {
@@ -190,11 +200,17 @@ fn language_name(tag: &Tag, dialect: bool) -> Option<String> {
         more.push(lookup(SCRIPTS, script).unwrap_or(script).to_owned());
     }
     if !place.is_empty() {
-        more.push(region(place).unwrap_or(place).to_owned());
+        more.push(region(data, place).unwrap_or(place).to_owned());
     }
     more.extend(tag.variants.iter().cloned());
     if !more.is_empty() {
-        name.push_str(&format!(" ({})", more.join(", ")));
+        let (open, between, close) = match data.language {
+            "zh" => ("（", "，", "）"),
+            "ja" => (" (", "、", ")"),
+            "ko" => ("(", ", ", ")"),
+            _ => (" (", ", ", ")"),
+        };
+        name = format!("{name}{open}{}{close}", more.join(between));
     }
     Some(name)
 }
@@ -321,7 +337,11 @@ mod tests {
         let all = [CALENDAR_NAMES, FIELDS, SCRIPTS, LANGUAGE_NAMES, REGIONS];
         assert!(all.iter().all(|t| tag::words(t).is_sorted()));
         let name = |text: &str, dialect| {
-            language_name(&Tag::parse(text).expect("the tag is valid"), dialect)
+            language_name(
+                data::english(),
+                &Tag::parse(text).expect("the tag is valid"),
+                dialect,
+            )
         };
         assert_eq!(name("en-US", true).as_deref(), Some("American English"));
         assert_eq!(

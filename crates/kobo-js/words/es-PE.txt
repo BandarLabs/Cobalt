@@ -9,3 +9,7 @@ months enero,febrero,marzo,abril,mayo,junio,julio,agosto,setiembre,octubre,novie
 short-months ene.,feb.,mar.,abr.,may.,jun.,jul.,ago.,set.,oct.,nov.,dic.
 months-alone Enero,Febrero,Marzo,Abril,Mayo,Junio,Julio,Agosto,Setiembre,Octubre,Noviembre,Diciembre
 short-alone Ene.,Feb.,Mar.,Abr.,May.,Jun.,Jul.,Ago.,Set.,Oct.,Nov.,Dic.
+%names
+;;;;Bosnia y Herzegovina;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;punyabí;;;;;;;;;;;suajili;;;;;;;;;;
+

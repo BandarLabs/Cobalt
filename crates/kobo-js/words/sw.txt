@@ -4,6 +4,7 @@ money ¤ #
 signs USD=US$ JPY=JP¥ PHP=PHP THB=฿ KES=Ksh TZS=TSh
 compact 3=elfu~# 6=M 9=B 12=T
 compact-long 3=elfu_# 6=milioni_# 9=bilioni_# 12=trilioni_#
+named-money ¤ #
 dates d/M/y|M/y|d/M|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, d MMMM y|d MMM y|dd/MM/y
 weekday E, @^d=E d
 months Januari,Februari,Machi,Aprili,Mei,Juni,Julai,Agosti,Septemba,Oktoba,Novemba,Desemba
@@ -148,3 +149,7 @@ maili # kwa saa;mph #;mi #/saa
 %dates
 ce=Baada ya Kristo/BK
 bce=Kabla ya Kristo/KK
+%names
+Falme za Kiarabu;Ajentina;Austria;Australia;Bosnia na Hezegovina;Bangladeshi;Ubelgiji;Bulgaria;Brazil;Kanada;Uswisi;Chile;Uchina;Kolombia;Saiprasi;Chechia;Ujerumani;Denmaki;Aljeria;Estonia;Misri;Uhispania;Ethiopia;Ufini;Ufaransa;Ufalme wa Muungano;Ugiriki;Hong Kong SAR China;Croatia;Hungaria;Indonesia;Ayalandi;Israeli;India;Iraki;Iran;Aisilandi;Italia;Japani;Kenya;Korea Kusini;Sri Lanka;Lithuania;Luxembourg;Latvia;Morocco;Meksiko;Malesia;Nigeria;Uholanzi;Norway;Nepal;Nyuzilandi;Peru;Ufilipino;Pakistani;Poland;Ureno;Romania;Serbia;Urusi;Saudia;Uswidi;Singapore;Slovenia;Slovakia;Tailandi;Tunisia;Uturuki;Taiwan;Tanzania;Ukraine;Marekani;Venezuela;Vietnamu;Afrika Kusini
+Kiafrikana;Kiamhari;Kiarabu;Kibulgaria;Kibengali;Kikatalani;Kicheki;Kidenmaki;Kijerumani;Kigiriki;Kiingereza;Kiingereza (Uingereza);;Kihispania;Kiestonia;Kiajemi;Kifini;Kifilipino;Kifaransa;Kigujarati;Kiebrania;Kihindi;Kikorasia;Kihungaria;Kiindonesia;Kiitaliano;Kijapani;Kikannada;Kikorea;Kilithuania;Kilatvia;Kimalayalamu;Kimarathi;Kimalei;Kinorwe cha Bokmal;Kiholanzi;Kipunjabi;Kipolandi;Kireno;Kireno (Brazili);Kireno (Ulaya);Kiromania;Kirusi;Kislovakia;Kislovenia;Kiserbia;Kiswidi;Kiswahili;Kitamili;Kitelugu;Kithai;Kituruki;Kiukraini;Kiurdu;Kivietinamu;Kichina;Kichina (Kilichorahisishwa);Kichina cha Jadi
+Dola ya Australia=1dola ya Australia|5dola za Australia;1Real ya Brazil|5Real za Brazil;Dola ya Canada=1dola ya Canada|5dola za Canada;Faranga ya Uswisi=1faranga ya Uswisi|5faranga za Uswisi;Yuan ya Uchina=1yuan ya Uchina|5yuan za Uchina;Yuro=yuro;Pauni ya Uingereza=1pauni ya Uingereza|5pauni za Uingereza;Rupia ya India=1rupia ya India|5rupia za India;Yen ya Japani=1yen ya Japani|5yen za Japani;Won ya Korea Kusini=1won ya Korea Kusini|5won za Korea Kusini;Ruble ya Urusi=1ruble ya Urusi|5ruble za Urusi;Krona ya Uswidi=1krona ya Uswidi|5krona za Uswidi;Lira ya Uturuki=1lira ya Uturuki|5lira za Uturuki;Dola ya Marekani=1dola ya Marekani|5dola za Marekani

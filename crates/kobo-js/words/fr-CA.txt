@@ -135,3 +135,7 @@ short-months janv.,févr.,mars,avr.,mai,juin,juill.,août,sept.,oct.,nov.,déc.
 1# mètre par seconde|5# mètres par seconde;# m/s;1# m/s|5#m/s
 1# mille au gallon|5# milles au gallon;# mi/gal;#mi/gal
 1# mille à l’heure|5# milles à l’heure;# mi/h
+%names
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;Nigéria;;;;;;;;;;;;;;;;;;;;;;;;;Vénézuéla;Vietnam;
+;;;;;;;;;;;;;;;;;;;gujarati;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+

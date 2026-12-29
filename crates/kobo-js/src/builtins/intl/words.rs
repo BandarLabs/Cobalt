@@ -117,6 +117,37 @@ pub fn list(data: &Locale, kind: usize, style: &str) -> [String; 3] {
     [(); 3].map(|()| marks.next().unwrap_or_default())
 }
 
+/// What the files give names to, in this order. A name for each thing in the
+/// world would take more room than all the rest.
+const NAMED: [&str; 3] = [
+    "\
+    AE AR AT AU BA BD BE BG BR CA CH CL CN CO CY CZ DE DK DZ EE EG ES ET FI FR GB GR HK HR \
+    HU ID IE IL IN IQ IR IS IT JP KE KR LK LT LU LV MA MX MY NG NL NO NP NZ PE PH PK PL PT \
+    RO RS RU SA SE SG SI SK TH TN TR TW TZ UA US VE VN ZA",
+    "\
+    af am ar bg bn ca cs da de el en en-GB en-US es et fa fi fil fr gu he hi hr hu id it ja \
+    kn ko lt lv ml mr ms nb nl pa pl pt pt-BR pt-PT ro ru sk sl sr sv sw ta te th tr uk ur \
+    vi zh zh-Hans zh-Hant",
+    "\
+    AUD BRL CAD CHF CNY EUR GBP INR JPY KRW RUB SEK TRY USD",
+];
+/// Places in [`NAMED`].
+pub const REGION: usize = 0;
+pub const LANGUAGE: usize = 1;
+pub const CURRENCY: usize = 2;
+
+/// The name a language has for a region, a language or a currency. That of a
+/// currency may have forms for a count, or the bare name in front of a `=` and
+/// then its forms.
+#[inline(never)]
+pub fn name(data: &Locale, kind: usize, code: &str) -> Option<&'static str> {
+    let place = NAMED[kind].split(' ').position(|c| c == code)?;
+    data.texts.iter().find_map(|text| {
+        let own = part(text, "%names").nth(kind)?.split(';').nth(place)?;
+        (!own.is_empty()).then_some(own)
+    })
+}
+
 /// The names of an era, or those of the months of a calendar.
 #[inline(never)]
 pub fn date(data: &Locale, key: &str) -> Option<&'static str> {

@@ -394,7 +394,7 @@ impl NumberFormat {
         let by_name = self.currency_display == "name";
         let patterns = match self.style {
             Style::Percent => self.data.percent,
-            Style::Currency if by_name => "# ¤",
+            Style::Currency if by_name => self.data.named_money,
             Style::Currency if self.accounting => self.data.accounts,
             Style::Currency => self.data.currency,
             _ => "#",
@@ -448,7 +448,7 @@ impl NumberFormat {
                 '-' => out.extend(sign.take()),
                 '¤' => {
                     let symbol = match self.currency_display {
-                        "name" => currency::words(&self.currency, kind == "one"),
+                        "name" => currency::words(self.data, &self.currency, kind),
                         "code" => self.currency.clone(),
                         display => {
                             currency::symbol(self.data, &self.currency, display == "narrowSymbol")

@@ -2,6 +2,7 @@
 
 use super::data::Locale;
 use super::tag::{self, lookup};
+use super::words;
 
 /// The code, the English name, and its plural where that is not an added `s`
 /// (`=` when there is no difference). Sorted.
@@ -93,7 +94,12 @@ fn entry(code: &str) -> Option<(&'static str, &'static str)> {
 
 /// `US dollars`, or the code.
 #[inline(never)]
-pub fn words(code: &str, one: bool) -> String {
+pub fn words(data: &Locale, code: &str, category: &str) -> String {
+    if let Some(own) = words::name(data, words::CURRENCY, code) {
+        let forms = own.split_once('=').map_or(own, |(_, forms)| forms);
+        return words::form(forms, category).to_owned();
+    }
+    let one = category == "one";
     match entry(code) {
         Some((name, "")) if !one => format!("{name}s"),
         Some((name, plural)) => match plural {
@@ -108,7 +114,11 @@ pub fn words(code: &str, one: bool) -> String {
 
 /// `US Dollar`, as it stands in a list.
 #[inline(never)]
-pub fn title(code: &str) -> Option<String> {
+pub fn title(data: &Locale, code: &str) -> Option<String> {
+    if let Some(own) = words::name(data, words::CURRENCY, code) {
+        let bare = own.split_once('=').map(|(name, _)| name);
+        return Some(bare.unwrap_or_else(|| words::form(own, "one")).to_owned());
+    }
     let mut out = String::new();
     let mut starts = true;
     for c in entry(code)?.0.chars() {
@@ -146,14 +156,15 @@ mod tests {
     #[test]
     fn currencies_have_their_names_and_signs() {
         assert!(all().is_sorted());
-        assert_eq!(words("USD", false), "US dollars");
-        assert_eq!(words("JPY", false), "Japanese yen");
-        assert_eq!(words("XYZ", true), "XYZ");
+        let english = super::super::data::english();
+        let words = |code, category| super::words(english, code, category);
+        assert_eq!(words("USD", "other"), "US dollars");
+        assert_eq!(words("JPY", "other"), "Japanese yen");
+        assert_eq!(words("XYZ", "one"), "XYZ");
         assert_eq!(
-            title("BAM").as_deref(),
+            title(english, "BAM").as_deref(),
             Some("Bosnia-Herzegovina Convertible Mark")
         );
-        let english = super::super::data::english();
         assert_eq!(symbol(english, "CAD", false), "CA$");
         assert_eq!(symbol(english, "CAD", true), "$");
         assert_eq!(symbol(english, "CHF", false), "CHF");

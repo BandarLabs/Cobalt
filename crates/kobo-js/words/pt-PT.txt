@@ -151,3 +151,7 @@ persian.short=01,02,03,04,05,06,07,08,09,10,11,12
 coptic.short=01,02,03,04,05,06,07,08,09,10,11,12,13
 ethiopic.short=01,02,03,04,05,06,07,08,09,10,11,12,13
 indian.short=01,02,03,04,05,06,07,08,09,10,11,12
+%names
+;;;;;Bangladeche;;;;;;;;;;Chéquia;;;;Estónia;;;;;;;;;;;;;;;;Irão;;;;Quénia;;Sri Lanca;;;Letónia;;;;;;;;;;;;Polónia;;Roménia;;;;;;Eslovénia;;;;;;;;;;Vietname;
+africanês;;;;bengalês;;checo;;;;;inglês britânico;inglês americano;;estónio;;;;;;;hindi;;;;;;;;;;;marata;;norueguês bokmål;neerlandês;;polaco;;português do Brasil;português europeu;;;;;;;;;telugu;;;;;;;;
+1dólar australiano|5dólares australianos;1real brasileiro|5reais brasileiros;1dólar canadiano|5dólares canadianos;1franco suíço|5francos suíços;1yuan|5yuans;1euro|5euros;1libra esterlina britânica|5libras esterlinas britânicas;1rupia indiana|5rupias indianas;1iene japonês|5ienes japoneses;1won sul-coreano|5wons sul-coreano;1rublo russo|5rublos russos;1coroa sueca|5coroas suecas;1lira turca|5liras turcas;1dólar dos Estados Unidos|5dólares dos Estados Unidos

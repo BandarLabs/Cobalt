@@ -153,3 +153,7 @@ _;_;_
 %dates
 ce=ná Christus/n.C.
 bce=voor Christus/v.C.
+%names
+Verenigde Arabiese Emirate;Argentinië;Oostenryk;Australië;Bosnië en Herzegowina;Bangladesj;België;Bulgarye;Brasilië;Kanada;Switserland;Chili;China;Colombië;Siprus;Tsjeggië;Duitsland;Denemarke;Algerië;Estland;Egipte;Spanje;Ethiopië;Finland;Frankryk;Verenigde Koninkryk;Griekeland;Hongkong SAS China;Kroasië;Hongarye;Indonesië;Ierland;Israel;Indië;Irak;Iran;Ysland;Italië;Japan;Kenia;Suid-Korea;Sri Lanka;Litaue;Luxemburg;Letland;Marokko;Meksiko;Maleisië;Nigerië;Nederland;Noorweë;Nepal;Nieu-Seeland;Peru;Filippyne;Pakistan;Pole;Portugal;Roemenië;Serwië;Rusland;Saoedi-Arabië;Swede;Singapoer;Slowenië;Slowakye;Thailand;Tunisië;Turkye;Taiwan;Tanzanië;Oekraïne;Verenigde State van Amerika;Venezuela;Viëtnam;Suid-Afrika
+Afrikaans;Amharies;Arabies;Bulgaars;Bengaals;Katalaans;Tsjeggies;Deens;Duits;Grieks;Engels;Engels (VK);Engels (VSA);Spaans;Estnies;Persies;Fins;Filippyns;Frans;Goedjarati;Hebreeus;Hindi;Kroaties;Hongaars;Indonesies;Italiaans;Japannees;Kannada;Koreaans;Litaus;Letties;Malabaars;Marathi;Maleis;Boeknoors;Nederlands;Pandjabi;Pools;Portugees;;;Roemeens;Russies;Slowaaks;Sloweens;Serwies;Sweeds;Swahili;Tamil;Teloegoe;Thai;Turks;Oekraïens;Oerdoe;Viëtnamees;Chinees;Chinees (Vereenvoudig);Chinees (Tradisioneel)
+Australiese dollar;Brasilliaanse reaal=Brasillianse reaal;Kanadese dollar;Switserse frank;Chinese joean;Euro=euro;Britse pond;Indiese roepee=Indiese rupee;Japannese jen;Suid-Koreaanse won;Russiese roebel;Sweedse kroon;Turkse lira;VSA-dollar

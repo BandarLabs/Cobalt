@@ -107,7 +107,6 @@ fn service(
     vm.def_tag(proto, &format!("Intl.{name}"));
     if name != "Locale" {
         let reach = match name {
-            "DisplayNames" => Reach::English,
             "PluralRules" => Reach::Counted,
             "Segmenter" => Reach::Known,
             _ => Reach::Table,
@@ -714,8 +713,6 @@ struct Key<'a> {
 enum Reach {
     /// Those with an entry in the table.
     Table,
-    /// Its words are only there in English.
-    English,
     /// Those whose way of counting is known.
     Counted,
     /// Every language there is; its rules are the same for all.
@@ -726,7 +723,7 @@ impl Reach {
     #[inline(never)]
     fn best(self, tag: &Tag) -> Option<(&'static Entry, Tag)> {
         if let Some(found) = data::best(tag) {
-            return Some(found).filter(|(e, _)| self != Reach::English || e.language == "en");
+            return Some(found);
         }
         let more = match self {
             Reach::Counted => plural::MORE.split(' ').any(|l| l == tag.language),
@@ -747,11 +744,7 @@ fn resolve_among(vm: &Vm, requested: &[Tag], keys: &[Key<'_>], reach: Reach) -> 
     let hit = requested.iter().find_map(|t| Some((reach.best(t)?, t)));
     let ((data, mut tag), asked) = match hit {
         Some(((entry, tag), asked)) => ((entry.locale(), tag), Some(asked)),
-        None => {
-            let own = usual(vm);
-            let own = Some(own).filter(|(l, _)| reach != Reach::English || l.is_english());
-            (own.unwrap_or_else(|| (data::english(), english())), None)
-        }
+        None => (usual(vm), None),
     };
     let mut values = Vec::with_capacity(keys.len());
     for key in keys {
@@ -806,7 +799,7 @@ fn supported_locales_of(vm: &mut Vm, c: &Call) -> Res<Value> {
     let mut tags = read_locales(vm, c.arg(vm, 0))?;
     let options = coerce_options(vm, c.arg(vm, 1))?;
     options.matcher(vm)?;
-    let all = [Reach::Table, Reach::English, Reach::Counted, Reach::Known];
+    let all = [Reach::Table, Reach::Counted, Reach::Known];
     let reach = all[c.data as usize];
     tags.retain(|t| reach.best(t).is_some());
     Ok(tags_to_array(vm, &tags))
@@ -983,10 +976,10 @@ mod tests {
             ),
             ("at('NumberFormat', ['zxx', 'pt-PT'])", "pt-PT"),
             ("at('RelativeTimeFormat', 'de')", "de"),
-            ("at('DisplayNames', 'fr', {type: 'region'})", "en-US"),
+            ("at('DisplayNames', 'fr', {type: 'region'})", "fr"),
             (
-                "Intl.DisplayNames.supportedLocalesOf(['de', 'en-GB']).join()",
-                "en-GB",
+                "Intl.DisplayNames.supportedLocalesOf(['de', 'zxx', 'en-GB']).join()",
+                "de,en-GB",
             ),
             (
                 "at('DateTimeFormat', 'de-u-ca-hebrew-nu-arab')",
@@ -1156,6 +1149,30 @@ mod tests {
                      {month: '2-digit', day: '2-digit', timeZone: 'UTC'}).format(0);
                  ['es', 'en-ZA', 'tr', 'de'].map(two).join()",
                 "1/1,01/01,01/01,01.01.",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn regions_languages_and_currencies_have_names_in_many_languages() {
+        check(&[
+            (
+                "const name = (l, type, code) => new Intl.DisplayNames(l, {type}).of(code);
+                 [name('de', 'region', 'DE'), name('fr', 'language', 'en-GB'),
+                  name('es', 'language', 'fr-SN'), name('ja', 'region', 'US'),
+                  name('pt-PT', 'region', 'IR'), name('sr-Latn', 'region', 'RS')].join('|')",
+                "Deutschland|anglais britannique|francés (Senegal)|アメリカ合衆国|Irão|Srbija",
+            ),
+            (
+                "const money = (l, n) => new Intl.NumberFormat(l, {style: 'currency',
+                     currency: 'USD', currencyDisplay: 'name', maximumFractionDigits: 0}).format(n);
+                 [money('ru', 1), money('ru', 3), money('ru', 5), money('ja', 5)].join('|')",
+                "1 доллар США|3 доллара США|5 долларов США|5米ドル",
+            ),
+            // What has no name of its own is told in English.
+            (
+                "name('de', 'currency', 'BAM')",
+                "Bosnia-Herzegovina Convertible Mark",
             ),
         ]);
     }
