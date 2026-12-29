@@ -1149,3 +1149,13 @@ fn a_tap_on_the_page_does_not_let_a_strange_frame_send_the_reader_away() {
     settle(&mut p);
     assert_eq!(ask(&mut p, "got.join()"), "SecurityError");
 }
+
+#[test]
+fn all_messages_of_a_page_in_a_sandbox_are_known_to_be_of_the_same_origin() {
+    const TWICE: &str = "<script>for (i of [1, 2]) top.postMessage(i, '*')</script>";
+    let body = "<script>got = []; onmessage = e => got.push(Origin.from(e))</script>
+        <iframe sandbox=allow-scripts src=/near></iframe><iframe sandbox=allow-scripts src=/near>";
+    let (mut p, _) = shown_with(with_windows(0), body, TWICE);
+    let script = "got.map(o => got.filter(x => x.isSameOrigin(o)).length).join()";
+    assert_eq!(ask(&mut p, script), "2,2,2,2");
+}

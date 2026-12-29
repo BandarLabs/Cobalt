@@ -134,6 +134,8 @@ struct ToWindow {
     only: Option<Origin>,
     /// Who sent it.
     origin: String,
+    /// Which one that is, when its origin is like no other.
+    number: Option<u32>,
     source: Value,
 }
 #[derive(Default)]
@@ -230,6 +232,18 @@ pub fn open(vm: &mut Vm, m: &mut Message) -> Res<Option<(Value, Vec<Value>)>> {
 }
 /// Has an object hear of a message, in its own realm.
 pub fn send(vm: &mut Vm, to: Obj, m: &mut Message, origin: &str, source: Value) -> Res<()> {
+    send_from(vm, to, m, (origin, None), source)
+}
+/// The name under which a message keeps [`ToWindow::number`]. No attribute has a
+/// name like this, so scripts only find it through `Origin.from`.
+pub const NUMBER: &str = "origin number";
+fn send_from(
+    vm: &mut Vm,
+    to: Obj,
+    m: &mut Message,
+    (origin, number): (&str, Option<u32>),
+    source: Value,
+) -> Res<()> {
     let (kind, data, ports) = match open(vm, m)? {
         Some((v, ports)) => ("message", v, ports),
         None => ("messageerror", Value::NULL, Vec::new()),
@@ -245,6 +259,11 @@ pub fn send(vm: &mut Vm, to: Obj, m: &mut Message, origin: &str, source: Value) 
         ("ports", ports),
     ];
     let e = trusted(vm, &MESSAGE_EVENT, kind, QUIET, &fields);
+    if let Some(number) = number {
+        let key = vm.intern(NUMBER);
+        let fields = &mut crate::event::data(vm, e).fields;
+        fields.push((key, Value::from_u32(number)));
+    }
     dispatch(vm, Target::Obj(to), e).map(|_| ())
 }
 /// Tells a worker of somebody new, with the port that came along.
@@ -334,7 +353,7 @@ fn deliver(vm: &mut Vm, id: Value) -> Res<()> {
             vm.root(w.source);
             let source = w.source;
             crate::rest::opened(vm, ours, |vm| {
-                send(vm, g, &mut w.message, &w.origin, source)
+                send_from(vm, g, &mut w.message, (w.origin.as_str(), w.number), source)
             })
         }
         Some(Posted::Broadcast(to, m)) => {
@@ -405,6 +424,10 @@ pub fn post_to_window(vm: &mut Vm, c: &Call) -> Res<Value> {
         message: m,
         only,
         origin: origin.map_or("null", Origin::text).into(),
+        number: match origin {
+            Some(Origin::Opaque(n)) => Some(*n),
+            _ => None,
+        },
         source: vm.global_this_of(sender),
     };
     post(vm, Posted::Window(Box::new(w)));
