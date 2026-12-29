@@ -197,3 +197,4 @@ pub mod svg;
 pub mod tables;
 pub mod tracks;
 pub mod validity;
+pub mod value_range;

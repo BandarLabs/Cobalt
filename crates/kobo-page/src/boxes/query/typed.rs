@@ -1,0 +1,138 @@
+//! Where the letters stand that are typed in a field. They are no part of the
+//! tree and none of them has a box, so their places are worked out the way
+//! [`crate::scene::controls`] paints them.
+
+use super::Boxes;
+use crate::forms::{self, Type};
+use crate::page::Page;
+use crate::rect::Rect;
+use crate::scene::Painter;
+use kobo_dom::{NodeId, Text};
+use kobo_flow::style::TextAlign;
+
+/// The byte of a text at which so many units of 16 bits are over. In the middle
+/// of a character it is the end of that.
+fn byte_at(text: &str, units: u32) -> usize {
+    let mut left = units as usize;
+    for (i, c) in text.char_indices() {
+        if left == 0 {
+            return i;
+        }
+        left = left.saturating_sub(c.len_utf16());
+    }
+    text.len()
+}
+
+impl Boxes {
+    /// The boxes of a stretch of what is typed in a field, one for each line. A
+    /// place between two letters has one that is as wide as nothing. A field
+    /// that is not shown has none.
+    pub fn typed_rects(
+        &self,
+        p: &Page,
+        n: NodeId,
+        value: &Text,
+        (from, to): (u32, u32),
+    ) -> Vec<Rect> {
+        let (Some((d, id)), Some(fonts)) = (self.find(p, n), self.fonts.as_deref()) else {
+            return Vec::new();
+        };
+        let look = d.flow.look(id);
+        let place = d.flow.place(id);
+        let around = |i: usize| place.border[i] + place.padding[i];
+        let corner = [around(3), around(0)];
+        let room = [
+            (place.size[0] - corner[0] - around(1)).max(0.0),
+            (place.size[1] - corner[1] - around(2)).max(0.0),
+        ];
+        let font = &look.font;
+        let m = fonts.metrics(font);
+        let line = kobo_flow::text::line_height(fonts, look);
+        // As high as the letters, which is what the text of a page tells too.
+        let high = m.ascent + m.descent;
+        let down = (line - high) / 2.0;
+        let text = value.to_str();
+        let (from, to) = (byte_at(&text, from), byte_at(&text, to));
+        let way = self.way(p, d, p.dom.node(n).doc, id, false);
+        let rect = |x: f32, y: f32, w: f32| {
+            way.rect([
+                f64::from(corner[0] + x),
+                f64::from(corner[1] + y + down),
+                f64::from(w.max(0.0)),
+                f64::from(high),
+            ])
+        };
+        if !forms::is_text_area(&p.dom, n) {
+            let hides = forms::input_type(&p.dom, n) == Type::Password;
+            let wide = |part: &str| match hides {
+                true => fonts.width(font, &"\u{2022}".repeat(part.chars().count())),
+                false => fonts.width(font, &part.replace(['\n', '\r'], " ")),
+            };
+            let whole = wide(&text);
+            let (a, b) = (wide(&text[..from]), wide(&text[..to]));
+            let back = look.mode.reversed;
+            let align = match look.align {
+                TextAlign::Center => 0.5,
+                TextAlign::Right => 1.0,
+                TextAlign::End if !back => 1.0,
+                _ if back => 1.0,
+                _ => 0.0,
+            };
+            // The place that is typed at is always to be seen.
+            let mut shift = 0.0;
+            let mut start = ((room[0] - whole) * align).max(0.0);
+            if crate::focus::now(p) == Some(n) {
+                let (_, end, _) = forms::selection_of(p, n);
+                let far = wide(&text[..byte_at(&text, end)]);
+                shift = (far - (room[0] - 1.0)).max(0.0);
+                if shift > 0.0 {
+                    start = 0.0;
+                }
+            }
+            let y = (room[1] - line) / 2.0;
+            let (x, w) = match back {
+                true => (whole - b, b - a),
+                false => (a, b - a),
+            };
+            return vec![rect(start + x - shift, y, w)];
+        }
+        let up = self.scrolled_by(n)[1];
+        let mut lines = Painter::wrapped(fonts, font, &text, room[0]);
+        if lines.is_empty() {
+            lines.push((0, 0));
+        }
+        let mut out = Vec::new();
+        for (i, &(start, end)) in lines.iter().enumerate() {
+            let y = i as f32 * line - up;
+            if from == to {
+                // Where a line breaks, the place is at the start of the next.
+                if (start..=end).contains(&from) {
+                    out.clear();
+                    out.push(rect(fonts.width(font, &text[start..from]), y, 0.0));
+                }
+                continue;
+            }
+            let (a, b) = (from.max(start), to.min(end));
+            if a < b {
+                let x = fonts.width(font, &text[start..a]);
+                out.push(rect(x, y, fonts.width(font, &text[start..b]) - x));
+            } else if start == end && from <= start && start < to {
+                // An empty line that is marked as a whole.
+                out.push(rect(0.0, y, 0.0));
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::byte_at;
+
+    #[test]
+    fn a_place_within_a_character_is_the_end_of_it() {
+        let text = "a\u{1f600}b";
+        let all: Vec<_> = (0..6).map(|i| byte_at(text, i)).collect();
+        assert_eq!(all, [0, 1, 5, 5, 6, 6]);
+    }
+}

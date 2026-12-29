@@ -56,7 +56,10 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             done
         }
         Change::Filled(script) => crate::script::prepare(vm, *script),
-        Change::Disconnected(top, _) => crate::html::disconnected(vm, *top),
+        Change::Disconnected(top, _) => {
+            crate::value_range::taken_off(page(vm), *top);
+            crate::html::disconnected(vm, *top)
+        }
         Change::Moved(top, _) => {
             crate::forms::taken(page(vm), *top);
             crate::css::sheets::moved(vm, *top);

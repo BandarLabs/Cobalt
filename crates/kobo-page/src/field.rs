@@ -241,11 +241,17 @@ pub(crate) fn begin_edit(p: &mut Page, n: NodeId) {
     }
 }
 
-fn put(vm: &mut Vm, n: NodeId, text: &Text, at: usize) {
+/// `taken` is where something was taken out and how much, if that is known.
+fn put(vm: &mut Vm, n: NodeId, text: &Text, at: usize, taken: Option<(usize, usize)>) {
     let p = page(vm);
     begin_edit(p, n);
     let before = selection_of(p, n);
-    forms::set_value(p, n, text);
+    match taken {
+        Some((at, much)) => forms::splice_value(p, n, text, at as u32, much as u32),
+        None => {
+            forms::rewrite_value(p, n, text);
+        }
+    }
     control(p, n).by_user = true;
     let at = at as u32;
     if value_of(p, n) == *text {
@@ -271,7 +277,7 @@ pub fn content(p: &mut Page, n: NodeId) -> (Text, u32, u32) {
 }
 /// Brings back an earlier content.
 pub fn restore(vm: &mut Vm, n: NodeId, text: &Text, start: u32, end: u32) {
-    put(vm, n, text, end as usize);
+    put(vm, n, text, end as usize, None);
     mark(vm, n, start as usize, end as usize);
 }
 
@@ -338,7 +344,7 @@ pub fn edit(vm: &mut Vm, n: NodeId, e: &Edit, by_script: bool) -> Res<bool> {
     crate::undo::before_edit(vm, n, typing);
     let mut text = s.text;
     text.splice(start, end - start, &new);
-    put(vm, n, &text, start + new.len());
+    put(vm, n, &text, start + new.len(), Some((start, end - start)));
     crate::undo::after_edit(vm, n, typing);
     editing::told(vm, n, input, data, Value::NULL)?;
     Ok(true)

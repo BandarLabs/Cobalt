@@ -1,6 +1,8 @@
 //! Where things are in what is seen: boxes with everything on the way to the
 //! window counted in, be it scrolled, moved, turned or stuck to an edge.
 
+mod typed;
+
 use super::along::Around;
 use super::{Boxes, Doc};
 use crate::css::matrix::{times, M};

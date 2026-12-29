@@ -389,7 +389,11 @@ impl Painter<'_, '_> {
             }));
         }
         let way = Some(self.d.look(id).mode.reversed);
-        let runs = self.fonts.runs_along(font, text, [x, y], color, way);
+        let mut runs = self.fonts.runs_along(font, text, [x, y], color, way);
+        if let Some(l) = self.lights.typed.take() {
+            let at = rect(x, y - base, 0.0, line);
+            runs = self.shine_typed(&l, font, text, 0, at, color, runs);
+        }
         self.text_items(runs);
         if wide {
             self.push(Item::Pop);
@@ -450,6 +454,11 @@ impl Painter<'_, '_> {
         if is_empty && !text.is_empty() {
             self.hint_ground(id, n, room, area);
         }
+        let lit = match is_empty || hidden {
+            true => None,
+            false => self.lit_field(id, n),
+        };
+        self.lights.typed = lit;
         if !area {
             let text = text.replace(['\n', '\r'], " ");
             // The place that is typed at is always to be seen.
@@ -559,7 +568,8 @@ impl Painter<'_, '_> {
             clip: Some(plain(inner)),
             ..Layer::default()
         }));
-        let lines = self.wrapped(&font, text, room.size[0]);
+        let lines = Painter::wrapped(self.fonts, &font, text, room.size[0]);
+        let lit = self.lights.typed.take();
         let mut y = room.at[1] - down;
         let mut at = None;
         for (from, to) in &lines {
@@ -571,9 +581,13 @@ impl Painter<'_, '_> {
                 at = Some([x, y]);
             }
             if y + line > inner.at[1] {
-                let runs = self
-                    .fonts
-                    .runs(&font, &text[*from..*to], [room.at[0], y + base], color);
+                let mut runs =
+                    self.fonts
+                        .runs(&font, &text[*from..*to], [room.at[0], y + base], color);
+                if let Some(l) = &lit {
+                    let (part, at) = (&text[*from..*to], rect(room.at[0], y, 0.0, line));
+                    runs = self.shine_typed(l, &font, part, *from, at, color, runs);
+                }
                 self.text_items(runs);
             }
             y += line;
@@ -588,7 +602,12 @@ impl Painter<'_, '_> {
         self.push(Item::Pop);
     }
     /// The lines of a text that keeps its spaces and breaks.
-    pub(super) fn wrapped(&self, font: &Font, text: &str, room: f32) -> Vec<(usize, usize)> {
+    pub(crate) fn wrapped(
+        fonts: &dyn Fonts,
+        font: &Font,
+        text: &str,
+        room: f32,
+    ) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         let mut start = 0;
         for part in text.split_inclusive('\n') {
@@ -598,16 +617,16 @@ impl Painter<'_, '_> {
             let mut at = start;
             for word in text[start..end].split_inclusive([' ', '\t', '-']) {
                 let bare = word.trim_end();
-                if x + self.fonts.width(font, bare) > room + 0.5 && at > from {
+                if x + fonts.width(font, bare) > room + 0.5 && at > from {
                     out.push((from, at));
                     (from, x) = (at, 0.0);
                 }
                 // One word that is wider than all of the room.
-                if self.fonts.width(font, bare) > room + 0.5 {
+                if fonts.width(font, bare) > room + 0.5 {
                     let mut w = 0.0;
                     let mut buf = [0; 4];
                     for (i, c) in word.char_indices() {
-                        let one = self.fonts.width(font, c.encode_utf8(&mut buf));
+                        let one = fonts.width(font, c.encode_utf8(&mut buf));
                         if w + one > room && at + i > from {
                             out.push((from, at + i));
                             from = at + i;
@@ -617,7 +636,7 @@ impl Painter<'_, '_> {
                     }
                     x = w;
                 } else {
-                    x += self.fonts.width(font, word);
+                    x += fonts.width(font, word);
                 }
                 at += word.len();
             }

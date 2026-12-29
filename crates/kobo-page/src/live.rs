@@ -306,6 +306,7 @@ pub fn install(vm: &mut Vm) {
     crate::html::install(vm);
     crate::window::install(vm);
     crate::range::install(vm);
+    crate::value_range::install(vm);
     crate::selection::install(vm);
     crate::traversal::install(vm);
     crate::xpath::install(vm);
