@@ -215,7 +215,7 @@ fn is_on_shape(vm: &mut Vm, n: NodeId, tag: &str, touch: &str, m: &M, at: P) -> 
     }
     stroke && is_on_line(vm, n, &outline, m, p)
 }
-fn line_width(vm: &mut Vm, n: NodeId) -> f64 {
+pub(super) fn line_width(vm: &mut Vm, n: NodeId) -> f64 {
     let wide = value(vm, n, "stroke-width");
     shape::read(vm, n, "stroke-width", &wide).map_or(1.0, |w| w.max(0.0))
 }

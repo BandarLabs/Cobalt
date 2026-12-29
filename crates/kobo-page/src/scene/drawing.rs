@@ -566,26 +566,32 @@ pub fn moved_by(vm: &mut Vm, n: NodeId) -> Option<[f32; 6]> {
     let m = skin.effects.as_ref()?.transform.clone()?;
     moved(vm, n, &m)
 }
-/// Turns go about a place in the drawing, which without `transform-box` is
-/// its corner.
+/// Turns go about a place in the drawing, or in the box around the element if
+/// `transform-box` says so. That is the corner where no style names another.
 fn moved(vm: &mut Vm, n: NodeId, m: &Moves) -> Option<[f32; 6]> {
     thread_local! {
         /// The box of a group hangs on how those in it are moved, who may ask
         /// for their boxes in turn. Past a few of them nobody can tell.
         static DEEP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
-    let own = &*get(vm, (n, 0), P::TransformBox) == "fill-box";
     let deep = DEEP.get();
-    let r = match own && deep < 4 {
+    let r = match deep < 4 {
         true => {
             DEEP.set(deep + 1);
-            let r = crate::svg::shape::bounds(vm, n);
+            let r = crate::svg::shape::moving_box(vm, n);
             DEEP.set(deep);
             r.map(|r| ([r.x as f32, r.y as f32], [r.width as f32, r.height as f32]))
         }
         false => None,
     };
     let (at, size) = r.unwrap_or(([0.0; 2], [0.0; 2]));
+    if cascade::names(vm, (n, 0)).has(number_of(P::TransformOrigin)) {
+        return m.matrix(at, size);
+    }
+    let m = Moves {
+        origin: [super::read::NONE; 2],
+        ..m.clone()
+    };
     m.matrix(at, size)
 }
 /// Notes what `url(#name)` asks for.
