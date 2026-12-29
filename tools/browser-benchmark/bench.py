@@ -17,7 +17,7 @@ import wpt
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
 MAC = Path('/Applications/Smalt.app/Contents/MacOS/browse-engine')
-SUITES = ('fixture', 'visual', 'visual-peers', 'wpt', 'compare', 'peers', 'sites', 'native', 'safety', 'sim', 'js', 'report')
+SUITES = ('fixture', 'visual', 'visual-peers', 'wpt', 'compare', 'peers', 'network', 'sites', 'native', 'safety', 'sim', 'js', 'report')
 GATES = (
     'post_review_does_not_send_and_cancel_returns_to_form',
     'a_failed_fetch_explains_offers_retry_and_leaves_history_alone',
@@ -55,7 +55,7 @@ def safety(out):
 
 def exercise(name, args):
     out = args.out
-    if name in ('fixture', 'sites', 'wpt'):
+    if name in ('fixture', 'sites', 'wpt', 'network'):
         if args.engine is None:
             args.engine = build('page-check', 'page-check')
     if name == 'fixture':
@@ -90,6 +90,9 @@ def exercise(name, args):
     elif name == 'peers':
         data = wpt.aligned(TARGET / 'wpt-public')
         wpt.save_aligned(out / 'aligned.json', data)
+    elif name == 'network':
+        import network
+        network.run(args.engine, args.wpt or TARGET / 'browse-network', out, args.jobs)
     elif name == 'sites':
         import journeys
         asyncio.run(journeys.run(args.engine, out, args.jobs, args.channel))
@@ -153,7 +156,7 @@ def main():
             continue
         info = dict(commit=wpt.git(ROOT, 'rev-parse', 'HEAD'), platform=platform.platform(),
                     dirty=bool(wpt.git(ROOT, 'status', '--porcelain')), started=time.time(),
-                    status='RUNNING', server=bool(args.server))
+                    status='RUNNING', server=bool(args.server) or name == 'network')
         if name == 'visual':
             info.update(requested=args.limit, channel=args.channel)
         if name == 'js':
@@ -161,13 +164,13 @@ def main():
             if (args.test262 / '.git').exists():
                 info['test262_revision'] = wpt.git(args.test262, 'rev-parse', 'HEAD')
                 info['test262_dirty'] = bool(wpt.git(args.test262, 'status', '--porcelain'))
-        if name in ('wpt', 'visual', 'peers', 'compare'):
+        if name in ('wpt', 'visual', 'peers', 'compare', 'network'):
             info['wpt_revision'] = wpt.REVISION
         meta = out / (name + '-run.json')
         meta.write_text(json.dumps(info))
         try:
             exercise(name, args)
-            binary = args.renderer if name == 'visual' else args.engine if name in ('fixture','wpt','sites') else None
+            binary = args.renderer if name == 'visual' else args.engine if name in ('fixture','wpt','sites','network') else None
             if binary:
                 info['binary_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
             info['status'] = 'COMPLETE'

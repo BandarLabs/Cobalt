@@ -187,6 +187,15 @@ def render(out):
 
     if has('wpt', 'wpt.json') and has('compare', 'wpt.json'):
         body.append(platform(json.loads((out / 'wpt.json').read_text())))
+    if has('network', 'network.json'):
+        network = json.loads((out/'network.json').read_text())
+        body.append('<h2>Fetch and XMLHttpRequest</h2><p>Same URLs, page engine and timeout, '
+                    'first with local files, then with dynamic WPT handlers on loopback. '
+                    'The runner maps virtual origins to one HTTP port. This does not test TLS. '
+                    '<a href="network.tsv">URL and assertion changes</a></p>' +
+                    table(['Area','URLs','Offline passes','Server passes','Gained','Lost'],
+                          [[area, c['total'], c['offline'], c['dynamic'], c['gained'], c['lost']]
+                           for area, c in network['areas'].items()]))
     if has('visual', 'visual.tsv'):
         body.append(visuals(out))
     if has('fixture', 'fixture.json'):

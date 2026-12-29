@@ -20,7 +20,7 @@ def git(root, *args):
     return subprocess.check_output(['git', '-C', root, *args], text=True).strip()
 
 
-def checkout(root, full=False):
+def checkout(root, full=False, directories=None):
     if not root.exists():
         root.mkdir(parents=True)
         git(root, 'init', '-q')
@@ -28,7 +28,7 @@ def checkout(root, full=False):
         if full:
             git(root, 'sparse-checkout', 'set', '--no-cone', *MARKUP)
         else:
-            git(root, 'sparse-checkout', 'set', '--cone', *AREAS, *SUPPORT, *VISUAL)
+            git(root, 'sparse-checkout', 'set', '--cone', *(directories or AREAS + SUPPORT + VISUAL))
         git(root, 'fetch', '--depth=1', '--filter=blob:none', 'origin', REVISION)
         git(root, 'checkout', '--detach', 'FETCH_HEAD')
     if git(root, 'rev-parse', 'HEAD') != REVISION or git(root, 'status', '--porcelain'):
@@ -37,20 +37,20 @@ def checkout(root, full=False):
         if any(line.startswith('S ') for line in git(root, 'ls-files', '-t', '--', *MARKUP).splitlines()):
             raise ValueError('Full visual runs require all WPT markup and headers')
         return
-    missing = [p for p in AREAS + SUPPORT if not (root / p).is_dir()]
+    missing = [p for p in (directories or AREAS + SUPPORT) if not (root / p).is_dir()]
     if missing:
         raise ValueError(f'Missing WPT directories: {missing}')
 
 
-def run(engine, suite, out, jobs, server=None):
-    checkout(suite)
+def run(engine, suite, out, jobs, server=None, areas=None):
+    checkout(suite, directories=areas)
     for name, flags in [('window', []), ('secure', ['--https']),
                         ('worker', ['--workers']), ('secure-worker', ['--workers', '--https'])]:
         with (out / f'{name}.log').open('w') as log:
             subprocess.run([engine, 'wpt', '--suite', suite, '--jobs', str(jobs),
                             '--time-limit', '10', '--report', out / f'{name}.tsv',
                             '--list-failures', out / f'{name}.fail',
-                            *(['--server', server] if server else []), *flags, *AREAS],
+                            *(['--server', server] if server else []), *flags, *(areas or AREAS)],
                            stdout=log, check=True)
         print(name, (out / f'{name}.log').read_text().splitlines()[-1], flush=True)
 

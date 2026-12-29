@@ -10,6 +10,7 @@ import device
 import dashboard
 import fixture
 import journeys
+import network
 import visual
 import wpt
 
@@ -48,6 +49,21 @@ class Comparisons(unittest.TestCase):
         self.assertEqual(wpt.peer(None), 'MISSING')
         with self.assertRaises(ValueError):
             wpt.verdict('OK', 3, 2)
+
+    def test_server_comparison_counts_regressions_and_rejects_missing_urls(self):
+        a = {'/fetch/api/a':['FAIL',1,2], '/xhr/b':['PASS',2,2]}
+        b = {'/fetch/api/a':['PASS',2,2], '/xhr/b':['TIMEOUT',0,0]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(wpt,'local', side_effect=[a,b,a,{}]):
+            out = Path(tmp)
+            with patch('builtins.print'):
+                network.compare(out)
+            data = json.loads((out/'network.json').read_text())['areas']
+            self.assertEqual(data['xhr']['lost'], 1)
+            self.assertEqual(data['fetch/api']['gained'], 1)
+            dashboard.render(out)
+            self.assertIn('Server passes', (out/'index.html').read_text())
+            with self.assertRaises(ValueError):
+                network.compare(out)
 
     def test_common_denominator(self):
         rows = {
