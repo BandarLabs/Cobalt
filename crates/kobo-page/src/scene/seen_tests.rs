@@ -1129,3 +1129,15 @@ fn a_first_letter_that_only_has_a_color_of_its_own_shows_it() {
     assert_eq!(pale.ink([0, 0, 6, 20]), 0);
     assert!(pale.ink([8, 0, 40, 20]) > 0);
 }
+#[test]
+fn what_comes_after_a_block_in_a_line_is_painted_over_the_text_in_that_block() {
+    let page = |color: &str| {
+        Seen::of(&format!(
+            "<span style='border-top:20px solid {color}'>a<div>nnn</div>b</span>"
+        ))
+    };
+    // The edge above the last line covers the block that stands there, and the
+    // first one has nothing under it.
+    assert_eq!(page("#fff").ink([0, 20, 60, 20]), 0);
+    assert!(page("transparent").ink([0, 20, 60, 20]) > 0);
+}

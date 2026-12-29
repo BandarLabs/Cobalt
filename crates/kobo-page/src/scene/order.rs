@@ -29,6 +29,9 @@ pub enum Work {
     /// around it.
     Context(Id, bool),
     Back(Id),
+    /// The part of a box along lines that comes after one of the blocks in it,
+    /// by the number of that.
+    Rest(Id, usize),
     /// What there is within a box that is not made of others: text, pictures
     /// and controls.
     Front(Id),
@@ -133,7 +136,12 @@ impl Painter<'_, '_> {
             Work::Back(id) => {
                 let c = self.clip_of(id);
                 self.go_to(c);
-                self.back(id);
+                self.back(id, 0);
+            }
+            Work::Rest(id, nth) => {
+                let c = self.clip_of(id);
+                self.go_to(c);
+                self.back(id, nth);
             }
             Work::Front(id) => {
                 let c = self.clip_of(id);
@@ -368,9 +376,10 @@ impl Painter<'_, '_> {
         work.extend(above.into_iter().rev());
         work.extend(f.lines.into_iter().rev());
         work.extend(f.floats.into_iter().rev().map(|i| Work::Context(i, false)));
-        work.extend(f.blocks.into_iter().rev().map(|b| match b {
-            Block::Back(i) => Work::Back(i),
-            Block::Edges(i) => Work::Edges(i),
+        work.extend(f.blocks.into_iter().rev().filter_map(|b| match b {
+            Block::Back(i) => Some(Work::Back(i)),
+            Block::Edges(i) => Some(Work::Edges(i)),
+            Block::After(_) => None,
         }));
         work.extend(below.into_iter().rev());
         work.push(Work::Back(id));
@@ -470,9 +479,16 @@ impl Painter<'_, '_> {
         let mut out = InFlow::default();
         let mut work = vec![Block::Back(id)];
         while let Some(next) = work.pop() {
-            let Block::Back(i) = next else {
-                out.blocks.push(next);
-                continue;
+            let i = match next {
+                Block::Back(i) => i,
+                Block::After(i) => {
+                    self.go_on_after(i, id, &mut out);
+                    continue;
+                }
+                Block::Edges(_) => {
+                    out.blocks.push(next);
+                    continue;
+                }
             };
             if i != id {
                 if matches!(self.d.kind(i), Kind::Text(_)) {
@@ -482,12 +498,65 @@ impl Painter<'_, '_> {
                 if self.rank(i).lifted {
                     continue;
                 }
+                // Lines that go on below a block are over the text in it.
+                let look = self.d.look(i);
+                let parent = self.d.parent(i);
+                if parent != PAGE
+                    && !look.floats()
+                    && !look.mode.vertical
+                    && !self.d.is_in_lines(i)
+                    && self.d.is_in_lines(parent)
+                {
+                    work.push(Block::After(i));
+                }
             }
             if self.sort_in(i, &mut out, i == id, &mut work) {
                 work.extend(self.d.kids(i).iter().rev().copied().map(Block::Back));
             }
         }
         out
+    }
+    /// The boxes along lines that a block stands in go on after it, the outer
+    /// ones first.
+    fn go_on_after(&mut self, block: Id, end: Id, out: &mut InFlow) {
+        let mut around = Vec::new();
+        let mut at = self.d.parent(block);
+        while at != PAGE && self.d.is_in_lines(at) {
+            around.push(at);
+            if at == end {
+                break;
+            }
+            at = self.d.parent(at);
+        }
+        for &i in around.iter().rev() {
+            let all = self.parted.entry(i).or_default();
+            if !all.contains(&block) {
+                all.push(block);
+                out.lines.push(Work::Rest(i, all.len()));
+            }
+        }
+    }
+    /// Keeps the pieces of a box along lines that stand after so many of the
+    /// blocks in it, and before the next one.
+    fn keep_part(&self, id: Id, nth: usize, frames: &mut Vec<Frame>) {
+        let Some(blocks) = self.parted.get(&id) else {
+            return;
+        };
+        let place = self.d.place(id);
+        let tops: Vec<f32> = (blocks.iter())
+            .map(|&b| self.d.place(b))
+            .map(|p| match p.holder == place.holder {
+                true => p.at[1] - p.moved[1],
+                false => f32::MAX,
+            })
+            .collect();
+        let mut k = 0;
+        frames.retain(|_| {
+            let base = place.fragments.get(k).map(|f| f.base);
+            k += 1;
+            let part = base.and_then(|y| tops.iter().rposition(|top| *top <= y));
+            part.map_or(0, |p| p + 1) == nth
+        });
     }
     /// Puts one box where it belongs. False when what is in it comes with it.
     fn sort_in(&mut self, i: Id, out: &mut InFlow, is_first: bool, work: &mut Vec<Block>) -> bool {
@@ -575,7 +644,8 @@ impl Painter<'_, '_> {
         frames
     }
 
-    fn back(&mut self, id: Id) {
+    /// With a number for what of it comes after that many blocks in it.
+    fn back(&mut self, id: Id, nth: usize) {
         let skin = self.skin(id);
         let look = self.d.look(id);
         if matches!(self.d.kind(id), Kind::Break | Kind::MayBreak) {
@@ -594,7 +664,12 @@ impl Painter<'_, '_> {
             }) {
             vec![self.grid_frame(id)]
         } else {
-            self.painted_frames(id)
+            let mut frames = self.painted_frames(id);
+            self.keep_part(id, nth, &mut frames);
+            if frames.is_empty() {
+                return;
+            }
+            frames
         };
         let skin_is_seen = skin.visible;
         if skin.visible {
@@ -1221,6 +1296,8 @@ fn by_itself() -> Fit {
 enum Block {
     Back(Id),
     Edges(Id),
+    /// A block within a line is done, and the line goes on.
+    After(Id),
 }
 #[derive(Default)]
 struct InFlow {

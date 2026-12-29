@@ -78,6 +78,9 @@ pub struct Painter<'a, 'v> {
     stick: Option<Stick>,
     work: Vec<order::Work>,
     column_transforms: Vec<order::ColumnTransform>,
+    /// The blocks in a box along lines, where there are any: it is painted in
+    /// parts then.
+    parted: QuickMap<Id, Vec<Id>>,
     size: [f32; 2],
     /// The box whose background is that of the whole page.
     canvas: Option<Id>,
@@ -148,6 +151,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             stick: None,
             work: Vec::new(),
             column_transforms: Vec::new(),
+            parted: QuickMap::default(),
             size,
             canvas: None,
             texts: text::Texts::default(),
