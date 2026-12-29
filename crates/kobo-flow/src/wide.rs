@@ -1,10 +1,14 @@
 //! How narrow and how wide a box can be by what is in it.
 
+use crate::block::acts_auto_across;
 use crate::lines::Item;
 use crate::style::{AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap, Which};
 use crate::text::{self, Kind as Piece_};
 use crate::tracks::is_share;
 use crate::{Ask, Done, Edges, Flow, Id, Kind, Len, Room, PAGE};
+
+/// As wide as something is that has no end. Other sizes still count beside it.
+const ENDLESS: f32 = 1.0e6;
 
 impl Flow {
     /// The narrowest and the widest border box along an axis that the contents
@@ -99,21 +103,6 @@ impl Flow {
             }
             return [inner + look.instead[axis]; 2];
         }
-        // A definite opposite size transfers through a preferred ratio
-        // for intrinsic inline sizing (including a grid track contribution).
-        if axis == look.mode.line() && matches!(look.size[axis], Len::MinContent | Len::MaxContent)
-        {
-            if let (Some((ratio, auto)), Len::Px(h)) = (look.ratio, look.size[1 - axis]) {
-                let other = if look.border_box {
-                    h
-                } else {
-                    h + e.inner_along(1 - axis)
-                };
-                let width =
-                    crate::block::across_ratio(other, ratio, axis, look.border_box && !auto, &e);
-                return [width.max(inner); 2];
-            }
-        }
         if look.display.is_table() && axis == look.mode.line() {
             return self.table_wide(id);
         }
@@ -159,21 +148,19 @@ impl Flow {
         }
     }
     /// How high the box around one is, where the styles alone tell that: shares
-    /// of it are known before anything is laid out.
+    /// of it are known before anything is laid out. Where lines are vertical it
+    /// is how far that box goes across the page.
     pub(crate) fn known_height(&self, id: Id, axis: usize) -> Option<f32> {
-        if axis != 1 || self.node(id).look.is_out() {
+        if self.node(id).look.is_out() {
             return None;
         }
         // In a grid they are shares of an area. That is as high as the grid for a
         // drawing that is alone in it and has a shape only.
         let up = self.node(id).parent;
         if up != PAGE && self.node(up).look.display.is_grid() {
-            let n = self.node(up);
             let has_size = !matches!(&self.node(id).kind,
                 Kind::Replaced(natural) if natural.size == [None; 2]);
-            let sides = n.look.tracks.as_ref().and_then(|t| t.align_content);
-            let is_alone = n.kids.len() == 1;
-            if has_size || !is_alone || !matches!(sides, None | Some(AlignContent::Stretch)) {
+            if has_size || !self.is_all_of_grid(id) {
                 return None;
             }
         }
@@ -189,28 +176,50 @@ impl Flow {
             let is_passed = matches!(n.kind, Kind::Anonymous)
                 || (matches!(n.kind, Kind::Box) && n.look.display == Display::Inline);
             if !is_passed {
-                match n.look.size[1] {
-                    Len::Px(h) => {
-                        let e = self.edges(at, None);
-                        let inner = e.inner_along(1);
-                        break if n.look.border_box { h - inner } else { h };
+                // How far a box goes along its lines is up to more than styles.
+                if axis == 0 && !n.look.mode.vertical {
+                    return None;
+                }
+                let e = self.edges(at, None);
+                match n.look.size[axis] {
+                    Len::Px(_) => {
+                        let h = self.named_held(at, axis, None, &e)?;
+                        break h - e.inner_along(axis);
                     }
-                    l if is_share(l) && !n.look.is_out() => shares.push(at),
+                    _ if n.look.is_out() || !self.is_all_of_grid(at) => return None,
+                    l if is_share(l) => shares.push((at, e)),
+                    _ if self.fills(at, axis) => shares.push((at, e)),
                     _ => return None,
                 }
             }
             at = n.parent;
         };
-        for id in shares.into_iter().rev() {
-            let l = self.node(id).look.size[1];
-            let e = self.edges(id, None);
-            let inner = e.inner_along(1);
-            whole = self.len(l, Some(whole))?;
-            if self.node(id).look.border_box {
-                whole -= inner;
-            }
+        for (id, e) in shares.into_iter().rev() {
+            let (least, most) = self.firm_limits(id, axis, Some(whole), &e);
+            let own = match is_share(self.node(id).look.size[axis]) {
+                true => self.named_own(id, axis, Some(whole), &e)?,
+                false => whole - e.margin_along(axis),
+            };
+            whole = own.min(most).max(least) - e.inner_along(axis);
         }
         Some(whole.max(0.0))
+    }
+    /// Whether what is around a box is no grid, or one whose only area it has.
+    fn is_all_of_grid(&self, id: Id) -> bool {
+        let up = self.node(id).parent;
+        if up == PAGE || !self.node(up).look.display.is_grid() {
+            return true;
+        }
+        let n = self.node(up);
+        let sides = n.look.tracks.as_ref().and_then(|t| t.align_content);
+        n.kids.len() == 1 && matches!(sides, None | Some(AlignContent::Stretch))
+    }
+    /// Whether a box is as high as the room in the one around it, where that is
+    /// known.
+    fn fills(&self, id: Id, axis: usize) -> bool {
+        let look = &self.node(id).look;
+        !look.is_resized(Which::Own, axis)
+            && (look.size[axis] == Len::Stretch || self.is_stretched(id, axis))
     }
     /// Whether an item is as high as the row it stands in.
     fn is_stretched(&self, id: Id, axis: usize) -> bool {
@@ -225,20 +234,69 @@ impl Flow {
             .as_ref()
             .map(|t| (t.align_items, t.wrap, t.direction));
         let (items, wrap, direction) = all.unwrap_or_default();
+        let (a, b) = [(3, 1), (0, 2)][axis];
         up.display.is_flex()
             && up.mode.line() != axis
             && wrap == FlexWrap::NoWrap
             && matches!(direction, FlexDirection::Row | FlexDirection::RowReverse)
             && matches!(AlignItems::of(own, items), None | Some(AlignItems::Stretch))
-            && !n.look.margin[0].is_auto()
-            && !n.look.margin[2].is_auto()
+            && !n.look.margin[a].is_auto()
+            && !n.look.margin[b].is_auto()
+    }
+    /// What hangs on a height by the styles alone has to be measured anew once
+    /// that changes, though nothing in it did.
+    pub(crate) fn forget_shares_of(&mut self, id: Id) {
+        let mut work = vec![id];
+        while let Some(at) = work.pop() {
+            let (kids, up) = (self.node(at).kids.clone(), self.node(at).look.display);
+            for &k in kids.iter() {
+                let n = self.node(k);
+                let look = &n.look;
+                let hangs = |l: Len| is_share(l) || l == Len::Stretch;
+                let goes_on = matches!(n.kind, Kind::Anonymous)
+                    || look.display == Display::Inline
+                    || look.size.iter().any(|l| hangs(*l))
+                    || (look.size.iter().any(|l| l.is_auto()) && up.is_flex());
+                let has_limits = look.min.iter().chain(&look.max).any(|l| hangs(*l));
+                if matches!(n.kind, Kind::Text(_)) || !(goes_on || has_limits) {
+                    continue;
+                }
+                self.forget_wide(k);
+                if goes_on {
+                    work.push(k);
+                }
+            }
+        }
+    }
+    /// The boxes that were made for one are measured with it.
+    fn forget_wide(&mut self, id: Id) {
+        let mut work = vec![id];
+        while let Some(at) = work.pop() {
+            let n = self.node_mut(at);
+            n.wide = [None; 2];
+            if let Some(r) = &mut n.rare {
+                r.asked = Vec::new();
+                work.extend(r.made.iter().filter(|m| **m != at));
+            }
+        }
     }
     /// The size of a box with its margins, as it counts for the one around it.
     pub(crate) fn wide_outside(&mut self, id: Id, axis: usize) -> [f32; 2] {
+        self.wide_around(id, axis).map(|w| w.max(0.0))
+    }
+    /// The same where margins may take away more than there is, as they do from
+    /// the other items of a row.
+    pub(crate) fn wide_around(&mut self, id: Id, axis: usize) -> [f32; 2] {
         let look = self.node(id).look.clone();
         let e = self.edges(id, None);
         let margin = e.margin_along(axis);
+        // A share of what is not known yet says no more than `auto`.
+        let shape = match acts_auto_across(look.size[axis], None) {
+            true => self.shape_outside(id, axis, &e),
+            false => None,
+        };
         let named = match look.size[axis] {
+            _ if shape.is_some() => None,
             Len::MinContent => Some(self.wide(id, axis)[0]),
             Len::MaxContent => Some(self.wide(id, axis)[1]),
             Len::Px(_) => self.named(id, look.size[axis], axis, None, &e),
@@ -248,42 +306,31 @@ impl Flow {
         let [mut least, mut most] = match named {
             Some(w) if is_shown && is_share(look.max[axis]) => [e.inner_along(axis).min(w), w],
             Some(w) => [w, w],
-            None => {
-                // A shape by nature comes before one that is only for want of it.
-                let kind = &self.node(id).kind;
-                let has_shape = matches!(kind, Kind::Replaced(n) if n.ratio.is_some());
-                let ratio = look.ratio.filter(|_| look.size[axis].is_auto());
-                let ratio = ratio.filter(|r| !(r.1 && has_shape));
-                let other = 1 - axis;
-                let by_ratio = ratio.and_then(|r| {
-                    let h = self.named_own(id, other, None, &e)?;
-                    Some(crate::block::across_ratio(
-                        h,
-                        r.0,
-                        axis,
-                        look.border_box,
-                        &e,
-                    ))
-                });
-                match by_ratio {
-                    Some(w) => [self.past_shape(id, axis, w, None, &e); 2],
-                    None => {
-                        let w = self.wide(id, axis);
-                        // A share of what is not known yet can be nothing.
-                        let share = matches!(look.size[axis], Len::Part(_) | Len::Math(_));
-                        match share && matches!(self.node(id).kind, Kind::Replaced(_)) {
-                            true => [0.0, w[1]],
-                            false => w,
-                        }
+            None => match shape {
+                Some(w) => [self.past_shape(id, axis, w, None, &e); 2],
+                None => {
+                    let w = self.wide(id, axis);
+                    // A share of what is not known yet can be nothing.
+                    let share = matches!(look.size[axis], Len::Part(_) | Len::Math(_));
+                    match share && is_shown {
+                        true => [0.0, w[1]],
+                        false => w,
                     }
                 }
-            }
+            },
         };
         if look.is_resized(Which::Own, axis) {
             [least, most] = [least, most].map(|w| self.resized(id, Which::Own, axis, w, None, &e));
             (least, most) = (least.min(most), most.max(least));
         }
-        let (low, high) = self.bounds(id, axis, None, &e);
+        let limits = self.bounds(id, axis, None, &e);
+        let (low, high) = match look.ratio.is_some() {
+            true => {
+                let whole = self.known_height(id, 1 - axis);
+                self.carried(id, axis, limits, [None, whole], &e)
+            }
+            false => limits,
+        };
         // What fits the contents is, where there is no room, as narrow as they
         // can be.
         let (mut low_least, mut high_least) = (low, high);
@@ -302,8 +349,31 @@ impl Flow {
             // It is never narrower than its columns can be.
             let narrow = self.wide(id, axis)[0];
             (least, most) = (least.max(narrow), most.max(narrow));
+            // One that does not look into its rows and is a share of what is
+            // around it takes all the room it can get.
+            if is_share(look.size[axis]) && crate::table::is_fixed(&look, axis) {
+                most = most.max(ENDLESS);
+            }
         }
-        [(least + margin).max(0.0), (most + margin).max(0.0)]
+        [least + margin, most + margin]
+    }
+    /// How wide a box is by its shape and by a height that is named or that of
+    /// the row it is stretched over, as far as the styles alone tell.
+    fn shape_outside(&mut self, id: Id, axis: usize, e: &Edges) -> Option<f32> {
+        let look = self.node(id).look.clone();
+        let r = look.ratio?;
+        let other = 1 - axis;
+        let whole = self.known_height(id, other);
+        if let Some(w) = self.shaped(id, axis, whole, e) {
+            return Some(w);
+        }
+        if matches!(self.node(id).kind, Kind::Replaced(_)) || !self.is_stretched(id, other) {
+            return None;
+        }
+        let (least, most) = self.firm_limits(id, other, whole, e);
+        let h = (whole? - e.margin_along(other)).min(most).max(least);
+        let is_whole = look.border_box && !r.1;
+        Some(crate::block::across_ratio(h, r.0, axis, is_whole, e))
     }
     fn wide_kids(&mut self, id: Id, kids: &[Id], axis: usize) -> [f32; 2] {
         let (mut least, mut most) = (0.0f32, 0.0f32);

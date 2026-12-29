@@ -507,10 +507,13 @@ impl Maker<'_> {
     }
     fn number(&mut self, name: &str) -> f32 {
         let t = self.text(name);
-        t.parse::<f32>()
+        // One without end is as large as they come.
+        let bare = t.strip_prefix("calc(").and_then(|t| t.strip_suffix(')'));
+        bare.unwrap_or(&t)
+            .parse::<f32>()
             .ok()
-            .filter(|x| x.is_finite())
-            .unwrap_or(0.0)
+            .filter(|x| !x.is_nan())
+            .map_or(0.0, |x| x.clamp(f32::MIN, f32::MAX))
     }
 }
 
@@ -1140,11 +1143,17 @@ fn make(
                 };
             }
             "flex-wrap" => {
-                tracks!().wrap = match &*c.text(name) {
-                    "wrap" => FlexWrap::Wrap,
-                    "wrap-reverse" => FlexWrap::WrapReverse,
+                let t = c.text(name);
+                let g = tracks!();
+                g.balances = t.ends_with("balance");
+                g.wrap = match &*t {
+                    "wrap" | "balance" => FlexWrap::Wrap,
+                    "wrap-reverse" | "wrap-reverse balance" => FlexWrap::WrapReverse,
                     _ => FlexWrap::NoWrap,
                 };
+            }
+            "flex-line-count" => {
+                tracks!().line_count = c.text(name).parse().unwrap_or(1).max(1);
             }
             // Pages name both the old and the new way, and mean the one that
             // the box is laid out in.
@@ -1156,7 +1165,9 @@ fn make(
                 let t = c.text(name);
                 let is_content = &*t == "content" || t.starts_with("calc-size(content,");
                 let (l, by) = c.size(name);
-                tracks!().basis = if is_content { Len::MaxContent } else { l };
+                let g = tracks!();
+                g.basis = if is_content { Len::MaxContent } else { l };
+                g.by_content = is_content;
                 s.resizes(Which::Basis, 0, by);
             }
             "order" => tracks!().order = c.text(name).parse().unwrap_or(0),

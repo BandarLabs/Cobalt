@@ -575,6 +575,10 @@ impl Flow {
             }
         }
         y += captions[0];
+        let above_and_below = captions[0] + captions[1];
+        if above_and_below > 0.0 || self.node(id).rare.is_some() {
+            self.node_mut(id).rare().titles = above_and_below;
+        }
 
         // How high rows are.
         let mut heights = vec![0.0f32; g.rows.len()];
@@ -1061,7 +1065,7 @@ fn widths(all: &[Column]) -> [f32; 2] {
 }
 /// Whether its columns go by the first row alone, which takes a width that is
 /// not just what they come to.
-fn is_fixed(look: &Look, axis: usize) -> bool {
+pub(crate) fn is_fixed(look: &Look, axis: usize) -> bool {
     let is_open = matches!(look.size[axis], Len::Auto | Len::MaxContent);
     look.fixed_table && (!is_open || look.is_resized(Which::Own, axis))
 }

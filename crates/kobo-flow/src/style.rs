@@ -602,9 +602,16 @@ pub struct Tracks {
     pub lanes: Option<Lanes>,
     pub direction: FlexDirection,
     pub wrap: FlexWrap,
+    /// The lines of a flexible box are to be as long as each other, and there
+    /// are to be at least so many of them.
+    pub balances: bool,
+    pub line_count: u32,
     pub grow: f32,
     pub shrink: f32,
     pub basis: Len,
+    /// Whether that basis is what the box makes of itself, its shape included,
+    /// whatever size its style names.
+    pub by_content: bool,
     pub order: i32,
     pub align_items: Option<AlignItems>,
     pub align_self: Option<AlignItems>,
@@ -631,9 +638,12 @@ impl Default for Tracks {
             lanes: None,
             direction: FlexDirection::Row,
             wrap: FlexWrap::NoWrap,
+            balances: false,
+            line_count: 1,
             grow: 0.0,
             shrink: 1.0,
             basis: Len::Auto,
+            by_content: false,
             order: 0,
             align_items: None,
             align_self: None,
@@ -1055,6 +1065,21 @@ impl Style {
     }
     pub(crate) fn is_resized(&self, which: Which, axis: usize) -> bool {
         self.resized_by(which, axis).is_some()
+    }
+    /// Whether shares of a box with this style in place of another may be of
+    /// something else.
+    pub(crate) fn hands_down_another(&self, new: &Style) -> bool {
+        self.size != new.size
+            || self.min != new.min
+            || self.max != new.max
+            || self.border_box != new.border_box
+            || self.padding != new.padding
+            || self.border != new.border
+            || self.margin != new.margin
+            || self.display != new.display
+            || self.mode != new.mode
+            || self.tracks != new.tracks
+            || self.resize != new.resize
     }
 }
 /// How words are parted at the end of a line.

@@ -174,8 +174,9 @@ const LONG: &[Long] = longs! {
     "flex-basis" "" "auto" "content | <size> | <calc-size-basis>";
     "flex-direction" "" "row" "row | row-reverse | column | column-reverse";
     "flex-grow" "" "0" "<number+>";
+    "flex-line-count" "" "1" "<integer1>";
     "flex-shrink" "" "1" "<number+>";
-    "flex-wrap" "" "nowrap" "nowrap | wrap | wrap-reverse";
+    "flex-wrap" "" "nowrap" "nowrap | [ wrap | wrap-reverse ] || balance";
     "float" "" "none" "none | left | right | inline-start | inline-end";
     "flood-color" "c" "rgb(0, 0, 0)" "<color>";
     "flood-opacity" "" "1" "<opacity>";

@@ -9,6 +9,7 @@
 #![warn(missing_debug_implementations)]
 
 mod absolute;
+mod balance;
 mod block;
 pub mod clusters;
 mod columns;
@@ -260,6 +261,8 @@ struct Rare {
     /// Forced breaks at the first and last flex line or grid row in block order.
     track_breaks: [bool; 2],
     column_slice: Option<columns::Slice>,
+    /// How much of the height of a table its captions take.
+    pub(crate) titles: f32,
     /// Height, space used, and gap of an enclosing column.
     outer_columns: Option<[f32; 3]>,
 }
@@ -639,7 +642,11 @@ impl Flow {
         }
         self.stands.remove(&id);
         self.has_forced_breaks |= look.column_breaks != [false; 2];
+        let hands_down = !is_same && old.hands_down_another(&look);
         self.node_mut(id).look = look;
+        if hands_down {
+            self.forget_shares_of(id);
+        }
     }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {
         let is_same = match &kind {
@@ -984,14 +991,17 @@ impl Flow {
                 Some(_) if l != Len::Stretch => return None,
                 Some(x) => x,
                 None => match look.ratio {
-                    Some(r) => block::across_ratio(line, r.0, across, look.border_box, &e),
+                    Some(r) => {
+                        let is_whole = look.border_box && !r.1;
+                        block::across_ratio(line, r.0, across, is_whole, &e)
+                    }
                     None => self.size_of(id, Ask { own: false, ..new }).size[across],
                 },
             },
         };
         let size = self.resized(id, Which::Own, across, natural, whole, &e);
         let limits = self.bounds(id, across, whole, &e);
-        let (least, most) = self.limits_by(id, across, natural, limits, whole, &e);
+        let (least, most) = self.limits_by(id, across, line, natural, limits, whole, &e);
         new.known[across] = Some(size.min(most).max(least));
         new.loose = true;
         Some(new)
@@ -999,7 +1009,15 @@ impl Flow {
     /// The smallest and the largest size the style lets the border box have.
     fn bounds(&mut self, id: Id, axis: usize, whole: Option<f32>, e: &Edges) -> (f32, f32) {
         let look = self.node(id).look.clone();
+        let is_named = |l: &Len| block::is_by_contents(*l);
+        let by_name = [look.min[axis], look.max[axis]].iter().any(is_named);
+        // With a shape and its other side those have their size already.
+        let shape = match by_name && axis == look.mode.line() {
+            true => self.shaped(id, axis, None, e),
+            false => None,
+        };
         let find = |flow: &mut Flow, l: Len| match l {
+            l if shape.is_some() && block::is_by_contents(l) => shape,
             Len::MinContent => Some(flow.wide(id, axis)[0]),
             Len::MaxContent => Some(flow.wide(id, axis)[1]),
             Len::FitContent => {

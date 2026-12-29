@@ -366,6 +366,8 @@ fn tidy(i: u16, text: String) -> String {
             None => text,
         },
         "text-emphasis-position" => text.trim_end_matches(" right").into(),
+        // Lines that are to be alike have to wrap, whether or not that is said.
+        "flex-wrap" if text == "wrap balance" => "balance".into(),
         "grid-auto-flow" => match &*text {
             "row dense" => "dense".into(),
             _ => text,

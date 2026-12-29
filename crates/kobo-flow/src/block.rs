@@ -57,7 +57,7 @@ pub(crate) fn acts_auto_across(l: Len, whole: Option<f32>) -> bool {
     acts_auto(l, whole) || is_by_contents(l)
 }
 /// Whether a box that has a shape is larger than that where its contents are.
-fn grows_past_shape(look: &crate::Look, axis: usize) -> bool {
+pub(crate) fn grows_past_shape(look: &crate::Look, axis: usize) -> bool {
     look.min[axis].is_auto() && matches!(look.overflow[axis], Overflow::Visible | Overflow::Clip)
 }
 
@@ -508,14 +508,9 @@ impl Flow {
             }
             Len::Auto if is_shrunk || side.is_some() => None,
             // One with a height and a ratio is as wide as those say.
-            Len::Auto => look
-                .ratio
-                .and_then(|r| {
-                    let other = 1 - axis;
-                    let h = self.named_own(id, other, base, e)?;
-                    let w = across_ratio(h, r.0, axis, look.border_box && !r.1, e);
-                    Some(self.past_shape(id, axis, w, Some(line), e))
-                })
+            Len::Auto => self
+                .shaped(id, axis, base, e)
+                .map(|w| self.past_shape(id, axis, w, Some(line), e))
                 .or(Some(room.max(0.0))),
             Len::Stretch => Some(room.max(0.0)),
             l => self.named(id, l, axis, Some(line), e),
@@ -536,20 +531,24 @@ impl Flow {
                 is_done = true;
                 self.replaced(id, ask).size[axis]
             }
-            None => {
-                let more = self.by_shares(id, axis, e);
-                let [least, most] = self.wide(id, axis).map(|w| w + more);
-                match look.size[axis] {
-                    Len::MinContent => least,
-                    Len::MaxContent => most,
-                    _ => most.min(room).max(least),
+            None => match self.shaped(id, axis, base, e) {
+                Some(w) => self.past_shape(id, axis, w, Some(line), e),
+                None => {
+                    let more = self.by_shares(id, axis, e);
+                    let [least, most] = self.wide(id, axis).map(|w| w + more);
+                    match look.size[axis] {
+                        Len::MinContent => least,
+                        Len::MaxContent => most,
+                        _ => most.min(room).max(least),
+                    }
                 }
-            }
+            },
         };
         if !is_done {
             size = self.resized(id, Which::Own, axis, size, Some(line), e);
         }
-        let (least, most) = self.bounds(id, axis, Some(line), e);
+        let limits = self.bounds(id, axis, Some(line), e);
+        let (least, most) = self.carried(id, axis, limits, [Some(line), base], e);
         size = size.min(most).max(least);
         if look.display.is_table() && axis == look.mode.line() {
             // It is never narrower than its columns can be.
@@ -920,7 +919,8 @@ impl Flow {
             if ratio.is_some() && grows_past_shape(&look, b) {
                 size = size.max(flow.resized(id, Which::Least, b, whole, told.base, &e));
             }
-            let (least, most) = flow.limits_by(id, b, whole, (least, most), told.base, &e);
+            let limits = (least, most);
+            let (least, most) = flow.limits_by(id, b, told.line, whole, limits, told.base, &e);
             size = size.min(most).max(least);
             // The margin of the last box goes out where the block ends with it.
             let mut trail = Strut::of(own, look.soft[1]);
@@ -1185,12 +1185,14 @@ impl Flow {
             false => None,
         };
         let by_ratio = |flow: &Flow| {
-            let r = look
-                .ratio
-                .filter(|_| acts_auto(look.size[axis], ask.whole[axis]))?;
+            let l = look.size[axis];
+            let is_open = acts_auto(l, ask.whole[axis]) || (ask.own && is_by_contents(l));
+            let r = look.ratio.filter(|_| is_open)?;
             let other = 1 - axis;
-            let h = ask.known[other].or_else(|| flow.named_own(id, other, ask.whole[other], e))?;
-            Some(across_ratio(h, r.0, axis, look.border_box && !r.1, e))
+            match ask.known[other] {
+                Some(h) => Some(across_ratio(h, r.0, axis, look.border_box && !r.1, e)),
+                None => flow.shaped(id, axis, ask.whole[other], e),
+            }
         };
         let by_shape = match named {
             None => by_ratio(self),
@@ -1224,8 +1226,91 @@ impl Flow {
             return size;
         }
         let size = self.resized(id, Which::Own, axis, size, ask.whole[axis], e);
-        let (least, most) = self.bounds(id, axis, ask.whole[axis], e);
+        let limits = self.bounds(id, axis, ask.whole[axis], e);
+        let wholes = [ask.whole[axis], ask.whole[1 - axis]];
+        let (least, most) = self.carried(id, axis, limits, wholes, e);
         size.min(most).max(least)
+    }
+    /// The size a box names for itself, held to those of its limits that say so
+    /// much without a look at its contents.
+    pub(crate) fn named_held(
+        &self,
+        id: Id,
+        axis: usize,
+        whole: Option<f32>,
+        e: &Edges,
+    ) -> Option<f32> {
+        let size = self.named_own(id, axis, whole, e)?;
+        let (least, most) = self.firm_limits(id, axis, whole, e);
+        Some(size.min(most).max(least))
+    }
+    /// The limits that say a length or a share of what is known.
+    pub(crate) fn firm_limits(
+        &self,
+        id: Id,
+        axis: usize,
+        whole: Option<f32>,
+        e: &Edges,
+    ) -> (f32, f32) {
+        let look = &self.node(id).look;
+        let one = |l: Len, which: Which, none: f32| match self.named(id, l, axis, whole, e) {
+            Some(x) => self.resized(id, which, axis, x, whole, e),
+            None => none,
+        };
+        let least = one(look.min[axis], Which::Least, 0.0).max(e.inner_along(axis));
+        (
+            least,
+            one(look.max[axis], Which::Most, f32::INFINITY).max(least),
+        )
+    }
+    /// How far a box goes along an axis by its shape, where its other side is
+    /// named. `whole` is what shares of that are of.
+    pub(crate) fn shaped(&self, id: Id, axis: usize, whole: Option<f32>, e: &Edges) -> Option<f32> {
+        let n = self.node(id);
+        let r = n.look.ratio?;
+        // A shape by nature comes before one that is only for want of it.
+        if r.1 && matches!(n.kind, Kind::Replaced(natural) if natural.ratio.is_some()) {
+            return None;
+        }
+        let h = self.named_held(id, 1 - axis, whole, e)?;
+        Some(across_ratio(h, r.0, axis, n.look.border_box && !r.1, e))
+    }
+    /// The limits along an axis of a box that has a shape and that names no size
+    /// there: those on its other side carry over, as far as its own let them.
+    /// `wholes` are what shares are of, those along the axis first.
+    pub(crate) fn carried(
+        &self,
+        id: Id,
+        axis: usize,
+        limits: (f32, f32),
+        wholes: [Option<f32>; 2],
+        e: &Edges,
+    ) -> (f32, f32) {
+        let n = self.node(id);
+        let look = &n.look;
+        let Some(r) = look.ratio else {
+            return limits;
+        };
+        let other = 1 - axis;
+        let is_open = acts_auto_across(look.size[axis], wholes[0]);
+        let has_limits = look.min[other] != Len::Auto || look.max[other] != Len::Auto;
+        if !is_open || !has_limits || matches!(n.kind, Kind::Replaced(_)) {
+            return limits;
+        }
+        let one = |l: Len, which: Which| -> Option<f32> {
+            let x = self.named(id, l, other, wholes[1], e)?;
+            let x = self.resized(id, which, other, x, wholes[1], e);
+            Some(across_ratio(x, r.0, axis, look.border_box && !r.1, e))
+        };
+        let (least, most) = limits;
+        // What goes by the contents is no limit for that.
+        let cap = match is_by_contents(look.max[axis]) {
+            true => f32::INFINITY,
+            false => most,
+        };
+        let low = one(look.min[other], Which::Least).map_or(least, |x| x.min(cap).max(least));
+        let high = one(look.max[other], Which::Most).map_or(most, |x| x.min(most));
+        (low, high.max(low))
     }
     /// The size along lines of a box that has a shape, which is no less than
     /// what is in it needs, or than its style makes of that.
@@ -1246,16 +1331,24 @@ impl Flow {
         size.max(self.resized(id, Which::Least, axis, least, whole, e))
     }
     /// Limits across lines that go by the contents, once those are laid out.
+    /// Those of a box with a shape go by that and by how far it goes along
+    /// them.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn limits_by(
         &self,
         id: Id,
         axis: usize,
+        line: f32,
         high: f32,
         limits: (f32, f32),
         whole: Option<f32>,
         e: &Edges,
     ) -> (f32, f32) {
         let look = &self.node(id).look;
+        let high = match look.ratio {
+            Some(r) => across_ratio(line, r.0, axis, look.border_box && !r.1, e),
+            None => high,
+        };
         let one = |l: Len, which: Which, limit: f32| match is_by_contents(l) {
             true => self.resized(id, which, axis, high, whole, e),
             false => limit,
@@ -1376,7 +1469,8 @@ impl Flow {
         let (least, most) = match ask.own && ask.known[b].is_none() {
             true => {
                 let natural = content + inner.across();
-                self.limits_by(id, b, natural, (least, most), ask.whole[b], &e)
+                let limits = (least, most);
+                self.limits_by(id, b, line_size, natural, limits, ask.whole[b], &e)
             }
             false => (least, most),
         };

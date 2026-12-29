@@ -682,7 +682,8 @@ impl Flow {
                 _ => (e.auto[0], e.auto[2]),
             };
             let stretches = match sides[i] {
-                _ if has_shape => {
+                // One that its style stretches takes no notice of that.
+                _ if has_shape && sides[i] != Some(AlignItems::Stretch) => {
                     shaped[i] && crate::block::acts_auto(look.size[1 - axis], area[1 - i])
                 }
                 Some(AlignItems::Stretch) => true,
@@ -1156,6 +1157,9 @@ impl Flow {
             e = self.edges_in(id, ask.whole);
         }
         let mut named = ask.known[across];
+        // Whether it is as high as its shape says, or as its rows if those are
+        // higher.
+        let mut by_shape = false;
         if named.is_none() && ask.own {
             named = match (look.size[across], ask.room[across]) {
                 (Len::Stretch, Room::Is(r)) => Some(r),
@@ -1164,13 +1168,10 @@ impl Flow {
             if let (None, Some(r), Some(w), true) =
                 (named, look.ratio, line, look.size[across].is_auto())
             {
-                named = Some(crate::block::across_ratio(
-                    w,
-                    r.0,
-                    across,
-                    look.border_box,
-                    &e,
-                ));
+                let is_whole = look.border_box && !r.1;
+                let h = crate::block::across_ratio(w, r.0, across, is_whole, &e);
+                named = Some(h);
+                by_shape = crate::block::grows_past_shape(&look, across);
             }
         }
         // Without a size to take instead, only the tracks have one.
@@ -1222,7 +1223,12 @@ impl Flow {
             }
             [inside, tall.unwrap_or_else(|| self.whole(&f, 1))]
         };
-        let [inside, tall] = rooms;
+        let [inside, mut tall] = rooms;
+        if by_shape {
+            tall = tall.max(self.whole(&f, 1).min(limits[1]));
+            named = Some(tall + edge);
+        }
+        let rooms = [inside, tall];
         let mut size = [0.0; 2];
         size[along] = line.unwrap_or(inside + e.inner_along(along));
         size[across] = named.unwrap_or(tall + edge);

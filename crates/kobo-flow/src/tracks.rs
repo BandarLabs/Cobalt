@@ -178,10 +178,15 @@ impl Flow {
             text.clear();
         };
         for &k in kids.iter() {
-            let n = self.node(k);
-            if n.look.is_out() || Some(k) == title {
+            if Some(k) == title {
                 continue;
             }
+            // Text before and after one placed by hand is not one text.
+            if self.node(k).look.is_out() {
+                done(self, &mut text, &mut out);
+                continue;
+            }
+            let n = self.node(k);
             if matches!(n.kind, Kind::Text(_) | Kind::Break | Kind::MayBreak) {
                 text.push(k);
                 continue;

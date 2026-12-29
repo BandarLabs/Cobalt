@@ -374,7 +374,9 @@ impl Flow {
                 if both && known == [None; 2] && look.size == [Len::Auto; 2] {
                     if let Room::Is(r) = room[i] {
                         let r = self.resized(id, Which::Own, i, r, whole[i], &e);
-                        let (least, most) = self.bounds(id, i, whole[i], &e);
+                        let limits = self.bounds(id, i, whole[i], &e);
+                        let wholes = [whole[i], whole[1 - i]];
+                        let (least, most) = self.carried(id, i, limits, wholes, &e);
                         known[i] = Some(r.min(most).max(least));
                     }
                 }
