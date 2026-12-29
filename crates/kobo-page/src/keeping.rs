@@ -16,7 +16,7 @@ use crate::boxes::{flat_kids, Boxes};
 use crate::location::passage::Place;
 use crate::page::{page, Page, Part};
 use kobo_dom::NodeId;
-use kobo_flow::style::{Display, Look, Overflow, Position};
+use kobo_flow::style::{Display, Look, Position};
 use kobo_js::Vm;
 use std::any::Any;
 use std::rc::Rc;

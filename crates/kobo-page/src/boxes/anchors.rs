@@ -575,7 +575,7 @@ impl Boxes {
         let r = self.rec(n)?;
         match i {
             0 => r.id,
-            i if i >= markers::GROUP => self.part_id((n, i)),
+            i if i >= super::markers::GROUP => self.part_id((n, i)),
             i => *r.made().get(usize::from(i) - 1)?,
         }
     }
@@ -934,7 +934,7 @@ impl Work<'_> {
     fn key_of(&mut self, (n, i): One) -> Key {
         match i {
             0 => (n, 0),
-            i if i >= markers::GROUP => (n, self.part_number((n, i))),
+            i if i >= super::markers::GROUP => (n, self.part_number((n, i))),
             i => (n, super::beside(self.vm, usize::from(i) - 1)),
         }
     }

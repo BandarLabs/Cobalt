@@ -1,7 +1,6 @@
 //! `script` elements: which run, when, and what becomes of their errors.
 
 use crate::conv;
-use crate::csp::What;
 use crate::event::{fire, Target, ERROR_EVENT, PROMISE_REJECTION_EVENT, QUIET};
 use crate::idl::{op, rw, Attr, Method};
 use crate::modules::{Asker, Found, How, Type};
