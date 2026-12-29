@@ -220,8 +220,14 @@ struct Strip<'f> {
     again: Vec<Again>,
     steps: u32,
     deep: usize,
+    /// How far down a break took something that asked for one.
+    forced: f32,
     failed: bool,
 }
+
+/// How it goes with columns of some height: how far down all comes, and how many
+/// columns that makes.
+type Attempt<'f> = (Strip<'f>, f32, usize);
 
 /// What a set of columns is to be made of.
 pub(super) struct Strips {
@@ -294,7 +300,8 @@ impl Flow {
     ) -> Option<Strips> {
         let ids = run.placed.get(before..)?;
         let total = bottom - top;
-        if !total.is_finite() || total <= 0.0 || !self.has_rows(ids) {
+        let flow: &Flow = self;
+        if !total.is_finite() || total <= 0.0 || !flow.has_rows(ids) {
             return None;
         }
         // All of it stands in the first column.
@@ -302,12 +309,12 @@ impl Flow {
             Some(h) if fills => total <= h + NEAR,
             _ => n < 2,
         };
-        if fits && !self.has_forced_breaks {
+        if fits && !flow.has_forced_breaks {
             return None;
         }
         let steps = std::cell::Cell::new(STEPS);
         let cut = |high: f32| {
-            let mut s = Strip::new(self, run, Columns { top, high }, steps.get());
+            let mut s = Strip::new(flow, run, Columns { top, high }, steps.get());
             let bottom = s.whole(ids);
             steps.set(s.steps);
             let bottom = bottom.filter(|b| b.is_finite() && (b - top) / high < MANY)?;
@@ -331,11 +338,11 @@ impl Flow {
                     }
                 } else {
                     let least = (total / goal as f32).max(first.0.tallest()).max(1.0);
-                    self.lowest(&cut, first, least.min(most), goal)
+                    flow.lowest(&cut, first, least.min(most), goal)
                 }
             }
         };
-        if count < 2 && !strip.cuts.is_empty() {
+        if count < 2 {
             return None;
         }
         let high = strip.columns.high;
@@ -356,11 +363,11 @@ impl Flow {
     /// The least height at which there are no more than so many columns.
     fn lowest<'f>(
         &'f self,
-        cut: &dyn Fn(f32) -> Option<(Strip<'f>, f32, usize)>,
-        first: (Strip<'f>, f32, usize),
+        cut: &dyn Fn(f32) -> Option<Attempt<'f>>,
+        first: Attempt<'f>,
         least: f32,
         goal: usize,
-    ) -> (Strip<'f>, f32, usize) {
+    ) -> Attempt<'f> {
         let mut best = first;
         if let Some(low) = cut(least).filter(|c| c.2 <= goal) {
             return low;
@@ -415,6 +422,7 @@ impl Flow {
                 What::Lines => {}
                 What::Out => {
                     let y = if is_back { size - y } else { y };
+                    stirred[i] = (p.still[axis] - y).abs() > NEAR;
                     p.still[axis] = y;
                 }
                 What::Whole | What::Divided => {
@@ -479,6 +487,7 @@ impl<'f> Strip<'f> {
             again: Vec::new(),
             steps,
             deep: 0,
+            forced: columns.top,
             failed: false,
         }
     }
@@ -502,7 +511,7 @@ impl<'f> Strip<'f> {
         let c = self.columns;
         let count = ((bottom - c.top - NEAR) / c.high).ceil();
         // What has no height may stand in a column of its own.
-        let last = self.cuts.iter().map(|b| c.index(b.at)).fold(0.0, f32::max);
+        let last = c.index(self.forced);
         count.max(last + 1.0).clamp(1.0, MANY) as usize
     }
     /// How high the highest thing is that cannot be cut.
@@ -584,10 +593,6 @@ impl<'f> Strip<'f> {
         {
             return false;
         }
-        let pick = |mut all: Box<dyn DoubleEndedIterator<Item = Id> + '_>| match edge {
-            0 => all.next(),
-            _ => all.next_back(),
-        };
         match look.display {
             Display::Flex | Display::Grid => {
                 let Some(seats) = n.rare.as_ref().and_then(|r| r.seats.clone()) else {
@@ -627,7 +632,7 @@ impl<'f> Strip<'f> {
             | Display::Cell
             | Display::Caption => {
                 let is_table = look.display == Display::Table;
-                let kids = flow.inner(id).iter().copied().filter(move |&k| {
+                let mut kids = flow.inner(id).iter().copied().filter(|&k| {
                     let c = flow.node(k);
                     let is_track = matches!(c.look.display, Display::Column | Display::ColumnGroup);
                     !c.look.is_out()
@@ -635,7 +640,10 @@ impl<'f> Strip<'f> {
                         && !(is_table && is_track)
                         && (!flow.is_in_lines(k) || !c.place.fragments.is_empty())
                 });
-                let kid = pick(Box::new(kids));
+                let kid = match edge {
+                    0 => kids.next(),
+                    _ => kids.next_back(),
+                };
                 kid.is_some_and(|k| {
                     !flow.is_inline(k) && self.wants_within(k, edge, wish, deep - 1)
                 })
@@ -803,7 +811,6 @@ impl<'f> Strip<'f> {
             let natural = y + p.from + s.by;
             let mut at = natural;
             let mut breaks = false;
-            let mut is_forced = false;
             match (pushed.take(), s.last) {
                 (Some(to), _) => at = to,
                 (_, Some([start, end])) if !p.floats => {
@@ -816,7 +823,7 @@ impl<'f> Strip<'f> {
                     };
                     if p.forced {
                         at = next + p.before;
-                        is_forced = true;
+                        self.forced = self.forced.max(at);
                     } else if p.clears {
                         at = s.floats.map_or(at, |f| at.max(f[1]));
                     } else if !p.keeps_gap
@@ -835,7 +842,7 @@ impl<'f> Strip<'f> {
             }
             at = c.within(at, p.room);
             let put = self.place(p, up, at, kids, rows, &mut s.open);
-            let push = put.push && !is_forced && !c.is_first(at, p.room);
+            let push = put.push && !c.is_first(at, p.room);
             if !was_pushed && !p.floats && (push || (breaks && p.avoid)) {
                 // The break goes before the last thing that allows one.
                 let mut m = n;
@@ -1502,7 +1509,8 @@ impl<'f> Strip<'f> {
         }
         // Heads and feet that are not to be cut are there again in each column,
         // unless they leave little room for the rows.
-        let size_of = |g: Id| flow.node(g).place.size[self.block];
+        let block = self.block;
+        let size_of = |g: Id| flow.node(g).place.size[block];
         let again = |shown: Display, row: Option<&(Id, Option<usize>, f32)>| {
             let g = *groups.get(row?.1?)?;
             let look = &flow.node(g).look;
@@ -1666,7 +1674,7 @@ impl<'f> Strip<'f> {
             ..Kids::default()
         };
         self.finish(Some(i), y, &outs, &flowed);
-        let size = flow.node(id).place.size[self.block];
+        let size = flow.node(id).place.size[block];
         flowed.rest = flowed.natural.map(|n| (size - n).max(0.0));
         Some(flowed)
     }

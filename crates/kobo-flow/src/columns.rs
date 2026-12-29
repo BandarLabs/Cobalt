@@ -37,6 +37,9 @@ pub(super) struct Slice {
     // A paragraph moved to satisfy widows still paints the rest
     // of its fragment up to the column edge.
     fill_lines: bool,
+    // The head and the foot of a table that are seen once more in other
+    // columns, and how far from where they stand that is.
+    again: Rc<[(Id, [f32; 2])]>,
 }
 
 /// Direct children have yet to be settled into physical coordinates.
@@ -216,6 +219,12 @@ impl Flow {
         self.node(id).rare.as_ref()?.column_slice.as_ref()
     }
 
+    /// The groups of a table that are there again in columns it goes on in,
+    /// each with how far from its own place that is.
+    pub fn column_repeats(&self, table: Id) -> &[(Id, [f32; 2])] {
+        self.slice(table).map_or(&[], |s| &s.again)
+    }
+
     /// The multicol containing the fragments of this box, if split.
     pub fn column_owner(&self, id: Id) -> Option<Id> {
         self.slice(id).map(|s| s.owner)
@@ -361,6 +370,7 @@ impl Flow {
                 trimmed: area.trimmed.clone(),
                 repeated: [0.; 3],
                 fill_lines: false,
+                again: Rc::default(),
             };
             let node = self.node_mut(id);
             let [left, top] = axes.delta(dx - x, dy - y + advance);
@@ -502,13 +512,18 @@ impl Flow {
         let limit = nested.map(|room| room.height).or(limit);
         let wrap = look.column_wrap.unwrap_or(look.column_height.is_some());
         let row_gap = self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0);
-        if let Some(height) = limit.filter(|_| fills) {
+        let mut strip = match nested.is_none() && (limit.is_some() || !wrap) {
+            true => self.strip(run, before, [top, bottom], n, limit, fills),
+            false => None,
+        };
+        let is_strip = strip.is_some();
+        if let Some(height) = limit.filter(|_| fills && !is_strip) {
             bottom += self.reserve_clones(run, before, height);
         }
         let mut forced = Vec::new();
         let mut margins = Vec::new();
         let mut previous_end = None;
-        for &id in &run.placed[before..] {
+        for &id in run.placed[before..].iter().filter(|_| !is_strip) {
             let node = self.node(id);
             if node.look.is_out() || node.look.floats() {
                 continue;
@@ -577,11 +592,12 @@ impl Flow {
                 forced.push(node.place.at[1] + node.place.size[block]);
             }
         }
-        let deferred = if let Some(h) = limit.filter(|_| fills && forced.is_empty() && !wrap) {
-            self.defer_floats(run, before, top, h, each)
-        } else {
-            Vec::new()
-        };
+        let deferred =
+            if let Some(h) = limit.filter(|_| fills && forced.is_empty() && !wrap && !is_strip) {
+                self.defer_floats(run, before, top, h, each)
+            } else {
+                Vec::new()
+            };
         // A deferred float occupies this clearance in subsequent
         // columns. Discarding it like an adjoining margin would lose
         // the space reserved for the float a second time.
@@ -592,9 +608,15 @@ impl Flow {
                 .collect();
             margins.retain(|r| !occupied.contains(&r.map(f32::to_bits)));
         }
-        let (parts, rows) = self.parts(run, before, limit, &mut bottom, &mut forced, &mut margins);
+        let (parts, rows) = match &mut strip {
+            Some(s) => {
+                bottom = s.bottom;
+                (std::mem::take(&mut s.parts), Vec::new())
+            }
+            None => self.parts(run, before, limit, &mut bottom, &mut forced, &mut margins),
+        };
         let edges = limit
-            .filter(|_| fills && !wrap)
+            .filter(|_| fills && !wrap && !is_strip)
             .map(|h| self.repeated_edges(run, &parts, h))
             .unwrap_or_default();
         forced.sort_by(f32::total_cmp);
@@ -647,7 +669,9 @@ impl Flow {
         };
         // Sequential fill already knows its column size. Skip the
         // balancing search (and its temporary break lists) entirely.
-        let mut high = if fills && (limit.is_some() || !nested_lines) {
+        let mut high = if let Some(s) = &strip {
+            s.high
+        } else if fills && (limit.is_some() || !nested_lines) {
             limit.unwrap_or(total)
         } else {
             let average = total / n as f32;
@@ -672,7 +696,10 @@ impl Flow {
             }
             limit.map_or(high, |h| high.min(h))
         };
-        let mut starts = split(high);
+        let mut starts = match &strip {
+            Some(s) => (0..s.count).map(|k| top + k as f32 * s.high).collect(),
+            None => split(high),
+        };
         if nested.is_some() && nested_lines && !fills && forced.is_empty() {
             nested::balance_tail(&mut starts, n, &rows);
         }
@@ -693,7 +720,7 @@ impl Flow {
         // height actually occupied by the tallest balanced column.
         // A forced break cannot shrink a definite sequential column.
         // Positioned overflow can still occupy the unused space.
-        if (!fills || (limit.is_none() && !forced.is_empty())) && !wrap {
+        if (!fills || (limit.is_none() && !forced.is_empty())) && !wrap && !is_strip {
             let tail = bottom - starts.last().copied().unwrap_or(top);
             let occupied = starts.windows(2).map(|w| w[1] - w[0]).fold(tail, f32::max);
             high = high.min(occupied);
@@ -776,7 +803,27 @@ impl Flow {
         let mut pushed = HashMap::new();
         // Those in which something was moved. Another time they are to be laid
         // out anew and not taken as they are.
-        let mut stirred = vec![false; parts.len()];
+        let mut stirred = match &mut strip {
+            Some(s) => std::mem::take(&mut s.stirred),
+            None => vec![false; parts.len()],
+        };
+        let again = |table: Id| -> Rc<[(Id, [f32; 2])]> {
+            let all = strip.iter().flat_map(|s| &s.again);
+            let axes = Axes {
+                mode: run.mode,
+                ..Axes::default()
+            };
+            all.filter(|a| a.table == table)
+                .flat_map(|a| {
+                    let [x, y] = shift(a.at);
+                    a.copies.iter().map(move |&at| (a.group, at, x, y, a.at))
+                })
+                .map(|(group, at, x, y, from)| {
+                    let [dx, dy] = shift(at);
+                    (group, axes.delta(dx - x, dy + at - y - from))
+                })
+                .collect()
+        };
         for (i, part) in parts.iter().enumerate() {
             let id = part.id;
             let mut moved = [0.0; 2];
@@ -952,8 +999,12 @@ impl Flow {
                         start: placement,
                         continuation: (!wrap && !balanced_end).then_some([each + gap, high]),
                         trimmed: trimmed.clone(),
-                        repeated: edges.for_box(id, placement),
+                        repeated: match &strip {
+                            Some(s) => s.repeated.get(i).copied().unwrap_or_default(),
+                            None => edges.for_box(id, placement),
+                        },
                         fill_lines,
+                        again: again(id),
                     });
                     stirred[i] = true;
                 }
@@ -986,6 +1037,7 @@ impl Flow {
                 trimmed: trimmed.clone(),
                 repeated: [0.; 3],
                 fill_lines: false,
+                again: Rc::default(),
             });
             node.done = None;
         }
@@ -1025,6 +1077,8 @@ impl Flow {
                 extent
             }
         });
+        // Floats that went on to another column hang where they were before.
+        let hangs = hangs.map(|h| if is_strip { h.min(high) } else { h });
         let high = high.min((end - top).max(0.0)).max(hangs.unwrap_or(0.0));
         // The final set's rules extend to the end of a definite-height
         // multicol container, including any space left after balancing.
