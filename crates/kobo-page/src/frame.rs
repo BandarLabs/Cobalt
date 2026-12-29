@@ -1026,7 +1026,7 @@ fn load(vm: &mut Vm, n: NodeId, first: bool) -> Res<()> {
         return Ok(());
     }
     let to = Navigation {
-        policy: crate::fetch::policy::of_element(page(vm), n),
+        policy: wish_of(page(vm), n),
         ..Navigation::get(url)
     };
     come(vm, n, Wanted::To(to))

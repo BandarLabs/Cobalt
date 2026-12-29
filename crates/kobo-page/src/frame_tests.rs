@@ -528,6 +528,13 @@ fn a_frame_knows_the_pages_around_it_unless_its_element_keeps_them_to_itself() {
     );
     let mut p = telling(&from("referrerpolicy=no-referrer"), &[]);
     assert_eq!(ask(&mut p, "told.join()"), format!("null  false {own}"));
+    // Only one kind of frame has the attribute.
+    let old = "<frameset><frame referrerpolicy=no-referrer src=https://other.example/></frameset>";
+    let mut p = telling(old, &[]);
+    assert_eq!(
+        ask(&mut p, "told.join()"),
+        format!("{of} {of}/ false {own}")
+    );
     // The page in front has nobody around it.
     assert_eq!(ask(&mut p, "location.ancestorOrigins.length"), "0");
     let same = "location.ancestorOrigins === location.ancestorOrigins";

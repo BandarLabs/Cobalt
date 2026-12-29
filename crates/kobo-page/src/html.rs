@@ -467,6 +467,8 @@ pub fn attribute_changed(
         }
         "blocking" => crate::held::look(vm, n),
         "name" | "content" if p.dom.is_html(n, &local_name!("meta")) => {
+            // The one that was changed last counts, wherever it stands.
+            crate::fetch::policy::meta(vm, n);
             crate::css::scheme::meta(vm, n);
         }
         _ => {}

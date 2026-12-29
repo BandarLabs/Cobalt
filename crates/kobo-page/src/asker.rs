@@ -496,6 +496,11 @@ mod tests {
             ""
         );
         assert_eq!(told("<script>fetch('/a')</script>"), whole);
+        // Of several, the one that was changed last counts.
+        let changed = "<meta name=referrer content=no-referrer id=first>
+            <meta name=referrer content=origin>
+            <script>first.content = 'unsafe-url'; fetch('http://b.test/a')</script>";
+        assert_eq!(told(changed), whole);
     }
     #[test]
     fn a_frame_of_another_site_and_all_in_it_go_without() {
