@@ -111,7 +111,13 @@ impl Boxes {
             }
         }
         for n in all {
-            let is_root = p.dom.document_element(p.dom.node(n).doc) == Some(n);
+            let doc = p.dom.node(n).doc;
+            let is_root = p.dom.document_element(doc) == Some(n);
+            // Nor does a page scroll while its frame is not shown.
+            let frame = crate::frame::frame_of(p, doc).filter(|_| is_root);
+            if frame.is_some_and(|f| !self.has_box(f)) {
+                continue;
+            }
             let pane = match is_root {
                 true => Pane::Window(p.dom.node(n).doc),
                 // A list that is closed for a while is to open where it was.
