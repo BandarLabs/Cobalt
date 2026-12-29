@@ -238,6 +238,8 @@ pub struct LivePage {
     pub vm: Vm,
     news: Vec<Cut>,
     stopped: bool,
+    /// Where the program has scrolled the page to while it could not be told.
+    going: Option<(f64, f64)>,
     /// The turn that was just taken was ended before it was done.
     cut: bool,
     /// How many turns have taken too long.
@@ -377,6 +379,13 @@ pub(crate) fn hide_shared_memory(vm: &mut Vm) {
     let _ = vm.delete(global, name);
 }
 
+/// The program has scrolled the page to here.
+fn goes_to(vm: &mut Vm, x: f64, y: f64) {
+    let from = crate::ui::scrolled(page(vm));
+    crate::ui::scrolled_by_program(vm, x, y);
+    let pane = crate::boxes::scroll::Pane::Window(page(vm).main_doc());
+    crate::boxes::scroll::went(page(vm), pane, (x - from.0, y - from.1));
+}
 impl LivePage {
     pub fn new(url: &str, options: Options, net: Box<dyn Net>) -> LivePage {
         let mut vm = Vm::new(Limits {
@@ -431,6 +440,7 @@ impl LivePage {
             vm,
             news: Vec::new(),
             stopped: false,
+            going: None,
             in_a_row: 0,
             heard: None,
             frame_took: Duration::ZERO,
@@ -668,6 +678,10 @@ impl LivePage {
         self.stopped = true;
         self.page().aside = None;
         self.due.clear();
+        // Whoever reads the page has gone there, whether it heard of it or not.
+        if let Some((x, y)) = self.going.take() {
+            goes_to(&mut self.vm, x, y);
+        }
         workers::end_all(self.page(), "the page's scripts are off");
         #[cfg(feature = "offline")]
         self.page().wire.borrow_mut().pass_all();
@@ -1258,12 +1272,20 @@ impl LivePage {
     }
     /// The program has scrolled the page to here.
     pub fn scrolled_to(&mut self, x: f64, y: f64) {
+        // Nobody is told of it once the scripts are off, but the page is read
+        // on, and there are pictures that wait until it has come to them.
+        if self.stopped {
+            self.silently(|vm| {
+                goes_to(vm, x, y);
+                _ = crate::image::look_near(vm);
+            });
+            return;
+        }
+        self.going = Some((x, y));
         self.later(move |p| {
+            p.going = p.going.filter(|&to| to != (x, y));
             _ = p.turn(|vm| {
-                let from = crate::ui::scrolled(page(vm));
-                crate::ui::scrolled_by_program(vm, x, y);
-                let pane = crate::boxes::scroll::Pane::Window(page(vm).main_doc());
-                crate::boxes::scroll::went(page(vm), pane, (x - from.0, y - from.1));
+                goes_to(vm, x, y);
                 Ok(())
             });
         });

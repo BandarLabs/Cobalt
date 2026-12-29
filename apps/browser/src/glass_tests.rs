@@ -327,6 +327,34 @@ fn a_page_that_gets_wide_and_long_while_it_is_read_stays_where_it_was() {
     assert!((now - top).abs() < 200.0, "{now} after {top}");
 }
 
+#[test]
+fn a_page_that_has_lost_its_scripts_still_gets_the_pictures_further_down() {
+    // Its scripts are off by the time that somebody reads on, as they are for
+    // an article that leaves them no memory.
+    let page = "<!doctype html><title>P</title><p>Some words</p>
+        <div style='height:9000px'></div><img loading=lazy src=/far.svg width=50 height=50>
+        <script>setTimeout(() => { for (var all = [];;) all.push(new Array(9).fill({})) })</script>";
+    let far = "https://example.com/far.svg";
+    let drawing = "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'>\
+         <path d='M0 0h50v50z'/></svg>";
+    let mut reader = painted(&[(HOME, page), (far, drawing)]);
+    let asked = |reader: &Reader| reader.asked.iter().any(|url| url == far);
+    assert!(!asked(&reader));
+    let mut top = -1.0;
+    while glass(&reader).top() > top {
+        top = glass(&reader).top();
+        reader.act("next-page");
+    }
+    reader.wait();
+    assert!(asked(&reader), "{:?}", reader.asked);
+    assert!(!glass(&reader).scene().items.iter().all(|item| {
+        !matches!(
+            item,
+            kobo_paint::scene::Item::Drawing { .. } | kobo_paint::scene::Item::Image { .. }
+        )
+    }));
+}
+
 const KEPT: &str = "<!doctype html><title>Kept</title><link rel=stylesheet href=/s.css>\
                     <body style='display:flex'><h1>Hello</h1>";
 
