@@ -1,7 +1,9 @@
 //! How narrow and how wide a box can be by what is in it.
 
 use crate::lines::Item;
-use crate::style::{AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap, Which};
+use crate::style::{
+    AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap, RubyOverhang, Which,
+};
 use crate::text::{self, Kind as Piece_};
 use crate::tracks::is_share;
 use crate::{Ask, Done, Edges, Flow, Id, Kind, Len, Room, PAGE};
@@ -378,6 +380,9 @@ impl Flow {
         // The text that ends right here, and where.
         let mut beside: Option<(Id, u32)> = None;
         let items = self.items(kids);
+        // Tabs, by the item they are, and how far small text goes over blanks
+        // that come right after it; see the lines themselves.
+        let (mut tabs, mut over_blanks) = (Vec::new(), 0.0);
         for (index, &item) in items.iter().enumerate() {
             if !matches!(item, Item::Open(_) | Item::Close(_) | Item::Text(..)) {
                 beside = None;
@@ -405,7 +410,11 @@ impl Flow {
                     let mut p = all[at as usize];
                     let is_within = at > 0 && at as usize + 1 < all.len();
                     if self.is_tab(k, p.from) {
-                        p.width = text::tab(&*self.fonts, &self.node(k).look, line + space);
+                        let x = line + space + over_blanks;
+                        p.width = text::tab(&*self.fonts, &self.node(k).look, x);
+                        tabs.push((index, p.width));
+                    } else if over_blanks > 0.0 && !self.is_blank_piece(k, p) {
+                        over_blanks = 0.0;
                     }
                     if p.kind != Piece_::Word {
                         last = [None; 2];
@@ -506,24 +515,39 @@ impl Flow {
                 }
                 Item::Atom(k) => {
                     word.wide += std::mem::take(&mut held);
-                    let is_kept = text::keeps(std::mem::take(&mut last)[1]);
+                    let before = std::mem::take(&mut last);
                     let w = self.wide_outside(k, axis);
-                    if owner.space.wrap && !is_kept {
+                    let ruby = self.ruby_of(k);
+                    let letters = ruby.map(|r| self.letters_around(r.1));
+                    let may_end = match letters {
+                        Some((Some(first), _)) if before[1].is_some() && wraps => {
+                            let look = self.node(k).look.clone();
+                            text::may_split(&look, before, first)
+                        }
+                        _ => !text::keeps(before[1]),
+                    };
+                    if owner.space.wrap && may_end {
                         word.may_part(false, 0.0);
                     }
                     word.wide += w[0];
-                    if owner.space.wrap {
+                    last = letters.map_or([None; 2], |l| l.1);
+                    let is_said = last[1].is_some();
+                    if is_said {
+                        wraps = owner.space.wrap;
+                    }
+                    if owner.space.wrap && !(is_said && self.is_text_next(&items[index + 1..])) {
                         word.may_part(false, 0.0);
                     }
-                    let over =
-                        if self.node(k).look.ruby_overhang == crate::style::RubyOverhang::Spaces {
-                            self.space_overhang(k, axis, &items, index)
-                                .iter()
-                                .sum::<f32>()
-                        } else {
-                            0.0
-                        };
-                    line += space + w[1] - over;
+                    let mut over = [0.0; 2];
+                    if ruby.is_some() && self.node(k).look.ruby_overhang == RubyOverhang::Spaces {
+                        let right = line + space + w[1];
+                        over = self.space_overhang(k, axis, &items, index, &tabs, right);
+                        if starts {
+                            over[0] = 0.0;
+                        }
+                    }
+                    over_blanks = over[1];
+                    line += space + w[1] - over[0] - over[1];
                     (space, starts) = (0.0, false);
                 }
                 Item::Float(k) => {

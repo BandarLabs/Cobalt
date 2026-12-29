@@ -1,7 +1,7 @@
 //! Text: how wide it is, and where a line may end in it.
 
 use crate::clusters;
-use crate::style::{Breaks, Font, Look, Space, Strict, Style, Turned};
+use crate::style::{Apart, Breaks, Font, Look, Space, Strict, Style, Turned};
 use crate::words;
 use unicode_linebreak::{break_property, BreakClass as Class};
 
@@ -191,46 +191,111 @@ fn closes_quote(c: char) -> bool {
     matches!(c, '\u{bb}' | '\u{2019}' | '\u{201d}' | '\u{203a}')
 }
 
+/// White space of any width, whether it is kept or not.
+pub(crate) fn is_blank(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t' | '\n' | '\r' | '\u{c}' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+    )
+}
+/// Which share of its room a sign that is as wide as a letter leaves empty at
+/// its end, or at its start.
+pub(crate) fn empty_side(c: char, at_end: bool) -> f32 {
+    match at_end {
+        _ if c == '\u{30fb}' => 0.25,
+        true if closes_wide(c) => 0.5,
+        false if opens_wide(c) => 0.5,
+        _ => 0.0,
+    }
+}
+/// Signs that show something only in the first half of their room.
+fn closes_wide(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3001}'
+            | '\u{3002}'
+            | '\u{ff0c}'
+            | '\u{ff0e}'
+            | '\u{ff09}'
+            | '\u{ff3d}'
+            | '\u{ff5d}'
+            | '\u{ff60}'
+    ) || matches!(
+        c,
+        '\u{3009}'
+            | '\u{300b}'
+            | '\u{300d}'
+            | '\u{300f}'
+            | '\u{3011}'
+            | '\u{3015}'
+            | '\u{3017}'
+            | '\u{3019}'
+            | '\u{301b}'
+            | '\u{301e}'
+            | '\u{301f}'
+    )
+}
+/// Those that do so only in the second.
+fn opens_wide(c: char) -> bool {
+    matches!(c, '\u{ff08}' | '\u{ff3b}' | '\u{ff5b}' | '\u{ff5f}')
+        || matches!(
+            c,
+            '\u{3008}'
+                | '\u{300a}'
+                | '\u{300c}'
+                | '\u{300e}'
+                | '\u{3010}'
+                | '\u{3014}'
+                | '\u{3016}'
+                | '\u{3018}'
+                | '\u{301a}'
+                | '\u{301d}'
+        )
+}
+
 /// Whether the first of two signs gives up the empty half that it has, as each
 /// of them is as wide as a letter though only half of it shows something.
 pub fn draw_near(a: char, b: char) -> bool {
-    let closes = |c| {
-        matches!(
-            c,
-            '\u{3001}'
-                | '\u{3002}'
-                | '\u{ff0c}'
-                | '\u{ff0e}'
-                | '\u{ff09}'
-                | '\u{ff3d}'
-                | '\u{ff5d}'
-        ) || matches!(
-            c,
-            '\u{3009}'
-                | '\u{300b}'
-                | '\u{300d}'
-                | '\u{300f}'
-                | '\u{3011}'
-                | '\u{3015}'
-                | '\u{3017}'
-        )
-    };
-    let opens = |c| {
-        matches!(c, '\u{ff08}' | '\u{ff3b}' | '\u{ff5b}')
-            || matches!(
-                c,
-                '\u{3008}'
-                    | '\u{300a}'
-                    | '\u{300c}'
-                    | '\u{300e}'
-                    | '\u{3010}'
-                    | '\u{3014}'
-                    | '\u{3016}'
-            )
-    };
     let is_empty = |c| matches!(c, '\u{3000}' | '\u{30fb}');
-    (closes(a) && (closes(b) || opens(b) || is_empty(b)))
-        || (opens(b) && (opens(a) || a == '\u{3000}'))
+    (closes_wide(a) && (closes_wide(b) || opens_wide(b) || is_empty(b)))
+        || (opens_wide(b) && (opens_wide(a) || a == '\u{3000}'))
+}
+/// Whether some room goes between two letters, since one of them is of Chinese
+/// or Japanese and the other is not.
+pub fn stand_apart(apart: Apart, a: char, b: char) -> bool {
+    let other = match (is_ideograph(a), is_ideograph(b)) {
+        (true, false) => b,
+        (false, true) => a,
+        _ => return false,
+    };
+    match other {
+        '0'..='9' => apart.numbers,
+        c if c.is_ascii() => apart.letters && c.is_ascii_alphabetic(),
+        // As wide as those they stand between, or in a circle.
+        c if is_wide(c) || matches!(c, '\u{2100}'..='\u{2bff}') => false,
+        c if c.is_alphabetic() => apart.letters,
+        c => {
+            let is_share = matches!(c, '\u{b2}' | '\u{b3}' | '\u{b9}' | '\u{bc}'..='\u{be}'
+                | '\u{2070}'..='\u{209f}');
+            apart.numbers && c.is_numeric() && !is_share
+        }
+    }
+}
+/// How much room that is, as a share of the size of the letters.
+pub const APART: f32 = 0.125;
+/// Letters of Chinese and Japanese, but not their signs.
+fn is_ideograph(c: char) -> bool {
+    matches!(c, '\u{2e80}'..='\u{2fd5}' | '\u{3005}' | '\u{3007}' | '\u{3021}'..='\u{3029}'
+        | '\u{3038}'..='\u{303b}' | '\u{3041}'..='\u{309f}' | '\u{30a1}'..='\u{30fa}'
+        | '\u{30fc}'..='\u{30ff}' | '\u{31c0}'..='\u{31ff}' | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3fffd}')
+}
+/// The last letter of a text, whatever marks are on it.
+pub fn last_letter(text: &str) -> Option<char> {
+    text.chars()
+        .rev()
+        .find(|&c| !is_mark(c) && !clusters::extends(c))
 }
 /// Whether a box in the line that comes after this letter stays with it.
 pub(crate) fn keeps(last: Option<char>) -> bool {
@@ -432,6 +497,7 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
     // that is known.
     let (mut unspaced, mut ends) = (0, Vec::new());
     let space = width(fonts, font, " ");
+    let (keeps_halves, apart) = (font.keeps_halves(), font.apart());
     let mut chars = text.char_indices().peekable();
     let mut last: Option<char> = None;
     let mut first: Option<char> = None;
@@ -540,8 +606,9 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
         }
         let mut w = width(fonts, font, &text[from..to]);
         if let (Some(a), Some(&(_, b))) = (last, chars.peek()) {
-            // Two signs that draw nearer to each other may be in two pieces.
-            if draw_near(a, b) {
+            // Two signs that draw nearer to each other, or stand apart, may be
+            // in two pieces.
+            if (!keeps_halves && draw_near(a, b)) || stand_apart(apart, a, b) {
                 let both: String = [a, b].iter().collect();
                 let (a, b) = both.split_at(a.len_utf8());
                 let one = |t: &str| fonts.width(font, t);

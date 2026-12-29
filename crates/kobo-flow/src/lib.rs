@@ -21,6 +21,7 @@ pub mod held;
 mod lines;
 mod order;
 mod places;
+mod ruby;
 mod store;
 pub mod style;
 pub mod sums;

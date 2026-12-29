@@ -21,7 +21,7 @@ pub mod web;
 pub use kobo_faces::{brotli, woff};
 
 use crate::scene::{Color, Glyph, Run};
-use kobo_flow::style::{Font, FontDetails, Letters};
+use kobo_flow::style::{Apart, Font, FontDetails, Letters};
 use kobo_flow::sums::Shares;
 use kobo_flow::text::Grown;
 use kobo_flow::{Fonts, Metrics};
@@ -245,6 +245,10 @@ struct Style {
     space_kerns: bool,
     /// Signs may come from the family of the interface.
     interface: bool,
+    /// Signs that fill only half of their room keep the other half.
+    keeps_halves: bool,
+    /// What stands apart from letters of Chinese and Japanese.
+    apart: Apart,
     /// What its first face says of formulas, once somebody has asked: nothing
     /// if formulas in books have it.
     formula: OnceCell<Option<Box<Shares>>>,
@@ -1075,6 +1079,8 @@ impl Shelf {
             space_kerns: false,
             formula: OnceCell::new(),
             interface,
+            keeps_halves: details.keeps_halves,
+            apart: details.apart,
         }
     }
     fn of_family(

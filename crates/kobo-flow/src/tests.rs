@@ -8,6 +8,7 @@ mod formulas;
 mod grids;
 mod margins;
 mod resized;
+mod ruby;
 mod scripts;
 mod steps;
 

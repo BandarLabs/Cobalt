@@ -482,11 +482,7 @@ const IDLE: &[&str] = &[
     "image-orientation",
     "mask-mode",
     "position-visibility",
-    "ruby-align",
-    "ruby-position",
     "shape-image-threshold",
-    "text-autospace",
-    "text-spacing-trim",
     "white-space-trim",
 ];
 /// Values of others for which the same holds.

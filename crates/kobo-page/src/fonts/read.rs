@@ -261,6 +261,9 @@ pub const MORE: [&str; 14] = [
 /// Puts into a font what the less common properties say.
 pub fn more(font: &mut Font, mut value: impl FnMut(&str) -> Rc<str>) {
     let mut d = FontDetails::default();
+    if let Some(old) = &font.details {
+        (d.keeps_halves, d.apart) = (old.keeps_halves, old.apart);
+    }
     if &*value("font-kerning") == "none" {
         d.features.push((*b"kern", 0));
     }

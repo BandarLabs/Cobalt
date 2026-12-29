@@ -4,7 +4,7 @@ use super::matching::holds;
 use super::matching::Span;
 use super::{bundled, formula, letters, signs, Bytes, Shelf, Style, WORDS};
 use kobo_flow::clusters::{self, is_emoji, is_half_flag};
-use kobo_flow::text::draw_near;
+use kobo_flow::text::{draw_near, last_letter, stand_apart, APART};
 use rustybuzz::script::COMMON;
 use rustybuzz::ttf_parser::{GlyphId, Tag};
 use rustybuzz::{Direction, Script, ShapePlan, UnicodeBuffer};
@@ -617,6 +617,14 @@ impl Shelf {
             let mut parts: Vec<Part> = Vec::with_capacity(items.len());
             let mut x = 0.0;
             for i in &items {
+                if style.apart.is_any() && !leftward && i.from > 0 {
+                    let (before, after) = text.split_at(i.from);
+                    if let (Some(a), Some(b)) = (last_letter(before), after.chars().next()) {
+                        if stand_apart(style.apart, a, b) {
+                            x += APART;
+                        }
+                    }
+                }
                 if i.missing {
                     let usual = self.box_width(&style, i.candidate);
                     let mut glyphs = Vec::new();
@@ -824,8 +832,17 @@ fn shape(
             x += advance;
             let second = text[info.cluster as usize..].chars().nth(1);
             if let (Some(a), Some(b)) = (first, second.filter(|_| !leftward)) {
-                if draw_near(a, b) {
+                if !style.keeps_halves && draw_near(a, b) {
                     x -= p.x_advance as f32 * em / 2.0;
+                }
+            }
+            if style.apart.is_any() && !leftward && is_last {
+                let after = next.and_then(|n| text.get(n as usize..)?.chars().next());
+                let before = next.and_then(|n| last_letter(text.get(..n as usize)?));
+                if let (Some(a), Some(b)) = (before, after) {
+                    if stand_apart(style.apart, a, b) {
+                        x += APART;
+                    }
                 }
             }
         }

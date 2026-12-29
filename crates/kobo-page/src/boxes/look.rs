@@ -931,6 +931,27 @@ fn make(
                 s.space.keep_breaks =
                     matches!(&*t, "preserve" | "preserve-breaks" | "break-spaces");
             }
+            "ruby-align" => {
+                s.ruby_align = match &*c.text(name) {
+                    "start" => TextAlign::Start,
+                    "center" => TextAlign::Center,
+                    "space-between" => TextAlign::Between,
+                    _ => TextAlign::Around,
+                }
+            }
+            "ruby-position" => s.ruby_under = c.text(name).contains("under"),
+            "text-autospace" => {
+                let apart = apart(&c.text(name));
+                if font.apart() != apart {
+                    with_details(&mut font, |d| d.apart = apart);
+                }
+            }
+            "text-spacing-trim" => {
+                let keeps = &*c.text(name) == "space-all";
+                if font.keeps_halves() != keeps {
+                    with_details(&mut font, |d| d.keeps_halves = keeps);
+                }
+            }
             "ruby-overhang" => {
                 use kobo_flow::style::RubyOverhang;
                 s.ruby_overhang = match &*c.text(name) {
@@ -1252,6 +1273,10 @@ fn make(
     if m.vertical || font.turned() != Turned::Mixed {
         turned(&mut c, &mut font, m.vertical);
     }
+    if font.apart().letters && font.turned() == Turned::Upright {
+        // Letters that stand are like those of Chinese themselves.
+        with_details(&mut font, |d| d.apart.letters = false);
+    }
     if emphasized {
         let style = c.text("text-emphasis-style");
         s.marks = [0.0; 2];
@@ -1487,9 +1512,24 @@ fn turned(c: &mut Maker, font: &mut Font, vertical: bool) {
         }
     };
     if font.turned() != way {
-        let mut details = font.details.as_deref().cloned().unwrap_or_default();
-        details.turned = way;
-        font.details = (details != FontDetails::default()).then(|| Rc::new(details));
+        with_details(font, |d| d.turned = way);
+    }
+}
+/// Changes what few fonts are asked for.
+fn with_details(font: &mut Font, change: impl FnOnce(&mut FontDetails)) {
+    let mut details = font.details.as_deref().cloned().unwrap_or_default();
+    change(&mut details);
+    font.details = (details != FontDetails::default()).then(|| Rc::new(details));
+}
+/// What gets room beside letters of Chinese and Japanese.
+fn apart(t: &str) -> Apart {
+    let has = |word: &str| t.split(' ').any(|w| w == word);
+    // Only a page that speaks of it has it: what is usual by the standard is
+    // not what pages are made for.
+    let both = has("auto") || has("normal");
+    Apart {
+        letters: both || has("ideograph-alpha"),
+        numbers: both || has("ideograph-numeric"),
     }
 }
 fn side(name: &str, start: &str) -> Option<usize> {

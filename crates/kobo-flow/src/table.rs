@@ -1,6 +1,6 @@
 //! Tables: which cell is where, how wide columns and how high rows are.
 
-use crate::style::{Display, Look, Mode, Style, TextAlign, VerticalAlign, Which};
+use crate::style::{Baseline, Display, Look, Mode, Style, Turned, VerticalAlign, Which};
 use crate::{Ask, Done, Flow, Got, Id, Kind, Len, Place, Room};
 use std::rc::Rc;
 
@@ -130,14 +130,25 @@ impl Flow {
     /// along the line as a whole.
     fn with_text_above(&mut self, id: Id, kids: &[Id]) -> Rc<[Id]> {
         let look = self.node(id).look.clone();
+        // What stands over a line that runs downwards is at its right, which
+        // is where the next one comes when lines follow each other to there.
+        let mode = look.mode;
+        let is_mirrored = mode.vertical && !mode.from_right && look.font.turned() != Turned::Upward;
+        let words_first = look.ruby_under != is_mirrored;
         let pair = Look::new(Style {
             indent: Len::ZERO,
+            // The words stand on the line, wherever the small text is.
+            baseline: match words_first {
+                true => Baseline::First,
+                false => Baseline::Usual,
+            },
             ..look.style.anonymous(Display::InlineBlock)
         });
         let below = Look::new(Style {
             indent: Len::ZERO,
-            align: TextAlign::Around,
+            align: look.ruby_align,
             align_last: None,
+            ruby_base: true,
             // The small text stands right on its letters.
             line_height: Some(look.font.size),
             ..look.style.anonymous(Display::Block)
@@ -151,7 +162,11 @@ impl Flow {
             }
             let base = self.wrap(id, below.clone(), &parts);
             parts.clear();
-            out.push(self.wrap(id, pair.clone(), &[k, base]));
+            let both = match words_first {
+                true => [base, k],
+                false => [k, base],
+            };
+            out.push(self.wrap(id, pair.clone(), &both));
         }
         out.append(&mut parts);
         let out: Rc<[Id]> = out.into();

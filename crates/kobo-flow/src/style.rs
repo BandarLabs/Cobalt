@@ -241,6 +241,9 @@ pub enum TextAlign {
     /// Room is left between letters of the scripts that have no spaces, and
     /// half as much at either end.
     Around,
+    /// The same, with nothing left at either end. A single letter stands in
+    /// the middle.
+    Between,
     #[default]
     Start,
     End,
@@ -351,6 +354,22 @@ pub struct FontDetails {
     pub adjust: Option<(Letters, Option<f32>)>,
     /// How letters stand on lines that run downwards.
     pub turned: Turned,
+    /// `text-spacing-trim: space-all`: signs that fill only half of their room
+    /// keep the other half, whatever is beside them.
+    pub keeps_halves: bool,
+    /// `text-autospace`.
+    pub apart: Apart,
+}
+/// What gets some room between it and letters of Chinese and Japanese.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Apart {
+    pub letters: bool,
+    pub numbers: bool,
+}
+impl Apart {
+    pub fn is_any(self) -> bool {
+        self.letters || self.numbers
+    }
 }
 /// `text-orientation` and `text-combine-upright`, for text that is written
 /// from top to bottom.
@@ -384,12 +403,20 @@ impl Default for FontDetails {
             fake_italic: true,
             adjust: None,
             turned: Turned::Mixed,
+            keeps_halves: false,
+            apart: Apart::default(),
         }
     }
 }
 impl Font {
     pub fn turned(&self) -> Turned {
         self.details.as_ref().map_or(Turned::Mixed, |d| d.turned)
+    }
+    pub fn keeps_halves(&self) -> bool {
+        self.details.as_ref().is_some_and(|d| d.keeps_halves)
+    }
+    pub fn apart(&self) -> Apart {
+        self.details.as_ref().map_or(Apart::default(), |d| d.apart)
     }
 }
 impl Default for Font {
@@ -711,6 +738,13 @@ pub struct Style {
     pub indent: Len,
     pub space: Space,
     pub ruby_overhang: RubyOverhang,
+    /// Where small text stands above words that are wider, and those under
+    /// small text that is wider than they are.
+    pub ruby_align: TextAlign,
+    /// Small text stands below the words.
+    pub ruby_under: bool,
+    /// It holds the words that small text stands above.
+    pub ruby_base: bool,
     /// How far apart the stops of tabs are: so much, and so many spaces.
     pub tab: [f32; 2],
     pub ends: Ends,
@@ -973,6 +1007,9 @@ impl Default for Style {
             align_last: None,
             space: Space::default(),
             ruby_overhang: RubyOverhang::default(),
+            ruby_align: TextAlign::Around,
+            ruby_under: false,
+            ruby_base: false,
             tab: [0.0, 8.0],
             ends: Ends::default(),
             parting: None,
@@ -1108,6 +1145,8 @@ impl Style {
             indent: self.indent,
             space: self.space,
             ruby_overhang: self.ruby_overhang,
+            ruby_align: self.ruby_align,
+            ruby_under: self.ruby_under,
             tab: self.tab,
             ends: self.ends,
             parting: self.parting.clone(),
