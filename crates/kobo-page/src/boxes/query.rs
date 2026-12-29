@@ -1095,7 +1095,10 @@ impl Boxes {
                     let in_y = look.overflow[1] == Overflow::Visible || (y..y + h).contains(&b);
                     in_x && in_y
                 };
-                let pieces = d.flow.column_pieces(at);
+                let pieces = match look.overflow.contains(&Overflow::Clip) {
+                    true => d.flow.column_pieces(at),
+                    false => Vec::new(),
+                };
                 let block = look.mode.block();
                 // Of one that goes over several columns, each piece shows what is
                 // in it.

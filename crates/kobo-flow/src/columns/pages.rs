@@ -628,9 +628,9 @@ impl Flow {
         loop {
             let mark = self.page_mark(run);
             self.block(run, id);
-            match mark {
-                Some(mark) if self.page_back(run, mark) => {}
-                _ => return,
+            let Some(mark) = mark else { return };
+            if !self.page_back(run, mark) {
+                return;
             }
         }
     }

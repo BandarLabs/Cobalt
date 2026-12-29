@@ -438,7 +438,11 @@ impl<'a, 'v> Painter<'a, 'v> {
             return None;
         }
         let skin = self.skin(id);
-        let frames = self.frames(id);
+        // What only scrolls out of sight is in a box that is never divided.
+        let frames = match shown.contains(&kobo_flow::style::Overflow::Clip) {
+            true => self.frames(id),
+            false => vec![self.frame(id)],
+        };
         let mut area = skin::Area::Padding;
         let mut margin = 0.0;
         if shown.contains(&kobo_flow::style::Overflow::Clip) {
