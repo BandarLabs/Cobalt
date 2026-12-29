@@ -60,6 +60,11 @@ pub trait Fonts: std::fmt::Debug {
     fn grown(&self, _font: &Font, _sign: char, _upright: bool, _size: f32) -> Option<Grown> {
         None
     }
+    /// How far the parts of a formula stand from each other in this font, `None`
+    /// for one that formulas in books have.
+    fn formula(&self, _font: &Font) -> Option<crate::sums::Shares> {
+        None
+    }
     /// How far the letters go above the line, and where they end below, as far
     /// above it, where that is known.
     fn ink(&self, _font: &Font, _text: &str) -> Option<[f32; 2]> {
