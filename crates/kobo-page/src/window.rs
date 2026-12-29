@@ -135,6 +135,9 @@ static METHODS: &[Method] = &[
         }
         Ok(Value::UNDEFINED)
     }),
+    op("requestResize", 0, |vm, _| {
+        crate::frame::sizing::ask(vm).map(|()| Value::UNDEFINED)
+    }),
     op("stop", 0, |vm, _| {
         crate::fetch::load::stop_all(vm);
         crate::navigation::stop(vm)?;

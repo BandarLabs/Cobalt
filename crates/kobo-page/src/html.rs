@@ -378,6 +378,7 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
         crate::csp::meta(vm, n);
         crate::fetch::policy::meta(vm, n);
         crate::css::scheme::meta(vm, n);
+        crate::frame::sizing::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }
     if name.ns == ns!(svg) {
@@ -468,6 +469,7 @@ pub fn attribute_changed(
         "blocking" => crate::held::look(vm, n),
         "name" | "content" if p.dom.is_html(n, &local_name!("meta")) => {
             crate::css::scheme::meta(vm, n);
+            crate::frame::sizing::meta(vm, n);
         }
         _ => {}
     }

@@ -12,6 +12,7 @@
 
 pub mod contact;
 pub mod popup;
+pub mod sizing;
 
 use crate::ask::Navigation;
 use crate::charset::{of_type, Bytes};
@@ -574,6 +575,7 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) {
 /// Takes a frame out of the page, with those inside it.
 fn remove(vm: &mut Vm, n: NodeId) {
     crate::focus::windows::removed(vm, n);
+    sizing::gone(vm, n);
     let mut left = vec![n];
     while let Some(n) = left.pop() {
         if let Some(r) = frame(page(vm), n).and_then(|f| f.realm) {
@@ -1176,6 +1178,8 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
         crate::ui::carry_touch(page(vm), old_doc, doc);
     }
     let above = all_above(vm, n, &origin, wish);
+    let is_same_site = frame(page(vm), n)?.origin == origin;
+    sizing::turned(vm, n, is_same_site);
     let f = frames(vm).of.get_mut(&n)?;
     (f.doc, f.origin, f.scripting, f.rules) = (doc, origin, scripting, rules);
     (f.referrer, f.above) = (Some(referrer), above);
@@ -1355,7 +1359,8 @@ fn tell(vm: &mut Vm, n: NodeId) {
     if !std::mem::take(&mut f.quiet) {
         return;
     }
-    let turn = f.turn;
+    let (turn, doc) = (f.turn, f.doc);
+    sizing::ready(vm, doc);
     in_realm_of(vm, n, |vm| {
         let node = wrap(vm, n);
         let job = vm.new_array(vec![node, Value::from_u32(turn)]);

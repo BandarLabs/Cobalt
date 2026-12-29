@@ -1224,6 +1224,17 @@ pub fn refuses_text(vm: &mut Vm, sink: &str, text: &Text) -> bool {
     }
     refused
 }
+/// Whether a list as in a policy names the origin of a page. `own` is what
+/// `'self'` stands for in it.
+pub fn is_listed(list: &str, own: &str, whom: &str) -> bool {
+    let list: Vec<Source> = list.split_ascii_whitespace().filter_map(source).collect();
+    let p = Policy {
+        own: Url::parse(own, None),
+        ..Policy::default()
+    };
+    list.contains(&Source::Any)
+        || Url::parse(whom, None).is_some_and(|whom| p.names(&list, &whom, true))
+}
 /// What the page at an address says about who may show it in a frame, if it
 /// says anything. `around` are the addresses of the pages around it.
 pub fn may_be_framed(url: &str, head: &crate::net::Head, around: &[String]) -> Option<bool> {
