@@ -22,6 +22,24 @@ use std::io::{BufRead, IsTerminal, Write};
 
 use serde_json::{json, Value};
 
+/// A non-interactive child whose output is captured or redirected by the caller.
+/// A desktop companion has no console on Windows; without this flag every
+/// console-subsystem helper can create a visible window. Do not use this for
+/// commands that hand their terminal to the person running kobo.
+#[must_use]
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let command = std::process::Command::new(program);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt as _;
+        let mut command = command;
+        // CREATE_NO_WINDOW: retain the pipes, but do not allocate a console.
+        command.creation_flags(0x0800_0000);
+        command
+    };
+    command
+}
+
 /// Version of the machine-output object [`Console::print_json`] prints.
 ///
 /// Bumped only when the envelope's own fields change; what each command puts
@@ -336,6 +354,26 @@ pub fn choose_numbered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn background_child_has_no_console_and_retains_stdout() {
+        let output = background_command("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                r#"Add-Type -Name ConsoleProbe -Namespace CobaltTest -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();'; if ([CobaltTest.ConsoleProbe]::GetConsoleWindow() -ne [IntPtr]::Zero) { exit 1 }; [Console]::WriteLine("captured")"#,
+            ])
+            .output()
+            .expect("start background child");
+        assert!(
+            output.status.success(),
+            "background helper failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "captured");
+    }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |name| {

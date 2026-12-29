@@ -721,7 +721,7 @@ fn mint_planned(
         .collect();
     let leaf = config()?.join("cert.pem");
     let leaf_before = fs::read(&leaf).ok();
-    let output = Command::new(helper)
+    let output = crate::console::background_command(helper)
         .arg("init")
         .args(super::host_flags(&extra))
         .stdin(Stdio::null())
@@ -1325,7 +1325,7 @@ fn setup(arguments: &[String]) -> Result<(), String> {
         [name] => name.clone(),
         _ => return Err(USAGE.to_owned()),
     };
-    let output = Command::new(&helper)
+    let output = crate::console::background_command(&helper)
         .arg("setup")
         .arg(&agent)
         .output()
@@ -1538,7 +1538,7 @@ fn halt(pid: u32) -> Result<(), String> {
 fn stop_command(pid: u32) -> Command {
     #[cfg(windows)]
     {
-        let mut command = Command::new("taskkill");
+        let mut command = crate::console::background_command("taskkill");
         command
             .args(["/F", "/PID", &pid.to_string()])
             .stdout(Stdio::null());
