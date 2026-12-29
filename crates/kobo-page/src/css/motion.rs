@@ -704,6 +704,13 @@ fn leave_with(vm: &mut Vm, top: NodeId) {
         }
     }
 }
+/// The page has been shown as it is, so nothing in it is new any more. It is
+/// taken as shown before it hears that it is loaded.
+pub fn shown(vm: &mut Vm) {
+    if page(vm).part_ref::<Motions>().is_some() {
+        motions(vm).fresh.clear();
+    }
+}
 /// Keeps whether a box was ticked before it is another way.
 pub fn ticked(p: &mut Page, n: NodeId, was: bool) {
     let is_there = p.dom.node(n).connected;
@@ -1728,6 +1735,17 @@ mod tests {
              |1px-9px|ease-in|true|00-11|10|::before|true|running|over|2"
         );
     }
+    #[test]
+    fn what_was_there_when_the_page_was_loaded_is_not_new() {
+        let mut p = page(
+            "<style>p { transition: opacity 1s }</style><p id=a>x</p><script>var log = [];
+             a.addEventListener('transitionrun', () => log.push('run'));
+             addEventListener('load', () => a.style.opacity = 0)</script>",
+        );
+        p.run(Duration::from_millis(100));
+        assert_eq!(said(&mut p, "log.join()"), "run");
+    }
+
     #[test]
     fn what_leaves_the_page_moves_no_longer_and_what_is_new_does_not_yet() {
         let mut p = page(
