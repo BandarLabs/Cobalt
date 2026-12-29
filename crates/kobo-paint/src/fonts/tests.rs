@@ -761,3 +761,10 @@ fn signs_that_no_family_has_take_the_room_they_have_elsewhere() {
     // Where all letters are equally wide, so are signs.
     assert_eq!(of("menlo", "↩").0, of("menlo", "a").0);
 }
+#[test]
+fn a_font_of_the_page_stands_for_a_kind_of_fonts_only_in_quotes() {
+    let b = FontBook::new();
+    b.set_rules(vec![rule("serif", url("a"))]);
+    assert_eq!(b.rules_for(&font("serif", 18.0), "a"), [0; 0]);
+    assert_eq!(b.rules_for(&font("\"Serif\"", 18.0), "a"), [0]);
+}

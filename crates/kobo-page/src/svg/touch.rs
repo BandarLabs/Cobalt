@@ -17,6 +17,15 @@ const SMALL: usize = 2_000;
 const DEEP: u8 = 8;
 
 type P = (f64, f64);
+/// How much may still be looked at.
+struct Left<'a> {
+    /// How many times something may be shown within something shown.
+    deep: u8,
+    parts: &'a mut usize,
+    /// Only the shapes matter, as they cut something else out, and not whether
+    /// they can be touched.
+    is_cutting: bool,
+}
 
 /// The point as it is before a matrix moves it.
 fn back(m: &M, at: P) -> Option<P> {
@@ -41,9 +50,17 @@ pub fn at(vm: &mut Vm, svg: NodeId, at: P) -> Vec<NodeId> {
         let Some((tag, at)) = enter(vm, n, at) else {
             continue;
         };
+        if is_cut_off(vm, n, at, &mut left) {
+            continue;
+        }
+        let limits = Left {
+            deep: DEEP,
+            parts: &mut left,
+            is_cutting: false,
+        };
         if matches!(&*tag, "svg" | "g" | "a" | "switch") {
             work.extend(children(vm, n, at));
-        } else if is_on(vm, n, &tag, at, (DEEP, &mut left)) {
+        } else if is_on(vm, n, &tag, at, limits) {
             out.push(n);
         }
     }
@@ -93,11 +110,50 @@ fn enter(vm: &mut Vm, n: NodeId, at: P) -> Option<(String, P)> {
     };
     Some((tag, at))
 }
+/// Whether `clip-path` leaves nothing of a part at a point. A path that is not
+/// there cuts nothing off.
+fn is_cut_off(vm: &mut Vm, n: NodeId, at: P, left: &mut usize) -> bool {
+    let says = cascade::named(vm, (n, 0), "clip-path");
+    let Some((_, id)) = says.strip_prefix("url(").and_then(|t| t.split_once('#')) else {
+        return false;
+    };
+    let id = id.trim_end_matches([')', '"']);
+    let dom = &page(vm).dom;
+    let path = dom.by_id(dom.root(n), &id.into());
+    let Some(path) = path.filter(|&p| is(dom, p, "clipPath")) else {
+        return false;
+    };
+    let is_share = written(dom, path, "clipPathUnits").as_deref() == Some("objectBoundingBox");
+    let m = written(dom, path, "transform").map(|t| transform(&t));
+    let at = match is_share {
+        true => shape::bounds(vm, n).map(|r| ((at.0 - r.x) / r.width, (at.1 - r.y) / r.height)),
+        false => Some(at),
+    };
+    let at = at.and_then(|at| m.map_or(Some(at), |m| back(&m, at)));
+    let Some(at) = at else { return true };
+    let shapes = children(vm, path, at);
+    !shapes.into_iter().any(|(c, at)| {
+        *left = left.saturating_sub(1);
+        let Some((tag, at)) = enter(vm, c, at).filter(|_| *left > 0) else {
+            return false;
+        };
+        let limits = Left {
+            deep: DEEP,
+            parts: &mut *left,
+            is_cutting: true,
+        };
+        is_on(vm, c, &tag, at, limits)
+    })
+}
 /// Whether a point is on a part that has nothing in it, as far as
 /// `pointer-events` lets it be touched there.
-fn is_on(vm: &mut Vm, n: NodeId, tag: &str, at: P, limits: (u8, &mut usize)) -> bool {
+fn is_on(vm: &mut Vm, n: NodeId, tag: &str, at: P, limits: Left) -> bool {
+    if limits.is_cutting && tag != "use" && !is_box(tag) {
+        return shape::outline(vm, n).holds(at.0, at.1);
+    }
     let word = cascade::named(vm, (n, 0), "pointer-events");
     let (seen, painted) = match &*word {
+        _ if limits.is_cutting => (true, false),
         "none" => return false,
         "all" | "fill" | "stroke" | "bounding-box" => (false, false),
         "painted" => (false, true),
@@ -107,7 +163,7 @@ fn is_on(vm: &mut Vm, n: NodeId, tag: &str, at: P, limits: (u8, &mut usize)) -> 
     if seen && &*cascade::named(vm, (n, 0), "visibility") != "visible" {
         return false;
     }
-    let is_boxed = matches!(tag, "text" | "image" | "foreignObject") || &*word == "bounding-box";
+    let is_boxed = is_box(tag) || (&*word == "bounding-box" && !limits.is_cutting);
     if is_boxed {
         return shape::bounds(vm, n).is_some_and(|r| {
             (r.x..r.x + r.width).contains(&at.0) && (r.y..r.y + r.height).contains(&at.1)
@@ -130,9 +186,14 @@ fn is_on(vm: &mut Vm, n: NodeId, tag: &str, at: P, limits: (u8, &mut usize)) -> 
     let wide = shape::number(&wide).map_or(1.0, |w| w.0);
     line.distance(at.0, at.1) <= wide / 2.0
 }
+/// Whether a part counts as its whole box.
+fn is_box(tag: &str) -> bool {
+    matches!(tag, "text" | "image" | "foreignObject")
+}
 /// Whether a point is on what a `use` shows.
-fn is_on_shown(vm: &mut Vm, n: NodeId, at: P, (deep, left): (u8, &mut usize)) -> bool {
-    let Some(deep) = deep.checked_sub(1) else {
+fn is_on_shown(vm: &mut Vm, n: NodeId, at: P, limits: Left) -> bool {
+    let (left, is_cutting) = (limits.parts, limits.is_cutting);
+    let Some(deep) = limits.deep.checked_sub(1) else {
         return false;
     };
     let dom = &page(vm).dom;
@@ -165,7 +226,14 @@ fn is_on_shown(vm: &mut Vm, n: NodeId, at: P, (deep, left): (u8, &mut usize)) ->
         };
         if matches!(&*tag, "svg" | "g" | "a" | "switch") {
             work.extend(children(vm, n, at));
-        } else if is_on(vm, n, &tag, at, (deep, &mut *left)) {
+            continue;
+        }
+        let limits = Left {
+            deep,
+            parts: &mut *left,
+            is_cutting,
+        };
+        if is_on(vm, n, &tag, at, limits) {
             return true;
         }
     }

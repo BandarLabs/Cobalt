@@ -2272,7 +2272,9 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         Some(Some(t)) => color::parse_with(&t, &env)
             .and_then(|c| c.resolve(&around))
             .unwrap_or(around.current),
-        Some(None) => BLACK,
+        Some(None) => color::parse(props::long(props::id("color")).initial)
+            .and_then(|c| c.resolve(&around))
+            .unwrap_or(BLACK),
         None => around.current,
     };
     Base {

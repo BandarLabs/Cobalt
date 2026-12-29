@@ -12,7 +12,7 @@ use crate::css::cascade;
 use crate::css::decl::Block;
 use crate::error::{dom_error, exception};
 use crate::event::{dispatch, trusted, Target, EVENT_TARGET, FONT_LOAD_EVENT, QUIET};
-use crate::fetch::load::{self, Ask, News};
+use crate::fetch::load::{self, Ask, Credentials, News};
 use crate::handler;
 use crate::idl::{construct, illegal_this, need, new_object, op, ro, rw, Interface, INTERFACE};
 use crate::net::Rank;
@@ -243,6 +243,8 @@ struct File {
     url: Rc<str>,
     data: Vec<u8>,
     good: bool,
+    /// What the file has to add up to, if its address says so.
+    integrity: String,
 }
 /// A promise of `document.fonts.load()`, and the faces it is for.
 struct Wait {
@@ -432,15 +434,31 @@ pub fn fetch(vm: &mut Vm) {
     }
 }
 fn fetch_one(vm: &mut Vm, book: &FontBook, url: Rc<str>) {
-    let Some(address) = Url::parse(&url, None) else {
+    let mut hows = url.split(read::HOW);
+    let Some(address) = hows.next().and_then(|u| Url::parse(u, None)) else {
         book.arrived(&url, None);
         return;
     };
+    let mut ask = Ask::get(address);
+    let mut integrity = String::new();
+    for how in hows {
+        match how.split_once('=') {
+            Some(("cross-origin", "use-credentials")) => ask.credentials = Credentials::Include,
+            Some(("referrer-policy", says)) => {
+                ask.policy = crate::reflect::REFERRER
+                    .say(Some(&says.into()))
+                    .unwrap_or("");
+            }
+            Some(("integrity", says)) => integrity = says.into(),
+            _ => {}
+        }
+    }
     let k = known(vm);
     k.files.push(Some(File {
         url,
         data: Vec::new(),
         good: false,
+        integrity,
     }));
     k.running += 1;
     let at = Value::from_usize(k.files.len() - 1);
@@ -454,7 +472,6 @@ fn fetch_one(vm: &mut Vm, book: &FontBook, url: Rc<str>) {
         task::queue(vm, |vm, _| tell_all(vm, "loading", Vec::new()), Value::NULL);
     }
     crate::reader::hold_load(vm, true);
-    let mut ask = Ask::get(address);
     ask.rank = Rank::Font;
     ask.initiator = "css";
     load::start(vm, ask, hear, at);
@@ -479,7 +496,11 @@ fn hear(vm: &mut Vm, at: Value, news: News) -> Res<()> {
             }
             return Ok(());
         }
-        News::Done => file.good,
+        News::Done => {
+            file.good
+                && (file.integrity.is_empty()
+                    || crate::fetch::sha::matches(&file.data, &file.integrity))
+        }
         News::Failed(_) | News::Stopped => false,
     };
     let file = known(vm).files[at].take().expect("just seen");

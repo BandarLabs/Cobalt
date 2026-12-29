@@ -658,17 +658,34 @@ pub fn frames(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<Rule>> {
         let host = host_of(vm, tree);
         next = host.map(|h| page(vm).dom.root(h));
     }
-    // A tree that shows it in a slot may say how it moves.
-    let dom = &page(vm).dom;
-    let mut slot = dom.assigned_slot(n);
-    while let Some(s) = slot {
-        trees.push(dom.root(s));
-        slot = dom.assigned_slot(s);
-    }
-    trees.into_iter().find_map(|tree| {
+    let of = |vm: &mut Vm, tree: NodeId| {
         let runs = rules_of(vm, tree);
         index::ruling(&runs, |r| r.frames.get(name))
-    })
+    };
+    if let Some(f) = trees.into_iter().find_map(|tree| of(vm, tree)) {
+        return Some(f);
+    }
+    // A tree that shows it in a slot may say how it moves, and then has the
+    // keyframes too.
+    let mut at = n;
+    for depth in 1..32 {
+        at = page(vm).dom.assigned_slot(at)?;
+        let tree = page(vm).dom.root(at);
+        let host = host_of(vm, tree);
+        let mut said = Found::default();
+        for ix in rules_of(vm, tree)
+            .iter()
+            .filter(|ix| !ix.slotted.is_empty())
+        {
+            collect(vm, ix, n, host, -depth, true, &mut said);
+        }
+        let moves = |d: &decl::Decl| &*d.name.text() == "animation-name";
+        let mut hits = said.all.iter().chain(&said.late);
+        if hits.any(|h| h.1.source.with(|b| b.list.iter().any(moves))) {
+            return of(vm, tree);
+        }
+    }
+    None
 }
 /// The function of a name for an element: that of its own tree or else of one
 /// around it. The one in the layer that counts most does, and there the last.

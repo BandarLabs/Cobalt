@@ -1947,7 +1947,7 @@ impl Holds {
             Holds::Properties | Holds::OldProperties => true,
             Holds::Keyframe => {
                 let own = ["animation-timing-function", "animation-composition"];
-                !name.starts_with("animation") || own.contains(&&*name)
+                !name.starts_with("animation") || own.contains(&name)
             }
             Holds::Page => [
                 "margin",

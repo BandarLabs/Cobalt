@@ -342,7 +342,7 @@ impl Num {
             |all: &[Calc]| -> Option<Vec<Num>> { all.iter().map(|c| Num::of(c, false)).collect() };
         Some(match c {
             Calc::Num(n, u) => {
-                let n = Num::Unit(*n, if *u == "" { "number" } else { unit_of(u)? });
+                let n = Num::Unit(*n, if u.is_empty() { "number" } else { unit_of(u)? });
                 match top {
                     true => Num::Math(Op::Sum, vec![n]),
                     false => n,

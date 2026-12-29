@@ -790,3 +790,27 @@ fn rules_as_deep_in_each_other_as_they_may_be_need_less_than_a_megabyte() {
     let done = thread.spawn(run).expect("it starts").join();
     done.expect("it ends");
 }
+#[test]
+fn an_element_does_not_move_by_keyframes_that_only_the_tree_of_its_slot_knows() {
+    let look = "const r = t.attachShadow({mode: 'open'});
+        r.innerHTML = '<style>@keyframes in { from, to { opacity: 0.5 } }</style><slot></slot>';
+        t.firstChild.getAnimations().length + getComputedStyle(t.firstChild).opacity";
+    let page = "<style>i { animation: in 9s }</style><p id=t><i></i></p>";
+    all_say(page, &[(look, "01")]);
+}
+#[test]
+fn the_first_color_of_a_dark_page_is_light() {
+    let page = "<style>#t { color-scheme: dark; color: initial }</style><p id=t></p>";
+    all_say(page, &[("cs.color", "rgb(255, 255, 255)")]);
+}
+#[test]
+fn what_is_cut_off_a_drawing_is_not_there_to_be_touched() {
+    let page = "<style>body { margin: 0 }</style><svg width=100 height=100>
+        <clipPath id=round><circle cx=50 cy=50 r=50 pointer-events=none /></clipPath>
+        <clipPath id=left clipPathUnits=objectBoundingBox><rect width=.5 height=1 /></clipPath>
+        <rect id=t width=100 height=50 clip-path='url(#round)' />
+        <rect id=u y=50 width=100 height=50 clip-path='url(#left)' /></svg>";
+    let look = "[[5, 5], [50, 30], [20, 80], [80, 80]]
+        .map(at => document.elementFromPoint(...at).id || 'none').join()";
+    all_say(page, &[(look, "none,t,u,none")]);
+}
