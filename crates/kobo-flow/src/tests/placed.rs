@@ -58,10 +58,12 @@ fn sides_that_leave_less_than_nothing_leave_the_place_where_things_begin() {
 fn a_box_with_a_shape_fills_the_side_it_is_told_to_fill() {
     use AlignItems as A;
     for (justify, align, want) in [
-        (A::Start, A::Stretch, [30.0, 30.0]),
-        (A::Stretch, A::Start, [50.0, 50.0]),
-        (A::Stretch, A::Stretch, [50.0, 30.0]),
-        (A::Start, A::Start, [0.0, 0.0]),
+        (A::Start, A::Stretch, [5.0, 30.0, 30.0]),
+        // It is higher than all there is, so it begins where that does and not
+        // where the room between its sides begins.
+        (A::Stretch, A::Start, [0.0, 50.0, 50.0]),
+        (A::Stretch, A::Stretch, [5.0, 50.0, 30.0]),
+        (A::Start, A::Start, [5.0, 0.0, 0.0]),
     ] {
         let mut p = Page::new(block());
         let outer = p.add(p.root, holds(sized(60.0, 40.0)));
@@ -71,7 +73,7 @@ fn a_box_with_a_shape_fills_the_side_it_is_told_to_fill() {
             ..block()
         };
         let a = p.add(outer, placed(stands(justify, align), style));
-        assert_eq!(p.at(a), [5.0, 5.0, want[0], want[1]], "{justify:?}");
+        assert_eq!(p.at(a), [5.0, want[0], want[1], want[2]], "{justify:?}");
     }
 }
 #[test]
