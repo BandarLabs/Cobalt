@@ -723,16 +723,29 @@ impl Flow {
         let m = run.mode.sides(e.margin);
         let look = self.node(id).look.clone();
         let is_table = look.display.is_table();
-        let is_auto = look.size[axis].is_auto() && !matches!(self.node(id).kind, Kind::Replaced(_));
         let [size, start] = along;
+        let fills = |l: Len| l == Len::Stretch;
+        // One whose limit is all the room has that beside the floats as well.
+        let all = run.line - m.along() + 0.01;
+        let by_limit = fills(look.max[axis]) || (fills(look.min[axis]) && size <= all);
+        // One with a shape is as long as its height says.
+        let base = self.base_for(run, id);
+        let has_shape = look.ratio.is_some() && self.named_own(id, 1 - axis, base, e).is_some();
+        let is_auto = (look.size[axis].is_auto() || fills(look.size[axis]) || by_limit)
+            && !matches!(self.node(id).kind, Kind::Replaced(_))
+            && (by_limit || !has_shape);
         loop {
             let (from, to) = run.free(y, high.max(0.01));
             if from <= 0.0 && to >= run.line {
                 return [y, size, start];
             }
             // Its margins may lie under the floats, the box itself may not.
-            let begins = from.max(m.start.max(0.0));
-            let ends = to.min(run.line - m.end.max(0.0));
+            let begins = match from > 0.0 {
+                true => from.max(m.start),
+                false => m.start,
+            };
+            let end = run.line - m.end;
+            let ends = if to < run.line { to.min(end) } else { end };
             let room = ends - begins;
             // A word that is too long does not send it down: it reaches out of
             // the box, or is cut off by it.
@@ -744,13 +757,14 @@ impl Flow {
                     let least = least.min(limit).max(floor).max(least);
                     (least, most.min(limit).max(least))
                 }
+                true if fills(look.min[axis]) => (e.inner_along(axis).min(size), size),
                 true => (self.bounds(id, axis, Some(run.line), e).0.min(size), size),
                 false => (size, size),
             };
             let fits = match is_auto {
                 true => need <= room + 0.01,
                 false => {
-                    let is_free = to >= run.line || begins + size <= to + 0.01;
+                    let is_free = to >= run.line || begins.max(from) + size <= to + 0.01;
                     size <= to - from + 0.01 && is_free
                 }
             };
@@ -763,7 +777,7 @@ impl Flow {
                 false => size,
             };
             let mut start = start.max(begins);
-            if start + size > to {
+            if to < run.line && start + size > to {
                 start = (to - size).max(from);
             }
             return [y, size, start];
