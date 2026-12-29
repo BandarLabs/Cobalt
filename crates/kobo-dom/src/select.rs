@@ -827,8 +827,19 @@ impl<'a, 'b> Parser<'a, 'b> {
                         }
                     }
                     // A highlight is no box, so nobody can point at it.
-                    let is_highlight =
-                        |p: &Part| matches!(p, Part::Element(e) if &*e.name == "highlight");
+                    let is_highlight = |p: &Part| {
+                        let Part::Element(e) = p else {
+                            return false;
+                        };
+                        matches!(
+                            &*e.name,
+                            "highlight"
+                                | "selection"
+                                | "target-text"
+                                | "spelling-error"
+                                | "grammar-error"
+                        )
+                    };
                     if parts.last().is_some_and(is_highlight) {
                         return Err(Invalid);
                     }
@@ -1964,8 +1975,7 @@ impl<'a> Matcher<'a> {
         self.run(&s.parts, n)
     }
     /// The element further out, stepping from a shadow tree to its host when
-    /// the rule was written in there. A fragment that is asked itself counts,
-    /// so that `:scope > a` finds its children.
+    /// the rule was written in there.
     fn up(&self, n: NodeId) -> Option<NodeId> {
         // Nothing outside the host is to be seen from within its tree.
         if self.host == Some(n) {
@@ -1980,8 +1990,7 @@ impl<'a> Matcher<'a> {
                 return Some(h);
             }
         }
-        let asked = matches!(self.dom.node(p).data, Data::Fragment(_)) && self.scope == Some(p);
-        asked.then_some(p)
+        None
     }
     fn before(&self, n: NodeId) -> Option<NodeId> {
         if self.host == Some(n) {
@@ -2123,14 +2132,7 @@ impl<'a> Matcher<'a> {
         if self.host == Some(n) {
             return self.host_compound(parts, n) == Host::Yes;
         }
-        if !self.dom.is_element(n) {
-            // The fragment itself, which is nothing but the scope.
-            return parts
-                .iter()
-                .all(|p| matches!(p, Part::Scope | Part::Anchor))
-                && !parts.is_empty();
-        }
-        parts.iter().all(|p| self.part(p, n))
+        self.dom.is_element(n) && parts.iter().all(|p| self.part(p, n))
     }
     fn host_compound(&self, parts: &[Part], n: NodeId) -> Host {
         let mut out = Host::Never;
