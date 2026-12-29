@@ -2833,7 +2833,15 @@ impl Books {
                 }
             })
         } else {
-            kobo_doc::read(document.kind.filename(), bytes)
+            // Markdown dialects share a shelf badge, but need the actual suffix.
+            let name = if document.kind == Kind::Markdown
+                && kobo_doc::sniff(&document.id, &[]) == kobo_doc::Format::Markdown
+            {
+                &document.id
+            } else {
+                document.kind.filename()
+            };
+            kobo_doc::read(name, bytes)
         };
         if let Ok(parsed) = parsed {
             let title = parsed

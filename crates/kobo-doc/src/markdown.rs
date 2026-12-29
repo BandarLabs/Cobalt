@@ -22,11 +22,14 @@
 //! rows to the reader. Keep the source text and the runs in lockstep so a
 //! saved selection still addresses the same bytes after a page turn.
 
+mod raw;
+
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::{Block, Builder, Document, InlineSpan, InlineStyle, RichBlock};
 
-/// Reads a Markdown document.
+/// Reads extended Markdown, including GitHub tables, tasks and raw HTML rules.
+/// Use [`parse_commonmark`] for documents that request the core grammar.
 #[must_use]
 pub fn parse(source: &str) -> Document {
     let mut options = Options::empty();
@@ -58,7 +61,17 @@ pub fn parse(source: &str) -> Document {
         options.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
     }
 
-    let mut state = State::new();
+    read_events(source, options, raw::Dialect::Extended)
+}
+
+/// Reads `CommonMark` without the extensions used for ordinary Markdown files.
+#[must_use]
+pub fn parse_commonmark(source: &str) -> Document {
+    read_events(source, Options::empty(), raw::Dialect::CommonMark)
+}
+
+fn read_events(source: &str, options: Options, dialect: raw::Dialect) -> Document {
+    let mut state = State::new(dialect);
     for event in Parser::new_ext(source, options) {
         state.take(event);
     }
@@ -91,6 +104,7 @@ struct State {
     spans: Vec<InlineSpan>,
     strike: usize,
     html: String,
+    dialect: raw::Dialect,
     language: Option<String>,
     alignments: Vec<pulldown_cmark::Alignment>,
     styles: Vec<RichBlock>,
@@ -129,7 +143,7 @@ struct State {
 }
 
 impl State {
-    fn new() -> Self {
+    fn new(dialect: raw::Dialect) -> Self {
         Self {
             builder: Builder::keeping_line_breaks(),
             formulae: std::collections::BTreeMap::new(),
@@ -137,6 +151,7 @@ impl State {
             link: None,
             strike: 0,
             html: String::new(),
+            dialect,
             language: None,
             alignments: Vec::new(),
             styles: Vec::new(),
@@ -244,6 +259,7 @@ impl State {
                 self.write("\u{2028}");
             }
             Event::Html(raw) => self.html.push_str(&raw),
+            Event::InlineHtml(raw) if self.dialect.literal_inline(&raw) => self.write(&raw),
             Event::InlineHtml(raw) => match raw.to_ascii_lowercase().as_str() {
                 "<b>" | "<strong>" => self.strong += 1,
                 "</b>" | "</strong>" => self.strong = self.strong.saturating_sub(1),
@@ -383,6 +399,16 @@ impl State {
     }
 
     fn end(&mut self, tag: TagEnd) {
+        // Markdown closes its own emphasis. An unmatched inline HTML tag
+        // must not restyle subsequent paragraphs, list items or table cells.
+        if matches!(
+            tag,
+            TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell
+        ) {
+            self.strong = 0;
+            self.emphasis = 0;
+            self.strike = 0;
+        }
         match tag {
             TagEnd::BlockQuote(_) => {
                 self.flush();
@@ -622,8 +648,9 @@ impl State {
     // Parse the entire fragment together so that invisible elements can
     // span lines. Only import local text, links and structure.
     fn flush_html(&mut self) {
+        let html = std::mem::take(&mut self.html);
         let mut fragment = crate::html::parse_within(
-            &std::mem::take(&mut self.html),
+            &self.dialect.fragment(&html),
             "",
             crate::html::Allowance { pictures: 0 },
         );

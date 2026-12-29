@@ -77,6 +77,7 @@ pub fn sniff(name: &str, bytes: &[u8]) -> Format {
         (".epub", Format::Epub),
         (".md", Format::Markdown),
         (".markdown", Format::Markdown),
+        (".commonmark", Format::Markdown),
         (".htm", Format::Html),
         (".html", Format::Html),
         (".xhtml", Format::Html),
@@ -113,7 +114,18 @@ pub fn sniff(name: &str, bytes: &[u8]) -> Format {
 pub fn read(name: &str, bytes: &[u8]) -> Result<Document, epub::Fault> {
     match sniff(name, bytes) {
         Format::Epub => epub::parse(bytes),
-        Format::Markdown => Ok(markdown::parse(&String::from_utf8_lossy(bytes))),
+        Format::Markdown => {
+            let source = String::from_utf8_lossy(bytes);
+            let name = name.split(['?', '#']).next().unwrap_or(name);
+            if name
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("commonmark"))
+            {
+                Ok(markdown::parse_commonmark(&source))
+            } else {
+                Ok(markdown::parse(&source))
+            }
+        }
         Format::Html => Ok(html::parse(&String::from_utf8_lossy(bytes))),
         Format::Text => Ok(text::parse(&String::from_utf8_lossy(bytes))),
     }
