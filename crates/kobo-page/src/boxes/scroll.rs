@@ -350,7 +350,13 @@ pub fn room_of(p: &Page, pane: Pane) -> [f64; 2] {
 pub fn into_view(vm: &mut Vm, n: NodeId, [along, across]: [Rest; 2], only_nearest: bool) {
     layout::refresh_for_script(vm);
     let p = page(vm);
-    let Some(b) = p.part_ref::<Boxes>().filter(|b| b.has_box(n)) else {
+    let Some(b) = p.part_ref::<Boxes>() else {
+        return;
+    };
+    let Some(holder) = std::iter::once(n)
+        .chain(p.dom.ancestors(n))
+        .find(|&a| b.has_box(a))
+    else {
         return;
     };
     let vertical = b.dress(n).is_some_and(|d| d.look.mode.vertical);
@@ -368,11 +374,7 @@ pub fn into_view(vm: &mut Vm, n: NodeId, [along, across]: [Rest; 2], only_neares
     let around = SIDES.map(|s| length(vm, n, &format!("scroll-margin-{s}"), 0.0));
     // From the inside out, since each moves what is in it: also out of the
     // frame that the page is in, if both come from the same place.
-    let mut at = n;
-    let p = page(vm);
-    let Some(mut r) = p.part_ref::<Boxes>().and_then(|b| b.border(p, n)) else {
-        return;
-    };
+    let (mut at, mut r) = (holder, r);
     loop {
         for pane in panes_around(page(vm), at) {
             match bring_in(vm, r, pane, [x, y], around) {
@@ -381,6 +383,10 @@ pub fn into_view(vm: &mut Vm, n: NodeId, [along, across]: [Rest; 2], only_neares
             }
         }
         let p = page(vm);
+    // What is in a drawing has its place there, and the drawing a box.
+    let Some(r) = crate::geometry::box_of(vm, n) else {
+        return;
+    };
         let doc = p.dom.node(at).doc;
         let frame = crate::frame::around(p, doc);
         match frame.filter(|&f| crate::frame::document_of(p, f) == Some(doc)) {
