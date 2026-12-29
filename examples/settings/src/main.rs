@@ -2870,7 +2870,12 @@ impl Settings {
             screen = match part {
                 AboutPart::Facts(title, facts) => screen.section(*title).facts(facts.clone()),
                 AboutPart::Text(title, text) => screen.section(*title).text(*text),
-                AboutPart::Live(on) => screen.toggle(LIVE, "Live tools", "Mac keyboard, display and MIDI. Reconnect USB.", *on),
+                AboutPart::Live(on) => screen.toggle(
+                    LIVE,
+                    "Live tools",
+                    "Mac keyboard, display and MIDI. Reconnect USB.",
+                    *on,
+                ),
                 AboutPart::PreviewWelcome => {
                     screen.outlined_button(PREVIEW_WELCOME, "Preview onboarding")
                 }
