@@ -87,10 +87,6 @@ impl Tap {
         }
         let feed = self.feed.borrow();
         let count = feed.channels.len().max(1);
-        // Whoever is far behind was not there for a while.
-        if feed.written - self.at > LONG as u64 / 2 {
-            self.at = feed.written - at.frames.min(LONG / 4) as u64;
-        }
         if count != self.channels {
             self.stream = Stream::new(feed.rate, at.rate, count);
             self.channels = count;
@@ -98,7 +94,12 @@ impl Tap {
         let is_same = feed.rate == at.rate;
         let need = (at.frames as f64 * feed.rate / at.rate).ceil() as u64 + 1;
         let need = if is_same { at.frames as u64 } else { need };
-        if feed.written - self.at < need {
+        // Whoever is far behind was not there for a while.
+        let far = need.max(LONG as u64 / 2).min(LONG as u64);
+        if feed.written.saturating_sub(self.at) > far {
+            self.at = feed.written - need.min(far);
+        }
+        if feed.written.saturating_sub(self.at) < need {
             self.waited += 1;
             if self.waited > PATIENCE {
                 // The little that is left of it would keep it awake.

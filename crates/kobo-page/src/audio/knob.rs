@@ -200,7 +200,7 @@ fn set_curve(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Err(vm.range_error("The curve takes no time."));
     }
     let curve = What::Curve {
-        points: points.into(),
+        points,
         long,
         held: None,
     };
