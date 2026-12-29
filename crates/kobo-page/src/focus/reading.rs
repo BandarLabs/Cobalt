@@ -81,7 +81,7 @@ pub fn flows(vm: &mut Vm) -> Flows {
     out
 }
 /// The elements that are right in another as they are shown.
-fn shown_in(p: &Page, n: NodeId) -> Vec<NodeId> {
+pub(super) fn shown_in(p: &Page, n: NodeId) -> Vec<NodeId> {
     if p.dom.is_slot(n) {
         let taken = p.dom.flattened_nodes(n);
         let taken: Vec<_> = taken.into_iter().filter(|&c| p.dom.is_element(c)).collect();

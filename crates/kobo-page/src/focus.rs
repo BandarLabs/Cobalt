@@ -1,5 +1,6 @@
 //! Which element the keyboard talks to, and how that moves.
 
+pub mod group;
 pub mod reading;
 pub mod windows;
 
@@ -565,6 +566,7 @@ fn change(
     f.from = Some(to);
     f.visible = visible;
     f.pressed = false;
+    group::remember(page(vm), to);
     crate::ui::entering(vm, to)?;
     tell(vm, to, "focus", old)?;
     if current(vm) {
@@ -738,6 +740,23 @@ fn is_group_stop(p: &mut Page, n: NodeId) -> bool {
     group.first() == Some(&n) || focused(p) == Some(n)
 }
 
+/// The popovers that are gone through right after the button that they were
+/// opened with, wherever they are, by that button.
+fn opened_by(p: &Page) -> HashMap<NodeId, NodeId> {
+    let mut opened = HashMap::new();
+    for n in crate::popover::top_layer(p) {
+        let by = crate::popover::source(p, n);
+        let is_there = |&b: &NodeId| {
+            is_focusable(p, b)
+                && tab_index(p, b).is_none_or(|i| i >= 0)
+                && !flat_ancestors(p, b).any(|a| a == n)
+        };
+        if let Some(by) = by.filter(is_there) {
+            opened.insert(by, n);
+        }
+    }
+    opened
+}
 /// Everything Tab stops at, in its order. A shadow tree and the contents of a
 /// slot are each gone through as a whole at the place of their owner. What
 /// Tab never reaches is left out, except `from` and the trees it is in, so
@@ -751,19 +770,7 @@ pub fn tab_order(p: &mut Page, from: Option<NodeId>, flows: &Flows) -> Vec<NodeI
         Stop(NodeId),
         Scope(NodeId),
     }
-    // A popover comes after the button that it was opened with, wherever it is.
-    let mut opened: HashMap<NodeId, NodeId> = HashMap::new();
-    for n in crate::popover::top_layer(p) {
-        let by = crate::popover::source(p, n);
-        let is_there = |&b: &NodeId| {
-            is_focusable(p, b)
-                && tab_index(p, b).is_none_or(|i| i >= 0)
-                && !flat_ancestors(p, b).any(|a| a == n)
-        };
-        if let Some(by) = by.filter(is_there) {
-            opened.insert(by, n);
-        }
-    }
+    let opened = opened_by(p);
     let elsewhere: HashSet<NodeId> = opened.values().copied().collect();
     let mut out = Vec::new();
     let mut work = vec![Work::Scope(p.doc())];
@@ -792,7 +799,8 @@ pub fn tab_order(p: &mut Page, from: Option<NodeId>, flows: &Flows) -> Vec<NodeI
             let is_slot = e.name.ns == ns!(html) && e.name.local == local_name!("slot");
             if e.shadow.is_some() || is_slot {
                 let i = own.unwrap_or(0);
-                if i >= 0 || around.contains(&n) {
+                // A group reaches into what Tab would go past.
+                if i >= 0 || around.contains(&n) || group::is_in_one(p, n) {
                     found.push((i, n, true));
                 }
                 continue;
@@ -842,7 +850,7 @@ pub fn tab_order(p: &mut Page, from: Option<NodeId>, flows: &Flows) -> Vec<NodeI
             }
         }
     }
-    out.retain(|&n| is_group_stop(p, n));
+    out.retain(|&n| from == Some(n) || is_group_stop(p, n));
     out
 }
 fn not_by_key(p: &Page, n: NodeId) -> i32 {
@@ -882,7 +890,7 @@ pub fn tab(vm: &mut Vm, back: bool) -> Res<bool> {
     loop {
         let next = vm.in_realm(r, |vm| {
             let flows = reading::flows(vm);
-            tab_stop(page(vm), from, back, &flows)
+            tab_stop(vm, from, back, &flows)
         });
         let p = page(vm);
         if let Some(n) = next {
@@ -930,9 +938,13 @@ pub fn go_on_from(p: &mut Page, n: NodeId) {
     p.part::<Focus>().from = Some(n);
 }
 /// Where Tab leads from an element, or from the start or end of the page.
-fn tab_stop(p: &mut Page, from: Option<NodeId>, back: bool, flows: &Flows) -> Option<NodeId> {
+fn tab_stop(vm: &mut Vm, from: Option<NodeId>, back: bool, flows: &Flows) -> Option<NodeId> {
+    let p = page(vm);
     let from = from.filter(|&n| p.dom.node(n).connected);
     let order = tab_order(p, from, flows);
+    let aside = opened_by(p).into_values().collect();
+    let order = group::gather(vm, from, order, &aside);
+    let p = page(vm);
     let here = from.and_then(|f| order.iter().position(|&n| n == f));
     match (here, from) {
         (Some(i), _) if back => i.checked_sub(1).map(|i| order[i]),

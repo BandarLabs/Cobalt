@@ -295,6 +295,7 @@ pub fn supported_tokens(tag: &str, attr: &LocalName) -> Option<&'static [&'stati
         ]),
         ("link" | "script" | "style", "blocking") => Some(&["render"]),
         ("iframe", "sandbox") => Some(&["allow-scripts", "allow-same-origin", "allow-forms"]),
+        (_, "focusgroup") => Some(&crate::focus::group::WORDS),
         _ => None,
     }
 }

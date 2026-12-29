@@ -1856,6 +1856,7 @@ pub fn install(vm: &mut Vm) {
     ] {
         let proto = crate::idl::install(vm, i);
         crate::idl::members(vm, proto, focus::ATTRS, focus::METHODS);
+        crate::idl::members(vm, proto, focus::group::ATTRS, &[]);
     }
     let html = crate::idl::install(vm, &crate::html::HTML_ELEMENT);
     crate::idl::members(vm, html, &[], &[CLICK]);

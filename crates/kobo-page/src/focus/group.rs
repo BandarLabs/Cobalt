@@ -567,27 +567,32 @@ impl Table {
             Ask::Step(axis, on) => (axis, on, false),
             Ask::End(last) => (0, last, true),
         };
-        let [lines, long] = match axis {
-            0 => [self.rows.len(), self.wide],
-            _ => [self.wide, self.rows.len()],
+        let lines = if axis == 0 {
+            self.rows.len()
+        } else {
+            self.wide
+        };
+        let long = |line: usize| match axis {
+            0 => self.rows.get(line).map_or(0, Vec::len),
+            _ => self.rows.len(),
         };
         // The row it begins in, or the column.
         let line = own.at[axis];
         let whole = |line: usize| match on {
-            true => (0..long).find_map(|i| self.item(axis, line, i)),
-            false => (0..long).rev().find_map(|i| self.item(axis, line, i)),
+            true => (0..long(line)).find_map(|i| self.item(axis, line, i)),
+            false => (0..long(line)).rev().find_map(|i| self.item(axis, line, i)),
         };
         if to_end {
             return match on {
-                true => (0..long).rev().find_map(|i| self.item(axis, line, i)),
-                false => (0..long).find_map(|i| self.item(axis, line, i)),
+                true => (0..long(line)).rev().find_map(|i| self.item(axis, line, i)),
+                false => (0..long(line)).find_map(|i| self.item(axis, line, i)),
             };
         }
         let first = own.at[1 - axis];
         let next = match on {
             true => {
                 let after = first + own.spans[1 - axis];
-                (after..long).find_map(|i| self.item(axis, line, i))
+                (after..long(line)).find_map(|i| self.item(axis, line, i))
             }
             false => (0..first).rev().find_map(|i| self.item(axis, line, i)),
         };
@@ -671,3 +676,202 @@ pub static ATTRS: &[Attr] = &[
         },
     ),
 ];
+
+#[cfg(test)]
+mod tests {
+    use crate::live::{LivePage, Options};
+    use crate::typing::{key_down, Key};
+    use std::rc::Rc;
+
+    fn page_of(html: &str) -> LivePage {
+        let options = Options {
+            width: 500,
+            height: 600,
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/page", options, net);
+        p.read(html);
+        p.end();
+        p.scene();
+        p
+    }
+    fn at(p: &mut LivePage) -> String {
+        let (Ok(v) | Err(v)) = p.eval("document.activeElement.id");
+        v
+    }
+    /// Where each key leads, one after the other, beginning at an element.
+    fn keys(p: &mut LivePage, from: &str, keys: &str) -> String {
+        let _ = p.eval(&format!("document.getElementById('{from}').focus()"));
+        let mut out = Vec::new();
+        for key in keys.split(' ') {
+            let key = match key {
+                "<" => "ArrowLeft",
+                ">" => "ArrowRight",
+                "^" => "ArrowUp",
+                "v" => "ArrowDown",
+                key => key,
+            };
+            if key == "Back" {
+                let _ = crate::focus::tab(&mut p.vm, true);
+            } else {
+                let _ = key_down(&mut p.vm, &Key::named(key), false);
+            }
+            out.push(at(p));
+        }
+        out.join(" ")
+    }
+    fn buttons(names: &str) -> String {
+        let one = |n: &str| format!("<button id={n}>{n}</button>");
+        names.split(' ').map(one).collect()
+    }
+
+    #[test]
+    fn the_arrow_keys_go_through_a_group_as_its_first_known_word_says() {
+        let of = |says: &str, from: &str, which: &str| {
+            let html = format!("<div focusgroup='{says}'>{}</div>", buttons("a b c"));
+            keys(&mut page_of(&html), from, which)
+        };
+        assert_eq!(of("toolbar", "a", "> > > < v"), "b c c b b");
+        assert_eq!(of("wrap toolbar", "c", "> <"), "a c");
+        assert_eq!(of("tablist", "c", "> < v"), "a c c");
+        assert_eq!(of("tablist nowrap block", "a", "^ v >"), "a b b");
+        assert_eq!(of("radiogroup", "a", "> v v ^"), "b c a c");
+        assert_eq!(of("menu", "a", "v v v >"), "b c a a");
+        assert_eq!(of("toolbar", "b", "End Home"), "c a");
+        for none in ["", "inline", "toolbar none"] {
+            assert_eq!(of(none, "a", ">"), "a", "{none}");
+        }
+    }
+    #[test]
+    fn the_keys_mean_what_the_text_at_the_focus_makes_of_them() {
+        let html = format!(
+            "<div focusgroup=toolbar dir=rtl>{}</div>
+             <div focusgroup=toolbar style='writing-mode:vertical-rl'>{}</div>",
+            buttons("a b"),
+            buttons("c d")
+        );
+        let mut p = page_of(&html);
+        assert_eq!(keys(&mut p, "a", "> < >"), "a b a");
+        assert_eq!(keys(&mut p, "c", "> v ^"), "c d c");
+    }
+    #[test]
+    fn a_group_is_one_stop_of_the_tab_key_at_the_item_that_was_left_last() {
+        let html = format!(
+            "{}<div focusgroup=toolbar>{}<button id=s focusgroupstart>s</button>{}</div>{}",
+            buttons("x"),
+            buttons("a"),
+            buttons("b"),
+            buttons("y")
+        );
+        let mut p = page_of(&html);
+        assert_eq!(keys(&mut p, "x", "Tab > Tab Back Back"), "s b y b x");
+        let html = html.replace("toolbar", "'toolbar nomemory'");
+        let mut p = page_of(&html);
+        assert_eq!(keys(&mut p, "x", "Tab > Tab Back Back"), "s b y s x");
+    }
+    #[test]
+    fn what_is_not_of_a_group_parts_it_for_the_tab_key_and_not_for_the_arrows() {
+        let html = format!(
+            "{}<div focusgroup=toolbar>{}<p focusgroup=none>{}</p>{}
+             <div focusgroup=menu>{}</div>{}</div>{}",
+            buttons("x"),
+            buttons("a b"),
+            buttons("o"),
+            buttons("c d"),
+            buttons("i j"),
+            buttons("e"),
+            buttons("y")
+        );
+        let mut p = page_of(&html);
+        assert_eq!(keys(&mut p, "x", "Tab Tab Tab Tab Tab Tab"), "a o c i e y");
+        assert_eq!(keys(&mut p, "b", "> > > <"), "c d e d");
+        assert_eq!(keys(&mut p, "o", ">"), "o");
+        assert_eq!(keys(&mut p, "i", "v v >"), "j i i");
+    }
+    #[test]
+    fn a_control_that_needs_the_arrows_keeps_them_and_tab_leads_on_from_it() {
+        let html = format!(
+            "<div focusgroup=toolbar>{}<input id=t>{}</div>{}",
+            buttons("a b"),
+            buttons("c d"),
+            buttons("y")
+        );
+        let mut p = page_of(&html);
+        assert_eq!(keys(&mut p, "b", "> > < Tab Tab"), "t t t c y");
+        assert_eq!(keys(&mut p, "t", "Back"), "b");
+    }
+    #[test]
+    fn items_are_found_in_shadow_trees_and_not_in_what_lies_over_the_page() {
+        let html = format!(
+            "<div focusgroup=toolbar>{}<div id=h tabindex=-1><template shadowrootmode=open>
+             <button>in</button></template></div>
+             <div popover id=p>{}</div>{}</div>",
+            buttons("a"),
+            buttons("o"),
+            buttons("b")
+        );
+        let mut p = page_of(&html);
+        let _ = p.eval("p.showPopover()");
+        assert_eq!(keys(&mut p, "a", "> > < <"), "h b h a");
+        assert_eq!(keys(&mut p, "o", ">"), "o");
+    }
+    #[test]
+    fn a_grid_is_gone_through_by_its_cells() {
+        let of = |says: &str, from: &str, which: &str| {
+            let html = format!(
+                "<table focusgroup='grid {says}'><tr><td id=a tabindex=0>
+                 <td id=b tabindex=0 colspan=2><tr><td id=c tabindex=0 rowspan=2><td>
+                 <td id=d tabindex=0><tr><td id=e tabindex=0><td id=f tabindex=0></table>"
+            );
+            keys(&mut page_of(&html), from, which)
+        };
+        assert_eq!(of("", "a", "> > v ^ v"), "b b e b e");
+        assert_eq!(of("", "c", "> v < ^"), "d f e b");
+        assert_eq!(of("wrap", "b", "> < ^"), "a b e");
+        assert_eq!(of("flow", "b", "> < v"), "c b e");
+        assert_eq!(of("rowwrap rowflow", "b", ">"), "b");
+        assert_eq!(of("", "f", "Home End"), "c f");
+        // There is nothing to go through where there are no cells.
+        let html = format!("<div focusgroup=grid>{}</div>", buttons("a b"));
+        assert_eq!(keys(&mut page_of(&html), "a", "> Tab"), "a b");
+    }
+    #[test]
+    fn a_group_says_what_it_is_unless_its_elements_do() {
+        let mut p = page_of(
+            "<div focusgroup=tablist><button id=a>a</button><span id=b tabindex=0>b</span>
+             <a id=c href=#>c</a><span id=d>d</span></div>
+             <ul focusgroup=menu><li><span id=e tabindex=0>e</span></ul>
+             <div id=g focusgroup=feed><div id=f tabindex=0>f</div></div>",
+        );
+        let mut role = |id: &str| {
+            let name = kobo_dom::Text::from(id);
+            let q = crate::page::page(&mut p.vm);
+            let doc = q.doc();
+            let is_it =
+                |n: &kobo_dom::NodeId| q.dom.attr(*n, &kobo_dom::local_name!("id")) == Some(&name);
+            let n = q.dom.descendants(doc).find(is_it).expect("it is there");
+            crate::aloud::role(&mut p.vm, n)
+        };
+        assert_eq!(
+            ["a", "b", "c", "d"].map(&mut role),
+            ["tab", "tab", "link", "generic"]
+        );
+        assert_eq!(
+            ["e", "f", "g"].map(&mut role),
+            ["generic", "article", "feed"]
+        );
+    }
+    #[test]
+    fn scripts_see_the_words_of_a_group_as_a_list() {
+        let mut p = page_of("<div id=a focusgroup=toolbar></div>");
+        let (Ok(v) | Err(v)) = p.eval(
+            "a.focusGroup.add('wrap'); const had = a.focusGroup; a.focusGroup += ' block';
+             a.focusGroupStart = true;
+             [had == a.focusGroup, a.getAttribute('focusgroup'), a.hasAttribute('focusgroupstart'),
+              had.supports('MENU'), had.supports('row-wrap')].join()",
+        );
+        assert_eq!(v, "true,toolbar wrap block,true,true,false");
+    }
+}

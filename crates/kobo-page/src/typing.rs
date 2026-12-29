@@ -268,6 +268,10 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool, query: Option<NodeId>) -> Res<bool
         }
         return Ok(false);
     }
+    let is_plain = !(m.ctrl || m.alt || m.meta || m.shift);
+    if is_plain && focus::group::go(vm, &key.key)? {
+        return Ok(false);
+    }
     let is_taken = takes(vm, key);
     default(vm, key, first)?;
     Ok(!is_taken)

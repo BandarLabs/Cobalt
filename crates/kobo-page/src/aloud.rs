@@ -128,7 +128,12 @@ pub fn role(vm: &mut Vm, n: NodeId) -> &'static str {
             _ => return role,
         }
     }
-    by_element(vm, n)
+    let own = by_element(vm, n);
+    let is_button = own == "button" && page(vm).dom.is_html(n, &local_name!("button"));
+    match is_button || own == "generic" {
+        true => focus::group::role(vm, n, is_button).unwrap_or(own),
+        false => own,
+    }
 }
 fn known(word: &str) -> Option<&'static str> {
     has(ROLES, word).then_some(())?;
