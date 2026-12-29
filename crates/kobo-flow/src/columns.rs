@@ -137,7 +137,7 @@ impl Slice {
             // the column. It has to go as far as that ends, though.
             let reach = self.tall.iter().find(|t| (t[0] - at).abs() < 0.01);
             if let (Some([_, by]), Some([_, high])) = (reach, self.continuation) {
-                if start - at + size >= high + self.repeated[1].min(0.0) - 0.01 {
+                if start - at - before + size >= high + self.repeated[1].min(0.0) - 0.01 {
                     size += by;
                 }
             }

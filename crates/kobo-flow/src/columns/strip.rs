@@ -229,6 +229,9 @@ struct Strip<'f> {
     lines: Vec<Moved>,
     again: Vec<Again>,
     over: Vec<Over>,
+    /// Boxes that go to the next column so that what comes after the one around
+    /// them has something to stay with.
+    early: Vec<Id>,
     steps: u32,
     deep: usize,
     /// How far down a break took something that asked for one.
@@ -239,6 +242,10 @@ struct Strip<'f> {
 /// How it goes with columns of some height: how far down all comes, and how many
 /// columns that makes.
 type Attempt<'f> = (Strip<'f>, f32, usize);
+
+fn end_of_last(s: &State) -> f32 {
+    s.last.map_or(f32::MIN, |l| l[1])
+}
 
 /// What a set of columns is to be made of.
 pub(super) struct Strips {
@@ -508,6 +515,7 @@ impl<'f> Strip<'f> {
             lines: Vec::new(),
             again: Vec::new(),
             over: Vec::new(),
+            early: Vec::new(),
             steps,
             deep: 0,
             forced: columns.top,
@@ -877,7 +885,10 @@ impl<'f> Strip<'f> {
                         true => c.within(end, p.room),
                         false => c.next(end, p.room),
                     };
-                    if p.forced {
+                    let is_early = matches!(p.unit, Unit::Box(id) if self.early.contains(&id));
+                    if is_early && !p.forced {
+                        at = next;
+                    } else if p.forced {
                         at = next + p.before;
                         self.forced = self.forced.max(at);
                     } else if p.clears {
@@ -920,6 +931,21 @@ impl<'f> Strip<'f> {
                 let end = s.last.map_or(at, |l| l[0]);
                 let is_near = m == n || c.index(place) == c.index(end);
                 let is_first = c.is_first(place, pieces[m].room) || pieces[m].forced && m > 0;
+                // Better still, it goes before the last thing in that.
+                let inner = match (pieces.get(m), n - m) {
+                    (Some(q), 1..) if !pieces[n].floats => match q.unit {
+                        Unit::Box(_) => self.break_in(states[m].mark.cuts, end_of_last(&s), p),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(id) = inner {
+                    self.early.push(id);
+                    s = states[m].clone();
+                    self.back_to(s.mark);
+                    n = m;
+                    continue;
+                }
                 if m == 0 && can_push {
                     self.back_to(states[0].mark);
                     return None;
@@ -975,6 +1001,52 @@ impl<'f> Strip<'f> {
             by,
             rest: None,
         })
+    }
+    /// The last thing in a block that may go to the next column, together with
+    /// what comes after the block.
+    fn break_in(&mut self, cut: usize, end: f32, next: &Piece) -> Option<Id> {
+        let c = self.columns;
+        let size = next.to - next.from;
+        let mut around = cut;
+        for _ in 0..DEEP {
+            if self.early.len() >= DEEP || self.cuts.get(around)?.what != What::Divided {
+                return None;
+            }
+            let own = self.cuts[around].id;
+            let look = &self.flow.node(own).look;
+            let is_block = matches!(
+                look.display,
+                Display::Block | Display::ListItem | Display::FlowRoot | Display::Caption
+            );
+            if !is_block || look.unbroken {
+                return None;
+            }
+            let mut last: Option<(usize, Id, f32)> = None;
+            let mut before: Option<Id> = None;
+            for (i, k) in self.cuts.iter().enumerate().skip(around + 1) {
+                if k.up != Some(around) || !matches!(k.what, What::Whole | What::Divided) {
+                    continue;
+                }
+                if self.flow.node(k.id).look.floats() {
+                    continue;
+                }
+                before = last.map(|l| l.1);
+                last = Some((i, k.id, k.at));
+            }
+            let (i, id, at) = last?;
+            // Only what is in the column that comes to its end can leave it.
+            if c.is_first(at, next.room) || c.index(at) != c.index((end - 2.0 * NEAR).max(at)) {
+                return None;
+            }
+            let is_free = before
+                .is_some_and(|b| !self.wants(b, 1, Wish::Stay) && !self.wants(id, 0, Wish::Stay));
+            let fits = size > c.high || end - at + size <= c.high + NEAR;
+            if is_free && fits && !self.early.contains(&id) {
+                return Some(id);
+            }
+            around = i;
+        }
+        None
     }
     fn place(
         &mut self,

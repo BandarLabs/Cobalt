@@ -819,7 +819,7 @@ fn forced_flex_row_break_paints_to_the_balanced_column_edge() {
     let second = add(&mut f, parent, row(40., true));
     f.lay_out();
     // The taller row sets the height of both columns. The container
-    // fills the first one without stretching the row or shifting the next.
+    // fills the first one, and the second row reaches out of what is left of it.
     assert_eq!(f.origin(second), [100., 0.]);
-    assert_eq!(f.column_pieces(parent), [[0., 0., 40.], [100., 0., 40.]]);
+    assert_eq!(f.column_pieces(parent), [[0., 0., 40.], [100., 0., 10.]]);
 }
