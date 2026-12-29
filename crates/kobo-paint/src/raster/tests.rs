@@ -898,3 +898,68 @@ fn a_layer_is_turned_as_if_each_pixel_were_looked_for_by_itself() {
         }
     }
 }
+/// What some items look like when they are painted at once, and row by row.
+fn at_once_and_in_rows(items: Vec<Item>, scale: f32) -> [Vec<u8>; 2] {
+    let (wide, high, each) = (900, 1200, 200);
+    let s = scene(wide, high, items);
+    let (bands, fonts) = (Bands::of(&s), FontBook::new());
+    let dots = |v: u32| (v as f32 * scale) as u32;
+    let part = |top: u32, high: u32| {
+        let window = Window {
+            top: top as f32,
+            scale,
+            stuck: false,
+            ..window(dots(wide), dots(high))
+        };
+        let mut painter = Painter::new();
+        painter.set_in_parts(true);
+        painter.paint(&s, &bands, &fonts, window).data
+    };
+    let rows = (0..high / each).flat_map(|n| part(n * each, each));
+    [part(0, high), rows.collect()]
+}
+#[test]
+fn what_is_soft_looks_the_same_painted_at_once_and_row_by_row() {
+    let turn = |degrees: f32| {
+        let (s, c) = degrees.to_radians().sin_cos();
+        Some([c, s, -s, c, 300.0, 40.0])
+    };
+    let shadow = |sigma: f32, y: f32| {
+        Some(DropShadow {
+            offset: [30.0, y],
+            sigma,
+            color: BLACK,
+        })
+    };
+    let layers = [
+        ("a blur", 56.0, None, None),
+        ("a wide blur", 150.0, None, None),
+        ("a blur that is turned", 56.0, None, turn(40.0)),
+        ("a wide blur that is turned", 120.0, None, turn(75.0)),
+        ("a shadow", 0.0, shadow(20.0, 150.0), None),
+        (
+            "a shadow that is turned",
+            0.0,
+            shadow(20.0, 150.0),
+            turn(30.0),
+        ),
+    ];
+    for (name, blur, shadow, matrix) in layers {
+        let l = Layer {
+            blur,
+            shadow,
+            matrix,
+            ..Layer::default()
+        };
+        let items = layer(
+            l,
+            vec![box_of(round(150.0, 310.0, 400.0, 380.0, 90.0), BLACK)],
+        );
+        for scale in [1.0, 2.0] {
+            let [once, rows] = at_once_and_in_rows(items.clone(), scale);
+            assert!(once.iter().any(|v| *v < 100), "{name} is there");
+            let far = once.iter().zip(&rows).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(far <= Some(2), "{name} at {scale}: {far:?}");
+        }
+    }
+}
