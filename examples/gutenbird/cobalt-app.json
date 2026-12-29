@@ -3,12 +3,12 @@
   "display_name": "Gutenbird",
   "short_label": "Gutenbird",
   "summary": "Download free books from Project Gutenberg and other libraries, and read them offline.",
-  "version": "1.0.46",
-  "minimum_cobalt_version": "0.3.86",
+  "version": "1.0.47",
+  "minimum_cobalt_version": "0.3.93",
   "glyph": "book-download",
   "capabilities": [
     "network",
     "frontlight-control"
   ],
-  "release_notes": "Hold a word and drag to highlight a passage. Drag either handle to adjust it."
+  "release_notes": "Hold a word and drag to highlight a passage. Open chapters from the printed contents, follow notes and explore print pages and landmarks when a book includes them."
 }

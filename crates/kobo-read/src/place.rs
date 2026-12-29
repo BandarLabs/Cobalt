@@ -99,6 +99,7 @@ impl Reader {
     }
 
     pub(super) fn chapter_strip(&self, panel: ScreenBuilder) -> ScreenBuilder {
+        type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
         let Some((page, total)) = self.place_in_book() else {
             return panel;
         };
@@ -109,6 +110,7 @@ impl Reader {
             .and_then(|piece| self.chapter_of(piece.block));
         let name = chapter
             .or(self.document.title.as_deref())
+            .filter(|title| !title.trim().is_empty())
             .unwrap_or("Reading");
         let value = match chapter.and_then(|_| self.pages_left_in_chapter()) {
             Some(0) => format!("Last page  ·  {percent}%"),
@@ -116,7 +118,32 @@ impl Reader {
             Some(left) => format!("{left} pages left  ·  {percent}%"),
             None => format!("{percent}%"),
         };
-        panel.section_with_value(name, value).progress(percent)
+        if self.panel.width < 900 || self.panel.text_scale != kobo_ui::TextScale::default() {
+            return panel.section_with_value(name, value).progress(percent);
+        }
+        let name = kobo_ui::one_line(name, self.panel.width * 2 / 5, kobo_ui::FontSize::Body);
+        let title = kobo_ui::RichTextSpan {
+            start: 0,
+            end: name.len(),
+            presentation: kobo_ui::TextPresentation {
+                strong: true,
+                ..Default::default()
+            },
+        };
+
+        let chapter: Slot = Box::new(move |slot| {
+            slot.rich_text(name, vec![title], kobo_ui::ParagraphPresentation::default())
+        });
+        let remaining: Slot = Box::new(move |slot| slot.text(value));
+        panel
+            .band(
+                kobo_ui::BandAlign::Middle,
+                [
+                    (kobo_ui::SlotWidth::Fill, chapter),
+                    (kobo_ui::SlotWidth::Natural, remaining),
+                ],
+            )
+            .progress(percent)
     }
 
     /// What the foot of this page says, if it says anything.

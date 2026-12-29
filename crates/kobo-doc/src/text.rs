@@ -42,7 +42,7 @@ pub fn parse(source: &str) -> Document {
     for group in asides(paragraphs(body)) {
         push_group(&mut builder, &group);
     }
-    builder.finish()
+    builder.finish().text_book()
 }
 
 /// Reads the header of a Gutenberg file, and hands back the rest.

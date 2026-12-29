@@ -35,7 +35,11 @@ impl Reader {
         let (title, rest) = pieces.split_first()?;
         let mut leaf = screen.clone().fill().heading(&title.text);
         let credit = |piece: &Piece| {
-            piece.text.to_ascii_lowercase().starts_with("by ")
+            piece
+                .text
+                .split_whitespace()
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("by"))
                 || self
                     .document
                     .author
@@ -115,7 +119,7 @@ pub(super) fn contents_rows(
     let mut ambiguous = BTreeSet::new();
 
     for link in &document.links {
-        let Some(block @ (Block::Item { .. } | Block::Row { .. })) =
+        let Some(block @ (Block::Paragraph(_) | Block::Item { .. } | Block::Row { .. })) =
             document.blocks.get(link.block)
         else {
             continue;
@@ -139,6 +143,14 @@ pub(super) fn contents_rows(
             // A nav list retains its original levels. Only accept whole
             // labels pointing into the book's declared chapter tree.
             Block::Item { text, .. } => chapter && text == &link.text,
+            Block::Paragraph(text) => {
+                document
+                    .rich
+                    .get(&link.block)
+                    .is_some_and(|rich| rich.style.contents_entry)
+                    && (chapter || matches!(document.blocks.get(at), Some(Block::Heading { .. })))
+                    && text.trim() == link.text.trim()
+            }
             _ => false,
         };
         if !full_label {
@@ -160,6 +172,12 @@ pub(super) fn contents_rows(
     rows.retain(|block, _| !ambiguous.contains(block));
     let mut next = 0;
     while let Some((&first, _)) = rows.range(next..).next() {
+        // Explicitly labelled paragraphs can be interleaved with part
+        // names or ornaments. Only tables need the whole-run check.
+        if matches!(document.blocks[first], Block::Paragraph(_)) {
+            next = first + 1;
+            continue;
+        }
         let same_kind = |b: &Block| {
             std::mem::discriminant(b) == std::mem::discriminant(&document.blocks[first])
         };
@@ -188,6 +206,7 @@ pub(super) fn entry(
 ) -> Option<(String, i32)> {
     let (title, depth) = match block {
         Block::Row { cells, .. } => (cells.join("  "), 0),
+        Block::Paragraph(text) => (text.clone(), 0),
         Block::Item { text, depth, .. } => (text.clone(), depth.saturating_sub(1).min(3)),
         _ => return None,
     };

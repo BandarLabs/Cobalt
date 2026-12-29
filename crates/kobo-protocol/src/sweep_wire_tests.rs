@@ -218,3 +218,22 @@ fn a_sweep_that_selects_nothing_or_reaches_an_older_application_is_refused() {
     bytes[VERSION_BYTE] = BEFORE;
     assert!(decode(&bytes).is_err());
 }
+
+#[test]
+fn publisher_cuts_and_small_capitals_travel_with_the_selected_words() {
+    let original = page(Some(Accent::Amber));
+    let mut book = original.clone();
+    if let Node::RichText {
+        spans,
+        presentation,
+        ..
+    } = &mut book.nodes[0]
+    {
+        presentation.monospaced = true;
+        spans[0].presentation.code = true;
+        spans[1].presentation.book_font = Some(FontHandle(12));
+        spans[1].presentation.small_caps = true;
+    }
+    assert_eq!(round_trip(BOOK_TYPE_VERSION, &book), book);
+    assert_eq!(round_trip(SWEEP_VERSION, &book), original);
+}

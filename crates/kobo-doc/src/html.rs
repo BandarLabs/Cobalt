@@ -121,7 +121,7 @@ pub(crate) fn parse_styled(
     styles: &BookStyles,
     allowance: Allowance,
 ) -> (Document, bool) {
-    let mut state = State::new(styles.with(&embedded_styles(source)), allowance);
+    let mut state = State::new(styles.for_file(source), allowance);
     let mut rest = source;
     while let Some(at) = rest.find('<') {
         state.words(&rest[..at]);
@@ -241,7 +241,7 @@ pub(crate) fn parse_styled(
     }
     state.words(rest);
     let formulae_as_text = state.formulae_as_text;
-    (state.finish(), formulae_as_text)
+    (state.finish(styles.complete), formulae_as_text)
 }
 
 /// Whether a row of groups belongs to the row of column names under it.
@@ -568,6 +568,18 @@ fn has_class(inside: &str, wanted: &[&str]) -> bool {
 // A parser's state is a handful of flags for what is currently open. Naming
 // each one is what makes the rules legible; grouping them would not.
 #[allow(clippy::struct_excessive_bools)]
+struct BlockScope {
+    tag: String,
+    id: String,
+    classes: String,
+    parent: BlockStyle,
+    start: usize,
+    separate: bool,
+    title: bool,
+    after: bool,
+}
+
+#[allow(clippy::struct_excessive_bools)]
 struct State {
     builder: Builder,
     text: String,
@@ -581,7 +593,7 @@ struct State {
     said_small: bool,
     said_plainly: bool,
     block_style: BlockStyle,
-    block_stack: Vec<(String, BlockStyle)>,
+    block_stack: Vec<BlockScope>,
     stylesheet: Rc<StyleSheet>,
     /// The link being read: where it points, and how much text had been
     /// collected when it opened, so its own words can be taken back out.
@@ -999,6 +1011,47 @@ impl State {
         }
     }
 
+    fn enter_block(&mut self, name: &str, inside: &str, css: &str) {
+        let mut style = block_style_inheriting(&self.block_style, css);
+        let role = attribute(inside, "epub:type")
+            .or_else(|| attribute(inside, "role"))
+            .unwrap_or_default();
+        let has = |values: &[&str]| {
+            role.split_whitespace()
+                .any(|word| values.contains(&word.trim_start_matches("doc-")))
+        };
+        style.contents_entry =
+            self.block_style.contents_entry || has(&["toc"]) || has_class(inside, &["toc"]);
+        let title = has(&["titlepage", "halftitlepage"]);
+        let separate = title
+            || has(&[
+                "dedication",
+                "acknowledgments",
+                "acknowledgements",
+                "copyright-page",
+                "colophon",
+            ]);
+        style.page_break_before |= separate
+            || has(&[
+                "chapter",
+                "part",
+                "preface",
+                "foreword",
+                "introduction",
+                "afterword",
+            ]);
+        self.block_stack.push(BlockScope {
+            tag: name.to_owned(),
+            id: attribute(inside, "id").unwrap_or_default().to_owned(),
+            classes: attribute(inside, "class").unwrap_or_default().to_owned(),
+            start: self.builder.document.blocks.len(),
+            separate: separate || style.page_break_before,
+            title,
+            after: separate || style.page_break_after,
+            parent: std::mem::replace(&mut self.block_style, style),
+        });
+    }
+
     #[allow(clippy::too_many_lines)]
     fn open(&mut self, name: &str, inside: &str) {
         // Inside a `<pre>`, nothing but its own end tag changes anything. A
@@ -1110,7 +1163,18 @@ impl State {
         }
         if matches!(
             name,
-            "strong" | "b" | "em" | "i" | "u" | "sup" | "sub" | "span" | "small" | "mark"
+            "strong"
+                | "b"
+                | "em"
+                | "i"
+                | "u"
+                | "sup"
+                | "sub"
+                | "span"
+                | "small"
+                | "mark"
+                | "code"
+                | "kbd"
         ) {
             // LaTeXML nests each contributor and their contact details
             // inside a run of spans. Give each a real block boundary.
@@ -1138,6 +1202,7 @@ impl State {
             }
             self.inline_stack.push((name.to_owned(), self.inline));
             match name {
+                "code" | "kbd" => self.inline.code = true,
                 "strong" | "b" => self.inline.strong = true,
                 "em" | "i" => self.inline.emphasis = true,
                 "u" => self.inline.underline = true,
@@ -1147,8 +1212,13 @@ impl State {
                 "small" => self.small += 1,
                 _ => {}
             }
-            let declarations = self.stylesheet.declarations_for(name, inside);
+            let declarations = self.stylesheet.cascade(name, inside, &self.block_stack);
             apply_inline_style(&mut self.inline, Some(&declarations));
+            if self.text.trim().is_empty() {
+                if let Some(lines) = initial_size(&declarations) {
+                    self.block_style.initial_lines = lines;
+                }
+            }
             // A run the stylesheet sets as a block starts a line of its own.
             // A caption's credit is written this way, as a span under the
             // caption's words, and read as the run it is spelled as it was
@@ -1166,6 +1236,12 @@ impl State {
             // on the shelf, a cell is measured as one line of its column, and
             // a footnote or a link's words are matched against the text again
             // later, so in those it is still the space it always was.
+            "br" if self.block_style.contents_entry
+                && self.link.is_none()
+                && self.row.is_none() =>
+            {
+                self.flush();
+            }
             "br" => self.end_line(),
             // A picture cannot be drawn inside a run of text, so what it was
             // described as is the only part that can survive. An `<img>` with
@@ -1198,7 +1274,7 @@ impl State {
             }
             "ul" | "menu" | "dl" | "ol" => {
                 self.flush();
-                let declarations = self.stylesheet.declarations_for(name, inside);
+                let declarations = self.stylesheet.cascade(name, inside, &self.block_stack);
                 self.lists.push(name == "ol");
                 // A list that says where its count starts is counted from
                 // there: a procedure continued after a figure opens at six.
@@ -1229,10 +1305,8 @@ impl State {
             }
             "figcaption" => {
                 self.flush();
-                let declarations = self.stylesheet.declarations_for(name, inside);
-                let parent = self.block_style.clone();
-                self.block_stack.push((name.to_owned(), parent.clone()));
-                self.block_style = block_style_inheriting(&parent, &declarations);
+                let declarations = self.stylesheet.cascade(name, inside, &self.block_stack);
+                self.enter_block(name, inside, &declarations);
                 self.inline_stack.push((name.to_owned(), self.inline));
                 apply_inline_style(&mut self.inline, Some(&declarations));
                 self.caption = true;
@@ -1304,16 +1378,14 @@ impl State {
             _ => {
                 if let Some(level) = heading_level(name) {
                     self.flush();
-                    let declarations = self.stylesheet.declarations_for(name, inside);
-                    let parent = self.block_style.clone();
-                    self.block_stack.push((name.to_owned(), parent.clone()));
-                    self.block_style = block_style_inheriting(&parent, &declarations);
+                    let declarations = self.stylesheet.cascade(name, inside, &self.block_stack);
+                    self.enter_block(name, inside, &declarations);
                     self.inline_stack.push((name.to_owned(), self.inline));
                     apply_inline_style(&mut self.inline, Some(&declarations));
                     self.heading = Some(level);
                 } else if breaks_a_block(name) {
                     self.flush();
-                    let declarations = self.stylesheet.declarations_for(name, inside);
+                    let declarations = self.stylesheet.cascade(name, inside, &self.block_stack);
                     // A block the stylesheet rules off or shades is a thing
                     // set apart from the text: a warning, a summary, a note
                     // to the reader. A page of flat blocks has no box to draw
@@ -1331,9 +1403,7 @@ impl State {
                         // else leaves things as they are.
                         _ => {}
                     }
-                    let parent = self.block_style.clone();
-                    self.block_stack.push((name.to_owned(), parent.clone()));
-                    self.block_style = block_style_inheriting(&parent, &declarations);
+                    self.enter_block(name, inside, &declarations);
                     self.inline_stack.push((name.to_owned(), self.inline));
                     apply_inline_style(&mut self.inline, Some(&declarations));
                 }
@@ -1389,9 +1459,26 @@ impl State {
             if name == "small" {
                 self.small = self.small.saturating_sub(1);
             }
-            if let Some(at) = self.block_stack.iter().rposition(|(open, _)| open == name) {
-                let (_, style) = self.block_stack.remove(at);
-                self.block_style = style;
+            if let Some(at) = self.block_stack.iter().rposition(|scope| scope.tag == name) {
+                let scope = self.block_stack.remove(at);
+                self.block_style = scope.parent;
+                let book = &mut self.builder.document;
+                let end = book.blocks.len();
+                if scope.start < end {
+                    if scope.separate {
+                        book.rich
+                            .entry(scope.start)
+                            .or_default()
+                            .style
+                            .page_break_before = true;
+                    }
+                    if scope.after {
+                        book.rich.entry(end - 1).or_default().style.page_break_after = true;
+                    }
+                    if scope.title && book.title_page.is_none() {
+                        book.title_page = Some(scope.start..end);
+                    }
+                }
             }
             return;
         }
@@ -1895,7 +1982,12 @@ impl State {
                 },
                 RichBlock { spans, style },
             );
-        } else if self.quoted > 0 {
+        } else if style.contents_entry && text.trim().eq_ignore_ascii_case("contents") {
+            self.builder.push_rich(
+                Block::Heading { level: 2, text },
+                RichBlock { spans, style },
+            );
+        } else if self.quoted > 0 && !style.contents_entry {
             self.builder
                 .push_rich(Block::Quote(text), RichBlock { spans, style });
         } else {
@@ -2087,11 +2179,11 @@ impl State {
         true
     }
 
-    fn finish(mut self) -> Document {
+    fn finish(mut self, spine_item: bool) -> Document {
         self.end_row();
         self.flush();
         let formulae = std::mem::take(&mut self.formulae);
-        let mut document = self.builder.finish();
+        let mut document = self.builder.finish_part(spine_item);
         // Joined rather than assigned: a book read a file at a time brings the
         // formulae of every file before this one.
         document.formulae.extend(formulae);
@@ -2108,6 +2200,7 @@ impl State {
 /// them, as one sheet.
 pub(crate) struct BookStyles {
     css: String,
+    complete: bool,
     sheet: Rc<StyleSheet>,
 }
 
@@ -2119,7 +2212,23 @@ impl BookStyles {
         }
         Self {
             css: css[..take].to_owned(),
+            complete: false,
             sheet: Rc::new(StyleSheet::parse(&css[..take])),
+        }
+    }
+
+    pub(crate) fn complete(css: &str) -> Self {
+        Self {
+            complete: true,
+            ..Self::new(css)
+        }
+    }
+
+    fn for_file(&self, source: &str) -> Rc<StyleSheet> {
+        if self.complete {
+            Rc::clone(&self.sheet)
+        } else {
+            self.with(&embedded_styles(source))
         }
     }
 
@@ -2154,6 +2263,7 @@ struct StyleSheet {
 #[derive(Clone, Debug)]
 struct CssRule {
     selector: String,
+    ancestors: Vec<String>,
     declarations: String,
     specificity: u8,
     order: usize,
@@ -2275,7 +2385,12 @@ impl StyleSheet {
         sheet
     }
 
+    #[cfg(test)]
     fn declarations_for(&self, name: &str, inside: &str) -> String {
+        self.cascade(name, inside, &[])
+    }
+
+    fn cascade(&self, name: &str, inside: &str, ancestors: &[BlockScope]) -> String {
         let classes = attribute(inside, "class").unwrap_or_default();
         let id = attribute(inside, "id").unwrap_or_default();
         // Selectors were lowercased as they were read, so what is looked up
@@ -2290,6 +2405,13 @@ impl StyleSheet {
             .flatten()
             .map(|&at| &self.rules[at])
             .filter(|rule| selector_matches(&rule.selector, name, id, classes))
+            .filter(|rule| {
+                let mut scopes = ancestors.iter().rev();
+                rule.ancestors.iter().rev().all(|part| {
+                    scopes
+                        .any(|scope| selector_matches(part, &scope.tag, &scope.id, &scope.classes))
+                })
+            })
             .collect();
         matched.sort_unstable_by_key(|rule| (rule.specificity, rule.order));
         // An element that names one class twice was given its rules twice.
@@ -2301,6 +2423,24 @@ impl StyleSheet {
         }
         if let Some(inline) = attribute(inside, "style") {
             result.push_str(inline);
+        }
+        if result.contains('!') {
+            let mut normal = String::new();
+            let mut important = String::new();
+            for declaration in result.split(';') {
+                if let Some((value, _)) = declaration
+                    .rsplit_once('!')
+                    .filter(|(_, flag)| flag.trim().eq_ignore_ascii_case("important"))
+                {
+                    important.push_str(value);
+                    important.push(';');
+                } else {
+                    normal.push_str(declaration);
+                    normal.push(';');
+                }
+            }
+            normal.push_str(&important);
+            return normal;
         }
         result
     }
@@ -2326,7 +2466,8 @@ fn collect_rules(css: &str, depth: usize, rules: &mut Vec<CssRule>) {
             // the next level. A flat at-rule such as `@font-face` or `@page`
             // carries declarations this parser has no selector for, and is
             // skipped whole.
-            if depth < MAX_AT_RULE_DEPTH
+            if !selectors.trim().eq_ignore_ascii_case("@media print")
+                && depth < MAX_AT_RULE_DEPTH
                 && NESTED_AT_RULES.contains(&at_rule_keyword(selectors).as_str())
             {
                 collect_rules(body, depth + 1, rules);
@@ -2340,8 +2481,12 @@ fn collect_rules(css: &str, depth: usize, rules: &mut Vec<CssRule>) {
         }
         for selector in selectors.split(',') {
             let selector = selector.trim().to_ascii_lowercase();
+            let initial = selector
+                .strip_suffix("::first-letter")
+                .or_else(|| selector.strip_suffix(":first-letter"));
+            let selector = initial.unwrap_or(&selector);
             if selector.is_empty()
-                || selector.contains([' ', '>', '+', '~', '[', ':', '*'])
+                || selector.contains(['&', '>', '+', '~', '[', ':', '*'])
                 || rules.len() >= MAX_CSS_RULES
             {
                 continue;
@@ -2352,9 +2497,25 @@ fn collect_rules(css: &str, depth: usize, rules: &mut Vec<CssRule>) {
                     .min(9)
                     * 10
                 + u8::from(!selector.starts_with(['.', '#']));
+            let mut chain = selector
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let Some(selector) = chain.pop() else {
+                continue;
+            };
+            let declarations = if initial.is_some() {
+                let Some(lines) = initial_size(body) else {
+                    continue;
+                };
+                format!("-cobalt-initial:{lines}")
+            } else {
+                body.to_owned()
+            };
             rules.push(CssRule {
                 selector,
-                declarations: body.to_owned(),
+                ancestors: chain,
+                declarations,
                 specificity,
                 order: rules.len(),
             });
@@ -2529,9 +2690,42 @@ fn sets_a_box(source: &str) -> bool {
     })
 }
 
+fn initial_size(css: &str) -> Option<u8> {
+    let mut floated = false;
+    let mut size = None;
+    for (key, value) in declarations(Some(css)) {
+        match key {
+            "initial-letter" | "-webkit-initial-letter" => {
+                return value
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u8>()
+                    .ok()
+                    .map(|lines| lines.min(4))
+            }
+            "float" => floated = matches!(value, "left" | "inline-start"),
+            "font-size" => {
+                size = em_hundredths(value).or_else(|| value.strip_suffix('%')?.parse().ok());
+            }
+            _ => {}
+        }
+    }
+    if !floated {
+        return None;
+    }
+    u8::try_from((size?.saturating_add(50) / 100).clamp(2, 4)).ok()
+}
+
 fn apply_inline_style(style: &mut InlineStyle, source: Option<&str>) {
     for (name, value) in declarations(source) {
         match name.to_ascii_lowercase().as_str() {
+            "font-variant" | "font-variant-caps" => {
+                style.small_caps = value.eq_ignore_ascii_case("small-caps");
+            }
+            "font-weight" if value == "normal" || value.parse::<u16>().is_ok_and(|n| n < 600) => {
+                style.strong = false;
+            }
+            "font-style" if value == "normal" => style.emphasis = false,
             "font-weight"
                 if value.eq_ignore_ascii_case("bold")
                     || value.parse::<u16>().is_ok_and(|weight| weight >= 600) =>
@@ -2571,13 +2765,31 @@ fn apply_break(forced: &mut bool, value: &str) {
 fn block_style_inheriting(parent: &BlockStyle, source: &str) -> BlockStyle {
     let mut style = BlockStyle {
         alignment: parent.alignment,
+        authored_alignment: parent.authored_alignment,
+        first_line_indent_em: parent.first_line_indent_em,
         line_height_percent: parent.line_height_percent,
         font_family: parent.font_family.clone(),
         ..BlockStyle::default()
     };
     for (name, value) in declarations(Some(source)) {
         match name.to_ascii_lowercase().as_str() {
+            "-cobalt-initial" | "initial-letter" | "-webkit-initial-letter" => {
+                style.initial_lines = value
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .unwrap_or(0)
+                    .min(4);
+            }
+            "margin" => {
+                let mut parts = value.split_whitespace();
+                let top = parts.next().unwrap_or_default();
+                let bottom = parts.nth(1).unwrap_or(top);
+                style.margin_before_em = em_hundredths(top).unwrap_or_default();
+                style.margin_after_em = em_hundredths(bottom).unwrap_or_default();
+            }
             "text-align" => {
+                style.authored_alignment = true;
                 style.alignment = match value.to_ascii_lowercase().as_str() {
                     "center" => TextAlignment::Center,
                     "right" | "end" => TextAlignment::End,

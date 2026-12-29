@@ -292,6 +292,7 @@ pub struct BookView {
     layout_task: Option<TaskId>,
     layout_mode: LayoutMode,
     reader: Option<Reader>,
+    book_fonts: Vec<kobo_ui::FontHandle>,
     /// The room claimed for each picture, by name.
     ///
     /// Kept rather than handed straight to the reader because a picture that
@@ -614,6 +615,7 @@ impl BookView {
             }
             LayoutMode::ToPlace => Reader::open_to_place(document, memory, &metrics, reserved),
         };
+        self.book_fonts = reader.load_book_fonts(context);
         reader.offer_copy(self.copies);
         if let Some(ends) = self.line_ends {
             reader.set_line_ends(ends);
@@ -1977,6 +1979,9 @@ impl BookView {
 
     /// Stop continuations and release the previous document’s pictures.
     fn release(&mut self, context: &mut Context) {
+        for font in self.book_fonts.drain(..) {
+            context.drop_font(font);
+        }
         if let Some(task) = self.layout_task.take() {
             context.cancel(task);
         }
@@ -2349,6 +2354,56 @@ mod tests {
     use kobo_read::{Memory, Reader};
     use kobo_sdk::{Command, Context, PictureHandle, Task, TaskError, TaskId, TaskOutcome};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_publisher_family_uses_both_cuts_and_releases_them_on_close() {
+        let mut context = Context::default();
+        let mut view = BookView::new();
+        let mut book =
+            kobo_doc::html::parse(r#"<p style="font-family:Ink">The <em>second</em> word.</p>"#);
+        for (name, italic, bytes) in [
+            ("regular.ttf", false, kobo_text::SERIF_FONT),
+            ("italic.ttf", true, kobo_text::SERIF_ITALIC_FONT),
+        ] {
+            book.fonts.insert(
+                name.into(),
+                kobo_doc::EmbeddedFont {
+                    italic,
+                    family: Some("Ink".into()),
+                    bytes: bytes.to_vec(),
+                    ..Default::default()
+                },
+            );
+        }
+        view.open(&mut context, book, Memory::default());
+        let screen = view.screen("A book").unwrap();
+        let runs = screen
+            .nodes
+            .iter()
+            .find_map(|node| {
+                if let kobo_ui::Node::RichText { spans, .. } = node {
+                    Some(spans)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert!(runs[0].presentation.book_font.is_some());
+        assert!(runs[1].presentation.book_font.is_some());
+        assert_ne!(
+            runs[0].presentation.book_font,
+            runs[1].presentation.book_font
+        );
+        view.close(&mut context);
+        assert_eq!(
+            context
+                .take_commands()
+                .iter()
+                .filter(|cmd| matches!(cmd, Command::DropFont(_)))
+                .count(),
+            2
+        );
+    }
 
     /// Opening a paper draws none of its mathematics.
     ///

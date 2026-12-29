@@ -416,7 +416,9 @@ pub const PDF_VERSION: u8 = 20;
 /// on the next page. A reading flag of two selects the narrower EPUB margins.
 /// Earlier versions keep their original alignment byte and reading flag.
 pub const SWEEP_VERSION: u8 = 21;
-pub const VERSION: u8 = 21;
+/// Rich runs can select an embedded face, small capitals and fixed pitch.
+pub const BOOK_TYPE_VERSION: u8 = 22;
+pub const VERSION: u8 = 22;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -471,7 +473,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 12] = [
+pub const ACCEPTED_VERSIONS: [u8; 13] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -486,6 +488,7 @@ pub const ACCEPTED_VERSIONS: [u8; 12] = [
     TERMINAL_STYLE_VERSION,
     PINCH_VERSION,
     PDF_VERSION,
+    SWEEP_VERSION,
     VERSION,
 ];
 
@@ -5999,6 +6002,16 @@ fn encoded_node_len(
             let mut length = 5;
             add_encoded_len(&mut length, encoded_string_len(text)?)?;
             add_encoded_len(&mut length, 2 + spans.len() * 9 + 9 + 1 + 1)?;
+            if version >= BOOK_TYPE_VERSION {
+                add_encoded_len(
+                    &mut length,
+                    spans.len()
+                        + 4 * spans
+                            .iter()
+                            .filter(|span| span.presentation.book_font.is_some())
+                            .count(),
+                )?;
+            }
             // One more byte for each highlight that names its colour.
             add_encoded_len(
                 &mut length,
@@ -7575,6 +7588,17 @@ fn encode_node(
                 if let Some(tint) = tint {
                     output.push(tint.wire_value());
                 }
+                if version >= BOOK_TYPE_VERSION {
+                    let style = span.presentation;
+                    output.push(
+                        u8::from(style.small_caps)
+                            | (u8::from(style.code) << 1)
+                            | (u8::from(style.book_font.is_some()) << 2),
+                    );
+                    if let Some(font) = style.book_font {
+                        push_u32(output, font.0);
+                    }
+                }
             }
             let alignment = match presentation.alignment {
                 kobo_ui::ParagraphAlignment::Start => 0,
@@ -7593,7 +7617,13 @@ fn encode_node(
                 0
             };
             let continues = presentation.continues && version >= SWEEP_VERSION;
-            output.push(alignment | (wrapping << 4) | (u8::from(continues) << 6));
+            let monospaced = presentation.monospaced && version >= BOOK_TYPE_VERSION;
+            output.push(
+                alignment
+                    | (wrapping << 4)
+                    | (u8::from(continues) << 6)
+                    | (u8::from(monospaced) << 7),
+            );
             push_u16(output, presentation.line_height_percent);
             push_u16(output, presentation.margin_before_em);
             push_u16(output, presentation.margin_after_em);
@@ -9169,6 +9199,17 @@ fn decode_node(
                             .ok_or(ProtocolError::InvalidValue("highlight tint"))?,
                     );
                 }
+                if version >= BOOK_TYPE_VERSION {
+                    let flags = reader.u8()?;
+                    if flags & !7 != 0 {
+                        return Err(ProtocolError::InvalidValue("book type"));
+                    }
+                    style.small_caps = flags & 1 != 0;
+                    style.code = flags & 2 != 0;
+                    if flags & 4 != 0 {
+                        style.book_font = Some(FontHandle(reader.u32()?));
+                    }
+                }
                 if start >= end
                     || end > text.len()
                     || !text.is_char_boundary(start)
@@ -9191,7 +9232,12 @@ fn decode_node(
                 _ => return Err(ProtocolError::InvalidValue("paragraph alignment")),
             };
             let continues = version >= SWEEP_VERSION && byte & 0x40 != 0;
-            let wrapping_byte = if continues { byte & !0x40 } else { byte };
+            let monospaced = version >= BOOK_TYPE_VERSION && byte & 0x80 != 0;
+            let wrapping_byte = match version {
+                BOOK_TYPE_VERSION.. => byte & 0x3f,
+                SWEEP_VERSION.. => byte & 0xBF,
+                _ => byte,
+            };
             let wrapping = match (wrapping_byte >> 4, version >= SWEEP_VERSION) {
                 (0, _) => kobo_ui::Wrapping::LineByLine,
                 (1, true) => kobo_ui::Wrapping::WholeParagraph,
@@ -9203,6 +9249,7 @@ fn decode_node(
                 alignment,
                 wrapping,
                 continues,
+                monospaced,
                 line_height_percent: reader.u16()?.clamp(80, 250),
                 margin_before_em: reader.u16()?.min(2_000),
                 margin_after_em: reader.u16()?.min(2_000),

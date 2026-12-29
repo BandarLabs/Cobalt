@@ -313,6 +313,8 @@ pub fn item_mark_len(text: &str) -> usize {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InlineStyle {
     pub strong: bool,
+    pub small_caps: bool,
+    pub code: bool,
     pub emphasis: bool,
     pub underline: bool,
     pub superscript: bool,
@@ -422,6 +424,9 @@ pub enum TextAlignment {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlockStyle {
     pub alignment: TextAlignment,
+    pub authored_alignment: bool,
+    pub contents_entry: bool,
+    pub initial_lines: u8,
     /// Percent of the selected face's natural line height.
     pub line_height_percent: u16,
     /// Before/after spacing in hundredths of an em.
@@ -447,6 +452,9 @@ impl Default for BlockStyle {
     fn default() -> Self {
         Self {
             alignment: TextAlignment::Start,
+            authored_alignment: false,
+            contents_entry: false,
+            initial_lines: 0,
             line_height_percent: 100,
             margin_before_em: 0,
             margin_after_em: 0,
@@ -522,6 +530,8 @@ impl Block {
 pub struct Document {
     /// Reflowable EPUB pages use book margins and default to justified prose.
     pub is_epub: bool,
+    /// Standalone text and Markdown share the reading shelf and book gutters.
+    pub is_text_book: bool,
     /// A short, standalone title leaf in the spine. The original blocks and
     /// their anchors stay addressable, including a separately named subtitle.
     pub title_page: Option<std::ops::Range<usize>>,
@@ -554,6 +564,11 @@ pub struct Document {
     ///
     /// [`parts`]: Document::parts
     pub contents: Vec<Contents>,
+    /// Publisher navigation, kept separate from chapter boundaries.
+    pub landmarks: Vec<Contents>,
+    pub print_pages: Vec<Contents>,
+    /// Linked nonlinear XHTML, deliberately outside normal page turns.
+    pub auxiliary: BTreeMap<String, Document>,
     /// Every named place in the book, and the block it names.
     ///
     /// A fragment is how one part of a book points at another: a table of
@@ -625,6 +640,8 @@ pub struct Document {
 /// One font declared by an EPUB package.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EmbeddedFont {
+    pub italic: bool,
+    pub bold: bool,
     /// MIME type from the package manifest, when it supplied one.
     pub media_type: String,
     /// Family named by the publisher's `@font-face`, when one refers to this
@@ -655,6 +672,38 @@ pub struct Link {
 }
 
 impl Document {
+    fn text_book(mut self) -> Self {
+        self.is_text_book = true;
+        let headings = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(block, item)| match item {
+                Block::Heading { level, text } => Some(Contents {
+                    block,
+                    title: text.clone(),
+                    depth: level.saturating_sub(1),
+                }),
+                _ => None,
+            })
+            .take(2048)
+            .collect::<Vec<_>>();
+        if matches!(
+            self.blocks.as_slice(),
+            [
+                Block::Heading { level: 1, .. },
+                Block::Heading { level: 1, .. },
+                ..
+            ]
+        ) {
+            self.title_page = Some(0..1);
+        }
+        if headings.len() > 1 {
+            self.contents = headings;
+        }
+        self
+    }
+
     /// Where a link goes, when it goes somewhere in this book.
     #[must_use]
     pub fn destination(&self, link: &Link) -> Option<usize> {
@@ -999,7 +1048,12 @@ impl Builder {
         }
     }
 
-    pub(crate) fn finish(mut self) -> Document {
+    pub(crate) fn finish(self) -> Document {
+        self.finish_part(false)
+    }
+
+    pub(crate) fn finish_part(mut self, continues: bool) -> Document {
+        let original = self.document.blocks.len();
         // The contents were recorded against the blocks as they arrived, and
         // stripping the licence off the front of a Gutenberg book moves every
         // one of them. Shifting them here rather than resolving them later is
@@ -1025,18 +1079,27 @@ impl Builder {
         // It is dropped rather than clamped to the nearest block, because a
         // contents line that silently goes to the wrong chapter is worse than
         // one that is not offered at all.
-        self.document.contents.retain_mut(|entry| {
-            let Some(block) = entry.block.checked_sub(removed_from_front) else {
-                return false;
-            };
-            entry.block = block;
-            block < kept
-        });
+        for index in [
+            &mut self.document.contents,
+            &mut self.document.landmarks,
+            &mut self.document.print_pages,
+        ] {
+            index.retain_mut(|entry| {
+                let Some(block) = entry.block.checked_sub(removed_from_front) else {
+                    return false;
+                };
+                entry.block = block;
+                block < kept
+            });
+        }
         self.document.anchors = std::mem::take(&mut self.document.anchors)
             .into_iter()
             .filter_map(|(name, at)| {
                 let at = at.checked_sub(removed_from_front)?;
-                (at < kept).then_some((name, at))
+                // Split EPUBs can leave the anchor at EOF, immediately
+                // before the following file's chapter heading.
+                (at < kept || (continues && at == kept && at + removed_from_front == original))
+                    .then_some((name, at))
             })
             .collect();
         for links in [&mut self.document.links, &mut self.document.outside] {

@@ -135,6 +135,10 @@ impl State {
     }
 
     fn write(&mut self, value: &str) {
+        self.write_run(value, false);
+    }
+
+    fn write_run(&mut self, value: &str, code: bool) {
         if let Some((_, alt)) = &mut self.image {
             alt.push_str(value);
             return;
@@ -144,6 +148,7 @@ impl State {
             return;
         }
         let style = InlineStyle {
+            code,
             strong: self.strong != 0,
             emphasis: self.emphasis != 0,
             ..InlineStyle::default()
@@ -167,7 +172,8 @@ impl State {
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
-            Event::Text(text) | Event::Code(text) => self.write(&text),
+            Event::Text(text) => self.write(&text),
+            Event::Code(text) => self.write_run(&text, true),
             Event::InlineMath(text) => self.math(&text, false),
             Event::DisplayMath(text) => self.math(&text, true),
             Event::SoftBreak => self.write(" "),
@@ -508,7 +514,7 @@ impl State {
         self.flush();
         let mut doc = self.builder.finish();
         doc.formulae = self.formulae;
-        doc
+        doc.text_book()
     }
 }
 

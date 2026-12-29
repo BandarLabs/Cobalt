@@ -4781,6 +4781,10 @@ pub const MAX_RICH_TEXT_SPANS: usize = 256;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct TextPresentation {
+    /// Synthetic small capitals. The source stays intact for selection.
+    pub small_caps: bool,
+    /// A matching cut from the open publication, when available.
+    pub book_font: Option<FontHandle>,
     pub strong: bool,
     pub emphasis: bool,
     pub underline: bool,
@@ -8531,7 +8535,7 @@ fn sets_true_italic(face: Face) -> bool {
 /// The size a run of a paragraph set at `size` is drawn at: its own, or the
 /// small one a raised or lowered run is set in.
 const fn run_size(size: FontSize, styled: TextPresentation) -> FontSize {
-    if styled.superscript || styled.subscript {
+    if styled.superscript || styled.subscript || styled.small_caps {
         FontSize::Caption
     } else {
         size
@@ -8547,6 +8551,26 @@ const fn run_size(size: FontSize, styled: TextPresentation) -> FontSize {
 /// twice. The line is still broken by the full width, which only ever asks
 /// for a little more room than the line then takes.
 fn measure_run_in(run: &str, size: FontSize, face: Face, styled: TextPresentation) -> i32 {
+    if let Some(font) = styled.book_font {
+        return with_reading_font(Some(font), || {
+            measure_run_in(
+                run,
+                size,
+                face,
+                TextPresentation {
+                    book_font: None,
+                    ..styled
+                },
+            )
+        });
+    }
+    let caps;
+    let run = if styled.small_caps {
+        caps = run.to_uppercase();
+        &caps
+    } else {
+        run
+    };
     let size = run_size(size, styled);
     if styled.emphasis && sets_true_italic(face) {
         with_typesetter(face, |typesetter| {
@@ -8583,10 +8607,13 @@ fn measure_rich_range(
     // mono is how a line of documentation ends up longer than the measure it
     // was broken at. The break has to be decided in the faces the words are
     // drawn in.
-    let code_inside = spans
-        .iter()
-        .take(MAX_RICH_TEXT_SPANS)
-        .any(|span| span.presentation.code && span.start < to && span.end > from);
+    let code_inside = spans.iter().take(MAX_RICH_TEXT_SPANS).any(|span| {
+        (span.presentation.code
+            || span.presentation.small_caps
+            || span.presentation.book_font.is_some())
+            && span.start < to
+            && span.end > from
+    });
     if (!italic_inside || !sets_true_italic(face)) && !code_inside {
         return measure_range_in(text, from, to, size, face, formulae, line_height);
     }
@@ -8601,7 +8628,9 @@ fn measure_rich_range(
                 .map_or(to, |(offset, _)| cursor + offset);
         }
         let run_face = if styled.code { Face::Mono } else { face };
-        total = total.saturating_add(if styled.emphasis {
+        total = total.saturating_add(if styled.small_caps || styled.book_font.is_some() {
+            measure_run_in(&text[cursor..end], size, run_face, styled)
+        } else if styled.emphasis {
             measure_italic_range(text, cursor, end, size, run_face, formulae, line_height)
         } else {
             measure_range_in(text, cursor, end, size, run_face, formulae, line_height)
@@ -8807,6 +8836,28 @@ fn initial_letter(
         width: advance.saturating_add(gap),
         ascent,
     })
+}
+
+/// Measure an opening paragraph using the same inset and initial as painting.
+/// Keep the initial in the first source range so selection offsets survive.
+#[must_use]
+pub fn wrap_with_initial(
+    text: &str,
+    spans: &[RichTextSpan],
+    style: ParagraphPresentation,
+    width: i32,
+    face: Face,
+    height: i32,
+    indent: i32,
+) -> Vec<String> {
+    let (mut ranges, _) = rich_text_lines(text, spans, &[], style, width, face, height, indent);
+    if let Some(first) = ranges.first_mut() {
+        first.0 = 0;
+    }
+    ranges
+        .into_iter()
+        .map(|(start, end)| text[start..end].to_owned())
+        .collect()
 }
 
 /// How a paragraph breaks into lines in a column `width` wide, and the
@@ -24926,9 +24977,35 @@ fn draw_rich_text(
     // made a paragraph with a citation in every sentence look as though its
     // lines had been set at two different leadings. The layout places the
     // run by the width it has at this size, so what follows it stands close.
+    if let Some(font) = presentation.book_font {
+        return with_reading_font(Some(font), || {
+            draw_rich_text(
+                surface,
+                text,
+                rect,
+                size,
+                face,
+                TextPresentation {
+                    book_font: None,
+                    ..presentation
+                },
+                tone,
+                clip,
+            );
+        });
+    }
+    let caps;
+    let text = if presentation.small_caps {
+        caps = text.to_uppercase();
+        &caps
+    } else {
+        text
+    };
     let size = run_size(size, presentation);
     let vertical = if presentation.superscript {
         -line / 16
+    } else if presentation.small_caps {
+        line.saturating_sub(size.line_height_in(face)) * 4 / 5
     } else if presentation.subscript {
         line.saturating_sub(size.line_height_in(face))
             .saturating_add(line / 12)

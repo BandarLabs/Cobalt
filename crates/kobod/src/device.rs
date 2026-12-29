@@ -6605,9 +6605,7 @@ fn host_applications(
                             }
                         }
                         Message::SetScreen(mut screen) => {
-                            if let Some(local) = screen.reading_font {
-                                screen.reading_font = apps[index].fonts.resolve(local);
-                            }
+                            apps[index].fonts.resolve_screen(&mut screen);
                             let is_front = id == front;
                             // App repainting is not owner activity and cannot
                             // renew an idle session indefinitely.
