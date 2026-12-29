@@ -163,3 +163,23 @@ fn a_choice_whose_contents_do_not_count_keeps_the_size_of_an_empty_one() {
     let a = p.put(p.root, kind, s);
     assert_eq!(p.at(a)[2..], [16.0, 5.0]);
 }
+#[test]
+fn a_field_is_wider_than_its_shape_where_its_words_are_unless_it_may_be_less() {
+    let mut p = Page::new(block());
+    let mut wide = |min: Len| {
+        let kind = Kind::Replaced(Natural {
+            size: [Some(70.0), Some(17.0)],
+            ratio: None,
+            is_field: true,
+        });
+        let mut s = block();
+        s.display = Display::InlineBlock;
+        s.size[1] = Len::Px(50.0);
+        s.ratio = Some((1.0, false));
+        s.min[0] = min;
+        let a = p.put(p.root, kind, s);
+        p.at(a)[2]
+    };
+    assert_eq!(wide(Len::Auto), 70.0);
+    assert_eq!(wide(Len::ZERO), 50.0);
+}

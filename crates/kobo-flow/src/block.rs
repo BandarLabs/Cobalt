@@ -1766,7 +1766,14 @@ impl Flow {
                 } else {
                     clamp(h, 1)
                 };
-                size[0] = by_ratio(h, 0).or(natural.size[0].map(|w| w + edge[0]));
+                let by_nature = natural.size[0].map(|w| w + edge[0]);
+                size[0] = by_ratio(h, 0).or(by_nature);
+                // What is written in a field makes it wider than its shape, as
+                // it does with any other box that has one.
+                let is_line = natural.is_field && look.mode.line() == 0;
+                if is_line && look.ratio.is_some() && grows_past_shape(&look, 0) {
+                    size[0] = size[0].map(|w| w.max(by_nature.unwrap_or(0.0)));
+                }
             }
             [None, None] => {
                 let w = natural.size[0].map(|w| w + edge[0]);
