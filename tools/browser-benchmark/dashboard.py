@@ -145,6 +145,38 @@ def visuals(out):
     return ''.join(parts)
 
 
+def replay_diagnostics(done):
+    """Describe limitations of the captured inputs without changing any scores."""
+    warnings = {'possible_browse_error_view': 'Possible error page in Browse',
+                'possible_chrome_error_view': 'Possible error page in Chrome',
+                'possible_both_error_view': 'Possible error pages in both'}
+
+    def requests(counts):
+        if counts is None:
+            return '—'
+        return ', '.join(f'{kind} × {n}' for kind, n in sorted(counts.items())) or 'None'
+
+    details, flagged = [], []
+    for row in sorted(done, key=lambda r: r['id']):
+        warning = warnings.get(row.get('tap_qualification'))
+        if warning:
+            flagged.append(row['id'])
+        measured = 'tap_qualification' in row and row.get('tap_destination') is not None
+        details.append([row['id'], warning or ('No warning' if measured else '—'),
+                        requests(row.get('browse_missing_initiators')),
+                        requests(row.get('chrome_missing_types'))])
+    if not details:
+        return ''
+    note = ('<p>Link checks that may involve an error page include ' +
+            escape(', '.join(flagged)) + '. These checks remain in the totals.</p>') if flagged else ''
+    return (note + '<details><summary>Replay diagnostics</summary>'
+            '<p>Browse groups missing responses by what requested them. Chrome groups them by resource type. '
+            'A missing response can change the page. A dash means the observation was unavailable '
+            'or inapplicable.</p>' +
+            table(['ID', 'Link context', 'Browse missing by initiator', 'Chrome missing by type'], details) +
+            '</details>')
+
+
 def sites(out):
     rows = [json.loads(s) for s in (out / 'journeys.jsonl').read_text().splitlines()]
     if len(rows) != 100 or {r['id'] for r in rows} != {f'{i:03}' for i in range(1, 101)}:
@@ -187,6 +219,7 @@ def sites(out):
             'Inspect the original tasks for remaining manual checks.</p>' +
             table(['Observation','Success / applicable'], counts) +
             (table(['No paired result', 'Count'], missing.most_common()) if missing else '') +
+            replay_diagnostics(done) +
             '<details><summary>Journey results in Browse / Chrome order</summary>'
             '<p>A dash means the step was unavailable or inapplicable. The task column lists the original '
             'goal for manual verification.</p>' +

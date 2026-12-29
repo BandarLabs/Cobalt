@@ -109,7 +109,7 @@ async def capture(context, address):
 
 def stats(snapshot, marker):
     allowed = ('characters links scroll height width headings tables code media math fields '
-               'labels footnotes list captions loaded_images canvases consent_ui').split()
+               'labels footnotes list captions loaded_images canvases consent_ui alerts').split()
     counts = {k: snapshot[k] for k in allowed if isinstance(snapshot.get(k), (int, float))}
     return {**counts, 'marker': marker.casefold() in snapshot['text'].casefold()}
 
@@ -166,15 +166,54 @@ def tap_outcome(frame, dest):
     return 'other_navigation' if any(s.startswith('GET ') for s in frame['went']) else 'no_navigation'
 
 
+def missing_initiators(frames):
+    # page-check's initiator names differ from Chrome's resource types.
+    # Older engines do not report them. An absent observation is not zero.
+    counts = Counter()
+    known = {'script', 'xmlhttprequest', 'fetch', 'img', 'css', 'link', 'iframe', 'track', 'beacon'}
+    for frame in frames:
+        items = frame.get('missing_initiators')
+        if not isinstance(items, list):
+            return None
+        counts.update(item if isinstance(item, str) and item in known else 'other' for item in items)
+    return dict(counts)
+
+
+ERROR_PHRASES = ('something went wrong', 'please try reloading', 'unable to load',
+                 'access denied', 'verify you are human', 'enable javascript')
+
+
 def replay_flags(snapshot, stats, misses):
     # Diagnostic only. A banner or navigation to an error page does not
     # change any denominator, and a string match alone cannot prove failure.
     text = snapshot['text'].casefold()
-    indicators = ('something went wrong', 'please try reloading', 'unable to load',
-                  'access denied', 'verify you are human', 'enable javascript')
     return {'missing_requests': misses > 0, 'missing_marker': not stats['marker'],
-            'possible_error_page': any(phrase in text for phrase in indicators),
+            'possible_error_page': any(phrase in text for phrase in ERROR_PHRASES),
             'consent_ui': stats.get('consent_ui', 0) > 0}
+
+
+def tap_observations(chrome_tap, tap, chrome, start, chrome_flags, browse_flags):
+    """Keep both raw outcomes even when the selector may belong to an error view."""
+    def suspect(snapshot, flags):
+        if not (flags['missing_requests'] and flags['missing_marker'] and flags['possible_error_page']):
+            return False
+        # Avoid treating long articles about failures or a lone banner as an
+        # error view. Only qualify short pages with multiple independent hints.
+        if len(snapshot['text']) > 1024 or not (snapshot.get('headings') or snapshot.get('alerts')):
+            return False
+        text = snapshot['text'].casefold()
+        return sum(phrase in text for phrase in ERROR_PHRASES) >= 2
+
+    qualification = None
+    if tap is not None:
+        peer = suspect(chrome, chrome_flags)
+        ours = suspect(start, browse_flags)
+        if peer or ours:
+            side = 'both' if peer and ours else 'chrome' if peer else 'browse'
+            qualification = 'possible_' + side + '_error_view'
+    return {'chrome_tap': chrome_tap, 'tap_outcome': tap,
+            'tap_destination': tap == 'requested' if tap is not None else None,
+            'tap_qualification': qualification}
 
 
 async def reference(browser, row, url, data):
@@ -316,13 +355,14 @@ async def evaluate(engine, row, url, data, peer_result):
         field_frame = frames[len(plan)+1] if entry else None
         tap = tap_outcome(frames[-1], dest) if dest else None
         misses = sum(s.startswith('fetch ') for f in frames for s in f['went'])
+        browse_flags = replay_flags(start, ours, misses)
+        chrome_flags = replay_flags(chrome, peer, sum(chrome_misses.values()))
         return {'browse': ours, 'chrome': peer, 'feature': feature, **timings,
                 'feature_present': bool(ours[feature]) if feature else None,
                 'nonuniform': start['nonuniform'], 'snapshot_bytes': start.get('snapshot_bytes'),
                 'chrome_misses': sum(chrome_misses.values()), 'chrome_missing_types': dict(chrome_misses),
-                'browse_misses': misses,
-                'browse_flags': replay_flags(start, ours, misses),
-                'chrome_flags': replay_flags(chrome, peer, sum(chrome_misses.values())),
+                'browse_misses': misses, 'browse_missing_initiators': missing_initiators(frames),
+                'browse_flags': browse_flags, 'chrome_flags': chrome_flags,
                 'browse_console_count': sum(len(f['wrong']) for f in frames),
                 'scroll_plan': plan, 'chrome_positions': chrome_positions, 'browse_positions': positions,
                 'chrome_scroll_return': scrolled(plan, chrome_positions) if check_scroll else None,
@@ -330,8 +370,7 @@ async def evaluate(engine, row, url, data, peer_result):
                 'chrome_field': chrome_field,
                 'browse_field': (field_frame.get('typed') is True and field_frame.get('focused') is True
                                  and field_frame['note'] == 'INPUT') if entry else None,
-                'chrome_tap': chrome_tap, 'tap_outcome': tap,
-                'tap_destination': tap == 'requested' if dest else None,
+                **tap_observations(chrome_tap, tap, chrome, start, chrome_flags, browse_flags),
                 'step_ms': [f['took'] for f in frames[1:]]}
 
 

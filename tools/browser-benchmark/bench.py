@@ -17,7 +17,7 @@ import wpt
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
 MAC = Path('/Applications/Smalt.app/Contents/MacOS/browse-engine')
-SUITES = ('fixture', 'visual', 'visual-peers', 'wpt', 'compare', 'peers', 'network', 'sites', 'native', 'safety', 'sim', 'js', 'report')
+SUITES = ('fixture', 'chrome', 'visual', 'visual-peers', 'wpt', 'compare', 'peers', 'network', 'sites', 'native', 'safety', 'sim', 'js', 'report')
 GATES = (
     'post_review_does_not_send_and_cancel_returns_to_form',
     'a_failed_fetch_explains_offers_retry_and_leaves_history_alone',
@@ -65,7 +65,7 @@ def exercise(name, args):
             for product, response in row.items():
                 if 'runner_error' in response or response['checks']['viewport'] != 'PASS':
                     raise RuntimeError(f'Invalid fixture run for {product}')
-    elif name == 'visual':
+    elif name in ('chrome', 'visual'):
         import visual
         full = args.limit == 0
         root = args.wpt or TARGET / ('browse-markup' if full else 'browse-wpt')
@@ -75,12 +75,16 @@ def exercise(name, args):
         cases = visual.select(root, out, full)
         if args.limit > len(cases):
             raise ValueError('Requested more tests than the eligible population')
+        if name == 'chrome':
+            return asyncio.run(visual.record(root, out, cases[:args.limit or None],
+                                             args.jobs, args.channel))
         if not args.renderer:
             subprocess.run(['cargo', 'build', '--profile', 'test', '--locked', '-p',
                             'kobo-browser', '--example', 'browse_visual'], check=True)
             args.renderer = TARGET / 'debug/examples/browse_visual'
         asyncio.run(visual.measure(args.renderer, root, out, cases[:args.limit or None],
-                                   args.jobs, args.channel, args.resume, args.control_renderer))
+                                   args.jobs, args.channel, args.resume, args.control_renderer,
+                                   args.chrome_frames))
     elif name in ('wpt', 'compare'):
         if name == 'wpt':
             wpt.run(args.engine, args.wpt or TARGET / 'browse-wpt', out, args.jobs, args.server)
@@ -123,6 +127,7 @@ def main():
     parser.add_argument('--out', type=Path, default=TARGET / 'browser-report')
     parser.add_argument('--engine', type=Path, help='existing page-check executable')
     parser.add_argument('--control-renderer', type=Path, help='also score a control build on the same Chrome frames')
+    parser.add_argument('--chrome-frames', type=Path, help='reuse a matching chrome suite archive')
     parser.add_argument('--renderer', type=Path, help='existing browse_visual executable')
     parser.add_argument('--mac-source', type=Path, help='desktop/browse-macos tree for native window tests')
     parser.add_argument('--smalt', type=Path, nargs='?', const=MAC, help='include installed Mac page process')
@@ -142,7 +147,7 @@ def main():
         parser.error('--smalt requires fixture or native, macOS and a Smalt page engine')
     if args.jobs < 1 or args.limit < 0 or args.repeat < 1:
         parser.error('Positive jobs and repeat required, limit must be nonnegative')
-    for key in ('out', 'engine', 'renderer', 'control_renderer', 'wpt', 'test262', 'mac_source', 'smalt'):
+    for key in ('out', 'engine', 'chrome_frames', 'renderer', 'control_renderer', 'wpt', 'test262', 'mac_source', 'smalt'):
         value = getattr(args, key)
         if value:
             setattr(args, key, value.resolve())
@@ -158,14 +163,15 @@ def main():
         info = dict(commit=wpt.git(ROOT, 'rev-parse', 'HEAD'), platform=platform.platform(),
                     dirty=bool(wpt.git(ROOT, 'status', '--porcelain')), started=time.time(),
                     status='RUNNING', server=bool(args.server) or name == 'network')
-        if name == 'visual':
-            info.update(requested=args.limit, channel=args.channel)
+        if name in ('visual', 'chrome'):
+            info.update(requested=args.limit, channel=args.channel,
+                        replayed=bool(name == 'visual' and args.chrome_frames))
         if name == 'js':
             info['suite'] = str(args.test262.name)
             if (args.test262 / '.git').exists():
                 info['test262_revision'] = wpt.git(args.test262, 'rev-parse', 'HEAD')
                 info['test262_dirty'] = bool(wpt.git(args.test262, 'status', '--porcelain'))
-        if name in ('wpt', 'visual', 'peers', 'compare', 'network'):
+        if name in ('wpt', 'chrome', 'visual', 'peers', 'compare', 'network'):
             info['wpt_revision'] = wpt.REVISION
         meta = out / (name + '-run.json')
         meta.write_text(json.dumps(info))

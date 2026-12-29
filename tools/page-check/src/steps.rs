@@ -290,7 +290,13 @@ impl Reader {
         let wrong = list(&std::mem::take(&mut self.p.page().console));
         let mut extra = String::new();
         let look = if self.progress.file.is_some() {
-            let _ = write!(extra, "\"nonuniform\":{nonuniform},");
+            let initiators = list(&std::mem::take(
+                &mut self.seen.borrow_mut().missing_initiators,
+            ));
+            let _ = write!(
+                extra,
+                "\"nonuniform\":{nonuniform},\"missing_initiators\":{initiators},"
+            );
             if step.is_empty() && std::env::var_os("PAGE_CHECK_SNAPSHOT").is_some() {
                 self.progress.mark("snapshot");
                 let bytes = self.p.snapshot().len();

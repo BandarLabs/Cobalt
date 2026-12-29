@@ -17,6 +17,33 @@ import wpt
 
 
 class Comparisons(unittest.TestCase):
+    def test_archive_pins_browser_inputs_and_frame_contents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'frames').mkdir()
+            cases = [['a', 'b', 'match', '123', '456'], ['c', 'b', 'match', '789', '456']]
+            header = visual.capture_inputs(cases, '10', 'chrome')
+            self.assertEqual(header['count'], 3)
+            hashes = {}
+            for name in 'abc':
+                visual.frame_path(root, name).write_bytes(name.encode())
+                hashes[name] = visual.digest(name.encode())
+            path = root / 'chrome-frames.json'
+            path.write_text(json.dumps(dict(header, sha256=hashes)))
+            with self.assertRaises(ValueError):
+                visual.open_archive(root, cases, '11', 'chrome')
+            with self.assertRaises(ValueError):
+                visual.open_archive(root, cases[::-1], '10', 'chrome')
+            _, read = visual.open_archive(root, cases, '10', 'chrome')
+            self.assertEqual(read('a'), b'a')
+            visual.frame_path(root, 'a').write_bytes(b'x')
+            with self.assertRaises(ValueError):
+                read('a')
+            del hashes['b']
+            path.write_text(json.dumps(dict(header, sha256=hashes)))
+            with self.assertRaises(ValueError):
+                visual.open_archive(root, cases, '10', 'chrome')
+
     def test_control_uses_only_paired_complete_pixels_and_chrome_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

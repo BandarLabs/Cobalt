@@ -44,6 +44,7 @@
       media:media.length, math:items("math,.mwe-math-element"),
       loaded_images:onscreen.filter(e => e.localName === "img" && e.complete && e.naturalWidth > 0).length,
       canvases:onscreen.filter(e => e.localName === "canvas" && e.width && e.height).length,
+      alerts:items('[role="alert"]'),
       consent_ui:items('form[action*="consent"],iframe[src*="consent"]'),
       fields:items("input,textarea,[contenteditable=true]"), labels:items("label"),
       footnotes:items("sup a"), list:items("li"), captions:items("figcaption,caption")

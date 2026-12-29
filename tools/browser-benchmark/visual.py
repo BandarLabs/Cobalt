@@ -180,7 +180,94 @@ def pending(log, cases):
     return ((i, case) for i, case in enumerate(cases) if i not in completed)
 
 
-async def measure(program, suite, out, cases, jobs, channel, resume=False, control=None):
+def documents(cases):
+    return {row[i]: row[i + 3] for row in cases for i in (0, 1)}
+
+
+def capture_inputs(cases, version, channel):
+    return dict(protocol=1, chrome=version, channel=channel, viewport=list(SIZE),
+                cases=digest(json.dumps(cases).encode()), count=len(documents(cases)))
+
+
+def frame_path(root, test):
+    return root / 'frames' / (digest(test.encode()) + '.png')
+
+
+def open_archive(root, cases, version, channel):
+    raw = (root / 'chrome-frames.json').read_bytes()
+    header = json.loads(raw)
+    hashes = header.pop('sha256')
+    if (header != capture_inputs(cases, version, channel)
+            or set(hashes) != set(documents(cases))):
+        raise ValueError('Chrome archive does not match the browser and corpus')
+
+    def read(test):
+        data = frame_path(root, test).read_bytes()
+        if digest(data) != hashes[test]:
+            raise ValueError(f'Chrome frame changed: {test}')
+        return data
+    return digest(raw), read
+
+
+async def offline_page(chrome, response):
+    async def serve(route):
+        answer = response.get(route.request.url)
+        if answer:
+            await route.fulfill(body=answer[0], content_type=answer[1])
+        else:
+            await route.abort()
+
+    page = await chrome.new_page(viewport={'width': SIZE[0], 'height': SIZE[1]},
+                                 device_scale_factor=1, java_script_enabled=False,
+                                 service_workers='block')
+    page.set_default_timeout(10000)
+    await page.route('**/*', serve)
+    return page
+
+
+def document(suite, path, expected, response):
+    data = (suite / path).read_bytes()
+    if digest(data) != expected:
+        raise ValueError(f'Changed WPT bytes: {path}')
+    xml = path.endswith(('.xht', '.xhtml'))
+    url = 'https://bench.test/' + path
+    response.clear()
+    response[url] = (data, 'application/xhtml+xml' if xml else 'text/html')
+    return data, xml, url
+
+
+async def record(suite, out, cases, jobs, channel):
+    """Publish a reusable archive only once every document has been captured."""
+    from PIL import Image
+    from playwright.async_api import async_playwright
+    (out / 'frames').mkdir()
+    queue = iter(documents(cases).items())
+    hashes = {}
+    async with async_playwright() as pw:
+        chrome = await pw.chromium.launch(channel=channel, headless=True)
+        header = capture_inputs(cases, chrome.version, channel)
+
+        async def task():
+            response = {}
+            page = await offline_page(chrome, response)
+            for test, expected in queue:
+                _, _, url = document(suite, test, expected, response)
+                await page.goto(url)
+                png = await page.screenshot()
+                if Image.open(io.BytesIO(png)).size != SIZE:
+                    raise ValueError(f'Incorrect viewport: {test}')
+                frame_path(out, test).write_bytes(png)
+                hashes[test] = digest(png)
+            await page.close()
+
+        await asyncio.gather(*(task() for _ in range(jobs)))
+        await chrome.close()
+    if len(hashes) != header['count']:
+        raise RuntimeError('Incomplete Chrome archive')
+    (out / 'chrome-frames.json').write_text(json.dumps(dict(header, sha256=hashes)))
+
+
+async def measure(program, suite, out, cases, jobs, channel, resume=False, control=None, archive=None):
     from PIL import Image
     from playwright.async_api import async_playwright
     async with async_playwright() as pw:
@@ -191,6 +278,9 @@ async def measure(program, suite, out, cases, jobs, channel, resume=False, contr
                         renderer=digest(program.read_bytes()), chrome=chrome.version,
                         channel=channel, viewport=list(SIZE), driver=digest(Path(__file__).read_bytes()),
                         cases=digest(json.dumps(cases).encode()), count=len(cases))
+        cached = None
+        if archive:
+            identity['archive'], cached = open_archive(archive, cases, chrome.version, channel)
         if resume and (not stamp.exists() or json.loads(stamp.read_text()) != identity):
             raise ValueError('Resume requires identical browsers, script and inputs')
         if not resume:
@@ -208,37 +298,19 @@ async def measure(program, suite, out, cases, jobs, channel, resume=False, contr
                 workers = [Worker(program)] + ([Worker(control)] if control else [])
                 response = {}
 
-                async def serve(route):
-                    answer = response.get(route.request.url)
-                    if answer:
-                        await route.fulfill(body=answer[0], content_type=answer[1])
-                    else:
-                        await route.abort()
+                page = None if cached else await offline_page(chrome, response)
 
-                async def fresh_page():
-                    page = await chrome.new_page(viewport={'width': SIZE[0], 'height': SIZE[1]},
-                                                 device_scale_factor=1, java_script_enabled=False,
-                                                 service_workers='block')
-                    page.set_default_timeout(10000)
-                    await page.route('**/*', serve)
-                    return page
-
-                page = await fresh_page()
-
-                async def snapshot(url):
-                    await page.goto(url)
-                    png = await page.screenshot()
+                async def snapshot(url, png):
+                    if png is None:
+                        await page.goto(url)
+                        png = await page.screenshot()
                     return Image.open(io.BytesIO(png)).convert('RGB')
 
                 async def pair(path, expected):
-                    data = (suite / path).read_bytes()
-                    if digest(data) != expected:
-                        raise ValueError(f'Changed WPT bytes: {path}')
-                    xml = path.endswith(('.xht', '.xhtml'))
-                    url = 'https://bench.test/' + path
-                    response.clear()
-                    response[url] = (data, 'application/xhtml+xml' if xml else 'text/html')
-                    frames = await asyncio.gather(snapshot(url), *(
+                    data, xml, url = document(suite, path, expected, response)
+                    # Archive integrity errors invalidate the whole run.
+                    png = cached(path) if cached else None
+                    frames = await asyncio.gather(snapshot(url, png), *(
                         asyncio.wait_for(w.render(data, xml), 12) for w in workers
                     ), return_exceptions=True)
                     for worker, frame in zip(workers, frames[1:]):
@@ -268,10 +340,10 @@ async def measure(program, suite, out, cases, jobs, channel, resume=False, contr
 
                         extra = [results[2], *diffs(2)] if control else []
                         write([i, test, relation, results[1], results[0], *diffs(1), *extra])
-                        if results[0] not in ('PASS', 'FAIL', 'INCONCLUSIVE'):
+                        if page and results[0] not in ('PASS', 'FAIL', 'INCONCLUSIVE'):
                             # A crashed tab otherwise invalidates every later pair on this worker.
                             await page.close()
-                            page = await fresh_page()
+                            page = await offline_page(chrome, response)
                         if i < 80 and all(isinstance(v, Image.Image) for v in left + right):
                             for role, frames in [('test', left), ('ref', right)]:
                                 for product, image in zip(('chrome', 'browse', 'control'), frames):
@@ -279,7 +351,8 @@ async def measure(program, suite, out, cases, jobs, channel, resume=False, contr
                 finally:
                     for worker in workers:
                         await worker.close()
-                    await page.close()
+                    if page:
+                        await page.close()
 
             await asyncio.gather(*(task() for _ in range(jobs)))
         await chrome.close()

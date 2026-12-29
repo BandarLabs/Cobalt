@@ -100,6 +100,25 @@ The visual table retains both verdicts and both pixel distances. The
 `--paired-visual` comparison requires an unambiguous control. Resume only
 when the renderer hashes, input manifest, Chrome and driver still match.
 
+### Reuse a frozen Chrome baseline
+
+For repeated local comparisons, capture each distinct document once into
+a fresh directory. Keep the same limit for capture and replay.
+
+```sh
+python "$tools/bench.py" chrome --limit 0 --out target/chrome-baseline
+python "$tools/bench.py" visual visual-peers --limit 0 --out target/next-run \
+  --chrome-frames target/chrome-baseline \
+  --control-renderer "$A/examples/browse_visual" --renderer "$B/examples/browse_visual"
+```
+
+The visual run checks the installed Chrome version and channel, viewport,
+ordered corpus and input hashes. It verifies each PNG against the archive
+manifest and records that manifest’s digest in `visual-inputs.json`.
+A changed or missing frame fails the run. The archive freezes the original
+machine’s fonts and rendering environment. Refresh it after changing either,
+and omit `--chrome-frames` for an independent live comparison.
+
 ### Focused document and resource checks
 
 These drivers use the same pinned WPT revision and local Python handlers.

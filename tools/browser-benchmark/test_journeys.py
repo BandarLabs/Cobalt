@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 import changes
+import dashboard
 import journeys
 
 
@@ -37,6 +38,15 @@ class Journeys(unittest.TestCase):
                               (['POST ' + target], 'no_navigation')]:
             self.assertEqual(journeys.tap_outcome(dict(frame, went=went), target), outcome)
 
+    def test_missing_scripts_count_per_replay_without_exporting_addresses(self):
+        empty = {'missing_initiators': []}
+        self.assertEqual(journeys.missing_initiators([empty]), {})
+        self.assertIsNone(journeys.missing_initiators([empty, {}]))
+        frames = [{'missing_initiators': ['script', 'img']}, empty,
+                  {'missing_initiators': ['script', 'fetch', 'https://example.test/file.js']}]
+        self.assertEqual(journeys.missing_initiators(frames),
+                         {'script': 2, 'img': 1, 'fetch': 1, 'other': 1})
+
     def test_error_replay_warns_without_rewriting_observations(self):
         snapshot = {'text':'Something went WRONG, please try again.'}
         counts = {'marker':False, 'consent_ui':1}
@@ -44,6 +54,62 @@ class Journeys(unittest.TestCase):
         self.assertTrue(all(flags.values()))
         self.assertEqual(counts, {'marker':False, 'consent_ui':1})
         self.assertFalse(any(journeys.replay_flags({'text':'Hello'}, {'marker':True}, 0).values()))
+
+    def test_error_view_qualifies_but_does_not_discard_either_tap(self):
+        error = {'text': 'Something went wrong. Please try reloading.', 'headings': 1}
+        ok = {'text': 'Article', 'headings': 1}
+        failed = journeys.replay_flags(error, {'marker': False}, 2)
+        normal = journeys.replay_flags(ok, {'marker': True}, 0)
+        result = journeys.tap_observations(True, 'missing', error, ok, failed, normal)
+        self.assertEqual(result, {'chrome_tap': True, 'tap_outcome': 'missing',
+                                  'tap_destination': False, 'tap_qualification': 'possible_chrome_error_view'})
+        result = journeys.tap_observations(False, 'requested', ok, error, normal, failed)
+        self.assertTrue(result['tap_destination'])
+        self.assertFalse(result['chrome_tap'])
+        self.assertEqual(result['tap_qualification'], 'possible_browse_error_view')
+        alert = {'text': error['text'], 'alerts': 1}
+        result = journeys.tap_observations(True, 'requested', error, alert, failed, failed)
+        self.assertEqual(result['tap_qualification'], 'possible_both_error_view')
+        result = journeys.tap_observations(None, None, error, error, failed, failed)
+        self.assertIsNone(result['tap_destination'])
+        self.assertIsNone(result['tap_qualification'])
+
+    def test_ambiguous_error_text_does_not_qualify_a_tap(self):
+        error = {'text': 'Access denied. Verify you are human.', 'headings': 1}
+        ok = {'text': 'Article'}
+        normal = journeys.replay_flags(ok, {'marker': True}, 0)
+        for snapshot, marker, misses in [
+                (error, True, 1), (error, False, 0), (dict(error, headings=0), False, 1),
+                (dict(error, text='Access denied.'), False, 1),
+                (dict(error, text=error['text'] + 'x' * 1024), False, 1)]:
+            flags = journeys.replay_flags(snapshot, {'marker': marker}, misses)
+            result = journeys.tap_observations(True, 'missing', snapshot, ok, flags, normal)
+            self.assertIsNone(result['tap_qualification'])
+
+    def test_replay_diagnostics_leave_the_scores_intact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            rows = [dict(id=f'{i:03}', task='Read article', status=403) for i in range(1, 101)]
+            first = rows[0]
+            first.update(status=200, browse={'marker': True}, chrome={'marker': False},
+                         chrome_tap=True, tap_destination=False, scroll_return=None, feature_present=None)
+            def report():
+                (out / 'journeys.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                return dashboard.sites(out)
+
+            old = report()
+            self.assertIn('0 / 1', old)
+            self.assertIn('<td>001</td><td>—</td><td>—</td><td>—</td>', old)
+            first.update(tap_qualification='possible_chrome_error_view',
+                         chrome_missing_types={'fetch': 2}, browse_missing_initiators={'script': 1})
+            new = report()
+            self.assertEqual(old.split('</table>', 1)[0], new.split('</table>', 1)[0])
+            self.assertIn('Possible error page in Chrome', new)
+            self.assertIn('script × 1', new)
+            self.assertIn('fetch × 2', new)
+            self.assertIn('Fail / Pass', new)
+            first.update(tap_qualification=None, chrome_missing_types={}, browse_missing_initiators={})
+            self.assertIn('<td>No warning</td><td>None</td><td>None</td>', report())
 
     def test_timeout_does_not_invent_missing_timings(self):
         with tempfile.TemporaryDirectory() as tmp:
