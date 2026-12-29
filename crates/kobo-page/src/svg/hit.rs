@@ -222,16 +222,49 @@ fn line_width(vm: &mut Vm, n: NodeId) -> f64 {
 /// Whether a point is nowhere near a path, which is known without reading it
 /// once more.
 fn is_far(vm: &mut Vm, n: NodeId, m: &M, p: P, wide: f64) -> bool {
-    if shape::styled(vm, n, "d").is_some() {
+    let long = page(vm).dom.attr(n, &LocalName::from("d"));
+    if long.is_some_and(|d| d.to_str().len() < SHORT) || shape::styled(vm, n, "d").is_some() {
         return false;
     }
-    let Some(d) = page(vm).dom.attr(n, &LocalName::from("d")) else {
+    let Some([l, t, r, b]) = box_of(vm, n) else {
         return true;
     };
+    let room = line_room(m, wide) + 1.0;
+    p.0 < l - room || p.0 > r + room || p.1 < t - room || p.1 > b + room
+}
+/// How far a line may reach from the shape it is around. Its corners go further
+/// than its sides, and one that does not grow with the drawing may be as wide
+/// as anything.
+fn line_room(m: &M, wide: f64) -> f64 {
+    let scale = m[0].hypot(m[1]).min(m[4].hypot(m[5])).max(1e-9);
+    wide * 5.0 * (1.0 / scale).max(1.0)
+}
+/// The box around a shape with room for its line, as it is moved by a matrix.
+pub fn with_line(vm: &mut Vm, n: NodeId, m: &M) -> Option<Outline> {
+    let [l, t, r, b] = box_of(vm, n)?;
+    let room = match &*value(vm, n, "stroke") {
+        "none" => 0.0,
+        _ => {
+            let wide = line_width(vm, n);
+            line_room(m, wide)
+        }
+    };
+    let (l, t, r, b) = (l - room, t - room, r + room, b + room);
+    Some(Outline(vec![vec![(l, t), (r, t), (r, b), (l, b)]]))
+}
+/// The box around the points of a shape.
+fn box_of(vm: &mut Vm, n: NodeId) -> Option<[f64; 4]> {
+    let one = |vm: &mut Vm| {
+        let mut all = None;
+        shape::outline(vm, n).around(&crate::css::matrix::ONE, &mut all);
+        all
+    };
+    let d = page(vm).dom.attr(n, &LocalName::from("d"));
+    let d = d.filter(|d| d.to_str().len() >= SHORT).cloned();
+    let Some(d) = d.filter(|_| shape::styled(vm, n, "d").is_none()) else {
+        return one(vm);
+    };
     let d = d.to_str();
-    if d.len() < SHORT {
-        return false;
-    }
     let mut h = DefaultHasher::new();
     d.hash(&mut h);
     let of = h.finish();
@@ -239,11 +272,10 @@ fn is_far(vm: &mut Vm, n: NodeId, m: &M, p: P, wide: f64) -> bool {
         .part_ref::<Known>()
         .and_then(|k| k.0.get(&n))
         .copied();
-    let box_of = match old {
+    match old {
         Some((then, r)) if then == of => r,
         _ => {
-            let mut all = None;
-            shape::outline(vm, n).around(&crate::css::matrix::ONE, &mut all);
+            let all = one(vm);
             let known = &mut page(vm).part::<Known>().0;
             if known.len() >= 20_000 {
                 known.clear();
@@ -251,15 +283,7 @@ fn is_far(vm: &mut Vm, n: NodeId, m: &M, p: P, wide: f64) -> bool {
             known.insert(n, (of, all));
             all
         }
-    };
-    let Some([l, t, r, b]) = box_of else {
-        return true;
-    };
-    // The corners of a line reach further, and a line that does not grow with
-    // the drawing may be as wide as anything.
-    let scale = m[0].hypot(m[1]).min(m[4].hypot(m[5])).max(1e-9);
-    let room = wide * 5.0 * (1.0 / scale).max(1.0) + 1.0;
-    p.0 < l - room || p.0 > r + room || p.1 < t - room || p.1 > b + room
+    }
 }
 
 /// Whether a point is on the line around a shape, dashes, corners and all.
@@ -393,12 +417,17 @@ fn is_in_shape(vm: &mut Vm, n: NodeId, clip: &str, at: P) -> bool {
     crate::boxes::along::is_within(clip, 1.0, &base.env, &own, [0.0; 4], at)
 }
 /// Whether the clip path that a box names leaves the place that is touched.
-pub fn is_in_clip_of_box(vm: &mut Vm, c: &crate::boxes::query::Cut) -> bool {
-    let Some(by) = named_by(vm, c.node, &c.clip) else {
+pub fn is_in_clip_of_box(
+    vm: &mut Vm,
+    n: NodeId,
+    clip: &str,
+    spot: &crate::boxes::query::Spot,
+) -> bool {
+    let Some(by) = named_by(vm, n, clip) else {
         return true;
     };
-    let r = crate::rect::Rect::new(0.0, 0.0, c.size[0], c.size[1]);
-    is_in_path(vm, by, &crate::css::matrix::ONE, c.at, Some(r), 0)
+    let r = crate::rect::Rect::new(0.0, 0.0, spot.size[0], spot.size[1]);
+    is_in_path(vm, by, &crate::css::matrix::ONE, spot.at, Some(r), 0)
 }
 /// Whether a place is in a clip path, for what has these bounds.
 fn is_in_path(

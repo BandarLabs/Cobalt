@@ -556,24 +556,14 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
         return Vec::new();
     }
     if layout::own(p).is_some() {
-        let (found, cuts) = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
-        // Each is asked once, and what is in it goes by the answer.
-        let mut open: Vec<bool> = Vec::with_capacity(cuts.len());
-        for c in &cuts {
-            let around = c.up.is_none_or(|u| open.get(u).copied().unwrap_or(true));
-            open.push(around && crate::svg::hit::is_in_clip_of_box(vm, c));
-        }
-        let mut all = Vec::with_capacity(found.len());
+        let mut found = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
+        let mut shapes = crate::boxes::shapes::Shapes::default();
+        found.retain(|f| shapes.leave(vm, f.node, (x, y)));
+        let mut all: Vec<NodeId> = found.iter().map(|f| f.node).collect();
         // Drawings that let touches through themselves, but maybe not what is
         // in them.
-        let mut passed = Vec::new();
-        for f in found {
-            if f.cut.is_some_and(|c| !open.get(c).copied().unwrap_or(true)) {
-                continue;
-            }
-            all.push(f.node);
-            passed.extend((!f.is_touched).then_some(f.node));
-        }
+        let passed = found.iter().filter(|f| !f.is_touched).map(|f| f.node);
+        let passed: Vec<NodeId> = passed.collect();
         backdrops(vm, doc, &mut all);
         in_drawings(vm, &mut all, (x, y));
         all.retain(|n| !passed.contains(n) && !crate::focus::is_inert(page(vm), *n));

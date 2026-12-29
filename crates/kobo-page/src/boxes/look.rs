@@ -256,7 +256,7 @@ pub struct Dress {
     lines_fixed: bool,
     pub(super) customs: Rc<Customs>,
 }
-/// What few boxes say of where they are touched.
+/// How a box stands in space, which few say anything of.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Shaped {
     /// How far away `perspective` puts the eye, and the place in front of it.
@@ -265,10 +265,6 @@ pub struct Shaped {
     pub keeps_space: bool,
     /// It is not there from behind.
     pub has_no_back: bool,
-    /// `clip-path`, and what a path in it is enlarged by.
-    pub clip: Option<(Rc<str>, f64)>,
-    /// How round the corners are, from the upper left one on.
-    pub round: Option<[Rc<str>; 4]>,
 }
 /// `text-transform`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -942,17 +938,9 @@ fn make(
             "visibility" => d.visible = &*c.text(name) == "visible",
             "pointer-events" => d.touched = &*c.text(name) != "none",
             "opacity" => d.faint |= c.number(name) < 1.0,
-            "clip-path" => {
-                is_shaped = true;
-                d.faint |= &*c.text(name) != "none";
-            }
             "mix-blend-mode" => d.faint |= &*c.text(name) != "normal",
             "isolation" => d.faint |= &*c.text(name) == "isolate",
-            "border-top-left-radius"
-            | "border-top-right-radius"
-            | "border-bottom-right-radius"
-            | "border-bottom-left-radius"
-            | "backface-visibility" => is_shaped = true,
+            "backface-visibility" | "perspective-origin" => is_shaped = true,
             "transform-style" => {
                 is_shaped = true;
                 if &*c.text(name) == "preserve-3d" {
@@ -1113,7 +1101,7 @@ fn make(
         }
     }
     if is_shaped {
-        let s = shaped(&mut c, base.zoom);
+        let s = shaped(&mut c);
         d.shaped = (s != Shaped::default()).then(|| Rc::new(s));
     }
     if contains && k.1 == 0 {
@@ -1372,16 +1360,8 @@ fn align_content(t: &str) -> Option<AlignContent> {
         _ => return None,
     })
 }
-fn shaped(c: &mut Maker, zoom: f64) -> Shaped {
-    let clip = c.text("clip-path");
+fn shaped(c: &mut Maker) -> Shaped {
     let far = compute::pixels(&c.text("perspective"));
-    let round = [
-        "border-top-left-radius",
-        "border-top-right-radius",
-        "border-bottom-right-radius",
-        "border-bottom-left-radius",
-    ];
-    let round = round.map(|name| c.text(name));
     Shaped {
         seen_from: far.map(|far| {
             let origin = crate::css::decl::words(&c.text("perspective-origin"));
@@ -1390,8 +1370,6 @@ fn shaped(c: &mut Maker, zoom: f64) -> Shaped {
         }),
         keeps_space: crate::scene::depth::keeps_space(c.vm, c.k),
         has_no_back: &*c.text("backface-visibility") == "hidden",
-        clip: (&*clip != "none").then_some((clip, zoom)),
-        round: round.iter().any(|r| &**r != "0px").then_some(round),
     }
 }
 fn turn(c: &mut Maker) -> Option<Turn> {

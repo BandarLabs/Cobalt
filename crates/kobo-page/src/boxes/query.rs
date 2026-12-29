@@ -150,53 +150,22 @@ impl Stand {
         (at(&self.near) / at(&self.by) * 64.0).round() as i32
     }
 }
-/// A hidden part of a drawing is kept from being touched by one of these.
-#[derive(Clone, Debug)]
-pub struct Cut {
-    /// The one around it.
-    pub up: Option<usize>,
-    pub node: NodeId,
-    pub clip: Rc<str>,
-    /// The place that is touched, from the corner of the box.
-    pub at: (f64, f64),
-    pub size: [f64; 2],
-}
 /// An element at a place in view.
 #[derive(Clone, Copy, Debug)]
 pub struct Found {
     pub node: NodeId,
     /// One that is not is a drawing, and what is in it may be all the same.
     pub is_touched: bool,
-    /// The last of those that may cut it off.
-    pub cut: Option<usize>,
 }
-/// Whether a place is within the round corners of a box.
-fn is_in_round(
-    round: &[Rc<str>; 4],
-    env: &crate::css::value::Env,
-    size: [f64; 2],
-    at: (f64, f64),
-) -> bool {
-    let mut radii = [[0.0; 2]; 4];
-    for (r, t) in radii.iter_mut().zip(round) {
-        let mut words = t.split(' ');
-        let first = words.next().unwrap_or("");
-        let one = |t: &str, i: usize| crate::css::compute::share(t, env, size[i]).unwrap_or(0.0);
-        *r = [one(first, 0), one(words.next().unwrap_or(first), 1)];
-    }
-    let [a, b, c, d] = radii;
-    let fits = |whole: f64, both: f64| if both > whole { whole / both } else { 1.0 };
-    let by = fits(size[0], a[0] + b[0])
-        .min(fits(size[0], d[0] + c[0]))
-        .min(fits(size[1], a[1] + d[1]))
-        .min(fits(size[1], b[1] + c[1]));
-    let far = [size[0] - at.0, size[1] - at.1];
-    let from = [[at.0, at.1], [far[0], at.1], far, [at.0, far[1]]];
-    from.iter().zip(radii).all(|(p, r)| {
-        let r = r.map(|r| r * by);
-        let is_corner = p[0] < r[0] && p[1] < r[1];
-        !is_corner || ((r[0] - p[0]) / r[0]).powi(2) + ((r[1] - p[1]) / r[1]).powi(2) <= 1.0
-    })
+/// A box as it is without what moves it, and a place in it.
+pub struct Spot {
+    /// From the corner of the box.
+    pub at: (f64, f64),
+    pub size: [f64; 2],
+    /// From the upper side on.
+    pub border: [f64; 4],
+    pub padding: [f64; 4],
+    pub margin: [f64; 4],
 }
 /// The box that one is placed in.
 fn around(d: &Doc, id: Id) -> Around {
@@ -687,18 +656,18 @@ impl Boxes {
     }
 
     /// The elements of a document that are drawn at a place in view, the
-    /// topmost first, and what of drawings may still cut them off.
-    pub fn at(&self, p: &Page, doc: NodeId, point: (f64, f64)) -> (Vec<Found>, Vec<Cut>) {
-        let mut cuts: Vec<Cut> = Vec::new();
+    /// topmost first. Few boxes are round or have a clip path, so those are
+    /// for the one who asks.
+    pub fn at(&self, p: &Page, doc: NodeId, point: (f64, f64)) -> Vec<Found> {
         let Some(d) = self.docs.get(&doc) else {
-            return (Vec::new(), cuts);
+            return Vec::new();
         };
         /// Where something lies: its rank and turn in each box around it that
         /// keeps what is in it together.
         type Key = Vec<(i32, u32)>;
         let mut found: Vec<(Key, Found)> = Vec::new();
         let Some(root) = d.flow.root() else {
-            return (Vec::new(), cuts);
+            return Vec::new();
         };
         let tops = crate::popover::top_layer(p);
         let mut turn = 0;
@@ -707,7 +676,6 @@ impl Boxes {
         // is in: a block in a float or in a line lies over that one.
         #[derive(Clone, Copy, Default)]
         struct Around {
-            cut: Option<usize>,
             /// It is in a box that shows its back.
             is_away: bool,
             /// Where the key says how near something is in the space it is in.
@@ -800,38 +768,6 @@ impl Boxes {
                     | Display::Column
             );
             let is_seen = dress.is_none_or(|x| x.visible && x.touched);
-            let clip = shaped.and_then(|s| s.clip.as_ref()).zip(dress);
-            if let Some(((clip, zoom), dress)) = clip {
-                let at = self.way(p, d, doc, id, false).back(point);
-                let Some(at) = at else { continue };
-                let size = wide(d.flow.place(id).size);
-                match (clip.starts_with("url("), owner) {
-                    (true, Some(node)) => {
-                        cuts.push(Cut {
-                            up: around.cut,
-                            node,
-                            clip: clip.clone(),
-                            at,
-                            size,
-                        });
-                        around.cut = Some(cuts.len() - 1);
-                    }
-                    _ => {
-                        let place = d.flow.place(id);
-                        let own = super::along::Around {
-                            size,
-                            border: place.border.map(f64::from),
-                            padding: place.padding.map(f64::from),
-                            at: [0.0; 2],
-                        };
-                        let margin = place.margin.map(f64::from);
-                        let at = [at.0, at.1];
-                        if !super::along::is_within(clip, *zoom, &dress.env, &own, margin, at) {
-                            continue;
-                        }
-                    }
-                }
-            }
             let is_drawing = |n: NodeId| p.dom.local(n).is_some_and(|t| &**t == "svg");
             let is_there = (is_seen || owner.is_some_and(is_drawing)) && !around.is_away;
             if is_there && owner.is_some() && !is_rows {
@@ -841,17 +777,10 @@ impl Boxes {
                     let is_in = parts
                         .iter()
                         .any(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
-                    let round = shaped.and_then(|s| s.round.as_ref()).zip(dress);
-                    let is_in = is_in
-                        && round.is_none_or(|(round, dress)| {
-                            let size = wide(d.flow.place(id).size);
-                            inside || is_in_round(round, &dress.env, size, (x, y))
-                        });
                     if is_in && self.is_shown_at(p, d, doc, id, point) {
                         let one = |node| Found {
                             node,
                             is_touched: is_seen,
-                            cut: around.cut,
                         };
                         found.extend(owner.map(|n| (key, one(n))));
                     }
@@ -866,7 +795,31 @@ impl Boxes {
             }
         }
         found.sort_by(|a, b| b.0.cmp(&a.0));
-        (found.into_iter().map(|f| f.1).collect(), cuts)
+        found.into_iter().map(|f| f.1).collect()
+    }
+    /// The place in view as it is in the box of an element.
+    pub fn spot(&self, p: &Page, n: NodeId, point: (f64, f64)) -> Option<Spot> {
+        let (d, id) = self.find(p, n)?;
+        let place = d.flow.place(id);
+        Some(Spot {
+            at: self.way(p, d, p.dom.node(n).doc, id, false).back(point)?,
+            size: wide(place.size),
+            border: place.border.map(f64::from),
+            padding: place.padding.map(f64::from),
+            margin: place.margin.map(f64::from),
+        })
+    }
+    /// Whether an element cuts off what of another one is out of its box.
+    pub fn cuts_off(&self, p: &Page, by: NodeId, n: NodeId) -> bool {
+        let (Some((d, by)), Some((_, id))) = (self.find(p, by), self.find(p, n)) else {
+            return false;
+        };
+        if d.flow.look(by).overflow == [Overflow::Visible; 2] {
+            return false;
+        }
+        let up = |id: &Id| Some(d.flow.place(*id).holder).filter(|&h| h != PAGE);
+        let mut all = std::iter::successors(up(&id), up).take(100_000);
+        all.any(|h| h == by)
     }
     /// Whether nothing around a box cuts it off at a place.
     fn is_shown_at(&self, p: &Page, d: &Doc, doc: NodeId, id: Id, point: (f64, f64)) -> bool {
@@ -884,14 +837,6 @@ impl Boxes {
                 let out_y = look.overflow[1] != Overflow::Visible && !(y..y + h).contains(&b);
                 if out_x || out_y {
                     return false;
-                }
-                let dress = self.worn(d, at).filter(|x| x.shaped.is_some());
-                let round = dress.and_then(|x| x.shaped.as_ref()?.round.as_ref());
-                if let (Some(round), Some(dress)) = (round, dress) {
-                    let size = wide(d.flow.place(at).size);
-                    if !is_in_round(round, &dress.env, size, (a, b)) {
-                        return false;
-                    }
                 }
             }
             at = d.flow.place(at).holder;
