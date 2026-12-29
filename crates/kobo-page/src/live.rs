@@ -849,6 +849,15 @@ impl LivePage {
 
     /// Does one thing that is due, or waits for the network up to `wait`.
     pub fn step(&mut self, wait: Duration) -> Status {
+        // What is held while it is seen to is let go for good, also where no
+        // script runs, as when a file is there. It would stay for as long as the
+        // page does, and all that it hangs on.
+        let mark = self.vm.mark();
+        let status = self.do_step(wait);
+        self.vm.release(mark);
+        status
+    }
+    fn do_step(&mut self, wait: Duration) -> Status {
         #[cfg(feature = "offline")]
         crate::offline::look(&mut self.vm);
         if self.stopped {
