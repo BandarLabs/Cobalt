@@ -245,6 +245,35 @@ fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize, p: &Name) -> Vec<Step> {
     out.sort_by(|a, b| a.at.total_cmp(&b.at));
     out
 }
+/// Between which two of its keyframes something is that is so far on its way,
+/// and how far it has come from the one to the other. The first of them is at 0
+/// and the last at 1, and `usual` is how it goes on from one that is not said.
+pub(super) fn leg(
+    all: &[(f64, Option<&Easing>)],
+    at: f64,
+    usual: Option<&Easing>,
+) -> (usize, usize, f64) {
+    let last = all.len() - 1;
+    if at < 0.0 && all.get(1).is_some_and(|s| s.0 == 0.0) {
+        return (0, 0, 0.0);
+    }
+    if at >= 1.0 && last > 0 && all[last - 1].0 == 1.0 {
+        return (last, last, 0.0);
+    }
+    let from = match all.iter().rposition(|s| s.0 <= at && s.0 < 1.0) {
+        Some(i) => i,
+        None => all.iter().rposition(|s| s.0 == 0.0).unwrap_or(0),
+    };
+    let to = (from + 1).min(last);
+    let long = all[to].0 - all[from].0;
+    let part = if long > 0.0 {
+        (at - all[from].0) / long
+    } else {
+        1.0
+    };
+    let easing = all[from].1.or(usual.filter(|_| all[from].0 == 0.0));
+    (from, to, easing.map_or(part, |e| e.at(part, false)))
+}
 /// What an effect makes of what is under it.
 fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc<str>) -> Rc<str> {
     // `None` for what is under it, as it is where no keyframe says anything.
@@ -266,13 +295,12 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
     if all.last().is_none_or(|s| s.0 < 1.0) {
         all.push((1.0, None));
     }
-    let at = e.progress;
-    let last = all.len() - 1;
-    let from = match all.iter().rposition(|s| s.0 <= at && s.0 < 1.0) {
-        Some(i) => i,
-        None => all.iter().rposition(|s| s.0 == 0.0).unwrap_or(0),
-    };
-    let to = (from + 1).min(last);
+    let places: Vec<_> = all
+        .iter()
+        .map(|s| (s.0, s.1.as_ref().map(|s| &*s.0.easing)))
+        .collect();
+    let usual = e.steps.first().map(|s| &*s.easing);
+    let (from, to, part) = leg(&places, e.progress, usual);
     let mut value = |place: &Place| -> Rc<str> {
         let Some((s, val)) = &place.1 else {
             return under.clone();
@@ -288,26 +316,9 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
             None => own,
         }
     };
-    if at < 0.0 && all.get(1).is_some_and(|s| s.0 == 0.0) {
-        return value(&all[0]);
+    if from == to {
+        return value(&all[from]);
     }
-    if at >= 1.0 && last > 0 && all[last - 1].0 == 1.0 {
-        return value(&all[last]);
-    }
-    let long = all[to].0 - all[from].0;
-    let part = if long > 0.0 {
-        (at - all[from].0) / long
-    } else {
-        1.0
-    };
-    let part = match &all[from].1 {
-        Some((s, _)) => s.easing.at(part, false),
-        // Nothing says how it goes on from what is under it but the effect.
-        None => match e.steps.first() {
-            Some(s) if all[from].0 == 0.0 => s.easing.at(part, false),
-            _ => part,
-        },
-    };
     let (a, b) = (value(&all[from]), value(&all[to]));
     mixed(vm, k, p, &a, &b, part)
 }
