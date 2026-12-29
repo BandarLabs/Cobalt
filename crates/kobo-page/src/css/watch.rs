@@ -65,6 +65,15 @@ pub fn screen_of(vm: &mut Vm, doc: NodeId) -> Screen {
             ..whole
         };
     }
+    let has_boxes = crate::boxes::is_on(page(vm));
+    if has_boxes && !super::cascade::is_shown(vm, n) && !super::cascade::would_show(vm, n) {
+        // Nothing of it is seen, however large it says it is.
+        return Screen {
+            width: 0.0,
+            height: 0.0,
+            ..whole
+        };
+    }
     // The sizes a frame has when nothing is said of them.
     let mut size = |name: &str, usual: f64, outer: f64| {
         let v = super::cascade::named(vm, (n, 0), name);

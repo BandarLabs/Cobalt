@@ -559,7 +559,8 @@ pub fn boxed(p: &Page, n: NodeId) -> Option<NodeId> {
     let mut all = std::iter::once(n).chain(p.dom.ancestors(n));
     all.find(|&a| b.has_box(a))
 }
-fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
+/// What scrolls around an element in its own document, the nearest first.
+pub fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
     let b = p.part_ref::<Boxes>();
     b.map_or(Vec::new(), |b| b.panes_around(p, n))
 }

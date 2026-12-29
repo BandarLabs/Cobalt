@@ -111,6 +111,25 @@ pub fn ask<R>(vm: &mut Vm, f: impl FnOnce(&mut Boxes, &Page) -> R) -> Option<R> 
     *page(vm).part::<Boxes>() = b;
     Some(out)
 }
+/// How many times as large as it says an element is drawn. Boxes are laid out
+/// with that in them, while scripts are told what the sheets say. This is only
+/// to be asked once the page is laid out.
+pub fn zoom_of(vm: &mut Vm, n: NodeId) -> f64 {
+    let by = cascade::zoom(vm, (n, 0));
+    if by.is_finite() && by > 0.0 {
+        by
+    } else {
+        1.0
+    }
+}
+/// What the places are told in that something is scrolled to. Those of a whole
+/// page are the window's, which is not enlarged with what is in it.
+fn zoom_of_pane(vm: &mut Vm, pane: Option<Pane>) -> f64 {
+    match pane {
+        Some(Pane::Element(n)) => zoom_of(vm, n),
+        _ => 1.0,
+    }
+}
 /// The element that stands for the page as a whole.
 fn root(p: &Page) -> Option<NodeId> {
     p.dom.document_element(p.main_doc())
@@ -126,8 +145,9 @@ const ATTRS: &[Attr] = &[
     ro("clientWidth", size).with(0),
     ro("clientHeight", size).with(1),
     ro("currentCSSZoom", |vm, c| {
-        this_element(vm, c)?;
-        Ok(Value::int(1))
+        let n = this_laid_out(vm, c)?;
+        let has_box = box_of(vm, n).is_some();
+        Ok(Value::num(if has_box { zoom_of(vm, n) } else { 1.0 }))
     }),
 ];
 const METHODS: &[Method] = &[
@@ -227,7 +247,12 @@ fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     layout::refresh_for_script(vm);
     let pane = scroll::pane_of(page(vm), n);
     let old = pane.map_or((0.0, 0.0), |x| scroll::position(page(vm), x));
-    let (to, pace) = scroll::wanted(vm, c, old, c.data == 1)?;
+    let by = zoom_of_pane(vm, pane);
+    let told = (old.0 / by, old.1 / by);
+    let (to, pace) = scroll::wanted(vm, c, told, c.data == 1)?;
+    // A side that nobody spoke of stays where it is to the last bit.
+    let back = |to: f64, told: f64, old: f64| if to == told { old } else { to * by };
+    let to = (back(to.0, told.0, old.0), back(to.1, told.1, old.1));
     if let Some(pane) = pane {
         scroll::go_as(vm, pane, to, Going::of(c.data == 1), pace);
     }
@@ -237,12 +262,14 @@ fn scrolled(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_laid_out(vm, c)?;
     layout::refresh_for_script(vm);
     let p = page(vm);
-    let at = match layout::is_there(p) {
-        true => scroll::pane_of(p, n).map_or((0.0, 0.0), |x| scroll::position(p, x)),
-        false if root(p) == Some(n) => p.part::<Ui>().scroll,
-        false => (0.0, 0.0),
+    let pane = layout::is_there(p).then(|| scroll::pane_of(p, n)).flatten();
+    let at = match (pane, layout::is_there(p)) {
+        (Some(x), _) => scroll::position(p, x),
+        (None, false) if root(p) == Some(n) => p.part::<Ui>().scroll,
+        _ => (0.0, 0.0),
     };
-    Ok(Value::num(if c.data == 0 { at.0 } else { at.1 }))
+    let by = zoom_of_pane(vm, pane);
+    Ok(Value::num(if c.data == 0 { at.0 } else { at.1 } / by))
 }
 fn scroll_to_side(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_laid_out(vm, c)?;
@@ -261,6 +288,7 @@ fn scroll_to_side(vm: &mut Vm, c: &Call) -> Res<Value> {
     layout::refresh_for_script(vm);
     if let Some(pane) = scroll::pane_of(page(vm), n) {
         let mut at = scroll::position(page(vm), pane);
+        let x = x * zoom_of_pane(vm, Some(pane));
         *(if c.data == 0 { &mut at.0 } else { &mut at.1 }) = x;
         scroll::go(vm, pane, at);
     }
@@ -268,8 +296,9 @@ fn scroll_to_side(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn edge(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_laid_out(vm, c)?;
-    let r = ask(vm, |b, p| b.client(p, n)).unwrap_or_default();
-    Ok(Value::num(r[c.data as usize].round()))
+    let r = ask(vm, |b, p| b.client_told(p, n)).unwrap_or_default();
+    let by = zoom_of(vm, n);
+    Ok(Value::num((r[c.data as usize] / by).round()))
 }
 /// Width and height of what is seen of an element, and of all that is in it.
 fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -304,6 +333,11 @@ fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
                 },
             );
             (w, h) = (r[2] - r[0].min(0.0), r[3] - r[1].min(0.0));
+            if !is_page {
+                // What is not seen of a field does not count as hidden in it.
+                let (all, told) = (b.client(p, n), b.client_told(p, n));
+                (w, h) = (w - all[2] + told[2], h - all[3] + told[3]);
+            }
         }
         (w, h)
     });
@@ -311,7 +345,9 @@ fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
         Some(s) => s,
         None => box_of(vm, n).map_or((0.0, 0.0), |r| (r.width, r.height)),
     };
-    Ok(Value::num(if c.data % 2 == 0 { w } else { h }.round()))
+    let by = if is_page { 1.0 } else { zoom_of(vm, n) };
+    let side = if c.data % 2 == 0 { w } else { h };
+    Ok(Value::num((side / by).round()))
 }
 
 const HTML_ATTRS: &[Attr] = &[
@@ -325,6 +361,49 @@ const HTML_ATTRS: &[Attr] = &[
     ro("offsetWidth", offset).with(2),
     ro("offsetHeight", offset).with(3),
 ];
+const HTML_METHODS: &[Method] = &[op("scrollParent", 0, |vm, c| {
+    let n = this_laid_out(vm, c)?;
+    let found = scroll_parent(vm, n);
+    Ok(wrap_or_null(vm, found))
+})];
+/// The nearest element that scrolls what `n` is in. It may be in a tree that
+/// the script does not know of, and then the next one outside of it counts.
+fn scroll_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
+    box_of(vm, n)?;
+    let doc = page(vm).dom.node(n).doc;
+    let whole = scroller(vm, doc);
+    let p = page(vm);
+    if whole == Some(n) || p.dom.document_element(doc) == Some(n) {
+        return None;
+    }
+    if layout::own(p).is_none() {
+        return whole;
+    }
+    let p = page(vm);
+    let mut panes = scroll::panes_around(p, n).into_iter();
+    let first = panes.find(|pane| match pane {
+        Pane::Window(_) => true,
+        Pane::Element(e) => is_open_to(p, n, *e),
+    })?;
+    match first {
+        Pane::Window(_) => whole,
+        Pane::Element(e) => Some(e),
+    }
+}
+/// Whether an element is in one of the trees that another is in, from the
+/// inside out, so that whoever has the other one may be told of it.
+fn is_open_to(p: &Page, n: NodeId, a: NodeId) -> bool {
+    let mut root = p.dom.root(n);
+    loop {
+        if p.dom.root(a) == root {
+            return true;
+        }
+        match p.dom.shadow(root) {
+            Some(s) => root = p.dom.root(s.host),
+            None => return false,
+        }
+    }
+}
 /// The element that `offsetTop` is measured from. One in a tree that the
 /// script may not look into is passed over.
 fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
@@ -341,22 +420,9 @@ fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
         return None;
     }
     let is_static = own.is_none_or(|b| !b.is_positioned(n));
-    let open_to = |a: NodeId| {
-        // The trees `n` is in, from the inside out.
-        let mut root = p.dom.root(n);
-        loop {
-            if p.dom.root(a) == root {
-                return true;
-            }
-            match p.dom.shadow(root) {
-                Some(s) => root = p.dom.root(s.host),
-                None => return false,
-            }
-        }
-    };
     crate::focus::flat_ancestors(p, n)
         .skip(1)
-        .filter(|&a| p.dom.is_element(a) && open_to(a))
+        .filter(|&a| p.dom.is_element(a) && is_open_to(p, n, a))
         .find(|&a| {
             Some(a) == body
                 || own.is_some_and(|b| b.is_positioned(a))
@@ -376,7 +442,8 @@ fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     if c.data >= 2 {
         let r = ask(vm, |b, p| b.offset_size(p, n)).unwrap_or_default();
-        return Ok(Value::num(r[c.data as usize - 2].round()));
+        let by = zoom_of(vm, n);
+        return Ok(Value::num((r[c.data as usize - 2] / by).round()));
     }
     let up = offset_parent(vm, n);
     let p = page(vm);
@@ -388,7 +455,8 @@ fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
     let up = up
         .filter(|&u| Some(u) != body || p.part_ref::<Boxes>().is_some_and(|b| b.is_positioned(u)));
     let at = ask(vm, |b, p| b.has_box(n).then(|| b.between(p, n, up))).flatten();
-    Ok(Value::num(at.unwrap_or_default()[c.data as usize].round()))
+    let by = zoom_of(vm, n);
+    Ok(Value::num((at.unwrap_or_default()[c.data as usize] / by).round()))
 }
 
 /// The part of the page that is in view. It cannot be made larger with two
@@ -413,8 +481,21 @@ pub static VISUAL_VIEWPORT: Interface = Interface {
 fn in_view(vm: &mut Vm, c: &Call) -> Res<Value> {
     layout::wait_for(vm, What::Boxes)?;
     this_single(vm, c, &VISUAL_VIEWPORT)?;
-    let p = page(vm);
-    let (view, at) = (layout::viewport(p), p.part::<Ui>().scroll);
+    let framed = page(vm).document;
+    let framed = framed.filter(|_| vm.realm() != crate::windows::MAIN);
+    let (view, at) = match framed {
+        // What a frame shows is as large as the page around it makes it.
+        Some(doc) => {
+            layout::refresh_for_script(vm);
+            let s = crate::css::watch::screen_of(vm, doc);
+            let at = scroll::position(page(vm), Pane::Window(doc));
+            (Rect::new(0.0, 0.0, s.width, s.height), at)
+        }
+        None => {
+            let p = page(vm);
+            (layout::viewport(p), p.part::<Ui>().scroll)
+        }
+    };
     Ok(Value::num(match c.data {
         0 => 0.0,
         1 => at.0,
@@ -423,6 +504,17 @@ fn in_view(vm: &mut Vm, c: &Call) -> Res<Value> {
         4 => view.height,
         _ => 1.0,
     }))
+}
+
+/// Tells the running window that it has another size, and then what stands for
+/// the part of it that is in view.
+pub fn tell_resized(vm: &mut Vm) -> Res<()> {
+    use crate::event::{fire, Target, QUIET};
+    fire(vm, Target::Obj(vm.global), "resize", QUIET)?;
+    if let Some(view) = page(vm).part::<Around>().view {
+        fire(vm, Target::Obj(view), "resize", QUIET)?;
+    }
+    Ok(())
 }
 
 /// The element that scripts scroll a document by.
@@ -708,7 +800,7 @@ pub fn range_rects(
 pub fn install(vm: &mut Vm) {
     let on: [(&'static Interface, &[Attr], &[Method]); 5] = [
         (&crate::element::ELEMENT, ATTRS, METHODS),
-        (&crate::html::HTML_ELEMENT, HTML_ATTRS, &[]),
+        (&crate::html::HTML_ELEMENT, HTML_ATTRS, HTML_METHODS),
         (&crate::document::DOCUMENT, DOCUMENT_ATTRS, AT_POINT),
         (&crate::document::DOCUMENT, &[], crate::caret_at::METHODS),
         (&crate::range::RANGE, &[], RANGE_METHODS),

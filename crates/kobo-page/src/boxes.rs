@@ -233,6 +233,8 @@ struct Views {
     of: QuickMap<NodeId, [f64; 2]>,
     /// Those that have another one since their windows were told.
     new: Vec<NodeId>,
+    /// Those in frames that had no box yet when they were looked at.
+    unseen: QuickSet<NodeId>,
     /// A script in one of them waits for another size.
     is_watched: bool,
 }
@@ -246,6 +248,7 @@ impl Part for Views {
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.of.retain(|n, _| !gone(*n));
         self.new.retain(|n| !gone(*n));
+        self.unseen.retain(|n| !gone(*n));
     }
 }
 pub fn view_of(p: &Page, doc: NodeId) -> Option<[f64; 2]> {
@@ -1884,6 +1887,9 @@ impl Work<'_> {
                 };
                 let old = view_of(p, doc);
                 let Some(view) = view else {
+                    if old.is_none() {
+                        page(self.vm).part::<Views>().unseen.insert(doc);
+                    }
                     if self.b.docs.contains_key(&doc) {
                         // Those without a box of their own know of others.
                         if let Some(r) = page(self.vm).dom.document_element(doc) {
@@ -1899,8 +1905,9 @@ impl Work<'_> {
                     let p = page(self.vm);
                     let v = p.part::<Views>();
                     v.of.insert(doc, view);
+                    let was_unseen = v.unseen.remove(&doc);
                     // A window of its own hears of it from whoever sizes it.
-                    if old.is_some() && own.is_none() && !v.new.contains(&doc) {
+                    if (old.is_some() || was_unseen) && own.is_none() && !v.new.contains(&doc) {
                         v.new.push(doc);
                         p.tasks.draw();
                     }

@@ -795,13 +795,29 @@ impl Boxes {
         }
         Boxes::inner(d, id).0
     }
-    /// Width and height of what `client` tells. A table never scrolls, and all
+    /// The same as scripts are told it. A field of one line shows its text only
+    /// between its paddings, so that these are no part of what is seen of it.
+    pub fn client_told(&self, p: &Page, n: NodeId) -> [f64; 4] {
+        let mut out = self.client(p, n);
+        if !crate::field::is_field(p, n) || crate::field::is_area(p, n) {
+            return out;
+        }
+        if let Some((d, id)) = self.find(p, n) {
+            let [t, r, b, l] = d.flow.place(id).padding.map(f64::from);
+            let along = d.flow.look(id).mode.line();
+            let (from, to) = [(l, r), (t, b)][along];
+            out[along] += from;
+            out[along + 2] = (out[along + 2] - from - to).max(0.0);
+        }
+        out
+    }
+    /// Width and height of what `client_told` tells. A table never scrolls, and all
     /// of it counts, its border and its captions as well.
     pub fn client_size(&self, p: &Page, n: NodeId) -> [f64; 2] {
         match self.find(p, n) {
             Some((d, id)) if d.flow.look(id).display.is_table() => Boxes::inner(d, id).1,
             _ => {
-                let [_, _, w, h] = self.client(p, n);
+                let [_, _, w, h] = self.client_told(p, n);
                 [w, h]
             }
         }
