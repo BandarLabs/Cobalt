@@ -267,9 +267,9 @@ fn corners(vm: &mut Vm, k: Key) -> [String; 4] {
 }
 
 /// Works out shares of a box of some size.
-struct Room<'a> {
-    env: &'a Env,
-    size: P,
+pub(super) struct Room<'a> {
+    pub env: &'a Env,
+    pub size: P,
 }
 impl Room<'_> {
     fn x(&self, t: &str) -> Option<f64> {
@@ -306,6 +306,44 @@ fn word(t: &str) -> String {
         t => t,
     }
     .into()
+}
+
+/// Whether a place in a box is in what the shape of its `clip-path` leaves.
+/// `margin` is what is around the box, and `zoom` enlarges a path that is
+/// written out.
+pub fn is_within(clip: &str, zoom: f64, env: &Env, own: &Around, margin: [f64; 4], at: P) -> bool {
+    let mut area = Area::Border;
+    let mut shape = None;
+    let (mut from, mut size) = ([0.0; 2], own.size);
+    for w in words(clip) {
+        match &*w {
+            "content-box" => area = Area::Content,
+            "padding-box" => area = Area::Padding,
+            "border-box" | "fill-box" | "stroke-box" | "view-box" => {}
+            "margin-box" => {
+                from = [-margin[3], -margin[0]];
+                size[0] += margin[1] + margin[3];
+                size[1] += margin[0] + margin[2];
+            }
+            _ => shape = Some(w),
+        }
+    }
+    if area != Area::Border {
+        (from, size) = own.area(area);
+    }
+    let (x, y) = (at[0] - from[0], at[1] - from[1]);
+    let Some(shape) = shape else {
+        return (0.0..size[0]).contains(&x) && (0.0..size[1]).contains(&y);
+    };
+    let args = shape.split_once('(').map_or("", |a| a.1);
+    let odd = args.trim_start().starts_with("evenodd");
+    if let Some(args) = shape.strip_prefix("path(") {
+        let d = string(args.strip_suffix(')').unwrap_or(args)).unwrap_or_default();
+        return Outline::of_path(&d).takes(x / zoom, y / zoom, odd);
+    }
+    let middle = [size[0] / 2.0, size[1] / 2.0];
+    // What we cannot read hides nothing.
+    outline(&shape, &Room { env, size }, middle).is_none_or(|o| o.takes(x, y, odd))
 }
 
 impl Along {

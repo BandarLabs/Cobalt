@@ -18,7 +18,7 @@ use crate::picture_size::{look, Look};
 use crate::reflect::{CROSS_ORIGIN, REFERRER};
 use crate::srcset::{measured_by, select};
 use crate::url::Url;
-use kobo_dom::{local_name, Dom, LocalName, NodeId, Text};
+use kobo_dom::{local_name, ns, Dom, LocalName, NodeId, Text};
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -156,9 +156,20 @@ impl Part for Images {
 fn images(vm: &mut Vm) -> &mut Images {
     page(vm).part()
 }
-/// An `img`, or a button that is one.
+/// An `img`, a button that is one, or a picture in a drawing.
 fn is_image(dom: &Dom, n: NodeId) -> bool {
-    dom.is_html(n, &local_name!("img")) || is_button(dom, n)
+    dom.is_html(n, &local_name!("img")) || is_button(dom, n) || is_drawn(dom, n)
+}
+fn is_drawn(dom: &Dom, n: NodeId) -> bool {
+    let e = dom.element(n);
+    e.is_some_and(|e| e.name.local == local_name!("image") && e.name.ns == ns!(svg))
+}
+/// Whether an attribute is there that names what an image shows.
+fn is_named(dom: &Dom, n: NodeId) -> bool {
+    if is_drawn(dom, n) {
+        return crate::svg::written(dom, n, "href").is_some();
+    }
+    dom.has_attr(n, &local_name!("src")) || dom.has_attr(n, &local_name!("srcset"))
 }
 fn is_button(dom: &Dom, n: NodeId) -> bool {
     crate::forms::is_input(dom, n) && crate::forms::input_type(dom, n) == crate::forms::Type::Image
@@ -170,6 +181,9 @@ fn chosen(vm: &mut Vm, n: NodeId) -> Option<(String, f64)> {
     if is_button(&p.dom, n) {
         let src = p.dom.attr(n, &local_name!("src"));
         return src.map(|t| (t.to_str(), 1.0));
+    }
+    if is_drawn(&p.dom, n) {
+        return crate::svg::written(&p.dom, n, "href").map(|t| (t.trim().into(), 1.0));
     }
     let drawn = crate::layout::element(p, n).map(|b| b.content.width);
     select(&p.dom, n, drawn, &room)
@@ -381,6 +395,8 @@ pub fn attribute_changed(
     let dom = &page(vm).dom;
     if is_image(dom, n) {
         let matters = match &**name {
+            "href" => is_drawn(dom, n) && old != new,
+            _ if is_drawn(dom, n) => false,
             "src" | "srcset" | "sizes" => true,
             // Another word for the same thing changes nothing.
             "crossorigin" => CROSS_ORIGIN.say(old) != CROSS_ORIGIN.say(new),
@@ -482,8 +498,7 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
 }
 pub fn cloned(vm: &mut Vm, n: NodeId) -> Res<()> {
     let dom = &page(vm).dom;
-    let name = |s: &str| dom.has_attr(n, &LocalName::from(s));
-    if is_image(dom, n) && (name("src") || name("srcset")) {
+    if is_image(dom, n) && is_named(dom, n) {
         return update(vm, n);
     }
     Ok(())
@@ -702,9 +717,7 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
     let found = chosen(vm, n).filter(|c| !c.0.is_empty());
     let Some((url, density)) = found else {
         // An empty address is a mistake; no address at all is not.
-        let p = page(vm);
-        let wrong =
-            p.dom.has_attr(n, &local_name!("src")) || p.dom.has_attr(n, &local_name!("srcset"));
+        let wrong = is_named(&page(vm).dom, n);
         let i = images(vm).all.entry(n).or_default();
         i.url.clear();
         i.phase = if wrong { Phase::Broken } else { Phase::Empty };

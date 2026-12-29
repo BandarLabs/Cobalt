@@ -1237,6 +1237,8 @@ fn follow(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
     go.alone = says("noopener")
         || !go.referrer
         || go.target.eq_ignore_ascii_case("_blank") && !says("opener");
+    let policy = a(&LocalName::from("referrerpolicy"));
+    go.referrer &= policy.is_none_or(|p| !p.eq_ignore_ascii_case("no-referrer"));
     go.download = a(&local_name!("download"));
     // An image that is a map of the server's adds where it was clicked.
     let target = crate::event::data(vm, e).target_node();

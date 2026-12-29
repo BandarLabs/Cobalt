@@ -27,7 +27,7 @@ use crate::global::Way;
 use crate::page::{page, Page, Part};
 use crate::ui::Touched;
 use kobo_dom::select::PseudoElement;
-use kobo_dom::{local_name, NodeId};
+use kobo_dom::{local_name, ns, NodeId};
 use kobo_flow::style::Font;
 use kobo_flow::Fonts;
 use kobo_js::shape::{QuickMap, QuickSet};
@@ -787,9 +787,14 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
         return raw;
     }
     if !group.names().has(p) {
-        return match props::long(p).inherited() {
-            true => Raw::Inherit,
-            false => Raw::Initial,
+        let long = props::long(p);
+        if long.inherited() {
+            return Raw::Inherit;
+        }
+        let own = (k.1 == 0).then(|| super::hints::of_shape(page(vm), k.0, long.name));
+        return match own.flatten() {
+            Some(t) => Raw::Given(t, "".into()),
+            None => Raw::Initial,
         };
     }
     let names = same_side(vm, k, p);
@@ -1848,7 +1853,25 @@ pub fn says_of_highlight(vm: &mut Vm, k: Key, p: u16) -> Option<Key> {
     }
     None
 }
+/// What an attribute of a shape says of a property. Elements that match the
+/// same rules share what is kept of them, but each has its own attributes, so
+/// this is asked for first and never kept.
+fn shape_value(vm: &mut Vm, k: Key, p: u16) -> Option<Rc<str>> {
+    if k.1 != 0 || !super::hints::is_of_shape(p) {
+        return None;
+    }
+    let e = page(vm).dom.element(k.0)?;
+    if e.name.ns != ns!(svg) || group(vm, k).names().has(p) {
+        return None;
+    }
+    let t = super::hints::of_shape(page(vm), k.0, props::long(p).name)?;
+    let b = base(vm, k);
+    Some(compute::value(vm, k, p, &t, "", &b).into())
+}
 fn own_value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
+    if let Some(v) = shape_value(vm, k, p) {
+        return v;
+    }
     if let Some(v) = styles(vm).done_of(k).and_then(|d| d.value(p)) {
         return v;
     }
@@ -1863,6 +1886,9 @@ fn own_value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
     let mut takers = Vec::new();
     let mut at = k;
     let v = loop {
+        if let Some(v) = shape_value(vm, at, p) {
+            break v;
+        }
         if let Some(v) = done(vm, at).value(p) {
             break v;
         }

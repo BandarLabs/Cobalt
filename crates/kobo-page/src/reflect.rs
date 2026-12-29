@@ -243,6 +243,15 @@ static MEMBERS: &[(&Interface, &[Member])] = &[
     (&SVG_ELEMENT, &[
         ("autofocus", "", F),
     ]),
+    (&crate::svg::ANCHOR.interface, &[
+        ("download", "", T), ("ping", "", As::Usv), ("rel", "", T),
+        ("relList", "rel", As::Tokens), ("hreflang", "", T), ("type", "", T),
+        ("referrerPolicy", "", As::OneOf(&REFERRER)),
+    ]),
+    (&crate::svg::SCRIPT.interface, &[
+        ("type", "", T), ("crossOrigin", "", As::OneOf(&CROSS_ORIGIN)),
+    ]),
+    (&crate::svg::STYLE.interface, &[("type", "", T), ("media", "", T), ("title", "", T)]),
     (&MATHML_ELEMENT, &[
         ("autofocus", "", F),
     ]),

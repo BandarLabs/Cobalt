@@ -35,6 +35,12 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             }
             if ns.is_empty() {
                 crate::html::attribute_changed(vm, *target, name, old.as_ref(), new.as_ref())?;
+            }
+            // An address may be written the old way.
+            if *ns == kobo_dom::ns!(xlink) && !page(vm).dom.has_attr(*target, name) {
+                crate::image::attribute_changed(vm, *target, name, [old.as_ref(), new.as_ref()])?;
+            }
+            if ns.is_empty() || *ns == kobo_dom::ns!(xlink) {
                 crate::script::attribute_changed(vm, *target, name, old.is_none(), new.is_some())?;
             }
             Ok(())

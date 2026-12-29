@@ -15,7 +15,7 @@ use crate::page::{page, wrap, wrap_or_null, Page};
 use crate::rect::Rect;
 use crate::ui::{self, Ui};
 use crate::window::Around;
-use kobo_dom::{local_name, NodeId};
+use kobo_dom::{local_name, ns, NodeId};
 use kobo_js::atom::Atom;
 use kobo_js::data::{HostData, Kind};
 use kobo_js::heap::Marker;
@@ -499,7 +499,19 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
         return Vec::new();
     }
     if layout::own(p).is_some() {
-        let mut all = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
+        let found = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
+        let mut all = Vec::with_capacity(found.len());
+        for n in found {
+            // A drawing knows best which of its shapes is there.
+            if page(vm)
+                .dom
+                .element(n)
+                .is_some_and(|e| e.name.ns == ns!(svg))
+            {
+                all.extend(crate::svg::hit::under(vm, n, (x, y)));
+            }
+            all.push(n);
+        }
         let root = page(vm).dom.document_element(doc);
         if root.is_some_and(|r| !all.contains(&r)) {
             all.extend(root);

@@ -380,6 +380,11 @@ pub fn attribute_changed(
     if !p.dom.element(n).is_some_and(|e| e.name.ns == ns!(html)) {
         crate::global::attribute_changed(vm, n, name);
         crate::reflect::attribute_changed(vm, n, name);
+        crate::image::attribute_changed(vm, n, name, [old, new])?;
+        let says_more = matches!(&**name, "media" | "type") && old != new;
+        if says_more && page(vm).dom.is_style(n) {
+            crate::css::sheets::attribute_changed(vm, n, name)?;
+        }
         return Ok(());
     }
     crate::global::attribute_changed(vm, n, name);

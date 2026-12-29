@@ -502,13 +502,29 @@ impl Steady {
         }
     }
 }
+/// How the styles of an element move it within its drawing.
+pub fn moved_by(vm: &mut Vm, n: NodeId) -> Option<[f32; 6]> {
+    let skin = super::skin::skin(vm, (n, 0));
+    let m = skin.effects.as_ref()?.transform.clone()?;
+    moved(vm, n, &m)
+}
 /// Turns go about a place in the drawing, which without `transform-box` is
 /// its corner.
 fn moved(vm: &mut Vm, n: NodeId, m: &Moves) -> Option<[f32; 6]> {
+    thread_local! {
+        /// The box of a group hangs on how those in it are moved, who may ask
+        /// for their boxes in turn. Past a few of them nobody can tell.
+        static DEEP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
     let own = &*get(vm, (n, 0), P::TransformBox) == "fill-box";
-    let r = match own {
-        true => crate::svg::shape::bounds(vm, n)
-            .map(|r| ([r.x as f32, r.y as f32], [r.width as f32, r.height as f32])),
+    let deep = DEEP.get();
+    let r = match own && deep < 4 {
+        true => {
+            DEEP.set(deep + 1);
+            let r = crate::svg::shape::bounds(vm, n);
+            DEEP.set(deep);
+            r.map(|r| ([r.x as f32, r.y as f32], [r.width as f32, r.height as f32]))
+        }
         false => None,
     };
     let (at, size) = r.unwrap_or(([0.0; 2], [0.0; 2]));

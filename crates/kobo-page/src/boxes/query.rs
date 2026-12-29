@@ -208,6 +208,18 @@ impl Boxes {
         // A table goes on beside its captions only as the box around both.
         (id, false, vec![[0.0, 0.0, w, h]])
     }
+    /// The way from the first corner of what is within the padding of a box to
+    /// what is seen, as `matrix()` writes it, and how large that is.
+    pub fn content_seen(&self, p: &Page, n: NodeId) -> Option<([f64; 6], [f64; 2])> {
+        let (d, id) = self.find(p, n)?;
+        let ([x, y, w, h], _) = Boxes::inner(d, id);
+        let [t, r, b, l] = d.flow.place(id).padding.map(f64::from);
+        let mut m = self.way(p, d, p.dom.node(n).doc, id, false).0;
+        let (x, y) = (x + l, y + t);
+        m[4] += m[0] * x + m[2] * y;
+        m[5] += m[1] * x + m[3] * y;
+        Some((m, [(w - l - r).max(0.0), (h - t - b).max(0.0)]))
+    }
     /// The boxes of an element as they are seen, one for each line.
     pub fn rects(&self, p: &Page, n: NodeId) -> Vec<Rect> {
         let Some((d, id)) = self.find(p, n) else {

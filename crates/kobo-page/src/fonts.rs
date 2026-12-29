@@ -329,7 +329,8 @@ impl Part for Rules {
 fn known(vm: &mut Vm) -> &mut Known {
     page(vm).part::<Known>()
 }
-fn book(vm: &mut Vm) -> Option<Rc<FontBook>> {
+/// The fonts that a window draws with.
+pub fn book(vm: &mut Vm) -> Option<Rc<FontBook>> {
     let p = page(vm);
     let own = p.part_ref::<Known>().and_then(|k| k.own.clone());
     own.or_else(|| p.options.book.clone())
@@ -650,6 +651,9 @@ fn quiet(vm: &mut Vm, _: Value) -> Res<()> {
     }
     if !is_worker && (known(vm).ready.is_object() || known(vm).told) {
         crate::layout::refresh_for_script(vm);
+        if !known(vm).of_sheets.is_empty() {
+            crate::svg::ask_fonts(vm);
+        }
         if known(vm).running > 0 {
             return Ok(());
         }

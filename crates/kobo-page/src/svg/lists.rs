@@ -3,12 +3,12 @@
 //! The attribute's text is what counts. An object reads it anew whenever it is
 //! asked, and writes it when it is changed.
 
-use super::{numbers, shape, write, written, What};
+use super::{shape, write, written, What};
 use crate::conv;
 use crate::css::matrix::{M, ONE};
 use crate::css::value::number;
 use crate::error::dom_error;
-use crate::idl::{illegal_this, new_object, op, ro, rw, Interface, INTERFACE};
+use crate::idl::{illegal_this, need, new_object, op, ro, rw, Interface, INTERFACE};
 use crate::matrix;
 use crate::page::{page, Part};
 use kobo_dom::NodeId;
@@ -20,7 +20,13 @@ use std::any::Any;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-const LENGTHS: [&str; 11] = ["?", "", "%", "em", "ex", "px", "cm", "mm", "in", "pt", "pc"];
+/// The first eleven have numbers that scripts know.
+const LENGTHS: [&str; 34] = [
+    "?", "", "%", "em", "ex", "px", "cm", "mm", "in", "pt", "pc", "q", "rem", "ch", "cap", "ic",
+    "lh", "rlh", "rex", "rch", "rcap", "ric", "vw", "vh", "vi", "vb", "vmin", "vmax", "svw", "svh",
+    "lvw", "lvh", "dvw", "dvh",
+];
+const NUMBERED: usize = 11;
 const ANGLES: [&str; 5] = ["?", "", "deg", "rad", "grad"];
 const KINDS: [&str; 7] = [
     "?",
@@ -63,6 +69,8 @@ type Whose = Option<(NodeId, &'static str)>;
 struct Item {
     home: Home,
     held: Held,
+    /// It says what an attribute is while it moves, and scripts leave it alone.
+    still: bool,
 }
 impl HostData for Item {
     fn as_any(&self) -> &dyn Any {
@@ -132,17 +140,26 @@ impl Held {
 /// The value of an item as it stands in its attribute now.
 fn held(vm: &mut Vm, v: Value) -> Option<Held> {
     let item = vm.host_data::<Item>(v)?;
-    let (home, old) = (item.home, item.held);
+    if let Home::List(list) = item.home {
+        before_read(vm, list);
+    }
+    let item = vm.host_data::<Item>(v)?;
+    let (home, old, still) = (item.home, item.held, item.still);
     let Home::Attr(_, n, name) = home else {
         return Some(old);
     };
-    let text = written(&page(vm).dom, n, name);
+    let text = if still {
+        shape::shown(vm, n, name)
+    } else {
+        written(&page(vm).dom, n, name)
+    };
     let new = match (old, text) {
         (_, None) => return Some(old),
-        (Held::Length(.., of), Some(t)) => {
-            let (n, unit) = read_unit(&t, &LENGTHS).unwrap_or((0.0, 1));
-            Held::Length(n, unit, of)
-        }
+        (Held::Length(.., of), Some(t)) => match read_unit(&t, &LENGTHS) {
+            Some((n, unit)) => Held::Length(n, unit, of),
+            // What it is without a word on it is what it was made with.
+            None => old,
+        },
         (Held::Angle(..), Some(t)) => {
             let (n, unit) = read_unit(&t, &ANGLES).unwrap_or((0.0, 1));
             Held::Angle(n, unit)
@@ -155,14 +172,24 @@ fn held(vm: &mut Vm, v: Value) -> Option<Held> {
     };
     Some(new)
 }
+pub fn read_only<T>(vm: &mut Vm) -> Res<T> {
+    Err(dom_error(
+        vm,
+        "NoModificationAllowedError",
+        "This tells how things are shown and cannot be changed.",
+    ))
+}
 fn put(vm: &mut Vm, v: Value, new: Held) -> Res<Value> {
-    let Some(item) = vm.host_data_mut::<Item>(v) else {
+    let Some(item) = vm.host_data::<Item>(v) else {
         return Ok(Value::UNDEFINED);
     };
-    let home = item.home;
+    let (home, still) = (item.home, item.still);
+    if still {
+        return read_only(vm);
+    }
     // What is written is the truth for one that belongs to an attribute.
     if !matches!(home, Home::Attr(..)) {
-        item.held = new;
+        hold(vm, v, new);
     }
     match home {
         Home::Nowhere => {}
@@ -172,7 +199,24 @@ fn put(vm: &mut Vm, v: Value, new: Held) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 
-fn new_item(vm: &mut Vm, home: Home, held: Held) -> Value {
+/// Gives an item another value. Its matrix stays the same object.
+fn hold(vm: &mut Vm, v: Value, mut new: Held) {
+    let Some(item) = vm.host_data_mut::<Item>(v) else {
+        return;
+    };
+    let mut matrix = None;
+    if let (Held::Transform { object: old, .. }, Held::Transform { object, m, .. }) =
+        (item.held, &mut new)
+    {
+        *object = old;
+        matrix = Some((old, *m));
+    }
+    item.held = new;
+    if let Some((object, m)) = matrix.filter(|m| !m.0.is_undefined()) {
+        matrix::renew(vm, object, m);
+    }
+}
+fn new_item(vm: &mut Vm, home: Home, held: Held, still: bool) -> Value {
     let i = match held {
         Held::Length(..) => &LENGTH,
         Held::Angle(..) => &ANGLE,
@@ -180,17 +224,17 @@ fn new_item(vm: &mut Vm, home: Home, held: Held) -> Value {
         Held::Transform { .. } => &TRANSFORM,
         Held::Aspect(..) => &ASPECT,
     };
-    new_object(vm, i, Item { home, held }).into()
+    new_object(vm, i, Item { home, held, still }).into()
 }
 pub fn new_number(vm: &mut Vm, n: f64) -> Value {
-    new_item(vm, Home::Nowhere, Held::Number(n))
+    new_item(vm, Home::Nowhere, Held::Number(n), false)
 }
 pub fn new_length(vm: &mut Vm, text: &str) -> Value {
     let (n, unit) = read_unit(text, &LENGTHS).unwrap_or((0.0, 1));
-    new_item(vm, Home::Nowhere, Held::Length(n, unit, None))
+    new_item(vm, Home::Nowhere, Held::Length(n, unit, None), false)
 }
 pub fn new_angle(vm: &mut Vm) -> Value {
-    new_item(vm, Home::Nowhere, Held::Angle(0.0, 1))
+    new_item(vm, Home::Nowhere, Held::Angle(0.0, 1), false)
 }
 fn of_matrix(m: M) -> Held {
     let object = Value::UNDEFINED;
@@ -201,29 +245,71 @@ fn of_matrix(m: M) -> Held {
         object,
     }
 }
-pub fn new_transform(vm: &mut Vm, m: M) -> Value {
-    new_item(vm, Home::Nowhere, of_matrix(m))
+/// An angle of a script as an attribute says it.
+pub fn angle(vm: &mut Vm, v: Value) -> Res<String> {
+    match vm.host_data::<Item>(v).map(|i| i.held.write()) {
+        Some(t) => Ok(t),
+        None => Err(vm.type_error("This is no angle.")),
+    }
 }
-/// The base value of an attribute that is an object.
-pub fn object(vm: &mut Vm, owner: Value, n: NodeId, name: &'static str, what: What) -> Value {
+pub fn new_transform(vm: &mut Vm, m: M) -> Value {
+    new_item(vm, Home::Nowhere, of_matrix(m), false)
+}
+/// The base value of an attribute that is an object, or with `still` the value
+/// it is shown with.
+pub fn object(
+    vm: &mut Vm,
+    owner: Value,
+    n: NodeId,
+    name: &'static str,
+    what: What,
+    still: bool,
+) -> Value {
     let home = Home::Attr(owner, n, name);
+    let list = |of: Of| List::of_attr(owner, n, name, of, still);
     match what {
         What::Length(missing) => {
             let (x, unit) = read_unit(missing, &LENGTHS).unwrap_or((0.0, 1));
-            new_item(vm, home, Held::Length(x, unit, Some((n, name))))
+            new_item(vm, home, Held::Length(x, unit, Some((n, name))), still)
         }
-        What::Angle => new_item(vm, home, Held::Angle(0.0, 1)),
-        What::Aspect => new_item(vm, home, Held::Aspect(6, false)),
-        What::Transforms => new_list(vm, owner, n, name, Of::Transforms),
-        What::Lengths => new_list(vm, owner, n, name, Of::Lengths),
-        _ => new_list(vm, owner, n, name, Of::Numbers),
+        What::Angle => new_item(vm, home, Held::Angle(0.0, 1), still),
+        What::Aspect => new_item(vm, home, Held::Aspect(6, false), still),
+        What::Transforms => new_list(vm, list(Of::Transforms)),
+        What::Lengths => new_list(vm, list(Of::Lengths)),
+        _ => new_list(vm, list(Of::Numbers)),
     }
 }
-pub fn points(vm: &mut Vm, owner: Value, n: NodeId) -> Value {
-    new_list(vm, owner, n, "points", Of::Points)
+pub fn points(vm: &mut Vm, owner: Value, n: NodeId, still: bool) -> Value {
+    new_list(vm, List::of_attr(owner, n, "points", Of::Points, still))
 }
 pub fn strings(vm: &mut Vm, owner: Value, n: NodeId, name: &'static str) -> Value {
-    new_list(vm, owner, n, name, Of::Strings)
+    new_list(vm, List::of_attr(owner, n, name, Of::Strings, false))
+}
+/// Whoever holds an item of a list, or its matrix, is about to read it. The
+/// attribute may be another by now.
+pub fn before_read(vm: &mut Vm, of: Value) {
+    let home = vm.host_data::<Item>(of).map(|i| i.home);
+    let list = match home {
+        Some(Home::List(list)) => list,
+        Some(_) => return,
+        None => of,
+    };
+    if let Some(id) = number_of(vm, list) {
+        fresh(vm, id);
+    }
+}
+/// The same before it is changed.
+pub fn may_change(vm: &mut Vm, of: Value) -> Res<()> {
+    let still = match vm.host_data::<Item>(of) {
+        Some(i) => i.still,
+        // The place of a drawing within another belongs to nobody.
+        None if of.is_null() => true,
+        None => number_of(vm, of).is_some_and(|id| page(vm).part::<Lists>().all[&id].still),
+    };
+    if still {
+        return read_only(vm);
+    }
+    Ok(())
 }
 
 // ---- Single values ----
@@ -244,12 +330,20 @@ macro_rules! want {
 }
 /// How many dots one of a length's unit is.
 fn dots(vm: &mut Vm, unit: usize, of: Whose) -> f64 {
-    let (font, whole) = match of {
-        Some((n, name)) if unit == 2 => (0.0, shape::whole_of(vm, n, name)),
-        Some((n, _)) if unit == 3 || unit == 4 => (shape::font_of(vm, n), 0.0),
-        _ => (16.0, 100.0),
+    let whole = match of {
+        Some((n, name)) if unit == 2 => {
+            crate::layout::refresh_for_script(vm);
+            shape::whole_of(vm, n, name)
+        }
+        _ => 100.0,
     };
-    shape::dots(LENGTHS[unit], font, whole).unwrap_or(1.0)
+    let each = shape::dots(vm, of.map(|o| o.0), LENGTHS[unit], whole);
+    // Nobody knows the font of one that is nowhere.
+    each.unwrap_or(match LENGTHS[unit] {
+        "em" | "rem" => 16.0,
+        "ex" | "ch" => 8.0,
+        _ => 1.0,
+    })
 }
 fn unit(vm: &mut Vm, v: Value, units: &[&str]) -> Res<usize> {
     let unit = conv::unsigned_short(vm, v)? as usize;
@@ -267,7 +361,8 @@ static NUMBER: Interface = Interface {
         |vm, c| {
             want!(vm, c, Held::Number(_) => ());
             let v = c.arg(vm, 0);
-            let n = conv::double(vm, v)?;
+            // They are kept with less room than a script's own numbers.
+            let n = conv::float(vm, v)?;
             put(vm, c.this, Held::Number(n))
         },
     )],
@@ -289,10 +384,12 @@ static LENGTH: Interface = Interface {
         ("SVG_LENGTHTYPE_PC", 10),
     ],
     attrs: &[
-        ro(
-            "unitType",
-            |vm, c| want!(vm, c, Held::Length(_, unit, _) => Ok(Value::from_u32(unit as u32))),
-        ),
+        ro("unitType", |vm, c| {
+            want!(vm, c, Held::Length(_, unit, _) => {
+                let unit = if unit < NUMBERED { unit as u32 } else { 0 };
+                Ok(Value::from_u32(unit))
+            })
+        }),
         rw(
             "value",
             |vm, c| {
@@ -334,17 +431,19 @@ static LENGTH: Interface = Interface {
     ],
     methods: &[
         op("newValueSpecifiedUnits", 2, |vm, c| {
+            need(vm, c, 2)?;
             let (u, v) = (c.arg(vm, 0), c.arg(vm, 1));
             want!(vm, c, Held::Length(_, _, of) => {
-                let unit = unit(vm, u, &LENGTHS)?;
-                let n = conv::double(vm, v)?;
+                let n = conv::float(vm, v)?;
+                let unit = unit(vm, u, &LENGTHS[..NUMBERED])?;
                 put(vm, c.this, Held::Length(n, unit, of))
             })
         }),
         op("convertToSpecifiedUnits", 1, |vm, c| {
+            need(vm, c, 1)?;
             let u = c.arg(vm, 0);
             want!(vm, c, Held::Length(n, old, of) => {
-                let unit = unit(vm, u, &LENGTHS)?;
+                let unit = unit(vm, u, &LENGTHS[..NUMBERED])?;
                 let (from, to) = (dots(vm, old, of), dots(vm, unit, of));
                 put(vm, c.this, Held::Length(n * from / to, unit, of))
             })
@@ -406,14 +505,16 @@ static ANGLE: Interface = Interface {
     ],
     methods: &[
         op("newValueSpecifiedUnits", 2, |vm, c| {
+            need(vm, c, 2)?;
             let (u, v) = (c.arg(vm, 0), c.arg(vm, 1));
             want!(vm, c, Held::Angle(..) => {
+                let n = conv::float(vm, v)?;
                 let unit = unit(vm, u, &ANGLES)?;
-                let n = conv::double(vm, v)?;
                 put(vm, c.this, Held::Angle(n, unit))
             })
         }),
         op("convertToSpecifiedUnits", 1, |vm, c| {
+            need(vm, c, 1)?;
             let u = c.arg(vm, 0);
             want!(vm, c, Held::Angle(n, old) => {
                 let unit = unit(vm, u, &ANGLES)?;
@@ -544,6 +645,7 @@ fn of_function(f: &shape::Function) -> Held {
 /// A script changed the matrix it got from a transformation, or a point it got
 /// from a list.
 pub fn matrix_changed(vm: &mut Vm, of: Value, m: M) -> Res<()> {
+    may_change(vm, of)?;
     let Some(item) = vm.host_data_mut::<Item>(of) else {
         return changed(vm, of);
     };
@@ -579,9 +681,25 @@ struct List {
     node: NodeId,
     attr: &'static str,
     of: Of,
+    /// See [`Item::still`].
+    still: bool,
     /// The text the items are right for.
     text: Option<String>,
     items: Vec<Value>,
+}
+impl List {
+    fn of_attr(owner: Value, node: NodeId, attr: &'static str, of: Of, still: bool) -> List {
+        List {
+            object: Obj::NONE,
+            owner,
+            node,
+            attr,
+            of,
+            still,
+            text: None,
+            items: Vec::new(),
+        }
+    }
 }
 struct Lists {
     all: HashMap<u32, List>,
@@ -632,15 +750,17 @@ macro_rules! lists {
             attrs: &[ro("length", length), ro("numberOfItems", length)],
             methods: &[
                 op("clear", 0, |vm, c| {
-                    let id = list(vm, c.this)?;
-                    items(vm, id).clear();
+                    let id = open(vm, c.this)?;
+                    let old = std::mem::take(items(vm, id));
+                    let_go(vm, &old);
                     changed(vm, c.this)?;
                     Ok(Value::UNDEFINED)
                 }),
                 op("initialize", 1, |vm, c| {
-                    let id = list(vm, c.this)?;
+                    let id = open(vm, c.this)?;
                     let v = taken(vm, c, 0, id)?;
-                    *items(vm, id) = vec![v];
+                    let old = std::mem::replace(items(vm, id), vec![v]);
+                    let_go(vm, &old);
                     changed(vm, c.this)?;
                     Ok(v)
                 }),
@@ -650,7 +770,7 @@ macro_rules! lists {
                     Ok(items(vm, id)[i])
                 }),
                 op("insertItemBefore", 2, |vm, c| {
-                    let id = list(vm, c.this)?;
+                    let id = open(vm, c.this)?;
                     let v = taken(vm, c, 0, id)?;
                     let at = c.arg(vm, 1);
                     let at = conv::unsigned_long(vm, at)? as usize;
@@ -660,23 +780,25 @@ macro_rules! lists {
                     Ok(v)
                 }),
                 op("replaceItem", 2, |vm, c| {
-                    let id = list(vm, c.this)?;
+                    let id = open(vm, c.this)?;
                     let v = taken(vm, c, 0, id)?;
                     let i = place(vm, c, 1, id)?;
-                    items(vm, id)[i] = v;
+                    let old = std::mem::replace(&mut items(vm, id)[i], v);
+                    let_go(vm, &[old]);
                     changed(vm, c.this)?;
                     Ok(v)
                 }),
                 op("removeItem", 1, |vm, c| {
-                    let id = list(vm, c.this)?;
+                    let id = open(vm, c.this)?;
                     let i = place(vm, c, 0, id)?;
                     let v = items(vm, id).remove(i);
                     vm.root(v);
+                    let_go(vm, &[v]);
                     changed(vm, c.this)?;
                     Ok(v)
                 }),
                 op("appendItem", 1, |vm, c| {
-                    let id = list(vm, c.this)?;
+                    let id = open(vm, c.this)?;
                     let v = taken(vm, c, 0, id)?;
                     items(vm, id).push(v);
                     changed(vm, c.this)?;
@@ -723,7 +845,7 @@ pub fn install(vm: &mut Vm) {
     let proto = crate::idl::install(vm, &TRANSFORM_LIST);
     let more = [
         op("consolidate", 0, |vm, c| {
-            let id = list(vm, c.this)?;
+            let id = open(vm, c.this)?;
             let all = items(vm, id).clone();
             if all.is_empty() {
                 return Ok(Value::NULL);
@@ -732,8 +854,9 @@ pub fn install(vm: &mut Vm) {
                 Some(Held::Transform { m: by, .. }) => crate::css::matrix::times(&m, &by),
                 _ => m,
             });
-            let v = new_item(vm, Home::List(c.this), of_matrix(m));
-            *items(vm, id) = vec![v];
+            let v = new_item(vm, Home::List(c.this), of_matrix(m), false);
+            let old = std::mem::replace(items(vm, id), vec![v]);
+            let_go(vm, &old);
             changed(vm, c.this)?;
             Ok(v)
         }),
@@ -765,6 +888,7 @@ pub fn install(vm: &mut Vm) {
             let Some(i) = vm.array_index(key) else {
                 return Ok(None);
             };
+            may_change(vm, o.into())?;
             fresh(vm, id);
             let v = fitting(vm, v, id)?;
             let all = items(vm, id);
@@ -790,78 +914,134 @@ pub fn install(vm: &mut Vm) {
     crate::lists::set_class(vm, class, class_of);
 }
 
-fn new_list(vm: &mut Vm, owner: Value, node: NodeId, attr: &'static str, of: Of) -> Value {
-    let proto = crate::idl::install(vm, of.interface());
+fn new_list(vm: &mut Vm, mut list: List) -> Value {
+    let proto = crate::idl::install(vm, list.of.interface());
     let part = page(vm).part::<Lists>();
     part.last += 1;
     let (class, id) = (part.class, part.last);
     let object = vm.new_with(proto, Kind::Page { class, id });
     vm.root(object.into());
-    let list = List {
-        object,
-        owner,
-        node,
-        attr,
-        of,
-        text: None,
-        items: Vec::new(),
-    };
+    list.object = object;
     page(vm).part::<Lists>().all.insert(id, list);
     object.into()
 }
+fn number_of(vm: &mut Vm, v: Value) -> Option<u32> {
+    let &Kind::Page { class, id } = &vm.heap.head(v.as_object()?).kind else {
+        return None;
+    };
+    (page(vm).part::<Lists>().class == class).then_some(id)
+}
 /// The number of a list, whose items are made right for the text of now.
 fn list(vm: &mut Vm, v: Value) -> Res<u32> {
-    let kind = v.as_object().map(|o| &vm.heap.head(o).kind);
-    if let Some(&Kind::Page { class, id }) = kind {
-        if page(vm).part::<Lists>().class == class {
+    match number_of(vm, v) {
+        Some(id) => {
             fresh(vm, id);
-            return Ok(id);
+            Ok(id)
+        }
+        None => illegal_this(vm),
+    }
+}
+/// The same for one that is about to be changed.
+fn open(vm: &mut Vm, v: Value) -> Res<u32> {
+    let id = list(vm, v)?;
+    may_change(vm, v)?;
+    Ok(id)
+}
+/// Items that are in no list any more keep what they are and tell nobody.
+fn let_go(vm: &mut Vm, all: &[Value]) {
+    for &v in all {
+        if let Some(p) = matrix::point_in(vm, v) {
+            matrix::renew_point(vm, v, p, Value::UNDEFINED);
+        } else if let Some(i) = vm.host_data_mut::<Item>(v) {
+            i.home = Home::Nowhere;
         }
     }
-    illegal_this(vm)
 }
 fn items(vm: &mut Vm, id: u32) -> &mut Vec<Value> {
     let all = &mut page(vm).part::<Lists>().all;
     &mut all.get_mut(&id).expect("its object lives").items
 }
+/// The parts of a list with blanks or commas between them.
+fn parts(s: &str) -> impl Iterator<Item = &str> {
+    let parts = s.split(|c: char| c.is_ascii_whitespace() || c == ',');
+    parts.filter(|p| !p.is_empty())
+}
 fn fresh(vm: &mut Vm, id: u32) {
     let l = &page(vm).part::<Lists>().all[&id];
-    let (node, attr, of, object) = (l.node, l.attr, l.of, l.object);
-    let text = written(&page(vm).dom, node, attr);
+    let (node, attr, of, object, still) = (l.node, l.attr, l.of, l.object, l.still);
+    let text = if still {
+        shape::shown(vm, node, attr)
+    } else {
+        written(&page(vm).dom, node, attr)
+    };
     if page(vm).part::<Lists>().all[&id].text == text {
         return;
     }
     let s = text.as_deref().unwrap_or("");
-    let home = Home::List(object.into());
+    let object = Value::from(object);
+    let old = std::mem::take(items(vm, id));
     let mark = vm.mark();
-    let parts = || {
-        s.split(|c: char| c.is_ascii_whitespace() || c == ',')
-            .filter(|p| !p.is_empty())
-    };
+    old.iter().for_each(|v| _ = vm.root(*v));
     let made: Vec<Value> = match of {
-        Of::Transforms => shape::functions(s)
-            .iter()
-            .map(|f| new_item(vm, home, of_function(f)))
-            .collect(),
-        Of::Lengths => parts()
-            .filter_map(|p| read_unit(p, &LENGTHS))
-            .map(|(n, unit)| new_item(vm, home, Held::Length(n, unit, Some((node, attr)))))
-            .collect(),
-        Of::Numbers => numbers(s)
-            .into_iter()
-            .map(|n| new_item(vm, home, Held::Number(n)))
-            .collect(),
-        Of::Points => numbers(s)
-            .chunks_exact(2)
-            .map(|p| matrix::point_of(vm, [p[0], p[1], 0.0, 1.0], object.into()))
-            .collect(),
-        Of::Strings => parts()
-            .map(|p| {
+        Of::Points => {
+            let all = shape::points(s);
+            let mut made = Vec::with_capacity(all.len());
+            for (i, (x, y)) in all.into_iter().enumerate() {
+                let p = [x, y, 0.0, 1.0];
+                // Items stay the same objects, for those who hold them.
+                made.push(match old.get(i) {
+                    Some(&v) if matrix::renew_point(vm, v, p, object) => v,
+                    _ => {
+                        let v = matrix::point_of(vm, p, object);
+                        vm.root(v)
+                    }
+                });
+            }
+            made
+        }
+        Of::Strings => {
+            let all: Vec<&str> = match attr {
+                "systemLanguage" if text.is_none() => Vec::new(),
+                "systemLanguage" => s.split(',').map(str::trim).collect(),
+                _ => s.split_ascii_whitespace().collect(),
+            };
+            let all = all.into_iter().map(|p| {
                 let v = vm.new_str(p);
                 vm.root(v)
-            })
-            .collect(),
+            });
+            all.collect()
+        }
+        _ => {
+            let all: Option<Vec<Held>> = match of {
+                Of::Transforms => Some(shape::functions(s).iter().map(of_function).collect()),
+                Of::Lengths => parts(s)
+                    .map(|p| read_unit(p, &LENGTHS))
+                    .map(|p| p.map(|(n, unit)| Held::Length(n, unit, Some((node, attr)))))
+                    .collect(),
+                _ => {
+                    let all = shape::whole_list(s);
+                    all.map(|all| all.into_iter().map(Held::Number).collect())
+                }
+            };
+            // One that is wrong spoils all of them.
+            let all = all.unwrap_or_default();
+            let mut made = Vec::with_capacity(all.len());
+            for (i, held) in all.into_iter().enumerate() {
+                made.push(match old.get(i) {
+                    Some(&v) => {
+                        hold(vm, v, held);
+                        v
+                    }
+                    None => {
+                        let v = new_item(vm, Home::List(object), held, still);
+                        vm.root(v)
+                    }
+                });
+            }
+            made
+        }
     };
+    let_go(vm, old.get(made.len()..).unwrap_or(&[]));
     let l = page(vm).part::<Lists>().all.get_mut(&id).expect("it lives");
     (l.text, l.items) = (text, made);
     vm.release(mark);
@@ -886,7 +1066,7 @@ fn changed(vm: &mut Vm, list: Value) -> Res<()> {
             },
         });
     }
-    let text = text.join(" ");
+    let text = text.join(if attr == "systemLanguage" { ", " } else { " " });
     if let Some(l) = page(vm).part::<Lists>().all.get_mut(&id) {
         l.text = Some(text.clone());
     }
@@ -907,7 +1087,13 @@ fn fitting(vm: &mut Vm, v: Value, id: u32) -> Res<Value> {
         return Ok(vm.root(v));
     }
     if of == Of::Points {
-        let p = matrix::point_from_dict(vm, v)?;
+        let Some(p) = matrix::point_in(vm, v) else {
+            return Err(vm.type_error("This does not belong into such a list."));
+        };
+        if matrix::list_of(vm, v).is_some_and(|l| l.is_undefined()) {
+            matrix::renew_point(vm, v, p, object);
+            return Ok(v);
+        }
         return Ok(matrix::point_of(vm, p, object));
     }
     let right = match (held(vm, v), of) {
@@ -928,7 +1114,7 @@ fn fitting(vm: &mut Vm, v: Value, id: u32) -> Res<Value> {
     if let Held::Transform { object, .. } = &mut new {
         *object = Value::UNDEFINED;
     }
-    Ok(new_item(vm, Home::List(object), new))
+    Ok(new_item(vm, Home::List(object), new, false))
 }
 fn place(vm: &mut Vm, c: &Call, at: usize, id: u32) -> Res<usize> {
     let v = c.arg(vm, at);

@@ -155,6 +155,21 @@ fn what_is_in_a_float_or_a_line_lies_over_the_box_it_is_in() {
     assert_eq!(says(&mut p, &at("d")), "d");
 }
 #[test]
+fn a_touch_finds_the_shape_of_a_drawing_that_is_there() {
+    let mut p = page(
+        "<svg id=s style='display:block' width=100 height=100 viewBox='0 0 50 50'>
+         <defs><clipPath id=c><rect width=5 height=50 /></clipPath></defs>
+         <circle id=o cx=10 cy=10 r=10 />
+         <rect id=r x=30 width=20 height=20 clip-path='url(#c)' />
+         <path id=l d='M0 40H50' stroke=red stroke-width=4 />
+         <path id=q d='M25 25h20v10z' pointer-events=none /></svg>",
+    );
+    let at = "[[20, 20], [39, 1], [70, 10], [50, 83], [50, 90], [80, 55]]
+        .map(p => document.elementFromPoint(...p).id).join()";
+    // The clip path leaves none of the rectangle.
+    assert_eq!(says(&mut p, at), "o,s,s,l,s,s");
+}
+#[test]
 fn a_text_that_is_entered_at_once_comes_with_a_key() {
     let mut p = page(
         "<input id=a><script>var log = [];
