@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import changes
 import device
 import dashboard
 import fixture
@@ -152,6 +153,23 @@ class Comparisons(unittest.TestCase):
             list(fixture.fields(pipe.getvalue()[4:-1]))
         with self.assertRaises(ValueError):
             fixture.decode('RESULT-1')
+
+    def test_changes_require_matching_inputs(self):
+        a = ('PASS', 'inputs')
+        b = ('FAIL', 'inputs')
+        self.assertEqual(changes.classify(a,b), 'REGRESSION')
+        self.assertEqual(changes.classify(b,a), 'FIXED')
+        self.assertEqual(changes.classify(('FAIL','other'),a), 'CHECK_INPUTS')
+        self.assertEqual(changes.classify(('FAIL',None),('PASS',None)), 'CHECK_INPUTS')
+        self.assertEqual(changes.classify(None,a), 'ADDED')
+        self.assertEqual(changes.classify(a,None), 'MISSING')
+
+    def test_replay_hash_includes_resources(self):
+        before = {'index':('text/html',b'page'),'app':('text/css',b'red')}
+        after = dict(reversed(before.items()))
+        self.assertEqual(journeys.replay_hash('index', before), journeys.replay_hash('index', after))
+        after['app'] = ('text/css',b'blue')
+        self.assertNotEqual(journeys.replay_hash('index', before), journeys.replay_hash('index', after))
 
     def test_replay_requires_an_html_response(self):
         self.assertTrue(journeys.replayable('TEXT/HTML; charset=utf-8'))

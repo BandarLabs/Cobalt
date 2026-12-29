@@ -23,6 +23,21 @@ FEATURE = {
 FEATURE = {case: key for key, cases in FEATURE.items() for case in cases.split()}
 
 
+def replay_hash(url, data):
+    digest = hashlib.sha256()
+
+    def add(content):
+        digest.update(len(content).to_bytes(8, 'big'))
+        digest.update(content)
+
+    add(url.encode())
+    for address, (mime, body) in sorted(data.items()):
+        add(address.encode())
+        add(mime.encode())
+        add(body)
+    return digest.hexdigest()
+
+
 def replayable(mime):
     # page-check use feeds the saved main document to the HTML parser.
     # A PDF or plain text page needs the browser shell's content handler.
@@ -78,7 +93,8 @@ async def capture(context, address):
         await page.close()
         await asyncio.wait_for(asyncio.gather(*pending), 12)
         saved[url] = (response.headers.get('content-type', 'text/html'), body)
-        return {'status': 200, 'responses': len(saved), 'document_sha256': hashlib.sha256(body).hexdigest()}, (url, saved)
+        return {'status': 200, 'responses': len(saved), 'replay_sha256': replay_hash(url, saved),
+                'document_sha256': hashlib.sha256(body).hexdigest()}, (url, saved)
     finally:
         await context.close()
         for task in pending:
