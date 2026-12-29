@@ -241,6 +241,11 @@ pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
     let Some(mut u) = found else { return };
     let m = motions(vm);
     let mine = |c: &super::motion::Coming| c.target == k && c.name == u.name;
+    // Nothing that is done to it undoes that it is there.
+    let is_new = m
+        .coming
+        .values()
+        .any(|c| mine(c) && c.kind.ends_with("run"));
     for c in m.coming.values().filter(|c| mine(c)) {
         u.owes[0] |= c.kind.ends_with("start");
         u.owes[1] |= c.kind.ends_with("end");
@@ -273,8 +278,21 @@ pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
     if off.len() < many {
         crate::boxes::restyled(page(vm), &[k.0]);
     }
+    if is_new {
+        let run = plan(vm, k, "transitionrun", &u.name, 0.0, 0.0);
+        u.timers.push(run);
+    }
     if to.state != "paused" {
         plan_again(vm, k, &mut u, to, p.is_some());
+    } else if u.owes[0] && u.by.as_ref().is_some_and(|a| to.time >= a.delay) {
+        // It is held after its beginning.
+        let start = match p {
+            Some(_) => "transitionstart",
+            None => "animationstart",
+        };
+        let start = plan(vm, k, start, &u.name, 0.0, 0.0);
+        u.timers.push(start);
+        u.owes[0] = false;
     }
     match p {
         Some(p) => _ = motions(vm).transitions.insert((k, p), u),

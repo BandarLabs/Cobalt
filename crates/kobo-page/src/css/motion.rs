@@ -407,7 +407,6 @@ impl Under {
 struct Before {
     of: NodeId,
     was: Past,
-    at: f64,
 }
 enum Past {
     Attrs(Attributes),
@@ -557,8 +556,6 @@ pub fn listened(vm: &mut Vm, kind: &str) {
         return;
     }
     m.heard[which] = Some(now);
-    // What was changed long ago is not what this one waits for.
-    m.before.retain(|b| now - b.at < 100.0);
     page(vm).tasks.draw();
 }
 /// The elements that have other attributes than when somebody last looked.
@@ -594,7 +591,6 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
         return Ok(());
     }
     let p = page(vm);
-    let now = p.time();
     let known = |b: &Before| b.of == *target && matches!(b.was, Past::Attrs(_));
     if !p.part::<Motions>().has_room(known) {
         return Ok(());
@@ -622,18 +618,16 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
     p.part::<Motions>().before.push(Before {
         of: *target,
         was: Past::Attrs(attrs),
-        at: now,
     });
     Ok(())
 }
 /// Keeps whether a box was ticked before it is another way.
 pub fn ticked(p: &mut Page, n: NodeId, was: bool) {
-    let at = p.time();
     let is_there = p.dom.node(n).connected;
     let m = p.part::<Motions>();
     if is_there && m.has_room(|b| b.of == n && matches!(b.was, Past::Ticked(_))) {
         let was = Past::Ticked(was);
-        m.before.push(Before { of: n, was, at });
+        m.before.push(Before { of: n, was });
     }
 }
 
@@ -1610,13 +1604,13 @@ mod tests {
         p.run(Duration::from_millis(100));
         assert_eq!(
             said(&mut p, "log.join()"),
-            "3px,0px,0,b start,b end,c cancel"
+            "3px,0px,0,a start,b start,b end,c cancel"
         );
         said(&mut p, "log = []; held.play(); off.play(); margin(c)");
         p.run(Duration::from_millis(200));
         assert_eq!(
             said(&mut p, "log.sort().join() + margin(c)"),
-            "a end,a start,c end,c start3px"
+            "a end,c end,c start3px"
         );
         // A style that does not name it any more takes it away.
         said(
