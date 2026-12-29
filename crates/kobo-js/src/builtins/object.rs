@@ -109,7 +109,7 @@ pub(super) fn is_large_index(vm: &Vm, key: Atom) -> bool {
 /// the order needs care.
 fn snapshot(vm: &Vm, o: Obj, symbols: bool, getters: bool) -> Option<Vec<(Atom, Value)>> {
     let ob = vm.heap.obj(o);
-    if ob.has(flag::EXOTIC | flag::LAZY) {
+    if ob.has(flag::EXOTIC | flag::LAZY) || vm.has_places(o) {
         return None;
     }
     let shape = ob.shape;

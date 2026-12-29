@@ -258,7 +258,6 @@ pub fn take(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
     Ok(crate::script::arrived(vm, id, what)?
         || crate::image::arrived(vm, id, what)
         || crate::scene::pictures::arrived(vm, id, what)
-        || crate::tracks::arrived(vm, id, what)
         || crate::frame::arrived(vm, id, what)
         || crate::css::sheets::arrived(vm, id, what)?
         || crate::fetch::load::arrived(vm, id, what)?)
@@ -386,6 +385,7 @@ impl LivePage {
         vm.on_realm = Some(crate::windows::entered);
         vm.on_rejection = Some(crate::script::on_rejection);
         vm.on_fill = Some(crate::idl::fill);
+        crate::frame::main_begins(&mut vm);
         let mark = vm.mark();
         install(&mut vm);
         vm.on_import = Some(crate::modules::on_import);

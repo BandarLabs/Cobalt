@@ -86,6 +86,12 @@ fn pipe(query: &str) -> Option<Pipe> {
                 let words = [",True", ",true", ",1"];
                 let more = words.iter().find_map(|w| v.trim().strip_suffix(w));
                 let value = more.unwrap_or(v).trim();
+                // The server takes what is after another comma for the third of
+                // its words, and falls over it.
+                let mut parts = value.split(',').rev().skip(1);
+                if parts.any(|before| !before.ends_with('\\')) {
+                    return None;
+                }
                 all.headers
                     .push((k.trim().into(), value.into(), more.is_some()));
             }
@@ -194,7 +200,7 @@ impl Files {
         headers = self.own_headers(&file, headers, (origin, path, query));
         if name.contains(".sub.") || query.contains("pipe=sub") {
             let text = String::from_utf8_lossy(&body);
-            body = substitute(&text, origin, path, query).into();
+            body = substitute(&text, origin, path, query, is_text(&name, query)).into();
         }
         let mut packed = headers.iter();
         if let Some(h) = packed.find(|h| h.0.eq_ignore_ascii_case("content-encoding")) {
@@ -202,31 +208,35 @@ impl Files {
         }
         Some((body, headers))
     }
-    /// The headers that are written down for a file, with those of `usual` that
-    /// it does not name itself. One that is written twice is sent twice.
+    /// The headers that are written down for a file, with those of its folder and
+    /// of `usual` that it does not name itself. One that is written twice is
+    /// sent twice.
     fn own_headers(
         &self,
         file: &Path,
         usual: Heads,
         (o, path, query): (&str, &str, &str),
     ) -> Heads {
-        let mut own = Heads::new();
-        for end in [".headers", ".sub.headers"] {
-            let mut name = file.as_os_str().to_owned();
-            name.push(end);
-            let Ok(mut text) = std::fs::read_to_string(name) else {
-                continue;
-            };
-            if end == ".sub.headers" {
-                text = substitute(&text, o, path, query);
+        let folder = file.with_file_name("__dir__");
+        [&*folder, file].into_iter().fold(usual, |usual, file| {
+            let mut own = Heads::new();
+            for end in [".headers", ".sub.headers"] {
+                let mut name = file.as_os_str().to_owned();
+                name.push(end);
+                let Ok(mut text) = std::fs::read_to_string(name) else {
+                    continue;
+                };
+                if end == ".sub.headers" {
+                    text = substitute(&text, o, path, query, false);
+                }
+                let lines = text.lines().filter_map(|l| l.split_once(':'));
+                own.extend(lines.map(|(k, v)| (k.trim().into(), v.trim().into())));
             }
-            let lines = text.lines().filter_map(|l| l.split_once(':'));
-            own.extend(lines.map(|(k, v)| (k.trim().into(), v.trim().into())));
-        }
-        let is_named = |k: &str| own.iter().any(|h| h.0.eq_ignore_ascii_case(k));
-        let mut all: Heads = usual.into_iter().filter(|h| !is_named(&h.0)).collect();
-        all.append(&mut own);
-        all
+            let is_named = |k: &str| own.iter().any(|h| h.0.eq_ignore_ascii_case(k));
+            let mut all: Heads = usual.into_iter().filter(|h| !is_named(&h.0)).collect();
+            all.append(&mut own);
+            all
+        })
     }
     /// What the suite's server makes around a test that is only a script: a
     /// page, or a script for a worker. The second says which.
@@ -539,7 +549,7 @@ impl Net for Files {
                 self.clock.is_open.set(true);
                 let call = Call {
                     server: server.clone(),
-                    suite: self.suite.clone(),
+                    suite: Some(self.suite.clone()),
                     id,
                     request,
                     jar: self.jar.clone(),
@@ -652,8 +662,24 @@ fn decode_bytes(s: &str) -> Vec<u8> {
 fn decode(s: &str) -> String {
     String::from_utf8_lossy(&decode_bytes(s)).into_owned()
 }
+/// Whether what came with the address goes into a file as text. Markup asks for
+/// that by its name, and an address may ask for it or say that it wants none.
+fn is_text(name: &str, query: &str) -> bool {
+    if !name.contains(".sub.") {
+        return !decode(query).contains("pipe=sub(none");
+    }
+    let is_markup = [".html", ".htm", ".xht", ".xhtml", ".xml", ".svg"];
+    is_markup.iter().any(|e| name.ends_with(e))
+}
+/// What came with the address without anything that would end a text or an
+/// attribute.
+fn as_text(given: &str) -> String {
+    let given = given.replace('&', "&amp;").replace('<', "&lt;");
+    let given = given.replace('>', "&gt;").replace('"', "&quot;");
+    given.replace('\'', "&#x27;")
+}
 /// Fills in what the server knows, such as `{{host}}`.
-fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
+fn substitute(text: &str, origin: &str, path: &str, query: &str, is_text: bool) -> String {
     let (scheme, host) = origin.split_once("://").unwrap_or(("http", origin));
     let (hostname, port) = host.rsplit_once(':').unwrap_or((host, ""));
     let mut out = String::with_capacity(text.len());
@@ -676,11 +702,11 @@ fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
                 let n = COUNT.fetch_add(1, Ordering::Relaxed);
                 let time = SystemTime::now().duration_since(UNIX_EPOCH);
                 let time = time.map_or(0, |t| t.as_nanos() as u64);
-                let who = (u64::from(std::process::id()) & 0xffff) << 32 | n;
+                let who = ((u64::from(std::process::id()) & 0xffff) << 32) | n;
                 format!(
                     "{:08x}-{:04x}-4000-8000-{who:012x}",
                     time as u32,
-                    time >> 32 & 0xffff
+                    (time >> 32) & 0xffff
                 )
             }
             "ports[http][1]" => "8001".into(),
@@ -710,7 +736,8 @@ fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
                     .split('&')
                     .filter_map(|p| p.split_once('='))
                     .find(|p| p.0 == key)
-                    .map_or(String::new(), |p| decode(p.1))
+                    .map(|p| decode(p.1))
+                    .map_or(String::new(), |v| if is_text { as_text(&v) } else { v })
             }
             n => format!("{{{{{n}}}}}"),
         };
@@ -719,4 +746,26 @@ fn substitute(text: &str, origin: &str, path: &str, query: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filled(name: &str, query: &str) -> String {
+        let is_text = is_text(name, query);
+        substitute("{{GET[code]}}", "http://a.test", name, query, is_text)
+    }
+
+    #[test]
+    fn what_an_address_says_goes_into_markup_as_text() {
+        assert_eq!(filled("a.sub.html", "?code=%3Cb%3E"), "&lt;b&gt;");
+        assert_eq!(filled("a.html", "?pipe=sub&code=%22"), "&quot;");
+        assert_eq!(filled("a.sub.js", "?code=%22"), "\"");
+    }
+    #[test]
+    fn an_address_that_wants_its_words_as_they_are_gets_them() {
+        let query = "?1&pipe=sub(none)&code=say(%22loaded%22)";
+        assert_eq!(filled("a.html", query), "say(\"loaded\")");
+    }
 }

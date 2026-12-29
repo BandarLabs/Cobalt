@@ -147,6 +147,7 @@ impl Net for Wires {
     fn start(&mut self, id: u64, request: Request) {
         self.open += 1;
         let call = Call {
+            suite: None,
             server: self.server.clone(),
             id,
             request,

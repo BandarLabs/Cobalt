@@ -338,6 +338,11 @@ pub fn holds_end(vm: &mut Vm) -> bool {
     };
     all.iter().any(|n| p.dom.ancestors(*n).any(|a| a == body))
 }
+/// Whether an element waits for its sheet, and if so, whether that is one the
+/// parser has come to.
+pub fn waits_for(vm: &mut Vm, n: NodeId) -> Option<bool> {
+    sheets(vm).groups.get(&n).map(|g| g.blocks.get())
+}
 /// Whether a document waits for sheets.
 pub fn is_waiting(vm: &mut Vm, doc: NodeId) -> bool {
     let all: Vec<NodeId> = sheets(vm).groups.keys().copied().collect();
@@ -383,6 +388,7 @@ pub fn style(vm: &mut Vm, n: NodeId) -> Res<()> {
     let title = attr(vm, n, "title").unwrap_or_default();
     let in_shadow = page(vm).dom.root(n) != doc;
     let mut sheet = Sheet::new(&text, &base);
+    sheet.is_old = crate::document::is_old(&page(vm).dom, doc);
     sheet.title = RefCell::new(if in_shadow { String::new() } else { title });
     let list = attr(vm, n, "media").unwrap_or_default();
     *sheet.media.borrow_mut() = media::parse(&list);
@@ -497,7 +503,9 @@ fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
     };
     if let Some(s) = supports {
         let names = sheet.names.borrow().clone();
-        let yes = media::supports(s, &names).or_else(|| media::supports(&format!("({s})"), &names));
+        let holds = super::decl::Holds::of_page(sheet.is_old);
+        let yes = media::supports(s, &names, holds)
+            .or_else(|| media::supports(&format!("({s})"), &names, holds));
         if yes != Some(true) {
             return;
         }
@@ -846,10 +854,7 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     let own = crate::handler::page_origin(vm);
     let same = l.head.url.starts_with("data:") || crate::url::origin(&l.head.url) == own;
     let doc = page(vm).dom.node(n).doc;
-    let quirks = page(vm)
-        .dom
-        .document(doc)
-        .is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks);
+    let quirks = crate::document::is_old(&page(vm).dom, doc);
     // What names no type at all is as good as nothing, and old pages may be
     // wrong about their own files. But a site that wants its word taken
     // strictly has to have said that this is a sheet.
@@ -879,6 +884,7 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     let mut sheet = Sheet::new(&text, &l.head.url);
     sheet.href = Some(l.url.clone());
     sheet.closed = closed;
+    sheet.is_old = quirks;
     match &l.whose {
         Whose::Link => {
             sheet.title = RefCell::new(attr(vm, n, "title").unwrap_or_default());

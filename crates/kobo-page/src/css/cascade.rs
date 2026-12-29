@@ -1731,7 +1731,19 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
     };
     let (env, lines, font) = own_font(vm, k, up.as_deref(), &outer);
     let prefers = super::watch::screen(vm).dark;
-    let dark = match given(vm, "color-scheme") {
+    let scheme = given(vm, "color-scheme");
+    let is_plain = match &scheme {
+        Some(t) => t.as_deref().is_none_or(|t| t == "normal"),
+        None => up.is_none(),
+    };
+    let scheme = match is_plain {
+        true => {
+            let said = super::scheme::of(page(vm), k.0);
+            said.map(|t| Some(t.into())).or(scheme)
+        }
+        false => scheme,
+    };
+    let dark = match scheme {
         Some(t) => t.is_some_and(|t| {
             let has = |w: &str| t.split(' ').any(|x| x == w);
             has("dark") && (prefers || !has("light"))

@@ -113,7 +113,11 @@ impl Vm {
     #[inline]
     fn own_plain(&mut self, o: Obj, key: Atom) -> Own {
         if let Some(i) = key.index() {
-            return self.own_elem(o, i);
+            let own = self.own_elem(o, i);
+            if matches!(own, Own::Absent) && self.has_places(o) {
+                return self.own_place(o, i);
+            }
+            return own;
         }
         if is_lazy_key(key) {
             let ob = self.heap.obj(o);
@@ -141,6 +145,29 @@ impl Vm {
                 value: self.heap.obj(o).slot(slot),
                 attrs,
                 place: Place::Slot(slot),
+            }),
+            None => Own::Absent,
+        }
+    }
+
+    /// Whether an object is a global one whose numbers are the host's.
+    #[inline]
+    pub(crate) fn has_places(&self, o: Obj) -> bool {
+        let ob = self.heap.obj(o);
+        ob.flags & (flag::OPEN_ENDED | flag::CALLABLE) == flag::OPEN_ENDED
+            && self.global_of(ob.realm) == o
+    }
+    #[inline(never)]
+    fn own_place(&mut self, o: Obj, i: u32) -> Own {
+        let Some(places) = self.places else {
+            return Own::Absent;
+        };
+        self.asks_host();
+        match (places.at)(self, o, i) {
+            Some(value) => Own::Here(Found {
+                value,
+                attrs: attr::E | attr::C,
+                place: Place::Fixed,
             }),
             None => Own::Absent,
         }
@@ -459,6 +486,10 @@ impl Vm {
                 } else if let Some(sparse) = &ob.sparse {
                     if let Some(&e) = sparse.get(&i) {
                         return self.read(e.value, e.attrs, receiver);
+                    }
+                } else if self.has_places(at) {
+                    if let Own::Here(f) = self.own_place(at, i) {
+                        return Ok(f.value);
                     }
                 }
                 at = self.heap.shapes.proto(shape);
@@ -1077,7 +1108,9 @@ impl Vm {
     /// Adds a property known to be absent, if the object takes new ones.
     fn add(&mut self, o: Obj, key: Atom, v: Value, attrs: u8) -> bool {
         let ob = self.heap.obj(o);
-        if ob.has(flag::NOT_EXTENSIBLE) {
+        if ob.flags & (flag::NOT_EXTENSIBLE | flag::OPEN_ENDED) != 0
+            && (ob.has(flag::NOT_EXTENSIBLE) || self.has_places(o) && self.is_array_index(key))
+        {
             return false;
         }
         if let Some(i) = key.index() {
@@ -1256,6 +1289,9 @@ impl Vm {
 
     /// `[[DefineOwnProperty]]`
     pub fn define_own(&mut self, o: Obj, key: Atom, d: &Desc) -> Res<bool> {
+        if self.has_places(o) && self.is_array_index(key) {
+            return Ok(false);
+        }
         match &self.heap.head(o).kind {
             Kind::Array(_) if key == Atom::LENGTH => return self.define_length(o, d),
             Kind::Proxy(_) => return self.proxy_define(o, key, d),
@@ -1726,12 +1762,14 @@ impl Vm {
         if self.heap.obj(o).has(flag::LAZY) {
             self.write_lazy(o);
         }
+        let places = self.places.filter(|_| self.has_places(o));
+        let places = places.map_or(0, |p| (p.count)(self, o));
         let ob = self.heap.obj(o);
         // Characters or typed elements come first and are all enumerable.
         let first = match &ob.kind {
             Kind::StringObject(s) => self.heap.str_len(*s),
             Kind::Typed(_) => self.typed_len(o).unwrap_or(0),
-            _ => 0,
+            _ => places,
         };
         let count = first.saturating_add(ob.elems().len());
         if count > MAX_KEYS {
@@ -1859,6 +1897,9 @@ impl Vm {
                 }
             }
             _ => {}
+        }
+        if self.heap.obj(o).flags & (flag::OPEN_ENDED | flag::CALLABLE) == flag::OPEN_ENDED {
+            return Ok(false);
         }
         if !self.is_closed(o) {
             // A shape of its own, so that a place in the program that has
