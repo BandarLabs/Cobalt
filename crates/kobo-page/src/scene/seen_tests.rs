@@ -1141,3 +1141,11 @@ fn what_comes_after_a_block_in_a_line_is_painted_over_the_text_in_that_block() {
     assert_eq!(page("#fff").ink([0, 24, 30, 12]), 0);
     assert!(page("transparent").ink([0, 24, 30, 12]) > 0);
 }
+#[test]
+fn the_ground_of_a_row_shows_in_cells_that_were_made_for_what_is_in_it() {
+    let seen = Seen::of(
+        "<div style='display:table'><div style='display:table-row;background:#000'>
+        <div style='width:20px;height:20px'></div></div></div>",
+    );
+    assert_eq!(seen.ink([2, 2, 16, 16]), 256);
+}

@@ -2120,3 +2120,90 @@ fn a_single_monolithic_track_keeps_its_parent_whole() {
         assert!(p.flow.column_pieces(tracks).is_empty());
     }
 }
+
+fn part(display: Display) -> Style {
+    Style { display, ..block() }
+}
+/// A table with a row of cells in it.
+fn row_of(p: &mut Page, table: Style, cells: Vec<Style>) -> (Id, Vec<Id>) {
+    let t = p.add(p.root, table);
+    let row = p.add(t, part(Display::Row));
+    let cells = cells.into_iter().map(|c| p.add(row, c)).collect();
+    (t, cells)
+}
+
+#[test]
+fn a_cell_without_rows_goes_down_to_the_end_of_its_group() {
+    let mut p = Page::new(block());
+    let t = p.add(p.root, part(Display::Table));
+    let mut first = 0;
+    for i in 0..3 {
+        let row = p.add(t, part(Display::Row));
+        if i == 0 {
+            first = p.add(row, part(Display::Cell));
+            p.flow.set_spans(first, [1, 0]);
+        }
+        let cell = p.add(row, part(Display::Cell));
+        p.text(cell, "aa");
+    }
+    assert_eq!(p.at(first)[3], 30.0);
+}
+
+#[test]
+fn a_share_in_a_fixed_table_has_the_edges_of_its_cell_beside_it() {
+    let mut p = Page::new(block());
+    let mut table = part(Display::Table);
+    table.size[0] = Len::Px(100.0);
+    table.fixed_table = true;
+    let mut plain = part(Display::Cell);
+    plain.padding = [Len::ZERO, Len::Px(10.0), Len::ZERO, Len::Px(10.0)];
+    let mut half = plain.clone();
+    half.size[0] = Len::Part(0.5);
+    let (_, cells) = row_of(&mut p, table, vec![plain.clone(), half, plain]);
+    assert_eq!(p.at(cells[1])[2], 70.0);
+    assert_eq!(p.at(cells[0])[2], 15.0);
+}
+
+#[test]
+fn a_wide_cell_leaves_each_share_as_much_as_it_asks_for() {
+    let mut p = Page::new(block());
+    let mut table = part(Display::Table);
+    table.size[0] = Len::Px(100.0);
+    let mut most = part(Display::Cell);
+    most.size[0] = Len::Part(0.9);
+    let (t, cells) = row_of(&mut p, table, vec![most, part(Display::Cell)]);
+    let row = p.add(t, part(Display::Row));
+    let wide = p.add(row, part(Display::Cell));
+    p.flow.set_spans(wide, [2, 1]);
+    p.text(wide, "aaaaaaaa");
+    assert_eq!(p.at(cells[0])[2], 90.0);
+}
+
+#[test]
+fn a_cell_without_a_line_stays_at_the_top_and_moves_no_other() {
+    let mut p = Page::new(block());
+    let mut high = part(Display::Cell);
+    high.size[1] = Len::Px(30.0);
+    let (t, cells) = row_of(&mut p, part(Display::Table), vec![high.clone(), high]);
+    let text = p.text(cells[0], "a");
+    assert_eq!(p.at(t)[3], 30.0);
+    assert_eq!(p.lines(text)[0][1], 0.0);
+}
+
+#[test]
+fn what_scrolls_in_a_cell_is_as_high_as_the_table_makes_that() {
+    let mut p = Page::new(block());
+    let mut table = part(Display::Table);
+    table.size[1] = Len::Px(50.0);
+    let (t, cells) = row_of(&mut p, table, vec![part(Display::Cell)]);
+    let mut look = block();
+    look.size[1] = Len::Part(1.0);
+    look.overflow = [Overflow::Scroll; 2];
+    let pane = p.add(cells[0], look);
+    p.add(pane, sized(10.0, 200.0));
+    assert_eq!(p.at(t)[3], 50.0);
+    assert_eq!(p.at(pane)[3], 50.0);
+    // Where nothing says how high the table is, all of it is there.
+    p.flow.set_look(t, Look::new(part(Display::Table)));
+    assert_eq!(p.at(pane)[3], 200.0);
+}

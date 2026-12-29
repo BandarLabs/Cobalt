@@ -1126,6 +1126,7 @@ impl Style {
             marks: self.marks,
             collapse_borders: self.collapse_borders,
             clones: false,
+            caption_below: self.caption_below,
             spacing: self.spacing,
             // Lines that a block has beside other blocks are its own lines.
             bidi: match (display, self.display) {
