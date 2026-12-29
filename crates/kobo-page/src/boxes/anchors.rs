@@ -45,6 +45,9 @@ const ANCHOR: &str = "position-anchor";
 const TRIES: &str = "position-try-fallbacks";
 const SHOWN: &str = "position-visibility";
 
+/// How far a page goes on where nothing stands yet, which is farther than
+/// anything that is on it.
+const MOST_FAR: f32 = 65_536.0;
 /// More than anybody tries. A list may be of any length.
 const MOST_TRIES: usize = 32;
 
@@ -56,9 +59,14 @@ pub fn speaks_of_it(name: &str, value: &str) -> bool {
         AREA | TRIES => value != "none",
         ANCHOR => value.starts_with("--") || value == "match-parent",
         SHOWN => value.contains("no-overflow"),
-        "align-self" | "justify-self" => value == "anchor-center",
+        "align-self" | "justify-self" => is_by_the_middle(value),
         _ => value.contains("anchor(") || value.contains("anchor-size("),
     }
+}
+/// Whether a box is to stand beside the middle of another one, by what is said
+/// of its place in one direction.
+fn is_by_the_middle(value: &str) -> bool {
+    value.rsplit(' ').next() == Some("anchor-center")
 }
 fn ways(mode: Mode) -> Ways {
     let mut far = [false; 2];
@@ -270,6 +278,9 @@ struct Around<'a> {
     /// How far what is in that reaches, if it can be scrolled there: left, top,
     /// width and height. This is the room for a box that goes by another one.
     all: [f64; 4],
+    /// How far a box may go that has no room in its area, unless it is to be
+    /// safe: what is out there can be scrolled to, or belongs to a grid.
+    reach: [f64; 4],
     ways: Both,
     /// Where the box with this name is within that, or the usual one.
     find: &'a dyn Fn(Option<&str>) -> Option<[f64; 4]>,
@@ -407,7 +418,7 @@ fn goes_by_the_usual(says: &Says) -> bool {
     if says.get(AREA).is_some_and(|t| **t != *"none") {
         return true;
     }
-    let is_centered = |a: &&str| says.get(*a).is_some_and(|t| **t == *"anchor-center");
+    let is_centered = |a: &&str| says.get(*a).is_some_and(|t| is_by_the_middle(t));
     if ALIGN.iter().any(is_centered) {
         return true;
     }
@@ -481,6 +492,7 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
         s.inset[i] = a.length(text(SIDES[i]), room[2 + axis]);
         s.margin[i] = a.length(text(MARGINS[i]), room[2 + usize::from(ways.upright)]);
     }
+    let mut limits = within;
     let mut center = [None; 2];
     let mut tracks: Tracks = s.tracks.as_deref().cloned().unwrap_or_default();
     for i in 0..2 {
@@ -502,11 +514,27 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
             s.resizes(which, i, None);
         }
         let own = text(align_of(i, ways));
-        let is_usual = matches!(own, "" | "auto" | "normal");
+        let is_safe = own.starts_with("safe ");
+        let mut is_unsafe = own.starts_with("unsafe ");
+        let is_usual = matches!(own.rsplit(' ').next().unwrap_or(""), "" | "auto" | "normal");
         let ends = if i == 0 { [3, 1] } else { [0, 2] };
+        // With one side said, it stands at that one, whether it fits or not.
+        let said = ends.map(|k| s.inset[k] != Len::Auto);
+        if is_usual && usual[i].is_some() && said[0] != said[1] {
+            usual[i] = Some(match said[0] != ways.far[i] {
+                true => AlignItems::Start,
+                false => AlignItems::End,
+            });
+            is_unsafe = true;
+        }
+        if by.is_some() && !is_safe {
+            let last = (within[i] + within[i + 2]).max(a.reach[i] + a.reach[i + 2]);
+            limits[i] = within[i].min(a.reach[i]);
+            limits[i + 2] = last - limits[i];
+        }
         let middle = by.map(|b| (b[i] + b[i + 2] / 2.0 - room[i]) as f32);
-        let all = area.is_some_and(|x| x[i] == 7);
-        if middle.is_some() && (own == "anchor-center" || is_usual && all) {
+        let all = area.is_some_and(|x| x[i] == 7) && said[0] == said[1];
+        if middle.is_some() && (is_by_the_middle(own) || is_usual && all) {
             center[i] = middle;
         }
         if area.is_some() && by.is_some() || center[i].is_some() {
@@ -521,13 +549,16 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
         }
         let align = match own {
             _ if is_usual => usual[i],
-            "anchor-center" if center[i].is_none() => Some(AlignItems::Center),
             _ => super::look::align_items(own),
         };
-        match align_of(i, ways) {
-            "justify-self" => tracks.justify_self = align,
+        let n = usize::from(align_of(i, ways) == ALIGN[1]);
+        match n {
+            0 => tracks.justify_self = align,
             _ => tracks.align_self = align,
         }
+        // Another place that is tried may say this otherwise.
+        tracks.safe.own[n] = is_safe && !is_usual;
+        tracks.safe.own_unsafe[n] = is_unsafe;
     }
     s.tracks = Some(Rc::new(tracks));
     let px = |l: Len| match l {
@@ -546,7 +577,7 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
         look: Look::new(s),
         stand: Stand {
             area,
-            within: within.map(|x| x as f32),
+            within: limits.map(|x| x as f32),
             center,
         },
         bounds,
@@ -826,7 +857,7 @@ pub fn is_about(name: &str) -> bool {
 pub fn is_centered(vm: &mut Vm, k: Key) -> bool {
     ALIGN
         .iter()
-        .any(|a| &*cascade::named(vm, k, a) == "anchor-center")
+        .any(|a| is_by_the_middle(&cascade::named(vm, k, a)))
 }
 /// How wide or high an element that is placed by another one is told to be, once
 /// that is known.
@@ -1045,6 +1076,7 @@ impl Work<'_> {
         } else {
             self.b.padding_seen(p, doc, holder)
         };
+        let whole = [around.width, around.height];
         let area = d.flow.area_of(id, holder).map(|a| a.map(f64::from));
         if let Some([x, y, w, h]) = area {
             around = Rect::new(around.x + x, around.y + y, w, h);
@@ -1073,6 +1105,25 @@ impl Work<'_> {
             around: outer.map_or(Ways::default(), |h| ways(d.flow.look(h).mode)),
             own: ways(dress.look.mode),
         };
+        let mut reach = match (area, holder) {
+            // An area of a grid is no wall for what stands beside something.
+            (Some([x, y, ..]), _) => [-x, -y, whole[0], whole[1]],
+            (None, PAGE) if dress.look.position == Position::Fixed => {
+                let (x, y) = self.b.window_scroll(p, doc);
+                let [l, t, r, b] = d.flow.room_within(PAGE).map(f64::from);
+                [l - x, t - y, r - l, b - t]
+            }
+            _ => all,
+        };
+        if holder == PAGE && dress.look.position != Position::Fixed {
+            // The page grows with what is placed on it.
+            for i in 0..2 {
+                reach[i + 2] += f64::from(MOST_FAR);
+                if both.around.far[i] {
+                    reach[i] -= f64::from(MOST_FAR);
+                }
+            }
+        }
         // Which of them it goes by when no name is given: for a box made beside
         // the contents of an element that is the element.
         let source = match one.1 {
@@ -1090,7 +1141,13 @@ impl Work<'_> {
         let p: &Page = page(self.vm);
         let make = |b: &Boxes, s: &Says| {
             let own = s.get(ANCHOR).map(|t| &**t).filter(|t| t.starts_with("--"));
-            let is_none = s.get(ANCHOR).is_some_and(|t| **t == *"none");
+            // As usual the element goes for it only where an area is asked for.
+            let has_area = s.get(AREA).is_some_and(|t| **t != *"none");
+            let is_none = s.get(ANCHOR).is_some_and(|t| match &**t {
+                "none" => true,
+                "normal" => !has_area,
+                _ => false,
+            });
             let find = |name: Option<&str>| -> Option<[f64; 4]> {
                 let a = match name.or(own) {
                     Some(name) => b.anchor(p, one, name, names.get(name)?, &trees)?,
@@ -1103,6 +1160,7 @@ impl Work<'_> {
                 env: &env,
                 whole: [around.width, around.height],
                 all,
+                reach,
                 ways: both,
                 find: &find,
             };
@@ -1164,6 +1222,7 @@ impl Work<'_> {
                     .get(name)
                     .and_then(|all| self.b.anchor(p, one, name, all, &trees)),
                 Some("none") => None,
+                Some("normal") if tries[now].get(AREA).is_none_or(|t| **t == *"none") => None,
                 _ => source.map(|s| (s, 0)),
             };
             let goes_by = goes_by_the_usual(&tries[now]);
@@ -1434,6 +1493,41 @@ mod tests {
             </style><div id=c><div id=a></div><div id=m></div></div>";
         let at = |h: u32| asked(page, &format!("m.style.height = '{h}px'; m.offsetTop"));
         assert_eq!([at(50), at(100), at(300)], ["120", "100", "0"]);
+    }
+
+    #[test]
+    fn a_box_with_one_side_said_stands_there_whether_it_fits_or_not() {
+        let page = "<!DOCTYPE html><style>
+            #c { position: relative; width: 200px; height: 200px }
+            #a { position: absolute; top: 100px; left: 100px; width: 40px; height: 40px; anchor-name: --a }
+            #m { position: absolute; position-anchor: --a; position-area: top left; width: 50px;
+                 height: 50px }
+            </style><div id=c><div id=a></div><div id=m></div></div>";
+        let js = "const out = []; for (const [k, v] of [['top', '100%'], ['right', '10px'],
+            ['placeSelf', 'safe anchor-center'], ['placeSelf', 'unsafe anchor-center']]) {
+            m.style = ''; m.style[k] = v; out.push(m.offsetLeft + ' ' + m.offsetTop) } out.join()";
+        assert_eq!(asked(page, js), "50 100,40 50,50 50,95 95");
+    }
+
+    #[test]
+    fn a_box_on_the_page_may_go_where_that_can_be_scrolled() {
+        let at = |position: &str, align: &str, height: &str| {
+            let page = format!(
+                "<!DOCTYPE html><style>html {{ height: {height} }} body {{ margin: 0 }}
+                 #a {{ position: absolute; top: 80vh; width: 40px; height: 20px; anchor-name: --a }}
+                 #m {{ position: {position}; position-anchor: --a; position-area: bottom center;
+                      place-self: {align}; width: 10px; height: 40vh }}</style>
+                 <div id=a></div><div id=m></div>"
+            );
+            let is = "m.offsetTop === a.offsetTop + 20 ? 'below' :
+                Math.abs(m.offsetTop + m.offsetHeight - innerHeight) < 2 ? 'within' : m.offsetTop";
+            asked(&page, is)
+        };
+        assert_eq!(at("absolute", "normal", "auto"), "below");
+        assert_eq!(at("fixed", "normal", "auto"), "within");
+        assert_eq!(at("fixed", "unsafe normal", "auto"), "below");
+        assert_eq!(at("fixed", "normal", "200vh"), "below");
+        assert_eq!(at("fixed", "safe normal", "200vh"), "within");
     }
 
     #[test]

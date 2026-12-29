@@ -803,6 +803,9 @@ fn make(
                     d.counts_alone = true;
                     d.contained = true;
                 }
+                // Which place such a box got is asked by what is in it, so that
+                // may not have a say in anything around it.
+                d.counts_alone |= has("anchored");
                 if &*t != "normal" {
                     display = true;
                 }

@@ -331,6 +331,7 @@ impl Flow {
         // Between two sides it may stand at one of them, or in the middle.
         let mut align = [None; 2];
         let mut keeps = [false; 2];
+        let mut goes_out = [false; 2];
         if let Some(t) = &look.tracks {
             for i in 0..2 {
                 let n = usize::from(i != lines);
@@ -342,6 +343,7 @@ impl Flow {
                     .filter(|a| is_between && *a != AlignItems::Stretch)
                     .map(|a| way.stance(Some(a), t.safe.own[n], Self::turned(&look)));
                 keeps[i] = !t.safe.own[n] && !t.safe.own_unsafe[n];
+                goes_out[i] = t.safe.own_unsafe[n];
             }
         }
         let mut known = [None; 2];
@@ -434,6 +436,9 @@ impl Flow {
                             let at = middle - got.size[i] / 2.0 - n - m0;
                             match left < 0.0 && keeps[i] {
                                 true => within(at, back[i]),
+                                false if goes_out[i] => at,
+                                // What does not fit begins where its room does.
+                                false if left < 0.0 && back[i] => left,
                                 false => at.min(left).max(0.0),
                             }
                         }
