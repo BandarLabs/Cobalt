@@ -297,7 +297,7 @@ pub fn address(vm: &mut Vm, n: NodeId, t: &Text) -> Option<String> {
     let doc = page(vm).dom.node(n).doc;
     let base = crate::document::base_url(vm, doc);
     let t = t.to_str();
-    if t.is_ascii() {
+    if t.is_ascii() && !t.contains(crate::url::SHIFTS) {
         return crate::url::resolve(&base, &t);
     }
     let dom = &page(vm).dom;
