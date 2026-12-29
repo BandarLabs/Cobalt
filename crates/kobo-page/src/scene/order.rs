@@ -609,6 +609,11 @@ impl Painter<'_, '_> {
                 }
                 skin = Rc::new(s);
             }
+            if skin.layers.iter().any(|l| l.still) && self.is_carried(id) {
+                let mut s = (*skin).clone();
+                s.layers.iter_mut().for_each(|l| l.still = false);
+                skin = Rc::new(s);
+            }
             if self.hides_empty(id) {
                 return;
             }
@@ -658,6 +663,19 @@ impl Painter<'_, '_> {
         self.formula(id);
         self.cover(id, &frames);
         self.target(id, &frames);
+    }
+    /// Whether a box is moved by its style or together with one around it.
+    /// Nothing in it can then stay in its place on the screen.
+    fn is_carried(&mut self, id: Id) -> bool {
+        let mut at = id;
+        while at != PAGE {
+            let skin = self.skin(at);
+            if skin.effects.as_ref().is_some_and(|e| e.transform.is_some()) {
+                return true;
+            }
+            at = self.d.parent(at);
+        }
+        false
     }
     /// The lines and the large signs of a formula.
     fn formula(&mut self, id: Id) {

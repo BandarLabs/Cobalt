@@ -1132,3 +1132,18 @@ fn a_control_whose_colors_are_taken_back_looks_as_it_does_by_itself() {
     assert!(own != of(red));
     assert!(own == of(&format!("{red} all: revert")));
 }
+#[test]
+fn a_picture_fixed_to_the_screen_moves_with_a_box_that_is_turned() {
+    let of = |style: &str| {
+        Seen::of(&format!(
+            "<div style='height:40px'></div><div style='{style}'><div style='width:40px;
+             height:40px;background:linear-gradient(black,black) 0 0/40px 10px no-repeat fixed'>
+             </div></div>"
+        ))
+    };
+    let page = of("");
+    assert_eq!(page.ink([0, 40, 40, 40]), 0);
+    let page = of("transform:translateX(50px)");
+    assert_eq!(page.grey(70, 45), 0);
+    assert_eq!(page.grey(70, 65), 255);
+}
